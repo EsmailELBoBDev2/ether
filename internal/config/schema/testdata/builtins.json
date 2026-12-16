@@ -1444,7 +1444,7 @@
           "fields": [
             {
               "help": {
-                "source": "Full paths to video files on this computer."
+                "source": "Add full paths to video files on this computer. Restart Ether after changing the list."
               },
               "key": "localFiles",
               "kind": "list",

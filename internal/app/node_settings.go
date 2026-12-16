@@ -2,6 +2,9 @@ package app
 
 import (
 	"errors"
+	"fmt"
+
+	"github.com/braedonsaunders/ether/internal/startup"
 
 	"github.com/braedonsaunders/ether/internal/config"
 )
@@ -32,6 +35,27 @@ func (a *App) validateRuntimeSettings(server config.Server, database config.Data
 		return server.ValidateNodeSettings(database)
 	}
 	return validateNodeSettings(server, database)
+}
+
+// runtimeSettingsError only offers a reset if it fixes the validation error.
+func (a *App) runtimeSettingsError(server config.Server, database config.Database, err error) error {
+	wrapped := fmt.Errorf("node settings: %w", err)
+	setting := ""
+	if a.cfg.EnvironmentLock("server.nodeRoles") == "" && len(server.NodeRoles) > 0 {
+		reset := server
+		reset.NodeRoles = nil
+		if a.validateRuntimeSettings(reset, database) == nil {
+			setting = "server.nodeRoles"
+		}
+	}
+	if setting == "" && a.cfg.EnvironmentLock("server.internalAddress") == "" && server.InternalAddress != "" {
+		reset := server
+		reset.InternalAddress = ""
+		if a.validateRuntimeSettings(reset, database) == nil {
+			setting = "server.internalAddress"
+		}
+	}
+	return &startError{code: startup.FailConfig, err: wrapped, setting: setting}
 }
 
 // Both explicit deployments and auto-managed PostgreSQL clusters run each

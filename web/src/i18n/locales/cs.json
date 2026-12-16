@@ -156,9 +156,9 @@
   "m_006843de87bab5": "Úspěšnost za den podle typu zdroje",
   "m_00696e5779ab2a": "Změněno nastavení výběru",
   "m_006bca585cc19b": {
-    "one": "{count} zastaralý uzel",
     "few": "{count} zastaralé uzly",
     "many": "{count} zastaralých uzlů",
+    "one": "{count} zastaralý uzel",
     "other": "{count} zastaralých uzlů"
   },
   "m_006bf47d80f3b1": "Bezpečné oblasti",
@@ -976,9 +976,9 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Nejlépe hodnocená vydání z roku 2024 od Rotten Tomatoes na konci roku.",
   "m_020bb2fdfcfaaf": {
-    "one": "{count} offline",
     "few": "{count} offline",
     "many": "{count} offline",
+    "one": "{count} offline",
     "other": "{count} offline"
   },
   "m_020c3f05565618": "Zamotá vám hlavu",
@@ -2510,9 +2510,9 @@
   "m_050d56a0be1f18": "Popište období, barevnou paletu, typografii a náladu. Ether vpravo živě připraví sadu značky a scény.",
   "m_050d9a177ec3ed": "{percent} přehrávání",
   "m_050e2544370913": {
-    "one": "Odkazy na {path} ({count})",
     "few": "Odkazy na {path} ({count})",
     "many": "Odkazy na {path} ({count})",
+    "one": "Odkazy na {path} ({count})",
     "other": "Odkazy na {path} ({count})"
   },
   "m_050e4839781204": "Věkový limit pro živé vysílání, který se liší od obecného limitu tohoto diváka.",
@@ -2748,6 +2748,7 @@
   },
   "m_058136110a6942": "Kapacita účtu",
   "m_05842b6a134b0a": "100 nejpopulárnějších filmů IMDb MovieMeter právě teď, synchronizovaných z MDBList.",
+  "m_058505029d5fef": "Interní adresa",
   "m_05856bb8e71e94": "Žádné filmy",
   "m_0585b28fc53daf": "Heartbeat provozuschopnosti vypnut",
   "m_058639ef157ba4": "Telefony a tablety s malým úložištěm.",
@@ -4074,6 +4075,7 @@
   "m_0863b5a10b37b5": "Obnoveno {when} ze zálohy {backup}",
   "m_0863c6b67daaba": "Nastavit {source}",
   "m_08646ea25c3524": "Spravovat skupiny…",
+  "m_0864aee2c9cb32": "Ether se spustil bez funkce {name}. Důvod: {reason}.",
   "m_0864cac80edbae": "Tento divák zatím nemá na serveru záznam uživatele, takže nelze nastavit žádné limity.",
   "m_08657ed65b62a4": "Definice vlastních formátů nejsou platný JSON.",
   "m_086678d618ecbc": "Průběh nastavení clusteru",
@@ -5728,6 +5730,7 @@
   "m_0bc3df22ed5abf": "Na vašich indexerech nebyla nalezena žádná vydání.",
   "m_0bc4a0a034ab8f": "Z každého videa se stane samostatný pre-roll. Ether přehraje jeden na titul: přednost mají videa uvedená dřív a videa oddělená čárkami se náhodně střídají.",
   "m_0bc52e86b5d68d": "Nainstalované definice webů s možností nahrání a aktualizace.",
+  "m_0bc566f48a4293": "Vypnout a zkusit znovu",
   "m_0bc5769bdcbcd8": "Předat vedení",
   "m_0bc5960453b5ad": "Odebrat pravidlo?",
   "m_0bc62b2eaa7b8d": "Všechny skupiny",
@@ -5921,9 +5924,9 @@
   "m_0c37a4138ecae9": "Nenalezeno",
   "m_0c37f91cf5b8ad": "Připojit toto zařízení",
   "m_0c38b1429d339d": {
-    "one": "Náhled police · {count} titul",
     "few": "Náhled police · {count} tituly",
     "many": "Náhled police · {count} titulu",
+    "one": "Náhled police · {count} titul",
     "other": "Náhled police · {count} titulů"
   },
   "m_0c38f5fdf83a7b": "Zobrazit identifikaci stanice",
@@ -5994,9 +5997,9 @@
   "m_0c6602a4b69b55": "Nejnovější nejprve",
   "m_0c664ba74604a5": "Vysílání",
   "m_0c66bc80556e7e": {
-    "one": "Vyřešen {count} problém",
     "few": "Vyřešeny {count} problémy",
     "many": "Vyřešeno {count} problému",
+    "one": "Vyřešen {count} problém",
     "other": "Vyřešeno {count} problémů"
   },
   "m_0c67b2823f8a8f": "Pomoc ostatním serverům používajícím stejný uzel.",
@@ -6586,9 +6589,9 @@
   "m_0d93005ec3c644": "Další možnosti: rychlost startu",
   "m_0d935686892320": "Celé skupiny z vašich zdrojů IPTV se kombinují s pravidly výše; vylučovací pravidla stále odeberou nežádoucí kanály.",
   "m_0d95a572ccfe1c": {
-    "one": "{count} vyžaduje pozornost",
     "few": "{count} vyžadují pozornost",
     "many": "{count} vyžaduje pozornost",
+    "one": "{count} vyžaduje pozornost",
     "other": "{count} vyžaduje pozornost"
   },
   "m_0d9658913b7a60": "Zdroje pro {title}",
@@ -7144,9 +7147,9 @@
   "m_0ec84b785ce73e": "Odeslat nyní",
   "m_0ec8a765324466": "Instalace běhového prostředí",
   "m_0ec9060f73280f": {
-    "one": "Vynechané odkazy: {count}",
     "few": "Vynechané odkazy: {count}",
     "many": "Vynechané odkazy: {count}",
+    "one": "Vynechané odkazy: {count}",
     "other": "Vynechané odkazy: {count}"
   },
   "m_0ec95e68d5d7ae": "Zobrazuje se místo názvu Vela v aplikaci, na kartě prohlížeče a v nainstalované webové aplikaci. Maximálně 40 znaků.",
@@ -8183,9 +8186,9 @@
   "m_10c7c0af06629a": "Ether používá výsledek hledání, dokud tato doba neuplyne. Hledání bez výsledku zapomene dříve, asi po 3 minutách.",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "one": "{count} překódování",
     "few": "{count} překódování",
     "many": "{count} překódování",
+    "one": "{count} překódování",
     "other": "{count} překódování"
   },
   "m_10c8c249161d93": "Seznam titulů pro kolekce a řádky na domovské stránce.",
@@ -9140,6 +9143,7 @@
   "m_129dd923d07ee8": "Diváci přístupní tomuto pluginu",
   "m_129eae2d209664": "{cues} časovaných řádků · {bytes} bajtů · {format}",
   "m_129ecc787a81bc": "Otevřít stránku {host}",
+  "m_129f6ad0f8f767": "Spouštění Etheru…",
   "m_12a068b4416cfd": "Chytré funkce",
   "m_12a083a8453f55": "Datum ukončení",
   "m_12a0983fedd056": "Stahuje se",
@@ -10169,7 +10173,6 @@
   "m_14e062f3ce291a": "Nahradí rodičovskou kontrolu, omezení přehrávání a povolené časy níže.",
   "m_14e0dc48c02d56": "Hulu Originals",
   "m_14e0e75235b4d7": "Všechny kanály",
-  "m_14e1550fd79a4e": "Poskytovat testovací soubory",
   "m_14e156790061c9": "Prázdné nebo 0 = automaticky (výchozí {seconds}s).",
   "m_14e2e582e75dd4": "Hodnota limitu stahování",
   "m_14e3400461a2ba": "Spustí synchronizaci katalogu ihned a zobrazí počet zkontrolovaných titulů. Současně může běžet jen jedna synchronizace. Je potřeba klíč TMDB.",
@@ -12545,9 +12548,9 @@
   "m_19902efdba3051": "Zobrazit v aplikacích…",
   "m_199060acfda9b6": "Díly zpřístupněné na tomto serveru ve zvoleném období, od nejnověji zpřístupněných, pokud jsou stále dostupné.",
   "m_1990be68573378": {
-    "one": "Kontrola aktualizací spuštěna na {count} uzlu",
     "few": "Kontrola aktualizací spuštěna na {count} uzlech",
     "many": "Kontrola aktualizací spuštěna na {count} uzlech",
+    "one": "Kontrola aktualizací spuštěna na {count} uzlu",
     "other": "Kontrola aktualizací spuštěna na {count} uzlech"
   },
   "m_1990c0209b3d70": "Odeslaná stahování po dnech, úspěšná i selhaná",
@@ -12618,6 +12621,7 @@
   "m_19b3d1fd661233": "Vážená směs",
   "m_19b437fd0d1112": "Přejít na: Synchronizace Plex Media Server",
   "m_19b456e1e333f4": "Posílat provoz Usenetu přes proxy.",
+  "m_19b4a3d6db5c4a": "Přidejte úplné cesty k videosouborům v tomto počítači. Po změně seznamu restartujte Ether.",
   "m_19b594db2ab3e3": "Nezatěžuje server. Mění jen to, co aplikace Plex uvádějí v kolekcích.",
   "m_19b79a9bda836d": "{viewer} TV",
   "m_19b7ddc9dbfacf": "{count}× během {window}",
@@ -12645,6 +12649,7 @@
   "m_19c24e4b4f15b0": "Nastavit synchronizaci Plex Media Server",
   "m_19c309cb5bbcd1": "Opakuje se každý rok. Datum konce může spadat do dalšího roku.",
   "m_19c3cdeaad397f": "{count} unmapped accounts available",
+  "m_19c41f93c5900b": "Nastavení, které zabránilo spuštění Etheru: {name}",
   "m_19c62ecc26da6b": "Umožní kontrole souboru pro stránku s podrobnostmi otevřít odkaz doplňku na vyžádání. Otevření může doplněk přimět k načtení, importu nebo stažení vydání. Platí jen pro tuto kontrolu. Přednačítání, hledání a nečinná práce na pozadí odkazy nadále odmítají.",
   "m_19c688f23632fb": "Vybrat složku",
   "m_19c6e172002ce9": "Přidat plugin ze Stremia",
@@ -12985,6 +12990,7 @@
   "m_1a8b0c25323dae": "historie synchronizace mdblist",
   "m_1a8b24a819160f": "Graf pluginu",
   "m_1a8b2f1dc8b090": "Všechny kvality mají stejné pořadí. Rozhodují vlastní formáty.",
+  "m_1a8b7bd86adb02": "Volitelnou funkci se nepodařilo spustit",
   "m_1a8bfdbdbdea99": "Průměrná doba běhu",
   "m_1a8c5352f1a9d1": "Kontroluje podepsaný kanál vydání každých několik hodin.",
   "m_1a8d1fa040a2ef": "Ukazuje název a verzi zdroje indexeru, obvykle doplňku, který indexer poskytuje. Pouze ke čtení.",
@@ -13435,6 +13441,7 @@
   "m_1b7f5c54c2fb6c": "Užitečné, když má soubor NZB nečitelný název.",
   "m_1b7f8accf98306": "Oblíbené, dobře hodnocené tituly podle žánru, každý den nový výběr.",
   "m_1b7fa1fd6dc7a5": "CPU",
+  "m_1b810b4fae72d1": "Role uzlu",
   "m_1b81264b0688a4": "Přehrávání je pozastaveno a může v těchto bajtech pokračovat.",
   "m_1b8128e132cef4": "{hits} z {total} bloků debrid",
   "m_1b8200b660bc6f": "Úprava vzhledu pro všechny diváky ve Vela.",
@@ -13630,9 +13637,9 @@
   "m_1bee7129e354ac": "Jak aplikace Plex šifrují spojení s tímto serverem.",
   "m_1bf01ee12b4081": "Vytvořte příchozí webhook pro cílový kanál Slacku a vložte jeho úplnou URL.",
   "m_1bf06e9e5ac6c2": {
-    "one": "Odkazy mimo povolenou složku: {path} ({count})",
     "few": "Odkazy mimo povolenou složku: {path} ({count})",
     "many": "Odkazy mimo povolenou složku: {path} ({count})",
+    "one": "Odkazy mimo povolenou složku: {path} ({count})",
     "other": "Odkazy mimo povolenou složku: {path} ({count})"
   },
   "m_1bf0aff4e2aaef": "Živé vyhledávání je zapnuté: vyhledávání v aplikacích se také ptají tohoto pluginu a Ether si ponechává, co najde.",
@@ -14038,6 +14045,7 @@
   "m_1cd0901d5dfe1a": "Důvod",
   "m_1cd125b1d8f480": "Souhrn programu kanálu",
   "m_1cd1ef5cb3fc44": "Budoucí epizody",
+  "m_1cd231abbc27bf": "Ether nemohl uložit nastavení a zkusit to znovu.",
   "m_1cd238fc874c26": "Testy schopností",
   "m_1cd253980f7608": "Nejnižší první",
   "m_1cd40fe91ffdc0": "Heslo zálohy",
@@ -14272,9 +14280,9 @@
   "m_1d45c91b4b2077": "Žádné kanály nebyly změněny.",
   "m_1d473dc08b5b2a": "Knihovny s tímto připojením se přestanou synchronizovat.",
   "m_1d474fd3a2e485": {
-    "one": "Výběr {time} · počet zohledněných diváků {count}",
     "few": "Výběr {time} · počet zohledněných diváků {count}",
     "many": "Výběr {time} · počet zohledněných diváků {count}",
+    "one": "Výběr {time} · počet zohledněných diváků {count}",
     "other": "Výběr {time} · počet zohledněných diváků {count}"
   },
   "m_1d4762290a3dc8": "Zatím se neptalo",
@@ -15041,7 +15049,6 @@
   "m_1ed6faf48472cf": "Přehrát scénu",
   "m_1ed71c1e30c002": "Role",
   "m_1ed87579855864": "Umožní divákovi naplánovat nahrávky z programu pomocí jeho kanálů a limitu streamů.",
-  "m_1ed996f0fb8ca4": "Úplné cesty k videosouborům na tomto počítači.",
   "m_1edb41b8a7a5a5": "Pozastaví program osobního kanálu, když je jeho divák pryč, a po návratu pokračuje ze stejného místa. Bez této volby pokračuje program podle hodin.",
   "m_1edc8de2b51ca3": "Titul byl vytvořen",
   "m_1ede646612abce": "Zapomenout soubory po",

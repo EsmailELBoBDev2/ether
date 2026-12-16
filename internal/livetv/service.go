@@ -220,6 +220,11 @@ func New(o Options) (*Service, error) {
 	pluginClient := (&safefetch.Guard{}).Client(o.HTTPClient)
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
 	ctx, cancel := context.WithCancel(context.Background())
+	var exists bool
+	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
+		cancel()
+		return nil, err
+	}
 	kinds := o.Kinds
 	if kinds == nil {
 		kinds = NewKindRegistry()
@@ -263,11 +268,6 @@ func New(o Options) (*Service, error) {
 	s.lifetimeDone = make(chan struct{})
 	s.lifetimeWake = make(chan struct{}, 1)
 	s.recorder = newDVRRuntime(s)
-	var exists bool
-	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
-		cancel()
-		return nil, err
-	}
 	if tc, ok := o.Transcoder.(*transcode.Manager); ok {
 		tc.SetLiveEncoderReclaimer(s.reclaimBroadcastCapacity)
 	}

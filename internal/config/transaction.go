@@ -51,6 +51,11 @@ func (s *Store) commitUpdate(ctx context.Context, db *sql.DB, edit func(*Config)
 	backend, version, notifier, opts := s.shared, s.sharedVer, s.notifier, s.sharedOpts
 	s.mu.RUnlock()
 	changed := !sameConfig(before, next)
+	if changed {
+		if err := s.backupSettings(); err != nil {
+			return nil, err
+		}
+	}
 	if backend != nil {
 		saver, ok := backend.(interface {
 			SaveSharedTx(context.Context, *sql.Tx, SharedDoc, int64) (int64, error)

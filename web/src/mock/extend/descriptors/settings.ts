@@ -1532,7 +1532,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                   source: "Test files",
                 },
                 help: {
-                  source: "Full paths to video files on this computer.",
+                  source: "Add full paths to video files on this computer. Restart Ether after changing the list.",
                 },
                 kind: "list",
                 placeholder: "/path/to/movie.mkv",

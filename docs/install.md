@@ -251,6 +251,12 @@ if used, for the startup probe. Use an HTTP readiness probe against
 service traffic while leaving it alive for recovery. Reach the console
 directly on the affected pod while its readiness probe is failing.
 
+Ether keeps a settings-only backup, `config.previous.json`, in its data
+directory. It contains the settings from before the last edit. On a standalone
+server, stop Ether before putting that copy back as `config.json`. Keep the
+existing credential key alongside it. On a cluster node, PostgreSQL remains
+the source of shared settings.
+
 ### Environment overrides
 
 Ether documents supported overrides individually. Use uppercase words separated

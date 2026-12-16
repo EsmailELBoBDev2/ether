@@ -156,8 +156,8 @@
   "m_006843de87bab5": "Tasso di successo al giorno per tipo di fonte",
   "m_00696e5779ab2a": "Impostazioni di selezione modificate",
   "m_006bca585cc19b": {
-    "one": "{count} nodo indietro",
     "many": "{count} nodi indietro",
+    "one": "{count} nodo indietro",
     "other": "{count} nodi indietro"
   },
   "m_006bf47d80f3b1": "Aree di sicurezza",
@@ -962,8 +962,8 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Uscite del 2024 più apprezzate dalle scelte di fine anno di Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
-    "one": "{count} offline",
     "many": "{count} offline",
+    "one": "{count} offline",
     "other": "{count} offline"
   },
   "m_020c3f05565618": "Da far girare la testa",
@@ -2464,8 +2464,8 @@
   "m_050d56a0be1f18": "Descrivi epoca, palette, tipografia e atmosfera. Ether prepara in tempo reale a destra il kit del brand e le scene.",
   "m_050d9a177ec3ed": "{percent} delle riproduzioni",
   "m_050e2544370913": {
-    "one": "Collegamenti a {path} ({count})",
     "many": "Collegamenti a {path} ({count})",
+    "one": "Collegamenti a {path} ({count})",
     "other": "Collegamenti a {path} ({count})"
   },
   "m_050e4839781204": "Limite di classificazione per età della TV in diretta, diverso da quello generale dello spettatore.",
@@ -2696,6 +2696,7 @@
   },
   "m_058136110a6942": "Capacità dell’account",
   "m_05842b6a134b0a": "I 100 film più popolari di IMDb MovieMeter in questo momento, sincronizzati da MDBList.",
+  "m_058505029d5fef": "Indirizzo interno",
   "m_05856bb8e71e94": "Nessun film",
   "m_0585b28fc53daf": "Heartbeat di uptime disattivato",
   "m_058639ef157ba4": "Telefoni e tablet con poco spazio.",
@@ -4000,6 +4001,7 @@
   "m_0863b5a10b37b5": "Ripristinato {when} da {backup}",
   "m_0863c6b67daaba": "Configura {source}",
   "m_08646ea25c3524": "Gestisci gruppi…",
+  "m_0864aee2c9cb32": "Ether si è avviato senza {name}. Motivo: {reason}.",
   "m_0864cac80edbae": "Questo spettatore non ha ancora un record utente sul server, quindi non ci sono limiti da impostare.",
   "m_08657ed65b62a4": "Le definizioni dei formati personalizzati non sono JSON valido.",
   "m_086678d618ecbc": "Avanzamento della configurazione del cluster",
@@ -5616,6 +5618,7 @@
   "m_0bc3df22ed5abf": "Nessuna release trovata sui tuoi indexer.",
   "m_0bc4a0a034ab8f": "Ogni video diventa un pre-roll a sé. Ether ne riproduce uno per titolo: vincono i video elencati per primi, mentre quelli separati da virgole si alternano a caso.",
   "m_0bc52e86b5d68d": "Definizioni dei siti installate, con i comandi per caricare e aggiornare.",
+  "m_0bc566f48a4293": "Disattiva e riprova",
   "m_0bc5769bdcbcd8": "Trasferisci leadership",
   "m_0bc5960453b5ad": "Rimuovere la regola?",
   "m_0bc62b2eaa7b8d": "Tutti i gruppi",
@@ -5806,8 +5809,8 @@
   "m_0c37a4138ecae9": "Mancati",
   "m_0c37f91cf5b8ad": "Connetti questo dispositivo",
   "m_0c38b1429d339d": {
-    "one": "Anteprima scaffale · {count} titolo",
     "many": "Anteprima scaffale · {count} titoli",
+    "one": "Anteprima scaffale · {count} titolo",
     "other": "Anteprima scaffale · {count} titoli"
   },
   "m_0c38f5fdf83a7b": "Mostra identificativo dell’emittente",
@@ -5878,8 +5881,8 @@
   "m_0c6602a4b69b55": "Più recenti prima",
   "m_0c664ba74604a5": "Trasmissione",
   "m_0c66bc80556e7e": {
-    "one": "{count} problema risolto",
     "many": "{count} problemi risolti",
+    "one": "{count} problema risolto",
     "other": "{count} problemi risolti"
   },
   "m_0c67b2823f8a8f": "Per aiutare altri server che usano lo stesso servizio.",
@@ -6456,8 +6459,8 @@
   "m_0d93005ec3c644": "Altre opzioni: velocità di avvio",
   "m_0d935686892320": "I gruppi interi delle sorgenti IPTV si combinano con le regole sopra; le regole di esclusione rimuovono comunque i canali indesiderati.",
   "m_0d95a572ccfe1c": {
-    "one": "{count} richiede attenzione",
     "many": "{count} richiedono attenzione",
+    "one": "{count} richiede attenzione",
     "other": "{count} richiedono attenzione"
   },
   "m_0d9658913b7a60": "Fonti per {title}",
@@ -7006,8 +7009,8 @@
   "m_0ec84b785ce73e": "Invia ora",
   "m_0ec8a765324466": "Installazione del runtime",
   "m_0ec9060f73280f": {
-    "one": "Collegamenti ignorati: {count}",
     "many": "Collegamenti ignorati: {count}",
+    "one": "Collegamenti ignorati: {count}",
     "other": "Collegamenti ignorati: {count}"
   },
   "m_0ec95e68d5d7ae": "Mostrato al posto di Vela nell’app, nella scheda del browser e nella web app installata. Fino a 40 caratteri.",
@@ -8018,8 +8021,8 @@
   "m_10c7c0af06629a": "Ether riutilizza i risultati fino alla scadenza. Le ricerche senza risultati vengono dimenticate prima, dopo circa 3 minuti.",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "one": "{count} transcodifica",
     "many": "{count} transcodifiche",
+    "one": "{count} transcodifica",
     "other": "{count} transcodifiche"
   },
   "m_10c8c249161d93": "Un elenco di titoli per le raccolte e le righe della Home.",
@@ -8954,6 +8957,7 @@
   "m_129dd923d07ee8": "Spettatori accessibili a questo plugin",
   "m_129eae2d209664": "{cues} battute temporizzate · {bytes} byte · {format}",
   "m_129ecc787a81bc": "Apri la pagina di {host}",
+  "m_129f6ad0f8f767": "Avvio di Ether…",
   "m_12a068b4416cfd": "Funzioni intelligenti",
   "m_12a083a8453f55": "Data di fine",
   "m_12a0983fedd056": "Download in corso",
@@ -9967,7 +9971,6 @@
   "m_14e062f3ce291a": "Sostituisce il controllo parentale, le restrizioni di riproduzione e gli orari consentiti qui sotto.",
   "m_14e0dc48c02d56": "Originali di Hulu",
   "m_14e0e75235b4d7": "Tutti i canali",
-  "m_14e1550fd79a4e": "Fornisci i file di prova",
   "m_14e156790061c9": "Vuoto o 0 = automatico (predefinito {seconds}s).",
   "m_14e2e582e75dd4": "Quantità limite di download",
   "m_14e3400461a2ba": "Avvia subito la sincronizzazione del catalogo e mostra quanti titoli sono stati controllati. Può esserci una sola sincronizzazione alla volta e serve una chiave TMDB.",
@@ -12291,8 +12294,8 @@
   "m_19902efdba3051": "Mostra nelle app…",
   "m_199060acfda9b6": "Episodi diventati riproducibili su questo server nel periodo scelto e ancora disponibili, a partire dai più recenti.",
   "m_1990be68573378": {
-    "one": "Verifica aggiornamenti avviata su {count} nodo",
     "many": "Verifica aggiornamenti avviata su {count} nodi",
+    "one": "Verifica aggiornamenti avviata su {count} nodo",
     "other": "Verifica aggiornamenti avviata su {count} nodi"
   },
   "m_1990c0209b3d70": "Download inviati per giorno, riusciti e non riusciti",
@@ -12363,6 +12366,7 @@
   "m_19b3d1fd661233": "Mix ponderato",
   "m_19b437fd0d1112": "Vai a Sincronizzazione Plex Media Server",
   "m_19b456e1e333f4": "Invia il traffico Usenet tramite il proxy.",
+  "m_19b4a3d6db5c4a": "Aggiungi i percorsi completi dei file video su questo computer. Riavvia Ether dopo aver modificato l’elenco.",
   "m_19b594db2ab3e3": "Nessun carico aggiuntivo. Cambia soltanto ciò che Plex mostra sotto Raccolte.",
   "m_19b79a9bda836d": "{viewer} TV",
   "m_19b7ddc9dbfacf": "{count}× entro {window}",
@@ -12390,6 +12394,7 @@
   "m_19c24e4b4f15b0": "Configura sincronizzazione Plex Media Server",
   "m_19c309cb5bbcd1": "Si ripete ogni anno. La data di fine può cadere nell'anno successivo.",
   "m_19c3cdeaad397f": "{count} unmapped accounts available",
+  "m_19c41f93c5900b": "Impostazione che ha impedito l’avvio di Ether: {name}",
   "m_19c62ecc26da6b": "Permette alla verifica dei file dalla scheda del titolo di aprire un link a richiesta. Aprirlo può far recuperare, importare o scaricare la versione dal componente aggiuntivo. Vale solo per quel controllo. Preparazione, download anticipato, ricerca di nuove fonti e attività in background continuano a rifiutare quei link.",
   "m_19c688f23632fb": "Scegli cartella",
   "m_19c6e172002ce9": "Aggiungi un plugin da Stremio",
@@ -12726,6 +12731,7 @@
   "m_1a8b0c25323dae": "cronologia sincronizzazione mdblist",
   "m_1a8b24a819160f": "Grafico del plugin",
   "m_1a8b2f1dc8b090": "Tutte le qualità hanno lo stesso rango. Decidono i formati personalizzati.",
+  "m_1a8b7bd86adb02": "Impossibile avviare una funzione facoltativa",
   "m_1a8bfdbdbdea99": "Durata media di esecuzione",
   "m_1a8c5352f1a9d1": "Controlla il feed firmato delle versioni ogni poche ore.",
   "m_1a8d1fa040a2ef": "Mostra il nome e la versione della fonte dell’indicizzatore, che normalmente coincide con l’estensione che lo fornisce. Sola lettura.",
@@ -13171,6 +13177,7 @@
   "m_1b7f5c54c2fb6c": "Utile quando il file NZB ha un nome offuscato.",
   "m_1b7f8accf98306": "Titoli popolari e ben valutati per genere, con una nuova selezione ogni giorno.",
   "m_1b7fa1fd6dc7a5": "CPU",
+  "m_1b810b4fae72d1": "Ruoli del nodo",
   "m_1b81264b0688a4": "La riproduzione è in pausa e può riprendere questi byte.",
   "m_1b8128e132cef4": "{hits} blocchi Debrid su {total}",
   "m_1b8200b660bc6f": "Cambia solo l’aspetto. Vale per tutti gli spettatori di Vela.",
@@ -13363,8 +13370,8 @@
   "m_1bee7129e354ac": "Come le app Plex cifrano la connessione a questo server.",
   "m_1bf01ee12b4081": "Crea un webhook in entrata per il canale Slack di destinazione e incolla il suo URL completo.",
   "m_1bf06e9e5ac6c2": {
-    "one": "Collegamenti a {path} fuori dalla cartella consentita ({count})",
     "many": "Collegamenti a {path} fuori dalla cartella consentita ({count})",
+    "one": "Collegamenti a {path} fuori dalla cartella consentita ({count})",
     "other": "Collegamenti a {path} fuori dalla cartella consentita ({count})"
   },
   "m_1bf0aff4e2aaef": "La ricerca in tempo reale è attiva: le ricerche nelle app chiedono anche a questo plugin ed Ether conserva ciò che trova.",
@@ -13766,6 +13773,7 @@
   "m_1cd0901d5dfe1a": "Motivo",
   "m_1cd125b1d8f480": "Riepilogo della programmazione del canale",
   "m_1cd1ef5cb3fc44": "Episodi futuri",
+  "m_1cd231abbc27bf": "Ether non ha potuto salvare l’impostazione e riprovare.",
   "m_1cd238fc874c26": "Test delle funzionalità",
   "m_1cd253980f7608": "Più bassi prima",
   "m_1cd40fe91ffdc0": "Password del backup",
@@ -13997,8 +14005,8 @@
   "m_1d45c91b4b2077": "Nessun canale è stato modificato.",
   "m_1d473dc08b5b2a": "Le librerie che usano questa connessione non saranno più sincronizzate.",
   "m_1d474fd3a2e485": {
-    "one": "Selezione di {time} · spettatori considerati: {count}",
     "many": "Selezione di {time} · spettatori considerati: {count}",
+    "one": "Selezione di {time} · spettatori considerati: {count}",
     "other": "Selezione di {time} · spettatori considerati: {count}"
   },
   "m_1d4762290a3dc8": "Non ancora interpellato",
@@ -14752,7 +14760,6 @@
   "m_1ed6faf48472cf": "Riproduci scena",
   "m_1ed71c1e30c002": "Ruoli",
   "m_1ed87579855864": "Permette allo spettatore di programmare registrazioni dalla guida usando i canali disponibili e il proprio limite di riproduzioni.",
-  "m_1ed996f0fb8ca4": "Percorsi completi dei file video su questo computer.",
   "m_1edb41b8a7a5a5": "Ferma la programmazione del canale personale quando lo spettatore non c’è. Al ritorno, riprende dal punto in cui era. Se l’opzione è spenta, il palinsesto prosegue secondo l’orario.",
   "m_1edc8de2b51ca3": "Titolo creato",
   "m_1ede646612abce": "Dimentica i file dopo",

@@ -489,7 +489,13 @@ export const recoveryApi = {
       method: "POST",
     }),
   /** Why the start failed, for the signed-in owner. */
-  details: (token: string) => recoveryFetch<{ detail: string }>("/details", token),
+  details: (token: string) => recoveryFetch<{ detail: string; setting?: string }>("/details", token),
+  resetSetting: (setting: string, started: string, token: string) =>
+    recoveryFetch<{ ok: boolean }>("/reset-setting", token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ setting, started }),
+    }),
   backups: (token: string) =>
     recoveryFetch<RecoveryBackups>("/backups", token).then((r) => ({
       snapshots: r.snapshots ?? [],

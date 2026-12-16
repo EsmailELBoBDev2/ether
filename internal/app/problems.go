@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/problems"
@@ -113,10 +114,14 @@ func (a *App) optionalStartup(ctx context.Context, id, name string, err error) {
 		svc.Recover(ctx, problems.TypeOptionalStartup, id, "")
 		return
 	}
+	reason := logredact.String(err.Error())
+	if a.cfg != nil {
+		reason = diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))(reason)
+	}
 	svc.Report(ctx, problems.Occurrence{
 		Type:    problems.TypeOptionalStartup,
 		Subject: problems.Subject{Kind: "integration", ID: id, Name: name},
-		Facts:   map[string]string{"reason": err.Error()},
+		Facts:   map[string]string{"reason": reason},
 	})
 }
 

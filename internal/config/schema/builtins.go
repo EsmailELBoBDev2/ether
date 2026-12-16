@@ -184,7 +184,7 @@ func Builtins() []Builtin {
 		// SPIKE
 		{ID: "spike", ConfigKey: "spike", Label: extend.T("Test playback with a local file"), Schema: Schema{Groups: []Group{
 			{Title: extend.T("Test playback with a local file"), Description: extend.T("Play a local file in Plex to see if the problem is the app or the stream."), Fields: []Field{
-				{Key: "localFiles", Label: extend.T("Test files"), Kind: KindList, Help: extend.T("Full paths to video files on this computer."), Placeholder: "/path/to/movie.mkv"},
+				{Key: "localFiles", Label: extend.T("Test files"), Kind: KindList, Help: extend.T("Add full paths to video files on this computer. Restart Ether after changing the list."), Placeholder: "/path/to/movie.mkv"},
 			}},
 		}}},
 		// MARKERS

@@ -647,12 +647,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.dbConfig = dbCfg
 	a.prepareAutoSpecialistRuntime(cfg, dbCfg)
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
-		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
-	}
-	if dir := cfg.Transcode.TempDir; dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
+		return nil, a.runtimeSettingsError(cfg.Server, dbCfg, err)
 	}
 	a.tracker.SetDatabase(trackedDatabase(dbCfg))
 	var dialect store.Dialect
@@ -842,7 +837,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// Recheck after the shared settings overlay and override migration, before
 	// constructing services. Role/address settings remain node-local.
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
-		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
+		return nil, a.runtimeSettingsError(cfg.Server, dbCfg, err)
 	}
 	phase("database setup and credential blobs")
 	a.tracker.Set(startup.PhaseStartingServices)
@@ -1212,7 +1207,11 @@ func (a *App) Run(ctx context.Context) error {
 	a.frontends.start(ctx, addr)
 	defer a.frontends.stop()
 	cfg = a.cfg.Read() // the port may have moved off a busy default
-	front.setTLS(a.certs.TLSConfig)
+	if a.certs != nil {
+		front.setTLS(a.certs.TLSConfig)
+	} else {
+		front.setTLS(nil)
+	}
 	front.setProxies(a.cfg.TrustedProxyCIDRs)
 	front.setRemote(a.cfg.AllowRemoteConsole)
 	var consoleLiveMu sync.Mutex

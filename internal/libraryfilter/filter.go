@@ -653,19 +653,19 @@ func (f *Filter) forOwnedLibrary(local bool) (*Filter, []int) {
 	outRules := make([]rule, 0, len(f.rules))
 	indices = make([]int, 0, len(f.rules))
 	for i, r := range f.rules {
-		// A positive geography-only show rule with a hide default
+		// A positive discovery-only show rule with a hide default
 		// is another way to express an allow-list.
-		if local && r.action == "show" && geographyAllowRule(r.rules) {
+		if local && r.action == "show" && discoveryAllowRule(r.rules) {
 			changed = true
-			if r.typ != "show" && geographyOnlyAdmission(f.rules, "movie") {
+			if r.typ != "show" && onlyDiscoveryAdmission(f.rules, "movie") {
 				out.movieFallback = "show"
 			}
-			if r.typ != "movie" && geographyOnlyAdmission(f.rules, "show") {
+			if r.typ != "movie" && onlyDiscoveryAdmission(f.rules, "show") {
 				out.showFallback = "show"
 			}
 			continue
 		}
-		next, keep, ruleChanged := forOwnedRule(r, local && !hasContentRatingCondition(r.rules))
+		next, keep, ruleChanged := forOwnedRule(r, local && (r.match == "any" || !hasContentRatingCondition(r.rules)))
 		if ruleChanged {
 			changed = true
 		}
@@ -683,27 +683,35 @@ func (f *Filter) forOwnedLibrary(local bool) (*Filter, []int) {
 
 func hasContentRatingCondition(conditions []condition) bool {
 	return slices.ContainsFunc(conditions, func(c condition) bool {
-		return c.field == "contentRating" || hasContentRatingCondition(c.children)
+		switch c.field {
+		case "contentRating", "browse:contentRatings", "browse:excludeContentRatings", "browse:maxContentRating":
+			return true
+		}
+		return hasContentRatingCondition(c.children)
 	})
 }
 
-func geographyOnlyAdmission(rules []rule, typ string) bool {
+func onlyDiscoveryAdmission(rules []rule, typ string) bool {
 	return !slices.ContainsFunc(rules, func(r rule) bool {
-		return r.action == "show" && (r.typ == typ || r.typ == "mixed") && !geographyAllowRule(r.rules)
+		return r.action == "show" && (r.typ == typ || r.typ == "mixed") && !discoveryAllowRule(r.rules)
 	})
 }
 
-func geographyAllowRule(conditions []condition) bool {
+func discoveryAllowRule(conditions []condition) bool {
 	return len(conditions) > 0 && !slices.ContainsFunc(conditions, func(c condition) bool {
 		if c.field == "group" {
-			return c.op == "isNot" || !geographyAllowRule(c.children)
+			return c.op == "isNot" || !discoveryAllowRule(c.children)
 		}
-		return !isGeography(c) || (c.op != "is" && c.op != "in")
+		return !isDiscoveryAdmissionField(c) || (c.op != "is" && c.op != "in")
 	})
 }
 
-func isGeography(c condition) bool {
-	return c.field == "country" || c.field == "language"
+func isDiscoveryAdmissionField(c condition) bool {
+	switch c.field {
+	case "country", "language", "browse:countries", "browse:languages", "browse:statuses", "browse:releasedFilters", "browse:releaseGate":
+		return true
+	}
+	return false
 }
 
 func forOwnedRule(r rule, local bool) (next rule, keep, changed bool) {
@@ -775,8 +783,17 @@ func forOwnedCondition(c condition, local, discovery bool) (next condition, keep
 }
 
 func ownedDiscoveryCondition(c condition, local, discovery bool) bool {
-	return c.libraryID != 0 || local && isGeography(c) &&
-		(discovery || c.op == "notIn" || c.op == "isNot" || c.op == "unknown" || c.op == "known")
+	if c.libraryID != 0 {
+		return true
+	}
+	if !local || !isDiscoveryAdmissionField(c) {
+		return false
+	}
+	switch c.field {
+	case "browse:statuses", "browse:releasedFilters", "browse:releaseGate":
+		return true
+	}
+	return discovery || c.op == "notIn" || c.op == "isNot" || c.op == "unknown" || c.op == "known"
 }
 
 func containsOwnedDiscoveryCondition(c condition, local, discovery bool) bool {

@@ -1994,6 +1994,7 @@ func (s *Server) sectionSearch(w http.ResponseWriter, r *http.Request, sec Secti
 		fetch := limit
 		scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: t})
 		if scoped {
+			scope.SaferPlexRating = s.plexMetaOn()
 			if pr.User != nil {
 				scope.MaxContentRating = pr.User.MaxContentRating
 			}

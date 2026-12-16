@@ -2389,13 +2389,16 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		// or background request tries them one at a time. Prowlarr can
 		// pace upstream requests even when Ether has no daily limit.
 		prowlarrPlayback := (core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || fallbacks.prowlarrOnly) && c.isProwlarr()
-		if !backgroundFlight(ctx) && !prowlarrPlayback && c.DailyAPILimit() == 0 && firstErr == nil {
+		// Keep sends serially, but must finish the same group of queries
+		// before publishing an answer under the playback title key.
+		keepBatch := keepFlight(ctx) && !c.isProwlarr()
+		if (!backgroundFlight(ctx) || keepBatch) && !prowlarrPlayback && c.DailyAPILimit() == 0 && firstErr == nil {
 			const maxBurstWidth = 4
 			for base := 0; base < len(rest); {
 				if err := searchCtx.Err(); err != nil {
 					return nil, err
 				}
-				width := c.searchBreaker(ctx).burstLimit(maxBurstWidth)
+				width := c.br.burstLimit(maxBurstWidth)
 				end := min(base+width, len(rest))
 				batch := rest[base:end]
 				base = end
@@ -2406,15 +2409,18 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				slots := make([]outSlot, len(batch))
 				var wg sync.WaitGroup
 				for i, p := range batch {
-					wg.Add(1)
-					go func(i int, p url.Values) {
-						defer wg.Done()
+					query := func() {
 						res, derr := c.doSearch(searchCtx, p, id, media)
 						if derr == nil && unfiltered {
 							res = filterVideoReleases(res)
 						}
 						slots[i].res, slots[i].err = res, derr
-					}(i, p)
+					}
+					if keepBatch {
+						query()
+					} else {
+						wg.Go(query)
+					}
 				}
 				wg.Wait()
 				var merged []core.Release
@@ -2444,7 +2450,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				}
 				if len(merged) > 0 {
 					confirmCatMode()
-					if searchCtx.Err() == nil {
+					if searchCtx.Err() == nil && (!keepBatch || firstErr == nil && budgetErr == nil) {
 						c.cachePut(ctx, key, merged)
 					} else {
 						core.NoteSearchIncomplete(ctx)
@@ -3041,19 +3047,21 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 		return AttemptResult{Releases: res, Err: err}
 	}
 	// A capped indexer's rescue goes one query at a time.
-	burst := !backgroundFlight(ctx) && c.DailyAPILimit() == 0
+	burst := (!backgroundFlight(ctx) || keepFlight(ctx)) && c.DailyAPILimit() == 0
 	var numberedRows bool
 	for base := 0; base < len(attempts) && ctx.Err() == nil; {
 		width := 1
 		if burst {
-			width = c.searchBreaker(ctx).burstLimit(len(attempts))
+			width = c.br.burstLimit(len(attempts))
 		}
 		end := min(base+width, len(attempts))
 		batch := attempts[base:end]
 		base = end
 		results := make([]AttemptResult, len(batch))
-		if len(batch) == 1 {
-			results[0] = run(batch[0])
+		if len(batch) == 1 || keepFlight(ctx) {
+			for i, p := range batch {
+				results[i] = run(p)
+			}
 		} else {
 			var wg sync.WaitGroup
 			for i, p := range batch {

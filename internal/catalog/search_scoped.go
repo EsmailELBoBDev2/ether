@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -63,14 +65,51 @@ func (c *Catalog) scopedSearchMembership(ctx context.Context, scope core.Filter,
 	return where, args, nil
 }
 
-// scopedSearchTitleKeys starts with title-index matches and probes membership
-// before taking the window. Supplemental lexicon keys retain spelling,
-// franchise and token matches beyond the SQL literal matcher.
+const (
+	scopedSearchMemberLimit   = 5000
+	scopedSearchFallbackLimit = 10000
+	scopedSearchProbeBudget   = 4096
+)
+
 func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, kind core.MediaType, query string, year, limit int, skipRelease bool, supplemental []core.RatingKey) ([]core.RatingKey, error) {
 	defer core.MeasureSearch(ctx, "scoped_title_sql")()
-	where, membershipArgs, err := c.scopedSearchMembership(ctx, scope, kind)
+	members, err := c.scopedSearchMembers(ctx, scope, kind)
 	if err != nil {
 		return nil, err
+	}
+	search := func(memberLimit int) ([]core.RatingKey, bool, error) {
+		return c.queryScopedTitleKeys(ctx, scope, kind, query, year, limit, skipRelease, supplemental, members, memberLimit)
+	}
+	if ok, err := members.fits(ctx, c.db, scopedSearchMemberLimit); err != nil {
+		return nil, err
+	} else if ok {
+		keys, overflow, err := search(scopedSearchMemberLimit)
+		if err != nil || !overflow {
+			return keys, err
+		}
+	}
+	keys, capped, err := search(0)
+	if err != nil || !capped || len(keys) >= limit {
+		return keys, err
+	}
+	if ok, err := members.fits(ctx, c.db, scopedSearchFallbackLimit); err != nil {
+		return nil, err
+	} else if ok {
+		full, overflow, err := search(scopedSearchFallbackLimit)
+		if err != nil {
+			return nil, err
+		}
+		if !overflow {
+			return full, nil
+		}
+	}
+	return keys, nil
+}
+
+func (c *Catalog) queryScopedTitleKeys(ctx context.Context, scope core.Filter, kind core.MediaType, query string, year, limit int, skipRelease bool, supplemental []core.RatingKey, members scopedMemberSource, memberLimit int) ([]core.RatingKey, bool, error) {
+	where, membershipArgs, err := c.scopedSearchMembership(ctx, scope, kind)
+	if err != nil {
+		return nil, false, err
 	}
 	alias := "t"
 	if kind == core.TypeSeason || kind == core.TypeEpisode {
@@ -83,37 +122,37 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 			gateArgs = args
 		}
 	}
-	matches, args := c.scopedSearchTitleMatches(kind, query)
-	yearlessTitle, titleYear := searchTitleYear(query)
-	if titleYear != 0 {
-		// Keep literal numeric titles as well as matches for "Title (year)".
-		yearless, yearlessArgs := c.scopedSearchTitleMatches(kind, yearlessTitle)
-		matches += " UNION SELECT y.key FROM (" + yearless + ") y WHERE EXISTS (SELECT 1 FROM catalog_titles yr WHERE yr.key=y.key AND yr.year=? LIMIT 1 OFFSET 0)"
-		args = append(args, yearlessArgs...)
-		args = append(args, titleYear)
-		if year == 0 {
-			year = titleYear
-		}
+	yearless, titleYear := searchTitleYear(query)
+	if year == 0 {
+		year = titleYear
 	}
 	d := store.DialectOf(c.db)
-	if len(supplemental) > 0 {
-		keys := "SELECT value AS key FROM json_each(?)"
-		if d == store.Postgres {
-			keys = "SELECT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))"
+	predicate := alias + ".key=m.key AND " + alias + ".type=? AND " + alias + ".adult=0 AND " + searchWithoutAlias(alias+".key")
+	args := []any{string(kind)}
+	ctes, capped := "", ""
+	var candidateArgs []any
+	if memberLimit > 0 {
+		ctes, candidateArgs, capped = c.scopedMemberCTEs(members, kind, memberLimit)
+		literal, values := scopedNameMatch(d, alias+".", query)
+		if titleYear != 0 {
+			yearMatch, yearArgs := scopedNameMatch(d, alias+".", yearless)
+			literal = "(" + literal + " OR (" + alias + ".year=? AND " + yearMatch + "))"
+			values = append(append(values, titleYear), yearArgs...)
 		}
-		matches += " UNION SELECT s.key FROM (" + keys + ") s"
-		args = append(args, ratingKeyJSON(supplemental))
-		if alias == "child" {
-			literal, literalArgs := c.titleMatch("", query)
-			matches += " WHERE EXISTS (SELECT 1 FROM catalog_titles WHERE catalog_titles.key=s.key AND " + literal + " LIMIT 1 OFFSET 0)"
-			args = append(args, literalArgs...)
+		if alias == "t" && len(supplemental) != 0 {
+			literal = "(" + literal + " OR " + alias + ".key IN (" + scopedSearchJSONKeys(d) + "))"
+			values = append(values, ratingKeyJSON(supplemental))
 		}
+		predicate += " AND " + literal
+		args = append(args, values...)
+	} else {
+		ctes, candidateArgs, capped = c.scopedCatalogueCTEs(kind, query, yearless, titleYear, supplemental)
 	}
-	predicate := alias + ".key=m.key AND " + alias + ".type=? AND " + alias + ".adult=0 AND " + searchWithoutAlias(alias+".key") + " AND " + where
+	predicate += " AND " + where
+	args = append(args, membershipArgs...)
+	args = append(args, gateArgs...)
 	from := "matches m CROSS JOIN catalog_titles AS " + alias + " NOT INDEXED WHERE " + predicate
 	if d == store.Postgres {
-		// Keep the primary-key and membership probes inside the loop over
-		// title matches even when the library has many members.
 		from = "matches m CROSS JOIN LATERAL (SELECT * FROM catalog_titles AS " + alias + " WHERE " + predicate + " OFFSET 0) AS " + alias
 	}
 	title := "lower(" + alias + ".title)"
@@ -126,68 +165,170 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 		title = fold + "(" + alias + ".title)"
 		original = fold + "(" + alias + ".original_title)"
 	}
-	q := "WITH matches(key) AS (" + matches + ") SELECT " + alias + ".key FROM " + from +
-		` ORDER BY CASE WHEN (` + title + `=? OR ` + original + `=?) THEN 0 ELSE 1 END,
-		 CASE WHEN ?>0 AND ` + alias + `.year=? THEN 0 ELSE 1 END,
-		 CASE
-		 WHEN (` + title + ` LIKE ? ESCAPE '\' OR ` + original + ` LIKE ? ESCAPE '\') THEN 1 ELSE 2 END, ` +
-		alias + ".popularity DESC," + alias + ".key LIMIT ?"
-	args = append(args, string(kind))
-	args = append(args, membershipArgs...)
-	args = append(args, gateArgs...)
+	order := "exact_order,year_order,prefix_order,popularity DESC,key"
+	q := "WITH " + ctes + `, ranked AS (
+		SELECT ` + alias + `.key, ` + alias + `.popularity,
+		 CASE WHEN (` + title + `=? OR ` + original + `=?) THEN 0 ELSE 1 END AS exact_order,
+		 CASE WHEN ?>0 AND ` + alias + `.year=? THEN 0 ELSE 1 END AS year_order,
+		 CASE WHEN (` + title + ` LIKE ? ESCAPE '\' OR ` + original + ` LIKE ? ESCAPE '\') THEN 1 ELSE 2 END AS prefix_order
+		 FROM ` + from + " ORDER BY " + order + " LIMIT ?) " +
+		"SELECT ranked.key, status.capped FROM (SELECT " + capped + " AS capped) status LEFT JOIN ranked ON TRUE ORDER BY " + order
 	needle := strings.ToLower(query)
 	prefix := escapeLike(needle) + "%"
-	args = append(args, needle, needle, year, year, prefix, prefix, limit)
-	rows, err := c.db.QueryContext(ctx, q, args...)
+	values := append(candidateArgs, needle, needle, year, year, prefix, prefix)
+	values = append(values, args...)
+	values = append(values, limit)
+	rows, err := c.db.QueryContext(ctx, q, values...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	var keys []core.RatingKey
+	var overflow bool
 	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
+		var key sql.NullInt64
+		if err := rows.Scan(&key, &overflow); err != nil {
+			return nil, false, err
 		}
-		keys = append(keys, key)
+		if key.Valid {
+			keys = append(keys, core.RatingKey(key.Int64))
+		}
 	}
-	return keys, rows.Err()
+	return keys, overflow, rows.Err()
 }
 
-// Drive literal matches from the existing trigram indexes. When there is no
-// usable trigram, seek the (type, lower(name), year) prefix indexes instead.
-func (c *Catalog) scopedSearchTitleMatches(kind core.MediaType, query string) (string, []any) {
+func scopedSearchJSONKeys(d store.Dialect) string {
+	if d == store.Postgres {
+		return "SELECT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))"
+	}
+	return "SELECT value AS key FROM json_each(?)"
+}
+
+// The caller already has a candidate row, so each alternative name lookup
+// seeks the leading key of catalog_alt_titles(key,title).
+func scopedNameMatch(d store.Dialect, alias, query string) (string, []any) {
+	if d == store.Postgres {
+		return postgresTitleMatchRow(alias, query, !store.IsASCII(query))
+	}
+	if !store.IsASCII(query) {
+		needle := strings.ToLower(query)
+		return "(instr(unicode_lower(" + alias + "title),?)>0 OR instr(unicode_lower(" + alias + "original_title),?)>0 OR EXISTS (" +
+			"SELECT 1 FROM catalog_alt_titles a WHERE a.key=" + alias + "key AND instr(unicode_lower(a.title),?)>0))", []any{needle, needle, needle}
+	}
+	like := "%" + escapeLike(query) + "%"
+	return "(" + alias + "title LIKE ? ESCAPE '\\' OR " + alias + "original_title LIKE ? ESCAPE '\\' OR EXISTS (" +
+		"SELECT 1 FROM catalog_alt_titles a WHERE a.key=" + alias + "key AND a.title LIKE ? ESCAPE '\\'))", []any{like, like, like}
+}
+
+type scopedMatchArm struct {
+	query string
+	args  []any
+	year  int
+}
+
+// Give each index stream a share of the budget before deduplication, title
+// lookups, or membership. Exact names and the ranked lexicon each get their
+// own window so a broad literal match cannot consume their budget.
+func (c *Catalog) scopedCatalogueCTEs(kind core.MediaType, query, yearless string, titleYear int, supplemental []core.RatingKey) (string, []any, string) {
+	d := store.DialectOf(c.db)
+	exact := c.scopedPrefixArms(kind, query, true, 0)
+	literal := c.scopedLiteralArms(kind, query)
+	if titleYear != 0 {
+		exact = append(exact, c.scopedPrefixArms(kind, yearless, true, titleYear)...)
+		for _, arm := range c.scopedLiteralArms(kind, yearless) {
+			arm.year = titleYear
+			literal = append(literal, arm)
+		}
+	}
+	// searchKeys yields ranked hits first, then bounded substring hits.
+	const supplementalLimit = 2 * searchMaxCandidates
+	supplementalCapped := len(supplemental) > supplementalLimit
+	supplemental = supplemental[:min(len(supplemental), supplementalLimit)]
+	left := scopedSearchProbeBudget - len(supplemental)
+	exactLimit := min(128, left/(len(exact)+len(literal)))
+	literalLimit := (left - exactLimit*len(exact)) / len(literal)
+	var ctes, matches, overflow []string
+	var args []any
+	for i, arm := range append(exact, literal...) {
+		// One row in each window is reserved to detect truncation.
+		budget := literalLimit
+		if i < len(exact) {
+			budget = exactLimit
+		}
+		name := fmt.Sprintf("name_matches_%d", i)
+		ctes = append(ctes, name+" AS MATERIALIZED ("+arm.query+" LIMIT ?)")
+		args = append(args, arm.args...)
+		args = append(args, budget)
+		overflow = append(overflow, fmt.Sprintf("EXISTS (SELECT 1 FROM %s LIMIT 1 OFFSET %d)", name, budget-1))
+		match := "SELECT n.key FROM " + name + " n"
+		if arm.year != 0 {
+			// Only the bounded stream reaches this year lookup.
+			match += " WHERE EXISTS (SELECT 1 FROM catalog_titles yr WHERE yr.key=n.key AND yr.year=" + fmt.Sprint(arm.year) + " LIMIT 1 OFFSET 0)"
+		}
+		matches = append(matches, match)
+	}
+	if len(supplemental) != 0 {
+		match := "SELECT s.key FROM (" + scopedSearchJSONKeys(d) + ") s"
+		args = append(args, ratingKeyJSON(supplemental))
+		if kind == core.TypeSeason || kind == core.TypeEpisode {
+			predicate, values := scopedNameMatch(d, "a.", query)
+			match += " WHERE EXISTS (SELECT 1 FROM catalog_titles a WHERE a.key=s.key AND " + predicate + " LIMIT 1 OFFSET 0)"
+			args = append(args, values...)
+		}
+		matches = append(matches, match)
+	}
+	if supplementalCapped {
+		overflow = append(overflow, "TRUE")
+	}
+	ctes = append(ctes, "matches AS MATERIALIZED ("+strings.Join(matches, " UNION ")+")")
+	return strings.Join(ctes, ", "), args, strings.Join(overflow, " OR ")
+}
+
+// Keep separate streams for the title, original title, and alternate names.
+// Taking rows in index order avoids a catalogue-wide popularity sort. The
+// ranked lexicon supplements these streams and the final sort uses the
+// original scoped order over the surviving members.
+func (c *Catalog) scopedLiteralArms(kind core.MediaType, query string) []scopedMatchArm {
 	d := store.DialectOf(c.db)
 	if d == store.SQLite {
 		if !store.IsASCII(query) && utf8.RuneCountInString(query) >= 3 {
-			// FTS5 LIKE folds ASCII only. One MATCH trigram also works with
-			// detail=column, and the indexed rows can check the whole term.
 			needle := strings.ToLower(query)
 			gram := "\"" + strings.ReplaceAll(string([]rune(needle)[:3]), "\"", "\"\"") + "\""
-			return `SELECT t.key FROM catalog_titles_fts f CROSS JOIN catalog_titles t NOT INDEXED
-				WHERE catalog_titles_fts MATCH ? AND t.key=f.rowid
-				AND (instr(unicode_lower(t.title),?)>0 OR instr(unicode_lower(t.original_title),?)>0)
-				UNION SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
-				WHERE catalog_alt_titles_fts MATCH ? AND a.rowid=f.rowid AND instr(unicode_lower(a.title),?)>0`,
-				[]any{gram, needle, needle, gram, needle}
+			return []scopedMatchArm{
+				{query: `SELECT t.key FROM catalog_titles_fts f CROSS JOIN catalog_titles t NOT INDEXED
+					WHERE catalog_titles_fts MATCH ? AND t.key=f.rowid
+					AND (instr(unicode_lower(t.title),?)>0 OR instr(unicode_lower(t.original_title),?)>0)`,
+					args: []any{gram, needle, needle}},
+				{query: `SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
+					WHERE catalog_alt_titles_fts MATCH ? AND a.rowid=f.rowid AND instr(unicode_lower(a.title),?)>0`,
+					args: []any{gram, needle}},
+			}
 		}
 		if sqliteTrigramMatch(query) {
 			like := "%" + query + "%"
-			return `SELECT rowid AS key FROM catalog_titles_fts WHERE title LIKE ?
-			UNION SELECT rowid FROM catalog_titles_fts WHERE original_title LIKE ?
-			UNION SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
-				WHERE f.title LIKE ? AND a.rowid=f.rowid`, []any{like, like, like}
+			return []scopedMatchArm{
+				{query: "SELECT rowid AS key FROM catalog_titles_fts WHERE title LIKE ?", args: []any{like}},
+				{query: "SELECT rowid AS key FROM catalog_titles_fts WHERE original_title LIKE ?", args: []any{like}},
+				{query: `SELECT a.key FROM catalog_alt_titles_fts f CROSS JOIN catalog_alt_titles a
+					WHERE f.title LIKE ? AND a.rowid=f.rowid`, args: []any{like}},
+			}
 		}
 	}
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	if d == store.Postgres && (folded && postgresTitleHasTrigrams(query, true) || hasSearchTrigram(query)) {
 		primary, alternate, primaryArgs, alternateArgs := postgresTitlePredicates("", query, folded)
-		return `SELECT key FROM catalog_titles WHERE ` + primary + `
-			UNION SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate, append(primaryArgs, alternateArgs...)
+		return []scopedMatchArm{
+			{query: "SELECT key FROM catalog_titles WHERE " + primary, args: primaryArgs},
+			{query: "SELECT a.key FROM catalog_alt_titles a WHERE " + alternate, args: alternateArgs},
+		}
 	}
+	return c.scopedPrefixArms(kind, query, false, 0)
+}
+
+func (c *Catalog) scopedPrefixArms(kind core.MediaType, query string, exact bool, year int) []scopedMatchArm {
 	needle := strings.ToLower(query)
 	needles := []string{needle}
-	if d == store.SQLite && !store.IsASCII(query) {
+	if store.DialectOf(c.db) == store.SQLite && !store.IsASCII(query) && utf8.RuneCountInString(query) < 3 {
 		// SQLite LOWER only changes ASCII. Seek each short Unicode case
 		// variant with the same index, including on a cold catalogue.
 		needles = []string{""}
@@ -204,23 +345,32 @@ func (c *Catalog) scopedSearchTitleMatches(kind core.MediaType, query string) (s
 			needles = next
 		}
 	}
-	var parts []string
-	var args []any
+	var arms []scopedMatchArm
 	for _, needle := range needles {
-		upper := searchPrefixUpperBound(needle)
-		for _, col := range []string{"title", "original_title"} {
+		for i, col := range []string{"title", "original_title"} {
+			index := []string{"catalog_titles_type_lower_title", "catalog_titles_type_lower_original"}[i]
 			expr := "lower(" + col + ")"
-			part := "SELECT key FROM catalog_titles WHERE type=? AND " + expr + ">=?"
-			args = append(args, string(kind), needle)
-			if upper != "" {
-				part += " AND " + expr + "<?"
-				args = append(args, upper)
+			part := "SELECT key FROM catalog_titles" + c.indexedBy(index) + " WHERE type=? AND " + expr
+			args := []any{string(kind), needle}
+			if exact {
+				part += "=?"
+				if year != 0 {
+					part += " AND year=?"
+					args = append(args, year)
+				}
+			} else {
+				part += ">=?"
+				if upper := searchPrefixUpperBound(needle); upper != "" {
+					part += " AND " + expr + "<?"
+					args = append(args, upper)
+				}
+				part += ` AND ` + expr + ` LIKE ? ESCAPE '\'`
+				args = append(args, escapeLike(needle)+"%")
 			}
-			parts = append(parts, part+` AND `+expr+` LIKE ? ESCAPE '\'`)
-			args = append(args, escapeLike(needle)+"%")
+			arms = append(arms, scopedMatchArm{query: part, args: args})
 		}
 	}
-	return strings.Join(parts, " UNION "), args
+	return arms
 }
 
 func searchPrefixUpperBound(needle string) string {

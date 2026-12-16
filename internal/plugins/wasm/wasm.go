@@ -175,7 +175,7 @@ var DefaultCosts = map[string]int64{
 	"log": 1, "runtime.limits": 1, "kv.get": 5, "kv.put": 10, "kv.delete": 5, "kv.list": 10, "kv.usage": 5, "badges.set": 20, "badges.clear": 10, "badges.usage": 5,
 	"crypto.random": 10, "crypto.sha256": 10, "crypto.hmac256": 10, "crypto.verifyHmac256": 10,
 	"crypto.aesCTR": 10, "crypto.x25519Public": 20, "crypto.x25519Shared": 20, "crypto.ed25519Verify": 20,
-	"crypto.rsa256Verify": 100, "crypto.rsa256Sign": 100, "crypto.ed25519Public": 20, "crypto.ed25519Sign": 20, "crypto.bcryptPBKDF": 2000,
+	"crypto.rsa256Verify": 100, "crypto.rsa256Sign": 500, "crypto.ed25519Public": 20, "crypto.ed25519Sign": 20, "crypto.bcryptPBKDF": 2000,
 	"byteSource.state": 5, "tcp.dial": 100, "tcp.startTLS": 100, "tcp.read": 5, "tcp.write": 5, "tcp.deadlines": 5, "tcp.close": 5,
 	"secret.get": 5, "secret.set": 10, "secret.delete": 5, "http.fetch": 100, "http.fetchMany": 100, "http.fetchToCache": 100, "http.hash": 100, "cache.read": 20, "cache.stat": 20, "cache.usage": 5, "cache.rasterize": 50, "archive.list": 50, "archive.open": 50, "archive.read": 50, "archive.extract": 50, "addon.get": 100, "catalog.search": 50, "catalog.get": 20,
 	"viewers.history": 50, "viewers.setWatchState": 50, "collections.upsert": 50,

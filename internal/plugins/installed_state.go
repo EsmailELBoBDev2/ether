@@ -277,6 +277,7 @@ func (m *Manager) SubscribeInvalidations() func() {
 			m.store.invalidateSettings()
 			m.store.invalidateHostAccess()
 			m.forgetAllSeasons()
+			m.closeHostedPlaybackTCPScopes()
 		}
 	})
 	unsubscribeResync := m.deps.Bus.Subscribe(clusterbus.TopicResync, func([]byte) { refresh(nil) })

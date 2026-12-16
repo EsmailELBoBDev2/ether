@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
@@ -24,7 +25,7 @@ var errCryptoInput = errors.New("invalid cryptographic input")
 
 // callCrypto provides bounded, stateless operations to hosted guests. Key
 // material stays in the caller and the return value, with no host persistence.
-func callCrypto(name string, args []json.RawMessage) (any, error) {
+func callCrypto(ctx context.Context, name string, args []json.RawMessage) (any, error) {
 	arg := func(index int) []byte {
 		value, ok := tcpArg[string](args, index)
 		if !ok || len(value) > base64.StdEncoding.EncodedLen(256<<10) {
@@ -105,34 +106,53 @@ func callCrypto(name string, args []json.RawMessage) (any, error) {
 		return encode(ed25519.Sign(key, data)), nil
 	case "crypto.rsa256Verify", "crypto.rsa256Sign":
 		modulus, exponent := arg(0), arg(1)
-		if len(modulus) < 256 || len(modulus) > 1025 || len(exponent) == 0 || len(exponent) > 4 {
+		if len(modulus) == 0 || len(modulus) > 1025 || len(exponent) == 0 || len(exponent) > 4 {
+			break
+		}
+		n := new(big.Int).SetBytes(modulus)
+		bits := n.BitLen()
+		if bits < 2048 || bits > 8192 {
 			break
 		}
 		e := new(big.Int).SetBytes(exponent)
-		if !e.IsInt64() || e.Int64() < 3 || e.Int64() > 1<<31-1 {
+		if !e.IsInt64() || e.Int64() < 3 || e.Int64() > 1<<31-1 || e.Bit(0) == 0 {
 			break
 		}
-		key := rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: int(e.Int64())}
+		key := rsa.PublicKey{N: n, E: int(e.Int64())}
 		if name == "crypto.rsa256Verify" {
 			data, signature := arg(2), arg(3)
-			if data == nil || len(signature) > key.Size() {
+			if data == nil || len(signature) == 0 || len(signature) > key.Size() {
 				break
 			}
 			digest := sha256.Sum256(data)
 			padded := make([]byte, key.Size())
 			copy(padded[len(padded)-len(signature):], signature)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return rsa.VerifyPKCS1v15(&key, crypto.SHA256, digest[:], padded) == nil, nil
 		}
 		d, p, q, data := arg(2), arg(3), arg(4), arg(5)
 		if len(d) == 0 || len(d) > 1025 || len(p) == 0 || len(p) > 1025 || len(q) == 0 || len(q) > 1025 || data == nil {
 			break
 		}
-		private := &rsa.PrivateKey{PublicKey: key, D: new(big.Int).SetBytes(d),
-			Primes: []*big.Int{new(big.Int).SetBytes(p), new(big.Int).SetBytes(q)}}
+		dInt, pInt, qInt := new(big.Int).SetBytes(d), new(big.Int).SetBytes(p), new(big.Int).SetBytes(q)
+		if dInt.Sign() == 0 || dInt.Cmp(n) >= 0 || pInt.BitLen() < 2 || qInt.BitLen() < 2 ||
+			pInt.BitLen()+qInt.BitLen() > bits+1 ||
+			new(big.Int).Mul(pInt, qInt).Cmp(n) != 0 {
+			break
+		}
+		private := &rsa.PrivateKey{PublicKey: key, D: dInt, Primes: []*big.Int{pInt, qInt}}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := private.Validate(); err != nil {
 			break
 		}
 		digest := sha256.Sum256(data)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		signature, err := rsa.SignPKCS1v15(rand.Reader, private, crypto.SHA256, digest[:])
 		if err != nil {
 			break
@@ -154,14 +174,18 @@ func callCrypto(name string, args []json.RawMessage) (any, error) {
 			len(pass) < 1 || len(pass) > 1024 || len(salt) < 16 || len(salt) > 64 {
 			break
 		}
-		return encode(bcryptPBKDF(pass, salt, rounds, length)), nil
+		derived, err := bcryptPBKDF(ctx, pass, salt, rounds, length)
+		if err != nil {
+			return nil, err
+		}
+		return encode(derived), nil
 	}
 	return nil, errCryptoInput
 }
 
 // bcryptPBKDF implements the OpenBSD password-based key derivation function
 // using the audited Blowfish primitives, with parameters bounded by callCrypto.
-func bcryptPBKDF(password, salt []byte, rounds, length int) []byte {
+func bcryptPBKDF(ctx context.Context, password, salt []byte, rounds, length int) ([]byte, error) {
 	const blockSize = 32
 	blocks := (length + blockSize - 1) / blockSize
 	key := make([]byte, blocks*blockSize)
@@ -169,11 +193,17 @@ func bcryptPBKDF(password, salt []byte, rounds, length int) []byte {
 	input := make([]byte, len(salt)+4)
 	copy(input, salt)
 	for block := 0; block < blocks; block++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		binary.BigEndian.PutUint32(input[len(salt):], uint32(block+1))
 		saltHash := sha512.Sum512(input)
 		value := bcryptPBKDFBlock(passHash, saltHash)
 		combined := value
 		for round := 1; round < rounds; round++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			value = bcryptPBKDFBlock(passHash, sha512.Sum512(value[:]))
 			for i, b := range value {
 				combined[i] ^= b
@@ -183,7 +213,10 @@ func bcryptPBKDF(password, salt []byte, rounds, length int) []byte {
 			key[i*blocks+block] = b
 		}
 	}
-	return key[:length]
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return key[:length], nil
 }
 
 func bcryptPBKDFBlock(pass, salt [64]byte) [32]byte {

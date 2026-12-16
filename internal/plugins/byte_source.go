@@ -33,7 +33,6 @@ type byteSourceSession struct {
 	runtime  *hostedRuntime
 	scope    *tcpScope
 	timer    *time.Timer
-	lastRead time.Time
 	closed   bool
 }
 
@@ -150,15 +149,18 @@ func (m *Manager) OpenByteSource(ctx context.Context, pluginID, ref string, size
 			return nil, ErrPermissionDenied
 		}
 		defer func() {
-			timer := time.AfterFunc(byteSourceIdle, func() {
+			if s.scope == nil || s.closed {
+				return
+			}
+			var timer *time.Timer
+			timer = time.AfterFunc(byteSourceIdle, func() {
 				s.mu.Lock()
 				defer s.mu.Unlock()
-				if s.timer != nil && time.Since(s.lastRead) >= byteSourceIdle {
+				if s.timer == timer {
 					s.dropScope()
 					s.timer = nil
 				}
 			})
-			s.lastRead = time.Now()
 			s.timer = timer
 		}()
 		payload, _ := json.Marshal(struct {

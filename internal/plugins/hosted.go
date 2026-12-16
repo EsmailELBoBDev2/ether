@@ -313,6 +313,26 @@ func (m *Manager) closeHostedTCPScopes(id string) {
 	}
 }
 
+func (m *Manager) closeHostedPlaybackTCPScopes() {
+	m.mu.Lock()
+	var runtimes []*hostedRuntime
+	for _, rt := range m.runtimes {
+		if r, ok := rt.(*hostedRuntime); ok && r != nil && r.lifetime != nil {
+			runtimes = append(runtimes, r)
+		}
+	}
+	m.mu.Unlock()
+	for _, r := range runtimes {
+		r.tcpMu.Lock()
+		for scope := range r.scopes {
+			if scope.playback != nil {
+				scope.closeAll()
+			}
+		}
+		r.tcpMu.Unlock()
+	}
+}
+
 func (r *hostedRuntime) HasRankKey() bool          { return r.p.HasRankKey() }
 func (r *hostedRuntime) HasCondMatch() bool        { return r.p.HasCondMatch() }
 func (r *hostedRuntime) PoolStats() wasm.PoolStats { return r.p.PoolStats() }
@@ -509,7 +529,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		return result(pairing(ctx, name, args[0]))
 	}
 	if strings.HasPrefix(name, "crypto.") {
-		return result(callCrypto(name, args))
+		return result(callCrypto(ctx, name, args))
 	}
 	if name == "byteSource.state" {
 		scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)

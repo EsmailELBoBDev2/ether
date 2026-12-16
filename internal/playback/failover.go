@@ -2152,6 +2152,12 @@ func confirmPlaybackOpening(ctx context.Context, src core.MediaSource) error {
 }
 
 func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Resolution, src core.MediaSource, finish func(error), fallback func(int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	if probeOnly, _ := ctx.Value(startupProbeOnlyKey{}).(bool); probeOnly {
+		attempt, progress, cancel := startupAttemptContext(ctx)
+		defer cancel()
+		g, err := m.probeGenerationFile(attempt, s, res, src, finish, fallback, 0, cached...)
+		return m.finishStartupAttempt(attempt, progress, s, res, g, err)
+	}
 	return m.probeGenerationFile(ctx, s, res, src, finish, fallback, 0, cached...)
 }
 

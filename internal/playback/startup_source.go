@@ -33,6 +33,7 @@ var (
 )
 
 type startupAttemptKey struct{}
+type startupProbeOnlyKey struct{}
 
 type startupAttempt struct {
 	mu       sync.Mutex
@@ -126,9 +127,19 @@ func (m *Manager) openInitialGeneration(ctx context.Context, s *session, res *co
 	if !boundedStartup(ctx, s.caps) {
 		return m.openGenerationRetryDatabase(ctx, s, res, fallback, cached)
 	}
+	if s.caps.Protocol == "webdav" {
+		// WebDAV polls a shared preparation. Its flight deadline bounds
+		// opening, and the candidate watchdog starts at the media probe.
+		ctx = context.WithValue(ctx, startupProbeOnlyKey{}, true)
+		return m.openGenerationRetryDatabase(ctx, s, res, fallback, cached)
+	}
 	attempt, progress, cancel := startupAttemptContext(ctx)
 	defer cancel()
 	g, err := m.openGenerationRetryDatabase(attempt, s, res, fallback, cached)
+	return m.finishStartupAttempt(attempt, progress, s, res, g, err)
+}
+
+func (m *Manager) finishStartupAttempt(attempt context.Context, progress *startupAttempt, s *session, res *core.Resolution, g *generation, err error) (*generation, error) {
 	timedOut, expired := progress.timeout(attempt)
 	if !expired {
 		return g, err

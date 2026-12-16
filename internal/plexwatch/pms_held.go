@@ -262,10 +262,14 @@ func (s *Servers) runHeldPassWithCap(ctx context.Context, serverID int64, limit 
 	// A successful library request restores the kept inventory even if
 	// matching takes several more passes.
 	now := s.now().Unix()
-	if _, err := s.db.ExecContext(ctx, `UPDATE plexwatch_pms
+	contact, err := s.db.ExecContext(ctx, `UPDATE plexwatch_pms
 		SET unreachable_since=0, checked_at=?, problem=''
-		WHERE id=? AND token=? AND base_url=? AND unreachable_since<>0`, now, serverID, srv.token, srv.baseURL); err != nil {
+		WHERE id=? AND token=? AND base_url=? AND unreachable_since<>0`, now, serverID, srv.token, srv.baseURL)
+	if err != nil {
 		return false, err
+	}
+	if n, err := contact.RowsAffected(); err == nil && n != 0 {
+		s.RefreshHeldReachability(ctx)
 	}
 	held := make(map[core.RatingKey]pmsHeldRow)
 	matchedShows := make(map[core.RatingKey]struct{})

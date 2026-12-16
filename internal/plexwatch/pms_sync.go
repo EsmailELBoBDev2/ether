@@ -359,7 +359,7 @@ func (s *Servers) finishPair(ctx context.Context, p *pmsPair, err error) error {
 			return e
 		}
 	}
-	if (err == nil && (p.pulled || p.pushed)) || serverProblem != "" {
+	if (err == nil && p.client != nil && p.client.contacted) || serverProblem != "" {
 		if e := s.recordPMSContact(ctx, p.serverID, serverProblem, now.Unix()); e != nil {
 			return e
 		}

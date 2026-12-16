@@ -250,6 +250,7 @@ func browserRelease(rel core.Release) core.Release {
 
 // browserPin is p with its release made safe for the browser.
 func browserPin(p Pin) Pin {
+	p.Origin = p.Release.Origin
 	p.Release = browserRelease(p.Release)
 	return p
 }
@@ -257,6 +258,7 @@ func browserPin(p Pin) Pin {
 // redactSearchResults sanitizes the response rows owned by the handler.
 func redactSearchResults(releases []ConsoleRelease, pin *Pin) {
 	for i := range releases {
+		releases[i].Origin = releases[i].Release.Origin
 		releases[i].Release = browserRelease(releases[i].Release)
 	}
 	if pin != nil {
@@ -829,6 +831,21 @@ func (h *consoleAPI) unblock(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type consoleHistoryRecord struct {
+	HistoryRecord
+	Origin *core.ReleaseOrigin `json:"origin,omitempty"`
+	Trace  *traceWithOrigins   `json:"trace,omitempty"`
+}
+
+func browserHistory(h HistoryRecord) consoleHistoryRecord {
+	out := consoleHistoryRecord{HistoryRecord: h, Origin: h.origin}
+	if h.Trace != nil {
+		trace := projectTraceOrigins(h.Trace)
+		out.Trace = &trace
+	}
+	return out
+}
+
 func (h *consoleAPI) history(w http.ResponseWriter, r *http.Request) {
 	var f HistoryFilter
 	if raw := r.URL.Query().Get("key"); raw != "" {
@@ -844,7 +861,11 @@ func (h *consoleAPI) history(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	consoleJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+	out := make([]consoleHistoryRecord, len(items))
+	for i, item := range items {
+		out[i] = browserHistory(item)
+	}
+	consoleJSON(w, http.StatusOK, map[string]any{"items": out, "total": total})
 }
 
 func (h *consoleAPI) historyEntry(w http.ResponseWriter, r *http.Request) {
@@ -858,5 +879,5 @@ func (h *consoleAPI) historyEntry(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	consoleJSON(w, http.StatusOK, e)
+	consoleJSON(w, http.StatusOK, browserHistory(e))
 }

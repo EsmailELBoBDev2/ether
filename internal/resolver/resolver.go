@@ -168,6 +168,7 @@ type Options struct {
 
 // CandidateTrace explains one candidate's fate in a resolution.
 type CandidateTrace struct {
+	origin        *core.ReleaseOrigin
 	Outcome       core.AttemptOutcome   `json:"outcome,omitzero"`
 	IndexerID     string                `json:"indexerId,omitempty"`
 	PackID        string                `json:"packId,omitempty"`
@@ -4050,7 +4051,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		in := &inputs[ri]
 		rel, candidateReq, seasonEvidence := in.rel, in.request, in.seasonEvidence
 		identityEv := in.identityEv
-		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
+		ct := CandidateTrace{origin: rel.Origin, IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
 		if rel.Target != nil {
 			ct.PackID = rel.Target.PackID
 		} else if rel.Info.FullSeason && (rel.Protocol == core.ProtocolTorrent || rel.Protocol == core.ProtocolUsenet) &&

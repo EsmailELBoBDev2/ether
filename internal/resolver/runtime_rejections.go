@@ -208,6 +208,7 @@ func (s *Service) RejectRuntimeRelease(ctx context.Context, t *core.Title, rel c
 		return err
 	}
 	candidate := CandidateTrace{
+		origin:    rel.Origin,
 		ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID,
 		Size: rel.Size, Attempted: true, Rejected: true, Reason: rel.RuntimeRejection,
 	}

@@ -664,6 +664,9 @@ func foldDuplicate(winner *core.Release, r core.Release) {
 }
 
 func mergeDedupeKey(r core.Release) string {
+	if r.Origin != nil {
+		return "\x00origin:" + r.ID
+	}
 	key := strings.ToLower(strings.TrimSpace(r.Name)) + "|" + fmt.Sprint(r.Size)
 	if r.Size == 0 {
 		key = strings.ToLower(strings.TrimSpace(r.Name))

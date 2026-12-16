@@ -303,6 +303,7 @@ type SearchOptions struct {
 
 // ConsoleRelease is one search result as Resolve would judge it.
 type ConsoleRelease struct {
+	Origin             *core.ReleaseOrigin   `json:"origin,omitempty"`
 	Preferences        *releasepolicy.Result `json:"preferences,omitempty"`
 	Release            core.Release          `json:"release"`
 	Score              float64               `json:"score"`
@@ -575,14 +576,15 @@ const (
 // ConsoleSeasonPack is a season pack whose targeted episode files can be pinned
 // across a season in one action.
 type ConsoleSeasonPack struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	Indexer         string            `json:"indexer"`
-	Size            int64             `json:"size"`
-	Info            core.ReleaseInfo  `json:"info"`
-	Score           float64           `json:"score"`
-	FormatScore     int               `json:"formatScore"`
-	EpisodeReleases map[string]string `json:"episodeReleases"`
+	Origin          *core.ReleaseOrigin `json:"origin,omitempty"`
+	ID              string              `json:"id"`
+	Name            string              `json:"name"`
+	Indexer         string              `json:"indexer"`
+	Size            int64               `json:"size"`
+	Info            core.ReleaseInfo    `json:"info"`
+	Score           float64             `json:"score"`
+	FormatScore     int                 `json:"formatScore"`
+	EpisodeReleases map[string]string   `json:"episodeReleases"`
 }
 
 // ConsoleSeasonEpisode is one episode's accepted candidates for bulk pinning.
@@ -904,6 +906,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 						ID:              pk,
 						Name:            rel.Name,
 						Indexer:         rel.Indexer,
+						Origin:          rel.Origin,
 						Size:            rel.Size,
 						Info:            rel.Info,
 						Score:           cr.Score,

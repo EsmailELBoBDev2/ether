@@ -34,6 +34,8 @@ func TestKeepSearchSharing(t *testing.T) {
 			keep := core.WithKeptBackground(ctx)
 			positive := []core.Release{{ID: "result", Name: "Example"}}
 			c.cachePut(keep, "answer", positive)
+			c.cachePut(core.WithExplicitPlay(ctx), "play", positive)
+			c.cachePut(core.WithExplicitPlay(ctx), "play-empty", nil)
 			c.cachePut(keep, "empty", nil)
 			gap, _ := core.WithSearchCoverage(keep)
 			core.NoteSearchIncomplete(gap)
@@ -42,6 +44,12 @@ func TestKeepSearchSharing(t *testing.T) {
 			cancel()
 			c.cachePut(cancelled, "cancelled", positive)
 			c.cacheWriter.close()
+			if _, ok := c.cacheGet(keep, "play-empty"); ok {
+				t.Error("Keep accepted an empty playback answer")
+			}
+			if rows, ok := c.cacheGet(keep, "play"); !ok || len(rows) != 1 || rows[0].Name != "Example" {
+				t.Error("Keep missed playback answer", rows, ok)
+			}
 			for _, key := range []string{"empty", "partial", "cancelled"} {
 				if _, ok := c.cacheGet(core.WithExplicitPlay(ctx), key); ok {
 					t.Errorf("%s shared with Play", key)
@@ -129,7 +137,7 @@ func TestKeepSearchSharing(t *testing.T) {
 							t.Fatal("no search")
 						}
 						run(second)
-						wantReuse := order != "Keep-Play"
+						wantReuse := order == "Play-Play"
 						if (before == calls.Load()) != wantReuse {
 							t.Errorf("reuse = %t, want %t", before == calls.Load(), wantReuse)
 						}

@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -322,7 +321,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			catalogUnsupported(w, "Deep catalog windows require a letter boundary or a continuation.")
 			return
 		}
-		page, err = i.host.Experience.LibraryItems(core.WithClientCatalogueCount(r.Context()), v, device(r), view, query)
+		page, err = i.host.Experience.LibraryItems(frontend.WithClientCatalogueCount(r.Context()), v, device(r), view, query)
 		if err != nil {
 			catalogReadError(w, err)
 			return

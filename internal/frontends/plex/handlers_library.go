@@ -16,7 +16,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -1457,7 +1456,7 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	if !needsPostPolicy {
 		q := br.q
 		q.Offset, q.Limit = offset, size
-		if core.ClientCatalogueCount(ctx) {
+		if frontend.ClientCatalogueCount(ctx) {
 			q.NoTotal, q.CheapTotal = true, true
 			q.Limit++ // Keep advertising another page while a lookahead row exists.
 		} else if size == 0 {
@@ -1474,7 +1473,7 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			items = items[:min(len(items), size)]
 		}
 		total := page.Total
-		if core.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
+		if frontend.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
 			// The catalogue can clamp a large requested window, including
 			// its lookahead. Check the following row before ending the list.
 			next := q
@@ -1497,7 +1496,7 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	for scanned < maxScan {
 		q := br.q
 		q.Offset, q.Limit = scanned, chunk
-		if core.ClientCatalogueCount(ctx) {
+		if frontend.ClientCatalogueCount(ctx) {
 			q.NoTotal, q.CheapTotal = true, true
 		}
 		page, err := s.catalog().Browse(ctx, q)
@@ -1800,7 +1799,7 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 		ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
 	}
 	if sub == "all" || sub == "unwatched" {
-		ctx = core.WithClientCatalogueCount(ctx)
+		ctx = frontend.WithClientCatalogueCount(ctx)
 	}
 	items, total, offset, err := s.browse(ctx, pr, br)
 	if err != nil {

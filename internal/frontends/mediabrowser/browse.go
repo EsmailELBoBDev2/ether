@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -1645,9 +1644,9 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
-	ctx := core.WithBoundedItemTotals(r.Context())
+	ctx := frontend.WithBoundedItemTotals(r.Context())
 	if v.IsOwner && isInfuseRequest(r) {
-		ctx = core.WithFirstPageItemTotal(ctx)
+		ctx = frontend.WithFirstPageItemTotal(ctx)
 	}
 	r = r.WithContext(ctx)
 	perftrace.CataloguePhase(r.Context(), "listing")

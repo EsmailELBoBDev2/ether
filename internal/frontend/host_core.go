@@ -442,3 +442,25 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 func ReportHomeWorkPending(ctx context.Context) {
 	core.ReportHomeWorkPending(ctx)
 }
+
+// WithBoundedItemTotals caps the catalogue count of a client item listing.
+func WithBoundedItemTotals(ctx context.Context) context.Context {
+	return core.WithBoundedItemTotals(ctx)
+}
+
+// WithFirstPageItemTotal keeps the total of a listing's first page stable.
+func WithFirstPageItemTotal(ctx context.Context) context.Context {
+	return core.WithFirstPageItemTotal(ctx)
+}
+
+// WithClientCatalogueCount bounds the count fallback for a client that asks
+// for a cheap total the maintained tallies cannot answer.
+func WithClientCatalogueCount(ctx context.Context) context.Context {
+	return core.WithClientCatalogueCount(ctx)
+}
+
+// ClientCatalogueCount reports whether ctx carries WithClientCatalogueCount.
+func ClientCatalogueCount(ctx context.Context) bool { return core.ClientCatalogueCount(ctx) }
+
+// DescriptiveSearchBudget bounds a descriptive search job, agent fallback included.
+const DescriptiveSearchBudget = core.DescriptiveSearchBudget

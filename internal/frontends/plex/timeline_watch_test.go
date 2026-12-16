@@ -99,6 +99,41 @@ func TestPlexTimelinePlayLatches(t *testing.T) {
 	}
 }
 
+func TestPlexContinueWatchingKeepsNewerEpisodeAfterEarlyStop(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	now := fixedNow
+	watch := state.New(store.OpenTest(t), state.Options{Now: func() time.Time { return now }})
+	ctx := t.Context()
+	defer watch.Close(ctx)
+	f.srv.setState(watch)
+
+	first := state.WithOrigin(ctx, state.Origin{Surface: "vela", SessionID: "first"})
+	second := state.WithOrigin(ctx, state.Origin{Surface: "vela", SessionID: "second"})
+	if err := watch.Progress(first, ownerUser.ID, bbE1.Key, 5*time.Minute, time.Hour, "playing"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := watch.Progress(second, ownerUser.ID, bbE2.Key, 5*time.Minute, time.Hour, "playing"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := watch.Progress(first, ownerUser.ID, bbE1.Key, 0, time.Hour, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := watch.Get(ctx, ownerUser.ID, bbE1.Key)
+	if err != nil || saved.ViewOffset != 5*time.Minute {
+		t.Fatalf("first episode resume = %s, err = %v", saved.ViewOffset, err)
+	}
+	for _, path := range []string{"/hubs/home/continueWatching", "/library/onDeck"} {
+		mc := decodeJSON(t, f.get(t, path, jsonAccept...))
+		items, _ := mc["Metadata"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["ratingKey"] != bbE2.Key.String() {
+			t.Fatalf("%s membership: %v", path, mc)
+		}
+	}
+}
+
 func TestPlexTimelineResumesAtTheConfiguredFloor(t *testing.T) {
 	timeline.SetResumeAfter(20)
 	t.Cleanup(func() { timeline.SetResumeAfter(0) })

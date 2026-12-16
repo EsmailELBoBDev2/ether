@@ -8791,6 +8791,7 @@ func (m Manifest) LiveFeedByID(id string) (LiveFeedMeta, bool) {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `ratingMark` | `string` | may be omitted (see validation for conditions) | RatingMark opts into poster ratings. Push a single value/scale label per title. |
 | `key` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `description` | `string` | may be omitted (see validation for conditions) |  |
@@ -8801,6 +8802,8 @@ func (m Manifest) LiveFeedByID(id string) (LiveFeedMeta, bool) {
 ``````
 // PosterBadgeSetMeta declares one poster overlay badge set contributed by a plugin (#594).
 type PosterBadgeSetMeta struct {
+	// RatingMark opts into poster ratings. Push a single value/scale label per title.
+	RatingMark  string `json:"ratingMark,omitempty"`
 	Key         string `json:"key"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
@@ -12153,6 +12156,9 @@ func DescriptorsFor(man Manifest) []extend.Descriptor {
 	}
 	if man.HasCapability(CapPosterBadges) {
 		for _, pb := range c.PosterBadges {
+			if pb.RatingMark != "" {
+				continue
+			}
 			d := extend.Descriptor{
 				Kind:  extend.KindPosterBadge,
 				ID:    extend.PluginID(id, pb.Key),
@@ -12195,8 +12201,10 @@ func DescriptorsFor(man Manifest) []extend.Descriptor {
 			"collectionSource": pid,
 			"sections":         []string{"home", "movies", "shows"},
 		}
-		dCol := extend.Descriptor{Kind: extend.KindCollectionSource, ID: pid, Owner: id, Label: textOf(id, ls.Label), Group: man.Name}
-		dRow := extend.Descriptor{Kind: extend.KindRowSource, ID: pid, Owner: id, Label: textOf(id, ls.Label), Group: man.Name}
+		label := textOf(id, strings.TrimSpace(ls.Label))
+		label.Resolved = extend.ResolvePluginRowTitle(pid, ls.Label, nil)
+		dCol := extend.Descriptor{Kind: extend.KindCollectionSource, ID: pid, Owner: id, Label: label, Group: man.Name}
+		dRow := extend.Descriptor{Kind: extend.KindRowSource, ID: pid, Owner: id, Label: label, Group: man.Name}
 		if ls.Hint != "" {
 			h := textOf(id, ls.Hint)
 			dCol.Hint, dRow.Hint = h, h
@@ -15541,6 +15549,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	if err := acquire(ctx, u); err != nil {
 		return nil, err
 	}
+	tmdb.ObservePluginRequest(hr.URL)
 	resp, err := client.Do(hr)
 	if err != nil {
 		release()
@@ -17768,6 +17777,7 @@ func (r *dataZIPChecksum) Read(p []byte) (int, error) {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `ratingMark` | `string` | may be omitted (see validation for conditions) |  |
 | `pluginId` | `string` | emitted (validation may require a value) |  |
 | `pluginName` | `string` | emitted (validation may require a value) |  |
 | `key` | `string` | emitted (validation may require a value) |  |
@@ -17782,6 +17792,7 @@ func (r *dataZIPChecksum) Read(p []byte) (int, error) {
 // ActivePosterBadgeSet describes one enabled, non-shadow plugin's declared
 // poster badge set for overlay rendering and console settings (#594).
 type ActivePosterBadgeSet struct {
+	RatingMark  string `json:"ratingMark,omitempty"`
 	PluginID    string `json:"pluginId"`
 	PluginName  string `json:"pluginName"`
 	Key         string `json:"key"`
@@ -17789,6 +17800,12 @@ type ActivePosterBadgeSet struct {
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 }
+``````
+
+## Source: internal/plugins/host_badges.go#ratingMarkRe
+
+``````
+var ratingMarkRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .&+-]{0,11}$`)
 ``````
 
 ## Source: internal/plugins/host_badges.go#imdbBadgeRe
@@ -17933,6 +17950,7 @@ func (m *Manager) buildPosterBadgeSets(ctx context.Context, r Record) []ActivePo
 			}
 		}
 		out = append(out, ActivePosterBadgeSet{
+			RatingMark:  pb.RatingMark,
 			PluginID:    r.ID,
 			PluginName:  r.Name,
 			Key:         pb.Key,
@@ -31228,6 +31246,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 	}
 	seenBadgeSets := map[string]bool{}
 	for i, pb := range c.PosterBadges {
+		if pb.RatingMark != "" && !ratingMarkRe.MatchString(pb.RatingMark) {
+			add(fmt.Sprintf("ether.contributes.posterBadges[%d].ratingMark", i), "must be a short source mark")
+		}
 		base := fmt.Sprintf("ether.contributes.posterBadges[%d]", i)
 		if !posterBadgeKeyRe.MatchString(pb.Key) || seenBadgeSets[pb.Key] {
 			add(base+".key", "must be a unique key matching ^[a-z][a-z0-9_]{0,31}$")
@@ -43604,6 +43625,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.posterBadges[].description` | `string` | false | {"maxLength":120} |
 | `ether.contributes.posterBadges[].key` | `string` | true | {"pattern":"^[a-z][a-z0-9_]{0,31}$"} |
 | `ether.contributes.posterBadges[].label` | `string` | true | {"maxLength":40} |
+| `ether.contributes.posterBadges[].ratingMark` | `string` | false | {"pattern":"^[A-Za-z0-9][A-Za-z0-9 .\u0026+-]{0,11}$"} |
 | `ether.contributes.rankingSteps` | `array` | false | {} |
 | `ether.contributes.rankingSteps[].hint` | `string` | false | {"maxLength":120} |
 | `ether.contributes.rankingSteps[].key` | `string` | true | {} |
@@ -45690,6 +45712,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
             "posterBadges": {
               "items": {
                 "properties": {
+                  "ratingMark": {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9 .&+-]{0,11}$",
+                    "type": "string"
+                  },
                   "description": {
                     "maxLength": 120,
                     "type": "string"
@@ -73339,6 +73365,7 @@ const (
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `ratingMark` | `string` | may be omitted (see validation for conditions) | RatingMark opts into poster ratings. Push a single value/scale label per title. |
 | `key` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `description` | `string` | may be omitted (see validation for conditions) |  |
@@ -73349,6 +73376,8 @@ const (
 ``````
 // PosterBadgeSetMeta declares one poster overlay badge set contributed by a plugin (#594).
 type PosterBadgeSetMeta struct {
+	// RatingMark opts into poster ratings. Push a single value/scale label per title.
+	RatingMark  string `json:"ratingMark,omitempty"`
 	Key         string `json:"key"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
@@ -77729,6 +77758,8 @@ _IMDB_BADGE_RE = re.compile(r"^tt[0-9]{1,12}$")
 
 
 class PosterBadgeSetMeta(TypedDict, total=False):
+    # Opt into poster ratings. Push a single value/scale label per title.
+    ratingMark: str
     key: str
     label: str
     description: str
@@ -88942,6 +88973,8 @@ export interface RuleConditionMeta {
 }
 
 export interface PosterBadgeSetMeta {
+  /** Opt into poster ratings. Push a single value/scale label per title. */
+  ratingMark?: string;
   key: string;
   label: string;
   description?: string;

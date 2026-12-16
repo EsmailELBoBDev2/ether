@@ -94,7 +94,7 @@ ARG TARGETARCH
 RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates tzdata fontconfig fonts-dejavu-core \
+      tini ca-certificates tzdata fontconfig fonts-dejavu-core \
       libx11-6 libxext6 libxi6 libxrender1 libxtst6 \
       libva2 libva-drm2 vainfo mesa-va-drivers \
       ocl-icd-libopencl1 \

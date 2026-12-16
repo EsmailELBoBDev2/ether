@@ -412,7 +412,7 @@ describe("Cache management", () => {
     expect(screen.getAllByText("Cached").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Queued").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Failed").length).toBeGreaterThan(0);
-    expect(screen.getByText(/Titles chosen for the local shelf/)).toBeInTheDocument();
+    expect(screen.getByText(/^Selected .+ · 3 viewers considered$/)).toBeInTheDocument();
     expect(calls(fake, "GET", "/cache/").length).toBeGreaterThan(0);
   });
   it("refreshes explorer releases and totals without losing the filter", async () => {

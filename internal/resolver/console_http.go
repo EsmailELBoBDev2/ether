@@ -105,6 +105,7 @@ func (s *Service) ConsoleHandler(deps ConsoleDeps) http.Handler {
 	}
 	mux.HandleFunc("DELETE /blocklist/{id}", h.unblock)
 	mux.HandleFunc("PUT /title-blocks/{key}", h.titleBlock)
+	mux.HandleFunc("DELETE /runtime-rejections/{key}/{id}", h.allowRuntimeRelease)
 	mux.HandleFunc("GET /history", h.history)
 	mux.HandleFunc("GET /history/{id}", h.historyEntry)
 	mux.HandleFunc("GET /trash/{app}/profiles", h.trashProfiles)

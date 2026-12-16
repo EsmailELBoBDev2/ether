@@ -58,6 +58,8 @@ type Session struct {
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
+	adaptiveOpeningWarm     bool
+	adaptiveOpeningWarmSeq  int
 	velaRungSwitch          bool
 	adjacentWarm            *adjacentRungWarm
 	lastAdjacentWarm        time.Time
@@ -66,6 +68,7 @@ type Session struct {
 	playbackReportedAt      time.Time
 	playbackBuffering       bool
 	failedRungRoutes        map[int]map[hardwareRoute]bool
+	vaapiRungRetry          map[int]map[hardwareRoute]time.Time
 	failedRungs             map[int]bool
 	ladderSpeeds            map[int]ladderSpeedSample
 	coldSourceOpening       bool
@@ -293,11 +296,12 @@ type sessionEncoding struct {
 	// alias). emptyAt is the startSeg of the last run that published
 	// nothing. emptyRuns counts those in a row so a seek that lands on
 	// the previous keyframe cannot restart at the same n (lab: 143× at 695).
-	lastReal  int
-	emptyAt   int
-	emptyRuns int
-	failures  int // consecutive runs that failed without output
-	failErr   error
+	lastReal   int
+	emptyAt    int
+	emptyRuns  int
+	emptyTrack int // rendition whose encoder history these counters describe
+	failures   int // consecutive runs that failed without output
+	failErr    error
 	// deniedFilters are names ffmpeg reported missing. The next graph is
 	// built without them. Unknown filters are never assumed present.
 	deniedFilters       map[string]bool
@@ -397,7 +401,9 @@ type sessionAdaptation struct {
 	rungs             []rung
 	initFiles         []string // per HLS track: init path relative to dir
 	wantTrack         int      // track the encoder should be producing (rung/rep)
-	videoRequested    bool     // a client has requested video media, not just initialization
+	lastStartedTrack  int
+	lastRungSwitch    time.Time
+	videoRequested    bool // a client has requested video media, not just initialization
 	deliveredTrack    int
 	deliveredSeg      int
 	playbackDelivered bool // at least one complete media segment reached the client

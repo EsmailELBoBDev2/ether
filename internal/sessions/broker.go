@@ -1052,6 +1052,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 	}
+	if req.Intent.ExactVersion && !core.IsAutoVersionSelector(req.Version) {
+		clearSDRViewport(&req.Intent.Options)
+	}
 	if req.ListedRelease != "" {
 		if versionHandle == "" || req.Protocol != "silo" || core.IsAutoVersionSelector(req.ListedRelease) || core.IsExplicitVersionSlotSelector(req.ListedRelease) {
 			return frontend.PlayPlan{}, core.ErrNotFound
@@ -1434,6 +1437,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			}
 		}
 	}
+	b.applyRememberedSDRViewport(&req.Intent.Options, ps, title, v.ID, existed)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	var pinErr error
 	if ps.Resolution != nil && offered.Release.ID != "" && offered.Release.ID != ps.Resolution.Release.ID {
@@ -2829,6 +2833,10 @@ func (b *Broker) forwardStop(ctx context.Context, a frontend.SessionAccess, id s
 }
 
 func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
+	return b.stopSessionLocked(ctx, s, true)
+}
+
+func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retireEncoder bool) error {
 	if err := b.retireAudio(ctx, s); err != nil {
 		return err
 	}
@@ -2907,7 +2915,7 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 	if stopSource && b.owners.supersededSharesSource(s) {
 		stopSource = false
 	}
-	if err := b.retireBackends(ctx, s, stopSource); err != nil && b.deps.OnEventError != nil {
+	if err := b.retireSessionBackends(ctx, s, stopSource, retireEncoder); err != nil && b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)
 	}
 	// Receipt retirement must follow encoder release. The queue may have

@@ -10,7 +10,10 @@ export function InspectorSection(p: {
   badge?: ReactNode;
 }) {
   return (
-    <details open={p.open} className="group/section block w-full min-w-0 border-b border-border py-3.5">
+    <details
+      open={p.open}
+      className="group/section block w-full min-w-0 border-b border-border py-3.5"
+    >
       <summary className="flex w-full cursor-pointer list-none items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted group-open/section:mb-3 [&::-webkit-details-marker]:hidden">
         <span className="flex min-w-0 flex-1 items-center gap-2">
           <span className="truncate">{p.title}</span>
@@ -57,7 +60,11 @@ export function ScrubNumber(p: {
         title={t("Drag to adjust")}
         onPointerDown={(e) => {
           if (p.disabled) return;
-          scrub.current = { x: e.clientX, value: Number.isFinite(p.value) ? p.value : 0, moved: false };
+          scrub.current = {
+            x: e.clientX,
+            value: Number.isFinite(p.value) ? p.value : 0,
+            moved: false,
+          };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {

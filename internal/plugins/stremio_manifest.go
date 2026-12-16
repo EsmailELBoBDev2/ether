@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/stremio"
 )
 
@@ -176,10 +177,9 @@ func (m Manifest) derivedEther() *EtherBlock {
 				fields = append(fields, field)
 			}
 			params, _ := json.Marshal(fields)
-			label := c.Name
-			if label == "" {
-				label = c.ID
-			}
+			// Use the add-on's catalogue ID for the fallback because the
+			// registered source key is a hash.
+			label := extend.ResolvePluginRowTitle(c.ID, c.Name, nil)
 			e.Contributes.ListSources = append(e.Contributes.ListSources, ListSourceMeta{Key: StremioCatalogKey(c), Label: label + " · " + c.Type, Catalog: c.Type + "/" + c.ID, Params: params, Refresh: "1h"})
 		}
 	}

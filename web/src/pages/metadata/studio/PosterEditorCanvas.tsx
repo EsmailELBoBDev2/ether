@@ -496,7 +496,13 @@ export function PosterEditorCanvas({
     stageRef.current?.focus({ preventScroll: true });
 
     const { nx, ny } = normalizedPoint(e.clientX, e.clientY);
-    const mode = (e.target as Element | null)?.closest("[data-mode]")?.getAttribute("data-mode");
+    const targetEl =
+      e.target instanceof Element
+        ? e.target
+        : e.target instanceof Node
+          ? e.target.parentElement
+          : null;
+    const mode = targetEl?.closest("[data-mode]")?.getAttribute("data-mode");
 
     // 1. Resize handle on selected layer.
     if (mode?.startsWith("resize:") && selectedItem && !disabled && !selectedItem.locked) {
@@ -657,8 +663,7 @@ export function PosterEditorCanvas({
 
       const x = round4(clamp(snapped.x, -0.1, 0.98));
       const y = round4(clamp(snapped.y, -0.1, 0.98));
-      const unchanged =
-        Math.abs(x - g.initialX) < 0.0001 && Math.abs(y - g.initialY) < 0.0001;
+      const unchanged = Math.abs(x - g.initialX) < 0.0001 && Math.abs(y - g.initialY) < 0.0001;
       g.pendingNext = unchanged
         ? undefined
         : updateObjectPlacement(g.initialSettings, g.id, { x, y });

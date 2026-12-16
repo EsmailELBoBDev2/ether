@@ -148,7 +148,10 @@ export function StudioLayers({
       const nextIndex =
         currentIndex < 0
           ? 0
-          : Math.max(0, Math.min(visible.length - 1, currentIndex + (e.key === "ArrowDown" ? 1 : -1)));
+          : Math.max(
+              0,
+              Math.min(visible.length - 1, currentIndex + (e.key === "ArrowDown" ? 1 : -1)),
+            );
       const next = visible[nextIndex];
       if (next) onSelect([next.id]);
       return;
@@ -330,9 +333,7 @@ export function StudioLayers({
                 <button
                   type="button"
                   className={`flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
-                    node.hidden
-                      ? "bg-primary/10 text-primary"
-                      : "text-fg-muted/70 hover:text-fg"
+                    node.hidden ? "bg-primary/10 text-primary" : "text-fg-muted/70 hover:text-fg"
                   }`}
                   title={node.hidden ? t("Show layer") : t("Hide layer")}
                   aria-label={node.hidden ? t("Show layer") : t("Hide layer")}
@@ -346,9 +347,7 @@ export function StudioLayers({
                 <button
                   type="button"
                   className={`flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
-                    node.locked
-                      ? "bg-primary/10 text-primary"
-                      : "text-fg-muted/60 hover:text-fg"
+                    node.locked ? "bg-primary/10 text-primary" : "text-fg-muted/60 hover:text-fg"
                   }`}
                   title={node.locked ? t("Unlock layer") : t("Lock layer")}
                   aria-label={node.locked ? t("Unlock layer") : t("Lock layer")}

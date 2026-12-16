@@ -455,10 +455,10 @@ type SectionHubRevision struct {
 // Watching, watched badges, ratings), playlists, watchlist, favorites and
 // "not interested" exclusions. Policy is the shared viewer-policy epoch:
 // it also moves on catalogue and guide changes, so only restricted viewers
-// treat it as a hard input. Listing is Viewer without playhead-only watch
-// writes: it moves whenever Viewer moves for any other reason, so equal
-// Listings with different Viewers mean only resume positions changed.
-// Empty means the source does not separate the two.
+// treat it as a hard input. Listing also tracks row membership, but omits
+// playhead-only watch writes. An empty Listing means the source does not
+// distinguish those writes. Ranking tracks the selected recommendation model
+// and ranking window for caches that keep them separate from Viewer.
 type HomeRevision struct {
 	SectionMembership, SectionMembershipLoss int64
 	SectionCollectionHash                    string
@@ -468,6 +468,7 @@ type HomeRevision struct {
 	ScopedSectionHubs, SectionUsesRules      bool
 	Viewer                                   string
 	Listing                                  string
+	Ranking                                  string
 	Policy                                   int64
 }
 

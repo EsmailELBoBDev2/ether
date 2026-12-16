@@ -4,12 +4,10 @@ import (
 	"context"
 	"slices"
 	"strconv"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/livetv"
@@ -138,15 +136,7 @@ func pluginLibraryShelves(decl plugins.MediaKindMeta, resolve func(string) (stri
 			return
 		}
 		tabs[key] = tab
-		fallback := strings.NewReplacer("-", " ", "_", " ").Replace(key)
-		if fallback != "" {
-			first, size := utf8.DecodeRuneInString(fallback)
-			fallback = string(unicode.ToUpper(first)) + fallback[size:]
-		}
-		label = plugins.ResolveTextValue(label, fallback, resolve)
-		if label == key {
-			label = fallback
-		}
+		label = extend.ResolvePluginRowTitle(key, label, resolve)
 		out = append(out, core.ParamOption{Value: key, Label: label})
 	}
 	for _, sh := range decl.Library.Shelves {

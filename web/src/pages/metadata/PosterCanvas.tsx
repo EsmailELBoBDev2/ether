@@ -96,7 +96,8 @@ export function PosterCanvas({
       : mode === "shelf"
         ? {
             gridTemplateColumns: `repeat(${shelfCols}, minmax(0, 1fr))`,
-            gridTemplateRows: shelfItems.length > 3 ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)",
+            gridTemplateRows:
+              shelfItems.length > 3 ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)",
           }
         : { gridTemplateColumns: "minmax(0, 1fr)" };
 

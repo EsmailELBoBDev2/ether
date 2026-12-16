@@ -520,7 +520,7 @@ func (p *accountPacer) successAfterPause(began time.Time) {
 	}
 	p.mu.Lock()
 	now := p.clock()
-	report := !began.Before(p.until) && (p.reportedRecovery.IsZero() || p.until.After(p.reportedRecovery))
+	report := !p.until.IsZero() && !began.Before(p.until) && p.until.After(p.reportedRecovery)
 	if report {
 		p.reportedRecovery = now
 	}

@@ -146,7 +146,9 @@ jobs:
     name: Go (${{ matrix.os }} / ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    timeout-minutes: 45
+    # macOS runs setup, vet and the whole module serially; run 49731431347
+    # was cancelled at 45 minutes with the u-z packages still to test.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 70 || 45 }}
     env:
       GOEXPERIMENT: simd
     runs-on: ${{ matrix.os }}
@@ -160,6 +162,8 @@ jobs:
             shard: app-2
           - os: ubuntu-latest
             shard: app-p
+          - os: ubuntu-latest
+            shard: app-p-section-budget
           - os: ubuntu-latest
             shard: app-prism
           - os: ubuntu-latest
@@ -403,7 +407,12 @@ jobs:
               run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[G-O]'
               ;;
             app-p)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism|^TestPlexSectionAllQueryBudget$'
+              ;;
+            app-p-section-budget)
+              # About 1100 of the P shard's 1800 local race seconds (run
+              # 49731431347 hit the 20m cap): the section query budget runs alone.
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPlexSectionAllQueryBudget$'
               ;;
             app-prism)
               # The P shard had already used 19m30s when the delivered SQLite

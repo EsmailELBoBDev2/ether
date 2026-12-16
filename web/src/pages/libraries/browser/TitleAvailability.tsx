@@ -594,6 +594,21 @@ function Sources({
               onRefresh={() => void result.reload()}
               label={t("Actions for {release}", { release: r.release.name })}
               items={[
+                ...(r.runtimeRejectionId
+                  ? [
+                      {
+                        key: "allow-runtime-release",
+                        label: t("Allow this release"),
+                        icon: Undo2,
+                        onSelect: () =>
+                          void act(
+                            () => releaseConsole.allowRuntimeRelease(key, r.runtimeRejectionId!),
+                            t("Release allowed"),
+                          ),
+                        disabled: busy || pinSaving || result.loading,
+                      },
+                    ]
+                  : []),
                 ...(r.titleBlocked
                   ? [
                       {

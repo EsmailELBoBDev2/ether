@@ -1236,7 +1236,7 @@ func unixTime(ns int64) time.Time {
 // Progress records a timeline update. state is Plex's timeline state
 // ("playing", "paused", "stopped", "buffering"). See the package doc for the
 // 5% start and 90% completion rules. A duration of 0 keeps the previously known duration; with no
-// known duration the offset is kept as a resume point and nothing is ever
+// known duration a positive offset can be kept as a resume point and nothing is
 // marked watched by progress alone.
 //
 // On a clustered node a Progress the database cannot take within a short

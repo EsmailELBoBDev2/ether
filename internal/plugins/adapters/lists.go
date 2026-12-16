@@ -70,7 +70,7 @@ func Attach(mgr *plugins.Manager, cols *collections.Service, pers *personalize.E
 }
 
 // Sync updates all adapter registrations for one plugin record.
-func (b *Bridge) Sync(_ context.Context, r plugins.Record) {
+func (b *Bridge) Sync(ctx context.Context, r plugins.Record) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -96,6 +96,9 @@ func (b *Bridge) Sync(_ context.Context, r plugins.Record) {
 	}
 
 	c := r.Manifest.EffectiveEther().Contributes
+	listText := sync.OnceValue(func() func(string) (string, bool) {
+		return b.mgr.ResolveTextFunc(ctx, r.ID, "en")
+	})
 	for _, ls := range c.ListSources {
 		if !r.Manifest.HasCapability(plugins.CapListSource) || ls.Key == "" {
 			continue
@@ -109,6 +112,18 @@ func (b *Bridge) Sync(_ context.Context, r plugins.Record) {
 			fields:     plugins.ParseListParamFields(ls.Params),
 		}
 		kind.catalog, kind.declared = plugins.ListCatalog(r.Manifest.Stremio(), ls)
+		var resolve func(string) (string, bool)
+		if strings.HasPrefix(strings.TrimSpace(ls.Label), "$t:") {
+			resolve = listText()
+		}
+		kind.label = extend.ResolvePluginRowTitle(kind.ID(), ls.Label, resolve)
+		kind.title = kind.label
+		// Generated Stremio labels append the wire media type to distinguish
+		// catalogues in pickers and source warnings. Row headings use the
+		// catalogue name alone.
+		if kind.declared {
+			kind.title = strings.TrimSuffix(kind.label, " · "+kind.catalog.Type)
+		}
 		if b.cols != nil {
 			_ = b.cols.RegisterSourceKind(kind)
 		}
@@ -167,8 +182,12 @@ type listSourceKind struct {
 	mgr        *plugins.Manager
 	pluginID   string
 	pluginName string
-	meta       plugins.ListSourceMeta
-	fields     []plugins.ListParamField
+	// label names the source in pickers and warnings; title is the row
+	// heading, without the generated " · type" suffix.
+	label  string
+	title  string
+	meta   plugins.ListSourceMeta
+	fields []plugins.ListParamField
 	// catalog is the catalog the list reads. Its Type is empty for a
 	// plugin list that serves whichever of movies and series a collection
 	// asks for. declared marks a catalog the manifest declares (every
@@ -190,10 +209,6 @@ func (k *listSourceKind) ID() string {
 	return extend.PluginID(k.pluginID, k.meta.Key)
 }
 
-func (k *listSourceKind) label() string {
-	return resolvePlainText(k.mgr, k.pluginID, k.meta.Label, firstNonEmpty(k.pluginName, k.meta.Key))
-}
-
 func (k *listSourceKind) mediaTypes() []string {
 	switch k.catalog.Type {
 	case stremio.TypeMovie:
@@ -210,8 +225,10 @@ func (k *listSourceKind) Describe() collections.KindDescribe {
 	if defaults != "{}" {
 		defaults = `{"params":` + defaults + `}`
 	}
+	label := pluginText(k.pluginID, strings.TrimSpace(k.meta.Label))
+	label.Resolved = k.label
 	return collections.KindDescribe{
-		Label:      pluginText(k.pluginID, firstNonEmpty(k.meta.Label, k.meta.Key)),
+		Label:      label,
 		Hint:       pluginText(k.pluginID, k.meta.Hint),
 		Icon:       "list-video",
 		Order:      500,
@@ -307,10 +324,10 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 	if k.mgr == nil {
 		g.Incomplete()
 		if g.Strict {
-			g.Fail(fmt.Errorf("%s can't be read because plugins are not running on this server", k.label()))
+			g.Fail(fmt.Errorf("%s can't be read because plugins are not running on this server", k.label))
 			return
 		}
-		g.Warn("%s is unavailable", k.label())
+		g.Warn("%s is unavailable", k.label)
 		return
 	}
 	rec, err := k.mgr.Get(g.Ctx, k.pluginID)
@@ -320,7 +337,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 			g.Fail(err)
 			return
 		}
-		g.Warn("%s: %v", k.label(), err)
+		g.Warn("%s: %v", k.label, err)
 		return
 	}
 	preview := collections.IsPreview(g.Ctx)
@@ -388,7 +405,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 				g.Fail(err)
 				return
 			}
-			g.Warn("%s: %v", k.label(), err)
+			g.Warn("%s: %v", k.label, err)
 		}
 		if err == nil || len(metas) > 0 {
 			read = true
@@ -415,7 +432,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 	if !preview {
 		g.Paged(total, limit)
 		if granted && total >= limit {
-			g.Warn("%s: synced the first %d titles; raise Titles per list in the plugin's limits to sync more", k.label(), limit)
+			g.Warn("%s: synced the first %d titles; raise Titles per list in the plugin's limits to sync more", k.label, limit)
 		}
 	}
 	if total == 0 {
@@ -424,7 +441,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 		}
 		return
 	}
-	g.ResolveExternal(k.label(), refs, unidentified)
+	g.ResolveExternal(k.label, refs, unidentified)
 }
 
 func catalogMetaType(typ, fallback string) string {
@@ -542,15 +559,9 @@ type rowSourceKind struct {
 // collections.LayoutRow.
 func (r *rowSourceKind) Info() core.RowSourceInfo {
 	k := r.list
-	title := k.label()
-	// Stremio's generated labels append the wire media type to disambiguate
-	// catalogues. Keep the human title in Recommendations and Collections.
-	if suffix := " · " + k.catalog.Type; k.declared && strings.HasSuffix(title, suffix) {
-		title = strings.TrimSuffix(title, suffix)
-	}
 	info := core.RowSourceInfo{
 		Kind:        k.ID(),
-		Title:       title,
+		Title:       k.title,
 		Description: resolvePlainText(k.mgr, k.pluginID, k.meta.Hint, ""),
 		Group:       "plugins",
 		Plugin:      firstNonEmpty(k.pluginName, k.pluginID),

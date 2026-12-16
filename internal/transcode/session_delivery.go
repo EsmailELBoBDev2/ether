@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -392,7 +393,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		}
 		previousTrack := s.wantTrack
 		handoffFetch := s.handoff != nil && s.handoff.track == t
-		if !handoffFetch && !adjacentWait && canSelect {
+		canChooseTrack := !waitTail && !stale && r.Context().Err() == nil && r.Method == http.MethodGet
+		if s.velaRungSwitch {
+			canChooseTrack = canSelect && !adjacentWait
+		}
+		if !handoffFetch && canChooseTrack {
 			if !s.isDASH() || t != s.audioTrackLocked() {
 				s.wantTrack = t
 				if s.isDASH() {
@@ -409,8 +414,15 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// Only the oldest outstanding fetch may move the encoder. A request
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
-		restart := canSelect && !s.measuredArchive && !handoffFetch && !adjacentWait && s.needsRestartLocked(seekSegment)
-
+		restart := r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment)
+		if s.velaRungSwitch {
+			restart = restart && canSelect && !adjacentWait
+		}
+		if restart && s.pendingStart && s.pendingTrack != s.wantTrack {
+			// Let the selected rendition finish starting. A concurrent
+			// variant GET can reconsider once that run is visible.
+			restart = false
+		}
 		otherFetch := restart && !s.mayMoveEncoderLocked(t, n, tracked)
 		if otherFetch {
 			if s.isDASH() || len(s.rungs) < 2 {
@@ -427,13 +439,13 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		if restart {
 			// The cap covers the empty position and what follows it, never
 			// a segment before it: a seek back there still has media.
-			if s.emptyRuns >= emptyRestartCap && seekSegment >= s.emptyAt && (s.lastReal < 0 || seekSegment > s.lastReal) && !s.segmentPublishedLocked(t, seekSegment) {
+			if t == s.emptyTrack && s.emptyRuns >= emptyRestartCap && seekSegment >= s.emptyAt && (s.lastReal < 0 || seekSegment > s.lastReal) && !s.segmentPublishedLocked(t, seekSegment) {
 				s.mu.Unlock()
 				s.log.Warn("segment unavailable after empty restarts", "segment", n, "lastReal", s.lastReal, "emptyAt", s.emptyAt)
 				writeStartError(errInputExhausted)
 				return
 			}
-			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); (!s.velaRungSwitch || !s.adaptiveHLS) && left > 0 {
+			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); left > 0 {
 				// Another rung's run is inside its dwell: wait it out
 				// instead of restarting the encoder now.
 				s.wantTrack = previousTrack // pending/canceled probes must not steer chaining
@@ -479,7 +491,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.throttleLocked()
 		}
 		waitingRun = 0
-		if s.pendingStart && (!s.velaRungSwitch || !s.adaptiveHLS || s.pendingRunCoversLocked(t, dependency)) {
+		if s.pendingRunCoversLocked(t, dependency) ||
+			(s.pendingStart && s.isDASH() && t == s.audioTrackLocked()) {
 			waitingRun = s.runSeq
 		}
 		if s.adaptiveHLS {
@@ -1002,7 +1015,7 @@ func (s *Session) pendingRunCoversLocked(track, n int) bool {
 	}
 	// An HLS map can start a rendition at the last confirmed segment.
 	// A concurrent request just ahead can use that same launch.
-	return n == s.pendingSegment || !s.isDASH() && len(s.rungs) > 1 &&
+	return n == s.pendingSegment || len(s.rungs) > 1 &&
 		n > s.pendingSegment && n-s.pendingSegment <= s.restartLimit()
 }
 
@@ -1044,13 +1057,46 @@ func (s *Session) replacementCoversSegmentLocked(track, n int) bool {
 	return false
 }
 
+func (s *Session) adaptiveFloorOpeningLocked(primed, requested, n int) bool {
+	return s.adaptiveHLS && n == s.startupSegment && primed >= 0 && primed < len(s.rungs) &&
+		requested >= 0 && requested < len(s.rungs) && s.rungs[primed].id == s.primedOpeningRendition &&
+		strings.HasPrefix(s.rungs[requested].id, "240p")
+}
+
 // rungDwellLocked protects the sole encoder from rendition probes. Completed
 // delivery followed by the next media GET is playback progress, in either
 // direction. Holding an upshift for eight seconds after delivering two seconds
 // of video starves the player just as surely as holding a downshift.
 func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	r := s.cur
-	if r == nil || r.finished || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
+	if r == nil || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
+		return 0
+	}
+	// A ready adjacent run can serve the requested rung without restarting.
+	if warm := s.adjacentWarm; s.velaRungSwitch && warm != nil && warm.track == s.wantTrack &&
+		warm.ctx.Err() == nil && warm.run != nil && !warm.run.finished && !warm.run.stopped &&
+		warm.run.err == nil && (!media || n >= warm.run.startSeg && n <= warm.run.maxDone) {
+		return 0
+	}
+	// Legitimate switches can bypass the full probe dwell. Keep a short
+	// minimum interval even when alternate rungs request the same sequence.
+	if !s.lastRungSwitch.IsZero() {
+		if left := min(time.Second, s.m.opts.rungDwell) - s.m.now().Sub(s.lastRungSwitch); left > 0 {
+			return left
+		}
+	}
+	if r.finished {
+		return 0
+	}
+	// Give the opening prime a bounded chance to publish its first cut
+	// before a floor request replaces it. Once published, its init and
+	// opening media stay available while the floor serves the client.
+	if s.runSeq == 1 && r.produced == 0 && s.adaptiveFloorOpeningLocked(r.track, s.wantTrack, n) {
+		return max(0, min(time.Second, s.m.opts.rungDwell)-time.Since(r.started))
+	}
+	// Startup retries and background primes can use more than one run.
+	// Until a variant delivers media, there is no active choice to protect.
+	if s.adaptiveHLS && !s.liveInput && !s.playbackDelivered {
 		return 0
 	}
 	// A client with an explicit startup lead has not committed to a rendition
@@ -1063,7 +1109,7 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	// The eager base encoder is not yet a player choice. Honor the first
 	// requested rendition immediately, including init-first HLS startup.
 	// A restart increments runSeq, so this cannot excuse repeated probes.
-	if s.runSeq == 1 && s.deliveredCount == 0 {
+	if s.adaptiveHLS && s.runSeq == s.adaptiveOpeningWarmSeq || s.runSeq == 1 && s.deliveredCount == 0 {
 		return 0
 	}
 	if s.deliveredTrack == r.track && s.deliveredCount > 0 {
@@ -1307,10 +1353,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			if selectTrack {
 				s.wantTrack = t
 			}
-			left := time.Duration(0)
-			if !s.velaRungSwitch || !s.adaptiveHLS {
-				left = s.rungDwellLocked(false, s.lastReq)
-			}
+			left := s.rungDwellLocked(false, s.lastReq)
 			if s.isDASH() && selectTrack && !s.videoRequested && s.runSeq <= 1 {
 				// No video was requested yet: the initial quality choice
 				// has no active rendition to protect with a dwell.
@@ -1357,7 +1400,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			}
 		}
 		waitingRun = 0
-		if s.pendingStart && (!s.velaRungSwitch || !s.adaptiveHLS || s.pendingTrack == t) {
+		if s.pendingStart && (!selectTrack || t == s.pendingTrack) {
 			waitingRun = s.runSeq
 		}
 		ch := s.changed
@@ -1691,7 +1734,11 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		}
 		s.deliveredTrack, s.deliveredSeg = t, n
 		s.deliveredCount++
-		s.maybeWarmAdjacentLocked()
+		if s.velaRungSwitch {
+			s.maybeWarmAdjacentLocked()
+		} else if s.adaptiveHLS {
+			s.warmAdaptiveOpeningLocked(t, n)
+		}
 	}
 	// React to delivery evidence now, even when encoding is paused ahead.
 	s.maybeGovernLocked()

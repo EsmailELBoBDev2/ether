@@ -79,6 +79,12 @@ func (s *PrerollSequences) Report(viewer int64, device string, clip RatingKey, n
 	return PrerollSequence{}, false
 }
 
+// PrerollSourceKeeper renews an existing source's startup deadline during
+// preroll and reports whether it was renewed.
+type PrerollSourceKeeper interface {
+	KeepPrerollAlive(string) bool
+}
+
 // PrerollSessionControl renews a source or an opened playback session without
 // recording feature progress. PrerollSessionReady checks whether an issued
 // media URL still has both its source and, for encoded output, its encoder.

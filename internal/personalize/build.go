@@ -1613,6 +1613,7 @@ func (e *Engine) ownerCandidate(cr core.CollectionRow, section core.MediaType, t
 	kind := KindCollectionPrefix + cr.CollectionID
 	if strings.HasPrefix(cr.CollectionID, "plugin:") {
 		kind = cr.CollectionID
+		hub.Title = e.pluginListTitle(cr.CollectionID, hub.Title)
 		if hub.ID == "" {
 			hub.ID = cr.CollectionID
 		}

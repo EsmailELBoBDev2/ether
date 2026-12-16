@@ -401,6 +401,9 @@ func New(opts Options) (*Engine, error) {
 	if opts.Events != nil {
 		e.unsub = opts.Events.Subscribe(e.onEvent)
 	}
+	// Seed the shared fallback independently of the periodic refresh. Workers
+	// still wait for Ready before reading the host's dependencies.
+	e.ensureModel(genericID)
 	if opts.RefreshEvery > 0 {
 		e.wg.Add(1)
 		go e.scheduler(e.ctx)

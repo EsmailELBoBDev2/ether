@@ -68,14 +68,15 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	// Prefer one completed anchor per series, so a binge or movie history
 	// cannot crowd older unfinished shows out of the bounded candidate list.
+	const historyLimit = 200
 	var history []core.HistoryEntry
 	var err error
 	if source, ok := c.State.(interface {
 		ContinueEpisodeAnchors(context.Context, int64, int) ([]core.HistoryEntry, error)
 	}); ok {
-		history, err = source.ContinueEpisodeAnchors(ctx, viewer.ID, 200)
+		history, err = source.ContinueEpisodeAnchors(ctx, viewer.ID, historyLimit)
 	} else {
-		history, err = c.State.History(ctx, viewer.ID, time.Time{}, 200)
+		history, err = c.State.History(ctx, viewer.ID, time.Time{}, historyLimit)
 	}
 	if err != nil {
 		return titles
@@ -107,8 +108,15 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 	}
 	// Other State implementations still expose history. Check watch state
 	// before collapsing their history so an undone completion can fall back.
-	for offset := 0; offset < len(history) && ctx.Err() == nil; offset += continueWindow {
-		batch := history[offset:min(offset+continueWindow, len(history))]
+	window := continueWindow
+	if c.PrepareShowOnDeck != nil {
+		// The deck loader already batches catalogue queries. Give it the
+		// bounded viewer window at once so a cold snapshot doesn't pay for
+		// separate show, episode and policy reads every 32 anchors.
+		window = historyLimit
+	}
+	for offset := 0; offset < len(history) && ctx.Err() == nil; offset += window {
+		batch := history[offset:min(offset+window, len(history))]
 		var keys []core.RatingKey
 		for _, h := range batch {
 			if h.Completed && showByEpisode[h.Key] != 0 && !seen[showByEpisode[h.Key]] {

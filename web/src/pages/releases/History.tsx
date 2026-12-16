@@ -675,7 +675,7 @@ export function TraceDetail({
         ? t("Higher-ranked releases did not become ready in time.")
         : reason === "Ether reused this release because it passed an earlier playback check."
           ? t("Ether reused this release because it passed an earlier playback check.")
-          : reason;
+          : reason && releaseReasonLabel(reason);
   const ceilings = resolutionCeilings(trace);
   const rawError = trace.err || error;
   const summaryError = decisionErrorSummary(rawError);

@@ -239,7 +239,12 @@ type rankerState struct {
 	lastSig        map[sigKey]lastServe
 	daily          map[dailyKey]int
 	expo           map[int64]*userExpo
+	pendingServes  map[int64]*serveRec // queued or being written, guarded by mu
 	serverRate     map[core.RatingKey]float64
+
+	// Serializes exposure snapshots with serve writes and their pending cleanup.
+	// Take before mu, and keep database work off the request path.
+	exposureMu sync.Mutex
 
 	trainMu       sync.Mutex
 	unfitRevision *int64 // unchanged evidence that could not produce a model
@@ -255,7 +260,7 @@ func (e *Engine) startRanker() {
 		return
 	}
 	rs := &rankerState{opts: o, db: e.opts.DB, statsDemand: make(chan struct{}), passes: map[passKey]*passEntry{}, lastSig: map[sigKey]lastServe{},
-		daily: map[dailyKey]int{}, expo: map[int64]*userExpo{}, serverRate: map[core.RatingKey]float64{}}
+		daily: map[dailyKey]int{}, expo: map[int64]*userExpo{}, pendingServes: map[int64]*serveRec{}, serverRate: map[core.RatingKey]float64{}}
 	rs.writer = newServeWriter(e.opts.DB, e.log, e.opts.ImpressionBuffer, e.opts.FlushEvery, e.ctx.Done())
 	ctx := context.Background()
 	var maxID sql.NullInt64
@@ -272,7 +277,7 @@ func (e *Engine) startRanker() {
 	}
 	e.rk = rs
 	e.wg.Add(2)
-	go func() { defer e.wg.Done(); rs.writer.run(e.ctx) }()
+	go func() { defer e.wg.Done(); rs.runServeWriter(e.ctx) }()
 	go e.rankerLoop(e.ctx)
 }
 
@@ -355,7 +360,10 @@ func (e *Engine) refreshRankerStats(ctx context.Context) {
 	if rs == nil {
 		return
 	}
-	ex, rates, err := loadExposure(ctx, rs.db, e.now().AddDate(0, 0, -30))
+	rs.exposureMu.Lock()
+	defer rs.exposureMu.Unlock()
+	since := e.now().AddDate(0, 0, -30)
+	ex, rates, err := loadExposure(ctx, rs.db, since)
 	if err != nil {
 		if ctx.Err() == nil {
 			e.log.Debug("personalize: ranker stats failed", "err", err)
@@ -363,6 +371,13 @@ func (e *Engine) refreshRankerStats(ctx context.Context) {
 		return
 	}
 	rs.mu.Lock()
+	// A serve can arrive while the database is read. Every accepted serve
+	// still pending here is absent from the snapshot.
+	for _, rec := range rs.pendingServes {
+		if ms(rec.at) >= ms(since) {
+			recordExposure(ex, rec)
+		}
+	}
 	rs.expo, rs.serverRate = ex, rates
 	rs.mu.Unlock()
 }

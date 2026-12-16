@@ -11,6 +11,7 @@ import {
 import {
   Bookmark,
   Check,
+  ChevronDown,
   Eye,
   Folder,
   Frame,
@@ -35,7 +36,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
@@ -100,11 +101,7 @@ import { PresetsPopover } from "./studio/PresetsPopover";
 import { PosterEditorCanvas } from "./studio/PosterEditorCanvas";
 import { PosterInspector } from "./studio/PosterInspector";
 import { PosterSubjectPicker } from "./studio/PosterSubjectPicker";
-import type {
-  AddElementOptions,
-  LiveLayerTransform,
-  PluginBadgeSetItem,
-} from "./studio/types";
+import type { AddElementOptions, LiveLayerTransform, PluginBadgeSetItem } from "./studio/types";
 
 type MobilePanel = "elements" | "canvas" | "inspector";
 type LeftRailTab = "add" | "layers";
@@ -242,6 +239,29 @@ type ScopeOption = {
   client: string;
 };
 
+type ToolbarSlotKey = "presets" | "scope" | "view" | "zoom" | "undoRedo";
+
+type OpenToolbarMenu = null | "title" | "scope" | "presets" | "context";
+
+const TOOLBAR_SLOT_PRIORITY: readonly ToolbarSlotKey[] = [
+  "presets",
+  "scope",
+  "view",
+  "zoom",
+  "undoRedo",
+];
+
+const FALLBACK_SLOT_WIDTH: Record<ToolbarSlotKey, number> = {
+  presets: 96,
+  scope: 124,
+  view: 196,
+  zoom: 120,
+  undoRedo: 68,
+};
+
+const TOOLBAR_SLOT_GAP = 6;
+const TOOLBAR_SAFETY_PAD = 12;
+
 export function ArtworkSettings() {
   const { locale } = useLocale();
   const doc = useAsync(
@@ -274,23 +294,26 @@ export function ArtworkSettings() {
   const dirtyId = useId();
   const saveRef = useRef<() => Promise<void>>(async () => {});
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const [toolbarWidth, setToolbarWidth] = useState(0);
-  const [presetsOpen, setPresetsOpen] = useState(false);
+  const titlePickerRef = useRef<HTMLDivElement>(null);
+  const rightPinnedRef = useRef<HTMLDivElement>(null);
+  const slotRefs = useRef<Partial<Record<ToolbarSlotKey, HTMLDivElement | null>>>({});
+  const slotWidthsRef = useRef<Partial<Record<ToolbarSlotKey, number>>>({});
+  const [visibleSlots, setVisibleSlots] = useState<ReadonlySet<ToolbarSlotKey>>(
+    () => new Set(TOOLBAR_SLOT_PRIORITY),
+  );
+  const [openMenu, setOpenMenu] = useState<OpenToolbarMenu>(null);
+
+  const setSlotRef = useCallback(
+    (key: ToolbarSlotKey) => (el: HTMLDivElement | null) => {
+      slotRefs.current[key] = el;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!doc.data) return;
     setCustomPresets(doc.data.customPresets ?? []);
   }, [doc.data]);
-
-  useEffect(() => {
-    const el = toolbarRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setToolbarWidth(entry.contentRect.width);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [Boolean(draft)]);
 
   useUnsavedGuard(dirty);
 
@@ -332,7 +355,13 @@ export function ArtworkSettings() {
       ) {
         return;
       }
-      const anchor = (event.target as Element | null)?.closest("a[href]");
+      const targetEl =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
+      const anchor = targetEl?.closest("a[href]");
       if (!(anchor instanceof HTMLAnchorElement)) return;
       if (anchor.target && anchor.target !== "_self") return;
       if (anchor.hasAttribute("download")) return;
@@ -363,7 +392,6 @@ export function ArtworkSettings() {
   const [liveTransform, setLiveTransform] = useState<LiveLayerTransform | null>(null);
   const [zoom, setZoom] = useState(1);
   const [safeGuides, setSafeGuides] = useState(false);
-  const [previewContextOpen, setPreviewContextOpen] = useState(false);
   const lastActiveDraftRef = useRef<Overlays | null>(null);
 
   // Drawers (records & rare actions)
@@ -373,14 +401,9 @@ export function ArtworkSettings() {
   const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<StyleRule | null>(null);
 
-  const history = useStudioHistory<Overlays>(
-    draft ?? EMPTY_OVERLAYS,
-    (next) => setDraft(next),
-    {
-      enabled:
-        Boolean(draft) && !saving && !pinDrawerOpen && !folderDrawerOpen && !ruleDrawerOpen,
-    },
-  );
+  const history = useStudioHistory<Overlays>(draft ?? EMPTY_OVERLAYS, (next) => setDraft(next), {
+    enabled: Boolean(draft) && !saving && !pinDrawerOpen && !folderDrawerOpen && !ruleDrawerOpen,
+  });
 
   // Use the same catalogue and image pipeline as the Collection Studio.
   // Deterministic ordering ensures the first visit always lands on a strong showcase title.
@@ -487,10 +510,7 @@ export function ArtworkSettings() {
         : cli
           ? t("Only {scope}", { scope: clientLabel(cli) })
           : ruleDisplayName(r);
-      const hint =
-        lib && cli
-          ? clientLabel(cli)
-          : r.name?.trim() || t("Custom override");
+      const hint = lib && cli ? clientLabel(cli) : r.name?.trim() || t("Custom override");
       list.push({
         value: `rule:${r.id}`,
         label,
@@ -556,6 +576,65 @@ export function ArtworkSettings() {
       ? explanation.data?.report
       : null;
 
+  const recomputeVisibleSlots = useCallback(() => {
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const containerW = bar.getBoundingClientRect().width;
+    // In jsdom / SSR layout width is 0; keep all controls mounted for tests.
+    if (containerW <= 0) return;
+
+    const titleW = titlePickerRef.current?.getBoundingClientRect().width ?? 176;
+    const rightW = rightPinnedRef.current?.getBoundingClientRect().width ?? 200;
+
+    for (const key of TOOLBAR_SLOT_PRIORITY) {
+      const el = slotRefs.current[key];
+      if (el) {
+        const w = Math.ceil(el.getBoundingClientRect().width);
+        if (w > 0) slotWidthsRef.current[key] = w;
+      }
+    }
+
+    const available = Math.max(0, containerW - titleW - rightW - TOOLBAR_SAFETY_PAD);
+    const next = new Set<ToolbarSlotKey>();
+    let used = 0;
+
+    for (const key of TOOLBAR_SLOT_PRIORITY) {
+      const w = slotWidthsRef.current[key] ?? FALLBACK_SLOT_WIDTH[key];
+      const needed = w + TOOLBAR_SLOT_GAP;
+      if (used + needed <= available) {
+        next.add(key);
+        used += needed;
+      } else {
+        break;
+      }
+    }
+
+    setVisibleSlots((prev) => {
+      if (prev.size === next.size && [...prev].every((k) => next.has(k))) return prev;
+      return next;
+    });
+  }, []);
+
+  const hasToolbar = Boolean(draft && preview && !doc.error);
+
+  useLayoutEffect(() => {
+    if (!hasToolbar) return;
+    recomputeVisibleSlots();
+  }, [hasToolbar, visibleSlots, activeScope.label, locale, recomputeVisibleSlots]);
+
+  useEffect(() => {
+    if (!hasToolbar || typeof ResizeObserver === "undefined") return;
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const observer = new ResizeObserver(() => {
+      recomputeVisibleSlots();
+    });
+    observer.observe(bar);
+    if (titlePickerRef.current) observer.observe(titlePickerRef.current);
+    if (rightPinnedRef.current) observer.observe(rightPinnedRef.current);
+    return () => observer.disconnect();
+  }, [hasToolbar, recomputeVisibleSlots]);
+
   if (doc.error) {
     return (
       <MetadataWorkspace
@@ -612,7 +691,10 @@ export function ArtworkSettings() {
     allPresets,
   );
   const effectivePreviewActive = inferOverlaysEnabled(effectivePreview);
-  const shelfCount = Math.min(6, title ? 1 + alternatives.length : (samples.data ?? []).length || 1);
+  const shelfCount = Math.min(
+    6,
+    title ? 1 + alternatives.length : (samples.data ?? []).length || 1,
+  );
 
   const layers = listPosterLayers(draft);
   const effectiveSelectedId =
@@ -669,10 +751,7 @@ export function ArtworkSettings() {
       };
     });
 
-  const handleAddElement = (
-    kind: BuiltinLayerId | CanvasElementKind,
-    opts?: AddElementOptions,
-  ) => {
+  const handleAddElement = (kind: BuiltinLayerId | CanvasElementKind, opts?: AddElementOptions) => {
     const { next, addedId } = addPosterElement(draft, kind, opts);
     commitDraft(next);
     setSelectedId(addedId);
@@ -732,10 +811,13 @@ export function ArtworkSettings() {
     setSavingPresets(true);
     setError(null);
     try {
-      const res = await apiFetch<{ customPresets?: StudioPreset[] }>("/discovery/overlays/presets", {
-        method: "PUT",
-        body: JSON.stringify({ customPresets: next }),
-      });
+      const res = await apiFetch<{ customPresets?: StudioPreset[] }>(
+        "/discovery/overlays/presets",
+        {
+          method: "PUT",
+          body: JSON.stringify({ customPresets: next }),
+        },
+      );
       setCustomPresets(res.customPresets ?? next);
       toast.success(message);
     } catch (e) {
@@ -825,22 +907,17 @@ export function ArtworkSettings() {
     }
   };
 
-  // Single-row toolbar width budget: lowest-priority controls fold into ⋯ as space tightens.
-  const effectiveToolbarW = toolbarWidth || 1600;
-  const showOverlaysToggle = effectiveToolbarW >= 1220;
-  const showUndoRedo = effectiveToolbarW >= 1100;
-  const showZoom = effectiveToolbarW >= 1010;
-  const showGuidesAndContext = effectiveToolbarW >= 870;
-  const showViewSwitch = effectiveToolbarW >= 790;
-  const showScope = effectiveToolbarW >= 580;
-  const showPresets = effectiveToolbarW >= 490;
-  const showShuffle = effectiveToolbarW >= 440;
+  // Measured priority overflow: calm Figma-style top bar; secondary controls live in ⋯.
+  const showPresets = visibleSlots.has("presets");
+  const showScope = visibleSlots.has("scope");
+  const showViewSwitch = visibleSlots.has("view");
+  const showZoom = visibleSlots.has("zoom");
+  const showUndoRedo = visibleSlots.has("undoRedo");
 
-  const viewModes = [
+  const primaryViewModes = [
     ["single", t("Single")],
     ["compare", t("Compare")],
-    ["shelf", t("Shelf · {count}", { count: shelfCount })],
-    ["landscape", "16:9"],
+    ["shelf", t("Shelf")],
   ] as const;
 
   const foldedItems: ContextMenuEntry[] = [];
@@ -849,16 +926,7 @@ export function ArtworkSettings() {
       key: "open-presets",
       label: t("Presets…"),
       icon: LayoutGrid,
-      onSelect: () => setPresetsOpen(true),
-    });
-  }
-  if (!showShuffle) {
-    foldedItems.push({
-      key: "shuffle-title",
-      label: t("Try another artwork"),
-      icon: Shuffle,
-      disabled: alternatives.length === 0 || samples.loading,
-      onSelect: refreshTitle,
+      onSelect: () => setOpenMenu("presets"),
     });
   }
   if (!showScope) {
@@ -872,7 +940,7 @@ export function ArtworkSettings() {
     }
   }
   if (!showViewSwitch) {
-    for (const [key, label] of viewModes) {
+    for (const [key, label] of primaryViewModes) {
       foldedItems.push({
         key: `view:${key}`,
         label,
@@ -881,22 +949,6 @@ export function ArtworkSettings() {
           setMode(key);
           setLiveTransform(null);
         },
-      });
-    }
-  }
-  if (!showGuidesAndContext) {
-    foldedItems.push({
-      key: "preview-context",
-      label: t("Preview context…"),
-      icon: Globe,
-      onSelect: () => setPreviewContextOpen(true),
-    });
-    if (mode === "single") {
-      foldedItems.push({
-        key: "safe-guides",
-        label: t("Safe guides"),
-        icon: safeGuides ? Check : Frame,
-        onSelect: () => setSafeGuides((v) => !v),
       });
     }
   }
@@ -940,19 +992,47 @@ export function ArtworkSettings() {
       },
     );
   }
-  if (!showOverlaysToggle) {
-    foldedItems.push({
+
+  const menuItems: ContextMenuEntry[] = [
+    ...foldedItems,
+    ...(foldedItems.length > 0 ? [{ key: "sep-overflow", separator: true as const }] : []),
+    {
+      key: "view:landscape",
+      label: "16:9",
+      icon: mode === "landscape" ? Check : Tv,
+      onSelect: () => {
+        setMode(mode === "landscape" ? "single" : "landscape");
+        setLiveTransform(null);
+      },
+    },
+    {
+      key: "safe-guides",
+      label: t("Safe guides"),
+      icon: safeGuides ? Check : Frame,
+      disabled: mode !== "single",
+      onSelect: () => setSafeGuides((v) => !v),
+    },
+    {
+      key: "preview-context",
+      label: t("Preview context…"),
+      icon: Globe,
+      onSelect: () => setOpenMenu("context"),
+    },
+    {
+      key: "shuffle-title",
+      label: t("Try another artwork"),
+      icon: Shuffle,
+      disabled: alternatives.length === 0 || samples.loading,
+      onSelect: refreshTitle,
+    },
+    {
       key: "toggle-overlays",
       label: overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays"),
       icon: Eye,
       disabled: saving,
       onSelect: toggleOverlays,
-    });
-  }
-
-  const menuItems: ContextMenuEntry[] = [
-    ...foldedItems,
-    ...(foldedItems.length > 0 ? [{ key: "sep-overflow", separator: true as const }] : []),
+    },
+    { key: "sep-actions", separator: true as const },
     {
       key: "pin-artwork",
       label: t("Pin artwork for title…"),
@@ -990,28 +1070,13 @@ export function ArtworkSettings() {
     },
   ];
 
-  const previewContextPopover = (hideTrigger: boolean) => (
+  const previewContextPopover = (
     <Popover
-      open={previewContextOpen}
-      onOpenChange={setPreviewContextOpen}
+      open={openMenu === "context"}
+      onOpenChange={(next) => setOpenMenu(next ? "context" : null)}
       align="end"
-      className="w-72 max-w-[calc(100vw-2rem)] space-y-3 p-3"
-      trigger={
-        hideTrigger ? (
-          <span className="pointer-events-none block h-0 w-0" aria-hidden="true" />
-        ) : (
-          <Button
-            size="icon"
-            variant={previewContextOpen ? "secondary" : "outline"}
-            className="h-8 w-8 shrink-0"
-            aria-label={t("Preview context")}
-            title={t("Preview context")}
-            onClick={() => setPreviewContextOpen((o) => !o)}
-          >
-            <Globe size={14} />
-          </Button>
-        )
-      }
+      className="z-[80] w-72 max-w-[calc(100vw-2rem)] space-y-3 p-3"
+      trigger={<span className="pointer-events-none block h-0 w-0" aria-hidden="true" />}
     >
       <div className="space-y-1.5">
         <label htmlFor="overlay-preview-viewer" className="block text-xs font-medium text-fg">
@@ -1046,9 +1111,7 @@ export function ArtworkSettings() {
           {...searchSelectLabels()}
         />
       </div>
-      {users.error ? (
-        <ErrorPanel error={users.error} onRetry={() => void users.reload()} />
-      ) : null}
+      {users.error ? <ErrorPanel error={users.error} onRetry={() => void users.reload()} /> : null}
     </Popover>
   );
 
@@ -1064,8 +1127,8 @@ export function ArtworkSettings() {
       scopeClient={activeScope.client}
       disabled={saving}
       savingPresets={savingPresets}
-      open={presetsOpen}
-      onOpenChange={setPresetsOpen}
+      open={openMenu === "presets"}
+      onOpenChange={(next) => setOpenMenu(next ? "presets" : null)}
       hideTrigger={hideTrigger}
       onApplyPreset={(id) => {
         commitDraft(applyPresetById(draft, id, allPresets));
@@ -1077,89 +1140,140 @@ export function ArtworkSettings() {
     />
   );
 
+  const scopeControl = (
+    <Popover
+      open={openMenu === "scope"}
+      onOpenChange={(next) => setOpenMenu(next ? "scope" : null)}
+      align="start"
+      className="z-[80] w-60 max-w-[calc(100vw-2rem)] p-1"
+      trigger={
+        <button
+          type="button"
+          aria-label={t("Applies to")}
+          title={activeScope.hint}
+          aria-haspopup="listbox"
+          aria-expanded={openMenu === "scope"}
+          onClick={() => setOpenMenu((m) => (m === "scope" ? null : "scope"))}
+          className={cn(
+            "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            openMenu === "scope" && "border-primary/40 bg-primary-subtle",
+          )}
+        >
+          <span>{activeScope.label}</span>
+          <ChevronDown size={13} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+        </button>
+      }
+    >
+      <div role="listbox" aria-label={t("Applies to")} className="space-y-0.5">
+        {scopeOptions.map((opt) => {
+          const selected = opt.value === activeScope.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="option"
+              aria-selected={selected}
+              onClick={() => {
+                setScopeKey(opt.value);
+                setOpenMenu(null);
+              }}
+              className={cn(
+                "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
+                selected
+                  ? "bg-primary-subtle font-medium text-primary"
+                  : "text-fg hover:bg-surface-hover",
+              )}
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{opt.label}</span>
+                {opt.hint ? (
+                  <span className="block truncate text-[11px] font-normal text-fg-subtle">
+                    {opt.hint}
+                  </span>
+                ) : null}
+              </span>
+              {selected ? <Check size={14} className="shrink-0 text-primary" /> : null}
+            </button>
+          );
+        })}
+      </div>
+    </Popover>
+  );
+
   const studioToolbar = (
     <div
       ref={toolbarRef}
-      className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden"
+      className="flex min-w-0 flex-1 flex-nowrap items-center justify-between gap-2"
     >
-      <PosterSubjectPicker
-        value={title}
-        quickPicks={samples.data ?? []}
-        loading={samples.loading}
-        onSelect={selectSubject}
-        onShuffle={refreshTitle}
-        canShuffle={alternatives.length > 0}
-        showShuffle={showShuffle}
-      />
-
-      {showScope ? (
-        <div
-          className="metadata-toolbar-control metadata-toolbar-scope shrink-0"
-          title={activeScope.hint}
-        >
-          <SearchSelect
-            ariaLabel={t("Applies to")}
-            searchable={false}
-            value={activeScope.value}
-            options={scopeOptions.map((o) => ({
-              value: o.value,
-              label: o.label,
-              hint: o.hint,
-            }))}
-            onChange={setScopeKey}
-            {...searchSelectLabels()}
+      <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden">
+        <div ref={titlePickerRef} className="shrink-0">
+          <PosterSubjectPicker
+            value={title}
+            quickPicks={samples.data ?? []}
+            loading={samples.loading}
+            onSelect={selectSubject}
+            onShuffle={refreshTitle}
+            canShuffle={alternatives.length > 0}
+            showShuffle={false}
+            open={openMenu === "title"}
+            onOpenChange={(next) => setOpenMenu(next ? "title" : null)}
           />
         </div>
-      ) : null}
 
-      {showPresets ? presetsControl(false) : null}
+        {showScope ? (
+          <div ref={setSlotRef("scope")} className="shrink-0">
+            {scopeControl}
+          </div>
+        ) : null}
 
-      {showViewSwitch ? (
-        <div
-          className="metadata-view-switch shrink-0"
-          role="group"
-          aria-label={t("Preview view")}
-        >
-          {viewModes.map(([key, label]) => (
-            <button
-              type="button"
-              aria-pressed={mode === key}
-              key={key}
-              onClick={() => {
-                setMode(key);
-                setLiveTransform(null);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      ) : null}
+        {showViewSwitch ? (
+          <div
+            ref={setSlotRef("view")}
+            className="metadata-view-switch shrink-0"
+            role="group"
+            aria-label={t("Preview view")}
+          >
+            {primaryViewModes.map(([key, label]) => (
+              <button
+                type="button"
+                aria-pressed={mode === key}
+                key={key}
+                onClick={() => {
+                  setMode(key);
+                  setLiveTransform(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
-      {showGuidesAndContext ? (
-        <div className="flex shrink-0 flex-nowrap items-center gap-0.5">
-          {previewContextPopover(false)}
-          {mode === "single" ? (
-            <ToolButton
-              label={t("Safe guides")}
-              active={safeGuides}
-              onClick={() => setSafeGuides((v) => !v)}
-            >
-              <Frame size={15} />
-            </ToolButton>
-          ) : null}
-        </div>
-      ) : null}
+        {showZoom ? (
+          <div
+            ref={setSlotRef("zoom")}
+            className="flex shrink-0 flex-nowrap items-center gap-0.5 border-l border-border pl-1"
+          >
+            <ZoomControls
+              zoom={zoom}
+              onZoom={setZoom}
+              onFit={() => setZoom(1)}
+              disabled={mode !== "single"}
+            />
+          </div>
+        ) : null}
 
-      {showZoom && mode === "single" ? (
-        <div className="flex shrink-0 flex-nowrap items-center gap-0.5 border-l border-border pl-1">
-          <ZoomControls zoom={zoom} onZoom={setZoom} onFit={() => setZoom(1)} />
-        </div>
-      ) : null}
+        {showPresets ? (
+          <div ref={setSlotRef("presets")} className="shrink-0">
+            {presetsControl(false)}
+          </div>
+        ) : null}
 
-      <div className="ml-auto flex shrink-0 flex-nowrap items-center gap-1">
         {showUndoRedo ? (
-          <div className="flex shrink-0 flex-nowrap items-center gap-0.5">
+          <div
+            ref={setSlotRef("undoRedo")}
+            className="flex shrink-0 flex-nowrap items-center gap-0.5 border-l border-border pl-1"
+          >
             <ToolButton
               label={t("Undo")}
               shortcut="⌘Z"
@@ -1178,43 +1292,21 @@ export function ArtworkSettings() {
             </ToolButton>
           </div>
         ) : null}
+      </div>
 
-        {showOverlaysToggle ? (
-          <Button
-            size="sm"
-            variant={overlaysActive ? "secondary" : "outline"}
-            className="h-8 max-w-[144px] shrink-0 px-2 text-xs"
-            aria-pressed={overlaysActive}
-            disabled={saving}
-            title={overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays")}
-            onClick={toggleOverlays}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "h-1.5 w-1.5 shrink-0 rounded-full",
-                overlaysActive ? "bg-emerald-500" : "bg-fg-muted/50",
-              )}
-            />
-            <span className="truncate">
-              {overlaysActive
-                ? draftLookName
-                  ? t("Overlays: {look}", { look: draftLookName })
-                  : t("Overlays: Custom")
-                : t("Overlays off")}
-            </span>
-          </Button>
-        ) : null}
-
-        {!showPresets ? presetsControl(true) : null}
-        {!showGuidesAndContext ? previewContextPopover(true) : null}
-
-        <ActionMenu
-          items={menuItems}
-          variant="outline"
-          scrollable
-          label={t("Poster studio actions")}
-        />
+      <div ref={rightPinnedRef} className="flex shrink-0 flex-nowrap items-center gap-1.5">
+        <div className="relative flex shrink-0 items-center" onMouseDown={() => setOpenMenu(null)}>
+          <ActionMenu
+            items={menuItems}
+            variant="outline"
+            scrollable
+            label={t("Poster studio actions")}
+          />
+          <div className="pointer-events-none absolute right-0 top-full h-0 w-0">
+            {!showPresets ? presetsControl(true) : null}
+            {previewContextPopover}
+          </div>
+        </div>
 
         <div className="flex shrink-0 flex-nowrap items-center gap-1.5 border-l border-border pl-2">
           <Button
@@ -1537,6 +1629,34 @@ export function ArtworkSettings() {
                   mobilePanel === "inspector" ? "flex-1 lg:flex-none" : "hidden lg:block",
                 )}
               >
+                <div className="mb-2 flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+                  <Button
+                    size="sm"
+                    variant={overlaysActive ? "secondary" : "outline"}
+                    className="h-8 w-full justify-start gap-2 px-2.5 text-xs"
+                    aria-pressed={overlaysActive}
+                    disabled={saving}
+                    title={
+                      overlaysActive ? t("Turn off all overlays") : t("Enable poster overlays")
+                    }
+                    onClick={toggleOverlays}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "h-2 w-2 shrink-0 rounded-full",
+                        overlaysActive ? "bg-emerald-500" : "bg-fg-muted/50",
+                      )}
+                    />
+                    <span className="truncate">
+                      {overlaysActive
+                        ? draftLookName
+                          ? t("Overlays: {look}", { look: draftLookName })
+                          : t("Overlays: Custom")
+                        : t("Overlays off")}
+                    </span>
+                  </Button>
+                </div>
                 <PosterInspector
                   settings={draft}
                   selectedId={effectiveSelectedId}

@@ -308,6 +308,14 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		phases := map[string]bool{}
 		smallSamples := s.StatementSamples
 		switch {
+		case hubCeiling && l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && l.Status != "SKIP" && l.Status != "ERROR" && l.Status != "INCOMPLETE":
+			// The small library's Movies hubs need not rank a Top-Rated genre
+			// row into their first page; the large library must, and its
+			// request stays under the step's statement ceiling.
+			verdict = "ok (large only: the small library offered no genre hub)"
+			if queries := max(l.QueriesMax, l.ColdWork.Queries, l.FirstWork.Queries); queries > int64(l.QueriesBound) {
+				why = append(why, fmt.Sprintf("statements %d over the step's ceiling %d", queries, l.QueriesBound))
+			}
 		case hubCeiling && (l.Status == "SKIP" || s.Status == "SKIP"):
 			why = append(why, "required hub fixture did not supply a request: "+l.Skipped+s.Skipped)
 		case l.Status == "SKIP" || s.Status == "SKIP":

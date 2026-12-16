@@ -1014,7 +1014,7 @@ func (s *Server) keepIntroFeatureAlive(pr *Request, clip frontend.RatingKey) {
 		return
 	}
 	playback := s.playback()
-	keeper, ok := playback.(interface{ KeepPrerollAlive(string) bool })
+	keeper, ok := playback.(frontend.PrerollSourceKeeper)
 	if !ok {
 		return
 	}
@@ -1030,7 +1030,7 @@ func (s *Server) keepIntroFeatureAlive(pr *Request, clip frontend.RatingKey) {
 			continue
 		}
 		if hs, ok := s.plexHLSSession(id); ok {
-			if activity, ok := hs.(interface{ Touch() }); ok {
+			if activity, ok := hs.(frontend.TranscodeActivityToucher); ok {
 				activity.Touch()
 			}
 		}

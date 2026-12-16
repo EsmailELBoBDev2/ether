@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -57,6 +58,47 @@ func (s *Service) acceptDigitalReleases(ctx context.Context, keys []core.RatingK
 	for k, at := range got {
 		if !at.IsZero() && !catalogHomeReleaseAdmission(at, offsetDays).After(now) {
 			acceptable[k] = true
+		}
+	}
+}
+
+func (s *Service) acceptDigitalMovies(ctx context.Context, keys []core.RatingKey, titles map[core.RatingKey]*core.Title, input discoverySnapshot, acceptable map[core.RatingKey]bool) {
+	if len(keys) == 0 {
+		return
+	}
+	if !input.catalogDigital {
+		if input.availability.DigitalDateEvidence {
+			s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
+		}
+		return
+	}
+
+	// Catalogue discovery also accepts a found home release or an older movie
+	// with no known home date. Look up dates in bulk because some summaries
+	// omit them. An existing scheduled date takes precedence over cinema age.
+	s.acceptObservedHomeReleases(ctx, keys, acceptable)
+	h, ok := s.d.Catalog.(interface {
+		HomeReleases(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
+	})
+	if !ok {
+		return
+	}
+	dates, err := h.HomeReleases(ctx, keys)
+	if err != nil {
+		return
+	}
+	for _, key := range keys {
+		title := titles[key]
+		date, stored := dates[key]
+		if !stored {
+			date = title.HomeReleased
+		}
+		if date.IsZero() {
+			if catalog.HomeReleaseAgeAdmitted(title, input.now) {
+				acceptable[key] = true
+			}
+		} else if input.availability.DigitalDateEvidence && !catalogHomeReleaseAdmission(date, input.availability.HomeReleaseOffsetDays).After(input.now) {
+			acceptable[key] = true
 		}
 	}
 }

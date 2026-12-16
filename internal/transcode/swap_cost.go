@@ -57,8 +57,9 @@ func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 	}
 	hw := s.hardware()
 	if !s.forceCPU {
+		failed := s.failedRoutesForRungLocked(track)
 		for _, dev := range hw.devices() {
-			if s.gpuFailover.failed[routeFor(dev.hw)] || s.failedRungRoutes[track][routeFor(dev.hw)] {
+			if s.gpuFailover.failed[routeFor(dev.hw)] || failed[routeFor(dev.hw)] {
 				continue
 			}
 			spec.Accel, spec.Features = dev.hw, s.featuresForLocked(dev)
@@ -69,12 +70,7 @@ func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 		}
 	}
 	spec.Accel, spec.Features, spec.SoftwareDecode = core.HWAccel{Name: AccelNone}, hw.feat, true
-	return s.m == nil || s.m.softwareUHDTooSlow(spec)
-}
-
-func (s *Session) canResizeReplacementLocked() bool {
-	return s.contract == nil && !s.isDASH() && !s.staticTSQuality &&
-		(s.container == ContainerMPEGTS || s.container == ContainerFMP4)
+	return s.m == nil || s.m.softwareUHDNeedsDownshift(spec, true)
 }
 
 // ReplacementRestartHeight gives playback the lower starting rung when the
@@ -82,7 +78,7 @@ func (s *Session) canResizeReplacementLocked() bool {
 func (s *Session) ReplacementRestartHeight(info core.MediaInfo) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.m == nil || s.liveInput || info.Estimated || s.videoTranscodingOff() || s.m.opts.hardwareOnly || s.canResizeReplacementLocked() {
+	if s.m == nil || s.liveInput || info.Estimated || s.videoTranscodingOff() || s.m.opts.hardwareOnly {
 		return 0
 	}
 	next := s.replacementDecisionLocked(info)

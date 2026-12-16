@@ -834,7 +834,6 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		data, ct, err = s.metadataImage(ctx, path, width)
 		if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
 			logoBytes = nil
-			posterIsTextless = false
 			path = art.FallbackPoster
 			if p, ok := s.o.Images.(posterSource); ok {
 				data, ct, err = p.GetPoster(ctx, t, path, width)
@@ -1074,7 +1073,6 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	data, ct, err := s.metadataImage(ctx, path, width)
 	if err != nil && artworkIsTextless && fallbackPath != "" && fallbackPath != path {
 		logoBytes = nil
-		artworkIsTextless = false
 		path = fallbackPath
 		data, ct, err = s.metadataImage(ctx, path, width)
 	}

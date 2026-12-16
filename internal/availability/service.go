@@ -75,7 +75,7 @@ type Service struct {
 	verdictStop          context.CancelFunc
 	visibilityMu         sync.Mutex
 	visibilityRevision   uint64
-	visibilityCache      map[string]visibilityEntry
+	visibilityCache      map[visibilityKey]visibilityEntry
 	bgCtx                context.Context
 	bgStop               context.CancelFunc
 	bg                   sync.WaitGroup

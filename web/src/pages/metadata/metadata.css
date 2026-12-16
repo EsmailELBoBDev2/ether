@@ -358,9 +358,12 @@
   max-width: 210px;
 }
 .metadata-toolbar-scope {
-  flex: 0 1 144px;
-  min-width: 112px;
-  max-width: 168px;
+  flex: 0 0 auto;
+  width: max-content;
+}
+.metadata-toolbar-scope button {
+  width: auto;
+  white-space: nowrap;
 }
 /* Force equal 32px height across every SearchSelect, icon button, and view switch */
 .metadata-toolbar-control button {

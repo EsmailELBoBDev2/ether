@@ -14,6 +14,8 @@ export type PosterSubjectPickerProps = {
   onShuffle: () => void;
   canShuffle?: boolean;
   showShuffle?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
 function kindLabel(card: TitleCard): string {
@@ -30,8 +32,16 @@ export function PosterSubjectPicker({
   onShuffle,
   canShuffle = false,
   showShuffle = true,
+  open: controlledOpen,
+  onOpenChange,
 }: PosterSubjectPickerProps) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(open) : next;
+    setInternalOpen(resolved);
+    onOpenChange?.(resolved);
+  };
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<TitleCard[]>([]);
@@ -63,9 +73,7 @@ export function PosterSubjectPicker({
         .then((items) => {
           if (ctl.signal.aborted) return;
           const deduped = [...new Map(items.map((item) => [item.key, item])).values()];
-          const preferred = deduped.filter(
-            (item) => item.type === "movie" || item.type === "show",
-          );
+          const preferred = deduped.filter((item) => item.type === "movie" || item.type === "show");
           setResults(preferred.length > 0 ? preferred : deduped);
           setSearching(false);
         })
@@ -147,7 +155,7 @@ export function PosterSubjectPicker({
   );
 
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
+    <div className="flex shrink-0 items-center gap-1.5">
       <Popover
         open={open}
         onOpenChange={(nextOpen) => {
@@ -155,16 +163,17 @@ export function PosterSubjectPicker({
           if (!nextOpen) setQuery("");
         }}
         align="start"
-        className="w-80 max-w-[calc(100vw-2rem)] p-2.5"
+        className="z-[80] w-80 max-w-[calc(100vw-2rem)] p-2.5"
         trigger={
           <button
             type="button"
             aria-label={t("Preview title")}
+            title={triggerLabel}
             aria-haspopup="listbox"
             aria-expanded={open}
             onClick={() => setOpen((o) => !o)}
             className={cn(
-              "inline-flex h-8 max-w-[164px] min-w-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-xs font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              "inline-flex h-8 w-[176px] shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-xs font-medium text-fg shadow-xs transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
               open && "border-primary/40 bg-primary-subtle",
             )}
           >

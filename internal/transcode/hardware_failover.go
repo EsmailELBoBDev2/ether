@@ -182,7 +182,7 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 				continue
 			}
 		}
-		spec.waitDecode = spec.Decision.ToneMap || spec.startupAVCHybrid()
+		spec.waitDecode = spec.Decision.ToneMap || spec.waitsForStartupAVCDecode()
 		plan := planVideo(spec, spec.Info.Video())
 		gpuTone := hardwareToneGraph(plan)
 		if plan.err != nil {

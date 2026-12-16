@@ -168,11 +168,16 @@ func (s runSpec) startupAVCHybrid() bool {
 		return false
 	}
 	switch s.Accel.Name {
-	case AccelQSV, AccelVAAPI, AccelVideoToolbox:
+	case AccelQSV, AccelVideoToolbox:
 		return true
 	default:
 		return false
 	}
+}
+
+func (s runSpec) waitsForStartupAVCDecode() bool {
+	return s.startupAVCHybrid() || s.Accel.Name == AccelVAAPI &&
+		s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.usesHW()
 }
 
 func (s runSpec) usesHardwarePipeline() bool {
@@ -181,9 +186,10 @@ func (s runSpec) usesHardwarePipeline() bool {
 
 func (s runSpec) videoEncoder() (string, bool) {
 	codec := s.Decision.VideoCodec
-	if s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.Accel.Name != AccelNVENC {
-		// The software encoder enforces the negotiated High profile,
-		// reference budget and level when hardware cannot verify them.
+	if s.Decision.StartupAVC && s.Decision.H264Level > 0 && s.Accel.Name != AccelNVENC &&
+		!(s.Accel.Name == AccelVAAPI && s.Accel.VAAPIBitrateRC["h264_vaapi"] != "CQP") {
+		// A constant-QP encoder cannot enforce the negotiated peak bitrate.
+		// Other backends without a constrained mode retain the software route.
 		return videoEncoder(codec, core.HWAccel{}, s.Features)
 	}
 	if s.Accel.Name == AccelVAAPI && codec == "hevc" && s.Accel.VAAPIQualityRC[vaapiMain10] == "" {
@@ -1957,7 +1963,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	// Without GPU decode, small rungs still decode all the source pixels and
 	// can spend more time on copies and software scaling than on encoding.
 	waitForSmallRungDecode := s.LowLatencyRung && !burn && v.Width >= 1920 && accel != AccelNone
-	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC || s.startupAVCHybrid() || waitForSmallRungDecode) {
+	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC || s.waitsForStartupAVCDecode() || waitForSmallRungDecode) {
 		if cache, ok := s.Features.decode.(*decodeProbeCache); ok {
 			decodeOK = cache.supportsWithin(s.Accel, v, 300*time.Millisecond)
 		}
@@ -1975,13 +1981,12 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 			// Subtitle and geometry filters operate on software frames. Map at
 			// source size when those filters still need the original canvas.
 			softwareOut := burn || s.PictureCrop != nil || pic.pad
-			softwareEncoder := s.startupAVCHybrid()
 			w, h := pic.w, pic.h
 			if softwareOut {
 				w, h = v.Width, v.Height
 			}
 			if w > 0 && h > 0 {
-				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut || softwareEncoder)
+				input, filters, upload := vaapiToneGraph(method, vaapiDevice(s.Accel), w, h, decodeOK && !v.Interlaced, pic.tenBit, softwareOut)
 				if v.Interlaced {
 					if decodeOK {
 						input = append(input, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
@@ -1990,12 +1995,6 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 				}
 				if burn {
 					return input, filters, false
-				}
-				if softwareEncoder {
-					if softwareOut {
-						filters = size(filters)
-					}
-					return input, format(filters), false
 				}
 				if softwareOut {
 					filters = format(size(filters))
@@ -2077,8 +2076,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		}
 		if decodeOK {
 			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
-			if choice := s.vaapiToneDecision; (choice != nil && choice.Route == "cpu" && choice.cpuScale ||
-				s.startupAVCHybrid() && pic.tonemap && s.Features.hasFilter("tonemapx") && s.Features.hasFilter("scale_vaapi")) &&
+			if choice := s.vaapiToneDecision; choice != nil && choice.Route == "cpu" && choice.cpuScale &&
 				!gpuOff && !dv5 && !burn && !s.Accel.NoGPUScale && pic.scaling &&
 				pic.w > 0 && pic.h > 0 && pic.w <= v.Width && pic.h <= v.Height {
 				inputArgs = append(inputArgs, "-hwaccel_output_format", "vaapi")
@@ -2345,7 +2343,8 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			videoKbps, b = peakKbps, maxr
 		}
 		rcMode := "VBR"
-		if s.Rate.Quality {
+		constrainedAVC := enc == "h264_vaapi" && s.Decision.StartupAVC && s.Decision.H264Level > 0
+		if s.Rate.Quality && !constrainedAVC {
 			rcMode = "QVBR"
 			if m := s.Accel.VAAPIQualityRC[rcKey]; m != "" {
 				rcMode = m
@@ -2380,6 +2379,10 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			// NVENC adds references internally; refs=3,bf=2 requires level
 			// 6.0 at 4K even when the generic four-picture budget fits 5.1.
 			e = append(e, "-refs", "1")
+		} else if enc == "h264_vaapi" && s.Decision.StartupAVC {
+			// VAAPI can keep an encoded B-picture hierarchy in the DPB.
+			// Use one reference and disable reordering for the capped stream.
+			e = append(e, "-refs", "1", "-bf", "0")
 		} else if enc == "libx264" {
 			// x264FramePlan already emitted the B-frame limit. A level limits
 			// the reference budget; it must not re-enable ramp reordering.

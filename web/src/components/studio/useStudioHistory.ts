@@ -129,8 +129,13 @@ export function useStudioHistory<T>(
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const targetEl =
+        e.target instanceof Element
+          ? e.target
+          : e.target instanceof Node
+            ? e.target.parentElement
+            : null;
+      if (targetEl?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (e.altKey) return;
 
       const key = e.key.toLowerCase();

@@ -41,6 +41,17 @@ const (
 	LoudnessProvider = core.LoudnessProvider
 )
 
+// AudioShapingState describes the effects applied to playback.
+type AudioShapingState = core.AudioShapingState
+
+// LiveAudioShapingReport carries a sequenced audio shaping observation.
+type LiveAudioShapingReport = core.LiveAudioShapingReport
+
+// WithLiveAudioShaping attaches an observation to the live playback heartbeat.
+func WithLiveAudioShaping(ctx context.Context, report *LiveAudioShapingReport) context.Context {
+	return core.WithLiveAudioShaping(ctx, report)
+}
+
 // QueuedHandover is how long an item a queued successor took over may keep
 // playing out (a crossfade) before the server retires its session.
 const QueuedHandover = 15 * time.Second

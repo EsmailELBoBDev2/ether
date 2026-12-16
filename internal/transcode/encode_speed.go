@@ -201,8 +201,13 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 }
 
 func (s *Session) encodeQualityPinnedLocked(track int) bool {
-	// On a non-adaptive ladder the client requests the rendition itself.
-	return s.qualityPinned || !s.adaptiveHLS && track != 0
+	// A VOD HLS request selects a published rendition. Capacity and speed
+	// can change its encoder, but only admission can change its quality.
+	return s.fixedHLSEncodeQualityLocked() || s.qualityPinned || !s.adaptiveHLS && track != 0
+}
+
+func (s *Session) fixedHLSEncodeQualityLocked() bool {
+	return !s.isDASH() && !s.liveInput
 }
 
 func (s *Session) canChangeEncodeQualityLocked(track, segment, end int) bool {

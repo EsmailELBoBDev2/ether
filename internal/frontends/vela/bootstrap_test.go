@@ -35,6 +35,7 @@ type idleBootstrapExperience struct {
 	revisionReads int
 	churn         int
 	revisionErr   error
+	ranking       string
 	// playhead moves Viewer on every read, as a playing device's progress
 	// writes do; listing (or, with listingChurn, a moving value) is Listing.
 	playhead     bool
@@ -61,7 +62,7 @@ func (f *idleBootstrapExperience) HomeRevision(ctx context.Context, _ *frontend.
 	if f.listingChurn {
 		listing = viewer
 	}
-	return frontend.HomeRevision{Viewer: viewer, Listing: listing, Policy: epoch}, true, err
+	return frontend.HomeRevision{Viewer: viewer, Listing: listing, Ranking: f.ranking, Policy: epoch}, true, err
 }
 func (f *idleBootstrapExperience) ResolveRowViews(ctx context.Context, reqs []frontend.RowViewPageRequest) ([]frontend.RowViewPage, error) {
 	for _, req := range reqs {
@@ -316,11 +317,19 @@ func TestVelaIdleBootstrap(t *testing.T) {
 	}
 	builds := 0
 	valid := true
+	ranking := "initial"
+	rankedAt := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	firstKey := core.MovieKey(1)
 	views, err := experience.NewRowViewService(experience.RowViewOptions{DB: db, TTL: 15 * time.Minute, Active: active, Receipts: receipts,
+		PrepareListing: func(ctx context.Context, _ frontend.RowViewRequest) (context.Context, string, error) {
+			return ctx, ranking, nil
+		},
 		Build: func(_ context.Context, q frontend.RowViewRequest) ([]experience.RowViewSnapshot, error) {
 			builds++
-			snap := experience.RowViewSnapshot{Row: frontend.Row{ID: "trending", Kind: "trending", Title: "Trending", Purpose: frontend.RowRecommendation}, Placement: q.Placement}
-			for n := 1; n <= 30; n++ {
+			snap := experience.RowViewSnapshot{Row: frontend.Row{ID: "trending", Kind: "trending", Title: "Trending", Purpose: frontend.RowRecommendation}, Placement: q.Placement, Situation: core.HomeSituation{Now: rankedAt}}
+			snap.Row.Situation = snap.Situation
+			snap.Entries = append(snap.Entries, core.NeutralEntryRef{Kind: "title", ID: firstKey.String()})
+			for n := 2; n <= 30; n++ {
 				snap.Entries = append(snap.Entries, core.NeutralEntryRef{Kind: "title", ID: core.MovieKey(int64(n)).String()})
 			}
 			return []experience.RowViewSnapshot{snap}, nil
@@ -342,7 +351,7 @@ func TestVelaIdleBootstrap(t *testing.T) {
 	if _, err = db.Exec(`UPDATE experience_row_views SET expires=0`); err != nil {
 		t.Fatal(err)
 	}
-	source := &idleBootstrapExperience{RowViewService: views, db: db, staleBackfill: true}
+	source := &idleBootstrapExperience{RowViewService: views, db: db, staleBackfill: true, ranking: ranking}
 	var freshness frontend.PageFreshness
 	churnLayout := false
 	var publishedViews []frontend.View
@@ -408,6 +417,35 @@ func TestVelaIdleBootstrap(t *testing.T) {
 	if builds != 2 {
 		t.Fatalf("manifest builds=%d want seed and policy-invalidated replacements", builds)
 	}
+
+	t.Run("ranking refresh", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/vela/v0/bootstrap", nil)
+		request.Header.Set("Authorization", "Bearer token")
+		request.Header.Set("X-Vela-Device-Id", "device")
+		first := httptest.NewRecorder()
+		mounted.Handler().ServeHTTP(first, request)
+		tag := first.Header().Get("ETag")
+		if first.Code != http.StatusOK || tag == "" {
+			t.Fatalf("initial bootstrap status=%d ETag=%q", first.Code, tag)
+		}
+		request.Header.Set("If-None-Match", tag)
+		rankedAt = rankedAt.Add(time.Hour)
+		ranking = "warmed"
+		source.ranking = ranking
+		rebuilt := httptest.NewRecorder()
+		mounted.Handler().ServeHTTP(rebuilt, request)
+		if rebuilt.Code != http.StatusNotModified || rebuilt.Header().Get("ETag") != tag || builds != 3 {
+			t.Fatalf("identical ranked rows status=%d ETag=%q builds=%d", rebuilt.Code, rebuilt.Header().Get("ETag"), builds)
+		}
+		ranking = "changed"
+		source.ranking = ranking
+		firstKey = core.MovieKey(100)
+		changed := httptest.NewRecorder()
+		mounted.Handler().ServeHTTP(changed, request)
+		if changed.Code != http.StatusOK || changed.Header().Get("ETag") == tag || builds != 4 {
+			t.Fatalf("changed ranked rows status=%d ETag=%q builds=%d", changed.Code, changed.Header().Get("ETag"), builds)
+		}
+	})
 	// Layout churn exhausts assembly retries. The previous visit is still
 	// authorized and its rows remain valid.
 	beforeLayout, _ := get()

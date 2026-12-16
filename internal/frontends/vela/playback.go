@@ -18,7 +18,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
@@ -162,6 +161,11 @@ func (i *instance) access(r *http.Request, v *frontend.Viewer) frontend.SessionA
 	return frontend.SessionAccess{Viewer: v, Device: requestDevice(r), Protocol: "vela"}
 }
 
+type sdrViewport struct {
+	MaxWidth  int `json:"maxWidth"`
+	MaxHeight int `json:"maxHeight"`
+}
+
 type playbackRequest struct {
 	PIN                         string `json:"pin,omitempty"`
 	CreatePIN                   bool   `json:"createPin,omitempty"`
@@ -173,6 +177,7 @@ type playbackRequest struct {
 	LiveMode        string
 	GuidePreview    bool `json:"guidePreview,omitempty"`
 	Client          client
+	SDRViewport     *sdrViewport `json:"sdrViewport,omitempty"`
 	PositionSeconds *float64
 	AllowTranscode  *bool
 	AudioShaping    audioShapingOverride `json:"audioShaping,omitzero"`
@@ -270,6 +275,12 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options := frontend.DecideOptions{MaxWidth: max(b.Client.MaxWidth, 0), MaxHeight: max(b.Client.MaxHeight, 0), MaxBitrateKbps: clientBitrateKbps(b.Client.MaxBitrate), DirectPlay: true, DirectStream: b.Client.HLS || b.Client.MSE, AudioStream: -1, SubtitleStream: -1}
+	if vp := b.SDRViewport; vp != nil && vp.MaxWidth >= 2 && vp.MaxHeight >= 2 {
+		if hdr, dv := b.Client.declaredHDR(); !hdr && !dv {
+			options.SDRViewportMaxWidth = vp.MaxWidth
+			options.SDRViewportMaxHeight = vp.MaxHeight
+		}
+	}
 	audioSet, subtitleSet := false, false
 	if b.AudioTrackID != "" {
 		n, err := strconv.Atoi(b.AudioTrackID)
@@ -1815,7 +1826,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		if archive {
 			ctx := r.Context()
 			if shaping != nil {
-				ctx = core.WithLiveAudioShaping(ctx, &core.LiveAudioShapingReport{State: *shaping, Sequence: b.Sequence})
+				ctx = frontend.WithLiveAudioShaping(ctx, &frontend.LiveAudioShapingReport{State: *shaping, Sequence: b.Sequence})
 			}
 			err := i.playbackKeepAlive(ctx, i.access(r, v), r.PathValue("id"), s)
 			if err == nil && save {
@@ -1863,7 +1874,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	s.sequence = b.Sequence
 	s.observedSource = s.source
 	s.position = pos
-	previousShaping, _ := s.plan["audioShaping"].(*core.AudioShapingState)
+	previousShaping, _ := s.plan["audioShaping"].(*frontend.AudioShapingState)
 	shapingChanged := shaping != nil && (previousShaping == nil || *shaping != *previousShaping)
 	if shapingChanged {
 		s.plan["audioShaping"] = shaping

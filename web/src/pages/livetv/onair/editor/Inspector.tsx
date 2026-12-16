@@ -2,15 +2,7 @@ import { changeSceneTiming, roleDuration } from "./scene-timing";
 import { sceneDisplayName } from "./scene-names";
 import { useEffect, useState } from "react";
 import { Button, Input, Select, Textarea, Popover } from "@braedonsaunders/appkit-ui";
-import {
-  Link2,
-  Plus,
-  SlidersHorizontal,
-  Type,
-  Layers,
-  Volume2,
-  Minus,
-} from "lucide-react";
+import { Link2, Plus, SlidersHorizontal, Type, Layers, Volume2, Minus } from "lucide-react";
 import { InspectorSection, ScrubNumber } from "../../../../components/studio";
 import { t } from "../../../../i18n";
 import {

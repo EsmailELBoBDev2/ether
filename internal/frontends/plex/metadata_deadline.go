@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // Give metadata (including authentication and rendering) a total budget.
@@ -63,8 +65,16 @@ func isMetadataRead(r *http.Request) bool {
 }
 
 func (s *Server) warnEnrichment(ctx context.Context, pr *Request, stage string, start time.Time, err error) {
-	if pr.enrichmentPartial != nil {
-		pr.enrichmentPartial.Store(true)
+	if pr.enrichment != nil {
+		pr.enrichment.partial.Store(true)
 	}
-	s.log.WarnContext(ctx, stage, "path", pr.path, "elapsed", time.Since(start), "err", err)
+	s.log.WarnContext(ctx, stage, "path", pr.path, "elapsed_ms", time.Since(start).Milliseconds(), "err", err)
+}
+
+// A detail response drives resume and stream selection for the requested item.
+// If required state is unknown, let the client retry rather than claim defaults.
+func (pr *Request) requireEnrichment(key frontend.RatingKey) {
+	if pr.enrichment != nil && !pr.enrichmentOptional && key != 0 && key == pr.catalogueDetailKey {
+		pr.enrichment.unavailable.Store(true)
+	}
 }

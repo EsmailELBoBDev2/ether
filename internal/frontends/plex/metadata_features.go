@@ -357,13 +357,18 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 		if grouped == nil {
 			grouped = map[frontend.RatingKey]bool{}
 		}
+		for i := range ts {
+			t := &ts[i]
+			if (t.Type == frontend.TypeShow || t.Type == frontend.TypeEpisode) && viewerEpisodeOrder(t) &&
+				titleShow(t) != 0 && !grouped[titleShow(t)] {
+				pr.requireEnrichment(t.Key)
+			}
+		}
 	}
 	v.grouped, v.children = grouped, map[frontend.RatingKey]int{}
-	if detail {
-		v.detailedShows = err == nil
-		if err == nil {
-			return v
-		}
+	if detail && err == nil {
+		v.detailedShows = true
+		return v
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup

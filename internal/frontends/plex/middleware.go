@@ -462,8 +462,12 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int,
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
 	}
-	if pr.episodeBrowsePartial || (pr.enrichmentPartial != nil && pr.enrichmentPartial.Load()) {
+	if pr.episodeBrowsePartial || (pr.enrichment != nil && pr.enrichment.partial.Load()) {
 		w.Header().Set("Cache-Control", "no-store")
+	}
+	if pr.enrichment != nil && pr.enrichment.unavailable.Load() {
+		writeHTTPError(w, http.StatusServiceUnavailable)
+		return
 	}
 	body, err := s.encodeResponse(r, v)
 	if err != nil {

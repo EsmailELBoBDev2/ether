@@ -2784,6 +2784,8 @@ func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.R
 				out[key] = status
 			case known:
 				out[key] = cached
+			default:
+				pr.requireEnrichment(key)
 			}
 		}
 		return out

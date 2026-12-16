@@ -94,7 +94,8 @@ type Request struct {
 	episodeBrowse        bool
 	episodeBrowsePartial bool
 	path                 string
-	enrichmentPartial    *atomic.Bool
+	enrichment           *enrichmentReadStatus
+	enrichmentOptional   bool
 	supportSession       string // diagnostics-only transcode session correlation
 	supportAttempt       string // diagnostics-only request correlation; never sent to clients
 
@@ -104,6 +105,11 @@ type Request struct {
 	// clientless native player's read as its viewer's (unattributed) traffic,
 	// rather than dropping it under a synthetic device the capture never saw.
 	diag *diagIdentity
+}
+
+type enrichmentReadStatus struct {
+	partial     atomic.Bool
+	unavailable atomic.Bool
 }
 
 type diagIdentity struct {
@@ -142,6 +148,7 @@ func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *
 	copy := *pr
 	copy.versionErr = nil
 	copy.episodeBrowsePartial = false
+	copy.enrichmentOptional = true
 	return withRequest(ctx, &copy), &copy, cancel
 }
 
@@ -190,22 +197,22 @@ func ParseRequest(r *http.Request, trusted ...netip.Prefix) *Request {
 
 func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Request {
 	pr := &Request{
-		path:              r.URL.Path,
-		enrichmentPartial: new(atomic.Bool),
-		Token:             plexParam(r, "X-Plex-Token"),
-		ClientID:          plexParam(r, "X-Plex-Client-Identifier"),
-		Product:           plexParam(r, "X-Plex-Product"),
-		Version:           plexParam(r, "X-Plex-Version"),
-		Platform:          plexParam(r, "X-Plex-Platform"),
-		PlatformVersion:   plexParam(r, "X-Plex-Platform-Version"),
-		Device:            plexParam(r, "X-Plex-Device"),
-		DeviceName:        plexParam(r, "X-Plex-Device-Name"),
-		Model:             plexParam(r, "X-Plex-Model"),
-		Vendor:            plexParam(r, "X-Plex-Device-Vendor"),
-		ScreenResolution:  plexParam(r, "X-Plex-Device-Screen-Resolution"),
-		DevicePixelRatio:  plexParam(r, "X-Plex-Device-Pixel-Ratio"),
-		Language:          requestLanguage(r),
-		RowLocale:         rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
+		path:             r.URL.Path,
+		enrichment:       new(enrichmentReadStatus),
+		Token:            plexParam(r, "X-Plex-Token"),
+		ClientID:         plexParam(r, "X-Plex-Client-Identifier"),
+		Product:          plexParam(r, "X-Plex-Product"),
+		Version:          plexParam(r, "X-Plex-Version"),
+		Platform:         plexParam(r, "X-Plex-Platform"),
+		PlatformVersion:  plexParam(r, "X-Plex-Platform-Version"),
+		Device:           plexParam(r, "X-Plex-Device"),
+		DeviceName:       plexParam(r, "X-Plex-Device-Name"),
+		Model:            plexParam(r, "X-Plex-Model"),
+		Vendor:           plexParam(r, "X-Plex-Device-Vendor"),
+		ScreenResolution: plexParam(r, "X-Plex-Device-Screen-Resolution"),
+		DevicePixelRatio: plexParam(r, "X-Plex-Device-Pixel-Ratio"),
+		Language:         requestLanguage(r),
+		RowLocale:        rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
 
 		MixedNextUp:  frontend.MixedNextUp(r),
 		Features:     plexParam(r, "X-Plex-Features"),

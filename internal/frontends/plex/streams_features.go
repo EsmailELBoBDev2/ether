@@ -73,14 +73,18 @@ func (s *Server) trackPreferences() frontend.TrackPreferenceSelector {
 	}})
 }
 func (s *Server) preferredSelection(ctx context.Context, u *frontend.Viewer, key frontend.RatingKey, info frontend.MediaInfo, original string, sel selection) selection {
-	if s.svc().trackPrefs == nil || u == nil {
+	if s.svc().trackPrefs == nil || u == nil || (sel.audioSet && sel.subtitleSet) {
 		return sel
 	}
 	start := time.Now()
 	pr := FromContext(ctx)
-	selected, err := s.trackPreferences().SelectScoped(ctx, u, key, info, original, s.trackScope(ctx, key), frontend.TrackSelection{Audio: sel.audio, AudioSet: sel.audioSet, Subtitle: sel.subtitle, SubtitleSet: sel.subtitleSet}, func(err error) { s.warnEnrichment(ctx, pr, "scoped stream preferences unavailable", start, err) })
+	selected, err := s.trackPreferences().SelectScoped(ctx, u, key, info, original, s.trackScope(ctx, key), frontend.TrackSelection{Audio: sel.audio, AudioSet: sel.audioSet, Subtitle: sel.subtitle, SubtitleSet: sel.subtitleSet}, func(err error) {
+		s.warnEnrichment(ctx, pr, "scoped stream preferences unavailable", start, err)
+		pr.requireEnrichment(key)
+	})
 	if err != nil {
 		s.warnEnrichment(ctx, pr, "stream preferences unavailable", start, err)
+		pr.requireEnrichment(key)
 		return sel
 	}
 	sel.audio, sel.audioSet = selected.Audio, selected.AudioSet

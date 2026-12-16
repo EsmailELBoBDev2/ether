@@ -1,0 +1,78 @@
+package resolver
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/animemap"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+type partialAnimeMap struct {
+	available atomic.Bool
+	attempts  atomic.Int32
+}
+
+func (m *partialAnimeMap) Lookup(ctx context.Context, _ core.SearchRequest, _ string) (int64, int, bool, error) {
+	if core.KeepWork(ctx) {
+		m.attempts.Add(1)
+		if !m.available.Load() {
+			return 0, 0, false, animemap.ErrUnavailable
+		}
+	}
+	return 0, 0, false, nil
+}
+func (*partialAnimeMap) LookupCached(core.SearchRequest, string) (int64, int, bool) {
+	return 0, 0, false
+}
+
+func TestKeepSeaDexUnmappedKey(t *testing.T) {
+	for _, first := range []string{"Play", "Keep", "disk"} {
+		t.Run(first, func(t *testing.T) {
+			clock := &fakeClock{t: time.Unix(1800000000, 0)}
+			mapping := &partialAnimeMap{}
+			s := New(&fakeIndexer{}, fakeHealth{}, store.OpenTest(t), testCfg(), Options{Now: clock.now, AnimeIDs: mapping})
+			defer s.Close()
+			req := searchRequestFor(testAnimeEpisode())
+			keep := func(gap bool) {
+				t.Helper()
+				ctx, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+				if got := s.seaDexForRank(ctx, req, false); got != nil {
+					t.Fatal(got)
+				}
+				if err := s.flushSeaDex(ctx); err != nil || cov.MissingEvidence() != gap {
+					t.Fatalf("gap=%t want %t err=%v", cov.MissingEvidence(), gap, err)
+				}
+			}
+			if first == "Keep" {
+				keep(true)
+			}
+			play := core.WithExplicitPlay(t.Context())
+			if got := s.seaDexForRank(play, req, true); got != nil {
+				t.Fatal(got)
+			}
+			if err := s.flushSeaDex(play); err != nil {
+				t.Fatal(err)
+			}
+			if first == "disk" {
+				s.mu.Lock()
+				clear(s.seaDexKeys)
+				s.mu.Unlock()
+			}
+			before := mapping.attempts.Load()
+			mapping.available.Store(true)
+			keep(true)
+			if mapping.attempts.Load() == before {
+				t.Fatal("Keep did not check the map")
+			}
+			before = mapping.attempts.Load()
+			keep(false)
+			if mapping.attempts.Load() != before {
+				t.Fatal("repeated a proven miss")
+			}
+		})
+	}
+}

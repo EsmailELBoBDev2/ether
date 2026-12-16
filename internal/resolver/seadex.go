@@ -98,6 +98,8 @@ type seaDexEntry struct {
 }
 
 type seaDexKeyCache struct {
+	// Only a Keep lookup checks map completeness before reporting a miss.
+	confirmed bool
 	alID      int64 // 0 when animemap confirmed no AniList mapping exists
 	updatedAt time.Time
 }
@@ -240,7 +242,7 @@ func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq
 		if kc.alID > 0 {
 			return kc.alID, true
 		}
-		if now.Sub(kc.updatedAt) < s.seaDexTTL {
+		if (!core.KeepWork(ctx) || kc.confirmed) && now.Sub(kc.updatedAt) < s.seaDexTTL {
 			return 0, true
 		}
 		return 0, false
@@ -267,7 +269,8 @@ func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq
 	s.seaDexKeys[reqKey] = seaDexKeyCache{alID: alID, updatedAt: updatedAt}
 	delete(s.seaDexKeyMiss, reqKey)
 	s.mu.Unlock()
-	if alID <= 0 && now.Sub(updatedAt) >= s.seaDexTTL {
+	// Persisted misses carry no evidence of map completeness.
+	if alID <= 0 && (core.KeepWork(ctx) || now.Sub(updatedAt) >= s.seaDexTTL) {
 		return 0, false
 	}
 	return alID, true
@@ -530,7 +533,7 @@ func (s *Service) saveSeaDexKey(ctx context.Context, reqKey string, alID int64, 
 	}
 	s.mu.Lock()
 	boundMap(s.seaDexKeys, maxSeaDexKeys, func(v seaDexKeyCache) bool { return now.Sub(v.updatedAt) >= seaDexRetention })
-	s.seaDexKeys[reqKey] = seaDexKeyCache{alID: alID, updatedAt: now}
+	s.seaDexKeys[reqKey] = seaDexKeyCache{alID: alID, updatedAt: now, confirmed: core.KeepWork(ctx)}
 	delete(s.seaDexKeyMiss, reqKey)
 	s.mu.Unlock()
 	if s.db == nil {

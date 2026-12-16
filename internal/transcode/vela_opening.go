@@ -9,7 +9,7 @@ import (
 func velaOpeningBase(rungs []rung, policy *core.VelaOpeningPolicy) int {
 	best, lowest := -1, -1
 	for i, r := range rungs {
-		if r.outsideRealtimeLadder || r.peakKbps <= 0 {
+		if r.outsideRealtimeLadder || r.peakKbps <= 0 || r.width > policy.MaxWidth || r.height > policy.MaxHeight {
 			continue
 		}
 		if !r.decision.VideoCopy && (lowest < 0 || r.peakKbps < rungs[lowest].peakKbps) {

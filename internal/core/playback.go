@@ -37,11 +37,12 @@ type ArchiveRangeInput struct {
 
 // VelaOpeningPolicy is trusted admission data for a single VOD start.
 type VelaOpeningPolicy struct {
-	SustainableKbps int
-	RouteKbps       int
-	SeedHeight      int
-	Uncertain       bool
-	ObserveDelivery func(int)
+	SustainableKbps     int
+	RouteKbps           int
+	SeedHeight          int
+	MaxWidth, MaxHeight int
+	Uncertain           bool
+	ObserveDelivery     func(int)
 }
 
 func (p VelaOpeningPolicy) Fits(peakKbps int) bool {

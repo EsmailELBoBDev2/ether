@@ -415,9 +415,9 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 		// An actual GET owns this switch. Reuse a launched matching run
 		// immediately. A pending speculative launch must yield to demand.
 		if warm != nil && warm.track == track && warm.run != nil &&
-			segment >= warm.run.startSeg && !warm.run.finished && !warm.run.stopped && warm.ctx.Err() == nil &&
+			(init || segment >= warm.run.startSeg) && !warm.run.finished && !warm.run.stopped && warm.ctx.Err() == nil &&
 			!s.pendingStart && s.handoff == nil && s.resumeAdjacentRungLocked(warm) {
-			s.promoteAdjacentRungLocked(warm, segment)
+			s.promoteAdjacentRungLocked(warm, max(segment, warm.run.startSeg))
 		} else if warm != nil && !warm.serving {
 			s.cancelAdjacentWarmLocked()
 		}

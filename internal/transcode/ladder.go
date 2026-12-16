@@ -944,7 +944,7 @@ func (s *Session) hlsPeakWindowLocked() time.Duration {
 // the client cap filters those declarations, including the lowest-rung
 // fallback. A standalone encode can use the full VBR reservoir.
 func (s *Session) hasAdaptiveLadderBudget() bool {
-	return s.adaptiveHLS && len(s.rungs) > 1
+	return s.adaptiveHLS && (len(s.rungs) > 1 || s.velaOpening != nil)
 }
 
 func (s *Session) adaptivePeakBudgetLocked(t int, window time.Duration) int {

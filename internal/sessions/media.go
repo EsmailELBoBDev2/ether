@@ -676,6 +676,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				return "", err
 			}
 		case unavailable != "":
+			if request.VelaOpening != nil {
+				request.Decision = base
+			}
 			request.AdaptiveUnavailable = unavailable
 		default:
 			request.Decision = base

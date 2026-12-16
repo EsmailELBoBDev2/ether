@@ -95,11 +95,13 @@ func (b *Broker) velaOpeningSet(ps *core.PlaySession, s *brokerSession, request 
 			}
 		}
 	}
+	w, h = transcode.HLSVideoSize(ps.Info, dec)
 	if !dec.VideoCopy && (w > viewport.opts.MaxWidth || h > viewport.opts.MaxHeight) {
 		if encoded, ok := b.budgetedHLSEncode(ps, &viewport, dec, hardCap); ok {
 			dec = encoded
 		}
 	}
+	policy.MaxWidth, policy.MaxHeight = viewport.opts.MaxWidth, viewport.opts.MaxHeight
 	dec = b.adaptiveVideoDecision(ps, &viewport, dec)
 	return b.adaptiveVariants(ps, &viewport, dec, hardCap)
 }

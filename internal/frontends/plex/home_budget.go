@@ -58,6 +58,15 @@ func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
 	return empty
 }
 
+// Prime candidate facts before individual shelves select membership.
+func (s *Server) preloadHomeRowFacts(ctx context.Context, candidates []frontend.Title) {
+	if loader, ok := s.catalog().(frontend.RowFactsLoader); ok && len(candidates) > 0 {
+		readHomeRow(ctx, func(ctx context.Context) []frontend.Title {
+			return loader.LoadRowFacts(ctx, candidates)
+		})
+	}
+}
+
 func (s *Server) prepareHomeHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
 	page := readHomeRow(ctx, func(ctx context.Context) hubRender {
 		return s.prepareHub(ctx, pr, hs, hc, vis)
@@ -98,14 +107,37 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 	defer cancel()
 	ctx, batch := s.prepareHubPages(ctx, pr, pages)
 	rows := make([]model.Hub, len(pages))
+	slotsByRow := make([]slotMediaPage, len(pages))
+	var refs []frontend.VariantRef
 	for i := range pages {
 		rows[i] = readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
-			batch.slots = &slotMediaPage{}
-			ctx = context.WithValue(ctx, hubTitlePageKey{}, batch)
-			row := pages[i].paint(ctx)
-			s.finishSlotPage(ctx, pr, batch.slots)
-			return row
+			batch.slots = &slotsByRow[i]
+			return pages[i].paint(context.WithValue(ctx, hubTitlePageKey{}, batch))
 		})
+		if rows[i].HubIdentifier != "" {
+			refs = append(refs, slotsByRow[i].refs...)
+		}
+	}
+	if len(refs) > 0 {
+		// Successful shelves share one allocation. If that fails, give each
+		// affected shelf its own short attempt and error state.
+		ids, err := s.variantIDsFor(ctx, refs)
+		for i := range rows {
+			slots := &slotsByRow[i]
+			if rows[i].HubIdentifier == "" || len(slots.refs) == 0 {
+				continue
+			}
+			if err == nil {
+				for _, finish := range slots.finish {
+					finish(ids)
+				}
+			} else {
+				rows[i] = readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
+					s.finishSlotPage(ctx, pr, slots)
+					return rows[i]
+				})
+			}
+		}
 	}
 	return rows
 }

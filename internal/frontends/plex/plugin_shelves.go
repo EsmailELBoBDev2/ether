@@ -190,8 +190,10 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 		defer s.wg.Done()
 		work, cancel := context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadTimeout)
 		defer cancel()
-		stop := context.AfterFunc(s.ctx, cancel)
-		defer stop()
+		if s.ctx != nil {
+			stop := context.AfterFunc(s.ctx, cancel)
+			defer stop()
+		}
 		work = reqmemo.With(frontend.WithFreshRequestMemo(work))
 		load(work, read)
 

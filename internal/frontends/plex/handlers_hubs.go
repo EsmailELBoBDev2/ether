@@ -1060,10 +1060,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		specs = append(specs, hubSpec{Hub: hub})
 		candidates = append(candidates, hub.Items...)
 	}
-	if facts, ok := s.catalog().(frontend.RowFactsLoader); ok && len(candidates) > 0 {
-		// Seed the common request facts before selecting any row's membership.
-		readHomeRow(ctx, func(ctx context.Context) []frontend.Title { return facts.LoadRowFacts(ctx, candidates) })
+	for _, spec := range progress {
+		if !spec.membershipChecked {
+			candidates = append(candidates, spec.Items...)
+		}
 	}
+	s.preloadHomeRowFacts(ctx, candidates)
 	pages := make([]hubRender, 0, len(progress)+len(specs))
 	ids := make([]string, 0, len(specs))
 	vis := s.visibilityCtx(ctx)

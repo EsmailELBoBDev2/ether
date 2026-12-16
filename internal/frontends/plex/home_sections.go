@@ -845,6 +845,18 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	type finishSection func([]model.Hub) ([]model.Hub, map[string]frontend.Hub)
 	var pages []hubRender
+	var preparePages []func()
+	var candidates []frontend.Title
+	queuePage := func(ctx context.Context, spec hubSpec, hc hubCtx, vis frontend.Visibility) {
+		index := len(pages)
+		pages = append(pages, hubRender{})
+		if !spec.membershipChecked && len(spec.Collections) == 0 {
+			candidates = append(candidates, spec.Items...)
+		}
+		preparePages = append(preparePages, func() {
+			pages[index] = s.prepareHomeHub(ctx, pr, spec, hc, vis)
+		})
+	}
 	outcome := homeComplete
 	var pluginErr error
 	var pluginScanTruncated bool
@@ -1019,20 +1031,11 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		pageStart := len(pages)
-		if loader, ok := s.catalog().(frontend.RowFactsLoader); ok {
-			var candidates []frontend.Title
-			for _, spec := range specs {
-				candidates = append(candidates, spec.Items...)
-			}
-			// Subsequent shelf selection reuses these facts through the
-			// request memo while retaining its own membership and ranking.
-			readHomeRow(ctx, func(ctx context.Context) []frontend.Title { return loader.LoadRowFacts(ctx, candidates) })
-		}
 		for _, spec := range progress {
-			pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
+			queuePage(ctx, spec, hubCtx{}, s.visibilityCtx(ctx))
 		}
 		for _, spec := range specs {
-			pages = append(pages, s.prepareHomeHub(secCtx, pr, spec, renderHC, vis))
+			queuePage(secCtx, spec, renderHC, vis)
 		}
 		pageEnd := len(pages)
 		return func(rows []model.Hub) ([]model.Hub, map[string]frontend.Hub) {
@@ -1145,6 +1148,10 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		if selected == nil && parentOf[sec.ID] != 0 {
 			finish[sec.ID] = prepareSection(sec, includeContinue, candidateSelection)
 		}
+	}
+	s.preloadHomeRowFacts(ctx, candidates)
+	for _, prepare := range preparePages {
+		prepare()
 	}
 	perftrace.CataloguePhase(ctx, "home_render")
 	painted := s.paintHomePages(ctx, pr, pages)

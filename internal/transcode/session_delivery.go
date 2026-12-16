@@ -1009,6 +1009,11 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	if s.runSeq == 1 && r.produced == 0 && s.adaptiveFloorOpeningLocked(r.track, s.wantTrack, n) {
 		return max(0, min(time.Second, s.m.opts.rungDwell)-time.Since(r.started))
 	}
+	// Startup retries and background primes can use more than one run.
+	// Until a variant delivers media, there is no active choice to protect.
+	if s.adaptiveHLS && !s.liveInput && !s.playbackDelivered {
+		return 0
+	}
 	// A client with an explicit startup lead has not committed to a rendition
 	// until that rendition's leading segments have been delivered together.
 	// Do not make its first request on a new rendition sit behind the probe

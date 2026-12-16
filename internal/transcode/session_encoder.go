@@ -989,12 +989,15 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	if _, hardware := spec.videoEncoder(); !hardware && !s.liveInput && spec.Decision.EncodesVideo(s.info) && !enhancementSelected(spec.Decision) {
 		if s.m.softwareUHDTooSlow(spec) {
+			if s.fixedHLSEncodeQualityLocked() {
+				return s.continuationErrorLocked(seg, errNoContinuation)
+			}
 			if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
 				return errCopyRecoveryHardware
 			}
 			spec = s.m.softwareUHDDownshift(spec)
 		}
-		if autoQualityChanged(spec.Decision.Reason) {
+		if !s.fixedHLSEncodeQualityLocked() && autoQualityChanged(spec.Decision.Reason) {
 			var err error
 			spec, err = s.m.autoSoftwareQuality(spec, false)
 			if err != nil {
@@ -1593,7 +1596,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			"gpu_wait_ms", hardwareWait.Milliseconds(), "launch_ms", (launchTime - hardwareWait).Milliseconds())
 	}
 	var qualityReason string
-	if spec.Decision.EncodesVideo(s.info) && (r.track == 0 || s.adaptiveHLS && autoQualityChanged(s.encoderQualityReason)) {
+	if spec.Decision.EncodesVideo(s.info) && r.track == 0 {
 		qualityReason = s.encoderQualityReason
 	}
 	if autoQualityChanged(spec.Decision.Reason) {

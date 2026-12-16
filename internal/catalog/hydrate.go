@@ -189,7 +189,11 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		if deadline, ok := ctx.Deadline(); ok {
 			budget += min(hydrateBudget, max(0, time.Until(deadline)))
 		}
-		worker, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+		// The request's provider allowance bounds the caller's wait. The
+		// admitted job has its own deadline and must finish queued seasons
+		// even after parallel fetches have spent the caller's allowance.
+		bg := context.WithValue(context.WithoutCancel(ctx), waitBudgetKey{}, struct{}{})
+		worker, cancel := context.WithTimeout(bg, budget)
 		go func() {
 			defer c.background.Done()
 			defer cancel()
@@ -201,6 +205,13 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		}()
 	}
 	c.hydrateMu.Unlock()
+	if budget, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok {
+		wait, cancel := context.WithTimeout(ctx, time.Duration(budget.remaining.Load()))
+		defer cancel()
+		start := time.Now()
+		defer func() { budget.remaining.Add(-int64(time.Since(start))) }()
+		ctx = wait
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()

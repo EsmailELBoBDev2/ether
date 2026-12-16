@@ -126,6 +126,9 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	var waitErr error
 	if showFill != nil || seasonFill != nil {
 		budget := coldDetailWait
+		if remaining, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok && !core.LocalResponse(ctx) {
+			budget = min(budget, time.Duration(remaining.remaining.Load()))
+		}
 		if deadline, ok := ctx.Deadline(); ok {
 			budget = min(budget, max(0, time.Until(deadline)-250*time.Millisecond))
 		}

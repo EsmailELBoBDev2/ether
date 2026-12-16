@@ -123,7 +123,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					}}
 				})
 				defer f.srv.Close()
-				firstSeasonList := seasonList
+				allowProvisionalCounts := seasonList
 				call := func(route string) *store.QueryStats {
 					ctx, stats := store.WithQueryStats(reqmemo.With(context.Background()))
 					r := httptest.NewRequest("GET", route, nil).WithContext(ctx)
@@ -139,11 +139,11 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 						if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 							t.Fatal(err)
 						}
-						if firstSeasonList && len(result.MediaContainer.Metadata) == 0 && w.Header().Get("Cache-Control") == "no-store" {
-							return nil
-						}
 						if got := len(result.MediaContainer.Metadata); got != seasonCount {
 							t.Fatalf("season list has %d seasons, want %d", got, seasonCount)
+						}
+						if allowProvisionalCounts && w.Header().Get("Cache-Control") == "no-store" {
+							return nil
 						}
 						for _, season := range result.MediaContainer.Metadata {
 							want := 40
@@ -170,7 +170,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 				path := "/library/metadata/" + show.Key.String() + suffix
 				first := call(path)
 				if seasonList {
-					firstSeasonList = false
+					allowProvisionalCounts = false
 					if first == nil {
 						c.WaitRefreshes()
 						_ = call(path)
@@ -301,10 +301,18 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 	const budget = 2 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
+	ctx = catalog.WithReadWaitBudget(ctx, time.Second)
 	start := time.Now()
 	first := call(ctx)
 	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("slow season fill responded %d, want 200 no-store: %s", first.Code, first.Body)
+	}
+	var result struct{ MediaContainer pageContainer }
+	if err := json.Unmarshal(first.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(result.MediaContainer.Metadata); got != seasonCount {
+		t.Fatalf("first response listed %d seasons, want all %d stored summaries", got, seasonCount)
 	}
 	// Allow scheduler jitter around the caller's deadline.
 	if elapsed := time.Since(start); elapsed > budget+time.Second {
@@ -323,7 +331,7 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 	if next.Code != http.StatusOK {
 		t.Fatalf("retry responded %d: %s", next.Code, next.Body)
 	}
-	var result struct{ MediaContainer pageContainer }
+	result.MediaContainer = pageContainer{}
 	if err := json.Unmarshal(next.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}

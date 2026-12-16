@@ -1362,7 +1362,7 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 			var candidate *pool
 			var soonest time.Duration
 			for _, p := range f.order() {
-				if slices.Contains(knownMissing, p.key) {
+				if (p.cfg.Backfill && unmeteredPrefetch(ctx, req, kind)) || slices.Contains(knownMissing, p.key) {
 					continue
 				}
 				if delay, ok := p.brk.recoveryDelay(); ok && (candidate == nil || delay < soonest) {
@@ -1396,6 +1396,14 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 	return err
 }
 
+// Only cache-fill BODY requests exclude block accounts entirely. A
+// viewer's missing-article fallback and standalone health checks keep their
+// existing provider chain.
+func unmeteredPrefetch(ctx context.Context, req routeReq, kind string) bool {
+	return (kind == "body" || kind == "fetch-body") &&
+		req.prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx)
+}
+
 // eachOnce is one pass over the providers, in route order for req. It sets
 // *swapped when a pool turned out to be closed by a concurrent Update.
 func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, op func(context.Context, *pool) error, swapped *bool) error {
@@ -1406,6 +1414,9 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 	}
 	ordered, balanced := f.orderSnapshot()
 	pools, spill := routePools(ctx, req, known, ordered, balanced)
+	if unmeteredPrefetch(ctx, req, kind) {
+		pools = slices.DeleteFunc(slices.Clone(pools), func(p *pool) bool { return p.cfg.Backfill })
+	}
 	if len(pools) == 0 {
 		return ErrNoProviders
 	}

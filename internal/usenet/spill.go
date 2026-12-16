@@ -102,6 +102,17 @@ func (f *Fetcher) route(ctx context.Context, req routeReq, known []string) (pool
 	return routePools(ctx, req, known, pools, balanced)
 }
 
+// promotePool preserves the fallback order behind the selected pool.
+func promotePool(pools []*pool, i int) []*pool {
+	if i == 0 {
+		return pools
+	}
+	out := make([]*pool, 0, len(pools))
+	out = append(out, pools[i])
+	out = append(out, pools[:i]...)
+	return append(out, pools[i+1:]...)
+}
+
 func routePools(ctx context.Context, req routeReq, known []string, pools []*pool, balanced bool) ([]*pool, *pool) {
 	prio := req.prio
 	// Providers past their learned retention for this post go behind the
@@ -133,15 +144,38 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 	}
 	until := burstUntil(ctx)
 	first := pools[head]
-	if first.spare(prio, until) > 0 || (req.joinable != nil && req.joinable(first)) {
-		if head > 0 {
-			out := make([]*pool, 0, len(pools))
-			out = append(out, first)
-			out = append(out, pools[:head]...)
-			out = append(out, pools[head+1:]...)
-			return out, nil
+	if req.joinable != nil && req.joinable(first) {
+		return promotePool(pools, head), nil
+	}
+	if !req.health && prio != core.PriorityPrefetch && !core.IsBackgroundCheck(ctx) {
+		assist := core.UsenetThroughputRouteFrom(ctx)
+		if assist.PreferBackup {
+			// Try extra capacity before the ordinary busy-primary spill. A
+			// lower tier can contribute while the primary still has slots.
+			// Only the playback lane's normal spare slots are eligible.
+			regularSpare := false
+			for i := head + 1; i < len(pools); i++ {
+				p := pools[i]
+				if p.cfg.Backfill && (!assist.AllowBlock || regularSpare) {
+					break
+				}
+				if !usable(p) || p.retention.lacks(postAge(core.PostedAtFrom(ctx))) ||
+					(hint != nil && hint.Demoted(p.key)) || p.spare(prio, until) <= 0 {
+					continue
+				}
+				if samePoolTier(first, p, balanced) {
+					regularSpare = true
+					continue
+				}
+				if assist.UseBackup != nil {
+					assist.UseBackup(providerLabel(first.cfg), providerLabel(p.cfg))
+				}
+				return promotePool(pools, i), p
+			}
 		}
-		return pools, nil
+	}
+	if first.spare(prio, until) > 0 {
+		return promotePool(pools, head), nil
 	}
 	preferred := hint != nil && !hint.Demoted(first.key)
 	for i := head + 1; i < len(pools); i++ {
@@ -166,24 +200,14 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 		if !ok {
 			continue
 		}
-		out := make([]*pool, 0, len(pools))
-		out = append(out, p)
-		out = append(out, pools[:i]...)
-		out = append(out, pools[i+1:]...)
+		out := promotePool(pools, i)
 		if sameTier {
 			// Load balancing inside a tier, not a spill.
 			return out, nil
 		}
 		return out, p
 	}
-	if head > 0 {
-		out := make([]*pool, 0, len(pools))
-		out = append(out, first)
-		out = append(out, pools[:head]...)
-		out = append(out, pools[head+1:]...)
-		return out, nil
-	}
-	return pools, nil
+	return promotePool(pools, head), nil
 }
 
 // routePriority is the slot priority a BODY request will actually take:

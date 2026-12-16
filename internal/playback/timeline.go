@@ -361,6 +361,20 @@ func timelineDecisionWhy(d core.Decision) string {
 	}
 }
 
+// NoteVelaOpening records the admitted first representation in the play timeline.
+func (m *Manager) NoteVelaOpening(id string, r core.HLSRung, reason string) {
+	s := m.lookup(id)
+	if s == nil || !s.timelineEnabled {
+		return
+	}
+	kind := "opening_transcode"
+	if r.VideoCopy {
+		kind = "opening_copy"
+	}
+	detail := fmt.Sprintf("%dp · %.1f Mbps", r.Height, float64(r.Bandwidth)/1_000_000)
+	m.recordTimeline(s, TimelineEvent{Kind: kind, Level: "info", Message: reason, Detail: detail})
+}
+
 func (m *Manager) noteDecisionTimeline(s *session, d core.Decision) {
 	if s == nil || !s.timelineEnabled || d.Kind == "" {
 		return

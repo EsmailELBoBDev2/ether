@@ -418,12 +418,14 @@ func (s *Session) pruneLocked() {
 		}
 	}
 	keepTrack, keepFrom, keepTo := s.subtitleKeepLocked()
+	landing := s.velaLanding
+	holdLanding := !landing.until.IsZero() && s.m.now().Before(landing.until)
 	for t, done := range s.done {
 		if s.total == 0 && !s.isDASH() {
 			s.listedLocked(t) // keep pruned segments in the EVENT playlist
 		}
 		for n := range done {
-			if s.inflightTracks[n][t] > 0 {
+			if s.inflightTracks[n][t] > 0 || holdLanding && t == landing.track && n >= landing.first && n <= landing.last {
 				continue
 			}
 			if t == 0 && n < replayOpeningCount && s.replayKey != ([32]byte{}) {
@@ -438,6 +440,7 @@ func (s *Session) pruneLocked() {
 			if n < s.lastReq-behind || (farAhead >= 0 && n > s.lastReq+farAhead) {
 				if err := os.Remove(s.trackSegPath(t, n)); err == nil || errors.Is(err, os.ErrNotExist) {
 					delete(done, n)
+					delete(s.velaAliases, [2]int{t, n})
 				}
 			}
 		}
@@ -470,7 +473,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 	if selected != nil {
 		close(selected)
 	}
-	if !prime || s.velaRungSwitch && s.adaptiveHLS {
+	if !prime || s.velaOpening == nil && s.velaRungSwitch && s.adaptiveHLS {
 		return
 	}
 	if err := s.tryStartRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
@@ -489,6 +492,10 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
 		// A copy ladder needs the client to select its rendition.
 		return false
+	}
+	if s.velaOpening != nil {
+		s.wantTrack, s.primedOpeningRendition = 0, "base"
+		return true
 	}
 	if s.adaptiveHLS {
 		rungs, _ := s.adaptiveRungsLocked()
@@ -906,13 +913,14 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.adaptiveHLS {
 		spec.AdaptiveHLS = true
 		spec.VelaRungSwitch = s.velaRungSwitch
+		spec.VelaOpeningGOP = s.velaOpening != nil
 		spec.AdaptiveCopyAligned = s.adaptiveCopyAligned
 		spec.AdaptiveCopyDecodeLead = s.adaptiveCopyDecodeLead
 		rung := s.rungs[s.wantTrack]
 		spec.AdaptiveHEVCLevel = rung.hevcLevel
 		// Keep the settings stable across restarts and warm promotion so
 		// there is no extra encoder run or init change after the opening.
-		spec.LowLatencyRung = s.velaRungSwitch && rung.height > 0 && rung.height <= 480 && rung.width <= 854
+		spec.LowLatencyRung = s.velaOpening != nil || s.velaRungSwitch && rung.height > 0 && rung.height <= 480 && rung.width <= 854
 		spec.LowLatencyHEVC = spec.LowLatencyRung || s.coldSourceOpening && rung.height > 0 && rung.height <= 480
 		spec.VelaFloor = s.velaRungSwitch && velaFloorDecision(s.info, spec.Decision)
 	}

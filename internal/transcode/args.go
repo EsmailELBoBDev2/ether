@@ -119,6 +119,7 @@ type runSpec struct {
 	KeyTimes               []time.Duration
 	AdaptiveHLS            bool
 	VelaRungSwitch         bool
+	VelaOpeningGOP         bool
 	AdaptiveHEVCLevel      int
 	LowLatencyHEVC         bool
 	LowLatencyRung         bool // small Vela rendition, stable across runs
@@ -2397,6 +2398,12 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 			e = append(e, "-profile:v", "high")
 		} else if pic.tenBit {
 			e = append(e, "-profile:v", "main10")
+		}
+	}
+	if s.VelaOpeningGOP && len(s.KeyTimes) > 0 {
+		switch enc {
+		case "libx264", "h264_nvenc", "hevc_nvenc", "h264_qsv", "hevc_qsv", "h264_vaapi", "hevc_vaapi":
+			e = append(e, "-flags", "+cgop")
 		}
 	}
 	if codec == "h264" && s.Decision.H264Level > 0 {

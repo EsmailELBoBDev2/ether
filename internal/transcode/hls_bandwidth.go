@@ -44,6 +44,30 @@ func HLSCopyPeakKbps(info core.MediaInfo, segDur time.Duration) int {
 	return max(peak, avg)*11/10 + 16
 }
 
+// VerifiedCopyPeakKbps requires measured GOP evidence covering the source.
+func VerifiedCopyPeakKbps(info core.MediaInfo, segDur time.Duration) int {
+	if segDur <= 0 {
+		segDur = defaultHLSSegment
+	}
+	peak, ok := indexedPeakKbps(info, max(copyPeakWindowMin, segDur/2))
+	if !ok {
+		return 0
+	}
+	return max(peak, SourceBitrateKbps(info))*11/10 + 16
+}
+
+// HLSVideoSize returns the output display dimensions of a video decision.
+func HLSVideoSize(info core.MediaInfo, d core.Decision) (int, int) {
+	v := info.Video()
+	if v == nil {
+		return 0, 0
+	}
+	if d.VideoCopy {
+		return displaySize(v)
+	}
+	return decisionOutputSize(v, d)
+}
+
 // indexedPeakKbps is the highest bit rate over runs of consecutive GOPs
 // spanning at least window, from a keyframe index that covers the title.
 func indexedPeakKbps(info core.MediaInfo, window time.Duration) (int, bool) {

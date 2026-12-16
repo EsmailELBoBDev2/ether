@@ -241,6 +241,17 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
+// RecentSourceRouteKbps reports raw measured input capacity for ABR admission.
+func (m *Manager) RecentSourceRouteKbps(ps *core.PlaySession) int {
+	if remoteSourceBitrate(ps) == 0 {
+		return 0
+	}
+	if measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 }); ok {
+		return int(measured.RecentPlaybackSourceRate(ps.Resolution.Release) * 8 / 1000)
+	}
+	return 0
+}
+
 // SourceRateBudget returns an output budget when recent measured source
 // delivery is below the selected file's bitrate.
 func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {

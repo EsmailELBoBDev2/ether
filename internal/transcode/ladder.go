@@ -406,9 +406,13 @@ func (s *Session) AdaptiveRungs() []core.HLSRung {
 // AdaptiveRungsWithin applies a client-specific ceiling before choosing one
 // encode per size, so a cheaper encode at that size can still win.
 func (s *Session) AdaptiveRungsWithin(bps int) []core.HLSRung {
-	kbps := max(1, bps/1000)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.adaptiveRungsWithinBpsLocked(bps)
+}
+
+func (s *Session) adaptiveRungsWithinBpsLocked(bps int) []core.HLSRung {
+	kbps := max(1, bps/1000)
 	if s.adaptiveMaxKbps > 0 {
 		kbps = min(kbps, s.adaptiveMaxKbps)
 	}
@@ -520,7 +524,7 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 		if s.velaRungSwitch {
 			admission, speed := s.ladderRungSpeedLocked(t)
 			r.EncodeSpeed = speed
-			if admission < ladderAdmissionSpeed {
+			if admission < ladderAdmissionSpeed && !(s.velaOpening != nil && admission == unknownLadderSpeed && (t == 0 || s.velaOpening.Uncertain && r.Bandwidth < base.Bandwidth)) {
 				// With a cold calibration cache, keep one ordinary startup
 				// rendition available. Unknown routes cannot form a switching
 				// set, and a route with evidence of low speed cannot bootstrap.
@@ -555,7 +559,7 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 		// cap, preserving the published audio format and actual peak rate.
 		out = append(out, lowestEncode)
 	}
-	if s.velaRungSwitch {
+	if s.velaRungSwitch && s.velaOpening == nil {
 		out = core.OneEncodePerResolution(out)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Bandwidth > out[j].Bandwidth })
@@ -930,6 +934,9 @@ func setAdaptiveHEVCLevel(r *rung, v *core.StreamInfo, constraint string) {
 
 // hlsPeakWindowLocked is the shortest RFC8216 peak measurement window.
 func (s *Session) hlsPeakWindowLocked() time.Duration {
+	if s.velaOpening != nil && s.plan != nil && s.plan.shortOpening && !s.decision.VideoCopy {
+		return min(500*time.Millisecond, s.plan.Dur(0))
+	}
 	target := s.segDur
 	if s.plan != nil {
 		target = s.plan.TargetDuration()
@@ -944,7 +951,7 @@ func (s *Session) hlsPeakWindowLocked() time.Duration {
 // the client cap filters those declarations, including the lowest-rung
 // fallback. A standalone encode can use the full VBR reservoir.
 func (s *Session) hasAdaptiveLadderBudget() bool {
-	return s.adaptiveHLS && len(s.rungs) > 1
+	return s.adaptiveHLS && (len(s.rungs) > 1 || s.velaOpening != nil)
 }
 
 func (s *Session) adaptivePeakBudgetLocked(t int, window time.Duration) int {

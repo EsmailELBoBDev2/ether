@@ -656,7 +656,19 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			request.AdaptiveMaxKbps = stricterLimit(hardCap, max(1, req.AdaptiveMaxBitrate/1000))
 		}
 		request.LazyStart, request.Continuous, request.QualityRungs = true, true, true
-		base, variants, limits, unavailable := b.adaptiveSet(ps, s, dec, request.AdaptiveMaxKbps)
+		var base core.Decision
+		var variants []core.QualityVariant
+		var limits []core.QualityLimitation
+		var unavailable string
+		if req.VelaABR != nil && s.public.Protocol == "vela" && !s.live && !s.opts.QualityPinned &&
+			!req.PrepareOnly && s.format == "" && !b.videoOff(s.caps) && (s.allowTranscoding == nil || *s.allowTranscoding) {
+			base, variants, limits, unavailable = b.velaOpeningSet(ps, s, &request, dec, req.VelaABR, request.AdaptiveMaxKbps)
+			if unavailable == "bitrate_limit" {
+				return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}
+			}
+		} else {
+			base, variants, limits, unavailable = b.adaptiveSet(ps, s, dec, request.AdaptiveMaxKbps)
+		}
 		switch {
 		case unavailable == "local_video_copy":
 			request.AdaptiveUnavailable = unavailable
@@ -664,6 +676,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				return "", err
 			}
 		case unavailable != "":
+			if request.VelaOpening != nil {
+				request.Decision = base
+			}
 			request.AdaptiveUnavailable = unavailable
 		default:
 			request.Decision = base
@@ -685,7 +700,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 					request.AdaptiveMaxKbps = lowest.Rung.Bandwidth / 1000
 				}
 			}
-			if len(variants) == 0 {
+			if len(variants) == 0 && request.VelaOpening == nil {
 				request.Decision = dec
 				b.addSDRFallback(&request, ps.Info, dec, s, request.AdaptiveMaxKbps)
 				request.AdaptiveUnavailable = noAdaptiveRungs(limits)
@@ -989,6 +1004,30 @@ func (b *Broker) openingPath(req frontend.StreamRequest, s *brokerSession, ps *c
 		return path
 	}
 	if adaptive && !s.live && s.public.Protocol == "vela" {
+		if req.VelaABR != nil {
+			if started, ok := hs.(interface {
+				VelaOpeningVariant() (core.HLSRung, string)
+			}); ok {
+				if rung, reason := started.VelaOpeningVariant(); rung.ID != "" {
+					if req.VelaOpening != nil {
+						*req.VelaOpening = frontend.VelaOpeningVariant{Rung: rung, Reason: reason}
+					}
+					if req.VelaOpeningReason != nil {
+						if timeline, ok := b.deps.Playback.(interface {
+							NoteVelaOpening(string, core.HLSRung, string)
+						}); ok {
+							timeline.NoteVelaOpening(ps.ID, rung, req.VelaOpeningReason(reason))
+						}
+					}
+					if req.PrimeOpening {
+						if encoder, ok := hs.(interface{ PrimeOpening() }); ok {
+							go encoder.PrimeOpening()
+						}
+					}
+					return path + "?start=opening"
+				}
+			}
+		}
 		// Only the player's first init or segment request starts an adaptive
 		// encoder. Master ordering and the plan use the same preferred rung.
 		if opening, ok := hs.(interface {
@@ -1112,7 +1151,9 @@ func (b *Broker) budgetedHLSEncode(ps *core.PlaySession, s *brokerSession, copie
 	opts := s.opts
 	opts.DirectPlay, opts.DirectStream, opts.Protocol = false, false, core.ProtocolHLS
 	opts.AudioStream, opts.SubtitleStream, opts.BurnSubtitles = copied.AudioStream, copied.SubtitleStream, copied.BurnSubtitles
-	opts.MaxBitrateKbps = stricterLimit(opts.MaxBitrateKbps, max(1, budgetKbps*4/5))
+	if budgetKbps > 0 {
+		opts.MaxBitrateKbps = stricterLimit(opts.MaxBitrateKbps, max(1, budgetKbps*4/5))
+	}
 	opts.BudgetedDolbyVisionEncode = transcode.OutputDynamicRange(ps.Info, copied) == "dv"
 	encoded, allowed := b.hlsOutputDecision(ps, s.caps, opts, s.allowTranscoding, core.Decision{Kind: core.DecisionDirectPlay})
 	return encoded, allowed && encoded.EncodesVideo(ps.Info) && encoded.AudioStream == copied.AudioStream &&

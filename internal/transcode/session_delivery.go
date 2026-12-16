@@ -390,7 +390,14 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		var adjacentWait bool
 		canSelect := !waitTail && !stale && waitCtx.Err() == nil && r.Method == http.MethodGet
 		if canSelect {
+			run := s.cur
 			waiting, grace := s.adaptiveRungDemandLocked(t, seekSegment, false, &attemptedAdjacent)
+			if s.cur != run {
+				// Attach this GET to the promoted run and advance its playhead
+				// before waiting for publication.
+				s.mu.Unlock()
+				continue
+			}
 			adjacentWait = waiting || grace > 0
 			if grace > 0 {
 				dwell = time.NewTimer(grace)
@@ -1011,6 +1018,11 @@ func (s *Session) needsRestartLocked(n int) bool {
 		// Behind the run's start, or already passed by it (pruned).
 		return true
 	}
+	// Promotion already committed this encoder to catching up to the GET.
+	// Preserve the usual seek window for requests beyond that demand.
+	if n <= r.warmCatchupSegment {
+		return false
+	}
 	return n > r.next()+s.restartLimit() || s.indexedMKVSeekAheadLocked(n)
 }
 
@@ -1271,6 +1283,10 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			// delete) this one as soon as the lock is released, and the
 			// open handle keeps serving the bytes the lookup chose.
 			f, err := os.Open(filepath.Join(s.dir, name))
+			if warm := s.adjacentWarm; err == nil && r.Method == http.MethodGet && warm != nil &&
+				warm.run != nil && warm.track == t && s.fmp4InitVersions[clockScope{t, warm.run.seq}] == name {
+				warm.serving = true
+			}
 			if err == nil && s.emptyAliasSize() > 0 && r.Method == http.MethodGet {
 				s.reqSeq++
 				evidence := &segmentDeliveryEvidence{seq: s.reqSeq, generation: s.budgetGeneration}
@@ -1564,6 +1580,9 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	// Range requests can prove playback, including when If-Range falls back
 	// to a full body. Keep them out of sequential bitrate sampling.
 	sample := n != InitSegment && r.Header.Get("Range") == ""
+	if s.velaOpening != nil && (padded != nil && padded.committed || w.Header().Get(core.EncoderPacedHeader) != "") {
+		sample = false
+	}
 	size, err := content.Seek(0, io.SeekEnd)
 	if err == nil {
 		_, err = content.Seek(0, io.SeekStart)
@@ -1641,8 +1660,12 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	var copyEvent core.HLSCopyDelivery
 	copyObserver := core.HLSCopyDeliveryObserver(r.Context())
 	var timing *firstSegmentTiming
+	var velaKbps int
 	defer func() {
 		s.mu.Unlock()
+		if velaKbps > 0 && s.velaOpening.ObserveDelivery != nil {
+			s.velaOpening.ObserveDelivery(velaKbps)
+		}
 		s.logFirstSegmentSent(timing)
 		if !copyEvent.At.IsZero() {
 			copyObserver(copyEvent)
@@ -1703,6 +1726,9 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	}
 	if remoteDelivery(r) {
 		s.goodput.add(d.accepted, d.duration)
+		if pull, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok {
+			velaKbps = s.noteVelaReadLocked(pull, time.Now(), t, n, d)
+		}
 		if s.m != nil {
 			segDur := s.segDur
 			if s.plan != nil {

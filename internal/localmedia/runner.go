@@ -228,7 +228,7 @@ func scanEntryToLocal(e scan.Entry) Entry {
 	return Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample, sampleUnreadable: e.SampleUnreadable,
+		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample,
 	}
 }
 
@@ -297,7 +297,7 @@ func (a scanStateAdapter) Dir(rootID, rel string) (scan.DirFingerprint, bool, er
 	if err != nil || !ok {
 		return scan.DirFingerprint{}, ok, err
 	}
-	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath, NeedsSampleBackfill: fp.needsSampleBackfill}, true, nil
+	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath}, true, nil
 }
 
 func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
@@ -345,7 +345,7 @@ func (a scanStateAdapter) SampledFilesBySize(entry scan.Entry) ([]scan.Entry, er
 	if err != nil {
 		return nil, err
 	}
-	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume FROM local_files
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume, key_index FROM local_files
 		WHERE root_id=? AND kind=? AND size=? AND content_sample<>''`, id, entry.Kind, entry.Size)
 	if err != nil {
 		return nil, err
@@ -354,11 +354,11 @@ func (a scanStateAdapter) SampledFilesBySize(entry scan.Entry) ([]scan.Entry, er
 	var files []scan.Entry
 	for rows.Next() {
 		var old scan.Entry
-		var volume int64
-		if err := rows.Scan(&old.RelPath, &old.DiskRelPath, &volume); err != nil {
+		var volume, index int64
+		if err := rows.Scan(&old.RelPath, &old.DiskRelPath, &volume, &index); err != nil {
 			return nil, err
 		}
-		old.Key.Volume = uint64(volume) //nolint:gosec // stored bit pattern
+		old.Key = scan.FileKey{Volume: uint64(volume), Index: uint64(index)} //nolint:gosec // stored bit pattern
 		files = append(files, old)
 	}
 	return files, rows.Err()
@@ -455,9 +455,9 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		}
 		byRoot[id] = append(byRoot[id], Change{
 			Op: Op(c.Op), Entry: scanEntryToLocal(c.Entry), FromRelPath: c.FromRelPath,
-			volumeOnly: c.VolumeOnly, sampleOnly: c.SampleOnly,
+			volumeOnly: c.VolumeOnly,
 		})
-		if !c.VolumeOnly && !c.SampleOnly {
+		if !c.VolumeOnly {
 			a.r.noteChange(id, c)
 		}
 	}
@@ -1505,12 +1505,8 @@ func (r *Runner) ProbeDeferredRelease(ctx context.Context, rel core.Release, pla
 	if !ok || !rel.GrantedLocalFile() || r.opts.ProbeFile == nil {
 		return core.MediaInfo{}, false, nil
 	}
-	f, err := r.svc.GetFile(ctx, fileID)
+	_, root, f, err := r.svc.playbackFilePath(ctx, fileID)
 	if err != nil || !probeKindEligible(f.Kind) {
-		return core.MediaInfo{}, false, err
-	}
-	root, err := r.svc.GetRoot(ctx, f.RootID)
-	if err != nil {
 		return core.MediaInfo{}, false, err
 	}
 	deferred, err := scan.DeferMediaProbe(root.Path)
@@ -1519,6 +1515,9 @@ func (r *Runner) ProbeDeferredRelease(ctx context.Context, rel core.Release, pla
 	}
 	stack, err := r.svc.stackManifest(ctx, fileID)
 	if err != nil {
+		return core.MediaInfo{}, false, err
+	}
+	if err := r.svc.validateRelease(ctx, f, stack, rel.GUID, rel.ID); err != nil {
 		return core.MediaInfo{}, false, err
 	}
 	if len(stack.members) == 0 {
@@ -1669,11 +1668,24 @@ func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() 
 	if !ok {
 		return Probe{}, false, nil
 	}
+	// On-demand work may see a path replaced since the last scan.
+	checkVersion := onDemand && f.Kind == KindVideo
+	if checkVersion && !probeVersionMatches(f, target) {
+		return Probe{}, false, nil
+	}
 	probe, err := r.opts.ProbeFile(ctx, target)
+	if checkVersion && !probeVersionMatches(f, target) {
+		return Probe{}, false, nil
+	}
 	if featureSize > 0 {
 		probe.Info.Size = featureSize
 	}
 	return probe, true, err
+}
+
+func probeVersionMatches(f File, path string) bool {
+	version, err := scan.ObserveFileVersion(path)
+	return err == nil && !f.Version().Changed(version)
 }
 
 // probeTarget resolves the path to hand the prober. For stacked

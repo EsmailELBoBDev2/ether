@@ -334,12 +334,33 @@ func (run *scanRun) sampleMoveCandidate(state contentCandidateState, entry *Entr
 			continue
 		}
 		gone, _ := run.contentPathGone(old, *entry)
-		if gone || displaced[old.RelPath] {
+		if gone || displaced[old.RelPath] || run.occupiedMoveSource(old, *entry) {
 			run.sampleEntry(entry)
 			break
 		}
 	}
 	return nil
+}
+
+// A recorded key can also move out of a path occupied by its replacement.
+func (run *scanRun) occupiedMoveSource(old, entry Entry) bool {
+	if old.Key.IsZero() || old.Key != entry.Key {
+		return false
+	}
+	full := filepath.Join(run.root.Path, filepath.FromSlash(entryDiskPath(old)))
+	info, err := os.Stat(full)
+	if err != nil {
+		return false
+	}
+	key := fileKeyOf(full, info)
+	return old.Key.Volume == key.Volume && old.Key.ReplacedBy(key)
+}
+
+func entryDiskPath(entry Entry) string {
+	if entry.DiskRelPath != "" {
+		return entry.DiskRelPath
+	}
+	return entry.RelPath
 }
 
 // A unique sample is useful only after the old path has disappeared. A
@@ -361,10 +382,7 @@ func (run *scanRun) contentMove(state contentIdentityState, entry Entry, used ma
 }
 
 func (run *scanRun) contentPathGone(old, entry Entry) (bool, error) {
-	oldDisk := old.DiskRelPath
-	if oldDisk == "" {
-		oldDisk = old.RelPath
-	}
+	oldDisk := entryDiskPath(old)
 	full := filepath.Join(run.root.Path, filepath.FromSlash(oldDisk))
 	gone, err := ConfirmPathAbsent(run.root.Path, oldDisk, old.Key.Volume)
 	if err != nil || gone || strings.HasPrefix(old.RelPath, "/parked/") {
@@ -396,7 +414,7 @@ func (run *scanRun) reconcileDirectory(ctx context.Context, changed, missing []E
 			displaced[p.RelPath] = true
 		}
 	}
-	if state, ok := run.s.State.(contentCandidateState); ok && run.rec.FileCount > 0 {
+	if state, ok := run.s.State.(contentCandidateState); ok {
 		for i := range changed {
 			entry := &changed[i]
 			if _, exists := prior[entry.RelPath]; !exists || displaced[entry.RelPath] {
@@ -518,10 +536,7 @@ func (run *scanRun) indexedMoves(state moveIdentityState, first Entry, used, mov
 		}
 		visited[old.RelPath] = true
 
-		diskRel := old.DiskRelPath
-		if diskRel == "" {
-			diskRel = old.RelPath
-		}
+		diskRel := entryDiskPath(old)
 		full := filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 		resolved, err := run.links.Resolve(full)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrLinkOutside) && absentPath(full) {

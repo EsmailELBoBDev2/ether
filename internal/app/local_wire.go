@@ -86,7 +86,7 @@ var (
 	localFFprobeErr  error
 )
 
-// probeLocalFile is the Runner's import prober: Ether's own ffprobe
+// probeLocalFile is the Runner's media prober: Ether's own ffprobe
 // pass (the pinned ffmpeg's sibling ffprobe) over one file, bounded
 // by a per-file timeout. The Runner owns device concurrency.
 func (a *App) probeLocalFile(ctx context.Context, absPath string) (localmedia.Probe, error) {

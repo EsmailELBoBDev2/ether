@@ -62,7 +62,6 @@ type Entry struct {
 	// Verified by the scanner against the root's stable storage identity.
 	verifiedRootVolume bool
 	contentSample      string
-	sampleUnreadable   bool
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".
@@ -81,7 +80,6 @@ type Change struct {
 	Entry       Entry
 	FromRelPath string
 	volumeOnly  bool
-	sampleOnly  bool
 }
 
 // RootStatus is a scanner report about a root as a whole.
@@ -120,12 +118,11 @@ type ScanSummary struct {
 
 // DirFingerprint records the last observed shape of one directory for incremental scans.
 type DirFingerprint struct {
-	RelPath             string
-	DiskRelPath         string
-	ModTime             time.Time
-	EntryCount          int64
-	NamesHash           string
-	needsSampleBackfill bool
+	RelPath     string
+	DiskRelPath string
+	ModTime     time.Time
+	EntryCount  int64
+	NamesHash   string
 }
 
 // Candidate is one possible title for a file.

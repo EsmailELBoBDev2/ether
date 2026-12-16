@@ -2242,7 +2242,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 	}
 	if rel := res.Release; rel.GrantedLocalFile() && m.deps.ProbeDeferredLocal != nil &&
-		!core.IsBackgroundFileProbe(ctx) && !core.IsWarmExtras(ctx) &&
+		!core.IsBackgroundFileProbe(ctx) && !core.IsPlaybackProbe(ctx) && !core.IsWarmExtras(ctx) &&
 		(!core.PrerollPreparation(ctx) || core.ExplicitPlay(ctx)) {
 		if media, ok := m.deps.ProbeDeferredLocal(pctx, rel); ok && info == nil {
 			if clean, valid := validCachedPlaybackProbe(media, src.Size(), s.caps.Protocol); valid {

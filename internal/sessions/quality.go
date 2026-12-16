@@ -172,16 +172,29 @@ func prefersVelaLocalCopy(s *brokerSession, d core.Decision, maxKbps int) bool {
 // without starting it: the shared base and its variants, or why it would
 // carry a single variant.
 func (b *Broker) adaptiveSet(ps *core.PlaySession, s *brokerSession, dec core.Decision, maxKbps int) (core.Decision, []core.QualityVariant, []core.QualityLimitation, string) {
-	switch {
-	case s.allowTranscoding != nil && !*s.allowTranscoding || b.videoOff(s.caps):
+	if s.allowTranscoding != nil && !*s.allowTranscoding || b.videoOff(s.caps) {
 		return dec, nil, nil, "transcoding_disabled"
-	case prefersVelaLocalCopy(s, dec, maxKbps) && !uhdVideoCopy(ps.Info, dec):
+	}
+	if uhdVideoCopy(ps.Info, dec) && (maxKbps == 0 || transcode.HLSCopyPeakKbps(ps.Info, 0) <= maxKbps) {
+		base, variants, limits, reason := b.adaptiveVariants(ps, s, dec, maxKbps)
+		if reason == "" && len(variants) > 0 {
+			return base, variants, limits, ""
+		}
+	}
+	if prefersVelaLocalCopy(s, dec, maxKbps) {
 		return dec, nil, nil, "local_video_copy"
 	}
-	base := dec
-	if !uhdVideoCopy(ps.Info, dec) || maxKbps > 0 && transcode.HLSCopyPeakKbps(ps.Info, 0) > maxKbps {
-		base = b.adaptiveVideoDecision(ps, s, dec)
+	// Decoder support for both codecs does not promise switching across
+	// them. Keep the fallback ladder in the re-negotiated decoder family.
+	base := b.adaptiveVideoDecision(ps, s, dec)
+	planned, variants, limits, reason := b.adaptiveVariants(ps, s, base, maxKbps)
+	if reason != "" {
+		return dec, nil, nil, reason
 	}
+	return planned, variants, limits, ""
+}
+
+func (b *Broker) adaptiveVariants(ps *core.PlaySession, s *brokerSession, base core.Decision, maxKbps int) (core.Decision, []core.QualityVariant, []core.QualityLimitation, string) {
 	var shared bool
 	if s.public.Protocol == "vela" {
 		base, shared = transcode.VelaAdaptiveBaseAudio(ps.Info, base, s.caps, maxKbps)
@@ -189,7 +202,7 @@ func (b *Broker) adaptiveSet(ps *core.PlaySession, s *brokerSession, dec core.De
 		base, shared = transcode.AdaptiveAudio(ps.Info, base, s.caps)
 	}
 	if !shared || !profileDeliveryAllowed(s.caps.Profiles, base, ps.Info, "hls") {
-		return dec, nil, nil, "shared_audio_unavailable"
+		return base, nil, nil, "shared_audio_unavailable"
 	}
 	variants, limits := b.qualityVariants(ps.Info, base, s, s.caps, maxKbps, adaptiveQuality)
 	return base, variants, limits, ""

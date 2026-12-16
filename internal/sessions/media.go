@@ -655,12 +655,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if req.AdaptiveMaxBitrate > 0 {
 			request.AdaptiveMaxKbps = stricterLimit(hardCap, max(1, req.AdaptiveMaxBitrate/1000))
 		}
-		// A missing copy index is a reason to keep the master fixed until
-		// a client needs recovery, not a reason to start encoding UHD.
-		if uhdVideoCopy(ps.Info, dec) && (request.AdaptiveMaxKbps == 0 ||
-			transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) <= request.AdaptiveMaxKbps) {
-			request.AdaptiveEncodeTop = false
-		}
 		request.LazyStart, request.Continuous, request.QualityRungs = true, true, true
 		base, variants, limits, unavailable := b.adaptiveSet(ps, s, dec, request.AdaptiveMaxKbps)
 		switch {
@@ -673,6 +667,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			request.AdaptiveUnavailable = unavailable
 		default:
 			request.Decision = base
+			// Keep an admitted UHD copy if its index cannot support switching.
+			if len(variants) > 0 && uhdVideoCopy(ps.Info, base) && (request.AdaptiveMaxKbps == 0 ||
+				transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) <= request.AdaptiveMaxKbps) {
+				request.AdaptiveEncodeTop = false
+			}
 			if len(variants) == 0 && s.public.Protocol == "vela" && req.AdaptiveMaxBitrate > 0 && request.AdaptiveMaxKbps != hardCap {
 				// A client bandwidth estimate can fall below the encoder floor.
 				// Find the lowest rendition that still fits every policy cap.

@@ -67,7 +67,7 @@ func (i *instance) withListedVersionPage(r *http.Request, viewer *frontend.Viewe
 }
 
 func (i *instance) listedVersionSlots(r *http.Request, viewer *frontend.Viewer, title frontend.Title) (frontend.VersionScope, []frontend.ReleaseVariant) {
-	if r == nil || viewer == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") || mbDeclaredNonVideo(title) {
+	if r == nil || viewer == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") || mbIsBookItem(title) {
 		return frontend.VersionScope{}, nil
 	}
 	if !title.Released.IsZero() && title.Released.After(time.Now()) {

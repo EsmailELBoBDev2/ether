@@ -122,6 +122,7 @@ func (i *instance) warmVersion(r *http.Request, viewer *frontend.Viewer, key fro
 	warmer.WarmDetail(i.identityContext(r), frontend.PlanRequest{
 		Version: handle, ResolvedRelease: release,
 		Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Caps: capability.Client,
-		Intent: frontend.PlayIntent{ExactVersion: true, ReadTracks: r.Method == http.MethodGet && fieldSet(r)["mediasources"]},
+		Intent: frontend.PlayIntent{ExactVersion: true, ReadTracks: r.Method == http.MethodGet &&
+			(fieldSet(r)["mediasources"] || (i.protocol == "jellyfin" && isJellyfinWebClient(dev.Product)))},
 	})
 }

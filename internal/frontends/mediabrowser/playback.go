@@ -695,9 +695,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	versionRequested := version != "" || detailSource != ""
-	// The ranked release variants are listed (and Auto may switch to one) only
-	// when the client did not pick a version and this is a single playable
-	// item, never a live channel or a plugin kind.
+	// Web keeps the menu alongside the explicit release's plan. Native
+	// clients can use a targeted PlaybackInfo response as a single offer.
+	keepVersionMenu := i.protocol == "jellyfin" && version != "" && isJellyfinWebClient(product)
+	// Only Auto can switch releases when the planned source is incompatible.
 	titleLanguage, titleName := playbackItem.Language, playbackItem.Title
 	// Jellyfin Web posts its hidden subtitle menu's "-1" (a quoted body
 	// value) when the detail page it showed had no subtitle list (the release
@@ -720,7 +721,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		planCtx = frontend.WithPlaybackDelivery(planCtx)
 	}
 	var menu <-chan []frontend.ReleaseVariant
-	if i.host.Editions != nil && !versionRequested && channel == "" && !key.IsPluginKey() && !key.IsLocalPersonalKey() && playbackItem.Title != "" {
+	if i.host.Editions != nil && (!versionRequested || keepVersionMenu) && channel == "" && !key.IsPluginKey() && !key.IsLocalPersonalKey() && playbackItem.Title != "" {
 		result := make(chan []frontend.ReleaseVariant, 1)
 		menu = result
 		go func() { result <- i.releaseVariants(r, scope, playbackItem) }()
@@ -804,7 +805,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)
-	if len(variants) == 1 && variants[0].Auto {
+	if !versionRequested && len(variants) == 1 && variants[0].Auto {
 		i.applyVersionMediaFacts(source, wireID, variants[0].Info)
 	}
 	if versionRequested || autoSwitchedRelease != "" {
@@ -1167,6 +1168,17 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			sources = alternatives
 		}
 		timings.addMenu(menuPrefetch)
+	} else if keepVersionMenu && len(variants) > 0 {
+		alternatives := i.unselectedVersionSources(r, scope, key, playbackItem, variants, resolvedRelease)
+		for _, raw := range alternatives {
+			// Web's player can prefer another direct-play source over the
+			// selected copy. Only that copy has this request's delivery plan.
+			alternative := raw.(map[string]any)
+			alternative["SupportsDirectPlay"] = false
+			alternative["SupportsDirectStream"] = false
+			alternative["SupportsTranscoding"] = false
+		}
+		sources = versionFirstSources(source, alternatives)
 	}
 	if channel == "" {
 		playbackItem.Key = key

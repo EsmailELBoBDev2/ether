@@ -579,19 +579,58 @@ func (i *instance) playbackTitle(r *http.Request, v *frontend.Viewer, key fronte
 // selectedVersionSource describes an authorized version opened as its own
 // item. Ranked releases can have a handle even when the base detail has no
 // matching edition. Swiftfin needs a source on the item before PlaybackInfo.
-func (i *instance) selectedVersionSource(r *http.Request, v *frontend.Viewer, title frontend.Title, key frontend.RatingKey, handle, releaseID string) map[string]any {
-	if scope, err := i.versionScope(r, v); err == nil {
-		for _, candidate := range i.releaseVariants(r, scope, title) {
-			if !candidate.Auto && candidate.Release.ID == releaseID {
-				if source, ok := i.releaseVersionSourceWithHandle(r, scope, key, title.Language, candidate, handle, nil); ok {
-					return source
-				}
+func (i *instance) selectedVersionSource(r *http.Request, scope frontend.VersionScope, title frontend.Title, key frontend.RatingKey, handle, releaseID string, variants []frontend.ReleaseVariant) map[string]any {
+	for _, candidate := range variants {
+		if !candidate.Auto && (candidate.Release.ID == releaseID || candidate.ID == releaseID) {
+			if source, ok := i.releaseVersionSourceWithHandle(r, scope, key, title.Language, candidate, handle, nil); ok {
+				return source
 			}
 		}
 	}
-	// Keep the selected handle when the browse snapshot lacks media facts.
-	// PlaybackInfo will validate the release and discover its real tracks.
+	// PlaybackInfo can discover the requested copy's tracks when there are
+	// no stored facts for it.
 	return i.mediaSourceDTO(handle, frontend.MediaInfo{Estimated: true})
+}
+
+func (i *instance) unselectedVersionSources(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, title frontend.Title, variants []frontend.ReleaseVariant, selector string) []any {
+	auto := i.defaultMediaSource(withListMediaEstimate(r), scope.Viewer, "", key)
+	auto["Name"] = autoVersionName
+	remaining := withoutSelectedVersion(variants, selector)
+	if sources := i.releaseVersionSourcesWith(r, scope, key, title, remaining, auto, nil); sources != nil {
+		return sources
+	}
+	if len(remaining) == 1 && remaining[0].Auto {
+		info := remaining[0].Info
+		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), info)
+		i.viewerStreamDefaults(r, scope.Viewer, key, title.Language, auto, info)
+		applyPreferredAudio(auto, remaining[0].PreferredAudioStream)
+	}
+	return []any{auto}
+}
+
+// versionFirstSources keeps the requested handle first and replaces any
+// duplicate entry from the menu. The selected source owns its own tracks.
+func versionFirstSources(selected map[string]any, menu []any) []any {
+	handle, _ := selected["Id"].(string)
+	out := make([]any, 1, len(menu)+1)
+	out[0] = selected
+	for _, raw := range menu {
+		source := raw.(map[string]any)
+		id, _ := source["Id"].(string)
+		if !sameVersionHandle(id, handle) {
+			out = append(out, source)
+		}
+	}
+	return out
+}
+
+// withoutSelectedVersion keeps Auto and the alternatives to the explicit
+// release or slot. An offered slot can acquire a concrete release after the
+// viewer picks it, so match both selector forms.
+func withoutSelectedVersion(variants []frontend.ReleaseVariant, selector string) []frontend.ReleaseVariant {
+	return slices.DeleteFunc(slices.Clone(variants), func(v frontend.ReleaseVariant) bool {
+		return !v.Auto && (v.ID == selector || v.Release.ID == selector)
+	})
 }
 
 func detailVersionSelector(version frontend.Version) string {
@@ -602,19 +641,29 @@ func detailVersionSelector(version frontend.Version) string {
 }
 
 // detailSources builds the MediaSources list for a single item page. With an
-// explicit release or existing editions it keeps the historical shape; with
-// neither, and when the ranked release variants are available, it lists Auto
-// followed by the variants. Returns nil when no source applies.
-func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token string, d *frontend.ItemDetail, key frontend.RatingKey, releaseID string) []any {
+// selected Jellyfin version the same menu is shown with that copy first.
+// Returns nil when no source applies.
+func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token string, d *frontend.ItemDetail, key frontend.RatingKey, versionID, releaseID string) []any {
+	keepMenu := versionID != "" && i.protocol == "jellyfin"
+	fullMenu := releaseID == "" || keepMenu
+	var selected map[string]any
 	sources := make([]any, 0, len(d.Versions))
 	var defaultSource map[string]any
 	scope, scopeErr := i.versionScope(r, v)
-	if releaseID == "" && scopeErr == nil && i.host.Editions != nil &&
+	if keepMenu || (fullMenu && scopeErr == nil && i.host.Editions != nil &&
 		(key.Kind() == frontend.KindMovie || key.Kind() == frontend.KindEpisode) &&
-		(len(d.Versions) == 0 || strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix)) {
+		(len(d.Versions) == 0 || strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix))) {
 		noteChangingVersionMenu(r)
 	}
-	if releaseID == "" && len(d.Versions) == 0 && scopeErr == nil {
+	if fullMenu && len(d.Versions) == 0 && scopeErr == nil {
+		if keepMenu {
+			variants := i.releaseVariants(r, scope, d.Title)
+			selected = i.selectedVersionSource(r, scope, d.Title, key, versionID, releaseID, variants)
+			if len(variants) == 0 {
+				return []any{selected}
+			}
+			return versionFirstSources(selected, i.unselectedVersionSources(r, scope, key, d.Title, variants, releaseID))
+		}
 		i.refillDetailSearch(r, v, d.Title)
 		defaultSource = i.defaultMediaSource(r, v, token, key)
 		if versionSources := i.releaseVersionSources(r, scope, key, d.Title, defaultSource); versionSources != nil {
@@ -654,7 +703,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	// client capabilities and silently omit the selected versions.
 	var projectedHandles map[string]string
 	if projected, ok := i.host.VersionHandles.(frontend.ProjectedVersionHandles); ok &&
-		releaseID == "" && scopeErr == nil && len(d.Versions) > 0 &&
+		fullMenu && scopeErr == nil && len(d.Versions) > 0 &&
 		strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) && !frontend.QuietIdentity(i.identityContext(r)) {
 		selectors := make([]string, 0, len(d.Versions)-1)
 		for _, version := range d.Versions[1:] {
@@ -672,13 +721,18 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	usedLabels := map[string]bool{autoVersionName: true}
 	var usedFiles map[string]bool
 	for n, version := range d.Versions {
-		if releaseID != "" && version.ID != releaseID && version.ReleaseID != releaseID {
+		chosen := keepMenu && !frontend.IsAutoVersionSelector(version.ID) && (version.ID == releaseID || version.ReleaseID == releaseID)
+		if (!fullMenu && version.ID != releaseID && version.ReleaseID != releaseID) || (chosen && selected != nil) {
 			continue
 		}
 		// The first configured slot is Auto. Keep MediaBrowser's default
 		// item identity for it; explicit alternatives still use scoped handles.
-		if n == 0 && releaseID == "" && scopeErr == nil && strings.HasPrefix(version.ID, frontend.VersionSelectorPrefix) {
-			auto := i.defaultMediaSource(r, v, token, key)
+		if n == 0 && fullMenu && scopeErr == nil && strings.HasPrefix(version.ID, frontend.VersionSelectorPrefix) {
+			autoRequest := r
+			if keepMenu {
+				autoRequest = withListMediaEstimate(r)
+			}
+			auto := i.defaultMediaSource(autoRequest, v, token, key)
 			hadProbedStreams := auto["SupportsProbing"] == true
 			i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(d.Title.Key), version.Media)
 			usedFiles = versionDisplayFiles(d.Title, auto)
@@ -705,6 +759,9 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		// A cold slot has no release yet and can still discover its first copy.
 		selector := detailVersionSelector(version)
 		handle := projectedHandles[selector]
+		if chosen {
+			handle = versionID
+		}
 		if handle == "" {
 			handle = i.detailVersionHandle(r, scope, key, selector)
 		} else {
@@ -752,13 +809,17 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		i.viewerStreamDefaults(r, v, key, d.Title.Language, source, version.Media)
 		applyLanguageVersionAudioDefault(source, version.Media, version.ID)
 		applyPreferredAudio(source, version.PreferredAudioStream)
-		sources = append(sources, source)
+		if chosen {
+			selected = source
+		} else {
+			sources = append(sources, source)
+		}
 	}
-	if needDefault && releaseID == "" && !autoListed {
+	if needDefault && fullMenu && !autoListed {
 		if defaultSource == nil {
 			defaultSource = i.defaultMediaSource(r, v, token, key)
 		}
-		if len(d.Versions) == 1 {
+		if len(d.Versions) == 1 && !keepMenu {
 			info := d.Versions[0].Media
 			hadProbedStreams := defaultSource["SupportsProbing"] == true
 			i.applyVersionMediaFacts(defaultSource, ids.RatingKeyGUID(key), info)
@@ -768,6 +829,12 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			}
 		}
 		sources = append(sources, defaultSource)
+	}
+	if keepMenu {
+		if selected == nil {
+			selected = i.selectedVersionSource(r, scope, d.Title, key, versionID, releaseID, i.releaseVariants(r, scope, d.Title))
+		}
+		return versionFirstSources(selected, sources)
 	}
 	if len(sources) == 0 {
 		return nil

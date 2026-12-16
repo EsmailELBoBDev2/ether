@@ -69,6 +69,18 @@ func tcpAddress(raw string) string {
 	return net.JoinHostPort(host, strconv.FormatUint(n, 10))
 }
 
+// Public names may be declared by a bundle. Local names and all IP literals
+// belong in the owner's address list instead.
+func manifestTCPAddress(raw string) string {
+	address := tcpAddress(raw)
+	host, _, _ := net.SplitHostPort(address)
+	if IsLocalNetworkHost(host) || strings.HasSuffix(host, ".ts.net") ||
+		strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".localdomain") {
+		return ""
+	}
+	return address
+}
+
 func declaresOperatorTCP(man Manifest) bool {
 	return man.Ether != nil && man.Ether.Permissions.TCP != nil &&
 		slices.Contains(man.Ether.Permissions.TCP.Destinations, OperatorNetworkEntry)
@@ -85,12 +97,38 @@ func tcpPermissionLines(p *TCPPermission) []string {
 	var lines []string
 	for _, target := range p.Destinations {
 		if target == OperatorNetworkEntry {
-			lines = append(lines, tcpPermissionLabel)
+			lines = append(lines, tcpPermissionLabel, "May reach your network when you enter a server IP address and port")
+		} else if manifestTCPAddress(target) == "" {
+			lines = append(lines, "May reach on your network: "+target)
 		} else {
 			lines = append(lines, "Connects to "+target)
 		}
 	}
+	if p.CASetting != "" {
+		lines = append(lines, "Can use a certificate you provide in "+p.CASetting)
+	}
+	if p.InsecureSetting != "" {
+		lines = append(lines, "Can skip checking a server’s identity if you turn on "+p.InsecureSetting)
+	}
 	return lines
+}
+
+func tcpTrustSettings(p *TCPPermission) (ca, insecure string) {
+	if p != nil {
+		return p.CASetting, p.InsecureSetting
+	}
+	return "", ""
+}
+
+func resetReboundTCPSettings(row settingsRow, old, next Manifest) {
+	oldCA, oldInsecure := tcpTrustSettings(old.EffectiveEther().Permissions.TCP)
+	nextCA, nextInsecure := tcpTrustSettings(next.EffectiveEther().Permissions.TCP)
+	for _, pair := range [][2]string{{oldCA, nextCA}, {oldInsecure, nextInsecure}} {
+		if previous, key := pair[0], pair[1]; key != "" && key != previous {
+			delete(row.Settings, key)
+			delete(row.Secrets, key)
+		}
+	}
 }
 
 func tcpPermissionIncreased(old, next *TCPPermission) bool {
@@ -114,12 +152,13 @@ type tcpAccess struct {
 }
 
 func (a tcpAccess) allowsIP(address string, ip netip.Addr) bool {
+	ip = ip.Unmap()
 	host, port, _ := net.SplitHostPort(address)
 	literal, _ := netip.ParseAddr(host)
 	listedIP := slices.ContainsFunc(a.operatorHosts, func(raw string) bool {
 		return tcpAddress(raw) == net.JoinHostPort(ip.String(), port)
 	})
-	return safefetch.PluginTCPIPAllowed(ip, listedIP && literal.Unmap() == ip, IsLocalNetworkHost(host) || listedIP)
+	return safefetch.PluginTCPIPAllowed(ip, listedIP, literal.Unmap() == ip)
 }
 
 func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error) {
@@ -143,7 +182,7 @@ func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error)
 	if declaresOperatorTCP(r.Manifest) {
 		access.operatorHosts = g.OperatorHosts
 	}
-	if operatorTCPApproved(access.operatorHosts, address) || slices.ContainsFunc(p.Destinations, func(raw string) bool { return tcpAddress(raw) == address }) {
+	if operatorTCPApproved(access.operatorHosts, address) || slices.ContainsFunc(p.Destinations, func(raw string) bool { return manifestTCPAddress(raw) == address }) {
 		return access, nil
 	}
 	if declaresOperatorTCP(r.Manifest) {
@@ -220,7 +259,7 @@ func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (n
 	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if p.CASetting != "" || p.InsecureSetting != "" {
 		row, err := h.m.store.requestSettings(ctx, h.plugin)
-		if err != nil {
+		if err != nil || validateTCPSettings(p, row.Schema) != nil {
 			return nil, netip.Addr{}, nil, errTCPConnection
 		}
 		if p.InsecureSetting != "" {
@@ -252,14 +291,20 @@ func (h *host) openTCP(ctx context.Context, access tcpAccess, address string) (n
 	}
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		pinned := net.JoinHostPort(ip.String(), port)
-		conn, err := egress.DialPluginTCP(ctx, address, pinned)
+		conn, err := dialPinnedTCP(ctx, address, net.JoinHostPort(ip.String(), port), ip)
 		if err == nil {
 			h.m.store.addLog(ctx, h.plugin, "info: Connected to "+address)
 			return conn, ip, cfg, nil
 		}
 	}
 	return nil, netip.Addr{}, nil, errTCPConnection
+}
+
+func dialPinnedTCP(ctx context.Context, address, pinned string, ip netip.Addr) (net.Conn, error) {
+	if !safefetch.IsPublicIP(ip) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", pinned)
+	}
+	return egress.DialPluginTCP(ctx, address, pinned)
 }
 
 func (s *tcpSocket) startTLS(ctx context.Context) error {
@@ -396,23 +441,28 @@ func validateTCPSettings(p *TCPPermission, schema json.RawMessage) error {
 	}
 	var doc map[string]any
 	_ = json.Unmarshal(schema, &doc)
-	var caOK, insecureOK bool
+	var caFound, insecureFound bool
+	caOK, insecureOK := true, true
 	visitSettingsFields(doc, func(key string, field map[string]any) {
 		kind, _ := field["kind"].(string)
 		if key == p.CASetting {
-			caOK = kind == "text" || kind == "textarea" ||
+			caFound = true
+			text := kind == "text" || kind == "textarea" ||
 				(kind == "" && field["type"] == "string" && field["format"] != "password")
+			_, hasDefault := field["default"]
+			caOK = caOK && text && !hasDefault
 		}
 		if key == p.InsecureSetting {
 			boolean := kind == "bool" || (kind == "" && field["type"] == "boolean")
-			insecureOK = boolean && (field["default"] == nil || field["default"] == false)
+			insecureFound = true
+			insecureOK = insecureOK && boolean && (field["default"] == nil || field["default"] == false)
 		}
 	})
 	var problems []FieldError
-	if p.CASetting != "" && !caOK {
-		problems = append(problems, FieldError{"ether.permissions.tcp.caSetting", "must name a text setting for the trusted certificate"})
+	if p.CASetting != "" && (!caFound || !caOK) {
+		problems = append(problems, FieldError{"ether.permissions.tcp.caSetting", "must name a text setting with no starting value for the certificate"})
 	}
-	if p.InsecureSetting != "" && !insecureOK {
+	if p.InsecureSetting != "" && (!insecureFound || !insecureOK) {
 		problems = append(problems, FieldError{"ether.permissions.tcp.insecureSetting", "must name a switch that starts off"})
 	}
 	if len(problems) != 0 {

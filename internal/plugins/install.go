@@ -1020,6 +1020,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 				return err
 			}
 		}
+		if existing {
+			resetReboundTCPSettings(row, cur.Manifest, man)
+		}
 		if err := m.store.putFiles(ctx, tx, man.ID, man.Version, p.files); err != nil {
 			return err
 		}

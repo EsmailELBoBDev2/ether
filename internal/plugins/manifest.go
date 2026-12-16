@@ -441,8 +441,8 @@ func validatePermissions(p Permissions, add func(string, string)) {
 			add("ether.permissions.tcp.destinations", "list between 1 and 32 addresses")
 		}
 		for _, address := range p.TCP.Destinations {
-			if address != OperatorNetworkEntry && tcpAddress(address) == "" {
-				add("ether.permissions.tcp.destinations", "enter a specific host name or IP address with a port")
+			if address != OperatorNetworkEntry && manifestTCPAddress(address) == "" {
+				add("ether.permissions.tcp.destinations", "list a public server name with a port, or let the owner enter addresses")
 			}
 		}
 	}

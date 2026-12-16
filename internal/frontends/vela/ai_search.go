@@ -48,12 +48,25 @@ func (i *instance) startAISearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Query, PreviousJobID string
-		Generation           int
+		Query, PreviousJobID, Kind string
+		Generation                 int
 	}
 	if body(r, &b) != nil || strings.TrimSpace(b.Query) == "" || len(b.Query) > 4096 || b.Generation < 0 {
 		problem(w, 400, "request", "invalid_request")
 		return
+	}
+	q := frontend.ItemQuery{Limit: 50, NoTotal: true}
+	kindLibrary, ok := i.applySearchKind(r, v, b.Kind, &q)
+	if !ok {
+		problem(w, 400, "request", "invalid_kind")
+		return
+	}
+	if kindLibrary != 0 {
+		q.SearchView = i.viewForLibrary(r, v, kindLibrary)
+		if q.SearchView == "" {
+			problem(w, 400, "request", "invalid_kind")
+			return
+		}
 	}
 	scope, err := i.aiSearchScope(r, v, token)
 	if err != nil {
@@ -130,7 +143,7 @@ func (i *instance) startAISearch(w http.ResponseWriter, r *http.Request) {
 		// model failure. There are at most four admitted jobs.
 		for {
 			if progressive, ok := source.(frontend.ProgressiveAISearcher); ok {
-				page, e = progressive.AISearchProgress(ctx, v, d, j.query, frontend.ItemQuery{Limit: 50, NoTotal: true}, func(partial frontend.SearchPage) {
+				page, e = progressive.AISearchProgress(ctx, v, d, j.query, q, func(partial frontend.SearchPage) {
 					if ctx.Err() != nil {
 						return
 					}
@@ -146,7 +159,7 @@ func (i *instance) startAISearch(w http.ResponseWriter, r *http.Request) {
 					i.aiMu.Unlock()
 				})
 			} else {
-				page, e = source.AISearch(ctx, v, d, j.query, frontend.ItemQuery{Limit: 50, NoTotal: true})
+				page, e = source.AISearch(ctx, v, d, j.query, q)
 			}
 			if e != nil || page.Descriptive == nil || (page.Descriptive.State != frontend.DescriptiveBusy && page.Descriptive.State != frontend.DescriptivePending && page.Descriptive.State != frontend.DescriptivePartial) {
 				break

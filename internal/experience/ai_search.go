@@ -89,7 +89,16 @@ func (s *Service) describeSearch(ctx context.Context, v *core.Viewer, d core.Dev
 	if q.SearchView != "" {
 		allowCtx = s.withArrLibraryScope(ctx, viewer, q.SearchView)
 	}
-	allowed, err := s.allowTitles(allowCtx, viewer, result.Items)
+	// The model's result is shared across media filters. Apply the current
+	// request's type constraints before visibility, ordering and pagination.
+	candidates := make([]core.Title, 0, len(result.Items))
+	for _, title := range result.Items {
+		if q.MatchesItemTypes(title) && (q.Filter.Type == "" || title.Type == q.Filter.Type) &&
+			(!q.CatalogueOnly || !title.Key.IsPluginKey()) {
+			candidates = append(candidates, title)
+		}
+	}
+	allowed, err := s.allowTitles(allowCtx, viewer, candidates)
 	if err != nil {
 		return frontend.SearchPage{}, err
 	}

@@ -251,8 +251,12 @@ func (m Manifest) Validate() error {
 	if e.Icon != "" && !strings.HasSuffix(strings.ToLower(e.Icon), ".svg") && !strings.HasPrefix(e.Icon, "http") {
 		add("ether.icon", "must be an SVG file")
 	}
-	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" {
-		add("ether.runtime.kind", "sign-in providers require a remote runtime")
+	ldapSignIn := e.Runtime.Kind == "hosted" && e.Runtime.SignInDriver == "ldap"
+	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" && !ldapSignIn {
+		add("ether.runtime.kind", "sign-in providers require a remote runtime or the LDAP driver")
+	}
+	if e.Runtime.SignInDriver != "" && (!ldapSignIn || !m.HasCapability(CapSignIn) || !DeclaresOperatorHosts(m)) {
+		add("ether.runtime.signInDriver", "the LDAP driver requires hosted sign-in and operator network permission")
 	}
 	if len(e.Contributes.Looks) > 0 && !m.HasCapability(CapLiveTVPack) {
 		add("ether.capabilities", "livetv_pack is required for style contributions")

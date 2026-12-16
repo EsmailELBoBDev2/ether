@@ -218,6 +218,7 @@ export interface RuntimeDecl {
   kind: "hosted" | "remote";
   entry?: string;
   module?: string;
+  signInDriver?: "ldap";
   limits?: RuntimeLimits;
 }
 

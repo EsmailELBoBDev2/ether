@@ -178,7 +178,7 @@ func extractSettingHost(raw string, hostField bool) (string, bool) {
 			return "", false
 		}
 		switch strings.ToLower(u.Scheme) {
-		case "http", "https", "stremio", "ws", "wss":
+		case "http", "https", "stremio", "ws", "wss", "ldap", "ldaps":
 		default:
 			return "", false
 		}

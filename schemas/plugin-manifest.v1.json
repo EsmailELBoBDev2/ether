@@ -2560,6 +2560,10 @@
               },
               "type": "object"
             },
+            "signInDriver": {
+              "description": "Built-in LDAP driver for a hosted sign-in provider with an owner-approved directory address.",
+              "const": "ldap"
+            },
             "module": {
               "description": "WASM file. Hosted only.",
               "type": "string"

@@ -390,19 +390,31 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				return aliases
 			}
 			if row.Kind == "sonarr" {
-				byPath := map[string][]identify.EpisodeCoordinate{}
+				byPath := map[string]identify.ArrInfo{}
+				runtimes := map[string]int{}
 				for _, ep := range item.EpisodePaths {
 					for _, p := range localPaths(ep.Path) {
-						byPath[p] = append(byPath[p], identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
+						info, ok := byPath[p]
+						if !ok {
+							info = identify.ArrInfo{IDs: ids, Kind: "episode", File: localArrFile(row.ID, row.URL, ep.FileID, ep.Size, 0, ep.Quality, ep.MediaInfo)}
+						}
+						info.Coordinates = append(info.Coordinates, identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
+						runtimes[p] += ep.Runtime
+						byPath[p] = info
 					}
 				}
-				for p, coords := range byPath {
-					out[p] = identify.ArrInfo{IDs: ids, Kind: "episode", Coordinates: coords}
+				for p, info := range byPath {
+					if info.File.Info.Duration == 0 && runtimes[p] > 0 {
+						info.File.Info.Duration = time.Duration(runtimes[p]) * time.Minute
+						info.File.Info.DurationEstimated = true
+					}
+					out[p] = info
 				}
 				continue
 			}
 			for _, p := range localPaths(arrPlaybackPath(item, 0, 0)) {
-				out[p] = identify.ArrInfo{IDs: ids, Kind: "movie"}
+				file := item.MovieFile
+				out[p] = identify.ArrInfo{IDs: ids, Kind: "movie", File: localArrFile(row.ID, row.URL, file.ID, file.Size, item.Runtime, file.Quality, file.MediaInfo)}
 			}
 		}
 	}

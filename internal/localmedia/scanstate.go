@@ -72,7 +72,7 @@ func (s *Service) ScanStateFiles(ctx context.Context, rootID int64, dirRel strin
 		out = append(out, Entry{
 			RootID: strconv.FormatInt(rootID, 10), RelPath: f.RelPath,
 			DiskRelPath: f.DiskRelPath, Size: f.Size, ModTime: f.ModTime,
-			Key: f.Key, Kind: f.Kind, Unreadable: f.Unreadable, contentSample: f.contentSample,
+			Key: f.Key, Kind: f.Kind, Unreadable: f.Unreadable, contentSample: f.contentSample, indexed: f.indexed,
 		})
 	}
 	return out, nil

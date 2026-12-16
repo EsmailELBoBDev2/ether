@@ -62,6 +62,8 @@ type Entry struct {
 	// Verified by the scanner against the root's stable storage identity.
 	verifiedRootVolume bool
 	contentSample      string
+	indexed            scan.IndexedFile
+	arrProbe           string
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".
@@ -285,6 +287,7 @@ type File struct {
 	probeFailed     bool
 	Episodes        []EpisodeRef
 	contentSample   string
+	indexed         scan.IndexedFile
 	identityVersion scan.FileVersion
 }
 

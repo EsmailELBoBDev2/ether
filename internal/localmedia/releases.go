@@ -607,7 +607,7 @@ func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Ro
 	if !root.Online {
 		return "", root, f, ErrRootOffline
 	}
-	if !f.MissingSince.IsZero() {
+	if !f.MissingSince.IsZero() || f.indexed.IndexRevision != "" && f.Unreadable {
 		return "", root, f, core.ErrSourceUnavailable
 	}
 	onDisk := f.DiskRelPath

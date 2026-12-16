@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -104,6 +105,14 @@ type ArrInfo struct {
 	Episodes    []int // for callers supplying a single season
 	Absolute    []int
 	AirDate     string // YYYY-MM-DD
+	File        *ArrFile
+}
+
+// ArrFile holds the facts supplied by a mapped Arr snapshot.
+type ArrFile struct {
+	Key  string
+	Size int64
+	Info core.MediaInfo
 }
 
 type arrAssignment struct {

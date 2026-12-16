@@ -61,10 +61,11 @@ func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 	return true, "proven trial"
 }
 
-// snapshotFacts reads the removal gate's facts and ack commitment under one lock.
-func (a *claimAttempt) snapshotFacts(id string) (f claimFacts, known, committed bool) {
+// snapshotFacts reads the removal gate's facts and ack commitment under
+// one lock; pending is an ack or proof write whose fate is not known yet.
+func (a *claimAttempt) snapshotFacts(id string) (f claimFacts, known, committed, pending bool) {
 	if a == nil {
-		return claimFacts{}, true, false
+		return claimFacts{}, true, false, false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -82,28 +83,44 @@ func (a *claimAttempt) snapshotFacts(id string) (f claimFacts, known, committed 
 		now := a.scope.now()
 		f.withinWindow = !now.Before(a.ackedAt) && !now.After(a.ackedAt.Add(claimCleanupWindow))
 	}
-	return f, !a.ackPending, a.ackCommitted
+	return f, !a.ackPending, a.ackCommitted, a.ackPending || a.proofDone != a.proofGen
 }
 
-// removalSnapshot is what an inline gate that never waits would know at
-// the moment of a removal decision, taken before today's removal runs:
-// the claim's facts, its window, and whether its ack row had committed. A
-// lost row never committed, so the gate would keep its item.
+// removalSnapshot is what an inline gate that never waits knows at the
+// moment of a removal decision, taken before the removal runs: the
+// claim's facts, its window, and whether its ack row had committed. A lost
+// row never committed, so the gate keeps its item.
 type removalSnapshot struct {
-	att   *claimAttempt
-	known bool // the ack's fate was known at the decision
-	key   ClaimShadowKey
+	att      *claimAttempt
+	known    bool // the ack's fate was known at the decision
+	pending  bool // the ack or a proof write was still queued
+	deferred bool // the decision waits until they are known
+	facts    claimFacts
+	reason   claimReason
+	key      ClaimShadowKey
 }
 
 func snapshotRemoval(ctx context.Context, att *claimAttempt, reason claimReason, id string) removalSnapshot {
-	facts, known, committed := att.snapshotFacts(id)
+	facts, known, committed, pending := att.snapshotFacts(id)
 	if reason == reasonUncachedTrial && facts.claimed && facts.ownInstall && !facts.queued && facts.origin == originCreated && !facts.mismatch {
 		facts.shared = att.scope.sharingPossible(ctx, id)
 	}
 	policy, why := gateWouldRemove(reason, facts)
-	return removalSnapshot{att: att, known: known, key: ClaimShadowKey{
+	return removalSnapshot{att: att, known: known, pending: pending, facts: facts, reason: reason, key: ClaimShadowKey{
 		Reason: string(reason), Policy: policy, Why: why, Committed: committed,
 	}}
+}
+
+// mayDefer reports a removal the rule would allow once the writes still
+// queued at the decision commit.
+func (snap removalSnapshot) mayDefer() bool {
+	if !snap.pending {
+		return false
+	}
+	f := snap.facts
+	f.proofPending = false
+	policy, _ := gateWouldRemove(snap.reason, f)
+	return policy
 }
 
 // The existing MayRemove checks cover cluster leases and Play protection.
@@ -114,7 +131,10 @@ func (s *claimScope) sharingPossible(ctx context.Context, id string) bool {
 		if !o.p.mu.TryLock() {
 			return true
 		}
-		shared := o.parallel > 1 || o.p.acquiring[o.hash] != o
+		// The owner may have finished by the time a deferred removal is
+		// decided; any other acquisition of the hash shares the item.
+		cur := o.p.acquiring[o.hash]
+		shared := o.parallel > 1 || cur != nil && cur != o
 		o.p.mu.Unlock()
 		if shared {
 			return true

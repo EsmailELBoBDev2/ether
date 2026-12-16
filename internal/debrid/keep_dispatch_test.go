@@ -152,8 +152,17 @@ func TestKeepDispatchSettlement(t *testing.T) {
 				if (err == nil) != (state == "ready") || f.adds.Load() != 1 {
 					t.Fatalf("first result %v, sent %d", err, f.adds.Load())
 				}
-				if state == "cleanup" && f.removes.Load() != 1 {
+				// The removal rule deletes only where the add's answer proves it
+				// made the item; elsewhere the item is kept.
+				proven := kind == "realdebrid" || kind == "alldebrid" || kind == "torbox" || kind == "torrin"
+				if state == "cleanup" && f.removes.Load() != int32(boolInt(proven)) {
 					t.Fatalf("cleanup calls %d", f.removes.Load())
+				}
+				if state == "cleanup" && !proven {
+					// A kept item may still be on the account: the send stays
+					// unresolved, as with removal switched off.
+					f.evidence(a, start)
+					return
 				}
 				if adopt {
 					f.evidence(a, start)

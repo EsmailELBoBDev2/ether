@@ -53,7 +53,7 @@ func (f *lifecycleAccount) service(db *sql.DB, node clusterbus.Node) *Service {
 	if f.kind == "plugin" {
 		cfg.Providers = nil
 	}
-	s := NewService(cfg, Options{DB: db, UncachedTTL: time.Second, Now: f.clock.now, ProviderOptions: opts, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := NewService(cfg, Options{DB: db, UncachedTTL: time.Second, Now: f.clock.now, ProviderOptions: opts, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), InstallID: claimTestInstall})
 	if f.kind == "plugin" {
 		s.RegisterPluginProvider("fixture", "fixture", &lifecyclePlugin{f: f})
 	}

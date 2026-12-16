@@ -307,6 +307,11 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) bool {
 		return true
 	}
 	snap, err := removeProviderItem(ctx, nil, reasonReadyLoser, p.TorrentID, true, s.mayRemove(p.Provider), e.p.Remove)
+	if snap.key.Veto == vetoRule {
+		// The rule keeps it: as after a failed delete, nothing else changes.
+		s.claimRemoval(e, p.TorrentID, snap, false)
+		return false
+	}
 	if snap.key.Veto != "" {
 		s.claimRemoval(e, p.TorrentID, snap, false)
 		return true

@@ -122,6 +122,8 @@ type Service struct {
 	claims *claimWriter
 	// claimsStart is when this run started, for the stale-row sweep.
 	claimsStart time.Time
+	// cleanups tracks the startup runs of finishClaimCleanup.
+	cleanups sync.WaitGroup
 
 	cdnEdges knownCDNEdges
 
@@ -386,6 +388,7 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 	s.claims.markStale(opts.InstallID, "", s.claimsStart)
 	s.UpdateConfig(cfg)
 	s.preloadPayloadMeta()
+	s.startClaimCleanup("")
 	return s
 }
 

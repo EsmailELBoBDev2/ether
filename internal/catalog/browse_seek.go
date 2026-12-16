@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -96,6 +98,21 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 		}
 	}
 	return items, nil
+}
+
+// Keep both page boundaries because some callers request one lookahead row.
+func (c *Catalog) rememberClientBrowseEnd(prefix string, offset int, items []core.Title, gen uint64, minute int64) {
+	if prefix == "" || len(items) == 0 || c.writeGen.Load() != gen {
+		return
+	}
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	for n := max(1, len(items)-1); n <= len(items); n++ {
+		last := core.Title{Key: items[n-1].Key}
+		c.browseCache.Add(prefix+strconv.Itoa(offset+n), cachedBrowse{
+			page: core.Page{Items: []core.Title{last}}, gen: gen, minute: minute, at: time.Now(),
+		})
+	}
 }
 
 type seekRange struct {

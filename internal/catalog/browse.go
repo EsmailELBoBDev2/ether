@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -287,17 +288,34 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
-	if q.AfterKey > 0 && seekableBrowse(q) {
-		items, err := c.seekPage(ctx, q, where, args, offset, limit, resolvedStudios != nil)
-		if err != nil {
+	checkpoint := ""
+	seekOffset, after := offset, q.AfterKey
+	if pageCacheable && rank == nil && core.ClientCatalogueCount(ctx) && seekableBrowse(q) {
+		checkpoint = fmt.Sprintf("client-page|%s|%s|%v|", ckey, q.Sort, q.Desc)
+		if offset > 0 && after == 0 {
+			c.cacheMu.Lock()
+			if saved, ok := c.browseCache.Get(checkpoint + strconv.Itoa(offset)); ok && pageCursorLive(saved, gen, minBucket) {
+				after, seekOffset = saved.page.Items[0].Key, 0
+			}
+			c.cacheMu.Unlock()
+		}
+	}
+	if after > 0 && seekableBrowse(q) {
+		seek := q
+		seek.AfterKey = after
+		items, err := c.seekPage(ctx, seek, where, args, seekOffset, limit, resolvedStudios != nil)
+		if err == nil {
+			if q.NoTotal && !totalExact {
+				total = offset + len(items)
+			}
+			c.rememberClientBrowseEnd(checkpoint, offset, items, gen, minBucket)
+			return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
+		}
+		if q.AfterKey != 0 || !errors.Is(err, core.ErrSeekUnavailable) {
 			return core.Page{}, err
 		}
-		if q.NoTotal && !totalExact {
-			total = offset + len(items)
-		}
-
-		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
+
 	if q.Sort != core.SortReleased && q.Sort != core.SortKey && q.Filter.CollectionMembers != 0 {
 		// A collection library reads its page straight from the semi-join:
 		// the cached page keys cannot promise to follow a rebuild, and the
@@ -518,6 +536,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if q.NoTotal && !totalExact {
 		total = offset + len(items)
 	}
+	c.rememberClientBrowseEnd(checkpoint, offset, items, gen, minBucket)
 	key := bkey
 	var partial []core.RatingKey
 	if rank != nil && len(rank.partial) > 0 {

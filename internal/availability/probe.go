@@ -43,7 +43,10 @@ func catalogHomeReleaseAdmission(earliest time.Time, offsetDays int) time.Time {
 	return earliest.Add(time.Duration(offsetDays) * 24 * time.Hour)
 }
 
-func (s *Service) acceptDigitalReleases(ctx context.Context, keys []core.RatingKey, now time.Time, offsetDays int, acceptable map[core.RatingKey]bool) {
+func (s *Service) acceptDigitalReleases(ctx context.Context, keys []core.RatingKey, now time.Time, offsetDays int, dateEvidence, observedEvidence bool, acceptable map[core.RatingKey]bool) {
+	if len(keys) == 0 {
+		return
+	}
 	h, ok := s.d.Catalog.(interface {
 		HomeReleases(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
 	})
@@ -54,11 +57,18 @@ func (s *Service) acceptDigitalReleases(ctx context.Context, keys []core.RatingK
 	if err != nil {
 		return
 	}
+	var known []core.RatingKey
 	for k, at := range got {
-		if !at.IsZero() && !catalogHomeReleaseAdmission(at, offsetDays).After(now) {
+		if at.IsZero() {
+			continue
+		}
+		if dateEvidence && !catalogHomeReleaseAdmission(at, offsetDays).After(now) {
 			acceptable[k] = true
+		} else if observedEvidence {
+			known = append(known, k)
 		}
 	}
+	s.acceptObservedHomeReleases(ctx, known, acceptable)
 }
 
 // WatchlistEvidence reads evidence accumulated by the release feeds and actual

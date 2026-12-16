@@ -32,18 +32,16 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	}
 	needsEvidence := input.needsEvidence(*t)
 	var holdCode string
-	var usesCatalogHold bool
 	if c, ok := s.d.Catalog.(interface {
 		MovieReleaseHold(context.Context, core.Title) catalog.BrowsabilityReason
 	}); ok && t.Type == core.TypeMovie {
 		if !t.IsReleased(input.now) && !s.hasPlaybackPin(t.Key) {
 			return TitleEvidence{Code: "outside"}, nil
 		}
-		usesCatalogHold = true
 		holdCode = c.MovieReleaseHold(ctx, *t).Code
 	}
 	if holdCode == "release_gate_home" {
-		if !catalog.HomeReleaseAgeAdmitted(t, input.now) && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
+		if s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
 			return TitleEvidence{Code: "theatrical"}, nil
 		}
 		return TitleEvidence{Code: "home_release_wait"}, nil
@@ -51,12 +49,7 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	if !needsEvidence && holdCode == "" {
 		return TitleEvidence{Code: "outside"}, nil
 	}
-	var visible bool
-	if usesCatalogHold {
-		visible = holdCode == ""
-	} else {
-		visible = len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
-	}
+	visible := holdCode == "" && len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
 	check, err := s.readTitleCheck(ctx, key, input.gatePolicy)
 	if err != nil {
 		return TitleEvidence{}, err
@@ -91,7 +84,7 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		out.Code = "quality"
 		return out, nil
 	}
-	if input.availability.ModeFor(hiddenMovies) == config.ModeDigital && !catalog.HomeReleaseAgeAdmitted(t, input.now) && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
+	if t.Type == core.TypeMovie && input.availability.ModeFor(hiddenMovies) == config.ModeDigital && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
 		out.Code = "theatrical"
 		return out, nil
 	}

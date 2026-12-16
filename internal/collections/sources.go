@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -773,7 +772,6 @@ func (s *Service) titlesForBounded(ctx context.Context, keys []core.RatingKey, a
 		}
 	}
 	digitalGate := s.catCfg != nil && s.catCfg().ReleaseMode == config.ModeDigital
-	now := s.now()
 	deferred := map[core.RatingKey]bool{}
 	var toFetch []core.RatingKey
 	var reloadDBKeys []core.RatingKey
@@ -791,7 +789,7 @@ func (s *Service) titlesForBounded(ctx context.Context, keys []core.RatingKey, a
 		// hidden by visibleTitle/homeReleaseSQL in Plex even when present in
 		// catalog_titles. Hydrate their details once within the lookup budget.
 		needsRelease := t.Released.IsZero()
-		needsDigital := digitalGate && t.Type == core.TypeMovie && !t.HomeReleaseChecked && !catalog.HomeReleaseAgeAdmitted(&t, now)
+		needsDigital := digitalGate && t.Type == core.TypeMovie && !t.HomeReleaseChecked
 		if needsRelease || needsDigital {
 			if allowRemote == nil || allowRemote() {
 				toFetch = append(toFetch, k)

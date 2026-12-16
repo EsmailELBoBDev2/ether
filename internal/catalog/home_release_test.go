@@ -191,8 +191,8 @@ func TestHomeReleaseGateBackfillAndCorrections(t *testing.T) {
 func TestHomeReleaseBoundary(t *testing.T) {
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	t1 := core.Title{Type: core.TypeMovie, Released: start, HomeReleaseChecked: true}
-	if homeReleaseVisible(&t1, start.Add(120*24*time.Hour), 0) || !homeReleaseVisible(&t1, start.Add(120*24*time.Hour+time.Second), 0) {
-		t.Fatal("cinema age boundary")
+	if homeReleaseVisible(&t1, start.Add(120*24*time.Hour+time.Second), 0) {
+		t.Fatal("cinema age admitted a movie without a home date")
 	}
 	t1.HomeReleased = start.Add(100 * 24 * time.Hour)
 	if homeReleaseVisible(&t1, start.Add(90*24*time.Hour), 0) || !homeReleaseVisible(&t1, t1.HomeReleased, 0) {
@@ -235,7 +235,7 @@ func TestCachedGetManyDoesNotFetchOrAdmitFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := c.CachedGetMany(ctx, []core.RatingKey{movie.Key, before.Key, known.Key, unknown.Key, core.MovieKey(999)})
-	if err != nil || len(got) != 3 || got[known.Key].Key != known.Key || got[movie.Key].Key != movie.Key || got[unknown.Key].Key != unknown.Key {
+	if err != nil || len(got) != 1 || got[known.Key].Key != known.Key {
 		t.Fatalf("eligibility: %v %v", got, err)
 	}
 	var admitted int
@@ -256,9 +256,9 @@ func TestHomeReleaseOffsetDaysAcrossCatalogAndSearch(t *testing.T) {
 	defer db.Close()
 	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
 	// Movie 1: digital release 2026-11-17 (21 days after now).
-	// Movie 2: no digital date, cinema release 90 days before now (< 120d fallback).
+	// Movie 2: no home date, newer cinema release.
 	// Movie 3: digital release 2026-10-20 (7 days before now), cinema > 200 days before now.
-	// Movie 4: no digital date, cinema release 150 days before now (> 120d fallback).
+	// Movie 4: no home date, older cinema release.
 	client := &releaseClient{details: map[int64]*tmdb.MovieDetails{
 		1: releaseDetail(t, `{"id":1,"title":"Odyssey","release_date":"2026-09-01","release_dates":{"results":[{"iso_3166_1":"US","release_dates":[{"type":4,"release_date":"2026-11-17T00:00:00Z"}]}]}}`),
 		2: releaseDetail(t, `{"id":2,"title":"RecentCinema","release_date":"2026-07-29","release_dates":{"results":[]}}`),
@@ -282,9 +282,9 @@ func TestHomeReleaseOffsetDaysAcrossCatalogAndSearch(t *testing.T) {
 		t.Fatalf("backfill: %d %v", n, err)
 	}
 
-	// Offset 0: only Movie 3 (passed digital) and Movie 4 (120d fallback) are visible.
+	// Offset 0: only Movie 3 has a passed home date.
 	page, err := c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}})
-	if err != nil || page.Total != 2 {
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Key != core.MovieKey(3) {
 		t.Fatalf("offset 0 browse: %+v %v", page, err)
 	}
 	if hits, err := c.Search(core.WithExplicitSearch(ctx), "Odyssey", []core.MediaType{core.TypeMovie}, 10); err != nil || len(c.FilterVisibility(core.WithExplicitSearch(ctx), hits)) != 0 {
@@ -293,22 +293,23 @@ func TestHomeReleaseOffsetDaysAcrossCatalogAndSearch(t *testing.T) {
 
 	// Offset -20: 2026-11-17 - 20d = 2026-10-28 > 2026-10-27, still hidden.
 	c.UpdateConfig(config.Catalog{ReleaseMode: config.ModeDigital, HomeReleaseOffsetDays: -20})
-	if page, err = c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}}); err != nil || page.Total != 2 {
+	if page, err = c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}}); err != nil || page.Total != 1 {
 		t.Fatalf("offset -20 browse: %+v %v", page, err)
 	}
 
-	// Offset -21: 2026-11-17 - 21d = 2026-10-27 <= now, Movie 1 becomes visible everywhere;
-	// Movie 2 (missing home date, < 120d cinema age) remains hidden (fallback unchanged).
+	// Offset -21 admits Movie 1. Both movies without home dates stay hidden.
 	c.UpdateConfig(config.Catalog{ReleaseMode: config.ModeDigital, HomeReleaseOffsetDays: -21})
 	page, err = c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}})
-	if err != nil || page.Total != 3 {
+	if err != nil || page.Total != 2 {
 		t.Fatalf("offset -21 browse: %+v %v", page, err)
 	}
 	if _, err := c.Get(ctx, core.MovieKey(1)); err != nil {
 		t.Fatalf("offset -21 Get(1): %v", err)
 	}
-	if _, err := c.Get(ctx, core.MovieKey(2)); !errors.Is(err, core.ErrNotFound) {
-		t.Fatalf("offset -21 Get(2) should keep 120d fallback unchanged, got %v", err)
+	for _, key := range []core.RatingKey{core.MovieKey(2), core.MovieKey(4)} {
+		if _, err := c.Get(ctx, key); !errors.Is(err, core.ErrNotFound) {
+			t.Fatalf("offset -21 Get(%v) admitted an unknown home date: %v", key, err)
+		}
 	}
 	hits, err := c.Search(core.WithExplicitSearch(ctx), "Odyssey", []core.MediaType{core.TypeMovie}, 10)
 	if err != nil {
@@ -319,19 +320,18 @@ func TestHomeReleaseOffsetDaysAcrossCatalogAndSearch(t *testing.T) {
 		t.Fatalf("offset -21 Find on TMDB search did not admit Odyssey first: %+v", vis)
 	}
 	many, err := c.CachedGetMany(ctx, []core.RatingKey{core.MovieKey(1), core.MovieKey(2), core.MovieKey(4)})
-	if err != nil || len(many) != 2 || many[core.MovieKey(1)].Key == 0 || many[core.MovieKey(2)].Key != 0 {
+	if err != nil || len(many) != 1 || many[core.MovieKey(1)].Key == 0 {
 		t.Fatalf("offset -21 CachedGetMany: %+v %v", many, err)
 	}
 	rawPrev, err := c.PreviewVisibility(ctx, nil)
-	if err != nil || rawPrev.(VisibilityPreview).Total != 3 {
+	if err != nil || rawPrev.(VisibilityPreview).Total != 2 {
 		t.Fatalf("offset -21 PreviewVisibility: %+v %v", rawPrev, err)
 	}
 
-	// Positive offset +14: Movie 3 (2026-10-20 + 14d = 2026-11-03 > now) is delayed and NOT overridden by cinema age;
-	// Movie 4 (missing home date, > 120d cinema age) stays visible (fallback unchanged).
+	// Positive offset +14 delays Movie 3 until November 3.
 	c.UpdateConfig(config.Catalog{ReleaseMode: config.ModeDigital, HomeReleaseOffsetDays: 14})
 	page, err = c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}})
-	if err != nil || page.Total != 1 || page.Items[0].Key != core.MovieKey(4) {
+	if err != nil || page.Total != 0 {
 		t.Fatalf("offset +14 browse: %+v %v", page, err)
 	}
 }

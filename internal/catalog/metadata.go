@@ -235,7 +235,7 @@ func (c *Catalog) needsMaterializedReleaseHydration(t *core.Title) bool {
 	if t.Released.IsZero() {
 		return true
 	}
-	return t.Type == core.TypeMovie && c.config().ReleaseMode == config.ModeDigital && !t.HomeReleaseChecked && !HomeReleaseAgeAdmitted(t, c.now())
+	return t.Type == core.TypeMovie && c.config().ReleaseMode == config.ModeDigital && !t.HomeReleaseChecked
 }
 
 func (c *Catalog) fetchMaterializedRelease(ctx context.Context, record *core.Title) *tmdb.ReleaseDates {

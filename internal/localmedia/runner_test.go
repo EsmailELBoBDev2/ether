@@ -342,7 +342,7 @@ func TestRunnerEndToEnd(t *testing.T) {
 		t.Fatalf("movie releases after review: %d, %v", len(rels), err)
 	}
 
-	// Delete the episode: one scan strikes it, the next confirms.
+	// Delete the episode: one scan strikes it, then a complete walk after the grace period confirms removal.
 	if err := os.Remove(episodePath); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestRunnerEndToEnd(t *testing.T) {
 	if rels, _ := svc.LocalReleases(ctx, showID, 1, 1); len(rels) != 0 {
 		t.Fatalf("struck file still offered: %v", rels)
 	}
-	now = now.Add(2 * time.Hour)
+	now = now.Add(25 * time.Hour)
 	if _, err := runner.ScanRoot(ctx, rootID); err != nil {
 		t.Fatal(err)
 	}
@@ -516,5 +516,48 @@ func TestLazyProbeFailureBeforeRootLifecycle(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("failed probe should be recorded, got %d attempts", calls)
+	}
+}
+
+func TestRunnerCopyThenRemoveKeepsOwnerMatchAndRelease(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	now := time.Now().Add(time.Hour)
+	svc, err := localmedia.New(store.OpenTest(t), localmedia.Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := svc.CreateRoot(ctx, 7, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
+		Clock: func() time.Time { return now },
+		ProbeFile: func(context.Context, string) (localmedia.Probe, error) {
+			return localmedia.NewProbe(core.MediaInfo{Duration: time.Hour}), nil
+		},
+	})
+	rootID := strconv.FormatInt(root.ID, 10)
+	writeFile(t, dir, "Before/Recording.mkv", "unique recording")
+	if _, err := runner.ScanRoot(ctx, rootID); err != nil {
+		t.Fatal(err)
+	}
+	before := onlyFile(t, svc, root.ID, "Before")
+	match := localmedia.ManualMatch{Kind: "movie", Candidate: &localmedia.Candidate{TMDB: 603, Kind: "movie"}, Edition: "Director's cut"}
+	if err := svc.ResolveNeedsLook(ctx, before.ID, match); err != nil {
+		t.Fatal(err)
+	}
+	before = onlyFile(t, svc, root.ID, "Before")
+	writeFile(t, dir, "After/New name.mkv", "unique recording")
+	if err := os.Remove(filepath.Join(dir, "Before", "Recording.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.ScanRoot(ctx, rootID); err != nil {
+		t.Fatal(err)
+	}
+	after := onlyFile(t, svc, root.ID, "After")
+	if after.ID != before.ID || !after.Manual || after.TMDB != 603 || after.Edition != match.Edition ||
+		before.Probe == "" || after.Probe != before.Probe || after.ReleaseGUID() != before.ReleaseGUID() {
+		t.Fatalf("rescan changed the recording or its metadata: before=%+v after=%+v", before, after)
 	}
 }

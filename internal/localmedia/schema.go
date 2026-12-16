@@ -209,6 +209,26 @@ ALTER TABLE local_roots ADD COLUMN skipped_link_target TEXT NOT NULL DEFAULT '';
 ALTER TABLE local_roots ADD COLUMN skipped_link_target_count BIGINT NOT NULL DEFAULT 0;`
 	store.Register("localmedia", 29, skippedLinks)
 	store.RegisterDialect("localmedia", 29, store.Postgres, skippedLinks)
+	const dirDiskPath = `ALTER TABLE local_dirs ADD COLUMN disk_relpath TEXT NOT NULL DEFAULT '';`
+	store.Register("localmedia", 30, dirDiskPath)
+	store.RegisterDialect("localmedia", 30, store.Postgres, dirDiskPath)
+	const contentIdentity = `
+ALTER TABLE local_files ADD COLUMN content_sample TEXT NOT NULL DEFAULT '';
+CREATE INDEX local_files_content_sample ON local_files(root_id, kind, size, content_sample)
+	WHERE content_sample<>'';
+ALTER TABLE local_dirs ADD COLUMN sample_backfill INTEGER NOT NULL DEFAULT 1;
+UPDATE local_files SET manual=1 WHERE manual=0 AND match_source IN ('owner','manual');
+`
+	store.Register("localmedia", 31, contentIdentity)
+	store.RegisterDialect("localmedia", 31, store.Postgres, contentIdentity)
+	const versionIdentity = `
+ALTER TABLE local_files ADD COLUMN identity_mtime BIGINT;
+ALTER TABLE local_files ADD COLUMN identity_volume BIGINT;
+ALTER TABLE local_files ADD COLUMN identity_index BIGINT;
+CREATE INDEX local_file_parts_path ON local_file_parts(relpath);
+`
+	store.Register("localmedia", 32, versionIdentity)
+	store.RegisterDialect("localmedia", 32, store.Postgres, versionIdentity)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

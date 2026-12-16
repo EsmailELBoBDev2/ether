@@ -142,6 +142,8 @@ type rootLifecycle struct {
 type scanRunState struct {
 	binding          Root
 	epoch            int64
+	verifiedDevice   string
+	verifiedNetwork  bool
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
@@ -224,7 +226,7 @@ func scanEntryToLocal(e scan.Entry) Entry {
 	return Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume,
+		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume, contentSample: e.ContentSample, sampleUnreadable: e.SampleUnreadable,
 	}
 }
 
@@ -232,7 +234,7 @@ func localEntryToScan(e Entry) scan.Entry {
 	return scan.Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: scan.FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: scan.Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath,
+		DiskRelPath: e.DiskRelPath, ContentSample: e.contentSample,
 	}
 }
 
@@ -293,7 +295,7 @@ func (a scanStateAdapter) Dir(rootID, rel string) (scan.DirFingerprint, bool, er
 	if err != nil || !ok {
 		return scan.DirFingerprint{}, ok, err
 	}
-	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash}, true, nil
+	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash, DiskRel: fp.DiskRelPath, NeedsSampleBackfill: fp.needsSampleBackfill}, true, nil
 }
 
 func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
@@ -317,7 +319,7 @@ func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry
 	if err != nil {
 		return scan.Entry{}, false, err
 	}
-	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, kind FROM local_files
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, kind, size, content_sample FROM local_files
 		WHERE root_id=? AND (key_volume<>0 OR key_index<>0) AND key_volume=? AND key_index=? LIMIT 2`,
 		id, int64(key.Volume), int64(key.Index))
 	if err != nil {
@@ -328,10 +330,35 @@ func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry
 	if !rows.Next() {
 		return scan.Entry{}, false, rows.Err()
 	}
-	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Kind); err != nil {
+	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Kind, &e.Size, &e.ContentSample); err != nil {
 		return scan.Entry{}, false, err
 	}
 	return e, !rows.Next(), rows.Err()
+}
+
+// FileByContent considers only a unique prior recording in the same root.
+func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(entry.RootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume FROM local_files
+		WHERE root_id=? AND kind=? AND size=? AND content_sample=? AND content_sample<>'' LIMIT 2`,
+		id, entry.Kind, entry.Size, entry.ContentSample)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return scan.Entry{}, false, rows.Err()
+	}
+	old := entry
+	var volume int64
+	if err := rows.Scan(&old.RelPath, &old.DiskRelPath, &volume); err != nil {
+		return scan.Entry{}, false, err
+	}
+	old.Key.Volume = uint64(volume) //nolint:gosec // stored bit pattern
+	return old, !rows.Next(), rows.Err()
 }
 
 func (a scanStateAdapter) Dirs(rootID, parentRel string) ([]string, error) {
@@ -400,9 +427,9 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		}
 		byRoot[id] = append(byRoot[id], Change{
 			Op: Op(c.Op), Entry: scanEntryToLocal(c.Entry), FromRelPath: c.FromRelPath,
-			volumeOnly: c.VolumeOnly,
+			volumeOnly: c.VolumeOnly, sampleOnly: c.SampleOnly,
 		})
-		if !c.VolumeOnly {
+		if !c.VolumeOnly && !c.SampleOnly {
 			a.r.noteChange(id, c)
 		}
 	}
@@ -428,7 +455,7 @@ func (a scanSinkAdapter) DirSeen(rootID, rel string, fp scan.DirFingerprint) err
 	a.r.mu.Lock()
 	defer a.r.mu.Unlock()
 	if rs := a.r.roots[id].run; rs != nil {
-		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount), NamesHash: fp.NamesHash})
+		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount), NamesHash: fp.NamesHash, DiskRelPath: fp.DiskRel})
 	}
 	return nil
 }
@@ -446,6 +473,7 @@ func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
 	epoch, err := a.r.svc.applyRootStatus(rs.ctx, rs.binding, scanStatusToLocal(st), firstOnline, rs.epoch)
 	if err == nil && firstOnline {
 		rs.epoch = epoch
+		rs.verifiedDevice, rs.verifiedNetwork = st.Device, st.Network
 		observed := rs.binding
 		observed.Network = st.Network
 		a.r.ensureObserver(life, st.RootID, observed)
@@ -674,9 +702,16 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	// Fingerprints from an earlier path still describe the stored rows.
 	// Reconcile them with a full walk on the next whole-root scan.
 	rebound := mode != modeTargeted && root.generation != 0 && root.LastScanFinished.IsZero()
+	var cleanupDue bool
+	if mode != modeTargeted && !retryFailed {
+		cleanupDue, err = r.svc.hasExpiredMissing(ctx, root.ID)
+		if err != nil {
+			return ScanSummary{}, err
+		}
+	}
 	var sum scan.Summary
 	switch {
-	case retryFailed || recoverWatch || rebound:
+	case retryFailed || recoverWatch || rebound || cleanupDue:
 		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
 	case mode == modeTargeted:
 		sum, err = r.scanner.Rescan(ctx, rootID, dirRel)
@@ -730,17 +765,14 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	for _, entry := range sum.Pending {
 		pending[entry.RelPath] = true
 	}
-	if mode == modeTargeted {
-		removed, err := r.svc.confirmMissing(ctx, root.ID, dirRel, pending)
-		if err != nil {
-			return out, err
-		}
-		if removed == 0 && (sum.Changes > 0 || retryFailed || len(changedDirs) > 0 || applied > 0) {
+	complete := !sum.Incomplete && sum.DirsSkipped == 0 && (mode != modeTargeted || retryDir == "")
+	if mode == modeTargeted && !complete {
+		if sum.Changes > 0 || retryFailed || len(changedDirs) > 0 || applied > 0 {
 			if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
 				return out, err
 			}
 		}
-	} else if err := r.svc.markScanFinished(ctx, root.ID, dirRel, pending); err != nil {
+	} else if err := r.svc.markScanFinished(ctx, root.ID, complete); err != nil {
 		return out, err
 	}
 	finishScan()
@@ -1009,25 +1041,10 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	if err := r.svc.db.QueryRowContext(ctx, "SELECT media_type FROM libraries WHERE id=?", root.LibraryID).Scan(&mediaType); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	var props []identify.Proposal
-	if mediaType == string(core.TypeHomeVideo) {
-		for _, entry := range entries {
-			if entry.Kind == identify.KindVideo || entry.Kind == identify.KindDisc || entry.Kind == identify.KindStrm {
-				dir := path.Dir(entry.RelPath)
-				var chain []string
-				if dir != "." {
-					chain = strings.Split(dir, "/")
-				}
-				props = append(props, identify.Proposal{RelPath: entry.RelPath, Kind: identify.KindPersonal,
-					Title: strings.TrimSuffix(path.Base(entry.RelPath), path.Ext(entry.RelPath)), PersonalPath: chain})
-			}
-		}
-	} else {
-		var err error
-		props, err = identify.Identify(ctx, entries, opts)
-		if err != nil {
-			return err
-		}
+	opts.PersonalOnly = mediaType == string(core.TypeHomeVideo)
+	props, err := identify.Identify(ctx, entries, opts)
+	if err != nil {
+		return err
 	}
 	if matchError != nil {
 		r.log.WarnContext(ctx, "local folders title lookup will retry", "root", root.ID, "err", matchError)
@@ -1042,6 +1059,7 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			p.Candidates[0].IDs.TMDB = r.opts.ResolveNFO(ctx, p.Candidates[0].IDs, string(p.Kind))
 		}
 		proposal := identifyProposalToLocal(p)
+		proposal.preserveParts = opts.PersonalOnly
 		proposal.scannedID, proposal.scannedMtime, proposal.scannedSize = f.id, f.mtime, f.size
 		if !p.CompanionsOnly {
 			r.resolveEpisodeCoordinates(ctx, p, &proposal)
@@ -1779,7 +1797,10 @@ func (r *Runner) pollOnceAll(ctx context.Context) {
 			life.observer != nil && life.observer.Status(id).Watching
 		life.mu.Unlock()
 		if watching {
-			continue
+			due, err := r.svc.hasExpiredMissing(ctx, root.ID)
+			if err != nil || !due {
+				continue
+			}
 		}
 		if _, err := r.PollOnce(ctx, id); err != nil && ctx.Err() == nil {
 			r.log.Debug("local folders poll failed", "root", id, "err", err)

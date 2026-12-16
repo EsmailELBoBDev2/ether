@@ -87,7 +87,7 @@ func personalPosterRevision(version scan.FileVersion) string {
 }
 
 func personalItemTitle(item localmedia.PersonalItem) core.Title {
-	stamp := fmt.Sprintf("%s%d/%s", frontend.PersonalPosterPrefix, item.FileID, personalPosterRevision(item.Version))
+	stamp := fmt.Sprintf("%s%d/%s", frontend.PersonalPosterPrefix, item.FileID, personalPosterRevision(item.ArtworkVersion()))
 	t := core.Title{
 		Key:        core.LocalKey(item.FileID),
 		Type:       core.TypeMovie,
@@ -321,7 +321,7 @@ func (a *App) readPersonalPoster(ctx context.Context, viewer *core.User, fileID 
 	var cacheDir, cachePath string
 	if a.opts.DataDir != "" {
 		cacheDir = filepath.Join(a.localCacheRoot(), "personal-posters")
-		cachePath = filepath.Join(cacheDir, fmt.Sprintf("%d-%s.jpg", item.FileID, personalPosterRevision(item.Version)))
+		cachePath = filepath.Join(cacheDir, fmt.Sprintf("%d-%s.jpg", item.FileID, personalPosterRevision(item.ArtworkVersion())))
 		if data, err := artwork.ReadCachedJPEG(cachePath); err == nil && len(data) > 0 {
 			return data, "image/jpeg", nil
 		}
@@ -387,7 +387,7 @@ func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, item
 	}
 	_ = f.Close()
 	fullPath, root, file, err := svc.AbsolutePath(vctx, item.FileID)
-	if err != nil || file.MatchState != localmedia.StatePersonal || file.Unreadable || personalPosterRevision(file.Version()) != personalPosterRevision(item.Version) {
+	if err != nil || file.MatchState != localmedia.StatePersonal || file.Unreadable || personalPosterRevision(file.IdentityVersion()) != personalPosterRevision(item.ArtworkVersion()) {
 		return
 	}
 	observed, err := scan.ObserveFileVersion(fullPath)
@@ -419,7 +419,7 @@ func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, item
 	currentPath, currentRoot, current, err := svc.AbsolutePath(vctx, item.FileID)
 	if err != nil || currentPath != fullPath || currentRoot.ID != root.ID || currentRoot.DeviceID != root.DeviceID ||
 		current.MatchState != localmedia.StatePersonal || current.Unreadable ||
-		personalPosterRevision(current.Version()) != personalPosterRevision(item.Version) {
+		personalPosterRevision(current.IdentityVersion()) != personalPosterRevision(item.ArtworkVersion()) {
 		return
 	}
 	after, err := scan.ObserveFileVersion(currentPath)

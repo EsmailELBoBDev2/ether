@@ -698,11 +698,11 @@ func (s *Service) fenceScan(ctx context.Context, tx *sql.Tx, rootID int64) error
 	args := []any{rootID, run.binding.generation, run.epoch}
 	if s.nodeID != "" {
 		query = `UPDATE local_roots SET scan_epoch=scan_epoch
-            WHERE id=? AND binding_generation=? AND EXISTS (
+            WHERE id=? AND binding_generation=? AND scan_epoch=? AND EXISTS (
                 SELECT 1 FROM local_node_roots nr WHERE nr.root_id=local_roots.id
                 AND nr.path=local_roots.path AND nr.scan_epoch=? AND nr.node_id=?
                 AND nr.online<>0 AND nr.scan_interrupted=0)`
-		args = append(args, s.nodeID)
+		args = append(args, run.epoch, s.nodeID)
 	}
 	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
@@ -735,13 +735,17 @@ func (s *Service) MarkScanStarted(ctx context.Context, rootID int64) error {
 // files struck before this scan that did not reappear (ConfirmMissing),
 // refreshes counts, then stamps the finish if still online and uninterrupted.
 func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
-	return s.markScanFinished(ctx, rootID, "", nil)
+	return s.markScanFinished(ctx, rootID, true)
 }
 
-func (s *Service) markScanFinished(ctx context.Context, rootID int64, dirRel string, pending map[string]bool) error {
-	removed, err := s.confirmMissing(ctx, rootID, dirRel, pending)
-	if err != nil {
-		return err
+func (s *Service) markScanFinished(ctx context.Context, rootID int64, confirm bool) error {
+	var removed int
+	var err error
+	if confirm {
+		removed, err = s.confirmMissing(ctx, rootID, "")
+		if err != nil {
+			return err
+		}
 	}
 	if removed == 0 {
 		if err := s.refreshCounts(ctx, rootID); err != nil {
@@ -862,16 +866,16 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 		const chunkSize = 100
 		for start := 0; start < len(paths); start += chunkSize {
 			chunk := paths[start:min(start+chunkSize, len(paths))]
-			args := make([]any, 0, len(chunk)*6)
+			args := make([]any, 0, len(chunk)*7)
 			for _, rel := range chunk {
 				d := fingerprints[rel]
-				args = append(args, rootID, rel, dirOf(rel), timeNano(d.ModTime), d.EntryCount, d.NamesHash)
+				args = append(args, rootID, rel, dirOf(rel), timeNano(d.ModTime), d.EntryCount, d.NamesHash, d.DiskRelPath)
 			}
-			values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?),", len(chunk)), ",")
-			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, parent, mtime, entry_count, names_hash) VALUES`+values+`
-				ON CONFLICT(root_id, relpath) DO UPDATE SET parent=excluded.parent, mtime=excluded.mtime, entry_count=excluded.entry_count, names_hash=excluded.names_hash
+			values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,0),", len(chunk)), ",")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, parent, mtime, entry_count, names_hash, disk_relpath, sample_backfill) VALUES`+values+`
+				ON CONFLICT(root_id, relpath) DO UPDATE SET parent=excluded.parent, mtime=excluded.mtime, entry_count=excluded.entry_count, names_hash=excluded.names_hash, disk_relpath=excluded.disk_relpath, sample_backfill=0
 				WHERE local_dirs.parent<>excluded.parent OR local_dirs.mtime<>excluded.mtime OR local_dirs.entry_count<>excluded.entry_count
-					OR local_dirs.names_hash<>excluded.names_hash`, args...); err != nil {
+					OR local_dirs.names_hash<>excluded.names_hash OR local_dirs.disk_relpath<>excluded.disk_relpath OR local_dirs.sample_backfill<>0`, args...); err != nil {
 				return err
 			}
 		}
@@ -880,7 +884,7 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 }
 
 func (s *Service) ListDirs(ctx context.Context, rootID int64) ([]DirFingerprint, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT relpath, mtime, entry_count, names_hash FROM local_dirs WHERE root_id=? ORDER BY relpath`, rootID)
+	rows, err := s.db.QueryContext(ctx, `SELECT relpath, mtime, entry_count, names_hash, disk_relpath FROM local_dirs WHERE root_id=? ORDER BY relpath`, rootID)
 	if err != nil {
 		return nil, err
 	}
@@ -889,7 +893,7 @@ func (s *Service) ListDirs(ctx context.Context, rootID int64) ([]DirFingerprint,
 	for rows.Next() {
 		var d DirFingerprint
 		var mt int64
-		if err := rows.Scan(&d.RelPath, &mt, &d.EntryCount, &d.NamesHash); err != nil {
+		if err := rows.Scan(&d.RelPath, &mt, &d.EntryCount, &d.NamesHash, &d.DiskRelPath); err != nil {
 			return nil, err
 		}
 		d.ModTime = nanoOrZero(mt)

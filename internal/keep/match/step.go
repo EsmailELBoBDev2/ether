@@ -32,6 +32,10 @@ type Sources struct {
 
 // NewPass returns one sequential step for the runner's five-minute window.
 func (s Sources) NewPass() runner.Step {
+	return s.newPass()
+}
+
+func (s Sources) newPass() *pass {
 	return &pass{Sources: s, results: make(map[request]decision), details: make(map[itemKey][]debrid.KeepFile)}
 }
 
@@ -98,8 +102,8 @@ func (d decision) publish(ctx context.Context, tx *keep.Store, j keep.Job) error
 	return nil
 }
 
-func (p *pass) current() bool {
-	for _, a := range p.accounts {
+func current(accounts []debrid.KeepInventory) bool {
+	for _, a := range accounts {
 		if a.Current != nil && !a.Current() {
 			return false
 		}
@@ -132,8 +136,8 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 	if picked || prior.Prefix != "" {
 		key.choice = j.ResumeRelease
 	}
-	if !p.current() {
-		return runner.Result{Verdict: runner.AccountUnreadable}
+	if !current(p.accounts) {
+		*p = *p.newPass()
 	}
 	now, err := p.Store.DatabaseTime(ctx)
 	if err != nil {
@@ -158,7 +162,7 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 		if ctx.Err() != nil {
 			return runner.Result{Err: ctx.Err()}
 		}
-		if !p.current() {
+		if !current(p.accounts) {
 			return runner.Result{Verdict: runner.AccountUnreadable}
 		}
 		// Cache decisions, never raw search responses, account links or payloads.
@@ -189,8 +193,9 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 			delete(p.results, key)
 			return runner.Result{Err: vault.ErrPayloadMissing}
 		}
+		accounts := p.accounts
 		r.Publish = func(ctx context.Context, tx *keep.Store, j keep.Job) error {
-			if !p.current() {
+			if !current(accounts) {
 				return keep.ErrStale
 			}
 			return d.publish(ctx, tx, j)

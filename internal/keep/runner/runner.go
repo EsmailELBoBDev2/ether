@@ -155,6 +155,11 @@ func (w worker) run(ctx context.Context, j keep.Job, step Step, poll, heartbeat 
 				return ctx.Err()
 			}
 			_, err = w.advance(ctx, j, finish, r)
+			if r.Publish != nil && errors.Is(err, keep.ErrStale) {
+				// Publication rolled back. Retry only under the original lease and
+				// epoch so a successor can never be parked by the old worker.
+				_, err = w.advance(ctx, j, finish, Result{Verdict: Retry})
+			}
 			return err
 		}
 	}

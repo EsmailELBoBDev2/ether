@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/keep"
 	"github.com/braedonsaunders/ether/internal/keep/runner"
 )
 
@@ -101,4 +102,32 @@ func TestInventoryWaitPriority(t *testing.T) {
 			t.Errorf("lost wait: %+v", got)
 		}
 	}
+}
+
+func TestReloadPass(t *testing.T) {
+	s, j := fixture(t)
+	generation := "old"
+	s.Inventories = func(context.Context) []debrid.KeepInventory {
+		fp := generation
+		return []debrid.KeepInventory{{ProviderID: "p", Fingerprint: fp, Current: func() bool { return fp == generation }, Items: map[string][]debrid.KeepItem{fixtureHash: {{ID: "item"}}}, Files: func(context.Context, string, string) ([]debrid.KeepFile, error) {
+			return []debrid.KeepFile{file(member)}, nil
+		}}}
+	}
+	ctx := t.Context()
+	step := s.NewPass()
+	old := step.Run(ctx, j)
+	if old.Verdict != runner.Matched {
+		t.Fatal(old)
+	}
+	defer old.Release()
+	generation = "new"
+	fresh := step.Run(ctx, j)
+	if fresh.Verdict != runner.Matched {
+		t.Fatal("next job used retired accounts", fresh)
+	}
+	defer fresh.Release()
+	if !errors.Is(old.Publish(ctx, s.Store, j), keep.ErrStale) {
+		t.Fatal("published retired account")
+	}
+	check(t, fresh.Publish(ctx, s.Store, j))
 }

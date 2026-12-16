@@ -68,7 +68,7 @@ func liveDecoderVideoFilter(f RawFormat, hw liveDecodeGraph) string {
 	}
 	chain = append(chain, "setsar=1")
 	if !hw.gpuPad {
-		chain = append(chain, livePad("pad", f))
+		chain = append(chain, livePad("pad", f)+":color=black")
 	}
 	return strings.Join(append(chain, fmt.Sprintf("fps=%d/%d", f.FPSNum, f.FPSDen)), ",")
 }
@@ -129,7 +129,9 @@ func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route s
 		if feat.hasFilter("deinterlace_vaapi") {
 			deinterlacer = "deinterlace_vaapi=mode=motion_adaptive:rate=field:auto=1"
 		}
-		pad = "pad_vaapi"
+		// Fill the fixed output canvas after the download. VAAPI decoding
+		// and scaling still use the GPU, but driver surface borders never
+		// become visible letterbox pixels.
 	case "cuda":
 		if gpu := nvencDevice(hw); gpu != "" {
 			graph.input = append(graph.input, "-hwaccel_device", gpu)

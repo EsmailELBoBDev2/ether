@@ -47,6 +47,7 @@ type continuousDecoder struct {
 	// waiting for. Together they tell a starving stream from a quiet input.
 	audioStart   atomic.Int64 // first audio frame's source PTS (ns), -1 until seen
 	waitingSince atomic.Int64
+	queuedSince  atomic.Int64 // one stream has a backlog while the other waits
 	otherStream  atomic.Int64 // reads index of the stream not waited for
 	otherAtWait  atomic.Int64 // its buffers read when the wait began
 	errorLines   atomic.Int64 // decoder error lines on stderr
@@ -68,7 +69,15 @@ type continuousDecoder struct {
 // during the wait: a codec change floods them, interleave jitter does not.
 func (d *continuousDecoder) StarvingErrors() (time.Duration, bool) {
 	starved := d.Starving()
-	return starved, starved > 0 && d.errorLines.Load() > d.errorsAtWait.Load()
+	if starved > 0 && d.errorLines.Load() > d.errorsAtWait.Load() {
+		return starved, true
+	}
+	// Without decoder errors, measure the sustained imbalance. Time spent
+	// waiting for both streams before a brief burst is ordinary TS jitter.
+	if since := d.queuedSince.Load(); starved > 0 && since != 0 {
+		return min(starved, time.Since(time.Unix(0, since))), false
+	}
+	return 0, false
 }
 
 // Starving reports how long one elementary stream has delivered nothing
@@ -466,6 +475,7 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 		d.errorsAtWait.Store(d.errorLines.Load())
 		d.waitingSince.Store(time.Now().UnixNano())
 		defer d.waitingSince.Store(0)
+		defer d.queuedSince.Store(0)
 	}
 	var since time.Time
 	for {
@@ -478,7 +488,13 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 		case <-p.ctx.Done():
 			return decoderBuffer{}, p.result()
 		case now := <-poll:
-			if len(other) < starved {
+			queued := len(other)
+			if queued >= min(starved, cap(other)) {
+				d.queuedSince.CompareAndSwap(0, now.UnixNano())
+			} else {
+				d.queuedSince.Store(0)
+			}
+			if queued < starved {
 				since = time.Time{}
 				continue
 			}

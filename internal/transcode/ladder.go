@@ -399,6 +399,17 @@ func (s *Session) AdaptiveRungsWithin(bps int) []core.HLSRung {
 	return rungs
 }
 
+// RungEncodeSpeed returns available speed evidence for a single rendition.
+func (s *Session) RungEncodeSpeed(id string) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if track := s.rungTrack(id); !s.closed && !s.isDASH() && track >= 0 {
+		_, speed := s.ladderRungSpeedLocked(track)
+		return speed
+	}
+	return 0
+}
+
 // SDRFallbackRung implements core.HLSSDRFallbackSession: the tone-mapped
 // rung an HDR (PQ/HLG) master also lists, after its HDR variants, so an
 // AVPlayer on an SDR output has a variant it can select. Like every quality
@@ -415,11 +426,14 @@ func (s *Session) SDRFallbackRung() (core.HLSRung, bool) {
 	}
 	for t, r := range rungs[1:] {
 		if r.ID == s.sdrFallback && r.DynamicRange == rangeSDR && r.Bandwidth > 0 &&
-			s.adaptiveRungAdmittedLocked(t+1) && s.ladderSpeedAdmittedLocked(t+1) && s.rungWithinAdaptiveCapLocked(t+1) {
+			s.adaptiveRungAdmittedLocked(t+1) && s.rungWithinAdaptiveCapLocked(t+1) {
 			if s.adaptiveHLS && !adaptiveTracksMatch(s.rungs[t+1], s.rungs[0]) {
 				continue
 			}
-			return r, true
+			if admission, speed := s.ladderRungSpeedLocked(t + 1); admission >= ladderAdmissionSpeed {
+				r.EncodeSpeed = speed
+				return r, true
+			}
 		}
 	}
 	return core.HLSRung{}, false
@@ -481,12 +495,13 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 				continue
 			}
 		}
-		speed := s.ladderRungSpeedLocked(t)
-		if speed < ladderAdmissionSpeed {
+		admission, speed := s.ladderRungSpeedLocked(t)
+		r.EncodeSpeed = speed
+		if admission < ladderAdmissionSpeed {
 			// With a cold calibration cache, keep one ordinary startup
 			// rendition available. Unknown routes cannot form a switching
 			// set, and a route with evidence of low speed cannot bootstrap.
-			if speed == unknownLadderSpeed && (unmeasured.Bandwidth == 0 ||
+			if admission == unknownLadderSpeed && (unmeasured.Bandwidth == 0 ||
 				r.Width*r.Height < unmeasured.Width*unmeasured.Height ||
 				r.Width*r.Height == unmeasured.Width*unmeasured.Height && r.Bandwidth < unmeasured.Bandwidth) {
 				unmeasured = r

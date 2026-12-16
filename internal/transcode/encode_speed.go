@@ -227,30 +227,32 @@ func (r *run) trackEncodeSpeed(cmd Command) {
 // Evaluate the ordinary route for this particular rendition, rather than
 // inheriting the base's speed or height. Consult calibration without starting it.
 func (s *Session) ladderSpeedAdmittedLocked(track int) bool {
-	return s.ladderRungSpeedLocked(track) >= ladderAdmissionSpeed
+	admission, _ := s.ladderRungSpeedLocked(track)
+	return admission >= ladderAdmissionSpeed
 }
 
-func (s *Session) ladderRungSpeedLocked(track int) float64 {
+// ladderRungSpeedLocked returns the policy value and the actual speed evidence.
+// Admission can use a default or hysteresis even when neither is a speed estimate.
+func (s *Session) ladderRungSpeedLocked(track int) (admission, estimate float64) {
 	d := s.rungs[track].decision
 	if !d.EncodesVideo(s.info) || s.m == nil || s.liveInput {
-		return ladderAdmissionSpeed
+		return ladderAdmissionSpeed, 0
 	}
 	if speed, measured := s.ladderSpeeds[s.videoTrackForRung(track)]; measured {
 		if speed >= ladderWithdrawalSpeed {
-			return max(speed, ladderAdmissionSpeed)
+			return max(speed, ladderAdmissionSpeed), speed
 		}
-		return speed
+		return speed, speed
 	}
-	if d, ok := s.capacityDecisions[s.videoTrackForRung(track)]; ok {
-		return s.ladderDecisionSpeedLocked(d)
-	}
-	if track == 0 && d.ToneMap && s.toneMapRunHeight > 0 {
+	if override, ok := s.capacityDecisions[s.videoTrackForRung(track)]; ok {
+		d = override
+	} else if track == 0 && d.ToneMap && s.toneMapRunHeight > 0 {
 		d.MaxHeight = s.toneMapRunHeight
 	}
 	return s.ladderDecisionSpeedLocked(d)
 }
 
-func (s *Session) ladderDecisionSpeedLocked(d core.Decision) float64 {
+func (s *Session) ladderDecisionSpeedLocked(d core.Decision) (admission, estimate float64) {
 	root := s.hardware()
 	spec := runSpec{Info: s.info, Decision: d, Protocol: s.proto, AdaptiveHLS: s.adaptiveHLS}
 	for _, device := range root.devices() {
@@ -259,21 +261,22 @@ func (s *Session) ladderDecisionSpeedLocked(d core.Decision) float64 {
 			continue
 		}
 		if speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec)); speed > 0 {
-			return speed
+			return speed, speed
 		}
 		if key, ok := vaapiToneKeyForState(device, spec); ok {
-			return s.m.ladderToneSpeed(device, spec, key, s.id)
+			speed := s.m.ladderToneSpeed(device, spec, key, s.id)
+			return speed, max(0, speed)
 		}
 		// Routes without calibration retain the existing graph-based estimate
 		// until progress gives a measurement.
-		return ladderAdmissionSpeed
+		return ladderAdmissionSpeed, 0
 	}
 	spec.Accel, spec.Features = core.HWAccel{Name: AccelNone}, s.featuresForLocked(root)
 	if s.m.opts.hardwareOnly || graphFailure(spec) != nil {
-		return 0
+		return 0, 0
 	}
 	if speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec)); speed > 0 {
-		return speed
+		return speed, speed
 	}
-	return ladderAdmissionSpeed
+	return ladderAdmissionSpeed, 0
 }

@@ -554,7 +554,9 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 			if held {
 				result.heldWritten++
 			}
-			ob.avail.OK()
+			if ob.avail != nil && !ob.avail.probeOnly {
+				ob.avail.OK()
+			}
 		} else if removed {
 			ob.log.Warn("store: dropping a held write the database rejected", "err", err)
 			if ob.o.Discard != nil {

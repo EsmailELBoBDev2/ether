@@ -149,7 +149,7 @@ func (a *App) maintainMediaCache(ctx context.Context) error {
 
 func (a *App) maintainDatabase(ctx context.Context) error {
 	a.maybeAutoCompact(ctx)
-	err := store.Maintain(ctx, a.db)
+	err := store.Maintain(ctx, store.BackgroundDB(a.db))
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

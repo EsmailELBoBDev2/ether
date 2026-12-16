@@ -270,8 +270,8 @@ type App struct {
 	// membership (a duplicate node identity); nil on a standalone server.
 	clusterFatal chan error
 	// dbAvail is this node's view of shared-database reachability: the
-	// heartbeat and the outboxes that hold progress, resume and play
-	// records through an outage report to it. Nil on a standalone server.
+	// dedicated monitor updates it for the outboxes and owner status.
+	// Nil for SQLite.
 	dbAvail  *store.Availability
 	dbOutage *startup.DatabaseOutage
 	// draining is set while this node drains before installing an update
@@ -1543,7 +1543,7 @@ func (a *App) housekeeping(ctx context.Context) {
 				a.pluginsRT.librarySchedules.check()
 			}
 			err := receiptSweep.pass(ctx, a.cluster.IsLeader(), time.Now, func(ctx context.Context, now time.Time, shard int64) error {
-				_, err := experience.PruneReceiptShard(ctx, a.db, now, shard)
+				_, err := experience.PruneReceiptShard(ctx, store.BackgroundDB(a.db), now, shard)
 				return err
 			})
 			if err != nil && ctx.Err() == nil {
@@ -1553,7 +1553,7 @@ func (a *App) housekeeping(ctx context.Context) {
 		case <-pins.C:
 			if a.cluster.IsLeader() {
 				pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				_, err := capability.PruneExpired(pruneCtx, a.db, time.Now())
+				_, err := capability.PruneExpired(pruneCtx, store.BackgroundDB(a.db), time.Now())
 				cancel()
 				if err != nil && ctx.Err() == nil {
 					a.log.Warn("ticket maintenance failed", "err", err)

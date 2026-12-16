@@ -1847,6 +1847,13 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	profile := m.selectProfile(caps, user, title.Key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
+	if !caps.NoPlaybackTelemetry && !core.IsBackgroundAnalysis(ctx) && !core.IsPlaybackProbe(ctx) && !deferSupersession {
+		ctx = core.WithPlaybackRead(ctx, core.PlaybackRead{
+			PlayID: s.id, TitleKey: id.key.String(), TitleName: title.Title,
+			ViewerID: s.user.ID, ViewerName: cmp.Or(s.user.Title, s.user.Username),
+			DeviceID: caps.ClientID, DeviceName: cmp.Or(caps.DeviceName, caps.Device),
+		})
+	}
 	s.threeDMode = profile.ThreeDMode
 	s.profileAudioLanguage = m.profileAudioLanguage(profile, title)
 	s.qualityOrder = profile.QualityOrder

@@ -2300,6 +2300,9 @@ func withAccountSample(run, caller context.Context) context.Context {
 	if !callerUrgent(caller) || core.IsPlaybackProbe(caller) {
 		return run
 	}
+	if read := core.PlaybackReadFrom(caller); read.PlayID != "" {
+		run = core.WithPlaybackRead(run, read)
+	}
 	return context.WithValue(run, accountSampleKey{}, true)
 }
 
@@ -2603,6 +2606,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			e := f.e.svc.entryByID(payload.Provider)
 			return e != nil && e.config().Kind == config.DebridAllDebrid
 		}
+		began := f.e.now()
 		resp, tm, err := f.e.get(rctx, u, wireStart, wireEnd, wireSize, urgent, f.conns, func() (admittedRequest, error) {
 			// A link can expire while the request waits for a connection:
 			// take one new link before sending, never the old. Past its
@@ -2735,6 +2739,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			f.linkFails = 0
 			f.mediaHealthyKey = mediaPauseKey(payload.Provider, u)
 			f.mu.Unlock()
+			f.e.mediaThrottleRecovered(payload.Provider, began)
 			return resp.Body, tm, served, nil
 		case resp.StatusCode == http.StatusOK && wireStart == 0 && resp.ContentLength == wireSize && !rangeErrorDocument(resp):
 			// A server that ignores Range but serves exactly this file.
@@ -2744,6 +2749,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			if !payload.IsDirect() {
 				served.provider = payload.Provider
 			}
+			f.e.mediaThrottleRecovered(payload.Provider, began)
 			return readCloser{Reader: io.LimitReader(resp.Body, end+1), Closer: resp.Body}, tm, served, nil
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
 			resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusOK:
@@ -2823,6 +2829,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 					f.e.pauseMedia(payload.Provider, resp.Request.URL.String(), resp.StatusCode, ra)
 				}
 				demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
+				if demand {
+					f.e.mediaThrottleImpact(ctx, payload.Provider, pauseErr)
+				}
 				if resp.StatusCode == http.StatusTooManyRequests && attempt == 0 && demand && !payload.IsDirect() && f.e != nil && f.e.svc != nil && len(f.e.svc.active()) > 1 {
 					if _, _, rerr := f.link(ctx, true, gen); rerr == nil {
 						if np, _ := f.payload(); np.Provider != "" && np.Provider != payload.Provider {

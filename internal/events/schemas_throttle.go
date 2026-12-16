@@ -1,6 +1,11 @@
 package events
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 const (
 	EventSourceThrottleRecovered    = "source.throttle.recovered"
@@ -31,4 +36,20 @@ func init() {
 			Description: "An account pause delayed or interrupted a play request.",
 		})
 	})
+}
+
+// PublishThrottleImpact links a cooldown to the foreground Play it interrupted.
+func (b *Bus) PublishThrottleImpact(ctx context.Context, source SourceThrottlePayload, until time.Time) {
+	if b == nil || until.IsZero() || core.IsPlaybackProbe(ctx) || core.IsSpeculative(ctx) || core.IsBackgroundCheck(ctx) {
+		return
+	}
+	read := core.PlaybackReadFrom(ctx)
+	if read.PlayID == "" {
+		return
+	}
+	source.RetryAt = &until
+	source.TitleName, source.ViewerName, source.DeviceName = read.TitleName, read.ViewerName, read.DeviceName
+	_ = b.PublishTyped(EventSourceThrottlePlayAffected, source, WithCorrelation(Correlation{
+		SourceID: source.SourceID, PlayID: read.PlayID, TitleID: read.TitleKey, ViewerID: read.ViewerID, DeviceID: read.DeviceID,
+	}))
 }

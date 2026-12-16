@@ -14,6 +14,7 @@ catalog/lists:SearchAll outside R1 No catalogue search from a Keep year check.
 catalog/store:hydrateSlice outside R1 No result hydration from catalogue search.
 catalog/posters:FillPosters outside R1 No poster work from catalogue search.
 catalog/namesakes:SeriesNamesake cached R3 Local SQL, missing answers fail closed.
+resolver/movie_identity:movieTitleCheck cached R4 Local catalogue SQL without Play's latency budget, errors withhold ranking.
 resolver/title_ids:prepareTitleIDVerifications lane R3 Independent TMDB and TVmaze flights, complete verdicts only.
 animemap/animemap:LookupCour lane R3 Cold load on own interval, validated snapshots only.
 resolver/seadex:seaDexForRank lane D2 Separate queues, complete stale answers remain usable.

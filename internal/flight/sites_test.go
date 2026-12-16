@@ -186,6 +186,7 @@ var searchContracts = map[string]string{
 	"hydrateSlice":                "outside hydrateTitleFacts",
 	"FillPosters":                 "outside TMDBConfigured",
 	"SeriesNamesake":              "cached QueryContext !SearchAll",
+	"movieTitleCheck":             "cached movieTitleConflict KeepWork NoteKeepEvidenceGap",
 	"prepareTitleIDVerifications": "lane verifyTitleIDs NoteKeepEvidenceGap",
 	"LookupCour":                  "lane load lookupCour",
 	"seaDexForRank":               "lane KeepWork enqueueSeaDexJob NoteKeepEvidenceGap",

@@ -31,9 +31,17 @@ func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile stri
 	ctx, _ = core.WithPrivateHashes(ctx)
 	req := core.ResolveRequest{Title: t}
 	search := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
+	// Unknown numbering withholds the ranking whatever the sources answer,
+	// so it spends none of their allowance.
+	if coverage.MissingEvidence() {
+		return nil, core.ErrSourceUnavailable
+	}
+	// A strict pin is the only candidate, so the sources are not asked.
+	pin, hasPin := s.PinFor(t.Key)
+	strict := hasPin && !pin.Fallback
 	var rows []core.Release
 	var incomplete error
-	if s.indexer != nil {
+	if s.indexer != nil && !strict {
 		rows, incomplete = s.indexer.Search(ctx, search)
 		core.NotePrivate(ctx, rows)
 		rows = s.normalizeSearchResults(search, s.stripNativeLocalFiles(rows))
@@ -41,15 +49,15 @@ func (s *Service) SearchForKeep(ctx context.Context, t *core.Title, profile stri
 			s.finishSearch(ctx, search, rows, gather)
 		}
 	}
-	library, _, _, err := s.libraryCandidates(ctx, req, search, p, "", nil, true)
-	if err != nil {
-		return nil, err
+	if !strict {
+		library, _, _, err := s.libraryCandidates(ctx, req, search, p, "", nil, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range library {
+			rows = withRelease(rows, r)
+		}
 	}
-	for _, r := range library {
-		rows = withRelease(rows, r)
-	}
-	pin, hasPin := s.PinFor(t.Key)
-	strict := hasPin && !pin.Fallback
 	if hasPin {
 		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
 	}

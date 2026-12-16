@@ -385,10 +385,13 @@ func TestMediaIndexSelectsVariant(t *testing.T) {
 	if rec.Code != http.StatusOK || pb.prepared != 1 || len(pb.variantCalls) != 1 {
 		t.Fatalf("auto decision code=%d prepared=%d variantCalls=%v", rec.Code, pb.prepared, pb.variantCalls)
 	}
-	// An out-of-range index refuses rather than silently playing another version.
+	// An out-of-range index in an issued list falls back to Auto.
 	rec = f.get(t, base+"&mediaIndex=9&session=v3")
-	if rec.Code != http.StatusBadRequest || len(pb.variantCalls) != 1 {
-		t.Fatalf("oob decision code=%d variantCalls=%v", rec.Code, pb.variantCalls)
+	if rec.Code != http.StatusOK || pb.prepared != 2 || len(pb.variantCalls) != 1 {
+		t.Fatalf("fallback decision code=%d prepared=%d variantCalls=%v", rec.Code, pb.prepared, pb.variantCalls)
+	}
+	if entry, ok := f.srv.transcodes.get("v3"); !ok || entry.requested.mediaIndex != 0 {
+		t.Fatalf("fallback decision did not bind Auto: %+v", entry)
 	}
 }
 

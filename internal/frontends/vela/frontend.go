@@ -633,6 +633,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		} else if delay == 0 {
 			delay = 5 * time.Second
 		}
+		w.Header().Set("X-Ether-Media-Error", "playback_capacity")
 		if delay > 0 && delay <= 5*time.Minute {
 			seconds := min(300, int(delay/time.Second))
 			if delay%time.Second != 0 && seconds < 300 {

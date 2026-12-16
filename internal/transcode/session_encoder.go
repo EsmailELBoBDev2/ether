@@ -1083,7 +1083,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			!s.playbackDelivered && !s.replacementInput && !hardwareRecovery && !contended && warm == nil
 		if !unmeasuredOpening && !softwareEncodeFits(spec, speed) {
 			if !autoQuality {
-				return s.continuationErrorLocked(seg, errEncodeTooSlow)
+				return s.continuationErrorLocked(seg, softwarePlaybackRefusal(spec, speed))
 			}
 			var err error
 			spec, err = s.m.autoSoftwareQuality(spec, contended)
@@ -1435,7 +1435,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			} else {
 				s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
 				if spec.vaapiToneDecision.contended {
-					err = ErrVAAPIToneCapacity
+					err = toneCapacityRefusal(spec, *spec.vaapiToneDecision)
 				} else {
 					err = graphFailure(spec)
 				}

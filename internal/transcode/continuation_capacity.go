@@ -3,11 +3,40 @@ package transcode
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
 var errNoContinuation = errors.New("The graphics processor cannot keep this video playing right now.")
+
+// Keep diagnostic details in owner history while returning the existing
+// viewer-facing capacity message.
+type continuationRefusal struct {
+	cause  error
+	detail string
+}
+
+func (e *continuationRefusal) Error() string                  { return e.cause.Error() }
+func (e *continuationRefusal) Unwrap() error                  { return e.cause }
+func (e *continuationRefusal) PlaybackDeliveryDetail() string { return e.detail }
+
+func continuationPlan(spec runSpec, reason string) string {
+	load := spec.hardwareLoad()
+	encoder, _ := spec.videoEncoder()
+	decode := "hardware decoding"
+	if !hasHardwareDecode(continuationCommand(spec).Args) {
+		decode = "software decoding"
+	}
+	rangeName := "SDR"
+	if load.tenBit {
+		rangeName = "10-bit"
+	}
+	if spec.Decision.ToneMap {
+		rangeName = "HDR to SDR"
+	}
+	return fmt.Sprintf("%s %d×%d %s, %s, %s. %s", spec.Protocol, load.width, load.height, rangeName, encoder, decode, reason)
+}
 
 type continuationAttempt struct {
 	route  hardwareRoute
@@ -43,6 +72,7 @@ func autoQualityChanged(reason string) bool {
 func lowerEncodeDecision(spec runSpec, height int, reason string) core.Decision {
 	d := spec.Decision
 	d.MaxHeight = height
+	d.ToneMapCalibrationMaxHeight = 0
 	d.BitrateKbps = min(decisionTotalKbps(spec.Info, d), bitrateCeiling(height, d.VideoCodec)+decisionAudioKbps(spec.Info, d))
 	setContinuationQualityReason(&d, reason)
 	return d
@@ -132,7 +162,15 @@ func (m *Manager) autoSoftwareQuality(spec runSpec, measuredOnly bool) (runSpec,
 	if !measuredOnly && unmeasured != nil {
 		return *unmeasured, nil
 	}
-	return spec, errEncodeTooSlow
+	return spec, softwarePlaybackRefusal(spec, m.measuredEncodeSpeed(spec, continuationCommand(spec)))
+}
+
+func softwarePlaybackRefusal(spec runSpec, speed float64) error {
+	reason := "Software encoding has no playback speed measurement for this size."
+	if speed > 0 {
+		reason = fmt.Sprintf("Software encoding measured %.2fx playback speed, needs at least 1x.", speed)
+	}
+	return &continuationRefusal{cause: errEncodeTooSlow, detail: continuationPlan(spec, reason)}
 }
 
 func exactSoftwareCodec(spec runSpec) bool {
@@ -170,6 +208,18 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 	}
 	reason := lowerQualityForCapacity
 	var rejectedSpeed float64
+	var detail string
+	rejection := func(reason string) {
+		if detail == "" {
+			detail = reason
+		}
+	}
+	refuse := func(cause error) error {
+		if detail == "" {
+			detail = continuationPlan(original, "No compatible encoder with room for this video.")
+		}
+		return &continuationRefusal{cause: cause, detail: detail}
+	}
 	initial, preferMeasured, unmeasured := true, true, false
 	for {
 		allow := func(candidate runSpec, cmd Command) bool {
@@ -180,6 +230,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			switch {
 			case speed > 0 && speed < 1:
 				rejectedSpeed = speed
+				rejection(continuationPlan(candidate, fmt.Sprintf("Measured %.2fx playback speed, needs at least 1x.", speed)))
 				return false
 			case speed == 0 && !initial && preferMeasured:
 				unmeasured = true
@@ -198,18 +249,21 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			}
 		}
 		for {
-			hw, picked := m.pickRunHardware(root, spec, skip, session, prepare, &contended, allow)
+			hw, picked := m.pickRunHardware(root, spec, skip, session, prepare, &contended, allow, rejection)
 			if !picked.usesHW() {
+				if m.opts.hardwareOnly && (contended || rejectedSpeed > 0) {
+					break
+				}
 				if initial && (pinned || !contended && rejectedSpeed == 0) {
 					picked.hardwareReservation = nil
 					if contended {
 						picked.Features = root.feat
 						if !exactSoftwareCodec(picked) || graphFailure(picked) != nil {
-							return root, original, errNoContinuation
+							return root, original, refuse(errNoContinuation)
 						}
 						speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
 						if !softwareEncodeFits(picked, speed) {
-							return root, original, errEncodeTooSlow
+							return root, original, refuse(errEncodeTooSlow)
 						}
 						picked.hardwareSkipReason = keepSelectedQuality
 					} else if smaller {
@@ -248,6 +302,13 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			if ctx.Err() != nil {
 				return root, spec, ctx.Err()
 			}
+			if err != nil {
+				reason := err.Error()
+				if denial := guard.gate.denial(cmd, nil); denial != nil {
+					reason = denial.String()
+				}
+				rejection(continuationPlan(picked, reason))
+			}
 			contended = contended || errors.Is(err, errHardwareCapacity) && !errors.Is(err, errHardwareCoolingDown)
 			skip[routeFor(picked.Accel)] = true
 		}
@@ -269,12 +330,14 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		}
 		break
 	}
-	if !pinned {
+	cpuHasRoom := !pinned && !m.opts.hardwareOnly && m.hasHardwareFallbackCPU()
+	if !pinned && !m.opts.hardwareOnly && (cpuHasRoom || m.opts.cpuLoad == nil) {
 		software := original
 		software.Accel, software.Features = core.HWAccel{Name: AccelNone}, root.feat
 		software.hardwareReservation = nil
 		if exactSoftwareCodec(software) && graphFailure(software) == nil {
-			if speed := m.measuredEncodeSpeed(software, continuationCommand(software)); speed >= 1 {
+			speed := m.measuredEncodeSpeed(software, continuationCommand(software))
+			if speed >= 1 || cpuHasRoom && softwareEncodeFits(software, speed) {
 				software.hardwareSkipReason = fasterEncoderSelected
 				if reason == lowerQualityForCapacity {
 					software.hardwareSkipReason = keepSelectedQuality
@@ -283,7 +346,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				return root, software, ctx.Err()
 			}
 			if smaller {
-				if picked, err := m.autoSoftwareQuality(software, true); err == nil {
+				if picked, err := m.autoSoftwareQuality(software, !cpuHasRoom); err == nil {
 					if picked.Decision.Reason == lowerQualityForCapacity {
 						setContinuationQualityReason(&picked.Decision, reason)
 					}
@@ -293,9 +356,9 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		}
 	}
 	if rejectedSpeed > 0 {
-		return root, original, errEncodeTooSlow
+		return root, original, refuse(errEncodeTooSlow)
 	}
-	return root, original, errNoContinuation
+	return root, original, refuse(errNoContinuation)
 }
 
 func (s *Session) continuationErrorLocked(seg int, err error) error {
@@ -321,9 +384,14 @@ func (s *Session) releaseContinuationLocked() {
 // Record device capacity loss with the current playback, independent of source
 // failover. Reopening a different file cannot restore the lost device.
 func (s *Session) notifyCapacityFailureLocked(seg int, err error) {
-	s.log.Warn(err.Error(), "segment", seg)
-	s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Error: err.Error()})
+	reason := err.Error()
+	var refusal *continuationRefusal
+	if errors.As(err, &refusal) {
+		reason = refusal.PlaybackDeliveryDetail()
+	}
+	s.log.Warn(err.Error(), "segment", seg, "reason", reason)
+	s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Error: reason})
 	if observe := s.m.opts.onEncoder; observe != nil {
-		observe(s.id, false, err.Error())
+		observe(s.id, false, reason)
 	}
 }

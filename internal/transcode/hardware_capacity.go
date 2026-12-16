@@ -50,12 +50,11 @@ func (s runSpec) hardwareLoad() hardwareLoad {
 	}
 	load := hardwareLoad{width: w, height: h, tenBit: pic.tenBit}
 	load.amdUHDDecode = !s.SoftwareDecode && s.Decision.EncodesVideo(s.Info) && amdVAAPIUHDHEVC(s.Accel, v)
-	if tone := s.vaapiToneDecision; tone != nil {
-		if tone.Route == "gpu" {
-			load.speed = tone.GPU
-		} else if tone.Route == "cpu" {
-			load.speed = tone.CPU
-		}
+	// CPU tone-map speed represents the entire hybrid pipeline and can
+	// be limited by software decode or filters. Its CPU admission is
+	// tracked separately. Charge its VAAPI encode by output pixels.
+	if tone := s.vaapiToneDecision; tone != nil && tone.Route == "gpu" {
+		load.speed = tone.GPU
 	}
 	return load
 }
@@ -251,10 +250,27 @@ func (g *hardwareCapacity) otherLoad(device string, c Command) int {
 
 // A device cooling down after a failure is unavailable even when idle.
 // Only healthy devices with no room contribute to a capacity refusal.
+type hardwareDenial struct {
+	device         string
+	budget, weight int
+	usage          hardwareUsage
+	cause          error
+}
+
+func (d hardwareDenial) String() string {
+	return fmt.Sprintf("%s (%s), %d of %d in use, %d needed", d.device, d.cause,
+		d.usage.otherWeight+d.usage.ownWeight, d.budget, d.weight)
+}
+
 func (g *hardwareCapacity) availability(c Command, log *slog.Logger) (available, contended bool) {
+	denial := g.denial(c, log)
+	return denial == nil, denial != nil && denial.cause != errHardwareCoolingDown
+}
+
+func (g *hardwareCapacity) denial(c Command, log *slog.Logger) *hardwareDenial {
 	device, budget, weight := hardwareCommand(c)
 	if budget == 0 {
-		return true, false
+		return nil
 	}
 	g.mu.Lock()
 	st := g.devices[device]
@@ -267,8 +283,9 @@ func (g *hardwareCapacity) availability(c Command, log *slog.Logger) (available,
 	g.mu.Unlock()
 	if err != nil {
 		usage.logDecision(log, key.owner, device, budget, weight, err)
+		return &hardwareDenial{device: device, budget: budget, weight: weight, usage: usage, cause: err}
 	}
-	return err == nil, err != nil && err != errHardwareCoolingDown
+	return nil
 }
 
 func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Logger) (*hardwareReservation, error) {

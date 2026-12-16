@@ -143,10 +143,10 @@ func supportsVelaFloorRate(spec runSpec, encoder string) bool {
 }
 
 func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec) {
-	return m.pickRunHardware(root, original, failed, session, prepare, nil, nil)
+	return m.pickRunHardware(root, original, failed, session, prepare, nil, nil, nil)
 }
 
-func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool, allow func(runSpec, Command) bool) (*hardwareState, runSpec) {
+func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool, allow func(runSpec, Command) bool, rejected func(string)) (*hardwareState, runSpec) {
 	if !original.Decision.EncodesVideo(original.Info) {
 		return root, original
 	}
@@ -234,6 +234,14 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		cmd.Args = append(plan.inputArgs, "-filter_complex", plan.graph, "-c:v", encoder)
 		if err := m.checkVAAPIToneFor(st, spec, session); err != nil {
 			skip(st, err.Error())
+			if rejected != nil {
+				var refusal *continuationRefusal
+				if errors.As(err, &refusal) {
+					rejected(refusal.PlaybackDeliveryDetail())
+				} else {
+					rejected(continuationPlan(spec, err.Error()))
+				}
+			}
 			if contended != nil && errors.Is(err, ErrVAAPIToneCapacity) {
 				available, full := m.runner.(hardwareRunner).gate.availability(cmd, nil)
 				*contended = *contended || available || full
@@ -242,10 +250,15 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		}
 		var available bool
 		if contended != nil {
-			var full bool
 			runner := m.runner.(hardwareRunner)
-			available, full = runner.gate.availability(cmd, runner.log)
-			*contended = *contended || full
+			denial := runner.gate.denial(cmd, runner.log)
+			available = denial == nil
+			if denial != nil {
+				*contended = *contended || denial.cause != errHardwareCoolingDown
+				if rejected != nil {
+					rejected(continuationPlan(spec, denial.String()))
+				}
+			}
 		} else {
 			available = m.hardwareAvailable(cmd)
 		}

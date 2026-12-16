@@ -1116,7 +1116,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !hw.feat.hasFilter("tonemapx") {
 		return nil, errors.New("transcode: DoVi (Profile 5) color space is not supported")
 	}
-	if err := m.admitReplacementDecisionFor(hw, req.Info, d, hardwareSession); err != nil {
+	// A transient HDR to SDR capacity check is advisory until segmented
+	// VOD has tried other devices, sizes and the software encoder.
+	deferToneCapacity := !req.LiveInput && proto != core.ProtocolHTTP && !enhancementSelected(d)
+	if err := m.admitReplacementDecisionFor(hw, req.Info, d, hardwareSession); err != nil &&
+		!(deferToneCapacity && errors.Is(err, ErrVAAPIToneCapacity)) {
 		var graphErr *GraphError
 		if errors.As(err, &graphErr) {
 			m.noteGraphError(err)
@@ -1532,10 +1536,17 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			return nil, err
 		}
 	}
+	var copyFallback rung
+	copyFallbackOffset, fallbackOrigin, fallbackStart := offset, copyOrigin, copyStart
 	if req.AdaptiveEncodeTop && req.AdaptiveHLS && req.AdaptiveUnavailable == "" && d.VideoCopy &&
 		(!copyStart.closed || !adaptiveCopyIndex(req.Info, offset, copyStart.next, segDur)) {
 		if top := adaptiveEncodedTop(req.Info, rungs, req.AdaptiveMaxKbps); top > 0 {
-			// Keep the original quality ID available to explicit quality selection.
+			// Standalone copy can use its own clock if the switching set
+			// cannot start. Keep negotiated caps and authored seeks intact.
+			if !copyOverCap && req.Resume == nil {
+				copyFallback = rungs[0]
+			}
+			// The explicit quality rungs keep their own IDs.
 			rungs[0] = rungs[top]
 			rungs[0].id = "base"
 			d = rungs[0].decision
@@ -1547,6 +1558,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	encodeVOD := !req.LiveInput && d.EncodesVideo(req.Info) && !enhancementSelected(d)
 	managedContinuation := encodeVOD && m.managesContinuation(hw, continuationSpec)
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
+	canUseCopy := copyFallback.decision.VideoCopy
+	// Try the desired encoded rendition first. A compatible copy takes
+	// precedence over reducing the picture size when that encode fails.
+	smaller := autoQuality && !canUseCopy
 	// The opening must honor the negotiated H.264 format. Without a speed
 	// sample, let the ordinary software route encode it immediately.
 	allowUnmeasuredH264Opening := encodeVOD && !managedContinuation && proto == core.ProtocolHLS &&
@@ -1558,23 +1573,45 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if encodeVOD {
 		picked := continuationSpec
 		var err error
-		if managedContinuation {
-			_, picked, err = m.reserveContinuation(ctx, hw, continuationSpec, nil, id, autoQuality, req.QualityPinned, func(spec *runSpec, _ *hardwareState) {
+		if canUseCopy && atCap {
+			err = ErrTooManyTranscodes
+		} else if managedContinuation {
+			_, picked, err = m.reserveContinuation(ctx, hw, continuationSpec, nil, id, smaller, req.QualityPinned, func(spec *runSpec, _ *hardwareState) {
 				m.guardDecode(spec, req.ReleaseID)
 			})
 		} else {
 			picked.Accel, picked.Features = core.HWAccel{Name: AccelNone}, hw.feat
 		}
+		if err == nil {
+			_, hardware := picked.videoEncoder()
+			if canUseCopy && hardware {
+				speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
+				if speed > 0 && speed < 1 {
+					picked.hardwareReservation.release()
+					err = errEncodeTooSlow
+				}
+			} else if canUseCopy && (!exactSoftwareCodec(picked) || graphFailure(picked) != nil) {
+				err = errNoContinuation
+			}
+		}
 		if _, hardware := picked.videoEncoder(); err == nil && !hardware {
 			speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
 			if !allowUnmeasuredH264Opening || speed != 0 {
 				fits := softwareEncodeFits(picked, speed)
-				if autoQuality && (!managedContinuation || !fits) {
+				if smaller && (!managedContinuation || !fits) {
 					picked, err = m.autoSoftwareQuality(picked, false)
 				} else if !fits {
-					err = errEncodeTooSlow
+					err = softwarePlaybackRefusal(picked, speed)
 				}
 			}
+		}
+		if canUseCopy && (errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) || errors.Is(err, ErrTooManyTranscodes)) {
+			m.log.Info("Using video copy on the same release after encode admission", "session", id, "err", err)
+			d, rungs[0] = copyFallback.decision, copyFallback
+			offset, copyOrigin, copyStart = copyFallbackOffset, fallbackOrigin, fallbackStart
+			managedContinuation, allowUnmeasuredH264Opening = false, false
+			err = nil
+			picked = runSpec{Info: req.Info, Decision: d}
 		}
 		if err != nil {
 			if errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) {

@@ -3212,7 +3212,14 @@ func (b *Broker) admitPlanReplacement(ps *core.PlaySession, req *frontend.PlanRe
 	}
 	if decisionEncodesVideo(dec, ps.Info) {
 		if err := b.admitPlannedEncoder(ps.Info, dec, replacing); err != nil {
-			return core.Decision{}, capacityError(err)
+			// The segmented encoder can choose a smaller rendition or a
+			// different processor on the same source at delivery time.
+			opts := req.Intent.Options
+			segmented := opts.Protocol == core.ProtocolHLS || opts.Protocol == core.ProtocolDASH ||
+				opts.Protocol == "" && (req.Protocol == "vela" || req.Protocol == "plex")
+			if req.Channel != "" || !segmented || !errors.Is(err, transcode.ErrVAAPIToneCapacity) {
+				return core.Decision{}, capacityError(err)
+			}
 		}
 	}
 	if req.Protocol == "vela" && dec.Kind != core.DecisionDirectPlay {

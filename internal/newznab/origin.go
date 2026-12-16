@@ -65,13 +65,6 @@ func (r rawItem) releaseOrigin() *core.ReleaseOrigin {
 	return nil
 }
 
-func feedReleaseID(parent string, origin *core.ReleaseOrigin, guid, fallback string) string {
-	if origin != nil {
-		parent = "\x00origin:" + originKey(parent, origin.ID)
-	}
-	return releaseID(parent, guid, fallback)
-}
-
 // bindReleases records the client that produced these results. Feed/backend
 // fields and display names cannot select a different configured trust context.
 func (c *Client) bindReleases(results []core.Release) []core.Release {
@@ -128,13 +121,32 @@ func (c *Client) markOnDemand(results []core.Release) {
 // feedReleases also namespaces feed GUIDs: different indexers may use the same
 // GUID and display name, including when their NZB disk directory is shared.
 func (c *Client) feedReleases(results []core.Release) []core.Release {
+	return c.bindFeedBatch(results, make(map[string]string))
+}
+
+// firstOrigins belongs to a single response and survives across its streamed
+// batches. Only a second, known origin for the same GUID needs a different ID.
+func (c *Client) bindFeedBatch(results []core.Release, firstOrigins map[string]string) []core.Release {
 	out := c.bindReleases(results)
 	for i := range out {
 		r := &out[i]
-		if r.Origin != nil && results[i].IndexerID == "" {
+		r.ID = releaseID(r.IndexerID, r.GUID, r.NZBURL+r.Name)
+		if r.Origin == nil {
+			continue
+		}
+		if results[i].IndexerID == "" {
 			r.Origin = &core.ReleaseOrigin{ID: originKey(r.IndexerID, r.Origin.ID), Label: r.Origin.Label}
 		}
-		r.ID = feedReleaseID(r.IndexerID, r.Origin, r.GUID, r.NZBURL+r.Name)
+		if r.GUID == "" {
+			continue
+		}
+		first, seen := firstOrigins[r.GUID]
+		if !seen {
+			firstOrigins[r.GUID] = r.Origin.ID
+		} else if first != r.Origin.ID {
+			scope := "\x00origin:" + originKey(r.IndexerID, r.Origin.ID)
+			r.ID = releaseID(scope, r.GUID, "")
+		}
 	}
 	return out
 }

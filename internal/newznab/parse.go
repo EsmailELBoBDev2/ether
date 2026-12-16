@@ -145,7 +145,7 @@ func (r rawItem) toRelease(indexer string) core.Release {
 		idURL = r.enclosure.url
 	}
 	rel.Origin = r.releaseOrigin()
-	rel.ID = feedReleaseID(indexer, rel.Origin, r.guid, idURL+name)
+	rel.ID = releaseID(indexer, r.guid, idURL+name)
 	if name != "" {
 		rel.Info = releaseparse.Parse(name)
 	}

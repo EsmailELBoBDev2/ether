@@ -41,6 +41,9 @@ func (s *Session) writeMediaStartError(w http.ResponseWriter, resource string, t
 		if errors.As(err, &capacity) {
 			s.log.Warn("media encoder start refused", "resource", resource, "track", track, "segment", segment,
 				"status", status, "retryAfter", retry, "running", capacity.Running, "err", err)
+		} else if errors.Is(err, errStartInterrupted) || errors.Is(err, errStartSuperseded) {
+			s.log.Debug("media encoder request superseded", "resource", resource, "track", track, "segment", segment,
+				"status", status, "retryAfter", retry, "err", err)
 		} else {
 			s.log.Warn("media encoder start failed", "resource", resource, "track", track, "segment", segment,
 				"status", status, "retryAfter", retry, "err", err)

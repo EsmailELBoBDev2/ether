@@ -91,7 +91,13 @@ func (b *Broker) awaitRetirement(ctx context.Context, s *brokerSession, src, pen
 		case <-enc.EncoderDone():
 			if err := enc.EncoderErr(); err != nil {
 				failed = true
-				if b.deps.OnEventError != nil {
+				if err == core.ErrEncoderInputUnverified {
+					// Legacy and remote producers may lack an input receipt.
+					// Keep the transfer barrier until verified settlement.
+					if b.deps.Logger != nil {
+						b.deps.Logger.Debug("encoder retirement incomplete", "session", s.public.ID, "err", err)
+					}
+				} else if b.deps.OnEventError != nil {
 					b.deps.OnEventError(err)
 				}
 			}

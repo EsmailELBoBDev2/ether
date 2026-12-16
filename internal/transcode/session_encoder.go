@@ -920,7 +920,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	finishAdmission := vaapiCalibration.beginEncode()
 	defer finishAdmission()
 	preferredHW := hw
-	failedRungRoutes := s.failedRungRoutes[s.wantTrack]
+	failedRungRoutes := s.failedRoutesForRungLocked(s.wantTrack)
 	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0 || len(failedRungRoutes) != 0
 	if hardwareRecovery || !spec.Decision.EncodesVideo(s.info) {
 		s.releaseContinuationLocked()
@@ -1512,7 +1512,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 					busy[routeFor(spec.Accel)] = true
 				}
 			case launchAttempted:
-				s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
+				if !s.deferVAAPIRungLocked(r, "VAAPI encoder could not start", err) {
+					s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
+				}
 			default:
 				s.noteEncoder(false, spec, args)
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
@@ -1594,7 +1596,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	s.deliveredCount = 0
 	if s.firstFFmpegAt.IsZero() {
 		s.firstFFmpegAt = time.Now()
+	} else if r.track != s.lastStartedTrack {
+		s.lastRungSwitch = s.m.now()
 	}
+	s.lastStartedTrack = r.track
 	if s.info.Video() != nil {
 		startLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
 			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "accel", spec.Accel.Name, "encoder", encoder,
@@ -1633,6 +1638,22 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	go s.watch(r, stderr)
 	s.broadcastLocked()
 	return nil
+}
+
+func (s *Session) failedRoutesForRungLocked(track int) map[hardwareRoute]bool {
+	failed := maps.Clone(s.failedRungRoutes[track])
+	now := s.m.now()
+	for route, retry := range s.vaapiRungRetry[track] {
+		if !now.Before(retry) {
+			delete(s.vaapiRungRetry[track], route)
+			continue
+		}
+		if failed == nil {
+			failed = make(map[hardwareRoute]bool)
+		}
+		failed[route] = true
+	}
+	return failed
 }
 
 // startOwnershipLocked classifies a displaced start before inspecting any

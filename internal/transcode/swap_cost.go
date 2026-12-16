@@ -57,8 +57,9 @@ func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 	}
 	hw := s.hardware()
 	if !s.forceCPU {
+		failed := s.failedRoutesForRungLocked(track)
 		for _, dev := range hw.devices() {
-			if s.gpuFailover.failed[routeFor(dev.hw)] || s.failedRungRoutes[track][routeFor(dev.hw)] {
+			if s.gpuFailover.failed[routeFor(dev.hw)] || failed[routeFor(dev.hw)] {
 				continue
 			}
 			spec.Accel, spec.Features = dev.hw, s.featuresForLocked(dev)

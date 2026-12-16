@@ -2798,7 +2798,7 @@ func (s *Service) readURL(ctx context.Context, raw string, max int64) (string, e
 	return text, err
 }
 
-// ImportSource atomically replaces source programming and logs the outcome.
+// ImportSource refreshes source programming and logs the outcome.
 // Owner changes to mapping, enabled state, channel numbering, favourites and
 // restrictions survive refresh.
 func (s *Service) ImportSource(ctx context.Context, src Source) (Source, error) {
@@ -2986,39 +2986,22 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		unlockGroups = sync.OnceFunc(s.ownerGroupWriteMu.Unlock)
 	}
 	defer unlockGroups()
-	tx, err := s.o.DB.BeginTx(ctx, nil)
+	dialect := store.DialectOf(s.o.DB)
+	tx, pre, err := s.beginImportLineup(ctx, dialect, src.ID, pre)
 	if err != nil {
 		return src, err
 	}
 	defer tx.Rollback()
-	if err := s.lockChannelWriter(ctx, tx); err != nil {
-		return src, err
-	}
 	// Bulk edits share this source lock, so refresh cannot restore a stale
 	// enabled/favourite/group snapshot over an edit that already succeeded.
 	if err := s.lockSourceEdits(ctx, tx, []string{src.ID}); err != nil {
-		return src, err
-	}
-	if err := s.writeLoginStreams(ctx, tx, src); err != nil {
-		return src, err
-	}
-	vodTurnedOn, vodStateChanged, err := s.invalidateVODConnection(ctx, tx, src)
-	if err != nil {
-		return src, err
-	}
-	// lockSourceEdits above makes a concurrent save of the same source on
-	// another node wait, so the owner's channel edits read inside this
-	// transaction cannot be lost. The source row itself is written only when
-	// it changed.
-	src.UpdatedAt = s.o.Now()
-	sourceWritten, err := s.writeImportedSource(ctx, tx, &src)
-	if err != nil {
 		return src, err
 	}
 	old, fresh, err := pre.current(ctx, tx)
 	if err != nil {
 		return src, err
 	}
+	src.UpdatedAt = s.o.Now()
 	oldByID := map[string]Channel{}
 	for _, c := range old {
 		if c.SourceID == src.ID {
@@ -3033,11 +3016,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	// Write in batches: one statement per row also fires the database's
 	// per-statement viewer-policy trigger once per row, which made a large
 	// import take many minutes. SQLite's default variable limit is 999.
-	dialect := store.DialectOf(s.o.DB)
-	batch := 1000
-	if dialect == store.SQLite {
-		batch = 150
-	}
+	batch := 150
 	// Only rows that differ from what is stored are written (guide_import.go):
 	// an unchanged refresh writes nothing and leaves the viewer-policy epoch
 	// alone.
@@ -3126,6 +3105,19 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 			stored = append(stored, c)
 		}
 	}
+	// Prepare the channel overrides before a source or channel write takes
+	// the shared viewer-policy row lock.
+	if err := s.writeLoginStreams(ctx, tx, src); err != nil {
+		return src, err
+	}
+	vodTurnedOn, vodStateChanged, err := s.invalidateVODConnection(ctx, tx, src)
+	if err != nil {
+		return src, err
+	}
+	sourceWritten, err := s.writeImportedSourceConfig(ctx, tx, &src)
+	if err != nil {
+		return src, err
+	}
 	crossChanged, crossInvalidated, crossWritten, err := s.reconcileImportedMerges(ctx, tx, src, stored, old)
 	if err != nil {
 		return src, err
@@ -3169,51 +3161,115 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	for _, c := range stored {
 		noteArchive(c)
 	}
-	pw, err := writeProgrammes(ctx, tx, batch, src.ID, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
-	if err != nil {
-		return src, err
-	}
-	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
-	if _, err := pruneCatchUpWatch(ctx, tx, src.ID, src.UpdatedAt); err != nil {
-		return src, err
-	}
-	gw, err := writeGuideChannels(ctx, tx, src.ID, g)
-	if err != nil {
-		return src, err
-	}
-	writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gw.GuideChannelsWritten, gw.GuideChannelsDeleted
-	// Duplicate backups match against the IPTV channels as just written:
-	// on SQLite, when the snapshot held, that is the snapshot with this
-	// import's own writes applied, decoded afresh; otherwise read here.
-	var iptv []Channel
-	if fresh && dialect == store.SQLite {
-		written := make(map[string][]byte, len(ids)+len(crossWritten))
-		for i, id := range ids {
-			written[id] = encoded[i]
+	readGuide, writeGuide, guidePage := queryer(tx), inGuideImportTx(tx), 0
+	lineupChanged := sourceWritten || writes.changed() || crossChanged
+	var guideCommitted, guideFinished bool
+	if dialect == store.Postgres {
+		// Publish the coherent lineup before applying the guide delta. Release
+		// the shared policy epoch row, channel writer and owner group lock
+		// before reading or writing programme pages.
+		if lineupChanged {
+			if _, err := tx.ExecContext(ctx, `UPDATE livetv_channel_epoch SET generation=generation+1 WHERE id=1`); err != nil {
+				return src, err
+			}
 		}
-		for id, b := range crossWritten {
-			written[id] = b
+		if err := tx.Commit(); err != nil {
+			return src, err
 		}
-		iptv, err = pre.iptvAfter(src.ID, written)
+		unlockGroups()
+		s.forgetSourceAuth(src.ID)
+		if vodStateChanged && s.o.VODSourceChanged != nil {
+			s.o.VODSourceChanged(src.ID, vodTurnedOn)
+		}
+		for _, id := range changedStreams(oldByID, stored) {
+			s.invalidate(id, "")
+		}
+		for _, id := range crossInvalidated {
+			s.invalidate(id, "")
+		}
+		readGuide, writeGuide, guidePage = s.o.DB, s.postgresGuideWriter(ctx, src.ID), 500
+		// A canceled import can leave committed batches. The next refresh
+		// diffs against them, and readers can refresh their demanded views.
+		defer func() {
+			if guideCommitted && !guideFinished {
+				s.publishPartialGuideImport(ctx, src.ID)
+			}
+			if lineupChanged || guideCommitted {
+				s.RequestGuideRefresh()
+				s.wakeHealthSweep()
+				s.bumpLineup()
+			}
+		}()
+	}
+	var pw importWrites
+	if dialect == store.Postgres {
+		pw, err = applyProgrammes(ctx, readGuide, writeGuide, batch, guidePage, src.ID, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
 	} else {
-		var all []Channel
-		all, err = channels(ctx, tx)
-		iptv = iptvOnly(all)
+		pw, err = writeProgrammes(ctx, tx, batch, src.ID, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
 	}
+	guideCommitted = pw.changed()
+	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
 	if err != nil {
 		return src, err
 	}
-	autoChanged, autoInvalidated, err := s.reconcileAutoBackupsIn(ctx, tx, batch, stored, iptv)
+	gw, err := writeGuideChannels(ctx, readGuide, writeGuide, batch, src.ID, g)
+	writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gw.GuideChannelsWritten, gw.GuideChannelsDeleted
+	guideCommitted = guideCommitted || gw.changed()
 	if err != nil {
 		return src, err
 	}
-	crossInvalidated = append(crossInvalidated, autoInvalidated...)
+	var autoChanged bool
+	var autoInvalidated []string
+	if dialect == store.Postgres {
+		if err := pruneImportedCatchUpWatch(ctx, writeGuide, src.ID, src.UpdatedAt, batch); err != nil {
+			return src, err
+		}
+		autoChanged, autoInvalidated, err = s.finishPostgresGuideImport(ctx, writeGuide, src, stored, batch, guideCommitted)
+		if err != nil {
+			return src, err
+		}
+		guideFinished = true
+		lineupChanged = lineupChanged || autoChanged
+		for _, id := range autoInvalidated {
+			s.invalidate(id, "")
+		}
+	} else {
+		if _, err := pruneCatchUpWatch(ctx, tx, src.ID, src.UpdatedAt); err != nil {
+			return src, err
+		}
+		var iptv []Channel
+		if fresh {
+			written := make(map[string][]byte, len(ids)+len(crossWritten))
+			for i, id := range ids {
+				written[id] = encoded[i]
+			}
+			for id, b := range crossWritten {
+				written[id] = b
+			}
+			iptv, err = pre.iptvAfter(src.ID, written)
+		} else {
+			var all []Channel
+			all, err = channels(ctx, tx)
+			iptv = iptvOnly(all)
+		}
+		if err != nil {
+			return src, err
+		}
+		autoChanged, autoInvalidated, err = s.reconcileAutoBackupsIn(ctx, tx, batch, stored, iptv)
+		if err != nil {
+			return src, err
+		}
+		crossInvalidated = append(crossInvalidated, autoInvalidated...)
+		if err := stampImportedSource(ctx, tx, src); err != nil {
+			return src, err
+		}
+	}
 	if progress != nil {
 		progress.setSavedChannels(len(stored))
 		progress.setSavedProgrammes(len(g.Programmes))
 	}
 	changed := sourceWritten || writes.changed() || crossChanged || autoChanged
-	if changed {
+	if dialect == store.SQLite && changed {
 		// Guide-only sources change coverage without touching any channel
 		// rows. Publish that change transactionally to every cluster node's
 		// caches.
@@ -3224,18 +3280,28 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	s.logger().Info("live TV source imported", "source", src.ID, "programmes_written", writes.ProgrammesWritten, "programmes_deleted", writes.ProgrammesDeleted,
 		"programmes_unchanged", writes.ProgrammesKept, "channels_written", writes.ChannelsWritten, "channels_deleted", writes.ChannelsDeleted,
 		"guide_channels_written", writes.GuideChannelsWritten, "guide_channels_deleted", writes.GuideChannelsDeleted, "source_written", sourceWritten)
-	err = tx.Commit()
-	unlockGroups()
-	s.forgetSourceAuth(src.ID)
+	if dialect == store.SQLite {
+		err = tx.Commit()
+		unlockGroups()
+		s.forgetSourceAuth(src.ID)
+	}
 	if err == nil {
 		s.wakeSourceRefresh()
 	}
 	if err == nil && changed {
-		if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
-			return src, err
+		if dialect == store.SQLite {
+			if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
+				return src, err
+			}
+			s.wakeHealthSweep()
+			s.bumpLineup()
+			for _, id := range changedStreams(oldByID, stored) {
+				s.invalidate(id, "")
+			}
+			for _, id := range crossInvalidated {
+				s.invalidate(id, "")
+			}
 		}
-		s.wakeHealthSweep()
-		s.bumpLineup()
 		if fetched.AddonInputs {
 			var newChannels []string
 			for _, c := range stored {
@@ -3247,14 +3313,6 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				_, _ = s.MatchGuides(ctx, GuideMatchRequest{ChannelIDs: newChannels})
 			}
 		}
-		// Only tunes whose stream changed or disappeared are interrupted, so
-		// a scheduled refresh does not cut off viewers.
-		for _, id := range changedStreams(oldByID, stored) {
-			s.invalidate(id, "")
-		}
-		for _, id := range crossInvalidated {
-			s.invalidate(id, "")
-		}
 	}
 	if err == nil && src.Auth != nil && src.Auth.Type == "xtream" {
 		// The VOD loop refreshes this provider's catalogue now and announces
@@ -3262,7 +3320,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		_, _ = s.o.DB.ExecContext(ctx, `UPDATE xtream_vod_refresh SET next=0 WHERE provider=?`, src.ID)
 		s.wakeVODLoop()
 	}
-	if err == nil && vodStateChanged && s.o.VODSourceChanged != nil {
+	if err == nil && dialect == store.SQLite && vodStateChanged && s.o.VODSourceChanged != nil {
 		s.o.VODSourceChanged(src.ID, vodTurnedOn)
 	}
 	src = storedSource(src)

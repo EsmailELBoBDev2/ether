@@ -306,7 +306,7 @@ func (s *Session) ladderDecisionSpeedLocked(d core.Decision) (admission, estimat
 			return speed, speed
 		}
 		if key, ok := vaapiToneKeyForState(device, spec); ok {
-			speed := s.m.ladderToneSpeed(device, spec, key, s.id)
+			speed := s.m.ladderToneSpeed(device, spec, key, s.hardwareSessionID())
 			return speed, max(0, speed)
 		}
 		// Routes without calibration retain the existing graph-based estimate

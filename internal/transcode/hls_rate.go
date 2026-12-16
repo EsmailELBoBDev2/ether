@@ -16,8 +16,10 @@ func (s *Session) boundHLSRateLocked(track int, rp *runPlan) {
 		return
 	}
 	window := s.hlsPeakWindowLocked()
+	floor := s.velaRungSwitch && velaFloorDecision(s.info, rp.decision)
+	adaptive := s.adaptiveHLS && !floor
 	var peak int
-	if s.adaptiveHLS {
+	if adaptive {
 		peak = s.adaptivePeakBudgetLocked(track, window)
 	} else {
 		peak = s.rungPeakKbpsLocked(track)
@@ -31,12 +33,12 @@ func (s *Session) boundHLSRateLocked(track int, rp *runPlan) {
 		minimumPayload += float64(hlsAudioPeakKbps(s.info, rp.decision))
 		peak = max(peak, hlsMuxKbps(minimumPayload))
 	}
-	if s.adaptiveHLS {
+	if adaptive {
 		rp.rate = adaptiveHLSRate(s.info, rp.decision, rp.rate, peak, window)
 	} else {
 		rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, peak, window)
 	}
-	if s.velaRungSwitch && velaFloorDecision(s.info, rp.decision) {
+	if floor {
 		rp.rate = velaFloorRate(s.info, rp.decision, rp.rate)
 	}
 }

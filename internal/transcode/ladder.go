@@ -953,18 +953,17 @@ func (s *Session) adaptivePeakBudgetLocked(t int, window time.Duration) int {
 func (s *Session) rungPeakKbpsLocked(t int) int {
 	r := s.rungs[t]
 	peak := r.peakKbps
-	if s.adaptiveHLS && s.boundedHLSVideo(r.decision) {
+	if s.boundedHLSVideo(r.decision) {
 		window := s.hlsPeakWindowLocked()
-		rate := adaptiveHLSRate(s.info, r.decision, rateControl{}, s.adaptivePeakBudgetLocked(t, window), window)
-		if s.velaRungSwitch && velaFloorDecision(s.info, r.decision) {
-			rate = velaFloorRate(s.info, r.decision, rate)
-		}
-		peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
-	} else if s.velaRungSwitch && s.boundedHLSVideo(r.decision) && velaFloorDecision(s.info, r.decision) {
-		window := s.hlsPeakWindowLocked()
-		rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, window)
-		if rate.TargetKbps > 0 {
-			rate = velaFloorRate(s.info, r.decision, rate)
+		switch {
+		case s.velaRungSwitch && velaFloorDecision(s.info, r.decision):
+			rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, window)
+			if rate.TargetKbps > 0 {
+				rate = velaFloorRate(s.info, r.decision, rate)
+				peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
+			}
+		case s.adaptiveHLS:
+			rate := adaptiveHLSRate(s.info, r.decision, rateControl{}, s.adaptivePeakBudgetLocked(t, window), window)
 			peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
 		}
 	}

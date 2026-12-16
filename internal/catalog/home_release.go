@@ -30,6 +30,23 @@ func HomeReleaseAgeAdmitted(t *core.Title, now time.Time) bool {
 	return t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.Before(now.Add(-homeReleaseAge))
 }
 
+// MovieEvidenceCutoff bounds the configurable evidence window by cinema-age admission.
+func MovieEvidenceCutoff(now time.Time, evidenceDays int) int64 {
+	return max(now.Add(-time.Duration(evidenceDays)*24*time.Hour).Unix(), homeReleaseCutoff(now)-1)
+}
+
+// digitalEvidenceSQL is shared by viewer browse, search, and recently
+// released rows. The catalogue's home-date policy is applied separately.
+func digitalEvidenceSQL(alias string, f core.Filter, now time.Time) (string, []any) {
+	sql := "(" + alias + ".release_known=1 AND " + alias + ".released_ts<?) OR " + observedHomeReleaseSQL(alias+".key")
+	args := []any{homeReleaseCutoff(now)}
+	if f.DigitalDateEvidence {
+		sql += " OR EXISTS (SELECT 1 FROM catalog_home_release dh WHERE dh.key=" + alias + ".key AND dh.checked=1 AND dh.earliest_ts<>0 AND dh.earliest_ts<=? LIMIT 1 OFFSET 0)"
+		args = append(args, homeReleaseDeadline(now, f.HomeReleaseOffsetDays))
+	}
+	return sql, args
+}
+
 func homeReleaseCutoff(now time.Time) int64 {
 	cutoff := now.Add(-homeReleaseAge)
 	if cutoff.Nanosecond() != 0 {
@@ -68,7 +85,12 @@ func homeReleaseVisible(t *core.Title, now time.Time, offsetDays int) bool {
 }
 
 func (c *Catalog) homeVisible(t *core.Title) bool {
-	return homeReleaseVisible(t, c.now(), c.config().HomeReleaseOffsetDays)
+	return c.homeVisibleAt(context.Background(), t, c.now(), c.config().HomeReleaseOffsetDays)
+}
+
+func (c *Catalog) homeVisibleAt(ctx context.Context, t *core.Title, now time.Time, offsetDays int) bool {
+	return homeReleaseVisible(t, now, offsetDays) ||
+		t.Type == core.TypeMovie && t.IsReleased(now) && c.observedHomeRelease(ctx, t.Key)
 }
 
 // homeReleaseSQL's EXISTS sit inside an OR; LIMIT 1 OFFSET 0 keeps each a
@@ -76,7 +98,7 @@ func (c *Catalog) homeVisible(t *core.Title) bool {
 // whole of catalog_home_release per request. SQLite probes by key either
 // way and needs the LIMIT for the OFFSET.
 func homeReleaseSQL(alias string) string {
-	return "(" + alias + ".type<>'movie' OR " + alias + ".manual_type<>'' OR (" + alias + ".release_known=1 AND " + alias + ".released_ts<? AND NOT EXISTS (SELECT 1 FROM catalog_home_release hk WHERE hk.key=" + alias + ".key AND hk.checked=1 AND hk.earliest_ts<>0 LIMIT 1 OFFSET 0)) OR EXISTS (SELECT 1 FROM catalog_home_release hr WHERE hr.key=" + alias + ".key AND hr.checked=1 AND hr.earliest_ts<>0 AND hr.earliest_ts<=? LIMIT 1 OFFSET 0))"
+	return "(" + alias + ".type<>'movie' OR " + alias + ".manual_type<>'' OR (" + alias + ".release_known=1 AND " + alias + ".released_ts<? AND NOT EXISTS (SELECT 1 FROM catalog_home_release hk WHERE hk.key=" + alias + ".key AND hk.checked=1 AND hk.earliest_ts<>0 LIMIT 1 OFFSET 0)) OR EXISTS (SELECT 1 FROM catalog_home_release hr WHERE hr.key=" + alias + ".key AND hr.checked=1 AND hr.earliest_ts<>0 AND hr.earliest_ts<=? LIMIT 1 OFFSET 0) OR " + observedHomeReleaseSQL(alias+".key") + ")"
 }
 
 func (c *Catalog) hydrateHomeRelease(ctx context.Context, items []core.Title) error {

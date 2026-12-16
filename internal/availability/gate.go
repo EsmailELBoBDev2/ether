@@ -587,10 +587,14 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 
 	stored := s.storedObservationStates(ctx, titles)
 
+	homeKeys := map[core.RatingKey]bool{}
 	var toInsert []observed
 	var toOpen []gateOpening
 	openedSet := map[core.RatingKey]bool{}
 	for _, o := range found {
+		if o.t.Type == core.TypeMovie && !o.t.Adult && o.t.IsReleased(input.now) && isHomeRelease(o.r.Info.Source) {
+			homeKeys[o.t.Key] = true
+		}
 		okKey := observationKey(o.r.ID, o.t.Key, o.feed.ID)
 		st, hasStored := stored[okKey]
 		sameGen := hasStored && st.gen == o.feed.Generation
@@ -620,7 +624,7 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 			return
 		}
 	}
-	if len(toInsert) == 0 && len(toOpen) == 0 {
+	if len(toInsert) == 0 && len(toOpen) == 0 && len(homeKeys) == 0 {
 		return
 	}
 	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
@@ -652,6 +656,19 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 			}
 		}
 	}
+	var homeAdded int64
+	var homeBatch []core.RatingKey
+	for key := range homeKeys {
+		homeBatch = append(homeBatch, key)
+	}
+	slices.Sort(homeBatch)
+	for batch := range store.Chunks(homeBatch, 500) {
+		added, err := insertHomeReleaseSources(ctx, tx, batch)
+		if err != nil {
+			return
+		}
+		homeAdded += added
+	}
 	nowTS := input.now.Unix()
 	gateAdded, err := insertGateBatch(ctx, tx, input.gatePolicy, toOpen, nowTS)
 	if err != nil {
@@ -677,7 +694,9 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 		default:
 		}
 	}
-	if gateAdded > 0 {
+	if homeAdded > 0 {
+		s.gateChanged()
+	} else if gateAdded > 0 {
 		s.gateRev.Add(1)
 		if c, ok := s.d.Catalog.(interface{ ConsoleGateChanged() }); ok {
 			c.ConsoleGateChanged()

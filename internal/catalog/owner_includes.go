@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -295,19 +296,10 @@ func (c *Catalog) evaluateBrowsability(ctx context.Context, st *storedTitle, t c
 	}
 
 	if released && !pinned {
-		digitalGated := cfg.ReleaseMode == config.ModeDigital && !homeReleaseVisible(&t, now, cfg.HomeReleaseOffsetDays)
-		availGated := false
-		if gate := c.releaseGate.Load(); gate != nil && *gate != nil {
-			availGated = !(*gate)(ctx, t)
-		}
-		if digitalGated || availGated {
+		if hold := c.releaseHold(ctx, t, cfg, now); hold.Code != "" {
 			hardBlocked = true
 			releaseGated = true
-			if t.Type == core.TypeMovie {
-				add(BrowsabilityReason{Code: "release_gate_movie", Message: "Waiting for a playable release (new movie)"})
-			} else {
-				add(BrowsabilityReason{Code: "release_gate_show", Message: "Waiting for a playable release"})
-			}
+			add(hold)
 		}
 	}
 
@@ -379,6 +371,36 @@ func (c *Catalog) evaluateBrowsability(ctx context.Context, st *storedTitle, t c
 	}
 }
 
+// MovieReleaseHold reports the same release hold used by library inclusion
+// and the title drawer. The availability verdict uses it independently of
+// popularity and content rules.
+func (c *Catalog) MovieReleaseHold(ctx context.Context, t core.Title) BrowsabilityReason {
+	now := c.now()
+	if t.Type != core.TypeMovie || !t.IsReleased(now) || c.HasPlaybackPin(t.Key) {
+		return BrowsabilityReason{}
+	}
+	return c.releaseHold(ctx, t, c.config(), now)
+}
+
+func (c *Catalog) releaseHold(ctx context.Context, t core.Title, cfg config.Catalog, now time.Time) BrowsabilityReason {
+	if t.Type == core.TypeMovie && cfg.ReleaseMode == config.ModeDigital {
+		if !c.homeVisibleAt(ctx, &t, now, cfg.HomeReleaseOffsetDays) {
+			return BrowsabilityReason{Code: "release_gate_home", Message: "Waiting for a home release"}
+		}
+		return BrowsabilityReason{}
+	}
+	if HomeReleaseAgeAdmitted(&t, now) {
+		return BrowsabilityReason{}
+	}
+	if gate := c.releaseGate.Load(); gate != nil && *gate != nil && !(*gate)(ctx, t) {
+		if t.Type == core.TypeMovie {
+			return BrowsabilityReason{Code: "release_gate_movie", Message: "Waiting for a playable release (new movie)"}
+		}
+		return BrowsabilityReason{Code: "release_gate_show", Message: "Waiting for a playable release"}
+	}
+	return BrowsabilityReason{}
+}
+
 func (c *Catalog) hardBlockReason(ctx context.Context, t core.Title) string {
 	now := c.now()
 	cfg := c.config()
@@ -388,12 +410,10 @@ func (c *Catalog) hardBlockReason(ctx context.Context, t core.Title) string {
 	if !t.IsReleased(now) {
 		return "This title is not released yet and will appear once a playable release exists"
 	}
-	digitalGated := cfg.ReleaseMode == config.ModeDigital && !homeReleaseVisible(&t, now, cfg.HomeReleaseOffsetDays)
-	availGated := false
-	if gate := c.releaseGate.Load(); gate != nil && *gate != nil {
-		availGated = !(*gate)(ctx, t)
-	}
-	if digitalGated || availGated {
+	switch hold := c.releaseHold(ctx, t, cfg, now); hold.Code {
+	case "release_gate_home":
+		return hold.Message
+	case "release_gate_movie", "release_gate_show":
 		return "This title is waiting for a playable release and cannot be added early"
 	}
 	if policy := c.ownerPolicy.Load(); policy != nil && *policy != nil && !(*policy)(ctx, &t) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -24,6 +25,9 @@ func evidenceWindow(t core.Title, now time.Time, cfg config.Availability) bool {
 	age := now.Sub(t.Released)
 	switch t.Type {
 	case core.TypeMovie:
+		if catalog.HomeReleaseAgeAdmitted(&t, now) {
+			return false
+		}
 		switch cfg.ModeFor(hiddenMovies) {
 		case config.ModeImmediate:
 			return false
@@ -55,6 +59,12 @@ func initialEpisodeGateCutoff(now time.Time) time.Time {
 }
 
 func (input discoverySnapshot) needsEvidence(t core.Title) bool {
+	// Cinema age ends the new-movie gate. A scheduled home date can still
+	// hold an older title under the owner's digital release settings.
+	if t.Type == core.TypeMovie && input.availability.ModeFor(hiddenMovies) == config.ModeDigital &&
+		t.ManualType == "" && t.Key.Kind() != core.KindLocal && catalog.HomeReleaseAgeAdmitted(&t, input.now) {
+		return t.HomeReleaseChecked && catalogHomeReleaseAdmission(t.HomeReleased, input.availability.HomeReleaseOffsetDays).After(input.now)
+	}
 	if t.Type == core.TypeShow && input.usesReleaseDate(core.TypeEpisode) {
 		return t.Key.Kind() == core.KindShow && t.ManualType == ""
 	}
@@ -115,6 +125,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 		playableKeys = append(playableKeys, k)
 	}
 
+	s.acceptObservedHomeReleases(ctx, digitalMovies, acceptable)
 	if len(digitalMovies) > 0 && input.availability.DigitalDateEvidence {
 		s.acceptDigitalReleases(ctx, digitalMovies, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
 	}
@@ -183,6 +194,9 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.Title, titles map[core.RatingKey]*core.Title, keys []core.RatingKey, input discoverySnapshot) []core.Title {
 	feeds := input.sources.byID
 	acceptable := map[core.RatingKey]bool{}
+	if input.availability.ModeFor(hiddenMovies) == config.ModeDigital {
+		s.acceptObservedHomeReleases(ctx, keys, acceptable)
+	}
 	if input.availability.DigitalDateEvidence || input.availability.ModeFor(hiddenMovies) == config.ModeDigital {
 		s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
 	}

@@ -67,6 +67,7 @@ export function TitleAvailability({
   schedule,
   episodeKey,
   onEpisodeKey,
+  onLibraryReload,
   revision = 0,
   arrDownloaded = false,
 }: {
@@ -74,6 +75,7 @@ export function TitleAvailability({
   schedule: ShowSchedule | null;
   episodeKey: string | null;
   onEpisodeKey: (key: string) => void;
+  onLibraryReload: () => Promise<void>;
   revision?: number;
   arrDownloaded?: boolean;
 }) {
@@ -113,7 +115,7 @@ export function TitleAvailability({
 
   return (
     <div className="catalog-tab">
-      {!isShow && !arrDownloaded ? <MovieVerdict code={code} title={title} /> : null}
+      {!isShow && !arrDownloaded ? <MovieVerdict code={code} /> : null}
       {isShow ? (
         <div className="catalog-avail-pick">
           <label htmlFor="catalog-avail-episode">{t("Episode")}</label>
@@ -163,7 +165,9 @@ export function TitleAvailability({
           episode={picked}
           today={today}
           forceFresh={revision > 0}
-          onSearched={evidence.reload}
+          onSearched={async () => {
+            await Promise.all([evidence.reload(), onLibraryReload()]);
+          }}
         />
       ) : null}
     </div>
@@ -192,18 +196,9 @@ function Notice({
   );
 }
 
-function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
-  if (code === "theatrical")
-    return (
-      <Notice icon={<Clock size={16} />}>
-        {t(
-          "Hidden from viewers while {title} is only in theatres. It appears once a digital or disc release exists.",
-          {
-            title: title.title,
-          },
-        )}
-      </Notice>
-    );
+function MovieVerdict({ code }: { code?: string }) {
+  if (code === "theatrical" || code === "home_release_wait")
+    return <Notice icon={<Clock size={16} />}>{evidenceLine(code)}</Notice>;
   if (code === "quality")
     return (
       <Notice tone="warn" icon={<ShieldAlert size={16} />}>

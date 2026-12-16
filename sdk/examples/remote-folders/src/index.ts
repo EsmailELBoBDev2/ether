@@ -652,6 +652,9 @@ function readPluginBytes(req: Request) {
 export function handle(req: Request) {
   try {
     if (req.method === "GET") {
+      if (req.path === "/ether/health") {
+        return { status: 200, body: { status: "ok" } };
+      }
       if (
         req.path === "/ether/options/webdavFolderPicks" ||
         req.path === "/ether/options/sftpFolderPicks"

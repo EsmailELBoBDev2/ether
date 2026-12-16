@@ -578,16 +578,13 @@ func (i *instance) mediaFolders(w http.ResponseWriter, r *http.Request) {
 		mediaBrowserProblem(w, r, http.StatusServiceUnavailable, "Libraries are unavailable.")
 		return
 	}
-	var locations map[frontend.LibraryID][]string
-	if i.protocol == "emby" {
-		locations = i.libraryLocations(r)
-	}
+	locations := i.libraryLocations(r)
 	items := make([]any, 0, len(views))
 	for _, view := range views {
 		if folder, ok := i.collectionFolder(r, viewer, view); ok {
-			if i.protocol == "emby" {
-				folder["Locations"] = viewLocations(locations, view)
-			}
+			paths := viewLocations(locations, view)
+			folder["Locations"] = paths
+			folder["LibraryOptions"] = i.libraryPathOptions(paths)
 			items = append(items, folder)
 		}
 	}

@@ -1412,6 +1412,7 @@ func resolveWithSearchEvidence(ctx context.Context, resolve func(context.Context
 func searchExhausted(err error) bool {
 	return errors.Is(err, core.ErrNotAvailable) &&
 		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) &&
+		!errors.Is(err, core.ErrPlaybackSourceTimeout) &&
 		!errors.Is(err, core.ErrMoreCandidates) && !errors.Is(err, core.ErrNotCached) &&
 		!errors.Is(err, core.ErrDebridAuth) && !errors.Is(err, core.ErrSourceUnavailable)
 }
@@ -2687,6 +2688,7 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		debridMKV = strings.HasSuffix(name, ".mkv") || strings.HasSuffix(name, ".webm")
 	}
 	if addon || debridMKV {
+		noteStartupPhase(ctx, "container_headers")
 		// Publish duration and tracks before optional trailer statistics. The
 		// adopted generation still loads its seek index and trailer facts.
 		started := time.Now()
@@ -2705,6 +2707,7 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		}
 	}
 	if m.deps.NativeProbe != nil {
+		noteStartupPhase(ctx, "native_probe")
 		started := time.Now()
 		info, err := m.deps.NativeProbe(core.WithReadOrigin(ctx, "playback.probe", "container facts"), src)
 		if err == nil && info != nil {
@@ -2718,6 +2721,7 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		}
 		m.log.Debug("native probe deferred to ffprobe", "release", g.releaseID(), "took", time.Since(started), "err", err)
 	}
+	noteStartupPhase(ctx, "ffprobe")
 	input := m.urlFor(g) + "?probe=1"
 	if background {
 		input += "&background=1"

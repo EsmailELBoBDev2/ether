@@ -117,7 +117,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 		playableKeys = append(playableKeys, k)
 	}
 
-	s.acceptDigitalReleases(ctx, digitalMovies, input.now, input.availability.HomeReleaseOffsetDays, input.availability.DigitalDateEvidence, true, acceptable)
+	s.acceptDigitalMovies(ctx, digitalMovies, titles, input, acceptable)
 
 	if len(playableKeys) > 0 {
 		published := core.PublishedAvailability(ctx)
@@ -138,7 +138,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 				}
 			}
 			if len(moviePlayable) > 0 {
-				s.acceptDigitalReleases(ctx, moviePlayable, input.now, input.availability.HomeReleaseOffsetDays, true, false, acceptable)
+				s.acceptDigitalReleases(ctx, moviePlayable, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
 			}
 		}
 		ungated := map[core.RatingKey]*core.Title{}
@@ -184,8 +184,16 @@ func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.
 	feeds := input.sources.byID
 	acceptable := map[core.RatingKey]bool{}
 	digital := input.availability.ModeFor(hiddenMovies) == config.ModeDigital
-	if input.availability.DigitalDateEvidence || digital {
-		s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, true, digital, acceptable)
+	if digital && input.catalogDigital {
+		var movies []core.RatingKey
+		for _, key := range keys {
+			if titles[key].Type == core.TypeMovie {
+				movies = append(movies, key)
+			}
+		}
+		s.acceptDigitalMovies(ctx, movies, titles, input, acceptable)
+	} else if input.availability.DigitalDateEvidence || digital {
+		s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
 	}
 	var pairs []feedPair
 	for start := 0; start < len(keys); start += 500 {
@@ -205,9 +213,6 @@ func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.
 			var key core.RatingKey
 			var src, gen, payload string
 			if rows.Scan(&key, &src, &gen, &payload) != nil || acceptable[key] {
-				continue
-			}
-			if digital && titles[key].Type == core.TypeMovie {
 				continue
 			}
 			f, ok := feeds[src]

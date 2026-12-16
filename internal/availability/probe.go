@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -43,10 +44,7 @@ func catalogHomeReleaseAdmission(earliest time.Time, offsetDays int) time.Time {
 	return earliest.Add(time.Duration(offsetDays) * 24 * time.Hour)
 }
 
-func (s *Service) acceptDigitalReleases(ctx context.Context, keys []core.RatingKey, now time.Time, offsetDays int, dateEvidence, observedEvidence bool, acceptable map[core.RatingKey]bool) {
-	if len(keys) == 0 {
-		return
-	}
+func (s *Service) acceptDigitalReleases(ctx context.Context, keys []core.RatingKey, now time.Time, offsetDays int, acceptable map[core.RatingKey]bool) {
 	h, ok := s.d.Catalog.(interface {
 		HomeReleases(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
 	})
@@ -57,18 +55,52 @@ func (s *Service) acceptDigitalReleases(ctx context.Context, keys []core.RatingK
 	if err != nil {
 		return
 	}
-	var known []core.RatingKey
 	for k, at := range got {
-		if at.IsZero() {
-			continue
-		}
-		if dateEvidence && !catalogHomeReleaseAdmission(at, offsetDays).After(now) {
+		if !at.IsZero() && !catalogHomeReleaseAdmission(at, offsetDays).After(now) {
 			acceptable[k] = true
-		} else if observedEvidence {
-			known = append(known, k)
 		}
 	}
-	s.acceptObservedHomeReleases(ctx, known, acceptable)
+}
+
+func (s *Service) acceptDigitalMovies(ctx context.Context, keys []core.RatingKey, titles map[core.RatingKey]*core.Title, input discoverySnapshot, acceptable map[core.RatingKey]bool) {
+	if len(keys) == 0 {
+		return
+	}
+	if !input.catalogDigital {
+		if input.availability.DigitalDateEvidence {
+			s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
+		}
+		return
+	}
+
+	// Catalogue discovery also accepts a found home release or an older movie
+	// with no known home date. Look up dates in bulk because some summaries
+	// omit them. An existing scheduled date takes precedence over cinema age.
+	s.acceptObservedHomeReleases(ctx, keys, acceptable)
+	h, ok := s.d.Catalog.(interface {
+		HomeReleases(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
+	})
+	if !ok {
+		return
+	}
+	dates, err := h.HomeReleases(ctx, keys)
+	if err != nil {
+		return
+	}
+	for _, key := range keys {
+		title := titles[key]
+		date, stored := dates[key]
+		if !stored {
+			date = title.HomeReleased
+		}
+		if date.IsZero() {
+			if catalog.HomeReleaseAgeAdmitted(title, input.now) {
+				acceptable[key] = true
+			}
+		} else if input.availability.DigitalDateEvidence && !catalogHomeReleaseAdmission(date, input.availability.HomeReleaseOffsetDays).After(input.now) {
+			acceptable[key] = true
+		}
+	}
 }
 
 // WatchlistEvidence reads evidence accumulated by the release feeds and actual

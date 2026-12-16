@@ -41,12 +41,13 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		holdCode = c.MovieReleaseHold(ctx, *t).Code
 	}
 	if holdCode == "release_gate_home" {
-		if s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
+		if !catalog.HomeReleaseAgeAdmitted(t, input.now) && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
 			return TitleEvidence{Code: "theatrical"}, nil
 		}
 		return TitleEvidence{Code: "home_release_wait"}, nil
 	}
-	if !needsEvidence && holdCode == "" {
+	ageAdmitted := input.catalogDigital && t.HomeReleased.IsZero() && catalog.HomeReleaseAgeAdmitted(t, input.now)
+	if holdCode == "" && (!needsEvidence || ageAdmitted) {
 		return TitleEvidence{Code: "outside"}, nil
 	}
 	visible := holdCode == "" && len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
@@ -84,7 +85,7 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		out.Code = "quality"
 		return out, nil
 	}
-	if t.Type == core.TypeMovie && input.availability.ModeFor(hiddenMovies) == config.ModeDigital && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
+	if input.availability.ModeFor(hiddenMovies) == config.ModeDigital && !catalog.HomeReleaseAgeAdmitted(t, input.now) && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
 		out.Code = "theatrical"
 		return out, nil
 	}
@@ -192,6 +193,7 @@ func needsDigitalReleaseNotice(t core.Title, cfg config.Availability, now time.T
 	}
 	futureHomeDate := t.HomeReleaseChecked && t.HomeReleased.After(now)
 	recentDigital := cfg.ModeFor(hiddenMovies) == config.ModeDigital && evidenceWindow(t, now, cfg) &&
+		!catalog.HomeReleaseAgeAdmitted(&t, now) &&
 		now.Sub(t.Released) < time.Duration(cfg.EffectiveMovieEvidenceDays())*24*time.Hour
 	return futureHomeDate || recentDigital
 }

@@ -147,7 +147,8 @@ type Deps struct {
 
 // Manager is the plugin host. It is safe for concurrent use.
 type Manager struct {
-	shareRequests shareRequestLimiter
+	tcpConnections map[string]int // guarded by mu
+	shareRequests  shareRequestLimiter
 
 	globalSearch        sync.Map     // plugin ID to globalSearchDecision
 	storageMu           sync.RWMutex // coordinates durable writes with uninstall

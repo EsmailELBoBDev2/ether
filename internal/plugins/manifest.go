@@ -251,6 +251,9 @@ func (m Manifest) Validate() error {
 	if e.Icon != "" && !strings.HasSuffix(strings.ToLower(e.Icon), ".svg") && !strings.HasPrefix(e.Icon, "http") {
 		add("ether.icon", "must be an SVG file")
 	}
+	if e.Permissions.TCP != nil && e.Runtime.Kind != "hosted" {
+		add("ether.permissions.tcp", "requires a hosted runtime")
+	}
 	ldapSignIn := e.Runtime.Kind == "hosted" && e.Runtime.SignInDriver == "ldap"
 	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" && !ldapSignIn {
 		add("ether.runtime.kind", "sign-in providers require a remote runtime or the LDAP driver")
@@ -437,6 +440,16 @@ func isHTTPSURL(s string) bool {
 }
 
 func validatePermissions(p Permissions, add func(string, string)) {
+	if p.TCP != nil {
+		if len(p.TCP.Destinations) < 1 || len(p.TCP.Destinations) > 32 {
+			add("ether.permissions.tcp.destinations", "list between 1 and 32 addresses")
+		}
+		for _, address := range p.TCP.Destinations {
+			if address != OperatorNetworkEntry && tcpAddress(address) == "" {
+				add("ether.permissions.tcp.destinations", "enter a specific host name or IP address with a port")
+			}
+		}
+	}
 	for i, h := range p.Network {
 		if !isValidManifestNetworkEntry(h) {
 			add(fmt.Sprintf("ether.permissions.network[%d]", i), "must be a host name, \"operator\", or a wildcard only as *.example.com")

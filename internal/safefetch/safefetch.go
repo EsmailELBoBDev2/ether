@@ -1325,3 +1325,15 @@ func (g *Guard) Client(base *http.Client) *http.Client {
 	}
 	return &c
 }
+
+// PluginTCPIPAllowed validates one resolved address before a pinned TCP dial.
+func PluginTCPIPAllowed(ip netip.Addr, exactOwnerIP, localName bool) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || isCloudServiceIP(ip) {
+		return exactOwnerIP
+	}
+	return IsPublicIP(ip) || localName && IsPrivateLANIP(ip)
+}

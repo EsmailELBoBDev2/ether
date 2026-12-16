@@ -58,6 +58,10 @@ func DeclaresOperatorHosts(man Manifest) bool {
 // or "host:port", or a single IP literal with optional port, without schemes,
 // wildcards, or CIDRs) and returns its canonical lowercase form. Wildcards
 // (including bare "*") and the manifest token "operator" are rejected.
+func needsOperatorAddresses(man Manifest) bool {
+	return DeclaresOperatorHosts(man) || declaresOperatorTCP(man)
+}
+
 func NormalizeOperatorHost(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if strings.Contains(trimmed, "*") {
@@ -177,9 +181,7 @@ func extractSettingHost(raw string, hostField bool) (string, bool) {
 		if err != nil || u.Hostname() == "" {
 			return "", false
 		}
-		switch strings.ToLower(u.Scheme) {
-		case "http", "https", "stremio", "ws", "wss", "ldap", "ldaps":
-		default:
+		if u.Scheme == "" || u.Scheme == "file" || u.User != nil {
 			return "", false
 		}
 		norm, err := NormalizeOperatorHost(urlHostPortDisplay(u))
@@ -289,7 +291,7 @@ func operatorCandidateCovered(man Manifest, g Grants, cand string) bool {
 // referenced by a plugin's non-secret settings or recently blocked at runtime
 // for a plugin declaring "operator" in permissions.network.
 func PendingOperatorHosts(man Manifest, g Grants, settings map[string]any, schema json.RawMessage, blocked []string, excludeLoopback bool) []string {
-	if !DeclaresOperatorHosts(man) {
+	if !needsOperatorAddresses(man) {
 		return nil
 	}
 	var secrets []string
@@ -307,7 +309,11 @@ func PendingOperatorHosts(man Manifest, g Grants, settings map[string]any, schem
 		if excludeLoopback && isExplicitLoopbackEntry(norm) {
 			continue
 		}
-		if operatorCandidateCovered(man, g, norm) {
+		if declaresOperatorTCP(man) && !DeclaresOperatorHosts(man) {
+			if tcpAddress(norm) == "" || operatorTCPApproved(g, norm) {
+				continue
+			}
+		} else if operatorCandidateCovered(man, g, norm) {
 			continue
 		}
 		seen[norm] = true

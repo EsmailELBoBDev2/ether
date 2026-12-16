@@ -274,12 +274,20 @@ type ScheduleEntry struct {
 
 // Permissions is what a plugin asks for; anything not declared is denied
 // (SPEC §5.4). Empty means none.
+// TCPPermission lists exact addresses (or "operator" for owner-entered addresses).
+type TCPPermission struct {
+	Destinations    []string `json:"destinations" yaml:"destinations"`
+	CASetting       string   `json:"caSetting,omitempty" yaml:"caSetting,omitempty"`
+	InsecureSetting string   `json:"insecureSetting,omitempty" yaml:"insecureSetting,omitempty"`
+}
+
 type Permissions struct {
-	Network     []string    `json:"network,omitempty" yaml:"network,omitempty"`
-	Catalog     string      `json:"catalog,omitempty" yaml:"catalog,omitempty"` // ""|none|read
-	Viewers     ViewerPerms `json:"viewers,omitempty" yaml:"viewers,omitempty"`
-	Collections string      `json:"collections,omitempty" yaml:"collections,omitempty"` // ""|none|write
-	Folders     string      `json:"folders,omitempty" yaml:"folders,omitempty"`         // ""|none|read
+	TCP         *TCPPermission `json:"tcp,omitempty" yaml:"tcp,omitempty"`
+	Network     []string       `json:"network,omitempty" yaml:"network,omitempty"`
+	Catalog     string         `json:"catalog,omitempty" yaml:"catalog,omitempty"` // ""|none|read
+	Viewers     ViewerPerms    `json:"viewers,omitempty" yaml:"viewers,omitempty"`
+	Collections string         `json:"collections,omitempty" yaml:"collections,omitempty"` // ""|none|write
+	Folders     string         `json:"folders,omitempty" yaml:"folders,omitempty"`         // ""|none|read
 	// Sources lets a kind resolver ask Ether to find bytes through the
 	// owner's indexers and debrid accounts (spec §4.5).
 	Sources string `json:"sources,omitempty" yaml:"sources,omitempty"` // ""|none|search|acquire

@@ -136,7 +136,7 @@ func HostedRuntimeFactory(eng *wasm.Engine) RuntimeFactory {
 			if err != nil {
 				return nil, err
 			}
-			return &hostedRuntime{p: p}, nil
+			return newHostedRuntime(p), nil
 		case decl.Entry != "":
 			src, ok := inst.Files(decl.Entry)
 			if !ok {
@@ -154,7 +154,7 @@ func HostedRuntimeFactory(eng *wasm.Engine) RuntimeFactory {
 			if err != nil {
 				return nil, err
 			}
-			return &hostedRuntime{p: p}, nil
+			return newHostedRuntime(p), nil
 		default:
 			return nil, fmt.Errorf("plugin %s: hosted runtime needs an entry or a module", inst.ID)
 		}
@@ -175,7 +175,14 @@ func diagnosticsError(diags []wasm.Diagnostic) error {
 }
 
 type hostedRuntime struct {
-	p *wasm.Plugin
+	p        *wasm.Plugin
+	lifetime context.Context
+	stop     context.CancelFunc
+}
+
+func newHostedRuntime(p *wasm.Plugin) *hostedRuntime {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &hostedRuntime{p: p, lifetime: ctx, stop: cancel}
 }
 
 // EffectiveBudgets mirrors the engine's clamping: the budgets a manifest
@@ -200,6 +207,13 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 }
 
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if r.lifetime != nil {
+		stop := context.AfterFunc(r.lifetime, cancel)
+		defer stop()
+	}
+	ctx = context.WithValue(ctx, tcpScopeKey{}, &tcpScope{ctx: ctx, sockets: make(map[int]*tcpSocket)})
 	q := make(map[string][]string, len(req.Query))
 	for k, v := range req.Query {
 		q[k] = []string{v}
@@ -239,7 +253,12 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 	return Response{Status: resp.Status, Headers: resp.Headers, Body: resp.Body, Blob: blob, Media: media, Art: art}, nil
 }
 
-func (r *hostedRuntime) Close() error              { return r.p.Close() }
+func (r *hostedRuntime) Close() error {
+	if r.stop != nil {
+		r.stop()
+	}
+	return r.p.Close()
+}
 func (r *hostedRuntime) HasRankKey() bool          { return r.p.HasRankKey() }
 func (r *hostedRuntime) HasCondMatch() bool        { return r.p.HasCondMatch() }
 func (r *hostedRuntime) PoolStats() wasm.PoolStats { return r.p.PoolStats() }
@@ -386,7 +405,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 	if isFrontendPublic(ctx) {
 		return nil, wasm.Forbidden("public adapter paths cannot call host services")
 	}
-	if localLaunchPrefetch(ctx) && (strings.HasPrefix(name, "http.") || name == "sources.resolve") {
+	if localLaunchPrefetch(ctx) && (strings.HasPrefix(name, "http.") || strings.HasPrefix(name, "tcp.") || name == "sources.resolve") {
 		return nil, &wasm.Fault{Code: "play_required", Message: "Network and indexed sources require playback"}
 	}
 
@@ -431,6 +450,14 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, wasm.Forbidden("only pairing calls are available on pairing paths")
 		}
 		return result(pairing(ctx, name, args[0]))
+	}
+	if strings.HasPrefix(name, "tcp.") {
+		h, ok := b.h.(*host)
+		scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)
+		if !ok || scope == nil {
+			return nil, wasm.Forbidden("TCP is only available inside hosted requests")
+		}
+		return result(h.callTCP(ctx, scope, name, args))
 	}
 	if strings.HasPrefix(name, "kinds.") {
 		if vs, ok := b.h.(interface {

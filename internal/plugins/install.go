@@ -688,7 +688,7 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	if err := p.resolve(); err != nil {
 		return nil, err
 	}
-	p.NeedsOperatorHosts = DeclaresOperatorHosts(man)
+	p.NeedsOperatorHosts = needsOperatorAddresses(man)
 	if p.NeedsOperatorHosts {
 		var existingGrants Grants
 		var existingSettings map[string]any

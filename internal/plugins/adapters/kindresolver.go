@@ -4682,12 +4682,13 @@ func playableSourceRelease(src core.PlayableSource, defaultTitle string) core.Re
 		}
 	}
 	rel := core.Release{
-		FileName: filename,
-		ID:       "kind:src:" + hex.EncodeToString(sum[:8]),
-		Name:     name,
-		Protocol: core.ProtocolHTTP,
-		Size:     src.Size,
-		Info:     releaseparse.Parse(parseName),
+		FileName:  filename,
+		StreamURL: src.URL,
+		ID:        "kind:src:" + hex.EncodeToString(sum[:8]),
+		Name:      name,
+		Protocol:  core.ProtocolHTTP,
+		Size:      src.Size,
+		Info:      releaseparse.Parse(parseName),
 	}
 	if synthetic {
 		rel.DisplayName = new("")

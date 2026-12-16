@@ -80,17 +80,17 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if !m.ownerPinAllowsRequest(req, "") {
 		return true
 	}
-	if m.alwaysUsenet() {
-		reader, ok := m.deps.Resolver.(interface {
-			LookupRelease(string) (core.Release, bool)
-		})
-		if !ok {
-			return false
+	release := core.Release{ID: releaseID, Protocol: "unknown"}
+	reader, canLookup := m.deps.Resolver.(interface {
+		LookupRelease(string) (core.Release, bool)
+	})
+	if canLookup {
+		if found, ok := reader.LookupRelease(releaseID); ok {
+			release = found
 		}
-		release, found := reader.LookupRelease(releaseID)
-		if !found || !m.sourceAllowedByAlwaysUsenet(release) {
-			return false
-		}
+	}
+	if m.alwaysUsenet() && (!canLookup || !m.sourceAllowedByAlwaysUsenet(release)) {
+		return false
 	}
 	if id != "" {
 		if eligible {
@@ -106,7 +106,7 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok && releaseID != "" && reader.ActiveViewerChoiceRelease(req) == releaseID {
 		return true
 	}
-	return title == nil || !m.rememberedSourceSlow(title.Key, releaseID)
+	return title == nil || !m.rememberedSourceSlow(ctx, title.Key, release)
 }
 
 func (m *Manager) mayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {

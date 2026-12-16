@@ -677,7 +677,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	observer, learnsPlaybackSpeed := m.deps.Resolver.(core.PlaybackSourceSpeedObserver)
 	if learnsPlaybackSpeed && realPlay && !grace && blocked < time.Second &&
 		sourceRate >= media*1.15 && (!hasDelivery || sampleOK) {
-		observer.ObserveRecoveredPlaybackSource(s.ident.key, g.res.Release)
+		g.observePlaybackSpeed(observer, s.ident.key, now, false)
 	}
 	// A replacement can look slow while building its first buffer. Only
 	// prepare another release once the current one shows sustained trouble.
@@ -723,7 +723,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	s.slowChecks = 0
 	s.speedMu.Unlock()
 	if learnsPlaybackSpeed && realPlay {
-		observer.ObserveSlowPlaybackSource(s.ident.key, g.res.Release)
+		g.observePlaybackSpeed(observer, s.ident.key, now, true)
 	}
 	if !canAdapt {
 		return

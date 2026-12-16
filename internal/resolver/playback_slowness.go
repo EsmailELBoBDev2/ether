@@ -2,8 +2,14 @@ package resolver
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -113,4 +119,122 @@ WHERE rating_key=? AND expires_at>? AND release_id IN (`+store.Placeholders(len(
 		}
 	}
 	return out, nil
+}
+
+// Source paths use stable configured accounts or HTTP origins. Usenet can
+// fetch articles from several servers in one play, so its evidence belongs
+// to the configured pool. A different pool starts with its own history.
+type playbackPaths []string
+
+func (p playbackPaths) observedPath() string {
+	if len(p) == 1 {
+		return p[0]
+	}
+	return ""
+}
+
+type playbackSourcePaths struct {
+	usenet string
+	debrid playbackPaths
+}
+
+func configuredPlaybackPaths(cfg config.Config) playbackSourcePaths {
+	var paths playbackSourcePaths
+	var usenet []string
+	for _, p := range cfg.Usenet.Providers {
+		if p.Enabled {
+			usenet = append(usenet, fmt.Sprintf("%q %q %d %d %t %t", p.ID, strings.ToLower(strings.TrimSpace(p.Host)), p.Port, p.Priority, p.TLS, p.Backfill))
+		}
+	}
+	slices.Sort(usenet)
+	paths.usenet = fmt.Sprintf("usenet:%x", sha256.Sum256([]byte(strings.Join(usenet, "\n"))))
+	for _, p := range cfg.Debrid.Providers {
+		if p.Enabled && p.ID != "" {
+			paths.debrid = append(paths.debrid, "debrid:"+p.ID)
+		}
+	}
+	return paths
+}
+
+func (paths playbackSourcePaths) forRelease(r core.Release) playbackPaths {
+	switch r.Protocol {
+	case core.ProtocolUsenet, "":
+		return playbackPaths{paths.usenet}
+	case core.ProtocolTorrent:
+		if r.PlaybackProvider != "" {
+			return playbackPaths{"debrid:" + r.PlaybackProvider}
+		}
+		if len(paths.debrid) == 0 {
+			return playbackPaths{"debrid-unknown"}
+		}
+		return paths.debrid
+	case core.ProtocolHTTP:
+		if r.StreamProvider != "" {
+			return playbackPaths{"http:provider:" + r.StreamProvider}
+		}
+		for _, raw := range []string{r.StreamURL, r.StreamOrigin} {
+			if u, err := url.Parse(raw); err == nil && u.Host != "" {
+				return playbackPaths{"http:host:" + strings.ToLower(u.Host)}
+			}
+		}
+		return playbackPaths{"http:indexer:" + r.IndexerID}
+	}
+	return nil
+}
+
+func (s *Service) playbackPaths(r core.Release) playbackPaths {
+	s.cfgMu.RLock()
+	paths := s.slowPlaybackPaths
+	s.cfgMu.RUnlock()
+	return paths.forRelease(r)
+}
+
+type slowPlaybackHistory struct {
+	now   int64
+	paths playbackSourcePaths
+	rows  map[slowPlaybackPath]int64
+}
+
+func (s *Service) slowPlaybackHistory(ctx context.Context, title core.RatingKey, releases []core.Release, now time.Time) slowPlaybackHistory {
+	s.cfgMu.RLock()
+	paths := s.slowPlaybackPaths
+	s.cfgMu.RUnlock()
+	ids := make([]string, 0, len(releases))
+	seen := make(map[string]bool, len(releases))
+	for _, r := range releases {
+		if r.ID != "" && !seen[r.ID] && len(paths.forRelease(r)) != 0 {
+			ids = append(ids, r.ID)
+			seen[r.ID] = true
+		}
+	}
+	unix := now.Unix()
+	rows, err := s.readSlowPlayback(ctx, title, ids, unix)
+	if err != nil && ctx.Err() == nil {
+		s.logger().Warn("could not read slow playback", "error", err)
+	}
+	return slowPlaybackHistory{now: unix, paths: paths, rows: rows}
+}
+
+func (h slowPlaybackHistory) penalty(r core.Release) int {
+	if len(h.rows) == 0 {
+		return 0
+	}
+	// Before opening a torrent the account may be unknown. Keep its rank
+	// if any eligible account has no slow verdict for this exact release.
+	var remaining int64
+	for i, source := range h.paths.forRelease(r) {
+		expires := h.rows[slowPlaybackPath{r.ID, source}]
+		if expires <= h.now {
+			return 0
+		}
+		if i == 0 || expires-h.now < remaining {
+			remaining = expires - h.now
+		}
+	}
+	// Age in hours to keep observations made close together in the same tier.
+	return int((remaining + 3599) / 3600)
+}
+
+func (s *Service) PlaybackSourceWasSlow(ctx context.Context, title core.RatingKey, release core.Release) bool {
+	return s.slowPlaybackHistory(ctx, title, []core.Release{release}, s.now()).penalty(release) > 0
 }

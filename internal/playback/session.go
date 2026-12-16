@@ -37,45 +37,49 @@ type identity struct {
 // generation is one opened source of a session. A failover creates a new
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
-	filePlaybackFailure  atomic.Pointer[string]
-	loopbackFailure      atomic.Pointer[string]
-	fileFailureKey       string
-	restartAudioStream   *int // selected on an unpublished down-failover generation
-	usenetUsed           atomic.Bool
-	usenetReadUntil      atomic.Int64
-	usenetAdmission      sync.Mutex
-	historyRecorded      atomic.Bool
-	historyReason        string
-	historyFailover      bool
-	warmReads            *core.WarmReadWindow
-	prewarmReads         *core.WarmReadWindow
-	backgroundReadBytes  atomic.Int64
-	backgroundReadErrors atomic.Int64
-	backgroundRequests   atomic.Int64
-	indexedMu            sync.Mutex
-	indexedHeader        []byte
-	hevcCopyMu           sync.Mutex
-	hevcCopy             *hevcCopyView
-	zeroSeekCluster      int64
-	observation          core.PlaybackSourceObservation
-	reads                pendingSourceReads
-	trialSourceBps       float64      // recorded by candidate admission before selection
-	stallTimes           [3]time.Time // guarded by sess.mu
-	standby              standbyState
-	recovery             recoveryState
-	damage               damageState
-	sess                 *session
-	n                    int
-	token                string // loopback path component; unguessable
-	src                  core.MediaSource
-	share                core.MediaSource // refcount wrapper; nil when src is the backend
-	sharedClose          func() error
-	finishSource         func(error)
-	res                  *core.Resolution
-	info                 core.MediaInfo
-	pluginAudioHeader    bool // prepared from verified audio headers for original-file delivery
-	audioFallback        *core.AudioFallbackTracks
-	tmap                 TimeMap
+	filePlaybackFailure     atomic.Pointer[string]
+	loopbackFailure         atomic.Pointer[string]
+	fileFailureKey          string
+	restartAudioStream      *int // selected on an unpublished down-failover generation
+	usenetUsed              atomic.Bool
+	usenetReadUntil         atomic.Int64
+	usenetAdmission         sync.Mutex
+	historyRecorded         atomic.Bool
+	historyReason           string
+	historyFailover         bool
+	deliveryVerdictMu       sync.Mutex
+	deliveryVerdictAt       time.Time
+	deliveryVerdictProvider string
+	deliveryVerdictSlow     bool
+	warmReads               *core.WarmReadWindow
+	prewarmReads            *core.WarmReadWindow
+	backgroundReadBytes     atomic.Int64
+	backgroundReadErrors    atomic.Int64
+	backgroundRequests      atomic.Int64
+	indexedMu               sync.Mutex
+	indexedHeader           []byte
+	hevcCopyMu              sync.Mutex
+	hevcCopy                *hevcCopyView
+	zeroSeekCluster         int64
+	observation             core.PlaybackSourceObservation
+	reads                   pendingSourceReads
+	trialSourceBps          float64      // recorded by candidate admission before selection
+	stallTimes              [3]time.Time // guarded by sess.mu
+	standby                 standbyState
+	recovery                recoveryState
+	damage                  damageState
+	sess                    *session
+	n                       int
+	token                   string // loopback path component; unguessable
+	src                     core.MediaSource
+	share                   core.MediaSource // refcount wrapper; nil when src is the backend
+	sharedClose             func() error
+	finishSource            func(error)
+	res                     *core.Resolution
+	info                    core.MediaInfo
+	pluginAudioHeader       bool // prepared from verified audio headers for original-file delivery
+	audioFallback           *core.AudioFallbackTracks
+	tmap                    TimeMap
 
 	// indexReady is closed once the container keyframe index has been
 	// read (or given up on); the prewarm path waits for it, Play does not.

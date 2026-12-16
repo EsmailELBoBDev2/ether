@@ -1,10 +1,12 @@
 package playback
 
 import (
+	"context"
 	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 )
 
@@ -47,19 +49,32 @@ func (m *Manager) observeThroughput(key core.RatingKey, protocol, release string
 	})
 }
 
-// rememberedSourceSlow uses the latest sustained delivery sample for the
-// concrete release. A healthy sample from a later play supersedes it.
-func (m *Manager) rememberedSourceSlow(key core.RatingKey, releaseID string) bool {
+// playbackDeliveryRelease keeps the resolved identity and adds the account
+// actually delivering it. An open source can switch accounts after preparation.
+func playbackDeliveryRelease(res *core.Resolution, src core.MediaSource) core.Release {
+	r := res.Release
+	if r.Protocol != core.ProtocolTorrent {
+		return r
+	}
+	if observed, ok := src.(interface{ PlaybackProvider() string }); ok {
+		r.PlaybackProvider = observed.PlaybackProvider()
+	} else if payload, err := debrid.DecodePayload(res.NZB); err == nil {
+		r.PlaybackProvider = payload.Provider
+	}
+	return r
+}
+
+func (m *Manager) rememberedSourceSlow(ctx context.Context, key core.RatingKey, release core.Release) bool {
 	if history, ok := m.deps.Resolver.(interface {
-		PlaybackSourceWasSlow(core.RatingKey, string) bool
-	}); ok && history.PlaybackSourceWasSlow(key, releaseID) {
-		return true
+		PlaybackSourceWasSlow(context.Context, core.RatingKey, core.Release) bool
+	}); ok {
+		return history.PlaybackSourceWasSlow(ctx, key, release)
 	}
 	m.throughputMu.Lock()
 	defer m.throughputMu.Unlock()
 	for i := len(m.throughputSamples) - 1; i >= 0; i-- {
 		sample := m.throughputSamples[i]
-		if sample.key == key && sample.release == releaseID {
+		if sample.key == key && sample.release == release.ID {
 			return m.now().Sub(sample.At) <= 24*time.Hour && sample.SourceReadBps < sample.MediaBps
 		}
 	}
@@ -101,4 +116,24 @@ func (m *Manager) ProviderSpeedEvidence() (typicalMbps float64, usenet []speedte
 		typicalMbps = (float64(rates[(n-1)/2]) + float64(rates[n/2])) * 4 / 1e6
 	}
 	return
+}
+
+// Confirmed fast observations often recur on every speed tick. Write once
+// per state and account, and refresh a sustained slow verdict periodically.
+func (g *generation) observePlaybackSpeed(observer core.PlaybackSourceSpeedObserver, title core.RatingKey, now time.Time, slow bool) {
+	release := playbackDeliveryRelease(g.res, g.src)
+	g.deliveryVerdictMu.Lock()
+	defer g.deliveryVerdictMu.Unlock()
+	same := !g.deliveryVerdictAt.IsZero() && g.deliveryVerdictSlow == slow && g.deliveryVerdictProvider == release.PlaybackProvider
+	if same && (!slow || now.Sub(g.deliveryVerdictAt) < 15*time.Minute) {
+		return
+	}
+	g.deliveryVerdictAt = now
+	g.deliveryVerdictProvider = release.PlaybackProvider
+	g.deliveryVerdictSlow = slow
+	if slow {
+		observer.ObserveSlowPlaybackSource(title, release)
+	} else {
+		observer.ObserveRecoveredPlaybackSource(title, release)
+	}
 }

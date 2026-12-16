@@ -95,17 +95,14 @@ func (s *Service) SyncTrackLanguages(ctx context.Context, user int64) error {
 	}
 	var changed bool
 	if rules == nil {
-		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET inherits_languages=1,
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET inherits_languages=1,
 			audio_languages='[]', subtitle_languages='[]', updated_at=?
-			WHERE id=? AND active=1 AND (inherits_languages<>1 OR audio_languages<>'[]' OR subtitle_languages<>'[]')`, s.o.Now().Unix(), user)
-		if err != nil {
+			WHERE id=? AND active=1 AND (inherits_languages<>1 OR audio_languages<>'[]' OR subtitle_languages<>'[]')`, s.o.Now().Unix(), user); err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		changed = n != 0
+		// Removing a personal rule can enable inheritance even when the
+		// account already stores empty lists and the marker is unchanged.
+		changed = true
 	} else {
 		changed, err = s.WriteTrackLanguages(ctx, tx, user, rules.AudioLanguages, rules.SubtitleLanguages)
 		if err != nil {

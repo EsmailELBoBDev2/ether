@@ -263,6 +263,7 @@ export function ContinuumAssembly({
     const svg = svgRef.current;
     const palette = currentPalette();
     const createdAnimations: Animation[] = [];
+    const startTime = splash ? document.timeline?.currentTime : null;
     const time = (ms: number) => (splash ? Math.round(ms * SPLASH_TIME_SCALE) : ms);
 
     function animateRibbon(
@@ -479,6 +480,9 @@ export function ContinuumAssembly({
       );
     }
 
+    if (startTime != null) {
+      for (const animation of createdAnimations) animation.startTime = startTime;
+    }
     return createdAnimations;
   }
 

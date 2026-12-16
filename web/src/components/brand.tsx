@@ -10,6 +10,7 @@ import {
 
 type Motion = "static" | "loop";
 const SPLASH_FADE_MS = 300;
+const MAX_SPLASH_DWELL_MS = 2000;
 
 function MarkArt() {
   return (
@@ -107,6 +108,7 @@ export function BrandSplash({ ready }: { ready: boolean }) {
   const [phase, setPhase] = useState<"visible" | "fading" | "gone">("visible");
   const [reduced] = useState(prefersReducedMotion);
   const shownAt = useRef(performance.now());
+  const glowEndsAt = useRef(shownAt.current + SPLASH_GLOW_END_MS);
   const assemblyRef = useRef<ContinuumAssemblyHandle>(null);
 
   const gone = phase === "gone";
@@ -119,6 +121,12 @@ export function BrandSplash({ ready }: { ready: boolean }) {
       return;
     }
 
+    // Allow for React's first effect to start after the overlay is mounted,
+    // while still honoring the previous splash's deadline.
+    glowEndsAt.current = Math.min(
+      performance.now() + SPLASH_GLOW_END_MS,
+      shownAt.current + MAX_SPLASH_DWELL_MS,
+    );
     const animations = assembly.play();
     return () => {
       for (const animation of animations) animation.cancel();
@@ -127,7 +135,7 @@ export function BrandSplash({ ready }: { ready: boolean }) {
 
   useEffect(() => {
     if (!ready) return;
-    const dwell = reduced ? 350 : SPLASH_GLOW_END_MS;
+    const fadeAt = reduced ? shownAt.current + 350 : glowEndsAt.current;
     let finish: ReturnType<typeof setTimeout> | undefined;
     const start = setTimeout(
       () => {
@@ -138,7 +146,7 @@ export function BrandSplash({ ready }: { ready: boolean }) {
         setPhase("fading");
         finish = setTimeout(() => setPhase("gone"), SPLASH_FADE_MS);
       },
-      Math.max(0, dwell - (performance.now() - shownAt.current)),
+      Math.max(0, fadeAt - performance.now()),
     );
     return () => {
       clearTimeout(start);

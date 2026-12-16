@@ -18,7 +18,8 @@ func ResolvePluginRowTitle(id, label string, resolve func(string) (string, bool)
 			}
 		}
 	}
-	if label != "" && !strings.HasPrefix(label, "$t:") && !strings.HasPrefix(label, "plugin:") {
+	isPluginID := strings.HasPrefix(label, "plugin:") && strings.IndexFunc(label, unicode.IsSpace) < 0
+	if label != "" && !strings.HasPrefix(label, "$t:") && !isPluginID {
 		return label
 	}
 

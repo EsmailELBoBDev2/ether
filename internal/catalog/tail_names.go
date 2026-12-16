@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"time"
@@ -118,12 +116,12 @@ func (b *namesBuilder) add(key core.RatingKey, title string, released time.Time,
 }
 
 // addTitle records what a summary says about a title.
-func (b *namesBuilder) addTitle(t core.Title) {
+func (b *namesBuilder) addTitle(t core.Title, confirmedUndated bool) {
 	var flags uint8
 	if t.PosterPath == "" {
 		flags |= tailPosterNone
 	}
-	if t.Released.IsZero() {
+	if confirmedUndated {
 		flags |= tailUndated
 	}
 	b.add(t.Key, t.Title, t.Released, t.PosterPath, flags)
@@ -197,106 +195,6 @@ func loadTailNames(path string) (*tailNames, error) {
 	return b.build(), nil
 }
 
-// writeTailNames replaces the names file, through a temporary file.
-func writeTailNames(path string, n *tailNames) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tail-names-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	bw := bufio.NewWriterSize(f, 1<<20)
-	zw := gzip.NewWriter(bw)
-	enc := json.NewEncoder(zw)
-	for i := 0; i < n.len(); i++ {
-		l := namesLine{Key: n.keys[i], Title: blobAt(n.titleBlob, n.titleAt, i), Poster: blobAt(n.posterBlob, n.posterAt, i), Flags: n.flags[i]}
-		if d := n.released[i]; d > 0 {
-			l.Date = dayTime(d).Format("2006-01-02")
-		}
-		if err := enc.Encode(l); err != nil {
-			f.Close()
-			return err
-		}
-	}
-	if err := zw.Close(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := bw.Flush(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-// namesSink collects a /discover walk's titles into a names builder.
-type namesSink struct {
-	b    *namesBuilder
-	hook func(context.Context) error
-}
-
-func (s *namesSink) add(_ context.Context, t core.Title, _ bool) error {
-	s.b.addTitle(t)
-	return nil
-}
-func (s *namesSink) pending() int { return 0 }
-func (s *namesSink) flush(ctx context.Context) error {
-	if s.hook != nil {
-		return s.hook(ctx)
-	}
-	return nil
-}
-func (s *namesSink) setFlushHook(fn func(context.Context) error) { s.hook = fn }
-
-// namesWalk reads the display title, date and poster of every dated title
-// from /discover, sorted by original title (a popularity order shifts
-// while a 30-minute walk pages through it), and rewrites the names file.
-// Records the walk did not see (undated titles read by a lean fetch) are
-// kept.
-func (c *Catalog) namesWalk(ctx context.Context, dir string, types TMDBDemand) error {
-	path := filepath.Join(dir, tailNamesFile)
-	old, err := loadTailNames(path)
-	if err != nil {
-		c.log.Warn("catalog: tail names unreadable; rebuilding", "err", err)
-		old = nil
-	}
-	b := &namesBuilder{}
-	b.addAll(old)
-	sink := &namesSink{b: b}
-	cfg := c.config()
-	for _, tv := range []bool{false, true} {
-		if !types.of(tv) {
-			continue
-		}
-		spec := walkSpec{tv: tv, pass: "names", video: true, keep: func(t core.Title) bool { return !t.Adult || cfg.IncludeAdult },
-			params: tmdb.DiscoverParams{SortBy: "original_title.asc", IncludeAdult: cfg.IncludeAdult, Extra: url.Values{"include_video": {"true"}}}}
-		if err := c.walkDiscover(ctx, spec, sink); err != nil {
-			return err
-		}
-	}
-	names := b.build()
-	if err := writeTailNames(path, names); err != nil {
-		return err
-	}
-	c.log.Info("catalog: tail names walk", "titles", names.len())
-	stamp := c.now().UTC().Format(time.RFC3339)
-	for _, tv := range []bool{false, true} {
-		if types.of(tv) {
-			if err := c.setMeta(ctx, namesWalkedKey(tv), stamp); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // overlayStoredTailNames copies the current database names over any retained
 // legacy names, with short primary-key reads so rebuilding the index does not
 // hold a catalogue snapshot for the duration of the export walk.
@@ -310,7 +208,7 @@ func (c *Catalog) overlayStoredTailNames(ctx context.Context, old *tailNames, de
 		lo, hi := kindRange(tv)
 		last := int64(lo)
 		for {
-			rows, err := c.db.QueryContext(ctx, `SELECT key,title,released_ts,poster FROM catalog_titles
+			rows, err := c.db.QueryContext(ctx, `SELECT key,title,released_ts,poster,detail FROM catalog_titles
 				WHERE key>? AND key<? ORDER BY key LIMIT ?`, last, int64(hi), storedSetChunk)
 			if err != nil {
 				return nil, err
@@ -319,15 +217,23 @@ func (c *Catalog) overlayStoredTailNames(ctx context.Context, old *tailNames, de
 			for rows.Next() {
 				var title core.Title
 				var released int64
-				if err := rows.Scan(&last, &title.Title, &released, &title.PosterPath); err != nil {
+				var detail int
+				if err := rows.Scan(&last, &title.Title, &released, &title.PosterPath, &detail); err != nil {
 					rows.Close()
 					return nil, err
 				}
 				title.Key = core.RatingKey(last)
+				undated := released == 0 && detail != 0
 				if released != 0 {
 					title.Released = time.Unix(released, 0).UTC()
+				} else if detail == 0 {
+					// A summary may omit the date. Keep any retained evidence.
+					if prior, ok := old.lookup(title.Key); ok {
+						title.Released = dayTime(prior.released)
+						undated = prior.flags&tailUndated != 0
+					}
 				}
-				b.addTitle(title)
+				b.addTitle(title, undated)
 				n++
 			}
 			rows.Close()

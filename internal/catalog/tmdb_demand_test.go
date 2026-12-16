@@ -191,7 +191,7 @@ func TestTailRebuildsWhenTypesChangeOnTheSameDay(t *testing.T) {
 	u := newUniverse()
 	c := universeCatalog(t, u, config.Catalog{}, true)
 	c.tail.dir = t.TempDir()
-	c.SetTMDB(u)
+	c.SetTMDB(tailExportOnlyTMDB{})
 	c.exports = u
 	t.Cleanup(func() { c.installTail(nil) })
 	key := core.MovieKey(u.movies[0].id)
@@ -220,6 +220,8 @@ func TestTailRebuildsWhenTypesChangeOnTheSameDay(t *testing.T) {
 	}
 
 	// And one is added back the same day: movies return.
+	readdedAt := c.now().Add(time.Minute)
+	c.SetNow(func() time.Time { return readdedAt })
 	c.SetTMDBDemand(func() TMDBDemand { return TMDBDemand{Movies: true, Shows: true} })
 	if err := c.refreshTail(ctx); err != nil {
 		t.Fatal(err)
@@ -227,8 +229,8 @@ func TestTailRebuildsWhenTypesChangeOnTheSameDay(t *testing.T) {
 	if _, ok := c.tailEntry(key); !ok {
 		t.Fatal("same-day re-add left a stale index without movies")
 	}
-	if c.getMeta(ctx, namesWalkedKey(false)) != "" {
-		t.Fatal("returning movies triggered a remote names walk")
+	if got := c.getMeta(ctx, tailNamesBuiltKey(false)); got != readdedAt.UTC().Format(time.RFC3339) {
+		t.Fatalf("returning movies recorded export names build at %q", got)
 	}
 }
 

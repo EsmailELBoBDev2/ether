@@ -57,18 +57,18 @@ func (c *Catalog) RunTail(ctx context.Context) {
 	c.tail.loadOnce.Do(c.loadNewestTail)
 	for ctx.Err() == nil {
 		built := c.tmdbDemand()
+		configured := c.TMDBConfigured()
 		if err := c.refreshTail(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("catalog: long-tail index", "err", err)
 		}
 		c.reapTailFiles()
 		interval := time.Hour
-		if !c.TMDBConfigured() {
+		if !configured {
 			interval = time.Minute
 		}
-		// A library added for a type that had none ends the wait: the
-		// index catches up now, not at the next hour.
+		// Recheck within a minute when the key or library demand changes.
 		due := schedule.New(c.now(), interval)
-		for due.Remaining(c.now()) > 0 && c.tmdbDemand() == built {
+		for due.Remaining(c.now()) > 0 && c.tmdbDemand() == built && c.TMDBConfigured() == configured {
 			if !schedule.Wait(ctx, c.now, min(due.Remaining(c.now()), time.Minute)) {
 				return
 			}
@@ -207,8 +207,9 @@ func (c *Catalog) tailTypes(ctx context.Context) string {
 	return "movie,show"
 }
 
-// namesWalkedKey is the meta key of one type's last names walk.
-func namesWalkedKey(tv bool) string { return "tail_names_walked_" + demandKey(tv) }
+// tailNamesBuiltKey keeps the existing per-type completion stamp, now
+// advanced when the export names and stored metadata are installed.
+func tailNamesBuiltKey(tv bool) string { return "tail_names_walked_" + demandKey(tv) }
 
 // tailExportDay is the day of the newest export available for a type with
 // a library.
@@ -309,11 +310,18 @@ func (c *Catalog) buildTail(ctx context.Context) error {
 		return fmt.Errorf("map long-tail index: %w", err)
 	}
 	c.installTail(c.tailHandle(mapped, unmap, path))
+	builtAt := c.now()
 	c.tail.mu.Lock()
-	c.tail.builtAt, c.tail.lastErr, c.tail.path = c.now(), "", path
+	c.tail.builtAt, c.tail.lastErr, c.tail.path = builtAt, "", path
 	c.tail.mu.Unlock()
-	if err := c.setMeta(ctx, tailTypesKey, demandTypes(demand)+"@"+filepath.Base(path)); err != nil {
-		c.log.Warn("catalog: record long-tail index types", "err", err)
+	meta := []any{tailTypesKey, demandTypes(demand) + "@" + filepath.Base(path)}
+	for _, tv := range []bool{false, true} {
+		if demand.of(tv) {
+			meta = append(meta, tailNamesBuiltKey(tv), builtAt.UTC().Format(time.RFC3339))
+		}
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES `+valueRows(len(meta)/2, 2)+` ON CONFLICT(k) DO UPDATE SET v=excluded.v`, meta...); err != nil {
+		c.log.Warn("catalog: record long-tail index build", "err", err)
 	}
 	c.log.Info("catalog: long-tail index built", "day", mapped.day.Format("2006-01-02"), "titles", mapped.len(),
 		"bytes", mapped.bytes(), "names", names.len(), "took", time.Since(started).Round(time.Millisecond))

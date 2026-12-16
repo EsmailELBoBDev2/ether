@@ -19,6 +19,9 @@ func (a *App) buildIdentity(ctx context.Context, cfg config.Config) error {
 	log := a.log
 	dataDir := a.opts.DataDir
 	var err error
+	if err := auth.SetAccountLanguageFallback(ctx, a.db, cfg.Catalog.Language); err != nil {
+		return fmt.Errorf("account language fallback: %w", err)
+	}
 	// plex.tv, users, certificates, LAN discovery.
 	if a.plextv, err = plextv.New(plextv.Options{BaseURL: parityPlexTVBaseURL(), HTTPClient: a.opts.plextvHTTP, Identity: plextv.ServerIdentity(cfg, ""), VersionSource: func() string { return plextv.PMSVersion(a.cfg.Read()) }}); err != nil {
 		return fmt.Errorf("plex.tv client: %w", err)

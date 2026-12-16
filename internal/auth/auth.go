@@ -564,7 +564,10 @@ func HashToken(token string) string {
 }
 
 const userCols = `id, COALESCE(plex_id, 0), uuid, username, COALESCE(NULLIF(profile_name, ''),title), email, CASE WHEN profile_photo_tag<>'' THEN '/ether/api/profile-photo/' || id || '/' || profile_photo_tag ELSE thumb END, is_owner, is_home, restricted, active, origin,
-	plex_sections, stream_limit, max_content_rating, subtitle_languages, audio_languages, allowed_libraries, last_seen_at, CASE WHEN created_at>0 THEN created_at ELSE COALESCE((SELECT MIN(event_time) FROM (SELECT verified_at AS event_time FROM identity_links WHERE viewer_id=auth_users.id AND verified_at>0 UNION ALL SELECT created_at AS event_time FROM auth_tokens WHERE user_id=auth_users.id AND created_at>0 UNION ALL SELECT last_seen_at AS event_time WHERE last_seen_at>0) AS known_times),0) END, updated_at, COALESCE(owner_enabled, 1), COALESCE(plex_shared, 1), plex_id, COALESCE(hidden, 0), profile_name`
+	plex_sections, stream_limit, max_content_rating,
+	CASE WHEN inherits_languages=1 THEN (SELECT subtitles FROM auth_language_defaults) ELSE subtitle_languages END,
+	CASE WHEN inherits_languages=1 THEN (SELECT audio FROM auth_language_defaults) ELSE audio_languages END,
+	allowed_libraries, last_seen_at, CASE WHEN created_at>0 THEN created_at ELSE COALESCE((SELECT MIN(event_time) FROM (SELECT verified_at AS event_time FROM identity_links WHERE viewer_id=auth_users.id AND verified_at>0 UNION ALL SELECT created_at AS event_time FROM auth_tokens WHERE user_id=auth_users.id AND created_at>0 UNION ALL SELECT last_seen_at AS event_time WHERE last_seen_at>0) AS known_times),0) END, updated_at, COALESCE(owner_enabled, 1), COALESCE(plex_shared, 1), plex_id, COALESCE(hidden, 0), profile_name`
 
 func scanRow(sc interface{ Scan(...any) error }) (*row, error) {
 	var r row
@@ -1402,13 +1405,10 @@ func (s *Service) upsertValidatedAt(ctx context.Context, a *plextv.Account, owne
 	}
 	p := normalizePlexProfile(a.ID, a.UUID, a.Username, explicitTitle, a.Email, a.Thumb)
 	var display string
-	err = tx.QueryRowContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
-SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
-WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
+	err = tx.QueryRowContext(ctx, InsertAccountSQL(`plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at`, `CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)`, `AND EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
 AND (CAST(? AS BIGINT)=0 OR EXISTS (SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?))
 ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at
-RETURNING title`,
+RETURNING title`),
 		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner, existingID, existingID, a.ID, now).Scan(&display)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, core.ErrUnauthorized
@@ -1536,10 +1536,7 @@ func (s *Service) setOwnerTx(ctx context.Context, a plextv.Account, serverToken 
 		return err
 	}
 	title := a.DisplayName()
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, email, thumb, is_owner, is_home, active, origin, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, 1, ?, 1, 'owner', ?, ?)
-ON CONFLICT(plex_id) DO UPDATE SET
+	if _, err := tx.ExecContext(ctx, InsertAccountSQL(`plex_id, uuid, username, title, email, thumb, is_owner, is_home, active, origin, created_at, updated_at`, `?, ?, ?, ?, ?, ?, 1, ?, 1, 'owner', ?, ?`, `ON CONFLICT(plex_id) DO UPDATE SET
 	uuid=CASE WHEN excluded.uuid<>'' THEN excluded.uuid ELSE auth_users.uuid END,
 	username=CASE WHEN excluded.username<>'' THEN excluded.username ELSE auth_users.username END,
 	title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE auth_users.title END,
@@ -1547,7 +1544,7 @@ ON CONFLICT(plex_id) DO UPDATE SET
 	email=CASE WHEN excluded.email<>'' THEN excluded.email ELSE auth_users.email END,
 	thumb=CASE WHEN excluded.thumb<>'' THEN excluded.thumb ELSE auth_users.thumb END,
 	is_owner=1, active=1, owner_enabled=1, plex_shared=1, origin='owner', updated_at=excluded.updated_at
-WHERE auth_users.origin<>'dlna_guest'`,
+WHERE auth_users.origin<>'dlna_guest'`),
 		a.ID, a.UUID, a.Username, title, a.Email, a.Thumb, store.BoolInt(a.Home), now, now); err != nil {
 		return fmt.Errorf("auth: save owner: %w", err)
 	}
@@ -1601,16 +1598,13 @@ func (s *Service) EnsurePlexFriend(ctx context.Context, u plextv.SharedUser) (in
 	defer tx.Rollback()
 	var uid int64
 	var display string
-	if err := tx.QueryRowContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'friend', '[]', ?, ?)
-ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
+	if err := tx.QueryRowContext(ctx, InsertAccountSQL(`plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at`, `?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'friend', '[]', ?, ?`, `ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
 	is_home=CASE WHEN excluded.is_home=1 THEN 1 ELSE auth_users.is_home END,
 	restricted=CASE WHEN excluded.restricted=1 THEN 1 ELSE auth_users.restricted END,
 	origin=CASE WHEN auth_users.origin='owner' THEN auth_users.origin ELSE 'friend' END,
 	updated_at=excluded.updated_at
 WHERE auth_users.origin<>'dlna_guest'
-RETURNING id, title`,
+RETURNING id, title`),
 		u.PlexID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(u.Home), store.BoolInt(u.Restricted), now, now).Scan(&uid, &display); err != nil {
 		return 0, fmt.Errorf("auth: ensure plex friend %d: %w", u.PlexID, err)
 	}
@@ -1710,10 +1704,7 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 				required := store.BoolInt(*f.HomePINProtected)
 				homePIN = &required
 			}
-			if err := tx.QueryRowContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at, plex_home_pin)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?, ?)
-ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
+			if err := tx.QueryRowContext(ctx, InsertAccountSQL(`plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at, plex_home_pin`, `?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?, ?`, `ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
 	is_home=excluded.is_home, restricted=excluded.restricted,
 	plex_shared=CASE WHEN auth_users.is_owner=1 THEN 1 ELSE excluded.active END,
  active=CASE WHEN auth_users.is_owner=1 THEN 1 WHEN auth_users.owner_enabled=1 THEN excluded.active ELSE 0 END,
@@ -1721,7 +1712,7 @@ ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
 	plex_sections=excluded.plex_sections, updated_at=excluded.updated_at,
 	plex_home_pin=excluded.plex_home_pin
 WHERE auth_users.origin<>'dlna_guest'
-RETURNING id, username, title, plex_shared, is_owner, is_home`,
+RETURNING id, username, title, plex_shared, is_owner, is_home`),
 				f.PlexID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(f.Home), store.BoolInt(f.Restricted),
 				store.BoolInt(!pending), store.BoolInt(!pending), string(secs), now, now, homePIN).Scan(&uid, &username, &title, &shared, &owner, &home); err != nil {
 				return fmt.Errorf("auth: save friend %d: %w", f.PlexID, err)

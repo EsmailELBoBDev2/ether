@@ -209,7 +209,6 @@ type releaseIdentity struct {
 }
 
 type physicalRelease struct {
-	library             core.LibraryID
 	device, path, parts string
 	key                 FileKey
 	size, mtime         int64
@@ -218,6 +217,7 @@ type physicalRelease struct {
 
 type releaseHit struct {
 	File
+	library  core.LibraryID
 	physical physicalRelease
 	rootPath string
 }
@@ -227,9 +227,10 @@ func scanReleaseHits(rows *sql.Rows, batched bool) (map[int][]releaseHit, error)
 	for rows.Next() {
 		var ep EpisodeRef
 		var physical physicalRelease
+		var library core.LibraryID
 		var rootPath string
 		var slot int
-		extra := []any{&physical.library, &rootPath, &physical.device, &ep.Season, &ep.Episode, &ep.Absolute}
+		extra := []any{&library, &rootPath, &physical.device, &ep.Season, &ep.Episode, &ep.Absolute}
 		if batched {
 			extra = append(extra, &slot)
 		}
@@ -247,7 +248,7 @@ func scanReleaseHits(rows *sql.Rows, batched bool) (map[int][]releaseHit, error)
 				}
 				physical.path = filepath.Join(rootPath, filepath.FromSlash(disk))
 			}
-			group = append(group, releaseHit{File: f, physical: physical, rootPath: rootPath})
+			group = append(group, releaseHit{File: f, library: library, physical: physical, rootPath: rootPath})
 		}
 		if ep.Season >= 0 {
 			hit := &group[len(group)-1]
@@ -275,7 +276,11 @@ func (s *Service) releaseStacks(ctx context.Context, groups map[int][]releaseHit
 func buildLocalReleases(identity releaseIdentity, hits []releaseHit, stacks map[int64]stackResult) ([]core.Release, error) {
 	id, season, episode := identity.id, identity.season, identity.episode
 	var out []core.Release
-	seen := make(map[physicalRelease]bool, len(hits))
+	type libraryFile struct {
+		library core.LibraryID
+		file    physicalRelease
+	}
+	seen := make(map[libraryFile]bool, len(hits))
 	for _, h := range hits {
 		name := path.Base(h.RelPath)
 		info := releaseparse.Parse(name)
@@ -310,10 +315,11 @@ func buildLocalReleases(identity releaseIdentity, hits []releaseHit, stacks map[
 			}
 			h.physical.parts = strings.Join(paths, "\x00")
 		}
-		if seen[h.physical] {
+		binding := libraryFile{h.library, h.physical}
+		if seen[binding] {
 			continue
 		}
-		seen[h.physical] = true
+		seen[binding] = true
 		var coordinate core.EpisodeNumber
 		category := 2000
 		if h.MatchKind == "episode" {
@@ -339,11 +345,15 @@ func buildLocalReleases(identity releaseIdentity, hits []releaseHit, stacks map[
 			info.FullSeason, info.AirDate = false, ""
 		}
 		guid := stack.releaseGUID(h.File)
+		file := h.physical
+		fileIdentity := sha256.Sum256(fmt.Appendf(nil, "%q/%q/%q/%d/%d/%d/%d/%d",
+			file.device, file.path, file.parts, file.key.Volume, file.key.Index, file.size, file.mtime, file.kind))
 		out = append(out, core.Release{
 			ID:   ReleaseIDFor(guid),
 			GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
 			Size: size, Info: info, Category: category, LocalEpisode: coordinate,
-			TitleIDs: core.IDs{TMDB: id.TMDB, IMDB: id.IMDB, TVDB: id.TVDB}, TitleIDsEchoed: true,
+			LocalFileIdentity: string(fileIdentity[:]),
+			TitleIDs:          core.IDs{TMDB: id.TMDB, IMDB: id.IMDB, TVDB: id.TVDB}, TitleIDsEchoed: true,
 			PubDate: h.ModTime, Grabs: 1_000_000,
 		})
 	}

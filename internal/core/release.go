@@ -120,6 +120,9 @@ type Release struct {
 	// LocalEpisode is the requested coordinate on a native local release,
 	// which can cover several episodes under one file ID.
 	LocalEpisode EpisodeNumber `json:"-"`
+	// LocalFileIdentity groups console rows that read the same local file.
+	// The release ID still addresses one specific library binding.
+	LocalFileIdentity string `json:"-"`
 	// QueueTitleKey is the resolved catalogue title or episode for debrid queue deduplication.
 	QueueTitleKey RatingKey `json:"-"`
 	// ScopedQueueKey and ScopedQueueLimit are assigned by the ticket host.

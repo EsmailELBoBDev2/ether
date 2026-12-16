@@ -11,7 +11,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
-type surfaceViewerPolicy struct{ app *App }
+type surfaceViewerPolicy struct {
+	app       *App
+	stepAside *experience.StepAside
+}
 
 func (s surfaceViewerPolicy) SetMaxRating(ctx context.Context, actor *frontend.Viewer, rating string) error {
 	if actor == nil || s.app == nil || s.app.users == nil {
@@ -35,6 +38,9 @@ func (s surfaceViewerPolicy) Allowed(u *core.User, t *core.Title) bool {
 }
 
 func (s surfaceViewerPolicy) AllowedInContext(ctx context.Context, u *core.User, t *core.Title) bool {
+	if s.stepAside.HidesTitle(core.WithCatalogViewer(ctx, u), t) {
+		return false
+	}
 	if s.app == nil || s.app.safety == nil {
 		return t != nil && !t.Adult
 	}
@@ -108,7 +114,7 @@ func (s surfaceViewerPolicy) IndexedSeasonFilter(ctx context.Context) (*core.Ind
 }
 
 func (s surfaceViewerPolicy) FilterListed(ctx context.Context, titles []core.Title) []core.Title {
-	return s.app.withoutHiddenSeasons(ctx, titles)
+	return s.stepAside.FilterAvailable(ctx, s.app.withoutHiddenSeasons(ctx, titles))
 }
 
 func (s surfaceViewerPolicy) PrepareVisibilityEvidence(ctx context.Context, u *core.User, titles []core.Title) context.Context {

@@ -317,7 +317,7 @@ func viewerBrowseFilter(filter core.Filter, v *core.User, ex LibraryPageExclusio
 	filter.ExcludeKeys = append(append([]core.RatingKey{}, filter.ExcludeKeys...), ex.Keys...)
 	filter.StepAsideProtocol = ex.Availability.StepAsideProtocol
 	filter.StepAsideRevision = ex.Availability.StepAsideRevision
-	filter.StepAsideKeepKeys = ex.Availability.StepAsideKeepKeys
+	filter.StepAsideSessionKeys = ex.Availability.StepAsideSessionKeys
 	filter.GatePolicy = ex.Availability.GatePolicy
 	filter.MovieGateCutoff = ex.Availability.MovieGateCutoff
 	filter.ShowGateCutoff = ex.Availability.ShowGateCutoff

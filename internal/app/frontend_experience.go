@@ -242,7 +242,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}
 	// Home, library rows, and card user-data read the mirror. Refreshing a
 	// show from a provider stays on the single-title detail and playback path.
-	vis := experienceVisibility(surfaceViewerPolicy{app: a}, a.catalog.CachedGet, filter, sessions, libs)
+	vis := experienceVisibility(surfaceViewerPolicy{app: a, stepAside: stepAside}, a.catalog.CachedGet, filter, sessions, libs)
 	vis.SectionFor = func(kind core.MediaType) (int, bool) {
 		return experience.LibrarySection(liveLibraries(), kind)
 	}
@@ -470,7 +470,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return a.withoutHiddenSeasons(ctx, items), err
 	}, SeasonEpisodes: func(ctx context.Context, u *core.User, show core.RatingKey, season, offset, limit int) (core.Page, bool, error) {
-		if stepAside != nil && stepAside.HidesShow(core.WithCatalogViewer(ctx, u), show) {
+		// The raw season page cannot count and page only the episodes protected
+		// by live sessions. Let the filtered child paths handle held shows.
+		if stepAside.HoldsTitle(&core.Title{Key: show}) {
 			return core.Page{}, false, nil
 		}
 		if a.episodeorder != nil {
@@ -756,8 +758,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	cat := core.Catalog(a.catalog)
 	// The surface's availability filter and search sources carry step aside:
 	// Plex paths read FilterAvailableFunc and SearchSources directly, so the
-	// same filtering applies on both paths, including the explicit-search
-	// exception for held titles.
+	// same filtering applies on both paths.
 	if a.availability != nil {
 		availableCatalog := &availabilityCatalog{Catalog: a.catalog, availability: a.availability, stepAside: stepAside, app: a, protocol: protocol}
 		cat = availableCatalog

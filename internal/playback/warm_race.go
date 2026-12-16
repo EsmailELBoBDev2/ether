@@ -10,6 +10,7 @@ import (
 type warmOpenOwnerKey struct{}
 type warmOpenWinnerKey struct{}
 type warmPlayRaceKey struct{}
+type localSourceRecheckKey struct{}
 
 const (
 	warmRacePending uint32 = iota
@@ -50,6 +51,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	if !isWarmPlay(ctx) || core.CachedIndexerSearch(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposeDetail ||
 		core.IsUnattendedSearch(ctx) || core.PrerollPreparation(ctx) ||
 		s.caps.BroadcastReadyRelease != "" || s.offer.SameTier || !isAutoVersionSelector(s.prefer) {
+		return m.selectInitialSource(ctx, s, profile, admit)
+	}
+	// Pending warms can win before ordinary source ranking. Let the
+	// resolver admit local files first when the viewer can reach one.
+	if !s.exact && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user}) {
+		ctx = context.WithValue(ctx, localSourceRecheckKey{}, true)
 		return m.selectInitialSource(ctx, s, profile, admit)
 	}
 	race := m.claimPendingWarm(ctx, s, profile)

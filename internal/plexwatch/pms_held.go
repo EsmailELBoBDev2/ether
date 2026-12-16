@@ -525,16 +525,21 @@ func (s *Servers) matchHeldMetadata(ctx context.Context, p *pmsPair, md pmsMetad
 		}
 		return key, nil
 	}
-	if cached && item.identity == identity {
-		if item.ratingKey > 0 && s.heldYearAgrees(ctx, md, item.ratingKey) {
-			return item.ratingKey, nil
-		}
-		if item.ratingKey == 0 && s.now().Sub(time.Unix(item.checkedAt, 0)) < pmsNoMatchRetry {
-			return 0, nil
-		}
+	current := cached && item.identity == identity
+	if current && item.ratingKey > 0 && s.heldYearAgrees(ctx, md, item.ratingKey) {
+		return item.ratingKey, nil
 	}
-	// A local TMDB match never uses the external lookup budget.
-	if key := s.localHeldKey(ctx, md); key != 0 {
+	recentMiss := current && item.ratingKey == 0 && s.now().Sub(time.Unix(item.checkedAt, 0)) < pmsNoMatchRetry
+	if recentMiss && md.Type != "movie" {
+		return 0, nil
+	}
+	// Catalogue IDs can arrive after a local folder import. Recheck local
+	// identities independently of the backoff for remote lookups.
+	key, err := s.localHeldKey(ctx, md)
+	if err != nil {
+		return 0, err
+	}
+	if key != 0 {
 		s.cacheHeldItem(p, pmsKey, key, identity)
 		return key, nil
 	}
@@ -545,9 +550,36 @@ func (s *Servers) matchHeldMetadata(ctx context.Context, p *pmsPair, md pmsMetad
 			return key, nil
 		}
 	}
-	key, _, err := s.keyFromMetadataIDs(ctx, p, md)
-	if err != nil {
-		return 0, err
+	if recentMiss {
+		return 0, nil
+	}
+	if md.Type == "movie" && len(pmsIDs(md)) == 0 && strings.HasPrefix(md.GUID, "plex://movie/") && p.client != nil {
+		// Some PMS list responses omit the external GUIDs even when its
+		// item detail has them. Charge that lookup to the scan budget.
+		if p.heldLookupsRemaining == 0 {
+			return 0, errHeldLookupDeferred
+		}
+		p.heldLookupsRemaining--
+		detail, err := p.client.metadata(ctx, p.serverToken, pmsKey)
+		if err != nil && !isNotFound(err) {
+			return 0, err
+		}
+		if err == nil && int64(detail.RatingKey) == pmsKey && detail.Type == md.Type && detail.GUID == md.GUID {
+			md.GUIDs = detail.GUIDs
+			if md.Year == 0 {
+				md.Year = detail.Year
+			}
+		}
+		key, err = s.localHeldKey(ctx, md)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if key == 0 && (md.Type != "movie" || len(pmsIDs(md)) > 0) {
+		key, _, err = s.keyFromMetadataIDs(ctx, p, md)
+		if err != nil {
+			return 0, err
+		}
 	}
 	if key != 0 && !s.heldYearAgrees(ctx, md, key) {
 		key = 0
@@ -561,6 +593,9 @@ func (s *Servers) matchHeldMetadata(ctx context.Context, p *pmsPair, md pmsMetad
 func heldIdentity(md pmsMetadata, parent core.RatingKey, parentIdentity string) string {
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%q/%d/%q", md.Type, md.Year, md.GUID)
+	if md.Type == "movie" {
+		fmt.Fprint(hash, "/movie-provider-ids-v2")
+	}
 	for _, id := range pmsIDs(md) {
 		fmt.Fprintf(hash, "/%q/%q", id.source, id.value)
 	}
@@ -570,30 +605,39 @@ func heldIdentity(md pmsMetadata, parent core.RatingKey, parentIdentity string) 
 	return string(hash.Sum(nil))
 }
 
-// localHeldKey matches a movie or show by a TMDB id the catalogue stores,
-// reading only the local database.
-func (s *Servers) localHeldKey(ctx context.Context, md pmsMetadata) core.RatingKey {
-	stored, ok := s.catalog.(storedTitleCatalog)
-	if !ok || (md.Type != "movie" && md.Type != "show") {
-		return 0
+// localHeldKey matches stored provider IDs without using the external lookup budget.
+func (s *Servers) localHeldKey(ctx context.Context, md pmsMetadata) (core.RatingKey, error) {
+	if md.Type != "movie" && md.Type != "show" {
+		return 0, nil
 	}
+	typ := core.MediaType(md.Type)
+	index, indexed := s.catalog.(heldProviderIndex)
 	for _, id := range pmsIDs(md) {
-		if id.source != "tmdb" {
+		if id.source == "tmdb" {
+			n, err := strconv.ParseInt(id.value, 10, 64)
+			if err != nil || n <= 0 {
+				continue
+			}
+			key := core.MovieKey(n)
+			if typ == core.TypeShow {
+				key = core.ShowKey(n)
+			}
+			if key.TMDB() == n && s.heldYearAgrees(ctx, md, key) {
+				return key, nil
+			}
+		}
+		if !indexed || typ != core.TypeMovie {
 			continue
 		}
-		n, err := strconv.ParseInt(id.value, 10, 64)
-		if err != nil || n <= 0 {
-			continue
+		keys, err := index.KeysByProviderID(ctx, id.source, id.value, []core.MediaType{typ})
+		if err != nil {
+			return 0, err
 		}
-		key, typ := core.MovieKey(n), core.TypeMovie
-		if md.Type == "show" {
-			key, typ = core.ShowKey(n), core.TypeShow
-		}
-		if st, err := stored.StoredTitle(ctx, key); err == nil && st != nil && !st.Adult && st.Type == typ && md.Year > 0 && st.Year > 0 && int(md.Year) >= st.Year-1 && int(md.Year) <= st.Year+1 {
-			return key
+		if len(keys) == 1 && s.heldYearAgrees(ctx, md, keys[0]) {
+			return keys[0], nil
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 // cacheHeldItem records a match in memory and queues its plexwatch_pms_held_item

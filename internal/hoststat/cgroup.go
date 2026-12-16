@@ -2,6 +2,7 @@ package hoststat
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -40,21 +41,31 @@ func memoryGroups(root string) []cacheMemoryGroup {
 
 	groups := make([]cacheMemoryGroup, 0, 4)
 	add := func(group cacheMemoryGroup, mount, mountRoot, member string) {
-		mount = filepath.Join(root, mount)
-		relative, err := filepath.Rel(mountRoot, filepath.Clean("/"+member))
-		if err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
+		// Paths reported by procfs follow Linux rules even when read from a
+		// fixture on another OS. Convert to native paths only for file access.
+		mount = path.Clean("/" + mount)
+		mountRoot = path.Clean("/" + mountRoot)
+		memberPath := path.Clean("/" + member)
+		prefix := strings.TrimSuffix(mountRoot, "/") + "/"
+		relative, underRoot := strings.CutPrefix(memberPath, prefix)
+		if memberPath == mountRoot || member == "/" {
 			// A private cgroup namespace can report "/" for a mount
 			// whose root is shown with its host-side path.
-			if member != "/" {
-				return
-			}
-			relative = "."
+			relative = ""
+		} else if !underRoot {
+			return
 		}
-		for dir := filepath.Join(mount, relative); ; dir = filepath.Dir(dir) {
-			entry := group
-			entry.dir = dir
-			if _, err := os.Stat(filepath.Join(dir, group.limit)); err == nil && !slices.Contains(groups, entry) {
-				groups = append(groups, entry)
+		for dir := path.Join(mount, relative); ; dir = path.Dir(dir) {
+			nativeDir, err := filepath.Localize(strings.TrimPrefix(dir, "/"))
+			if dir == "/" {
+				nativeDir, err = ".", nil
+			}
+			if err == nil {
+				entry := group
+				entry.dir = filepath.Join(root, nativeDir)
+				if _, err := os.Stat(filepath.Join(entry.dir, group.limit)); err == nil && !slices.Contains(groups, entry) {
+					groups = append(groups, entry)
+				}
 			}
 			if dir == mount {
 				break

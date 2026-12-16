@@ -103,6 +103,7 @@ func parseCgroupBytes(s string) (uint64, bool) {
 
 // CgroupLimit returns the tightest finite limit in the process's memory
 // hierarchy under root. An empty root selects the live filesystem.
+// A zero result means no finite limit was found.
 func CgroupLimit(root string) (uint64, string) {
 	return cgroupLimit(memoryGroups(root))
 }
@@ -148,6 +149,7 @@ func ResolveMemoryCapacity(root string, physical uint64) MemoryCapacity {
 	return MemoryCapacity{Physical: physical, Cgroup: cgroup, CgroupSource: source}
 }
 
+// Effective returns the tightest known bound, or zero when capacity is unknown.
 func (c MemoryCapacity) Effective() uint64 {
 	if c.Cgroup >= unlimitedSentinel {
 		return c.Physical

@@ -27,3 +27,21 @@ type UsenetThroughputEvent struct {
 	Delivered float64 // bytes per second
 	Needed    float64 // bytes per second
 }
+
+// UsenetPlaybackDemand is attached to playback reads. EncoderSpeed is the
+// encoder's input consumption in media seconds per wall-clock second.
+type UsenetPlaybackDemand struct {
+	EncoderSpeed func() float64
+	Report       func(UsenetThroughputEvent)
+}
+
+type usenetPlaybackDemandKey struct{}
+
+func WithUsenetPlaybackDemand(ctx context.Context, demand UsenetPlaybackDemand) context.Context {
+	return context.WithValue(ctx, usenetPlaybackDemandKey{}, demand)
+}
+
+func UsenetPlaybackDemandFrom(ctx context.Context) UsenetPlaybackDemand {
+	demand, _ := ctx.Value(usenetPlaybackDemandKey{}).(UsenetPlaybackDemand)
+	return demand
+}

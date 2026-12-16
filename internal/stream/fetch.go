@@ -111,21 +111,22 @@ type windowRead struct {
 
 // fetchOpts says where a fetched segment may be stored.
 type fetchOpts struct {
-	allowance      *repairAllowance // charged only for transfers this work starts
-	repairProgress func(*postedFile, int, core.RepairEvent) core.RepairWindow
-	burstUntil     time.Time
-	parallel       int                   // independent bulk-reader window concurrency
-	repairValid    func() bool           // readahead cursor still needs this work
-	onMissing      func() bool           // speculative caller found a gap, before repair
-	cacheID        string                // release ID for the disk cache; "" = don't use it
-	meter          *deliveryMeter        // the source this fetch delivers for; nil = none
-	afterJump      bool                  // let a forward jump bypass the stream wait on a raised flight
-	prefix         *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
-	progress       *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
-	prefixFailure  *prefixFailure        // the provisional read already tried the first slot
-	windowRead     windowRead            // foreground read eligible for the full-window hedge
-	windowHead     func() bool           // predicate owned by an actual flight
-	views          *viewSink             // readFile lends segment bytes here instead of copying (ReadViewsAtContext)
+	allowance        *repairAllowance // charged only for transfers this work starts
+	repairProgress   func(*postedFile, int, core.RepairEvent) core.RepairWindow
+	burstUntil       time.Time
+	parallel         int                   // independent bulk-reader window concurrency
+	repairValid      func() bool           // readahead cursor still needs this work
+	onMissing        func() bool           // speculative caller found a gap, before repair
+	cacheID          string                // release ID for the disk cache; "" = don't use it
+	meter            *deliveryMeter        // the source this fetch delivers for; nil = none
+	afterJump        bool                  // let a forward jump bypass the stream wait on a raised flight
+	prefix           *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
+	progress         *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
+	prefixFailure    *prefixFailure        // the provisional read already tried the first slot
+	throughputCursor *cursor               // playback read or its near read-ahead
+	windowRead       windowRead            // foreground read eligible for the full-window hedge
+	windowHead       func() bool           // predicate owned by an actual flight
+	views            *viewSink             // readFile lends segment bytes here instead of copying (ReadViewsAtContext)
 
 	// Keep the flags together so fetch options retain their ordinary size.
 	layoutProbe  bool // optional sibling discovery does not establish playback health
@@ -950,6 +951,12 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 			return nil, core.ArticlePart{}, err
 		}
 		defer func() { fo.allowance.settle(reserved, len(data)) }()
+	}
+	if fo.throughputCursor != nil && fo.meter != nil && fo.meter.owner != nil &&
+		prio != core.PriorityPrefetch && fo.allowance == nil && !core.IsBackgroundCheck(ctx) {
+		if route := fo.meter.owner.throughputRoute(fo.throughputCursor, prio); route.PreferBackup {
+			ctx = core.WithUsenetThroughputRoute(ctx, route)
+		}
 	}
 	started := fo.meter.begin()
 	ctx = core.WithProviderMissHint(ctx, &pf.misses)

@@ -509,23 +509,17 @@ func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) s
 	defer s.mu.Unlock()
 	rungs, _ := s.adaptiveRungsLocked()
 	if len(rungs) == 0 {
+		s.preferredOpeningRendition = ""
 		return ""
 	}
 	opening := AdaptiveOpeningRungs(rungs)[0]
 	// Keep the current rendition when it still fits. A previously selected
 	// WAN floor can yield to a better opening when the link has headroom.
-	if previous.ID != "" && (!IsVelaAdaptiveFloor(previous) || budgetKbps <= (opening.Bandwidth+999)/1000) {
-		for _, r := range rungs {
-			if r.ID == previous.ID && r.Width == previous.Width && r.Height == previous.Height &&
-				r.VideoCopy == previous.VideoCopy && r.Codec == previous.Codec && r.DynamicRange == previous.DynamicRange {
-				s.preferredOpeningRendition = r.ID
-				return r.ID
-			}
-		}
-	}
-	// The admitted base is already sized to what the server can encode.
-	// Higher alternatives may become viable after capacity frees up.
-	if autoQualityChanged(s.decision.Reason) {
+	if retained := retainedAdaptiveRung(rungs, previous, opening, budgetKbps); retained.ID != "" {
+		opening = retained
+	} else if autoQualityChanged(s.decision.Reason) {
+		// The admitted base is already sized to what the server can encode.
+		// Higher alternatives may become viable after capacity frees up.
 		for _, r := range rungs {
 			if r.ID == "base" && (budgetKbps == 0 || (r.Bandwidth+999)/1000 <= budgetKbps) {
 				opening = r
@@ -542,6 +536,28 @@ func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) s
 	}
 	s.preferredOpeningRendition = opening.ID
 	return opening.ID
+}
+
+func retainedAdaptiveRung(rungs []core.HLSRung, previous, opening core.HLSRung, budgetKbps int) core.HLSRung {
+	if previous.ID == "" || IsVelaAdaptiveFloor(previous) && budgetKbps >= (opening.Bandwidth+999)/1000 {
+		return core.HLSRung{}
+	}
+	var nearest core.HLSRung
+	for _, r := range rungs {
+		if r.Codec != previous.Codec || r.DynamicRange != previous.DynamicRange || r.VideoCopy != previous.VideoCopy {
+			continue
+		}
+		if r.ID == previous.ID && r.Width == previous.Width && r.Height == previous.Height {
+			return r
+		}
+		// A rebuilt base can move when encoder capacity changes. Keep
+		// the closest available size and avoid falling back to the WAN floor.
+		if !IsVelaAdaptiveFloor(r) && r.Width <= previous.Width && r.Height <= previous.Height &&
+			r.Width*r.Height > nearest.Width*nearest.Height {
+			nearest = r
+		}
+	}
+	return nearest
 }
 
 func (s *Session) PreferredOpeningRenditionID() string {

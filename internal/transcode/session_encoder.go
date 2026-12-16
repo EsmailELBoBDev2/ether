@@ -452,24 +452,9 @@ func (s *Session) traceOn() bool {
 // PrimeOpening starts the admitted segment if the player has yet to demand
 // any rendition. A real seek or encoder retirement keeps its normal priority.
 func (s *Session) PrimeOpening() {
-	s.primeOpening(nil)
-}
-
-// ScheduleOpeningPrime waits only for rendition selection. Encoder startup
-// continues in the background while the playback plan is built.
-func (s *Session) ScheduleOpeningPrime() {
-	selected := make(chan struct{})
-	go s.primeOpening(selected)
-	<-selected
-}
-
-func (s *Session) primeOpening(selected chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prime := s.selectOpeningPrimeLocked()
-	if selected != nil {
-		close(selected)
-	}
 	if !prime {
 		return
 	}

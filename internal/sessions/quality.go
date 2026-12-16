@@ -85,9 +85,10 @@ func (b *Broker) qualityPlan(ctx context.Context, s *brokerSession, viewer *core
 			actual := output.Decision()
 			if actual.ReasonCode == transcode.ReasonEncoderBusy && actual.MaxHeight > 0 {
 				dr := transcode.OutputDynamicRange(ps.Info, actual)
+				_, height := transcode.DecisionOutputSize(ps.Info.Video(), actual)
 				seen := map[int]bool{}
 				for _, v := range variants {
-					if v.Decision.MaxHeight > actual.MaxHeight && v.Rung.DynamicRange == dr && !seen[v.StepHeight] {
+					if v.Rung.Height > height && v.Rung.DynamicRange == dr && v.Rung.Codec == actual.VideoCodec && v.StepHeight > 0 && !seen[v.StepHeight] {
 						limits = append(limits, core.QualityLimitation{Height: v.StepHeight, Reason: transcode.ReasonEncoderBusy})
 						seen[v.StepHeight] = true
 					}

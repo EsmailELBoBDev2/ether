@@ -20,11 +20,12 @@ const liveCPUDeinterlace = "bwdif=mode=send_field:deint=interlaced"
 // across decoder splices on that grant, so recovery can't keep retrying the
 // graph that just failed. A different source gets its own state.
 type LiveDecodeState struct {
-	fallback    atomic.Pointer[string]
-	mu          sync.Mutex
-	failover    hardwareFailover
-	tryHardware liveDecodeSpeedKey
-	retested    bool
+	fallback      atomic.Pointer[string]
+	mu            sync.Mutex
+	failover      hardwareFailover
+	tryHardware   liveDecodeSpeedKey
+	retested      bool
+	softwareCodec string
 }
 
 // FallbackReason is empty until hardware ingest has to switch to the CPU.
@@ -197,21 +198,27 @@ func liveFieldFilter(feat features, candidates ...string) string {
 }
 
 func liveDecodeRouteFor(st *hardwareState, v *core.StreamInfo) string {
-	if !st.feat.decodeAllowed(st.hw, v, 0, true) {
-		return ""
+	route, _ := liveDecodeAdmission(st, v)
+	return route
+}
+
+func liveDecodeAdmission(st *hardwareState, v *core.StreamInfo) (route string, softwareFormat bool) {
+	allowed, softwareFormat := st.feat.decodeAdmission(st.hw, v, 0, true)
+	if !allowed {
+		return "", softwareFormat
 	}
 	if cache, ok := st.feat.decode.(*decodeProbeCache); ok && v != nil {
 		if route := cache.route(st.hw, v); route != "" {
-			return route
+			return route, false
 		}
 	}
 	switch st.hw.Name {
 	case AccelNVENC:
-		return "cuda"
+		return "cuda", false
 	case AccelAMF:
-		return "d3d11va"
+		return "d3d11va", false
 	default:
-		return st.hw.Name
+		return st.hw.Name, false
 	}
 }
 
@@ -246,7 +253,14 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 	reason := "This FFmpeg build does not support the graphics hardware for live video input"
 	busy := false
 	if state.FallbackReason() == "" {
-		for _, candidate := range st.devices() {
+		devices := st.devices()
+		formatExcluded := 0
+		for _, candidate := range devices {
+			route, softwareFormat := liveDecodeAdmission(candidate, r.InputVideo)
+			if softwareFormat {
+				formatExcluded++
+				continue
+			}
 			key := liveSpeedKey(candidate, r)
 			if trial.hardware != nil {
 				if key != trial {
@@ -259,7 +273,6 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 			if state.failover.failed[routeFor(candidate.hw)] {
 				continue
 			}
-			route := liveDecodeRouteFor(candidate, r.InputVideo)
 			if route == "" {
 				reason = "The graphics hardware is not ready to decode this video format"
 				continue
@@ -293,10 +306,19 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 		if state.failover.reason != "" {
 			reason = state.failover.reason
 		}
-		if !busy && cached.hardware == nil {
-			m.liveDecodeFallback(r, reason)
+		if formatExcluded == len(devices) && formatExcluded > 0 {
+			codec := r.InputVideo.Codec
+			if state.softwareCodec != codec && m.log != nil {
+				m.log.Info(fmt.Sprintf("Live TV decoding on the CPU: %s is not supported by this GPU", codec),
+					"session", r.SessionID, "hardware", st.hw.Name, "codec", codec)
+			}
+			state.softwareCodec = codec
+		} else {
+			if !busy && cached.hardware == nil {
+				m.liveDecodeFallback(r, reason)
+			}
+			state.failover.emit(m, r.SessionID, st.hw, cpu, "software_decode")
 		}
-		state.failover.emit(m, r.SessionID, st.hw, cpu, "software_decode")
 	}
 	dec, err := m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
 	if err == nil {

@@ -2008,7 +2008,6 @@ func masterRungs(hs core.HLSSession, vela, adaptiveHLS bool, query url.Values) (
 		case start == "opening" && adaptiveHLS && len(rungs) > 1:
 			// First-eligible players should request the actual prime. A cap
 			// can remove it, so keep the opening policy for the remaining set.
-			opening := -1
 			var id string
 			if preferred, ok := hs.(interface{ PreferredOpeningRenditionID() string }); ok {
 				id = preferred.PreferredOpeningRenditionID()
@@ -2018,7 +2017,7 @@ func masterRungs(hs core.HLSSession, vela, adaptiveHLS bool, query url.Values) (
 					id = primed.PrimedOpeningRenditionID()
 				}
 			}
-			opening = slices.IndexFunc(rungs, func(rung core.HLSRung) bool { return rung.ID == id })
+			opening := slices.IndexFunc(rungs, func(rung core.HLSRung) bool { return rung.ID == id })
 			if opening < 0 {
 				rungs = transcode.AdaptiveOpeningRungs(rungs)
 			} else if opening > 0 {

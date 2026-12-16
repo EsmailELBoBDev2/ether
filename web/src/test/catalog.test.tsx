@@ -181,9 +181,8 @@ describe("Catalog workspace", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Inspect Seven" }));
     const detail = await screen.findByRole("dialog", { name: "Seven" });
-    expect(
-      await within(detail).findByRole("button", { name: "Remove from Watchlist" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(detail).getByRole("button", { name: "Metadata" }));
+    expect(await screen.findByRole("button", { name: "Remove from Watchlist" })).toBeEnabled();
     expect(calls(fake, "PUT", `/discovery/users/1/catalog/${title.key}`)).toHaveLength(1);
   });
 

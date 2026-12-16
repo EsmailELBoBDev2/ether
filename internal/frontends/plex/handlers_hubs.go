@@ -353,11 +353,6 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	}
 	related := hc.related != 0
 	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
-	// A canonical collection cut can load its entire membership. The Home
-	// refresher builds it and retains its exact continuation for a refetch.
-	if pinned && h.Key != 0 && !h.Key.IsEphemeral() && s.collections() != nil && deferHomeRow(ctx) {
-		return hubRender{paint: func(context.Context) model.Hub { return model.Hub{} }}
-	}
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
@@ -1355,9 +1350,6 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 	row := frontend.Row{ID: "home.playlists", Title: "Recent Playlists", Purpose: frontend.RowPurpose("playlist"), Style: "shelf", Promoted: true, More: more}
 	var memberKeys []frontend.RatingKey
 	for _, pl := range pls {
-		if pl.SmartURI != "" && deferHomeRow(ctx) {
-			return model.Hub{}, frontend.Row{}, false
-		}
 		memberKeys = append(memberKeys, pl.Items...)
 	}
 	known := s.playlistRuntimeRows(ctx, memberKeys)

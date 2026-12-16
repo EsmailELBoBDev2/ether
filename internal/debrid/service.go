@@ -3244,15 +3244,13 @@ func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID str
 	s.rememberBlocked(e, hash)
 	if remove && torrentID != "" {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		veto, err := removeProviderItem(rctx, e.config().Kind, nil, reasonBlockedLink, torrentID, true, mayRemove, e.p.Remove)
-		removed := veto == "" && err == nil
+		snap, err := removeProviderItem(rctx, nil, reasonBlockedLink, torrentID, true, mayRemove, e.p.Remove)
+		removed := snap.key.Veto == "" && err == nil
 		if removed {
 			s.forgetTorrent(rctx, e.config().ID, hash)
 		}
 		cancel()
-		if removed {
-			s.claimRemoval(e, torrentID, reasonBlockedLink)
-		}
+		s.claimRemoval(e, torrentID, snap, removed)
 	}
 	s.log.Info("debrid provider blocks file", "provider", displayName(e.config()), "hash", hash)
 }

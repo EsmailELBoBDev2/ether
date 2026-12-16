@@ -112,7 +112,7 @@ func TestRemovalDecisions(t *testing.T) {
 		{config.DebridRealDebrid, reasonUncachedTrial, originCreated, proofStrong, true, true, ""},
 		{config.DebridAllDebrid, reasonUncachedTrial, originCreated, proofPartial, true, true, ""},
 		{config.DebridTorBox, reasonUncachedTrial, originCreated, proofPartial, true, true, ""},
-		{config.DebridTorrin, reasonUncachedTrial, originCreated, proofStrong, true, true, ""},
+		{config.DebridTorrin, reasonUncachedTrial, "", "", true, false, ""},
 		{config.DebridDebridLink, reasonUncachedTrial, originUnknown, proofNone, true, false, ""},
 		{config.DebridOffcloud, reasonUncachedTrial, originUnknown, proofNone, true, false, ""},
 		{"plugin:example", reasonUncachedTrial, originUnknown, proofNone, true, false, ""},
@@ -126,20 +126,20 @@ func TestRemovalDecisions(t *testing.T) {
 	} {
 		t.Run(tc.kind+"/"+string(tc.reason)+tc.veto, func(t *testing.T) {
 			scope := claimTestScope(db, tc.kind, true)
-			a := scope.begin()
-			a.send(ctx)
-			ans := claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: tc.origin, proof: tc.proof}
-			if tc.kind == config.DebridTorrin {
-				ans.itemKind = itemJob
+			var a *claimAttempt
+			if tc.origin != "" {
+				a = scope.begin()
+				a.send(ctx)
+				ans := claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: tc.origin, proof: tc.proof}
+				if strings.HasPrefix(tc.kind, "plugin:") {
+					ans.itemKind = itemPlugin
+				}
+				if tc.reason == reasonQueuedTrial {
+					ans.itemID, ans.altID, ans.itemKind = "", "T1", itemQueued
+				}
+				a.ack(ans)
+				flushClaims(t, scope.w)
 			}
-			if strings.HasPrefix(tc.kind, "plugin:") {
-				ans.itemKind = itemPlugin
-			}
-			if tc.reason == reasonQueuedTrial {
-				ans.itemID, ans.altID, ans.itemKind = "", "T1", itemQueued
-			}
-			a.ack(ans)
-			flushClaims(t, scope.w)
 			match := func(k ClaimShadowKey) bool {
 				return k.Kind == shadowKind(tc.kind) && k.Reason == string(tc.reason) && k.Veto == tc.veto && k.Would() == tc.shadow && (k.Today == todayRemoved) == tc.today
 			}
@@ -264,9 +264,9 @@ func TestRemovalProofAtDecision(t *testing.T) {
 	check := func(id string, age time.Duration, want bool) {
 		t.Helper()
 		scope.now = func() time.Time { return claimTestNow.Add(age) }
-		snap := snapshotRemoval(t.Context(), a, id)
-		got, why := gateWouldRemove(reasonUncachedTrial, snap.facts)
-		if !snap.facts.committed || got != want {
+		snap := snapshotRemoval(t.Context(), a, reasonUncachedTrial, id)
+		got, why := snap.key.Policy, snap.key.Why
+		if !snap.key.Committed || got != want {
 			t.Errorf("id %s age %v: %v (%s), want %v", id, age, got, why, want)
 		}
 	}
@@ -277,4 +277,36 @@ func TestRemovalProofAtDecision(t *testing.T) {
 	check("T1", -time.Second, false)
 	check("T1", 30*time.Second, true)
 	check("T1", 30*time.Second+time.Nanosecond, false)
+}
+
+func TestRemovalReporting(t *testing.T) {
+	ctx := t.Context()
+	remove := func(context.Context, string) error { return nil }
+	r := AcquireRequest{RemoveUncached: true}
+	unknown := func(k ClaimShadowKey) bool { return k.Kind == "unknown" }
+	before := shadowCountWhere(unknown)
+	if !r.cleanupAdded(ctx, reasonUncachedTrial, true, "T1", remove) || shadowCountWhere(unknown) != before {
+		t.Error("unscoped cleanup should delete without reporting")
+	}
+
+	scope := claimTestScope(store.OpenTest(t), config.DebridRealDebrid, true)
+	r.claims = scope
+	a := scope.begin()
+	a.send(ctx)
+	a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+	flushClaims(t, scope.w)
+	match := func(k ClaimShadowKey) bool {
+		return k.Kind == scope.kind && k.Reason == string(reasonUncachedTrial) && k.Today == todayRemoved
+	}
+	before = shadowCountWhere(match)
+	scope.w.onEnqueue = func() {
+		if shadowCountWhere(match) != before {
+			t.Error("reported before queuing the removal")
+		}
+	}
+	if !r.cleanupAdded(ctx, reasonUncachedTrial, true, "T1", remove) || shadowCountWhere(match) != before+1 {
+		t.Error("missing removal report")
+	}
+	scope.w.onEnqueue = nil
+	flushClaims(t, scope.w)
 }

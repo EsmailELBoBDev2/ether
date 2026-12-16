@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -574,37 +573,31 @@ func todayWord(veto string, removed bool) string {
 // establishes eligibility (added here, unprotected loser, blocked link).
 // Snapshot the claim before the existing checks, never waiting for a write.
 // The shadow reports differences but has no say in the request.
-func removeProviderItem(ctx context.Context, kind string, att *claimAttempt, reason claimReason, id string, enabled bool, mayRemove func(context.Context, string) bool, remove func(context.Context, string) error) (string, error) {
-	snap := snapshotRemoval(ctx, att, id)
-	var veto string
-	var err error
+func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReason, id string, enabled bool, mayRemove func(context.Context, string) bool, remove func(context.Context, string) error) (removalSnapshot, error) {
+	snap := snapshotRemoval(ctx, att, reason, id)
 	switch {
 	case !enabled:
-		veto = vetoConfig
+		snap.key.Veto = vetoConfig
 	case mayRemove != nil && !mayRemove(ctx, id):
-		veto = vetoInUse
+		snap.key.Veto = vetoInUse
 	default:
-		err = remove(ctx, id)
+		return snap, remove(ctx, id)
 	}
-	// Only a Play finisher treats an already gone item as removed.
-	removed := veto == "" && (err == nil || reason == reasonReadyLoser && errors.Is(err, ErrGone))
-	snap.report(kind, reason, veto, todayWord(veto, removed))
-	return veto, err
+	return snap, nil
 }
 
 func (r AcquireRequest) removeTrial(ctx context.Context, att *claimAttempt, reason claimReason, id string, inUse func(context.Context, string) bool, remove func(context.Context, string) error) bool {
 	att.noteTrial(reason)
-	kind := "unknown"
-	if r.claims != nil {
-		kind = r.claims.kind
-	}
-	veto, err := removeProviderItem(ctx, kind, att, reason, id, r.RemoveUncached, inUse, remove)
-	removed := veto == "" && err == nil
+	snap, err := removeProviderItem(ctx, att, reason, id, r.RemoveUncached, inUse, remove)
+	removed := snap.key.Veto == "" && err == nil
 	if removed {
 		if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent {
 			o.noItem = true
 		}
 		att.removed(reason)
+	}
+	if r.claims != nil {
+		snap.report(r.claims.kind, removed)
 	}
 	return removed
 }
@@ -691,19 +684,18 @@ func (e *entry) accountFP() string {
 // claimRemoval records a removal site outside a provider's Acquire, where
 // no claim is in hand: a removal today's code made is recorded on the
 // item's claims.
-func (s *Service) claimRemoval(e *entry, itemID string, reason claimReason) {
-	if s.claims == nil {
+func (s *Service) claimRemoval(e *entry, itemID string, snap removalSnapshot, removed bool) {
+	snap.report(e.config().Kind, removed)
+	if !removed || s.claims == nil {
 		return
 	}
 	// Only sound rows: a row that missed a statement is unclear.
 	kind := itemTorrent
 	if strings.HasPrefix(e.config().Kind, "plugin:") {
 		kind = itemPlugin
-	} else if e.config().Kind == config.DebridTorrin {
-		kind = itemJob
 	}
 	s.claims.write("removed-item", `UPDATE debrid_claims SET remove_state=?, removed_at=?, removed_by=?, remove_confirmed=1, revision=revision+1 WHERE account_fp=? AND item_id=? AND item_kind=? AND removed_at=0 AND state=?`,
-		"removed", s.now().UnixMilli(), string(reason), e.accountFP(), itemID, kind, claimAcked)
+		"removed", s.now().UnixMilli(), snap.key.Reason, e.accountFP(), itemID, kind, claimAcked)
 }
 
 // AddClaim is the claim of one add a plugin provider asks its service for.

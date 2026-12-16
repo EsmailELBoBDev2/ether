@@ -25,7 +25,6 @@ type claimFacts struct {
 	shared       bool
 	proofPending bool
 	claimed      bool // an add answer named the item (state acked)
-	committed    bool // that row has committed
 	queued       bool // the answer named a queued entry (TorBox)
 	origin       string
 	proof        string
@@ -92,17 +91,20 @@ func (a *claimAttempt) facts(id string) claimFacts {
 // lost row never committed, so the gate would keep its item.
 type removalSnapshot struct {
 	att   *claimAttempt
-	facts claimFacts
 	known bool // the ack's fate was known at the decision
+	key   ClaimShadowKey
 }
 
-func snapshotRemoval(ctx context.Context, att *claimAttempt, id string) removalSnapshot {
-	snap := removalSnapshot{att: att, facts: att.facts(id)}
-	snap.known, snap.facts.committed = att.ackState()
-	if snap.facts.origin == originCreated && snap.facts.committed {
-		snap.facts.shared = att.scope.sharingPossible(ctx, id)
+func snapshotRemoval(ctx context.Context, att *claimAttempt, reason claimReason, id string) removalSnapshot {
+	facts := att.facts(id)
+	known, committed := att.ackState()
+	if facts.origin == originCreated && committed {
+		facts.shared = att.scope.sharingPossible(ctx, id)
 	}
-	return snap
+	policy, why := gateWouldRemove(reason, facts)
+	return removalSnapshot{att: att, known: known, key: ClaimShadowKey{
+		Reason: string(reason), Policy: policy, Why: why, Committed: committed,
+	}}
 }
 
 // The existing MayRemove checks cover cluster leases and Play protection.
@@ -134,25 +136,20 @@ func (s *claimScope) sharingPossible(ctx context.Context, id string) bool {
 // the decision counts as not committed; the removal stays pending until
 // the ack's fate is known and is then counted, with late set when the ack
 // committed after the decision.
-func (snap removalSnapshot) report(kind string, reason claimReason, veto, today string) {
+func (snap removalSnapshot) report(kind string, removed bool) {
+	key := snap.key
+	key.Kind = shadowKind(kind)
+	key.Today = todayWord(key.Veto, removed)
 	if snap.known {
-		shadowRemoval(kind, reason, snap.facts, false, veto, today)
+		removalShadow.note(key)
 		return
 	}
 	removalShadow.pending.Add(1)
 	snap.att.whenAckKnown(func(committed bool) {
 		removalShadow.pending.Add(-1)
-		shadowRemoval(kind, reason, snap.facts, committed, veto, today)
+		key.Late = committed
+		removalShadow.note(key)
 	})
-}
-
-// shadowRemoval counts one removal: the gate's policy, whether the claim
-// committed, today's veto and what today's code did. It never blocks on
-// anything but a short in-memory lock.
-func shadowRemoval(kind string, reason claimReason, f claimFacts, late bool, veto, today string) {
-	policy, why := gateWouldRemove(reason, f)
-	removalShadow.note(ClaimShadowKey{Kind: shadowKind(kind), Reason: string(reason), Policy: policy, Why: why,
-		Committed: f.committed, Late: late, Veto: veto, Today: today})
 }
 
 func shadowKind(kind string) string {

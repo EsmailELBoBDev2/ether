@@ -149,7 +149,6 @@ const (
 // Item kinds.
 const (
 	itemTorrent  = "torrent"
-	itemJob      = "job"      // Torrin jobs are not failed Play torrent candidates.
 	itemQueued   = "queued"   // TorBox: a queued entry, not yet a torrent
 	itemTransfer = "transfer" // Premiumize: a cloud transfer
 	itemStream   = "stream"   // Debridge: a provisioned stream

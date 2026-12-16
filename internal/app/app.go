@@ -711,6 +711,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.closers = append(a.closers, func() { a.db.Close() })
 	if dialect == store.Postgres {
 		if err := a.startDatabaseMonitor(ctx, dbCfg.URL); err != nil {
+			a.Close()
 			return nil, err
 		}
 	}
@@ -1265,9 +1266,6 @@ func (a *App) Run(ctx context.Context) error {
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,
 		"version", a.opts.Version, "spike", a.spikeLibrary != nil)
-	if a.dbAvail != nil && !a.clustered() {
-		background.start(func() { a.monitorStandalonePostgres(ctx) })
-	}
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.warmPlaybackPolicy(ctx) })

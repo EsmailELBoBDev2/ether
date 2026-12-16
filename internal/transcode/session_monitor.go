@@ -601,6 +601,13 @@ func (s *Session) noteSegSizeLocked(n int, path string) {
 func (s *Session) progressedLocked(r *run) {
 	s.advanceHandoffLocked(r)
 	if s.cur != r {
+		if warm := s.adjacentWarm; warm != nil && warm.run == r && r.produced > 0 && !r.started.IsZero() {
+			// Sample on publication so time spent parked at the warm limit
+			// does not dilute the rate while the encoder is idle.
+			if elapsed := time.Since(r.started).Seconds(); elapsed > 0 {
+				warm.segmentsPerSecond = float64(r.produced) / elapsed
+			}
+		}
 		s.broadcastLocked()
 		return
 	}

@@ -39,6 +39,7 @@ type adjacentRungWarm struct {
 	cancel               context.CancelFunc
 	run                  *run
 	drained              <-chan struct{}
+	segmentsPerSecond    float64
 }
 
 // ObservePlaybackPosition supplies the actual player clock. Segment GETs alone
@@ -417,7 +418,16 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 			next = warm.run.next()
 		}
 		ahead := !init && segment >= next
-		if init || ahead && (warm.origin != mediaRungWarm || segment-next <= s.restartLimit()) {
+		if ahead {
+			// Only wait for output the warm can reach within the restart budget.
+			limit := float64(s.restartLimit()) + warm.segmentsPerSecond*max(0, s.m.opts.restartAhead.Seconds())
+			if float64(segment-next) > limit {
+				s.cancelAdjacentWarmLocked()
+				*attempted = true
+				return false, 0
+			}
+		}
+		if init || ahead {
 			if !init {
 				warm.serving = true
 			}

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
@@ -76,13 +77,18 @@ func (i *instance) cachedLibraryCount(ctx context.Context, viewer *frontend.View
 		return 0, false
 	}
 	key, gen, cacheable := i.viewFactKey(viewer, viewID)
+	cachedOnly := core.SmallHostHomeRead(ctx)
 	if cacheable {
 		if fact, hit := i.views.get(key); hit && fact.gen == gen &&
-			responseexpiry.Valid(fact.until, i.host.BrowseClock()) && fact.checks.Valid(ctx) {
+			responseexpiry.Valid(fact.until, i.host.BrowseClock()) &&
+			(!cachedOnly || len(fact.checks) == 0) && fact.checks.Valid(ctx) {
 			responseexpiry.Note(ctx, fact.until)
 			responseexpiry.From(ctx).Depend(fact.checks)
 			return fact.count, true
 		}
+	}
+	if cachedOnly {
+		return 0, false
 	}
 	// A cold count uses the same published catalogue snapshot as list pages.
 	// Resolving a folder must not refresh its catalogue source inline.

@@ -15,6 +15,7 @@ type browseBoundaryKey struct {
 	second                           int64
 	catalogue, gate, plugin          uint64
 	includePlugins, disableMovieGate bool
+	smallHostHome                    bool
 	movieMode, showMode              string
 	homeOffset, evidenceDays         int
 }
@@ -30,19 +31,17 @@ type browseBoundaryMemo struct {
 // Each timestamp range returns only its first candidate. This is independent
 // of viewer policy: a boundary may be irrelevant to a particular viewer.
 func (c *Catalog) NextLineupBoundary(ctx context.Context, now time.Time, availability config.Availability) (time.Time, error) {
-	return c.nextBrowseBoundary(ctx, now, c.lineupBoundaries(now, availability))
+	return c.nextBrowseBoundary(ctx, now, c.lineupBoundaries(ctx, now, availability))
 }
 
-func (c *Catalog) lineupBoundaries(now time.Time, availability config.Availability) titleUnionBoundaries {
-	var b titleUnionBoundaries
-	const release = `SELECT MIN(released_ts) FROM catalog_titles
-		WHERE type=? AND adult=0 AND release_known=1 AND released_ts>?`
+func (c *Catalog) lineupBoundaries(ctx context.Context, now time.Time, availability config.Availability) titleUnionBoundaries {
+	b := c.homeBoundarySeeks(ctx)
 	seek := func(query string, offset time.Duration, args ...any) {
 		bind := append(append([]any(nil), args...), now.Add(-offset).Unix(), int64(offset/time.Second))
 		b.add("SELECT ("+query+") + ? AS boundary", bind...)
 	}
 	for _, kind := range []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode} {
-		seek(release, 0, kind)
+		b.releases(string(kind), now.Unix(), 0)
 	}
 
 	const home = `SELECT MIN(earliest_ts) FROM catalog_home_release
@@ -59,7 +58,13 @@ func (c *Catalog) lineupBoundaries(now time.Time, availability config.Availabili
 			WHERE t.type='movie' AND t.adult=0 AND t.release_known=1 AND t.released_ts>?
 			AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 LIMIT 1 OFFSET 0)
 			ORDER BY t.released_ts LIMIT 1`
-		seek(fallback, homeReleaseAge+time.Second)
+		if b.releaseIndex != "" {
+			// Any release in the range is a conservative expiry. Avoid
+			// walking all candidates with a home-release record.
+			b.releases(string(core.TypeMovie), now.Unix(), int64(homeReleaseAge/time.Second)+1)
+		} else {
+			seek(fallback, homeReleaseAge+time.Second)
+		}
 	}
 	if c.config().ReleaseMode == config.ModeDigital && c.config().HomeReleaseOffsetDays != availability.HomeReleaseOffsetDays {
 		seek(home, time.Duration(c.config().HomeReleaseOffsetDays)*24*time.Hour)
@@ -71,11 +76,11 @@ func (c *Catalog) lineupBoundaries(now time.Time, availability config.Availabili
 		seek(home, 0)
 	}
 	if mode == config.ModePlayable && !availability.DisableMovieEvidenceGate {
-		seek(release, movieWindow, core.TypeMovie)
+		b.releases(string(core.TypeMovie), now.Unix(), int64(movieWindow/time.Second))
 	}
 	if availability.ModeFor("show") == config.ModePlayable {
 		for _, kind := range []core.MediaType{core.TypeShow, core.TypeEpisode} {
-			seek(release, 24*time.Hour, kind)
+			b.releases(string(kind), now.Unix(), 86400)
 		}
 	}
 	return b
@@ -86,7 +91,7 @@ func (c *Catalog) lineupBoundaries(now time.Time, availability config.Availabili
 func (c *Catalog) NextBrowseBoundary(ctx context.Context, now time.Time, availability config.Availability, pluginItems bool, pluginRevision ...uint64) (time.Time, error) {
 	key := browseBoundaryKey{
 		second: now.Unix(), catalogue: c.writeGen.Load(), gate: c.consoleGateGen.Load(),
-		includePlugins: pluginItems, disableMovieGate: availability.DisableMovieEvidenceGate,
+		smallHostHome: core.SmallHostHomeRead(ctx), includePlugins: pluginItems, disableMovieGate: availability.DisableMovieEvidenceGate,
 		movieMode: availability.ModeFor("movie"), showMode: availability.ModeFor("show"),
 		homeOffset: availability.HomeReleaseOffsetDays, evidenceDays: availability.EffectiveMovieEvidenceDays(),
 	}
@@ -116,7 +121,7 @@ func (c *Catalog) NextBrowseBoundary(ctx context.Context, now time.Time, availab
 }
 
 func (c *Catalog) readNextBrowseBoundary(ctx context.Context, now time.Time, availability config.Availability, pluginItems bool) (time.Time, error) {
-	b := c.lineupBoundaries(now, availability)
+	b := c.lineupBoundaries(ctx, now, availability)
 	ts := now.Unix()
 	if provider := c.consoleGateFilter.Load(); provider != nil {
 		c.addAvailabilityBoundaries(&b, (*provider)(), true, true, ts)

@@ -416,6 +416,14 @@ func urlOrigin(u *url.URL) requestOrigin {
 	return requestOrigin{u.Scheme, strings.ToLower(u.Hostname()), urlDefaultPort(u)}
 }
 
+type privateHTTPDirectKey struct{}
+
+// WithPrivateHTTPDirect keeps an already trusted private HTTP share off proxies.
+// It does not grant network access or bypass destination validation.
+func WithPrivateHTTPDirect(ctx context.Context) context.Context {
+	return context.WithValue(ctx, privateHTTPDirectKey{}, true)
+}
+
 // WithTrustedOrigin marks rawURL's origin (scheme, host and port, including
 // the default port when omitted) as owner-configured and allowed to resolve
 // to private addresses. Other destinations must still be public.
@@ -989,8 +997,10 @@ func (p policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		proxyURL, category, proxyErr = egress.SelectGuardedProxy(req, p.selector)
 	}
 	// An explicit LAN grant preserves the direct route for local names.
+	directShare, _ := ctx.Value(privateHTTPDirectKey{}).(bool)
+	directShare = directShare && req.URL.Scheme == "http" && privateIPLiteral(req.URL.Hostname())
 	if category != egress.CapDirect && reqTrusted && !hasMediaURLPolicy(ctx) &&
-		(localProxyName(strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")) || privateIPLiteral(req.URL.Hostname())) {
+		(localProxyName(strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")) || directShare) {
 		proxyURL, category, proxyErr = nil, egress.CapDirect, nil
 	}
 	if category != egress.CapDirect && proxyErr != nil {

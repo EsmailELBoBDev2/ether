@@ -17,7 +17,11 @@ type ListedMediaFile struct {
 }
 
 func (h *host) identifyListing(ctx context.Context, arrFolder string, files []ListedMediaFile, selected []string) (any, error) {
-	if !(wasm.IsBackgroundCall(ctx) || strings.HasPrefix(callPathFromContext(ctx), "/ether/job/")) || len(files) > 2000 || len(selected) > 60 || len(arrFolder) > 4096 {
+	path := callPathFromContext(ctx)
+	if wasm.ViewerRequestPath(path) || wasm.FrontendAdapterPath(path) {
+		return nil, ErrPermissionDenied
+	}
+	if !(wasm.IsBackgroundCall(ctx) || strings.HasPrefix(path, "/ether/job/")) || len(files) > 2000 || len(selected) > 60 || len(arrFolder) > 4096 {
 		return nil, ErrPermissionDenied
 	}
 	if _, err := h.catalogCheck(ctx); err != nil {

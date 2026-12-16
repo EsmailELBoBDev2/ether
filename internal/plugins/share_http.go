@@ -221,7 +221,11 @@ func (t shareHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err != nil {
 		return nil, err
 	}
-	wire := req.Clone(req.Context())
+	ctx := req.Context()
+	if t.currentLimit != nil && req.URL.Scheme == "http" {
+		ctx = safefetch.WithPrivateHTTPDirect(ctx)
+	}
+	wire := req.Clone(ctx)
 	// A share may count idle HTTP/1 connections against its allowance.
 	wire.Close = true
 	if t.currentLimit != nil {

@@ -2292,7 +2292,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 			if format == frontend.StreamHLS && name == "main.m3u8" {
 				resource = "base/index.m3u8"
 			}
-			if path := i.resumeIntroStart(r, entry, resource); path != "" {
+			if path := i.resumeIntroStart(r, entry, resource, sessionID == ""); path != "" {
 				if format == frontend.StreamHLS && i.serveAliasVideoHLS(w, r, videoHLSItem(key, ""), path, true) {
 					return
 				}

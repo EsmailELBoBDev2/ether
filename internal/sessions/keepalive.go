@@ -70,7 +70,7 @@ func (b *Broker) KeepPrerollAlive(a frontend.SessionAccess, item frontend.Rating
 		playID, _ = b.prerollBinding(a, item, id)
 	} else {
 		ps, ok := b.deps.Playback.Session(playID)
-		if !ok || ps == nil || ps.UserID != a.Viewer.ID || ps.Key != item || ps.ClientID != a.Device.ID || ps.Client.Protocol != string(a.Protocol) {
+		if !ok || ps == nil || ps.UserID != a.Viewer.ID || ps.Key != item || ps.ClientID != a.Device.ID || ps.Client.Protocol != a.Protocol {
 			return
 		}
 	}

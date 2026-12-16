@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ type introStart struct {
 	stream     frontend.StreamRequest
 	originalID string
 	grant      string
+	resource   string
 	sessionID  string
 	path       string
 	expires    time.Time
@@ -46,13 +48,13 @@ func (i *instance) rememberIntroStart(plan frontend.PlanRequest, stream frontend
 	}
 	scope, ok := strings.CutPrefix(path, "/sessions/media/")
 	session, rest, _ := strings.Cut(scope, "/")
-	grant, _, _ := strings.Cut(rest, "/")
+	grant, resource, _ := strings.Cut(rest, "/")
 	if !ok || session != id || grant == "" {
 		return
 	}
 	viewer := *plan.Viewer
 	plan.Viewer = &viewer
-	entry := &introStart{plan: plan, stream: stream, originalID: id, grant: grant, sessionID: id, path: path, expires: time.Now().Add(introStartTTL)}
+	entry := &introStart{plan: plan, stream: stream, originalID: id, grant: grant, resource: resource, sessionID: id, path: path, expires: time.Now().Add(introStartTTL)}
 	x := &i.introStarts
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -139,22 +141,34 @@ func (i *instance) introFeatureTimeline(r *http.Request, viewer *frontend.Viewer
 
 func (i *instance) introMediaPath(r *http.Request, item, id, grant, resource string) string {
 	entry := i.introStarts.lookup(id, introPlayer{})
-	if entry == nil || entry.originalID != id || entry.grant != grant || (item != "" && !sameItemID(item, entry.plan.Item)) {
+	if entry == nil || entry.originalID != id || subtle.ConstantTimeCompare([]byte(entry.grant), []byte(grant)) != 1 || (item != "" && !sameItemID(item, entry.plan.Item)) {
 		return ""
 	}
 	// Only the initial stream and playlist URLs may trigger a new start.
 	// Segments from an old encoder must keep their original generation.
-	switch resource {
-	case "file", "master.m3u8", "index.m3u8", "base/index.m3u8":
+	switch {
+	case resource == "master.m3u8" || resource == "index.m3u8" || resource == "base/index.m3u8":
+		if entry.stream.Format != frontend.StreamHLS {
+			return ""
+		}
+	case strings.HasPrefix(resource, "subtitles/"):
+		entry.mu.Lock()
+		defer entry.mu.Unlock()
+		if entry.sessionID != entry.originalID && !entry.stopped && time.Now().Before(entry.expires) {
+			if base, _, ok := strings.Cut(strings.TrimPrefix(entry.path, "/sessions/media/"+entry.sessionID+"/"), "/"); ok {
+				return "/sessions/media/" + entry.sessionID + "/" + base + "/" + resource
+			}
+		}
+		return ""
 	default:
-		if !strings.HasPrefix(resource, "stream.") && resource != "stream" {
+		if resource != entry.resource {
 			return ""
 		}
 	}
-	return i.resumeIntroStart(r, entry, resource)
+	return i.resumeIntroStart(r, entry, resource, false)
 }
 
-func (i *instance) resumeIntroStart(r *http.Request, entry *introStart, resource string) string {
+func (i *instance) resumeIntroStart(r *http.Request, entry *introStart, resource string, allowCurrent bool) string {
 	control, ok := i.host.Sessions.(frontend.PrerollSessionControl)
 	if !ok {
 		return ""
@@ -166,8 +180,8 @@ func (i *instance) resumeIntroStart(r *http.Request, entry *introStart, resource
 	}
 	request := entry.plan
 	access := frontend.SessionAccess{Viewer: request.Viewer, Device: request.Device, Protocol: i.protocol}
-	if !control.PrerollSessionReady(access, request.Item, entry.sessionID) {
-		if entry.playing || r.Method != http.MethodGet {
+	if !entry.playing && !control.PrerollSessionReady(access, request.Item, entry.sessionID) {
+		if r.Method != http.MethodGet {
 			return ""
 		}
 		// A new admission repeats the viewer, item and version checks. Session
@@ -192,7 +206,7 @@ func (i *instance) resumeIntroStart(r *http.Request, entry *introStart, resource
 		}
 		entry.sessionID, entry.path = session.ID, path
 	}
-	if entry.sessionID == entry.originalID {
+	if !allowCurrent && entry.sessionID == entry.originalID {
 		return ""
 	}
 	if resource == "index.m3u8" || resource == "base/index.m3u8" {

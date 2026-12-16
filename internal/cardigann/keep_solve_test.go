@@ -13,6 +13,13 @@ import (
 )
 
 func TestKeepSolvePreservesSession(t *testing.T) {
+	for _, who := range []string{"Play", "Keep"} {
+		for _, restored := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/restored=%t", who, restored), func(t *testing.T) { renewClearance(t, who, restored) })
+		}
+	}
+}
+func renewClearance(t *testing.T, who string, restored bool) {
 	var mu sync.Mutex
 	var seenSessions []string
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,11 +63,19 @@ func TestKeepSolvePreservesSession(t *testing.T) {
 	r := testRunner(t, loadDef(t, "cf.yml"), site.URL, runnerSetup{flare: flare.URL})
 	r.http.importCookies(r.site, []savedCookie{{Name: "session", Value: "signed-in"}})
 	r.setLoggedIn(true)
+	if restored {
+		r.http.importCookies(r.site, []savedCookie{{Name: "cf_clearance", Value: "stale"}})
+	} else {
+		r.http.jar.SetCookies(r.site, []*http.Cookie{{Name: "cf_clearance", Value: "stale", Path: "/", MaxAge: 3600}})
+	}
 
 	keep := core.WithIndexerPurpose(core.WithKeptBackground(t.Context()), core.IndexerPurposeKeep)
+	if who == "Play" {
+		keep = core.WithExplicitPlay(t.Context())
+	}
 	rows, err := r.Search(keep, core.SearchRequest{Type: core.TypeMovie, Title: "Film"}, nil, nil, nil)
 	if err != nil || len(rows) != 1 {
-		t.Fatalf("Keep rows %d, err %v", len(rows), err)
+		t.Fatalf("%s rows %d, err %v", who, len(rows), err)
 	}
 	rows, err = r.Search(core.WithExplicitPlay(t.Context()), core.SearchRequest{Type: core.TypeMovie, Title: "Film 2"}, nil, nil, nil)
 	mu.Lock()
@@ -74,14 +89,23 @@ func TestSolverCookieMerge(t *testing.T) {
 	for _, who := range []string{"Play", "Keep"} {
 		for _, logged := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/logged=%t", who, logged), func(t *testing.T) {
-				r := testRunner(t, loadDef(t, "cf.yml"), "https://site.invalid/", runnerSetup{})
+				r := testRunner(t, loadDef(t, "cf.yml"), "https://sub.site.invalid/", runnerSetup{})
 				r.http.importCookies(r.site, []savedCookie{{Name: "session", Value: "existing"}, {Name: "cf_old", Value: "existing"}})
+				r.http.jar.SetCookies(r.site, []*http.Cookie{
+					{Name: "hidden", Value: "signed", Path: "/account"},
+					{Name: "__cf_old", Value: "stale", Path: "/"},
+					{Name: "__ddg_old", Value: "stale", Path: "/"},
+				})
 				r.setLoggedIn(logged)
 				r.http.flareHC = &http.Client{Transport: keepTransport(func(*http.Request) (*http.Response, error) {
 					w := httptest.NewRecorder()
 					w.WriteString(`{"status":"ok","solution":{"cookies":[
  {"name":"session","value":"anonymous","path":"/"},
  {"name":"session","value":"scoped","path":"/catalog"},
+ {"name":"session","value":"parent","domain":".site.invalid","path":"/"},
+ {"name":"hidden","value":"shadow","path":"/catalog"},
+ {"name":"__cf_old","value":"fresh","path":"/"},
+ {"name":"__ddg_old","value":"fresh","path":"/"},
  {"name":"cf_old","value":"replacement","path":"/"},
  {"name":"new_cookie","value":"new","path":"/"}
  ]}}`)
@@ -94,16 +118,16 @@ func TestSolverCookieMerge(t *testing.T) {
 				if _, err := r.http.solve(ctx, "https://solver.invalid", r.site.String()); err != nil {
 					t.Fatal(err)
 				}
-				req, _ := http.NewRequest(http.MethodGet, "https://site.invalid/catalog", nil)
+				req, _ := http.NewRequest(http.MethodGet, "https://sub.site.invalid/catalog", nil)
 				got := map[string]string{}
 				for _, c := range r.http.jar.Cookies(req.URL) {
 					got[c.Name] += c.Value
 				}
-				session, prior := "anonymous", "replacement"
+				session, hidden := "scopedanonymousparent", "shadow"
 				if logged {
-					session, prior = "existing", "existing"
+					session, hidden = "existing", ""
 				}
-				if got["session"] != "scoped"+session || got["cf_old"] != prior || got["new_cookie"] != "new" {
+				if got["session"] != session || got["hidden"] != hidden || got["cf_old"] != "replacement" || got["__cf_old"] != "fresh" || got["__ddg_old"] != "fresh" || got["new_cookie"] != "new" {
 					t.Errorf("cookies %v", got)
 				}
 			})

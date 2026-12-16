@@ -325,9 +325,11 @@ func (s *httpSession) readSession(req *http.Request, row sessionRow) *http.Clien
 	renewed := false
 	for _, c := range live {
 		if clearanceCookie(c.Name) {
-			req.AddCookie(c)
 			renewed = true
+		} else if slices.ContainsFunc(row.Cookies, func(saved savedCookie) bool { return saved.Name == c.Name }) {
+			continue
 		}
+		req.AddCookie(c)
 	}
 	for _, c := range row.Cookies {
 		if c.Name != "" && !(clearanceCookie(c.Name) && hasCookie(live, c.Name)) {
@@ -678,7 +680,8 @@ func (s *httpSession) solve(ctx context.Context, flare, target string) (*flareSo
 		}
 		cookies = append(cookies, ck)
 	}
-	s.jar.mergeSolution(u, cookies)
+	row, _ := ctx.Value(keepSessionKey{}).(sessionRow)
+	s.jar.mergeSolution(u, cookies, row.Cookies)
 	if ua := strings.TrimSpace(out.Solution.UserAgent); ua != "" {
 		s.mu.Lock()
 		s.ua = ua
@@ -759,7 +762,7 @@ type resettableJar struct {
 	session func() (bool, int64)
 	// Cookies returns only names and values. Keep the scopes, without
 	// cookie values, so a solve can distinguish same-name cookies.
-	scopes *cookiejar.Jar
+	scopes map[cookieScope]struct{}
 }
 
 func newResettableJar() *resettableJar {
@@ -768,7 +771,9 @@ func newResettableJar() *resettableJar {
 	return j
 }
 
-func cookieScope(u *url.URL, c *http.Cookie) string {
+type cookieScope struct{ name, domain, path string }
+
+func scopeOf(u *url.URL, c *http.Cookie) cookieScope {
 	domain := strings.TrimPrefix(c.Domain, ".")
 	if domain == "" {
 		domain = u.Hostname()
@@ -780,7 +785,7 @@ func cookieScope(u *url.URL, c *http.Cookie) string {
 			path = u.Path[:end]
 		}
 	}
-	return strings.ToLower(domain) + path
+	return cookieScope{c.Name, strings.ToLower(domain), path}
 }
 
 func (j *resettableJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
@@ -792,31 +797,44 @@ func (j *resettableJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 func (j *resettableJar) setLocked(u *url.URL, cookies []*http.Cookie) {
 	j.jar.SetCookies(u, cookies)
 	for _, c := range cookies {
-		scope := &http.Cookie{Name: c.Name, Value: cookieScope(u, c), Path: c.Path, Domain: c.Domain, Expires: c.Expires, MaxAge: c.MaxAge}
-		j.scopes.SetCookies(u, []*http.Cookie{scope})
+		scope := scopeOf(u, c)
+		if c.MaxAge < 0 {
+			delete(j.scopes, scope)
+		} else {
+			j.scopes[scope] = struct{}{}
+		}
 	}
 }
 
-func (j *resettableJar) mergeSolution(u *url.URL, cookies []*http.Cookie) {
+func (j *resettableJar) mergeSolution(u *url.URL, cookies []*http.Cookie, restored []savedCookie) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	logged := false
 	if j.session != nil {
-		if logged, _ := j.session(); logged {
-			// Use each cookie's destination path, including cookies outside
-			// the challenge URL. The solver may have an anonymous session.
-			cookies = slices.DeleteFunc(cookies, func(c *http.Cookie) bool {
-				target := *u
-				target.Path = c.Path
-				scope := cookieScope(u, c)
-				for _, prior := range j.scopes.Cookies(&target) {
-					if prior.Name == c.Name && prior.Value == scope {
-						return true
-					}
-				}
-				return false
-			})
+		logged, _ = j.session()
+	}
+	protected := map[string]bool{}
+	for _, c := range restored {
+		protected[c.Name] = true
+	}
+	// The jar filters by path and drops expired cookies. Check the original
+	// scopes, even if the challenge and its reply each use a different path.
+	for scope := range j.scopes {
+		target := url.URL{Scheme: "https", Host: u.Host, Path: scope.path}
+		if !hasCookie(j.jar.Cookies(&target), scope.name) {
+			delete(j.scopes, scope)
+			continue
+		}
+		if clearanceCookie(scope.name) {
+			if hasCookie(cookies, scope.name) {
+				j.jar.SetCookies(u, []*http.Cookie{{Name: scope.name, Domain: scope.domain, Path: scope.path, MaxAge: -1}})
+				delete(j.scopes, scope)
+			}
+		} else if logged || len(restored) > 0 {
+			protected[scope.name] = true
 		}
 	}
+	cookies = slices.DeleteFunc(cookies, func(c *http.Cookie) bool { return !clearanceCookie(c.Name) && protected[c.Name] })
 	j.setLocked(u, cookies)
 }
 
@@ -830,6 +848,6 @@ func (j *resettableJar) reset() {
 	fresh, _ := cookiejar.New(nil)
 	j.mu.Lock()
 	j.jar = fresh
-	j.scopes, _ = cookiejar.New(nil)
+	j.scopes = make(map[cookieScope]struct{})
 	j.mu.Unlock()
 }

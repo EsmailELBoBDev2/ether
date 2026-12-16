@@ -117,7 +117,7 @@ func (r *Runtime) sourceOperation(ctx context.Context, peer nodewire.Identity, m
 	if m.Op == "verify-reopen" {
 		return r.verifyReopen(ctx, peer, m)
 	}
-	if m.Op == "prepare-open" || m.Op == "prepare-hidden" || m.Op == "prepare-activity" {
+	if m.Op == "prepare-open" || m.Op == "prepare-hidden" || m.Op == "prepare-activity" || m.Op == "prepare-preroll" {
 		return r.sourceActivity(ctx, peer, m)
 	}
 	if m.Op == "operation-status" {

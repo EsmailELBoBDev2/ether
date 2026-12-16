@@ -266,6 +266,9 @@ func EvaluateSessionLiveness(in SessionLivenessInput, now time.Time) SessionLive
 	// Started previously, now silent past playingWindow without reporting paused:
 	// no longer playing (hidden and excluded from active counts), expires after idleTimeout.
 	ref := latestTime(lastPlaying, in.StartedAt)
+	if !hasMedia {
+		ref = latestTime(ref, in.LastPreroll)
+	}
 	expired := !in.BackgroundHeld && !ref.IsZero() && now.Sub(ref) > idleTimeout
 	return SessionLiveness{State: SessionLivenessIdle, Expired: expired, PlayingWindow: playingWindow}
 }

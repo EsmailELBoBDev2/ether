@@ -2673,8 +2673,8 @@ func (m *Manager) KeepPrerollAlive(id string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.stoppedBySurface || !s.stopAt.IsZero() || s.viewerState != "" ||
-		!s.lastMediaAt.IsZero() || !s.lastProgressAt.IsZero() || s.mediaBytes.Load() != 0 {
+	if s.closed || s.stoppedBySurface || !s.stopAt.IsZero() || s.viewerState == "paused" ||
+		s.viewerState == "stopped" || !s.lastMediaAt.IsZero() || s.viewerPosition != 0 || s.mediaBytes.Load() != 0 {
 		return false
 	}
 	s.lastPreroll = m.now()

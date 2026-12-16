@@ -47,13 +47,13 @@ func (b *Broker) KeepAlive(ctx context.Context, a frontend.SessionAccess, id str
 
 // prerollBinding is a local lookup for a session already authorized by the
 // mounted frontend. Keepalives never restore a binding or perform admission.
-func (s surface) prerollBinding(a frontend.SessionAccess, item frontend.RatingKey, id string) (string, frontend.StreamFormat) {
-	if a.Viewer == nil || a.Protocol != s.protocol || a.Device.ID == "" {
+func (b *Broker) prerollBinding(a frontend.SessionAccess, item frontend.RatingKey, id string) (string, frontend.StreamFormat) {
+	if a.Viewer == nil || (a.Protocol != "jellyfin" && a.Protocol != "emby") || a.Device.ID == "" {
 		return "", ""
 	}
-	s.broker.mu.Lock()
-	defer s.broker.mu.Unlock()
-	entry := s.broker.sessions[id]
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	entry := b.sessions[id]
 	if entry == nil || entry.public.ViewerID != a.Viewer.ID || entry.public.Device.ID != a.Device.ID ||
 		entry.public.Protocol != a.Protocol || entry.public.Item != item || entry.outgoing {
 		return "", ""
@@ -61,25 +61,25 @@ func (s surface) prerollBinding(a frontend.SessionAccess, item frontend.RatingKe
 	return entry.playID, entry.format
 }
 
-func (s surface) KeepPrerollAlive(a frontend.SessionAccess, item frontend.RatingKey, id string, opened bool) {
-	if a.Viewer == nil || a.Protocol != s.protocol || a.Device.ID == "" || id == "" {
+func (b *Broker) KeepPrerollAlive(a frontend.SessionAccess, item frontend.RatingKey, id string, opened bool) {
+	if a.Viewer == nil || (a.Protocol != "jellyfin" && a.Protocol != "emby") || a.Device.ID == "" || id == "" {
 		return
 	}
 	playID := id
 	if opened {
-		playID, _ = s.prerollBinding(a, item, id)
+		playID, _ = b.prerollBinding(a, item, id)
 	} else {
-		ps, ok := s.broker.deps.Playback.Session(playID)
-		if !ok || ps == nil || ps.UserID != a.Viewer.ID || ps.Key != item || ps.Client.Protocol != string(a.Protocol) {
+		ps, ok := b.deps.Playback.Session(playID)
+		if !ok || ps == nil || ps.UserID != a.Viewer.ID || ps.Key != item || ps.ClientID != a.Device.ID || ps.Client.Protocol != string(a.Protocol) {
 			return
 		}
 	}
-	playback, ok := s.broker.deps.Playback.(interface{ KeepPrerollAlive(string) bool })
+	playback, ok := b.deps.Playback.(interface{ KeepPrerollAlive(string) bool })
 	if playID == "" || !ok || !playback.KeepPrerollAlive(playID) {
 		return
 	}
 	if opened {
-		if hs, ok := s.broker.transcodeSession(id); ok && hs != nil {
+		if hs, ok := b.transcodeSession(id); ok && hs != nil {
 			if activity, ok := hs.(interface{ Touch() }); ok {
 				activity.Touch()
 			}
@@ -87,16 +87,16 @@ func (s surface) KeepPrerollAlive(a frontend.SessionAccess, item frontend.Rating
 	}
 }
 
-func (s surface) PrerollSessionReady(a frontend.SessionAccess, item frontend.RatingKey, id string) bool {
-	playID, format := s.prerollBinding(a, item, id)
+func (b *Broker) PrerollSessionReady(a frontend.SessionAccess, item frontend.RatingKey, id string) bool {
+	playID, format := b.prerollBinding(a, item, id)
 	if playID == "" {
 		return false
 	}
-	if ps, ok := s.broker.deps.Playback.Session(playID); !ok || ps == nil || ps.Liveness == core.SessionLivenessStopped {
+	if ps, ok := b.deps.Playback.Session(playID); !ok || ps == nil || ps.Liveness == core.SessionLivenessStopped {
 		return false
 	}
 	if format == frontend.StreamHLS || format == frontend.StreamHTTP {
-		hs, ok := s.broker.transcodeSession(id)
+		hs, ok := b.transcodeSession(id)
 		return ok && hs != nil
 	}
 	return format == frontend.StreamDirect

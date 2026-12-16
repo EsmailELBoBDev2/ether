@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"testing"
 
@@ -14,7 +13,7 @@ import (
 func TestAccountLanguageInheritance(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
-	// Recreate the schema boundary immediately before the backfill.
+	// Recreate the schema boundary immediately before auth/14.
 	for _, statement := range []string{
 		`DROP VIEW auth_language_defaults`,
 		`DROP TABLE auth_language_fallback`,
@@ -58,18 +57,23 @@ func TestAccountLanguageInheritance(t *testing.T) {
 				user, u.AudioLanguages, u.SubtitleLanguages, audio, subtitles)
 		}
 	}
+	assertStoredLists := func(user int64, wantAudio, wantSubtitles string) {
+		t.Helper()
+		var audio, subtitles string
+		if err := db.QueryRowContext(ctx, `SELECT audio_languages, subtitle_languages FROM auth_users WHERE id=?`, user).Scan(&audio, &subtitles); err != nil {
+			t.Fatal(err)
+		}
+		if audio != wantAudio || subtitles != wantSubtitles {
+			t.Fatalf("viewer %d stores audio %s and subtitles %s, want %s and %s",
+				user, audio, subtitles, wantAudio, wantSubtitles)
+		}
+	}
+	assertStoredLists(101, "[]", "[]")
+	assertStoredLists(102, "[]", "[]")
+	assertStoredLists(103, `["it"]`, "[]")
 	assertLists(101, []string{"ja", "en"}, []string{"fr"})
 	assertLists(102, nil, nil)
 	assertLists(103, []string{"it"}, nil)
-	var audio, subtitles string
-	if err := db.QueryRowContext(ctx, `SELECT audio_languages, subtitle_languages FROM auth_users WHERE id=101`).Scan(&audio, &subtitles); err != nil {
-		t.Fatal(err)
-	}
-	var storedAudio, storedSubtitles []string
-	if json.Unmarshal([]byte(audio), &storedAudio) != nil || json.Unmarshal([]byte(subtitles), &storedSubtitles) != nil ||
-		!slices.Equal(storedAudio, []string{"ja", "en"}) || !slices.Equal(storedSubtitles, []string{"fr"}) {
-		t.Fatalf("backfill stored audio %s and subtitles %s", audio, subtitles)
-	}
 
 	if err := users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "server-token"); err != nil {
 		t.Fatal(err)
@@ -78,6 +82,7 @@ func TestAccountLanguageInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertStoredLists(owner.ID, "[]", "[]")
 	assertLists(owner.ID, []string{"ja", "en"}, []string{"fr"})
 
 	personal := trackprefs.Default()
@@ -91,6 +96,7 @@ func TestAccountLanguageInheritance(t *testing.T) {
 	if err := preferences.PutRules(ctx, 0, shared); err != nil {
 		t.Fatal(err)
 	}
+	assertStoredLists(101, "[]", "[]")
 	assertLists(101, []string{"es"}, []string{"pt"})
 	assertLists(102, nil, nil)
 	assertLists(103, []string{"it"}, nil)
@@ -99,5 +105,12 @@ func TestAccountLanguageInheritance(t *testing.T) {
 	if err := preferences.DeleteRules(ctx, owner.ID); err != nil {
 		t.Fatal(err)
 	}
+	assertStoredLists(owner.ID, "[]", "[]")
 	assertLists(owner.ID, []string{"es"}, []string{"pt"})
+
+	if err := preferences.DeleteRules(ctx, 102); err != nil {
+		t.Fatal(err)
+	}
+	assertStoredLists(102, "[]", "[]")
+	assertLists(102, []string{"es"}, []string{"pt"})
 }

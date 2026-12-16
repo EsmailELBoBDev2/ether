@@ -100,7 +100,7 @@ func CatalogueReader(ctx context.Context, db *sql.DB) *sql.DB {
 			return reader.(*sql.DB)
 		}
 	}
-	return db
+	return WorkDB(ctx, db)
 }
 
 // migrationLockKey is the first half of the two-key transaction advisory

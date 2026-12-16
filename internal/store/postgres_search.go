@@ -100,7 +100,7 @@ func PostgresTrigramClass(ctx context.Context, conn *sql.Conn) (string, error) {
 
 const postgresIndexName = `quote_ident(current_schema())||'.'||quote_ident(?)`
 
-func PostgresIndexValid(ctx context.Context, db *sql.DB, name string) (bool, error) {
+func PostgresIndexValid(ctx context.Context, db Querier, name string) (bool, error) {
 	var valid bool
 	err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(`+postgresIndexName+`)),false)`, name).Scan(&valid)
 	return valid, err

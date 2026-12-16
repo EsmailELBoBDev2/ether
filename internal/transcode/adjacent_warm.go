@@ -105,7 +105,7 @@ func (s *Session) WarmRung(id string) string {
 
 func (s *Session) adjacentWarmTimeLocked(demand bool) time.Time {
 	r := s.cur
-	if s.m == nil || s.closed || s.liveInput || s.archiveInput || s.speculative ||
+	if !s.velaRungSwitch || s.m == nil || s.closed || s.liveInput || s.archiveInput || s.speculative ||
 		s.qualityPinned || s.shortMedia || s.sourceLimitKbps > 0 || s.plan == nil || s.total <= 0 ||
 		(!s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS) ||
 		r == nil || r.stopped || r.rtx ||

@@ -186,6 +186,7 @@ export interface ConsoleSeasonEpisode {
 }
 
 export interface ConsoleSeasonSearch {
+  pinSearch?: string;
   seasonKey: string;
   showKey?: string;
   titleName: string;
@@ -492,8 +493,9 @@ export const releaseConsole = {
       note: opts.note ?? "",
       fallback: opts.fallback ?? false,
     }),
-  pinBatch: async (pins: PinBatchItem[], note: string, fallback = false) =>
-    (await post<{ pins: Pin[] | null }>("/pins/batch", { pins, note, fallback })).pins ?? [],
+  pinBatch: async (pins: PinBatchItem[], note: string, fallback = false, pinSearch?: string) =>
+    (await post<{ pins: Pin[] | null }>("/pins/batch", { pins, note, fallback, pinSearch })).pins ??
+    [],
   unpin: (key: string) => del(`/pins/${encodeURIComponent(key)}`),
   blocklist: async (
     params: { key?: string; source?: string; q?: string; limit?: number; offset?: number },

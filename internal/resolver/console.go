@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/newznab"
@@ -72,6 +73,7 @@ CREATE INDEX resolver_history_title ON resolver_history(rating_key, resolved_at)
 
 const (
 	maxRememberedReleases = 4096
+	maxSeasonPinReleases  = 32768
 	maxHealthResults      = 1024
 	defaultHistoryMax     = 5000
 	defaultHistoryMaxAge  = 60 * 24 * time.Hour
@@ -95,6 +97,11 @@ const (
 	ProfileDownload = "download"
 )
 
+type seasonPinChoice struct {
+	key core.RatingKey
+	id  string
+}
+
 type rememberedRelease struct {
 	rel       core.Release
 	titleKey  core.RatingKey
@@ -114,6 +121,7 @@ type consoleState struct {
 	viewerChoices map[viewerChoiceKey]ViewerChoice
 	recent        map[string]rememberedRelease
 	order         []string
+	seasonPins    *lru.Cache[string, map[seasonPinChoice]core.Release]
 	discOffers    *lru.Cache[core.RatingKey, []core.Release]
 	checks        map[string]HealthResult
 	blocks        map[string]BlockEntry // memory-only mode (no database)
@@ -128,6 +136,12 @@ func (c *consoleState) init(opts Options) {
 	c.pinsByRelease = map[string][]core.RatingKey{}
 	c.viewerChoices = map[viewerChoiceKey]ViewerChoice{}
 	c.recent = map[string]rememberedRelease{}
+	c.seasonPins = lru.New(lru.Options[string, map[seasonPinChoice]core.Release]{
+		MaxCost: maxSeasonPinReleases,
+		Cost: func(_ string, releases map[seasonPinChoice]core.Release) int64 {
+			return int64(len(releases))
+		},
+	})
 	c.checks = map[string]HealthResult{}
 	c.blocks = map[string]BlockEntry{}
 	c.historyMax = opts.HistoryMax
@@ -495,7 +509,17 @@ func (s *Service) consoleCandidates(ctx context.Context, req core.ResolveRequest
 		results = withRelease(results, rel)
 	}
 	for _, raw := range online.packs {
-		results = withRelease(results, retargetPack(raw, *search))
+		rel := retargetPack(raw, *search)
+		if len(rel.TorrentFiles) > 0 {
+			files := make([]debrid.File, 0, len(rel.TorrentFiles))
+			for _, file := range rel.TorrentFiles {
+				files = append(files, debrid.File{Path: file.Path, Size: file.Size})
+			}
+			if _, err := debrid.ChooseFile(files, rel.Target); err != nil {
+				continue
+			}
+		}
+		results = withRelease(results, rel)
 	}
 	if len(results) == 0 {
 		return results, online, online.err
@@ -575,6 +599,7 @@ type ConsoleSeasonEpisode struct {
 
 // ConsoleSeasonSearch is an interactive search answer across a season's episodes.
 type ConsoleSeasonSearch struct {
+	PinSearch  string                 `json:"pinSearch,omitempty"`
 	SeasonKey  core.RatingKey         `json:"seasonKey,string"`
 	ShowKey    core.RatingKey         `json:"showKey,string,omitempty"`
 	TitleName  string                 `json:"titleName"`
@@ -838,6 +863,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 				_ = s.forgetAvailability(ctx, ep.Key)
 			}
 		}
+		episodePackRanks := make(map[string]int)
 		for ri, ct := range trace.Candidates {
 			rel := results[ri]
 			if ct.Rejected && !ct.Pinned && ct.Reason != core.ReasonNotMediaFile {
@@ -890,7 +916,10 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 					entry.Score = cr.Score
 					entry.FormatScore = cr.FormatScore
 				}
-				entry.EpisodeReleases[ep.Key.String()] = rel.ID
+				if previous, exists := episodePackRanks[pk]; !exists || (cr.Rank > 0 && (previous == 0 || cr.Rank < previous)) {
+					entry.EpisodeReleases[ep.Key.String()] = rel.ID
+					episodePackRanks[pk] = cr.Rank
+				}
 			}
 		}
 		sort.SliceStable(epOut.Releases, func(aIdx, bIdx int) bool {

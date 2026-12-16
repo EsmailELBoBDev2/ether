@@ -21,6 +21,7 @@ import {
   type StudioSnapGuides,
 } from "../../../components/studio";
 import { t } from "../../../i18n";
+import { useLocale } from "../../../i18n/react";
 import { apiFetch } from "../../../lib/api";
 import { useDebouncedValue } from "../../../lib/hooks";
 import {
@@ -212,6 +213,7 @@ export function PosterEditorCanvas({
   disabled = false,
   onLayersMeasured,
 }: PosterEditorCanvasProps) {
+  const { locale } = useLocale();
   const stageRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<GestureState | null>(null);
   const onLayersMeasuredRef = useRef(onLayersMeasured);
@@ -364,7 +366,7 @@ export function PosterEditorCanvas({
     }
 
     return items;
-  }, [canvas, effectiveSettings, dragOverride]);
+  }, [canvas, effectiveSettings, dragOverride, locale]);
 
   const measuredForPanels = useMemo(() => {
     const visible = liveItems.map((item) => item.layer);

@@ -42,9 +42,8 @@ func (a *App) posterSources(ctx context.Context) overlays.PosterSources {
 		count, _, _, _ := a.artwork.OwnerStatus()
 		ownerConfigured = count > 0
 	}
-	if !ownerConfigured {
-		var found int
-		ownerConfigured = a.db.QueryRowContext(ctx, "SELECT 1 FROM catalog_manual_artwork WHERE kind=? LIMIT 1", frontend.ImagePoster).Scan(&found) == nil
+	if !ownerConfigured && a.catalog != nil {
+		ownerConfigured, _ = a.catalog.HasManualArtwork(ctx, frontend.ImagePoster)
 	}
 	add("owner", "Your posters", "PosterFlow", ownerConfigured && (p.OwnerEnabled == nil || *p.OwnerEnabled))
 	accounts := p.Accounts.Entries()

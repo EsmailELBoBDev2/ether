@@ -187,6 +187,7 @@ type sessionInput struct {
 	inputHeaders           map[string]string
 	input                  string
 
+	stalledInput          stalledEncoderInput
 	inputRecoveryPending  bool // keep HLS headers attached until replacement output or recovery ends
 	inputRecoveryHandlers int  // callbacks walking candidates, possibly across successive failed inputs
 

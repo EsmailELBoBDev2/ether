@@ -104,14 +104,20 @@ func (m *Manager) failStarvedStartup(s *session, observed *generation, err error
 // Sample demand reads at the intended handoff. This is a short admission
 // trial (including cache hits), not a provider capacity estimate.
 func (m *Manager) trialReplacementRead(ctx context.Context, g *generation, at time.Duration, bps float64) (float64, error) {
-	const trialLimit = 3 * time.Second
-	ctx, cancel := context.WithTimeout(ctx, trialLimit)
-	defer cancel()
-	ctx = core.WithReadOrigin(ctx, "playback.failover", "replacement throughput trial")
-
 	size := g.src.Size()
 	sample := min(size, int64(max(512<<10, min(bps, 16<<20))))
 	off := max(0, min(g.timeMapSnapshot().KeyframeOffsetAt(at), size-sample))
+	return m.trialSourceRange(ctx, g, off, sample)
+}
+
+func (m *Manager) trialSourceRange(ctx context.Context, g *generation, off, sample int64) (float64, error) {
+	const trialLimit = 3 * time.Second
+	if sample <= 0 || off < 0 || off > g.src.Size()-sample {
+		return 0, core.ErrSourceUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, trialLimit)
+	defer cancel()
+	ctx = core.WithReadOrigin(ctx, "playback.failover", "replacement throughput trial")
 	reader, contextual := g.src.(core.ContextReaderAt)
 	if !g.acquire() {
 		return 0, errRetired

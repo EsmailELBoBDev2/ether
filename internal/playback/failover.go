@@ -73,7 +73,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	takeWarm := func() {
 		if warm := m.takeWarmResolution(ctx, s.ident, profile, s.caps, prefer, original, holds); warm != nil {
 			res, cached = warm.res, warm.probe
-			if m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
+			if m.titleReleaseRejected(ctx, s.ident.key, res.Release) || m.releaseNeedsStallVerification(s.ident.key, res.Release.ID) {
 				res, cached = nil, nil
 			}
 		}
@@ -2109,6 +2109,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		g.usenetUsed.Store(true)
 		return nil
 	})
+	if res.Release.Protocol == core.ProtocolUsenet && !s.caps.Download && !s.caps.StaticRead {
+		if err := m.verifyStalledRanges(ctx, g); err != nil {
+			m.dropGeneration(g)
+			return nil, err
+		}
+	}
 	probeStarted := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, m.opts.ProbeTimeout)
 	var info *core.MediaInfo
@@ -3091,6 +3097,7 @@ type failoverOpts struct {
 	sourceMeasured  bool
 	clientLimitKbps int
 	slowSource      bool // measured input shortage, independent of the client link
+	hardStall       bool // a sustained blocked read with no source progress
 	sourceStarved   bool // sustained slow delivery with no buffered media
 	startup         bool
 	stopOnFailure   bool
@@ -3192,9 +3199,12 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		ctx = core.WithDebridActiveRecovery(ctx)
 	}
 	rememberedSlow := fo.slowSource && s.binding == core.SourceBindingRemembered
-	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.fileRecovery || fo.repeatedStalls || fo.startup || rememberedSlow || (fo.sourceStarved && beforePicture))
-	picked := s.binding == core.SourceBindingExplicit
-	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
+	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.fileRecovery || fo.repeatedStalls || fo.startup || fo.hardStall || rememberedSlow || (fo.sourceStarved && beforePicture))
+	picked := s.binding == core.SourceBindingExplicit ||
+		fo.hardStall && s.exact && s.binding != core.SourceBindingAuto && s.binding != core.SourceBindingRemembered
+	revisionPinned := s.sourcePins > 0
+	canSwapPick := picked && !revisionPinned && s.originalRevision == "" && !s.isKind()
+	canRecoverStall := fo.hardStall && s.originalRevision == "" && !s.isKind()
 	// Keep the existing candidate order and parallel search for transport
 	// streams. Publication applies the same restart requirement to every file.
 	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !isTransportStream(s.container, s.name))
@@ -3270,9 +3280,25 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil, fmt.Errorf("%w: pinned release is still selected", core.ErrNotAvailable)
 	}
-	if deadInput {
+	var pinnedTracks interface {
+		core.HLSSession
+		CheckStalledInputTracks(core.MediaInfo) error
+	}
+	if canRecoverStall && revisionPinned && m.deps.HLSLookup != nil {
+		if hls, ok := m.deps.HLSLookup(s.id); ok {
+			pinnedTracks, _ = hls.(interface {
+				core.HLSSession
+				CheckStalledInputTracks(core.MediaInfo) error
+			})
+			if pinnedTracks != nil {
+				replaceable = !picked
+				direct = false
+			}
+		}
+	}
+	if deadInput || canRecoverStall {
 		var version releasepolicy.VersionFallback
-		if canSwapPick && m.startupHasOutput(s) {
+		if (canSwapPick || picked && pinnedTracks != nil) && m.startupHasOutput(s) {
 			if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
 				replaceable = true
 				direct = false
@@ -3286,6 +3312,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 		ctx = context.WithValue(ctx, unreadableInputRecoveryKey{}, version)
+	}
+	if fo.hardStall && direct && !s.canRestartDirectPlay() {
+		return cur, nil
 	}
 	refused := m.recordProviderRefusal(s, sourceErr)
 	if !replaceable {
@@ -3550,11 +3579,23 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		return ok && p.SwapWouldCopyVideo(next.infoSnapshot())
 	}
 	trialAt := at
-	acceptDown := func(ctx context.Context, next *generation) error {
+	acceptCandidate := func(ctx context.Context, next *generation) error {
+		bps := replacementBps(next, oldInfo.Duration)
+		if fo.hardStall {
+			if pinnedTracks != nil {
+				if err := pinnedTracks.CheckStalledInputTracks(next.infoSnapshot()); err != nil {
+					return err
+				}
+			}
+			rate, err := m.trialReplacementRead(ctx, next, AlignTime(trialAt, oldInfo.Duration, next.infoSnapshot().Duration), bps)
+			if err == nil && rate < bps {
+				err = core.ErrSourceUnavailable
+			}
+			return err
+		}
 		if !fo.down {
 			return nil
 		}
-		bps := replacementBps(next, oldInfo.Duration)
 		if bps <= 0 || bps >= curBps || (cur.src.Size() > 0 && next.src.Size() >= cur.src.Size()) {
 			return fmt.Errorf("down-failover candidate is not a lower-bitrate smaller source (candidate %.0f B/s, current %.0f B/s): %w", bps, curBps, core.ErrNotAvailable)
 		}
@@ -3592,7 +3633,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if next == nil {
 			return nil
 		}
-		err := acceptDown(ctx, next)
+		err := acceptCandidate(ctx, next)
 		if err == nil {
 			err = m.preflightSwap(ctx, s, next)
 		}
@@ -3652,7 +3693,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		var accept func(context.Context, *generation) error
 		if fo.down {
 			width = 2
-			accept = acceptDown
+			accept = acceptCandidate
+		}
+		if fo.hardStall {
+			accept = acceptCandidate
 		}
 		if fo.encoder {
 			accept = func(_ context.Context, next *generation) error {
@@ -3759,8 +3803,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 				g, err = m.openGenerationRetryDatabase(attemptCtx, s, res, fallback)
 			}
-			if err == nil && fo.down {
-				err = acceptDown(attemptCtx, g)
+			if err == nil && (fo.down || fo.hardStall) {
+				err = acceptCandidate(attemptCtx, g)
 				if err != nil {
 					m.dropGeneration(g)
 					g = nil
@@ -3983,6 +4027,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		// An HLS session restarts ffmpeg on fresh headers.
 		hls, foundHLS := m.deps.HLSLookup(s.id)
 		hasHLS = foundHLS && hls != nil
+		if pinnedTracks != nil && hls != pinnedTracks {
+			m.dropGeneration(g)
+			return cur, core.ErrSourceChanged
+		}
 		if hasHLS {
 			remuxSwitch = false
 		}
@@ -4097,6 +4145,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					}
 				}
 			}
+			if pinnedTracks != nil && hls == pinnedTracks {
+				revision := cur.stalledFromRevision
+				if revision == "" || cur.stalledEncoderID != hls.ID() {
+					revision = core.SourceRevision(&core.PlaySession{Key: s.ident.key, Source: cur.src})
+				}
+				g.stalledFromRevision, g.stalledEncoderID = revision, hls.ID()
+			}
 			break
 		}
 		changed := false
@@ -4106,7 +4161,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		// Never roll back to an input that already failed encoder input
 		// (fo.stopOnFailure): rolling back revives the broken source and
 		// ping-pongs forever with the failing replacement (#694).
-		rolledBack := changed && !fo.stopOnFailure && m.rollbackHLS(s, hls, cur, g, at, seekAt)
+		rolledBack := changed && !fo.stopOnFailure && !fo.hardStall && m.rollbackHLS(s, hls, cur, g, at, seekAt)
 		releaseClaim()
 		releaseClaim = nil
 		failedID := g.releaseID()
@@ -4495,7 +4550,7 @@ func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key co
 	if m.resume == nil || m.deps.Availability.Down() {
 		return nil
 	}
-	if res := m.resume.rememberedResolution(userID, key, profile, profileKey(profile), originalLanguage, caps); res != nil && !m.releaseBlocked(ctx, res.Release.ID) && m.resumeSourceAllowed(res.Release) {
+	if res := m.resume.rememberedResolution(userID, key, profile, profileKey(profile), originalLanguage, caps); res != nil && !m.releaseNeedsStallVerification(key, res.Release.ID) && !m.releaseBlocked(ctx, res.Release.ID) && m.resumeSourceAllowed(res.Release) {
 		return res
 	}
 	rec, err := m.resume.get(ctx, userID, key)
@@ -4503,7 +4558,7 @@ func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key co
 		m.log.Warn("resume lookup failed", "err", err)
 		return nil
 	}
-	if rec == nil || m.releaseBlocked(ctx, rec.releaseID) || (!allowOldProfile && rec.profile != profileKey(profile)) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !offlineSourceFits(rec.release, caps, rec.size, rec.duration) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
+	if rec == nil || m.releaseNeedsStallVerification(key, rec.releaseID) || m.releaseBlocked(ctx, rec.releaseID) || (!allowOldProfile && rec.profile != profileKey(profile)) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !offlineSourceFits(rec.release, caps, rec.size, rec.duration) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
 		return nil
 	}
 	if caps.BroadcastBitrateKbps > 0 && (rec.size <= 0 || rec.duration <= 0) {

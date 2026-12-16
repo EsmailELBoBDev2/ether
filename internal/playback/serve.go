@@ -516,6 +516,8 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 				return errEndResponse
 			}
 			return rerr
+		case errors.Is(rerr, errStalledPlaybackRead):
+			return core.ErrSourceUnavailable
 		case errors.Is(rerr, errDirectReadDeadline) && ctx.Err() == nil:
 			if freshCoordinates {
 				m.emitSessionFailed(s, nil, "delivery", core.ErrSourceUnavailable)
@@ -861,8 +863,13 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		})
 	}
 	ctx = core.WithReadOrigin(ctx, "playback.loopback", "client Range")
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancelRead := context.WithCancelCause(ctx)
+	cancel := func() { cancelRead(nil) }
 	defer cancel()
+	var interrupt context.CancelCauseFunc
+	if meter && !encoderRange {
+		interrupt = cancelRead
+	}
 	if meter && core.DirectSeekReadFrom(ctx).Length > 0 {
 		if source, ok := g.src.(interface {
 			WithDirectRange(context.Context, int64, int64) (context.Context, func())
@@ -912,7 +919,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		if grant != nil && first && grant.gen == g && grant.CompareAndSwap(true, false) {
 			if _, concurrent := g.src.(core.ConcurrentRangeReaderAt); !concurrent {
 				if src, ok := g.src.(core.ProvisionalReaderAt); ok {
-					n, proceed := m.copyArticlePrefix(ctx, g, src, ch, pool, pos, rem, meter, encoderRange)
+					n, proceed := m.copyArticlePrefix(ctx, g, src, ch, pool, pos, rem, meter, encoderRange, interrupt)
 					if !proceed {
 						return
 					}
@@ -945,7 +952,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			readAt := time.Now()
 			var readFinished func()
 			if meter && g.sess.current() == g {
-				readFinished = g.reads.begin(m.now())
+				readFinished = g.reads.beginRange(m.now(), pos, want, interrupt)
 			}
 			if background {
 				if core.IsWarmExtras(ctx) {
@@ -986,6 +993,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			}
 			if readFinished != nil {
 				readFinished()
+			}
+			if n > 0 && meter && g.sess.current() == g {
+				m.noteStalledRangeRead(g, pos, int64(n))
 			}
 			if n > 0 && meter && g.sess.isRegistered() && g.sess.current() == g {
 				now := m.now()
@@ -1104,10 +1114,16 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			pool.Put(c.buf)
 		}
 		if c.err != nil {
+			if errors.Is(context.Cause(ctx), errStalledPlaybackRead) {
+				return written, errStalledPlaybackRead, nil
+			}
 			return written, c.err, nil
 		}
 	}
 	if err := ctx.Err(); err != nil && written < length {
+		if errors.Is(context.Cause(ctx), errStalledPlaybackRead) {
+			return written, errStalledPlaybackRead, nil
+		}
 		return written, err, nil
 	}
 	return written, nil, nil

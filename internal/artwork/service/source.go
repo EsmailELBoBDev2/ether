@@ -270,7 +270,7 @@ func (a Source) ChannelImage(viewer *core.Viewer, channel livetv.Channel) fronte
 }
 
 func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]frontendArtworkEntry, bool, error) {
-	if frontend.CollectionCardArtwork(ctx) && req.Item.Kind() == core.KindSmart && req.Viewer != nil {
+	if req.Viewer != nil && (req.Item.IsHomeNetwork() || frontend.CollectionCardArtwork(ctx) && req.Item.Kind() == core.KindSmart) {
 		return a.collectionCardEntries(ctx, req)
 	}
 	if a.LandscapeThumb {
@@ -1048,7 +1048,7 @@ func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, dev
 			withPoster := *c
 			withPoster.PosterPath = poster
 			listCtx = frontend.WithArtworkCollection(ctx, &withPoster)
-		} else if frontend.CollectionCardArtwork(ctx) || c.Key.Kind() == core.KindCollection || (!c.Upcoming && c.PosterPath != "") {
+		} else if c.Key.IsHomeNetwork() || frontend.CollectionCardArtwork(ctx) || c.Key.Kind() == core.KindCollection || (!c.Upcoming && c.PosterPath != "") {
 			listCtx = frontend.WithArtworkCollection(ctx, c)
 		}
 		entries, _, err := a.entries(listCtx, req)
@@ -1098,7 +1098,7 @@ func (a Source) collectionPagePosters(ctx context.Context, viewer *core.Viewer, 
 	}
 	var keys []core.RatingKey
 	for _, c := range cols {
-		if c.Key.Kind() == core.KindSmart && !c.Upcoming && c.PosterPath == "" {
+		if c.Key.Kind() == core.KindSmart && !c.Key.IsHomeNetwork() && !c.Upcoming && c.PosterPath == "" {
 			keys = append(keys, c.Key)
 		}
 	}

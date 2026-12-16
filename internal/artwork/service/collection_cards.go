@@ -31,14 +31,18 @@ func (a Source) collectionCardEntries(ctx context.Context, req frontend.ArtworkR
 	for _, image := range []struct{ kind, path string }{
 		{frontend.ImageLogo, c.LogoPath}, {frontend.ImagePoster, c.PosterPath}, {frontend.ImageThumb, thumb}, {frontend.ImageBackdrop, c.BackdropPath},
 	} {
-		if image.path == "" {
+		entry := frontendArtworkEntry{remotePath: image.path}
+		source := image.path
+		if c.GeneratedPoster && image.kind == frontend.ImagePoster {
+			entry.element, entry.remotePath = "poster", ""
+			source = "generated-network-poster\x00" + c.Title + "\x00" + image.path
+		}
+		if source == "" {
 			continue
 		}
-		ref := artworkReference(req, image.kind, frontend.CollectionCardArtworkSubject+"\x00"+image.path+"\x00"+collectionStamp(c))
-		entries = append(entries, frontendArtworkEntry{
-			image:      frontend.Image{Kind: image.kind, Path: ref, Tag: ref, Subject: frontend.CollectionCardArtworkSubject},
-			remotePath: image.path,
-		})
+		ref := artworkReference(req, image.kind, frontend.CollectionCardArtworkSubject+"\x00"+source+"\x00"+collectionStamp(c))
+		entry.image = frontend.Image{Kind: image.kind, Path: ref, Tag: ref, Subject: frontend.CollectionCardArtworkSubject}
+		entries = append(entries, entry)
 	}
 	return entries, true, nil
 }

@@ -14,7 +14,7 @@ type earlyNZBStatsKey struct{}
 
 type earlyNZBStats struct {
 	present sync.Map
-	head    atomic.Pointer[openingArticle]
+	bodies  sync.Map // at most one media article and one PAR2 article
 }
 
 type openingArticle struct {
@@ -27,8 +27,8 @@ type openingArticle struct {
 func openingArticleFor(ctx context.Context, id string) *openingArticle {
 	early, _ := ctx.Value(earlyNZBStatsKey{}).(*earlyNZBStats)
 	if early != nil {
-		if head := early.head.Load(); head != nil && head.id == id {
-			return head
+		if head, ok := early.bodies.Load(id); ok {
+			return head.(*openingArticle)
 		}
 	}
 	return nil
@@ -57,14 +57,14 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 		postedAt time.Time
 		head     *openingArticle
 	}
-	opening := make(chan article, 2)
+	opening := make(chan article, 3)
 	state := &earlyNZBStats{}
 	work, cancel := context.WithTimeout(ctx, 4*time.Second)
 	ref := logredact.Fingerprint(releaseID)
 	started := time.Now()
 	var workers sync.WaitGroup
 	// One worker can already use a parsed ID while the other gets a
-	// connection ready. The prefix parser supplies at most two IDs.
+	// connection ready. The prefix parser supplies at most three IDs.
 	for worker := range 2 {
 		workers.Go(func() {
 			if worker == 0 {
@@ -103,21 +103,26 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 		})
 	}
 	ctx = context.WithValue(ctx, earlyNZBStatsKey{}, state)
-	var offered atomic.Int32
-	ctx = core.WithNZBSegmentObserver(ctx, func(id string, postedAt time.Time) {
-		n := offered.Add(1)
-		if n > int32(cap(opening)) {
+	var mediaOffered atomic.Int32
+	var par2Offered atomic.Bool
+	ctx = core.WithNZBSegmentObserver(ctx, func(id string, postedAt time.Time, par2 bool) {
+		var n int32
+		if par2 {
+			if !par2Offered.CompareAndSwap(false, true) {
+				return
+			}
+		} else if n = mediaOffered.Add(1); n > 2 {
 			return
 		}
 		a := article{id: id, postedAt: postedAt}
-		if n == 1 {
+		if par2 || n == 1 {
 			a.head = &openingArticle{id: id, done: make(chan struct{})}
+			if _, exists := state.bodies.LoadOrStore(id, a.head); exists {
+				return
+			}
 		}
 		select {
 		case opening <- a:
-			if a.head != nil {
-				state.head.Store(a.head)
-			}
 		case <-work.Done():
 		}
 	})

@@ -949,7 +949,7 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	if derr != nil {
 		return nil, sent, derr
 	}
-	var observe func(string, time.Time)
+	var observe func(string, time.Time, bool)
 	if kind == "grab" && resp.StatusCode == http.StatusOK {
 		observe = core.NZBSegmentObserver(ctx)
 	}

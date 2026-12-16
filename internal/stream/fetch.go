@@ -854,7 +854,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 			return nil, false, err
 		}
 	}
-	if head := fo.opening; head != nil && head.id == id {
+	if head := fo.opening; head != nil && head.id == id && fo.progress == nil {
 		select {
 		case <-head.done:
 			if len(head.data) > 0 && pf.validateArticleIdentity(i, head.data, head.part) == nil {

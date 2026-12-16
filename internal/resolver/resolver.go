@@ -2681,12 +2681,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		budgetErr = optimisticErr
 		optimisticErr = nil
 	}
-	// Give outstanding indexers their late-result budget while the initial
-	// slate is checked. The completed rows remain available after the wait.
-	if coldPlay(ctx) && tailEligible && tailCtx == nil {
-		tailCtx, cancelTail = context.WithTimeout(ctx, lateSearchWait)
-	}
-
 	// A short slate can run out of independent sources while the indexers
 	// are still answering alternative queries. Start one rescue after the
 	// hedge delay. Rank its rows only if the primary slate cannot play.

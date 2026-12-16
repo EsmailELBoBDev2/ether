@@ -123,7 +123,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		}
 	}
 
-	if hedgeCandidateIdx >= 0 && coldPlay(workCtx) {
+	if width := coldPlayCheckWidth(s.resolverCfg().HealthRace); hedgeCandidateIdx >= 0 && coldPlay(workCtx) && width > 1 {
 		members := []candidate{cand}
 		positions := []int{-1}
 		for pos, fb := range cand.fallbacks {
@@ -138,12 +138,13 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			}
 			members = append(members, fb)
 			positions = append(positions, pos)
-			if len(members) == coldPlayCheckWidth(s.resolverCfg().HealthRace) {
+			if len(members) == width {
 				break
 			}
 		}
-		width := len(members)
+		width = len(members)
 		claimed := make([]bool, width)
+		leadFinished := false
 		out := RunRankedWindow(workCtx, RankedWindowConfig[validation]{
 			Count: width, Width: width, WideWidth: width, StaggerHedges: true,
 			OnLaunch:   func(j int) { claimed[j] = j == 0 || claimHealthAttempt(workCtx) },
@@ -159,6 +160,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			FirstReady: func(int) bool { return true },
 			OnResult: func(j int, result validation) {
 				if j == 0 {
+					leadFinished = true
 					v = result
 					return
 				}
@@ -187,7 +189,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			if out.Result.rel.ID != "" {
 				promoted.rel = out.Result.rel
 			}
-			if v.err != nil || v.healthChecked {
+			if leadFinished {
 				tried = append(tried, fallbackValidation{trace: cand.trace, rel: cand.rel, val: v})
 			}
 			v = out.Result

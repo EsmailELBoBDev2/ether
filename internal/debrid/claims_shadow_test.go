@@ -130,7 +130,9 @@ func TestClaimShadowKeyAnswers(t *testing.T) {
 // waits would keep it), pending until the ack lands and then counted as
 // late. With the ack lost it counts as not committed and not late.
 func TestClaimShadowAtRemoval(t *testing.T) {
-	for _, tc := range []string{"committed", "late", "lost"} {
+	// lost: the ack was dropped before the decision; lost-pending: the ack
+	// was still queued at the decision and is dropped afterwards.
+	for _, tc := range []string{"committed", "late", "lost", "lost-pending"} {
 		t.Run(tc, func(t *testing.T) {
 			db := store.OpenTest(t)
 			f := &fakeRD{cached: false}
@@ -138,9 +140,9 @@ func TestClaimShadowAtRemoval(t *testing.T) {
 			base := f.handler(t)
 			first := true
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc == "committed" && first && strings.HasPrefix(r.URL.Path, "/torrents/info/") {
+				if (tc == "committed" || tc == "lost") && first && strings.HasPrefix(r.URL.Path, "/torrents/info/") {
 					first = false
-					flushClaims(t, scope.w) // the ack commits before the item is looked at
+					flushClaims(t, scope.w) // the ack's fate is settled before the item is looked at
 				}
 				base.ServeHTTP(w, r)
 			}))
@@ -152,9 +154,21 @@ func TestClaimShadowAtRemoval(t *testing.T) {
 			case "lost":
 				writes := 0
 				scope.w.beforeWrite = func(context.Context) bool { writes++; return writes != 2 }
+			case "lost-pending":
+				held := make(chan struct{})
+				writes := 0
+				scope.w.beforeWrite = func(context.Context) bool {
+					writes++
+					if writes == 2 {
+						<-held
+					}
+					return writes != 2
+				}
+				release = func() { close(held) }
 			}
 			// What an inline gate knew at the decision: only the first ack had
 			// committed by then; the late one counts as not committed, and late.
+			// A lost ack is a proven trial whose row did not commit.
 			key := ClaimShadowKey{Kind: config.DebridRealDebrid, Reason: string(reasonUncachedTrial), Policy: true, Why: "proven trial",
 				Committed: tc == "committed", Late: tc == "late", Today: todayRemoved}
 			before := shadowCount(key)

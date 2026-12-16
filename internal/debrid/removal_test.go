@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,61 +22,175 @@ import (
 // This includes the plugin bridge and the separate TorBox queue operation.
 func TestProviderRemovalRouting(t *testing.T) {
 	fs := token.NewFileSet()
+	routed := 0
 	for _, dir := range []string{".", "../plugins/adapters"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		checked := 0
 		for _, path := range files {
 			if strings.HasSuffix(path, "_test.go") {
 				continue
 			}
+			checked++
 			file, err := parser.ParseFile(fs, path, nil, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
-				if len(stack) < 2 {
+			bad, n := removalBypasses(fs, file)
+			routed += n
+			for _, b := range bad {
+				t.Error(b)
+			}
+		}
+		if checked == 0 {
+			t.Fatalf("no files checked in %s", dir)
+		}
+	}
+	// The six inline adapters, TorBox's queue, the plugin bridge, the Play
+	// finisher and the blocked link. A new route is added here on purpose.
+	if routed != 10 {
+		t.Errorf("found %d routed removals, want the 10 known routes", routed)
+	}
+}
+
+// removalBypasses reports each provider removal in file that does not go
+// through a routing helper, and counts the routed ones.
+func removalBypasses(fs *token.FileSet, file *ast.File) (bad []string, routed int) {
+	ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
+		if len(stack) < 2 {
+			return true
+		}
+		decl, _ := stack[1].(*ast.FuncDecl)
+		name := ""
+		if decl != nil {
+			name = decl.Name.Name
+		}
+		if removalWireOperation(n, stack[len(stack)-1]) && name != "Remove" && name != "removeQueued" && name != "endpointClass" {
+			bad = append(bad, fmt.Sprintf("%s: raw provider removal outside adapter", fs.Position(n.Pos())))
+		}
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			if x.Sel.Name != "Remove" && x.Sel.Name != "removeQueued" {
+				return true
+			}
+			call, ok := stack[len(stack)-1].(*ast.CallExpr)
+			// Provider.Remove and removeQueued take (ctx, id); 1-arg .Remove(k)
+			// calls are local caches, os.Remove, or container/list operations.
+			if ok && call.Fun == x && len(call.Args) == 1 {
+				return true
+			}
+			if ok && len(call.Args) > 0 && call.Args[len(call.Args)-1] == x {
+				if fn, ok := call.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"cleanupAdded", "RemoveAdded", "removeTrial"}, fn.Sel.Name) {
+					routed++
 					return true
 				}
-				decl, _ := stack[1].(*ast.FuncDecl)
-				name := ""
-				if decl != nil {
-					name = decl.Name.Name
+				if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "removeProviderItem" {
+					routed++
+					return true
 				}
-				if removalWireOperation(n, stack[len(stack)-1]) && name != "Remove" && name != "removeQueued" && name != "endpointClass" {
-					t.Errorf("%s: raw provider removal outside adapter", fs.Position(n.Pos()))
+			}
+			bad = append(bad, fmt.Sprintf("%s: removal outside gate", fs.Position(x.Pos())))
+		case *ast.CallExpr:
+			if fn, ok := x.Fun.(*ast.Ident); ok && fn.Name == "remove" && len(x.Args) == 2 {
+				if name != "removeProviderItem" {
+					bad = append(bad, fmt.Sprintf("%s: direct removal callback", fs.Position(x.Pos())))
 				}
-				switch x := n.(type) {
-				case *ast.SelectorExpr:
-					if x.Sel.Name != "Remove" && x.Sel.Name != "removeQueued" {
-						return true
-					}
-					call, ok := stack[len(stack)-1].(*ast.CallExpr)
-					if ok && call.Fun == x && len(call.Args) == 1 { // local LRU caches
-						if field, ok := x.X.(*ast.SelectorExpr); ok && (field.Sel.Name == "history" || field.Sel.Name == "removedTrials") {
-							return true
-						}
-					}
-					if ok && len(call.Args) > 0 && call.Args[len(call.Args)-1] == x {
-						if fn, ok := call.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"cleanupAdded", "RemoveAdded", "removeTrial"}, fn.Sel.Name) {
-							return true
-						}
-						if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "removeProviderItem" {
-							return true
-						}
-					}
-					t.Errorf("%s: removal outside gate", fs.Position(x.Pos()))
-				case *ast.CallExpr:
-					if fn, ok := x.Fun.(*ast.Ident); ok && fn.Name == "remove" && len(x.Args) == 2 {
-						if name != "removeProviderItem" {
-							t.Errorf("%s: direct removal callback", fs.Position(x.Pos()))
-						}
-					}
-				}
-				return true
-			})
+			}
 		}
+		return true
+	})
+	return bad, routed
+}
+
+// The guard passes every route and harmless lookalike, and catches a raw
+// delete in each shape a provider sends.
+func TestProviderRemovalRoutingFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		src         string
+		bad, routed int
+	}{
+		{"routes", `
+func (p *realDebrid) Remove(ctx context.Context, id string) error {
+	return p.do(ctx, apiRequest{method: http.MethodDelete, path: "/torrents/delete/" + id}, nil)
+}
+func (p *allDebrid) Remove(ctx context.Context, id string) error {
+	_, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/v4/magnet/delete", form: url.Values{"id": {id}}})
+	return err
+}
+func (p *offcloud) Remove(ctx context.Context, id string) error {
+	_, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/cloud/remove"}, nil)
+	return err
+}
+func (p *torBox) Remove(ctx context.Context, id string) error {
+	body, _ := json.Marshal(map[string]any{"torrent_id": id, "operation": "delete"})
+	_, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/torrents/controltorrent", body: body})
+	return err
+}
+func (p *torBox) removeQueued(ctx context.Context, id string) error {
+	body, _ := json.Marshal(map[string]any{"queued_id": id, "operation": "delete"})
+	_, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/queued/controlqueued", body: body})
+	return err
+}
+func (p *pluginProvider) Remove(ctx context.Context, id string) error {
+	return p.call(ctx, "remove", map[string]string{"torrentId": id}, nil)
+}
+func endpointClass(r apiRequest) string {
+	switch {
+	case r.path == "/v4/magnet/delete", r.method == http.MethodDelete:
+		return "delete"
+	}
+	return ""
+}
+func acquire() {
+	req.cleanupAdded(ctx, reason, added, id, p.Remove) // Real-Debrid
+	req.cleanupAdded(ctx, reason, added, id, p.Remove) // AllDebrid
+	req.cleanupAdded(ctx, reason, added, id, p.Remove) // Debrid-Link
+	req.cleanupAdded(ctx, reason, added, id, p.Remove) // Offcloud
+	req.cleanupAdded(ctx, reason, created, id, p.Remove) // TorBox
+	req.cleanupAdded(ctx, reason, added, job.ID, p.Remove) // Torrin
+	req.removeTrial(rctx, att, reasonQueuedTrial, qid, req.mayRemove, p.removeQueued)
+	q.RemoveAdded(ctx, claim, out.TorrentID, p.Remove)
+	removeProviderItem(ctx, nil, reasonReadyLoser, p.TorrentID, true, s.mayRemove(p.Provider), e.p.Remove)
+	removeProviderItem(rctx, nil, reasonBlockedLink, torrentID, true, mayRemove, e.p.Remove)
+}
+func removeProviderItem(ctx context.Context, id string, remove func(context.Context, string) error) error {
+	return remove(ctx, id)
+}`, 0, 10},
+		{"provider delete", `func f() { e.p.Remove(ctx, id) }`, 1, 0},
+		{"queued delete", `func f() { p.removeQueued(ctx, id) }`, 1, 0},
+		{"method value kept", `func f() { del := p.Remove; _ = del }`, 1, 0},
+		{"callback called", `func f(remove func(context.Context, string) error) { remove(ctx, id) }`, 1, 0},
+		{"HTTP delete", `func f() { p.do(ctx, apiRequest{method: http.MethodDelete, path: "/torrents/delete/" + id}, nil) }`, 1, 0},
+		{"POST delete", `func f() { p.do(ctx, apiRequest{method: http.MethodPost, path: "/v4/magnet/delete"}) }`, 1, 0},
+		{"operation delete", `func f() { json.Marshal(map[string]any{"torrent_id": id, "operation": "delete"}) }`, 1, 0},
+		{"plugin delete", `func f() { p.call(ctx, "remove", nil, nil) }`, 1, 0},
+		{"lookalikes", `
+func f() {
+	os.Remove(path)
+	l.Remove(e)
+	cache.Remove(key)
+	s.items.Remove(key)
+	_ = map[string]int{"delete": 1}
+	_ = map[string]string{"action": "delete"}
+	_ = strings.Contains(s, "remove")
+	log.Debug("remove", "id", id)
+	fmt.Sprint("remove")
+}`, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := token.NewFileSet()
+			file, err := parser.ParseFile(fs, "fixture.go", "package fixture\n"+tc.src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad, routed := removalBypasses(fs, file)
+			if len(bad) != tc.bad || routed != tc.routed {
+				t.Errorf("bypasses %q, routed %d; want %d bypasses, %d routed", bad, routed, tc.bad, tc.routed)
+			}
+		})
 	}
 }
 
@@ -89,11 +205,19 @@ func removalWireOperation(n, parent ast.Node) bool {
 			_, field := parent.(*ast.KeyValueExpr)
 			return field
 		case `"delete"`:
-			_, operation := parent.(*ast.KeyValueExpr)
-			return operation
+			kv, ok := parent.(*ast.KeyValueExpr)
+			if !ok || kv.Value != x {
+				return false
+			}
+			key, ok := kv.Key.(*ast.BasicLit)
+			return ok && key.Value == `"operation"`
 		case `"remove"`:
-			_, call := parent.(*ast.CallExpr)
-			return call
+			call, ok := parent.(*ast.CallExpr)
+			if !ok || len(call.Args) < 2 || call.Args[1] != x {
+				return false
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			return ok && sel.Sel.Name == "call"
 		}
 	}
 	return false
@@ -309,4 +433,181 @@ func TestRemovalReporting(t *testing.T) {
 	}
 	scope.w.onEnqueue = nil
 	flushClaims(t, scope.w)
+}
+
+// A lost ack leaves the row uncommitted, not the creation unproven: a
+// provider that never sends a later proof is still a proven trial whose row
+// did not commit. Only a proof write that did not commit keeps it.
+func TestRemovalLostAck(t *testing.T) {
+	for _, tc := range []struct {
+		kind, origin, proof string
+		prove               bool
+		why                 string
+	}{
+		{config.DebridRealDebrid, originCreated, proofStrong, false, "proven trial"},
+		{config.DebridAllDebrid, originCreated, proofPartial, false, "proven trial"},
+		{config.DebridTorBox, originUnknown, proofNone, true, "creation not committed"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			scope := claimTestScope(store.OpenTest(t), tc.kind, true)
+			writes := 0
+			scope.w.beforeWrite = func(context.Context) bool { writes++; return writes != 2 } // the ack
+			a := scope.begin()
+			a.send(t.Context())
+			a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: tc.origin, proof: tc.proof})
+			if tc.prove {
+				a.prove(originCreated, proofPartial, nil)
+			}
+			flushClaims(t, scope.w)
+			snap := snapshotRemoval(t.Context(), a, reasonUncachedTrial, "T1")
+			if !snap.known || snap.key.Committed || snap.key.Why != tc.why || snap.key.Policy != (tc.why == "proven trial") {
+				t.Errorf("snapshot %+v known %v, want %q and not committed", snap.key, snap.known, tc.why)
+			}
+		})
+	}
+}
+
+// Creation counts as committed only once the latest proof write ran on a
+// saved, sound row.
+func TestRemovalProofWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		drop      int // the statement that is lost: 1 the insert, 3 the proof
+		why       string
+		committed bool
+	}{
+		{"written", 0, "proven trial", true},
+		{"proof dropped", 3, "creation not committed", true},
+		{"row never saved", 1, "creation not committed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := claimTestScope(store.OpenTest(t), config.DebridTorBox, true)
+			writes := 0
+			scope.w.beforeWrite = func(context.Context) bool { writes++; return writes != tc.drop }
+			a := scope.begin()
+			a.send(t.Context())
+			a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent})
+			a.prove(originCreated, proofPartial, nil)
+			flushClaims(t, scope.w)
+			snap := snapshotRemoval(t.Context(), a, reasonUncachedTrial, "T1")
+			if snap.key.Why != tc.why || snap.key.Committed != tc.committed {
+				t.Errorf("snapshot %+v, want %q committed %v", snap.key, tc.why, tc.committed)
+			}
+		})
+	}
+
+	// The callback of an earlier proof says nothing about a later one.
+	t.Run("stale callback", func(t *testing.T) {
+		scope := claimTestScope(store.OpenTest(t), config.DebridTorBox, true)
+		a := scope.begin()
+		a.send(t.Context())
+		a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent})
+		flushClaims(t, scope.w)
+		entered, proceed := make(chan struct{}), make(chan bool)
+		var steps atomic.Int32
+		scope.w.beforeWrite = func(context.Context) bool {
+			if steps.Add(1) > 2 {
+				return true
+			}
+			entered <- struct{}{}
+			return <-proceed
+		}
+		check := func(want string) {
+			t.Helper()
+			if snap := snapshotRemoval(t.Context(), a, reasonUncachedTrial, "T1"); snap.key.Why != want {
+				t.Errorf("snapshot %+v, want %q", snap.key, want)
+			}
+		}
+		a.prove(originCreated, proofPartial, nil)
+		a.prove(originCreated, proofPartial, nil)
+		<-entered
+		proceed <- true // the first proof is written and heard
+		<-entered       // the second is about to run
+		check("creation not committed")
+		proceed <- true
+		flushClaims(t, scope.w)
+		check("proven trial")
+	})
+}
+
+// countingCtx counts lookups of the hash owner, which only the sharing
+// sample makes.
+type countingCtx struct {
+	context.Context
+	n *int
+}
+
+func (c countingCtx) Value(key any) any {
+	if _, ok := key.(hashOwnerKey); ok {
+		*c.n++
+	}
+	return c.Context.Value(key)
+}
+
+// Sharing is sampled exactly where the gate reads it: also while the ack is
+// still queued, and never after an earlier check already decided.
+func TestRemovalSharingSample(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	claim := func(t *testing.T, kind, install string, ans claimAnswer) (*claimScope, *claimAttempt) {
+		scope := claimTestScope(db, kind, true)
+		scope.installID = install
+		a := scope.begin()
+		a.send(ctx)
+		a.ack(ans)
+		flushClaims(t, scope.w)
+		return scope, a
+	}
+	created := claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong}
+
+	t.Run("pending ack", func(t *testing.T) {
+		scope := claimTestScope(db, config.DebridRealDebrid, true)
+		svc := &Service{playTrials: map[leaseKey]*playTrial{{scope.providerID, "T1"}: {reused: true}}}
+		scope.svc = svc
+		a := scope.begin()
+		a.send(ctx)
+		flushClaims(t, scope.w)
+		release := stallWriter(t, scope.w)
+		a.ack(created)
+		snap := snapshotRemoval(ctx, a, reasonUncachedTrial, "T1")
+		release()
+		flushClaims(t, scope.w)
+		if snap.known || snap.key.Policy || snap.key.Why != "sharing possible" {
+			t.Errorf("snapshot %+v known %v, want sharing possible while the ack is queued", snap.key, snap.known)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		reason  claimReason
+		kind    string
+		install string
+		ans     claimAnswer
+		id      string
+		sampled int
+	}{
+		{"proven trial", reasonUncachedTrial, config.DebridRealDebrid, claimTestInstall, created, "T1", 1},
+		{"failed trial", reasonFailedTrial, config.DebridRealDebrid, claimTestInstall, created, "T1", 0},
+		{"ready loser", reasonReadyLoser, config.DebridRealDebrid, claimTestInstall, created, "T1", 0},
+		{"other installation", reasonUncachedTrial, config.DebridRealDebrid, "", created, "T1", 0},
+		{"queued", reasonUncachedTrial, config.DebridTorBox, claimTestInstall, claimAnswer{altID: "T1", itemKind: itemQueued, origin: originCreated}, "T1", 0},
+		{"not created", reasonUncachedTrial, config.DebridDebridLink, claimTestInstall, claimAnswer{itemID: "T1", itemKind: itemTorrent}, "T1", 0},
+		{"different item", reasonUncachedTrial, config.DebridRealDebrid, claimTestInstall, created, "T2", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, a := claim(t, tc.kind, tc.install, tc.ans)
+			n := 0
+			snapshotRemoval(countingCtx{ctx, &n}, a, tc.reason, tc.id)
+			if n != tc.sampled {
+				t.Errorf("sharing sampled %d times, want %d", n, tc.sampled)
+			}
+		})
+	}
+	t.Run("no claim", func(t *testing.T) {
+		n := 0
+		snapshotRemoval(countingCtx{ctx, &n}, nil, reasonReadyLoser, "T1")
+		if n != 0 {
+			t.Errorf("sharing sampled %d times without a claim", n)
+		}
+	})
 }

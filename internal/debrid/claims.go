@@ -201,10 +201,11 @@ type claimAttempt struct {
 
 	// The ack row's fate, for the removal shadow: pending until the writer
 	// ran the ack; then committed or not. waiters run when it is known.
-	proofPending atomic.Bool // a later listing updated the in-memory origin before its write
-	ackPending   bool
-	ackCommitted bool
-	waiters      []func(bool)
+	proofGen       uint64 // incremented by prove(); proofCommitted tracks the latest write
+	proofCommitted bool
+	ackPending     bool
+	ackCommitted   bool
+	waiters        []func(bool)
 
 	saved atomic.Bool // the "sent" row committed
 	lost  atomic.Bool // a statement of this row failed or was dropped
@@ -415,17 +416,6 @@ func (a *claimAttempt) ackDone(err error) {
 	}
 }
 
-// ackState reports whether the ack row's fate is known now, and if so
-// whether it committed. Without an ack it is known: not committed.
-func (a *claimAttempt) ackState() (known, committed bool) {
-	if a == nil {
-		return true, false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return !a.ackPending, a.ackCommitted
-}
-
 // whenAckKnown runs fn with whether the ack row committed: now when that
 // is known, else when the writer has run the ack.
 func (a *claimAttempt) whenAckKnown(fn func(committed bool)) {
@@ -455,14 +445,22 @@ func (a *claimAttempt) prove(origin, proof string, evidence map[string]string) {
 		a.mu.Unlock()
 		return
 	}
-	a.proofPending.Store(true)
+	a.proofGen++
+	gen := a.proofGen
+	a.proofCommitted = false
 	a.origin, a.proof = origin, proof
 	for k, v := range evidence {
 		a.evidence[k] = v
 	}
 	args := []any{a.origin, a.proof, encodeEvidence(a.evidence), a.cleanupDueLocked(), a.id}
 	a.mu.Unlock()
-	a.write("prove", `UPDATE debrid_claims SET origin=?, proof=?, evidence=?, cleanup_due=?, revision=revision+1 WHERE claim_id=?`, func(error) { a.proofPending.Store(false) }, args...)
+	a.write("prove", `UPDATE debrid_claims SET origin=?, proof=?, evidence=?, cleanup_due=?, revision=revision+1 WHERE claim_id=?`, func(err error) {
+		a.mu.Lock()
+		if a.proofGen == gen {
+			a.proofCommitted = err == nil && a.saved.Load() && !a.lost.Load()
+		}
+		a.mu.Unlock()
+	}, args...)
 }
 
 // cleanupDueLocked is the deadline for finishing a trial the add made:

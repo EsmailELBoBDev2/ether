@@ -61,17 +61,17 @@ func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 	return true, "proven trial"
 }
 
-// facts is what the removal gate would look at, read from memory only.
-func (a *claimAttempt) facts(id string) claimFacts {
+// snapshotFacts reads the removal gate's facts and ack commitment under one lock.
+func (a *claimAttempt) snapshotFacts(id string) (f claimFacts, known, committed bool) {
 	if a == nil {
-		return claimFacts{}
+		return claimFacts{}, true, false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	f := claimFacts{
+	f = claimFacts{
 		kind:         a.scope.kind,
 		mismatch:     id == "" || a.itemID != id,
-		proofPending: a.proofPending.Load() || a.lost.Load(),
+		proofPending: a.proofGen > 0 && !a.proofCommitted,
 		claimed:      a.sent && a.state == claimAcked,
 		queued:       a.itemKind == itemQueued,
 		origin:       a.origin,
@@ -82,7 +82,7 @@ func (a *claimAttempt) facts(id string) claimFacts {
 		now := a.scope.now()
 		f.withinWindow = !now.Before(a.ackedAt) && !now.After(a.ackedAt.Add(claimCleanupWindow))
 	}
-	return f
+	return f, !a.ackPending, a.ackCommitted
 }
 
 // removalSnapshot is what an inline gate that never waits would know at
@@ -96,9 +96,8 @@ type removalSnapshot struct {
 }
 
 func snapshotRemoval(ctx context.Context, att *claimAttempt, reason claimReason, id string) removalSnapshot {
-	facts := att.facts(id)
-	known, committed := att.ackState()
-	if facts.origin == originCreated && committed {
+	facts, known, committed := att.snapshotFacts(id)
+	if reason == reasonUncachedTrial && facts.claimed && facts.ownInstall && !facts.queued && facts.origin == originCreated && !facts.mismatch {
 		facts.shared = att.scope.sharingPossible(ctx, id)
 	}
 	policy, why := gateWouldRemove(reason, facts)

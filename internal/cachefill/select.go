@@ -34,10 +34,20 @@ type Selection struct {
 type candidate struct {
 	Title core.Title
 	// priority is independent of popularity and owner blend weights.
-	priority int // 3: active continuation, 2: owner pin, 1: watchlist, 0: speculation
-	intent   *WarmIntent
+	priority      int
+	genreAffinity float64
+	intent        *WarmIntent
 	Selection
 }
+
+const (
+	priorityCatalogue = iota
+	priorityHousehold
+	priorityWatchlist
+	priorityPin
+	priorityContinuation
+)
+
 type cursor struct {
 	key      core.RatingKey
 	at       time.Time
@@ -45,6 +55,7 @@ type cursor struct {
 	position episodePosition
 }
 type signals struct {
+	started   map[core.RatingKey]bool
 	frequency map[core.RatingKey]float64
 	viewers   map[core.RatingKey]int
 	cursors   map[core.RatingKey]map[int64]cursor
@@ -114,7 +125,7 @@ func displayTitle(t core.Title) string {
 	return t.Title
 }
 func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) {
-	s := signals{frequency: map[core.RatingKey]float64{}, viewers: map[core.RatingKey]int{}, cursors: map[core.RatingKey]map[int64]cursor{}, resumes: map[core.RatingKey]bool{}, genres: map[string]float64{}}
+	s := signals{started: map[core.RatingKey]bool{}, frequency: map[core.RatingKey]float64{}, viewers: map[core.RatingKey]int{}, cursors: map[core.RatingKey]map[int64]cursor{}, resumes: map[core.RatingKey]bool{}, genres: map[string]float64{}}
 	if m.deps.State == nil || m.deps.Household == nil {
 		return s, nil
 	}
@@ -161,14 +172,14 @@ func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) 
 		activeSince := now.Add(-7 * 24 * time.Hour)
 		active := false
 		for _, h := range history {
-			if !h.ViewedAt.Before(activeSince) && !h.ViewedAt.After(now) {
+			if !h.ViewedAt.Before(since) && !h.ViewedAt.After(now) {
 				active = true
 				break
 			}
 		}
 		for _, p := range progress {
 			at := watchTime(p)
-			if !at.Before(activeSince) && !at.After(now) {
+			if !at.Before(since) && !at.After(now) {
 				active = true
 				break
 			}
@@ -200,12 +211,14 @@ func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) 
 			if h.Key.Kind() != core.KindMovie && h.Key.Kind() != core.KindEpisode {
 				continue
 			}
-			if !h.Completed {
-				continue
-			}
 			p := position(h.Key)
 			k := p.show
 			if k == 0 {
+				continue
+			}
+			if !h.Completed {
+				s.started[k] = true
+				setCursor(h.Key, p, h.ViewedAt, true)
 				continue
 			}
 			setCursor(h.Key, p, h.ViewedAt, false)
@@ -251,10 +264,11 @@ func (m *Manager) learn(ctx context.Context, cfg config.Cache) (signals, error) 
 	}
 	return s, nil
 }
-func (s signals) score(t core.Title) float64 {
-	direct := .7*(1-math.Exp(-s.frequency[t.Key])) + .3*float64(s.viewers[t.Key])/float64(max(1, s.count))
-	// Genre affinity is deliberately weaker than a direct viewing signal;
-	// it lets unseen titles compete without pretending they were watched.
+func (s signals) direct(t core.Title) float64 {
+	return .7*(1-math.Exp(-s.frequency[t.Key])) + .3*float64(s.viewers[t.Key])/float64(max(1, s.count))
+}
+
+func (s signals) affinity(t core.Title) float64 {
 	maxGenre := 0.0
 	for _, v := range s.genres {
 		maxGenre = max(maxGenre, v)
@@ -265,8 +279,7 @@ func (s signals) score(t core.Title) float64 {
 			affinity += s.genres[g] / maxGenre
 		}
 	}
-	affinity = .35 * affinity / float64(max(1, len(t.Genres)))
-	return min(1, max(direct, affinity))
+	return affinity / float64(max(1, len(t.Genres)))
 }
 
 type selectionPlan struct {
@@ -296,7 +309,7 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 	roots := map[core.RatingKey]core.Title{}
 	catalogueRanks := map[core.RatingKey]int{}
 	pool := min(15000, max(60, maxTitles*3))
-	if cfg.SpeculativeWarming != "off" && s.count > 0 && cfg.PreloadEnabled {
+	if cfg.CataloguePreload() && cfg.SpeculativeWarming != "off" && cfg.PreloadEnabled {
 		for _, typ := range types {
 			for offset := 0; offset < pool; offset += 50 {
 				if err := ctx.Err(); err != nil {
@@ -319,8 +332,12 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 		}
 	}
 	// Household favourites need not appear in the top catalogue page.
+	householdKeys := maps.Clone(s.started)
 	for k := range s.frequency {
-		if cfg.SpeculativeWarming == "off" && len(s.cursors[k]) == 0 && !s.resumes[k] {
+		householdKeys[k] = true
+	}
+	for k := range householdKeys {
+		if (!cfg.PreloadEnabled || cfg.SpeculativeWarming == "off") && len(s.cursors[k]) == 0 && !s.resumes[k] {
 			continue
 		}
 		if _, ok := roots[k]; ok {
@@ -357,9 +374,6 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 	if cfg.PreloadHouseholdWeight != nil {
 		weight = float64(*cfg.PreloadHouseholdWeight) / 100
 	}
-	if cfg.PreloadSource == "popular" || cfg.PreloadSource == "recent" || len(s.frequency) == 0 {
-		weight = 0
-	}
 	var ranked []candidate
 	for _, t := range roots {
 		cat := 0.0
@@ -368,7 +382,8 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 		} else if rank, ok := catalogueRanks[t.Key]; ok {
 			cat = 1 / (1 + float64(rank)/20)
 		}
-		household := s.score(t)
+		household := s.direct(t)
+		affinity := s.affinity(t)
 		reason := "Catalogue popularity"
 		codes := []string{"catalogue-popularity"}
 		args := map[string]int{}
@@ -376,29 +391,28 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 			reason = "Recent release"
 			codes = []string{"recent-release"}
 		}
-		if weight > 0 && household > 0 {
-			if s.viewers[t.Key] > 0 {
-				reason = fmt.Sprintf("Recent viewing from %d household viewer(s)", s.viewers[t.Key])
-				codes = []string{"household-viewing"}
-				args["viewers"] = s.viewers[t.Key]
-			} else {
-				reason = "Matches household genre interests"
-				codes = []string{"household-genres"}
-			}
+		priority := priorityCatalogue
+		score := (1-weight*.35)*cat + weight*.35*affinity
+		if weight > 0 && affinity > 0 {
+			reason = "Matches household genre interests"
+			codes = []string{"household-genres"}
 		}
-		priority := 0
+		if householdKeys[t.Key] {
+			priority = priorityHousehold
+			score = household
+			reason = fmt.Sprintf("Recent viewing from %d household viewer(s)", max(1, s.viewers[t.Key]))
+			codes = []string{"household-viewing"}
+			args["viewers"] = max(1, s.viewers[t.Key])
+		}
 		if pinned[t.Key] {
-			priority = 2
+			priority = priorityPin
 			reason = "Owner pin"
 			codes = []string{"owner-pin"}
 		}
 		if len(s.cursors[t.Key]) > 0 || s.resumes[t.Key] {
-			priority = 3
+			priority = priorityContinuation
 		}
-		if priority == 0 && (!cfg.PreloadEnabled || cfg.SpeculativeWarming == "off" || s.count == 0) {
-			continue
-		}
-		ranked = append(ranked, candidate{Title: t, priority: priority, Selection: Selection{Key: t.Key, Title: displayTitle(t), Type: t.Type, Score: 100 * ((1-weight)*cat + weight*household), Catalogue: 100 * cat, Household: 100 * household, Reason: reason, ReasonCodes: codes, ReasonArgs: args}})
+		ranked = append(ranked, candidate{Title: t, priority: priority, genreAffinity: affinity, Selection: Selection{Key: t.Key, Title: displayTitle(t), Type: t.Type, Score: 100 * score, Catalogue: 100 * cat, Household: 100 * household, Reason: reason, ReasonCodes: codes, ReasonArgs: args}})
 	}
 	sortCandidates(ranked)
 	var out []candidate
@@ -407,7 +421,7 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 	showLimit := min(500, max(20, maxTitles*2))
 	shows := 0
 	for _, c := range ranked {
-		if c.Title.Type == core.TypeMovie {
+		if c.Title.Type == core.TypeMovie || c.Title.Type == core.TypeEpisode {
 			out = append(out, c)
 			continue
 		}
@@ -481,8 +495,8 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 		switch {
 		case cfg.SpeculativeWarming == "off":
 			emptyReason = "no-requested-titles"
-		case s.count == 0:
-			emptyReason = "no-viewers"
+		case !cfg.CataloguePreload():
+			emptyReason = "household-empty"
 		default:
 			emptyReason = "no-eligible-titles"
 		}
@@ -507,6 +521,9 @@ func sortCandidates(v []candidate) {
 		}
 		if v[i].Score != v[j].Score {
 			return v[i].Score > v[j].Score
+		}
+		if v[i].genreAffinity != v[j].genreAffinity {
+			return v[i].genreAffinity > v[j].genreAffinity
 		}
 		return v[i].Selection.Key < v[j].Selection.Key
 	})

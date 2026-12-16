@@ -665,7 +665,7 @@ type Cache struct {
 	PreloadRateMiB         int    `json:"preloadRateMiB,omitempty"`
 	PreloadDuringPlayback  bool   `json:"preloadDuringPlayback,omitempty"`
 	PreloadMinFreeBytes    int64  `json:"preloadMinFreeBytes,omitempty"`
-	PreloadSource          string `json:"preloadSource,omitempty"`
+	PreloadSource          string `json:"preloadSource,omitempty"`          // smart (household only, default), popular, recent
 	PreloadContent         string `json:"preloadContent,omitempty"`         // mixed (default), movies, tv
 	PreloadHouseholdWeight *int   `json:"preloadHouseholdWeight,omitempty"` // 0–100; nil = 65
 	PreloadHouseholdScope  string `json:"preloadHouseholdScope,omitempty"`  // home (default), all
@@ -706,6 +706,11 @@ type Cache struct {
 	// pins may hold; the least recently watched titles lose their pin first
 	// (0 = default 50, max 100).
 	InProgressPinPercent int `json:"inProgressPinPercent,omitempty"`
+}
+
+// CataloguePreload reports whether the owner opted into catalogue titles.
+func (c Cache) CataloguePreload() bool {
+	return c.PreloadSource == "popular" || c.PreloadSource == "recent"
 }
 
 type Catalog struct {

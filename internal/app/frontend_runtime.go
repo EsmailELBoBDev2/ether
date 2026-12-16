@@ -404,6 +404,8 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		var cinema frontend.CinemaIntros
 		if a.extras != nil {
 			extraPlay = extraSurface{extras: a.extras, broker: r.broker}
+		}
+		if a.extras != nil && a.catalog != nil && experience != nil {
 			cinemaExp := cinemaExperience(experience)
 			if scoped, ok := experience.(*surfaceExperience); ok {
 				cinemaExp = scoped.Service

@@ -152,10 +152,26 @@ func (s *Service) PrepareCinemaLists(ctx context.Context, parents []core.Title, 
 		req := s.listRequest(ctx, parent, lang, false, guids)
 		if req.cacheKey != "" {
 			requests[parent.Key] = req
+		}
+	}
+	now := s.now()
+	stored := make(map[string]listEntry, len(requests))
+	s.mu.Lock()
+	for _, req := range requests {
+		if entry, ok := s.lists[req.cacheKey]; ok && now.Before(entry.expires) {
+			stored[req.cacheKey] = entry
+		} else {
 			args = append(args, req.cacheKey)
 		}
 	}
-	stored := s.loadListsDB(ctx, args)
+	s.mu.Unlock()
+	if disk := s.loadListsDB(ctx, args); disk == nil {
+		stored = nil
+	} else {
+		for key, entry := range disk {
+			stored[key] = entry
+		}
+	}
 	return func(parent core.Title) ([]Extra, error) {
 		listCtx, cancel := core.WithDetailEnrichment(ctx)
 		defer cancel()

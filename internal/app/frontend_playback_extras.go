@@ -215,7 +215,6 @@ func (s extraSurface) PrewarmBytes() int64 {
 }
 
 type cinemaExperience interface {
-	Item(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error)
 	Similar(context.Context, *core.Viewer, core.Device, core.RatingKey, frontend.ItemQuery) (frontend.SearchPage, error)
 	LibraryItems(context.Context, *core.Viewer, core.Device, string, frontend.ItemQuery) (core.Page, error)
 	UserData(context.Context, *core.Viewer, []core.RatingKey) (map[core.RatingKey]core.WatchStatus, error)
@@ -231,24 +230,17 @@ type cinemaSurface struct {
 
 const cinemaCandidateLimit = 24
 
-func (s cinemaSurface) Trailers(ctx context.Context, viewer *core.Viewer, device core.Device, feature core.RatingKey, limit int) ([]frontend.Extra, error) {
-	if s.exp == nil || s.extras == nil || !s.extras.Enabled() || limit <= 0 || feature.IsPluginKey() {
+func (s cinemaSurface) Trailers(ctx context.Context, viewer *core.Viewer, device core.Device, feature core.Title, limit int) ([]frontend.Extra, error) {
+	if !s.extras.Enabled() || limit <= 0 || feature.Type != core.TypeMovie || feature.Key.IsPluginKey() {
 		return nil, nil
 	}
-	detail, err := s.exp.Item(ctx, frontend.ItemRequest{Viewer: viewer, Device: device, Key: feature, IntroOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	if detail.Title.Type != core.TypeMovie {
-		return nil, nil
-	}
-	titles, err := s.candidates(ctx, viewer, device, feature)
+	titles, err := s.candidates(ctx, viewer, device, feature.Key)
 	if err != nil || len(titles) == 0 {
 		return nil, err
 	}
 	keys := make([]core.RatingKey, 0, len(titles))
 	for _, title := range titles {
-		if title.Type == core.TypeMovie && !frontend.SameTrailerTitle(detail.Title, title) {
+		if title.Type == core.TypeMovie && !frontend.SameTrailerTitle(feature, title) {
 			keys = append(keys, title.Key)
 		}
 	}
@@ -283,7 +275,7 @@ func (s cinemaSurface) Trailers(ctx context.Context, viewer *core.Viewer, device
 	defer cancel()
 	load := s.extras.PrepareCinemaLists(ctx, parentTitles, device.Language)
 	loaded := make(map[core.RatingKey]extras.Extra)
-	return frontend.SelectCinemaTrailers(ctx, detail.Title, titles, limit,
+	return frontend.SelectCinemaTrailers(ctx, feature, titles, limit,
 		func(_ int, title core.Title) bool { return status[title.Key].ViewCount > 0 },
 		func(_ int, title core.Title) []frontend.Extra {
 			parent, ok := parents[title.Key]

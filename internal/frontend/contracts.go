@@ -846,9 +846,10 @@ type KindRefKeys interface {
 }
 
 // CinemaIntros returns playable trailers of other visible, unwatched movies
-// to play before feature. An empty slice means cinema intros are off or none match.
+// to play before a feature the frontend has already authorized. An empty
+// slice means cinema intros are off or none match.
 type CinemaIntros interface {
-	Trailers(context.Context, *core.Viewer, core.Device, core.RatingKey, int) ([]Extra, error)
+	Trailers(context.Context, *core.Viewer, core.Device, core.Title, int) ([]Extra, error)
 }
 
 // Pre-roll placements relative to Cinema Trailers.

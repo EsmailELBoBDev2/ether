@@ -172,7 +172,7 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 	var preroll frontend.Extra
 	prerollOrder := ""
 	if i.host.Prerolls != nil && limit > 0 && (detail.Title.Type == "movie" || detail.Title.Type == "episode") {
-		clip, order, ok, err := i.host.Prerolls.Intro(i.identityContext(r), detailViewer(r, i), device(r), detail, i.away(r))
+		clip, order, ok, err := i.host.Prerolls.Intro(i.identityContext(r), viewer, dev, detail, i.away(r))
 		if err != nil {
 			if errors.Is(err, frontend.ErrNotFound) {
 				http.NotFound(w, r)
@@ -188,7 +188,7 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 	}
 	if i.host.Cinema != nil && limit > 0 && detail.Title.Type == "movie" {
 		// Cinema trailers are optional once the feature itself is authorized.
-		clips, _ = i.host.Cinema.Trailers(r.Context(), detailViewer(r, i), device(r), detail.Title.Key, limit)
+		clips, _ = i.host.Cinema.Trailers(r.Context(), viewer, dev, detail.Title, limit)
 	}
 	if preroll.Key != 0 {
 		if prerollOrder == frontend.PrerollAfterTrailers {

@@ -401,9 +401,12 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 	frontend.FinishCatalogueReads(r.Context())
 	perftrace.CataloguePhase(r.Context(), "activity_artwork")
 	images := i.gridListImages(r, titles)
-	if !latest && listImageKinds(r) != nil {
+	if listImageKinds(r) != nil {
+		// Restricted image kinds skip gridImagesWithParents. Batch the
+		// separate series tags before shaping episodes and seasons.
 		i.prefetchParentArtwork(r, titles)
 	}
+	perftrace.CataloguePhase(r.Context(), "activity_render_items")
 	items := make([]any, 0, len(titles))
 	for _, title := range titles {
 		item := i.itemDTO(r, title, states[title.Key])

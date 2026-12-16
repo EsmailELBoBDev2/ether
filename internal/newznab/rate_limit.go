@@ -198,7 +198,9 @@ WHERE excluded.retry_at_ns > newznab_account_cooldowns.retry_at_ns`, account.id,
 
 func (c *Client) accountCooldown(ctx context.Context) error {
 	if until, err := c.rateLimitUntil(ctx); err == nil {
-		return c.cooldownError(until)
+		err := c.cooldownError(until)
+		c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
+		return err
 	}
 	return nil
 }

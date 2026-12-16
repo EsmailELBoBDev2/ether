@@ -348,7 +348,10 @@ func (p *pool) get(ctx context.Context, prio core.Priority) (*Conn, error) {
 	return p.getFor(ctx, prio, false, nil)
 }
 
-func (p *pool) getFor(ctx context.Context, prio core.Priority, body bool, yield *context.CancelCauseFunc) (*Conn, error) {
+func (p *pool) getFor(ctx context.Context, prio core.Priority, body bool, yield *context.CancelCauseFunc) (_ *Conn, resultErr error) {
+	if prio == core.PriorityLive {
+		defer func() { p.reportThrottleImpact(ctx, resultErr) }()
+	}
 	if isStatBorrow(ctx) {
 		return p.borrowIdle(prio)
 	}
@@ -1559,6 +1562,7 @@ func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Contex
 	probe := c.recoveryProbe
 	if probe != 0 {
 		if refusal := p.recordAccountCooldown(err); refusal != nil {
+			p.reportThrottleImpact(ctx, refusal)
 			_ = c.Close()
 			p.brk.releaseProbe(probe)
 			return refusal
@@ -1587,6 +1591,7 @@ func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Contex
 // failed classifies and records an error from a request on this pool.
 func (p *pool) failed(err error, reused bool, ctx context.Context) error {
 	if refusal := p.recordAccountCooldown(err); refusal != nil {
+		p.reportThrottleImpact(ctx, refusal)
 		return refusal
 	}
 	switch {

@@ -29,6 +29,9 @@ func throttleTransition(r *record, o Occurrence) signalTransition {
 	}
 	var samples []int64
 	if r != nil {
+		if r.ResolvedBy == "observed" && r.Occurrences == 1 && r.Facts[throttleSamples] == "" {
+			samples = append(samples, r.LastSeen.UnixMilli())
+		}
 		for _, value := range strings.Fields(r.Facts[throttleSamples]) {
 			if at, err := strconv.ParseInt(value, 10, 64); err == nil {
 				samples = append(samples, at)

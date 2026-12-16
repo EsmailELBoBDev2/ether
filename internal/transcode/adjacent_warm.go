@@ -283,7 +283,8 @@ func (s *Session) adaptiveRungDemandLocked(track, segment int, init bool, attemp
 			s.cancelAdjacentWarmLocked()
 		}
 	}
-	if !*attempted && !s.videoTranscodingOff() && s.trackDecisionLocked(track).EncodesVideo(s.info) {
+	d := s.trackDecisionLocked(track)
+	if !*attempted && !s.videoTranscodingOff() && d.EncodesVideo(s.info) {
 		if now := s.adjacentWarmTimeLocked(true); !now.IsZero() {
 			*attempted = true
 			if s.queueRungWarmLocked(track, segment, now, true) == "" {

@@ -523,6 +523,27 @@ func (s *Service) consoleCandidates(ctx context.Context, req core.ResolveRequest
 	if len(results) == 0 {
 		return results, online, online.err
 	}
+	// Keep the pinned binding when the same file is shared by multiple
+	// libraries. Other bindings remain available for saved playback choices.
+	representatives := make(map[string]string)
+	if pin, ok := s.PinFor(req.Title.Key); ok {
+		for _, rel := range results {
+			if rel.ID == pin.Release.ID && rel.LocalFileIdentity != "" {
+				representatives[rel.LocalFileIdentity] = rel.ID
+				break
+			}
+		}
+	}
+	results = slices.DeleteFunc(results, func(rel core.Release) bool {
+		if rel.LocalFileIdentity == "" {
+			return false
+		}
+		kept, ok := representatives[rel.LocalFileIdentity]
+		if !ok {
+			representatives[rel.LocalFileIdentity] = rel.ID
+		}
+		return ok && kept != rel.ID
+	})
 	return results, online, nil
 }
 

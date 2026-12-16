@@ -4,17 +4,17 @@ import (
 	"context"
 	"net/url"
 	"strconv"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-func (b *Broker) PublishedOutput(ctx context.Context, a frontend.SessionAccess, id, mediaURL string, origin, duration time.Duration, target *time.Duration, accept func()) []frontend.PublishedRange {
+func (b *Broker) PublishedOutput(ctx context.Context, a frontend.SessionAccess, req frontend.PublishedOutputRequest) []frontend.PublishedRange {
 	if a.Protocol != "vela" {
 		return nil
 	}
-	u, err := url.Parse(mediaURL)
+	id := req.SessionID
+	u, err := url.Parse(req.MediaURL)
 	if err != nil {
 		return nil
 	}
@@ -37,7 +37,7 @@ func (b *Broker) PublishedOutput(ctx context.Context, a frontend.SessionAccess, 
 	var capBps int
 	if raw := query.Get("maxBitrate"); raw != "" {
 		capBps, err = strconv.Atoi(raw)
-		if err != nil || capBps <= 0 || !s.adaptiveHLS {
+		if err != nil || capBps <= 0 || !s.adaptiveHLS || fixed != "" {
 			return nil
 		}
 	}
@@ -53,18 +53,18 @@ func (b *Broker) PublishedOutput(ctx context.Context, a frontend.SessionAccess, 
 	current := b.sessions[id]
 	matches := current != nil && current.playID == s.playID && current.format == s.format &&
 		current.public.MediaPath == s.public.MediaPath && current.adaptiveHLS == s.adaptiveHLS &&
-		current.streamPosition == s.streamPosition
+		current.streamPosition == s.streamPosition && current.audio == nil
 	b.mu.Unlock()
 	if currentOutput, _ := b.transcodeSession(id); !matches || currentOutput != output {
 		return nil
 	}
-	return output.VelaPublishedOutput(s.adaptiveHLS, fixed, capBps, frontend.AdaptiveRungsAtOrBelow, origin, ps.SegmentStart, duration, target, accept)
+	return output.VelaPublishedOutput(s.adaptiveHLS, fixed, capBps, frontend.AdaptiveRungsAtOrBelow, req.Origin, ps.SegmentStart, req.Duration, req.AudioStream, req.Target, req.Accept)
 }
 
-func (s surface) PublishedOutput(ctx context.Context, a frontend.SessionAccess, id, mediaURL string, origin, duration time.Duration, target *time.Duration, accept func()) []frontend.PublishedRange {
+func (s surface) PublishedOutput(ctx context.Context, a frontend.SessionAccess, req frontend.PublishedOutputRequest) []frontend.PublishedRange {
 	if s.protocol == "vela" && a.Protocol == s.protocol {
 		if port, ok := s.broker.(frontend.VelaPublishedOutput); ok {
-			return port.PublishedOutput(ctx, a, id, mediaURL, origin, duration, target, accept)
+			return port.PublishedOutput(ctx, a, req)
 		}
 	}
 	return nil

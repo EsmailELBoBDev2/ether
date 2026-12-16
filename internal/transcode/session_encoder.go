@@ -425,7 +425,7 @@ func (s *Session) pruneLocked() {
 			s.listedLocked(t) // keep pruned segments in the EVENT playlist
 		}
 		for n := range done {
-			if s.inflightTracks[n][t] > 0 || holdLanding && t == landing.track && n == landing.segment {
+			if s.inflightTracks[n][t] > 0 || holdLanding && t == landing.track && n >= landing.first && n <= landing.last {
 				continue
 			}
 			if t == 0 && n < replayOpeningCount && s.replayKey != ([32]byte{}) {

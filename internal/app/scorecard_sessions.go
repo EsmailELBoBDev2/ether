@@ -106,6 +106,12 @@ func (s scorecardSessionWrapper) StartStream(ctx context.Context, a frontend.Ses
 	s.failure("start_stream", e)
 	return v, e
 }
+func (s scorecardSessionWrapper) PublishedOutput(ctx context.Context, a frontend.SessionAccess, req frontend.PublishedOutputRequest) []frontend.PublishedRange {
+	if port, ok := s.embeddedScorecardSessions.(frontend.VelaPublishedOutput); ok {
+		return port.PublishedOutput(ctx, a, req)
+	}
+	return nil
+}
 func (s scorecardSessionWrapper) PreferredSubtitleAtStart(ctx context.Context, a frontend.SessionAccess, id, revision string) (core.StreamInfo, bool) {
 	if reader, ok := s.embeddedScorecardSessions.(frontend.StartupSubtitleReader); ok {
 		return reader.PreferredSubtitleAtStart(ctx, a, id, revision)

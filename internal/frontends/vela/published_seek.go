@@ -28,6 +28,7 @@ type publishedScope struct {
 	session, path, url string
 	source, seek       uint64
 	origin, duration   time.Duration
+	audioStream        int
 }
 
 type publishedCoverage struct {
@@ -52,7 +53,23 @@ func (s *playSession) publishedScope() publishedScope {
 	}
 	durationSeconds, _ := s.plan["durationSeconds"].(float64)
 	duration, _ := seconds(durationSeconds)
-	return publishedScope{id, name, url, s.source, s.seek, at, duration}
+	audioStream := -1
+	if audio, _ := s.plan["selectedAudioTrackId"].(string); audio != "" {
+		track, valid := offeredTrack(s.plan, "audioTracks", audio)
+		if !valid {
+			return publishedScope{}
+		}
+		audioStream = track
+	}
+	return publishedScope{id, name, url, s.source, s.seek, at, duration, audioStream}
+}
+
+func (scope publishedScope) request() frontend.PublishedOutputRequest {
+	req := frontend.PublishedOutputRequest{SessionID: scope.session, MediaURL: scope.url, Origin: scope.origin, Duration: scope.duration}
+	if scope.audioStream >= 0 {
+		req.AudioStream = &scope.audioStream
+	}
+	return req
 }
 
 func (s *playSession) snapshotPublishedRanges() []frontend.PublishedRange {
@@ -72,7 +89,7 @@ func (i *instance) refreshPublishedCoverage(ctx context.Context, access frontend
 	scope := s.publishedScope()
 	var ranges []frontend.PublishedRange
 	if scope.session != "" {
-		ranges = port.PublishedOutput(ctx, access, scope.session, scope.url, scope.origin, scope.duration, nil, nil)
+		ranges = port.PublishedOutput(ctx, access, scope.request())
 	}
 	previous := s.publishedCoverage
 	s.publishedCoverage = publishedCoverage{scope, ranges}
@@ -126,7 +143,9 @@ func (i *instance) seekPublishedOutput(w http.ResponseWriter, r *http.Request, v
 	port, ok := i.host.Sessions.(frontend.VelaPublishedOutput)
 	accepted := false
 	if ok && scope.session != "" {
-		port.PublishedOutput(r.Context(), i.access(r, v), scope.session, scope.url, scope.origin, scope.duration, &pos, func() {
+		req := scope.request()
+		req.Target = &pos
+		req.Accept = func() {
 			floor := *want.ThroughObservationSequence
 			if old := s.observationFloor; old.source == s.source && old.seek == s.seek {
 				floor = max(floor, old.through)
@@ -137,10 +156,11 @@ func (i *instance) seekPublishedOutput(w http.ResponseWriter, r *http.Request, v
 			s.plan["revision"] = s.revision
 			s.plan["positionSeconds"] = pos.Seconds()
 			accepted = true
-		})
+		}
+		port.PublishedOutput(r.Context(), i.access(r, v), req)
 	}
 	if !accepted {
-		problem(w, 409, "conflict", "seek_range_unavailable")
+		problemMessage(w, 409, "conflict", "seek_range_unavailable", "Start a new request.")
 		return
 	}
 	s.publishPlanState("plan")

@@ -10,20 +10,16 @@ import (
 func init() {
 	store.Register("viewer_policy", 12, "SELECT 1;")
 	store.RegisterSQLiteApply("viewer_policy", 12, func(ctx context.Context, tx *sql.Tx) error {
+		// This counter also coordinates sign-in with a Plex friend sync.
+		// The auth_users and identity triggers track actual access changes.
+		if _, err := tx.ExecContext(ctx, sqliteDropAll("auth_membership_epoch")); err != nil {
+			return err
+		}
 		var present int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auth_membership_epoch'`).Scan(&present); err != nil || present == 0 {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_update;
-CREATE TRIGGER viewer_policy_auth_membership_epoch_update AFTER UPDATE ON auth_membership_epoch
-WHEN OLD.id IS NOT NEW.id OR OLD.epoch IS NOT NEW.epoch BEGIN `+sqliteBump+` END;`)
-		if err != nil {
-			return err
-		}
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auth_users'`).Scan(&present); err != nil || present == 0 {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS viewer_policy_auth_users_update; `+
+		_, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS viewer_policy_auth_users_update; `+
 			effectiveUpdate("auth_users", authPolicyColumns+", stream_limit", store.SQLite))
 		return err
 	})
@@ -64,6 +60,11 @@ BEGIN
  END IF;
  RETURN NULL;
 END $f$;
-`+pgGuard("auth_users", `DROP TRIGGER IF EXISTS viewer_policy_auth_users_update ON auth_users; `+
+`+pgGuard("auth_membership_epoch", `
+DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch ON auth_membership_epoch;
+DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_insert ON auth_membership_epoch;
+DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_update ON auth_membership_epoch;
+DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_delete ON auth_membership_epoch;
+`)+pgGuard("auth_users", `DROP TRIGGER IF EXISTS viewer_policy_auth_users_update ON auth_users; `+
 		effectiveUpdate("auth_users", authPolicyColumns+", stream_limit", store.Postgres)))
 }

@@ -684,7 +684,7 @@ func (s *Server) impressionHubs(ctx context.Context, pr *Request, written []mode
 	hubs := make([]frontend.Hub, 0, len(written))
 	byKey := make(map[frontend.RatingKey]frontend.Title)
 	conflicts := make(map[frontend.RatingKey]bool)
-	var candidates []frontend.Title
+	var candidates, projections []frontend.Title
 	for _, mh := range written {
 		h, ok := served[mh.HubIdentifier]
 		if !ok {
@@ -693,12 +693,18 @@ func (s *Server) impressionHubs(ctx context.Context, pr *Request, written []mode
 		hubs = append(hubs, h)
 		for _, title := range h.Items {
 			if previous, seen := byKey[title.Key]; seen {
-				conflicts[title.Key] = conflicts[title.Key] || !reflect.DeepEqual(previous, title)
+				if !reflect.DeepEqual(previous, title) {
+					conflicts[title.Key] = true
+					projections = append(projections, title)
+				}
 				continue
 			}
 			byKey[title.Key] = title
 			candidates = append(candidates, title)
 		}
+	}
+	if len(projections) > 0 {
+		ctx = s.prepareHomeVisibility(ctx, pr, append(projections, candidates...))
 	}
 	allowed := make(map[frontend.RatingKey]bool, len(candidates))
 	for _, title := range s.filterAllowed(ctx, pr.User, candidates) {

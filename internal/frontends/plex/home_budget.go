@@ -59,12 +59,22 @@ func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
 }
 
 // Prime candidate facts before individual shelves select membership.
-func (s *Server) preloadHomeRowFacts(ctx context.Context, candidates []frontend.Title) {
+func (s *Server) preloadHomeRowFacts(ctx context.Context, pr *Request, candidates []frontend.Title) context.Context {
 	if loader, ok := s.catalog().(frontend.RowFactsLoader); ok && len(candidates) > 0 {
 		readHomeRow(ctx, func(ctx context.Context) []frontend.Title {
 			return loader.LoadRowFacts(ctx, candidates)
 		})
 	}
+	return s.prepareHomeVisibility(ctx, pr, candidates)
+}
+
+func (s *Server) prepareHomeVisibility(ctx context.Context, pr *Request, candidates []frontend.Title) context.Context {
+	if policy, ok := s.policy().(interface {
+		PrepareVisibilityEvidence(context.Context, *frontend.User, []frontend.Title) context.Context
+	}); ok && len(candidates) > 0 {
+		ctx = policy.PrepareVisibilityEvidence(ctx, pr.User, candidates)
+	}
+	return ctx
 }
 
 func (s *Server) prepareHomeHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {

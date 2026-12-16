@@ -418,11 +418,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			candidates = append(candidates, spec.Items...)
 		}
 	}
-	if facts, ok := s.catalog().(frontend.RowFactsLoader); ok {
-		// Each producer still applies its own row policy. Prime their common
-		// release and rating facts with the union of bounded source windows.
-		readHomeRow(ctx, func(ctx context.Context) []frontend.Title { return facts.LoadRowFacts(ctx, candidates) })
-	}
+	ctx = s.preloadHomeRowFacts(ctx, pr, candidates)
 	if ctx.Value(homeRowBudgetKey{}) == nil {
 		ctx = s.withRatingBatch(ctx, pr.User, candidates)
 	}
@@ -847,7 +843,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	var pages []hubRender
 	var preparePages []func()
 	var candidates []frontend.Title
-	queuePage := func(ctx context.Context, spec hubSpec, hc hubCtx, vis frontend.Visibility) {
+	queuePage := func(spec hubSpec, hc hubCtx, vis frontend.Visibility) {
 		index := len(pages)
 		pages = append(pages, hubRender{})
 		if !spec.membershipChecked && len(spec.Collections) == 0 {
@@ -1043,10 +1039,10 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 		pageStart := len(pages)
 		for _, spec := range progress {
-			queuePage(ctx, spec, hubCtx{}, s.visibilityCtx(ctx))
+			queuePage(spec, hubCtx{}, s.visibilityCtx(ctx))
 		}
 		for _, spec := range specs {
-			queuePage(secCtx, spec, renderHC, vis)
+			queuePage(spec, renderHC, vis)
 		}
 		pageEnd := len(pages)
 		return func(rows []model.Hub) ([]model.Hub, map[string]frontend.Hub) {
@@ -1160,7 +1156,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			finish[sec.ID] = prepareSection(sec, includeContinue, candidateSelection)
 		}
 	}
-	s.preloadHomeRowFacts(ctx, candidates)
+	ctx = s.preloadHomeRowFacts(ctx, pr, candidates)
 	for _, prepare := range preparePages {
 		prepare()
 	}

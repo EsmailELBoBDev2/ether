@@ -1082,7 +1082,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			candidates = append(candidates, spec.Items...)
 		}
 	}
-	s.preloadHomeRowFacts(ctx, candidates)
+	ctx = s.preloadHomeRowFacts(ctx, pr, candidates)
 	pages := make([]hubRender, 0, len(progress)+len(specs))
 	ids := make([]string, 0, len(specs))
 	vis := s.visibilityCtx(ctx)

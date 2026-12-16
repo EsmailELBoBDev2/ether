@@ -66,8 +66,17 @@ func (c *Catalog) syncChanges(ctx context.Context) error {
 		}
 	}
 	if people, ok := src.(personChangesSource); ok && demand.any() && ctx.Err() == nil {
-		syncErr = errors.Join(syncErr, c.syncChangeFeed(ctx, personChangeFeed{people}, false, today,
-			"changes_since_person", "changes_state_person", c.invalidateChangedPeople))
+		// The person feed only invalidates cached profiles. Credits in the
+		// title mirror are refreshed through the movie and TV feeds.
+		var cached int
+		err := c.db.QueryRowContext(ctx, `SELECT 1 FROM catalog_person_profiles WHERE fetched_at<>0 LIMIT 1`).Scan(&cached)
+		switch {
+		case err == nil:
+			syncErr = errors.Join(syncErr, c.syncChangeFeed(ctx, personChangeFeed{people}, false, today,
+				"changes_since_person", "changes_state_person", c.invalidateChangedPeople))
+		case !errors.Is(err, sql.ErrNoRows):
+			syncErr = errors.Join(syncErr, err)
+		}
 	}
 	return errors.Join(syncErr, ctx.Err())
 }

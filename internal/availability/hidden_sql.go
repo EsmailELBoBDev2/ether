@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -232,7 +233,7 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 		f.GateUpcomingMovies = input.showUpcomingMovies
 		f.GateRev = s.gateRev.Load()
 		if movieGate {
-			f.MovieGateCutoff = input.now.Add(-time.Duration(input.availability.EffectiveMovieEvidenceDays()) * 24 * time.Hour).Unix()
+			f.MovieGateCutoff = catalog.MovieEvidenceCutoff(input.now, input.availability.EffectiveMovieEvidenceDays())
 		}
 		if showGate && input.tvFeed {
 			f.EpisodeGateCutoff = input.episodeGateCutoff.Unix()

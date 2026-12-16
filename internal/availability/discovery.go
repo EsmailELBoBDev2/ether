@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -24,6 +25,9 @@ func evidenceWindow(t core.Title, now time.Time, cfg config.Availability) bool {
 	age := now.Sub(t.Released)
 	switch t.Type {
 	case core.TypeMovie:
+		if catalog.HomeReleaseAgeAdmitted(&t, now) {
+			return false
+		}
 		switch cfg.ModeFor(hiddenMovies) {
 		case config.ModeImmediate:
 			return false

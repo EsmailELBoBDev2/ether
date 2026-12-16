@@ -297,7 +297,7 @@ func (c *Catalog) evaluateBrowsability(ctx context.Context, st *storedTitle, t c
 	if released && !pinned {
 		digitalGated := cfg.ReleaseMode == config.ModeDigital && !homeReleaseVisible(&t, now, cfg.HomeReleaseOffsetDays)
 		availGated := false
-		if gate := c.releaseGate.Load(); gate != nil && *gate != nil {
+		if gate := c.releaseGate.Load(); !HomeReleaseAgeAdmitted(&t, now) && gate != nil && *gate != nil {
 			availGated = !(*gate)(ctx, t)
 		}
 		if digitalGated || availGated {
@@ -390,7 +390,7 @@ func (c *Catalog) hardBlockReason(ctx context.Context, t core.Title) string {
 	}
 	digitalGated := cfg.ReleaseMode == config.ModeDigital && !homeReleaseVisible(&t, now, cfg.HomeReleaseOffsetDays)
 	availGated := false
-	if gate := c.releaseGate.Load(); gate != nil && *gate != nil {
+	if gate := c.releaseGate.Load(); !HomeReleaseAgeAdmitted(&t, now) && gate != nil && *gate != nil {
 		availGated = !(*gate)(ctx, t)
 	}
 	if digitalGated || availGated {

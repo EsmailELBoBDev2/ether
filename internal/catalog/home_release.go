@@ -30,6 +30,15 @@ func HomeReleaseAgeAdmitted(t *core.Title, now time.Time) bool {
 	return t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.Before(now.Add(-homeReleaseAge))
 }
 
+// MovieEvidenceCutoff bounds the configurable evidence window by cinema-age admission.
+func MovieEvidenceCutoff(now time.Time, evidenceDays int) int64 {
+	return max(now.Add(-time.Duration(evidenceDays)*24*time.Hour).Unix(), homeReleaseCutoff(now)-1)
+}
+
+func cinemaAgeAdmittedSQL(alias string) string {
+	return "(" + alias + ".release_known=1 AND " + alias + ".released_ts<?)"
+}
+
 func homeReleaseCutoff(now time.Time) int64 {
 	cutoff := now.Add(-homeReleaseAge)
 	if cutoff.Nanosecond() != 0 {

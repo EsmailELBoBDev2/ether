@@ -117,10 +117,11 @@ type seaDexWork struct {
 }
 
 type seaDexJob struct {
-	dedupKey string
-	reqKey   string
-	sreq     core.SearchRequest
-	alID     int64
+	generation uint64
+	dedupKey   string
+	reqKey     string
+	sreq       core.SearchRequest
+	alID       int64
 }
 
 func (s *Service) initSeaDex(opts Options) {
@@ -475,6 +476,7 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 		var coverage *core.SearchCoverage
 		if keep {
 			ctx, coverage = core.WithSearchCoverage(ctx)
+			job.generation = s.keepMapGeneration()
 		}
 		id, _, ok, err := s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
 		if err != nil || keep && coverage.Incomplete() {
@@ -614,8 +616,8 @@ func (s *Service) saveSeaDexKey(ctx context.Context, job seaDexJob, alID int64, 
 	boundMap(s.seaDexKeys, maxSeaDexKeys, func(v seaDexKeyCache) bool { return now.Sub(v.updatedAt) >= seaDexRetention })
 	kc := seaDexKeyCache{alID: alID, updatedAt: now}
 	if core.KeepWork(ctx) {
-		kc.generation = s.keepMapGeneration()
-		kc.confirmed = kc.generation != 0
+		kc.generation = job.generation
+		kc.confirmed = kc.generation != 0 && kc.generation == s.keepMapGeneration()
 		kc.order = job.sreq.EffectiveEpisodeOrder()
 		kc.implicit = job.sreq.EpisodeSource == "" && job.sreq.EpisodeOrder.Source == ""
 	}

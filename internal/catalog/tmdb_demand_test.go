@@ -227,8 +227,8 @@ func TestTailRebuildsWhenTypesChangeOnTheSameDay(t *testing.T) {
 	if _, ok := c.tailEntry(key); !ok {
 		t.Fatal("same-day re-add left a stale index without movies")
 	}
-	if c.getMeta(ctx, namesWalkedKey(false)) == "" {
-		t.Fatal("the movie names were not walked after the type came back")
+	if c.getMeta(ctx, namesWalkedKey(false)) != "" {
+		t.Fatal("returning movies triggered a remote names walk")
 	}
 }
 

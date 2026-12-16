@@ -19,12 +19,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
-// The export carries only a title's original name. The names file adds,
-// for the titles Ether has read from TMDB, the display title, the release
-// date and the poster path (or that TMDB has none). It is filled by the
-// names walk, a background /discover walk over every dated title (about
-// 64k requests, monthly), and by lean fetches of ids new since the walk.
-// It is read only when the tail index is built.
+// The export carries each title's original name. The names file from an
+// older mirror can supply display names, dates and posters for titles beyond
+// the catalogue. Current mirror rows take precedence during an index build.
+//
 //
 // File: <dir>/tail-names.json.gz, gzip JSON lines sorted by key:
 //
@@ -257,10 +255,6 @@ func (s *namesSink) flush(ctx context.Context) error {
 }
 func (s *namesSink) setFlushHook(fn func(context.Context) error) { s.hook = fn }
 
-// tailNamesEvery is how often the names walk re-reads TMDB, for titles
-// renamed, redated or given a poster since.
-const tailNamesEvery = 30 * 24 * time.Hour
-
 // namesWalk reads the display title, date and poster of every dated title
 // from /discover, sorted by original title (a popularity order shifts
 // while a 30-minute walk pages through it), and rewrites the names file.
@@ -303,45 +297,47 @@ func (c *Catalog) namesWalk(ctx context.Context, dir string, types TMDBDemand) e
 	return nil
 }
 
-// tailNamesBudget bounds the lean fetches a build makes for ids the names
-// file does not know: the ids new since the walk (about 670 a day) and the
-// undated ones no /discover query returns (about 230k, read over two
-// weeks). 20,000 is about 8 minutes of TMDB at 40 requests a second.
-const tailNamesBudget = 20000
-
-// fillNewNames lean-fetches export ids the names file lacks, newest ids
-// first, and adds them to the names file. Before the first names walk it
-// does nothing: that walk reads them 20 a request.
-func (c *Catalog) fillNewNames(ctx context.Context, dir string, names *tailNames, missing []core.RatingKey) (*tailNames, error) {
-	if names.len() == 0 || len(missing) == 0 || !c.canEnrichTail() {
-		return names, nil
-	}
-	slices.SortFunc(missing, func(a, b core.RatingKey) int { return int(b.TMDB() - a.TMDB()) })
-	missing = missing[:min(len(missing), tailNamesBudget)]
+// overlayStoredTailNames copies the current database names over any retained
+// legacy names, with short primary-key reads so rebuilding the index does not
+// hold a catalogue snapshot for the duration of the export walk.
+func (c *Catalog) overlayStoredTailNames(ctx context.Context, old *tailNames, demand TMDBDemand) (*tailNames, error) {
 	b := &namesBuilder{}
-	b.addAll(names)
-	added := 0
-	for _, k := range missing {
-		if ctx.Err() != nil {
-			break
-		}
-		t, err := c.fetchSummary(ctx, k.Kind() == core.KindShow, k.TMDB())
-		if errors.Is(err, core.ErrNotFound) {
-			b.add(k, "", time.Time{}, "", tailPosterNone|tailUndated)
+	b.addAll(old)
+	for _, tv := range []bool{false, true} {
+		if !demand.of(tv) {
 			continue
 		}
-		if err != nil {
-			break // TMDB unavailable: the next build carries on
+		lo, hi := kindRange(tv)
+		last := int64(lo)
+		for {
+			rows, err := c.db.QueryContext(ctx, `SELECT key,title,released_ts,poster FROM catalog_titles
+				WHERE key>? AND key<? ORDER BY key LIMIT ?`, last, int64(hi), storedSetChunk)
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			for rows.Next() {
+				var title core.Title
+				var released int64
+				if err := rows.Scan(&last, &title.Title, &released, &title.PosterPath); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				title.Key = core.RatingKey(last)
+				if released != 0 {
+					title.Released = time.Unix(released, 0).UTC()
+				}
+				b.addTitle(title)
+				n++
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			if n < storedSetChunk {
+				break
+			}
 		}
-		b.addTitle(t)
-		added++
 	}
-	if added == 0 {
-		return names, nil
-	}
-	out := b.build()
-	if err := writeTailNames(filepath.Join(dir, tailNamesFile), out); err != nil {
-		return names, err
-	}
-	return out, nil
+	return b.build(), nil
 }

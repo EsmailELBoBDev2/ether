@@ -78,11 +78,6 @@ func (c *Catalog) RunTail(ctx context.Context) {
 	}
 }
 
-// Name, date and poster enrichment uses authenticated TMDB requests.
-func (c *Catalog) canEnrichTail() bool {
-	return c.TMDBConfigured()
-}
-
 func (c *Catalog) setTailError(err error) {
 	c.tail.mu.Lock()
 	if err == nil {
@@ -158,8 +153,7 @@ func (c *Catalog) reapTailFiles() {
 	}
 }
 
-// refreshTail builds a new version when the export (or the names file)
-// is newer than the current index, and runs the monthly names walk.
+// refreshTail builds a new version when the export or library types change.
 func (c *Catalog) refreshTail(ctx context.Context) error {
 	demand := c.tmdbDemand()
 	if !c.TMDBConfigured() || !demand.any() {
@@ -182,29 +176,7 @@ func (c *Catalog) refreshTail(ctx context.Context) error {
 			return err
 		}
 	}
-	if !c.canEnrichTail() {
-		return nil
-	}
-	var due TMDBDemand
-	for _, tv := range []bool{false, true} {
-		if !demand.of(tv) {
-			continue
-		}
-		walked, _ := time.Parse(time.RFC3339, c.namesWalkedMeta(ctx, tv))
-		if c.now().Sub(walked) >= tailNamesEvery {
-			if tv {
-				due.Shows = true
-			} else {
-				due.Movies = true
-			}
-		}
-	}
-	if due.any() {
-		if err := c.namesWalk(ctx, c.tail.dir, due); err != nil {
-			return fmt.Errorf("names walk: %w", err)
-		}
-		return c.buildTail(ctx)
-	}
+
 	return nil
 }
 
@@ -239,15 +211,6 @@ func (c *Catalog) tailTypes(ctx context.Context) string {
 
 // namesWalkedKey is the meta key of one type's last names walk.
 func namesWalkedKey(tv bool) string { return "tail_names_walked_" + demandKey(tv) }
-
-// namesWalkedMeta is when one type's names were last walked. A type with
-// no walk of its own inherits the single shared stamp older versions kept.
-func (c *Catalog) namesWalkedMeta(ctx context.Context, tv bool) string {
-	if v := c.getMeta(ctx, namesWalkedKey(tv)); v != "" {
-		return v
-	}
-	return c.getMeta(ctx, "tail_names_walked")
-}
 
 // tailExportDay is the day of the newest export available for a type with
 // a library.
@@ -293,7 +256,6 @@ func (c *Catalog) buildTail(ctx context.Context) error {
 	}
 	cfg := c.config()
 	b := &tailBuilder{}
-	var missing []core.RatingKey
 	demand := c.tmdbDemand()
 	for _, tv := range []bool{false, true} {
 		if !demand.of(tv) {
@@ -315,15 +277,9 @@ func (c *Catalog) buildTail(ctx context.Context) error {
 			}
 		}
 	}
-	if names.len() > 0 {
-		for _, r := range b.rows {
-			if _, ok := names.lookup(core.RatingKey(r.key)); !ok {
-				missing = append(missing, core.RatingKey(r.key))
-			}
-		}
-		if names, err = c.fillNewNames(ctx, dir, names, missing); err != nil {
-			c.log.Warn("catalog: tail names", "err", err)
-		}
+	names, err = c.overlayStoredTailNames(ctx, names, demand)
+	if err != nil {
+		return err
 	}
 	day := b.day
 	seq := 1

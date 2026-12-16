@@ -11,6 +11,10 @@ import (
 // return as proof that either finished. A nil error from this function only
 // means retirement was accepted; settleRetirement runs after the outcomes.
 func (b *Broker) retireBackends(ctx context.Context, s *brokerSession, stopSource bool) error {
+	return b.retireSessionBackends(ctx, s, stopSource, true)
+}
+
+func (b *Broker) retireSessionBackends(ctx context.Context, s *brokerSession, stopSource, retireEncoder bool) error {
 	if s == nil {
 		return nil
 	}
@@ -20,12 +24,12 @@ func (b *Broker) retireBackends(ctx context.Context, s *brokerSession, stopSourc
 	var failed error
 	if remote, ok := b.deps.DistributedHLS.(interface {
 		EncoderRetirement(string) (core.EncoderRetirement, bool)
-	}); ok && ownsDistributed(b.deps.DistributedHLS, s.public.ID) {
+	}); retireEncoder && ok && ownsDistributed(b.deps.DistributedHLS, s.public.ID) {
 		if token, owned := remote.EncoderRetirement(s.public.ID); owned {
 			enc = token
 		}
 	}
-	if b.deps.Transcoder != nil {
+	if retireEncoder && b.deps.Transcoder != nil {
 		sess, ok := b.transcodeSession(s.public.ID)
 		if ok && sess != nil {
 			if owned, isOwned := sess.(core.OwnedEncoderSession); isOwned {

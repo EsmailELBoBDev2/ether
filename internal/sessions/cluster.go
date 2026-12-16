@@ -154,13 +154,28 @@ func (c *brokerCluster) reconcileExternal(ctx context.Context, s *brokerSession)
 	if !same {
 		return
 	}
+	retireEncoder := true
+	localExecution := false
+	if runtime, ok := b.deps.DistributedHLS.(interface {
+		OwnsPlexExecution(id, playID string) bool
+	}); ok {
+		localExecution = runtime.OwnsPlexExecution(s.public.ID, s.playID)
+		retireEncoder = localExecution || (b.canFallbackLocally() && !ownsDistributed(b.deps.DistributedHLS, s.public.ID))
+	}
 	var owned bool
 	var err error
 	if ps, exists := b.deps.Playback.Session(s.playID); exists && ps != nil && ps.Liveness != core.SessionLivenessStopped {
 		owned, err = c.store.touchExternal(ctx, s.public.ID, b.deps.Now())
+		// Another frontend can publish a decision under the same public ID.
+		// Keep the preparation feeding this frontend's live execution.
+		if err == nil && localExecution {
+			return
+		}
 	}
 	if err == nil && !owned {
-		err = b.stopLocked(ctx, s)
+		// Retire the old local preparation. A read replica's lookup by
+		// public ID can resolve a different frontend's active encoder.
+		err = b.stopSessionLocked(ctx, s, retireEncoder)
 	}
 	if err != nil && b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)

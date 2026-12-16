@@ -70,7 +70,7 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		bq.SortLastViewed = true
 		bq.SortViewerID = v.ID
 	}
-	countWatched := !q.SeekOnly && !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
+	countWatched := !core.BoundedItemTotals(ctx) && !q.SeekOnly && !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
 	if countWatched {
 		// A state predicate is not a cacheable count: counting it scanned
 		// the whole type on every page. The total comes from the viewer's
@@ -151,15 +151,15 @@ func (s *Service) browsePageEnd(ctx context.Context, q core.BrowseQuery, key str
 		if after, ok := s.cursors.get(key + strconv.Itoa(q.Offset)); ok {
 			seek := q
 			seek.AfterKey, seek.Offset = after, 0
-			if seekOnly && !q.NoTotal {
+			if seekOnly && !q.NoTotal && !core.BoundedItemTotals(ctx) {
 				seek.NoTotal, seek.CheapTotal, seek.TalliedTotalOnly = true, true, true
 			}
 			page, err := s.d.Browse(ctx, seek)
 			if err == nil {
-				if seekOnly && !q.NoTotal && !page.TotalExact {
+				if seekOnly && !q.NoTotal && !page.TotalExact && !core.BoundedItemTotals(ctx) {
 					return core.Page{}, core.ErrLibraryPageUnavailable
 				}
-				if q.NoTotal && !page.TotalExact {
+				if (q.NoTotal || core.BoundedItemTotals(ctx)) && !page.TotalExact {
 					page.Total += q.Offset
 				}
 				return page, nil

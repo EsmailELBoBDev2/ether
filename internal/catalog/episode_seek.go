@@ -18,7 +18,7 @@ func episodeSeekSpecs(q core.BrowseQuery) []core.SortSpec {
 	switch q.Sort {
 	case core.SortEpisodeSequence:
 		return []core.SortSpec{{}, {}}
-	case core.SortTitle, core.SortAdded, core.SortReleased, core.SortUpdated, core.SortRating, core.SortDuration, core.SortPopularity:
+	case core.SortTitle, core.SortAdded, core.SortReleased, core.SortUpdated, core.SortRating, core.SortDuration, core.SortPopularity, core.SortYear:
 		return []core.SortSpec{{Sort: q.Sort, Desc: q.Desc}}
 	}
 	return nil
@@ -162,6 +162,12 @@ CREATE INDEX catalog_episode_seek_runtime_sec_desc ON catalog_titles(runtime_sec
 CREATE INDEX catalog_episode_seek_fetched_at_asc ON catalog_titles(fetched_at, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_seek_fetched_at_desc ON catalog_titles(fetched_at DESC, key) WHERE type='episode' AND adult=0;`)
 	store.Register("catalog_episode_seek", 2, `CREATE INDEX catalog_episode_seek_sequence ON catalog_titles(season, episode, key) WHERE type='episode' AND adult=0;`)
+	store.Register("catalog_episode_seek", 3, `
+CREATE INDEX catalog_episode_seek_year_asc ON catalog_titles(year, key) WHERE type='episode' AND adult=0;
+CREATE INDEX catalog_episode_seek_year_desc ON catalog_titles(year DESC, key) WHERE type='episode' AND adult=0;
+CREATE INDEX catalog_season_popularity_asc ON catalog_titles(popularity, key) WHERE type='season' AND adult=0;
+CREATE INDEX catalog_season_popularity_desc ON catalog_titles(popularity DESC, key) WHERE type='season' AND adult=0;
+`)
 }
 
 // DatePlayed has two runs: dated watch rows and then unplayed catalogue rows

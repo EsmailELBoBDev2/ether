@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -99,6 +100,11 @@ func (p titleUnionPlan) overlapExclusions(index int, q *core.BrowseQuery) (strin
 }
 
 func (c *Catalog) countTitleUnion(ctx context.Context, plan titleUnionPlan) (int, error) {
+	total, _, err := c.titleUnionTotal(ctx, plan, false)
+	return total, err
+}
+
+func (c *Catalog) titleUnionTotal(ctx context.Context, plan titleUnionPlan, bounded bool) (int, bool, error) {
 	parts := make([]string, 0, len(plan.sources))
 	var args []any
 	useNativeTallies := len(plan.nativeCounts) > 0
@@ -106,7 +112,7 @@ func (c *Catalog) countTitleUnion(ctx context.Context, plan titleUnionPlan) (int
 	for _, scope := range plan.nativeCounts {
 		n, ok, err := c.tallyTotal(ctx, scope.filter, scope.where, scope.args)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if !ok {
 			useNativeTallies = false
@@ -114,16 +120,15 @@ func (c *Catalog) countTitleUnion(ctx context.Context, plan titleUnionPlan) (int
 		}
 		nativeTotal += n
 	}
-	if useNativeTallies {
-		parts = append(parts, "CAST(? AS BIGINT)")
-		args = append(args, nativeTotal)
+	if !useNativeTallies {
+		nativeTotal = 0
 	}
 	for i, rank := range plan.sources {
 		if i == 0 && useNativeTallies {
 			continue
 		}
 		exclude, binds := plan.overlapExclusions(i, nil)
-		if !rank.partsOnly && exclude == "" && rank.CountSQL != "" {
+		if !bounded && !rank.partsOnly && exclude == "" && rank.CountSQL != "" {
 			parts = append(parts, "("+rank.CountSQL+")")
 			values := rank.CountArgs
 			if values == nil {
@@ -138,20 +143,25 @@ func (c *Catalog) countTitleUnion(ctx context.Context, plan titleUnionPlan) (int
 		} else if sql == "" {
 			sql, values = rank.SQL, rank.Args
 		}
-		count := "SELECT COUNT(*) FROM (" + sql + ") candidate"
+		from := " FROM (" + sql + ") candidate"
 		if exclude != "" {
-			count += " WHERE " + exclude
+			from += " WHERE " + exclude
 		}
-		parts = append(parts, "("+count+")")
+		count := "SELECT COUNT(*)" + from
 		args = append(args, values...)
 		args = append(args, binds...)
+		if bounded {
+			count = "SELECT COUNT(*) FROM (SELECT 1" + from + " LIMIT ?) matches"
+			args = append(args, itemTotalCap+1)
+		}
+		parts = append(parts, "("+count+")")
 	}
 	if len(parts) == 0 {
-		return 0, nil
+		return nativeTotal, true, nil
 	}
 	var total int
 	err := c.db.QueryRowContext(ctx, "SELECT "+strings.Join(parts, " + ")+" AS title_union_total", args...).Scan(&total)
-	return total, err
+	return nativeTotal + total, !bounded || total <= itemTotalCap, err
 }
 
 type titleUnionRow struct {
@@ -283,6 +293,39 @@ func titleUnionAfter(q core.BrowseQuery, after titleUnionRow) []titleUnionSeek {
 }
 
 func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan) (core.Page, error) {
+	if q.NoTotal || core.BoundedItemTotals(ctx) {
+		total, exact := 0, false
+		if !q.NoTotal {
+			var err error
+			total, exact, err = c.titleUnionTotal(ctx, plan, true)
+			if err != nil {
+				return core.Page{}, err
+			}
+		}
+		if q.Limit <= 0 || exact && q.Offset >= total {
+			return core.Page{Items: []core.Title{}, Total: total, TotalExact: exact}, nil
+		}
+		read := q
+		rankTotal := total
+		if !exact {
+			rankTotal = math.MaxInt
+			if !q.NoTotal && q.Offset < math.MaxInt-q.Limit {
+				read.Limit++
+			}
+		}
+		rows, err := c.rankTitleUnion(ctx, plan, read, rankTotal, nil)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if !exact {
+			total = c.itemPageTotal(ctx, "", total, q.Offset, q.Limit, len(rows))
+			exact = !q.NoTotal && len(rows) > 0 && len(rows) <= q.Limit
+			rows = rows[:min(q.Limit, len(rows))]
+		}
+		page, err := c.hydrateTitleUnionPage(ctx, q, total, rows)
+		page.TotalExact = exact
+		return page, err
+	}
 	for range 2 {
 		total, err := c.countTitleUnion(ctx, plan)
 		if err != nil {

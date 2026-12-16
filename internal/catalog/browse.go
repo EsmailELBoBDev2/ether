@@ -66,7 +66,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	return c.browse(ctx, q, 0)
 }
 
-func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int64) (core.Page, error) {
+func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int64) (out core.Page, outErr error) {
 	q.Filter.MovieFilter, q.Filter.EpisodeFilter = nil, nil
 	if core.TallyOnlyFacetReads(ctx) {
 		q.Filter = c.viewerPaging(ctx, q.Filter)
@@ -137,6 +137,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
 	}
 	bkey := fmt.Sprintf("after:%d|", q.AfterKey) + fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, q.CheapTotal)
+	boundedTotal := core.BoundedItemTotals(ctx) && !q.NoTotal
+	if boundedTotal {
+		bkey += "|bounded-total"
+	}
 	if q.TalliedTotalOnly {
 		bkey += "|tallied-total"
 	}
@@ -234,6 +238,16 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 				pageCacheable = false
 			}
 		}
+	case boundedTotal:
+		total, totalExact, err = c.tallyTotal(ctx, q.Filter, where, args)
+		if err == nil && !totalExact {
+			total, err = countItemMatches(ctx, c.metadataReader(ctx),
+				" FROM catalog_titles t"+c.browseIndexHint(q.Filter)+" WHERE "+where, args)
+			totalExact = total <= itemTotalCap
+		}
+		if err != nil {
+			return core.Page{}, err
+		}
 	default:
 		if !cacheable {
 			// A viewer's state filter is never cached, but an unwatched
@@ -249,6 +263,23 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{}, err
 		}
 	}
+	if boundedTotal && !totalExact {
+		pageCacheable = false
+		pageLimit := limit
+		limit++
+		defer func() {
+			if outErr == nil {
+				pageTotal := total
+				if q.AfterKey != 0 {
+					pageTotal = 0 // The experience layer adds the cursor's ordinal.
+				}
+				out.Total = c.itemPageTotal(ctx, q.Filter.Type, pageTotal, offset, pageLimit, len(out.Items))
+				out.TotalExact = q.AfterKey == 0 && len(out.Items) > 0 && len(out.Items) <= pageLimit
+				out.Items = out.Items[:min(pageLimit, len(out.Items))]
+			}
+		}()
+	}
+
 	if totalExact && (total == 0 || offset >= total) {
 		page := core.Page{Items: []core.Title{}, Total: total, TotalExact: true}
 		if pageCacheable && !q.SortLastViewed && c.writeGen.Load() == gen {

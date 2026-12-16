@@ -715,7 +715,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if page, handled, err := s.rootTitlePage(ctx, v, q); handled || err != nil {
 				return page, err
 			}
-			if !q.SeekOnly {
+			if !q.SeekOnly || q.MediaBrowserTypes && indexedEpisodeQuery(q) {
 				return s.rootWindow(ctx, v, device, q)
 			}
 		}
@@ -1053,7 +1053,8 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		if v.MaxContentRating != "" && (filter.MaxContentRating == "" || int(contentrating.EnforceLevelOf(v.MaxContentRating)) < int(contentrating.EnforceLevelOf(filter.MaxContentRating))) {
 			filter.MaxContentRating = v.MaxContentRating
 		}
-		bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: 500}
+		bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: 500,
+			NoTotal: q.NoTotal || core.BoundedItemTotals(ctx)}
 		if scanLimit > 0 {
 			bq.Limit = min(bq.Limit, scanLimit-offset)
 			bq.NoTotal = true
@@ -1223,6 +1224,13 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		if scanLimit > 0 {
 			if offset >= scanLimit || len(page.Items) < bq.Limit || len(permitted) >= q.Limit {
 				return core.Page{Items: permitted, Total: q.Offset + len(permitted)}, nil
+			}
+		} else if bq.NoTotal {
+			if len(page.Items) < bq.Limit {
+				break
+			}
+			if bounded && totalMatched > q.Offset+q.Limit {
+				return core.Page{Items: permitted, Total: totalMatched}, nil
 			}
 		} else if offset >= page.Total {
 			break
@@ -2671,13 +2679,16 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	directOrder := byTime || q.Sort == core.SortKey || q.Sort == core.SortTitle ||
 		q.Sort == core.SortEpisodeSequence || q.Sort == core.SortReleased || q.Sort == core.SortPopularity && q.Desc
 	if !scanUnique && len(sources) == 1 && sources[0].catalogue && directOrder && q.MediaBrowserTypes &&
-		q.Recursive && q.Watched != nil && len(q.Types) == 1 && q.Types[0] == core.TypeEpisode &&
+		q.Recursive && len(q.Types) == 1 && q.Types[0] == core.TypeEpisode &&
 		indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
 		source := sources[0]
 		source.query.Offset, source.query.Limit = q.Offset, q.Limit
 		page, err := s.LibraryItems(ctx, v, device, source.id, source.query)
 		page.TotalExact = q.IndexedOnly && page.TotalExact
 		return page, err
+	}
+	if q.SeekOnly {
+		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
 	for _, source := range sources {
 		if err := collect(source.id, source.typ, source.query, source.plugin); err != nil {

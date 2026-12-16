@@ -79,11 +79,17 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if len(filters) > 0 {
 		where, args, countIndex = sharedTitleUnionBounds(where, args, filters)
 	}
-	if cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
+	boundedTotals := core.BoundedItemTotals(ctx) || q.NoTotal
+	if boundedTotals {
+		cache = false
+	}
+	if boundedTotals || cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {
 			catalogueRank = c.catalogueTitleRank(q, from+where, args)
-			if countIndex != "" {
+			if countIndex != "" && boundedTotals {
+				catalogueRank.MembershipSQL = "SELECT t.key AS rating_key" + from + c.indexedBy(countIndex) + where
+			} else if countIndex != "" {
 				catalogueRank.CountSQL = "SELECT COUNT(*)" + from + c.indexedBy(countIndex) + where
 			}
 		}
@@ -100,7 +106,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 				return c.cachedTitleUnionPage(ctx, q, plan, filterKeys, pluginRanks, stamp)
 			}
 		}
-		if q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
+		if boundedTotals || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 			return c.readTitleUnionPage(ctx, q, plan)
 		}
 	}

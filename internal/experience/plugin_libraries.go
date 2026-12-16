@@ -1564,6 +1564,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 }
 
 func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
+	boundedTotals := core.BoundedItemTotals(ctx)
 	if lib.IsPluginBacked() && s.pluginTitlesHidden(v) {
 		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 	}
@@ -1695,14 +1696,14 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				checkpoint(curOffset, cursor)
 			}
 			readQ := q
-			if q.SeekOnly && !q.NoTotal {
+			if q.SeekOnly && !q.NoTotal && !boundedTotals {
 				readQ.NoTotal, readQ.CheapTotal = true, true
 			}
 			page, err := s.d.PluginLibraries.Browse(ctx, lib, readQ, cursor, limit)
 			if err != nil {
 				return core.Page{}, err
 			}
-			if q.SeekOnly && ((!q.NoTotal && !page.TotalExact) || (len(page.Items) < limit && page.NextCursor != "")) {
+			if q.SeekOnly && ((!q.NoTotal && !page.TotalExact && !boundedTotals) || (len(page.Items) < limit && page.NextCursor != "")) {
 				return core.Page{}, core.ErrLibraryPageUnavailable
 			}
 			for q.Sort == core.SortKey && len(page.Items) < limit && page.NextCursor != "" && page.NextCursor != cursor {
@@ -1713,6 +1714,14 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				}
 				page.Items = append(page.Items, next.Items...)
 				page.NextCursor = next.NextCursor
+			}
+			if boundedTotals && !page.TotalExact {
+				end := offset + len(page.Items)
+				if page.NextCursor != "" {
+					page.Total = max(page.Total, end+1)
+				} else {
+					page.Total, page.TotalExact = end, true
+				}
 			}
 			checkpoint(offset+len(page.Items), page.NextCursor)
 			if page.Items == nil {
@@ -1797,7 +1806,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			scanTruncated = len(permitted) < limit
 			break
 		}
-		if !needAll && len(permitted) >= limit && (q.NoTotal || countCached || lib.Source == core.LibraryCollection) {
+		if !needAll && len(permitted) >= limit && (q.NoTotal || countCached || lib.Source == core.LibraryCollection || boundedTotals && totalMatched > offset+limit) {
 			break
 		}
 		cursor = page.NextCursor

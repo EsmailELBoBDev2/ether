@@ -359,7 +359,13 @@ export function ArtworkSettings() {
       ) {
         return;
       }
-      const anchor = (event.target as Element | null)?.closest("a[href]");
+      const targetEl =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
+      const anchor = targetEl?.closest("a[href]");
       if (!(anchor instanceof HTMLAnchorElement)) return;
       if (anchor.target && anchor.target !== "_self") return;
       if (anchor.hasAttribute("download")) return;

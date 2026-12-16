@@ -20,7 +20,9 @@ function applyLook(name: string | RegExp) {
 }
 
 async function openStudioAction(name: string | RegExp) {
-  fireEvent.click(screen.getByRole("button", { name: "Poster studio actions" }));
+  if (!screen.queryByRole("menu")) {
+    fireEvent.click(screen.getByRole("button", { name: "Poster studio actions" }));
+  }
   return screen.findByRole("menuitem", { name }, WAIT);
 }
 

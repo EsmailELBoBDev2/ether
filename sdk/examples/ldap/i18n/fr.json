@@ -1,5 +1,6 @@
 {
   "summary": "Autorisez les spectateurs à se connecter avec leur compte d’annuaire",
+  "adds": "Connexion avec un compte LDAP ou Active Directory",
   "option_ad": "Active Directory",
   "option_openldap": "OpenLDAP",
   "presetLabel": "Type d’annuaire",

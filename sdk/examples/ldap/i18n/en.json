@@ -1,5 +1,6 @@
 {
   "summary": "Let viewers sign in with their directory accounts",
+  "adds": "Sign in with LDAP or Active Directory accounts",
   "option_ad": "Active Directory",
   "option_openldap": "OpenLDAP",
   "presetLabel": "Directory type",

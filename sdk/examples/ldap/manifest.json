@@ -21,6 +21,13 @@
       },
       "secrets": ["bindPassword"] },
     "settings": { "$ref": "settings.schema.json" },
-    "strings": { "en": "i18n/en.json", "fr": "i18n/fr.json" }
+    "strings": { "en": "i18n/en.json", "fr": "i18n/fr.json" },
+    "contributes": {
+      "integration": {
+        "category": "sign-in",
+        "adds": ["$t:adds"],
+        "connect": "fields"
+      }
+    }
   }
 }

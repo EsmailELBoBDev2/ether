@@ -78,9 +78,8 @@ func (s *Service) getFileByPathTx(ctx context.Context, tx *sql.Tx, rootID int64,
 	return f, err == nil, err
 }
 
-// getStruckFileByKeyTx matches only struck (missing_since > 0) rows by
-// FileKey. Matching active rows would let hardlinks in the same root hijack
-// and delete each other.
+// getStruckFileByKeyTx recovers a move only when exactly one recorded path
+// with this FileKey is struck. Active hardlinks keep their own rows.
 func (s *Service) getStruckFileByKeyTx(ctx context.Context, tx *sql.Tx, rootID int64, e Entry) (File, bool, error) {
 	k := e.Key
 	if k.IsZero() {
@@ -90,7 +89,8 @@ func (s *Service) getStruckFileByKeyTx(ctx context.Context, tx *sql.Tx, rootID i
 		WHERE root_id=? AND key_volume=? AND key_index=? AND missing_since>0
 		AND (content_sample='' OR ?='' OR (kind=? AND size=? AND content_sample=?))
 		AND NOT EXISTS (SELECT 1 FROM local_files same WHERE same.root_id=local_files.root_id
-			AND same.key_volume=local_files.key_volume AND same.key_index=local_files.key_index AND same.id<>local_files.id) LIMIT 1`,
+			AND same.key_volume=local_files.key_volume AND same.key_index=local_files.key_index
+			AND same.missing_since>0 AND same.id<>local_files.id) LIMIT 1`,
 		rootID, int64(k.Volume), int64(k.Index), e.contentSample, e.Kind, e.Size, e.contentSample)) //nolint:gosec // bit-pattern round trip
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, false, nil

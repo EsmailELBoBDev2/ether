@@ -462,6 +462,9 @@ func (m *Manager) joinSpeedAlternate(ctx context.Context, g *generation, tried [
 }
 
 func waitSpeedAlternate(ctx context.Context, g *generation, tried []string, wait time.Duration) *generation {
+	if ready := g.takeSpeedAlternate(tried); ready != nil {
+		return ready
+	}
 	g.standby.mu.Lock()
 	done := g.standby.prepared
 	g.standby.mu.Unlock()

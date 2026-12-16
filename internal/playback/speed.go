@@ -436,7 +436,6 @@ func (m *Manager) observeTimelineStall(s *session, now time.Time, sampled *gener
 	if media <= 0 {
 		return
 	}
-	observer, learnsPlaybackSpeed := m.deps.Resolver.(core.PlaybackSourceSpeedObserver)
 	if g != sampled {
 		var valid bool
 		evidence, valid = m.speedEvidence(s, g, now)
@@ -688,6 +687,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 			observer.ObserveSourceDelivery(g.res.Release, sampleBps)
 		}
 	}
+	observer, learnsPlaybackSpeed := m.deps.Resolver.(core.PlaybackSourceSpeedObserver)
 	// Fresh network bytes delivered faster than playback also prove
 	// recovery when the buffer is already healthy.
 	fastSource := sourceRate >= media*1.15 && (!hasDelivery || sampleOK || netBps >= media*1.15)

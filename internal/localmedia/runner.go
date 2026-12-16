@@ -1633,7 +1633,13 @@ func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber
 	go func() {
 		defer r.wg.Done()
 		f, err := r.svc.GetFile(ctx, fileID)
-		if err != nil || f.indexed.IndexRevision != "" {
+		if err != nil {
+			return
+		}
+		if f.ArrManaged() {
+			if r.opts.OnPlayed != nil {
+				r.opts.OnPlayed(ctx, f, episode)
+			}
 			return
 		}
 		if err := r.EnsureProbed(ctx, fileID); err != nil && ctx.Err() == nil {

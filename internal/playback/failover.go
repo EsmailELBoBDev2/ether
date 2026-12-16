@@ -2654,6 +2654,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if fileRetry == 0 && needIndex {
 		g.earlyIndexes = earlyWarmsFrom(ctx)
 	}
+	g.arrStoredMedia = storedLocalFacts
 	g.needTrackProbe = !storedLocalFacts && s.caps.Protocol == "plex" && mi.StreamListIncomplete && s.offlineOriginal == nil
 	g.needTrailer = prober == "native" || (facts != nil && facts.needsAugment)
 	g.needOpeningWarm = shouldWarmOpening(ctx, s.caps)
@@ -2898,7 +2899,7 @@ func (m *Manager) ProbeChapters(ctx context.Context, id, expectedRevision string
 		return nil, false
 	}
 	info := g.infoSnapshot()
-	if !info.ChaptersProbed && info.Container == "mkv" && !info.Estimated {
+	if !g.arrStoredMedia && !info.ChaptersProbed && info.Container == "mkv" && !info.Estimated {
 		readCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 		m.deps.NativeTrailer(core.WithReadOrigin(readCtx, "playback.trailer", "requested chapters"), g.src, &info)
 		cancel()

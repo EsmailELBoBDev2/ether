@@ -78,6 +78,26 @@ func (s *Service) ScanStateFiles(ctx context.Context, rootID int64, dirRel strin
 	return out, nil
 }
 
+// RecordedFilePaths returns known video and link paths for Arr mount alias
+// reconciliation without traversing the root.
+func (s *Service) RecordedFilePaths(ctx context.Context, rootID int64) ([]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT relpath, disk_relpath FROM local_files
+		WHERE root_id=? AND missing_since=0 AND kind IN (?,?,?)`, rootID, KindVideo, KindDisc, KindStrm)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	paths := []Entry{}
+	for rows.Next() {
+		var entry Entry
+		if err := rows.Scan(&entry.RelPath, &entry.DiskRelPath); err != nil {
+			return nil, err
+		}
+		paths = append(paths, entry)
+	}
+	return paths, rows.Err()
+}
+
 // ScanStateDirs returns the rel paths of directories recorded directly
 // inside parentRel, using the (root_id, parent) index.
 func (s *Service) ScanStateDirs(ctx context.Context, rootID int64, parentRel string) ([]string, error) {

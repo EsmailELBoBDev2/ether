@@ -297,6 +297,11 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 			} else if err != nil {
 				return nil, core.ErrSourceUnavailable
 			}
+			if core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx) {
+				if runner := a.localRunner(); runner != nil {
+					runner.NotifyPlayedForEpisode(file.ID, release.LocalEpisode)
+				}
+			}
 			return (adapters.LocalPayload{LocalRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
 		}
 	}

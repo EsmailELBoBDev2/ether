@@ -50,10 +50,10 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 		info.Duration = time.Duration(minutes) * time.Minute
 		info.DurationEstimated = true
 	}
-	info.Estimated = video.Codec == "" || info.Duration <= 0 || info.Container == "" || info.Container == "strm"
 	if video.Height > 0 || video.Codec != "" {
 		info.Streams = append(info.Streams, video)
 	}
+	setArrMediaCompleteness(info)
 	if media == nil && file.Languages == nil {
 		return indexed
 	}
@@ -94,6 +94,12 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 		info.Streams = append(info.Streams, core.StreamInfo{Index: len(info.Streams), Type: "subtitle", Language: arrLanguageCode(lang)})
 	}
 	return indexed
+}
+
+func setArrMediaCompleteness(info *core.MediaInfo) {
+	video := info.Video()
+	info.Estimated = video == nil || video.Codec == "" || info.Duration <= 0 ||
+		info.Container == "" || info.Container == "strm"
 }
 
 func setArrHDR(video *core.StreamInfo, value string) {

@@ -294,6 +294,10 @@ func (a *App) resolveLocalNFO(ctx context.Context, ids identify.IDs, kind string
 	return 0
 }
 
+func (a *App) arrManagesLocalRoot(ctx context.Context, root localmedia.Root) bool {
+	return a.localFolderManagers(ctx, []localmedia.Root{root})[root.ID] != ""
+}
+
 // localArrForRoot returns Arr-asserted identities for the files an
 // Arr manages under one local root, keyed by path relative to the
 // root. It reads the stored Arr snapshots (no Arr round trips) and
@@ -301,10 +305,6 @@ func (a *App) resolveLocalNFO(ctx context.Context, ids identify.IDs, kind string
 // manual mapping first, then the ones discovery worked out from
 // real files on this node. With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
-func (a *App) arrManagesLocalRoot(ctx context.Context, root localmedia.Root) bool {
-	return a.localFolderManagers(ctx, []localmedia.Root{root})[root.ID] != ""
-}
-
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
 	return a.localArrLookup(ctx, root, nil)
 }
@@ -323,7 +323,18 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 	linkPaths := a.localLinkPaths(ctx, root.Path)
 	paths := newLocalArrScanPaths(root.Path, linkPaths)
 	out := map[string]identify.ArrInfo{}
-	indexedOnly := preview == nil && a.arrManagesLocalRoot(ctx, root)
+	if preview == nil && a.arrManagesLocalRoot(ctx, root) {
+		// A managed root has no tree walk. Previously catalogued links
+		// are still eligible as aliases for an approved Arr mount pair.
+		preview = []localmedia.Entry{}
+		if svc := a.localMediaService(); svc != nil && len(linkPaths.Mounts) > 0 {
+			var err error
+			preview, err = svc.RecordedFilePaths(ctx, root.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, row := range a.cfg.Read().ArrIntegrations {
 		if row.Disabled {
 			continue
@@ -374,7 +385,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				// Use the most specific approved mount pair that holds the Arr path.
 				best := -1
 				for _, pair := range row.MountPairs {
-					if indexedOnly || !slices.Contains(linkPaths.Mounts, pair.EtherPath) {
+					if !slices.Contains(linkPaths.Mounts, pair.EtherPath) {
 						continue
 					}
 					rel, ok := relativeArrPath(pair.ArrPath, raw)
@@ -431,9 +442,10 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 					}
 				}
 				for p, info := range byPath {
-					if info.File.Info.DurationEstimated && runtimes[p] > 0 {
+					if (info.File.Info.DurationEstimated || info.File.Info.Duration == 0) && runtimes[p] > 0 {
 						info.File.Info.Duration = time.Duration(runtimes[p]) * time.Minute
 						info.File.Info.DurationEstimated = true
+						setArrMediaCompleteness(&info.File.Info)
 					}
 					out[p] = info
 				}

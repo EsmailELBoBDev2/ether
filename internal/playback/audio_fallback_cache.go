@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -148,25 +149,25 @@ func (m *Manager) rememberAudioFallback(key core.RatingKey, profile string, scop
 	exp := now.Add(audioFallbackTTL)
 	k := audioFallbackKey{key: key, profile: profile, releaseID: releaseID, scope: scope}
 	m.cacheAudioFallback(k, now, exp)
+	if m.playbackWrites != nil {
+		m.playbackWrites.Enqueue(fmt.Sprintf("audio/%#v", k), func(ctx context.Context) error {
+			return m.persistAudioFallback(ctx, k, now, exp)
+		})
+		return
+	}
 	if !m.hasAudioFallbackDB() {
 		return
 	}
 
-	// Commit before returning when storage is available. The outbox retries
-	// transient failures and drains pending writes during manager shutdown.
-	ctx := context.Background()
-	var err error
-	if m.playbackWrites != nil {
-		_, err = m.playbackWrites.Write(ctx, fmt.Sprintf("audio/%#v", k), func(ctx context.Context) error {
-			return m.persistAudioFallback(ctx, k, now, exp)
-		})
-	} else {
-		ctx, cancel := context.WithTimeout(ctx, store.DefaultOutboxTimeout)
-		defer cancel()
-		err = m.persistAudioFallback(ctx, k, now, exp)
-	}
-	if err != nil && m.log != nil {
-		m.log.Debug("persist audio fallback failed", "key", key, "release", releaseID, "err", err)
+	// Give the transaction the same write budget it gets in the outbox.
+	ctx, cancel := context.WithTimeout(context.Background(), store.DefaultOutboxTimeout)
+	defer cancel()
+	if err := m.persistAudioFallback(ctx, k, now, exp); err != nil {
+		logger := m.log
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("persist audio fallback failed", "key", key, "release", releaseID, "err", err)
 	}
 }
 

@@ -192,7 +192,7 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	if err != nil {
 		return nil, err
 	}
-	if f.ArrManaged() && core.IsBackgroundFileProbe(ctx) && !playbackCanProbeRoot(ctx) {
+	if deferArrOpen(ctx, f) {
 		return nil, core.ErrForegroundOnly
 	}
 	stack, err := s.stackManifest(ctx, fileID)

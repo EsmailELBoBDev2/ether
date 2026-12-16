@@ -710,6 +710,9 @@ func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, guid st
 	if err != nil {
 		return nil, err
 	}
+	if deferArrOpen(ctx, f) {
+		return nil, core.ErrForegroundOnly
+	}
 	if f.Unreadable || !allowKind(f.Kind) ||
 		(f.MatchState != StateMatched && f.MatchState != StatePersonal) {
 		return nil, core.ErrNotAvailable

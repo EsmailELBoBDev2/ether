@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 func localArrFile(connection, url string, file collections.ArrFile, minutes int) *identify.ArrFile {
@@ -62,7 +63,7 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 	for i := range max(len(audio), len(codecs)) {
 		stream := core.StreamInfo{Index: len(info.Streams), Type: "audio"}
 		if i < len(audio) {
-			stream.Language = audio[i]
+			stream.Language = arrLanguageCode(audio[i])
 		}
 		if i < len(codecs) {
 			stream.Codec = arrCodec(codecs[i])
@@ -81,9 +82,16 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 		subs = arrLanguages(media.Subtitles)
 	}
 	for _, lang := range subs {
-		info.Streams = append(info.Streams, core.StreamInfo{Index: len(info.Streams), Type: "subtitle", Language: lang})
+		info.Streams = append(info.Streams, core.StreamInfo{Index: len(info.Streams), Type: "subtitle", Language: arrLanguageCode(lang)})
 	}
 	return indexed
+}
+
+func arrLanguageCode(value string) string {
+	if code := releaseparse.LanguageCode(value); code != "" {
+		return strings.ToLower(code)
+	}
+	return strings.TrimSpace(value)
 }
 
 func arrResolution(media *collections.ArrFileMediaInfo) (int, int) {

@@ -1282,7 +1282,7 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 
 func (b *Broker) allowsOriginalRuntime(info core.MediaInfo, req frontend.PlanRequest, separateImage bool) bool {
 	original := req.Intent.OriginalPlayback
-	if req.Protocol != "vela" || req.Channel != "" || !req.Intent.Options.DirectPlay || !original.Valid() ||
+	if req.Protocol != "vela" || req.Channel != "" || !req.Intent.Options.DirectPlay || len(req.Intent.Options.AudioFilters) != 0 || !original.Valid() ||
 		(!separateImage && selectedImageSubtitleNeedsConversion(info, req)) || len(b.originalBudgetRejection(info, req)) != 0 {
 		return false
 	}

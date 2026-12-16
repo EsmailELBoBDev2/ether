@@ -511,6 +511,9 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		args = append(args, "-pix_fmt", pix)
 	}
 	args = append(args, "-bf", "0", "-g", strconv.Itoa(g), "-keyint_min", strconv.Itoa(g/4), "-sc_threshold", "0", "-force_key_frames", keyExpr, "-flags", "+global_header+cgop", "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", max(r.Decision.AudioBitrateKbps, 128)), "-ar", "48000", "-ac", "2")
+	if len(r.Decision.AudioFilters) != 0 {
+		args = append(args, "-af", strings.Join(r.Decision.AudioFilters, ","))
+	}
 	return append(args, continuousTeeArgs(r, base, startSeq, tsOffsetTick)...)
 }
 

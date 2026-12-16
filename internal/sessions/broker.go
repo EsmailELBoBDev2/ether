@@ -2292,7 +2292,11 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			if live, ok := b.deps.Live.(interface {
 				TouchLiveSession(context.Context, *core.Viewer, string) error
 			}); ok {
-				if err := live.TouchLiveSession(core.WithLiveApp(ctx, string(s.public.Protocol)), v, s.playID); err != nil {
+				liveCtx := core.WithLiveApp(ctx, string(s.public.Protocol))
+				if t.AudioShaping != nil {
+					liveCtx = core.WithLiveAudioShaping(liveCtx, &core.LiveAudioShapingReport{State: *t.AudioShaping, Sequence: t.Sequence})
+				}
+				if err := live.TouchLiveSession(liveCtx, v, s.playID); err != nil {
 					rollbackSequence()
 					return err
 				}
@@ -2396,6 +2400,13 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		b.mu.Unlock()
 	}
 
+	if s.public.Protocol == "vela" && t.AudioShaping != nil {
+		if playback, ok := b.deps.Playback.(interface {
+			ObserveAudioShaping(string, core.AudioShapingState)
+		}); ok {
+			playback.ObserveAudioShaping(s.playID, *t.AudioShaping)
+		}
+	}
 	if s.format != "" {
 		b.recordSourceHistory(ctx, s)
 	}

@@ -782,6 +782,8 @@ type ClientCaps struct {
 
 	// LiveRecoveryEncode requires an encoded live timeline for this tune.
 	LiveRecoveryEncode bool `json:"-"`
+	// LiveAudioProcessing carries explicit playback overrides to the live worker.
+	LiveAudioProcessing AudioProcessing `json:",omitzero"`
 
 	// BestEffortLiveStart bounds startup waits; playlist requests finish admission.
 	BestEffortLiveStart bool `json:"bestEffortLiveStart,omitempty"`

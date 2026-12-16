@@ -44,6 +44,46 @@ A listed release with a recorded source failure has
 or session snapshot reflects the recorded health, including for an
 already-open version menu. A subsequent plan event can update that menu.
 
+## Audio shaping
+
+Discover per-play override support from `GET /vela/v0/capabilities`. Ether
+advertises `features.audioShaping: {"available": true}` and advances the
+capabilities revision.
+
+In `POST /vela/v0/playback`, declare which effects the client can apply in
+`client.features.audioShaping`. Each field is optional and defaults to
+`false`. A `true` field delegates that effect to the client for the entire
+play, including when the client switches the effect off locally. Ether skips
+its corresponding filter when choosing the playback path.
+
+```json
+{"client":{"features":{"audioShaping":{"nightMode":true,"dialogueBoost":false,"loudness":true}}},"audioShaping":{"dialogueBoost":"high"}}
+```
+
+The top-level `audioShaping` object is optional. Its fields are
+`nightMode?: boolean`, `dialogueBoost?: "off" | "low" | "high"`, and
+`loudness?: boolean`. Ether uses an override only for an effect the client
+has not declared. Explicit `false` and `"off"` turn the corresponding
+effect off. Omitted fields keep the existing server behavior. Ether has one
+server-side dialogue boost, so `"low"` and `"high"` both enable it. Direct
+trailer and teaser file delivery has no server audio filter path.
+
+The playback plan includes the stored viewer defaults, inherited from the
+owner and then overridden by the viewer. Ether maps enabled dialogue boost
+to `"low"`. These values stay independent of per-play overrides and retain
+the same meaning on direct, remuxed and transcoded delivery. Existing
+`media.loudness` and plan `loudness` metadata keep their current meaning.
+
+```json
+{"audioDefaults":{"nightMode":false,"dialogueBoost":"low","loudness":true}}
+```
+
+For an effect delegated to the client, update it locally during playback.
+To change a server-side override during title playback, restart with a new
+`POST /vela/v0/playback` request, a fresh idempotency key, and
+`positionSeconds` set to the current position. Send the desired overrides
+along with the current version and track selections.
+
 ## Observations and events
 
 Send an increasing `sequence`, the current `sourceGeneration` and
@@ -51,6 +91,17 @@ Send an increasing `sequence`, the current `sourceGeneration` and
 `POST /vela/v0/sessions/{id}/observations`. Duplicate or older sequences
 are acknowledged without applying them again. A stale generation returns
 `409 stale_generation`.
+
+Observations can include this optional `audioShaping` object with all four
+fields. Use `appliedBy: "client"` for effects active on the device and
+`appliedBy: "server"` when reporting server effects. Send explicit off
+values to clear the displayed state. The latest accepted report appears in
+the session snapshot. This report feeds Activity and never changes
+conversion or negotiation.
+
+```json
+{"audioShaping":{"nightMode":true,"dialogueBoost":"off","loudness":false,"appliedBy":"client"}}
+```
 
 An accepted observation advances the plan revision and updates the snapshot's
 position, state, and `lastObservationSequence` even when the server suppresses

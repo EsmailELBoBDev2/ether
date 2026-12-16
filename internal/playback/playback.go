@@ -2290,6 +2290,16 @@ func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
 	}
 }
 
+// ObserveAudioShaping records client telemetry on the active source.
+func (m *Manager) ObserveAudioShaping(id string, state core.AudioShapingState) {
+	if s := m.lookup(id); s != nil {
+		s.mu.Lock()
+		s.audioShaping = &state
+		s.observedAudioEffects |= state.Effects()
+		s.mu.Unlock()
+	}
+}
+
 // Session returns a snapshot of a live session.
 func (m *Manager) Session(id string) (*core.PlaySession, bool) {
 	s := m.lookup(id)
@@ -2327,7 +2337,7 @@ func (m *Manager) snapshotWithEncoder(s *session, now time.Time) *core.PlaySessi
 			ps.DecisionReason = e.Decision.Reason
 			decision := e.Decision
 			ps.DeliveryDecision = &decision
-			ps.AudioEffects = decision.AppliedAudioEffects()
+			ps.AudioEffects = decision.AppliedAudioEffects() | ps.AudioShaping.Effects()
 		}
 	}
 	return ps

@@ -1728,7 +1728,8 @@ type SessionCapabilities struct {
 func ValidClientThroughput(bps float64) bool { return core.ValidClientThroughput(bps) }
 
 type Timeline struct {
-	DecoderError bool `json:"decoderError,omitempty"`
+	AudioShaping *core.AudioShapingState `json:"audioShaping,omitempty"`
+	DecoderError bool                    `json:"decoderError,omitempty"`
 	// StartupStalled is set by the Plex start guard after delivery with no
 	// playhead movement. A provisional "playing" report can precede it.
 	StartupStalled bool `json:"startupStalled,omitempty"`

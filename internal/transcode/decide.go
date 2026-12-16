@@ -180,6 +180,14 @@ func segmentContainer(videoCodec, audioCodec string) string {
 	return ContainerMPEGTS
 }
 
+// SelectedAudioChannels returns the channel count of the stream the encoder would use.
+func SelectedAudioChannels(info core.MediaInfo, idx int) int {
+	if audio := pickAudio(info, idx); audio != nil {
+		return audio.Channels
+	}
+	return 0
+}
+
 // pickAudio returns the selected audio stream: the requested index when it
 // is an audio stream, else the profile language, file default, or first track.
 func pickAudio(info core.MediaInfo, idx int) *core.StreamInfo {

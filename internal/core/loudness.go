@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -53,13 +54,64 @@ type HistoryPlay struct {
 	At  time.Time
 }
 
-// AudioEffects records the processing applied to an encoded audio track.
+// AudioShapingState is playback telemetry from a client.
+type AudioShapingState struct {
+	NightMode     bool   `json:"nightMode"`
+	DialogueBoost string `json:"dialogueBoost"`
+	Loudness      bool   `json:"loudness"`
+	AppliedBy     string `json:"appliedBy"`
+}
+
+func (s *AudioShapingState) Effects() AudioEffects {
+	if s == nil {
+		return 0
+	}
+	var effects AudioEffects
+	if s.DialogueBoost == "low" || s.DialogueBoost == "high" {
+		effects |= AudioDialogueBoost
+	}
+	if s.Loudness {
+		effects |= AudioLoudnessLevelling
+	}
+	if s.NightMode {
+		effects |= AudioNightMode
+	}
+	if s.AppliedBy == "client" {
+		return effects << 3
+	}
+	return effects
+}
+
+// LiveAudioShapingReport carries sequenced playback telemetry along an authorized live heartbeat.
+type LiveAudioShapingReport struct {
+	State    AudioShapingState
+	Sequence uint64
+}
+
+type liveAudioShapingKey struct{}
+
+func WithLiveAudioShaping(ctx context.Context, report *LiveAudioShapingReport) context.Context {
+	if report == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, liveAudioShapingKey{}, report)
+}
+
+func LiveAudioShaping(ctx context.Context) *LiveAudioShapingReport {
+	report, _ := ctx.Value(liveAudioShapingKey{}).(*LiveAudioShapingReport)
+	return report
+}
+
+// AudioEffects records processing applied by Ether or on the playback device.
 type AudioEffects uint8
 
 const (
 	AudioDialogueBoost AudioEffects = 1 << iota
 	AudioLoudnessLevelling
 	AudioNightMode
+	AudioDeviceDialogueBoost
+	AudioDeviceLoudnessLevelling
+	AudioDeviceNightMode
 )
 
 // AppliedAudioEffects reflects the encoder's filter chain.

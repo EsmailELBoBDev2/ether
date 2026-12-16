@@ -271,6 +271,8 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	observedAudioEffects core.AudioEffects       // guarded by mu
+	audioShaping         *core.AudioShapingState // guarded by mu
 	trials               *debrid.PlayTrials
 	rawTicket            bool // accounting for a raw ticket response that owns its own reader
 	adapterReported      bool
@@ -717,6 +719,8 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	}
 	caps.NoVideoTranscode = s.noVideoTranscodeActive()
 	ps := &core.PlaySession{
+		ObservedAudioEffects: s.observedAudioEffects,
+
 		PreparedOnly:      s.preparedOnly,
 		IndependentRead:   s.ident.staticRead || s.ident.discNavigation,
 		OriginalRevision:  s.originalRevision,
@@ -736,7 +740,8 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionAudioCopy: s.decisionAudioCopy,
 		InputFailure:      s.inputFailureReason,
 		DeliveredOutput:   s.deliveredOutput,
-		AudioEffects:      s.deliveryDecision.AppliedAudioEffects(),
+		AudioShaping:      s.audioShaping,
+		AudioEffects:      s.deliveryDecision.AppliedAudioEffects() | s.audioShaping.Effects(),
 		TranscodeNodeID:   s.transcodeNodeID,
 		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),

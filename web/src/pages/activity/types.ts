@@ -306,8 +306,12 @@ export function decisionReasonLabel(reason: string): string {
 // These flags mirror core.AudioEffects in playback and history responses.
 export function audioEffectsLabel(effects = 0): string {
   const labels: string[] = [];
-  if (effects & 1) labels.push(t("Dialogue boost"));
-  if (effects & 2) labels.push(t("Loudness levelling"));
-  if (effects & 4) labels.push(t("Night mode"));
+  const append = (effect: string, server: number, device: number) => {
+    if (effects & server) labels.push(effect);
+    if (effects & device) labels.push(t("{effect} · on device", { effect }));
+  };
+  append(t("Dialogue boost"), 1, 8);
+  append(t("Loudness levelling"), 2, 16);
+  append(t("Night mode"), 4, 32);
   return labels.join(" · ");
 }

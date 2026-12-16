@@ -87,6 +87,32 @@ func (f *hardwareFailover) logSoftwareRun(log *slog.Logger, spec runSpec, encode
 	log.Info("Using software video processing", "encoder", encoder, "reason", reason)
 }
 
+func logVAAPIHDRRun(log *slog.Logger, spec runSpec, encoder string, args []string) {
+	if spec.Accel.Name != AccelVAAPI {
+		return
+	}
+	v := spec.Info.Video()
+	if v == nil {
+		return
+	}
+	pic := planPicture(spec, v, spec.Decision.VideoCodec)
+	if !pic.tenBit && !spec.Decision.VAAPISDRFallback {
+		return
+	}
+	reason := "qualified Main10 rate control"
+	var method vaapiToneMethod
+	if spec.Decision.VAAPISDRFallback {
+		reason = "HDR hardware encode unavailable"
+		method = spec.vaapiToneMethod(v, pic)
+	}
+	rc := ""
+	if i := slices.Index(args, "-rc_mode"); i >= 0 && i+1 < len(args) {
+		rc = args[i+1]
+	}
+	log.Info("Using VAAPI video processing", "encoder", encoder, "outputRange", pic.outRange,
+		"rateControl", rc, "gpuToneMap", method, "softwareDecode", spec.SoftwareDecode, "reason", reason)
+}
+
 func hardwareDisplayName(hw core.HWAccel) string {
 	name := accelDisplayName(hw.Name)
 	if hw.Device != "" && (hw.Name == AccelVAAPI || hw.Name == AccelNVENC && hw.Device != "0") {
@@ -156,6 +182,10 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		prepare(&spec, st)
 		if !spec.usesHardwarePipeline() {
 			reason := "no compatible hardware encoder"
+			if spec.Accel.Name == AccelVAAPI && spec.Decision.VideoCodec == "hevc" &&
+				planPicture(spec, spec.Info.Video(), "hevc").tenBit && vaapiMain10RC(spec.Accel, spec.Rate.Quality) == "" {
+				reason = "no qualified VAAPI Main10 rate control or GPU SDR output"
+			}
 			if spec.Decision.StartupAVC && spec.Decision.H264Level > 0 {
 				reason = "startup recovery requires a constrained H.264 encoder"
 			}

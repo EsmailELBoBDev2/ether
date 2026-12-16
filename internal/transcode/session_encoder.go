@@ -1656,6 +1656,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	} else if spec.Decision.EncodesVideo(s.info) {
 		encoder, _ = spec.videoEncoder()
 		s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
+		logVAAPIHDRRun(s.log, spec, encoder, args)
 		s.gpuFailover.emit(s.m, s.id, preferredHW.hw, spec.Accel, encoder)
 	}
 	s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)

@@ -110,11 +110,71 @@ func vaapiScale(w, h int, pixel string) string {
 	return fmt.Sprintf("scale_vaapi=w=%d:h=%d:format=%s", w, h, pixel)
 }
 
+// Main10 has no implicit rate-control default. Either preference can use
+// the other probe result when its own result is missing.
+func vaapiMain10RC(hw core.HWAccel, quality bool) string {
+	preferred, alternate := hw.VAAPIBitrateRC[vaapiMain10], hw.VAAPIQualityRC[vaapiMain10]
+	if quality {
+		preferred, alternate = alternate, preferred
+	}
+	if preferred != "" {
+		return preferred
+	}
+	return alternate
+}
+
 func vaapiDevice(hw core.HWAccel) string {
 	if hw.Device != "" {
 		return hw.Device
 	}
 	return DefaultVAAPIDevice
+}
+
+// Choose the output before delivery publishes its codec and dynamic range.
+func (m *Manager) vaapiHDRFallback(st *hardwareState, info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, pol Policy, hdr core.Decision) (core.Decision, bool) {
+	v := info.Video()
+	if st.hw.Name != AccelVAAPI || caps.Download || hdr.Kind != core.DecisionTranscode || !hdr.EncodesVideo(info) ||
+		hdr.ToneMap || hdr.VideoCodec != "hevc" || v == nil || !keepsHDR(v) {
+		return core.Decision{}, false
+	}
+	devices := st.devices()
+	for _, device := range devices {
+		spec := runSpec{Info: info, Decision: hdr, Accel: device.hw, Features: device.feat}
+		if _, hardware := spec.videoEncoder(); hardware {
+			return core.Decision{}, false
+		}
+	}
+	for _, codec := range []string{"hevc", "h264"} {
+		if len(caps.VideoCodecs) != 0 && !caps.SupportsVideo(codec) {
+			continue
+		}
+		sdr := decide(info, caps, opts, pol, codec)
+		for _, device := range devices {
+			if device.hw.Name != AccelVAAPI {
+				continue
+			}
+			spec := runSpec{Info: info, Decision: sdr, Accel: device.hw, Features: device.feat}
+			if !sdr.ToneMap || !spec.usesHW() {
+				continue
+			}
+			m.guardDecode(&spec, "")
+			method := spec.vaapiToneMethod(v, planPicture(spec, v, codec))
+			if method == "" {
+				continue
+			}
+			spec.vaapiToneDecision = &VAAPIToneDecision{Route: "gpu", method: method}
+			plan := planVideo(spec, v)
+			if plan.err == nil && hardwareToneGraph(plan) {
+				if key, ok := vaapiToneKeyForState(device, spec); ok {
+					if measured, ok := device.vaapiSpeed.measured(key); ok && measured.chooseRoute(key.output, false, 0, 0, true).Route != "gpu" {
+						continue
+					}
+				}
+				return sdr, true
+			}
+		}
+	}
+	return core.Decision{}, false
 }
 
 func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneMethod {
@@ -126,7 +186,7 @@ func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneM
 		}
 		return method
 	}
-	if s.Features.vaapiMeasured && vaapiCPUToneFilter(s.Features, pic.tenBit) != "" {
+	if !s.Decision.VAAPISDRFallback && s.Features.vaapiMeasured && vaapiCPUToneFilter(s.Features, pic.tenBit) != "" {
 		return ""
 	}
 	if s.Features.vaapiToneMap == nil || s.Accel.NoGPUTonemap {
@@ -199,7 +259,7 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 		for _, source := range []string{rangeHDR10, rangeHLG} {
 			for _, encoder := range hw.Encoders {
 				for _, tenBit := range []bool{false, true} {
-					if tenBit && (encoder != "hevc_vaapi" || hw.VAAPIQualityRC[vaapiMain10] == "") {
+					if tenBit && (encoder != "hevc_vaapi" || vaapiMain10RC(hw, false) == "") {
 						continue
 					}
 					for _, full := range []bool{false, true} {
@@ -214,8 +274,12 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 								if len(candidates) == 0 {
 									return ""
 								}
+								variant := fmt.Sprintf("%t:%t:%v", tenBit, full, candidates)
+								if amdVAAPIMain10Unsafe(vaapiDevice(hw)) {
+									variant += ":software-upload"
+								}
 								capKey := decodeKey{operation: "hdr-to-sdr", accel: AccelVAAPI, device: vaapiDevice(hw),
-									codec: encoder, profile: source, variant: fmt.Sprintf("%t:%t:%v", tenBit, full, candidates)}
+									codec: encoder, profile: source, variant: variant}
 								ok, reason := cache.request(capKey, func() (bool, string) {
 									method := probeVAAPIToneMap(cache.ctx, d, hw, ffprobe, dir, key, candidates)
 									if method == "" {
@@ -299,7 +363,10 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		if method.usesVulkan() && d.vaapiVulkan.unavailable() {
 			continue
 		}
-		input, chain, _ := vaapiToneGraph(method, hw.Device, pic.w, pic.h, true, key.tenBit, false)
+		// Qualify the upload path used when the AMD Main10 decode guard
+		// requires software decoding for the actual source.
+		decode := !amdVAAPIMain10Unsafe(vaapiDevice(hw))
+		input, chain, _ := vaapiToneGraph(method, hw.Device, pic.w, pic.h, decode, key.tenBit, false)
 		args = append(append([]string{}, prefix...), input...)
 		args = append(args, "-i", sample, "-vf", strings.Join(chain, ","), "-an")
 		args = append(args, encode...)

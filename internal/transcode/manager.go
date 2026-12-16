@@ -887,6 +887,10 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	}
 	pol := m.policyFor(st)
 	d := Decide(info, caps, opts, pol)
+	sdrCodec := ""
+	if fallback, ok := m.vaapiHDRFallback(st, info, caps, opts, pol, d); ok {
+		d, sdrCodec = fallback, fallback.VideoCodec
+	}
 	uncapped := d
 	capacityLimited, calibrationPending := false, false
 	for range 3 {
@@ -901,7 +905,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 			break
 		}
 		opts.ToneMapMaxHeight = capH
-		d = Decide(info, caps, opts, pol)
+		d = decide(info, caps, opts, pol, sdrCodec)
 		capacityLimited = capacityLimited || !pending
 		calibrationPending = calibrationPending || pending
 	}

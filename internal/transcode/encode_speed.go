@@ -17,6 +17,11 @@ const (
 	unknownLadderSpeed    = -1
 )
 
+type ladderSpeedSample struct {
+	admission float64
+	estimate  float64
+}
+
 // A sample belongs to a specific encoding workload and the load observed while
 // producing it. An idle device or an SDR encode cannot qualify a busy HDR run.
 type encodeSpeedKey struct {
@@ -125,7 +130,8 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	} else {
 		sample.ladderSlow = 0
 	}
-	previous, sampled := s.ladderSpeeds[r.track]
+	prior, sampled := s.ladderSpeeds[r.track]
+	previous := prior.admission
 	if !sampled {
 		rung := r.track
 		if s.isDASH() {
@@ -137,12 +143,16 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	}
 	if speed >= ladderAdmissionSpeed || sample.ladderSlow >= 2 || previous >= ladderWithdrawalSpeed {
 		if s.ladderSpeeds == nil {
-			s.ladderSpeeds = make(map[int]float64)
+			s.ladderSpeeds = make(map[int]ladderSpeedSample)
 		}
 		if speed >= ladderWithdrawalSpeed || sample.ladderSlow >= 2 {
-			s.ladderSpeeds[r.track] = speed
+			s.ladderSpeeds[r.track] = ladderSpeedSample{admission: speed, estimate: speed}
+		} else if !sampled {
+			// Keep admission until a second slow sample confirms withdrawal.
+			// The policy floor has no corresponding speed measurement.
+			s.ladderSpeeds[r.track] = ladderSpeedSample{admission: previous}
 		}
-		if s.dash != nil && (previous >= ladderWithdrawalSpeed) != (s.ladderSpeeds[r.track] >= ladderWithdrawalSpeed) {
+		if s.dash != nil && (previous >= ladderWithdrawalSpeed) != (s.ladderSpeeds[r.track].admission >= ladderWithdrawalSpeed) {
 			s.dash.mpd = nil
 		}
 	}
@@ -236,11 +246,11 @@ func (s *Session) ladderRungSpeedLocked(track int) (admission, estimate float64)
 	if !d.EncodesVideo(s.info) || s.m == nil || s.liveInput {
 		return ladderAdmissionSpeed, 0
 	}
-	if speed, measured := s.ladderSpeeds[s.videoTrackForRung(track)]; measured {
-		if speed >= ladderWithdrawalSpeed {
-			return max(speed, ladderAdmissionSpeed), speed
+	if sample, ok := s.ladderSpeeds[s.videoTrackForRung(track)]; ok {
+		if sample.admission >= ladderWithdrawalSpeed {
+			return max(sample.admission, ladderAdmissionSpeed), sample.estimate
 		}
-		return speed, speed
+		return sample.admission, sample.estimate
 	}
 	if override, ok := s.capacityDecisions[s.videoTrackForRung(track)]; ok {
 		d = override

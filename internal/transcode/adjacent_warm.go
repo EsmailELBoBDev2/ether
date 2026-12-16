@@ -82,7 +82,7 @@ func (s *Session) WarmRung(id string) string {
 		return "adaptive_unavailable"
 	}
 	now := s.adjacentWarmTimeLocked()
-	if now.IsZero() {
+	if now.IsZero() || s.wantTrack != s.cur.track {
 		return "warm_unavailable"
 	}
 	track := s.rungTrack(id)

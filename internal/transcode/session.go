@@ -64,7 +64,7 @@ type Session struct {
 	playbackBuffering       bool
 	failedRungRoutes        map[int]map[hardwareRoute]bool
 	failedRungs             map[int]bool
-	ladderSpeeds            map[int]float64
+	ladderSpeeds            map[int]ladderSpeedSample
 	coldSourceOpening       bool
 	adaptiveUnavailable     string
 	sdrFallback             string // quality rung an HDR master lists as its SDR alternative

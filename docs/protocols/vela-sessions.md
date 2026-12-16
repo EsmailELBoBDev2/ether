@@ -185,6 +185,47 @@ stream is opened. Variant playlists can be read without starting an encoder. The
 first initialization or media GET selects a rung. An idle encoder releases
 its slot and already published segments remain available.
 
+For the selected adaptive path, the playback plan carries a `ladder` array
+in the order of the master's `EXT-X-STREAM-INF` entries. It reflects that
+URL's bitrate limit and opening order, including the SDR fallback when
+the master lists one.
+
+```json
+{
+  "ladder": [
+    {"height": 720, "bandwidth": 4000000, "copy": false, "speed": 3.1},
+    {"height": 1080, "bandwidth": 8000000, "copy": false, "speed": 2.4}
+  ]
+}
+```
+
+`height` is in pixels and `bandwidth` is the peak bitrate in bits per second.
+`speed` is the estimated encode speed for this source and rendition. At
+`1.0`, encoding produces one second of video per second. Ether uses the
+same speed evidence when deciding whether a rendition can join the ladder.
+An unknown estimate omits `speed`. A rendition that copies or remuxes the
+video carries `copy: true` and omits `speed`. Vela masters also carry the
+estimate as a numeric `X-ETHER-SPEED` attribute on the matching
+`EXT-X-STREAM-INF` line when speed is known.
+
+After measuring startup, a client can send
+`POST /vela/v0/sessions/{session}/warm` with `{"height": 1080}` or
+`{"variant": 1}`. Use the same authentication and device identity as the
+other session endpoints. The variant index is zero-based in the latest plan's
+`ladder`. A height selects the first matching entry in that order. Send
+exactly one selector. An idempotency key is optional.
+
+A `202` with `{"warming": true}` means Ether accepted the hint and queued
+the warm. Use the rendition's regular media requests to switch. The hint
+shares the cooldown, spare encoder slot, and resource limits of automatic
+warming. It targets a single rendition and leaves the current encoder
+playing until the client switches. A `202` with
+`{"warming": false, "reason": "..."}` means Ether skipped the hint.
+Reason codes are `adaptive_unavailable`, `variant_unavailable`,
+`warm_unavailable` for conditions including cooldown or a busy encoder,
+and `warm_not_needed` for a copy, the active rendition, or a range that
+needs no warm.
+
 Jellyfin and Emby clients can request this master with
 `EnableAdaptiveBitrateStreaming=true` on PlaybackInfo or their session's
 `master.m3u8` request.

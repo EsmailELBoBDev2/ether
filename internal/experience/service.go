@@ -2769,9 +2769,11 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
 		ctx = core.WithScopedSearch(s.withArrLibraryScope(ctx, v, q.SearchView))
-		if filter := s.libraryBrowseFilter(ctx, v, scope, core.Filter{}); filterHasLibraryScope(filter) {
-			ctx = core.WithSearchLibraryFilter(ctx, filter)
+		filter := s.libraryBrowseFilter(ctx, v, scope, core.Filter{})
+		if scope.Source == core.LibraryCollection && scope.CollectionID <= 0 {
+			filter.IncludeKeys = []core.RatingKey{}
 		}
+		ctx = core.WithSearchLibraryFilter(ctx, filter)
 	}
 	var types []core.MediaType
 	show := false

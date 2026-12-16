@@ -2902,6 +2902,8 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 				ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 				scopedSec, scoped = sec, true
 				fetch = min(max(fetch*4, 50), 200)
+			} else if sec.PluginID == "" {
+				ctx = frontend.WithSearchLibraryFilter(ctx, frontend.Filter{Type: sec.Type})
 			}
 		}
 	}
@@ -3040,6 +3042,8 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 				ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 				scopedSec, scopedSection = sec, true
 				fetch = min(max(fetch*2, 50), 200)
+			} else if sec.PluginID == "" {
+				ctx = frontend.WithSearchLibraryFilter(ctx, frontend.Filter{Type: sec.Type})
 			}
 		}
 	}

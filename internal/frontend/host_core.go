@@ -187,6 +187,10 @@ func WithLibraryVisibilityScope(ctx context.Context, f Filter) context.Context {
 	return core.WithLibraryVisibilityScope(ctx, f)
 }
 
+func WithSearchLibraryFilter(ctx context.Context, f Filter) context.Context {
+	return core.WithSearchLibraryFilter(ctx, f)
+}
+
 // LibraryVisibilityScope returns the section filter carried by ctx.
 func LibraryVisibilityScope(ctx context.Context) (Filter, bool) {
 	return core.LibraryVisibilityScope(ctx)

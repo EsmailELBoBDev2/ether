@@ -95,22 +95,30 @@ func (c *Catalog) scopedSearchTitleKeys(ctx context.Context, scope core.Filter, 
 			year = titleYear
 		}
 	}
-	if len(supplemental) > 0 {
-		keyMatch, keyArgs := c.keyMembership("key", false, supplemental)
-		matches += " UNION SELECT key FROM catalog_titles WHERE " + keyMatch
-		args = append(args, keyArgs...)
-	}
 	d := store.DialectOf(c.db)
-	titleTable := "catalog_titles AS " + alias + " NOT INDEXED"
-	join := " AND " + alias + ".key=m.key"
+	if len(supplemental) > 0 {
+		keys := "SELECT value AS key FROM json_each(?)"
+		if d == store.Postgres {
+			keys = "SELECT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))"
+		}
+		matches += " UNION SELECT s.key FROM (" + keys + ") s"
+		args = append(args, ratingKeyJSON(supplemental))
+		if alias == "child" {
+			literal, literalArgs := c.titleMatch("", query)
+			matches += " WHERE EXISTS (SELECT 1 FROM catalog_titles WHERE catalog_titles.key=s.key AND " + literal + " LIMIT 1 OFFSET 0)"
+			args = append(args, literalArgs...)
+		}
+	}
+	predicate := alias + ".key=m.key AND " + alias + ".type=? AND " + alias + ".adult=0 AND " + searchWithoutAlias(alias+".key") + " AND " + where
+	from := "matches m CROSS JOIN catalog_titles AS " + alias + " NOT INDEXED WHERE " + predicate
 	if d == store.Postgres {
-		titleTable = "LATERAL (SELECT * FROM catalog_titles WHERE key=m.key OFFSET 0) AS " + alias
-		join = ""
+		// Keep the primary-key and membership probes inside the loop over
+		// title matches even when the library has many members.
+		from = "matches m CROSS JOIN LATERAL (SELECT * FROM catalog_titles AS " + alias + " WHERE " + predicate + " OFFSET 0) AS " + alias
 	}
 	title := "lower(" + alias + ".title)"
 	original := "lower(" + alias + ".original_title)"
-	q := "WITH matches(key) AS (" + matches + ") SELECT " + alias + ".key FROM matches m CROSS JOIN " + titleTable +
-		" WHERE " + alias + ".type=? AND " + alias + ".adult=0 AND " + searchWithoutAlias(alias+".key") + join + " AND " + where +
+	q := "WITH matches(key) AS (" + matches + ") SELECT " + alias + ".key FROM " + from +
 		` ORDER BY CASE WHEN (` + title + `=? OR ` + original + `=?) THEN 0 ELSE 1 END,
 		 CASE WHEN ?>0 AND ` + alias + `.year=? THEN 0 ELSE 1 END,
 		 CASE

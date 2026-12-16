@@ -96,3 +96,124 @@ func TestKeepMappingGeneration(t *testing.T) {
 		t.Fatal("current miss was not confirmed", id, known)
 	}
 }
+
+// checkPauseMap runs inject inside the generation read that follows a Keep
+// lookup, which is the moment saveSeaDexKey has checked the map but not yet
+// written the key.
+type checkPauseMap struct {
+	*animemap.Service
+	armed  atomic.Bool
+	inject atomic.Pointer[func()]
+}
+
+func (m *checkPauseMap) Lookup(ctx context.Context, req core.SearchRequest, db string) (int64, int, bool, error) {
+	id, ep, ok, err := m.Service.Lookup(ctx, req, db)
+	m.armed.Store(core.KeepWork(ctx))
+	return id, ep, ok, err
+}
+
+func (m *checkPauseMap) KeepGeneration() uint64 {
+	g := m.Service.KeepGeneration()
+	if m.armed.Swap(false) {
+		if f := m.inject.Swap(nil); f != nil {
+			(*f)()
+		}
+	}
+	return g
+}
+
+func TestKeepKeyWriteAfterPlayRefreshMiss(t *testing.T) {
+	const v1 = `[{"type":"TV","anilist_id":1,"anidb_id":23,"themoviedb_id":{"tv":30991},"season":{"tmdb":1}}]`
+	// v2: the source removed (corrected) the 30991 -> AniList 1 mapping.
+	const v2 = `[{"type":"MOVIE","anilist_id":5,"themoviedb_id":{"movie":[112233]}}]`
+	var body atomic.Value
+	body.Store(v1)
+	clock := &fakeClock{t: time.Unix(1800000000, 0)}
+	mapClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body.Load().(string)))}, nil
+	})}
+	m := &checkPauseMap{Service: animemap.New(animemap.Options{URL: "https://map.invalid/f", Client: mapClient, Now: clock.now, TTL: 24 * time.Hour})}
+	sdClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"totalPages":1,"items":[{"alID":1,"trs":[]}]}`))}, nil
+	})}
+	db := store.OpenTest(t)
+	s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: m, SeaDexClient: sdClient})
+	t.Cleanup(func() { s.Close() })
+	req := searchRequestFor(testAnimeEpisode())
+	key := seaDexLookupKey(req)
+	play := core.WithExplicitPlay(t.Context())
+
+	// Keep has checked the current map, so the job starts with a nonzero generation.
+	keep, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+	if id, _, ok, err := m.Service.Lookup(keep, req, animemap.AniList); id != 1 || !ok || err != nil || cov.Incomplete() || m.Service.KeepGeneration() == 0 {
+		t.Fatal("setup", id, ok, err, cov.Incomplete())
+	}
+	m.armed.Store(false)
+	clock.add(24*time.Hour - time.Second)
+
+	// Keep passed the check; Play's feed refresh drops the mapping and Play
+	// saves the miss before Keep writes.
+	inject := func() {
+		body.Store(v2)
+		clock.add(2 * time.Second)
+		s.runSeaDexJob(false, seaDexJob{reqKey: key, sreq: req})
+		if id, known := s.cachedSeaDexAniListID(play, key, req, clock.now()); !known || id != 0 {
+			t.Error("Play did not save the refreshed miss", id, known)
+		}
+	}
+	m.inject.Store(&inject)
+	s.runSeaDexJob(true, seaDexJob{reqKey: key, sreq: req})
+	if m.inject.Load() != nil {
+		t.Fatal("Keep never reached the key write")
+	}
+
+	for _, restart := range []bool{false, true} {
+		reader := s
+		if restart {
+			reader = New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: m, SeaDexClient: sdClient})
+			defer reader.Close()
+		}
+		if id, known := reader.cachedSeaDexAniListID(play, key, req, clock.now()); !known || id != 0 {
+			t.Errorf("restart=%v: Play got ID %d, known %v; want the refreshed miss", restart, id, known)
+		}
+	}
+}
+
+// The lock orders the in-memory writes; the database write follows the
+// unlock, so a Play save stamped at or after Keep's time must win there too.
+func TestKeepKeyWriteYieldsToLaterPlaySave(t *testing.T) {
+	const v = `[{"type":"MOVIE","anilist_id":5,"themoviedb_id":{"movie":[112233]}}]`
+	clock := &fakeClock{t: time.Unix(1800000000, 0)}
+	mapClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(v))}, nil
+	})}
+	m := animemap.New(animemap.Options{URL: "https://map.invalid/f", Client: mapClient, Now: clock.now, TTL: 24 * time.Hour})
+	keep, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+	movie := core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{TMDB: 112233}}
+	if _, _, ok, err := m.Lookup(keep, movie, animemap.AniList); !ok || err != nil || cov.Incomplete() || m.KeepGeneration() == 0 {
+		t.Fatal("setup", ok, err, cov.Incomplete())
+	}
+	req := searchRequestFor(testAnimeEpisode())
+	key := seaDexLookupKey(req)
+	play := core.WithExplicitPlay(t.Context())
+	for _, tc := range []struct {
+		name string
+		keep time.Duration // Keep's stamp relative to Play's
+	}{{"same second", 0}, {"earlier", -time.Second}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: m})
+			defer s.Close()
+			job := seaDexJob{reqKey: key, sreq: req}
+			s.saveSeaDexKey(play, job, 0, clock.now())
+			job.generation = m.KeepGeneration()
+			s.saveSeaDexKey(keep, job, 1, clock.now().Add(tc.keep))
+
+			reader := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: m})
+			defer reader.Close()
+			if id, known := reader.cachedSeaDexAniListID(play, key, req, clock.now()); !known || id != 0 {
+				t.Errorf("after restart Play got ID %d, known %v; want its own miss", id, known)
+			}
+		})
+	}
+}

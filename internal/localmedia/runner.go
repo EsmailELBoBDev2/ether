@@ -1921,7 +1921,10 @@ func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() 
 	if checkVersion && !probeVersionMatches(f, target) {
 		return Probe{}, false, nil
 	}
-	if featureSize > 0 {
+	if f.ArrManaged() && f.Kind == KindVideo {
+		// Both version checks matched the scanner's stat of the mapped file.
+		probe.Info.Size, probe.Info.FileSize = f.Size, f.Size
+	} else if featureSize > 0 {
 		probe.Info.Size = featureSize
 	}
 	return probe, true, err

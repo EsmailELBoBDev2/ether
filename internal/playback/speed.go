@@ -358,9 +358,14 @@ func (s *session) resetSpeedEvidenceLocked() {
 }
 
 func (s *session) clearSlowChecksLocked() {
-	s.slowChecks = 0
-	s.lastSlowRead = time.Time{}
-	s.slowBlockedSince = time.Time{}
+	s.slowSpeedChecks = slowSpeedChecks{}
+	s.deliverySlowChecks = slowSpeedChecks{}
+}
+
+type slowSpeedChecks struct {
+	slowChecks       int
+	lastSlowRead     time.Time
+	slowBlockedSince time.Time
 }
 
 func encoderBound(s *session, hls core.HLSSession) bool {
@@ -431,6 +436,7 @@ func (m *Manager) observeTimelineStall(s *session, now time.Time, sampled *gener
 	if media <= 0 {
 		return
 	}
+	observer, learnsPlaybackSpeed := m.deps.Resolver.(core.PlaybackSourceSpeedObserver)
 	if g != sampled {
 		var valid bool
 		evidence, valid = m.speedEvidence(s, g, now)
@@ -639,34 +645,42 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	clearlySourceLimited := evidence.hasDelivery && sourceRate > 0 && sourceRate < media*m.opts.SpeedThreshold &&
 		age >= 6*time.Second && (blocked >= time.Second || (tracksSeeks && buffer <= 4*time.Second))
 	eligible := ok && (!grace || clearlySourceLimited || (drainingBuiltBuffer && bufferRunway(buffer, ratio) <= 5*time.Second))
+	// Delivery history can still learn after adaptation is disabled, but
+	// those samples must never carry into the adaptation hysteresis.
+	checks := &s.slowSpeedChecks
+	if !canAdapt {
+		s.slowSpeedChecks = slowSpeedChecks{}
+		checks = &s.deliverySlowChecks
+	} else {
+		s.deliverySlowChecks = slowSpeedChecks{}
+	}
 	freshSlow := false
 	switch {
 	case !eligible || ratio >= 1:
-		s.clearSlowChecksLocked()
+		*checks = slowSpeedChecks{}
 	case blocked >= 6*time.Second:
 		since := now.Add(-blocked)
-		if !since.Equal(s.slowBlockedSince) {
-			s.clearSlowChecksLocked()
-			s.slowBlockedSince = since
+		if !since.Equal(checks.slowBlockedSince) {
+			*checks = slowSpeedChecks{slowBlockedSince: since}
 		}
 		freshSlow = true
 	default:
-		if !s.slowBlockedSince.IsZero() || evidence.read.first.After(s.lastSlowRead) {
-			s.clearSlowChecksLocked()
+		if !checks.slowBlockedSince.IsZero() || evidence.read.first.After(checks.lastSlowRead) {
+			*checks = slowSpeedChecks{}
 		}
 		sampledAt := evidence.read.last
 		if clearlySourceLimited {
 			sampledAt = now
 		}
-		if sampledAt.After(s.lastSlowRead) {
-			s.lastSlowRead = sampledAt
+		if sampledAt.After(checks.lastSlowRead) {
+			checks.lastSlowRead = sampledAt
 			freshSlow = true
 		}
 	}
 	if freshSlow {
-		s.slowChecks++
+		checks.slowChecks++
 	}
-	slow := s.slowChecks
+	slow := checks.slowChecks
 	lastSrcPos := s.lastSrcPos
 	s.speedMu.Unlock()
 	if sampleOK {
@@ -674,7 +688,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 			observer.ObserveSourceDelivery(g.res.Release, sampleBps)
 		}
 	}
-	observer, learnsPlaybackSpeed := m.deps.Resolver.(core.PlaybackSourceSpeedObserver)
 	// Fresh network bytes delivered faster than playback also prove
 	// recovery when the buffer is already healthy.
 	fastSource := sourceRate >= media*1.15 && (!hasDelivery || sampleOK || netBps >= media*1.15)
@@ -722,7 +735,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		s.speedMu.Unlock()
 		return
 	}
-	s.slowChecks = 0
+	checks.slowChecks = 0
 	s.speedMu.Unlock()
 	if learnsPlaybackSpeed && realPlay {
 		g.observePlaybackSpeed(observer, s.ident.key, now, true)
@@ -773,7 +786,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		return bufferRunway(remaining, ratio) <= 25*time.Second
 	}
 	m.startDownFailover(s, g, at, failoverOpts{
-		reason: "source slower than playback", down: true, slowSource: true, sourceBps: sourceBps, sourceMeasured: sourceMeasured,
+		reason: "source slower than playback", down: true, slowSource: hasHLS, sourceBps: sourceBps, sourceMeasured: sourceMeasured,
 		followPlayer: true, preserveBuffer: true, stillNeeded: stillNeeded, sourceStarved: emptyBuffer,
 	})
 }

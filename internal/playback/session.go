@@ -460,26 +460,25 @@ type session struct {
 	activeMarkerEnd   int64
 
 	// Speed-coupled down-failover state (guarded by speedMu).
-	speedMu           sync.Mutex
-	speedSeekAt       time.Time
-	speedEpoch        uint64
-	lastSlowRead      time.Time
-	slowBlockedSince  time.Time
-	speed             speedTracker
-	clientWrites      speedTracker
-	delivery          deliveryTracker
-	genSince          time.Time     // when the current generation started serving
-	graceUntil        time.Time     // slow-source checks are ignored before this
-	gracePeakBuffer   time.Duration // highest known buffer observed in current grace window
-	slowChecks        int           // consecutive slow evaluations
-	encoderSampleAt   time.Time
-	encoderRunAt      time.Time
-	encoderSeekAt     time.Time
-	encoderSlowChecks int
-	encoderRetryAt    time.Time
-	encoderMisses     int
-	lastSrcPos        int64 // latest source read position on the current generation
-	expectPos         int64 // next sequential read offset (-1 = unknown)
+	speedMu     sync.Mutex
+	speedSeekAt time.Time
+	speedEpoch  uint64
+	slowSpeedChecks
+	deliverySlowChecks slowSpeedChecks
+	speed              speedTracker
+	clientWrites       speedTracker
+	delivery           deliveryTracker
+	genSince           time.Time     // when the current generation started serving
+	graceUntil         time.Time     // slow-source checks are ignored before this
+	gracePeakBuffer    time.Duration // highest known buffer observed in current grace window
+	encoderSampleAt    time.Time
+	encoderRunAt       time.Time
+	encoderSeekAt      time.Time
+	encoderSlowChecks  int
+	encoderRetryAt     time.Time
+	encoderMisses      int
+	lastSrcPos         int64 // latest source read position on the current generation
+	expectPos          int64 // next sequential read offset (-1 = unknown)
 }
 
 func newSession(id string, ident identity, user *core.User, caps core.ClientCaps, title *core.Title, profileKey string, now time.Time) *session {

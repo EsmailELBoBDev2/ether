@@ -93,13 +93,7 @@ func (s *Session) VelaPublishedOutput(adaptive bool, fixed string, capBps int, f
 		if target != nil {
 			start, end := s.velaSegmentSpanLocked(n, episodeOffset, duration)
 			if *target >= start && *target < end && s.velaSegmentReadyLocked(track, n) && initReady(n) {
-				last := n
-				if n == s.total-1 {
-					last = s.velaTailEndLocked(track, n)
-				}
-				if s.waitsForStartupBufferLocked(track, n) {
-					last = max(last, s.startupBufferEndLocked()-1)
-				}
+				last := s.velaLandingEndLocked(track, n)
 				if s.velaLandingFilesLocked(track, n, last) {
 					s.velaLanding = publishedLanding{track, n, last, s.m.now().Add(10 * time.Second)}
 					accept()
@@ -109,7 +103,8 @@ func (s *Session) VelaPublishedOutput(adaptive bool, fixed string, capBps int, f
 			continue
 		}
 		for segment := range s.done[track] {
-			if !ready[segment] && s.velaSegmentReadyLocked(track, segment) && initReady(segment) {
+			if !ready[segment] && s.velaSegmentReadyLocked(track, segment) && initReady(segment) &&
+				s.velaLandingFilesLocked(track, segment, s.velaLandingEndLocked(track, segment)) {
 				ready[segment] = true
 				segments = append(segments, segment)
 			}
@@ -184,6 +179,17 @@ func (s *Session) velaInitLocked(track, segment int) string {
 		}
 	}
 	return s.initFileLocked(track)
+}
+
+func (s *Session) velaLandingEndLocked(track, n int) int {
+	last := n
+	if n == s.total-1 {
+		last = s.velaTailEndLocked(track, n)
+	}
+	if s.waitsForStartupBufferLocked(track, n) {
+		last = max(last, s.startupBufferEndLocked()-1)
+	}
+	return last
 }
 
 func (s *Session) velaLandingFilesLocked(track, first, last int) bool {

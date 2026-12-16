@@ -364,6 +364,7 @@ func (c *Catalog) tvDetailsToTitle(ctx context.Context, d *tmdb.TVDetails) core.
 		t.IDs.IMDB = d.ExternalIDs.IMDBID
 		t.IDs.TVDB = d.ExternalIDs.TVDBID
 	}
+	c.rememberNetworkArtwork(ctx, d.Networks)
 	t.Studios = companies(d.ProductionCompany)
 	for _, n := range d.Networks {
 		if n.Name == "" {

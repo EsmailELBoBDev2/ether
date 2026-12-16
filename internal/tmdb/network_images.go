@@ -3,11 +3,11 @@ package tmdb
 import (
 	"context"
 	"net/url"
-	"regexp"
 	"strconv"
-)
+	"strings"
 
-var networkWordmarkPath = regexp.MustCompile(`^/[a-zA-Z0-9_-]+\.(png|svg)$`)
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // NetworkWordmark returns a wide English or language-neutral network logo.
 // An empty path means TMDB has no suitable logo.
@@ -22,7 +22,8 @@ func (c *Client) NetworkWordmark(ctx context.Context, id int) (string, error) {
 		if logo.ISO639 != "" && logo.ISO639 != "en" {
 			continue
 		}
-		if logo.Height <= 0 || logo.Width <= logo.Height || !networkWordmarkPath.MatchString(logo.FilePath) {
+		if logo.Height <= 0 || logo.Width <= logo.Height || !core.ValidArtworkPath(logo.FilePath) ||
+			!(strings.HasSuffix(logo.FilePath, ".png") || strings.HasSuffix(logo.FilePath, ".svg")) {
 			continue
 		}
 		aspect := float64(logo.Width) / float64(logo.Height)

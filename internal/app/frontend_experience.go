@@ -1657,7 +1657,7 @@ func (s *surfaceExperience) RelatedArtwork(ctx context.Context, viewer *core.Vie
 
 func (s *surfaceExperience) Item(ctx context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
 	detail, err := s.Service.Item(ctx, req)
-	if err != nil {
+	if err != nil || req.IntroOnly {
 		return detail, err
 	}
 	if req.Key.Allocated() && detail.Title.Key != 0 && detail.Title.Key != req.Key {

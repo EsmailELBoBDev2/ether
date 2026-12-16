@@ -150,7 +150,7 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, i.queryResult([]any{}, 0, 0))
 		return
 	}
-	detail, ok := i.authorizedItem(w, r)
+	detail, ok := i.authorizedItemRequest(w, r, true)
 	if !ok {
 		return
 	}
@@ -172,7 +172,7 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 	var preroll frontend.Extra
 	prerollOrder := ""
 	if i.host.Prerolls != nil && limit > 0 && (detail.Title.Type == "movie" || detail.Title.Type == "episode") {
-		clip, order, ok, err := i.host.Prerolls.Intro(i.identityContext(r), detailViewer(r, i), device(r), detail, i.away(r))
+		clip, order, ok, err := i.host.Prerolls.Intro(i.identityContext(r), viewer, dev, detail, i.away(r))
 		if err != nil {
 			if errors.Is(err, frontend.ErrNotFound) {
 				http.NotFound(w, r)
@@ -188,7 +188,7 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 	}
 	if i.host.Cinema != nil && limit > 0 && detail.Title.Type == "movie" {
 		// Cinema trailers are optional once the feature itself is authorized.
-		clips, _ = i.host.Cinema.Trailers(r.Context(), detailViewer(r, i), device(r), detail.Title.Key, limit)
+		clips, _ = i.host.Cinema.Trailers(r.Context(), viewer, dev, detail.Title, limit)
 	}
 	if preroll.Key != 0 {
 		if prerollOrder == frontend.PrerollAfterTrailers {
@@ -275,6 +275,10 @@ func detailViewer(r *http.Request, i *instance) *frontend.Viewer {
 }
 
 func (i *instance) authorizedItem(w http.ResponseWriter, r *http.Request) (frontend.ItemDetail, bool) {
+	return i.authorizedItemRequest(w, r, false)
+}
+
+func (i *instance) authorizedItemRequest(w http.ResponseWriter, r *http.Request, introOnly bool) (frontend.ItemDetail, bool) {
 	viewer, _, err := i.viewer(r)
 	if err != nil || viewer == nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -298,7 +302,7 @@ func (i *instance) authorizedItem(w http.ResponseWriter, r *http.Request) (front
 		}
 		key = target.Item
 	}
-	detail, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), frontend.ItemRequest{Viewer: viewer, Device: device(r), Key: key})
+	detail, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), frontend.ItemRequest{Viewer: viewer, Device: device(r), Key: key, IntroOnly: introOnly})
 	if err != nil {
 		http.NotFound(w, r)
 		return frontend.ItemDetail{}, false

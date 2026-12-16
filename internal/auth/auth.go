@@ -567,27 +567,34 @@ func HashToken(token string) string {
 
 const userCols = `id, COALESCE(plex_id, 0), uuid, username, COALESCE(NULLIF(profile_name, ''),title), email, CASE WHEN profile_photo_tag<>'' THEN '/ether/api/profile-photo/' || id || '/' || profile_photo_tag ELSE thumb END, is_owner, is_home, restricted, active, origin,
 	plex_sections, stream_limit, max_content_rating,
-	CASE WHEN inherits_languages=1 THEN (SELECT subtitles FROM auth_language_defaults) ELSE subtitle_languages END,
-	CASE WHEN inherits_languages=1 THEN (SELECT audio FROM auth_language_defaults) ELSE audio_languages END,
-	allowed_libraries, last_seen_at, CASE WHEN created_at>0 THEN created_at ELSE COALESCE((SELECT MIN(event_time) FROM (SELECT verified_at AS event_time FROM identity_links WHERE viewer_id=auth_users.id AND verified_at>0 UNION ALL SELECT created_at AS event_time FROM auth_tokens WHERE user_id=auth_users.id AND created_at>0 UNION ALL SELECT last_seen_at AS event_time WHERE last_seen_at>0) AS known_times),0) END, updated_at, COALESCE(owner_enabled, 1), COALESCE(plex_shared, 1), plex_id, COALESCE(hidden, 0), profile_name, inherits_languages`
+	subtitle_languages, audio_languages,
+	allowed_libraries, last_seen_at, CASE WHEN created_at>0 THEN created_at ELSE COALESCE((SELECT MIN(event_time) FROM (SELECT verified_at AS event_time FROM identity_links WHERE viewer_id=auth_users.id AND verified_at>0 UNION ALL SELECT created_at AS event_time FROM auth_tokens WHERE user_id=auth_users.id AND created_at>0 UNION ALL SELECT last_seen_at AS event_time WHERE last_seen_at>0) AS known_times),0) END, updated_at, COALESCE(owner_enabled, 1), COALESCE(plex_shared, 1), plex_id, COALESCE(hidden, 0), profile_name,
+	CASE WHEN inherits_languages=1 AND audio_languages='[]' AND subtitle_languages='[]'
+		AND NOT EXISTS (SELECT 1 FROM trackprefs_rules WHERE user_id=auth_users.id)
+		THEN (SELECT languages FROM auth_language_defaults) END,
+	(SELECT rules FROM trackprefs_rules WHERE user_id=0)`
 
 func scanRow(sc interface{ Scan(...any) error }) (*row, error) {
 	var r row
-	var isOwner, home, restricted, active, ownerEnabled, plexShared, hidden, inheritsLanguages int
+	var isOwner, home, restricted, active, ownerEnabled, plexShared, hidden int
 	var plexSecs, subs, auds, secs string
 	var lastSeen, created, updated int64
 	var rawPlexID sql.NullInt64
+	var languageFallback, sharedRules sql.NullString
 	if err := sc.Scan(&r.ID, &r.PlexID, &r.UUID, &r.Username, &r.Title, &r.Email, &r.Thumb, &isOwner, &home,
-		&restricted, &active, &r.Origin, &plexSecs, &r.StreamLimit, &r.MaxContentRating, &subs, &auds, &secs, &lastSeen, &created, &updated, &ownerEnabled, &plexShared, &rawPlexID, &hidden, &r.ProfileName, &inheritsLanguages); err != nil {
+		&restricted, &active, &r.Origin, &plexSecs, &r.StreamLimit, &r.MaxContentRating, &subs, &auds, &secs, &lastSeen, &created, &updated, &ownerEnabled, &plexShared, &rawPlexID, &hidden, &r.ProfileName, &languageFallback, &sharedRules); err != nil {
 		return nil, err
 	}
 	r.IsOwner, r.Home, r.Restricted, r.Active = isOwner == 1, home == 1, restricted == 1, active == 1
 	r.PlexRestricted = r.Restricted
-	r.inheritsLanguages = inheritsLanguages == 1
+	r.inheritsLanguages = languageFallback.Valid
 	r.OwnerEnabled, r.PlexShared, r.HasPlex, r.Hidden = ownerEnabled == 1, plexShared == 1, rawPlexID.Valid, hidden == 1
 	_ = json.Unmarshal([]byte(plexSecs), &r.PlexSections)
 	_ = json.Unmarshal([]byte(subs), &r.SubtitleLanguages)
 	_ = json.Unmarshal([]byte(auds), &r.AudioLanguages)
+	if r.inheritsLanguages {
+		r.AudioLanguages, r.SubtitleLanguages = inheritedViewerLanguages(languageFallback.String, sharedRules.String)
+	}
 	_ = json.Unmarshal([]byte(secs), &r.AllowedLibraries)
 	if created > 0 {
 		r.CreatedAt = time.Unix(created, 0).UTC()
@@ -1418,9 +1425,8 @@ func (s *Service) upsertValidatedAt(ctx context.Context, a *plextv.Account, owne
 	}
 	p := normalizePlexProfile(a.ID, a.UUID, a.Username, explicitTitle, a.Email, a.Thumb)
 	var display string
-	err = tx.QueryRowContext(ctx, accountInsertPrefix(`plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at`)+`
-SELECT defaults.audio, defaults.subtitles, 1, CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
-FROM auth_language_defaults defaults
+	err = tx.QueryRowContext(ctx, `INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
+SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
 WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
 AND (CAST(? AS BIGINT)=0 OR EXISTS (SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?))
 ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at

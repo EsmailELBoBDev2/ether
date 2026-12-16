@@ -14,33 +14,28 @@ import (
 
 const (
 	accountLanguagesVersion = 14
-	addLanguageInheritance  = `ALTER TABLE auth_users ADD COLUMN inherits_languages INTEGER NOT NULL DEFAULT 0`
+	addLanguageInheritance  = `ALTER TABLE auth_users ADD COLUMN inherits_languages INTEGER NOT NULL DEFAULT 1`
 	createLanguageFallback  = `CREATE TABLE auth_language_fallback (id INTEGER PRIMARY KEY, languages TEXT NOT NULL)`
+	seedLanguageFallback    = `INSERT INTO auth_language_fallback(id,languages) VALUES(1,'["en"]')`
+	createLanguageDefaults  = `CREATE VIEW auth_language_defaults AS SELECT languages FROM auth_language_fallback WHERE id=1`
 )
 
 func init() {
-	store.RegisterAfter("auth", "trackprefs")
-	// Both dialects bind an apply function below. This text names the seeded
-	// fallback row so a logical restore can target a freshly migrated store.
+	// Keep the seed in the registered SQL so logical restore can recognize
+	// a freshly migrated store. Auth migrations have no dependency on trackprefs.
 	store.Register("auth", accountLanguagesVersion, addLanguageInheritance+"; "+createLanguageFallback+
-		`; INSERT INTO auth_language_fallback(id,languages) VALUES(1,'["en"]')`)
-	store.RegisterSQLiteApply("auth", accountLanguagesVersion, func(ctx context.Context, tx *sql.Tx) error {
-		return migrateAccountLanguages(ctx, tx, `
-SELECT COALESCE(NULLIF(json_extract(rules, '$.audioLanguages'), '[]'), languages) AS audio,
-       COALESCE(NULLIF(json_extract(rules, '$.subtitleLanguages'), '[]'), languages) AS subtitles
-FROM auth_language_fallback LEFT JOIN trackprefs_rules ON user_id=0 WHERE id=1`)
-	})
-	store.RegisterPostgresApply("auth", accountLanguagesVersion, func(ctx context.Context, tx *sql.Tx) error {
-		return migrateAccountLanguages(ctx, tx, `
-SELECT COALESCE(NULLIF(NULLIF(CAST(CAST(rules AS JSONB)->'audioLanguages' AS TEXT), '[]'), 'null'), languages) AS audio,
-       COALESCE(NULLIF(NULLIF(CAST(CAST(rules AS JSONB)->'subtitleLanguages' AS TEXT), '[]'), 'null'), languages) AS subtitles
-FROM auth_language_fallback LEFT JOIN trackprefs_rules ON user_id=0 WHERE id=1`)
-	})
-	store.RegisterRestore("auth_account_languages", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		if store.RestoreSourceVersion(ctx, "auth") >= accountLanguagesVersion {
-			return nil, nil
+		"; "+seedLanguageFallback+"; "+createLanguageDefaults)
+	store.RegisterApply("auth", accountLanguagesVersion, func(ctx context.Context, tx *sql.Tx) error {
+		for _, statement := range []string{addLanguageInheritance, createLanguageFallback, seedLanguageFallback, createLanguageDefaults} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
 		}
-		return backfillAccountLanguages, nil
+		if language, ok := ctx.Value(migrationLanguageKey{}).(string); ok {
+			_, err := setAccountLanguageFallback(ctx, tx, language)
+			return err
+		}
+		return nil
 	})
 }
 
@@ -59,37 +54,17 @@ func fallbackLanguageJSON(language string) string {
 	return viewerLanguagesJSON([]string{tag.Primary})
 }
 
-func migrateAccountLanguages(ctx context.Context, tx *sql.Tx, defaultsQuery string) error {
-	if _, err := tx.ExecContext(ctx, addLanguageInheritance); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, createLanguageFallback); err != nil {
-		return err
-	}
-	language, _ := ctx.Value(migrationLanguageKey{}).(string)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO auth_language_fallback(id,languages) VALUES(1,?)`, fallbackLanguageJSON(language)); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `CREATE VIEW auth_language_defaults AS `+defaultsQuery); err != nil {
-		return err
-	}
-	return backfillAccountLanguages(ctx, tx)
-}
-
-func backfillAccountLanguages(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `UPDATE auth_users SET inherits_languages=1,
-		audio_languages=(SELECT audio FROM auth_language_defaults),
-		subtitle_languages=(SELECT subtitles FROM auth_language_defaults)
-		WHERE audio_languages='[]' AND subtitle_languages='[]'
-		AND NOT EXISTS (SELECT 1 FROM trackprefs_rules WHERE user_id=auth_users.id)`)
-	return err
-}
-
 // SetAccountLanguageFallback also handles stores opened before shared catalogue
 // settings were available, such as a node joining an existing cluster.
 func SetAccountLanguageFallback(ctx context.Context, db *sql.DB, language string) (bool, error) {
+	return setAccountLanguageFallback(ctx, db, language)
+}
+
+func setAccountLanguageFallback(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, language string) (bool, error) {
 	languages := fallbackLanguageJSON(language)
-	res, err := db.ExecContext(ctx, `UPDATE auth_language_fallback SET languages=? WHERE id=1 AND languages<>?`, languages, languages)
+	res, err := q.ExecContext(ctx, `UPDATE auth_language_fallback SET languages=? WHERE id=1 AND languages<>?`, languages, languages)
 	if err != nil {
 		return false, err
 	}
@@ -100,12 +75,7 @@ func SetAccountLanguageFallback(ctx context.Context, db *sql.DB, language string
 // InsertAccountSQL is the common account insertion statement. The caller owns
 // conflict policy, membership checks, and any accompanying identity writes.
 func InsertAccountSQL(columns, values, suffix string) string {
-	return accountInsertPrefix(columns) + ` VALUES ((SELECT audio FROM auth_language_defaults),
-		(SELECT subtitles FROM auth_language_defaults), 1, ` + values + `) ` + suffix
-}
-
-func accountInsertPrefix(columns string) string {
-	return `INSERT INTO auth_users (audio_languages, subtitle_languages, inherits_languages, ` + columns + `)`
+	return `INSERT INTO auth_users (` + columns + `) VALUES (` + values + `) ` + suffix
 }
 
 // SyncTrackLanguages mirrors the current saved lists. Read the rule under the
@@ -126,9 +96,8 @@ func (s *Service) SyncTrackLanguages(ctx context.Context, user int64) error {
 	var changed bool
 	if rules == nil {
 		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET inherits_languages=1,
-			audio_languages=(SELECT audio FROM auth_language_defaults),
-			subtitle_languages=(SELECT subtitles FROM auth_language_defaults), updated_at=?
-			WHERE id=? AND active=1 AND inherits_languages=0`, s.o.Now().Unix(), user)
+			audio_languages='[]', subtitle_languages='[]', updated_at=?
+			WHERE id=? AND active=1 AND (inherits_languages<>1 OR audio_languages<>'[]' OR subtitle_languages<>'[]')`, s.o.Now().Unix(), user)
 		if err != nil {
 			return err
 		}
@@ -177,6 +146,25 @@ func (s *Service) mirrorMergedTrackLanguages(ctx context.Context, tx *sql.Tx, us
 	}
 	_, err = s.UpdateViewerLanguagesInTransaction(ctx, tx, user, rules.AudioLanguages, rules.SubtitleLanguages)
 	return err
+}
+
+// inheritedViewerLanguages resolves each shared list independently. The
+// catalogue language supplies a default where the shared list is empty.
+func inheritedViewerLanguages(fallback, sharedRules string) (audio, subtitles []string) {
+	var shared struct {
+		AudioLanguages    []string `json:"audioLanguages"`
+		SubtitleLanguages []string `json:"subtitleLanguages"`
+	}
+	if json.Unmarshal([]byte(sharedRules), &shared) == nil {
+		audio, subtitles = shared.AudioLanguages, shared.SubtitleLanguages
+	}
+	if len(audio) == 0 {
+		_ = json.Unmarshal([]byte(fallback), &audio)
+	}
+	if len(subtitles) == 0 {
+		_ = json.Unmarshal([]byte(fallback), &subtitles)
+	}
+	return audio, subtitles
 }
 
 // PersonalAudioLanguages exposes the account's own audio layer to trackprefs.

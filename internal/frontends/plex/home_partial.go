@@ -13,7 +13,16 @@ func WritePartialHome(w http.ResponseWriter, r *http.Request) {
 	if wantsJSON(r) {
 		format = model.JSON
 	}
-	body, _ := model.Marshal(&model.MediaContainer{}, format)
+	mc := &model.MediaContainer{}
+	switch r.URL.Path {
+	case "/hubs/search", "/hubs/search/voice":
+		mc = emptyHubSearch()
+	case "/search", "/library/search":
+		mc = libraryContainer()
+	case "/library/sections", "/library/sections/all":
+		mc.Title1 = "Plex Library"
+	}
+	body, _ := model.Marshal(mc, format)
 	w.Header().Set("Content-Type", format.ContentType())
 	w.Header().Add("Vary", "Accept")
 	w.WriteHeader(http.StatusOK)

@@ -187,8 +187,9 @@ type sourceRound struct {
 
 	mu         sync.Mutex
 	sources    map[string]roundSource
-	lastWaited time.Time // newest answer from a source Play waits for
-	handoff    time.Time // when Play stopped waiting; zero while it waits
+	firstRows  map[string]time.Time // first published rows by source kind
+	lastWaited time.Time            // newest answer from a source Play waits for
+	handoff    time.Time            // when Play stopped waiting; zero while it waits
 
 	// Guarded by the searchPreparation's mu: the arrived row count the
 	// slot offer was last looked up at, and whether it was found.
@@ -219,7 +220,7 @@ func (p *searchPreparation) watchSources(ctx context.Context, req core.SearchReq
 		return ctx, nil
 	}
 	notWaited := p.svc.notWaitedSources()
-	round := &sourceRound{svc: p.svc, started: time.Now(), sources: make(map[string]roundSource, len(listed)), notWaited: map[string]bool{}}
+	round := &sourceRound{svc: p.svc, started: time.Now(), sources: make(map[string]roundSource, len(listed)), firstRows: make(map[string]time.Time), notWaited: map[string]bool{}}
 	round.query = discoveryQueryKind{media: req.Type, profile: p.profile.ComputeSelectionKey(), category: req.Category, categoryKey: req.CategoryKey,
 		anime: req.Anime, daily: req.Daily, pack: req.Type == core.TypeEpisode && req.Episode <= 0,
 		aliasesOnly: req.ReleaseAliasesOnly, usenetOnly: req.UsenetOnly}
@@ -237,6 +238,21 @@ func (p *searchPreparation) watchSources(ctx context.Context, req core.SearchReq
 		core.ObserveIndexerStatus(parent, st)
 		round.observe(st)
 	}), round
+}
+
+func (r *sourceRound) noteRows(rows []core.Release) {
+	if r == nil {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rel := range rows {
+		kind := r.sources[rel.IndexerID].kind
+		if kind != "" && r.firstRows[kind].IsZero() {
+			r.firstRows[kind] = now
+		}
+	}
 }
 
 // recordHandoff identifies sources still pending when Play advances.

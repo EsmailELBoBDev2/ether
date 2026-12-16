@@ -163,9 +163,32 @@ func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candi
 		return false
 	}
 	if p.atDiscoveryQualityCeiling(lead) {
-		return true
+		return round == nil || !round.otherClassNeedsWindow(lead.rel, time.Now())
 	}
 	return round != nil && !round.pendingMayImprove(lead, time.Now())
+}
+
+// A class's short window starts when its first rows are published, since
+// sources that return a whole batch cannot compete with streaming feed rows
+// before then. The caller still hands off at the overall ranked-source grace.
+func (r *sourceRound) otherClassNeedsWindow(lead core.Release, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	leadKind := r.sources[lead.IndexerID].kind
+	for _, src := range r.sources {
+		if src.kind == "" || src.kind == leadKind {
+			continue
+		}
+		first := r.firstRows[src.kind]
+		if src.status == "" && (first.IsZero() || now.Sub(first) < discoveryWindow) {
+			return true
+		}
+		// Some sources publish their status just before their batch.
+		if src.results > 0 && now.Sub(src.at) < sourceWaitSettle {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *sourceRound) pendingMayImprove(lead candidate, now time.Time) bool {

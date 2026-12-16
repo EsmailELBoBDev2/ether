@@ -169,9 +169,12 @@ type Job struct {
 	ResumeRelease   string
 	WaitUntil       time.Time
 	WaitingSince    time.Time
-	Revision        int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// Coverage names the Keep source refusals the last verdict was reached
+	// under (core.ValidKeepCoverage); empty when the search missed none.
+	Coverage  string
+	Revision  int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Progress is a batch's persisted counts.

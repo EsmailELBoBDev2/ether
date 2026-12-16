@@ -25,6 +25,9 @@ func toneSpeedScope(cache *decodeProbeCache, hw core.HWAccel) string {
 	// measured scaling options apart.
 	// Earlier versions could store estimated rates from timed-out routes.
 	variant := "v2"
+	if hw.Name == AccelVAAPI && amdVAAPIMain10Unsafe(vaapiDevice(hw)) {
+		variant += ":uhd-software-decode"
+	}
 	if hw.NoGPUScale {
 		variant += ":cpu-scale"
 	}

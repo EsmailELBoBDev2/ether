@@ -33,7 +33,8 @@ type Session struct {
 	clientPullEpoch      uint64
 	clientPull           [4]pullSegment // guarded by mu
 	hw                   *hardwareState
-	countedAsTranscode   bool // registration snapshot, guarded by Manager.mu
+	hardwareSession      string // shared with speculative children of this playback
+	countedAsTranscode   bool   // registration snapshot, guarded by Manager.mu
 	replayKey            [32]byte
 	replayProbe          replayOpeningProbe
 	replaySegments       [][]byte
@@ -231,10 +232,12 @@ type sessionInput struct {
 	liveRejected         map[string]bool               // sources that exceeded this session target
 	liveDurations        map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
 
-	qualityPinned        bool
-	autoEncodeQuality    bool
-	encoderQualityReason string
-	staticTSQuality      bool
+	qualityPinned              bool
+	autoEncodeQuality          bool
+	allowUnmeasuredH264Opening bool
+	preferredOpeningRendition  string
+	encoderQualityReason       string
+	staticTSQuality            bool
 
 	// Header recovery survives input swaps and HTTP retries.
 	headerInputs          map[string]int // deterministic header attempts, retained across swaps
@@ -259,6 +262,13 @@ type sessionInput struct {
 
 // videoTranscodingOff reports whether video re-encoding is forbidden for this
 // session by the operator policy, or by the user and server playback settings.
+func (s *Session) hardwareSessionID() string {
+	if s.hardwareSession != "" {
+		return s.hardwareSession
+	}
+	return s.id
+}
+
 func (s *Session) hardware() *hardwareState {
 	if s != nil && s.hw != nil {
 		return s.hw

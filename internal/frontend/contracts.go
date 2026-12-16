@@ -1493,6 +1493,9 @@ type StreamRequest struct {
 	// AdaptiveMaxBitrate is the client-requested peak in bits per second.
 	// Vela clamps estimates below the lowest policy-eligible rendition.
 	AdaptiveMaxBitrate int
+	// KeepAdaptiveRendition carries the active rendition across a seek or
+	// track change while leaving later switches to the player.
+	KeepAdaptiveRendition bool
 
 	// ExpectedOriginalRevision is set by a stable media URL resolving to a
 	// direct-file grant. Empty requires the first representation.

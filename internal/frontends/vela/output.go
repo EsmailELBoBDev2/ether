@@ -82,7 +82,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			continue
 		}
 		handoff := master && path["id"] == adaptivePathID && s.plan["selectedPathId"] == adaptivePathID && s.plan["serverHandoff"] == "completed"
-		// A primed burn-in handoff already has an opening rendition.
+		// An explicit opening also carries the selected quality across a seek.
 		if handoff && params.Get("start") != "opening" {
 			params.Set("start", "low")
 			path["url"] = masterURL + "?" + params.Encode()
@@ -124,7 +124,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		wasAdaptive := path["adaptive"] == true
 		delete(path, "adaptive")
 		var adaptiveRungs []frontend.HLSRung
-		if s.client.Features.AdaptiveHLS && master {
+		if s.client.Features.AdaptiveHLS && master && !params.Has("rendition") {
 			if adaptive, ok := hs.(frontend.AdaptiveHLSSession); ok {
 				adaptiveRungs = adaptive.AdaptiveRungs()
 			}
@@ -181,9 +181,9 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		}
 		adaptive := path["adaptive"] == true
 		delete(path, "initialRenditionId")
-		if adaptive && params.Get("start") != "low" {
-			if opening, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
-				id := opening.PrimedOpeningRenditionID()
+		if adaptive && params.Get("start") == "opening" {
+			if opening, ok := hs.(interface{ PreferredOpeningRenditionID() string }); ok {
+				id := opening.PreferredOpeningRenditionID()
 				if id != "" && slices.ContainsFunc(adaptiveRungs, func(r frontend.HLSRung) bool { return r.ID == id }) {
 					path["initialRenditionId"] = id
 				}
@@ -193,10 +193,19 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			qualities := []object{}
 			base := hlsDirectory(masterURL)
 			rungs := adaptiveRungs
+			initial := s.rungFor(path)
 			if rungs == nil {
 				rungs = ladder.Rungs()
+				if initial == "" && len(rungs) > 0 && rungs[0].ID == "base" && rungs[0].VideoCopy {
+					// The copy master opens the source rendition. Encoded
+					// choices have their own explicit quality paths.
+					rungs = rungs[:1]
+				}
 			}
-			initial := s.rungFor(path)
+			encodedPlaylist := "index.m3u8"
+			if scoped, ok := hs.(interface{ HLSRenditionPlaylistName() string }); ok {
+				encodedPlaylist = scoped.HLSRenditionPlaylistName()
+			}
 			if !adaptive && initial == "" {
 				initial = "base"
 				if len(adaptiveRungs) == 1 {
@@ -207,8 +216,12 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 				if r.Width <= 0 || r.Height <= 0 || r.Bandwidth <= 0 || r.ID == "" || strings.ContainsAny(r.ID, "/\\?#%\r\n") {
 					continue
 				}
+				playlist := "index.m3u8"
+				if r.ID != "base" && !r.VideoCopy {
+					playlist = encodedPlaylist
+				}
 				q := qualityTarget(r)
-				q["id"], q["url"] = r.ID, base+r.ID+"/index.m3u8"
+				q["id"], q["url"] = r.ID, base+r.ID+"/"+playlist
 				if r.OutputCodecs != "" {
 					codecs := strings.Split(r.OutputCodecs, ",")
 					q["videoCodec"], q["codecStatus"] = codecs[0], "verified"

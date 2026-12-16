@@ -15,6 +15,8 @@ type continuationAttempt struct {
 }
 
 const (
+	ReasonEncoderBusy = string(core.AutoEncoderBusy)
+
 	lowerQualityForCapacity = "Playing at a lower quality because the graphics processor is busy."
 	lowerQualityForSpeed    = "Playing at a lower quality so the server can keep up."
 	keepSelectedQuality     = "Keeping the selected quality because the graphics processor is busy."
@@ -42,8 +44,18 @@ func lowerEncodeDecision(spec runSpec, height int, reason string) core.Decision 
 	d := spec.Decision
 	d.MaxHeight = height
 	d.BitrateKbps = min(decisionTotalKbps(spec.Info, d), bitrateCeiling(height, d.VideoCodec)+decisionAudioKbps(spec.Info, d))
-	d.Reason = reason
+	setContinuationQualityReason(&d, reason)
 	return d
+}
+
+func setContinuationQualityReason(d *core.Decision, reason string) {
+	d.Reason = reason
+	switch reason {
+	case lowerQualityForCapacity:
+		d.ReasonCode = ReasonEncoderBusy
+	case lowerQualityForSpeed:
+		d.ReasonCode = errEncodeTooSlow.Code
+	}
 }
 
 func lowerEncodeSpec(spec runSpec, height int, reason string) runSpec {
@@ -54,22 +66,30 @@ func lowerEncodeSpec(spec runSpec, height int, reason string) runSpec {
 
 func continuationCommand(spec runSpec) Command {
 	encoder, _ := spec.videoEncoder()
+	plan := planVideo(spec, spec.Info.Video())
 	return Command{
-		Args:           append(planVideo(spec, spec.Info.Video()).inputArgs, "-c:v", encoder),
+		Args:           append(plan.inputArgs, "-filter_complex", plan.graph, "-c:v", encoder),
 		hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareTry: true,
-		hardwareReservation: spec.hardwareReservation,
+		hardwareOwner: spec.hardwareOwner, hardwareReservation: spec.hardwareReservation,
 	}
 }
 
-// A fresh software start can use UHD until a sample shows it cannot keep up.
-// Recovery and contention paths can require proof before committing to UHD.
-func (m *Manager) softwareUHDNeedsDownshift(spec runSpec, requireMeasured bool) bool {
+// An unmeasured software encoder can be tried at HD or below. Larger
+// pictures need a realtime sample for the actual codec and processing route.
+func softwareEncodeFits(spec runSpec, speed float64) bool {
+	pic := spec.hardwareLoad()
+	return speed >= 1 || speed == 0 && pic.width <= 1920 && pic.height <= 1080
+}
+
+// Source replacement checks whether an existing UHD contract can still
+// run in real time if its hardware route is no longer available.
+func (m *Manager) softwareUHDNeedsDownshift(spec runSpec) bool {
 	pic := spec.hardwareLoad()
 	if core.ResolutionTier(pic.width, pic.height) < 2160 {
 		return false
 	}
 	speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
-	return speed < 1 && (speed > 0 || requireMeasured)
+	return speed < 1
 }
 
 func (m *Manager) softwareUHDDownshift(spec runSpec) runSpec {
@@ -88,20 +108,20 @@ func (m *Manager) autoSoftwareQuality(spec runSpec, measuredOnly bool) (runSpec,
 		reason = lowerQualityForCapacity
 	}
 	var unmeasured *runSpec
-	if m.softwareUHDNeedsDownshift(spec, measuredOnly) {
-		spec = m.softwareUHDDownshift(spec)
-	}
 	for {
 		speed := m.measuredEncodeSpeed(spec, continuationCommand(spec))
-		if speed >= 1 || speed == 0 && !measuredOnly && !autoQualityChanged(spec.Decision.Reason) {
-			return spec, nil
-		}
-		if speed > 0 {
+		switch {
+		case softwareEncodeFits(spec, speed):
+			if speed >= 1 || !measuredOnly && !autoQualityChanged(spec.Decision.Reason) {
+				return spec, nil
+			}
+			if !measuredOnly && unmeasured == nil {
+				candidate := spec
+				unmeasured = &candidate
+			}
+		case speed > 0:
 			spec.qualityRejectedSpeed = speed
 			reason = lowerQualityForSpeed
-		} else if unmeasured == nil {
-			candidate := spec
-			unmeasured = &candidate
 		}
 		height := nextEncodeHeight(spec.hardwareLoad().height)
 		if height == 0 {
@@ -187,6 +207,10 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 						if !exactSoftwareCodec(picked) || graphFailure(picked) != nil {
 							return root, original, errNoContinuation
 						}
+						speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
+						if !softwareEncodeFits(picked, speed) {
+							return root, original, errEncodeTooSlow
+						}
 						picked.hardwareSkipReason = keepSelectedQuality
 					} else if smaller {
 						picked.Features = root.feat
@@ -198,19 +222,20 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				break
 			}
 			if !initial {
-				picked.Decision.Reason = reason
+				setContinuationQualityReason(&picked.Decision, reason)
 			}
 			picked.qualityRejectedSpeed = rejectedSpeed
 			cmd := continuationCommand(picked)
 			if held := picked.hardwareReservation; held != nil {
 				device, budget, weight := hardwareCommand(cmd)
 				guard.gate.mu.Lock()
-				fits := held.fitsLocked(cmd, device, budget, weight)
-				if fits {
-					held.extendLocked(cmd, weight)
+				usage := held.state.usage(held.key)
+				err := held.refusalLocked(cmd, device, budget, weight, usage)
+				if err == nil {
+					held.extendLocked(cmd, weight, usage)
 				}
 				guard.gate.mu.Unlock()
-				if fits {
+				if err == nil {
 					return hw, picked, nil
 				}
 			}
@@ -260,7 +285,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			if smaller {
 				if picked, err := m.autoSoftwareQuality(software, true); err == nil {
 					if picked.Decision.Reason == lowerQualityForCapacity {
-						picked.Decision.Reason = reason
+						setContinuationQualityReason(&picked.Decision, reason)
 					}
 					return root, picked, ctx.Err()
 				}

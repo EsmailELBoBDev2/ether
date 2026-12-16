@@ -101,6 +101,11 @@ func (s *playSession) applyOutput(copy *playSession) {
 	} else {
 		delete(s.plan, "ladder")
 	}
+	if limits, ok := copy.plan["qualityLimitations"]; ok {
+		s.plan["qualityLimitations"] = limits
+	} else {
+		delete(s.plan, "qualityLimitations")
+	}
 	if loudness, ok := copy.plan["loudness"]; ok {
 		s.plan["loudness"] = loudness
 	} else {

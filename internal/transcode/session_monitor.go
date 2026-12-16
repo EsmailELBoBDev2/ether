@@ -140,9 +140,8 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 	// interval.
 	slow := s.m.opts.pollInterval
 	fast := min(slow, openingPollInterval)
-	// Anchor the window to watch start rather than r.started: pre-start work
-	// (archive range open, remote keyframe probe, process start) happens before
-	// ffmpeg runs and must not consume the watcher's opening poll budget.
+	// Give the watcher a full opening poll window even if publishing the
+	// launched run took time to regain the session lock.
 	boostEnd := time.Now().Add(openingPollWindow)
 	s.mu.Lock()
 	interval := s.openingPollLocked(r, boostEnd, fast, slow)
@@ -933,7 +932,11 @@ func (s *Session) finish(r *run) {
 		}
 		if r.spec.usesHardwarePipeline() {
 			if !s.deferVAAPIRungLocked(r, "VAAPI device failed", err) {
-				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+				if r.hardwareInit.failed(stderr) {
+					s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+				} else {
+					s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup timed out")
+				}
 				s.gpuFailover.softwareToneOnly = true
 			}
 		} else {

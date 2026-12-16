@@ -32,15 +32,16 @@ import (
 
 // rung is one ladder variant.
 type rung struct {
-	id            string
-	decision      core.Decision
-	width         int
-	height        int
-	avgKbps       int // average total bitrate
-	peakKbps      int
-	codecs        string // RFC 6381, video,audio
-	hevcLevel     int    // HEVC level_idc set in the adaptive encoder output
-	adaptiveAudio bool
+	id                    string
+	decision              core.Decision
+	width                 int
+	height                int
+	avgKbps               int // average total bitrate
+	peakKbps              int
+	codecs                string // RFC 6381, video,audio
+	hevcLevel             int    // HEVC level_idc set in the adaptive encoder output
+	adaptiveAudio         bool
+	outsideRealtimeLadder bool
 }
 
 // ladderSteps are the candidate rungs below the source (id, height,
@@ -509,7 +510,8 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 			// The base anchors the segment clock. An encoded base can be
 			// cheaper than another admitted encode that shares that clock.
 			copyCeiling := base.VideoCopy && r.Bandwidth >= base.Bandwidth
-			duplicate := r.Bandwidth == base.Bandwidth && r.Width == base.Width && r.Height == base.Height
+			duplicate := r.Bandwidth == base.Bandwidth && r.AverageBandwidth == base.AverageBandwidth &&
+				r.Width == base.Width && r.Height == base.Height
 			if copyCeiling || duplicate || r.Codec != base.Codec || r.DynamicRange != base.DynamicRange ||
 				r.FrameRate != base.FrameRate || !adaptiveTracksMatch(s.rungs[t], s.rungs[0]) {
 				continue
@@ -564,6 +566,105 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 	default:
 		return out, "no_compatible_rungs"
 	}
+}
+
+// AdaptivePlaybackRendition reports the latest rendition requested by the
+// player. A session that has only published a master has no active rendition.
+func (s *Session) AdaptivePlaybackRendition() core.HLSRung {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.adaptiveHLS || s.firstFFmpegAt.IsZero() {
+		return core.HLSRung{}
+	}
+	track := s.lastStartedTrack
+	if s.deliveredCount > 0 {
+		track = s.deliveredTrack
+	}
+	if track < 0 || track >= len(s.rungs) {
+		return core.HLSRung{}
+	}
+	rung := s.rungsLocked()[track]
+	if track == 0 {
+		rung.Width, rung.Height = s.adaptiveBaseSizeLocked()
+	}
+	return rung
+}
+
+// PreferAdaptiveOpening selects a manifest hint without starting an encoder.
+func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rungs, _ := s.adaptiveRungsLocked()
+	if len(rungs) == 0 {
+		s.preferredOpeningRendition = ""
+		return ""
+	}
+	opening := AdaptiveOpeningRungs(rungs)[0]
+	// Keep the current rendition when it still fits. A previously selected
+	// WAN floor can yield to a better opening when the link has headroom.
+	if retained := retainedAdaptiveRung(rungs, previous, opening, budgetKbps); retained.ID != "" {
+		opening = retained
+	} else if rungs[0].VideoCopy && (budgetKbps == 0 || (rungs[0].Bandwidth+999)/1000 <= budgetKbps) {
+		opening = rungs[0]
+	} else if autoQualityChanged(s.decision.Reason) {
+		// The admitted base is already sized to what the server can encode.
+		// Higher alternatives may become viable after capacity frees up.
+		for _, r := range rungs {
+			if r.ID == "base" && (budgetKbps == 0 || (r.Bandwidth+999)/1000 <= budgetKbps) {
+				opening = r
+				break
+			}
+		}
+	} else if budgetKbps > 0 {
+		for _, r := range rungs {
+			if (r.Bandwidth+999)/1000 <= budgetKbps {
+				opening = r
+				break
+			}
+		}
+	} else {
+		for _, r := range rungs {
+			better := r.Height > opening.Height || (r.Height == opening.Height && r.Bandwidth > opening.Bandwidth)
+			if better && s.canPrimeMeasuredHDRLocked(r) {
+				opening = r
+			}
+		}
+	}
+	s.preferredOpeningRendition = opening.ID
+	if s.runSeq == 0 && s.primedOpeningRendition == "" {
+		// The demand-driven opening remains eligible for the existing
+		// warm-after-floor path without changing the requested track.
+		s.primedOpeningRendition = opening.ID
+	}
+	return opening.ID
+}
+
+func retainedAdaptiveRung(rungs []core.HLSRung, previous, opening core.HLSRung, budgetKbps int) core.HLSRung {
+	if previous.ID == "" || IsVelaAdaptiveFloor(previous) && budgetKbps >= (opening.Bandwidth+999)/1000 {
+		return core.HLSRung{}
+	}
+	var nearest core.HLSRung
+	for _, r := range rungs {
+		if budgetKbps > 0 && (r.Bandwidth+999)/1000 > budgetKbps || r.Codec != previous.Codec || r.DynamicRange != previous.DynamicRange || r.VideoCopy != previous.VideoCopy {
+			continue
+		}
+		if r.ID == previous.ID && r.Width == previous.Width && r.Height == previous.Height {
+			return r
+		}
+		// A rebuilt base can move when encoder capacity changes. Keep
+		// the closest available size and avoid falling back to the WAN floor.
+		if !IsVelaAdaptiveFloor(r) && r.Width <= previous.Width && r.Height <= previous.Height &&
+			r.Width*r.Height > nearest.Width*nearest.Height {
+			nearest = r
+		}
+	}
+	return nearest
+}
+
+func (s *Session) PreferredOpeningRenditionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preferredOpeningRendition
 }
 
 // AdaptiveOpeningRungs orders the rendition the client should request first,
@@ -622,7 +723,7 @@ func adaptiveEncodedTop(info core.MediaInfo, rungs []rung, cap int) int {
 	_, _, codec, dr := qualityMetadata(info, base)
 	for n, r := range rungs[1:] {
 		_, _, family, videoRange := qualityMetadata(info, r)
-		if r.decision.VideoCopy || family != codec || videoRange != dr || !adaptiveTracksMatch(r, base) ||
+		if r.outsideRealtimeLadder || r.decision.VideoCopy || family != codec || videoRange != dr || !adaptiveTracksMatch(r, base) ||
 			(cap > 0 && r.peakKbps > cap) {
 			continue
 		}
@@ -658,6 +759,9 @@ func (s *Session) adaptiveBaseSizeLocked() (width, height int) {
 // rendition's graph can produce.
 func (s *Session) adaptiveRungAdmittedLocked(t int) bool {
 	r := s.rungs[t]
+	if r.outsideRealtimeLadder {
+		return false
+	}
 	if t == 0 || r.decision.VideoCopy {
 		return true
 	}
@@ -724,30 +828,30 @@ func adaptiveCopyIndex(info core.MediaInfo, base, next, segment time.Duration) b
 	return previous < info.Duration && info.Duration-previous <= 3*segment
 }
 
-// For adaptive HEVC outputs, choose a Main-tier level that fits the coded
-// picture, sample rate and video peak. The encoder applies the same level to
-// its parameter sets. Limits are from ITU-T H.265 Annex A.
+// Main-tier limits from ITU-T H.265 Annex A.
+var adaptiveHEVCLevels = [...]struct {
+	id, picture, kbps int
+	samples           float64
+}{
+	{60, 122880, 1500, 3686400},
+	{63, 245760, 3000, 7372800},
+	{90, 552960, 6000, 16588800},
+	{93, 983040, 10000, 33177600},
+	{120, 2228224, 12000, 66846720},
+	{123, 2228224, 20000, 133693440},
+	{150, 8912896, 25000, 267386880},
+	{153, 8912896, 40000, 534773760},
+	{156, 8912896, 60000, 1069547520},
+	{180, 35651584, 60000, 1069547520},
+	{183, 35651584, 120000, 2139095040},
+	{186, 35651584, 240000, 4278190080},
+}
+
+// Choose a Main-tier level that fits the picture, sample rate and video peak.
 func adaptiveHEVCLevel(r rung, fps float64) int {
-	levels := [...]struct {
-		id, picture, kbps int
-		samples           float64
-	}{
-		{60, 122880, 1500, 3686400},
-		{63, 245760, 3000, 7372800},
-		{90, 552960, 6000, 16588800},
-		{93, 983040, 10000, 33177600},
-		{120, 2228224, 12000, 66846720},
-		{123, 2228224, 20000, 133693440},
-		{150, 8912896, 25000, 267386880},
-		{153, 8912896, 40000, 534773760},
-		{156, 8912896, 60000, 1069547520},
-		{180, 35651584, 60000, 1069547520},
-		{183, 35651584, 120000, 2139095040},
-		{186, 35651584, 240000, 4278190080},
-	}
 	picture := r.width * r.height
 	side := max(r.width, r.height)
-	for _, l := range levels {
+	for _, l := range adaptiveHEVCLevels {
 		if picture <= l.picture && side*side <= 8*l.picture && float64(picture)*fps <= l.samples && r.peakKbps <= l.kbps {
 			return l.id
 		}
@@ -833,14 +937,39 @@ func (s *Session) hlsPeakWindowLocked() time.Duration {
 	return ((target + time.Second - 1) / time.Second * time.Second) / 2
 }
 
+// A switching ladder declares a fixed peak for each rendition. Changing
+// the client cap filters those declarations, including the lowest-rung
+// fallback. A standalone encode can use the full VBR reservoir.
+func (s *Session) hasAdaptiveLadderBudget() bool {
+	return s.adaptiveHLS && len(s.rungs) > 1
+}
+
+func (s *Session) adaptivePeakBudgetLocked(t int, window time.Duration) int {
+	r := s.rungs[t]
+	if s.hasAdaptiveLadderBudget() {
+		return r.peakKbps
+	}
+	peak := encodedHLSPeakKbps(s.info, r.decision, rateControl{}, window)
+	if cap := s.adaptiveMaxKbps; cap > 0 {
+		peak = min(peak, max(cap, r.peakKbps))
+	}
+	return peak
+}
+
 func (s *Session) rungPeakKbpsLocked(t int) int {
 	r := s.rungs[t]
 	peak := r.peakKbps
-	if s.velaRungSwitch && s.boundedHLSVideo(r.decision) && velaFloorDecision(s.info, r.decision) {
+	if s.boundedHLSVideo(r.decision) {
 		window := s.hlsPeakWindowLocked()
-		rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, window)
-		if rate.TargetKbps > 0 {
-			rate = velaFloorRate(s.info, r.decision, rate)
+		switch {
+		case s.velaRungSwitch && velaFloorDecision(s.info, r.decision):
+			rate := boundedHLSRate(s.info, r.decision, rateControl{}, peak, window)
+			if rate.TargetKbps > 0 {
+				rate = velaFloorRate(s.info, r.decision, rate)
+				peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
+			}
+		case s.adaptiveHLS && !s.hasAdaptiveLadderBudget():
+			rate := adaptiveHLSRate(s.info, r.decision, rateControl{}, s.adaptivePeakBudgetLocked(t, window), window)
 			peak = encodedHLSPeakKbps(s.info, r.decision, rate, window)
 		}
 	}

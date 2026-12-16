@@ -741,12 +741,13 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		stderr := newTailBuffer(40)
 		corruption := newDecodeCorruption()
 		var hwDecode bool
+		var args []string
 		var hardwareInit hardwareInitCheck
 		start := func(spec runSpec) (Process, error) {
 			if err := graphFailure(spec); err != nil {
 				return nil, err
 			}
-			args := buildArgs(spec)
+			args = buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
 			hardwareInit.device = hardwareInit.device || spec.usesHardwarePipeline()
@@ -760,6 +761,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Progressive encodes use normal priority. The output pipe
 			// backpressures them when the client has enough media.
 			cmd.hardwareLoad, cmd.hardwareDevice, cmd.hardwareTry = spec.hardwareLoad(), spec.Accel.Device, true
+			cmd.hardwareOwner = hardwareOwner{s.m, s.id}
 			cmd.hardwareRejectedParameters = func() bool {
 				stderrLines.Flush()
 				return skipHardwareCooldown(spec, stderr.String())
@@ -789,7 +791,8 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			finishTone(proc)
 		}
 		if err != nil {
-			retry := spec.usesHardwarePipeline() && r.Context().Err() == nil
+			busySoftware := errors.Is(err, errSoftwareEncoderBusy)
+			retry := !busySoftware && spec.usesHardwarePipeline() && r.Context().Err() == nil
 			if retry {
 				if errors.Is(err, errHardwareCapacity) {
 					busy[routeFor(spec.Accel)] = true
@@ -810,6 +813,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.log.Warn("http ffmpeg start", "err", err)
+			if busySoftware {
+				status, message, retryAfter := mediaStartErrorResponse(err)
+				writeMediaStartResponse(w, status, message, retryAfter)
+				return
+			}
 			http.Error(w, "transcode failed", http.StatusInternalServerError)
 			return
 		}
@@ -818,6 +826,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if spec.Decision.EncodesVideo(spec.Info) {
 			encoder, _ = spec.videoEncoder()
 			s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
+			logVAAPIHDRRun(s.log, spec, encoder, args)
 			s.gpuFailover.emit(s.m, s.id, root.hw, spec.Accel, encoder)
 		}
 		s.log.Info("ffmpeg started", "at", spec.Start, "kind", spec.Decision.Kind,

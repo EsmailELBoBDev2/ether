@@ -858,6 +858,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	rampClock := len(s.rungs) <= 1 && s.plan != nil && s.plan.rampSegs > 0
 	spec := runSpec{
+		hardwareOwner:        hardwareOwner{s.m, s.hardwareSessionID()},
 		ArchiveInput:         s.archiveInput,
 		ArchiveTrim:          s.archiveTrim,
 		ArchiveRetuned:       s.openArchiveRange != nil,
@@ -1059,20 +1060,20 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 	}
 	if _, hardware := spec.videoEncoder(); !hardware && !s.liveInput && spec.Decision.EncodesVideo(s.info) && !enhancementSelected(spec.Decision) {
-		// Initial software quality is selected before publishing the master.
-		// Require realtime evidence here when recovery changes the route.
-		if (s.replacementInput || hardwareRecovery) && s.m.softwareUHDNeedsDownshift(spec, true) {
-			if s.fixedHLSEncodeQualityLocked() {
-				return s.continuationErrorLocked(seg, errNoContinuation)
+		// A different route may be selected on the first request, a seek,
+		// or a retry after the device fills up. Check the route again before
+		// FFmpeg starts. Published VOD variants keep their advertised size,
+		// so a failed request can retry or select a smaller variant.
+		speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec))
+		contended := len(busy) > 0 || len(capacityBusy) > 0
+		unmeasuredOpening := speed == 0 && s.allowUnmeasuredH264Opening && s.wantTrack == 0 && seg == s.startupSegment &&
+			!s.playbackDelivered && !s.replacementInput && !hardwareRecovery && !contended && warm == nil
+		if !unmeasuredOpening && !softwareEncodeFits(spec, speed) {
+			if !autoQuality {
+				return s.continuationErrorLocked(seg, errEncodeTooSlow)
 			}
-			if !s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd) {
-				return errCopyRecoveryHardware
-			}
-			spec = s.m.softwareUHDDownshift(spec)
-		}
-		if !s.fixedHLSEncodeQualityLocked() && autoQualityChanged(spec.Decision.Reason) {
 			var err error
-			spec, err = s.m.autoSoftwareQuality(spec, false)
+			spec, err = s.m.autoSoftwareQuality(spec, contended)
 			if err != nil {
 				return s.continuationErrorLocked(seg, err)
 			}
@@ -1085,7 +1086,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// A capacity step clears the old rate settings. Fit the replacement
 	// encoder to the same advertised peak before constructing its arguments.
 	if s.boundedHLSVideo(spec.Decision) && (spec.Decision.MaxHeight != rp.decision.MaxHeight ||
-		spec.Decision.BitrateKbps != rp.decision.BitrateKbps || spec.Rate != plannedRate) {
+		spec.Decision.BitrateKbps != rp.decision.BitrateKbps || spec.Rate != plannedRate || s.adaptiveHLS && spec.Rate.MaxrateKbps == 0) {
 		adjusted := rp
 		adjusted.decision, adjusted.rate = spec.Decision, spec.Rate
 		s.boundHLSRateLocked(s.wantTrack, &adjusted)
@@ -1213,7 +1214,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		leadDone:    -1,
 		dashDiskSeg: -1,
 		stderr:      newTailBuffer(40),
-		started:     time.Now(),
 		dash:        dr,
 		mode:        rp.mode,
 		planEnd:     rp.planEnd,
@@ -1452,9 +1452,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		hintWork.finish()
 	}
 	launchStarted := time.Now()
-	if spec.TextBurnPath != "" {
-		r.started = launchStarted
-	}
 	launchAttempted := false
 	var hardwareWait time.Duration
 	if err == nil && enhancementSelected(spec.Decision) {
@@ -1492,7 +1489,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		start := func() (Process, error) {
 			curSpec := spec
 			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-				hardwareReservation: curSpec.hardwareReservation, hardwareLoad: curSpec.hardwareLoad(), hardwareDevice: curSpec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
+				hardwareOwner: curSpec.hardwareOwner, hardwareReservation: curSpec.hardwareReservation, hardwareLoad: curSpec.hardwareLoad(), hardwareDevice: curSpec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
 				hardwareRejectedParameters: func() bool {
 					stderr.Flush()
 					return skipHardwareCooldown(curSpec, r.stderr.String())
@@ -1515,7 +1512,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			proc, err = start()
 		}
 	}
-	launchTime := time.Since(launchStarted)
+	// Run age excludes source preparation, admission and the process start call.
+	r.started = time.Now()
+	launchTime := r.started.Sub(launchStarted)
 	r.hardwareInit = hardwareInitCheckFor(args)
 	r.hardwareInit.device = r.hardwareInit.device || spec.usesHardwarePipeline() && !r.rtx
 	if hasHardwareDecode(args) {
@@ -1561,6 +1560,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if ownershipErr != nil {
 			return ownershipErr
 		}
+		if errors.Is(err, errSoftwareEncoderBusy) {
+			return err
+		}
 		if warm == nil && err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
 			if toneMapQualityLift {
 				s.traceCause = "tone-map quality fallback"
@@ -1593,7 +1595,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				}
 			case launchAttempted:
 				if !s.deferVAAPIRungLocked(r, "VAAPI encoder could not start", err) {
-					s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
+					s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
 				}
 			default:
 				s.noteEncoder(false, spec, args)
@@ -1656,6 +1658,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	} else if spec.Decision.EncodesVideo(s.info) {
 		encoder, _ = spec.videoEncoder()
 		s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
+		logVAAPIHDRRun(s.log, spec, encoder, args)
 		s.gpuFailover.emit(s.m, s.id, preferredHW.hw, spec.Accel, encoder)
 	}
 	s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
@@ -1664,7 +1667,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	s.preparationLocked("encoder-start", r.track)
 	r.proc = proc
-	r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
+	r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareOwner: spec.hardwareOwner, hardwareReservation: spec.hardwareReservation})
 	if spec.AdaptiveHLS && !spec.FastStart && !s.liveInput && !s.archiveInput &&
 		!s.speculative && s.plan != nil {
 		r.openingSpeedKey = s.hdrBurnInOpeningSpeedKey(r.spec, runHW, s.plan.Dur(seg))

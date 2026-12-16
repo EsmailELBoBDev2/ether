@@ -887,6 +887,10 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	}
 	pol := m.policyFor(st)
 	d := Decide(info, caps, opts, pol)
+	sdrCodec := ""
+	if fallback, ok := m.vaapiHDRFallback(st, info, caps, opts, pol, d); ok {
+		d, sdrCodec = fallback, fallback.VideoCodec
+	}
 	uncapped := d
 	capacityLimited, calibrationPending := false, false
 	for range 3 {
@@ -901,7 +905,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 			break
 		}
 		opts.ToneMapMaxHeight = capH
-		d = Decide(info, caps, opts, pol)
+		d = decide(info, caps, opts, pol, sdrCodec)
 		capacityLimited = capacityLimited || !pending
 		calibrationPending = calibrationPending || pending
 	}
@@ -1022,10 +1026,10 @@ func (m *Manager) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSe
 	if err != nil {
 		return nil, err
 	}
-	return m.startHLS(ctx, req, life)
+	return m.startHLS(ctx, req, life, req.SessionID)
 }
 
-func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encoderLifetime, warmAt ...int) (result core.HLSSession, resultErr error) {
+func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encoderLifetime, hardwareSession string, warmAt ...int) (result core.HLSSession, resultErr error) {
 	setupStarted := time.Now()
 	defer life.finishWork()
 	defer func() {
@@ -1112,7 +1116,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !hw.feat.hasFilter("tonemapx") {
 		return nil, errors.New("transcode: DoVi (Profile 5) color space is not supported")
 	}
-	if err := m.admitReplacementDecisionFor(hw, req.Info, d, ""); err != nil {
+	if err := m.admitReplacementDecisionFor(hw, req.Info, d, hardwareSession); err != nil {
 		var graphErr *GraphError
 		if errors.As(err, &graphErr) {
 			m.noteGraphError(err)
@@ -1196,6 +1200,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		id = randomHex(12)
 	}
 
+	if hardwareSession == "" {
+		hardwareSession = id
+	}
+
 	if req.InputLease != nil {
 		if err := life.installInput(req.InputLease); err != nil {
 			return nil, err
@@ -1213,7 +1221,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		d.VideoCopy && !req.LiveInput && !req.ArchiveInput && req.Resume == nil && len(req.Info.Keyframes) == 0 {
 		waitedForMKVIndex = true
 		wait := inputKeyframeWait
-		if d.AndroidMatroskaHLS && proto == core.ProtocolHLS && req.Info.Duration > 0 {
+		if d.AndroidMatroskaHLS && proto == core.ProtocolHLS && req.Info.Duration > 0 && req.StartOffset <= 0 && req.FirstSegmentAt == 0 {
 			// A longer join here can replace a measured EVENT opening with
 			// the full indexed playlist before the first media request.
 			wait = androidMatroskaIndexWait
@@ -1275,6 +1283,31 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.QualityRungs && !videoOff {
 		adapt.Ladder, adapt.LadderUnderCopy = true, true
 	}
+	capacity := ladderCapacity{manager: m, hardware: hw, request: req, protocol: proto, session: hardwareSession}
+	automaticLadder := req.VelaRungSwitch && req.AdaptiveHLS
+	checkLadderSpeed := proto == core.ProtocolHLS && !req.LiveInput && !req.ArchiveInput
+	var ladderCapReason string
+	fixedSlowBase := false
+	if automaticLadder && checkLadderSpeed {
+		if req.Resume != nil || req.RecoveryStart != nil || req.QualityPinned {
+			ladderCapReason = capacity.rejection(d)
+			fixedSlowBase = ladderCapReason != ""
+		} else {
+			d, ladderCapReason = capacity.capBase(d)
+			if d.ToneMapCalibrationMaxHeight > d.MaxHeight {
+				upper := d
+				upper.MaxHeight = d.ToneMapCalibrationMaxHeight
+				if reason := capacity.rejection(upper); reason != "" {
+					// A later calibration may qualify this size for a new
+					// session. Keep the current base at its admitted size.
+					d.ToneMapCalibrationMaxHeight = 0
+					if ladderCapReason == "" {
+						ladderCapReason = reason
+					}
+				}
+			}
+		}
+	}
 	var basePeak int
 	if req.AdaptiveHLS && req.AdaptiveMaxKbps > 0 && d.EncodesVideo(req.Info) {
 		audio := decisionAudioKbps(req.Info, d)
@@ -1322,9 +1355,35 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		rungs = allowed
 	}
+	if checkLadderSpeed && (automaticLadder || req.SDRFallbackRungID != "") {
+		kept := rungs[:1]
+		for _, rung := range rungs[1:] {
+			if automaticLadder || rung.id == req.SDRFallbackRungID {
+				reason := capacity.rejection(rung.decision)
+				if reason != "" {
+					if ladderCapReason == "" {
+						ladderCapReason = reason
+					}
+					if !req.QualityRungs {
+						continue
+					}
+					// Keep the explicit quality available without offering it
+					// as a switching target on this session's master.
+					rung.outsideRealtimeLadder = true
+				}
+			}
+			if fixedSlowBase && req.QualityRungs {
+				rung.outsideRealtimeLadder = true
+			}
+			if !fixedSlowBase || req.QualityRungs {
+				kept = append(kept, rung)
+			}
+		}
+		rungs = kept
+	}
 	if req.AdaptiveHLS {
 		for i := range rungs {
-			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat}).videoEncoder()
+			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat, AdaptiveHLS: true}).videoEncoder()
 			rung := &rungs[i]
 			if i == 0 && !req.QualityPinned && !d.StartupAVC && d.ToneMapCalibrationMaxHeight > d.MaxHeight &&
 				proto == core.ProtocolHLS && (d.Container == ContainerFMP4 || d.Container == ContainerMPEGTS && !req.StableTSOpening) {
@@ -1484,10 +1543,15 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 	}
 
-	continuationSpec := runSpec{Info: req.Info, Decision: d, Start: offset, AdaptiveHLS: req.AdaptiveHLS, Protocol: proto}
+	continuationSpec := runSpec{hardwareOwner: hardwareOwner{m, hardwareSession}, Info: req.Info, Decision: d, Start: offset, AdaptiveHLS: req.AdaptiveHLS, Protocol: proto}
 	encodeVOD := !req.LiveInput && d.EncodesVideo(req.Info) && !enhancementSelected(d)
 	managedContinuation := encodeVOD && m.managesContinuation(hw, continuationSpec)
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
+	// The opening must honor the negotiated H.264 format. Without a speed
+	// sample, let the ordinary software route encode it immediately.
+	allowUnmeasuredH264Opening := encodeVOD && !managedContinuation && proto == core.ProtocolHLS &&
+		!req.AdaptiveHLS && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil &&
+		d.VideoCodec == "h264" && d.H264Level > 0
 	var continuation *hardwareReservation
 	var qualityReason string
 	if encodeVOD {
@@ -1500,9 +1564,15 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		} else {
 			picked.Accel, picked.Features = core.HWAccel{Name: AccelNone}, hw.feat
 		}
-		if err == nil {
-			if _, hardware := picked.videoEncoder(); !hardware && (m.softwareUHDNeedsDownshift(picked, false) || !managedContinuation && autoQuality) {
-				picked, err = m.autoSoftwareQuality(picked, false)
+		if _, hardware := picked.videoEncoder(); err == nil && !hardware {
+			speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
+			if !allowUnmeasuredH264Opening || speed != 0 {
+				fits := softwareEncodeFits(picked, speed)
+				if autoQuality && (!managedContinuation || !fits) {
+					picked, err = m.autoSoftwareQuality(picked, false)
+				} else if !fits {
+					err = errEncodeTooSlow
+				}
 			}
 		}
 		if err != nil {
@@ -1535,6 +1605,16 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		if qualityReason != "" {
 			m.log.Info(qualityReason, "session", id, "height", picked.hardwareLoad().height, "device", picked.Accel.Name, "measuredSpeed", picked.qualityRejectedSpeed)
 		}
+	}
+
+	if ladderCapReason != "" {
+		tier := 0
+		for _, rung := range rungs {
+			if !rung.decision.VideoCopy && !rung.outsideRealtimeLadder {
+				tier = max(tier, core.ResolutionTier(rung.width, rung.height))
+			}
+		}
+		m.log.Info("adaptive ladder capacity", "session", id, "maxEncodeResolution", tier, "reason", ladderCapReason)
 	}
 
 	// HLS playlists start at the offset; a DASH MPD always spans the whole
@@ -1959,6 +2039,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		healTimestamps:          healTimestamps,
 		encoder:                 life,
 		id:                      id,
+		hardwareSession:         hardwareSession,
 		shortMedia:              req.ShortMedia,
 		activitySourceID:        req.ActivitySourceID,
 		shortMediaActivity:      req.ShortMediaActivity,
@@ -2032,6 +2113,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	s.mu.Lock()
 	s.qualityPinned = req.QualityPinned
 	s.autoEncodeQuality = autoQuality
+	s.allowUnmeasuredH264Opening = allowUnmeasuredH264Opening
 	s.encoderQualityReason = qualityReason
 	s.staticTSQuality = req.StableTSOpening && s.container == ContainerMPEGTS
 	s.managedContinuation = managedContinuation

@@ -27,7 +27,7 @@ func isQSVSessionUnsupported(err error) bool {
 func qsvModes(s runSpec, enc string) []string {
 	// Vela's switched renditions share an advertised delivery budget.
 	// ICQ and look-ahead ICQ can exceed that budget, so prefer capped VBR.
-	if s.VelaRungSwitch && s.Protocol == core.ProtocolHLS && !s.LiveInput && s.Rate.TargetKbps > 0 &&
+	if s.requiresHLSPeak() || s.VelaRungSwitch && s.Protocol == core.ProtocolHLS && !s.LiveInput && s.Rate.TargetKbps > 0 &&
 		s.Rate.MaxrateKbps > 0 && contains(s.Accel.QSVBitrateModes[enc], qsvVBR) {
 		return []string{qsvVBR}
 	}
@@ -45,7 +45,7 @@ func qsvModes(s runSpec, enc string) []string {
 }
 
 func qsvMode(s runSpec, enc string) string {
-	if s.QSVMode != "" {
+	if s.QSVMode != "" && !s.requiresHLSPeak() {
 		return s.QSVMode
 	}
 	return qsvModes(s, enc)[0]

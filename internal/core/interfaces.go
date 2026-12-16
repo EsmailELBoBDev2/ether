@@ -1497,6 +1497,10 @@ type Decision struct {
 	// transcoding, for clients without HDR support.
 	ToneMap bool `json:"toneMap,omitempty"`
 
+	// VAAPISDRFallback prefers a qualified GPU tone mapper when VAAPI
+	// cannot encode the original HDR output.
+	VAAPISDRFallback bool `json:"vaapiSDRFallback,omitempty"`
+
 	// ToneMapCalibrationMaxHeight preserves the negotiated height ceiling
 	// when an unmeasured route temporarily forces a smaller opening.
 	ToneMapCalibrationMaxHeight int `json:"-"`

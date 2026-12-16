@@ -7,6 +7,8 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 var feedNames = [feedCount]string{"Fribb", "Anime-Lists XML", "anime-offline-database"}
@@ -48,6 +50,12 @@ func (s *Service) feedConfigs() [feedCount]feedConfig {
 // load refreshes due feeds on demand. One lookup owns the refresh, while
 // concurrent callers wait and cached lookups continue to use the old index.
 func (s *Service) load(ctx context.Context) (*index, error) {
+	if core.KeepWork(ctx) {
+		if idx := s.idx.Load(); idx != nil {
+			return idx, nil
+		}
+		return s.refreshKeep(ctx)
+	}
 	configs := s.feedConfigs()
 	for {
 		s.mu.Lock()
@@ -81,7 +89,7 @@ func (s *Service) load(ctx context.Context) (*index, error) {
 		previous, oldIndex, legacy := s.feeds, s.idx.Load(), s.legacy
 		s.mu.Unlock()
 
-		next, idx := s.refresh(configs, due, previous, oldIndex, legacy)
+		next, idx := s.refresh(context.Background(), configs, due, previous, oldIndex, legacy)
 		if s.opts.CacheDir != "" && (idx != nil || (oldIndex != nil && !legacy)) {
 			if err := s.writeDiskCache(next); err != nil {
 				s.opts.Logger.Warn("anime id mapping cache write failed", "err", err)
@@ -109,9 +117,91 @@ func (s *Service) load(ctx context.Context) (*index, error) {
 	}
 }
 
-func (s *Service) refresh(configs [feedCount]feedConfig, due [feedCount]bool, previous [feedCount]feedState, oldIndex *index, legacy bool) ([feedCount]feedState, *index) {
+// Cached hits remain usable. A miss is authoritative only on a current map.
+func (s *Service) expired(idx *index) bool {
+	return !s.opts.Now().Before(idx.asOf.Add(s.opts.TTL))
+}
+
+func (s *Service) refreshKeep(ctx context.Context) (*index, error) {
+	idx, err := s.keepLoad.DoDetached(ctx, struct{}{}, s.loadForKeep)
+	if err != nil {
+		core.NoteKeepEvidenceGap(ctx)
+	}
+	return idx, err
+}
+
+// A Keep fetch must not own the ordinary loading channel or publish
+// per-feed failure deadlines. A concurrent ordinary refresh wins publication.
+func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
+	old := s.idx.Load()
+	if old != nil && !s.expired(old) {
+		return old, nil
+	}
+	// Decode on private state. A Play must never take a lock behind a
+	// Keep disk read, even if the startup warm-up has not yet run.
+	if old == nil && s.opts.CacheDir != "" {
+		disk := &Service{opts: s.opts}
+		disk.loadDiskLocked()
+		if idx := disk.idx.Load(); idx != nil && !s.expired(idx) {
+			s.mu.Lock()
+			if s.idx.Load() == nil && s.loading == nil && !s.diskChecked {
+				s.feeds, s.legacy, s.diskChecked = disk.feeds, disk.legacy, true
+				s.idx.Store(idx)
+			}
+			current := s.idx.Load()
+			s.mu.Unlock()
+			if current != nil && !s.expired(current) {
+				return current, nil
+			}
+			return idx, nil
+		}
+	}
+	if s.opts.Now().Before(s.keepRetry) {
+		return nil, ErrUnavailable
+	}
+	configs := s.feedConfigs()
+	var due [feedCount]bool
+	for i, c := range configs {
+		due[i] = c.url != ""
+	}
+	next, idx := s.refresh(ctx, configs, due, [feedCount]feedState{}, nil, false)
+	s.keepRetry = s.opts.Now().Add(s.opts.TTL)
+	if idx == nil || !hasPrimaryMappings(idx) || ctx.Err() != nil {
+		return nil, ErrUnavailable
+	}
+	for i, state := range next {
+		if due[i] && (state.err != nil || len(state.records) == 0) {
+			return nil, ErrUnavailable
+		}
+	}
+	s.mu.Lock()
+	if current := s.idx.Load(); current != old || s.loading != nil {
+		s.mu.Unlock()
+		if current != nil && !s.expired(current) {
+			return current, nil
+		}
+		return idx, nil
+	}
+	idx.generation = 1
+	if old != nil {
+		idx.generation = old.generation + 1
+	}
+	s.legacy = false
+	s.feeds = next
+	s.diskChecked = true
+	s.idx.Store(idx)
+	s.mu.Unlock()
+	if s.opts.CacheDir != "" {
+		if err := s.writeDiskCache(next); err != nil {
+			s.opts.Logger.Warn("anime id mapping cache write failed", "err", err)
+		}
+	}
+	return idx, nil
+}
+
+func (s *Service) refresh(parent context.Context, configs [feedCount]feedConfig, due [feedCount]bool, previous [feedCount]feedState, oldIndex *index, legacy bool) ([feedCount]feedState, *index) {
 	// The refresh deadline is shared and independent of the initiating caller.
-	ctx, cancel := context.WithTimeout(context.Background(), s.opts.Timeout)
+	ctx, cancel := context.WithTimeout(parent, s.opts.Timeout)
 	defer cancel()
 	next := previous
 	var (
@@ -202,6 +292,12 @@ func indexFromFeeds(feeds [feedCount]feedState) *index {
 		return out
 	}
 	idx := buildIndex(copyRecords(feeds[primaryFeed].records), copyRecords(feeds[xmlFeed].records), feeds[offlineFeed].records)
+	idx.asOf = feeds[primaryFeed].lastSuccess
+	for _, feed := range feeds {
+		if len(feed.records) > 0 && feed.lastSuccess.Before(idx.asOf) {
+			idx.asOf = feed.lastSuccess
+		}
+	}
 	idx.buildTitleIDs()
 	return idx
 }

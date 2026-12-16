@@ -28,6 +28,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -85,6 +86,8 @@ type Service struct {
 	legacy      bool
 	diskChecked bool
 	loading     chan struct{}
+	keepLoad    flight.Group[struct{}, *index]
+	keepRetry   time.Time // owned by the sole Keep loader
 }
 
 // New returns a Service; nothing is fetched until the first lookup.
@@ -137,6 +140,7 @@ type Entry struct {
 }
 
 type index struct {
+	asOf       time.Time // oldest successful contribution, independent of retry backoff
 	generation uint64
 	titles     map[animeTitleKey]animeTitle
 	shows      map[int64][]entry  // TMDB tv id
@@ -861,6 +865,13 @@ func (s *Service) Lookup(ctx context.Context, req core.SearchRequest, db string)
 		return 0, 0, false, err
 	}
 	id, episode, ok = idx.lookup(req, db)
+	if !ok && core.KeepWork(ctx) && s.expired(idx) {
+		idx, err = s.refreshKeep(ctx)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		id, episode, ok = idx.lookup(req, db)
+	}
 	return id, episode, ok, nil
 }
 
@@ -903,6 +914,13 @@ func (s *Service) LookupCour(ctx context.Context, req core.SearchRequest) (core.
 		return core.CourMapping{}, false, err
 	}
 	m, ok := idx.lookupCour(req)
+	if !ok && core.KeepWork(ctx) && s.expired(idx) {
+		idx, err = s.refreshKeep(ctx)
+		if err != nil {
+			return core.CourMapping{}, false, err
+		}
+		m, ok = idx.lookupCour(req)
+	}
 	return m, ok, nil
 }
 

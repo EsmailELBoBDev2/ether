@@ -1443,13 +1443,6 @@
           },
           "fields": [
             {
-              "key": "enabled",
-              "kind": "bool",
-              "label": {
-                "source": "Serve test files"
-              }
-            },
-            {
               "help": {
                 "source": "Full paths to video files on this computer."
               },

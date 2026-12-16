@@ -211,8 +211,12 @@ func (l *Library) Deps() plex.Deps {
 			Experience:   l.Experience(),
 			Identity:     frontend.BindAuth(l.Auth()),
 			Capabilities: frontend.BindClientRules(resolver.ApplyClientRulesForMedia),
-			HostConfig:   l.cfg,
-			Log:          l.opts.Logger,
+			HostConfig: func() config.Config {
+				cfg := l.cfg()
+				cfg.Spike.Enabled = true
+				return cfg
+			},
+			Log: l.opts.Logger,
 			ServerIdentity: frontend.ServerIdentity{
 				MachineID:    c.Server.MachineIdentifier,
 				FriendlyName: c.Server.FriendlyName,

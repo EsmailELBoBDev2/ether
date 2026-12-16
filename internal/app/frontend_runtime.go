@@ -211,7 +211,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.parties.Store(parties)
 	repoFile := repoFileURL(sourceRef(updater.Version, updater.Commit, buildRevision()))
 	metadataHTTP := egress.Client(egress.CapMetadata, 20*time.Second)
-	spikeCfg := cfg.Spike
+	testLibraryRunning := a.spikeLibrary != nil
 	watchRefresh := experiencepkg.BindWatchRefresh(a.state)
 	var homeInvalidation frontend.HomeInvalidationSubscriber
 	if a.db != nil {
@@ -249,7 +249,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			// switching the underlying library mid-run.
 			hostConfig = func() frontend.HostConfig {
 				c := a.cfg.Read()
-				c.Spike = spikeCfg
+				c.Spike.Enabled = testLibraryRunning
 				return c
 			}
 		}

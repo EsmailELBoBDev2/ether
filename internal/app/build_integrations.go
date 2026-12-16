@@ -124,11 +124,16 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	}
 	a.frontendClients = newFrontendClients(a.db, a.log.With("component", "frontend-clients"), nil)
 	a.closers = append(a.closers, a.frontendClients.Close)
-	if cfg.Spike.Enabled {
+	if len(cfg.Spike.LocalFiles) == 0 && cfg.Spike.Enabled {
+		a.log.Warn("No test files were added. Ether will start with its usual library.")
+	}
+	if len(cfg.Spike.LocalFiles) > 0 {
 		a.spikeLibrary, err = spike.New(ctx, a.cfg.Read, spike.Options{Logger: a.log.With("component", "spike")})
 		if err != nil {
-			return fmt.Errorf("local library: %w", err)
+			a.log.Warn("Test files could not be opened", "err", err)
 		}
+	}
+	if a.spikeLibrary != nil {
 		if mgr, ok := a.spikeLibrary.Playback().(*playback.Manager); ok && mgr != nil {
 			mgr.Subscribe(func(playback.Event) {
 				a.notifySessionsChanged()
@@ -136,7 +141,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		}
 		a.closers = append(a.closers, func() { _ = a.spikeLibrary.Close() })
 	}
-	if a.transcoder != nil && !cfg.Spike.Enabled {
+	if a.transcoder != nil && a.spikeLibrary == nil {
 		if download, e := a.transcoder.NewDownloadRemuxer(cfg.Downloads); e == nil {
 			a.downloadRemuxer = download
 		} else {

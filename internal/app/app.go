@@ -1268,7 +1268,7 @@ func (a *App) Run(ctx context.Context) error {
 	defer a.serving.Store(false)
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,
-		"version", a.opts.Version, "spike", cfg.Spike.Enabled)
+		"version", a.opts.Version, "spike", a.spikeLibrary != nil)
 	if a.dbAvail != nil && !a.clustered() {
 		background.start(func() { a.monitorStandalonePostgres(ctx) })
 	}

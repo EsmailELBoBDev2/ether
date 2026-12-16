@@ -88,7 +88,7 @@ func (a *App) beginPeopleRead(ctx context.Context, viewer *core.User) (experienc
 	version, clustered := lease.SharedVersion()
 	access := experience.PeopleRead{
 		Viewer:     owned,
-		SectionFor: experienceVisibility(nil, nil, nil, nil, serverLibraries(cfg)).SectionFor,
+		SectionFor: experienceVisibility(nil, nil, nil, nil, serverLibraries(a.spikeLibrary != nil)).SectionFor,
 		Policy:     peoplePolicy{viewerID: owned.ID, policy: policy, tags: a.safety.OwnerTags()},
 		Titles: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 			return a.catalog.CachedCreditTitles(ctx, keys, cfg.Catalog, now)

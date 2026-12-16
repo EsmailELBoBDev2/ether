@@ -1527,13 +1527,6 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
             },
             fields: [
               {
-                key: "enabled",
-                label: {
-                  source: "Serve test files",
-                },
-                kind: "bool",
-              },
-              {
                 key: "localFiles",
                 label: {
                   source: "Test files",

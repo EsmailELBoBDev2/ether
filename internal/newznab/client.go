@@ -3752,7 +3752,17 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		return c.guardSearch(ctx, hostURL, false, 0, func(ctx context.Context) ([]core.Release, error) {
 			admitted = true
 			started = time.Now()
-			return do(ctx)
+			before := hits
+			rows, err := do(ctx)
+			if keepFlight(ctx) && hits == before {
+				if err == nil {
+					return rows, errKeepNotDispatched
+				}
+				if errors.Is(err, core.ErrBudgetExhausted) {
+					refused = err
+				}
+			}
+			return rows, err
 		})
 	}
 	var results []core.Release

@@ -638,8 +638,9 @@ func (f *Filter) ForArrLibrary() (policy *Filter, indices []int) {
 	return f.forOwnedLibrary(false)
 }
 
-// ForLocalLibrary also waives country and language admission lists for files
-// already in the library. Explicit exclusions and rating rules still apply.
+// ForLocalLibrary waives saved country, language and release admission
+// rules for files already in the library, preserving explicit exclusions
+// and rating rules.
 func (f *Filter) ForLocalLibrary() (*Filter, []int) {
 	return f.forOwnedLibrary(true)
 }
@@ -651,16 +652,18 @@ func (f *Filter) forOwnedLibrary(local bool) (*Filter, []int) {
 	out := *f
 	changed := false
 	outRules := make([]rule, 0, len(f.rules))
-	indices = make([]int, 0, len(f.rules))
+	indices := make([]int, 0, len(f.rules))
 	for i, r := range f.rules {
 		// A positive discovery-only show rule with a hide default
 		// is another way to express an allow-list.
-		if local && r.action == "show" && discoveryAllowRule(r.rules) {
+		if local && r.action == "show" && discoveryAllowRule(r.rules) &&
+			(r.typ == "show" || f.movieFallback == "hide" && onlyDiscoveryAdmission(f.rules, "movie")) &&
+			(r.typ == "movie" || f.showFallback == "hide" && onlyDiscoveryAdmission(f.rules, "show")) {
 			changed = true
-			if r.typ != "show" && onlyDiscoveryAdmission(f.rules, "movie") {
+			if r.typ != "show" {
 				out.movieFallback = "show"
 			}
-			if r.typ != "movie" && onlyDiscoveryAdmission(f.rules, "show") {
+			if r.typ != "movie" {
 				out.showFallback = "show"
 			}
 			continue
@@ -748,6 +751,10 @@ func forOwnedCondition(c condition, local, discovery bool) (next condition, keep
 	}
 	if c.field != "group" {
 		return c, true, false
+	}
+	// A nested conjunction or negation can qualify a rating restriction.
+	if c.op != "in" && hasContentRatingCondition(c.children) {
+		local = false
 	}
 	if c.op == "isNot" {
 		if containsOwnedDiscoveryCondition(c, local, discovery) {

@@ -24,7 +24,7 @@ func (e *continuationRefusal) PlaybackDeliveryDetail() string { return e.detail 
 func continuationPlan(spec runSpec, reason string) string {
 	load := spec.hardwareLoad()
 	encoder, _ := spec.videoEncoder()
-	decode := "video decoder"
+	decode := "hardware decoding"
 	if !hasHardwareDecode(continuationCommand(spec).Args) {
 		decode = "software decoding"
 	}
@@ -72,6 +72,7 @@ func autoQualityChanged(reason string) bool {
 func lowerEncodeDecision(spec runSpec, height int, reason string) core.Decision {
 	d := spec.Decision
 	d.MaxHeight = height
+	d.ToneMapCalibrationMaxHeight = 0
 	d.BitrateKbps = min(decisionTotalKbps(spec.Info, d), bitrateCeiling(height, d.VideoCodec)+decisionAudioKbps(spec.Info, d))
 	setContinuationQualityReason(&d, reason)
 	return d
@@ -318,12 +319,13 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		}
 		break
 	}
-	if !pinned {
+	if !pinned && !m.opts.hardwareOnly {
 		software := original
 		software.Accel, software.Features = core.HWAccel{Name: AccelNone}, root.feat
 		software.hardwareReservation = nil
 		if exactSoftwareCodec(software) && graphFailure(software) == nil {
-			if speed := m.measuredEncodeSpeed(software, continuationCommand(software)); speed >= 1 {
+			speed := m.measuredEncodeSpeed(software, continuationCommand(software))
+			if speed >= 1 || m.hasHardwareFallbackCPU() && softwareEncodeFits(software, speed) {
 				software.hardwareSkipReason = fasterEncoderSelected
 				if reason == lowerQualityForCapacity {
 					software.hardwareSkipReason = keepSelectedQuality
@@ -332,7 +334,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				return root, software, ctx.Err()
 			}
 			if smaller {
-				if picked, err := m.autoSoftwareQuality(software, true); err == nil {
+				if picked, err := m.autoSoftwareQuality(software, !m.hasHardwareFallbackCPU()); err == nil {
 					if picked.Decision.Reason == lowerQualityForCapacity {
 						setContinuationQualityReason(&picked.Decision, reason)
 					}
@@ -370,9 +372,14 @@ func (s *Session) releaseContinuationLocked() {
 // Record device capacity loss with the current playback, independent of source
 // failover. Reopening a different file cannot restore the lost device.
 func (s *Session) notifyCapacityFailureLocked(seg int, err error) {
-	s.log.Warn(err.Error(), "segment", seg)
-	s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Error: err.Error()})
+	reason := err.Error()
+	var refusal *continuationRefusal
+	if errors.As(err, &refusal) {
+		reason = refusal.PlaybackDeliveryDetail()
+	}
+	s.log.Warn(err.Error(), "segment", seg, "reason", reason)
+	s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Error: reason})
 	if observe := s.m.opts.onEncoder; observe != nil {
-		observe(s.id, false, err.Error())
+		observe(s.id, false, reason)
 	}
 }

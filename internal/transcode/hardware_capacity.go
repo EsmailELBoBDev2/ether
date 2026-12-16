@@ -50,12 +50,11 @@ func (s runSpec) hardwareLoad() hardwareLoad {
 	}
 	load := hardwareLoad{width: w, height: h, tenBit: pic.tenBit}
 	load.amdUHDDecode = !s.SoftwareDecode && s.Decision.EncodesVideo(s.Info) && amdVAAPIUHDHEVC(s.Accel, v)
-	if tone := s.vaapiToneDecision; tone != nil {
-		if tone.Route == "gpu" {
-			load.speed = tone.GPU
-		} else if tone.Route == "cpu" {
-			load.speed = tone.CPU
-		}
+	// CPU tone-map speed represents the entire hybrid pipeline and can
+	// be limited by software decode or filters. Its CPU admission is
+	// tracked separately. Charge its VAAPI encode by output pixels.
+	if tone := s.vaapiToneDecision; tone != nil && tone.Route == "gpu" {
+		load.speed = tone.GPU
 	}
 	return load
 }

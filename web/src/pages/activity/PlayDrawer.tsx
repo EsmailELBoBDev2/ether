@@ -128,6 +128,24 @@ function timelineMessage(entry: TimelineEntry) {
   if (entry.kind === "error" && entry.message === "Playback failed") {
     return t("Playback failed");
   }
+  if (entry.kind === "vela_source_timing") {
+    const [stage] = (entry.detail ?? "").split("|");
+    switch (stage) {
+      case "resolver":
+      case "prepared_source_recheck":
+      case "indexer_search":
+        return t("Search");
+      case "quality_replay":
+        return t("Quality");
+      case "open_and_probe":
+      case "replay_source_fetch":
+      case "alternate_source_fetch":
+      case "alternate_open":
+        return t("Open a source");
+      default:
+        return t("Source check");
+    }
+  }
   if (entry.kind === "media_request") {
     return t("Media request");
   }
@@ -166,6 +184,10 @@ function timelineDetail(entry: TimelineEntry) {
     entry.kind === "provider_connection_refused"
   )
     return "";
+  if (entry.kind === "vela_source_timing") {
+    const [, elapsed] = entry.detail.split("|");
+    return elapsed ? `${elapsed} ms` : "";
+  }
   return entry.kind === "read_ahead_gap"
     ? t("Around {position} in the video", { position: entry.detail })
     : qualityFallback(entry.detail);

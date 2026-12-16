@@ -205,6 +205,12 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
+	if s.caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
+		timingCtx := ctx
+		ctx = core.WithSourceSelectionTiming(ctx, func(stage string) func() {
+			return m.velaSelectionStage(timingCtx, s, stage)
+		})
+	}
 	selectionStarted := time.Now()
 	if core.ExplicitPlay(ctx) {
 		defer func() {
@@ -218,6 +224,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	warmOpening := shouldWarmOpening(ctx, s.caps)
 	ctx, warms := m.withEarlyWarms(ctx, warmOpening)
 	defer warms.close()
+	finishPolicy := m.velaSelectionStage(ctx, s, "source_preferences")
 	original := m.titleOriginalLanguage(s.title)
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
 	var slotAudioFallback string
@@ -263,15 +270,32 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		s.mu.Unlock()
 	}
-	resuming := auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
-		m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
+	finishPolicy()
+	finishReplay := m.velaSelectionStage(ctx, s, "quality_replay")
+	res, replayMiss := m.resolveVelaReplay(ctx, s, profile)
+	finishReplay()
+	replaying := res != nil
+	if replayMiss != "" {
+		m.log.InfoContext(ctx, "Vela Play is checking for sources again", "session", s.id, "reason", replayMiss)
+	} else if replaying {
+		m.log.InfoContext(ctx, "Vela Play reused the previous source selection for the new quality limit",
+			"session", s.id, "candidates", len(res.Alternates)+1)
+	}
+	var cached *probeCache
+	var fromResume, resuming bool
 	var warmHolds []func()
 	defer func() {
 		for _, release := range warmHolds {
 			release()
 		}
 	}()
-	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer, resuming, &warmHolds)
+	if !replaying {
+		finishPrepared := m.velaSelectionStage(ctx, s, "prepared_source")
+		resuming = auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
+			m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
+		res, cached, fromResume = m.preparedResolution(ctx, s, profile, original, s.prefer, resuming, &warmHolds)
+		finishPrepared()
+	}
 	resumeRelease := ""
 	if resuming && fromResume {
 		resumeRelease = res.Release.ID
@@ -311,7 +335,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
-	slowPrepared := auto && res != nil && !racedWarm && s.offlineOriginal == nil && !s.caps.Download &&
+	slowPrepared := !replaying && auto && res != nil && !racedWarm && s.offlineOriginal == nil && !s.caps.Download &&
 		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.rememberedSourceSlow(ctx, s.ident.key, playbackDeliveryRelease(res, nil)) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID)
 	if slowPrepared {
@@ -326,7 +350,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	if auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
+	if !replaying && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {
@@ -345,9 +369,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			m.mu.Unlock()
 			resolveCtx := releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
+			finishRecheck := m.velaSelectionStage(ctx, s, "prepared_source_recheck")
 			next, recheckErr := resolveWithSearchEvidence(resolveCtx, func(ctx context.Context) (*core.Resolution, error) {
 				return checker.RecheckPreparedAuto(ctx, req, res)
 			})
+			finishRecheck()
 			if recheckErr == nil && next != nil {
 				preparedTried = append(preparedTried, next.FailedReleases...)
 				if next.PreferenceFailed != "" && !slices.Contains(preparedTried, next.PreferenceFailed) {
@@ -493,6 +519,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 	}()
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
+		primary := g.res
 		if race := warmRaceFrom(ctx); race != nil {
 			race.winner.CompareAndSwap(warmRacePending, warmRacePlay)
 			if race.winner.Load() == warmRaceWarm {
@@ -502,7 +529,14 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		admitted := false
 		if s.offlineOriginal == nil && len(audioRejected) == 0 && g.releaseID() != resumeRelease {
-			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {
+			finishAlternates := m.velaSelectionStage(ctx, s, "video_copy_alternates")
+			alternateCheckCtx := ctx
+			if replaying {
+				alternateCheckCtx = context.WithValue(ctx, velaReplayAlternatesKey{}, true)
+			}
+			alt := m.preferVideoCopy(alternateCheckCtx, s, profile, g, tried)
+			finishAlternates()
+			if alt != nil {
 				var err error
 				if admit != nil {
 					err = admit(alt)
@@ -519,6 +553,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				}
 			}
 		}
+		finishAdmission := m.velaSelectionStage(ctx, s, "source_admission")
+		defer finishAdmission()
 		if admit != nil && !admitted {
 			if err := admit(g); err != nil {
 				m.dropGeneration(g)
@@ -526,6 +562,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 		}
 		rt.commitPendingRejections(m.ctx, m, s)
+		s.rememberVelaCandidates(ctx, primary, g.res)
 		if s.offer.SameTier {
 			m.recordTimeline(s, versionCopyTimelineEvent())
 		}
@@ -605,7 +642,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	}
 	if res != nil && preparedFallback == nil {
 		msg := "Reused prepared release " + releaseLabel(res.Release)
-		if fromResume {
+		if replaying {
+			msg = "Selected release " + releaseLabel(res.Release)
+		} else if fromResume {
 			msg = "Reused remembered release " + releaseLabel(res.Release)
 		}
 		m.recordTimeline(s, TimelineEvent{
@@ -696,7 +735,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if m.opts.MaxAttempts > 0 {
 				maxBudget = m.opts.MaxAttempts - attempt
 			}
+			finishRace := m.velaSelectionStage(ctx, s, "alternate_open")
 			out := m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
+			finishRace()
 			tried = append(tried, out.failed...)
 			if out.cooldown != nil {
 				cooldown.Add(out.cooldown)
@@ -757,6 +798,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 		}
 		if res == nil {
+			if replaying {
+				m.log.InfoContext(ctx, "Vela Play is checking for sources again", "session", s.id,
+					"reason", "the previous source could not be used")
+				replaying = false
+			}
 			fromResume = false
 			var err error
 			if len(audioRejected) > 0 && s.caps.Protocol != "plex" {
@@ -975,7 +1021,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			continue
 		}
 		if cached == nil {
+			finishProbeLookup := m.velaSelectionStage(ctx, s, "source_facts")
 			cached = m.persistedProbe(ctx, s.ident.userID, s.ident.key, res.Release.ID, res.NZB)
+			finishProbeLookup()
 		}
 		needsAudioProbe := false
 		if !s.exact && !pinned {
@@ -1003,7 +1051,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if res.PreferenceUsed != "" {
 			rt.tryingPreferred(res.PreferenceUsed)
 		}
+		finishOpen := m.velaSelectionStage(ctx, s, "open_and_probe")
 		g, err := m.openGenerationRetryDatabase(openCtx, s, res, fallback, cached)
+		finishOpen()
 		if transientDatabaseOpen(err) {
 			if fallbackGen != nil {
 				return adoptFallback(false)
@@ -1560,7 +1610,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			if ctx.Value(initialAlternateSearchKey{}) == true {
 				fetchCtx, cancelFetch = coldAlternateFetchContext(ctx, s, alt, i+1 < len(alternates))
 			}
+			finishFetch := m.velaSelectionStage(ctx, s, "alternate_source_fetch")
 			nzb, err := m.fetchAlternate(fetchCtx, alt, fetch)
+			finishFetch()
 			cancelFetch()
 			if err != nil {
 				if alt.OpensOnDemand() && (errors.Is(err, core.ErrPreparing) || errors.Is(err, context.Canceled)) {
@@ -1709,12 +1761,14 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if slowSearch {
 		req.ExcludeReleases = append(req.ExcludeReleases, s.slowSourceExclusions(slowCurrent)...)
 	}
+	finishResolve := m.velaSelectionStage(ctx, s, "resolver")
 	res, err := resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
 		if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && core.ExplicitPlay(ctx) {
 			ctx = core.WithPlaybackIdentityCheck(ctx, m.checkCandidateIdentity)
 		}
 		return m.deps.Resolver.Resolve(ctx, req)
 	})
+	finishResolve()
 	if err != nil {
 		if fetchesSettled && ctx.Err() == nil && (errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) {
 			if paused := fetchCooldown.Failure(); paused != nil {
@@ -1889,7 +1943,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
 	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
 		started := time.Now()
+		finishVerification := m.velaSelectionStage(ctx, s, "release_validation")
 		err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res)
+		finishVerification()
 		m.log.DebugContext(ctx, "playback pre-open verification", "session", s.id,
 			"release_ref", logredact.Fingerprint(res.Release.ID), "verify_ms", time.Since(started).Milliseconds(),
 			"outcome", logredact.ErrorKind(err))

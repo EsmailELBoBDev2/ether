@@ -276,7 +276,8 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
-	sourceMaxWidth       int // requested dimensions used for source selection
+	velaReplay           *velaReplay // immutable after source selection
+	sourceMaxWidth       int         // requested dimensions used for source selection
 	sourceMaxHeight      int
 	observedAudioEffects core.AudioEffects       // guarded by mu
 	audioShaping         *core.AudioShapingState // guarded by mu

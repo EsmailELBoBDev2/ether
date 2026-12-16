@@ -524,6 +524,7 @@ func coldPlay(ctx context.Context) bool {
 // validateRanked validates candidates in rank order with a sliding window
 // powered by RunRankedWindow.
 func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Trace) (int, []byte, error) {
+	defer core.SourceSelectionStage(ctx, "release_validation")()
 	ctx, cancelBudget := validationContext(ctx, cands)
 	defer cancelBudget()
 	attempts := &atomic.Int64{}

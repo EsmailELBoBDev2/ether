@@ -356,6 +356,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			limit = min(limit, PersonSearchLimit)
 		}
 		sortTitlesForSearch(items)
+		if core.ExplicitSearch(ctx) && !externalID {
+			RankTitleNames(query, items)
+		}
 		items = limitTitles(items, limit)
 		if (deferredLocal || hydrateLocalLate) && cand != nil {
 			// The caller's candidate window: library rows stay partial,

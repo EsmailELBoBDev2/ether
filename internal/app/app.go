@@ -533,9 +533,6 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		} else {
 			a.confirmPendingRoleChange()
 		}
-		if a.built != nil {
-			close(a.built)
-		}
 	}()
 	if err := config.ValidateOperatorPolicy(); err != nil {
 		return nil, startFail(startup.FailConfig, err)
@@ -878,6 +875,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			a.initUpdates()
 			a.wireSystemEvents()
 			a.syncOwnerRecovery(ctx)
+			if err := a.startPersonalizationWorkers(ctx); err != nil {
+				return nil, err
+			}
 			started = true
 			return a, nil
 		}
@@ -931,6 +931,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// Keep the owner's recovery sign-in in step with the database.
 	a.syncOwnerRecovery(ctx)
 	phase("hooks and recovery")
+	if err := a.startPersonalizationWorkers(ctx); err != nil {
+		return nil, err
+	}
 	started = true
 	return a, nil
 }

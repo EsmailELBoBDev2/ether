@@ -28,6 +28,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/trakt"
 )
 
+func (a *App) startPersonalizationWorkers(ctx context.Context) error {
+	if a.built == nil {
+		return nil
+	}
+	close(a.built)
+	// Fixture warmup waits for the generic build, so it must follow readiness.
+	return parityWarmPersonalization(ctx, a)
+}
+
 func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error {
 	cfg = admin.RuntimeSourceConfig(cfg)
 	log := a.log
@@ -364,10 +373,6 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	if err := a.personalize.InitializeEtherCollections(ctx); err != nil {
 		a.personalize.Close()
 		return fmt.Errorf("built-in row collections: %w", err)
-	}
-	if err := parityWarmPersonalization(ctx, a); err != nil {
-		a.personalize.Close()
-		return err
 	}
 	a.closers = append(a.closers, a.personalize.Close)
 	a.subtitles = subtitles.New(subtitles.Options{

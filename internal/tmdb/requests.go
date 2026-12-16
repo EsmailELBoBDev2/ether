@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -35,10 +36,22 @@ func requestCounter(endpoint string) *atomic.Uint64 {
 			break
 		}
 	}
-	key := caller + " " + endpoint
+	return counterFor(caller + " " + endpoint)
+}
+
+func counterFor(key string) *atomic.Uint64 {
 	if counter, ok := requestCounts.Load(key); ok {
 		return counter.(*atomic.Uint64)
 	}
 	counter, _ := requestCounts.LoadOrStore(key, new(atomic.Uint64))
 	return counter.(*atomic.Uint64)
+}
+
+// ObservePluginRequest counts direct TMDB calls through the generic plugin
+// HTTP host API. Plugins use their own credentials and response handling.
+func ObservePluginRequest(u *url.URL) {
+	switch strings.ToLower(u.Hostname()) {
+	case "api.themoviedb.org", "files.tmdb.org", "image.tmdb.org":
+		counterFor("plugins.HTTPFetch " + strings.ToLower(u.Hostname())).Add(1)
+	}
 }

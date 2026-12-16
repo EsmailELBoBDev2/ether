@@ -140,6 +140,14 @@ func (c *Catalog) syncChangeFeed(ctx context.Context, src changesSource, tv bool
 		// IDs that could not be decoded remain only in the archived value.
 		// Replaying the feed recovers IDs still present in the window.
 	}
+	// Catch up at most one provider window in each pass. An oversized
+	// day's continuation is still handled by changedIDs.
+	if !since.IsZero() {
+		end := since.Add(tmdb.ChangesMaxWindow - 24*time.Hour)
+		if today.After(end) && (state.Next == nil || !state.Next.Day.After(end)) {
+			today = end
+		}
+	}
 	var ids []int64
 	var feedErr error
 	var next *changeCursor

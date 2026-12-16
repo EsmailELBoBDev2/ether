@@ -488,7 +488,11 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 	}
 	var lastErr error
 	backoff := 500 * time.Millisecond
-	counter := requestCounter(endpointGroup(path))
+	group := endpointGroup(path)
+	if strings.HasSuffix(path, "/changes") {
+		group += "/changes"
+	}
+	counter := requestCounter(group)
 	for attempt := 0; attempt <= c.opts.maxRetries; attempt++ {
 		if err := c.lim.wait(ctx); err != nil {
 			return nil, "", false, err

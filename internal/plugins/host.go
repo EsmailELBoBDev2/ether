@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
 // host implements Host for one plugin. Every call checks authorization
@@ -716,6 +717,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	if err := acquire(ctx, u); err != nil {
 		return nil, err
 	}
+	tmdb.ObservePluginRequest(hr.URL)
 	resp, err := client.Do(hr)
 	if err != nil {
 		release()

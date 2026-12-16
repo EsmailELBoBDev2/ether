@@ -288,13 +288,8 @@ func movieYearMightDiffer(t core.Title) bool {
 	return m >= time.January && m <= time.March
 }
 
-// kickMovieYears starts a year refresh for movies on screen. It does not
-// wait, and it does not fetch a movie whose stored month cannot change the year.
-//
-// Almost every movie on screen was corrected long ago. One read for the
-// page finds those still unmarked; a fetch per candidate would start up to
-// yearFetchSlots goroutines on every page view, each holding a connection
-// for a point read, past the idle pool and so opening new connections.
+// kickMovieYears coalesces detail reads before checking which legacy
+// movie rows can benefit from a provider refresh.
 func (c *Catalog) kickMovieYears(items []core.Title) {
 	if c == nil {
 		return
@@ -310,11 +305,6 @@ func (c *Catalog) kickMovieYears(items []core.Title) {
 		// The correction loop resumes the backlog after the pause.
 		return
 	}
-	// Every listing and title read lands here. One goroutine at a time
-	// reads the keys gathered so far: a goroutine per call held a
-	// connection each, and a burst of them (a Home build browsing every
-	// genre) opened connections past the idle pool, every one parsing the
-	// whole schema while the requests beside it waited.
 	c.yearKickMu.Lock()
 	if len(c.yearKickKeys) < yearKickBacklog {
 		c.yearKickKeys = append(c.yearKickKeys, keys...)
@@ -345,8 +335,7 @@ func (c *Catalog) kickMovieYears(items []core.Title) {
 }
 
 // yearKickBacklog bounds the keys waiting for kickMovieYears' reader. Keys
-// past it are dropped: a title seen again is kicked again, and the
-// correction loop covers the backlog.
+// past it can be checked when the title is opened again.
 const yearKickBacklog = 4000
 
 // checkMovieYears starts or queues a year fetch for keys whose stored

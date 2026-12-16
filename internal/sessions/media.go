@@ -453,6 +453,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		options.DirectPlay = false
 		decisionOptions := options
 		if req.CopyRecovery != nil {
+			decisionOptions.AudioStream = dec.AudioStream
+			if req.SubtitleStream == nil {
+				decisionOptions.SubtitleStream, decisionOptions.BurnSubtitles = dec.SubtitleStream, dec.BurnSubtitles
+			}
 			decisionOptions.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, req.AdaptiveMaxBitrate/1000)
 		}
 		if !req.RestoreVideoCopy && dec.ClientOpeningCapKbps > 0 {
@@ -483,6 +487,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			d.ClientOpeningCopyKbps = dec.ClientOpeningCopyKbps
 		}
 		if req.CopyRecovery != nil {
+			if !d.EncodesVideo(ps.Info) || d.AudioStream != dec.AudioStream {
+				return "", core.ErrNotAvailable
+			}
+			options.AudioStream, options.SubtitleStream, options.BurnSubtitles = d.AudioStream, d.SubtitleStream, d.BurnSubtitles
 			d.ClientOpeningCopyKbps = transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
 		}
 		dec = d
@@ -538,6 +546,26 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				}
 			}
 			return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{outputRejection(dec, ps.Info, s.allowTranscoding)}}}}
+		}
+	}
+	// MediaBrowser negotiates the opening quality when it creates this
+	// HLS session. A measured ceiling applies only to adaptive Auto starts.
+	if mediaBrowser && adaptive && s.format == "" && !s.opts.QualityPinned && !req.PrepareOnly &&
+		req.MaxHeight == nil && (s.allowTranscoding == nil || *s.allowTranscoding) && !b.videoOff(s.caps) && uhdVideoCopy(ps.Info, dec) {
+		if estimator, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int }); ok {
+			budget := estimator.ClientOpeningBudgetKbps(ps)
+			if budget >= 1000 && transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) > budget {
+				options := s.opts
+				options.DirectPlay, options.DirectStream, options.Protocol = false, false, core.ProtocolHLS
+				options.AudioStream, options.SubtitleStream, options.BurnSubtitles = dec.AudioStream, dec.SubtitleStream, dec.BurnSubtitles
+				options.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, budget*4/5)
+				if encoded, allowed := b.hlsOutputDecision(ps, s.caps, options, s.allowTranscoding, core.Decision{Kind: core.DecisionDirectPlay}); allowed &&
+					encoded.EncodesVideo(ps.Info) && encoded.AudioStream == dec.AudioStream &&
+					encoded.SubtitleStream == dec.SubtitleStream && encoded.BurnSubtitles == dec.BurnSubtitles {
+					dec = encoded
+					req.AdaptiveMaxBitrate = stricterLimit(req.AdaptiveMaxBitrate, budget*1000)
+				}
+			}
 		}
 	}
 	if !s.live && b.videoOff(s.caps) && decisionEncodesVideo(dec, ps.Info) {
@@ -662,7 +690,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			b.addSDRFallback(&request, ps.Info, request.Decision, s, request.AdaptiveMaxKbps)
 		}
 	}
-	if request.AdaptiveHLS && request.AdaptiveMaxKbps > 0 && dec.VideoCopy && len(request.QualityVariants) == 0 {
+	if request.AdaptiveHLS && request.AdaptiveMaxKbps > 0 && request.Decision.VideoCopy && len(request.QualityVariants) == 0 {
 		if peak := transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration); peak == 0 || peak > request.AdaptiveMaxKbps {
 			return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}
 		}

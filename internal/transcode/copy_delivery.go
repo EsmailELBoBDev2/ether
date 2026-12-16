@@ -21,7 +21,7 @@ type copyDeliveryWindow struct {
 func (s *Session) CopyDeliveryPressure() (core.HLSCopyDelivery, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.isDASH() || s.liveInput || s.qualityPinned || len(s.rungs) == 0 ||
+	if s.closed || s.isDASH() || s.liveInput || s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || s.qualityPinned || len(s.rungs) == 0 ||
 		s.wantTrack != 0 || !s.rungs[0].decision.VideoCopy {
 		return core.HLSCopyDelivery{}, false
 	}
@@ -36,8 +36,8 @@ func (s *Session) CopyDeliveryPressure() (core.HLSCopyDelivery, bool) {
 // seek jumps. Request cadence alone can describe an idle or full player buffer,
 // so use it as a recovery signal only when it falls behind the media clock.
 func (s *Session) noteCopyDeliveryLocked(track, n int, bytes int64, write time.Duration, seek bool) core.HLSCopyDelivery {
-	if s.isDASH() || s.liveInput || len(s.rungs) == 0 || !s.rungs[0].decision.VideoCopy ||
-		track != s.wantTrack || track >= len(s.rungs) || s.qualityPinned {
+	if s.isDASH() || s.liveInput || s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || len(s.rungs) == 0 || !s.rungs[0].decision.VideoCopy ||
+		track != s.wantTrack || track < 0 || track >= len(s.rungs) || s.qualityPinned {
 		return core.HLSCopyDelivery{}
 	}
 	now := s.goodput.now()

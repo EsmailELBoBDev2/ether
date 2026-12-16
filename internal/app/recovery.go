@@ -151,6 +151,13 @@ func (rc *recovery) beginAttempt(ctx context.Context) error {
 	for {
 		rc.mu.Lock()
 		if rc.busy == 0 {
+			// This attempt will pick up completed recovery requests. Drain
+			// their wake-up while holding the lock so the next wait keeps
+			// any wake-up sent for a new request after this attempt fails.
+			select {
+			case <-rc.front.retry:
+			default:
+			}
 			rc.attempting = true
 			rc.mu.Unlock()
 			return nil

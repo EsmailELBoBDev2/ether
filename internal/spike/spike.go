@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/catalog"
+	catalogsearch "github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -210,7 +210,7 @@ func (l *Library) Deps() plex.Deps {
 		Host: frontend.Host{
 			Sessions:     sessions.NewLocalRuntime(sessions.LocalRuntimeDeps{Playback: l.Playback(), Transcoder: l.Transcoder(), Logger: l.opts.Logger}),
 			Experience:   l.Experience(),
-			TitleNames:   &frontend.TitleNameSearch{Matcher: catalog.TitleNameMatcher, Ranker: catalog.RankTitleNames},
+			TitleNames:   &frontend.TitleNameSearch{Matcher: catalogsearch.TitleNameMatcher, Ranker: catalogsearch.RankTitleNames},
 			Identity:     frontend.BindAuth(l.Auth()),
 			Capabilities: frontend.BindClientRules(resolver.ApplyClientRulesForMedia),
 			HostConfig: func() config.Config {

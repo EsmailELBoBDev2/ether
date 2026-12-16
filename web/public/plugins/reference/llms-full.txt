@@ -1394,6 +1394,20 @@ host service; refused for pull kinds — one writer per kind). A pull
 walk that would delete more than half the library aborts and raises
 owner attention instead of wiping it.
 
+A pull kind with a library can set `"onOpen": {}` inside `sync`. Opening
+that library as the owner serves the stored catalogue immediately and queues
+one background pull sync for the plugin and kind. Ether waits at least one
+minute after a run finishes before another visit can queue one. Viewer visits,
+home shelves, previews, and timers do not trigger this hook. Regular scheduled
+and manual syncs retain their existing behavior.
+
+If the plugin needs to prepare a cached catalogue first, set
+`"onOpen": { "job": "refresh-book-sources" }`. Ether runs or joins
+`/ether/job/refresh-book-sources` and starts the pull sync after it succeeds.
+The job uses the normal job continuation and timeout rules. Ether sends
+`onDemand: true` on incremental `/changes` requests during owner-open and
+manual syncs. Scheduled syncs and initial cursor probes omit the flag.
+
 Push writes are journalled for undo, which keeps up to 30 days, 10,000
 entries, or 256 MiB of inverse data per plugin. By default (`sync.undo:
 "snapshots"`), unchanged items with the same content hash are skipped
@@ -1494,6 +1508,52 @@ opens it, declare `browse.expand`:
   sync generation when it finishes.
 
 ## Resolving bytes
+
+### Hosted byte sources
+
+A hosted resolver may return `pattern: "plugin"` with a positive, exact
+`size`, an opaque `byteSourceRef`, a plain filename in `byteSourceName`,
+and `connections` from two to four (default two). The reference is stored
+with the source. Keep credentials and transient connection state out of it.
+Ether reuses its ranged reader, including the initial format probe and
+read-ahead, and sends no upstream URL or socket handle to the client.
+
+Ether calls `POST /ether/v1/bytes/read` with `{ref, offset, length}` and
+expects a 200 response with `{base64}` containing exactly the requested
+bytes. Calls are at most 128 KiB. Only the stream reader can invoke this
+route. Guest calls within a source instance are serialized so one protocol
+connection can safely serve concurrent range requests. The optional
+`ether.byteSource.state()` and `ether.byteSource.state(value)` calls read and
+replace up to 32 KiB of session-only JSON. Ether never saves this state in KV.
+
+Set `permissions.tcp.playback: true` with the `operator` TCP destination
+permission to ask the owner to approve playback connections. The byte
+route can reach only exact owner-approved TCP addresses. Ordinary hosted
+calls keep their short socket lifetime and traffic limits. Playback sockets
+close with the stream, after one minute without reads, when the guest is
+replaced or put in shadow mode, when the owner changes connection settings,
+or when permission is revoked. After an
+idle close the next read can create a connection and state again. Network
+and TCP grants are checked on each socket operation. The source shares a
+wire allowance of four times the declared stream size plus 64 MiB across
+all reads and reconnects, including protocol overhead. Owners can also
+take back playback connections separately from ordinary TCP access.
+
+Hosted guests that implement a protocol can call
+`ether.crypto.run(operation, ...args)`. Binary inputs and outputs use
+standard base64. The host provides `random(length)`, `sha256(data)`,
+`hmac256(key, data)`, `verifyHmac256(key, data, digest)`,
+`aesCTR(key, counter, data)`, `x25519Public(privateKey)`,
+`x25519Shared(privateKey, peerPublicKey)`,
+`ed25519Public(seed)`, `ed25519Sign(seed, data)`,
+`ed25519Verify(publicKey, data, signature)`,
+`rsa256Sign(modulus, exponent, privateExponent, prime1, prime2, data)`,
+`rsa256Verify(modulus, exponent, data, signature)`, and
+`bcryptPBKDF(password, salt, rounds, length)`. Integer arguments are
+JSON numbers, and verification returns a boolean. The host applies input
+and work limits and stores no keys. The plugin is responsible for its
+protocol, peer verification, and credential handling.
+
 
 `resolve` returns ordered `PlayableSource`s. Ether opens them with the
 same ranked sliding window it uses for movies and TV: two opens stay in
@@ -5461,16 +5521,20 @@ func libraryKeySlug(s string) string {
 | `addressSetting` | `string` | emitted (validation may require a value) |  |
 | `usernameSetting` | `string` | emitted (validation may require a value) |  |
 | `passwordSecret` | `string` | emitted (validation may require a value) |  |
+| `usernameSecret` | `string` | may be omitted (see validation for conditions) |  |
+| `allowPrivateHttp` | `bool` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: internal/core/kinditem.go#HTTPBasicAuth
 
 ``````
-// HTTPBasicAuth references current plugin settings for an HTTPS range source.
+// HTTPBasicAuth references current plugin settings for an authenticated share.
 type HTTPBasicAuth struct {
-	AddressSetting  string `json:"addressSetting"`
-	UsernameSetting string `json:"usernameSetting"`
-	PasswordSecret  string `json:"passwordSecret"`
+	AddressSetting   string `json:"addressSetting"`
+	UsernameSetting  string `json:"usernameSetting"`
+	PasswordSecret   string `json:"passwordSecret"`
+	UsernameSecret   string `json:"usernameSecret,omitempty"`
+	AllowPrivateHTTP bool   `json:"allowPrivateHttp,omitempty"`
 }
 ``````
 
@@ -5506,6 +5570,8 @@ type PlayableAudioFacts struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `byteSourceRef` | `string` | may be omitted (see validation for conditions) |  |
+| `byteSourceName` | `string` | may be omitted (see validation for conditions) |  |
 | `httpBasicAuth` | `*HTTPBasicAuth` | may be omitted (see validation for conditions) |  |
 | `connections` | `int` | may be omitted (see validation for conditions) | Connections requests up to six parallel reads. Zero uses one for ordinary range sources. Authenticated shares default to two. |
 | `path` | `string` | may be omitted (see validation for conditions) |  |
@@ -5542,7 +5608,9 @@ type PlayableAudioFacts struct {
 // PlayableSource is one candidate way to acquire bytes for a KindItem or one of
 // its parts (spec §4.1). Multiple sources are tried in order.
 type PlayableSource struct {
-	HTTPBasicAuth *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	ByteSourceRef  string         `json:"byteSourceRef,omitempty"`
+	ByteSourceName string         `json:"byteSourceName,omitempty"`
+	HTTPBasicAuth  *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
 	// Connections requests up to six parallel reads. Zero uses one for ordinary
 	// range sources. Authenticated shares default to two.
 	Connections int    `json:"connections,omitempty"`
@@ -7601,6 +7669,34 @@ func (m *Manager) QueueViewJob(pluginID string, body json.RawMessage) {
 }
 ``````
 
+## Source: internal/plugins/action_jobs.go#*Manager.PrepareOpenedKind
+
+``````
+// PrepareOpenedKind joins or starts the declared library job. The caller owns
+// a background context and uses completion to request a cached pull sync.
+func (m *Manager) PrepareOpenedKind(ctx context.Context, pluginID, name string) bool {
+	if m == nil || !validViewJobName(name) {
+		return false
+	}
+	body, err := json.Marshal(struct {
+		Job string `json:"job"`
+	}{Job: "/ether/job/" + name})
+	if err != nil {
+		return false
+	}
+	job, err := m.startPluginJob(pluginID, body, nil, "", true)
+	if err != nil || job == nil {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-job.done:
+		return job.snapshot().State == "done"
+	}
+}
+``````
+
 ## Source: internal/plugins/action_jobs.go#validViewJobName
 
 ``````
@@ -8661,6 +8757,7 @@ type ScheduleEntry struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `playback` | `bool` | may be omitted (see validation for conditions) |  |
 | `destinations` | `[]string` | emitted (validation may require a value) |  |
 | `caSetting` | `string` | may be omitted (see validation for conditions) |  |
 | `insecureSetting` | `string` | may be omitted (see validation for conditions) |  |
@@ -8673,6 +8770,7 @@ type ScheduleEntry struct {
 // (SPEC §5.4). Empty means none.
 // TCPPermission lists exact addresses (or "operator" for owner-entered addresses).
 type TCPPermission struct {
+	Playback        bool     `json:"playback,omitempty" yaml:"playback,omitempty"`
 	Destinations    []string `json:"destinations" yaml:"destinations"`
 	CASetting       string   `json:"caSetting,omitempty" yaml:"caSetting,omitempty"`
 	InsecureSetting string   `json:"insecureSetting,omitempty" yaml:"insecureSetting,omitempty"`
@@ -10573,6 +10671,7 @@ const (
 |---|---|---|---|
 | `mode` | `string` | emitted (validation may require a value) | pull\|push |
 | `refresh` | `string` | may be omitted (see validation for conditions) | at least 15m, pull only |
+| `onOpen` | `*KindOpenSyncDecl` | may be omitted (see validation for conditions) |  |
 | `undo` | `string` | may be omitted (see validation for conditions) | snapshots\|ids, push only |
 
 
@@ -10583,9 +10682,26 @@ const (
 // only for a resolver-only kind, which owns no item sync; a catalog
 // provider must pick pull or push.
 type KindSyncDecl struct {
-	Mode    string `json:"mode"`              // pull|push
-	Refresh string `json:"refresh,omitempty"` // at least 15m, pull only
-	Undo    string `json:"undo,omitempty"`    // snapshots|ids, push only
+	Mode    string            `json:"mode"`              // pull|push
+	Refresh string            `json:"refresh,omitempty"` // at least 15m, pull only
+	OnOpen  *KindOpenSyncDecl `json:"onOpen,omitempty"`
+	Undo    string            `json:"undo,omitempty"` // snapshots|ids, push only
+}
+``````
+
+## Source: internal/plugins/contract.go#KindOpenSyncDecl.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `job` | `string` | may be omitted (see validation for conditions) | optional /ether/job/ name to prepare the catalogue |
+
+
+## Source: internal/plugins/contract.go#KindOpenSyncDecl
+
+``````
+// KindOpenSyncDecl opts a pull library into refresh on an owner visit.
+type KindOpenSyncDecl struct {
+	Job string `json:"job,omitempty"` // optional /ether/job/ name to prepare the catalogue
 }
 ``````
 
@@ -11477,6 +11593,7 @@ type StreamWaitPolicy struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `httpBasicAuth` | `*core.HTTPBasicAuth` | may be omitted (see validation for conditions) |  |
 | `timeoutMs` | `int64` | may be omitted (see validation for conditions) |  |
 | `method` | `string` | emitted (validation may require a value) |  |
 | `url` | `string` | emitted (validation may require a value) |  |
@@ -11490,11 +11607,12 @@ type StreamWaitPolicy struct {
 ``````
 // FetchRequest is one plugin outbound HTTP call.
 type FetchRequest struct {
-	TimeoutMS int64             `json:"timeoutMs,omitempty"`
-	Method    string            `json:"method"`
-	URL       string            `json:"url"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      []byte            `json:"body,omitempty"`
+	HTTPBasicAuth *core.HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	TimeoutMS     int64               `json:"timeoutMs,omitempty"`
+	Method        string              `json:"method"`
+	URL           string              `json:"url"`
+	Headers       map[string]string   `json:"headers,omitempty"`
+	Body          []byte              `json:"body,omitempty"`
 	// KeepHeadersOnRedirect lists optional host or wildcard (*.example.org)
 	// patterns (within permissions.network / granted hosts) that may keep
 	// credentials and caller headers across redirects when the target is not
@@ -15218,14 +15336,23 @@ func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL
 	if err != nil {
 		return "", nil, err
 	}
+	signed := HasQuerySecret(artworkURL)
 	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
 		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil {
 			return ctx, ErrPermissionDenied
 		}
 		ctx = safefetch.WithoutMediaURLPolicy(ctx)
 		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+		if signed {
+			if _, err := h.queryWithSecret(ctx, u); err != nil {
+				return ctx, err
+			}
+		}
 		if networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u)) {
 			return safefetch.WithTrustedHosts(ctx, trusted), nil
+		}
+		if signed {
+			return ctx, ErrPermissionDenied
 		}
 		// Ungranted local/LAN/IP hosts are refused immediately; public artwork
 		// origins and public CDN redirects use the public-only transport, which
@@ -15571,8 +15698,17 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		return nil, err
 	}
 	shareLimits := configuredShareLimits(row, runtimeContentSettings(r, row))
-	if len(shareLimits) > 0 {
+	if req.HTTPBasicAuth != nil {
+		wrap, _, err := h.m.RangeBasicAuth(ctx, h.plugin, req.URL, *req.HTTPBasicAuth, 0, false)
+		if err != nil {
+			return nil, err
+		}
+		client.Transport = wrap(client.Transport)
+	} else if len(shareLimits) > 0 {
 		client.Transport = shareHTTPTransport{base: client.Transport, limiter: &h.m.shareRequests, plugin: h.plugin, limits: shareLimits}
+	}
+	if HasQuerySecret(req.URL) {
+		client.Transport = h.m.QuerySecretTransport(h.plugin, client.Transport)
 	}
 	if _, ok := ctx.Deadline(); ok {
 		client.Timeout = 0
@@ -15597,7 +15733,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	release := func() {}
 	acquire := func(ctx context.Context, target *url.URL) error {
 		release = func() {}
-		if !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
+		if req.HTTPBasicAuth != nil || !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
 			return nil
 		}
 		var err error
@@ -15611,6 +15747,9 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		lastURL = next.URL
 		initial := via[0]
+		if req.HTTPBasicAuth != nil {
+			return safefetch.ErrBlocked
+		}
 		if shareLimits[fetchHostKey(initial.URL.String())] > 0 &&
 			strings.HasPrefix(strings.ToLower(initial.Header.Get("Authorization")), "basic ") &&
 			!safefetch.SameOrigin(initial.URL.String(), next.URL.String()) {
@@ -20925,6 +21064,7 @@ func FetchManyResultWire(results []FetchManyResult) []map[string]any {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `httpBasicAuth` | `*core.HTTPBasicAuth` | emitted (validation may require a value) |  |
 | `method` | `string` | emitted (validation may require a value) |  |
 | `url` | `string` | emitted (validation may require a value) |  |
 | `headers` | `map[string]string` | emitted (validation may require a value) |  |
@@ -20938,13 +21078,14 @@ func FetchManyResultWire(results []FetchManyResult) []map[string]any {
 
 ``````
 type wireFetchRequest struct {
-	Method                string            `json:"method"`
-	URL                   string            `json:"url"`
-	Headers               map[string]string `json:"headers"`
-	Body                  string            `json:"body"`
-	BodyBase64            string            `json:"bodyBase64"`
-	TimeoutMS             int64             `json:"timeoutMs"`
-	KeepHeadersOnRedirect []string          `json:"keepHeadersOnRedirect"`
+	HTTPBasicAuth         *core.HTTPBasicAuth `json:"httpBasicAuth"`
+	Method                string              `json:"method"`
+	URL                   string              `json:"url"`
+	Headers               map[string]string   `json:"headers"`
+	Body                  string              `json:"body"`
+	BodyBase64            string              `json:"bodyBase64"`
+	TimeoutMS             int64               `json:"timeoutMs"`
+	KeepHeadersOnRedirect []string            `json:"keepHeadersOnRedirect"`
 }
 ``````
 
@@ -20965,6 +21106,7 @@ func (w wireFetchRequest) toFetchRequest() (FetchRequest, *wasm.Fault) {
 		body = decoded
 	}
 	return FetchRequest{
+		HTTPBasicAuth:         w.HTTPBasicAuth,
 		Method:                method,
 		URL:                   w.URL,
 		Headers:               w.Headers,
@@ -24561,13 +24703,15 @@ type tcpScopeKey struct{}
 
 ``````
 type tcpScope struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	next    int
-	dials   int
-	bytes   int
-	sockets map[int]*tcpSocket
+	playback *byteSourceSession
+	state    json.RawMessage
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	next     int
+	dials    int
+	bytes    int64
+	sockets  map[int]*tcpSocket
 }
 ``````
 
@@ -24578,6 +24722,8 @@ func (s *tcpScope) closeAll() {
 	s.cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	clear(s.state)
+	s.state = nil
 	for id, socket := range s.sockets {
 		socket.close()
 		delete(s.sockets, id)
@@ -24603,7 +24749,7 @@ type tcpSocket struct {
 	encrypted                 bool
 	expires                   time.Time
 	readTimeout, writeTimeout time.Duration
-	remaining                 int
+	remaining                 int64
 }
 ``````
 
@@ -24675,6 +24821,9 @@ func tcpPermissionLines(p *TCPPermission) []string {
 			lines = append(lines, "Connects to "+target)
 		}
 	}
+	if p.Playback {
+		lines = append(lines, "Keeps approved server connections open while you watch")
+	}
 	if p.CASetting != "" {
 		lines = append(lines, "Can use a certificate you provide in "+p.CASetting)
 	}
@@ -24718,7 +24867,7 @@ func tcpPermissionIncreased(old, next *TCPPermission) bool {
 	if next == nil {
 		return false
 	}
-	if old == nil || old.CASetting != next.CASetting || old.InsecureSetting != next.InsecureSetting {
+	if old == nil || (next.Playback && !old.Playback) || old.CASetting != next.CASetting || old.InsecureSetting != next.InsecureSetting {
 		return true
 	}
 	for _, target := range next.Destinations {
@@ -24772,7 +24921,7 @@ func (h *host) tcpAccess(ctx context.Context, address string) (tcpAccess, error)
 		return tcpAccess{}, ErrPermissionDenied
 	}
 	p := r.Manifest.Ether.Permissions.TCP
-	if p == nil || address == "" {
+	if p == nil || address == "" || playbackSocketRevoked(ctx, g) {
 		return tcpAccess{}, ErrPermissionDenied
 	}
 	host, _, _ := net.SplitHostPort(address)
@@ -24833,6 +24982,9 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	if err != nil {
 		return nil, err
 	}
+	if !scope.admits(access, address) {
+		return nil, ErrPermissionDenied
+	}
 	release, ok := h.reserveTCPSocket(scope.ctx)
 	if !ok {
 		return nil, errTCPLimit
@@ -24846,7 +24998,13 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 	}
 	var once sync.Once
 	closeSocket := func() { once.Do(func() { _ = conn.Close(); release() }) }
-	life, end := context.WithTimeout(scope.ctx, maxTCPLifetime)
+	var life context.Context
+	var end context.CancelFunc
+	if scope.playback == nil {
+		life, end = context.WithTimeout(scope.ctx, maxTCPLifetime)
+	} else {
+		life, end = context.WithCancel(scope.ctx)
+	}
 	stop := context.AfterFunc(life, closeSocket)
 	s := &tcpSocket{
 		conn: conn, address: address, ip: ip, tlsConfig: cfg, remaining: maxTCPBytes,
@@ -24854,6 +25012,9 @@ func (h *host) dialTCP(ctx context.Context, scope *tcpScope, address string, imp
 		close: func() { stop(); end(); closeSocket() },
 	}
 	s.expires, _ = life.Deadline()
+	if scope.playback != nil {
+		s.remaining = scope.playback.limit
+	}
 	if implicitTLS {
 		if err := s.startTLS(dialCtx); err != nil {
 			s.close()
@@ -25003,9 +25164,13 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		return nil, nil
 	}
 	access, err := h.tcpAccess(ctx, s.address)
-	if err != nil || !access.allowsIP(s.address, s.ip) {
+	if err != nil || !scope.admits(access, s.address) || !access.allowsIP(s.address, s.ip) {
 		drop()
 		return nil, ErrPermissionDenied
+	}
+	if scope.playback != nil {
+		interrupt := context.AfterFunc(ctx, s.close)
+		defer interrupt()
 	}
 	deadline, _ := ctx.Deadline()
 	now := time.Now()
@@ -25032,11 +25197,11 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		if !ok || size < 1 || size > maxTCPChunk {
 			return nil, errTCPArgument
 		}
-		if s.remaining == 0 || scope.bytes >= 4*maxTCPBytes {
+		if s.remaining == 0 || scope.bytesLeft() == 0 {
 			drop()
 			return nil, errTCPLimit
 		}
-		size, settle := h.reserveTCPBytes(scope.ctx, min(size, s.remaining, 4*maxTCPBytes-scope.bytes), 1)
+		size, settle := h.reserveScopedTCPBytes(scope, int(min(int64(size), s.remaining, scope.bytesLeft())), 1)
 		if settle == nil {
 			drop()
 			return nil, errTCPLimit
@@ -25044,8 +25209,8 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		buf := make([]byte, size)
 		n, err := s.conn.Read(buf)
 		settle(n)
-		s.remaining -= n
-		scope.bytes += n
+		s.remaining -= int64(n)
+		scope.recordBytes(n)
 		if err != nil && !errors.Is(err, io.EOF) {
 			drop()
 			return nil, errTCPConnection
@@ -25060,19 +25225,19 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 		if err != nil || len(buf) > maxTCPChunk {
 			return nil, errTCPArgument
 		}
-		if len(buf) > s.remaining || len(buf) > 4*maxTCPBytes-scope.bytes {
+		if int64(len(buf)) > s.remaining || int64(len(buf)) > scope.bytesLeft() {
 			drop()
 			return nil, errTCPLimit
 		}
-		_, settle := h.reserveTCPBytes(scope.ctx, len(buf), len(buf))
+		_, settle := h.reserveScopedTCPBytes(scope, len(buf), len(buf))
 		if settle == nil {
 			drop()
 			return nil, errTCPLimit
 		}
 		n, err := s.conn.Write(buf)
 		settle(n)
-		s.remaining -= n
-		scope.bytes += n
+		s.remaining -= int64(n)
+		scope.recordBytes(n)
 		if err != nil || n != len(buf) {
 			drop()
 			return nil, errTCPConnection
@@ -25088,7 +25253,7 @@ func (h *host) callTCP(ctx context.Context, scope *tcpScope, name string, args [
 
 ``````
 func earliestTCPDeadline(a, b, c time.Time) time.Time {
-	if b.Before(a) {
+	if !b.IsZero() && b.Before(a) {
 		a = b
 	}
 	if !c.IsZero() && c.Before(a) {
@@ -25421,7 +25586,17 @@ func (r *hostedRuntime) Budgets() HotBudgets {
 
 ``````
 func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error) {
-	if r.lifetime != nil {
+	if req.Path == byteSourceReadPath {
+		session, _ := ctx.Value(byteSourceContextKey{}).(*byteSourceSession)
+		if session == nil || session.plugin != req.PluginID || r.lifetime == nil {
+			return Response{}, ErrPermissionDenied
+		}
+		scope, err := r.byteSourceScope(session)
+		if err != nil {
+			return Response{}, err
+		}
+		ctx = context.WithValue(ctx, tcpScopeKey{}, scope)
+	} else if r.lifetime != nil {
 		r.tcpMu.Lock()
 		if r.lifetime.Err() != nil {
 			r.tcpMu.Unlock()
@@ -25520,6 +25695,30 @@ func (m *Manager) closeHostedTCPScopes(id string) {
 	m.mu.Unlock()
 	if r != nil && r.lifetime != nil {
 		r.closeTCPScopes()
+	}
+}
+``````
+
+## Source: internal/plugins/hosted.go#*Manager.closeHostedPlaybackTCPScopes
+
+``````
+func (m *Manager) closeHostedPlaybackTCPScopes() {
+	m.mu.Lock()
+	var runtimes []*hostedRuntime
+	for _, rt := range m.runtimes {
+		if r, ok := rt.(*hostedRuntime); ok && r != nil && r.lifetime != nil {
+			runtimes = append(runtimes, r)
+		}
+	}
+	m.mu.Unlock()
+	for _, r := range runtimes {
+		r.tcpMu.Lock()
+		for scope := range r.scopes {
+			if scope.playback != nil {
+				scope.closeAll()
+			}
+		}
+		r.tcpMu.Unlock()
 	}
 }
 ``````
@@ -25777,6 +25976,27 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, wasm.Forbidden("only pairing calls are available on pairing paths")
 		}
 		return result(pairing(ctx, name, args[0]))
+	}
+	if strings.HasPrefix(name, "crypto.") {
+		return result(callCrypto(ctx, name, args))
+	}
+	if name == "byteSource.state" {
+		scope, _ := ctx.Value(tcpScopeKey{}).(*tcpScope)
+		if scope == nil || scope.playback == nil || len(args) > 1 || len(raw) > 32<<10 {
+			return nil, wasm.Forbidden("byte source state is only available during a stream read")
+		}
+		scope.mu.Lock()
+		defer scope.mu.Unlock()
+		if scope.ctx.Err() != nil {
+			return nil, wasm.Forbidden("the byte source is closed")
+		}
+		if len(args) == 1 {
+			scope.state = append(scope.state[:0], args[0]...)
+		}
+		if len(scope.state) == 0 {
+			return result(nil, nil)
+		}
+		return result(scope.state, nil)
 	}
 	if strings.HasPrefix(name, "tcp.") {
 		h, ok := b.h.(*host)
@@ -26094,6 +26314,14 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		return result(out, nil)
 	case "cache.delete":
 		return result(nil, b.h.CacheDelete(ctx, str(0)))
+	case "media.identifyListing":
+		h, ok := b.h.(*host)
+		var files []ListedMediaFile
+		var selected []string
+		if !ok || len(args) != 3 || json.Unmarshal(args[1], &files) != nil || json.Unmarshal(args[2], &selected) != nil {
+			return nil, wasm.Forbidden("file listing identification requires a hosted background job")
+		}
+		return result(h.identifyListing(ctx, str(0), files, selected))
 	case "folders.roots":
 		v, err := b.h.FoldersRoots(ctx)
 		return result(v, err)
@@ -28521,7 +28749,7 @@ func checkMediaKinds(rep *Report, man plugins.Manifest) {
 		if k.Browse.LiveSearch && !k.Browse.Search {
 			rep.addWarn("kinds", base+".browse.liveSearch", "live search results are stored like synced items, but local search is off, so earlier live results will not be found again locally")
 		}
-		if k.Sync.Mode == plugins.KindSyncPull && k.Sync.Refresh == "" {
+		if k.Sync.Mode == plugins.KindSyncPull && strings.TrimSpace(k.Sync.Refresh) == "" && k.Sync.OnOpen == nil {
 			rep.addWarn("kinds", base+".sync.refresh", "pull kind declares no refresh, so it syncs once at install and then only on demand")
 		}
 	}
@@ -31369,6 +31597,9 @@ func isHTTPSURL(s string) bool {
 ``````
 func validatePermissions(p Permissions, add func(string, string)) {
 	if p.TCP != nil {
+		if p.TCP.Playback && !slices.Contains(p.TCP.Destinations, OperatorNetworkEntry) {
+			add("ether.permissions.tcp.playback", "requires addresses approved by the owner")
+		}
 		if len(p.TCP.Destinations) < 1 || len(p.TCP.Destinations) > 32 {
 			add("ether.permissions.tcp.destinations", "list between 1 and 32 addresses")
 		}
@@ -33150,6 +33381,13 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 			add(base+".sync.refresh", "only pull kinds refresh on a schedule")
 		} else if d, err := time.ParseDuration(k.Sync.Refresh); err != nil || d < 15*time.Minute {
 			add(base+".sync.refresh", "must be a duration of at least 15m")
+		}
+	}
+	if open := k.Sync.OnOpen; open != nil {
+		if k.Sync.Mode != KindSyncPull || !k.HasLibrary() {
+			add(base+".sync.onOpen", "only pull kinds with a library can refresh on open")
+		} else if open.Job != "" && !validViewJobName(open.Job) {
+			add(base+".sync.onOpen.job", "must be a job name of up to 64 lowercase letters, digits or hyphens starting with a letter")
 		}
 	}
 	if k.Sync.Undo != "" {
@@ -40167,6 +40405,9 @@ func ensureUICap(etherObj map[string]any) {
 // Administrative actions, setup, catalogue sync and background jobs use
 // owner-granted limits.
 func ViewerRequestPath(path string) bool {
+	if path == "/ether/v1/bytes/read" {
+		return true
+	}
 	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/nzb/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
@@ -40279,7 +40520,7 @@ func BackgroundPoolPath(path string) bool {
 // frontend-adapter requests or background jobs cannot starve playback.
 func ResolvePoolPath(path string) bool {
 	p, _, _ := strings.Cut(path, "?")
-	if strings.HasPrefix(p, "/ether/open") || strings.HasPrefix(p, "/stream/") || IsSourceSearchPath(p) {
+	if p == "/ether/v1/bytes/read" || strings.HasPrefix(p, "/ether/open") || strings.HasPrefix(p, "/stream/") || IsSourceSearchPath(p) {
 		return true
 	}
 	return strings.HasPrefix(p, "/ether/v1/kinds/") &&
@@ -40359,6 +40600,8 @@ func DeadlineFor(path string) time.Duration {
 		return 15 * time.Second
 	case strings.HasPrefix(p, "/ether/options"), strings.HasPrefix(p, "/ether/view"):
 		return 2 * time.Second
+	case p == "/ether/v1/bytes/read":
+		return 5 * time.Second
 	case p == "/ether/debrid/hints":
 		// Asked while a viewer waits on Play. Ether's own 500 ms deadline
 		// starts before the call, so it ends first; a timeout here has no
@@ -40779,6 +41022,8 @@ globalThis.ether = (() => {
              playlistCreate: (kind, title, ids) => call("kinds.playlistCreate", [kind, title, ids == null ? [] : ids]),
              playlistUpdate: (kind, id, update) => call("kinds.playlistUpdate", [kind, id, update == null ? {} : update]),
              playlistDelete: (kind, id) => call("kinds.playlistDelete", [kind, id]) },
+    crypto: { run: (operation, ...args) => call("crypto." + operation, args) },
+    byteSource: { state: (...args) => call("byteSource.state", args) },
     sources: { resolve: (q) => call("sources.resolve", [q == null ? {} : q]) },
     cache: { put: (lib, name, data, opts) => call("cache.put", [lib, name ?? "", data ?? null, opts ?? null]),
              open: (blobRef) => call("cache.open", [blobRef]), read: (blobRef, range) => call("cache.read", [blobRef, range]),
@@ -40807,7 +41052,7 @@ globalThis.ether = (() => {
                stat: (root, path) => call("folders.stat", [root, path]) },
     events: { publish: (key, payload, correlation) => call("events.publish", correlation == null ? [key, payload == null ? {} : payload] : [key, payload == null ? {} : payload, correlation]) },
     ai: { complete: (req) => call("ai.complete", [req == null ? {} : req]) },
-    media: { probe: (source) => call("media.probe", [source == null ? {} : source]) },
+    media: { identifyListing: (arrFolder, files, selected) => call("media.identifyListing", [arrFolder, files, selected]), probe: (source) => call("media.probe", [source == null ? {} : source]) },
     notify: { owner: (text) => call("notify.owner", [text]) },
     calendar: { active: (when) => call("calendar.active", [when == null ? {} : when]) },
   };
@@ -42211,7 +42456,10 @@ type HostFunc func(ctx context.Context, name string, args json.RawMessage) (json
 // additionally charges ArchiveExtractUnitsPerMiB per started MiB streamed.
 var DefaultCosts = map[string]int64{
 	"log": 1, "runtime.limits": 1, "kv.get": 5, "kv.put": 10, "kv.delete": 5, "kv.list": 10, "kv.usage": 5, "badges.set": 20, "badges.clear": 10, "badges.usage": 5,
-	"tcp.dial": 100, "tcp.startTLS": 100, "tcp.read": 5, "tcp.write": 5, "tcp.deadlines": 5, "tcp.close": 5,
+	"crypto.random": 10, "crypto.sha256": 10, "crypto.hmac256": 10, "crypto.verifyHmac256": 10,
+	"crypto.aesCTR": 10, "crypto.x25519Public": 20, "crypto.x25519Shared": 20, "crypto.ed25519Verify": 20,
+	"crypto.rsa256Verify": 100, "crypto.rsa256Sign": 500, "crypto.ed25519Public": 20, "crypto.ed25519Sign": 20, "crypto.bcryptPBKDF": 2000,
+	"byteSource.state": 5, "tcp.dial": 100, "tcp.startTLS": 100, "tcp.read": 5, "tcp.write": 5, "tcp.deadlines": 5, "tcp.close": 5,
 	"secret.get": 5, "secret.set": 10, "secret.delete": 5, "http.fetch": 100, "http.fetchMany": 100, "http.fetchToCache": 100, "http.hash": 100, "cache.read": 20, "cache.stat": 20, "cache.usage": 5, "cache.rasterize": 50, "archive.list": 50, "archive.open": 50, "archive.read": 50, "archive.extract": 50, "addon.get": 100, "catalog.search": 50, "catalog.get": 20,
 	"viewers.history": 50, "viewers.setWatchState": 50, "collections.upsert": 50,
 	"kinds.upsert": 50, "kinds.delete": 50, "kinds.items": 20, "kinds.visible": 15, "kinds.browse": 20,
@@ -42220,7 +42468,7 @@ var DefaultCosts = map[string]int64{
 	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5, "frontend.reportPlayback": 5,
 	"frontend.quickConnect.initiate": 20, "frontend.quickConnect.poll": 20, "frontend.exchangeCode": 20,
 	"folders.matchNFO": 20, "folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5, "calendar.active": 1,
-	"ai.complete": 200, "media.probe": 100, "screens.invalidate": 10, "screens.putRecords": 20,
+	"ai.complete": 200, "media.probe": 100, "media.identifyListing": 100, "screens.invalidate": 10, "screens.putRecords": 20,
 }
 ``````
 
@@ -44265,6 +44513,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.integrations` | `array` | false | {"maxItems":32} |
 | `ether.contributes.integrations[].defaultEnabled` | `boolean` | false | {} |
 | `ether.contributes.integrations[].description` | `string` | true | {"maxLength":160} |
+| `ether.contributes.integrations[].jobRefreshHours` | `integer` | false | {"maximum":168,"minimum":1} |
 | `ether.contributes.integrations[].key` | `string` | true | {"pattern":"^[a-z][a-z0-9-]{0,31}$"} |
 | `ether.contributes.integrations[].label` | `string` | true | {"maxLength":40} |
 | `ether.contributes.integrations[].local` | `boolean` | false | {} |
@@ -44450,6 +44699,8 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].searchCategories` | `array` | false | {"maxItems":16} |
 | `ether.contributes.mediaKinds[].sync` | `object` | false | {} |
 | `ether.contributes.mediaKinds[].sync.mode` | `string` | false | {} |
+| `ether.contributes.mediaKinds[].sync.onOpen` | `object` | false | {"additionalProperties":false} |
+| `ether.contributes.mediaKinds[].sync.onOpen.job` | `string` | false | {"pattern":"^[a-z][a-z0-9-]{0,63}$"} |
 | `ether.contributes.mediaKinds[].sync.refresh` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].sync.undo` | `any` | false | {"enum":["snapshots","ids"]} |
 | `ether.contributes.metadata` | `object` | false | {} |
@@ -44557,6 +44808,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.permissions.tcp.caSetting` | `string` | false | {} |
 | `ether.permissions.tcp.destinations` | `array` | true | {"description":"Exact host:port destinations, or operator for addresses entered by the owner.","maxItems":32,"minItems":1} |
 | `ether.permissions.tcp.insecureSetting` | `string` | false | {} |
+| `ether.permissions.tcp.playback` | `boolean` | false | {} |
 | `ether.permissions.viewers` | `object` | false | {} |
 | `ether.permissions.viewers.identity` | `any` | false | {"enum":["none","granted_viewers","all"]} |
 | `ether.permissions.viewers.watch_history` | `any` | false | {"enum":["none","own_items","granted_viewers","all"]} |
@@ -45218,6 +45470,11 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                     },
                     "maxItems": 24,
                     "type": "array"
+                  },
+                  "jobRefreshHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168
                   },
                   "testRoute": {
                     "type": "string"
@@ -46400,6 +46657,16 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                       "refresh": {
                         "type": "string"
                       },
+                      "onOpen": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "job": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                          }
+                        }
+                      },
                       "undo": {
                         "enum": [
                           "snapshots",
@@ -47037,7 +47304,8 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                   "description": "Exact host:port destinations, or operator for addresses entered by the owner."
                 },
                 "caSetting": { "type": "string" },
-                "insecureSetting": { "type": "string" }
+                "insecureSetting": { "type": "string" },
+                "playback": { "type": "boolean" }
               }
             },
             "network": {
@@ -58207,6 +58475,2593 @@ export const handle = createPlugin().handle;
 
 ``````
 
+## Source: sdk/examples/remote-folders/manifest.json
+
+``````
+{
+  "id": "ether.remote-folders",
+  "name": "Remote folders",
+  "version": "0.1.0",
+  "description": "Add movies and TV shows from folders on another server.",
+  "types": [],
+  "resources": [],
+  "catalogs": [],
+  "idPrefixes": [],
+  "ether": {
+    "protocol": 1,
+    "kind": "content",
+    "capabilities": ["catalog_provider", "kind_resolver"],
+    "summary": "$t:summary",
+    "author": {
+      "name": "Ether"
+    },
+    "runtime": {
+      "kind": "hosted",
+      "entry": "src/index.ts"
+    },
+    "permissions": {
+      "network": ["operator"],
+      "catalog": "read",
+      "secrets": [
+        "webdavUser",
+        "webdavPassword",
+        "sftpUser",
+        "sftpPassword",
+        "sftpPrivateKey",
+        "sftpPassphrase"
+      ],
+      "tcp": {
+        "destinations": ["operator"],
+        "playback": true
+      }
+    },
+    "settings": {
+      "$ref": "settings.schema.json"
+    },
+    "strings": {
+      "cs": "i18n/cs.json",
+      "da": "i18n/da.json",
+      "de": "i18n/de.json",
+      "en": "i18n/en.json",
+      "es": "i18n/es.json",
+      "fi": "i18n/fi.json",
+      "fr": "i18n/fr.json",
+      "it": "i18n/it.json",
+      "ja": "i18n/ja.json",
+      "ko": "i18n/ko.json",
+      "nb": "i18n/nb.json",
+      "nl": "i18n/nl.json",
+      "pl": "i18n/pl.json",
+      "pt-BR": "i18n/pt-BR.json",
+      "ru": "i18n/ru.json",
+      "sv": "i18n/sv.json",
+      "tr": "i18n/tr.json",
+      "uk": "i18n/uk.json",
+      "zh-CN": "i18n/zh-CN.json",
+      "zh-TW": "i18n/zh-TW.json"
+    },
+    "contributes": {
+      "mediaKinds": [
+        {
+          "key": "remote-movies",
+          "label": "$t:movies",
+          "media": "video",
+          "library": {
+            "name": "$t:movies",
+            "catalogueField": "catalogue"
+          },
+          "levels": [
+            {
+              "key": "movie",
+              "label": "$t:movie",
+              "role": "movie",
+              "playable": true
+            }
+          ],
+          "fields": [
+            {
+              "key": "catalogue",
+              "type": "string",
+              "label": "$t:catalogue",
+              "indexed": true,
+              "fact": false
+            },
+            {
+              "key": "tmdb",
+              "type": "string",
+              "label": "$t:tmdb",
+              "indexed": false,
+              "fact": false
+            },
+            {
+              "key": "imdb",
+              "type": "string",
+              "label": "$t:imdb",
+              "indexed": false,
+              "fact": false
+            },
+            {
+              "key": "tvdb",
+              "type": "string",
+              "label": "$t:tvdb",
+              "indexed": false,
+              "fact": false
+            }
+          ],
+          "present": {
+            "vela": {
+              "type": "movies"
+            },
+            "plex": {
+              "base": "movie"
+            },
+            "mediaBrowser": {
+              "collectionType": "movies"
+            }
+          },
+          "sync": {
+            "mode": "push",
+            "undo": "ids"
+          },
+          "browse": {
+            "sorts": ["title", "index"],
+            "search": true
+          }
+        },
+        {
+          "key": "remote-shows",
+          "label": "$t:shows",
+          "media": "video",
+          "library": {
+            "name": "$t:shows",
+            "catalogueField": "catalogue"
+          },
+          "levels": [
+            {
+              "key": "show",
+              "label": "$t:show",
+              "role": "show"
+            },
+            {
+              "key": "season",
+              "label": "$t:season",
+              "role": "season"
+            },
+            {
+              "key": "episode",
+              "label": "$t:episode",
+              "role": "episode",
+              "playable": true
+            }
+          ],
+          "fields": [
+            {
+              "key": "catalogue",
+              "type": "string",
+              "label": "$t:catalogue",
+              "indexed": true,
+              "fact": false
+            },
+            {
+              "key": "tmdb",
+              "type": "string",
+              "label": "$t:tmdb",
+              "indexed": false,
+              "fact": false
+            },
+            {
+              "key": "imdb",
+              "type": "string",
+              "label": "$t:imdb",
+              "indexed": false,
+              "fact": false
+            },
+            {
+              "key": "tvdb",
+              "type": "string",
+              "label": "$t:tvdb",
+              "indexed": false,
+              "fact": false
+            }
+          ],
+          "present": {
+            "vela": {
+              "type": "shows"
+            },
+            "plex": {
+              "base": "show"
+            },
+            "mediaBrowser": {
+              "collectionType": "tvshows"
+            }
+          },
+          "sync": {
+            "mode": "push",
+            "undo": "ids"
+          },
+          "browse": {
+            "sorts": ["title", "index"],
+            "search": true
+          }
+        }
+      ],
+      "integrations": [
+        {
+          "key": "webdav",
+          "role": "catalog",
+          "label": "$t:webdav",
+          "description": "$t:webdavDescription",
+          "mediaKinds": ["remote-movies", "remote-shows"],
+          "requiredFields": ["webdavAddress", "webdavUser", "webdavPassword"],
+          "settings": [
+            "webdavFolderPicks",
+            "webdavFolders",
+            "webdavConnections",
+            "webdavArrFolder"
+          ],
+          "testRoute": "/ether/v1/setup/check-webdav",
+          "job": "/ether/job/refresh-folders",
+          "jobRefreshHours": 6
+        },
+        {
+          "key": "sftp",
+          "role": "catalog",
+          "label": "$t:sftp",
+          "description": "$t:sftpDescription",
+          "mediaKinds": ["remote-movies", "remote-shows"],
+          "requiredFields": ["sftpAddress", "sftpFingerprint", "sftpUser"],
+          "settings": [
+            "sftpSignIn",
+            "sftpPassword",
+            "sftpPrivateKey",
+            "sftpPassphrase",
+            "sftpFolderPicks",
+            "sftpFolders",
+            "sftpConnections",
+            "sftpArrFolder"
+          ],
+          "testRoute": "/ether/v1/setup/check-sftp",
+          "job": "/ether/job/refresh-sftp-folders",
+          "jobRefreshHours": 6
+        }
+      ],
+      "setup": {
+        "steps": [
+          {
+            "key": "webdav",
+            "label": "$t:setup",
+            "hint": "$t:setupHint",
+            "fields": ["webdavAddress", "webdavUser", "webdavPassword"],
+            "test": "/ether/v1/setup/check-webdav",
+            "required": false,
+            "optional": true
+          },
+          {
+            "key": "folders",
+            "label": "$t:pickFolders",
+            "hint": "$t:pickHint",
+            "fields": [
+              "webdavFolderPicks",
+              "webdavFolders",
+              "webdavConnections",
+              "webdavArrFolder"
+            ],
+            "test": "/ether/v1/setup/check-folders",
+            "required": false,
+            "optional": true
+          },
+          {
+            "key": "sftp-server",
+            "label": "$t:sftpSetup",
+            "hint": "$t:sftpAddressHint",
+            "fields": ["sftpAddress"],
+            "test": "/ether/v1/setup/check-sftp-server",
+            "optional": true
+          },
+          {
+            "key": "sftp-signin",
+            "label": "$t:sftpSignIn",
+            "hint": "$t:sftpPinHint",
+            "fields": [
+              "sftpFingerprint",
+              "sftpUser",
+              "sftpSignIn",
+              "sftpPassword",
+              "sftpPrivateKey",
+              "sftpPassphrase"
+            ],
+            "test": "/ether/v1/setup/check-sftp",
+            "optional": true
+          },
+          {
+            "key": "sftp-folders",
+            "label": "$t:pickFolders",
+            "hint": "$t:pickHint",
+            "fields": [
+              "sftpFolderPicks",
+              "sftpFolders",
+              "sftpConnections",
+              "sftpArrFolder"
+            ],
+            "test": "/ether/v1/setup/check-sftp-folders",
+            "optional": true
+          }
+        ]
+      }
+    }
+  }
+}
+
+``````
+
+## Source: sdk/examples/remote-folders/src/index.ts
+
+``````
+import text_cs from "../i18n/cs.json";
+import text_da from "../i18n/da.json";
+import text_de from "../i18n/de.json";
+import text_en from "../i18n/en.json";
+import text_es from "../i18n/es.json";
+import text_fi from "../i18n/fi.json";
+import text_fr from "../i18n/fr.json";
+import text_it from "../i18n/it.json";
+import text_ja from "../i18n/ja.json";
+import text_ko from "../i18n/ko.json";
+import text_nb from "../i18n/nb.json";
+import text_nl from "../i18n/nl.json";
+import text_pl from "../i18n/pl.json";
+import text_pt_BR from "../i18n/pt-BR.json";
+import text_ru from "../i18n/ru.json";
+import text_sv from "../i18n/sv.json";
+import text_tr from "../i18n/tr.json";
+import text_uk from "../i18n/uk.json";
+import text_zh_CN from "../i18n/zh-CN.json";
+import text_zh_TW from "../i18n/zh-TW.json";
+import {
+  auth,
+  ListingError,
+  listDirectory,
+  mediaURL,
+  segments,
+  shareAddress,
+} from "./webdav";
+import type { ListedEntry, ListingHost } from "./webdav";
+
+import { listSFTP, readSFTP, sftpAddress, sftpFingerprint } from "./sftp";
+import type { SFTPHost } from "./sftp";
+import { SSHError } from "./ssh-wire";
+
+type Protocol = "webdav" | "sftp";
+type Kind = "remote-movies" | "remote-shows";
+interface SourceFile {
+  path: string;
+  size: number;
+  modified: number;
+}
+interface Match {
+  RelPath: string;
+  Kind: string;
+  Title: string;
+  Year: number;
+  Season: number;
+  Episodes: number[] | null;
+  Coordinates: { Season: number; Episode: number }[] | null;
+  Parts: string[] | null;
+  NeedsLook: boolean;
+  Candidates:
+    | { IDs: { TMDB: number; IMDB: string; TVDB: number }; Title: string }[]
+    | null;
+}
+interface Item {
+  id: string;
+  title: string;
+  level: string;
+  parentId?: string;
+  index?: number;
+  year?: number;
+  fields?: Record<string, string>;
+  hints?: {
+    address: string;
+    protocol?: Protocol;
+    files: SourceFile[];
+    parts?: { name?: string; size: number; mime: string }[];
+  };
+}
+interface Request {
+  path: string;
+  method: string;
+  locale?: string;
+  query?: Record<string, string>;
+  body?: {
+    item?: Item;
+    partIndex?: number;
+    ref?: string;
+    offset?: number;
+    length?: number;
+  };
+}
+interface Host extends ListingHost, SFTPHost {
+  settings: { get(): Record<string, unknown> };
+  media: {
+    identifyListing(
+      arrFolder: string,
+      entries: SourceFile[],
+      selected: string[],
+    ): Match[];
+  };
+  kv: {
+    get(key: string): string | null;
+    put(key: string, value: string): void;
+    delete(key: string): void;
+  };
+  kinds: {
+    upsert(kind: Kind, items: Item[]): { accepted: number };
+    delete(kind: Kind, ids: string[]): void;
+  };
+}
+declare const ether: Host;
+
+const messages: Record<string, typeof text_en> = {
+  cs: text_cs,
+  da: text_da,
+  de: text_de,
+  en: text_en,
+  es: text_es,
+  fi: text_fi,
+  fr: text_fr,
+  it: text_it,
+  ja: text_ja,
+  ko: text_ko,
+  nb: text_nb,
+  nl: text_nl,
+  pl: text_pl,
+  "pt-BR": text_pt_BR,
+  ru: text_ru,
+  sv: text_sv,
+  tr: text_tr,
+  uk: text_uk,
+  "zh-CN": text_zh_CN,
+  "zh-TW": text_zh_TW,
+};
+
+const KINDS: Kind[] = ["remote-movies", "remote-shows"];
+const WEB_DAV_JOB = "/ether/job/refresh-folders";
+const SFTP_JOB = "/ether/job/refresh-sftp-folders";
+const PAGE_SIZE = 60;
+const MAX_FOLDERS = 5000;
+
+interface Folder {
+  root: string;
+  path: string;
+}
+interface ItemKeys {
+  "remote-movies": string[];
+  "remote-shows": string[];
+}
+interface Snapshot {
+  listing: string;
+  keys: ItemKeys;
+}
+interface Work {
+  signature: string;
+  pending: Folder[];
+  seen: string[];
+  previous: string[];
+  page?: {
+    listing: string;
+    files: SourceFile[];
+    offset: number;
+    keys: ItemKeys;
+  };
+  started: boolean;
+}
+
+function read<T>(key: string): T | undefined {
+  const raw = ether.kv.get(key);
+  return raw === null ? undefined : (JSON.parse(raw) as T);
+}
+
+function write(key: string, value: unknown) {
+  ether.kv.put(key, JSON.stringify(value));
+}
+
+function stableID(...parts: (string | number)[]): string {
+  const text = JSON.stringify(parts);
+  let forward = 14695981039346656037n;
+  let reverse = forward;
+  for (let i = 0; i < text.length; i++) {
+    forward = BigInt.asUintN(
+      64,
+      (forward ^ BigInt(text.charCodeAt(i))) * 1099511628211n,
+    );
+    reverse = BigInt.asUintN(
+      64,
+      (reverse ^ BigInt(text.charCodeAt(text.length - i - 1))) * 1099511628211n,
+    );
+  }
+  return (
+    forward.toString(16).padStart(16, "0") +
+    reverse.toString(16).padStart(16, "0")
+  );
+}
+
+function settings(protocol: Protocol) {
+  const data = ether.settings.get();
+  const raw = String(data[protocol + "Address"] ?? "");
+  const connections = Number(data[protocol + "Connections"] ?? 2);
+  const picks = data[protocol + "FolderPicks"];
+  const paths = [
+    ...new Set(
+      [
+        ...(Array.isArray(picks) ? picks.map(String) : []),
+        ...String(data[protocol + "Folders"] ?? "").split(/\r?\n/),
+      ]
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .map((entry) => segments(entry).join("/")),
+    ),
+  ];
+  const roots = paths.filter(
+    (folder) =>
+      !paths.some(
+        (other) =>
+          other !== folder && (!other || folder.startsWith(other + "/")),
+      ),
+  );
+  if (roots.length > 32) throw new ListingError("folders");
+  return {
+    protocol,
+    enabled: data["integration." + protocol + ".enabled"] === true,
+    address: raw
+      ? protocol === "sftp"
+        ? sftpAddress(raw)
+        : shareAddress(raw)
+      : "",
+    fingerprint: String(data.sftpFingerprint ?? "").trim(),
+    signIn: String(data.sftpSignIn ?? "password"),
+    connections: Math.max(
+      2,
+      Math.min(4, Number.isInteger(connections) ? connections : 2),
+    ),
+    roots,
+    arrFolder: String(data[protocol + "ArrFolder"] ?? "").trim(),
+  };
+}
+
+type FolderSettings = ReturnType<typeof settings>;
+
+function list(
+  config: FolderSettings,
+  path: string,
+  timeout = 4000,
+): ListedEntry[] {
+  if (config.protocol === "sftp") {
+    return listSFTP(
+      ether,
+      config.address,
+      config.fingerprint,
+      config.signIn,
+      path,
+      timeout,
+    );
+  }
+  return listDirectory(ether, config.address, path, timeout);
+}
+
+function folderKey(address: string, folder: Folder): string {
+  return "directory:" + stableID(address, folder.root, folder.path);
+}
+
+function keys(): ItemKeys {
+  return { "remote-movies": [], "remote-shows": [] };
+}
+
+function parentFolder(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? "" : path.slice(0, slash);
+}
+
+function matchedItems(
+  config: FolderSettings,
+  folder: Folder,
+  files: SourceFile[],
+  matches: Match[],
+): Record<Kind, Item[]> {
+  const { address, protocol } = config;
+  const movie = new Map<string, Item>();
+  const television = new Map<string, Item>();
+  const byName = new Map(
+    files.map((file) => [file.path.normalize("NFC"), file]),
+  );
+  for (const match of matches) {
+    if (match.Kind !== "movie" && match.Kind !== "episode") continue;
+    const selected = (match.Parts?.length ? match.Parts : [match.RelPath]).map(
+      (part) => byName.get(part),
+    );
+    if (selected.some((file) => !file)) continue;
+    const sourceFiles = selected.map((file) => ({
+      ...file!,
+      path: folder.root ? `${folder.root}/${file!.path}` : file!.path,
+    }));
+    const identity = match.NeedsLook ? undefined : match.Candidates?.[0];
+    const title =
+      identity?.Title || match.Title || match.RelPath.split("/").pop()!;
+    const id = stableID(address, folder.root, sourceFiles[0].path);
+    const fields: Record<string, string> = { catalogue: protocol };
+    if (identity?.IDs.TMDB) fields.tmdb = String(identity.IDs.TMDB);
+    if (identity?.IDs.IMDB) fields.imdb = identity.IDs.IMDB;
+    if (identity?.IDs.TVDB) fields.tvdb = String(identity.IDs.TVDB);
+    const parts =
+      sourceFiles.length > 1
+        ? sourceFiles.map((file) => ({
+            name: file.path.split("/").pop(),
+            size: file.size,
+            mime: mime(file.path),
+          }))
+        : undefined;
+    const hints = { address, protocol, files: sourceFiles, parts };
+    if (match.Kind === "movie") {
+      movie.set(id, {
+        id,
+        title,
+        level: "movie",
+        year: match.Year || undefined,
+        fields,
+        hints,
+      });
+      continue;
+    }
+    const coordinates = match.Coordinates?.length
+      ? match.Coordinates.map(({ Season, Episode }) => ({
+          season: Season,
+          episode: Episode,
+        }))
+      : match.Season < 0
+        ? []
+        : (match.Episodes ?? []).map((episode) => ({
+            season: match.Season,
+            episode,
+          }));
+    if (!coordinates.length) continue;
+    const parent = parentFolder(match.RelPath);
+    const showFolder = /(?:^|\/)(?:season[ ._-]*\d+|specials)$/i.test(parent)
+      ? parentFolder(parent)
+      : parent;
+    const show = stableID(
+      address,
+      folder.root,
+      identity?.IDs.TMDB ||
+        identity?.IDs.TVDB ||
+        identity?.IDs.IMDB ||
+        showFolder + "/" + title,
+    );
+    television.set(show, {
+      id: show,
+      title,
+      level: "show",
+      year: match.Year || undefined,
+    });
+    for (const { season, episode } of coordinates) {
+      const seasonID = stableID(show, season);
+      television.set(seasonID, {
+        id: seasonID,
+        title: String(season),
+        index: season,
+        level: "season",
+        parentId: show,
+      });
+      const episodeID = stableID(id, season, episode);
+      television.set(episodeID, {
+        id: episodeID,
+        title: `S${season}E${episode}`,
+        level: "episode",
+        parentId: seasonID,
+        index: episode,
+        fields,
+        hints,
+      });
+    }
+  }
+  return {
+    "remote-movies": [...movie.values()],
+    "remote-shows": [...television.values()],
+  };
+}
+
+function signatureOf(entries: ListedEntry[]): string {
+  return stableID(JSON.stringify(entries));
+}
+
+function folderFiles(folder: Folder, entries: ListedEntry[]): SourceFile[] {
+  return entries
+    .filter((entry) => !entry.directory && entry.size > 0)
+    .map(({ path, size, modified }) => ({
+      path: folder.root ? path.slice(folder.root.length + 1) : path,
+      size,
+      modified,
+    }));
+}
+
+function publish(
+  config: FolderSettings,
+  folder: Folder,
+  page: NonNullable<Work["page"]>,
+  key: string,
+) {
+  // Keep all pages of one directory in the listing context for stack and
+  // episode naming. Only the selected page performs metadata searches.
+  const { arrFolder } = config;
+  const files = page.files.slice(page.offset, page.offset + PAGE_SIZE);
+  const mapped =
+    arrFolder && folder.root
+      ? `${arrFolder.replace(/[/\\]+$/, "")}/${folder.root}`
+      : arrFolder;
+  const matches = ether.media.identifyListing(
+    mapped,
+    page.files,
+    files.map((file) => file.path),
+  );
+  const results = matchedItems(config, folder, page.files, matches);
+  const old = read<Snapshot>(key) ?? { listing: "", keys: keys() };
+
+  for (const kind of KINDS) {
+    const items = results[kind];
+    const leafIDs = items.filter((item) => item.hints).map((item) => item.id);
+    page.keys[kind] = [...new Set([...page.keys[kind], ...leafIDs])];
+    old.keys[kind] = [...new Set([...old.keys[kind], ...leafIDs])];
+  }
+  // Journal every possible ID before publishing it. A later pass can remove
+  // items written before an interrupted update.
+  old.listing = "";
+  write(key, old);
+  for (const kind of KINDS) {
+    const items = results[kind];
+    for (let index = 0; index < items.length; index += PAGE_SIZE) {
+      const batch = items.slice(index, index + PAGE_SIZE);
+      if (ether.kinds.upsert(kind, batch).accepted !== batch.length)
+        throw new ListingError("unavailable");
+    }
+  }
+  page.offset += files.length;
+  if (page.offset < page.files.length) return false;
+  removeKeys(old.keys, page.keys);
+  write(key, { listing: page.listing, keys: page.keys } satisfies Snapshot);
+  return true;
+}
+
+function removeKeys(old: ItemKeys, keep = keys()) {
+  for (const kind of KINDS) {
+    const retained = new Set(keep[kind]);
+    const stale = old[kind].filter((id) => !retained.has(id));
+    for (let offset = 0; offset < stale.length; offset += PAGE_SIZE) {
+      ether.kinds.delete(kind, stale.slice(offset, offset + PAGE_SIZE));
+    }
+  }
+}
+
+function refresh(config: FolderSettings) {
+  const stateKey =
+    config.protocol === "webdav" ? "folder-refresh" : "sftp-folder-refresh";
+  if (!config.enabled || !config.address) return { done: true };
+  const signature = stableID(config.address, config.arrFolder, ...config.roots);
+  const stored = read<Work>(stateKey);
+  let work = stored;
+  if (!work || work.signature !== signature || !work.started) {
+    work = {
+      signature,
+      pending: config.roots.map((root) => ({ root, path: root })),
+      seen: [],
+      previous: [
+        ...new Set([...(stored?.previous ?? []), ...(stored?.seen ?? [])]),
+      ],
+      started: true,
+    };
+    write(stateKey, work);
+  }
+  if (!work.pending.length) {
+    const seen = new Set(work.seen);
+    const stale = work.previous.filter((key) => !seen.has(key));
+    for (const key of stale.slice(0, PAGE_SIZE)) {
+      const snapshot = read<Snapshot>(key);
+      if (snapshot) removeKeys(snapshot.keys);
+      ether.kv.delete(key);
+    }
+    work.previous = stale.slice(PAGE_SIZE);
+    work.started = work.previous.length !== 0;
+    write(stateKey, work);
+    if (work.started) return { continueInMs: 250 };
+    write("integration." + config.protocol + ".status", {
+      health: "ok",
+      lastSync: new Date().toISOString(),
+    });
+    return { done: true };
+  }
+  const folder = work.pending[0];
+  const key = folderKey(config.address, folder);
+  if (!work.page) {
+    const entries = list(config, folder.path);
+    const children = entries
+      .filter((entry) => entry.directory)
+      .map((entry) => ({ root: folder.root, path: entry.path }));
+    if (work.seen.length + work.pending.length + children.length > MAX_FOLDERS)
+      throw new ListingError("large");
+    work.pending.push(...children);
+    const listing = stableID(config.arrFolder, signatureOf(entries));
+    if (read<Snapshot>(key)?.listing === listing) {
+      work.pending.shift();
+      work.seen.push(key);
+      write(stateKey, work);
+      return { continueInMs: 250 };
+    }
+    work.page = {
+      listing,
+      files: folderFiles(folder, entries),
+      offset: 0,
+      keys: keys(),
+    };
+    // Include partially published folders in the next reconciliation after
+    // settings changes, even if this pass never reaches its final page.
+    if (!work.previous.includes(key)) work.previous.push(key);
+    write(stateKey, work);
+  }
+  if (publish(config, folder, work.page, key)) {
+    work.pending.shift();
+    work.seen.push(key);
+    delete work.page;
+  }
+  write(stateKey, work);
+  return { continueInMs: 250 };
+}
+
+function mime(path: string): string {
+  switch (path.split(".").pop()?.toLowerCase()) {
+    case "mp4":
+    case "m4v":
+      return "video/mp4";
+    case "webm":
+      return "video/webm";
+    case "mov":
+      return "video/quicktime";
+    case "ts":
+    case "m2ts":
+    case "mts":
+      return "video/mp2t";
+    case "mkv":
+      return "video/x-matroska";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+function resolve(req: Request) {
+  const hints = req.body?.item?.hints;
+  const file = hints?.files[req.body?.partIndex ?? 0];
+  const config = settings(hints?.protocol === "sftp" ? "sftp" : "webdav");
+  const root = file
+    ? config.roots.find((entry) => !entry || file.path.startsWith(entry + "/"))
+    : undefined;
+  if (
+    !config.enabled ||
+    !file ||
+    hints?.address !== config.address ||
+    root === undefined
+  )
+    return { sources: [] };
+  if (config.protocol === "sftp") {
+    if (!config.fingerprint) return { sources: [] };
+    return {
+      sources: [
+        {
+          id: stableID(config.address, file.path, file.size, file.modified),
+          pattern: "plugin",
+          byteSourceRef: JSON.stringify({
+            address: config.address,
+            path: file.path,
+            size: file.size,
+            modified: file.modified,
+            root,
+          }),
+          byteSourceName: file.path.split("/").pop(),
+          mime: mime(file.path),
+          size: file.size,
+          connections: config.connections,
+        },
+      ],
+    };
+  }
+  return {
+    sources: [
+      {
+        id: stableID(file.path, file.size, file.modified),
+        pattern: "range",
+        name: file.path.split("/").pop(),
+        mime: mime(file.path),
+        url: mediaURL(config.address, file.path),
+        size: file.size,
+        connections: config.connections,
+        httpBasicAuth: auth,
+      },
+    ],
+  };
+}
+
+function folderOptions(config: FolderSettings, query: string) {
+  if (!config.address || query.length > 4096) return [];
+  const slash = query.lastIndexOf("/");
+  const folder = segments(slash < 0 ? "" : query.slice(0, slash)).join("/");
+  const prefix = query.slice(slash + 1).toLowerCase();
+  const entries = list(config, folder, 1200);
+  const options = entries
+    .filter(
+      (entry) =>
+        entry.directory &&
+        (entry.path.split("/").pop() ?? "").toLowerCase().startsWith(prefix),
+    )
+    .slice(0, 40)
+    .map(({ path }) => ({ value: path, label: "/" + path }));
+  if (!folder && query === "/") options.unshift({ value: "/", label: "/" });
+  return options;
+}
+
+function readPluginBytes(req: Request) {
+  const config = settings("sftp");
+  const { ref, offset, length } = req.body ?? {};
+  if (
+    !config.enabled ||
+    !ref ||
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(length)
+  )
+    throw new SSHError("unavailable");
+  const file = JSON.parse(ref) as {
+    address: string;
+    path: string;
+    size: number;
+    modified?: number;
+    root: string;
+  };
+  if (
+    file.address !== config.address ||
+    !config.roots.includes(file.root) ||
+    (file.root && !file.path.startsWith(file.root + "/")) ||
+    segments(file.path).join("/") !== file.path ||
+    !Number.isSafeInteger(file.size) ||
+    offset! < 0 ||
+    length! < 1 ||
+    length! > 128 << 10 ||
+    offset! > file.size - length!
+  )
+    throw new SSHError("folders");
+  return {
+    base64: readSFTP(
+      ether,
+      config.address,
+      config.fingerprint,
+      config.signIn,
+      file.path,
+      file.root,
+      file.size,
+      file.modified ?? 0,
+      offset!,
+      length!,
+    ),
+  };
+}
+
+export function handle(req: Request) {
+  try {
+    if (req.method === "GET") {
+      if (req.path === "/ether/health") {
+        return { status: 200, body: { status: "ok" } };
+      }
+      if (
+        req.path === "/ether/options/webdavFolderPicks" ||
+        req.path === "/ether/options/sftpFolderPicks"
+      ) {
+        const config = settings(req.path.includes("sftp") ? "sftp" : "webdav");
+        return {
+          status: 200,
+          body: folderOptions(config, (req.query?.q ?? "/").trim()),
+        };
+      }
+      if (req.path === "/ether/options/sftpFingerprint") {
+        const config = settings("sftp");
+        if (!config.address) return { status: 200, body: [] };
+        const value = sftpFingerprint(config.address);
+        const fingerprints = [
+          ...new Set([config.fingerprint, value].filter(Boolean)),
+        ];
+        return {
+          status: 200,
+          body: fingerprints.map((fingerprint) => ({
+            value: fingerprint,
+            label: fingerprint,
+          })),
+        };
+      }
+      return { status: 404, body: {} };
+    }
+    if (req.method !== "POST") return { status: 404, body: {} };
+    if (req.path === "/ether/configure") return { status: 200, body: {} };
+    if (req.path === "/ether/v1/bytes/read")
+      return { status: 200, body: readPluginBytes(req) };
+    if (req.path === WEB_DAV_JOB || req.path === SFTP_JOB) {
+      return {
+        status: 200,
+        body: refresh(settings(req.path === SFTP_JOB ? "sftp" : "webdav")),
+      };
+    }
+    if (req.path === "/ether/v1/setup/check-sftp-server") {
+      const config = settings("sftp");
+      if (!config.address) throw new SSHError("address");
+      const fingerprint = sftpFingerprint(config.address);
+      if (config.fingerprint && fingerprint !== config.fingerprint)
+        throw new SSHError("sftpChanged");
+      return { status: 200, body: { ok: true, detail: fingerprint } };
+    }
+    if (
+      req.path === "/ether/v1/setup/check-folders" ||
+      req.path === "/ether/v1/setup/check-sftp-folders"
+    ) {
+      const config = settings(req.path.includes("sftp") ? "sftp" : "webdav");
+      if (!config.roots.length) throw new ListingError("folders");
+      if (config.protocol === "sftp") list(config, config.roots[0]);
+      return { status: 200, body: { ok: true } };
+    }
+    if (
+      req.path === "/ether/v1/setup/check-sftp" ||
+      req.path === "/ether/v1/setup/check-webdav" ||
+      req.path === "/ether/test"
+    ) {
+      const config = settings(req.path.endsWith("sftp") ? "sftp" : "webdav");
+      if (!config.address) throw new ListingError("address");
+      list(config, config.roots[0] ?? "");
+      return { status: 200, body: { ok: true } };
+    }
+    if (/^\/ether\/v1\/kinds\/remote-(movies|shows)\/resolve$/.test(req.path)) {
+      return { status: 200, body: resolve(req) };
+    }
+    return { status: 404, body: {} };
+  } catch (err) {
+    const reason =
+      err instanceof ListingError || err instanceof SSHError
+        ? err.reason
+        : "unavailable";
+    if (req.path.startsWith("/ether/options/"))
+      return { status: 200, body: [] };
+    const locale = req.locale ?? "";
+    const copy =
+      messages[locale] ?? messages[locale.split("-")[0]] ?? messages.en;
+    const detail =
+      err instanceof SSHError && err.fingerprint
+        ? copy[reason] + " " + err.fingerprint
+        : copy[reason];
+    if (req.path.startsWith("/ether/v1/setup/") || req.path === "/ether/test") {
+      return {
+        status: 200,
+        body: { ok: false, detail, message: detail },
+      };
+    }
+    const code =
+      reason === "signin"
+        ? "auth"
+        : reason === "unavailable"
+          ? "upstream_unavailable"
+          : "invalid_settings";
+    return {
+      status: reason === "unavailable" ? 503 : 422,
+      body: { error: { code, message: detail } },
+    };
+  }
+}
+
+``````
+
+## Source: sdk/examples/remote-folders/src/sftp.ts
+
+``````
+import { SSH } from "./ssh";
+import type { SignIn, SSHState } from "./ssh";
+import {
+  base64,
+  bytes,
+  concat,
+  Cursor,
+  SSHError,
+  str,
+  u32,
+  u64,
+  unbase64,
+} from "./ssh-wire";
+import type { Bytes } from "./ssh-wire";
+import { maxDirectoryEntries, segments } from "./webdav";
+import type { ListedEntry } from "./webdav";
+
+const maxMessage = 256 << 10;
+const readSize = 32 << 10;
+
+interface FileAttrs {
+  size: number;
+  permissions: number;
+  modified: number;
+}
+export interface SFTPState {
+  ssh: SSHState;
+  id: number;
+  handle: string;
+}
+export interface SFTPHost {
+  secret: { get(name: string): string };
+  byteSource: { state(): SFTPState | null; state(next: SFTPState): SFTPState };
+}
+
+function attrs(response: Cursor): FileAttrs {
+  const flags = response.int();
+  if ((flags & 0x7ffffff0) !== 0) throw new SSHError("unavailable");
+  const size = flags & 1 ? response.long() : 0;
+  if (flags & 2) {
+    response.int();
+    response.int();
+  }
+  const permissions = flags & 4 ? response.int() : 0;
+  let modified = 0;
+  if (flags & 8) {
+    response.int();
+    modified = response.int();
+  }
+  if (flags & 0x80000000) {
+    const count = response.int();
+    if (count > 64) throw new SSHError("unavailable");
+    for (let i = 0; i < count; i++) {
+      response.string();
+      response.string();
+    }
+  }
+  return { size, permissions, modified };
+}
+
+class SFTP {
+  private pending: Bytes = bytes();
+  constructor(
+    readonly ssh: SSH,
+    private id = 0,
+  ) {}
+
+  private send(payload: Bytes) {
+    this.ssh.writeData(concat(u32(payload.length), payload));
+  }
+
+  private receive(): Cursor {
+    // Aggregate SSH channel data without assuming it follows SFTP packet
+    // boundaries. Keep unconsumed bytes for the next reply.
+    while (this.pending.length < 4)
+      this.pending = concat(this.pending, this.ssh.readData());
+    const length = new Cursor(this.pending).int();
+    if (length < 1 || length > maxMessage) throw new SSHError("unavailable");
+    while (this.pending.length < length + 4)
+      this.pending = concat(this.pending, this.ssh.readData());
+    const packet = this.pending.subarray(4, length + 4);
+    this.pending = this.pending.subarray(length + 4);
+    return new Cursor(packet);
+  }
+
+  init() {
+    this.send(concat(bytes(1), u32(3)));
+    const response = this.receive();
+    if (response.byte() !== 2 || response.int() !== 3)
+      throw new SSHError("unavailable");
+    while (response.left) {
+      response.string();
+      response.string();
+    }
+  }
+
+  private makeRequest(type: number, payload: Bytes) {
+    this.id = (this.id + 1) >>> 0;
+    return { id: this.id, packet: concat(bytes(type), u32(this.id), payload) };
+  }
+
+  private request(
+    type: number,
+    payload: Bytes,
+    expected: number,
+    allowEOF = false,
+  ): Cursor | null {
+    const request = this.makeRequest(type, payload);
+    this.send(request.packet);
+    const result = this.receive(),
+      kind = result.byte();
+    if (result.int() !== request.id) throw new SSHError("unavailable");
+    if (kind === 101) {
+      const status = result.int();
+      if (allowEOF && status === 1) return null;
+      if (kind === expected && status === 0) return result;
+      throw new SSHError(status === 2 ? "folders" : "unavailable");
+    }
+    if (kind !== expected) throw new SSHError("unavailable");
+    return result;
+  }
+
+  canonicalPath(path: string): string {
+    const response = this.request(16, str(path), 104)!;
+    if (response.int() !== 1) throw new SSHError("folders");
+    const canonical = response.label();
+    response.string();
+    attrs(response);
+    response.finish();
+    if (canonical[0] !== "/") throw new SSHError("folders");
+    return "/" + segments(canonical).join("/");
+  }
+
+  list(path: string): ListedEntry[] {
+    const answer = this.request(11, str("/" + path), 102)!;
+    const handle = answer.string();
+    answer.finish();
+    if (!handle.length || handle.length > 256)
+      throw new SSHError("unavailable");
+    const entries = new Map<string, ListedEntry>();
+    let listed = 0;
+    for (let page = 0; page < maxDirectoryEntries; page++) {
+      const next = this.request(12, str(handle), 104, true);
+      if (!next) {
+        this.request(4, str(handle), 101);
+        return [...entries.values()].sort((a, b) =>
+          a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+        );
+      }
+      const count = next.int();
+      listed += count;
+      if (!count || listed > maxDirectoryEntries) throw new SSHError("large");
+      for (let i = 0; i < count; i++) {
+        const name = next.label();
+        const display = next.label();
+        const meta = attrs(next);
+        // Some v3 servers omit mode bits but provide a Unix-style long name.
+        // A missing type must never turn a partial listing into a deletion.
+        const kind = /^[dl-][rwxstST-]{9}\s/.test(display) ? display[0] : "";
+        const type =
+          meta.permissions & 0o170000 ||
+          (kind === "d"
+            ? 0o040000
+            : kind === "-"
+              ? 0o100000
+              : kind === "l"
+                ? 0o120000
+                : 0);
+        if (!type && name !== "." && name !== "..")
+          throw new SSHError("unavailable");
+        if (
+          name.startsWith(".") ||
+          name.includes("/") ||
+          trySingleSegment(name) === false ||
+          ["@eaDir", "#recycle", "#snapshot", "lost+found"].includes(name) ||
+          (type !== 0o040000 && type !== 0o100000)
+        )
+          continue;
+        const relative = path ? path + "/" + name : name;
+        entries.set(relative, {
+          path: relative,
+          directory: type === 0o040000,
+          size: meta.size,
+          modified: meta.modified,
+          tag: "",
+        });
+      }
+      next.finish();
+    }
+    throw new SSHError("large");
+  }
+
+  open(path: string, root: string, size: number, modified: number): Bytes {
+    const canonicalRoot = this.canonicalPath("/" + root);
+    const canonicalFile = this.canonicalPath("/" + path);
+    if (!canonicalFile.startsWith(canonicalRoot.replace(/\/$/, "") + "/"))
+      throw new SSHError("folders");
+    const response = this.request(
+      3,
+      concat(str(canonicalFile), u32(1), u32(0)),
+      102,
+    )!;
+    const handle = response.string();
+    response.finish();
+    if (!handle.length || handle.length > 256)
+      throw new SSHError("unavailable");
+    const status = this.request(8, str(handle), 105)!;
+    const checked = attrs(status);
+    status.finish();
+    if (
+      checked.size !== size ||
+      (modified && checked.modified && checked.modified !== modified) ||
+      (checked.permissions && (checked.permissions & 0o170000) !== 0o100000)
+    )
+      throw new SSHError("unavailable");
+    return handle;
+  }
+
+  read(handle: Bytes, offset: number, length: number): Bytes {
+    const output = new Uint8Array(length);
+    let pending: { offset: number; length: number }[] = [];
+    for (let pos = 0; pos < length; pos += readSize) {
+      pending.push({ offset: pos, length: Math.min(readSize, length - pos) });
+    }
+    for (let attempt = 0; attempt < 8 && pending.length; attempt++) {
+      const batch = new Map<number, { offset: number; length: number }>();
+      const packets = pending.map((part) => {
+        const request = this.makeRequest(
+          5,
+          concat(str(handle), u64(offset + part.offset), u32(part.length)),
+        );
+        batch.set(request.id, part);
+        return concat(u32(request.packet.length), request.packet);
+      });
+      this.ssh.writeData(concat(...packets));
+      pending = [];
+      for (let i = 0; i < packets.length; i++) {
+        const response = this.receive();
+        if (response.byte() !== 103) throw new SSHError("unavailable");
+        const id = response.int();
+        const part = batch.get(id);
+        if (!part) throw new SSHError("unavailable");
+        batch.delete(id);
+        const data = response.string();
+        response.finish();
+        if (!data.length || data.length > part.length)
+          throw new SSHError("unavailable");
+        output.set(data, part.offset);
+        if (data.length < part.length) {
+          pending.push({
+            offset: part.offset + data.length,
+            length: part.length - data.length,
+          });
+        }
+      }
+    }
+    if (pending.length || this.pending.length)
+      throw new SSHError("unavailable");
+    return output;
+  }
+
+  state(handle: Bytes): SFTPState {
+    return { ssh: this.ssh.state, id: this.id, handle: base64(handle) };
+  }
+}
+
+function trySingleSegment(name: string): boolean {
+  try {
+    return segments(name).length === 1;
+  } catch {
+    return false;
+  }
+}
+
+export function sftpAddress(raw: string): string {
+  const host = /^(\[[a-f0-9:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/i.exec(
+    raw.trim(),
+  );
+  const port = Number(host?.[2] ?? 22);
+  if (!host || port < 1 || port > 65535) throw new SSHError("address");
+  return host[1].toLowerCase() + ":" + port;
+}
+
+function signIn(host: SFTPHost, method: string): SignIn {
+  try {
+    const user = host.secret.get("sftpUser");
+    if (!user || user.length > 512) throw new SSHError("signin");
+    if (method === "key") {
+      let passphrase = "";
+      try {
+        passphrase = host.secret.get("sftpPassphrase");
+      } catch {
+        /* optional */
+      }
+      return {
+        user,
+        privateKey: host.secret.get("sftpPrivateKey"),
+        passphrase,
+      };
+    }
+    return { user, password: host.secret.get("sftpPassword") };
+  } catch {
+    throw new SSHError("signin");
+  }
+}
+
+export function sftpFingerprint(address: string): string {
+  const ssh = SSH.connect(address);
+  try {
+    return ssh.state.fingerprint;
+  } finally {
+    ssh.close();
+  }
+}
+
+function connect(
+  host: SFTPHost,
+  address: string,
+  pin: string,
+  method: string,
+  timeout: number,
+) {
+  const ssh = SSH.connect(address, timeout);
+  try {
+    if (!pin) throw new SSHError("sftpPin", ssh.state.fingerprint);
+    if (pin !== ssh.state.fingerprint) throw new SSHError("sftpChanged");
+    ssh.authenticate(signIn(host, method));
+    const sftp = new SFTP(ssh);
+    sftp.init();
+    return sftp;
+  } catch (error) {
+    ssh.close();
+    throw error;
+  }
+}
+
+export function listSFTP(
+  host: SFTPHost,
+  address: string,
+  pin: string,
+  method: string,
+  path: string,
+  timeout = 4000,
+): ListedEntry[] {
+  const sftp = connect(host, address, pin, method, timeout);
+  try {
+    return sftp.list(path);
+  } finally {
+    sftp.ssh.close();
+  }
+}
+
+export function readSFTP(
+  host: SFTPHost,
+  address: string,
+  pin: string,
+  method: string,
+  path: string,
+  root: string,
+  size: number,
+  modified: number,
+  offset: number,
+  length: number,
+): string {
+  const saved = host.byteSource.state();
+  if (saved && (!pin || saved.ssh.fingerprint !== pin))
+    throw new SSHError("sftpChanged");
+  const sftp = saved
+    ? new SFTP(new SSH(saved.ssh), saved.id)
+    : connect(host, address, pin, method, 4000);
+  const handle = saved
+    ? unbase64(saved.handle)
+    : sftp.open(path, root, size, modified);
+  const data = sftp.read(handle, offset, length);
+  host.byteSource.state(sftp.state(handle));
+  return base64(data);
+}
+
+``````
+
+## Source: sdk/examples/remote-folders/src/ssh-key.ts
+
+``````
+import {
+  base64,
+  bytes,
+  concat,
+  cryptoBytes,
+  Cursor,
+  mpint,
+  SSHError,
+  str,
+  unbase64,
+} from "./ssh-wire";
+import type { Bytes } from "./ssh-wire";
+
+interface Identity {
+  algorithm: string;
+  publicKey: Bytes;
+  sign(data: Bytes): Bytes;
+}
+
+function ed25519(seed: Bytes): Identity {
+  if (seed.length !== 32) throw new SSHError("sftpKey");
+  const algorithm = "ssh-ed25519";
+  return {
+    algorithm,
+    publicKey: concat(str(algorithm), str(cryptoBytes("ed25519Public", seed))),
+    sign: (data) => cryptoBytes("ed25519Sign", seed, data),
+  };
+}
+
+function rsa(n: Bytes, e: Bytes, d: Bytes, p: Bytes, q: Bytes): Identity {
+  return {
+    algorithm: "rsa-sha2-256",
+    publicKey: concat(str("ssh-rsa"), mpint(e), mpint(n)),
+    sign: (data) => cryptoBytes("rsa256Sign", n, e, d, p, q, data),
+  };
+}
+
+function openSSH(data: Bytes, passphrase: string): Identity {
+  const header = new Cursor(data);
+  const magic = "openssh-key-v1\0";
+  if (String.fromCharCode(...header.take(magic.length)) !== magic)
+    throw new SSHError("sftpKey");
+  const cipher = header.label(),
+    kdf = header.label(),
+    kdfOptions = header.string();
+  if (header.int() !== 1) throw new SSHError("sftpKey");
+  const declared = header.string();
+  let privateBlock = header.string();
+  header.finish();
+  if (cipher === "aes256-ctr" || cipher === "aes128-ctr") {
+    if (kdf !== "bcrypt" || !passphrase || privateBlock.length % 16)
+      throw new SSHError("sftpKey");
+    const kdfData = new Cursor(kdfOptions);
+    const salt = kdfData.string(),
+      rounds = kdfData.int();
+    kdfData.finish();
+    const keyLength = cipher === "aes256-ctr" ? 32 : 16;
+    const passwordBytes = new TextEncoder().encode(passphrase);
+    const material = cryptoBytes(
+      "bcryptPBKDF",
+      passwordBytes,
+      salt,
+      rounds,
+      keyLength + 16,
+    );
+    passwordBytes.fill(0);
+    privateBlock = cryptoBytes(
+      "aesCTR",
+      material.subarray(0, keyLength),
+      material.subarray(keyLength),
+      privateBlock,
+    );
+    material.fill(0);
+  } else if (cipher !== "none" || kdf !== "none" || kdfOptions.length) {
+    throw new SSHError("sftpKey");
+  }
+  const key = new Cursor(privateBlock);
+  if (key.int() !== key.int()) throw new SSHError("sftpKey");
+  const algorithm = key.label();
+  let identity: Identity;
+  if (algorithm === "ssh-ed25519") {
+    const publicKey = key.string(),
+      privateKey = key.string();
+    if (
+      publicKey.length !== 32 ||
+      privateKey.length !== 64 ||
+      base64(publicKey) !== base64(privateKey.subarray(32))
+    )
+      throw new SSHError("sftpKey");
+    identity = ed25519(privateKey.slice(0, 32));
+  } else if (algorithm === "ssh-rsa") {
+    const n = key.string(),
+      e = key.string(),
+      d = key.string();
+    key.string(); // The coefficient is recalculated by the signing primitive.
+    identity = rsa(
+      n.slice(),
+      e.slice(),
+      d.slice(),
+      key.string().slice(),
+      key.string().slice(),
+    );
+  } else {
+    throw new SSHError("sftpKey");
+  }
+  key.string(); // comment
+  const padding = key.rest();
+  if (
+    padding.length > 16 ||
+    padding.some((value, index) => value !== index + 1) ||
+    base64(declared) !== base64(identity.publicKey)
+  )
+    throw new SSHError("sftpKey");
+  privateBlock.fill(0);
+  return identity;
+}
+
+function der(input: Cursor, tag: number): Cursor {
+  if (input.byte() !== tag) throw new SSHError("sftpKey");
+  let size = input.byte();
+  if (size >= 128) {
+    const count = size & 127;
+    if (!count || count > 3) throw new SSHError("sftpKey");
+    size = 0;
+    for (let i = 0; i < count; i++) size = size * 256 + input.byte();
+  }
+  return new Cursor(input.take(size));
+}
+
+function pkcs1(data: Bytes): Identity {
+  const root = new Cursor(data);
+  const record = der(root, 48);
+  root.finish();
+  const version = der(record, 2).rest();
+  if (version.length !== 1 || version[0] !== 0) throw new SSHError("sftpKey");
+  const parts: Bytes[] = [];
+  for (let i = 0; i < 8; i++) {
+    const value = der(record, 2).rest();
+    if (!value.length || value[0] & 128) throw new SSHError("sftpKey");
+    parts.push(value);
+  }
+  record.finish();
+  return rsa(parts[0], parts[1], parts[2], parts[3], parts[4]);
+}
+
+function pkcs8(data: Bytes): Identity {
+  const root = new Cursor(data);
+  const record = der(root, 48);
+  root.finish();
+  const version = der(record, 2).rest();
+  if (version.length !== 1 || version[0] !== 0) throw new SSHError("sftpKey");
+  const algorithm = der(record, 48);
+  const id = base64(der(algorithm, 6).rest());
+  const contents = der(record, 4);
+  if (id === base64(bytes(43, 101, 112))) {
+    algorithm.finish();
+    const seed = der(contents, 4).rest();
+    contents.finish();
+    return ed25519(seed);
+  }
+  if (id === base64(bytes(42, 134, 72, 134, 247, 13, 1, 1, 1)))
+    return pkcs1(contents.rest());
+  throw new SSHError("sftpKey");
+}
+
+export function loadIdentity(pem: string, passphrase: string): Identity {
+  try {
+    if (pem.length > 32768) throw new SSHError("sftpKey");
+    const found =
+      /^-----BEGIN (OPENSSH PRIVATE KEY|PRIVATE KEY|RSA PRIVATE KEY)-----\s*([A-Za-z0-9+/=\s]+)-----END \1-----$/.exec(
+        pem.trim(),
+      );
+    if (!found) throw new SSHError("sftpKey");
+    const raw = unbase64(found[2].replace(/\s/g, ""));
+    if (found[1] === "OPENSSH PRIVATE KEY") return openSSH(raw, passphrase);
+    if (found[1] === "RSA PRIVATE KEY") return pkcs1(raw);
+    return pkcs8(raw);
+  } catch {
+    throw new SSHError("sftpKey");
+  }
+}
+
+``````
+
+## Source: sdk/examples/remote-folders/src/ssh-wire.ts
+
+``````
+declare function __ether_b64_decode(value: string): ArrayBuffer;
+declare const ether: {
+  tcp: {
+    dial(address: string): number;
+    deadlines(socket: number, readMs: number, writeMs: number): void;
+    read(socket: number, length: number): string;
+    write(socket: number, base64: string): number;
+    close(socket: number): void;
+  };
+  crypto: { run<T>(name: string, ...args: (number | string)[]): T };
+};
+
+export type Bytes = Uint8Array;
+export const bytes = (...value: number[]) => Uint8Array.from(value);
+export const utf8 = (value: string) => new TextEncoder().encode(value);
+export const text = (value: Bytes) => new TextDecoder().decode(value);
+export const unbase64 = (value: string) =>
+  new Uint8Array(__ether_b64_decode(value));
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function base64(input: Bytes): string {
+  let result = "";
+  for (let i = 0; i < input.length; i += 3) {
+    const a = input[i],
+      b = input[i + 1] ?? 0,
+      c = input[i + 2] ?? 0;
+    result += alphabet[a >>> 2] + alphabet[((a & 3) << 4) | (b >>> 4)];
+    result +=
+      i + 1 < input.length ? alphabet[((b & 15) << 2) | (c >>> 6)] : "=";
+    result += i + 2 < input.length ? alphabet[c & 63] : "=";
+  }
+  return result;
+}
+
+export function concat(...parts: Bytes[]): Bytes {
+  const result = new Uint8Array(
+    parts.reduce((total, value) => total + value.length, 0),
+  );
+  let offset = 0;
+  for (const part of parts) {
+    result.set(part, offset);
+    offset += part.length;
+  }
+  return result;
+}
+
+export function u32(value: number): Bytes {
+  return bytes(value >>> 24, value >>> 16, value >>> 8, value);
+}
+
+export function u64(value: number): Bytes {
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new SSHError("unavailable");
+  return concat(u32(Math.floor(value / 0x100000000)), u32(value));
+}
+
+export function str(value: string | Bytes): Bytes {
+  const data = typeof value === "string" ? utf8(value) : value;
+  return concat(u32(data.length), data);
+}
+
+export function mpint(data: Bytes): Bytes {
+  let index = 0;
+  while (index < data.length && data[index] === 0) index++;
+  const value = data.subarray(index);
+  return str(value[0] & 0x80 ? concat(bytes(0), value) : value);
+}
+
+export class Cursor {
+  private pos = 0;
+  constructor(readonly data: Bytes) {}
+  get left() {
+    return this.data.length - this.pos;
+  }
+  take(size: number): Bytes {
+    if (!Number.isInteger(size) || size < 0 || size > this.left)
+      throw new SSHError("unavailable");
+    const start = this.pos;
+    this.pos += size;
+    return this.data.subarray(start, this.pos);
+  }
+  byte(): number {
+    return this.take(1)[0];
+  }
+  int(): number {
+    const value = this.take(4);
+    return new DataView(value.buffer, value.byteOffset, 4).getUint32(0);
+  }
+  long(): number {
+    const high = this.int(),
+      low = this.int();
+    const result = high * 0x100000000 + low;
+    if (!Number.isSafeInteger(result)) throw new SSHError("large");
+    return result;
+  }
+  string(): Bytes {
+    return this.take(this.int());
+  }
+  label(): string {
+    return text(this.string());
+  }
+  rest(): Bytes {
+    return this.take(this.left);
+  }
+  finish() {
+    if (this.left) throw new SSHError("unavailable");
+  }
+}
+
+export type SSHReason =
+  | "address"
+  | "folders"
+  | "signin"
+  | "unavailable"
+  | "large"
+  | "sftpPin"
+  | "sftpChanged"
+  | "sftpKey";
+export class SSHError extends Error {
+  constructor(
+    readonly reason: SSHReason,
+    readonly fingerprint?: string,
+  ) {
+    super(reason);
+  }
+}
+
+export function cryptoBytes(
+  operation: string,
+  ...args: (Bytes | number)[]
+): Bytes {
+  return unbase64(
+    ether.crypto.run<string>(
+      operation,
+      ...args.map((arg) => (typeof arg === "number" ? arg : base64(arg))),
+    ),
+  );
+}
+export function cryptoVerify(operation: string, ...args: Bytes[]): boolean {
+  return ether.crypto.run<boolean>(operation, ...args.map(base64));
+}
+
+export function dial(address: string, timeout: number): number {
+  const socket = ether.tcp.dial(address);
+  try {
+    ether.tcp.deadlines(socket, timeout, timeout);
+    return socket;
+  } catch (error) {
+    ether.tcp.close(socket);
+    throw error;
+  }
+}
+export const close = (socket: number) => ether.tcp.close(socket);
+
+export function socketRead(socket: number, length: number): Bytes {
+  const data = new Uint8Array(length);
+  let offset = 0;
+  while (offset < length) {
+    const chunk = unbase64(
+      ether.tcp.read(socket, Math.min(32768, length - offset)),
+    );
+    if (!chunk.length || chunk.length > length - offset)
+      throw new SSHError("unavailable");
+    data.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return data;
+}
+export function socketWrite(socket: number, data: Bytes) {
+  for (let offset = 0; offset < data.length; offset += 32768) {
+    const part = data.subarray(offset, offset + 32768);
+    if (ether.tcp.write(socket, base64(part)) !== part.length)
+      throw new SSHError("unavailable");
+  }
+}
+
+``````
+
+## Source: sdk/examples/remote-folders/src/ssh.ts
+
+``````
+import {
+  base64,
+  bytes,
+  close,
+  concat,
+  cryptoBytes,
+  cryptoVerify,
+  Cursor,
+  dial,
+  mpint,
+  socketRead,
+  socketWrite,
+  SSHError,
+  str,
+  u32,
+  unbase64,
+  utf8,
+} from "./ssh-wire";
+import type { Bytes } from "./ssh-wire";
+import { loadIdentity } from "./ssh-key";
+
+const version = "SSH-2.0-Ether";
+const clientKex = ["curve25519-sha256", "curve25519-sha256@libssh.org"];
+const strictClient = "kex-strict-c-v00@openssh.com";
+const strictServer = "kex-strict-s-v00@openssh.com";
+const hostKeys = ["ssh-ed25519", "rsa-sha2-256"];
+const encryption = "aes128-ctr";
+const mac = "hmac-sha2-256";
+const maxPacket = 128 << 10;
+const rekeyBytes = 256 << 20;
+const channelWindow = 2 << 20;
+const channelPacket = 32 << 10;
+
+interface CipherState {
+  key: string;
+  iv: string;
+  mac: string;
+}
+export interface SSHState {
+  socket: number;
+  server: string;
+  fingerprint: string;
+  session: string;
+  sendSeq: number;
+  recvSeq: number;
+  tx?: CipherState;
+  rx?: CipherState;
+  strict: boolean;
+  transferred: number;
+  keyedAt: number;
+  channel: number;
+  peerWindow: number;
+  peerPacket: number;
+  window: number;
+}
+export interface SignIn {
+  user: string;
+  password?: string;
+  privateKey?: string;
+  passphrase?: string;
+}
+
+function growCounter(iv: Bytes, blocks: number): Bytes {
+  const out = iv.slice();
+  for (let i = out.length - 1; blocks && i >= 0; i--) {
+    const sum = out[i] + blocks;
+    out[i] = sum & 255;
+    blocks = sum >>> 8;
+  }
+  if (blocks) throw new SSHError("unavailable");
+  return out;
+}
+
+function serverVersion(socket: number): string {
+  for (let line = 0; line < 12; line++) {
+    let versionLine = "";
+    for (let i = 0; i < 255; i++) {
+      const byte = socketRead(socket, 1)[0];
+      if (byte === 10) break;
+      if (i === 254 || (byte < 32 && byte !== 13) || byte > 126)
+        throw new SSHError("unavailable");
+      if (byte !== 13) versionLine += String.fromCharCode(byte);
+    }
+    if (/^SSH-(?:2\.0|1\.99)-/.test(versionLine)) return versionLine;
+  }
+  throw new SSHError("unavailable");
+}
+
+export class SSH {
+  constructor(readonly state: SSHState) {}
+
+  static connect(address: string, timeout = 4000): SSH {
+    const socket = dial(address, timeout);
+    try {
+      socketWrite(socket, utf8(version + "\r\n"));
+      const server = serverVersion(socket);
+      const session = new SSH({
+        socket,
+        server,
+        fingerprint: "",
+        session: "",
+        sendSeq: 0,
+        recvSeq: 0,
+        strict: false,
+        transferred: 0,
+        keyedAt: 0,
+        channel: 0,
+        window: channelWindow,
+        peerWindow: 0,
+        peerPacket: 0,
+      });
+      session.exchange();
+      return session;
+    } catch (error) {
+      close(socket);
+      throw error;
+    }
+  }
+
+  close() {
+    close(this.state.socket);
+  }
+
+  private send(payload: Bytes) {
+    const { socket, tx, sendSeq } = this.state;
+    const block = tx ? 16 : 8;
+    let padding = block - ((payload.length + 5) % block);
+    if (padding < 4) padding += block;
+    const packet = concat(
+      u32(payload.length + padding + 1),
+      bytes(padding),
+      payload,
+      cryptoBytes("random", padding),
+    );
+    if (!tx) {
+      socketWrite(socket, packet);
+    } else {
+      const iv = unbase64(tx.iv);
+      const encrypted = cryptoBytes("aesCTR", unbase64(tx.key), iv, packet);
+      const digest = cryptoBytes(
+        "hmac256",
+        unbase64(tx.mac),
+        concat(u32(sendSeq), packet),
+      );
+      socketWrite(socket, concat(encrypted, digest));
+      tx.iv = base64(growCounter(iv, packet.length / block));
+    }
+    this.state.sendSeq = (sendSeq + 1) >>> 0;
+    this.state.transferred += packet.length;
+  }
+
+  private receive(): Bytes {
+    const { socket, rx, recvSeq } = this.state;
+    const block = rx ? 16 : 8;
+    const first = socketRead(socket, block);
+    const key = rx && unbase64(rx.key),
+      iv = rx && unbase64(rx.iv);
+    const head = key && iv ? cryptoBytes("aesCTR", key, iv, first) : first;
+    const length = new Cursor(head).int();
+    if (length < 5 || length > maxPacket || (length + 4) % block)
+      throw new SSHError("unavailable");
+    const tail = socketRead(socket, length + 4 - block);
+    const packet = concat(
+      head,
+      key && iv && tail.length
+        ? cryptoBytes("aesCTR", key, growCounter(iv, 1), tail)
+        : tail,
+    );
+    if (rx && iv) {
+      const digest = socketRead(socket, 32);
+      if (
+        !cryptoVerify(
+          "verifyHmac256",
+          unbase64(rx.mac),
+          concat(u32(recvSeq), packet),
+          digest,
+        )
+      ) {
+        throw new SSHError("unavailable");
+      }
+      rx.iv = base64(growCounter(iv, packet.length / block));
+    }
+    const padding = packet[4];
+    if (padding < 4 || padding >= length - 1) throw new SSHError("unavailable");
+    this.state.recvSeq = (recvSeq + 1) >>> 0;
+    this.state.transferred += packet.length;
+    return packet.subarray(5, packet.length - padding);
+  }
+
+  private exchange(serverInit?: Bytes) {
+    const wasKeyed = !!this.state.session;
+    const offeredKex = wasKeyed ? clientKex : [...clientKex, strictClient];
+    const init = concat(
+      bytes(20),
+      cryptoBytes("random", 16),
+      str(offeredKex.join(",")),
+      str(hostKeys.join(",")),
+      str(encryption),
+      str(encryption),
+      str(mac),
+      str(mac),
+      str("none"),
+      str("none"),
+      str(""),
+      str(""),
+      bytes(0),
+      u32(0),
+    );
+    this.send(init);
+    const peer = serverInit ?? this.receive();
+    const offer = new Cursor(peer);
+    if (offer.byte() !== 20) throw new SSHError("unavailable");
+    offer.take(16);
+    const keyExchanges = offer.label().split(",");
+    const hostAlgorithms = offer.label().split(",");
+    const agreedKex = clientKex.find((name) => keyExchanges.includes(name));
+    const agreedHost = hostKeys.find((name) => hostAlgorithms.includes(name));
+    if (!agreedKex || !agreedHost) throw new SSHError("unavailable");
+    for (const expected of [encryption, encryption, mac, mac, "none", "none"]) {
+      if (!offer.label().split(",").includes(expected))
+        throw new SSHError("unavailable");
+    }
+    offer.string();
+    offer.string();
+    const guess = offer.byte() !== 0;
+    offer.int();
+    offer.finish();
+    if (!wasKeyed) {
+      this.state.strict = keyExchanges.includes(strictServer);
+      if (
+        this.state.strict &&
+        (this.state.sendSeq !== 1 || this.state.recvSeq !== 1)
+      )
+        throw new SSHError("unavailable");
+    }
+    if (
+      guess &&
+      (keyExchanges[0] !== agreedKex || hostAlgorithms[0] !== agreedHost)
+    )
+      this.receive();
+
+    const privateKey = cryptoBytes("random", 32);
+    const publicKey = cryptoBytes("x25519Public", privateKey);
+    this.send(concat(bytes(30), str(publicKey)));
+    const reply = new Cursor(this.receive());
+    if (reply.byte() !== 31) throw new SSHError("unavailable");
+    const host = reply.string(),
+      remotePublic = reply.string(),
+      signature = new Cursor(reply.string());
+    reply.finish();
+    const secret = mpint(cryptoBytes("x25519Shared", privateKey, remotePublic));
+    privateKey.fill(0);
+    const hash = cryptoBytes(
+      "sha256",
+      concat(
+        str(version),
+        str(this.state.server),
+        str(init),
+        str(peer),
+        str(host),
+        str(publicKey),
+        str(remotePublic),
+        secret,
+      ),
+    );
+    const publicHost = new Cursor(host);
+    const publicAlgorithm = publicHost.label();
+    if (signature.label() !== agreedHost) throw new SSHError("unavailable");
+    const sig = signature.string();
+    let verified = false;
+    if (agreedHost === "ssh-ed25519" && publicAlgorithm === "ssh-ed25519") {
+      verified = cryptoVerify("ed25519Verify", publicHost.string(), hash, sig);
+    } else if (agreedHost === "rsa-sha2-256" && publicAlgorithm === "ssh-rsa") {
+      const exponent = publicHost.string();
+      verified = cryptoVerify(
+        "rsa256Verify",
+        publicHost.string(),
+        exponent,
+        hash,
+        sig,
+      );
+    }
+    if (!verified) throw new SSHError("unavailable");
+    publicHost.finish();
+    signature.finish();
+    const fingerprint =
+      "SHA256:" + base64(cryptoBytes("sha256", host)).replace(/=+$/, "");
+    if (wasKeyed && this.state.fingerprint !== fingerprint)
+      throw new SSHError("sftpChanged");
+    this.state.fingerprint = fingerprint;
+    if (!wasKeyed) this.state.session = base64(hash);
+    const id = unbase64(this.state.session);
+    const derive = (letter: string, length: number) =>
+      base64(
+        cryptoBytes("sha256", concat(secret, hash, utf8(letter), id)).subarray(
+          0,
+          length,
+        ),
+      );
+
+    // OpenSSH strict KEX resets each direction after every NEWKEYS, including rekeys.
+    this.send(bytes(21));
+    this.state.tx = {
+      iv: derive("A", 16),
+      key: derive("C", 16),
+      mac: derive("E", 32),
+    };
+    if (this.state.strict) this.state.sendSeq = 0;
+    const newKeys = this.receive();
+    if (newKeys.length !== 1 || newKeys[0] !== 21)
+      throw new SSHError("unavailable");
+    this.state.rx = {
+      iv: derive("B", 16),
+      key: derive("D", 16),
+      mac: derive("F", 32),
+    };
+    if (this.state.strict) this.state.recvSeq = 0;
+    this.state.transferred = 0;
+    this.state.keyedAt = Date.now();
+  }
+
+  private packet(): Bytes {
+    for (let i = 0; i < 128; i++) {
+      const data = this.receive();
+      const message = data[0];
+      if (message === 20) {
+        this.exchange(data);
+        continue;
+      }
+      if (message === 2 || message === 4 || message === 7 || message === 53)
+        continue;
+      if (message === 1 || message === 96 || message === 97)
+        throw new SSHError("unavailable");
+      if (message === 80) {
+        const request = new Cursor(data.subarray(1));
+        request.string();
+        if (request.byte()) this.send(bytes(82));
+        continue;
+      }
+      if (message === 93) {
+        const adjust = new Cursor(data.subarray(1));
+        if (adjust.int() !== 0) throw new SSHError("unavailable");
+        this.state.peerWindow += adjust.int();
+        adjust.finish();
+        if (this.state.peerWindow > 0xffffffff)
+          throw new SSHError("unavailable");
+        continue;
+      }
+      if (message === 98) {
+        const request = new Cursor(data.subarray(1));
+        if (request.int() !== 0) throw new SSHError("unavailable");
+        request.string();
+        if (request.byte())
+          this.send(concat(bytes(100), u32(this.state.channel)));
+        continue;
+      }
+      if (message === 95) {
+        const extended = new Cursor(data.subarray(1));
+        if (extended.int() !== 0) throw new SSHError("unavailable");
+        extended.int();
+        this.consumeWindow(extended.string().length);
+        continue;
+      }
+      return data;
+    }
+    throw new SSHError("unavailable");
+  }
+
+  authenticate(signIn: SignIn) {
+    this.send(concat(bytes(5), str("ssh-userauth")));
+    const service = new Cursor(this.packet());
+    if (service.byte() !== 6 || service.label() !== "ssh-userauth")
+      throw new SSHError("signin");
+    service.finish();
+    const userAuth = concat(bytes(50), str(signIn.user), str("ssh-connection"));
+    if (signIn.privateKey) {
+      const identity = loadIdentity(signIn.privateKey, signIn.passphrase ?? "");
+      const request = concat(
+        userAuth,
+        str("publickey"),
+        bytes(1),
+        str(identity.algorithm),
+        str(identity.publicKey),
+      );
+      const signature = identity.sign(
+        concat(str(unbase64(this.state.session)), request),
+      );
+      this.send(
+        concat(request, str(concat(str(identity.algorithm), str(signature)))),
+      );
+    } else if (signIn.password) {
+      this.send(
+        concat(userAuth, str("password"), bytes(0), str(signIn.password)),
+      );
+    } else {
+      throw new SSHError("signin");
+    }
+    if (this.packet()[0] !== 52) throw new SSHError("signin");
+
+    this.send(
+      concat(
+        bytes(90),
+        str("session"),
+        u32(0),
+        u32(channelWindow),
+        u32(channelPacket),
+      ),
+    );
+    const channel = new Cursor(this.packet());
+    if (channel.byte() !== 91 || channel.int() !== 0)
+      throw new SSHError("unavailable");
+    this.state.channel = channel.int();
+    this.state.peerWindow = channel.int();
+    this.state.peerPacket = channel.int();
+    channel.finish();
+    if (!this.state.peerPacket) throw new SSHError("unavailable");
+    this.send(
+      concat(
+        bytes(98),
+        u32(this.state.channel),
+        str("subsystem"),
+        bytes(1),
+        str("sftp"),
+      ),
+    );
+    const subsystem = new Cursor(this.packet());
+    if (subsystem.byte() !== 99 || subsystem.int() !== 0)
+      throw new SSHError("unavailable");
+    subsystem.finish();
+  }
+
+  writeData(data: Bytes) {
+    if (
+      this.state.transferred > rekeyBytes ||
+      Date.now() - this.state.keyedAt > 30 * 60000
+    )
+      this.exchange();
+    let offset = 0;
+    while (offset < data.length) {
+      const length = Math.min(
+        data.length - offset,
+        this.state.peerWindow,
+        this.state.peerPacket,
+        channelPacket,
+      );
+      if (!length) throw new SSHError("unavailable");
+      this.send(
+        concat(
+          bytes(94),
+          u32(this.state.channel),
+          str(data.subarray(offset, offset + length)),
+        ),
+      );
+      this.state.peerWindow -= length;
+      offset += length;
+    }
+  }
+
+  private consumeWindow(length: number) {
+    if (length > this.state.window || length > channelPacket)
+      throw new SSHError("unavailable");
+    this.state.window -= length;
+    if (this.state.window < channelWindow / 2) {
+      this.send(
+        concat(
+          bytes(93),
+          u32(this.state.channel),
+          u32(channelWindow - this.state.window),
+        ),
+      );
+      this.state.window = channelWindow;
+    }
+  }
+
+  readData(): Bytes {
+    const message = new Cursor(this.packet());
+    if (message.byte() !== 94 || message.int() !== 0)
+      throw new SSHError("unavailable");
+    const data = message.string();
+    message.finish();
+    this.consumeWindow(data.length);
+    return data;
+  }
+}
+
+``````
+
+## Source: sdk/examples/remote-folders/src/webdav.ts
+
+``````
+export interface ListedEntry {
+  path: string;
+  directory: boolean;
+  size: number;
+  modified: number;
+  tag: string;
+}
+
+export interface ListingHost {
+  http: {
+    fetch(request: {
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      body: string;
+      timeoutMs: number;
+      httpBasicAuth: typeof auth;
+    }): { status: number; body: string };
+  };
+}
+
+export const auth = {
+  addressSetting: "webdavAddress",
+  usernameSecret: "webdavUser",
+  passwordSecret: "webdavPassword",
+  allowPrivateHttp: true,
+};
+
+export const maxDirectoryEntries = 2000;
+
+export class ListingError extends Error {
+  constructor(
+    readonly reason: "address" | "folders" | "signin" | "unavailable" | "large",
+  ) {
+    super(reason);
+  }
+}
+
+export function segments(path: string): string[] {
+  const parts = path.replace(/^\/+|\/+$/g, "").split("/");
+  if (parts.length === 1 && parts[0] === "") return [];
+  if (parts.some((part) => !safeSegment(part)))
+    throw new ListingError("folders");
+  return parts;
+}
+
+function safeSegment(part: string): boolean {
+  for (let depth = 0; depth < 4; depth++) {
+    if (
+      !part ||
+      part === "." ||
+      part === ".." ||
+      /[/\\\u0000-\u001f\u007f]/.test(part)
+    )
+      return false;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(part);
+    } catch {
+      return true;
+    }
+    if (decoded === part) return true;
+    part = decoded;
+  }
+  return false;
+}
+
+export function shareAddress(raw: string): string {
+  const match =
+    /^(https?):\/\/(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:\d{1,5})?(\/[^?#]*)?$/.exec(
+      raw.trim(),
+    );
+  if (
+    !match ||
+    (match[3] && (+match[3].slice(1) < 1 || +match[3].slice(1) > 65535))
+  ) {
+    throw new ListingError("address");
+  }
+  const [, scheme, host, port = "", path = ""] = match;
+  let parts: string[];
+  try {
+    parts = segments(path).map((part) => decodeURIComponent(part));
+    if (parts.some((part) => !safeSegment(part))) throw new Error();
+  } catch {
+    throw new ListingError("address");
+  }
+  const normalizedPort =
+    (scheme === "https" && +port.slice(1) === 443) ||
+    (scheme === "http" && +port.slice(1) === 80) ||
+    !port
+      ? ""
+      : `:${+port.slice(1)}`;
+  return `${scheme}://${host.toLowerCase()}${normalizedPort}/${parts.map(encodeURIComponent).join("/")}`.replace(
+    /\/+$/,
+    "",
+  );
+}
+
+export function mediaURL(address: string, relativePath: string): string {
+  return `${address}/${segments(relativePath).map(encodeURIComponent).join("/")}`;
+}
+
+interface Element {
+  name: string;
+  children: Element[];
+  text: string;
+}
+
+function decodeXML(text: string): string {
+  return text.replace(
+    /&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g,
+    (_, entity: string) => {
+      if (entity.startsWith("#")) {
+        const point =
+          entity[1].toLowerCase() === "x"
+            ? parseInt(entity.slice(2), 16)
+            : Number(entity.slice(1));
+        if (
+          point < 1 ||
+          point > 0x10ffff ||
+          (point >= 0xd800 && point <= 0xdfff)
+        )
+          throw new ListingError("unavailable");
+        return String.fromCodePoint(point);
+      }
+      return { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[entity] ?? "";
+    },
+  );
+}
+
+function xmlTree(xml: string): Element {
+  if (!xml || xml.length > 2_000_000) throw new ListingError("large");
+  const root: Element = { name: "", children: [], text: "" };
+  const stack = [root];
+  const tokens =
+    /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\?[\s\S]*?\?>|<\/?([\w.:-]+)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>|[^<]+/gy;
+  let nodes = 0;
+  let offset = 0;
+  while (offset < xml.length) {
+    const match = tokens.exec(xml);
+    if (!match) throw new ListingError("unavailable");
+    offset = tokens.lastIndex;
+    const [token, cdata, name] = match;
+    const parent = stack[stack.length - 1];
+    if (cdata !== undefined) {
+      parent.text += cdata;
+    } else if (name) {
+      if (token.startsWith("</")) {
+        if (stack.length === 1 || parent.name !== name)
+          throw new ListingError("unavailable");
+        stack.pop();
+        continue;
+      }
+      if (++nodes > 50_000 || stack.length > 24)
+        throw new ListingError("large");
+      const node = { name, children: [], text: "" };
+      parent.children.push(node);
+      if (!token.endsWith("/>")) stack.push(node);
+    } else if (token[0] !== "<") {
+      parent.text += decodeXML(token);
+    }
+  }
+  if (stack.length !== 1 || root.children.length !== 1)
+    throw new ListingError("unavailable");
+  return root.children[0];
+}
+
+function named(element: Element, name: string): boolean {
+  return element.name === name || element.name.endsWith(`:${name}`);
+}
+const child = (element: Element, name: string) =>
+  element.children.find((entry) => named(entry, name));
+
+const requestBody =
+  '<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:"><d:prop>' +
+  "<d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/>" +
+  "</d:prop></d:propfind>";
+
+export function listDirectory(
+  host: ListingHost,
+  address: string,
+  directory: string,
+  timeoutMs = 4000,
+): ListedEntry[] {
+  const prefix = directory ? `${mediaURL(address, directory)}/` : `${address}/`;
+  const { status, body } = host.http.fetch({
+    url: prefix,
+    method: "PROPFIND",
+    headers: { Depth: "1", "Content-Type": "application/xml; charset=utf-8" },
+    body: requestBody,
+    timeoutMs,
+    httpBasicAuth: auth,
+  });
+  if (status === 401 || status === 403) throw new ListingError("signin");
+  if (status === 404) throw new ListingError("folders");
+  if (status !== 207) throw new ListingError("unavailable");
+  const result = xmlTree(body);
+  if (!named(result, "multistatus")) throw new ListingError("unavailable");
+  const origin = /^https?:\/\/[^/]+/.exec(address)![0];
+  const entries = new Map<string, ListedEntry>();
+  let listedCollection = false;
+  for (const entry of result.children) {
+    if (!named(entry, "response")) continue;
+    const href = child(entry, "href")?.text.trim();
+    if (!href || /[?#]/.test(href) || href.startsWith("//")) continue;
+    const absolute = href.startsWith("/")
+      ? origin + href
+      : /^https?:\/\//i.test(href)
+        ? href
+        : prefix + href;
+    let canonical: string;
+    try {
+      canonical = shareAddress(absolute);
+    } catch {
+      continue;
+    }
+    const self = canonical === prefix.replace(/\/$/, "");
+    if (!self && !canonical.startsWith(prefix)) continue;
+    const encoded = canonical.slice(prefix.length);
+    if (!self && (!encoded || encoded.includes("/"))) continue;
+    const file = decodeURIComponent(encoded);
+    const props = entry.children
+      .filter(
+        (node) =>
+          named(node, "propstat") &&
+          /\s200(?:\s|$)/.test(child(node, "status")?.text ?? ""),
+      )
+      .flatMap((node) => child(node, "prop")?.children ?? []);
+    const prop = (name: string) => props.find((node) => named(node, name));
+    const type = prop("resourcetype");
+    if (!type) throw new ListingError("unavailable");
+    if (self) {
+      listedCollection = !!child(type, "collection");
+      continue;
+    }
+    const size = Number(prop("getcontentlength")?.text ?? 0);
+    const modified = Date.parse(prop("getlastmodified")?.text ?? "");
+    const path = directory ? `${directory}/${file}` : file;
+    if (
+      file.startsWith(".") ||
+      ["@eaDir", "#recycle", "#snapshot", "lost+found"].includes(file)
+    )
+      continue;
+    entries.set(path, {
+      path,
+      directory: !!child(type, "collection"),
+      size: Number.isSafeInteger(size) && size > 0 ? size : 0,
+      modified: Number.isFinite(modified) ? Math.floor(modified / 1000) : 0,
+      tag: (prop("getetag")?.text ?? "").slice(0, 256),
+    });
+    if (entries.size > maxDirectoryEntries) throw new ListingError("large");
+  }
+  if (!listedCollection) throw new ListingError("unavailable");
+  return [...entries.values()].sort((left, right) =>
+    left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+  );
+}
+
+``````
+
 ## Source: sdk/examples/smart-lights/README.md
 
 # Smart lights (Ether Flows example plugin)
@@ -67050,6 +69905,7 @@ type KindChangePage struct {
 |---|---|---|---|
 | `cursor` | `string` | may be omitted (see validation for conditions) |  |
 | `limit` | `int` | may be omitted (see validation for conditions) |  |
+| `onDemand` | `bool` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: sdk/go/kinds.go#KindChangesRequest
@@ -67057,9 +69913,10 @@ type KindChangePage struct {
 ``````
 // KindChangesRequest is Ether's delta-feed request.
 type KindChangesRequest struct {
-	Kind   string `json:"-"`
-	Cursor string `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Kind     string `json:"-"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	OnDemand bool   `json:"onDemand,omitempty"`
 }
 ``````
 
@@ -67795,6 +70652,8 @@ type PlayableAudioFacts struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `byteSourceRef` | `string` | may be omitted (see validation for conditions) |  |
+| `byteSourceName` | `string` | may be omitted (see validation for conditions) |  |
 | `httpBasicAuth` | `*HTTPBasicAuth` | may be omitted (see validation for conditions) |  |
 | `connections` | `int` | may be omitted (see validation for conditions) | Connections requests up to six parallel reads. Zero uses one for ordinary range sources. Authenticated shares default to two. |
 | `path` | `string` | may be omitted (see validation for conditions) |  |
@@ -67832,7 +70691,9 @@ type PlayableAudioFacts struct {
 // carry {itemIndex}, {pageNumber}, {byteStart}, {byteEnd} and {byteRange}
 // placeholders that Ether substitutes.
 type PlayableSource struct {
-	HTTPBasicAuth *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	ByteSourceRef  string         `json:"byteSourceRef,omitempty"`
+	ByteSourceName string         `json:"byteSourceName,omitempty"`
+	HTTPBasicAuth  *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
 	// Connections requests up to six parallel reads. Zero uses one for ordinary
 	// range sources. Authenticated shares default to two.
 	Connections int    `json:"connections,omitempty"`
@@ -73785,6 +76646,7 @@ type SignInIdentity struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `playback` | `bool` | may be omitted (see validation for conditions) |  |
 | `destinations` | `[]string` | emitted (validation may require a value) |  |
 | `caSetting` | `string` | may be omitted (see validation for conditions) |  |
 | `insecureSetting` | `string` | may be omitted (see validation for conditions) |  |
@@ -73796,6 +76658,7 @@ type SignInIdentity struct {
 // TCPPermission declares exact hosted TCP destinations. Use "operator" for
 // addresses entered by the owner; the two setting keys supply TLS options.
 type TCPPermission struct {
+	Playback        bool     `json:"playback,omitempty"`
 	Destinations    []string `json:"destinations"`
 	CASetting       string   `json:"caSetting,omitempty"`
 	InsecureSetting string   `json:"insecureSetting,omitempty"`
@@ -76147,6 +79010,7 @@ const (
 |---|---|---|---|
 | `mode` | `string` | emitted (validation may require a value) | pull\|push |
 | `refresh` | `string` | may be omitted (see validation for conditions) |  |
+| `onOpen` | `*KindOpenSyncDecl` | may be omitted (see validation for conditions) |  |
 | `undo` | `string` | may be omitted (see validation for conditions) | snapshots\|ids, push only |
 
 
@@ -76155,9 +79019,26 @@ const (
 ``````
 // KindSyncDecl is how a kind's items reach Ether's store.
 type KindSyncDecl struct {
-	Mode    string `json:"mode"` // pull|push
-	Refresh string `json:"refresh,omitempty"`
-	Undo    string `json:"undo,omitempty"` // snapshots|ids, push only
+	Mode    string            `json:"mode"` // pull|push
+	Refresh string            `json:"refresh,omitempty"`
+	OnOpen  *KindOpenSyncDecl `json:"onOpen,omitempty"`
+	Undo    string            `json:"undo,omitempty"` // snapshots|ids, push only
+}
+``````
+
+## Source: sdk/go/types.go#KindOpenSyncDecl.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `job` | `string` | may be omitted (see validation for conditions) | optional /ether/job/ name to prepare the catalogue |
+
+
+## Source: sdk/go/types.go#KindOpenSyncDecl
+
+``````
+// KindOpenSyncDecl opts a pull library into refresh on an owner visit.
+type KindOpenSyncDecl struct {
+	Job string `json:"job,omitempty"` // optional /ether/job/ name to prepare the catalogue
 }
 ``````
 
@@ -85269,6 +88150,7 @@ import type { ArchiveMember } from "./kit.ts";
 export type { BadgeEntry, BadgeTitleRef, BadgeUsage };
 
 export interface HostFetchRequest {
+  httpBasicAuth?: import("./types.ts").HTTPBasicAuth;
   /** Bounded by the call deadline. Timeout throws an error with code "timeout". */
   timeoutMs?: number;
   method?: string;
@@ -85788,7 +88670,31 @@ export interface CalendarWhen {
   holidays?: string[];
 }
 
+export interface ListedMediaFile {
+  path: string;
+  size: number;
+  modified?: number;
+}
+
+/** Result from the local folder identifier, based on listing metadata only. */
+export interface ListedMediaMatch {
+  RelPath: string;
+  Kind: string;
+  Title: string;
+  Year: number;
+  Season: number;
+  Episodes: number[] | null;
+  Parts: string[] | null;
+  NeedsLook: boolean;
+  Candidates: { IDs: { TMDB: number; IMDB: string; TVDB: number; AniDB: number }; Title: string }[] | null;
+  Coordinates: { Season: number; Episode: number; Absolute: number }[] | null;
+}
+
 export interface EtherHost {
+  /** Host-owned volatile state for the current byte source read. Hosted only. */
+  byteSource?: { state<T = unknown>(value?: T): T | null };
+  /** Bounded, base64-encoded cryptographic operations. Hosted only. */
+  crypto?: { run<T = string>(operation: string, ...args: Array<string | number>): T };
   runtime?: { limits(): MaybePromise<RuntimeLimits> };
   settings?: { get(): MaybePromise<Record<string, unknown>> };
   kv: {
@@ -85894,6 +88800,8 @@ export interface EtherHost {
    * on viewer/client request paths).
    */
   media?: {
+    /** Hosted jobs only. Requires catalog read and an optional existing Arr folder mapping. */
+    identifyListing?(arrFolder: string, files: ListedMediaFile[], selected: string[]): MaybePromise<ListedMediaMatch[]>;
     probe(source: import("./types.ts").PlayableSource): MaybePromise<MediaProbeResult>;
   };
   notify: {
@@ -86037,6 +88945,7 @@ interface GlobalEtherBindings {
       complete: <T = unknown>(req: AICompleteRequest) => AICompleteResponse<T>;
     };
     media?: {
+      identifyListing?: (arrFolder: string, files: ListedMediaFile[], selected: string[]) => ListedMediaMatch[];
       probe: (source: import("./types.ts").PlayableSource) => MediaProbeResult;
     };
     kinds?: {
@@ -86098,6 +89007,12 @@ export function createHostedClient(): EtherHost {
   };
 
   return {
+    byteSource: {
+      state: <T>(value?: T) => callHost<T | null>("byteSource.state", value === undefined ? [] : [value]),
+    },
+    crypto: {
+      run: <T>(operation: string, ...args: Array<string | number>) => callHost<T>("crypto." + operation, args),
+    },
     runtime: {
       limits: () => callHost<RuntimeLimits>("runtime.limits", []),
     },
@@ -86354,6 +89269,12 @@ export function createHostedClient(): EtherHost {
       },
     },
     media: {
+      identifyListing(arrFolder: string, files: ListedMediaFile[], selected: string[]): ListedMediaMatch[] {
+        if (g.ether?.media?.identifyListing) {
+          return g.ether.media.identifyListing(arrFolder, files, selected);
+        }
+        return callHost<ListedMediaMatch[]>("media.identifyListing", [arrFolder, files, selected]);
+      },
       probe(source: import("./types.ts").PlayableSource): MediaProbeResult {
         if (g.ether?.media?.probe) {
           return g.ether.media.probe(source);
@@ -86932,6 +89853,7 @@ function normalizeFetchRequest(req: HostFetchRequest): HostFetchRequest {
     timeoutMs: req.timeoutMs,
     method: req.method ?? "GET",
     url: req.url,
+    ...(req.httpBasicAuth !== undefined ? { httpBasicAuth: req.httpBasicAuth } : {}),
     headers: req.headers ?? {},
     ...(req.keepHeadersOnRedirect !== undefined ? { keepHeadersOnRedirect: req.keepHeadersOnRedirect } : {}),
     ...(req.bodyBase64 !== undefined ? { bodyBase64: req.bodyBase64 } : { body: req.body ?? "" }),
@@ -90999,7 +93921,7 @@ export interface ViewerPermissions {
 }
 
 export interface Permissions {
-  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string };
+  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string; playback?: boolean };
   network?: string[];
   catalog?: "none" | "read";
   viewers?: ViewerPermissions;
@@ -91782,7 +94704,12 @@ export interface MediaKindMeta {
     /** On-demand background slice expansion when a viewer opens a bucket or person. */
     expand?: KindBrowseExpand;
   };
-  sync: { mode: "pull" | "push"; refresh?: string; undo?: "snapshots" | "ids" };
+  sync: {
+    mode: "pull" | "push";
+    refresh?: string;
+    onOpen?: { job?: string };
+    undo?: "snapshots" | "ids";
+  };
   cache?: { maxBytes?: number; ttl?: string };
   match?: { thresholdDefault?: number };
   /** The catalogue provider implements lyrics() (POST /ether/v1/kinds/{kind}/lyrics). */
@@ -92324,7 +95251,9 @@ export interface KindMatchScore {
 /** Setting keys for an HTTPS range source. Ether reads them when opening the source. */
 export interface HTTPBasicAuth {
   addressSetting: string;
-  usernameSetting: string;
+  usernameSetting?: string;
+  usernameSecret?: string;
+  allowPrivateHttp?: boolean;
   passwordSecret: string;
 }
 
@@ -92341,13 +95270,15 @@ export interface PlayableAudioFacts {
 }
 
 export interface PlayableSource {
+  byteSourceRef?: string;
+  byteSourceName?: string;
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
   connections?: number;
   path?: string;
   id: string;
   label?: string;
-  pattern: "range" | "download" | "direct" | "container" | "release" | "file";
+  pattern: "range" | "download" | "direct" | "container" | "release" | "file" | "plugin";
   mime: string;
   /**
    * Optional quality-tier marker for interchangeable sources. Sources sharing

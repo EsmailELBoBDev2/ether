@@ -360,7 +360,10 @@ func loadAutoBackupSchedules(ctx context.Context, q queryer, keys []guideKey, fr
 		}
 		args = append(args, fromMS, untilMS)
 		rows, err := q.QueryContext(ctx,
-			`SELECT source_id, channel_id, start_ms, data FROM livetv_programmes WHERE (source_id,channel_id) IN (`+strings.Join(marks, ",")+`) AND end_ms>? AND start_ms<? ORDER BY source_id, channel_id, start_ms`,
+			`WITH ch(source_id, channel_id) AS (VALUES `+strings.Join(marks, ",")+`)
+			SELECT ch.source_id, ch.channel_id, p.start_ms, p.data FROM ch CROSS JOIN livetv_programmes p
+			WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id AND end_ms>? AND start_ms<?
+			ORDER BY ch.source_id, ch.channel_id, start_ms`,
 			args...,
 		)
 		if err != nil {
@@ -1185,6 +1188,16 @@ func (s *Service) planAutoBackups(ctx context.Context, read queryer, all []Chann
 		if folded := foldDuplicateChannelName(c.Name); folded != "" {
 			buckets[folded] = append(buckets[folded], c)
 		}
+	}
+	hasCandidates := false
+	for _, bucket := range buckets {
+		if len(bucket) > 1 {
+			hasCandidates = true
+			break
+		}
+	}
+	if !hasCandidates && !slices.ContainsFunc(all, hasAutoStreamSources) {
+		return nil, nil, nil
 	}
 	wantedKeys := map[guideKey]bool{}
 	var keyList []guideKey

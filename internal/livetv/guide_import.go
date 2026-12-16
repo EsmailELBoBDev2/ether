@@ -335,29 +335,9 @@ type guideChannelRow struct{ name, logo, names string }
 // Unchanged rows stay untouched.
 func writeGuideChannels(ctx context.Context, read queryer, writeBatch guideImportWriter, batch int, sourceID string, g XMLGuide) (importWrites, error) {
 	var w importWrites
-	want := map[string]guideChannelRow{}
-	for id, c := range g.Channels {
-		if id == "" {
-			continue
-		}
-		names := g.Names[id]
-		if names == nil {
-			names = []string{}
-		}
-		b, err := json.Marshal(names)
-		if err != nil {
-			return w, err
-		}
-		name := strings.TrimSpace(c.Name)
-		if name == "" {
-			name = id
-		}
-		want[id] = guideChannelRow{name, c.Logo, string(b)}
-	}
-	for _, p := range g.Programmes {
-		if _, ok := want[p.ChannelID]; !ok && p.ChannelID != "" {
-			want[p.ChannelID] = guideChannelRow{p.ChannelID, "", "[]"}
-		}
+	want, err := planGuideChannels(g)
+	if err != nil {
+		return w, err
 	}
 	rows, err := read.QueryContext(ctx, `SELECT guide_id, name, logo, names FROM livetv_guide_channels WHERE source_id=?`, sourceID)
 	if err != nil {
@@ -422,6 +402,34 @@ func writeGuideChannels(ctx context.Context, read queryer, writeBatch guideImpor
 	}
 
 	return w, nil
+}
+
+func planGuideChannels(g XMLGuide) (map[string]guideChannelRow, error) {
+	want := map[string]guideChannelRow{}
+	for id, c := range g.Channels {
+		if id == "" {
+			continue
+		}
+		names := g.Names[id]
+		if names == nil {
+			names = []string{}
+		}
+		b, err := json.Marshal(names)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(c.Name)
+		if name == "" {
+			name = id
+		}
+		want[id] = guideChannelRow{name, c.Logo, string(b)}
+	}
+	for _, p := range g.Programmes {
+		if _, ok := want[p.ChannelID]; !ok && p.ChannelID != "" {
+			want[p.ChannelID] = guideChannelRow{p.ChannelID, "", "[]"}
+		}
+	}
+	return want, nil
 }
 
 func init() {
@@ -533,16 +541,16 @@ func (s *Service) overlayRefreshStamps(ctx context.Context, srcs []Source) error
 	return nil
 }
 
-// finishPostgresGuideImport plans against the newly committed guide without
+// finishImportedGuide plans against the newly committed guide without
 // holding a writer. If another lineup edit wins the race, plan again from
 // that revision instead of writing stale channel or owner settings.
-func (s *Service) finishPostgresGuideImport(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int, guideChanged bool) (bool, []string, error) {
+func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int, guideChanged, stamp bool) (bool, []string, error) {
 	for {
 		var generation int64
 		if err := s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&generation); err != nil {
 			return false, nil, err
 		}
-		rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE `+store.JSONText(store.Postgres, "data", "kind")+`='iptv' ORDER BY id`)
+		rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE `+store.JSONText(store.DialectOf(s.o.DB), "data", "kind")+`='iptv' ORDER BY id`)
 		if err != nil {
 			return false, nil, err
 		}
@@ -554,6 +562,9 @@ func (s *Service) finishPostgresGuideImport(ctx context.Context, write guideImpo
 		updates, invalidated, err := s.planAutoBackups(ctx, s.o.DB, all)
 		if err != nil {
 			return false, nil, err
+		}
+		if len(updates) == 0 && !guideChanged && !stamp {
+			return false, nil, nil
 		}
 		var current int64
 		err = write(func(tx *sql.Tx) error {
@@ -568,7 +579,10 @@ func (s *Service) finishPostgresGuideImport(ctx context.Context, write guideImpo
 					return err
 				}
 			}
-			return stampImportedSource(ctx, tx, src)
+			if stamp {
+				return stampImportedSource(ctx, tx, src)
+			}
+			return nil
 		})
 		if err != nil {
 			return false, nil, err

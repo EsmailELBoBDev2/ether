@@ -72,7 +72,7 @@ func TestVelaResumeKeepsRememberedHDR10WithSDRViewport(t *testing.T) {
 			req := frontend.PlanRequest{
 				Viewer: owner, Device: core.Device{ID: "sdr-screen"}, Protocol: "vela", Item: movieKey,
 				Caps: core.ClientCaps{
-					Protocol: "vela", ClientID: "sdr-screen", MaxWidth: 3840, MaxHeight: 2160,
+					Protocol: "vela", ClientID: "sdr-screen", MaxHeight: 2160,
 					Containers: []string{"mkv", "mp4"}, VideoCodecs: []string{"h264", "hevc"},
 					AudioCodecs: []string{"aac", "eac3"},
 				},

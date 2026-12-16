@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -83,23 +84,25 @@ func (t *pluginRangeTransport) RoundTrip(req *http.Request) (*http.Response, err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	bodyCtx, cancel := context.WithCancel(ctx)
 	return &http.Response{
 		StatusCode: http.StatusPartialContent, Request: req,
 		Header:        http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", start, end, t.size)}},
 		ContentLength: end - start + 1,
-		Body:          &pluginRangeBody{ctx: ctx, transport: t, offset: start, end: end + 1},
+		Body:          &pluginRangeBody{ctx: bodyCtx, cancel: cancel, transport: t, offset: start, end: end + 1},
 	}, nil
 }
 
 type pluginRangeBody struct {
 	ctx         context.Context
+	cancel      context.CancelFunc
 	transport   *pluginRangeTransport
 	offset, end int64
-	closed      bool
+	closed      atomic.Bool
 }
 
 func (b *pluginRangeBody) Read(p []byte) (int, error) {
-	if b.closed || b.offset == b.end {
+	if b.closed.Load() || b.offset == b.end {
 		return 0, io.EOF
 	}
 	if len(p) == 0 {
@@ -118,8 +121,8 @@ func (b *pluginRangeBody) Read(p []byte) (int, error) {
 }
 
 func (b *pluginRangeBody) Close() error {
-	if !b.closed {
-		b.closed = true
+	if b.closed.CompareAndSwap(false, true) {
+		b.cancel()
 		<-b.transport.slots
 	}
 	return nil

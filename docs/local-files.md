@@ -81,7 +81,7 @@ manager can give Ether a title ID and episode numbers. You can also add an ID
 tag to a name, for example `Arrival (2016) {tmdb-329865}.mkv`, when names
 alone are ambiguous.
 
-## Review matches and rescan
+## When a file needs a look
 
 When Ether needs a closer look, open the library's **Sources** tab and select
 the **file not matched** count on the folder row to open **Unmatched files**.
@@ -113,9 +113,10 @@ last change time. For a new or changed video, disc image, or `.strm` file, it
 can open the file and read a small sample to recognize it if it moves. It
 reads up to 16 KiB each from the start, middle, and end of a larger file, or
 the whole file if it is 48 KiB or smaller. Ether also runs a bounded
-background pass with ffprobe on eligible new or changed videos and discs to
-learn things like running time and available tracks. A mount can fetch data
-from its provider to serve those reads.
+background pass with ffprobe on eligible new or changed videos and disc
+folders to learn things like running time and available tracks. Ether checks
+the main feature of an ISO during playback. A mount can fetch data from its
+provider to serve these reads.
 
 From v0.4.2-beta.5, Ether adds ordinary video files on recognized network and
 virtual mounts from the folder listing and file details, and probes a file

@@ -38,32 +38,11 @@ func init() {
 	store.RegisterDialect("catalog_short_literal", 1, store.SQLite, `
 CREATE VIRTUAL TABLE catalog_title_short_fts USING fts5(title, original_title, tokenize='trigram');
 CREATE VIRTUAL TABLE catalog_alt_short_fts USING fts5(title, tokenize='trigram');
-INSERT INTO catalog_title_short_fts(rowid,title,original_title)
- SELECT key,ether_literal_search_key(title),ether_literal_search_key(original_title) FROM catalog_titles;
-INSERT INTO catalog_alt_short_fts(rowid,title)
- SELECT rowid,ether_literal_search_key(title) FROM catalog_alt_titles;
-CREATE TRIGGER catalog_title_short_insert AFTER INSERT ON catalog_titles BEGIN
- INSERT OR REPLACE INTO catalog_title_short_fts(rowid,title,original_title) VALUES(new.key,ether_literal_search_key(new.title),ether_literal_search_key(new.original_title));
-END;
-CREATE TRIGGER catalog_title_short_delete AFTER DELETE ON catalog_titles BEGIN
- DELETE FROM catalog_title_short_fts WHERE rowid=old.key;
-END;
-CREATE TRIGGER catalog_title_short_update AFTER UPDATE OF key,title,original_title ON catalog_titles
-WHEN new.key<>old.key OR new.title<>old.title OR new.original_title<>old.original_title BEGIN
- DELETE FROM catalog_title_short_fts WHERE rowid=old.key;
- INSERT OR REPLACE INTO catalog_title_short_fts(rowid,title,original_title) VALUES(new.key,ether_literal_search_key(new.title),ether_literal_search_key(new.original_title));
-END;
-CREATE TRIGGER catalog_alt_short_insert AFTER INSERT ON catalog_alt_titles BEGIN
- INSERT OR REPLACE INTO catalog_alt_short_fts(rowid,title) VALUES(new.rowid,ether_literal_search_key(new.title));
-END;
-CREATE TRIGGER catalog_alt_short_delete AFTER DELETE ON catalog_alt_titles BEGIN
- DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
-END;
-CREATE TRIGGER catalog_alt_short_update AFTER UPDATE ON catalog_alt_titles
-WHEN new.rowid<>old.rowid OR new.title<>old.title BEGIN
- DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
- INSERT OR REPLACE INTO catalog_alt_short_fts(rowid,title) VALUES(new.rowid,ether_literal_search_key(new.title));
-END;`)
+CREATE TABLE catalog_short_bootstrap (kind INTEGER PRIMARY KEY, next_id INTEGER NOT NULL);
+INSERT INTO catalog_short_bootstrap SELECT 0, -9223372036854775808 WHERE EXISTS (SELECT 1 FROM catalog_titles);
+INSERT INTO catalog_short_bootstrap SELECT 1, -9223372036854775808 WHERE EXISTS (SELECT 1 FROM catalog_alt_titles);`)
+	store.Register("catalog_short_literal", 2, "SELECT 1;")
+	store.RegisterDialect("catalog_short_literal", 2, store.SQLite, sqliteShortLiteralTriggers)
 	store.RegisterDialect("catalog_short_literal", 1, store.Postgres, `
 CREATE FUNCTION ether_literal_prefix_grams(text) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
@@ -76,12 +55,64 @@ CREATE INDEX catalog_title_short_search ON catalog_titles USING gin(ether_litera
 CREATE INDEX catalog_alt_short_search ON catalog_alt_titles USING gin(ether_literal_prefix_grams(title));`)
 }
 
+// Keep the encoder available to query expressions for the exact fallback.
+// SQLite schema objects only use built-ins so stock sqlite3 can write both tables.
+const sqliteShortLiteralTriggers = `
+CREATE TABLE IF NOT EXISTS catalog_short_bootstrap (kind INTEGER PRIMARY KEY, next_id INTEGER NOT NULL);
+CREATE TABLE catalog_title_short_pending (id INTEGER PRIMARY KEY);
+CREATE TABLE catalog_alt_short_pending (id INTEGER PRIMARY KEY, key INTEGER NOT NULL);
+CREATE INDEX catalog_alt_short_pending_key ON catalog_alt_short_pending(key);
+
+DROP TRIGGER IF EXISTS catalog_title_short_insert;
+DROP TRIGGER IF EXISTS catalog_title_short_delete;
+DROP TRIGGER IF EXISTS catalog_title_short_update;
+DROP TRIGGER IF EXISTS catalog_alt_short_insert;
+DROP TRIGGER IF EXISTS catalog_alt_short_delete;
+DROP TRIGGER IF EXISTS catalog_alt_short_update;
+
+CREATE TRIGGER catalog_title_short_insert AFTER INSERT ON catalog_titles BEGIN
+ DELETE FROM catalog_title_short_fts WHERE rowid=new.key;
+ INSERT INTO catalog_title_short_pending(id) VALUES(new.key) ON CONFLICT(id) DO NOTHING;
+END;
+CREATE TRIGGER catalog_title_short_delete AFTER DELETE ON catalog_titles BEGIN
+ DELETE FROM catalog_title_short_fts WHERE rowid=old.key;
+ INSERT INTO catalog_title_short_pending(id) VALUES(old.key) ON CONFLICT(id) DO NOTHING;
+END;
+CREATE TRIGGER catalog_title_short_update AFTER UPDATE OF key,rowid,_rowid_,oid,title,original_title ON catalog_titles
+WHEN new.key IS NOT old.key OR new.title IS NOT old.title OR new.original_title IS NOT old.original_title BEGIN
+ DELETE FROM catalog_title_short_fts WHERE rowid IN (old.key, new.key);
+ INSERT INTO catalog_title_short_pending(id) VALUES(new.key) ON CONFLICT(id) DO NOTHING;
+ DELETE FROM catalog_title_short_pending WHERE id=old.key AND old.key<>new.key;
+END;
+CREATE TRIGGER catalog_alt_short_insert AFTER INSERT ON catalog_alt_titles BEGIN
+ DELETE FROM catalog_alt_short_fts WHERE rowid=new.rowid;
+ INSERT INTO catalog_alt_short_pending(id,key) VALUES(new.rowid,new.key) ON CONFLICT(id) DO UPDATE SET key=excluded.key;
+END;
+CREATE TRIGGER catalog_alt_short_delete AFTER DELETE ON catalog_alt_titles BEGIN
+ DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
+ INSERT INTO catalog_alt_short_pending(id,key) VALUES(old.rowid,old.key) ON CONFLICT(id) DO UPDATE SET key=excluded.key;
+END;
+CREATE TRIGGER catalog_alt_short_update AFTER UPDATE OF key,rowid,_rowid_,oid,title ON catalog_alt_titles
+WHEN new.rowid IS NOT old.rowid OR new.key IS NOT old.key OR new.title IS NOT old.title BEGIN
+ DELETE FROM catalog_alt_short_fts WHERE rowid IN (old.rowid, new.rowid);
+ INSERT INTO catalog_alt_short_pending(id,key) VALUES(new.rowid,new.key) ON CONFLICT(id) DO UPDATE SET key=excluded.key;
+ DELETE FROM catalog_alt_short_pending WHERE id=old.rowid AND old.rowid<>new.rowid;
+END;`
+
 func sqliteShortLiteralMatch(alias, term string) (string, []any) {
 	key := literalSearchKey(term)
 	return alias + `key IN (
 		SELECT rowid FROM catalog_title_short_fts WHERE catalog_title_short_fts MATCH ?
-		UNION SELECT a.key FROM catalog_alt_short_fts f JOIN catalog_alt_titles a ON a.rowid=f.rowid WHERE catalog_alt_short_fts MATCH ?)`,
-		[]any{key, key}
+		UNION SELECT a.key FROM catalog_alt_short_fts f JOIN catalog_alt_titles a ON a.rowid=f.rowid WHERE catalog_alt_short_fts MATCH ?
+		UNION SELECT t.key FROM catalog_title_short_pending p CROSS JOIN catalog_titles t
+			WHERE t.key=p.id AND (instr(ether_literal_search_key(t.title),?)>0 OR instr(ether_literal_search_key(t.original_title),?)>0)
+		UNION SELECT a.key FROM catalog_alt_short_pending p CROSS JOIN catalog_alt_titles a
+			WHERE a.rowid=p.id AND instr(ether_literal_search_key(a.title),?)>0
+		UNION SELECT key FROM catalog_titles WHERE key >= (SELECT next_id FROM catalog_short_bootstrap WHERE kind=0)
+			AND (instr(ether_literal_search_key(title),?)>0 OR instr(ether_literal_search_key(original_title),?)>0)
+		UNION SELECT key FROM catalog_alt_titles WHERE rowid >= (SELECT next_id FROM catalog_short_bootstrap WHERE kind=1)
+			AND instr(ether_literal_search_key(title),?)>0)`,
+		[]any{key, key, key, key, key, key, key, key}
 }
 
 // An unanchored pg_trgm LIKE pattern needs three consecutive word

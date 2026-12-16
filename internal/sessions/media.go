@@ -56,19 +56,7 @@ func (b *Broker) MintEncoderInput(ctx context.Context, playID string) (core.Enco
 }
 
 func (b *Broker) mintEncoderInput(ctx context.Context, playID string) (core.EncoderInputLease, error) {
-	inputs, ok := b.deps.Playback.(core.PlaybackEncoderInputs)
-	if !ok {
-		return nil, nil
-	}
-	owned, ok := b.deps.Playback.(core.OwnedSourcePlayback)
-	if !ok {
-		return nil, core.ErrNotAvailable
-	}
-	source, ok := owned.SourceRetirement(playID)
-	if !ok {
-		return nil, core.ErrNotAvailable
-	}
-	return inputs.ReserveEncoderInput(ctx, playID, source)
+	return frontend.ReservePlaybackEncoderInput(ctx, b.deps.Playback, playID)
 }
 
 func androidMediaBrowser(c core.ClientCaps) bool {

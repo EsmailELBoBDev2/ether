@@ -21,8 +21,8 @@ func (c *Catalog) BrowseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	return c.browseTitleUnion(ctx, q, filters, pluginRanks, false)
 }
 
-// BrowseCachedTitleUnion shares compact rank windows across adjacent pages
-// and uses the same count for every sort of the same admitted title set.
+// BrowseCachedTitleUnion caches bounded-total pages and shares compact rank
+// windows and counts for exact-total requests over the same admitted titles.
 func (c *Catalog) BrowseCachedTitleUnion(ctx context.Context, q core.BrowseQuery, filters []core.Filter, pluginRanks ...core.TitleBrowseRank) (core.Page, error) {
 	return c.browseTitleUnion(ctx, q, filters, pluginRanks, !q.DirectTitleUnion)
 }
@@ -80,9 +80,6 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		where, args, countIndex = sharedTitleUnionBounds(where, args, filters)
 	}
 	boundedTotals := core.BoundedItemTotals(ctx) || q.NoTotal
-	if boundedTotals {
-		cache = false
-	}
 	if boundedTotals || cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {

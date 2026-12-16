@@ -12,6 +12,7 @@ import {
   type QualityStyle,
   type RatingLayout,
   type RibbonShape,
+  type StudioPreset,
   type StyleOverride,
   type StyleRule,
 } from "./model";
@@ -56,6 +57,7 @@ export function StyleRuleDrawer({
   open,
   rule,
   libraries,
+  customPresets = [],
   onClose,
   onSave,
   onDelete,
@@ -63,6 +65,7 @@ export function StyleRuleDrawer({
   open: boolean;
   rule: StyleRule | null;
   libraries: string[];
+  customPresets?: StudioPreset[];
   onClose: () => void;
   onSave: (rule: StyleRule) => void;
   onDelete?: (id: string) => void;
@@ -213,6 +216,11 @@ export function StyleRuleDrawer({
               value={draft.preset ?? ""}
               options={[
                 { value: "", label: t("Inherit default design") },
+                ...customPresets.map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                  hint: p.description || t("Your presets"),
+                })),
                 ...STUDIO_PRESETS.map((p) => ({
                   value: p.id,
                   label: p.name,

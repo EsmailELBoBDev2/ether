@@ -9,7 +9,7 @@ export const WorkspaceOverlayContext = createContext<HTMLDivElement | null>(null
  * Full-height studio pages (HomeScreen, Live TV): a one-line header, then
  * controls on the left third and the live result on the right two thirds,
  * each scrolling on its own. Below `lg` (and on short viewports) the header
- * and panes stack into a single page scroll.
+ * and panes stack into a single page scroll unless `fixed` is set.
  */
 export function Workspace({
   status,
@@ -17,6 +17,7 @@ export function Workspace({
   leading,
   title,
   hideHeader = false,
+  customHeader,
   titleIcon,
   titleBadges,
   subtitle,
@@ -30,6 +31,7 @@ export function Workspace({
   contentClassName,
   children,
   bottom,
+  fixed = false,
 }: {
   status?: ReactNode;
   tabs?: ReactNode;
@@ -38,6 +40,8 @@ export function Workspace({
   title: string;
   /** Keep the accessible heading and document title without a page band. */
   hideHeader?: boolean;
+  /** Replace the default two-row PageBand with a custom single-row studio header. */
+  customHeader?: ReactNode;
   titleIcon?: ReactNode;
   titleBadges?: ReactNode;
   subtitle?: ReactNode;
@@ -53,30 +57,38 @@ export function Workspace({
   /** Rendered instead of the split (loading, empty and error states). */
   children?: ReactNode;
   bottom?: ReactNode;
+  /** Lock the workspace to the viewport at every breakpoint so the page never scrolls. */
+  fixed?: boolean;
 }) {
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
   useFallbackDocumentTitle([title]);
   return (
     <WorkspaceOverlayContext.Provider value={overlay}>
-      <PageShell className="relative overflow-x-hidden">
+      <PageShell className={fixed ? "relative overflow-hidden" : "relative overflow-x-hidden"}>
         <div
           data-workspace-scroll=""
-          className="workspace-scroll-root app-scroll flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto lg:overflow-hidden"
+          data-fixed-workspace={fixed ? "" : undefined}
+          className={
+            fixed
+              ? "workspace-scroll-root flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "workspace-scroll-root app-scroll flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto lg:overflow-hidden"
+          }
         >
-          {hideHeader ? (
-            <h1 className="sr-only">{title}</h1>
-          ) : (
-            <PageBand
-              title={title}
-              leading={leading}
-              titleIcon={titleIcon}
-              titleBadges={titleBadges}
-              subtitle={subtitle}
-              actions={actions}
-              status={status}
-              tabs={tabs}
-            />
-          )}
+          {customHeader ??
+            (hideHeader ? (
+              <h1 className="sr-only">{title}</h1>
+            ) : (
+              <PageBand
+                title={title}
+                leading={leading}
+                titleIcon={titleIcon}
+                titleBadges={titleBadges}
+                subtitle={subtitle}
+                actions={actions}
+                status={status}
+                tabs={tabs}
+              />
+            ))}
           {children != null && contentClassName !== undefined ? (
             <div className="workspace-scroll-pane app-scroll min-h-0 flex-1 lg:overflow-y-auto">
               <div className={cn(pageGutters, "py-4 sm:py-6", contentClassName)}>{children}</div>

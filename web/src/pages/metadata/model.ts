@@ -210,6 +210,7 @@ export type Overlays = {
   ageRating: boolean;
   canvas?: CanvasDesign;
   rules: StyleRule[];
+  customPresets?: StudioPreset[];
 };
 
 function normalizeCanvas(canvas: CanvasDesign | undefined): CanvasDesign | undefined {
@@ -286,9 +287,25 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
             : {},
         }))
       : [],
+    customPresets: Array.isArray(s.customPresets)
+      ? s.customPresets.map((p) => ({
+          id: p.id || "",
+          name: p.name || "",
+          description: p.description || "",
+          override: p.override
+            ? {
+                ...p.override,
+                ...(p.override.canvas ? { canvas: normalizeCanvas(p.override.canvas) } : {}),
+              }
+            : {},
+        }))
+      : undefined,
   };
   if (!normalized.canvas) {
     delete normalized.canvas;
+  }
+  if (!normalized.customPresets?.length) {
+    delete normalized.customPresets;
   }
   return normalized;
 };
@@ -537,6 +554,40 @@ function hasCustomCanvas(canvas: CanvasDesign | undefined): boolean {
   return false;
 }
 
+export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
+  const canvas = normalizeCanvas(settings.canvas);
+  return {
+    enabled: inferOverlaysEnabled(settings),
+    status: settings.status,
+    quality: settings.quality,
+    ratings: settings.ratings,
+    details: settings.details,
+    episodeBadges: settings.episodeBadges,
+    landscape: settings.landscape,
+    ageRating: settings.ageRating,
+    style: settings.style,
+    position: settings.position,
+    size: settings.size,
+    accent: settings.accent,
+    ratingStyle: settings.ratingStyle,
+    artworkMode: settings.artworkMode,
+    logoSize: settings.logoSize,
+    vignette: settings.vignette,
+    ratingLayout: settings.ratingLayout,
+    ratingPalette: settings.ratingPalette,
+    ribbonShape: settings.ribbonShape,
+    ribbonFinish: settings.ribbonFinish,
+    ribbonTrigger: settings.ribbonTrigger,
+    ribbonText: settings.ribbonText,
+    ribbonColor: settings.ribbonColor,
+    qualityStyle: settings.qualityStyle,
+    ageStyle: settings.ageStyle,
+    hideDenominator: settings.hideDenominator,
+    hideDot: settings.hideDot,
+    ...(canvas ? { canvas } : {}),
+  };
+}
+
 export function applyPresetById(
   base: Overlays,
   presetId: string,
@@ -546,9 +597,17 @@ export function applyPresetById(
   if (!found) return base;
   const cleared: Overlays = {
     ...base,
+    artworkMode: "",
+    logoSize: "",
+    vignette: "",
+    ratingLayout: "",
+    ratingPalette: "",
+    ribbonShape: "",
+    ribbonFinish: "",
     ribbonTrigger: "",
     ribbonText: "",
     ribbonColor: "",
+    qualityStyle: "",
     ageStyle: "",
     canvas: found.override.canvas ? normalizeCanvas(found.override.canvas) : undefined,
   };
@@ -563,10 +622,13 @@ export function detectPresetId(
 ): string {
   const customCanvas = hasCustomCanvas(settings.canvas);
   for (const p of presets) {
-    if (customCanvas && !p.override.canvas) continue;
+    const presetHasCanvas = hasCustomCanvas(p.override.canvas);
+    if (customCanvas !== presetHasCanvas) continue;
     const matches = Object.entries(p.override).every(([k, v]) => {
       if (v === undefined) return true;
-      if (k === "canvas") return true;
+      if (k === "canvas") {
+        return JSON.stringify(settings.canvas ?? null) === JSON.stringify(v ?? null);
+      }
       if (k === "enabled" && p.id === "clean_posters") {
         return settings.enabled === false || settings.enabled === inferOverlaysEnabled(settings);
       }
@@ -620,8 +682,9 @@ export function previewURL(
   nonce = 0,
   opts?: { aspect?: "portrait" | "landscape"; library?: string; client?: string },
 ) {
+  const { customPresets: _customPresets, ...previewSettings } = settings;
   const params = new URLSearchParams({
-    settings: JSON.stringify(settings),
+    settings: JSON.stringify(previewSettings),
     lang,
     v: String(nonce),
   });

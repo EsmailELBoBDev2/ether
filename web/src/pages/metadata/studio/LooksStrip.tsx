@@ -166,7 +166,7 @@ export function LooksStrip({
     <div
       role="region"
       aria-label={t("Ready-made looks")}
-      className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-border bg-bg-subtle/70 px-3 py-2 app-scroll"
+      className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-bg-subtle/70 px-3 py-1.5 app-scroll"
     >
       {lookItems.map(({ look, url }) => {
         const active = activeId === look.id;
@@ -179,7 +179,7 @@ export function LooksStrip({
             aria-pressed={active}
             onClick={() => onApplyLook(look.id)}
             className={cn(
-              "group flex shrink-0 flex-col items-center gap-1 rounded-lg border px-1.5 py-1.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+              "group flex shrink-0 flex-col items-center gap-1 rounded-lg border px-1.5 py-1 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
               active
                 ? "border-primary bg-primary/10 text-fg shadow-sm"
                 : "border-transparent bg-surface/60 text-fg-muted hover:border-border hover:bg-surface hover:text-fg",
@@ -188,7 +188,7 @@ export function LooksStrip({
           >
             <div
               className={cn(
-                "relative h-[72px] w-[48px] overflow-hidden rounded-md bg-black/40 transition-transform",
+                "relative h-[58px] w-[39px] overflow-hidden rounded-md bg-black/40 transition-transform",
                 active
                   ? "ring-2 ring-primary ring-offset-1 ring-offset-bg"
                   : "ring-1 ring-white/10 group-hover:scale-[1.03]",

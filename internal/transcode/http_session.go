@@ -857,7 +857,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hwDecode {
 			reader := &decodePipeReader{PipeReader: pr}
 			input = reader
-			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), timeout)
+			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), timeout, stderr)
 		} else if timeout > 0 {
 			timer = time.AfterFunc(timeout, func() {
 				if !started.Load() {

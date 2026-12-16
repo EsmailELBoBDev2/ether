@@ -411,7 +411,7 @@ function PageRowView({
   const landscape =
     row.present.card === "landscape" ||
     (!row.present.card && (row.kind === "continue" || row.kind === "up-next"));
-  const wideTiles = landscape || (posters.length > 0 && posters.every((item) => item.network));
+  const wideTiles = landscape || (posters.length > 0 && posters.every((item) => item.networkTile));
   const live = row.kind === "live" || row.kind === "live-now";
   return (
     <section
@@ -589,7 +589,7 @@ function PageRowView({
           ) : null}
           {posters.map((poster) => {
             const episode = poster.type === "episode";
-            const wide = landscape || poster.network;
+            const wide = landscape || poster.networkTile;
             return (
               <div key={poster.key} title={poster.title} className={"min-w-0"}>
                 <div
@@ -599,10 +599,10 @@ function PageRowView({
                   )}
                 >
                   <Artwork
-                    src={landscape && !poster.network ? poster.backdrop : poster.poster}
-                    fallbackSrc={landscape && !poster.network ? poster.poster : undefined}
+                    src={landscape && !poster.networkTile ? poster.backdrop : poster.poster}
+                    fallbackSrc={landscape && !poster.networkTile ? poster.poster : undefined}
                     imgClassName={
-                      poster.network
+                      poster.networkTile
                         ? "object-contain p-[12%]"
                         : live
                           ? "object-contain p-2"

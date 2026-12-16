@@ -45,7 +45,7 @@ export function PosterCard({
       <div
         className={cn(
           "relative w-full overflow-hidden rounded-md shadow-sm ring-1 ring-border-subtle transition duration-200 group-hover:shadow-md group-hover:ring-border-strong motion-safe:group-hover:-translate-y-0.5",
-          item.network ? "aspect-video" : "aspect-[2/3]",
+          item.networkTile ? "aspect-video" : "aspect-[2/3]",
         )}
       >
         <Artwork
@@ -54,7 +54,7 @@ export function PosterCard({
           alt={item.title}
           title={item.title}
           className="size-full"
-          imgClassName={item.network ? "object-contain p-[12%]" : undefined}
+          imgClassName={item.networkTile ? "object-contain p-[12%]" : undefined}
           eager={eager}
         />
         {badge ? <div className="absolute left-1.5 top-1.5">{badge}</div> : null}

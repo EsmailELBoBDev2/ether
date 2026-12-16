@@ -102,7 +102,7 @@ function SquareCard({
       <div
         className={cn(
           "relative overflow-hidden shadow-sm ring-1 ring-border-subtle",
-          item.network
+          item.networkTile
             ? "aspect-video rounded-md"
             : round
               ? "aspect-square rounded-full"
@@ -114,7 +114,7 @@ function SquareCard({
           alt={item.title}
           title={item.title}
           className="size-full"
-          imgClassName={item.network ? "object-contain p-[12%]" : undefined}
+          imgClassName={item.networkTile ? "object-contain p-[12%]" : undefined}
         />
         {showRating ? (
           <span
@@ -154,9 +154,9 @@ function WideCard({
     >
       <div className="relative aspect-video overflow-hidden rounded-lg shadow-sm ring-1 ring-border-subtle">
         <Artwork
-          src={item.network ? item.poster : item.backdrop}
-          fallbackSrc={item.network ? undefined : item.poster}
-          imgClassName={item.network ? "object-contain p-[12%]" : undefined}
+          src={item.networkTile ? item.poster : item.backdrop}
+          fallbackSrc={item.networkTile ? undefined : item.poster}
+          imgClassName={item.networkTile ? "object-contain p-[12%]" : undefined}
           alt={item.title}
           title={item.title}
           className="size-full"
@@ -187,7 +187,7 @@ function RatedPoster({
   rank?: number;
 }) {
   return (
-    <div className={cn("relative shrink-0", item.network ? "w-36 sm:w-44" : "w-28 sm:w-32")}>
+    <div className={cn("relative shrink-0", item.networkTile ? "w-36 sm:w-44" : "w-28 sm:w-32")}>
       {rank ? (
         <span className="absolute -left-1 -top-1 z-10 grid size-6 place-items-center rounded-full bg-primary text-xs font-bold text-primary-fg shadow">
           {rank}
@@ -256,8 +256,8 @@ export function RowBody({
               src={it.poster}
               alt=""
               title={it.title}
-              className={cn("shrink-0 rounded", it.network ? "aspect-video w-14" : "size-8")}
-              imgClassName={it.network ? "object-contain p-[12%]" : undefined}
+              className={cn("shrink-0 rounded", it.networkTile ? "aspect-video w-14" : "size-8")}
+              imgClassName={it.networkTile ? "object-contain p-[12%]" : undefined}
             />
             <span className="min-w-0 flex-1 truncate font-medium text-fg">{it.title}</span>
             {showRating ? <RatingBadge rating={it.contentRating} /> : null}
@@ -279,8 +279,8 @@ export function RowBody({
               src={it.poster}
               alt=""
               title={it.title}
-              className={cn("shrink-0", it.network ? "aspect-video w-[4.75rem]" : "size-11")}
-              imgClassName={it.network ? "object-contain p-[12%]" : undefined}
+              className={cn("shrink-0", it.networkTile ? "aspect-video w-[4.75rem]" : "size-11")}
+              imgClassName={it.networkTile ? "object-contain p-[12%]" : undefined}
             />
             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-fg">
               {it.title}
@@ -367,8 +367,8 @@ export function RowGrid({
               src={it.poster}
               alt=""
               title={it.title}
-              className={cn("shrink-0 rounded", it.network ? "aspect-video w-16" : "size-9")}
-              imgClassName={it.network ? "object-contain p-[12%]" : undefined}
+              className={cn("shrink-0 rounded", it.networkTile ? "aspect-video w-16" : "size-9")}
+              imgClassName={it.networkTile ? "object-contain p-[12%]" : undefined}
             />
             <span className="min-w-0 flex-1 truncate font-medium text-fg">{it.title}</span>
             {showRating ? <RatingBadge rating={it.contentRating} /> : null}
@@ -390,9 +390,9 @@ export function RowGrid({
           <li key={`${it.key}-${i}`} className="min-w-0">
             <div className="relative aspect-video overflow-hidden rounded-lg shadow-sm ring-1 ring-border-subtle">
               <Artwork
-                src={it.network ? it.poster : it.backdrop}
-                fallbackSrc={it.network ? undefined : it.poster}
-                imgClassName={it.network ? "object-contain p-[12%]" : undefined}
+                src={it.networkTile ? it.poster : it.backdrop}
+                fallbackSrc={it.networkTile ? undefined : it.poster}
+                imgClassName={it.networkTile ? "object-contain p-[12%]" : undefined}
                 alt={it.title}
                 title={it.title}
                 className="size-full"
@@ -425,7 +425,7 @@ export function RowGrid({
             <div
               className={cn(
                 "overflow-hidden shadow-sm ring-1 ring-border-subtle",
-                it.network
+                it.networkTile
                   ? "aspect-video rounded-md"
                   : shape === "round"
                     ? "aspect-square rounded-full"
@@ -437,7 +437,7 @@ export function RowGrid({
                 alt={it.title}
                 title={it.title}
                 className="size-full"
-                imgClassName={it.network ? "object-contain p-[12%]" : undefined}
+                imgClassName={it.networkTile ? "object-contain p-[12%]" : undefined}
               />
             </div>
             {showRating ? (
@@ -462,7 +462,7 @@ export function RowGrid({
     <PosterGrid
       className={cn(
         "gap-x-2 sm:gap-x-3",
-        items.every((item) => item.network)
+        items.every((item) => item.networkTile)
           ? "grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))]"
           : "grid-cols-3 sm:grid-cols-[repeat(auto-fill,minmax(7rem,1fr))]",
       )}

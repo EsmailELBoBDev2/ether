@@ -650,7 +650,7 @@ func previewRows(rows []core.HomeRow) []previewRow {
 			}
 			pr.Items = append(pr.Items, homeTitleCard{Key: c.Key.String(), Type: "collection", Title: c.Title,
 				Summary: c.Summary, Poster: poster, Backdrop: backdrop,
-				Network: c.Key.IsHomeNetwork() || c.BrandColor != "" || c.LogoIsWordmark})
+				NetworkTile: c.Key.IsHomeNetwork() || c.BrandColor != "" || c.LogoIsWordmark})
 		}
 		for _, skipped := range row.SkippedTitles {
 			pr.SkippedTitles = append(pr.SkippedTitles, previewSkippedTitle{

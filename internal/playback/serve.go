@@ -849,6 +849,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		}
 	}
 	encoderRange, _ := ctx.Value(encoderRangeKey{}).(bool)
+	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
+	if !background && !indexedPreview && !core.IsSubtitleRead(ctx) {
+		ctx = m.withUsenetPlaybackDemand(ctx, g, encoderRange)
+	}
 	copyOnlyViews, _ := ctx.Value(copyOnlyViewsKey{}).(bool)
 	meter := !background && !core.IsPlaybackProbe(ctx)
 	if meter && !g.sess.caps.NoPlaybackTelemetry {
@@ -892,7 +896,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	}
 	pool := &m.bufs
 	depth := m.opts.ReadAhead
-	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
 	if indexedPreview || core.IsSubtitleRead(ctx) {
 		depth = 0
 	}

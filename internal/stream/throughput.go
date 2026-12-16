@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -137,12 +138,15 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 	if t.demand.EncoderSpeed != nil {
 		need *= max(1, t.demand.EncoderSpeed())
 	}
-	rate := float64(delivered.Bytes-t.delivery.Bytes) / elapsed.Seconds()
-	busy := delivered.Busy-t.delivery.Busy >= elapsed/2
+	busy := delivered.Busy - t.delivery.Busy
+	var rate float64
+	if busy > 0 {
+		rate = float64(delivered.Bytes-t.delivery.Bytes) / busy.Seconds()
+	}
 	switch {
-	case t.at.IsZero() || elapsed > 3*throughputSample || off+window >= s.plan.size || !busy:
+	case t.at.IsZero() || elapsed > 3*throughputSample || off+window >= s.plan.size || busy <= 0:
 		t.lowSince, t.goodSince = time.Time{}, time.Time{}
-	case rate < need:
+	case rate < need && busy >= elapsed/2:
 		t.goodSince = time.Time{}
 		if t.lowSince.IsZero() {
 			t.lowSince, t.lowBuffer = t.at, t.buffer
@@ -151,7 +155,7 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 		if now.Sub(t.lowSince) >= throughputLow && buffer < t.lowBuffer && buffer <= t.buffer {
 			t.active = true
 		}
-	default:
+	case rate >= need:
 		t.lowSince = time.Time{}
 		if t.goodSince.IsZero() {
 			t.goodSince = t.at
@@ -164,6 +168,7 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 				for name := range t.backups {
 					backups = append(backups, name)
 				}
+				slices.Sort(backups)
 				s.e.log.Info("Usenet playback returned to its primary provider", "primary", t.primary, "backups", backups,
 					"delivered_bytes_per_second", rate, "needed_bytes_per_second", need)
 				t.demand.Report(core.UsenetThroughputEvent{Recovered: true, Delivered: rate, Needed: need})
@@ -171,6 +176,8 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 			t.first = time.Time{}
 			t.backups = nil
 		}
+	default:
+		t.lowSince, t.goodSince = time.Time{}, time.Time{}
 	}
 	t.at, t.delivery, t.buffer, t.rate, t.need = now, delivered, buffer, rate, need
 	return true

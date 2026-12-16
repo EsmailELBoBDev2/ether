@@ -247,6 +247,9 @@ func (s *Service) broadcastPixelFormat() string {
 func (s *Service) steadyShapeFor(info *core.MediaInfo) steadyShape {
 	shape := steadyShapeFor(info)
 	shape.format.PixelFormat = s.broadcastPixelFormat()
+	if rate := s.o.steadyAudioSampleRate; rate > 0 {
+		shape.format.SampleRate = rate
+	}
 	return shape
 }
 

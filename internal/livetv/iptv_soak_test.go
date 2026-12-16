@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -549,10 +550,15 @@ func (s *soakSegmentIndex) Window(from, until time.Time) []transcode.Segment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []transcode.Segment
-	for _, seg := range s.segments {
-		if seg.Start.Before(until) && seg.Start.Add(seg.Duration).After(from) {
-			out = append(out, seg)
+	first := sort.Search(len(s.segments), func(i int) bool {
+		seg := s.segments[i]
+		return seg.Start.Add(seg.Duration).After(from)
+	})
+	for _, seg := range s.segments[first:] {
+		if !seg.Start.Before(until) {
+			break
 		}
+		out = append(out, seg)
 	}
 	return out
 }
@@ -561,12 +567,13 @@ func (s *soakSegmentIndex) Since(seq int64, limit int) []transcode.Segment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []transcode.Segment
-	for _, seg := range s.segments {
-		if seg.Seq > seq {
-			out = append(out, seg)
-			if len(out) >= limit {
-				break
-			}
+	first := sort.Search(len(s.segments), func(i int) bool {
+		return s.segments[i].Seq > seq
+	})
+	for _, seg := range s.segments[first:] {
+		out = append(out, seg)
+		if len(out) >= limit {
+			break
 		}
 	}
 	return out
@@ -575,11 +582,10 @@ func (s *soakSegmentIndex) Since(seq int64, limit int) []transcode.Segment {
 func (s *soakSegmentIndex) Wait(ctx context.Context, after int64) (transcode.Segment, error) {
 	for {
 		s.mu.Lock()
-		for _, seg := range s.segments {
-			if seg.Seq == after+1 {
-				s.mu.Unlock()
-				return seg, nil
-			}
+		if next := after + 1; next >= 0 && next < int64(len(s.segments)) {
+			seg := s.segments[next]
+			s.mu.Unlock()
+			return seg, nil
 		}
 		ch := s.changed
 		s.mu.Unlock()
@@ -615,11 +621,9 @@ const (
 )
 
 type soakFrameSample struct {
-	kind      soakFrameKind
-	seq       uint64
-	sourcePTS time.Duration
-	at        time.Time
-	pcmSilent bool
+	kind soakFrameKind
+	seq  uint64
+	at   time.Time
 }
 
 type soakEncoder struct {
@@ -656,23 +660,14 @@ func (e *soakEncoder) WriteShared(ctx context.Context, f transcode.RawFrame) err
 	default:
 		kind = soakKindScreen
 	}
-	silent := true
-	for _, b := range f.PCM {
-		if b != 0 {
-			silent = false
-			break
-		}
-	}
 	e.mu.Lock()
 	tick := e.tick
 	e.tick++
 	e.pcmSamples += int64(len(f.PCM) / (e.req.Source.Channels * 2))
 	e.samples = append(e.samples, soakFrameSample{
-		kind:      kind,
-		seq:       seq,
-		sourcePTS: f.SourcePTS,
-		at:        time.Now(),
-		pcmSilent: silent,
+		kind: kind,
+		seq:  seq,
+		at:   time.Now(),
 	})
 	e.mu.Unlock()
 	e.index.recordTick(tick, f.OutputTime, f.PolicyTags)
@@ -956,12 +951,20 @@ func runSoakScenario(t *testing.T, sc soakScript) soakMetrics {
 		if srvStab == "" {
 			srvStab = stabilityBalanced
 		}
+		// Keep integral sample counts at every fixture frame rate, with enough
+		// samples to prime WSOLA from the first frame. The dedicated pacer test
+		// checks pitch and channel integrity at 48 kHz.
+		sampleRate := 12000
+		if prov.fps() > 30 {
+			sampleRate = 24000
+		}
 		s := testService(t, Options{
-			DB:         db,
-			Logger:     slog.New(&soakLogHandler{state: logState}),
-			HTTPClient: &http.Client{Transport: prov},
-			Transcoder: tc,
-			Stability:  func() string { return srvStab },
+			DB:                    db,
+			Logger:                slog.New(&soakLogHandler{state: logState}),
+			HTTPClient:            &http.Client{Transport: prov},
+			Transcoder:            tc,
+			Stability:             func() string { return srvStab },
+			steadyAudioSampleRate: sampleRate,
 		})
 		tc.svc.Store(s)
 		s.inputRelay.host = "127.0.0.1:1"
@@ -1403,6 +1406,7 @@ func TestIPTVSoakSuite(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.sc.name, func(t *testing.T) {
+			t.Parallel()
 			m := runSoakScenario(t, tc.sc)
 			t.Logf("METRICS %s: frames=%d (live=%d held=%d episodes=%d screen=%d black=%d dropped=%d fastTicks=%d) segs=%d maxGap=%v maxLag=%v late500=%d lateMargin=%d teardowns=%d inputLost=%d opens=%d maxConc=%d stallAfter=%v peakRes=%v minPostPeak=%v postDrainRes=%v endRes=%v endLag=%v playlistGaps=%d avDrift=%v",
 				tc.sc.name, m.framesTotal, m.liveFrames, m.heldFrames, m.holdEpisodes, m.screenFrames, m.blackFrames, m.droppedFrames, m.fastOutputTicks,
@@ -1629,6 +1633,7 @@ func TestSteadyParallelReplacementKeepsOldInputUntilPicture(t *testing.T) {
 
 func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 	t.Run("rock-solid-builds-30s-reserve", func(t *testing.T) {
+		t.Parallel()
 		m := runSoakScenario(t, soakScript{
 			name:            "rock-solid-builds-30s-reserve",
 			serverStability: stabilityRockSolid,
@@ -1645,6 +1650,7 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 	})
 
 	t.Run("channel-override-fastest-on-balanced-server", func(t *testing.T) {
+		t.Parallel()
 		m := runSoakScenario(t, soakScript{
 			name:             "channel-override-fastest-on-balanced-server",
 			serverStability:  stabilityBalanced,
@@ -1662,6 +1668,7 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 	})
 
 	t.Run("channel-override-balanced-on-fastest-server", func(t *testing.T) {
+		t.Parallel()
 		m := runSoakScenario(t, soakScript{
 			name:             "channel-override-balanced-on-fastest-server",
 			serverStability:  stabilityFastest,

@@ -69,7 +69,7 @@ func (s *Session) softwareUHDRequiredLocked(spec runSpec, track int) bool {
 		}
 	}
 	spec.Accel, spec.Features, spec.SoftwareDecode = core.HWAccel{Name: AccelNone}, hw.feat, true
-	return s.m == nil || s.m.softwareUHDTooSlow(spec)
+	return s.m == nil || s.m.softwareUHDNeedsDownshift(spec, true)
 }
 
 func (s *Session) canResizeReplacementLocked() bool {

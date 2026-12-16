@@ -3,7 +3,7 @@
   "option_ad": "Active Directory",
   "option_openldap": "OpenLDAP",
   "presetLabel": "Directory type",
-  "directoryAddressLabel": "Directory server address",
+  "directoryAddressLabel": "Server address",
   "directoryAddressHint": "Use ldap:// for StartTLS or ldaps:// for a connection that starts encrypted",
   "certificateAuthorityLabel": "Trusted certificate",
   "certificateAuthorityHint": "Paste your directory’s CA certificate in PEM format if it uses a private certificate authority",

@@ -63,10 +63,26 @@
       "hint": "$t:loginAttributeHint"
     },
     {
-      "key": "userFilter",
+      "key": "adUserFilter",
       "kind": "text",
       "label": "$t:userFilterLabel",
-      "hint": "$t:userFilterHint"
+      "hint": "$t:userFilterHint",
+      "default": "(&(objectCategory=person)(objectClass=user))",
+      "visibleWhen": {
+        "key": "preset",
+        "equals": "ad"
+      }
+    },
+    {
+      "key": "openLDAPUserFilter",
+      "kind": "text",
+      "label": "$t:userFilterLabel",
+      "hint": "$t:userFilterHint",
+      "default": "(objectClass=inetOrgPerson)",
+      "visibleWhen": {
+        "key": "preset",
+        "equals": "openldap"
+      }
     },
     {
       "key": "groupBase",
@@ -75,10 +91,26 @@
       "hint": "$t:groupBaseHint"
     },
     {
-      "key": "groupFilter",
+      "key": "adGroupFilter",
       "kind": "text",
       "label": "$t:groupFilterLabel",
-      "hint": "$t:groupFilterHint"
+      "hint": "$t:groupFilterHint",
+      "default": "(objectClass=group)",
+      "visibleWhen": {
+        "key": "preset",
+        "equals": "ad"
+      }
+    },
+    {
+      "key": "openLDAPGroupFilter",
+      "kind": "text",
+      "label": "$t:groupFilterLabel",
+      "hint": "$t:groupFilterHint",
+      "default": "(|(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))",
+      "visibleWhen": {
+        "key": "preset",
+        "equals": "openldap"
+      }
     },
     {
       "key": "idAttribute",

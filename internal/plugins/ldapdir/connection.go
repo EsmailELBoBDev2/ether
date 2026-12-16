@@ -81,10 +81,16 @@ func (d deadlineDirectory) Search(req *ldap.SearchRequest) (*ldap.SearchResult, 
 }
 
 func search(d directory, base string, scope, limit int, filter string, attrs []string) ([]*ldap.Entry, error) {
-	results, err := d.Search(ldap.NewSearchRequest(base, scope, ldap.NeverDerefAliases, limit, int(operationTimeout/time.Second), false, filter, attrs, nil))
+	results, err := d.Search(searchRequest(base, scope, limit, filter, attrs))
 	// Never follow referrals, which could redirect the search account to another server.
 	if err != nil || len(results.Referrals) != 0 || len(results.Entries) > limit {
 		return nil, ErrDirectory
 	}
 	return results.Entries, nil
+}
+
+func searchRequest(base string, scope, limit int, filter string, attrs []string) *ldap.SearchRequest {
+	req := ldap.NewSearchRequest(base, scope, ldap.NeverDerefAliases, limit, int(operationTimeout/time.Second), false, filter, attrs, nil)
+	req.EnforceSizeLimit = true
+	return req
 }

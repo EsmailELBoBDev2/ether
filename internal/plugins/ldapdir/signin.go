@@ -89,9 +89,8 @@ func (s Settings) resolve(ctx context.Context, bindPassword, username, assertion
 	} else {
 		attrs = append(attrs, "memberOf")
 	}
-	result, err := d.Search(ldap.NewSearchRequest(s.userBase, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
-		2, int(operationTimeout.Seconds()), false, filter, attrs, nil))
-	if err != nil && !(ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) && result != nil && len(result.Entries) >= 2) {
+	result, err := d.Search(searchRequest(s.userBase, ldap.ScopeWholeSubtree, 2, filter, attrs))
+	if err != nil && !ambiguousSearch(result, err) {
 		return identity{}, ErrDirectory
 	}
 	if len(result.Referrals) != 0 {
@@ -105,7 +104,7 @@ func (s Settings) resolve(ctx context.Context, bindPassword, username, assertion
 	}
 	user := result.Entries[0]
 
-	if assertion != "" && s.userFilter != "" {
+	if assertion != "" && strings.Contains(s.userFilter, "{username}") {
 		login := user.GetEqualFoldAttributeValue(s.login)
 		if login == "" {
 			return identity{}, ErrDirectory
@@ -161,4 +160,9 @@ func (s Settings) resolve(ctx context.Context, bindPassword, username, assertion
 	return identity{Active: true, ExternalID: id.String(),
 		DisplayName: user.GetEqualFoldAttributeValue(s.name),
 		Email:       user.GetEqualFoldAttributeValue(s.email), Groups: groups}, nil
+}
+
+func ambiguousSearch(result *ldap.SearchResult, err error) bool {
+	return result != nil && len(result.Entries) >= 2 &&
+		(ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) || err == ldap.ErrSizeLimitExceeded)
 }

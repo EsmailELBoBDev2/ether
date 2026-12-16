@@ -3,7 +3,7 @@
   "option_ad": "Active Directory",
   "option_openldap": "OpenLDAP",
   "presetLabel": "Type d’annuaire",
-  "directoryAddressLabel": "Adresse du serveur d’annuaire",
+  "directoryAddressLabel": "Adresse du serveur",
   "directoryAddressHint": "Utilisez ldap:// pour StartTLS ou ldaps:// pour chiffrer la connexion dès son ouverture",
   "certificateAuthorityLabel": "Certificat de confiance",
   "certificateAuthorityHint": "Collez le certificat CA au format PEM si votre annuaire utilise une autorité privée",

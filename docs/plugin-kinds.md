@@ -2501,8 +2501,13 @@ or change the behaviour of movie and TV categories.
 
 ### Sign-in providers
 
-An integration with a remote runtime can declare `sign_in` in
-`ether.capabilities`. Use a trusted sidecar connection or an HTTPS endpoint.
+An integration can declare `sign_in` in `ether.capabilities`. For a remote
+runtime, use a trusted sidecar connection or an HTTPS endpoint. The
+[LDAP and Active Directory package](../sdk/examples/ldap/) uses a hosted
+runtime with `ether.runtime.signInDriver: "ldap"`. Ether runs that driver's
+private sign-in routes itself, using the plugin's secret settings and the
+directory address approved by the owner. The hosted script receives no
+sign-in calls.
 
 - `POST /ether/sign-in/verify` takes `{username, password}`. Verify the supplied
   password before returning an active identity. Use HTTP 200 with

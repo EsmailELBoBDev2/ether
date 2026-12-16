@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {
+      "name": "Package health is available without a directory",
+      "method": "GET",
+      "path": "/ether/health",
+      "wantStatus": 200,
+      "wantFields": { "status": "ok" }
+    },
+    {
+      "name": "The hosted script does not handle private sign-in calls",
+      "method": "POST",
+      "path": "/ether/sign-in/verify",
+      "body": { "username": "fixture", "password": "fixture" },
+      "wantStatus": 404
+    }
+  ]
+}

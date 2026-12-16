@@ -61,7 +61,6 @@ func ParseSettings(values map[string]any) (Settings, error) {
 		tlsConfig: &tls.Config{ServerName: address.Hostname(), MinVersion: tls.VersionTLS12, InsecureSkipVerify: skipVerify},
 		bindDN:    text("bindDN"), userBase: text("userBase"), groupBase: text("groupBase"),
 		login: text("loginAttribute"), id: text("idAttribute"), name: text("nameAttribute"), email: text("emailAttribute"),
-		userFilter: text("userFilter"), groupFilter: text("groupFilter"),
 	}
 	if pem := text("certificateAuthority"); pem != "" {
 		roots, err := x509.SystemCertPool()
@@ -86,9 +85,11 @@ func ParseSettings(values map[string]any) (Settings, error) {
 	switch text("preset") {
 	case "", "ad":
 		s.ad = true
+		s.userFilter, s.groupFilter = text("adUserFilter"), text("adGroupFilter")
 		s.accountType = "(&(objectCategory=person)(objectClass=user))"
 		login, id, name, group = "sAMAccountName", "objectGUID", "displayName", "(objectClass=group)"
 	case "openldap":
+		s.userFilter, s.groupFilter = text("openLDAPUserFilter"), text("openLDAPGroupFilter")
 		s.accountType = "(objectClass=inetOrgPerson)"
 		login, id, name = "uid", "entryUUID", "cn"
 		group = "(|(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))"
@@ -139,5 +140,8 @@ func (s Settings) lookupFilter(assertion string) string {
 	if s.userFilter == "" {
 		return "(&" + s.accountType + assertion + ")"
 	}
-	return assertion
+	if strings.Contains(s.userFilter, "{username}") {
+		return assertion
+	}
+	return "(&" + s.userFilter + assertion + ")"
 }

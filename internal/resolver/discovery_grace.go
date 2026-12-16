@@ -155,13 +155,15 @@ func (p *searchPreparation) atDiscoveryQualityCeiling(lead candidate) bool {
 // still apply at their normal handoff sites.
 func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candidate, elapsed, window time.Duration) bool {
 	if elapsed >= window {
-		if round != nil && window == rankedSourceGrace && elapsed < preferredDebridGrace &&
+		if round != nil && !round.query.usenetOnly && window == rankedSourceGrace && elapsed < preferredDebridGrace &&
 			lead.rel.Protocol == core.ProtocolUsenet && !core.IsSpeculative(p.ctx) &&
 			!core.SpeculativeIndexerWork(p.ctx) && !core.IsBackgroundCheck(p.ctx) &&
-			p.svc.resolverCfg().SourcePreference == PreferDebrid &&
-			round.preferredDebridNeedsWindow(time.Now()) {
-			p.waitedForPreferredDebrid = true
-			return false
+			p.svc.resolverCfg().SourcePreference == PreferDebrid {
+			now := time.Now()
+			if now.Sub(p.first) < preferredDebridGrace && round.preferredDebridNeedsWindow(now) {
+				p.waitedForPreferredDebrid = true
+				return false
+			}
 		}
 		return true
 	}

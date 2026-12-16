@@ -29,34 +29,35 @@ type speculativeHealthKey struct{}
 // finish discovery without waiting for an unrelated slow indexer.
 // All workers are cancelled and joined by the Resolve that owns them.
 type searchPreparation struct {
-	mu                       sync.Mutex
-	ctx                      context.Context
-	svc                      *Service
-	req                      core.ResolveRequest
-	search                   core.SearchRequest
-	profile                  core.QualityProfile
-	preferredID              string
-	disabled                 bool
-	shareSearch              bool
-	shareKey                 string
-	deferValidation          bool
-	checks                   candidateChecks
-	coldLead                 *candidateCheck
-	byID                     map[string]*candidateCheck
-	byIdentity               map[string]*candidateCheck
-	identities               map[string]bool
-	releases                 map[string]core.Release
-	all                      []core.Release
-	seen                     map[string]bool
-	ranked                   []candidate
-	first                    time.Time
-	waitedForPreferredDebrid bool        // guarded by mu, set only when the normal window was extended
-	closed                   bool        // set by close; no check starts after it
-	partial                  atomic.Bool // set before returning an early Play start
-	live                     *liveSearch // retained by Resolve even after the search completes
-	hedge                    *time.Timer // pumps again when a held-back grab may start
-	offerReady               func([]core.Release) bool
-	offerCount               int
+	mu              sync.Mutex
+	ctx             context.Context
+	svc             *Service
+	req             core.ResolveRequest
+	search          core.SearchRequest
+	profile         core.QualityProfile
+	preferredID     string
+	disabled        bool
+	shareSearch     bool
+	shareKey        string
+	deferValidation bool
+	checks          candidateChecks
+	coldLead        *candidateCheck
+	byID            map[string]*candidateCheck
+	byIdentity      map[string]*candidateCheck
+	identities      map[string]bool
+	releases        map[string]core.Release
+	all             []core.Release
+	seen            map[string]bool
+	ranked          []candidate
+	first           time.Time
+	closed          bool        // set by close; no check starts after it
+	partial         atomic.Bool // set before returning an early Play start
+	live            *liveSearch // retained by Resolve even after the search completes
+	hedge           *time.Timer // pumps again when a held-back grab may start
+	offerReady      func([]core.Release) bool
+	offerCount      int
+
+	waitedForPreferredDebrid bool // guarded by mu, set only when the normal window was extended
 
 	// A prepared source from another profile needs a fresh ranking slate.
 	// Give discovery the full Play startup budget before using partial rows.
@@ -911,6 +912,7 @@ func (p *searchPreparation) recoverSearchPanic(operation string, report func(err
 }
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
+	defer p.reportPreferredDebridHold()
 	var round *sourceRound
 	onArrived := func(batch []core.Release) {
 		defer p.recoverSearchPanic("publish arriving sources", nil)
@@ -1115,6 +1117,7 @@ func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Index
 // while other callers remain active.
 func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearch) (*searchCacheEntry, error) {
 	defer ls.leaveFollower()
+	defer p.reportPreferredDebridHold()
 	remaining := playStartDeadline
 	if started := ls.startedAt(); !started.IsZero() && p.svc != nil {
 		remaining = max(0, playStartDeadline-p.svc.now().Sub(started))
@@ -1171,6 +1174,16 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 				return p.followPlaySearch(ls, snap), nil
 			}
 		}
+	}
+}
+
+func (p *searchPreparation) reportPreferredDebridHold() {
+	p.mu.Lock()
+	waited := p.waitedForPreferredDebrid
+	p.waitedForPreferredDebrid = false
+	p.mu.Unlock()
+	if waited {
+		core.NotePreferredDebridHold(p.ctx)
 	}
 }
 

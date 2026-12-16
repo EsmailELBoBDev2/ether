@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -227,6 +228,15 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	}
 	selectionStarted := time.Now()
 	if core.ExplicitPlay(ctx) {
+		var once sync.Once
+		ctx = core.WithPreferredDebridHoldObserver(ctx, func() {
+			once.Do(func() {
+				m.recordTimeline(s, TimelineEvent{
+					Kind: "preferred_debrid_hold", Level: "info",
+					Message: "Waited for debrid sources (preferred)",
+				})
+			})
+		})
 		defer func() {
 			m.log.DebugContext(ctx, "playback source selection finished", "session", s.id,
 				"selection_ms", time.Since(selectionStarted).Milliseconds(), "selected", selected != nil,

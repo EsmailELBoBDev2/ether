@@ -162,6 +162,9 @@ function timelineMessage(entry: TimelineEntry) {
   if (entry.kind === "version_copy") {
     return t("Picked copy unavailable; playing another copy of the same version");
   }
+  if (entry.kind === "preferred_debrid_hold") {
+    return t("Waited for debrid sources (preferred)");
+  }
   if (entry.kind === "read_ahead_gap") {
     return t("Found a gap ahead. Looking for another copy.");
   }

@@ -39,7 +39,7 @@ function CompactSectionTabs({
   active: MetadataTabKey;
   onSelect: (key: MetadataTabKey) => void;
 }) {
-  const compact = useMediaQuery("(max-width: 1279px)");
+  const compact = useMediaQuery("(max-width: 1479px)");
   const [open, setOpen] = useState(false);
   const current = sections.find((s) => s.key === active) ?? sections[0]!;
 
@@ -162,7 +162,7 @@ function MetadataWorkspaceBody({
   };
 
   const singleRowHeader = fullBleed ? (
-    <header className="flex h-12 shrink-0 flex-nowrap items-center gap-2 overflow-hidden border-b border-border bg-surface px-3">
+    <header className="flex h-12 min-w-0 shrink-0 flex-nowrap items-center gap-2 border-b border-border bg-surface px-3">
       <h1 className="sr-only">{t("Metadata")}</h1>
       <CompactSectionTabs active={active} onSelect={selectTab} />
       {toolbar ? (

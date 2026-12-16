@@ -1342,9 +1342,6 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			}
 		}
 		if reserveXtream {
-			if err := xtreamItems.publish(ctx, tx); err != nil {
-				return err
-			}
 			if _, err := tx.ExecContext(ctx, `SET LOCAL ether.defer_xtream_items = 'off'`); err != nil {
 				return err
 			}
@@ -1366,6 +1363,13 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
 		if err != nil {
 			return err
+		}
+		if reserveXtream {
+			// Callbacks may write titles and use the trigger allocator.
+			// Finish any counter writes before taking reserved mapping locks.
+			if err := xtreamItems.publish(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if batchPresence {
 			return networkindex.EndSQLitePresenceBatch(ctx, tx)

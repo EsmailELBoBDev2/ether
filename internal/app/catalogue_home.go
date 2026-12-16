@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/hoststat"
@@ -62,7 +61,7 @@ func smallHostHomeHandler(surface string, next http.Handler) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refreshBudget)
 		defer cancel()
-		ctx = core.WithSmallHostHomeRead(ctx)
+		ctx = frontend.WithSmallHostHomeRead(ctx)
 		// The response observer can finish while the refresh still renders.
 		ctx = perftrace.WithRequest(ctx, nil)
 		next.ServeHTTP(w, r.WithContext(ctx))

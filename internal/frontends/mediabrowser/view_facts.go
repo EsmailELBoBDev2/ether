@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
@@ -77,7 +76,7 @@ func (i *instance) cachedLibraryCount(ctx context.Context, viewer *frontend.View
 		return 0, false
 	}
 	key, gen, cacheable := i.viewFactKey(viewer, viewID)
-	cachedOnly := core.SmallHostHomeRead(ctx)
+	cachedOnly := frontend.SmallHostHomeRead(ctx)
 	if cacheable {
 		if fact, hit := i.views.get(key); hit && fact.gen == gen &&
 			responseexpiry.Valid(fact.until, i.host.BrowseClock()) &&

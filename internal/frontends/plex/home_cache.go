@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
@@ -128,7 +127,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	pr := FromContext(ctx)
 	w.Header().Add("Vary", "X-Plex-Language, X-Plex-Accept-Language, Accept-Language")
 	head := r.Method == http.MethodHead
-	smallHost := core.SmallHostHomeRead(ctx)
+	smallHost := frontend.SmallHostHomeRead(ctx)
 	uncached := func() {
 		if head {
 			s.writeHomeHead(w, r)
@@ -595,7 +594,7 @@ func (s *Server) refreshHome(key string) {
 	}
 	ctx = reqmemo.With(ctx)
 	if smallHost {
-		ctx = core.WithSmallHostHomeRead(ctx)
+		ctx = frontend.WithSmallHostHomeRead(ctx)
 	}
 	pr := FromContext(ctx)
 	rev, ok, err := s.homeRevision(ctx, pr.User)

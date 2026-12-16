@@ -23,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
@@ -482,7 +481,7 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 		return
 	}
 	var gen int64
-	demandOnly := core.SmallHostHomeRead(ctx)
+	demandOnly := frontend.SmallHostHomeRead(ctx)
 	if !demandOnly {
 		gen = i.policyGeneration(ctx)
 	}

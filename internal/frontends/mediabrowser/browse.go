@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -460,7 +459,7 @@ func (i *instance) browseRoutes() error {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		if core.SmallHostHomeRead(r.Context()) {
+		if frontend.SmallHostHomeRead(r.Context()) {
 			// Publish navigation before artwork, counts and synthetic views.
 			items := make([]any, 0, len(vs))
 			for _, view := range vs {

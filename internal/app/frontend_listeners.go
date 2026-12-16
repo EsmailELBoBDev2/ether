@@ -23,7 +23,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/catalog"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
@@ -248,7 +247,7 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 	if warm, ok := inst.(interface{ PreparePersonalHomes(context.Context) }); ok {
 		homeCtx := ctx
 		if smallCatalogueHost() {
-			homeCtx = core.WithSmallHostHomeRead(ctx)
+			homeCtx = frontend.WithSmallHostHomeRead(ctx)
 		}
 		warm.PreparePersonalHomes(homeCtx)
 	}

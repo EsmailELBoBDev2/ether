@@ -106,16 +106,16 @@ export function PinnedTab() {
 
   return (
     <Section title={t("Pinned releases")}>
+      <OriginFilter
+        sources={(state.data ?? []).map((pin) => ({
+          indexer: pin.release.indexer,
+          origin: pin.origin,
+        }))}
+        value={origin}
+        onChange={setOrigin}
+      />
       <div className="paged-table-toolbar grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3">
-        <OriginFilter
-          sources={(state.data ?? []).map((pin) => ({
-            indexer: pin.release.indexer,
-            origin: pin.origin,
-          }))}
-          value={origin}
-          onChange={setOrigin}
-        />
-        <div className="paged-table-actions col-start-2 flex justify-end">
+        <div className="paged-table-actions flex justify-end">
           <Button variant="outline" size="sm" onClick={() => void state.reload()}>
             <RefreshCw size={14} /> {t("Refresh")}
           </Button>

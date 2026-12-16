@@ -120,6 +120,7 @@ export function SeasonPinDrawer({
     if (!open) {
       setFreshTick(0);
       setSourceMode("best");
+      setOrigin("");
       setChoices({});
       setHashValue("");
       setHashName("");

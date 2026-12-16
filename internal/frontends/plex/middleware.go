@@ -38,7 +38,8 @@ const corsAllowHeaders = "Accept, Accept-Language, Content-Type, Range, X-Plex-T
 	"X-Plex-Marketplace, X-Plex-Sync-Version, X-Plex-Http-Pipeline"
 
 const corsExposeHeaders = "Content-Length, Content-Range, Content-Type, Date, Location, X-Plex-Protocol, " +
-	"X-Plex-Container-Start, X-Plex-Container-Total-Size, X-Plex-Content-Original-Length, X-Plex-Content-Compressed-Length, X-Plex-Activity"
+	"X-Plex-Container-Start, X-Plex-Container-Total-Size, X-Plex-Content-Original-Length, X-Plex-Content-Compressed-Length, X-Plex-Activity, " +
+	frontend.EncoderPacedHeader
 
 // commonHeaders sets X-Plex-Protocol and CORS on every response and answers
 // preflights.

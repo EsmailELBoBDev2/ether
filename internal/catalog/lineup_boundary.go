@@ -142,7 +142,7 @@ func (c *Catalog) readNextBrowseBoundary(ctx context.Context, now time.Time, ava
 
 func (c *Catalog) nextBrowseBoundary(ctx context.Context, now time.Time, b titleUnionBoundaries) (time.Time, error) {
 	var stamp sql.NullInt64
-	if err := c.db.QueryRowContext(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") boundaries WHERE boundary>?", append(b.args, now.Unix())...).Scan(&stamp); err != nil {
+	if err := c.scanBrowseBoundary(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") boundaries WHERE boundary>?", append(b.args, now.Unix()), &stamp); err != nil {
 		return time.Time{}, err
 	}
 	var next time.Time
@@ -152,7 +152,7 @@ func (c *Catalog) nextBrowseBoundary(ctx context.Context, now time.Time, b title
 	if c.canProjectAlternateOrders() {
 		for _, table := range []string{"catalog_order_episodes", "catalog_order_seasons"} {
 			var date sql.NullString
-			if err := c.db.QueryRowContext(ctx, "SELECT MIN(air_date) FROM "+table+" WHERE air_date>?", now.UTC().Format(time.DateOnly)).Scan(&date); err != nil {
+			if err := c.scanBrowseBoundary(ctx, "SELECT MIN(air_date) FROM "+table+" WHERE air_date>?", []any{now.UTC().Format(time.DateOnly)}, &date); err != nil {
 				return time.Time{}, err
 			}
 			if date.Valid {

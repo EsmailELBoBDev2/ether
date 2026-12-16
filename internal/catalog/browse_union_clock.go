@@ -282,6 +282,13 @@ func (c *Catalog) titleUnionBoundary(ctx context.Context, key titleUnionCountKey
 
 func (c *Catalog) readBrowseBoundaries(ctx context.Context, b titleUnionBoundaries) (int64, error) {
 	var next sql.NullInt64
-	err := c.db.QueryRowContext(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates", b.args...).Scan(&next)
+	err := c.scanBrowseBoundary(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates", b.args, &next)
 	return next.Int64, err
+}
+
+func (c *Catalog) scanBrowseBoundary(ctx context.Context, query string, args []any, dest any) error {
+	if core.SmallHostHomeRead(ctx) {
+		return store.ScanRead(ctx, c.metadataReader(ctx), query, args, dest)
+	}
+	return c.db.QueryRowContext(ctx, query, args...).Scan(dest)
 }

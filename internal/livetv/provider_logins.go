@@ -612,7 +612,7 @@ func (s *Service) cachedPrimaryLineup(ctx context.Context, src *Source, cause er
 	for _, c := range cs {
 		guide.Channels[c.GuideID] = c
 	}
-	rows, err = s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_active_programmes WHERE source_id=?`, src.ID)
+	rows, err = s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=`+guideStorageParam()+``, src.ID)
 	if err != nil {
 		return Fetched{}, err
 	}

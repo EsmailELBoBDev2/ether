@@ -603,7 +603,7 @@ func (s *Service) GuideWindowForChannels(ctx context.Context, u *core.User, from
 				marks := make([]string, 0, end-start)
 				args := make([]any, 0, (end-start)*2+2)
 				for _, k := range readyKeys[start:end] {
-					marks = append(marks, "(?,?)")
+					marks = append(marks, "(CAST(? AS TEXT),CAST(? AS TEXT))")
 					args = append(args, k.source, k.guide)
 				}
 				args = append(args, fromMS, untilMS)
@@ -786,7 +786,7 @@ requested AS (
 	FROM src CROSS JOIN viewer_policy_epoch e WHERE e.id=1
 )
 SELECT q.id, q.generation, q.hit, s.data, r.updated_ms,
-	EXISTS(SELECT 1 FROM livetv_active_guide_channels g WHERE g.source_id=q.id)
+	EXISTS(SELECT 1 FROM livetv_guide_channels g WHERE g.source_id=`+guideStorageFor("q.id")+`)
 FROM requested q
 LEFT JOIN livetv_sources s ON s.id=q.id AND NOT q.hit
 LEFT JOIN livetv_source_refresh r ON r.id=q.id`, args...)

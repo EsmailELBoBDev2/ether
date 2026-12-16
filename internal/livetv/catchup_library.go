@@ -404,8 +404,8 @@ func (s *Service) catchUpWindow(ctx context.Context, u *core.User, policy Policy
 		}
 		args = append(args, until.UnixMilli(), now.UnixMilli())
 		rows, err := s.o.DB.QueryContext(ctx, `WITH archive(id, source, guide, earliest) AS (VALUES `+strings.Join(values, ",")+`)
-			SELECT archive.id, p.data FROM archive JOIN livetv_active_programmes p
-			ON p.source_id=archive.source AND p.channel_id=archive.guide AND p.start_ms>=archive.earliest
+			SELECT archive.id, p.data FROM archive CROSS JOIN livetv_programmes p
+			ON p.source_id=`+guideStorageFor("archive.source")+` AND p.channel_id=archive.guide AND p.start_ms>=archive.earliest
 			WHERE p.start_ms<? AND p.end_ms<=? AND p.end_ms>p.start_ms`, args...)
 		if err != nil {
 			return nil, err

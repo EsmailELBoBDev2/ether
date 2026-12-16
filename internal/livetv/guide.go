@@ -463,8 +463,8 @@ func (s *Service) GuideChannels(ctx context.Context, q, source string, limit int
 	}
 	rows, err := s.o.DB.QueryContext(ctx, cte+` SELECT source_id, guide_id, name, logo, ahead, until_ms FROM (
 		SELECT g.source_id, g.guide_id, g.name, g.logo,
-			(SELECT COUNT(*) FROM livetv_active_programmes p WHERE p.source_id=g.source_id AND p.channel_id=g.guide_id AND p.end_ms>?1) AS ahead,
-			(SELECT MAX(end_ms) FROM livetv_active_programmes p WHERE p.source_id=g.source_id AND p.channel_id=g.guide_id) AS until_ms,
+			(SELECT COUNT(*) FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("g.source_id")+` AND p.channel_id=g.guide_id AND p.end_ms>?1) AS ahead,
+			(SELECT MAX(end_ms) FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("g.source_id")+` AND p.channel_id=g.guide_id) AS until_ms,
 			CASE WHEN `+exact+` THEN 1 ELSE 0 END AS exact,
 			`+sortName+` AS sort_name
 		FROM gc g
@@ -1546,12 +1546,20 @@ func (s *Service) refreshLoop() {
 		}
 	}
 	defer timer.Stop()
+	var reclaim <-chan time.Time
+	if store.DialectOf(s.o.DB) == store.SQLite {
+		ticker := s.newTicker(time.Minute)
+		defer ticker.Stop()
+		reclaim = ticker.C
+	}
 	for {
 		wait, armed := s.nextSourceRefreshWait(s.serviceContext())
 		if !armed {
 			select {
 			case <-s.serviceContext().Done():
 				return
+			case <-reclaim:
+				s.reclaimIdleGuides(s.serviceContext())
 			case <-s.sourceWake:
 			case <-s.activityWake:
 				if !s.noActivitySources.Load() {
@@ -1566,6 +1574,14 @@ func (s *Service) refreshLoop() {
 			return
 		case <-timer.C:
 			s.refreshDueSources(s.serviceContext())
+		case <-reclaim:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			s.reclaimIdleGuides(s.serviceContext())
 		case <-s.sourceWake:
 			if !timer.Stop() {
 				select {

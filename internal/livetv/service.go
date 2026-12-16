@@ -2528,7 +2528,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 		marks := make([]string, 0, end-start)
 		args := make([]any, 0, (end-start)*2+2)
 		for _, k := range keys[start:end] {
-			marks = append(marks, "(?,?)")
+			marks = append(marks, "(CAST(? AS TEXT),CAST(? AS TEXT))")
 			args = append(args, k.source, k.guide)
 		}
 		args = append(args, from.UnixMilli(), ceilMillis(until))
@@ -3000,6 +3000,8 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	var old, stored []Channel
 	var oldByID map[string]Channel
 	var reservations []numberReservation
+	var ids []string
+	var encoded [][]byte
 	var gen guideGeneration
 	src.UpdatedAt = s.o.Now()
 	if dialect == store.SQLite {
@@ -3020,6 +3022,12 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		stored, err = s.prepareImportedChannels(src, fetched, cs, oldByID)
 		if err != nil {
 			return src, err
+		}
+		if !needsMergeReconcile(stored) && !needsMergeReconcile(old) {
+			ids, encoded, err = encodeImportedChannels(stored)
+			if err != nil {
+				return src, err
+			}
 		}
 		defer func() { s.reclaimImportedGuide(ctx, src.ID) }()
 		gen, err = s.prepareGuideGeneration(ctx, src, progPlan, g, importArchiveWindows(src.ID, src.UpdatedAt, old, stored), savedProgrammes)
@@ -3091,9 +3099,11 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if err != nil {
 		return src, err
 	}
-	ids, encoded, err := encodeImportedChannels(stored)
-	if err != nil {
-		return src, err
+	if ids == nil {
+		ids, encoded, err = encodeImportedChannels(stored)
+		if err != nil {
+			return src, err
+		}
 	}
 	writes, err := writeSourceChannels(ctx, tx, dialect, batch, src.ID, ids, encoded, pre.sourceRows(src.ID), savedChannels)
 	if err != nil {
@@ -3105,9 +3115,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	var writeGuide guideImportWriter
 	if dialect == store.SQLite {
 		if err := gen.publish(ctx, tx); err != nil {
-			return src, err
-		}
-		if err := stampImportedSource(ctx, tx, src); err != nil {
 			return src, err
 		}
 		writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = gen.writes.ProgrammesWritten, gen.writes.ProgrammesDeleted, gen.writes.ProgrammesKept
@@ -3165,7 +3172,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	} else {
 		writeGuide = s.sqliteGuideWriter(ctx, src.ID)
 	}
-	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch, guideCommitted, dialect == store.Postgres)
+	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch, guideCommitted)
 	if err != nil {
 		return src, err
 	}
@@ -3185,6 +3192,11 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	s.wakeSourceRefresh()
 	if dialect == store.SQLite {
 		s.cleanupSQLiteImport(ctx, src, !fetched.cachedLineup && len(cs) > 0)
+		if changed {
+			if err := s.refreshVirtualGuideIfWarm(ctx); err != nil {
+				return src, err
+			}
+		}
 	}
 	if changed {
 		if fetched.AddonInputs {
@@ -3616,6 +3628,14 @@ func (s *Service) ImportUpload(ctx context.Context, id, part string, body io.Rea
 
 func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	defer s.forgetSourceAuth(id)
+	d := store.DialectOf(s.o.DB)
+	if d == store.SQLite {
+		release, err := s.acquireRefreshWait(ctx, id, ownerEditLeaseWait)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -3627,10 +3647,33 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	if err = s.lockSourceEdits(ctx, tx, []string{id}); err != nil {
 		return err
 	}
-	d := store.DialectOf(s.o.DB)
-	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_programmes WHERE source_id=?`, `DELETE FROM livetv_catchup_watch WHERE guide_source=?`, `DELETE FROM livetv_login_streams WHERE source_id=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`, `DELETE FROM livetv_guide_channels WHERE source_id=?`,
+	if d == store.SQLite {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_guide_generations(storage_id,source_id)
+			VALUES(?,?) ON CONFLICT(storage_id) DO NOTHING`, id, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE livetv_guide_generations SET active=0 WHERE source_id=? AND active=1`, id); err != nil {
+			return err
+		}
+	} else {
+		for _, table := range []string{"livetv_programmes", "livetv_guide_channels", "livetv_login_streams"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE source_id=? OR source_id IN
+				(SELECT storage_id FROM livetv_guide_generations WHERE source_id=?)`, id, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_guide_generations WHERE source_id=?`, id); err != nil {
+			return err
+		}
+	}
+	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
 		`UPDATE livetv_channels SET data=` + store.JSONRemove(d, "data", "guideSourceId") + ` WHERE ` + store.JSONText(d, "data", "guideSourceId") + `=?`} {
 		if _, err = tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	if d == store.Postgres {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_catchup_watch WHERE guide_source=?`, id); err != nil {
 			return err
 		}
 	}
@@ -3654,6 +3697,9 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	}
 	s.forgetSourceAuth(id)
 	if err == nil {
+		if d == store.SQLite {
+			defer s.reclaimImportedGuide(ctx, id)
+		}
 		s.invalidate("", id)
 		s.notifySourcesChanged()
 		s.wakeSourceRefresh()

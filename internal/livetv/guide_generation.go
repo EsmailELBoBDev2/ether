@@ -25,6 +25,7 @@ CREATE TABLE livetv_guide_generations (
  active INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX livetv_guide_generations_source ON livetv_guide_generations(source_id, active);
+CREATE INDEX livetv_guide_generations_retired ON livetv_guide_generations(source_id) WHERE active=0;
 CREATE UNIQUE INDEX livetv_guide_generations_active ON livetv_guide_generations(source_id) WHERE active=1;
 CREATE INDEX livetv_numbers_seen ON livetv_numbers(seen_ms);
 `
@@ -297,6 +298,20 @@ func (s *Service) cleanGuideGenerations(ctx context.Context, source string) erro
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_sources WHERE id=?)`, source).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		// Keep the retirement markers until the deleted source's watch rows
+		// are gone, so a later cleanup can resume after interruption.
+		if err := deleteGuideImportBatches(ctx, db, "livetv_catchup_watch", "guide_source=?", source); err != nil {
+			return err
+		}
+	}
 	for _, id := range ids {
 		for _, table := range []string{"livetv_programmes", "livetv_guide_channels", "livetv_login_streams"} {
 			if err := deleteGuideImportBatches(ctx, db, table, "source_id=?", id); err != nil {
@@ -482,6 +497,45 @@ func (s *Service) cleanupSQLiteImport(ctx context.Context, src Source, pruneNumb
 	if pruneNumbers {
 		if err := s.pruneImportedNumbers(ctx, src.UpdatedAt); err != nil && ctx.Err() == nil {
 			s.logger().Warn("could not clean up old Live TV channel numbers", "source", src.ID, "error", err)
+		}
+	}
+}
+
+// Reclaim work left by a canceled import, process exit, or source deletion.
+// Take the same lease as import before touching an unpublished partition.
+func (s *Service) reclaimIdleGuides(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT DISTINCT g.source_id
+		FROM livetv_guide_generations g
+		WHERE g.active=0 AND NOT EXISTS (
+			SELECT 1 FROM livetv_refresh_leases l WHERE l.id=g.source_id AND l.until_ms>?)
+		ORDER BY g.source_id LIMIT 8`, s.o.Now().UnixMilli())
+	if err != nil {
+		return
+	}
+	var sources []string
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			rows.Close()
+			return
+		}
+		sources = append(sources, source)
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return
+	}
+	for _, source := range sources {
+		release, err := s.acquireRefresh(ctx, source)
+		if err != nil {
+			continue
+		}
+		err = s.cleanGuideGenerations(ctx, source)
+		release()
+		if err != nil && ctx.Err() == nil {
+			s.logger().Warn("could not clean up Live TV guide rows", "source", source, "error", err)
 		}
 	}
 }

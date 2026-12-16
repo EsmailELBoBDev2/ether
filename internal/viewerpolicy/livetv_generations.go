@@ -22,13 +22,20 @@ func init() {
 				if event == "DELETE" {
 					row = "OLD"
 				}
+				changed := ""
+				if event == "UPDATE" {
+					changed = " AND (NEW.source_id IS NOT OLD.source_id OR NEW.data IS NOT OLD.data OR NEW.end_ms IS NOT OLD.end_ms OR NEW.title_key IS NOT OLD.title_key OR NEW.channel_id IS NOT OLD.channel_id OR NEW.start_ms IS NOT OLD.start_ms)"
+					if table == "livetv_guide_channels" {
+						changed = " AND (NEW.source_id IS NOT OLD.source_id OR NEW.guide_id IS NOT OLD.guide_id OR NEW.name IS NOT OLD.name OR NEW.logo IS NOT OLD.logo OR NEW.names IS NOT OLD.names)"
+					}
+				}
 				name := "viewer_policy_" + table + "_" + strings.ToLower(event)
 				_, err := tx.ExecContext(ctx, fmt.Sprintf(`
 DROP TRIGGER IF EXISTS %[1]s;
 CREATE TRIGGER %[1]s AFTER %[2]s ON %[3]s
-WHEN COALESCE((SELECT active FROM livetv_guide_generations WHERE storage_id=%[4]s.source_id), 1)=1
+WHEN COALESCE((SELECT active FROM livetv_guide_generations WHERE storage_id=%[4]s.source_id), 1)=1%[5]s
 BEGIN UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1; END;
-`, name, event, table, row))
+`, name, event, table, row, changed))
 				if err != nil {
 					return err
 				}

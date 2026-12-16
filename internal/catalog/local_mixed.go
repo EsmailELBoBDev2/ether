@@ -11,9 +11,14 @@ import (
 // AllowsLocalTitleRanks reports whether catalogue rules can use the complete
 // admitted local membership ordered by the persisted title key.
 func (c *Catalog) AllowsLocalTitleRanks(f core.Filter, viewer int64) bool {
-	return localLibrarySource(f) != "" &&
-		c.libraryViewerPolicy(f, viewer, false).Passive() &&
-		c.libraryViewerPolicy(f, viewer, true).Passive()
+	if localLibrarySource(f) == "" || !c.libraryViewerPolicy(f, viewer, false).Passive() {
+		return false
+	}
+	if len(f.ExtraRules) == 0 && (f.ExtraFallback == "" || f.ExtraFallback == "show") {
+		return true
+	}
+	extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, false, viewer)
+	return err == nil && libraryBrowsePolicy(f, extra).Passive()
 }
 
 // CachedAdmittedLocalTitles hydrates catalogue keys already selected by local

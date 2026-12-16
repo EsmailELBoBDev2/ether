@@ -402,8 +402,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 					}
 					break
 				}
-				if lib.FolderOnly() && !emptyByPolicy && c.app.catalog != nil && len(scope.ExtraRules) == 0 &&
-					(scope.ExtraFallback == "" || scope.ExtraFallback == "show") &&
+				if lib.FolderOnly() && !emptyByPolicy && c.app.catalog != nil &&
 					c.app.catalog.AllowsLocalTitleRanks(scope, core.CatalogViewerID(ctx)) {
 					if count, err := local.CountMatchedTitles(ctx, lib.ID, scope.Type); err == nil {
 						dto.setVisibleCount(count, false)

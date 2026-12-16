@@ -141,8 +141,9 @@ type Entry struct {
 }
 
 type index struct {
-	keepChecked atomic.Bool // This complete generation was checked by a Keep lookup.
-	asOf        time.Time   // oldest successful contribution, independent of retry backoff
+	keepChecked atomic.Bool  // This complete generation was checked by a Keep lookup.
+	usableState atomic.Int32 // keepUsable: 0 unknown, 1 dated with primary mappings, 2 not
+	asOf        time.Time    // oldest successful contribution, independent of retry backoff
 	generation  uint64
 	titles      map[animeTitleKey]animeTitle
 	shows       map[int64][]entry  // TMDB tv id

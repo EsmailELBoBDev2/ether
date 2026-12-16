@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,4 +55,60 @@ func TestKeepRequiresPrimaryMappings(t *testing.T) {
 	}
 	requireUnconfirmed(t, s)
 	requireUnconfirmed(t, noPrimaryService(dir, &now))
+}
+
+// A current snapshot without primary mappings, published by Play or restored
+// from disk, must not hold Keep off for the whole TTL. Keep refreshes it under
+// its own one-hour retry and recovers once the primary feed is usable.
+func TestKeepRetriesSecondaryOnlySnapshot(t *testing.T) {
+	const goodPrimary = `[{"type":"TV","anilist_id":301,"anidb_id":401,"themoviedb_id":{"tv":1000},"season":{"tmdb":1}}]`
+	for _, source := range []string{"published", "restored"} {
+		t.Run(source, func(t *testing.T) {
+			now := time.Unix(1800000000, 0)
+			var primary atomic.Value
+			primary.Store(unmappedPrimary)
+			var primaryHits atomic.Int32
+			dir := t.TempDir()
+			newService := func() *Service {
+				return New(Options{
+					URL: "https://map.invalid/primary", AnimeListsURL: "https://map.invalid/xml",
+					CacheDir: dir, TTL: 24 * time.Hour, Now: func() time.Time { return now },
+					Client: &http.Client{Transport: mapTransport(func(r *http.Request) (*http.Response, error) {
+						body := secondaryMappings
+						if r.URL.Path == "/primary" {
+							primaryHits.Add(1)
+							body = primary.Load().(string)
+						}
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+					})},
+				})
+			}
+			s := newService()
+			if _, _, _, err := s.Lookup(core.WithExplicitPlay(t.Context()), ep(9000, 1, 1, 1), AniList); err != nil {
+				t.Fatal(err)
+			}
+			if source == "restored" {
+				s = newService()
+			}
+			keep := func(wantFetches int32, wantOK bool) {
+				t.Helper()
+				before := primaryHits.Load()
+				ctx, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+				id, _, ok, err := s.Lookup(ctx, ep(1000, 1, 1, 1), AniList)
+				if got := primaryHits.Load() - before; got != wantFetches {
+					t.Fatalf("primary fetches %d, want %d", got, wantFetches)
+				}
+				if wantOK != (ok && err == nil && id == 301 && !cov.MissingEvidence() && s.KeepGeneration() != 0) {
+					t.Fatalf("id %d ok %v err %v gap %v generation %d", id, ok, err, cov.MissingEvidence(), s.KeepGeneration())
+				}
+			}
+			keep(1, false) // refresh at once; the primary feed is still unusable
+			now = now.Add(30 * time.Minute)
+			keep(0, false) // inside Keep's retry hour
+			primary.Store(goodPrimary)
+			now = now.Add(31 * time.Minute)
+			keep(1, true)
+			keep(0, true)
+		})
+	}
 }

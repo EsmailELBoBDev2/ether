@@ -105,7 +105,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 	var v validation
 	var tried []fallbackValidation
 	budgetExhausted := false
-	hedged := make(map[int]bool)
+	var hedged []int
 
 	allowHedge, _ := workCtx.Value(singleGroupHedgeKey{}).(bool)
 	hedgeCandidateIdx := -1
@@ -165,7 +165,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 					return
 				}
 				pos, fb := positions[j], members[j]
-				hedged[pos] = true
+				hedged = append(hedged, pos)
 				if errors.Is(result.err, errHealthBudget) {
 					budgetExhausted = true
 					return
@@ -229,7 +229,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			return validation{index: i, err: workCtx.Err()}
 		case <-hedgeTimer.C:
 			if workCtx.Err() == nil && claimHealthAttempt(workCtx) {
-				hedged[hedgeCandidateIdx] = true
+				hedged = append(hedged, hedgeCandidateIdx)
 				fb := cand.fallbacks[hedgeCandidateIdx]
 				hedgeCh = make(chan validation, 1)
 				subWG.Add(1)
@@ -314,7 +314,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			budgetExhausted = true
 		}
 		for fbi, fb := range cand.fallbacks {
-			if hedged[fbi] || budgetExhausted {
+			if budgetExhausted || slices.Contains(hedged, fbi) {
 				continue
 			}
 			if workCtx.Err() != nil {

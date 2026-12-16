@@ -50,7 +50,12 @@ func (i *instance) warmRung(w http.ResponseWriter, r *http.Request) {
 		ignored("warm_unavailable", "command_busy")
 		return
 	}
-	defer s.commandMu.Unlock()
+	commandLocked := true
+	defer func() {
+		if commandLocked {
+			s.commandMu.Unlock()
+		}
+	}()
 
 	s.mu.Lock()
 	paths, _ := s.plan["paths"].([]object)
@@ -99,10 +104,19 @@ func (i *instance) warmRung(w http.ResponseWriter, r *http.Request) {
 		ignored("variant_unavailable", "")
 		return
 	}
-	if reason, detail := warmer.WarmRung(r.Context(), variant.id); reason != "" {
+	// The transcoder owns warm admission. Let another hint reach it while
+	// this request waits for its speculative encoder to launch.
+	commandLocked = false
+	s.commandMu.Unlock()
+	reason, detail := warmer.WarmRung(r.Context(), variant.id)
+	if reason != "" {
 		ignored(reason, detail)
 		return
 	}
 	s.warmRefusals.Store(0)
-	send(w, http.StatusAccepted, object{"warming": true})
+	response := object{"warming": true}
+	if detail == "replaced" {
+		response["replaced"] = true
+	}
+	send(w, http.StatusAccepted, response)
 }

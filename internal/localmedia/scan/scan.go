@@ -205,6 +205,10 @@ type State interface {
 	RootRecord(rootID string) (RootRecord, bool, error)
 }
 
+type indexedFolderState interface {
+	IndexedDirectories(rootID string) ([]string, error)
+}
+
 // Sink receives scan output. All methods may be nil on [Scanner] fields.
 type Sink interface {
 	// Changes receives batches of about [Scanner.BatchSize] changes.
@@ -469,17 +473,26 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	run.sum.Status = status
 	run.class = run.detectClass(status)
 	if s.IndexedFiles != nil {
+		run.indexedDirs = make(map[string]map[string]IndexedFile)
+		run.indexedKeys = make(map[string]int)
 		for rel, file := range s.IndexedFiles(ctx, root) {
-			if run.indexedDirs == nil {
-				run.indexedDirs = make(map[string]map[string]IndexedFile)
-				run.indexedKeys = make(map[string]int)
-			}
 			dir := slashClean(path.Dir(rel))
 			if run.indexedDirs[dir] == nil {
 				run.indexedDirs[dir] = make(map[string]IndexedFile)
 			}
 			run.indexedDirs[dir][rel] = file
 			run.indexedKeys[file.IndexKey]++
+		}
+		if state, ok := s.State.(indexedFolderState); ok {
+			dirs, err := state.IndexedDirectories(root.ID)
+			if err != nil {
+				return run.sum, err
+			}
+			for _, dir := range dirs {
+				if _, ok := run.indexedDirs[dir]; !ok {
+					run.indexedDirs[dir] = nil
+				}
+			}
 		}
 	}
 
@@ -684,7 +697,8 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
-	canSkip := haveFP && !run.force && len(run.indexedDirs[rel]) == 0 && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
+	_, indexed := run.indexedDirs[rel]
+	canSkip := haveFP && !run.force && !indexed && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
 	if canSkip && runtime.GOOS != "windows" {
 		return run.skipDirectory(knownSubs, childAncestors), nil
 	}

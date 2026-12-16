@@ -389,6 +389,29 @@ func (a scanStateAdapter) FileByIndexPath(rootID, rel string) (scan.Entry, bool,
 	return e, err == nil, err
 }
 
+// IndexedDirectories includes directories with files that the current Arr
+// snapshot no longer lists. They must go through the ordinary listing once.
+func (a scanStateAdapter) IndexedDirectories(rootID string) ([]string, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files WHERE root_id=? AND arr_revision<>''`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var dirs []string
+	for rows.Next() {
+		var dir string
+		if err := rows.Scan(&dir); err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs, rows.Err()
+}
+
 // SampledFilesBySize uses the content index to find candidate old paths
 // without opening any of the files in the new listing.
 func (a scanStateAdapter) SampledFilesBySize(entry scan.Entry) ([]scan.Entry, error) {
@@ -1615,7 +1638,7 @@ func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber
 		if r.opts.OnPlayed != nil {
 			r.opts.OnPlayed(ctx, f, episode)
 		}
-		if next, ok, err := r.svc.NextEpisodeFile(ctx, fileID); err == nil && ok && next.MatchSource != "arr" {
+		if next, ok, err := r.svc.NextEpisodeFile(ctx, fileID); err == nil && ok && !next.ArrManaged() {
 			if err := r.EnsureProbed(ctx, next.ID); err != nil && ctx.Err() == nil {
 				r.log.Debug("next episode probe failed", "file", next.RelPath, "err", err)
 			}

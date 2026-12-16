@@ -327,7 +327,7 @@ func probeCandidateFilter(rootID int64, retryFailed bool, retryDir string) (stri
 	// the final guard. The version prefix mirrors Probe.Marshal.
 	q := ` FROM local_files f
 		WHERE f.root_id=? AND f.missing_since=0 AND f.unreadable=0 AND f.kind IN (?,?)
-		AND f.match_source<>'arr' AND f.arr_revision=''
+		AND f.arr_revision=''
 		AND NOT (f.kind=? AND lower(f.relpath) LIKE '%.iso')
 		AND (f.probe IS NULL OR f.probe='' OR substr(f.probe,1,7)<>'{"v":1,')
 		AND (f.match_state<>'ignored' OR EXISTS (SELECT 1 FROM local_file_parts p
@@ -418,7 +418,7 @@ func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage,
 	q := `UPDATE local_files SET ` + set + `, updated_at=?
 		WHERE COALESCE(probe,'')=? AND probe_failed=? AND ` + probeFileVersion
 	if background {
-		q += ` AND match_source<>'arr' AND arr_revision=''`
+		q += ` AND arr_revision=''`
 	}
 	exec := s.db.ExecContext
 	var tx *sql.Tx

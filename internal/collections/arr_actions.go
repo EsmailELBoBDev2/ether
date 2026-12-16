@@ -64,8 +64,13 @@ type ArrFile struct {
 	RelativePath string            `json:"relativePath"`
 	PreviousPath string            `json:"etherPreviousPath,omitempty"`
 	Size         int64             `json:"size"`
+	Languages    []ArrLanguage     `json:"languages,omitempty"`
 	Quality      *ArrFileQuality   `json:"quality,omitempty"`
 	MediaInfo    *ArrFileMediaInfo `json:"mediaInfo,omitempty"`
+}
+
+type ArrLanguage struct {
+	Name string `json:"name"`
 }
 
 type ArrFileQuality struct {
@@ -80,6 +85,7 @@ type ArrFileMediaInfo struct {
 	Height            int             `json:"height,omitempty"`
 	VideoCodec        string          `json:"videoCodec,omitempty"`
 	AudioCodec        string          `json:"audioCodec,omitempty"`
+	AudioCodecs       json.RawMessage `json:"audioCodecs,omitempty"`
 	AudioLanguages    json.RawMessage `json:"audioLanguages,omitempty"`
 	Subtitles         json.RawMessage `json:"subtitles,omitempty"`
 	SubtitleLanguages json.RawMessage `json:"subtitleLanguages,omitempty"`
@@ -452,6 +458,7 @@ type ArrEpisodePath struct {
 	Path         string            `json:"path"`
 	PreviousPath string            `json:"etherPreviousPath,omitempty"`
 	Size         int64             `json:"size,omitempty"`
+	Languages    []ArrLanguage     `json:"languages,omitempty"`
 	FileID       int               `json:"fileId,omitempty"`
 	Runtime      int               `json:"runtime,omitempty"` // minutes
 	Quality      *ArrFileQuality   `json:"quality,omitempty"`
@@ -506,7 +513,7 @@ func ReadArrFiles(ctx context.Context, a config.ArrIntegration, item *ArrItem) e
 			}
 			joined = append(joined, ArrEpisodePath{
 				TVDB: ep.TVDB, Season: ep.Season, Episode: ep.Number, Path: path, Size: file.Size,
-				FileID: file.ID, Runtime: ep.Runtime, Quality: file.Quality, MediaInfo: file.MediaInfo,
+				FileID: file.ID, Runtime: ep.Runtime, Languages: file.Languages, Quality: file.Quality, MediaInfo: file.MediaInfo,
 			})
 		}
 		if len(joined) == len(coordinates) {

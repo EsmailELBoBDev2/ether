@@ -401,7 +401,8 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 					for _, p := range localPaths(ep.Path) {
 						info, ok := byPath[p]
 						if !ok {
-							info = identify.ArrInfo{IDs: ids, Kind: "episode", File: localArrFile(row.ID, row.URL, ep.FileID, ep.Size, 0, ep.Quality, ep.MediaInfo)}
+							file := collections.ArrFile{ID: ep.FileID, Size: ep.Size, Languages: ep.Languages, Quality: ep.Quality, MediaInfo: ep.MediaInfo}
+							info = identify.ArrInfo{IDs: ids, Kind: "episode", File: localArrFile(row.ID, row.URL, file, 0)}
 							mapPreviousPath(ep.PreviousPath, info.File)
 						}
 						info.Coordinates = append(info.Coordinates, identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
@@ -420,7 +421,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 			}
 			for _, p := range localPaths(arrPlaybackPath(item, 0, 0)) {
 				file := item.MovieFile
-				info := localArrFile(row.ID, row.URL, file.ID, file.Size, item.Runtime, file.Quality, file.MediaInfo)
+				info := localArrFile(row.ID, row.URL, file, item.Runtime)
 				mapPreviousPath(file.PreviousPath, info)
 				out[p] = identify.ArrInfo{IDs: ids, Kind: "movie", File: info}
 			}

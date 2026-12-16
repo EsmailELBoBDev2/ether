@@ -233,6 +233,7 @@ CREATE INDEX local_file_parts_path ON local_file_parts(relpath);
 ALTER TABLE local_files ADD COLUMN arr_file_key TEXT NOT NULL DEFAULT '';
 ALTER TABLE local_files ADD COLUMN arr_revision TEXT NOT NULL DEFAULT '';
 CREATE INDEX local_files_arr_key ON local_files(root_id, arr_file_key) WHERE arr_file_key<>'';
+CREATE INDEX local_files_arr_dirs ON local_files(root_id, dir) WHERE arr_revision<>'';
 `
 	store.Register("localmedia", 33, arrFileIndex)
 	store.RegisterDialect("localmedia", 33, store.Postgres, arrFileIndex)

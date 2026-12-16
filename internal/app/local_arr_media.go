@@ -13,12 +13,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 )
 
-func localArrFile(connection, url string, id int, size int64, minutes int, quality *collections.ArrFileQuality, media *collections.ArrFileMediaInfo) *identify.ArrFile {
-	file := &identify.ArrFile{Size: size}
+func localArrFile(connection, url string, file collections.ArrFile, minutes int) *identify.ArrFile {
+	id, size, quality, media := file.ID, file.Size, file.Quality, file.MediaInfo
+	indexed := &identify.ArrFile{Size: size}
 	if id > 0 {
-		file.Key = fmt.Sprintf("%x/%d", sha256.Sum256([]byte(connection+"\x00"+url)), id)
+		indexed.Key = fmt.Sprintf("%x/%d", sha256.Sum256([]byte(connection+"\x00"+url)), id)
 	}
-	info := &file.Info
+	info := &indexed.Info
 	info.Size, info.FileSize = size, size
 	info.Estimated, info.StreamListIncomplete = true, true
 	video := core.StreamInfo{Type: "video"}
@@ -40,18 +41,33 @@ func localArrFile(connection, url string, id int, size int64, minutes int, quali
 	if video.Height > 0 || video.Codec != "" {
 		info.Streams = append(info.Streams, video)
 	}
+	if media == nil && len(file.Languages) == 0 {
+		return indexed
+	}
 	if media == nil {
-		return file
+		media = &collections.ArrFileMediaInfo{}
 	}
 	audio := arrLanguages(media.AudioLanguages)
-	codec := arrCodec(media.AudioCodec)
-	if len(audio) == 0 && codec != "" {
-		audio = []string{""}
+	if len(audio) == 0 {
+		for _, language := range file.Languages {
+			if name := strings.TrimSpace(language.Name); name != "" && !strings.EqualFold(name, "unknown") {
+				audio = append(audio, name)
+			}
+		}
 	}
-	for i, lang := range audio {
-		stream := core.StreamInfo{Index: len(info.Streams), Type: "audio", Language: lang}
+	codecs := arrLanguages(media.AudioCodecs)
+	if len(codecs) == 0 && media.AudioCodec != "" {
+		codecs = splitArrValues(media.AudioCodec)
+	}
+	for i := range max(len(audio), len(codecs)) {
+		stream := core.StreamInfo{Index: len(info.Streams), Type: "audio"}
+		if i < len(audio) {
+			stream.Language = audio[i]
+		}
+		if i < len(codecs) {
+			stream.Codec = arrCodec(codecs[i])
+		}
 		if i == 0 {
-			stream.Codec = codec
 			channels := int(media.AudioChannels)
 			if media.AudioChannels > float64(channels) {
 				channels++ // Arr's "5.1" means six channels.
@@ -67,7 +83,7 @@ func localArrFile(connection, url string, id int, size int64, minutes int, quali
 	for _, lang := range subs {
 		info.Streams = append(info.Streams, core.StreamInfo{Index: len(info.Streams), Type: "subtitle", Language: lang})
 	}
-	return file
+	return indexed
 }
 
 func arrResolution(media *collections.ArrFileMediaInfo) (int, int) {
@@ -111,7 +127,15 @@ func arrLanguages(raw json.RawMessage) []string {
 	if json.Unmarshal(raw, &value) != nil {
 		return nil
 	}
-	return strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == '/' || r == ';' || r == '|' })
+	return splitArrValues(value)
+}
+
+func splitArrValues(value string) []string {
+	parts := strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == '/' || r == ';' || r == '|' })
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
 }
 
 func arrFileRuntime(raw json.RawMessage) time.Duration {

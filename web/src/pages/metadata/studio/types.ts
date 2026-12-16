@@ -12,6 +12,15 @@ import type {
   StyleRule,
 } from "../model";
 
+export type LiveLayerTransform = {
+  id: string;
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  scale?: number;
+};
+
 export type PluginBadgeSetItem = {
   pluginId: string;
   setKey: string;
@@ -39,6 +48,7 @@ export type PosterEditorCanvasProps = {
   onChange: (next: Overlays) => void;
   onBeginGesture?: () => void;
   onEndGesture?: () => void;
+  onLiveTransformChange?: (transform: LiveLayerTransform | null) => void;
   user: number | null;
   lang: string;
   nonce: number;
@@ -77,6 +87,7 @@ export type PosterInspectorProps = {
   settings: Overlays;
   selectedId: string | null;
   measuredLayers?: CanvasLayer[];
+  liveTransform?: LiveLayerTransform | null;
   explanation?: ArtworkExplanation | null;
   explanationLoading?: boolean;
   pluginBadgeSets: PluginBadgeSetItem[];

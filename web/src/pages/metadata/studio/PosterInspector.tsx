@@ -508,6 +508,7 @@ export function PosterInspector({
   settings,
   selectedId,
   measuredLayers,
+  liveTransform,
   explanation,
   explanationLoading,
   pluginBadgeSets,
@@ -542,10 +543,13 @@ export function PosterInspector({
     const isCustom = !isBuiltinLayerId(selectedId);
     const customEl = selectedLayer.custom;
     const placement = selectedLayer.placement;
-    const currentX = placement.x ?? measuredSelected?.x ?? 0;
-    const currentY = placement.y ?? measuredSelected?.y ?? 0;
-    const currentScale = placement.scale ?? 1;
+    const activeLive = liveTransform && liveTransform.id === selectedId ? liveTransform : null;
+    const currentX = activeLive?.x ?? placement.x ?? measuredSelected?.x ?? 0;
+    const currentY = activeLive?.y ?? placement.y ?? measuredSelected?.y ?? 0;
+    const currentScale = activeLive?.scale ?? placement.scale ?? 1;
     const currentOpacity = placement.opacity ?? 1;
+    const currentWidth = activeLive?.width ?? customEl?.width ?? 0.36;
+    const currentHeight = activeLive?.height ?? customEl?.height ?? 0.16;
 
     const handleDuplicate = () => {
       if (onDuplicate) {
@@ -589,8 +593,8 @@ export function PosterInspector({
     };
 
     const activeAnchor = (() => {
-      const w = measuredSelected?.width ?? 0.25;
-      const h = measuredSelected?.height ?? 0.08;
+      const w = activeLive?.width ?? measuredSelected?.width ?? 0.25;
+      const h = activeLive?.height ?? measuredSelected?.height ?? 0.08;
       const cx = currentX + w / 2;
       const cy = currentY + h / 2;
       const ax = cx < 0.35 ? 0 : cx > 0.65 ? 1 : 0.5;
@@ -613,7 +617,12 @@ export function PosterInspector({
               <ArrowLeft size={13} />
               {t("Poster")}
             </Button>
-            <span className="truncate text-xs font-semibold text-fg">{selectedLayer.name}</span>
+            <span
+              className="truncate text-xs font-semibold text-fg"
+              title={selectedLayer.name}
+            >
+              {selectedLayer.name}
+            </span>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
             <Button
@@ -1224,7 +1233,7 @@ export function PosterInspector({
                 <ScrubNumber
                   label={t("W")}
                   ariaLabel={t("Width")}
-                  value={Math.round((customEl.width ?? 0.36) * 100)}
+                  value={Math.round(currentWidth * 100)}
                   min={4}
                   max={100}
                   step={1}
@@ -1237,7 +1246,7 @@ export function PosterInspector({
                 <ScrubNumber
                   label={t("H")}
                   ariaLabel={t("Height")}
-                  value={Math.round((customEl.height ?? 0.16) * 100)}
+                  value={Math.round(currentHeight * 100)}
                   min={1}
                   max={100}
                   step={1}
@@ -1288,37 +1297,41 @@ export function PosterInspector({
 
         {/* Position & size */}
         <InspectorSection title={t("Position & size")} open={selectedLayer.kind !== "vignette"}>
-          <div className="flex items-start gap-3">
-            <AnchorGrid
-              value={activeAnchor}
-              disabled={disabled || selectedLayer.locked}
-              onPick={handleAnchorPick}
-            />
-            <div className="grid flex-1 grid-cols-2 gap-1.5">
-              <ScrubNumber
-                label={t("X")}
-                value={Math.round(currentX * 100)}
-                min={-10}
-                max={100}
-                step={1}
-                unit="%"
+          <div className="space-y-2">
+            <div className="flex items-center gap-3">
+              <AnchorGrid
+                value={activeAnchor}
                 disabled={disabled || selectedLayer.locked}
-                onChange={(v) =>
-                  onChange(updateObjectPlacement(settings, selectedId, { x: round4(v / 100) }))
-                }
+                onPick={handleAnchorPick}
               />
-              <ScrubNumber
-                label={t("Y")}
-                value={Math.round(currentY * 100)}
-                min={-10}
-                max={100}
-                step={1}
-                unit="%"
-                disabled={disabled || selectedLayer.locked}
-                onChange={(v) =>
-                  onChange(updateObjectPlacement(settings, selectedId, { y: round4(v / 100) }))
-                }
-              />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <ScrubNumber
+                  label={t("X")}
+                  value={Math.round(currentX * 100)}
+                  min={-10}
+                  max={100}
+                  step={1}
+                  unit="%"
+                  disabled={disabled || selectedLayer.locked}
+                  onChange={(v) =>
+                    onChange(updateObjectPlacement(settings, selectedId, { x: round4(v / 100) }))
+                  }
+                />
+                <ScrubNumber
+                  label={t("Y")}
+                  value={Math.round(currentY * 100)}
+                  min={-10}
+                  max={100}
+                  step={1}
+                  unit="%"
+                  disabled={disabled || selectedLayer.locked}
+                  onChange={(v) =>
+                    onChange(updateObjectPlacement(settings, selectedId, { y: round4(v / 100) }))
+                  }
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
               <ScrubNumber
                 label={t("Scale")}
                 value={Math.round(currentScale * 100)}
@@ -1461,11 +1474,12 @@ export function PosterInspector({
           order={settings.ratingSources}
           disabled={disabled}
           onChange={(ratingSources) => commitPatch({ ratingSources })}
+          hideHeading
         />
       </InspectorSection>
 
       <InspectorSection title={t("Poster sources")} open={false}>
-        <PosterProviders onSaved={onProvidersSaved} />
+        <PosterProviders onSaved={onProvidersSaved} hideHeading />
       </InspectorSection>
 
       <InspectorSection

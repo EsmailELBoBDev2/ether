@@ -6,23 +6,33 @@ import {
   Select,
   Spinner,
   toast,
+  type ContextMenuEntry,
 } from "@braedonsaunders/appkit-ui";
-import { Search, Tv } from "lucide-react";
+import { Pencil, RotateCcw, Search, Tv } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
+import { Field } from "../../components/fields";
 import { PagedTable } from "../../components/PagedTable";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
-import { localized, t, tn } from "../../i18n";
+import { getLocale, localized, t, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { api, apiFetch, errorMessage } from "../../lib/api";
-import type { ShowOrderCard, TitleCard } from "../../lib/contract";
+import type { ShowOrderCard } from "../../lib/contract";
 import { useAsync, useMediaQuery } from "../../lib/hooks";
-import { metadataSources } from "../../lib/metadataSources";
+import {
+  builtinMetadataSources,
+  metadataSources,
+  type EpisodeOrder,
+  type EpisodeOrderDetails,
+  type EpisodeOrderProvenance,
+  type MetadataSource,
+} from "../../lib/metadataSources";
 import type { EtherUser } from "../../lib/types";
-import { orderLabel } from "../libraries/browser/TitleEpisodeOrder";
+import { episodeOrderReason, orderLabel } from "../libraries/browser/TitleEpisodeOrder";
 import { TitleInspector } from "../libraries/browser/TitleInspector";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 
@@ -60,7 +70,38 @@ const orderFilters = localized(() => [
 ]);
 const viewerLabel = (u: EtherUser) => u.title || u.username;
 
-/** Find a show, then edit its episode order (a record) in a drawer. */
+function sourceNameFor(sourceId: string, sources?: MetadataSource[]) {
+  if (sourceId === "tmdb" || sourceId === "tvdb") {
+    return builtinMetadataSources[sourceId].name;
+  }
+  return sources?.find((entry) => entry.id === sourceId)?.name;
+}
+
+function sourceLabel(order: EpisodeOrder, sources?: MetadataSource[]) {
+  return sourceNameFor(order.source, sources) ?? order.label ?? order.source;
+}
+
+function libraryReason(details: EpisodeOrderProvenance, sources?: MetadataSource[]) {
+  const order = orderLabel(details.libraryDefault, sources);
+  if (!order) return t("No source configured");
+  return details.libraryName
+    ? t("{order}, from the {library} library", { order, library: details.libraryName })
+    : t("Library default ({source})", { source: order });
+}
+
+function orderKey(order: EpisodeOrder | null | undefined) {
+  return order ? JSON.stringify([order.source, order.kind]) : "";
+}
+
+function differsFromDefault(order: EpisodeOrderProvenance | undefined): boolean {
+  if (!order) return false;
+  return (
+    orderKey(order.effective) !== orderKey(order.libraryDefault) ||
+    Boolean(order.override && orderKey(order.override) !== orderKey(order.libraryDefault))
+  );
+}
+
+/** Find a show, then edit its episode order (a record) in a single drawer. */
 export function EpisodeOrders() {
   const sources = useAsync(metadataSources, []);
   const tmdbAvailable = sources.data?.some((source) => source.id === "tmdb" && source.configured);
@@ -69,7 +110,9 @@ export function EpisodeOrders() {
   const [filter, setFilter] = useState<OrderFilter>("all");
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
-  const [show, setShow] = useState<TitleCard | null>(null);
+  const [show, setShow] = useState<ShowOrderCard | null>(null);
+  const [busy, setBusy] = useState(false);
+
   const results = useAsync(
     async (signal) => {
       const searchParams = new URLSearchParams({
@@ -91,14 +134,60 @@ export function EpisodeOrders() {
   const rows = (results.data ?? []).filter((item) => {
     if (filter === "all") return true;
     if (!item.episodeOrder) return false;
-    return Boolean(item.episodeOrder.override) === (filter === "custom");
+    return differsFromDefault(item.episodeOrder) === (filter === "custom");
   });
+
+  const resetShowOrder = async (item: ShowOrderCard) => {
+    setBusy(true);
+    try {
+      await apiFetch(`/catalog/title/${encodeURIComponent(item.key)}/episode-order`, {
+        method: "PUT",
+        body: JSON.stringify({ order: null }),
+      });
+      toast.success(t("Episode order saved"));
+      await results.reload();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const showPath = (key: string | null) => {
     const next = new URLSearchParams(params);
     if (key) next.set("title", key);
     else next.delete("title");
     return next;
+  };
+
+  const rowMenuItems = (item: ShowOrderCard): ContextMenuEntry[] => {
+    const items: ContextMenuEntry[] = [
+      {
+        key: "edit",
+        label: t("Edit"),
+        icon: Pencil,
+        onSelect: () => setShow(item),
+      },
+      {
+        key: "details",
+        label: t("Title details"),
+        icon: Tv,
+        onSelect: () => setParams(showPath(item.key), { preventScrollReset: true }),
+      },
+    ];
+    if (item.episodeOrder?.override) {
+      items.push(
+        { key: "sep", separator: true },
+        {
+          key: "reset",
+          label: t("Reset to default"),
+          icon: RotateCcw,
+          disabled: busy,
+          onSelect: () => void resetShowOrder(item),
+        },
+      );
+    }
+    return items;
   };
 
   return (
@@ -150,6 +239,8 @@ export function EpisodeOrders() {
                 rowKey={(item) => item.key}
                 pageSize={15}
                 labels={pagedTableLabels()}
+                onRowClick={(item) => setShow(item)}
+                rowClassName={() => "cursor-pointer"}
                 empty={
                   <EmptyState
                     icon={<Tv />}
@@ -168,64 +259,63 @@ export function EpisodeOrders() {
                     header: t("Show"),
                     mobileRole: "primary",
                     cell: (item) => (
-                      <button
-                        type="button"
-                        className="flex min-w-0 items-center gap-3 text-left font-medium hover:underline"
-                        onClick={() => setParams(showPath(item.key), { preventScrollReset: true })}
-                      >
+                      <div className="flex min-w-0 items-center gap-3">
                         <Artwork
                           src={item.poster}
                           alt=""
                           title={item.title}
                           className="aspect-[2/3] w-8 shrink-0 rounded"
                         />
-                        <span className="min-w-0 break-words">
-                          {item.title}
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            className="block max-w-full break-words text-left font-medium text-fg hover:underline focus-visible:outline-none focus-visible:underline"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setShow(item);
+                            }}
+                          >
+                            {item.title}
+                          </button>
                           {item.year ? (
                             <span className="block text-xs text-fg-muted">{item.year}</span>
                           ) : null}
-                        </span>
-                      </button>
+                        </div>
+                      </div>
                     ),
                   },
                   {
                     key: "order",
                     header: t("Episode order"),
-                    cell: ({ episodeOrder: order }) =>
-                      order
-                        ? orderLabel(order.effective, sources.data ?? undefined) ||
-                          t("No source configured")
-                        : "—",
-                  },
-                  {
-                    key: "default",
-                    header: t("Default order"),
-                    cell: ({ episodeOrder: order }) =>
-                      order
-                        ? orderLabel(order.libraryDefault, sources.data ?? undefined) ||
-                          t("No source configured")
-                        : "—",
+                    cell: ({ episodeOrder: order }) => {
+                      if (!order) return <span className="text-fg-muted">—</span>;
+                      const custom = differsFromDefault(order);
+                      return (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-fg">
+                            {orderLabel(order.effective, sources.data ?? undefined) ||
+                              t("No source configured")}
+                          </span>
+                          {custom ? <Badge variant="info">{t("Custom")}</Badge> : null}
+                        </div>
+                      );
+                    },
                   },
                   {
                     key: "actions",
                     header: <span className="sr-only">{t("Actions")}</span>,
                     align: "right",
                     cell: (item) => (
-                      <div className="flex flex-wrap justify-end gap-2">
-                        {tmdbAvailable && item.episodeOrder?.effective.source === "tmdb" ? (
-                          <Button size="sm" variant="ghost" onClick={() => setShow(item)}>
-                            {t("Viewer overrides")}
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            setParams(showPath(item.key), { preventScrollReset: true })
-                          }
-                        >
-                          {t("Edit")}
-                        </Button>
+                      <div
+                        className="flex justify-end"
+                        onClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <ActionMenu
+                          label={t("More actions for {name}", { name: item.title })}
+                          disabled={busy}
+                          items={rowMenuItems(item)}
+                        />
                       </div>
                     ),
                   },
@@ -235,20 +325,19 @@ export function EpisodeOrders() {
           </>
         }
       />
-      {show && tmdbAvailable ? (
+      {show ? (
         <ShowOrderDrawer
           show={show}
-          onClose={() => {
-            setShow(null);
-            void results.reload();
-          }}
+          tmdbAvailable={Boolean(tmdbAvailable)}
+          sources={sources.data ?? undefined}
+          onClose={() => setShow(null)}
+          onOrderChanged={() => void results.reload()}
         />
       ) : null}
       {titleKey ? (
         <TitleInspector
           key={titleKey}
           titleKey={titleKey}
-          openEpisodeOrder
           onClose={() => setParams(showPath(null))}
           onMatch={(key) => setParams(showPath(key))}
           onEpisodeOrderSaved={() => void results.reload()}
@@ -258,18 +347,38 @@ export function EpisodeOrders() {
   );
 }
 
-function ShowOrderDrawer({ show, onClose }: { show: TitleCard | null; onClose: () => void }) {
+function ShowOrderDrawer({
+  show,
+  tmdbAvailable,
+  sources,
+  onClose,
+  onOrderChanged,
+}: {
+  show: ShowOrderCard | null;
+  tmdbAvailable: boolean;
+  sources?: MetadataSource[];
+  onClose: () => void;
+  onOrderChanged: () => void;
+}) {
   const key = show?.key ?? null;
+  const titleDetail = useAsync(() => (key ? api.title(key) : Promise.resolve(null)), [key]);
+  const details =
+    titleDetail.data && !titleDetail.data.manualType ? titleDetail.data.episodeOrder : undefined;
+  const effectiveSource = details?.effective.source ?? show?.episodeOrder?.effective.source;
+  const tmdbMode = Boolean(tmdbAvailable && effectiveSource === "tmdb");
   const groups = useAsync(
     (signal) =>
-      key ? apiFetch<Group[]>(`/metadata/shows/${key}/groups`, { signal }) : Promise.resolve([]),
-    [key],
+      key && tmdbMode
+        ? apiFetch<Group[]>(`/metadata/shows/${key}/groups`, { signal })
+        : Promise.resolve([]),
+    [key, tmdbMode],
   );
-  const users = useAsync(() => api.users(), []);
+  const users = useAsync(() => (tmdbMode ? api.users() : Promise.resolve([])), [tmdbMode]);
   const [viewer, setViewer] = useState<EtherUser | null>(null);
   // Bumped after any save so the override badges re-read.
   const [version, setVersion] = useState(0);
   useEffect(() => setViewer(null), [key]);
+
   return (
     <Drawer
       open={show !== null}
@@ -277,54 +386,95 @@ function ShowOrderDrawer({ show, onClose }: { show: TitleCard | null; onClose: (
       title={show?.title ?? t("Episode order")}
       size="lg"
     >
-      {!show ? null : groups.error ? (
-        <ErrorPanel error={groups.error} onRetry={() => void groups.reload()} />
-      ) : groups.loading && !groups.data ? (
-        <div className="py-10 text-center">
-          <Spinner size={20} label={t("Loading episode orders")} />
-        </div>
-      ) : (
+      {!show ? null : (
         <div className="space-y-6">
-          <ReleaseNumberingEditor key={show.key} showKey={show.key} groups={groups.data ?? []} />
-          <section className="space-y-4" aria-label={t("Default order")}>
-            <div>
-              <h3 className="text-sm font-semibold text-fg">{t("Default for every viewer")}</h3>
-            </div>
-            <OrderEditor
-              showKey={show.key}
-              viewerId={0}
-              groups={groups.data ?? []}
-              onChanged={() => setVersion((v) => v + 1)}
+          {details ? (
+            <SourceOrderSection
+              key={show.key}
+              titleKey={show.key}
+              details={details}
+              sources={sources}
+              onSaved={async () => {
+                await titleDetail.reload();
+                onOrderChanged();
+              }}
             />
-          </section>
-          <section
-            className="space-y-2 border-t border-border pt-5"
-            aria-label={t("Viewer overrides")}
-          >
-            <div>
-              <h3 className="text-sm font-semibold text-fg">{t("Viewer overrides")}</h3>
-              <p className="text-xs text-fg-muted">
-                {t("Give one viewer a different order for this show.")}
-              </p>
+          ) : !tmdbMode && titleDetail.loading && !titleDetail.data ? (
+            <div className="py-10 text-center">
+              <Spinner size={20} label={t("Loading episode orders")} />
             </div>
-            {users.error ? (
-              <ErrorPanel error={users.error} />
-            ) : !users.data ? (
-              <Spinner size={16} label={t("Loading viewers")} />
+          ) : !tmdbMode && titleDetail.error ? (
+            <ErrorPanel error={titleDetail.error} onRetry={() => void titleDetail.reload()} />
+          ) : null}
+
+          {tmdbMode ? (
+            groups.error ? (
+              <ErrorPanel error={groups.error} onRetry={() => void groups.reload()} />
+            ) : groups.loading && !groups.data ? (
+              <div className="py-10 text-center">
+                <Spinner size={20} label={t("Loading episode orders")} />
+              </div>
             ) : (
-              <ul className="divide-y divide-border rounded-lg border border-border">
-                {users.data.map((u) => (
-                  <ViewerOverrideRow
-                    key={u.id}
+              <div className={details ? "space-y-6 border-t border-border pt-5" : "space-y-6"}>
+                <ReleaseNumberingEditor
+                  key={show.key}
+                  showKey={show.key}
+                  groups={groups.data ?? []}
+                />
+                <section className="space-y-4" aria-label={t("Default order")}>
+                  <div>
+                    <h3 className="text-sm font-semibold text-fg">
+                      {t("Default for every viewer")}
+                    </h3>
+                  </div>
+                  <OrderEditor
                     showKey={show.key}
-                    user={u}
-                    version={version}
-                    onEdit={() => setViewer(u)}
+                    viewerId={0}
+                    groups={groups.data ?? []}
+                    onChanged={() => {
+                      setVersion((v) => v + 1);
+                      void titleDetail.reload();
+                      onOrderChanged();
+                    }}
                   />
-                ))}
-              </ul>
-            )}
-          </section>
+                </section>
+                <section
+                  className="space-y-2 border-t border-border pt-5"
+                  aria-label={t("Viewer overrides")}
+                >
+                  <div>
+                    <h3 className="text-sm font-semibold text-fg">{t("Viewer overrides")}</h3>
+                    <p className="text-xs text-fg-muted">
+                      {t("Give one viewer a different order for this show.")}
+                    </p>
+                  </div>
+                  {users.error ? (
+                    <ErrorPanel error={users.error} />
+                  ) : !users.data ? (
+                    <Spinner size={16} label={t("Loading viewers")} />
+                  ) : (
+                    <ul className="divide-y divide-border rounded-lg border border-border">
+                      {users.data.map((u) => (
+                        <ViewerOverrideRow
+                          key={u.id}
+                          showKey={show.key}
+                          user={u}
+                          version={version}
+                          onEdit={() => setViewer(u)}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </div>
+            )
+          ) : !titleDetail.loading ? (
+            <p className="text-xs text-fg-muted">
+              {tmdbAvailable
+                ? t("Viewer overrides apply to TMDB-ordered shows.")
+                : t("TMDB episode groups need TMDB. Manage other orders from the show’s details.")}
+            </p>
+          ) : null}
         </div>
       )}
       <Drawer
@@ -350,6 +500,117 @@ function ShowOrderDrawer({ show, onClose }: { show: TitleCard | null; onClose: (
         ) : null}
       </Drawer>
     </Drawer>
+  );
+}
+
+function SourceOrderSection({
+  titleKey,
+  details,
+  sources,
+  onSaved,
+}: {
+  titleKey: string;
+  details: EpisodeOrderDetails;
+  sources?: MetadataSource[];
+  onSaved: () => Promise<void>;
+}) {
+  const [selection, setSelection] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const current = orderKey(details.override);
+  const defaultSource = sourceLabel(details.libraryDefault, sources);
+  const reason = episodeOrderReason(details, sources);
+  const value = selection ?? current;
+  const chosen = details.options.find((option) => orderKey(option) === value);
+  const gap = details.gap && details.gap.count > 0 ? details.gap : null;
+
+  async function save(order: EpisodeOrder | null) {
+    setBusy(true);
+    setError(false);
+    try {
+      await apiFetch(`/catalog/title/${encodeURIComponent(titleKey)}/episode-order`, {
+        method: "PUT",
+        body: JSON.stringify({ order: order ? { source: order.source, kind: order.kind } : null }),
+      });
+      setSelection(null);
+      await onSaved();
+      toast.success(t("Episode order saved"));
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3" aria-label={t("Source order")}>
+      <div>
+        <h3 className="text-sm font-semibold text-fg">{t("Source order")}</h3>
+        <p className="text-xs text-fg-muted">{reason}</p>
+      </div>
+      {gap ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm">
+          <p>
+            {t("{source} lists more episodes ({count}). Use this order for this show?", {
+              source: sourceLabel(gap.order, sources),
+              count: new Intl.NumberFormat(getLocale()).format(gap.count),
+            })}
+          </p>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void save(gap.order)}>
+            {t("Use this order")}
+          </Button>
+        </div>
+      ) : null}
+      <Field
+        label={t("Episode order")}
+        htmlFor="source-episode-order"
+        hint={details.override ? libraryReason(details, sources) : undefined}
+      >
+        <Select
+          id="source-episode-order"
+          searchable={false}
+          sheetTitle={t("Episode order")}
+          aria-label={t("Episode order")}
+          value={value}
+          disabled={busy}
+          onChange={(event) => setSelection(event.currentTarget.value)}
+        >
+          <option value="">
+            {defaultSource
+              ? t("Library default ({source})", { source: defaultSource })
+              : t("No source configured")}
+          </option>
+          {details.override && !details.options.some((option) => orderKey(option) === current) ? (
+            <option value={current} disabled>
+              {t("{source} (unavailable)", { source: orderLabel(details.override, sources) })}
+            </option>
+          ) : null}
+          {details.options.map((option) => (
+            <option key={orderKey(option)} value={orderKey(option)}>
+              {orderLabel(option, sources)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {error ? (
+        <p role="alert" className="text-xs text-danger">
+          {t("Could not save the episode order")}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          disabled={busy || value === current || Boolean(value && !chosen)}
+          onClick={() => void save(chosen ?? null)}
+        >
+          {t("Save")}
+        </Button>
+        {details.override ? (
+          <Button variant="ghost" disabled={busy} onClick={() => void save(null)}>
+            {t("Reset to default")}
+          </Button>
+        ) : null}
+      </div>
+    </section>
   );
 }
 

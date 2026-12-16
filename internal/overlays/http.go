@@ -193,11 +193,13 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		}
 		lang := r.URL.Query().Get("lang")
 		if strings.HasPrefix(r.URL.Path, "/explain/") || strings.Contains(r.URL.Path, "/overlays/explain/") {
-			report, err := s.InspectWithLang(ctx, u, t, lang)
+			cfg, err := s.resolvedSettings(ctx)
 			if err != nil {
 				http.Error(w, "Preview data unavailable", 500)
 				return
 			}
+			landscape := r.URL.Query().Get("aspect") == "landscape"
+			report := s.inspectWithAspect(ctx, u, t, cfg, lang, landscape)
 			w.Header().Set("Cache-Control", "private, no-store")
 			reply(w, report)
 			return

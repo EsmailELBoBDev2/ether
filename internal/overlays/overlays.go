@@ -385,8 +385,11 @@ func (s *Service) Artwork(ctx context.Context, key core.RatingKey) (Artwork, err
 	if batch, ok := ctx.Value(artworkPageKey{}).(map[core.RatingKey]Artwork); ok {
 		return batch[key], nil
 	}
-	var raw string
 	var v Artwork
+	if s == nil || s.db == nil {
+		return v, nil
+	}
+	var raw string
 	e := s.db.QueryRowContext(ctx, `SELECT value FROM overlays_artwork WHERE item_key=?`, key).Scan(&raw)
 	if errors.Is(e, sql.ErrNoRows) {
 		return v, nil
@@ -444,11 +447,48 @@ func choose(variants []Variant, pinned, fallback string, pref selection.Preferen
 	return path
 }
 
+func isTextlessVariant(v Variant) bool {
+	return v.Path != "" && strings.TrimSpace(v.Language) == ""
+}
+
+func hasVariantPath(variants []Variant, path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, v := range variants {
+		if v.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// variantIsTextless reports whether path is explicitly confirmed textless
+// (Language == "") in variants. An absent path or one with any non-empty
+// language tag returns false so untagged/titled fallbacks never receive a
+// duplicate clearlogo.
+func variantIsTextless(variants []Variant, path string) bool {
+	if path == "" {
+		return false
+	}
+	foundTextless := false
+	for _, v := range variants {
+		if v.Path != path {
+			continue
+		}
+		if strings.TrimSpace(v.Language) != "" {
+			return false
+		}
+		foundTextless = true
+	}
+	return foundTextless
+}
+
 func chooseTextless(variants []Variant, taste []string) string {
 	best := ""
 	bestScore := -1
 	for _, v := range variants {
-		if strings.TrimSpace(v.Language) != "" || v.Path == "" {
+		if !isTextlessVariant(v) {
 			continue
 		}
 		score := 0
@@ -467,23 +507,43 @@ func chooseTextless(variants []Variant, taste []string) string {
 	return best
 }
 
-// Paths returns owner-approved variants, selected by language and actual tags.
-func (s *Service) Paths(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string) {
-	poster, backdrop, _ := s.PathsWithBackdropPin(ctx, u, t, lang)
-	return poster, backdrop
+type artworkTarget uint8
+
+const (
+	artworkTargetBoth artworkTarget = iota
+	artworkTargetPoster
+	artworkTargetLandscape
+)
+
+type resolvedArtwork struct {
+	Poster           string
+	FallbackPoster   string
+	Backdrop         string
+	FallbackBackdrop string
+	BackdropPinned   bool
+	PosterTextless   bool
+	BackdropTextless bool
 }
 
-// PathsWithBackdropPin also tells landscape selectors whether the owner
-// explicitly picked the backdrop.
-func (s *Service) PathsWithBackdropPin(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string, bool) {
-	poster, backdrop := t.PosterPath, t.BackdropPath
-	cfg, e := s.resolvedSettings(ctx)
-	if e != nil || !cfg.Enabled {
-		return poster, backdrop, false
+func (s *Service) providerVariants(ctx context.Context, t *core.Title, lang string) (Artwork, error) {
+	if s.o.Variants == nil || t == nil || artwork.IsCachedArtworkOnly(ctx) {
+		return Artwork{}, core.ErrNotAvailable
+	}
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return s.o.Variants(bounded, t, lang)
+}
+
+func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, allowProviderVariants bool, target artworkTarget) resolvedArtwork {
+	res := resolvedArtwork{
+		Poster:           t.PosterPath,
+		FallbackPoster:   t.PosterPath,
+		Backdrop:         t.BackdropPath,
+		FallbackBackdrop: t.BackdropPath,
 	}
 	v, e := s.Artwork(ctx, t.Key)
 	if e != nil {
-		return poster, backdrop, false
+		return res
 	}
 	var taste []string
 	if cfg.Personalize && s.o.Taste != nil {
@@ -493,14 +553,176 @@ func (s *Service) PathsWithBackdropPin(ctx context.Context, u *core.User, t *cor
 	if cfg.Localize {
 		pref = selection.New(lang, t.Language)
 	}
-	chosenPoster := choose(v.Posters, v.PinnedPoster, poster, pref, taste)
-	if cfg.ArtworkMode == ArtworkModeTextless && v.PinnedPoster == "" && t.LogoPath != "" {
+	chosenPoster := choose(v.Posters, v.PinnedPoster, t.PosterPath, pref, taste)
+	chosenBackdrop := choose(v.Backdrops, v.PinnedBackdrop, t.BackdropPath, pref, taste)
+	res.Poster = chosenPoster
+	res.FallbackPoster = chosenPoster
+	res.Backdrop = chosenBackdrop
+	res.FallbackBackdrop = chosenBackdrop
+	res.BackdropPinned = v.PinnedBackdrop != ""
+
+	if cfg.ArtworkMode != ArtworkModeTextless || t.LogoPath == "" || t.Type == core.TypeEpisode {
+		return res
+	}
+
+	var (
+		provLoaded bool
+		provArt    Artwork
+		provErr    error
+	)
+	loadProvider := func() (Artwork, error) {
+		if !provLoaded {
+			provLoaded = true
+			provArt, provErr = s.providerVariants(ctx, t, lang)
+			if provErr != nil && !errors.Is(provErr, core.ErrNotAvailable) && !errors.Is(provErr, core.ErrNotFound) && !errors.Is(provErr, core.ErrUnsupported) {
+				kitimages.MarkNoStore(ctx)
+			}
+		}
+		return provArt, provErr
+	}
+
+	resolvePoster := func() {
+		if v.PinnedPoster != "" {
+			if hasVariantPath(v.Posters, v.PinnedPoster) {
+				res.PosterTextless = variantIsTextless(v.Posters, v.PinnedPoster)
+				return
+			}
+			if allowProviderVariants {
+				if pv, err := loadProvider(); err == nil {
+					res.PosterTextless = variantIsTextless(pv.Posters, v.PinnedPoster)
+				}
+			}
+			return
+		}
 		if textless := chooseTextless(v.Posters, taste); textless != "" {
-			chosenPoster = textless
+			res.Poster = textless
+			res.PosterTextless = true
+			return
+		}
+		if allowProviderVariants {
+			if pv, err := loadProvider(); err == nil {
+				if textless := chooseTextless(pv.Posters, taste); textless != "" {
+					res.Poster = textless
+					res.PosterTextless = true
+				}
+			}
 		}
 	}
-	return chosenPoster,
-		choose(v.Backdrops, v.PinnedBackdrop, backdrop, pref, taste), v.PinnedBackdrop != ""
+
+	resolveBackdrop := func() {
+		if v.PinnedBackdrop != "" {
+			if hasVariantPath(v.Backdrops, v.PinnedBackdrop) {
+				res.BackdropTextless = variantIsTextless(v.Backdrops, v.PinnedBackdrop)
+				return
+			}
+			if allowProviderVariants {
+				if pv, err := loadProvider(); err == nil {
+					res.BackdropTextless = variantIsTextless(pv.Backdrops, v.PinnedBackdrop)
+				}
+			}
+			return
+		}
+		if textless := chooseTextless(v.Backdrops, taste); textless != "" {
+			res.Backdrop = textless
+			res.BackdropTextless = true
+			return
+		}
+		if allowProviderVariants {
+			if pv, err := loadProvider(); err == nil {
+				if textless := chooseTextless(pv.Backdrops, taste); textless != "" {
+					res.Backdrop = textless
+					res.BackdropTextless = true
+				}
+			}
+		}
+	}
+
+	switch target {
+	case artworkTargetPoster:
+		resolvePoster()
+	case artworkTargetLandscape:
+		resolveBackdrop()
+		if res.Backdrop == "" {
+			resolvePoster()
+		}
+	default:
+		resolvePoster()
+		resolveBackdrop()
+	}
+	return res
+}
+
+// usesExternalPosterOverride reports whether poster fetching will prefer an
+// owner-uploaded poster or configured third-party poster source over TMDB, in
+// which case the returned artwork is not guaranteed to be textless.
+func (s *Service) usesExternalPosterOverride(ctx context.Context, t *core.Title) bool {
+	if t == nil || (t.Type != core.TypeMovie && t.Type != core.TypeShow) {
+		return false
+	}
+	if s.o.OwnerPosterVersion != nil && s.o.OwnerPosterVersion(t) != "" {
+		return true
+	}
+	if !s.CustomPostersEnabled() {
+		return false
+	}
+	if s.o.PosterSources == nil {
+		return true
+	}
+	ps := s.o.PosterSources(ctx)
+	configured := make(map[string]bool, len(ps.Sources))
+	for _, src := range ps.Sources {
+		if src.Configured {
+			configured[src.ID] = true
+		}
+	}
+	for _, id := range ps.Order {
+		if id == "tmdb" {
+			return false
+		}
+		if id == "owner" {
+			continue
+		}
+		if configured[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func validClearlogo(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	return err == nil && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) <= 20_000_000
+}
+
+func (s *Service) loadClearlogo(ctx context.Context, t *core.Title) []byte {
+	if t == nil || t.LogoPath == "" || t.Type == core.TypeEpisode {
+		return nil
+	}
+	raw, _, err := s.metadataImage(ctx, t.LogoPath, 500)
+	if err != nil || !validClearlogo(raw) {
+		return nil
+	}
+	return raw
+}
+
+// Paths returns owner-approved variants, selected by language and actual tags.
+func (s *Service) Paths(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string) {
+	poster, backdrop, _ := s.PathsWithBackdropPin(ctx, u, t, lang)
+	return poster, backdrop
+}
+
+// PathsWithBackdropPin also tells landscape selectors whether the owner
+// explicitly picked the backdrop.
+func (s *Service) PathsWithBackdropPin(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string, bool) {
+	cfg, e := s.resolvedSettings(ctx)
+	if e != nil || !cfg.Enabled {
+		return t.PosterPath, t.BackdropPath, false
+	}
+	art := s.resolveArtwork(ctx, u, t, cfg, lang, false, artworkTargetBoth)
+	return art.Poster, art.Backdrop, art.BackdropPinned
 }
 func (s *Service) Labels(ctx context.Context, u *core.User, t *core.Title) []string {
 	report, err := s.Inspect(ctx, u, t)
@@ -526,7 +748,7 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	// Viewer identity and unrelated catalogue updates do not change pixels.
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v5"}
 	if cfg.UsesStudioCompositor() {
-		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v4")
+		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v5")
 	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
@@ -572,28 +794,66 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		return s.metadataImage(ctx, t.StillPath, width)
 	}
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
-	path, _ := s.Paths(ctx, u, t, lang)
+	evalCfg := cfg
+	if preview != nil && cfg.Canvas != nil {
+		evalCfg.Enabled = true
+	}
+	logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
+	extOverride := s.usesExternalPosterOverride(ctx, t)
+	var art resolvedArtwork
+	if evalCfg.Enabled {
+		art = s.resolveArtwork(ctx, u, t, evalCfg, lang, !extOverride && !logoHidden, artworkTargetPoster)
+	} else {
+		art = resolvedArtwork{Poster: t.PosterPath, FallbackPoster: t.PosterPath}
+	}
+	path := art.Poster
+	posterIsTextless := art.PosterTextless && !extOverride && !logoHidden
+	if logoHidden {
+		path = art.FallbackPoster
+	}
 	if t.Type == core.TypeEpisode {
 		path = t.StillPath
+		art.FallbackPoster = t.StillPath
+		posterIsTextless = false
 	}
+
+	wantStudio := preview != nil || (cfg.UsesStudioCompositor() && cfg.Enabled)
+	var logoBytes []byte
+	if wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && posterIsTextless {
+		logoBytes = s.loadClearlogo(ctx, t)
+		if len(logoBytes) == 0 {
+			path = art.FallbackPoster
+			posterIsTextless = false
+		}
+	}
+
 	var data []byte
 	var ct string
-	if p, ok := s.o.Images.(posterSource); ok {
-		data, ct, err = p.GetPoster(ctx, t, path, width)
-	} else {
+	if posterIsTextless && len(logoBytes) > 0 {
 		data, ct, err = s.metadataImage(ctx, path, width)
+		if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
+			logoBytes = nil
+			posterIsTextless = false
+			path = art.FallbackPoster
+			if p, ok := s.o.Images.(posterSource); ok {
+				data, ct, err = p.GetPoster(ctx, t, path, width)
+			} else {
+				data, ct, err = s.metadataImage(ctx, path, width)
+			}
+		}
+	} else {
+		logoBytes = nil
+		if p, ok := s.o.Images.(posterSource); ok {
+			data, ct, err = p.GetPoster(ctx, t, path, width)
+		} else {
+			data, ct, err = s.metadataImage(ctx, path, width)
+		}
 	}
 	if err != nil {
 		return nil, "", err
 	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
-	if preview != nil || (cfg.UsesStudioCompositor() && cfg.Enabled) {
-		var logoBytes []byte
-		if cfg.ArtworkMode == ArtworkModeTextless && t.LogoPath != "" && t.Type != core.TypeEpisode {
-			if rawLogo, _, lerr := s.metadataImage(ctx, t.LogoPath, 500); lerr == nil {
-				logoBytes = rawLogo
-			}
-		}
+	if wantStudio {
 		if preview == nil && !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
 			return data, ct, nil
 		}
@@ -650,7 +910,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		logoSum := sha256.Sum256(logoBytes)
 		_, _ = hash.Write(logoSum[:])
 	}
-	_ = json.NewEncoder(hash).Encode([]any{elements, labels, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v4", width})
+	_ = json.NewEncoder(hash).Encode([]any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v5", width})
 	key := hex.EncodeToString(hash.Sum(nil))
 	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
 		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)
@@ -766,15 +1026,57 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	}
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
-	posterPath, backdropPath := s.Paths(ctx, u, t, lang)
-	path := backdropPath
+	evalCfg := cfg
+	if preview != nil && cfg.Canvas != nil {
+		evalCfg.Enabled = true
+	}
+	logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
+	var art resolvedArtwork
+	if evalCfg.Enabled {
+		art = s.resolveArtwork(ctx, u, t, evalCfg, lang, !logoHidden, artworkTargetLandscape)
+	} else {
+		art = resolvedArtwork{
+			Poster:           t.PosterPath,
+			FallbackPoster:   t.PosterPath,
+			Backdrop:         t.BackdropPath,
+			FallbackBackdrop: t.BackdropPath,
+		}
+	}
+	path := art.Backdrop
+	fallbackPath := art.FallbackBackdrop
+	artworkIsTextless := art.BackdropTextless && !logoHidden
+	if logoHidden && art.FallbackBackdrop != "" {
+		path = art.FallbackBackdrop
+	}
 	if path == "" {
-		path = posterPath
+		path = art.Poster
+		fallbackPath = art.FallbackPoster
+		artworkIsTextless = art.PosterTextless && !logoHidden
+		if logoHidden {
+			path = art.FallbackPoster
+		}
 	}
 	if path == "" {
 		return nil, "", core.ErrNotAvailable
 	}
+
+	wantStudio := preview != nil || (cfg.UsesStudioCompositor() && cfg.Enabled)
+	var logoBytes []byte
+	if wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && artworkIsTextless {
+		logoBytes = s.loadClearlogo(ctx, t)
+		if len(logoBytes) == 0 && fallbackPath != "" {
+			path = fallbackPath
+			artworkIsTextless = false
+		}
+	}
+
 	data, ct, err := s.metadataImage(ctx, path, width)
+	if err != nil && artworkIsTextless && fallbackPath != "" && fallbackPath != path {
+		logoBytes = nil
+		artworkIsTextless = false
+		path = fallbackPath
+		data, ct, err = s.metadataImage(ctx, path, width)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -782,13 +1084,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		return data, ct, nil
 	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
-	if preview != nil || (cfg.UsesStudioCompositor() && cfg.Enabled) {
-		var logoBytes []byte
-		if cfg.ArtworkMode == ArtworkModeTextless && t.LogoPath != "" && t.Type != core.TypeEpisode {
-			if rawLogo, _, lerr := s.metadataImage(ctx, t.LogoPath, 500); lerr == nil {
-				logoBytes = rawLogo
-			}
-		}
+	if wantStudio {
 		if preview == nil && !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
 			return data, ct, nil
 		}

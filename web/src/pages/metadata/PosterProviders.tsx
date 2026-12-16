@@ -11,7 +11,13 @@ export type PosterSourceRegistry = {
   sources: (SourceChoice & { configured: boolean; setup: string })[];
 };
 
-export function PosterProviders({ onSaved }: { onSaved: () => void }) {
+export function PosterProviders({
+  onSaved,
+  hideHeading = false,
+}: {
+  onSaved: () => void;
+  hideHeading?: boolean;
+}) {
   const registry = useAsync(
     () => apiFetch<PosterSourceRegistry>("/discovery/overlays/poster-sources"),
     [],
@@ -40,10 +46,15 @@ export function PosterProviders({ onSaved }: { onSaved: () => void }) {
   }
 
   return (
-    <section className="metadata-control-section">
-      <div className="metadata-section-title">
-        <h3 data-setting="poster-source">{t("Poster source")}</h3>
-      </div>
+    <section
+      className={hideHeading ? "min-w-0 space-y-2" : "metadata-control-section"}
+      data-setting={hideHeading ? "poster-source" : undefined}
+    >
+      {!hideHeading ? (
+        <div className="metadata-section-title">
+          <h3 data-setting="poster-source">{t("Poster source")}</h3>
+        </div>
+      ) : null}
       {registry.loading && !registry.data ? <Spinner /> : null}
       {registry.data ? (
         <>

@@ -1,6 +1,15 @@
-import { Badge, Button, EmptyState, Input, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { Film, LockKeyhole, Plus, Search } from "lucide-react";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  Spinner,
+  toast,
+  type ContextMenuEntry,
+} from "@braedonsaunders/appkit-ui";
+import { Check, Film, LockKeyhole, Pencil, Plus, RotateCcw, Search } from "lucide-react";
 import { useState } from "react";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -93,6 +102,7 @@ export function ManualTitles() {
   const labels = fieldLabels();
 
   async function reset(keys: string[]) {
+    if (!keys.length) return;
     setBusy(true);
     try {
       for (const key of keys) await editTitleDetails(key, { resetAll: true });
@@ -102,7 +112,7 @@ export function ManualTitles() {
       toast.error(t("Could not save changes"));
     } finally {
       setBusy(false);
-      setSelected([]);
+      setSelected((prev) => prev.filter((k) => !keys.includes(k)));
       void titles.reload();
     }
   }
@@ -127,6 +137,55 @@ export function ManualTitles() {
       setBusy(false);
     }
   }
+
+  const openTitle = (title: Title) => {
+    if (title.match) setReviewingMatch(title);
+    else setOpen(title.key);
+  };
+
+  const rowMenuItems = (title: Title): ContextMenuEntry[] => {
+    if (title.match) {
+      return [
+        {
+          key: "apply",
+          label: t("Apply match"),
+          icon: Check,
+          disabled: busy,
+          onSelect: () => void applyMatch(title),
+        },
+        {
+          key: "inspect",
+          label: t("Inspect title"),
+          icon: Pencil,
+          onSelect: () => setOpen(title.key),
+        },
+      ];
+    }
+    const items: ContextMenuEntry[] = [
+      {
+        key: "edit",
+        label: t("Edit"),
+        icon: Pencil,
+        onSelect: () => {
+          setEditTitle(title.title);
+          setOpen(title.key);
+        },
+      },
+    ];
+    if (title._kind === "edited" || Boolean(title.locked?.length)) {
+      items.push(
+        { key: "sep", separator: true },
+        {
+          key: "reset",
+          label: t("Remove edits"),
+          icon: RotateCcw,
+          disabled: busy,
+          onSelect: () => setResetting(title),
+        },
+      );
+    }
+    return items;
+  };
 
   const kindLabel = (kind?: TitleKind) => {
     if (kind === "suggestions") return t("Suggestion");
@@ -208,6 +267,8 @@ export function ManualTitles() {
                 rowKey={(title) => title.key}
                 pageSize={25}
                 labels={pagedTableLabels()}
+                onRowClick={openTitle}
+                rowClassName={() => "cursor-pointer"}
                 empty={<EmptyState icon={<Film />} title={t("No titles found")} />}
                 columns={[
                   {
@@ -222,6 +283,7 @@ export function ManualTitles() {
                             aria-label={title.title}
                             checked={selected.includes(title.key)}
                             disabled={busy}
+                            onClick={(event) => event.stopPropagation()}
                             onChange={(event) =>
                               setSelected(
                                 event.target.checked
@@ -237,19 +299,21 @@ export function ManualTitles() {
                           title={title.title}
                           className="aspect-[2/3] w-8 shrink-0 rounded"
                         />
-                        <button
-                          type="button"
-                          className="min-w-0 break-words text-left font-medium hover:underline"
-                          onClick={() => {
-                            if (title.match) setReviewingMatch(title);
-                            else setOpen(title.key);
-                          }}
-                        >
-                          {title.title}
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            className="block max-w-full break-words text-left font-medium text-fg hover:underline focus-visible:outline-none focus-visible:underline"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              openTitle(title);
+                            }}
+                          >
+                            {title.title}
+                          </button>
                           {title.year ? (
                             <span className="block text-xs text-fg-muted">{title.year}</span>
                           ) : null}
-                        </button>
+                        </div>
                       </div>
                     ),
                   },
@@ -297,30 +361,16 @@ export function ManualTitles() {
                     header: <span className="sr-only">{t("Actions")}</span>,
                     align: "right",
                     cell: (title) => (
-                      <div className="flex flex-wrap justify-end gap-2">
-                        {title.locked?.length ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() => setResetting(title)}
-                          >
-                            {t("Remove edits")}
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            if (title.match) setReviewingMatch(title);
-                            else {
-                              setEditTitle(title.title);
-                              setOpen(title.key);
-                            }
-                          }}
-                        >
-                          {title.match ? t("Review") : t("Edit")}
-                        </Button>
+                      <div
+                        className="flex justify-end"
+                        onClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <ActionMenu
+                          label={t("More actions for {name}", { name: title.title })}
+                          disabled={busy}
+                          items={rowMenuItems(title)}
+                        />
                       </div>
                     ),
                   },

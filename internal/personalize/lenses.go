@@ -798,14 +798,17 @@ func (b *builder) genTopGenre() []*candRow {
 		}
 		n := 0
 		var thinFallback *candRow
-		for _, g := range genres {
-			if n >= maxRows {
-				break
+		tried := make(map[string]bool, len(genres))
+		tryGenre := func(g string) {
+			key := genreKey(g)
+			if tried[key] {
+				return
 			}
+			tried[key] = true
 			src := b.browse(core.BrowseQuery{Filter: core.Filter{Type: typ, Genres: []string{g}, MinRating: 7}, Sort: core.SortPopularity, Desc: true, Limit: 300})
 			items := b.rankAcclaimed(src, 1, 7.2, 5, 0.25, 0.75, 0)
 			if len(items) == 0 {
-				continue
+				return
 			}
 			noun := genreNoun(g, typ)
 			r := newRow(KindTopGenre, "toprated.genre."+typeTag(typ)+genreSlug(g), "Top-Rated "+noun,
@@ -816,10 +819,34 @@ func (b *builder) genTopGenre() []*candRow {
 				if thinFallback == nil {
 					thinFallback = r
 				}
-				continue
+				return
 			}
 			rows = append(rows, r)
 			n++
+		}
+		for _, g := range genres {
+			if n >= maxRows {
+				break
+			}
+			tryGenre(g)
+		}
+		if typ == core.TypeMovie && n == 0 {
+			// A favourite genre or the first highly rated film can have
+			// too few eligible titles. Look for one full shelf in the
+			// rated catalogue before falling back to a short shelf.
+			src := b.browse(core.BrowseQuery{Filter: core.Filter{Type: typ, MinRating: 7}, Sort: core.SortPopularity, Desc: true, Limit: 300})
+			seeds := b.rankAcclaimed(src, 1, 7.2, 5, 0, 0.75, 0.25)
+			for _, item := range seeds {
+				for _, g := range normGenres(item.t.Genres) {
+					tryGenre(g)
+					if n != 0 {
+						break
+					}
+				}
+				if n != 0 {
+					break
+				}
+			}
 		}
 		if n == 0 && thinFallback != nil {
 			rows = append(rows, thinFallback)

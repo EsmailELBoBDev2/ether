@@ -540,7 +540,7 @@ func (s *Service) allowedInContext(ctx context.Context, u *core.User, t *core.Ti
 	if s.catalogAllowed != nil && !s.catalogAllowed(ctx, u, t) {
 		return false
 	}
-	return s.PolicyAllowed(u, t)
+	return s.PolicyAllowedContext(ctx, u, t)
 }
 
 // SetMaxRating is a no-op denial on a standalone safety service; host-side
@@ -552,13 +552,22 @@ func (s *Service) SetMaxRating(context.Context, *core.User, string) error {
 // PolicyAllowed evaluates mandatory safety and share restrictions for u without
 // consulting catalogue visibility rules.
 func (s *Service) PolicyAllowed(u *core.User, t *core.Title) bool {
+	return s.PolicyAllowedContext(context.Background(), u, t)
+}
+
+func (s *Service) PolicyAllowedContext(ctx context.Context, u *core.User, t *core.Title) bool {
 	if t == nil || t.Adult {
 		return false
 	}
 	if u == nil {
 		return true
 	}
-	if !AllowedWithPolicyTags(u, t, s.ForUser(u), s.ownerTags) {
+	batch, _ := ctx.Value(titlePolicyBatchKey{s}).(titlePolicyBatch)
+	tags := s.ownerTags
+	if batch.viewer == u && batch.tags != nil {
+		tags = batch.tags
+	}
+	if !AllowedWithPolicyTags(u, t, s.ForUser(u), tags) {
 		return false
 	}
 	compiled := shareFilterFor(t, s.compiledFor(u))
@@ -567,6 +576,12 @@ func (s *Service) PolicyAllowed(u *core.User, t *core.Title) bool {
 		compiled.denyRatings = nil
 		compiled.maxRating = ""
 		compiled.minRating = ""
+	}
+	if batch.viewer == u {
+		if value, ok := batch.shareLabel(t, compiled); ok {
+			enf := contentrating.EffectiveEnforcement(t.EnforcementRating, t.ContentRating, t.Adult, t.Keywords)
+			return value && ratingCompiledPasses(t.ContentRating, enf, compiled)
+		}
 	}
 	return s.sharePassesCompiled(t, compiled)
 }

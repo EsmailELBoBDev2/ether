@@ -423,6 +423,13 @@ func (v Visibility) TitlesAllowed(viewer *core.User, titles []core.Title) []core
 
 // TitlesAllowedContext filters the title/section guard using ctx.
 func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
+	_, allowed := v.AdmitTitles(ctx, viewer, titles)
+	return allowed
+}
+
+// AdmitTitles also returns the prepared context for subsequent inherited
+// and availability checks on the same title batch.
+func (v Visibility) AdmitTitles(ctx context.Context, viewer *core.User, titles []core.Title) (context.Context, []core.Title) {
 	ctx = v.prepareTitles(ctx, viewer, titles)
 	out := make([]core.Title, 0, len(titles))
 	for i := range titles {
@@ -430,7 +437,7 @@ func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User,
 			out = append(out, titles[i])
 		}
 	}
-	return out
+	return ctx, out
 }
 
 // MaySetViewerRating is the owner-console rule for changing a household rating cap.

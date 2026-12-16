@@ -763,17 +763,7 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 	admission := &vaapiToneAdmission
 	device := vaapiDevice(s.Accel)
 	admission.Lock()
-	cpu, gpu := admission.cpu, admission.gpu[device]
-	if replacing != "" {
-		for use, n := range admission.sessions[vaapiToneOwner{m, replacing}] {
-			switch {
-			case use.route == "cpu":
-				cpu -= n
-			case use.device == device:
-				gpu -= n
-			}
-		}
-	}
+	cpu, gpu := admission.otherLoadLocked(vaapiToneOwner{m, replacing}, device)
 	choice := result.choose(key.output, hostBusy, cpu, gpu)
 	admission.Unlock()
 	if choice.Route != "unavailable" {
@@ -854,11 +844,29 @@ type vaapiToneUse struct {
 }
 
 // The main and private transcoders share the same host resources.
-var vaapiToneAdmission struct {
+var vaapiToneAdmission toneAdmission
+
+type toneAdmission struct {
 	sync.Mutex
 	cpu      int
 	gpu      map[string]int
 	sessions map[vaapiToneOwner]map[vaapiToneUse]int
+}
+
+func (a *toneAdmission) otherLoadLocked(owner vaapiToneOwner, device string) (cpu, gpu int) {
+	cpu, gpu = a.cpu, a.gpu[device]
+	if owner.session == "" {
+		return cpu, gpu
+	}
+	for use := range a.sessions[owner] {
+		switch {
+		case use.route == "cpu":
+			cpu--
+		case use.device == device:
+			gpu--
+		}
+	}
+	return cpu, gpu
 }
 
 func (m *Manager) admitVAAPITone(s *runSpec, sessionID string) func(Process) {
@@ -885,34 +893,58 @@ func (m *Manager) admitVAAPIToneFor(st *hardwareState, s *runSpec, sessionID str
 	admission := &vaapiToneAdmission
 	device := vaapiDevice(s.Accel)
 	admission.Lock()
-	choice := result.choose(key.output, hostBusy, admission.cpu, admission.gpu[device])
+	owner := vaapiToneOwner{m, sessionID}
+	otherCPU, otherGPU := admission.otherLoadLocked(owner, device)
+	choice := result.choose(key.output, hostBusy, otherCPU, otherGPU)
 	choice.key = key
 	s.vaapiToneDecision = &choice
-	switch choice.Route {
-	case "cpu":
-		s.SoftwareDecode = s.SoftwareDecode || choice.softwareDecode
-		admission.cpu++
-	case "gpu":
-		if admission.gpu == nil {
-			admission.gpu = make(map[string]int)
-		}
-		admission.gpu[device]++
-	default:
+	selfGPU := admission.gpu[device] - otherGPU
+	if choice.Route == "unavailable" {
 		admission.Unlock()
+		if m.log != nil {
+			m.log.Info("VAAPI tone-map capacity decision", "session", sessionID, "device", device, "sessionSlots", selfGPU, "otherSlots", otherGPU, "route", choice.Route)
+		}
 		return nil
 	}
-	owner := vaapiToneOwner{m, sessionID}
 	use := vaapiToneUse{choice.Route, device}
+	if choice.Route == "cpu" {
+		s.SoftwareDecode = s.SoftwareDecode || choice.softwareDecode
+		use.device = ""
+	}
 	if admission.sessions == nil {
 		admission.sessions = make(map[vaapiToneOwner]map[vaapiToneUse]int)
 	}
-	if admission.sessions[owner] == nil {
-		admission.sessions[owner] = make(map[vaapiToneUse]int)
+	uses := admission.sessions[owner]
+	if uses == nil {
+		uses = make(map[vaapiToneUse]int)
+		admission.sessions[owner] = uses
 	}
-	admission.sessions[owner][use]++
+	if uses[use] == 0 {
+		if choice.Route == "cpu" {
+			admission.cpu++
+		} else {
+			if admission.gpu == nil {
+				admission.gpu = make(map[string]int)
+			}
+			admission.gpu[device]++
+		}
+	}
+	uses[use]++
 	admission.Unlock()
+	if m.log != nil {
+		m.log.Info("VAAPI tone-map capacity decision", "session", sessionID, "device", device, "sessionSlots", selfGPU, "otherSlots", otherGPU, "route", choice.Route)
+	}
 	release := func() {
 		admission.Lock()
+		defer admission.Unlock()
+		uses[use]--
+		if uses[use] != 0 {
+			return
+		}
+		delete(uses, use)
+		if len(uses) == 0 {
+			delete(admission.sessions, owner)
+		}
 		if choice.Route == "cpu" {
 			admission.cpu--
 		} else {
@@ -921,14 +953,6 @@ func (m *Manager) admitVAAPIToneFor(st *hardwareState, s *runSpec, sessionID str
 				delete(admission.gpu, device)
 			}
 		}
-		admission.sessions[owner][use]--
-		if admission.sessions[owner][use] == 0 {
-			delete(admission.sessions[owner], use)
-			if len(admission.sessions[owner]) == 0 {
-				delete(admission.sessions, owner)
-			}
-		}
-		admission.Unlock()
 	}
 	return func(p Process) {
 		if p == nil {

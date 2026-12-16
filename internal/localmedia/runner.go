@@ -338,6 +338,32 @@ func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry
 	return e, !rows.Next(), rows.Err()
 }
 
+// SampledFilesBySize uses the content index to find candidate old paths
+// without opening any of the files in the new listing.
+func (a scanStateAdapter) SampledFilesBySize(entry scan.Entry) ([]scan.Entry, error) {
+	ctx, id, err := a.ctx(entry.RootID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, key_volume FROM local_files
+		WHERE root_id=? AND kind=? AND size=? AND content_sample<>''`, id, entry.Kind, entry.Size)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var files []scan.Entry
+	for rows.Next() {
+		var old scan.Entry
+		var volume int64
+		if err := rows.Scan(&old.RelPath, &old.DiskRelPath, &volume); err != nil {
+			return nil, err
+		}
+		old.Key.Volume = uint64(volume) //nolint:gosec // stored bit pattern
+		files = append(files, old)
+	}
+	return files, rows.Err()
+}
+
 // FileByContent considers only a unique prior recording in the same root.
 func (a scanStateAdapter) FileByContent(entry scan.Entry) (scan.Entry, bool, error) {
 	ctx, id, err := a.ctx(entry.RootID)

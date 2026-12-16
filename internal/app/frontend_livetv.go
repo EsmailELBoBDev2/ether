@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/livetv"
@@ -158,8 +159,8 @@ func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []
 		if err != nil {
 			return nil, err
 		}
-		if favorite, ok := favorites[row.ID]; ok && !row.PINRequired {
-			row.Favorite = favorite
+		if favorites != nil && !row.PINRequired {
+			row.Favorite = favorites[row.ID]
 		}
 		row.LastPlayed = lastPlayed[row.ID]
 		out = append(out, row)
@@ -691,8 +692,8 @@ func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, g
 		if err != nil {
 			return frontend.LiveChannel{}, err
 		}
-		if favorite, ok := favorites[c.ID]; ok && !row.PINRequired {
-			row.Favorite = favorite
+		if !row.PINRequired {
+			row.Favorite = favorites[c.ID]
 		}
 		found = &row
 	}
@@ -804,7 +805,22 @@ func (s surfaceLiveTV) SetChannelFavorite(ctx context.Context, v *core.Viewer, i
 	if err != nil {
 		return err
 	}
-	return s.app.livetv.SetChannelFavorite(s.withApp(ctx), viewer, id, favorite)
+	if s.app.favorites == nil {
+		return core.ErrNotAvailable
+	}
+	ctx = s.withApp(ctx)
+	allowed, err := s.app.livetv.ChannelPermitted(ctx, viewer, id)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return core.ErrNotFound
+	}
+	_, err = s.app.favorites.Set(ctx, viewer, favorites.Subject{Kind: favorites.KindChannel, ID: id}, favorite)
+	if errors.Is(err, favorites.ErrForbidden) {
+		return core.ErrNotFound
+	}
+	return err
 }
 
 func (s surfaceLiveTV) AllowedChannels(ctx context.Context, u *frontend.User) ([]frontend.LiveTVChannel, error) {
@@ -1321,14 +1337,17 @@ func (s surfaceLiveTV) SyncPlexChannelFavorites(ctx context.Context, v *frontend
 	if err != nil {
 		return err
 	}
-	return s.app.livetv.SyncPlexChannelFavorites(ctx, viewer, channels)
+	if s.app.favorites == nil {
+		return core.ErrNotAvailable
+	}
+	return s.app.favorites.SyncPlexChannels(s.withApp(ctx), viewer, channels)
 }
 
-func (s surfaceLiveTV) LiveHomeShelves(ctx context.Context, v *frontend.Viewer, now time.Time, limit int) (map[string]frontend.LiveHomeShelf, error) {
+func (s surfaceLiveTV) LiveHomeShelves(ctx context.Context, v *frontend.Viewer, now time.Time, limit int, kinds ...string) (map[string]frontend.LiveHomeShelf, error) {
 	if !s.appsOffered() {
 		return nil, core.ErrNotAvailable
 	}
-	rows, err := s.app.livetv.HomeLiveRows(s.withApp(core.WithCatalogViewer(ctx, v)), v, now, now.Add(time.Second), limit)
+	rows, err := s.app.livetv.HomeLiveRows(s.withApp(core.WithCatalogViewer(ctx, v)), v, now, now.Add(time.Second), limit, kinds...)
 	if err != nil {
 		return nil, err
 	}
@@ -1341,4 +1360,11 @@ func (s surfaceLiveTV) LiveHomeShelves(ctx context.Context, v *frontend.Viewer, 
 		out[kind] = shelf
 	}
 	return out, nil
+}
+
+func (s surfaceLiveTV) LiveHomeRevision(ctx context.Context, v *frontend.Viewer) string {
+	if !s.appsOffered() {
+		return ""
+	}
+	return s.app.livetv.LiveHomeRevision(s.withApp(ctx), v)
 }

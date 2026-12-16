@@ -17,14 +17,24 @@ func (s *Server) liveHomeRows(r *http.Request, limit int) []model.Hub {
 		return nil
 	}
 	if source, ok := s.svc().liveTV.(frontend.LiveHomeShelves); ok {
-		rows, err := source.LiveHomeShelves(r.Context(), pr.User, s.now(), min(max(limit, 1), 24))
+		var kinds []string
+		for _, kind := range rowtext.LiveHomeSources {
+			if s.liveHomeRowEnabled(r, kind.Kind) {
+				kinds = append(kinds, kind.Kind)
+			}
+		}
+		var rows map[string]frontend.LiveHomeShelf
+		var err error
+		if len(kinds) > 0 {
+			rows, err = source.LiveHomeShelves(r.Context(), pr.User, s.now(), min(max(limit, 1), 24), kinds...)
+		}
 		if err == nil {
-			for _, kind := range rowtext.LiveHomeSources {
-				row := rows[kind.Kind]
-				if len(row.Channels) == 0 || !s.liveHomeRowEnabled(r, kind.Kind) {
+			for _, kind := range kinds {
+				row := rows[kind]
+				if len(row.Channels) == 0 {
 					continue
 				}
-				out = append(out, s.liveHomeShelf(r, kind.Kind, row))
+				out = append(out, s.liveHomeShelf(r, kind, row))
 			}
 		}
 	}
@@ -73,7 +83,7 @@ func (s *Server) handleLiveHomeRow(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	rows, err := source.LiveHomeShelves(r.Context(), FromContext(r.Context()).User, s.now(), 50)
+	rows, err := source.LiveHomeShelves(r.Context(), FromContext(r.Context()).User, s.now(), 50, id)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

@@ -539,7 +539,8 @@ type PlexChannelFavorites interface {
 
 // LiveHomeShelves supplies ranked current airings to protocol-specific Home renderers.
 type LiveHomeShelves interface {
-	LiveHomeShelves(context.Context, *Viewer, time.Time, int) (map[string]LiveHomeShelf, error)
+	LiveHomeShelves(context.Context, *Viewer, time.Time, int, ...string) (map[string]LiveHomeShelf, error)
+	LiveHomeRevision(context.Context, *Viewer) string
 }
 
 type LiveHomeShelf struct {

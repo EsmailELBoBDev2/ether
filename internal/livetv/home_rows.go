@@ -4,11 +4,14 @@ import (
 	"context"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/favorites"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 type homeAiring struct {
@@ -19,12 +22,25 @@ type homeAiring struct {
 
 // HomeLiveRows reads the shortlists produced by the availability worker.
 // Membership is rechecked against the current airing and viewer policy.
-func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until time.Time, limit int) (map[string]HomeLiveRow, error) {
+func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until time.Time, limit int, kinds ...string) (map[string]HomeLiveRow, error) {
 	limit = min(max(limit, 1), homeChannelLimit)
 	snapshot := s.appAvailabilityFor(ctx, u)
-	favorites, err := s.favoriteHomeIDs(ctx, u, limit)
-	if err != nil {
-		return nil, err
+	wanted := func(kind string) bool { return len(kinds) == 0 || slices.Contains(kinds, kind) }
+	wantTrending := wanted(core.LiveHomeTrending) || !snapshot.liveHistory && wanted(core.LiveHomeForYou)
+	include := func(kind string) bool {
+		if kind == core.LiveHomeTrending {
+			return wantTrending
+		}
+		return wanted(kind)
+	}
+	var favorites []string
+	if wanted(core.LiveHomeFavourites) {
+		var err error
+		favorites, err = s.favoriteHomeIDs(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		favorites = favorites[:min(len(favorites), limit*2)]
 	}
 	out := make(map[string]HomeLiveRow, len(snapshot.liveRows)+1)
 	ids := slices.Clone(favorites)
@@ -32,7 +48,10 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 	for _, id := range ids {
 		seen[id] = true
 	}
-	for _, row := range snapshot.liveRows {
+	for kind, row := range snapshot.liveRows {
+		if !include(kind) {
+			continue
+		}
 		for _, a := range row[:min(limit, len(row))] {
 			if !seen[a.channel] {
 				seen[a.channel] = true
@@ -71,16 +90,25 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 	}
 	for _, id := range favorites {
 		appendChannel(core.LiveHomeFavourites, id, time.Time{})
+		if len(out[core.LiveHomeFavourites].Channels) == limit {
+			break
+		}
 	}
 	for kind, row := range snapshot.liveRows {
+		if !include(kind) {
+			continue
+		}
 		for _, a := range row[:min(limit, len(row))] {
 			appendChannel(kind, a.channel, a.start)
 		}
 	}
-	if !snapshot.liveHistory && len(out[core.LiveHomeTrending].Channels) > 0 {
+	if wanted(core.LiveHomeForYou) && !snapshot.liveHistory && len(out[core.LiveHomeTrending].Channels) > 0 {
 		row := out[core.LiveHomeTrending]
 		row.TrendingFallback = true
 		out[core.LiveHomeForYou] = row
+	}
+	if !wanted(core.LiveHomeTrending) {
+		delete(out, core.LiveHomeTrending)
 	}
 	return out, nil
 }
@@ -91,25 +119,13 @@ type HomeLiveRow struct {
 	TrendingFallback bool
 }
 
-func (s *Service) favoriteHomeIDs(ctx context.Context, u *core.User, limit int) ([]string, error) {
+func (s *Service) favoriteHomeIDs(ctx context.Context, u *core.User) ([]string, error) {
 	if u == nil || u.ID <= 0 {
 		return nil, nil
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT channel_id FROM livetv_channel_favorites
-		WHERE user_id=? AND favorite=1 ORDER BY channel_id LIMIT ?`, u.ID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return reqmemo.Do(ctx, "livetv-home-favourites:"+strconv.FormatInt(u.ID, 10), func() ([]string, error) {
+		return favorites.ChannelIDs(ctx, s.o.DB, u.ID, homeChannelLimit*2)
+	})
 }
 
 // Live home ranking runs on the availability worker. It uses only the current
@@ -123,12 +139,16 @@ func (s *Service) rankLiveHome(ctx context.Context, u *core.User, channels []Cha
 			rows[kind] = append(rows[kind], homeAiring{p.ChannelID, p.Start, score})
 		}
 	}
-	groupNames := make(map[string][]string)
 	_, groups := s.getOwnerGroupCacheState()
 	for chunk := range slices.Chunk(channels, 96) {
 		chunkCtx, ready, err := s.withOnNowVirtual(ctx, chunk)
 		if err != nil {
 			return nil, false, err
+		}
+		for _, c := range chunk {
+			if c.Personal != nil && ready != nil {
+				ready[c.ID] = true
+			}
 		}
 		programmes, err := s.readProgrammesAt(chunkCtx, chunk, now, ready)
 		if err != nil {
@@ -152,12 +172,13 @@ func (s *Service) rankLiveHome(ctx context.Context, u *core.User, channels []Cha
 				continue
 			}
 			p.ChannelID = c.ID
+			var groupNames []string
 			if groups != nil {
 				for _, g := range groups.memberships(c.SourceID, c.Group, c.ID) {
-					groupNames[c.ID] = append(groupNames[c.ID], g.Name)
+					groupNames = append(groupNames, g.Name)
 				}
 			}
-			tags := liveHomeTags(c, &p, groupNames[c.ID]...)
+			tags := liveHomeTags(c, &p, groupNames...)
 			personalScore := personal[c.ID]
 			genreScore := 0.0
 			for _, tag := range tags {
@@ -236,8 +257,13 @@ func (s *Service) liveHomeScores(ctx context.Context, viewer int64, now time.Tim
 		}
 		rows.Close()
 	}
-	rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,SUM(watched_ms) FROM stats_live_home
-		WHERE hour BETWEEN ? AND ? GROUP BY channel_id HAVING SUM(watched_ms)>0`, hour-7*24+1, hour)
+	rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,SUM(watched_ms) FROM (
+        SELECT channel_id,watched_ms FROM stats_live_home WHERE hour BETWEEN ? AND ?
+        UNION ALL
+        SELECT channel_id,watched_ms FROM stats_plays WHERE started>=? AND started<?
+            AND channel_id<>'' AND watched_ms>=30000 AND attempt_ms IS NULL
+        ) AS recent GROUP BY channel_id HAVING SUM(watched_ms)>0`,
+		hour-7*24+1, hour, now.Unix()-7*24*3600, (hour-7*24+1)*3600)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -265,6 +291,9 @@ func liveHomeTags(c Channel, p *Programme, groups ...string) []string {
 			continue
 		}
 		out = append(out, tag)
+		if strings.Contains(tag, "pay per view") {
+			out = append(out, "sports")
+		}
 		for _, word := range strings.Fields(tag) {
 			switch word {
 			case "sport", "sports", "ppv", "football", "soccer", "basketball", "cricket", "hockey", "baseball", "rugby", "motorsport", "boxing", "mma", "deportes", "desporto", "sportif":

@@ -21,7 +21,7 @@ func (i *instance) mutate(w http.ResponseWriter, r *http.Request, kind string) {
 		i.catchUpPlayed(w, r, v, r.PathValue("itemId"))
 		return
 	}
-	if kind == "favorite" && i.mutateChannelFavorite(w, r, v) {
+	if kind == "favorite" && i.mutateChannelFavorite(w, r, v, r.Method == http.MethodPost) {
 		return
 	}
 	if i.host.Experience == nil {
@@ -152,6 +152,10 @@ func (i *instance) updateUserItemData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if body.IsFavorite != nil && i.mutateChannelFavorite(w, r, v, *body.IsFavorite) {
+		return
+	}
+
 	exp := i.host.Experience
 	if exp == nil {
 		writeUserDataError(w, r, frontend.ErrNotAvailable)
@@ -215,7 +219,7 @@ func writeUserDataError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (i *instance) mutateChannelFavorite(w http.ResponseWriter, r *http.Request, v *frontend.Viewer) bool {
+func (i *instance) mutateChannelFavorite(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, favorite bool) bool {
 	wireID := r.PathValue("itemId")
 	if _, err := ids.ParseGUID(ids.Channel, wireID); err != nil {
 		return false
@@ -226,7 +230,6 @@ func (i *instance) mutateChannelFavorite(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	ch, err := i.host.LiveTV.ResolveChannelGUID(r.Context(), v, wireID)
-	favorite := r.Method == http.MethodPost
 	if err == nil {
 		err = favorites.SetChannelFavorite(r.Context(), v, ch.ID, favorite)
 	}

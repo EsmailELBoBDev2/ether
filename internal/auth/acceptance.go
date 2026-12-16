@@ -45,11 +45,11 @@ type Acceptance struct {
 	plex        bool
 }
 
-// ViewerID is the viewer named by the acceptance. ReceiptCurrent still
-// rechecks that identity against the live credential.
 // PlexCredential reports whether the accepted credential came from Plex.
 func (a Acceptance) PlexCredential() bool { return a.plex }
 
+// ViewerID is the viewer named by the acceptance. ReceiptCurrent still
+// rechecks that identity against the live credential.
 func (a Acceptance) ViewerID() int64 { return a.viewer }
 
 // Valid reports whether Accept minted this value. It does not recheck revocation.

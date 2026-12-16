@@ -72,7 +72,7 @@ func (a AdditionalRows) Rows(ctx context.Context, req frontend.RowRequest) ([]fr
 			capN = 50
 		}
 		if source, ok := a.Live.(interface {
-			HomeLiveRows(context.Context, *core.User, time.Time, time.Time, int) (map[string]livetv.HomeLiveRow, error)
+			HomeLiveRows(context.Context, *core.User, time.Time, time.Time, int, ...string) (map[string]livetv.HomeLiveRow, error)
 		}); ok {
 			ranked, err := source.HomeLiveRows(core.WithCatalogViewer(ctx, req.Viewer), req.Viewer, now, now.Add(24*time.Hour), capN+1)
 			if err != nil && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, core.ErrNotAvailable) {

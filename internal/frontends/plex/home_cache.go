@@ -442,6 +442,9 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	} else if !section || !rev.ScopedSectionHubs {
 		soft += "|" + strconv.FormatInt(rev.Policy, 36)
 	}
+	if live, ok := s.svc().liveTV.(frontend.LiveHomeShelves); ok && s.liveTVEnabled() {
+		soft += "|" + live.LiveHomeRevision(ctx, pr.User)
+	}
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
 	stamp := homeStamp{authorization: hard, kindSync: kindSync}

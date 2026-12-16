@@ -58,9 +58,9 @@ func (s *Server) refreshLiveFavorites(r *http.Request) {
 		var body struct {
 			MediaContainer *struct {
 				FavoriteChannel []struct {
-					Source  string `json:"source"`
-					ID      string `json:"id"`
-					GridKey string `json:"gridKey"`
+					Source string `json:"source"`
+					ID     string `json:"id"`
+					Key    string `json:"key"`
 				} `json:"FavoriteChannel"`
 			} `json:"MediaContainer"`
 		}
@@ -75,11 +75,14 @@ func (s *Server) refreshLiveFavorites(r *http.Request) {
 			}
 			id := ch.ID
 			if id == "" {
-				id = ch.GridKey
+				id = ch.Key
 			}
 			if id != "" && len(id) <= 128 {
 				ids = append(ids, id)
 			}
+		}
+		if identity := s.getHost().Identity; identity == nil || identity.ReceiptCurrent(ctx, receipt) != nil {
+			return
 		}
 		if err := service.SyncPlexChannelFavorites(ctx, &u, ids); err != nil && ctx.Err() == nil {
 			s.log.Warn("sync Plex guide favourites", "error", err)

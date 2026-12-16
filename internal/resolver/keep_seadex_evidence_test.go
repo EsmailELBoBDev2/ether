@@ -2,6 +2,9 @@ package resolver
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,6 +75,42 @@ func TestKeepSeaDexUnmappedKey(t *testing.T) {
 			keep(false)
 			if mapping.attempts.Load() != before {
 				t.Fatal("repeated a proven miss")
+			}
+		})
+	}
+}
+
+func TestKeepSeaDexExpansion(t *testing.T) {
+	for _, suffix := range []string{"", `,"expand":{}`, `,"expand":{"trs":null}`} {
+		t.Run(suffix, func(t *testing.T) {
+			clock := &fakeClock{t: time.Unix(1800000000, 0)}
+			var recovered atomic.Bool
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				body := `{"items":[{"alID":1` + suffix + `}]}`
+				if recovered.Load() {
+					body = `{"items":[{"alID":1,"expand":{"trs":[]}}]}`
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			db := store.OpenTest(t)
+			s := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{Now: clock.now, AnimeIDs: testAnimeMap(t, nil), SeaDexClient: client})
+			defer s.Close()
+			s.runSeaDexJob(true, seaDexJob{alID: 1})
+			if entry := s.cachedSeaDexEntry(t.Context(), 1, clock.now()); entry != nil {
+				t.Fatal("published incomplete expansion", entry)
+			}
+			ctx, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+			if entry := s.seaDexForRank(ctx, searchRequestFor(testAnimeEpisode()), false); entry != nil || !cov.MissingEvidence() {
+				t.Fatal("missing gap", entry)
+			}
+			if err := s.flushSeaDex(ctx); err != nil {
+				t.Fatal(err)
+			}
+			recovered.Store(true)
+			clock.add(defaultSeaDexTTL)
+			s.runSeaDexJob(true, seaDexJob{alID: 1})
+			if entry := s.cachedSeaDexEntry(t.Context(), 1, clock.now()); entry == nil || !entry.empty() {
+				t.Fatal("lost complete empty answer", entry)
 			}
 		})
 	}

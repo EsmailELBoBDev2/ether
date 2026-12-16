@@ -603,7 +603,7 @@ func (s *Service) fetchSeaDex(parent context.Context, alID int64) (seaDexPayload
 			return seaDexPayload{}, errors.New("incomplete release quality response")
 		}
 		for _, item := range decoded.Items {
-			if item.AlID != alID {
+			if item.AlID != alID || item.Expand.Trs == nil {
 				return seaDexPayload{}, errors.New("incomplete release quality entry")
 			}
 		}

@@ -216,6 +216,14 @@ UPDATE local_files SET manual=1 WHERE manual=0 AND match_source IN ('owner','man
 `
 	store.Register("localmedia", 30, contentIdentity)
 	store.RegisterDialect("localmedia", 30, store.Postgres, contentIdentity)
+	const versionIdentity = `
+ALTER TABLE local_files ADD COLUMN identity_mtime BIGINT;
+ALTER TABLE local_files ADD COLUMN identity_volume BIGINT;
+ALTER TABLE local_files ADD COLUMN identity_index BIGINT;
+CREATE INDEX local_file_parts_path ON local_file_parts(relpath);
+`
+	store.Register("localmedia", 31, versionIdentity)
+	store.RegisterDialect("localmedia", 31, store.Postgres, versionIdentity)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

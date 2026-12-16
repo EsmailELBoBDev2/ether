@@ -28,8 +28,9 @@ func GUIDFor(fileID int64) string { return GUIDPrefix + strconv.FormatInt(fileID
 // current title and episode mapping. A pure move keeps the same selection.
 func (f File) ReleaseGUID() string {
 	h := sha256.New()
+	version := f.ArtworkVersion()
 	fmt.Fprintf(h, "%d/%d/%d/%d/%d/%q/%q/%d/%d/%q/%d/%d/%d/%q/",
-		f.Size, timeNano(f.ModTime), f.Key.Volume, f.Key.Index, f.Kind,
+		version.Size, timeNano(version.ModTime), version.Key.Volume, version.Key.Index, f.Kind,
 		f.MatchState, f.MatchKind, f.TitleKey, f.TMDB, f.IMDB, f.TVDB, f.AniDB, f.Season, f.ExtraType)
 	for _, ep := range f.Episodes {
 		fmt.Fprintf(h, "%d/%d/%d/", ep.Season, ep.Episode, ep.Absolute)
@@ -685,6 +686,10 @@ func validEpisodeMapping(season int, episodes []int) bool {
 
 // ResolveNeedsLook applies an owner's answer to one file.
 func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMatch) error {
+	return s.resolveNeedsLook(ctx, fileID, m, false)
+}
+
+func (s *Service) resolveNeedsLook(ctx context.Context, fileID int64, m ManualMatch, onlyAutomatic bool) error {
 	if m.Kind == "episode" && !validEpisodeMapping(m.Season, m.Episodes) {
 		return fmt.Errorf("%w: %w", ErrInvalid, errEpisodeMapping)
 	}
@@ -693,12 +698,23 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil {
+		if err := s.fenceScan(ctx, tx, run.rootID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET updated_at=updated_at WHERE id=?`, fileID); err != nil {
+		return err
+	}
 	f, found, err := s.getFileByIDTx(ctx, tx, fileID)
 	if err != nil {
 		return err
 	}
 	if !found {
 		return ErrNotFound
+	}
+	if onlyAutomatic && (f.Manual || !f.MissingSince.IsZero()) {
+		return nil
 	}
 	var libraryID core.LibraryID
 	if err := tx.QueryRowContext(ctx, `SELECT library_id FROM local_roots WHERE id=?`, f.RootID).Scan(&libraryID); err != nil {
@@ -845,7 +861,8 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 	if offset < 0 {
 		offset = 0
 	}
-	q := `SELECT f.id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, f.mtime, f.probe, COALESCE(pf.id, 0), f.mtime, f.key_volume, f.key_index
+	q := `SELECT f.id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, f.mtime, f.probe, COALESCE(pf.id, 0), f.mtime, f.key_volume, f.key_index,
+		COALESCE(f.identity_mtime,f.mtime), COALESCE(f.identity_volume,f.key_volume), COALESCE(f.identity_index,f.key_index)
 		FROM local_personal p
 		JOIN local_files f ON f.id=p.file_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path

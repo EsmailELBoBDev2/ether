@@ -483,7 +483,12 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	}
 
 	// 3. NFO.
-	nd, foundNFO := ix.nfoFor(it, fc, parsed)
+	nd, foundNFO, nfoErr := ix.nfoFor(it, fc, parsed)
+	if nfoErr != nil && ix.opts.OnMatchError != nil {
+		ix.opts.OnMatchError(rel, nfoErr)
+		p.CompanionsOnly, p.RetryMatch = true, true
+		return p, nil
+	}
 	if !refresh(IDs{}, nd, "") {
 		return p, nil
 	}
@@ -668,16 +673,18 @@ func (ix *index) setVersionGroup(p *Proposal, parsed parsedName, fc folderContex
 // or <stem>.nfo beside a movie, tvshow.nfo in the show folder for an
 // episode (plus the episode's own nfo for numbers). IDs from an
 // episodedetails file are episode-level and are not used as show IDs.
-func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, bool) {
+func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, bool, error) {
 	if ix.opts.ReadNFO == nil {
-		return nfoData{}, false
+		return nfoData{}, false, nil
 	}
+	var readErr error
 	read := func(rel string) (nfoData, bool) {
 		if d, ok := ix.nfoCache[rel]; ok {
 			return d, true
 		}
 		data, err := ix.opts.ReadNFO(rel)
 		if err != nil {
+			readErr = err
 			return nfoData{}, false
 		}
 		d := parseNFO(data)
@@ -719,7 +726,7 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 				}
 			}
 		}
-		return out, found
+		return out, found, readErr
 	}
 	// Movies and discs: <stem>.nfo, then movie.nfo, in the item's
 	// folder (for a disc folder, inside it and beside it).
@@ -732,12 +739,12 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 		for _, n := range names {
 			if rel, ok := find(d, n); ok {
 				if nd, ok := read(rel); ok && nd.HasIDs {
-					return nd, true
+					return nd, true, nil
 				}
 			}
 		}
 	}
-	return nfoData{}, false
+	return nfoData{}, false, readErr
 }
 
 // TitleFolder returns the relative title folder according to the scanner's

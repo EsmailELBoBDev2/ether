@@ -18,7 +18,9 @@ import (
 
 const fileCols = `id, root_id, relpath, disk_relpath, dir, size, mtime, key_volume, key_index, kind,
 	probe, match_state, match_source, confidence, match_kind, title_key, tmdb, imdb, tvdb, anidb,
-	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable, probe_failed, content_sample`
+	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable, probe_failed, content_sample,
+	COALESCE(identity_mtime,mtime) AS identity_mtime, COALESCE(identity_volume,key_volume) AS identity_volume,
+	COALESCE(identity_index,key_index) AS identity_index`
 
 func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	var f File
@@ -27,11 +29,11 @@ func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	var mt, missing, titleKey int64
 	var kv, ki uint64
 	// key_volume/key_index are stored as signed bit patterns of the uint64 key.
-	var kvs, kis int64
+	var kvs, kis, identityMT, identityVolume, identityIndex int64
 	err := row.Scan(append([]any{&f.ID, &f.RootID, &f.RelPath, &f.DiskRelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
 		&probe, &f.MatchState, &f.MatchSource, &f.Confidence, &f.MatchKind, &titleKey, &f.TMDB,
 		&f.IMDB, &f.TVDB, &f.AniDB, &f.Season, &f.Edition, &f.VersionGroup, &f.ExtraType, &f.ExtraOf,
-		&missing, &f.Strikes, &manual, &unreadable, &probeFailed, &f.contentSample}, extra...)...)
+		&missing, &f.Strikes, &manual, &unreadable, &probeFailed, &f.contentSample, &identityMT, &identityVolume, &identityIndex}, extra...)...)
 	if err != nil {
 		return File{}, err
 	}
@@ -44,6 +46,7 @@ func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	f.MissingSince = unixOrZero(missing)
 	f.Manual, f.Unreadable = ownerMatch(manual, f.MatchSource), unreadable != 0
 	f.probeFailed = probeFailed != 0
+	f.identityVersion = (File{Size: f.Size, ModTime: nanoOrZero(identityMT), Key: FileKey{Volume: uint64(identityVolume), Index: uint64(identityIndex)}}).Version()
 	return f, nil
 }
 
@@ -619,11 +622,17 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				tmpPath, dest.RelPath, now, dest.ID); err != nil {
 				return err
 			}
+			if err := movePartReferences(ctx, tx, root.ID, dest.RelPath, tmpPath); err != nil {
+				return err
+			}
 			if laterMoveFrom[rel] > 0 {
 				parked[rel] = dest.ID
 			}
 		}
 		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
+			return err
+		}
+		if err := movePartReferences(ctx, tx, root.ID, f.RelPath, rel); err != nil {
 			return err
 		}
 		if f.MatchState == StatePersonal {
@@ -646,7 +655,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			// Another node may have reconciled this path since the walk. A
 			// volume refresh only writes to the file version we observed.
 			volume, index := int64(e.Key.Volume), int64(e.Key.Index) //nolint:gosec // bit-pattern round trip
-			_, err := tx.ExecContext(ctx, `UPDATE local_files SET key_volume=?
+			_, err := tx.ExecContext(ctx, `UPDATE local_files SET `+keepIdentityVersion+`key_volume=?
 				WHERE root_id=? AND relpath=? AND disk_relpath=? AND size=? AND mtime=? AND kind=?
 				AND key_index=? AND key_volume<>0 AND key_volume<>? AND missing_since=0`,
 				volume, root.ID, rel, diskRel, e.Size, timeNano(e.ModTime), int(e.Kind), index, volume)
@@ -688,8 +697,21 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 	}
 }
 
+func movePartReferences(ctx context.Context, tx *sql.Tx, rootID int64, from, to string) error {
+	if from == to {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE local_file_parts SET relpath=? WHERE relpath=?
+		AND file_id IN (SELECT id FROM local_files WHERE root_id=?)`, to, from, rootID)
+	return err
+}
+
 // Reset the derived facts that describe a specific version of a file together.
-const resetFileVersion = `probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, video_resolution=0, `
+const resetFileVersion = `identity_mtime=NULL, identity_volume=NULL, identity_index=NULL, probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, video_resolution=0, `
+
+// Keep the initial release and poster revision when the recording is unchanged.
+const keepIdentityVersion = `identity_mtime=COALESCE(identity_mtime,mtime),
+	identity_volume=COALESCE(identity_volume,key_volume), identity_index=COALESCE(identity_index,key_index), `
 
 // Compare a recorded key on the verified storage using the current volume.
 // The write still stores the observed key and rechecks size and mtime.
@@ -713,9 +735,14 @@ func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, r
 	sameContent := sameScannedContent(f, e)
 	if before.Changed(after) && !sameContent {
 		q += resetFileVersion
-	} else if f.RelPath != rel || !f.MissingSince.IsZero() {
-		// A move can make a formerly inaccessible file readable again.
-		q += `probe_failed=0, `
+	} else {
+		if sameContent || f.Key != e.Key {
+			q += keepIdentityVersion
+		}
+		if f.RelPath != rel || !f.MissingSince.IsZero() {
+			// A move can make a formerly inaccessible file readable again.
+			q += `probe_failed=0, `
+		}
 	}
 	if f.RelPath != rel {
 		q += `match_evidence=CASE WHEN match_evidence LIKE 'moved:%' OR match_evidence LIKE 'retry:moved:%' THEN match_evidence
@@ -836,14 +863,14 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	var mtime, size, missing int64
 	var manual int
 	var arrEvidence, matchEvidence string
-	query := `SELECT id,mtime,size,missing_since,manual,match_state,match_source,title_key,tmdb,imdb,tvdb,anidb,arr_evidence,match_evidence
+	query := `SELECT id,mtime,size,missing_since,manual,match_state,match_source,title_key,tmdb,imdb,tvdb,anidb,arr_evidence,match_evidence,season
 		FROM local_files WHERE root_id=? AND relpath=?`
 	if store.DialectOf(s.db) == store.Postgres {
 		query += ` FOR UPDATE`
 	}
 	err = tx.QueryRowContext(ctx, query, root.ID, rel).
 		Scan(&f.ID, &mtime, &size, &missing, &manual, &f.MatchState, &f.MatchSource, &f.TitleKey,
-			&f.TMDB, &f.IMDB, &f.TVDB, &f.AniDB, &arrEvidence, &matchEvidence)
+			&f.TMDB, &f.IMDB, &f.TVDB, &f.AniDB, &arrEvidence, &matchEvidence, &f.Season)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // proposal for an unknown file: nothing to store yet
 	}
@@ -870,6 +897,16 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 			return err
 		}
 		return nil
+	}
+	// A weaker filename result after a move or NFO change must not wipe
+	// an established title or reclassify a personal recording. Explicit
+	// evidence (including Arr, tags and valid NFO edits) can still rematch.
+	weak := p.Source != "arr" && p.Source != "tag" && p.Source != "nfo"
+	moved := strings.HasPrefix(previous, "moved:")
+	inconclusive := len(p.Candidates) == 0 || p.NeedsLook || p.Confidence < MatchThreshold
+	if weak && ((f.MatchState == StateMatched && f.TitleKey != 0 && (inconclusive || moved)) ||
+		(f.MatchState == StatePersonal && moved)) {
+		p.companionsOnly = true
 	}
 	if p.companionsOnly {
 		if p.retryMatch && previous == matchEvidence {
@@ -962,6 +999,11 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		if p.Kind == "episode" || p.Kind == "extra" {
 			season = p.Season
 		}
+		keepEpisodes := previousKey == key && f.MatchState == StateMatched && p.Kind == "episode" &&
+			f.Season >= 0 && len(p.Episodes) == 0 && len(p.Coordinates) == 0
+		if keepEpisodes {
+			season = f.Season
+		}
 		conf := p.Confidence
 		if arr {
 			conf = 1
@@ -988,8 +1030,10 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 			epProp.Absolute = p.Absolute
 			epProp.Coordinates = p.Coordinates
 		}
-		if err := s.replaceEpisodesTx(ctx, tx, f.ID, epProp); err != nil {
-			return err
+		if !keepEpisodes {
+			if err := s.replaceEpisodesTx(ctx, tx, f.ID, epProp); err != nil {
+				return err
+			}
 		}
 		if err := s.addMembershipTx(ctx, tx, root.LibraryID, key); err != nil {
 			return err

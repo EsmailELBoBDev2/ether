@@ -15,13 +15,14 @@ import (
 )
 
 type stackMember struct {
-	id       int64
-	relPath  string
-	diskPath string
-	kind     Kind
-	version  scan.FileVersion
-	end      int64
-	probe    string
+	id              int64
+	relPath         string
+	diskPath        string
+	kind            Kind
+	version         scan.FileVersion
+	identityVersion scan.FileVersion
+	end             int64
+	probe           string
 }
 
 type stackManifest struct {
@@ -34,7 +35,8 @@ type stackManifest struct {
 // an ordinary file.
 func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifest, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT p.ord, p.relpath, owner.relpath,
-		f.id, f.disk_relpath, f.kind, f.size, f.mtime, f.key_volume, f.key_index, COALESCE(f.probe,'')
+		f.id, f.disk_relpath, f.kind, f.size, f.mtime, f.key_volume, f.key_index, COALESCE(f.probe,''),
+		COALESCE(f.identity_mtime,f.mtime), COALESCE(f.identity_volume,f.key_volume), COALESCE(f.identity_index,f.key_index)
 		FROM local_file_parts p JOIN local_files owner ON owner.id=p.file_id
         JOIN local_roots r ON r.id=owner.root_id`+RootNodeJoinSQL+`
 		LEFT JOIN local_files f ON f.root_id=owner.root_id AND f.relpath=p.relpath
@@ -49,9 +51,9 @@ func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifes
 		var m stackMember
 		var ord int
 		var owner string
-		var id, kind, size, mtime, volume, index sql.NullInt64
+		var id, kind, size, mtime, volume, index, identityMT, identityVolume, identityIndex sql.NullInt64
 		var diskPath sql.NullString
-		if err := rows.Scan(&ord, &m.relPath, &owner, &id, &diskPath, &kind, &size, &mtime, &volume, &index, &m.probe); err != nil {
+		if err := rows.Scan(&ord, &m.relPath, &owner, &id, &diskPath, &kind, &size, &mtime, &volume, &index, &m.probe, &identityMT, &identityVolume, &identityIndex); err != nil {
 			return stackManifest{}, err
 		}
 		key, number, ok := identify.StackPart(m.relPath)
@@ -73,6 +75,8 @@ func (s *Service) stackManifest(ctx context.Context, fileID int64) (stackManifes
 			Size: size.Int64, ModTime: nanoOrZero(mtime.Int64),
 			Key: scan.FileKey{Volume: uint64(volume.Int64), Index: uint64(index.Int64)},
 		}
+		m.identityVersion = scan.FileVersion{Size: size.Int64, ModTime: nanoOrZero(identityMT.Int64),
+			Key: scan.FileKey{Volume: uint64(identityVolume.Int64), Index: uint64(identityIndex.Int64)}}
 		manifest.size += m.version.Size
 		m.end = manifest.size
 		manifest.members = append(manifest.members, m)
@@ -88,8 +92,8 @@ func (m stackManifest) releaseGUID(f File) string {
 	}
 	h := sha256.New()
 	for _, member := range m.members {
-		fmt.Fprintf(h, "%d/%d/%d/%d/%d/", member.id, member.version.Size,
-			timeNano(member.version.ModTime), member.version.Key.Volume, member.version.Key.Index)
+		fmt.Fprintf(h, "%d/%d/%d/%d/%d/", member.id, member.identityVersion.Size,
+			timeNano(member.identityVersion.ModTime), member.identityVersion.Key.Volume, member.identityVersion.Key.Index)
 	}
 	return fmt.Sprintf("%s:%x", guid, h.Sum(nil))
 }

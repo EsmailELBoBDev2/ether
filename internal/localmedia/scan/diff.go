@@ -283,6 +283,9 @@ func (run *scanRun) noteSeen(ctx context.Context, e Entry, abs string, priorByKe
 			run.sampleEntry(abs, &e)
 			if e.ContentSample == "" {
 				run.pendingInDir++ // preserve the fingerprint until the sample can be read
+				if known {
+					return nil
+				}
 			}
 		}
 		*changed = append(*changed, e)

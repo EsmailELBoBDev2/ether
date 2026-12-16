@@ -141,6 +141,8 @@ type rootLifecycle struct {
 type scanRunState struct {
 	binding          Root
 	epoch            int64
+	verifiedDevice   string
+	verifiedNetwork  bool
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
@@ -464,6 +466,7 @@ func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
 	epoch, err := a.r.svc.applyRootStatus(rs.ctx, rs.binding, scanStatusToLocal(st), firstOnline, rs.epoch)
 	if err == nil && firstOnline {
 		rs.epoch = epoch
+		rs.verifiedDevice, rs.verifiedNetwork = st.Device, st.Network
 		observed := rs.binding
 		observed.Network = st.Network
 		a.r.ensureObserver(life, st.RootID, observed)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -186,7 +187,7 @@ func stampRootFileKeyVolume(ctx context.Context, tx *sql.Tx, rootID int64, st Ro
 			}
 		}
 		if previous != 0 && previous != current {
-			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET key_volume=?
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET `+keepIdentityVersion+`key_volume=?
 				WHERE root_id=? AND key_volume=? AND key_volume<>0 AND key_index<>0`, current, rootID, previous); err != nil {
 				return err
 			}
@@ -295,6 +296,14 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 	err = s.inBatches(ctx, len(struck), func(ctx context.Context, lo, hi int) error {
 		if aborted {
 			return nil
+		}
+		if run != nil {
+			st, online := scan.ProbeRoot(scan.Root{ID: strconv.FormatInt(rootID, 10), Path: run.binding.Path},
+				scan.RootRecord{Device: run.verifiedDevice, Network: run.verifiedNetwork, FileCount: run.binding.FileCount})
+			if !online || st.Device != run.verifiedDevice {
+				aborted = true
+				return nil
+			}
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {

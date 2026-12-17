@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -79,8 +80,10 @@ type ReceiptOptions struct {
 }
 
 type Receipts struct {
-	opts  ReceiptOptions
-	codec *handles.Codec
+	opts          ReceiptOptions
+	codec         *handles.Codec
+	issueMu       sync.Mutex
+	issueSequence uint64
 }
 
 func NewReceipts(o ReceiptOptions) (*Receipts, error) {
@@ -144,12 +147,20 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 	var uid, expires, generation int64
 	var device, protocol, kind, id, purpose, snapshot string
 	var rank int
-	err := s.opts.DB.QueryRowContext(ctx, `SELECT viewer_id,device_id,protocol,expires,kind,subject,purpose,rank,impression,generation FROM experience_receipts WHERE hash=?`, hash).Scan(&uid, &device, &protocol, &expires, &kind, &id, &purpose, &rank, &snapshot, &generation)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrReceipt
-	}
-	if err != nil {
-		return err
+	scope := rowVisitScope{interaction.Viewer.ID, interaction.Device.ID, string(interaction.Protocol)}
+	pending, pendingKey, queued := s.pendingInteraction(hash, scope)
+	if queued {
+		uid, device, protocol = scope.viewer, scope.device, scope.protocol
+		expires, generation = pending.expires, pending.generation
+		kind, id, purpose, rank, snapshot = pending.kind, pending.id, pending.purpose, pending.rank, pending.snapshot
+	} else {
+		err := s.opts.DB.QueryRowContext(ctx, `SELECT viewer_id,device_id,protocol,expires,kind,subject,purpose,rank,impression,generation FROM experience_receipts WHERE hash=?`, hash).Scan(&uid, &device, &protocol, &expires, &kind, &id, &purpose, &rank, &snapshot, &generation)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrReceipt
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if uid != interaction.Viewer.ID || device != interaction.Device.ID || protocol != string(interaction.Protocol) || expires <= s.opts.Now().Unix() {
 		return ErrReceipt
@@ -176,6 +187,13 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 		current, gerr := s.opts.Generation(ctx, viewer, interaction.Device, interaction.Protocol)
 		if gerr != nil || current < 0 || current != generation {
 			return ErrReceipt
+		}
+	}
+	if queued {
+		// This command claims a receipt. Publish it before the durable
+		// at-most-once claim, with the same policy fence as the writer.
+		if err := store.FlushBookkeeping(ctx, s.opts.DB, []store.BookkeepingKey{pendingKey}); err != nil {
+			return err
 		}
 	}
 	// Policy callbacks may use this database; invoke them before opening the

@@ -2503,7 +2503,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			core.NoteSearchIncomplete(ctx) // the rescue never ran
 		}
 	} else if len(cands) == 0 && searchErr == nil && ctx.Err() == nil {
-		rescueTried = true
 		// An answer with only rejected releases leaves Play with no usable
 		// copy. Try broader discovery within the remaining discovery budget.
 		answer := discoverRescue(ctx, playbackSearch(ctx))
@@ -2973,7 +2972,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueSkipped = true
 		core.NoteSearchIncomplete(ctx)
 	} else if !rescueTried && searchErr == nil && ctx.Err() == nil {
-		rescueTried = true
 		var answer rescueAnswer
 		if rescueReady == nil {
 			answer = discoverRescue(ctx, false)
@@ -3313,12 +3311,12 @@ func (s *Service) searchRescueWithPolicy(ctx context.Context, req core.SearchReq
 		}
 		return results, "cache"
 	}
-	if skipLive != nil && skipLive() {
-		return nil, rescueSkippedPath
-	}
 	if core.CachedIndexerSearch(ctx) {
 		core.NoteSearchIncomplete(ctx)
 		return nil, ""
+	}
+	if skipLive != nil && skipLive() {
+		return nil, rescueSkippedPath
 	}
 	if ctx.Err() != nil {
 		core.NoteSearchIncomplete(ctx)

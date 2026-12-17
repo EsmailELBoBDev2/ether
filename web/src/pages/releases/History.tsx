@@ -747,6 +747,9 @@ export function TraceDetail({
           })}
         </p>
       ) : null}
+      {played && trace.discovery?.some((d) => d.path === "rescue-skipped") ? (
+        <p className="text-sm text-fg-muted">{t("Skipped extra search because a copy was ready")}</p>
+      ) : null}
       {!played && !trace.pluginKind ? (
         <div className="text-sm text-fg-muted">
           {!trace.scheduledChannel ? (
@@ -755,6 +758,9 @@ export function TraceDetail({
               {trace.discovery?.length
                 ? trace.discovery
                     .map((d) => {
+                      if (d.path === "rescue-skipped") {
+                        return t("Skipped extra search because a copy was ready");
+                      }
                       const releases = tn(d.count, "{count} release", "{count} releases");
                       const label = discoveryLabel(d.path);
                       return d.rescue

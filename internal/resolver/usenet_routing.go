@@ -120,7 +120,7 @@ func routedReleases(ctx context.Context, releases []core.Release) []core.Release
 // fallbackHasPlayable ranks the search rows Pass 2 will inherit under its
 // source filter. A torrent must already be ready to stream to save a rescue.
 func (s *Service) fallbackHasPlayable(ctx context.Context, route *usenetRouting, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, rows []core.Release) bool {
-	if route == nil || route.only || route.fallback || req.PreferredOnly || len(rows) == 0 {
+	if route == nil || route.only || route.fallback || req.PreferredOnly || len(rows) == 0 || ctx.Err() != nil {
 		return false
 	}
 	fallback := &usenetRouting{fallback: true, preferLocal: route.preferLocal}
@@ -133,12 +133,19 @@ func (s *Service) fallbackHasPlayable(ctx context.Context, route *usenetRouting,
 		ranked = acceptableVariantAudio(clearIdentityVariants(ranked))
 	}
 	return slices.ContainsFunc(ranked, func(c candidate) bool {
-		if c.rel.OpensOnDemand() {
-			return false
-		}
-		if protocolOf(c.rel) == core.ProtocolTorrent {
+		switch c.rel.Protocol {
+		case core.ProtocolTorrent:
+			if c.rel.Private || core.PrivateHashSeen(c.rel.InfoHash) {
+				// A cache hint alone cannot establish readiness for a private hash.
+				rel := c.rel
+				rel.DebridCached = nil
+				return !s.recentlyUncachedTorrent(rel) && s.knownCached(rel)
+			}
 			return !s.recentlyUncachedTorrent(c.rel) && (c.verified || s.candidateKnownCached(c))
+		case core.ProtocolHTTP:
+			return c.rel.StreamURL != "" && (!c.rel.OpensOnDemand() || s.lateSourceKnownCached(ctx, c.rel))
+		default:
+			return c.rel.GrantedLocalFile() || c.verified
 		}
-		return c.rel.GrantedLocalFile() || c.verified
 	})
 }

@@ -14,9 +14,8 @@ type fileAvailabilityChecker interface {
 	CheckFileAvailability(context.Context, *frontend.Viewer, frontend.RatingKey, frontend.ClientCaps, string) (bool, error)
 }
 
-// fileCheckParallel bounds how many checks run at once. The configured
-// plex.fileCheckTimeout bounds the whole response. The playback manager caps file
-// checks process-wide (its fileCheckSlots) and answers a busy slot as
+// fileCheckParallel bounds how many checks run at once. The playback manager
+// caps file checks process-wide (its fileCheckSlots) and answers a busy slot as
 // unchecked, so a burst of requests cannot fan out further.
 const fileCheckParallel = 4
 
@@ -65,19 +64,23 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 	}
 	requestCtx := r.Context()
 	pr := FromContext(requestCtx)
-	budget := min(optionalPlexReadBudget, s.cfg().Plex.FileCheckTimeoutOrDefault())
-	if pr != nil && !pr.metadataRenderUntil.IsZero() {
-		budget = min(budget, time.Until(pr.metadataRenderUntil))
-	}
-	ctx, cancel := context.WithTimeout(requestCtx, budget)
-	defer cancel()
+	checkCtx := requestCtx
 	if len(mc.Metadata) > 1 || len(order) > 1 || libraryToolClient(pr) || plexMobileOrTVBedrockClient(pr) ||
 		(pr != nil && (pr.versionDiscoveryOnPlay || pr.playbackMetadata)) {
 		// A version menu and Play refresh use stored verdicts. Running a
 		// speculative Resolve for every Part competes with the selected
 		// source. Keep the explicit single-Part check for other clients.
-		ctx = frontend.WithLocalResponse(ctx)
+		checkCtx = frontend.WithLocalResponse(checkCtx)
 	}
+	budget := s.cfg().Plex.FileCheckTimeoutOrDefault()
+	if frontend.LocalResponse(checkCtx) {
+		budget = min(budget, optionalPlexReadBudget)
+		if pr != nil && !pr.metadataRenderUntil.IsZero() {
+			budget = min(budget, time.Until(pr.metadataRenderUntil))
+		}
+	}
+	ctx, cancel := context.WithTimeout(checkCtx, budget)
+	defer cancel()
 	caps := s.clientCaps(pr)
 	verdicts := make([]*bool, len(order)) // nil: no verdict
 	slots := make(chan struct{}, fileCheckParallel)

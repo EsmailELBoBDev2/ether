@@ -3,6 +3,7 @@ package match
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -63,6 +64,13 @@ func TestShareWaitsCount(t *testing.T) {
 	}
 	all := func(rs []core.Release) ([]core.Release, error) { return rs, nil }
 	shareLosingFirst := func(rs []core.Release) ([]core.Release, error) { return rs[1:], shareGap() }
+	share := func(rs []core.Release) ([]core.Release, error) { return rs, shareGap() }
+	// After maxShareWaits a share-limited search counts as complete for
+	// settling, but the share is still spent: a pass that does not settle
+	// keeps the count, so the next one settles on the sources it has too.
+	capped := func(search func([]core.Release) ([]core.Release, error), then ...pass) []pass {
+		return append([]pass{{search, 1, false}, {search, 2, false}, {search, 3, false}}, then...)
+	}
 	for _, tc := range []struct {
 		name    string
 		rows    []core.Release
@@ -70,8 +78,25 @@ func TestShareWaitsCount(t *testing.T) {
 		missing bool // the vault cannot read back a matched copy
 		held    bool
 		failing bool // the candidate past the cursor is held but unreadable
+		unread  bool // the account list cannot be read
+		waited  int  // share waits already counted before the first pass
 		passes  []pass
 	}{
+		// Capped: a changed cursor resets, the first page runs out, then the
+		// rest of the list settles with nothing held.
+		{name: "capped cursor continues", rows: many, passes: append([]pass{{all, 0, true}}, capped(shareLosingFirst,
+			pass{shareLosingFirst, 3, false}, pass{shareLosingFirst, 3, true}, pass{shareLosingFirst, 0, false})...)},
+		// Capped: the held candidate's details cannot be read, pass after pass.
+		{name: "capped failed read", rows: many, failing: true, passes: append([]pass{{all, 0, true}}, capped(shareLosingFirst,
+			pass{shareLosingFirst, 3, false}, pass{shareLosingFirst, 3, false}, pass{shareLosingFirst, 3, false})...)},
+		// An unreadable account is an outage of its own and never counts as
+		// a share wait, so these start with the count already spent.
+		{name: "capped unreadable account", rows: []core.Release{pack}, unread: true, waited: maxShareWaits, passes: []pass{{share, 3, false}, {share, 3, false}}},
+		{name: "capped picked unreadable account", rows: []core.Release{pack}, picked: true, unread: true, waited: maxShareWaits, passes: []pass{{share, 3, false}, {share, 3, false}}},
+		{name: "capped missing payload", rows: []core.Release{pack}, held: true, missing: true, passes: capped(share, pass{share, 3, false}, pass{share, 3, false})},
+		// Capped and settled: nothing is held, so the add waits; the run ends.
+		{name: "capped settles", rows: []core.Release{pack}, passes: capped(share, pass{share, 0, false})},
+		{name: "capped picked settles", rows: []core.Release{pack}, picked: true, passes: capped(share, pass{share, 0, false})},
 		// A share-limited search that changes the candidates before the
 		// saved cursor resets nothing, so it must still count.
 		{name: "cursor", rows: many, passes: []pass{{all, 0, false}, {shareLosingFirst, 1, false}, {shareLosingFirst, 2, false}}},
@@ -103,13 +128,22 @@ func TestShareWaitsCount(t *testing.T) {
 					}}}
 				}
 			}
+			if tc.unread {
+				s.Inventories = func(context.Context) []debrid.KeepInventory {
+					return []debrid.KeepInventory{{ProviderID: "p", Err: debrid.ErrListIncomplete}}
+				}
+			}
 			if tc.missing {
 				s.Vault = missingPayload{s.Vault}
 			}
-			if tc.picked {
+			if tc.picked || tc.waited > 0 {
 				got := must(s.Store.Job(t.Context(), j.ID))
-				got.Reason, got.Status = keep.ReasonPicked, keep.JobParked
-				got.ResumeRelease = Resume{Version: 1, Source: pack.IndexerID, Release: pack.ID}.encode()
+				r := Resume{Version: 1, ShareWaits: tc.waited}
+				if tc.picked {
+					got.Reason, got.Status = keep.ReasonPicked, keep.JobParked
+					r.Source, r.Release = pack.IndexerID, pack.ID
+				}
+				got.ResumeRelease = r.encode()
 				j = must(s.Store.UpdateJob(t.Context(), got))
 			}
 			for i, p := range tc.passes {
@@ -124,5 +158,25 @@ func TestShareWaitsCount(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A decision made because the share waits ran out is not reused for a job
+// that has not waited yet.
+func TestCappedDecisionNotShared(t *testing.T) {
+	s, j := fixture(t)
+	s.Search = func(context.Context, *core.Title, string) ([]core.Release, error) {
+		return []core.Release{pack}, shareGap()
+	}
+	pass := s.NewPass()
+	j.ResumeRelease = Resume{Version: 1, ShareWaits: maxShareWaits}.encode()
+	if r := pass.Run(t.Context(), j); r.Err != nil || r.Verdict != runner.AwaitingAdd {
+		t.Fatal("capped pass", r.Verdict, r.Err)
+	}
+	j.ResumeRelease = ""
+	r := pass.Run(t.Context(), j)
+	var gap *core.KeepGapError
+	if !errors.As(r.Err, &gap) || !gap.Share {
+		t.Fatal("uncapped job settled on a capped decision", r.Verdict, r.Err)
 	}
 }

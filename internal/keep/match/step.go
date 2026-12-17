@@ -88,6 +88,9 @@ type decision struct {
 	// private records how the durable torrent record was written. A
 	// decision made as public is stale once the hash is seen private.
 	private bool
+	// capped marks a decision made on a share-limited search after
+	// maxShareWaits: it is never cached for another job.
+	capped bool
 }
 
 func (d decision) publish(ctx context.Context, tx *keep.Store, j keep.Job) error {
@@ -177,7 +180,7 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 			return runner.Result{Verdict: runner.AccountUnreadable}
 		}
 		// Cache decisions, never raw search responses, account links or payloads.
-		if len(p.results) < 512 && d.result.Err == nil {
+		if len(p.results) < 512 && d.result.Err == nil && !d.capped {
 			cost := len(key.profile) + len(key.choice) + len(d.result.ResumeRelease) + len(d.hold.Name) + len(d.hold.ReleaseID)
 			for _, r := range d.routes {
 				for _, path := range r.Selection.Paths {
@@ -202,7 +205,11 @@ func (p *pass) Run(ctx context.Context, j keep.Job) runner.Result {
 		if err != nil || rec.Key != vault.Key(d.hold.VaultKey) || d.hold.Protocol == core.ProtocolTorrent && (!covers(rec, rec.Key, d.binding) || !p.privacyHolds(ctx, d)) {
 			r.Release()
 			delete(p.results, key)
-			return runner.Result{Err: vault.ErrPayloadMissing, ResumeRelease: d.result.ResumeRelease}
+			resume := d.result.ResumeRelease
+			if d.capped {
+				resume = prior.encode() // the share is still spent: keep the count
+			}
+			return runner.Result{Err: vault.ErrPayloadMissing, ResumeRelease: resume}
 		}
 		accounts := p.accounts
 		r.Publish = func(ctx context.Context, tx *keep.Store, j keep.Job) error {
@@ -241,10 +248,11 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 	// A search that missed only gaps waits until the earliest one ends,
 	// at most a day, spread a little so titles do not wake together.
 	var gap *core.KeepGapError
-	shareWait := false
+	shareWait, capped := false, false
 	if errors.As(searchErr, &gap) {
 		if gap.Share && prior.ShareWaits >= maxShareWaits {
 			searchErr = nil
+			capped = true
 		} else {
 			wait := min(gap.Until.Sub(now), 24*time.Hour)
 			if wait < 0 {
@@ -267,6 +275,26 @@ func (p *pass) match(ctx context.Context, t *core.Title, profile string, prior R
 				}
 				d.result.ResumeRelease = cleared.encode()
 			}
+		}()
+	}
+	if capped {
+		// The share is still spent. A pass that settles on the sources at
+		// hand ends the run of waits above; one that retries or continues
+		// keeps the count, so the next pass settles on them too.
+		defer func() {
+			d.capped = true
+			if d.result.Err == nil && d.result.Verdict != runner.Retry {
+				return
+			}
+			kept := prior
+			if d.result.ResumeRelease != "" {
+				kept = Resume{}
+				if json.Unmarshal([]byte(d.result.ResumeRelease), &kept) != nil {
+					kept = prior
+				}
+			}
+			kept.ShareWaits = prior.ShareWaits
+			d.result.ResumeRelease = kept.encode()
 		}()
 	}
 	if picked {

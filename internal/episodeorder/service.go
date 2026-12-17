@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -231,24 +230,24 @@ func (s *Service) Grouped(ctx context.Context, u *core.User, shows []core.Rating
 	}
 	// One indexed point read per requested show and preference owner. The
 	// viewer's row overrides the owner's row even if its group is empty.
+	requested := `SELECT DISTINCT CAST(value AS BIGINT) FROM json_each(?)`
 	join := ` LEFT JOIN episodeorder_preferences own ON own.show_key=k.show_key AND own.user_id=?
  LEFT JOIN episodeorder_preferences def ON def.show_key=k.show_key AND def.user_id=0`
 	if store.DialectOf(s.db) == store.Postgres {
+		requested = `SELECT DISTINCT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
 		join = ` LEFT JOIN LATERAL (SELECT * FROM episodeorder_preferences WHERE show_key=k.show_key AND user_id=? LIMIT 1) own ON true
  LEFT JOIN LATERAL (SELECT * FROM episodeorder_preferences WHERE show_key=k.show_key AND user_id=0 LIMIT 1) def ON true`
 	}
 	for batch := range store.Chunks(keys, 128) {
-		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(batch)), ",")
-		args := make([]any, 0, len(batch)+1)
-		for _, show := range batch {
-			args = append(args, int64(show))
+		encoded, err := json.Marshal(batch)
+		if err != nil {
+			return s.cachedGrouped(user, shows), err
 		}
-		args = append(args, user)
-		query := `WITH requested(show_key) AS (VALUES ` + values + `)
+		query := `WITH requested(show_key) AS (` + requested + `)
  SELECT k.show_key,COALESCE(own.group_id,def.group_id,''),COALESCE(own.specials,def.specials,'last'),
  own.show_key IS NULL AND def.show_key IS NOT NULL
  FROM requested k` + join
-		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), query, args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), query, string(encoded), user)
 		if err != nil {
 			return s.cachedGrouped(user, shows), err
 		}

@@ -231,7 +231,7 @@ func TestBackgroundSearchKeepsOneRowPerTitle(t *testing.T) {
 // Each disposition comes from a decision the resolver recorded; a row whose
 // fate was not recorded says so instead of guessing.
 func TestSearchDispositions(t *testing.T) {
-	grabErr := errors.New("nzb fetch: indexer answered with an HTML page (912 bytes)")
+	grabErr := errors.New("nzb fetch: indexer answered 502")
 	cases := []struct {
 		name  string
 		trace Trace
@@ -242,8 +242,9 @@ func TestSearchDispositions(t *testing.T) {
 		{"winner", Trace{Winner: "w"}, CandidateTrace{ReleaseID: "w"}, 2, DispositionPicked},
 		{"failover exclusion", Trace{Winner: "w"}, CandidateTrace{Rejected: true, Reason: "excluded (already tried)"}, 0, DispositionExcludedFailover},
 		{"validation budget", Trace{}, CandidateTrace{Attempted: true, err: errHealthBudget}, 0, DispositionSkippedBudget},
-		{"grab failed", Trace{}, CandidateTrace{Attempted: true, Rejected: true, FetchDuration: time.Second, err: grabErr, Reason: grabErr.Error()}, 0, DispositionFailedGrab},
+		{"grab failed within one clock tick", Trace{}, CandidateTrace{Attempted: true, Rejected: true, grabAttempted: true, err: grabErr, Reason: grabErr.Error()}, 0, DispositionFailedGrab},
 		{"health failed", Trace{}, CandidateTrace{Attempted: true, Rejected: true, HealthChecked: true, Reason: "health: unhealthy"}, 0, DispositionFailedHealth},
+		{"health error after grab", Trace{}, CandidateTrace{Attempted: true, Rejected: true, grabAttempted: true, HealthChecked: true, err: core.ErrArticleMissing}, 0, DispositionFailedHealth},
 		{"marked bad", Trace{}, CandidateTrace{Rejected: true, Reason: "marked bad: missing articles"}, 0, DispositionKnownBad},
 		{"owner block", Trace{}, CandidateTrace{Rejected: true, Reason: "Blocked for this title by the owner"}, 0, DispositionKnownBad},
 		{"recent failure", Trace{}, CandidateTrace{Rejected: true, Reason: "source recently failed health check; retrying later"}, 0, DispositionKnownBad},
@@ -253,7 +254,7 @@ func TestSearchDispositions(t *testing.T) {
 		{"checked, another picked", Trace{Winner: "w"}, CandidateTrace{Attempted: true, HealthChecked: true, Healthy: true}, 0, DispositionNotPicked},
 		{"limit reached, no winner", Trace{Outcome: core.AttemptOutcome{Code: "more_candidates"}}, CandidateTrace{}, 0, DispositionSkippedBudget},
 		{"deadline, no winner", Trace{Outcome: core.AttemptOutcome{Code: "timeout"}}, CandidateTrace{}, 0, DispositionSkippedBudget},
-		{"cancelled when another won", Trace{Winner: "w"}, CandidateTrace{Attempted: true, Rejected: true, FetchDuration: time.Second, err: fmt.Errorf("health: %w", context.Canceled)}, 2, DispositionSuperseded},
+		{"cancelled when another won", Trace{Winner: "w"}, CandidateTrace{Attempted: true, Rejected: true, grabAttempted: true, err: fmt.Errorf("health: %w", context.Canceled)}, 2, DispositionSuperseded},
 		{"cancelled, nothing won", Trace{}, CandidateTrace{Attempted: true, Rejected: true, HealthChecked: true, err: context.Canceled}, 0, DispositionNotPicked},
 		{"nothing recorded", Trace{}, CandidateTrace{}, 0, DispositionNotTried},
 	}

@@ -786,7 +786,8 @@ func recordCandidateOutcomes(trace *Trace) {
 		c := &trace.Candidates[i]
 		if c.err != nil {
 			stage := "check"
-			if c.FetchDuration > 0 && !c.HealthChecked {
+			// A grab can finish within one clock tick.
+			if c.grabAttempted && !c.HealthChecked {
 				stage = "grab"
 			}
 			c.Outcome = events.ClassifyAttempt(stage, c.err, nil, c.Reason)
@@ -799,7 +800,7 @@ func recordCandidateOutcomes(trace *Trace) {
 			c.Outcome = core.AttemptOutcome{State: state, Stage: stage, Detail: logredact.Source(c.Reason)}
 		} else if c.Attempted {
 			c.Outcome = core.AttemptOutcome{State: core.AttemptSucceeded, Stage: "check"}
-			if !c.HealthChecked && c.FetchDuration > 0 {
+			if c.grabAttempted && !c.HealthChecked {
 				c.Outcome.Stage = "grab"
 			}
 		}

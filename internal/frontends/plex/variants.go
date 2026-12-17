@@ -159,9 +159,6 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			s.log.Debug("variants unavailable", "key", t.Key, "err", err)
 			resolved = nil
 		}
-		if slices.ContainsFunc(resolved, hasVersionAvailability) {
-			resolved = quality.OrderedVersionMenu(resolved)
-		}
 		if s.versionFlows != nil && pr.versionItemKey == t.Key {
 			mode := versionOffer
 			if pr.versionFlowKey == t.Key {
@@ -713,8 +710,9 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 				_, issued := s.playIDs.releases(ik, s.now())
 				// Plugin sources can publish a cold menu at play intent.
 				// Catalogue positions need a list the client already saw.
+				// Keep any issued menu so a later lookup cannot remap its indices.
 				if !issued && (s.isExpKindKey(p.key) || p.requestedPart != 0 || p.mediaIndex == 0) {
-					s.playIDs.issueConfiguredSlots(ik, quality.OrderedVersionMenu(plan), s.now())
+					s.playIDs.issueConfiguredSlots(ik, plan, s.now())
 				}
 			}
 		}

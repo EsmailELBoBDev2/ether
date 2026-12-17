@@ -218,10 +218,11 @@ func (e *RejectedError) Unwrap() error { return e.Err }
 type OutcomeState int
 
 const (
-	OutcomeLive     OutcomeState = iota // playable payload kept
-	OutcomeRemoved                      // purged, or an older NZB tombstone
-	OutcomeEvicted                      // payload dropped by the size cap
-	OutcomeRejected                     // payload kept, never served
+	OutcomeLive            OutcomeState = iota // playable payload kept
+	OutcomeRemoved                             // purged, or an older NZB tombstone
+	OutcomeEvicted                             // payload dropped by the size cap
+	OutcomeRejected                            // payload kept, never served
+	OutcomeRejectedEvicted                     // rejected; payload dropped by the rejected cap
 )
 
 // Outcome is what the vault knows about a record in any state. Rows and

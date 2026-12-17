@@ -149,6 +149,7 @@ type RowViewService struct {
 	visitMu       sync.Mutex
 	visitSequence uint64
 	velaRows      *lru.Cache[string, storedVisit]
+	velaRowIDs    *lru.Cache[string, string]
 	velaManifests *lru.Cache[string, velaVisitManifest]
 	receiptMu     sync.Mutex
 	pageReceipts  map[[32]byte]rowPageReceipts

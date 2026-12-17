@@ -30,8 +30,10 @@ var keepHashOnlyNotCached = []string{"debridlink"}
 // keepAmbiguousRefusalKinds leave the hash's unresolved-send window
 // (three minutes) after a Keep refusal: a plugin's refusal carries no
 // provider status and Debridge has no refusal answer, so the send is not
-// proved to have created nothing, and a Play on the same hash lists the
-// account before adding (the reconciliation state, shared on purpose).
+// proved to have created nothing. A Play on the same hash is then held
+// (nothing sent, "temporarily unavailable") until the window ends or a
+// listing settles it. The same holds after any Keep send whose outcome is
+// unknown (a server or transport error) on every kind.
 var keepAmbiguousRefusalKinds = []string{"plugin", "debridge"}
 
 // keepNoRefusalKinds have no refusal answer to an add: Debridge answers
@@ -85,7 +87,7 @@ func TestKeepRefusalBeforeConversion(t *testing.T) {
 						if at == "link" {
 							state = "blockfile"
 						}
-						if private && slices.Contains(keepNoPrivateAddKinds, kind) {
+						if private && slices.Contains(keepNoPrivateAddKinds, kind) && at == "add" {
 							t.Skip("no private add on this kind without the account holding it")
 						}
 						if private && kind == "premiumize" {
@@ -93,6 +95,8 @@ func TestKeepRefusalBeforeConversion(t *testing.T) {
 						}
 						f := newLifecycle(t, kind, state)
 						f.cached.Store(private) // a private torrent is only sent when cached
+						held := private && slices.Contains(keepNoPrivateAddKinds, kind)
+						f.listed.Store(held) // there: the account holds it, so only its link is asked
 						var s *Service
 						if side == "database" {
 							s = keepAll(f.service(store.OpenTest(t), nil))
@@ -105,7 +109,7 @@ func TestKeepRefusalBeforeConversion(t *testing.T) {
 						f.hash.Store(h)
 						before := playState(t, s, f.clock.now(), h)
 						_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film", Private: private}, Download: true})
-						if f.adds.Load() == 0 {
+						if f.adds.Load() == 0 && !held {
 							t.Fatalf("no add sent: %v", err)
 						}
 						if private && slices.Contains(keepHashOnlyNotCached, kind) {
@@ -188,6 +192,45 @@ func TestKeepLastCheckBeforeSend(t *testing.T) {
 				}
 				if sent != 0 || claims != 0 {
 					t.Errorf("a refused last check left %d sent claims and %d claim rows", sent, claims)
+				}
+			})
+		}
+	}
+}
+
+// A refusal Play already learned (a blocked or too-large answer, a
+// refused mark) that a Keep add on the same hash meets is Keep's too, from
+// the point it is answered from memory: Keep's add writes nothing for Play
+// on top of it (no known-uncached mark once Play's own has run out), and
+// a private release's conversion does not turn it into a cache answer.
+func TestKeepMeetsPlaysRemembered(t *testing.T) {
+	for _, kind := range lifecycleKinds {
+		for _, private := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/private=%v", kind, private), func(t *testing.T) {
+				if slices.Contains(keepNoRefusalKinds, kind) {
+					t.Skip("no refusal answer to an add on this kind")
+				}
+				if private && kind == "premiumize" {
+					t.Skip("a cached private torrent is served without an add on this kind")
+				}
+				if private && slices.Contains(keepHashOnlyNotCached, kind) {
+					t.Skip("a refused bare-hash add is a not-cached answer on this kind (shared on purpose)")
+				}
+				f := newLifecycle(t, kind, "refuse")
+				f.cached.Store(private)
+				s := keepAll(f.service(store.OpenTest(t), nil))
+				e := s.active()[0]
+				if err := f.run(core.WithExplicitPlay(t.Context()), s); err == nil {
+					t.Fatal("Play's add was not refused")
+				}
+				// Past Play's own short marks (the fixture's uncached TTL is
+				// one second), inside the remembered answer.
+				f.clock.add(2 * time.Second)
+				clearWallWindows(t, s)
+				before := playState(t, s, f.clock.now(), f.cur())
+				_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: f.cur(), Name: "Film", Private: private}, Download: kind != "torbox"})
+				if after := playState(t, s, f.clock.now(), f.cur()); after != before {
+					t.Errorf("Keep on a hash Play saw refused changed Play's state (%v):\n before %s\n after  %s", err, before, after)
 				}
 			})
 		}

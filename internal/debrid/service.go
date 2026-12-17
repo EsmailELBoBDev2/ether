@@ -2853,7 +2853,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			return nil, core.ErrBudgetExhausted
 		}
 		var slate *debridgeSlateError
-		if !errors.As(err, &slate) && keepRefusal(ctx) == nil {
+		if !errors.As(err, &slate) && !keepRefusedHere(ctx, err) {
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
 		}
 		switch {
@@ -2898,7 +2898,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		return Payload{}, fmt.Errorf("%s: %w", displayName(e.config()), err)
 	}
 	observe(err)
-	if err != nil && keepRefusal(ctx) != nil {
+	if keepRefusedHere(ctx, err) {
 		// Remembered by Keep alone: Play's marks stay as they were.
 		return Payload{}, err
 	}
@@ -2959,7 +2959,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	linkDuration = time.Since(linkWallStarted)
 	keepNoteAnswer(ctx, err)
 	observe(err)
-	if err != nil && keepRefusal(ctx) != nil {
+	if keepRefusedHere(ctx, err) {
 		return Payload{}, err // the file's refusal is Keep's alone
 	}
 	if err != nil {

@@ -158,7 +158,7 @@ func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 					}
 					for _, h := range play {
 						if h == hashes[9] && slices.Contains(keepAmbiguousRefusalKinds, kind) {
-							continue // the same hash within the unresolved-send window lists first (shared)
+							continue // held for up to 3 minutes by the unresolved-send window (question to main)
 						}
 						clearWallWindows(t, s)
 						f.hash.Store(h)
@@ -376,7 +376,7 @@ func TestKeepDifferentialPlay(t *testing.T) {
 								// which leaves nothing on the account. (A refusal at
 								// the file link leaves the added item, and an
 								// ambiguous refusal the unresolved-send window,
-								// which a Play on that hash then lists first.)
+								// which holds a Play on that hash for a while.)
 								st.hash, st.state = h, "refuse"
 							}
 							steps = append(steps, st)
@@ -577,11 +577,13 @@ func TestKeepSwitchReadAtGate(t *testing.T) {
 			f := newLifecycle(t, kind, "pending")
 			s := keepAll(f.service(nil, nil))
 			id := s.active()[0].config().ID
-			rechecks := 0
+			rechecks, lastChecks := 0, 0
+			s.keepBeforeSend = func() { lastChecks++ }
 			_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: true,
 				Recheck: func(context.Context) error { rechecks++; s.keepAdds.set(false, keepClass(kind)); return nil }})
-			if err == nil || f.adds.Load() != 0 || rechecks != 1 {
-				t.Fatalf("add after the class was switched off: %v, sent %d, re-checks %d", err, f.adds.Load(), rechecks)
+			// The gate itself stops it: the last check is never reached.
+			if err == nil || f.adds.Load() != 0 || rechecks != 1 || lastChecks != 0 {
+				t.Fatalf("add after the class was switched off: %v, sent %d, re-checks %d, last checks %d", err, f.adds.Load(), rechecks, lastChecks)
 			}
 		})
 	}

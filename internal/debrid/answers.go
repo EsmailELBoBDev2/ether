@@ -569,6 +569,7 @@ func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, no
 	a := p.answer(ctx, key, now())
 	if err := a.refusal(); err != nil && (a.verdict != answerCold || req.CachedOnly && req.TorrentID == "") {
 		p.noteRemembered()
+		keepNoteAnswer(ctx, err) // answered from memory: a Keep refusal from here on
 		return nil, err
 	}
 	if a.torrentID != "" && req.TorrentID == "" {
@@ -602,7 +603,7 @@ func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, no
 		if a.verdict != answerCached || a.torrentID != got.TorrentID || !slices.Equal(a.files, files) || a.expires.Sub(at) <= time.Hour {
 			p.writeAnswer(ctx, key, learnedAnswer{verdict: answerCached, torrentID: got.TorrentID, files: files}, at)
 		}
-	case err != nil && keepRefusal(ctx) != nil:
+	case keepRefusedHere(ctx, err):
 		// A Keep refusal is remembered by Keep alone (keep_refusals.go).
 	case errors.Is(err, ErrBlockedFile) && chosen.ID != "":
 		file := fileAnswerKey(req.InfoHash, chosen.Path, chosen.Size, chosen.ID)
@@ -691,16 +692,18 @@ func (p *accountPacer) linkRemembered(ctx context.Context, h Handle, now func() 
 	key := fileAnswerKey(h.InfoHash, h.Path, h.Size, h.FileID)
 	if p.answer(ctx, answerKey{hash: h.InfoHash}, now()).verdict == answerBlockedHash {
 		p.noteRemembered()
+		keepNoteAnswer(ctx, ErrBlockedHash)
 		return DirectLink{}, ErrBlockedHash
 	}
 	if p.answer(ctx, key, now()).verdict == answerBlockedFile {
 		p.noteRemembered()
+		keepNoteAnswer(ctx, ErrBlockedFile)
 		return DirectLink{}, ErrBlockedFile
 	}
 	result, err := link(ctx, h)
 	keepNoteAnswer(ctx, err)
 	switch {
-	case err != nil && keepRefusal(ctx) != nil:
+	case keepRefusedHere(ctx, err):
 		// Remembered by Keep alone.
 	case errors.Is(err, ErrBlockedHash):
 		p.writeAnswer(ctx, answerKey{hash: h.InfoHash}, learnedAnswer{verdict: answerBlockedHash}, now())

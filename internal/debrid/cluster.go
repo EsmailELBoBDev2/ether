@@ -875,6 +875,7 @@ func guardDispatch(ctx context.Context) error {
 			return err
 		}
 	}
+	keepDispatched(ctx)
 	return nil
 }
 

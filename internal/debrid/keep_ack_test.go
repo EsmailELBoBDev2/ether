@@ -354,6 +354,7 @@ func (p *lifecyclePlugin) Acquire(ctx context.Context, r AcquireRequest) (*Acqui
 		}
 		if state == "refuse" {
 			r.ClaimAnswered(ctx, claim, "", false, ErrAddRefused)
+			return nil, ErrAddRefused // nothing was created
 		}
 		claim = r.ClaimAnswered(ctx, claim, "77", true, nil)
 		if state == "cleanup" {

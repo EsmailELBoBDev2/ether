@@ -132,7 +132,7 @@ type keepTicket struct {
 	recheck func(context.Context) error
 	mu      sync.Mutex
 	vetoed  error
-	granted bool  // an add request of this add left (keepLastCheck)
+	granted bool  // an add request of this add left (keepDispatched)
 	refused error // the provider's refusal, as it answered (keepNoteAnswer)
 	// waiting reports a Play waiting at the account; beforeSend is a
 	// test seam run at the last check.
@@ -162,10 +162,17 @@ func keepLastCheck(ctx context.Context) error {
 	if t.waiting != nil && t.waiting() {
 		return errKeepPlayWaiting
 	}
-	t.mu.Lock()
-	t.granted = true
-	t.mu.Unlock()
 	return nil
+}
+
+// keepDispatched marks the admitted Keep add in ctx as sent: its request
+// passed every check and leaves now.
+func keepDispatched(ctx context.Context) {
+	if t := keepTicketOf(ctx); t != nil && core.KeepWork(ctx) {
+		t.mu.Lock()
+		t.granted = true
+		t.mu.Unlock()
+	}
 }
 
 // keepNoteAnswer records a provider's refusal of an admitted Keep add
@@ -182,6 +189,12 @@ func keepNoteAnswer(ctx context.Context, err error) {
 		t.refused = err
 	}
 	t.mu.Unlock()
+}
+
+// keepRefusedHere reports err as the refusal of the admitted Keep add in
+// ctx: recorded where it was answered, or a refusal as it stands.
+func keepRefusedHere(ctx context.Context, err error) bool {
+	return err != nil && keepSent(ctx) && (keepRefusal(ctx) != nil || keepRefused(err))
 }
 
 // keepRefusal reports the provider's refusal of the admitted Keep add in
@@ -293,7 +306,7 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if err != nil && refused != nil {
 		err = refused // as the provider answered
 	}
-	if err == nil || granted {
+	if err == nil || granted || refused != nil {
 		if rerr := s.noteKeepOutcome(ctx, e, hash, err); rerr != nil {
 			err = errors.Join(err, rerr)
 		}

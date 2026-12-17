@@ -259,7 +259,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
 		w.Header().Set("Vary", "X-Plex-Token")
-		if r.Headeget("If-None-Match") == etag {
+		if r.Header.Get("If-None-Match") == etag {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

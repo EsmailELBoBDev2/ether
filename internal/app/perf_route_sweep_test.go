@@ -133,6 +133,9 @@ func seedRouteSweep(ctx context.Context, db *sql.DB) error {
 
 func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
+	if len(viewers) < 2 {
+		t.Fatal("route sweep requires an owner and a separate viewer")
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.Header.Get("X-Api-Key") == "route-sweep-arr" {
 			switch r.URL.Path {
@@ -239,7 +242,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, nil
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], inventory, routeSweepSkips(), readTools, setup, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, routeSweepSkips(), readTools, setup, progress)
 	if err != nil {
 		t.Error(err)
 	}

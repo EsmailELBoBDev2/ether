@@ -31,6 +31,7 @@ func sweepFixtureSteps(client Client) []Step {
 			{Name: "sweep console plugin item", Method: http.MethodPost, Path: "/libraries/{pluginLibrary}/items?limit=24", Discover: discoverMatrixConsoleItem},
 			{Name: "sweep collection creation", Method: http.MethodPost, Path: "/collections", Body: `{"name":"Sweep fixture collection","mediaType":"movie","sources":[{"kind":"titles","keys":["{consoleMovieKey}"]}],"sort":"source","refresh":"weekly","enabled":true,"browseInApps":true,"artwork":{"mode":"custom","url":"/p.jpg"}}`, Discover: discoverMatrixID("sweepCollection")},
 			{Name: "sweep owner session", Method: http.MethodPost, Path: "/auth/local", Body: `{"username":"{username}","password":"{password}"}`, Discover: sweepDiscoverString("sweepOwner", "token")},
+			{Name: "sweep owner contact", Method: http.MethodPut, Path: "/viewers/{viewerId}/contact-info", Body: `{"email":"owner@example.com"}`},
 			{Name: "sweep portal contact", Method: http.MethodPut, Path: "/me/contact-info", Body: `{"email":"viewer@example.com"}`, Headers: sweepPortalHeader},
 		}
 	case "jellyfin", "emby":
@@ -86,6 +87,8 @@ func sweepSpecialPath(key MatrixRouteKey) string {
 		return "/:/unscrobble?key={movieKey}&identifier=com.plexapp.plugins.library"
 	case "/playQueues/{pq}":
 		return "/playQueues/{playQueueID}"
+	case "/ether/api/outbound/connection":
+		return "/outbound/connection?route=metadata&host=example.invalid"
 	case "/vela/v0/calendar":
 		return "/calendar?start=2026-11-28&end=2026-12-05&timezone=UTC"
 	case "/vela/v0/libraries/{id}/jump":

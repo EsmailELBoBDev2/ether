@@ -55,7 +55,7 @@ type SweepWorker struct {
 
 // SweepRoutes drives the registered routes. Scenarios supply request shapes,
 // sign-in and fixture discovery, while the inventory determines coverage.
-func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
 		matching[surface] = slices.Clone(routes)
@@ -81,7 +81,17 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 	for _, client := range clients {
 		s := r.session(owner, client)
 		if client.SignIn != nil {
-			r.do(ctx, "sweep-setup", client, s, *client.SignIn)
+			login := s
+			if client.Surface == "console" {
+				login = r.session(portal, client)
+			}
+			res := r.do(ctx, "sweep-setup", client, login, *client.SignIn)
+			if res.Err != "" || login.vars["token"] == "" {
+				return nil, fmt.Errorf("%s fixture sign-in failed (HTTP %d)", client.Surface, res.Status)
+			}
+			if client.Surface == "console" {
+				s.vars["token"] = login.vars["token"]
+			}
 		}
 		mount := client.SharedPrefix + client.Prefix
 		// Use existing fixture discovery, without executing mutation workflows.
@@ -119,7 +129,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 				if reason == "" {
 					reason = skips[MatrixRouteKey{client.Surface, "*", entry.Pattern}]
 				}
-				if reason == "" && entry.Method == "*" && method == http.MethodHead {
+				if reason == "" && method == http.MethodHead {
 					reason = skips[MatrixRouteKey{client.Surface, http.MethodGet, entry.Pattern}]
 				}
 				relative, mounted := strings.CutPrefix(entry.Pattern, mount)

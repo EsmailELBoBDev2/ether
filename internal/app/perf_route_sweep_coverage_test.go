@@ -25,8 +25,6 @@ func addRouteSweepFixtureSkips(skips map[perfharness.MatrixRouteKey]string) {
 		"/ether/api/viewers/{id}/trakt/unmatched")
 	add("console", "requires a matched local file with an NFO sidecar",
 		"/ether/api/metadata/manual-files/matches", "/ether/api/metadata/manual-nfo")
-	add("console", "requires a recorded outbound connection",
-		"/ether/api/outbound/connection")
 	add("console", "requires a generated image asset",
 		"/ether/api/image/generated")
 	add("console", "requires a plugin adapter with a remote logo",

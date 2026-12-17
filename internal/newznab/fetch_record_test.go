@@ -20,6 +20,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
+var testRelID = releaseID("idx1", "guid-1", "")
+
 const recordedNZB = `<nzb><file subject="Show.S01E02.1080p.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">r1@x</segment><segment bytes="500" number="2">r2@x</segment></segments></file></nzb>`
 
 // recordIndexer answers NZB downloads with body for every path in serve and
@@ -116,6 +118,8 @@ func TestFetchRecordRecordsEveryIndexerDownload(t *testing.T) {
 			want: FetchRecord{Requests: 1, Outcome: FetchNotNZB}},
 		{name: "server error", status: 500, body: "boom", serve: []string{"/nzb"},
 			want: FetchRecord{Requests: 1, Outcome: FetchHTTPError, Status: 500}},
+		{name: "rate limited", status: 429, body: "slow down", serve: []string{"/nzb"},
+			want: FetchRecord{Requests: 1, Outcome: FetchRateLimited, Status: 429}},
 		{name: "bad key", status: 200, body: `<error code="100" description="Incorrect user credentials"/>`, serve: []string{"/nzb"},
 			want: FetchRecord{Requests: 1, Outcome: FetchAuthRefused, Status: 200}},
 		{name: "error document", status: 200, body: `<error code="300" description="No such item"/>`, serve: []string{"/nzb"},
@@ -142,7 +146,7 @@ func TestFetchRecordRecordsEveryIndexerDownload(t *testing.T) {
 				t.Cleanup(func() { db.Close() })
 			}
 			c, _ := openRecordClient(t, testConfig(ix.server.URL), db, Options{})
-			rel := core.Release{ID: "rel-1", GUID: "guid-1", Name: "Show.S01E02.1080p", Size: 1000, NZBURL: ix.server.URL + "/nzb?id=1"}
+			rel := core.Release{ID: testRelID, GUID: "guid-1", Name: "Show.S01E02.1080p", Size: 1000, NZBURL: ix.server.URL + "/nzb?id=1"}
 			if tc.guidOnly {
 				rel.NZBURL = ""
 			}
@@ -165,7 +169,7 @@ func TestFetchRecordRecordsEveryIndexerDownload(t *testing.T) {
 				got.TitleKey != tc.want.TitleKey || got.ShowKey != tc.want.ShowKey || (tc.want.Purpose != "" && got.Purpose != tc.want.Purpose) {
 				t.Fatalf("record %+v, want %+v", got, tc.want)
 			}
-			if got.IndexerID != "idx1" || got.ReleaseID != "rel-1" || got.Name != rel.Name || got.Size != 1000 || got.ID == "" || got.At.IsZero() {
+			if got.IndexerID != "idx1" || got.ReleaseID != testRelID || got.Name != rel.Name || got.Size != 1000 || got.ID == "" || got.At.IsZero() {
 				t.Fatalf("identity %+v", got)
 			}
 			if (rel.NZBURL != "") != strings.HasPrefix(got.LinkAlias, "link:") {
@@ -185,7 +189,7 @@ func TestFetchRecordSkipsWaitersAndRefusals(t *testing.T) {
 	cfg := testConfig(ix.server.URL)
 	cfg.DailyGrabs = 1
 	c, _ := openRecordClient(t, cfg, store.OpenTest(t), Options{})
-	rel := core.Release{ID: "rel-1", GUID: "guid-1", Name: "Show.S01E02.1080p", NZBURL: ix.server.URL + "/nzb?id=1"}
+	rel := core.Release{ID: testRelID, GUID: "guid-1", Name: "Show.S01E02.1080p", NZBURL: ix.server.URL + "/nzb?id=1"}
 	var wg sync.WaitGroup
 	for range 3 {
 		wg.Go(func() {
@@ -204,7 +208,7 @@ func TestFetchRecordSkipsWaitersAndRefusals(t *testing.T) {
 	if _, err := c.FetchNZB(t.Context(), other); err == nil {
 		t.Fatal("over-budget fetch succeeded")
 	}
-	if rows := fetchRows(t, c); ix.requests.Load() != 1 || len(rows) != 1 || rows[0].ReleaseID != "rel-1" {
+	if rows := fetchRows(t, c); ix.requests.Load() != 1 || len(rows) != 1 || rows[0].ReleaseID != testRelID {
 		t.Fatalf("requests=%d rows=%+v", ix.requests.Load(), rows)
 	}
 }
@@ -258,7 +262,7 @@ func TestFetchRecordNeverDelaysTheFetch(t *testing.T) {
 	if _, err := hold.ExecContext(t.Context(), `BEGIN IMMEDIATE`); err != nil {
 		t.Fatal(err)
 	}
-	rel := core.Release{ID: "rel-1", GUID: "guid-1", Name: "Show.S01E02.1080p", NZBURL: ix.server.URL + "/nzb?id=1"}
+	rel := core.Release{ID: testRelID, GUID: "guid-1", Name: "Show.S01E02.1080p", NZBURL: ix.server.URL + "/nzb?id=1"}
 	start := time.Now()
 	body, err := c.FetchNZB(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), rel)
 	if err != nil || string(body) != recordedNZB {
@@ -307,11 +311,12 @@ func TestFetchRecordStoresNoSecrets(t *testing.T) {
 		for _, rel := range []core.Release{
 			{ID: "a", GUID: ix.server.URL + "/details/1?apikey=" + secret, Name: "Show.S01E02", NZBURL: ix.server.URL + "/nzb?apikey=" + secret + "&r=" + secret},
 			{ID: "b", GUID: "guid-b", Name: "Show.S01E03", NZBURL: ix.server.URL + "/nzb/" + secret + "?passkey=" + secret},
+			{ID: ix.server.URL + "/nzb?apikey=" + secret, GUID: "guid-c", Name: "Show.S01E04", NZBURL: ix.server.URL + "/nzb?apikey=" + secret + "&c=1"},
 		} {
 			_, _ = c.FetchNZB(t.Context(), rel)
 		}
 		rows := fetchRows(t, c)
-		if len(rows) != 2 {
+		if len(rows) != 3 {
 			t.Fatalf("answer %d: rows %+v", answer.status, rows)
 		}
 		raw, _ := json.Marshal(rows)
@@ -372,5 +377,19 @@ func TestFetchRecordPruneAndPages(t *testing.T) {
 	}
 	if _, err := m.Fetches(t.Context(), FetchQuery{Cursor: "nope"}); err != ErrFetchCursor {
 		t.Fatalf("bad cursor: %v", err)
+	}
+}
+
+func TestRecordedReleaseIDHashesForeignIDs(t *testing.T) {
+	own := releaseID("idx1", "guid-1", "")
+	for _, tc := range []struct{ in, want string }{
+		{own, own},
+		{"", ""},
+		{"https://site.invalid/nzb?apikey=K", "h:" + releaseID("idx1", "https://site.invalid/nzb?apikey=K", "")},
+		{strings.ToUpper(own), "h:" + releaseID("idx1", strings.ToUpper(own), "")},
+	} {
+		if got := recordedReleaseID("idx1", tc.in); got != tc.want {
+			t.Fatalf("recordedReleaseID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

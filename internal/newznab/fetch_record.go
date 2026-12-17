@@ -127,10 +127,22 @@ func (c *Client) startFetchRecord(ctx context.Context, r core.Release) *fetchRec
 	_, _ = rand.Read(id[:])
 	title, show := core.FetchTitle(ctx)
 	return &fetchRecord{
-		id: hex.EncodeToString(id[:]), at: c.now(), indexerID: c.indexerID(), releaseID: r.ID,
+		id: hex.EncodeToString(id[:]), at: c.now(), indexerID: c.indexerID(), releaseID: recordedReleaseID(c.indexerID(), r.ID),
 		linkAlias: c.nzbLinkAlias(r.NZBURL), name: r.Name, size: r.Size, title: title, show: show,
 		purpose: usagePurpose(ctx), outcome: FetchDownloaded,
 	}
+}
+
+// recordedReleaseID keeps a release id this package made (a hash) and
+// hashes anything else a caller passed in, which may be a GUID or a link.
+func recordedReleaseID(indexer, id string) string {
+	if len(id) == 40 && strings.Trim(id, "0123456789abcdef") == "" {
+		return id
+	}
+	if id == "" {
+		return ""
+	}
+	return "h:" + releaseID(indexer, id, "")
 }
 
 // finishFetchRecord queues the record after the caller has its bytes. It

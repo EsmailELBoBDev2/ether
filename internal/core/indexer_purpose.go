@@ -8,10 +8,8 @@ import (
 // Indexer purposes say why an indexer API request was made. The owner
 // console breaks each indexer's real API hits and grabs down by purpose, so
 // an owner comparing Ether with the indexer's own counter can see what
-// spent the quota. Speculative work (SpeculativeIndexerWork: warm-ups,
-// detail discovery, availability) searches narrowly. Unattended work and
-// viewer detail discovery have separate small daily allowances, leaving
-// the rest of each indexer's limit to playback.
+// spent the quota. Background warming reuses known releases. Other
+// background jobs and viewer detail discovery have their own allowances.
 const (
 	IndexerPurposeFeed         = "feed"         // release-feed polls
 	IndexerPurposeAvailability = "availability" // background availability checks
@@ -82,6 +80,25 @@ func UnattendedIndexerSearch(ctx context.Context) bool {
 		(PrerollPreparation(ctx) && !ExplicitPlay(ctx)) || IndexerPurpose(ctx) == IndexerPurposeAvailability
 }
 
+// WarmingUsesKnownSources identifies preparation that can check known
+// releases and debrid caches without spending indexer requests.
+func WarmingUsesKnownSources(ctx context.Context) bool {
+	switch IndexerPurpose(ctx) {
+	case IndexerPurposeKeep, IndexerPurposeAvailability, IndexerPurposeFeed:
+		return false
+	}
+	if KeepWork(ctx) {
+		return false
+	}
+	if IsUnattendedSearch(ctx) {
+		return true
+	}
+	if ExplicitPlay(ctx) {
+		return false
+	}
+	return IndexerPurpose(ctx) == IndexerPurposeWarmup || PrerollPreparation(ctx)
+}
+
 // CacheHintSearchPurpose describes an explicit cache-hint dispatch. Warm-up
 // and availability dispatches require a quota and charge each plugin.
 // Cache-only title searches do not dispatch hints.
@@ -107,7 +124,7 @@ func WithCachedIndexerSearch(ctx context.Context) context.Context {
 }
 
 func CachedIndexerSearch(ctx context.Context) bool {
-	return ctx.Value(cachedIndexerSearchKey{}) != nil || UnattendedIndexerSearch(ctx)
+	return ctx.Value(cachedIndexerSearchKey{}) != nil || UnattendedIndexerSearch(ctx) || WarmingUsesKnownSources(ctx)
 }
 
 // BackgroundFileProbeTimeout limits work a viewer is not waiting on.

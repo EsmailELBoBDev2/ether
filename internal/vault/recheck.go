@@ -220,6 +220,9 @@ func (r *Rechecker) WakeAfterLockout() {
 	}
 }
 
+// Parked reports whether the walk waits for a provider lockout to clear.
+func (r *Rechecker) Parked() bool { return r != nil && r.parked.Load() }
+
 // Close stops the walk.
 func (r *Rechecker) Close() {
 	r.cancel()

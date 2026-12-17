@@ -203,6 +203,71 @@ func TestStartupRechecksDeadSeenOnOtherProviders(t *testing.T) {
 	}
 }
 
+// The Usenet fetcher's state callback wakes a recheck walk parked by a
+// provider lockout: here the provider refuses the login, the walk parks,
+// and fixing only the credentials (same providers, same scope, so no
+// provider-change wake) resumes it. The callback also runs while the
+// fetcher is built, before any walk exists.
+func TestRecheckResumesWhenTheCredentialsAreFixed(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := nntptest.Start(t, nntptest.Options{Username: "u", Password: "p"})
+	if _, err := srv.AddYenc("r1@x", []byte("movie bytes"), yenc.EncodeOptions{Name: "movie.mkv"}); err != nil {
+		t.Fatal(err)
+	}
+	nzb := []byte(`<nzb><file subject="Movie.2020.1080p.WEB-DL.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">r1@x</segment></segments></file></nzb>`)
+	k, err := v.Put(ctx, vault.PutRequest{NZB: nzb, Release: core.Release{IndexerID: "idx1", ID: "r1", Name: "Movie.2020.1080p.WEB-DL"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE vault_releases SET health=?,outcome_scope='elsewhere' WHERE key=?`, vault.HealthDead, k); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{vault: v, db: db}
+	bad := srv.Provider("p", 2)
+	bad.Password = "wrong"
+	a.fetcher = usenet.New([]config.UsenetProvider{bad}, usenet.Options{MinIdle: -1, OnStateChange: a.usenetStateChanged})
+	defer a.fetcher.Close()
+	_, _ = a.fetcher.VerifyArticles(ctx, []string{"r1@x"}, []string{"g"}) // the login is refused
+	scope, locked := a.fetcher.Scope()
+	if !locked {
+		t.Fatal("the provider is not locked out")
+	}
+	a.syncProviderScope()
+	a.startRechecker(ctx, nil)
+	defer func() {
+		for i := len(a.closers) - 1; i >= 0; i-- {
+			a.closers[i]()
+		}
+	}()
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: timed out", what)
+			}
+		}
+	}
+	waitFor("the walk parks", a.rechecker.Parked)
+	if o, _ := v.(vault.OutcomeReader).Outcome(ctx, k); o.Health != vault.HealthDead {
+		t.Fatalf("checked while locked out: %+v", o)
+	}
+	cfg := config.Usenet{Providers: []config.UsenetProvider{srv.Provider("p", 2)}, MinIdle: -1}
+	a.fetcher.UpdateConfig(cfg)
+	a.syncProviderScope()
+	if again, _ := a.fetcher.Scope(); again != scope {
+		t.Fatalf("scope changed with the credentials: %q, was %q", again, scope)
+	}
+	waitFor("the record is rechecked", func() bool {
+		o, err := v.(vault.OutcomeReader).Outcome(ctx, k)
+		return err == nil && o.Health == vault.HealthOK
+	})
+}
+
 // A stream's healthy read clears a Dead it saw mid-play, but not one an
 // article check proved on the same providers.
 func TestHealthyReadClearsOnlyAMidPlayDead(t *testing.T) {

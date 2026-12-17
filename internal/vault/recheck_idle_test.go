@@ -260,8 +260,8 @@ func TestRecheckEveryContenderFinishes(t *testing.T) {
 	run := newRecheckRun(t)
 	run.add("a", "S1", 10)
 	run.v.answers["a@x"] = context.DeadlineExceeded // never settles
-	first, fc := run.counted(run.v, nil)
-	second, sc := run.counted(run.v, nil)
+	first, _ := run.counted(run.v, nil)
+	second, _ := run.counted(run.v, nil)
 	if _, idle := first.step(t.Context()); idle {
 		t.Fatal("first node idle at once")
 	}
@@ -275,7 +275,6 @@ func TestRecheckEveryContenderFinishes(t *testing.T) {
 	if holder, _ := run.holder(); holder != "" {
 		t.Fatalf("still held by %q", holder)
 	}
-	_, _ = fc, sc
 }
 
 // A parked walk is woken only once no provider is locked out, and only

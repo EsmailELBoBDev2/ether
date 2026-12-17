@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -171,4 +172,68 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 		return out
 	}
 	return selectItems(similarKeys), selectItems(recKeys), errors.Join(simErr, recErr)
+}
+
+// DetailPersonWorks reads the popularity window for each requested credit
+// using the same filters and tie order as a person's browse page. Resolve
+// title facts once even when several rows contain the same titles.
+func (c *Catalog) DetailPersonWorks(ctx context.Context, people []int64, maxRating string, limit int) (map[int64][]core.Title, error) {
+	keysByPerson := make(map[int64][]core.RatingKey, len(people))
+	result := make(map[int64][]core.Title, len(people))
+	if len(people) == 0 || limit <= 0 {
+		return result, nil
+	}
+	var queries []string
+	var args []any
+	for _, person := range people {
+		f := c.viewerPaging(ctx, core.Filter{Person: person, MaxContentRating: maxRating})
+		c.ensureBrowseCredits(ctx, f)
+		where, filterArgs, err := c.browseWhere(f)
+		if err != nil {
+			return nil, err
+		}
+		queries = append(queries, `SELECT CAST(? AS BIGINT) AS person, page.key, page.popularity
+			FROM (SELECT t.key,t.popularity FROM catalog_titles t`+c.browseIndexHint(f)+`
+			WHERE `+where+` ORDER BY t.popularity DESC,t.key LIMIT ?) page`)
+		args = append(args, person)
+		args = append(args, filterArgs...)
+		args = append(args, min(limit, 500)) // same maximum as Browse
+	}
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), strings.Join(queries, " UNION ALL ")+
+		" ORDER BY person,popularity DESC,key", args...)
+	if err != nil {
+		return nil, err
+	}
+	var keys []core.RatingKey
+	for rows.Next() {
+		var person int64
+		var key core.RatingKey
+		if err := rows.Scan(&person, &key); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		keysByPerson[person] = append(keysByPerson[person], key)
+		keys = append(keys, key)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	titles, err := c.titlesInKeyOrder(ctx, uniqueRatingKeys(keys))
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[core.RatingKey]core.Title, len(titles))
+	for _, title := range titles {
+		byKey[title.Key] = title
+	}
+	for person, keys := range keysByPerson {
+		for _, key := range keys {
+			if title, ok := byKey[key]; ok {
+				result[person] = append(result[person], title)
+			}
+		}
+	}
+	return result, nil
 }

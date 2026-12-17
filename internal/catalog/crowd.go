@@ -312,18 +312,13 @@ func (c *Catalog) titlesByKeysProjected(ctx context.Context, keys []core.RatingK
 	}
 	c.cacheMu.RUnlock()
 
-	const batch = 200
-	for chunk := range store.Chunks(missing, batch) {
-		part := chunk
-		args := make([]any, len(part))
-		for j, k := range part {
-			args[j] = int64(k)
-		}
+	if len(missing) > 0 {
+		where, args := c.keyMembership("key", false, missing)
 		query := c.queryTitles
 		if includeUnairedChildren {
 			query = c.queryPagedTitles
 		}
-		statement := `SELECT ` + titleCols + ` FROM catalog_titles WHERE key IN (` + placeholders(len(part)) + `)`
+		statement := `SELECT ` + titleCols + ` FROM catalog_titles WHERE ` + where
 		var ts []core.Title
 		var err error
 		if projection == nil {

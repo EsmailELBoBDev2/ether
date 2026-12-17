@@ -341,16 +341,38 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 		}
 	}
 	collect(extra)
-	work := map[int64][]core.Title{}
-	for i := range people {
-		p := &people[i]
-		items, ok := work[p.person.TMDB]
-		if !ok {
-			items = r.browseFor(ctx, user, core.BrowseQuery{Filter: core.Filter{Person: p.person.TMDB}, Sort: core.SortPopularity, Desc: true, Limit: limit, NoTotal: true})
-			work[p.person.TMDB] = items
-			collect(items)
+	work := make(map[int64][]core.Title, len(people))
+	var personIDs []int64
+	for _, row := range people {
+		id := row.person.TMDB
+		if _, seen := work[id]; !seen {
+			work[id] = nil
+			personIDs = append(personIDs, id)
 		}
-		p.items = items
+	}
+	if source, ok := r.catalog.(interface {
+		DetailPersonWorks(context.Context, []int64, string, int) (map[int64][]core.Title, error)
+	}); ok {
+		maxRating := ""
+		if user != nil {
+			maxRating = user.MaxContentRating
+		}
+		read, err := source.DetailPersonWorks(ctx, personIDs, maxRating, limit)
+		if err != nil {
+			r.log.Debug("recommend: related credits failed", "err", err)
+		} else {
+			work = read
+		}
+	} else {
+		for _, id := range personIDs {
+			work[id] = r.browseFor(ctx, user, core.BrowseQuery{Filter: core.Filter{Person: id}, Sort: core.SortPopularity, Desc: true, Limit: limit, NoTotal: true})
+		}
+	}
+	for _, id := range personIDs {
+		collect(work[id])
+	}
+	for i := range people {
+		people[i].items = work[people[i].person.TMDB]
 	}
 	var statuses map[core.RatingKey]core.WatchStatus
 	if r.state != nil && len(keys) > 0 {

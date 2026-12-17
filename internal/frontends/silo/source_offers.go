@@ -75,7 +75,8 @@ func (i *instance) issueListedSourceOffers(r *http.Request, scope frontend.Versi
 		if !ok {
 			return nil, nil, frontend.ErrSourceGone
 		}
-		handles, err := batch.IssueBatch(r.Context(), scope, key, releases)
+		ctx := frontend.WithQuietIdentity(r.Context())
+		handles, err := batch.IssueBatch(ctx, scope, key, releases)
 		if errors.Is(err, frontend.ErrNotFound) {
 			// The batch refuses every version when one is not in the
 			// authorization listing, and that listing is built from this
@@ -87,7 +88,7 @@ func (i *instance) issueListedSourceOffers(r *http.Request, scope frontend.Versi
 			// ("Failed to load details" on every already-played title).
 			handles, err = map[string]string{}, nil
 			for _, release := range releases {
-				if handle, e := i.host.VersionHandles.Issue(r.Context(), scope, key, release); e == nil && handle != "" {
+				if handle, e := i.host.VersionHandles.Issue(ctx, scope, key, release); e == nil && handle != "" {
 					handles[release] = handle
 				}
 			}
@@ -191,7 +192,7 @@ func (i *instance) pluginVersions(r *http.Request, scope frontend.VersionScope, 
 	// Watch and /versions are explicit playback/version requests: clear
 	// LocalResponse and tag IndexerPurposePlayback so cold plugin items invoke
 	// /resolve instead of returning empty cache-only results.
-	vctx := frontend.WithoutLocalResponse(frontend.WithIndexerPurpose(r.Context(), frontend.IndexerPurposePlayback))
+	vctx := frontend.WithQuietIdentity(frontend.WithoutLocalResponse(frontend.WithIndexerPurpose(r.Context(), frontend.IndexerPurposePlayback)))
 	req := frontend.ResolveRequest{Title: &title, Client: scope.Caps, User: scope.Viewer}
 	var (
 		variants []frontend.ReleaseVariant

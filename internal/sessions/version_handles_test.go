@@ -103,6 +103,34 @@ func TestVersionHandlesBindParentViewerDeviceAndSurface(t *testing.T) {
 	if target, err := remote.Resolve(ctx, scope, handle); err != nil || target.Item != item || target.Release != "release-secret" {
 		t.Fatalf("cross-node version lookup: %+v %v", target, err)
 	}
+	vela, err := NewVersionHandles(nil, b, "vela", testVersionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteVela, err := NewVersionHandles(nil, otherNode, "vela", testVersionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	velaScope := scope
+	velaScope.Protocol = "vela"
+	longSelector := strings.Repeat("r", 512)
+	velaHandle := vela.(frontend.ListedVersionHandles).ListedHandle(velaScope, item, longSelector)
+	if len(velaHandle) != frontend.MaxVersionHandleLength {
+		t.Fatalf("long selector produced %d bytes", len(velaHandle))
+	}
+	remoteLookup := remoteVela.(frontend.StoredVersionLookup)
+	if target, err := remoteLookup.LookupStoredVersion(ctx, velaScope, velaHandle); err != nil || target.Item != item || target.Release != longSelector {
+		t.Fatalf("cross-node full selector: %+v %v", target, err)
+	}
+	replacement := "A"
+	if velaHandle[len(versionTokenPrefix)] == 'A' {
+		replacement = "B"
+	}
+	tampered := velaHandle[:len(versionTokenPrefix)] + replacement + velaHandle[len(versionTokenPrefix)+1:]
+	if _, err := remoteLookup.LookupStoredVersion(ctx, velaScope, tampered); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("tampered token resolved: %v", err)
+	}
+
 	if playback.prepares != 0 {
 		t.Fatal("handle issuance resolved a release")
 	}

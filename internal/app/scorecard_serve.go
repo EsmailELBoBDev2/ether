@@ -442,7 +442,7 @@ func startScorecard(ctx context.Context, dir, username, password string, items [
 				// from this viewer's authenticated item-detail response. This
 				// fixture-only endpoint does not authorize playback.
 				handle := r.URL.Query().Get("handle")
-				if len(handle) != 36 {
+				if handle == "" || len(handle) > frontend.MaxVersionHandleLength {
 					http.NotFound(w, r)
 					return
 				}

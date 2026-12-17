@@ -70,7 +70,15 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			}
 		}
 		if alias != "s" || offset < count {
-			rows, err := c.queryHistoryTitles(ctx, alias == "e", "SELECT "+prefixedCols(alias)+", w.last_viewed_at"+fromHistory+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(a, limit, offset)...)
+			query := "SELECT " + prefixedCols(alias) + ", w.last_viewed_at" + fromHistory + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+			if alias == "t" {
+				// Retain history's title tie order while delaying wide rows
+				// until after a numeric jump through the viewer's index.
+				outerOrder := "p.last_viewed_at " + dir + browseSecondaryOrder(alias, q.Filter.Type, q.SecondarySorts) + ", t.sort_title ASC, t.key ASC"
+				query = "SELECT " + prefixedCols("t") + ", p.last_viewed_at FROM (SELECT t.key,w.last_viewed_at" +
+					fromHistory + " ORDER BY " + order + " LIMIT ? OFFSET ?) p JOIN catalog_titles t ON t.key=p.key ORDER BY " + outerOrder
+			}
+			rows, err := c.queryHistoryTitles(ctx, alias == "e", query, append(a, limit, offset)...)
 			if err != nil {
 				return nil, err
 			}

@@ -401,7 +401,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
 	if keysetHint == "" && q.Filter.IncludeKeys == nil && core.ClientCatalogueCount(ctx) {
-		if index := clientSortIndex(q); index != "" && !c.ClientSortPending() {
+		if index := plexClientCoverIndex(q); index != "" {
 			keysetHint = c.indexedBy(index)
 		}
 	}

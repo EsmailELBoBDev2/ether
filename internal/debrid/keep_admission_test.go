@@ -874,11 +874,14 @@ func TestKeepSwitchClasses(t *testing.T) {
 }
 
 // keepPruneRefreshes are Keep states written onto an account whose row
-// had expired: a new wait, a new mark.
+// had expired: a new wait, a new mark, new allowance use.
 func keepPruneRefreshes(now time.Time) map[string]keepAdmissionState {
 	return map[string]keepAdmissionState{
 		"wait": {Until: now.Add(time.Hour), Refusals: 2, Last: now},
 		"mark": {Marks: []keepMark{{Hash: testHash, Until: now.Add(time.Hour), At: now}}},
+		// Keep's allowance windows: an add this minute, an uncached add this hour.
+		"minute": {Sends: []time.Time{now}},
+		"hour":   {Uncached: []time.Time{now}},
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // keepPace is Keep's add allowance on one account of a provider kind, on
@@ -161,25 +162,37 @@ func (s *Service) refundKeepAdd(ctx context.Context, e *entry, at time.Time) err
 		return nil
 	}
 	return s.updateKeepState(ctx, e, func(st *keepAdmissionState) bool {
+		changed := false
 		drop := func(times []time.Time) []time.Time {
 			if i := slices.IndexFunc(times, at.Equal); i >= 0 {
+				changed = true
 				return slices.Delete(times, i, i+1)
 			}
 			return times
 		}
 		st.Sends, st.Uncached = drop(st.Sends), drop(st.Uncached)
-		return true
+		return changed // nothing to give back (already given, or expired): no write
 	})
 }
+
+func init() {
+	// Keep counts an account's uncached adds of the last hour
+	// (keepUncachedQuery): read by account and send time, so the count
+	// costs the hour's claims, not the account's whole history.
+	store.Register("debrid", 11, `CREATE INDEX debrid_claims_account_sent ON debrid_claims(account_fp, sent_at);`)
+}
+
+// keepUncachedQuery counts an account's uncached adds since a time, Keep's
+// own lanes left out.
+const keepUncachedQuery = `SELECT COUNT(*) FROM debrid_claims WHERE account_fp=? AND sent_at>=? AND cached_only=0
+AND state NOT IN ('refused','not-added') AND outcome<>'ready' AND lane NOT IN (?,?)`
 
 // playUncachedAdds counts the account's adds in the last hour that were
 // not Keep's, may have added an uncached torrent, and were sent: the
 // claims record, as committed.
 func (s *Service) playUncachedAdds(ctx context.Context, e *entry, now time.Time) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_claims WHERE account_fp=? AND sent_at>=? AND cached_only=0
-AND state NOT IN ('refused','not-added') AND outcome<>'ready' AND lane NOT IN (?,?)`,
-		e.accountFP(), now.Add(-time.Hour).UnixMilli(), "keep-add", "kept-put-back").Scan(&n)
+	err := s.db.QueryRowContext(ctx, keepUncachedQuery, e.accountFP(), now.Add(-time.Hour).UnixMilli(), "keep-add", "kept-put-back").Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("debrid: count uncached adds: %w", err)
 	}

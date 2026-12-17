@@ -167,7 +167,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
-	case "/torrents/addMagnet":
+	case "/torrents/addMagnet", "/torrents/addTorrent":
 		w.WriteHeader(201)
 		send(`{"id":"77"}`)
 	case "/torrents":

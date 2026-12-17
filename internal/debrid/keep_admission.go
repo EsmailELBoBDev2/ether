@@ -328,6 +328,9 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if err := s.keepRefusalWait(ctx, e, hash, now); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // nothing reserved for an add that cannot run
+	}
 	base, download := keepPayload(rel, hash, req.Download)
 	pace, _ := keepPaceFor(kind, req.Hinted)
 	reserved, err := s.reserveKeepAdd(ctx, e, pace, download, now)
@@ -347,15 +350,15 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if err != nil && refused != nil {
 		err = refused // as the provider answered
 	}
+	var rerr error
 	if !granted {
 		// No add request went out: the allowance is given back.
-		if rerr := s.refundKeepAdd(ctx, e, reserved); rerr != nil {
-			err = errors.Join(err, rerr)
-		}
+		rerr = s.refundKeepAdd(ctx, e, reserved)
 	}
 	if vetoed != nil {
-		return nil, fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
+		return nil, errors.Join(fmt.Errorf("%w: %w", errKeepVetoed, vetoed), rerr)
 	}
+	err = errors.Join(err, rerr)
 	// Only an add that was sent can reset Keep's ladder; a refusal is
 	// recorded even when nothing was sent (a remembered answer).
 	if granted || err != nil && refused != nil {

@@ -2,8 +2,11 @@ package debrid
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,14 +130,18 @@ func TestKeepTorBoxUncached(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Not counted: an hour old, cached-only, refused, ready, another account.
+			// Not counted: an hour old, cached-only, refused, not added,
+			// another account, Keep's own lanes.
 			for i, row := range [][]any{
-				{e.accountFP(), 0, "acked", now.Add(-61 * time.Minute)},
-				{e.accountFP(), 1, "acked", now},
-				{e.accountFP(), 0, "refused", now},
-				{"other", 0, "acked", now},
+				{e.accountFP(), 0, "acked", now.Add(-61 * time.Minute), "play"},
+				{e.accountFP(), 1, "acked", now, "play"},
+				{e.accountFP(), 0, "refused", now, "play"},
+				{e.accountFP(), 0, "not-added", now, "play"},
+				{"other", 0, "acked", now, "play"},
+				{e.accountFP(), 0, "acked", now, "keep-add"},
+				{e.accountFP(), 0, "acked", now, "kept-put-back"},
 			} {
-				if _, err := db.ExecContext(t.Context(), claimInsert, fmt.Sprintf("x-%d", i), "account", "torbox", row[0], keepHash(i), "", "", "play", "acquire", "download", row[1], row[2], row[3].(time.Time).UnixMilli()); err != nil {
+				if _, err := db.ExecContext(t.Context(), claimInsert, fmt.Sprintf("x-%d", i), "account", "torbox", row[0], keepHash(i), "", "", row[4], "acquire", "download", row[1], row[2], row[3].(time.Time).UnixMilli()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -160,8 +167,23 @@ func TestKeepTorBoxUncached(t *testing.T) {
 			}
 		})
 	}
-	// Without a database Play's uncached adds cannot be counted: none.
+	// The hour includes its first instant: a Play add sent exactly an hour
+	// ago is counted, one a millisecond older is not.
+	db := store.OpenTest(t)
 	f := newLifecycle(t, config.DebridTorBox, "ready")
+	edge := f.service(db, nil)
+	e := edge.active()[0]
+	now := f.clock.now()
+	for i, at := range []time.Time{now.Add(-time.Hour), now.Add(-time.Hour - time.Millisecond)} {
+		if _, err := db.ExecContext(t.Context(), claimInsert, fmt.Sprintf("edge-%d", i), "account", "torbox", e.accountFP(), keepHash(i), "", "", "play", "acquire", "download", 0, "acked", at.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := edge.playUncachedAdds(t.Context(), e, now); err != nil || n != 1 {
+		t.Fatalf("uncached Play adds at the hour's edge: %d, %v (want 1)", n, err)
+	}
+	// Without a database Play's uncached adds cannot be counted: none.
+	f = newLifecycle(t, config.DebridTorBox, "ready")
 	s := f.service(nil, nil)
 	pace, _ := keepPaceFor(config.DebridTorBox, false)
 	if _, err := s.reserveKeepAdd(t.Context(), s.active()[0], pace, true, f.clock.now()); !errors.Is(err, errKeepPaced) {
@@ -232,26 +254,126 @@ func TestKeepAllDebridActiveShare(t *testing.T) {
 
 // Real-Debrid: a Keep add with a cached hint is paced by Keep's own window
 // and leaves Play's add ledger as it was; one without a hint is kept 20 s
-// apart in Play's ledger, as on beta.
+// apart in Play's ledger, as on beta. Either way it respects the account's
+// decline wait (set by Play's 451 / code 35 refusals): the hint changes
+// only Keep's spacing and allowance. While a wait runs no Keep add leaves,
+// hinted or not, whatever its purpose or format; an explicit Play still
+// may when the wait lets Play through. The Keep add's allowance is given
+// back, Play's ledger, wait, rung and marks stay as they were, and the
+// error says when to retry. Once the wait is over every caller adds. With
+// a database the wait is read as another node wrote it; the mark is on
+// another release, so the wait is the account's.
 func TestKeepRealDebridLedgers(t *testing.T) {
-	for _, hinted := range []bool{true, false} {
-		t.Run(fmt.Sprint(hinted), func(t *testing.T) {
-			f := newLifecycle(t, config.DebridRealDebrid, "ready")
-			s := keepAll(f.service(store.OpenTest(t), nil))
-			e := s.active()[0]
-			_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Hinted: hinted})
-			if err != nil || f.adds.Load() != 1 {
-				t.Fatalf("Keep add: %v, sent %d", err, f.adds.Load())
+	declined := strings.Repeat("cd", 20) // the release whose add was declined
+	for _, side := range []string{"memory", "database"} {
+		for _, wait := range []string{"none", "play-open", "play-closed", "expired"} {
+			for _, caller := range []string{"keep-hinted", "keep-restore", "keep-backup", "keep", "play"} {
+				for _, upload := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/%s/%s/upload=%t", side, wait, caller, upload), func(t *testing.T) {
+						f := newLifecycle(t, config.DebridRealDebrid, "ready")
+						var db *sql.DB
+						if side == "database" {
+							db = store.OpenTest(t)
+						}
+						s := keepAll(f.service(db, nil))
+						s.SetKeepBackup(true)
+						writer := s
+						if db != nil {
+							writer = f.service(db, nil) // another node
+						}
+						now := time.Now()
+						seeded := rdAddState{Rung: 1, LastRefusal: now, Marks: []rdAddMark{{Hash: declined, Level: 1, At: now}}}
+						switch wait {
+						case "play-open":
+							seeded.Until, seeded.AllowPlay = now.Add(10*time.Minute), true
+						case "play-closed":
+							seeded.Until = now.Add(10 * time.Minute)
+						case "expired":
+							seeded.Until, seeded.LastRefusal, seeded.Marks[0].At = now.Add(-time.Minute), now.Add(-2*time.Minute), now.Add(-2*time.Minute)
+						}
+						if wait != "none" {
+							if err := writer.active()[0].api.updateRDAdds(t.Context(), 0, func(_ context.Context, _ *sql.Tx, st *rdAddState) (bool, error) {
+								*st = seeded
+								return true, nil
+							}); err != nil {
+								t.Fatal(err)
+							}
+						}
+						e := s.active()[0]
+						playState := func() string {
+							var st rdAddState
+							if db != nil {
+								var err error
+								if st, err = e.api.readAddAdmission(t.Context()); err != nil {
+									t.Fatal(err)
+								}
+							} else {
+								e.api.mu.Lock()
+								st = e.api.rdAdds
+								e.api.mu.Unlock()
+							}
+							out, _ := json.Marshal(st)
+							return string(out)
+						}
+						before := playState()
+						var data []byte
+						if upload {
+							data = []byte("d4:infod4:name4:Filmee")
+						}
+						var err error
+						hinted := caller != "keep" && caller != "play"
+						if caller == "play" {
+							_, err = s.acquireOn(core.WithExplicitPlay(t.Context()), e, Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), torrentData: data}, acquireReq(false).Choose, true, false)
+						} else {
+							rel := core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}
+							if upload {
+								rel.SetTorrentSource(bareMagnet(testHash), data)
+							}
+							req := KeepAdd{Purpose: KeepPurposeNew, Release: rel, Download: true, Hinted: hinted}
+							switch caller {
+							case "keep-restore":
+								req.Purpose = KeepPurposeRestore
+							case "keep-backup":
+								req.Backup, req.Download = true, false
+							}
+							_, err = s.AcquireForKeep(t.Context(), e.config().ID, req)
+						}
+						keep, kerr := s.readKeepState(t.Context(), e)
+						if kerr != nil {
+							t.Fatal(kerr)
+						}
+						if wait == "play-closed" || wait == "play-open" && caller != "play" {
+							var retry *core.DebridThrottleError
+							if f.adds.Load() != 0 || !errors.As(err, &retry) || !retry.Until.Equal(seeded.Until) {
+								t.Fatalf("an add during the decline wait: %v, sent %d (want held until %v)", err, f.adds.Load(), seeded.Until)
+							}
+							if after := playState(); after != before {
+								t.Errorf("Play's add state changed:\n%s\nwas\n%s", after, before)
+							}
+							if len(keep.Sends) != 0 {
+								t.Errorf("Keep's allowance was not given back: %d sends", len(keep.Sends))
+							}
+							return
+						}
+						if err != nil || f.adds.Load() != 1 {
+							t.Fatalf("add: %v, sent %d", err, f.adds.Load())
+						}
+						switch {
+						case hinted:
+							if after := playState(); after != before || len(keep.Sends) != 1 {
+								t.Errorf("hinted: Play's ledger %s (was %s), Keep's sends %d", after, before, len(keep.Sends))
+							}
+						case caller == "keep":
+							var play rdAddState
+							_ = json.Unmarshal([]byte(playState()), &play)
+							if len(play.KeepAdmissions) != 1 || len(keep.Sends) != 0 {
+								t.Errorf("unhinted: Play's ledger %+v, Keep's sends %d", play, len(keep.Sends))
+							}
+						}
+					})
+				}
 			}
-			play, err := e.api.readAddAdmission(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			keep, _ := s.readKeepState(t.Context(), e)
-			if hinted != (len(play.KeepAdmissions) == 0 && len(keep.Sends) == 1) || !hinted && len(keep.Sends) != 0 {
-				t.Fatalf("hinted=%v: Play's ledger %+v, Keep's sends %d", hinted, play, len(keep.Sends))
-			}
-		})
+		}
 	}
 }
 
@@ -299,5 +421,255 @@ func TestKeepShareOfSharedWindows(t *testing.T) {
 				t.Fatalf("Keep took %d of 12; Play's burst of 6 took %v after it, %v alone", keep, with, alone)
 			}
 		})
+	}
+}
+
+// Keep's count of an account's recent uncached adds reads only that
+// account's last hour of claims, whatever the account's history: the
+// query searches an index by account and send time. Checked on the
+// production query's plan with years of old claims, the hour's claims and
+// another account's, on a fresh database and on one migrated from the
+// previous debrid version.
+func TestKeepPlayUncachedAddsUsesIndex(t *testing.T) {
+	for _, from := range []string{"fresh", "upgrade"} {
+		t.Run(from, func(t *testing.T) {
+			db := store.OpenTest(t)
+			ctx := t.Context()
+			pg := store.DialectOf(db) == store.Postgres
+			if from == "upgrade" {
+				// A database at the previous version: the index is not there
+				// until the migration runs.
+				if _, err := db.ExecContext(ctx, `DROP INDEX IF EXISTS debrid_claims_account_sent`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component='debrid' AND version=11`); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Migrate(ctx, db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			insert := `INSERT INTO debrid_claims(claim_id,account_fp,provider_id,provider_kind,purpose,info_hash,sent_at,state,cached_only,outcome,lane) VALUES(?,?,'p','realdebrid','trial',?,?,?,?,?,?)`
+			n := 0
+			for _, acct := range []string{"acct", "other"} {
+				for i := range 600 {
+					at := now.Add(-time.Duration(i+2) * 24 * time.Hour) // history, kept for its items
+					if i < 12 {
+						at = now.Add(-time.Duration(i) * time.Minute) // this hour
+					}
+					n++
+					if _, err := db.ExecContext(ctx, insert, fmt.Sprintf("c%d", n), acct, fmt.Sprintf("%040x", n), at.UnixMilli(), "acked", 0, "", "play"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if _, err := db.ExecContext(ctx, `ANALYZE`); err != nil {
+				t.Fatal(err)
+			}
+			args := []any{"acct", now.Add(-time.Hour).UnixMilli(), "keep-add", "kept-put-back"}
+			var plan []string
+			if pg {
+				rows, err := db.QueryContext(ctx, `EXPLAIN `+keepUncachedQuery, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var line string
+					if err := rows.Scan(&line); err != nil {
+						t.Fatal(err)
+					}
+					plan = append(plan, line)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				rows, err := db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+keepUncachedQuery, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var id, parent, notused int
+					var detail string
+					if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+						t.Fatal(err)
+					}
+					plan = append(plan, detail)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			joined := strings.Join(plan, "\n")
+			t.Logf("plan:\n%s", joined)
+			// Both the account and the send time are search terms of the index.
+			byTime := strings.Contains(joined, "sent_at>?") || strings.Contains(joined, "sent_at >=")
+			if !strings.Contains(joined, "debrid_claims_account_sent") || !byTime {
+				t.Fatalf("plan %q, want a search of debrid_claims_account_sent by account and send time", joined)
+			}
+			var got int
+			if err := db.QueryRowContext(ctx, keepUncachedQuery, args...).Scan(&got); err != nil || got != 12 {
+				t.Fatalf("count %d, %v; want 12", got, err)
+			}
+		})
+	}
+}
+
+// keepReservers are the reservations Keep's allowance takes: Real-Debrid
+// with a cached hint (a minute window), TorBox cached (a minute window),
+// TorBox download (a minute and an hour window) and Offcloud (a minute
+// window).
+var keepReservers = []struct {
+	name, kind       string
+	hinted, download bool
+}{
+	{"realdebrid-hinted", config.DebridRealDebrid, true, false},
+	{"torbox-cached", config.DebridTorBox, false, false},
+	{"torbox-download", config.DebridTorBox, false, true},
+	{"offcloud", config.DebridOffcloud, false, true},
+}
+
+// keepRow reports whether the account has a Keep state row (database) or
+// entry (memory).
+func keepRow(t *testing.T, s *Service, e *entry) bool {
+	t.Helper()
+	if s.db == nil {
+		s.keepMemory.mu.Lock()
+		defer s.keepMemory.mu.Unlock()
+		_, ok := s.keepMemory.accounts[e.accountFP()]
+		return ok
+	}
+	var n int
+	if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM debrid_keep_admission WHERE account=?`, e.accountFP()).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+// A refund gives back exactly the reservation it names, from every window
+// that holds it, once. A refund of nothing (no reservation, one already
+// given back, one that left the window) writes nothing: a row that is gone
+// (pruned) is not made again.
+func TestKeepAllowanceRefund(t *testing.T) {
+	for _, r := range keepReservers {
+		t.Run(r.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			f := newLifecycle(t, r.kind, "ready")
+			s := f.service(db, nil)
+			e := s.active()[0]
+			pace, _ := keepPaceFor(r.kind, r.hinted)
+			now := f.clock.now()
+			at, err := s.reserveKeepAdd(t.Context(), e, pace, r.download, now)
+			if err != nil || at.IsZero() {
+				t.Fatalf("reserve: %v at %v", err, at)
+			}
+			st, _ := s.readKeepState(t.Context(), e)
+			windows := len(st.Sends) + len(st.Uncached)
+			if want := map[bool]int{false: 1, true: 2}[r.download && pace.uncachedShare > 0]; windows != want {
+				t.Fatalf("reserved in %d windows, want %d", windows, want)
+			}
+			if err := s.refundKeepAdd(t.Context(), e, at); err != nil {
+				t.Fatal(err)
+			}
+			if st, _ = s.readKeepState(t.Context(), e); len(st.Sends)+len(st.Uncached) != 0 {
+				t.Fatalf("after the refund: %+v", st)
+			}
+			// The row goes (pruned); refunds of nothing must not make it again.
+			if _, err := db.ExecContext(t.Context(), `DELETE FROM debrid_keep_admission`); err != nil {
+				t.Fatal(err)
+			}
+			for name, at := range map[string]time.Time{"once more": at, "absent": now.Add(time.Second), "none": {}} {
+				if err := s.refundKeepAdd(t.Context(), e, at); err != nil || keepRow(t, s, e) {
+					t.Fatalf("refund of %s: %v, row made again %t", name, err, keepRow(t, s, e))
+				}
+			}
+			// One that left its window: nothing to give back, nothing written.
+			if at, err = s.reserveKeepAdd(t.Context(), e, pace, r.download, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.updateKeepState(t.Context(), e, func(st *keepAdmissionState) bool {
+				st.Sends, st.Uncached = nil, nil
+				return true
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(t.Context(), `DELETE FROM debrid_keep_admission`); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.refundKeepAdd(t.Context(), e, at); err != nil || keepRow(t, s, e) {
+				t.Fatalf("refund of an expired reservation: %v, row made again %t", err, keepRow(t, s, e))
+			}
+		})
+	}
+}
+
+// A Keep add whose context is already cancelled reserves nothing: no
+// allowance is taken and given back, nothing is written and nothing sent.
+// One cancelled after its reservation and stopped before any add request
+// still gives the allowance back (the refund does not use the request's
+// context).
+func TestKeepCancelledBeforeReserve(t *testing.T) {
+	for _, r := range keepReservers {
+		for _, side := range []string{"memory", "database"} {
+			if r.download && r.kind == config.DebridTorBox && side == "memory" {
+				continue // no uncached TorBox add without a database
+			}
+			t.Run(r.name+"/"+side, func(t *testing.T) {
+				f := newLifecycle(t, r.kind, "ready")
+				var db *sql.DB
+				if side == "database" {
+					db = store.OpenTest(t)
+				}
+				s := keepAll(f.service(db, nil))
+				e := s.active()[0]
+				req := KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: r.download, Hinted: r.hinted}
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				if _, err := s.AcquireForKeep(ctx, e.config().ID, req); !errors.Is(err, context.Canceled) || f.adds.Load() != 0 || keepRow(t, s, e) {
+					t.Fatalf("already cancelled: %v, sent %d, Keep state written %t", err, f.adds.Load(), keepRow(t, s, e))
+				}
+				ctx, cancel = context.WithCancel(t.Context())
+				req.Recheck = func(context.Context) error {
+					cancel()
+					s.keepAdds.set(false, keepClass(r.kind))
+					return nil
+				}
+				_, err := s.AcquireForKeep(ctx, e.config().ID, req)
+				st, _ := s.readKeepState(t.Context(), e)
+				if !errors.Is(err, ErrKeepAddsOff) || f.adds.Load() != 0 || len(st.Sends)+len(st.Uncached) != 0 {
+					t.Fatalf("cancelled after the reservation: %v, sent %d, allowance kept %d", err, f.adds.Load(), len(st.Sends)+len(st.Uncached))
+				}
+			})
+		}
+	}
+}
+
+// A vetoed Keep add whose refund fails reports all three: the veto, its
+// cause, and the refund's failure. Nothing is sent.
+func TestKeepVetoRefundFailure(t *testing.T) {
+	cause := errors.New("the job no longer wants it")
+	for _, r := range keepReservers {
+		for _, purpose := range []string{KeepPurposeNew, KeepPurposeRestore} {
+			t.Run(r.name+"/"+purpose, func(t *testing.T) {
+				db := store.OpenTest(t)
+				f := newLifecycle(t, r.kind, "ready")
+				s := keepAll(f.service(db, nil))
+				e := s.active()[0]
+				_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: purpose, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: r.download, Hinted: r.hinted,
+					Recheck: func(ctx context.Context) error {
+						// The refund that follows cannot reach Keep's state.
+						if _, err := db.ExecContext(ctx, `DROP TABLE debrid_keep_admission`); err != nil {
+							t.Fatal(err)
+						}
+						return cause
+					}})
+				if !errors.Is(err, errKeepVetoed) || !errors.Is(err, cause) || !strings.Contains(fmt.Sprint(err), "Keep admission") || f.adds.Load() != 0 {
+					t.Fatalf("vetoed add with a failed refund: %v, sent %d (want the veto, its cause and the refund's failure)", err, f.adds.Load())
+				}
+			})
+		}
 	}
 }

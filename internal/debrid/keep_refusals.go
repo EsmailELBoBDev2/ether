@@ -243,8 +243,9 @@ func (s *Service) updateKeepState(ctx context.Context, e *entry, update func(*ke
 			s.keepMemory.accounts = map[string]keepAdmissionState{}
 		}
 		st := s.keepMemory.accounts[account]
-		update(&st)
-		s.keepMemory.accounts[account] = st
+		if update(&st) {
+			s.keepMemory.accounts[account] = st
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

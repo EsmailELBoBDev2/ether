@@ -420,6 +420,26 @@ func TestDiscoverySurvivesConcurrentReleaseAcquire(t *testing.T) {
 	healthy := newMediaServer(t, 4<<20)
 	healthy.issue(tok)
 	e.recent.record("torbox-0", strings.TrimPrefix(healthy.URL, "http://"), time.Now().Add(-time.Minute))
+
+	// Force a kick to contend with another reroute wave. It must leave
+	// the next delivery eligible immediately.
+	func() {
+		f.rerouteSem <- struct{}{}
+		defer func() { <-f.rerouteSem }()
+		f.kickDiscovery()
+		settled := waitUntil(2*time.Second, func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return !f.discovering
+		})
+		f.mu.Lock()
+		paced := !f.replayAt.IsZero()
+		f.mu.Unlock()
+		if !settled || paced {
+			t.Fatalf("contended kick did not leave discovery eligible: settled=%t paced=%t", settled, paced)
+		}
+	}()
+
 	buf := make([]byte, 4096)
 	nextOff := int64(512 << 10)
 	deadline := time.Now().Add(12 * time.Second)

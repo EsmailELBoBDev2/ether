@@ -73,7 +73,7 @@ const (
 
 type fetchRecord struct {
 	id                                    string
-	at                                    time.Time
+	at, started                           time.Time
 	duration                              time.Duration
 	indexerID, releaseID, linkAlias, name string
 	size                                  int64
@@ -102,6 +102,13 @@ func fetchRecordFrom(ctx context.Context) *fetchRecord {
 	return rec
 }
 
+// downloaded ends the download time; storing the NZB is not counted.
+func (r *fetchRecord) downloaded() {
+	if r != nil && r.duration == 0 {
+		r.duration = time.Since(r.started)
+	}
+}
+
 // sent counts one request that left for the indexer (or a backend grab).
 func (r *fetchRecord) sent() {
 	if r != nil {
@@ -127,7 +134,7 @@ func (c *Client) startFetchRecord(ctx context.Context, r core.Release) *fetchRec
 	_, _ = rand.Read(id[:])
 	title, show := core.FetchTitle(ctx)
 	return &fetchRecord{
-		id: hex.EncodeToString(id[:]), at: c.now(), indexerID: c.indexerID(), releaseID: recordedReleaseID(c.indexerID(), r.ID),
+		id: hex.EncodeToString(id[:]), at: c.now(), started: time.Now(), indexerID: c.indexerID(), releaseID: recordedReleaseID(c.indexerID(), r.ID),
 		linkAlias: c.nzbLinkAlias(r.NZBURL), name: r.Name, size: r.Size, title: title, show: show,
 		purpose: usagePurpose(ctx), outcome: FetchDownloaded,
 	}
@@ -147,11 +154,11 @@ func recordedReleaseID(indexer, id string) string {
 
 // finishFetchRecord queues the record after the caller has its bytes. It
 // never waits: a full queue drops the record and counts the gap.
-func (c *Client) finishFetchRecord(rec *fetchRecord, started time.Time, err error) {
+func (c *Client) finishFetchRecord(rec *fetchRecord, err error) {
 	if rec == nil || rec.requests == 0 {
 		return
 	}
-	rec.duration = time.Since(started)
+	rec.downloaded()
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		rec.status = apiErr.HTTPStatus

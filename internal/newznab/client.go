@@ -3282,9 +3282,8 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 // A download that reached the indexer is recorded after the bytes are in hand.
 func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
 	rec := c.startFetchRecord(ctx, r)
-	started := time.Now()
 	body, reserved, err := c.downloadNZB(withFetchRecord(ctx, rec), r)
-	c.finishFetchRecord(rec, started, err)
+	c.finishFetchRecord(rec, err)
 	return body, reserved, err
 }
 

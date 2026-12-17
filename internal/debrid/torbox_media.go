@@ -1,8 +1,11 @@
 package debrid
 
 import (
+	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
@@ -145,13 +148,19 @@ func (b *torBoxMediaBudget) paused(raw string, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	h := b.hosts[torBoxMediaHostKey(u)]
-	return h != nil && now.Before(h.pausedUntil)
+	return now.Before(b.pauseUntil(torBoxMediaHostKey(u)))
 }
 
-func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time) *http.Client {
+func (b *torBoxMediaBudget) pauseUntil(host string) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h := b.hosts[host]; h != nil {
+		return h.pausedUntil
+	}
+	return time.Time{}
+}
+
+func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time, atConnection bool, sent func(*http.Request)) *http.Client {
 	// Keep the existing transports and their pools. The wrapper sees each
 	// redirect hop before the guard rewrites addresses for safe dialing.
 	client := *hc
@@ -159,27 +168,78 @@ func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time) *http.
 	if next == nil {
 		next = http.DefaultTransport
 	}
-	client.Transport = torBoxMediaTransport{b, next, now}
+	client.Transport = torBoxMediaTransport{b, next, now, atConnection, sent}
 	return &client
 }
 
 type torBoxMediaTransport struct {
-	budget *torBoxMediaBudget
-	next   http.RoundTripper
-	now    func() time.Time
+	budget       *torBoxMediaBudget
+	next         http.RoundTripper
+	now          func() time.Time
+	atConnection bool
+	sent         func(*http.Request)
 }
 
 func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := torBoxMediaHostKey(req.URL)
 	origin := (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
 	b := t.budget
-	h, err := b.admit(req, host, origin, t.now)
+	if until := b.pauseUntil(host); t.now().Before(until) {
+		return nil, &torBoxHostThrottle{origin, until}
+	}
+	ctx, cancel := context.WithCancelCause(req.Context())
+	queued := req.WithContext(ctx)
+	var h *torBoxMediaHost
+	admit := func() error {
+		var err error
+		h, err = b.admit(queued, host, origin, t.now)
+		if err == nil && t.sent != nil {
+			t.sent(req)
+		}
+		return err
+	}
+	// Engine-owned transports report every connection handoff, including
+	// HTTP/1 stale-socket retries and HTTP/2 stream retries. Injected
+	// round trippers may send without reporting a connection.
+	first := !t.atConnection
+	if first {
+		if err := admit(); err != nil {
+			cancel(err)
+			return nil, err
+		}
+	}
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		if first {
+			first = false
+			return
+		}
+		if err := admit(); err != nil {
+			cancel(err)
+			// HTTP/1 handed this attempt an exclusive socket. Returning
+			// from the hook can still start its write, so close the socket
+			// here. HTTP/2 checks the canceled stream without closing peers.
+			if conn, ok := info.Conn.(*tls.Conn); !ok || conn.ConnectionState().NegotiatedProtocol != "h2" {
+				if info.Conn != nil {
+					info.Conn.Close()
+				}
+			}
+		}
+	}}
+	resp, err := t.next.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	if cause := context.Cause(ctx); cause != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		cancel(cause)
+		return nil, cause
+	}
 	if err != nil {
+		cancel(err)
 		return nil, err
 	}
-	resp, err := t.next.RoundTrip(req)
-	if err != nil || resp.StatusCode != http.StatusTooManyRequests {
-		return resp, err
+	if resp.StatusCode != http.StatusTooManyRequests {
+		resp.Body = cancelOnClose{resp.Body, func() { cancel(nil) }}
+		return resp, nil
 	}
 
 	now := t.now()
@@ -203,16 +263,29 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	h.signal()
 	b.mu.Unlock()
 	resp.Body.Close()
+	cancel(nil)
 	return nil, &torBoxHostThrottle{origin, until}
 }
 
 func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
 	if route, _ := req.Context().Value(providerMediaKey{}).(mediaRoute); route.key == config.DebridTorBox {
-		return e.torBoxMedia.client(hc, e.now).Do(req)
+		atConnection := e.ownedPrimary && (hc == e.hc || hc == e.hcReplay || req.Context().Value(speedDialKey{}) != nil) ||
+			e.ownedHedge && (hc == e.hedge || hc == e.hedgeReplay)
+		return e.torBoxMedia.client(hc, e.now, atConnection, e.noteMediaRequest).Do(req)
 	}
-	return hc.Do(req)
+	client := *hc
+	next := hc.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	client.Transport = mediaRequestLogger{next, e}
+	return client.Do(req)
 }
 
 func (e *Engine) torBoxHostPaused(provider, raw string) bool {
 	return e.mediaRoute(provider).key == config.DebridTorBox && e.torBoxMedia.paused(raw, e.now())
+}
+
+func (e *Engine) torBoxBackground(ctx context.Context, provider string) bool {
+	return !gateUrgent(ctx) && e.mediaRoute(provider).key == config.DebridTorBox
 }

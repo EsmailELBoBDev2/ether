@@ -170,6 +170,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 	}
 	test = e.providerMediaContext(test, id, p.URL)
 	test = context.WithValue(test, speedDialKey{}, true)
+	test = context.WithValue(test, fetchModeKey{}, fetchSpeedProbe)
 
 	var traceMu sync.Mutex
 	opened := make(map[net.Conn]struct{})
@@ -224,6 +225,8 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 	if resp != nil {
 		resp.Body.Close()
 	}
+	e.discardRange(test, bytes)
+	e.logRangeTraffic(test, fetchSpeedProbe)
 	elapsed := time.Since(start)
 	traceMu.Lock()
 	r.Opened = len(opened)

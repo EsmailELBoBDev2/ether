@@ -133,15 +133,19 @@ func (p *torBox) acquireFromZip(
 	mediaCtx = withProviderProxyDNS(mediaCtx, providerIssuedURL(p, dl.URL), dl.URL)
 	hc := p.opts.MediaHTTPClient
 	budget, now := &p.mediaBudget, p.opts.Now
+	var sent func(*http.Request)
+	atConnection := p.defaultMediaClient
 	if req.mediaEngine != nil {
 		budget, now = &req.mediaEngine.torBoxMedia, req.mediaEngine.now
+		sent = req.mediaEngine.noteMediaRequest
 	}
 	if req.mediaEngine != nil && p.defaultMediaClient {
 		mediaCtx = context.WithValue(req.mediaEngine.providerMediaContext(mediaCtx, req.mediaAccount, dl.URL), archiveMediaEngineKey{}, req.mediaEngine)
 		hc = req.mediaEngine.hc
+		atConnection = req.mediaEngine.ownedPrimary
 	}
-	mediaCtx = core.WithPlaybackProbe(mediaCtx)
-	zr, err := newHTTPZipReaderAt(mediaCtx, budget.client(hc, now), dl.URL, outer.Size)
+	mediaCtx = context.WithValue(core.WithPlaybackProbe(mediaCtx), fetchModeKey{}, fetchEdgeProbe)
+	zr, err := newHTTPZipReaderAt(mediaCtx, budget.client(hc, now, atConnection, sent), dl.URL, outer.Size)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

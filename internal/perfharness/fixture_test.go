@@ -207,6 +207,9 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 	for _, skip := range []string{"viewer_policy_epoch", "catalog_show_added_cursor", "catalog_step_aside_versions"} {
 		delete(tables, skip)
 	}
+	// The SQLite tally revision invalidates cached stats. Its value counts
+	// writes, which differ between the bulk rebuild and live triggers.
+	delete(tables, "catalog_stats_revision")
 	// Live tallies sit in their delta tables until the catalogue folds
 	// them; compare the sums a read takes.
 	for name, dims := range map[string]string{"catalog_browse_tally": "type,genre,rating_rank", "catalog_stats_tally": "kind,browsable,home,year_pending", "catalog_facet_tally": "type,facet,value,rating_rank", "catalog_franchise_counts": "id"} {

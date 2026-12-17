@@ -22,12 +22,12 @@ func episodeParentOrderIndex(f core.Filter, index string) string {
 
 func (c *Catalog) indexedEpisodeWindow(ctx context.Context, index, where string, args []any, order string, offset, limit int) ([]core.Title, error) {
 	// Keep the offset walk on keys and hydrate only the selected window.
-	fromPage := " FROM keys CROSS JOIN catalog_titles e WHERE e.key=keys.key"
 	if store.DialectOf(c.db) == store.Postgres {
-		fromPage = " FROM keys CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=keys.key LIMIT 1) e"
+		return c.readEpisodeRanges(ctx, "catalog_titles e", where, args, order, []consoleSeekRange{{}}, offset, limit, false)
 	}
 	query := "WITH keys AS MATERIALIZED (SELECT e.key FROM catalog_titles e" + c.indexedBy(index) +
-		" WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?) SELECT " + prefixedCols("e") + fromPage + " ORDER BY " + order
+		" WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?) SELECT " + prefixedCols("e") +
+		" FROM keys CROSS JOIN catalog_titles e WHERE e.key=keys.key ORDER BY " + order
 	return c.queryPagedTitles(ctx, query, append(append([]any(nil), args...), limit, offset)...)
 }
 

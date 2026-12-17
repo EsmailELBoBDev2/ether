@@ -78,6 +78,10 @@ func (c *Catalog) seekEpisodeOrder(ctx context.Context, q core.BrowseQuery, spec
 
 // Read each disjoint range in index order and hydrate only the returned page.
 func (c *Catalog) readEpisodeSeekRanges(ctx context.Context, from, where string, args []any, order string, ranges []consoleSeekRange, limit int, history bool) ([]core.Title, error) {
+	return c.readEpisodeRanges(ctx, from, where, args, order, ranges, 0, limit, history)
+}
+
+func (c *Catalog) readEpisodeRanges(ctx context.Context, from, where string, args []any, order string, ranges []consoleSeekRange, offset, limit int, history bool) ([]core.Title, error) {
 	query := c.db.QueryContext
 	var tx *sql.Tx
 	if store.DialectOf(c.db) == store.Postgres {
@@ -101,7 +105,15 @@ func (c *Catalog) readEpisodeSeekRanges(ctx context.Context, from, where string,
 	}
 	for _, span := range ranges {
 		a := append(append([]any{}, args...), span.args...)
-		rows, err := query(ctx, "SELECT "+columns+" FROM "+from+" WHERE "+where+span.predicate+" ORDER BY "+order+" LIMIT ?", append(a, limit-len(keys))...)
+		statement := "SELECT " + columns + " FROM " + from + " WHERE " + where + span.predicate + " ORDER BY " + order + " LIMIT ?"
+		a = append(a, limit-len(keys))
+		if offset != 0 {
+			// Absolute offsets use a single ordered range. Contiguous
+			// pages pass zero and seek inside the individual spans.
+			statement += " OFFSET ?"
+			a = append(a, offset)
+		}
+		rows, err := query(ctx, statement, a...)
 		if err != nil {
 			return nil, err
 		}

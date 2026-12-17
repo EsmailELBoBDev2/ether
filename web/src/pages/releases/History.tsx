@@ -748,7 +748,9 @@ export function TraceDetail({
         </p>
       ) : null}
       {played && trace.discovery?.some((d) => d.path === "rescue-skipped") ? (
-        <p className="text-sm text-fg-muted">{t("Skipped extra search because a copy was ready")}</p>
+        <p className="text-sm text-fg-muted">
+          {t("Skipped extra search because a copy was ready")}
+        </p>
       ) : null}
       {!played && !trace.pluginKind ? (
         <div className="text-sm text-fg-muted">

@@ -136,12 +136,6 @@ var (
 	sicario  = core.Title{Key: core.MovieKey(8), Type: core.TypeMovie, Title: "Sicario", Year: 2015, Genres: []string{"Thriller", "Drama"}, Directors: []core.Person{{TMDB: 100, Name: "Villeneuve"}}, Language: "en", Rating: 7.4, Popularity: 40, Released: time.Date(2015, 9, 1, 0, 0, 0, 0, time.UTC), ContentRating: "PG-13"}
 )
 
-func fixture(t *testing.T) (*Recommender, *state.State, *core.User) {
-	t.Helper()
-	r, st, user, _ := fixtureWith(t, nil)
-	return r, st, user
-}
-
 // fixtureWith builds the standard scenario; tweak adjusts Options before
 // the Recommender is constructed.
 func fixtureWith(t *testing.T, tweak func(*Options)) (*Recommender, *state.State, *core.User, *fakeCatalog) {

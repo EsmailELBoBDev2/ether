@@ -2361,7 +2361,7 @@ func (m *Manager) WarmProbeInfoForPage(ctx context.Context, user *core.User, cap
 
 // WarmProbeRelease pairs the probe with the release it describes.
 func (m *Manager) WarmProbeRelease(user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, string, bool) {
-	return m.warmProbeRelease(nil, user, caps, key)
+	return m.warmProbeRelease(context.Background(), user, caps, key)
 }
 
 func (m *Manager) warmProbeRelease(ctx context.Context, user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, string, bool) {

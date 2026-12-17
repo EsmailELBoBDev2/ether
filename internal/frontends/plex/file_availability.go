@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -63,9 +64,13 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 		return
 	}
 	requestCtx := r.Context()
-	ctx, cancel := context.WithTimeout(requestCtx, min(optionalPlexReadBudget, s.cfg().Plex.FileCheckTimeoutOrDefault()))
-	defer cancel()
 	pr := FromContext(requestCtx)
+	budget := min(optionalPlexReadBudget, s.cfg().Plex.FileCheckTimeoutOrDefault())
+	if pr != nil && !pr.metadataRenderUntil.IsZero() {
+		budget = min(budget, time.Until(pr.metadataRenderUntil))
+	}
+	ctx, cancel := context.WithTimeout(requestCtx, budget)
+	defer cancel()
 	if len(mc.Metadata) > 1 || len(order) > 1 || libraryToolClient(pr) || plexMobileOrTVBedrockClient(pr) ||
 		(pr != nil && (pr.versionDiscoveryOnPlay || pr.playbackMetadata)) {
 		// A version menu and Play refresh use stored verdicts. Running a

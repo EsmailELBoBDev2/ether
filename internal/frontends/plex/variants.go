@@ -1088,6 +1088,9 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 	if pr != nil && !pr.detailWaitUntil.IsZero() {
 		budget = min(budget, time.Until(pr.detailWaitUntil))
 	}
+	if pr != nil && !pr.metadataRenderUntil.IsZero() {
+		budget = min(budget, time.Until(pr.metadataRenderUntil))
+	}
 	return context.WithTimeout(frontend.WithLocalResponse(ctx), min(budget, optionalPlexReadBudget))
 }
 

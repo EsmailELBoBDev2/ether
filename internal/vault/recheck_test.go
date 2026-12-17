@@ -404,3 +404,63 @@ func TestStaleListingNeedsNoSort(t *testing.T) {
 		t.Fatalf("the listing does not walk the key index:\n%s", text)
 	}
 }
+
+// addPlugin stores a plugin document as Dead seen on scope.
+func (run *recheckRun) addPlugin(name, scope string) {
+	run.t.Helper()
+	nzb := fmt.Sprintf(`<nzb><file subject="%s.2020.1080p.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">%s@x</segment></segments></file></nzb>`, name, name)
+	k, err := run.lib.Put(run.t.Context(), PutRequest{NZB: []byte(nzb), PluginNZBID: "doc-" + name,
+		Release: core.Release{IndexerID: "addon", ID: name, Name: name + ".2020.1080p"}})
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(k), pluginNZBKeyPrefix) {
+		run.t.Fatalf("plugin document stored under %q", k)
+	}
+	run.keys[name] = k
+	if _, err := run.db.ExecContext(run.t.Context(), `UPDATE vault_releases SET health=?,health_at=?,outcome_scope=? WHERE key=?`, HealthDead, run.now.Unix(), scope, k); err != nil {
+		run.t.Fatal(err)
+	}
+}
+
+// A plugin document is checked like any record: from its own stored bytes
+// (the walk has no way to fetch), within the same recheckPerHour pace.
+func TestRecheckChecksPluginDocumentsFromStoredBytesAtTheSamePace(t *testing.T) {
+	run := newRecheckRun(t)
+	run.addPlugin("plug", "S1")
+	run.add("idx", "S1", 10)
+	run.v.answers["idx@x"] = errMissing
+	r := run.r
+	var waits []time.Duration
+	clock := run.now
+	var mu sync.Mutex
+	r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	r.wait = func(ctx context.Context, d time.Duration) bool {
+		mu.Lock()
+		waits = append(waits, d)
+		clock = clock.Add(d)
+		mu.Unlock()
+		return ctx.Err() == nil
+	}
+	idle := make(chan struct{}, 1)
+	r.onIdle = func() { idle <- struct{}{} }
+	r.Kick()
+	select {
+	case <-idle:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the walk did not go idle; checks %q", run.v.seen())
+	}
+	run.expect("checks", run.v.seen(), run.inKeyOrder("plug", "idx"))
+	run.expect("plugin document", run.state("plug"), wholeNow)
+	run.expect("indexer record", run.state("idx"), deadOn("S2"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waits) != 2 {
+		t.Fatalf("waits %v, want one pause after each check", waits)
+	}
+	for _, d := range waits {
+		if d < time.Hour/recheckPerHour {
+			t.Fatalf("checks closer than %v apart: %v", time.Hour/recheckPerHour, waits)
+		}
+	}
+}

@@ -74,12 +74,20 @@ func TestRejectedPayloadsKeepTheirOwnCap(t *testing.T) {
 				if _, found, err := lib.ByAlias(ctx, "ix", fmt.Sprint("r", i)); err != nil || found {
 					t.Fatalf("reject %d visible by alias: found=%v err=%v", i, found, err)
 				}
-				var name string
+				var name, sortName, titleKey, info string
 				var size int64
-				if err := db.QueryRowContext(ctx, `SELECT name,size FROM vault_releases WHERE key=?`, k).Scan(&name, &size); err != nil {
+				if err := db.QueryRowContext(ctx, `SELECT name,name_sort,title_key,info,size FROM vault_releases WHERE key=?`, k).Scan(&name, &sortName, &titleKey, &info, &size); err != nil {
 					t.Fatal(err)
 				}
-				if _, found, err := lib.ByNZBName(ctx, name, size); err != nil || found {
+				if name != "" || sortName != "" || titleKey != "" || info != "{}" {
+					t.Fatalf("reject %d stored searchable metadata: %q %q %q %q", i, name, sortName, titleKey, info)
+				}
+				// Even under a name, a rejected row is not found by name:
+				// the lookup itself leaves rejected records out.
+				if _, err := db.ExecContext(ctx, `UPDATE vault_releases SET name=? WHERE key=?`, fmt.Sprint("Rejected.", i), k); err != nil {
+					t.Fatal(err)
+				}
+				if _, found, err := lib.ByNZBName(ctx, fmt.Sprint("Rejected.", i), size); err != nil || found {
 					t.Fatalf("reject %d visible by name: found=%v err=%v", i, found, err)
 				}
 				_, err = lib.RejectedRecord(ctx, k)

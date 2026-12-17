@@ -1,10 +1,12 @@
 package newznab
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,57 +33,63 @@ func countFetchRows(t *testing.T, db *sql.DB) int {
 // written as dropped, and returns only once the writer has stopped or a
 // short grace has passed.
 func TestFetchLogCloseCancelsWriter(t *testing.T) {
-	if os.Getenv(store.TestPostgresEnv) != "" {
-		t.Skip("background admission holds writers on SQLite only")
-	}
 	for _, tc := range []struct {
-		name    string
-		records int
-		blocked bool
+		name     string
+		records  int
+		inFlight bool // the deadline passes while a write is under way
 	}{
 		{"idle", 0, false},
 		{"written before the deadline", 3, false},
-		{"blocked write cancelled at the deadline", 3, true},
-		{"several batches cancelled", fetchLogBatch + 8, true},
+		{"write in flight cancelled at the deadline", 3, true},
+		{"write in flight, more batches queued", fetchLogBatch + 8, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			db, err := store.OpenPath(ctx, filepath.Join(t.TempDir(), "ether.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { db.Close() })
-			var held []func()
-			if tc.blocked {
-				for range 2 { // every background slot taken: the writer waits for admission
-					release, err := store.BackgroundWrite(ctx, db)
-					if err != nil {
-						t.Fatal(err)
-					}
-					held = append(held, release)
-				}
-			}
-			t.Cleanup(func() {
-				for _, release := range held {
-					release()
-				}
-			})
+			db := store.OpenTest(t)
 			l := &fetchLog{}
+			var attempts atomic.Int32
+			entered := make(chan struct{})
+			ended := make(chan error, 1)
+			if tc.inFlight {
+				// The first attempt fails as a lost connection would, so the
+				// write is being retried; the retry then stays inside the
+				// write until it is cancelled.
+				l.write = func(ctx context.Context, _ *sql.DB, _ []fetchLogItem) error {
+					if attempts.Add(1) == 1 {
+						return driver.ErrBadConn
+					}
+					close(entered)
+					<-ctx.Done()
+					ended <- ctx.Err()
+					return ctx.Err()
+				}
+			}
 			for i := range tc.records {
 				l.add(db, fetchLogItem{rec: &fetchRecord{id: fmt.Sprint("x", i), requests: 1, outcome: FetchDownloaded}})
 			}
 			var deadline chan time.Time // nil: no deadline, wait for the writer
-			if tc.blocked {
+			if tc.inFlight {
+				select {
+				case <-entered:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the writer never entered its write")
+				}
 				deadline = make(chan time.Time)
 				close(deadline)
 			}
+			start := time.Now()
 			l.close(deadline)
 			if !fetchLogIdle(l) {
 				t.Fatal("the fetch record writer is still running after close")
 			}
 			want, dropped := tc.records, 0
-			if tc.blocked {
+			if tc.inFlight {
 				want, dropped = 0, tc.records
+				if err := <-ended; !errors.Is(err, context.Canceled) || time.Since(start) >= fetchLogCancelWait {
+					t.Fatalf("write in flight ended with %v after %v, want cancelled at once", err, time.Since(start))
+				}
+				if n := attempts.Load(); n != 2 {
+					t.Fatalf("%d write attempts, want the first and its one retry, none after the cancel", n)
+				}
 			}
 			if got := countFetchRows(t, db); got != want || int(l.dropped.Load()) != dropped {
 				t.Fatalf("rows %d dropped %d, want %d and %d", got, l.dropped.Load(), want, dropped)

@@ -2101,6 +2101,26 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 		}
 	}
 
+	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
+	if reader, ok := s.collections().(interface {
+		AuthoredCollectionPage(context.Context, *frontend.User, frontend.RatingKey, int, int) (frontend.Collection, frontend.Page, bool, error)
+	}); ok && sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL() &&
+		!s.viewerRestricted(pr.User) && !s.plexMetaOn() && shelfToken(r.URL.RawQuery) == "" {
+		offset, limit := pr.pageOf(0)
+		pageCtx := frontend.WithCatalogViewer(withStoredPolicy(ctx), pr.User)
+		c, page, handled, err := reader.AuthoredCollectionPage(pageCtx, pr.User, k, offset, limit)
+		if handled {
+			if err == nil && !s.visibilityCtx(pageCtx).CollectionAllowed(pr.User, &c) {
+				err = frontend.ErrNotFound
+			}
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			s.writeOrderedCollectionPage(w, r.WithContext(pageCtx), &c, k, page, offset)
+			return
+		}
+	}
 	c, err := s.collectionRaw(ctx, pr.User, k)
 	if err != nil {
 		s.writeErr(w, r, err)

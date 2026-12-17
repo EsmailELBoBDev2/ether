@@ -462,11 +462,14 @@ func (m *Manager) DownloadSourceNZB(ctx context.Context, pluginID, rawURL string
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: NZB download returned HTTP %d", ErrFetchFailed, resp.StatusCode)
 	}
-	body, totalRead, err := readFetchBody(resp.Body, maxBytes, nil)
+	body, totalRead, err := func() ([]byte, int64, error) {
+		defer resp.Body.Close() //nolint:errcheck
+		return readFetchBody(resp.Body, maxBytes, nil)
+	}()
 	h.noteFetchTraffic(req, totalRead)
 	if err != nil {
 		if ctx.Err() != nil {

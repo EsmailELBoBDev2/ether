@@ -356,15 +356,15 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		var pluginOwner string
 		if pluginAlias != "" {
 			var existingSource string
-			err := tx.QueryRowContext(ctx, `SELECT source FROM vault_releases WHERE key=?`, k).Scan(&existingSource)
+			err := tx.QueryRowContext(ctx, `SELECT source FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&existingSource)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				pluginOwner = pluginAlias
 			case err != nil:
 				return err
-			case p.Release.IndexerID == "" || existingSource != p.Release.IndexerID:
-				// Check the index, including dead rows and records held on
-				// another node. The alias is the only write on a collision.
+			case source == "" || existingSource != source:
+				// A live frame on another node still owns this key.
+				// Dead rows fall through so the writer can revive them.
 				return addPluginAlias()
 			}
 		}
@@ -422,7 +422,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb,plugin_nzb_owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 				ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,
 					size=CASE WHEN excluded.size>0 THEN excluded.size ELSE vault_releases.size END,
-					last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END`, k, r.Name, foldNameSort(r.Name), r.Kind, titleKey, binding.IDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), binding.IDs.TVDB, binding.IDs.IMDB, pluginOwner)
+					last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END,
+					source=CASE WHEN vault_releases.dead<>0 THEN excluded.source ELSE vault_releases.source END,
+					plugin_nzb_owner=CASE WHEN vault_releases.dead<>0 THEN excluded.plugin_nzb_owner ELSE vault_releases.plugin_nzb_owner END`, k, r.Name, foldNameSort(r.Name), r.Kind, titleKey, binding.IDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), binding.IDs.TVDB, binding.IDs.IMDB, pluginOwner)
 			if e != nil {
 				return e
 			}

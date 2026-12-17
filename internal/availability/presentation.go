@@ -223,7 +223,7 @@ func (s *Service) Handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(v)
 			return
 		}
-		v, err := s.Explain(r.Context(), key)
+		v, err := s.explain(r.Context(), key, r.URL.Query().Get("includeRejections") == "1")
 		if err != nil {
 			http.Error(w, "Availability for this title could not be loaded", 503)
 			return

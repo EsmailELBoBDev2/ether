@@ -4340,8 +4340,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	// A decision or byte-0 read can admit a replacement for this Part. Keep
 	// subsequent reads on that same source, including range requests.
 	admittedRelease := ""
-	if releaseID != "" && partKeepsAdmittedRelease(download, pluginMusic) && !isReleaseChoice(releaseID) {
-		if admitted, ok := s.playIDs.admittedPartRelease(ik, id); ok {
+	stockChoice := strings.HasPrefix(releaseID, releaseChoicePrefix)
+	if releaseID != "" && partKeepsAdmittedRelease(download, pluginMusic) && (!isReleaseChoice(releaseID) || stockChoice) {
+		if admitted, ok := s.playIDs.admittedPartRelease(ik, id); ok && (!stockChoice || admitted != partRelease) {
 			partRelease = admitted
 			admittedRelease = admitted
 		}
@@ -4363,7 +4364,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	live, anonymousContinuation := source.PreviousID, source.AnonymousContinuation
-	if strings.HasPrefix(releaseID, releaseChoicePrefix) {
+	if stockChoice {
 		// A matching source might have been prepared by Auto, or refused
 		// when its probe exceeded this picker’s ceiling. Only reuse it
 		// after this Part was actually admitted on that source.

@@ -198,12 +198,6 @@ CREATE INDEX vault_tvdb ON vault_releases(tvdb);
 CREATE INDEX vault_imdb ON vault_releases(imdb);
 `)
 	store.Register("vault", 9, `SELECT 1;`)
-	store.Register("vault", 19, `
-ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
-ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
-`)
-	// When an alias was added: a rejected document keeps its newest aliases.
-	store.Register("vault", 20, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
 	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
 	store.RegisterPostgresApply("vault", 9, migrateVaultListPostgres)
 	store.Register("vault", 10, `
@@ -257,6 +251,16 @@ CREATE CONSTRAINT TRIGGER vault_releases_search_gen_update
 	)
 	store.RegisterLocalTable("vault_search_gen")
 	store.RegisterRestore("vault_search_gen", restoreVaultSearchGen, "vault_search_gen")
+	// Rejected records (records.go putRejected).
+	store.Register("vault", 19, `
+ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
+`)
+	// When an alias was added: a rejected document keeps its newest aliases.
+	store.Register("vault", 20, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
+	// Rejected retention reads rejected rows only, oldest first; its
+	// statements repeat this predicate (rejectedRowsWhere).
+	store.Register("vault", 21, `CREATE INDEX vault_rejected_order ON vault_releases(added, key, dead, len) WHERE `+rejectedRowsWhere+`;`)
 }
 
 const (

@@ -126,6 +126,11 @@ function timelineMessage(entry: TimelineEntry) {
       });
     }
   }
+  if (entry.kind === "usenet_check_missing") {
+    return t("Usenet source was missing parts. The check took {seconds} s.", {
+      seconds: fixed(Number(entry.detail ?? 0) / 1000, 2),
+    });
+  }
   if (entry.kind === "usenet_backup_added") {
     return t("Primary provider was too slow. Added backup providers.");
   }
@@ -202,7 +207,15 @@ function timelineMessage(entry: TimelineEntry) {
   return entry.kind === "damage_concealed" ? t("Usenet data gap concealed") : entry.message;
 }
 
+function conversionReason(kind: PlayDetail["reasonKind"] | undefined, detail = "") {
+  const why = kind && kind !== "other" ? reasonPhrase(kind, detail) : "";
+  return why ? t("Converted because of {reason}", { reason: why }) : "";
+}
+
 function timelineDetail(entry: TimelineEntry) {
+  if (entry.kind === "usenet_check_missing") {
+    return "";
+  }
   if (
     entry.kind === "source_selection" &&
     entry.detail === "Prefers Dolby Vision with HDR10 fallback"
@@ -428,6 +441,7 @@ function TimelinePanel({
                 {visibleEntries.map((entry) => {
                   const isLog = entry.type === "log";
                   const detail = timelineDetail(entry);
+                  const why = conversionReason(entry.reasonKind, entry.reasonDetail);
                   return (
                     <li key={entry.seq} className="relative text-sm">
                       <span
@@ -453,6 +467,7 @@ function TimelinePanel({
                               {timelineMessage(entry)}
                             </span>
                           </div>
+                          {why ? <p className="text-xs text-fg-muted">{why}</p> : null}
                           {detail ? (
                             <p className="break-words font-mono text-xs text-fg-muted">{detail}</p>
                           ) : null}
@@ -551,7 +566,8 @@ export function PlayDrawer({
 
   const converting = live ? isStreamConverting(live) : p?.decision === "transcode";
   const decision = live ? liveDecisionLabel(live) : p ? historyDecisionLabel(p.decision) : "";
-  const why = p && p.decision !== "directplay" ? reasonPhrase(p.reasonKind, p.reasonDetail) : "";
+  const why =
+    p && p.decision !== "directplay" ? conversionReason(p.reasonKind, p.reasonDetail) : "";
 
   const viewer = live?.user || p?.username || t("Unknown viewer");
   const userId = live?.userId || p?.userId || 0;
@@ -946,11 +962,7 @@ export function PlayDrawer({
             <dl className="divide-y divide-border">
               <Detail label={t("Delivered as")}>
                 {decision || DASH}
-                {why ? (
-                  <span className="block text-xs text-fg-muted">
-                    {t("Converted because of {reason}", { reason: why })}
-                  </span>
-                ) : null}
+                {why ? <span className="block text-xs text-fg-muted">{why}</span> : null}
                 {live && live.decision !== "directplay" && live.decisionReason ? (
                   <span className="block text-xs text-fg-muted">
                     {decisionReasonLabel(live.decisionReason)}

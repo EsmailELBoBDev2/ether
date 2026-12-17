@@ -22,6 +22,7 @@ const (
 	IndexerPurposeCaps         = "caps"         // capability (t=caps) fetches
 	IndexerPurposeTest         = "test"         // the owner's "Test" button
 	IndexerPurposeConsole      = "console"      // owner release searches and checks in the console
+	IndexerPurposeKeep         = "keep"         // read-only search for kept titles
 	IndexerPurposeOther        = "other"        // untagged callers
 )
 
@@ -85,6 +86,9 @@ func UnattendedIndexerSearch(ctx context.Context) bool {
 // and availability dispatches require a quota and charge each plugin.
 // Cache-only title searches do not dispatch hints.
 func CacheHintSearchPurpose(ctx context.Context) (ask, charged bool) {
+	if KeepWork(ctx) {
+		return false, false
+	}
 	switch IndexerPurpose(ctx) {
 	case IndexerPurposePlayback, IndexerPurposeDetail, IndexerPurposeConsole, IndexerPurposeRescue:
 		return !CachedIndexerSearch(ctx), false

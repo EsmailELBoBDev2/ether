@@ -123,6 +123,10 @@ func TestRejectedPayloadOutlivesEvictionAndCompaction(t *testing.T) {
 	if err := lib.write(ctx, func(tx *sql.Tx) error { return lib.evict(ctx, tx) }); err != nil {
 		t.Fatal(err)
 	}
+	// Compact under no cap: the rejected payload is within its default
+	// allowance (a tenth of this tiny cap would drop it, which
+	// TestCompactEnforcesRejectedRetention covers).
+	lib.SetCapBytes(0)
 	if err := lib.Compact(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +138,7 @@ func TestRejectedPayloadOutlivesEvictionAndCompaction(t *testing.T) {
 	if _, err := lib.Get(ctx, older); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("evicted record still served: %v", err)
 	}
-	// The rejected payload is outside the cap and survives compaction.
+	// The rejected payload is within its allowance and survives compaction.
 	if rec, err := lib.RejectedRecord(ctx, rejected); err != nil || len(rec.XML) == 0 {
 		t.Fatalf("rejected payload after compaction: %v", err)
 	}

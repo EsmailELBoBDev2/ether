@@ -455,7 +455,15 @@ type PlaySession struct {
 	AudioShaping         *AudioShapingState `json:"audioShaping,omitempty"`
 	AudioEffects         AudioEffects       `json:"audioEffects,omitempty"`
 	BytesServed          int64              // media bytes written to client responses
-	SpeedBps             int64              // recent delivery rate, bytes per second
+	// SourceRedirected reports that the player was sent to the source's own URL
+	// and that hand-off has not failed before playback. Its media never passes
+	// through this server, so BytesServed stays zero while it plays.
+	SourceRedirected bool `json:"sourceRedirected,omitempty"`
+	// Pending redirects need a playing report that advances the playhead.
+	SourceRedirectPending bool `json:"sourceRedirectPending,omitempty"`
+	// An abandoned redirect supplies no evidence for a relay that replaced it.
+	SourceRedirectAbandoned bool  `json:"sourceRedirectAbandoned,omitempty"`
+	SpeedBps                int64 // recent delivery rate, bytes per second
 	// BufferedBytes is contiguous media downloaded ahead of the reader; zero
 	// when the source cannot report it. BufferedUntil is the absolute media
 	// time that read-ahead reaches, zero when unknown.
@@ -511,11 +519,23 @@ type PlaySession struct {
 	SegmentStart time.Duration `json:"segmentStart,omitempty"`
 }
 
+// SoftwareEncodeReason describes why delivered video was encoded on the CPU.
+type SoftwareEncodeReason string
+
+const (
+	SoftwareEncodeUnavailable SoftwareEncodeReason = "unavailable"
+	SoftwareEncodeFormat      SoftwareEncodeReason = "format"
+	SoftwareEncodeBusy        SoftwareEncodeReason = "busy"
+	SoftwareEncodeFailed      SoftwareEncodeReason = "failed"
+	SoftwareEncodeSpeed       SoftwareEncodeReason = "speed"
+)
+
 type PlayDelivery struct {
-	Decision  DecisionKind
-	AudioCopy bool
-	Processor string
-	Height    int
+	SoftwareEncodeReason SoftwareEncodeReason
+	Decision             DecisionKind
+	AudioCopy            bool
+	Processor            string
+	Height               int
 }
 
 // ProbedChapterCount identifies source chapter facts, including a probed
@@ -550,6 +570,30 @@ type LiveProvider struct {
 	LoginSlot  int  `json:"loginSlot,omitempty"`
 	LoginLimit int  `json:"loginLimit,omitempty"`
 	LocalInUse *int `json:"localInUse,omitempty"`
+}
+
+// RedirectConfirmed reports that a redirect was followed by advancing playback.
+func (s PlaySession) RedirectConfirmed() bool {
+	return s.SourceRedirected && !s.SourceRedirectPending
+}
+
+// MediaDelivered reports whether this session delivered media to the player.
+func (s PlaySession) MediaDelivered() bool {
+	return MediaDelivered(s.BytesServed, s.RedirectConfirmed())
+}
+
+// ConfirmMediaRedirect uses the bound source to confirm an advancing report.
+// A stale snapshot cannot confirm a redirect that has already fallen back.
+func ConfirmMediaRedirect(playback Playback, id string, position time.Duration, state string) bool {
+	confirmer, ok := playback.(interface {
+		ConfirmMediaRedirect(string, time.Duration, string) bool
+	})
+	return ok && confirmer.ConfirmMediaRedirect(id, position, state)
+}
+
+// MediaDelivered reports evidence of delivery through Ether or at the source.
+func MediaDelivered(bytes int64, redirectConfirmed bool) bool {
+	return bytes > 0 || redirectConfirmed
 }
 
 // SourceReleaseID identifies the selected release when one is available.
@@ -657,6 +701,8 @@ type EncoderStatus struct {
 	MinOffsetAvailable time.Duration `json:"minOffsetAvailable,omitempty"`
 	HWDecoder          string        `json:"hwDecoder,omitempty"`
 	HWEncoder          string        `json:"hwEncoder,omitempty"`
+
+	SoftwareEncodeReason SoftwareEncodeReason `json:"-"`
 }
 
 // PlaybackAttemptRecorder records a refusal before the caller opens a session.

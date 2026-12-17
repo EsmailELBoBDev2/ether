@@ -500,7 +500,7 @@ func TestPreparedAutoChecksHigherRankedCachedTier(t *testing.T) {
 func TestPreparedAutoUsenetReusesPayloadWithoutRefetchOrForegroundHealth(t *testing.T) {
 	title := matrixTitle()
 	deadLead := withParsed(rel("dead-lead", "The.Signal.1999.2160p.UHD.BluRay.x265-LEAD", 25000))
-	prepared := withParsed(rel("dognzb-steps", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-DOGNZB", 12000))
+	prepared := withParsed(rel("prepared-steps", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-STEPS", 12000))
 
 	t.Run("Plex stream-scoped decision and excludes reuse prepared payload immediately", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -807,7 +807,7 @@ func TestPreparedAutoReuseLatencyHarness(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		title := matrixTitle()
 		lead := withParsed(rel("lead-uhd", "The.Signal.1999.2160p.UHD.BluRay.x265-LEAD", 25000))
-		prep := withParsed(rel("dognzb-steps", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-DOGNZB", 12000))
+		prep := withParsed(rel("prepared-steps", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-STEPS", 12000))
 		ix := &preparedReuseIndexer{
 			releases: []core.Release{lead, prep},
 			byID: map[string]func(core.Release) ([]byte, error){

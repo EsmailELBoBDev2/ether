@@ -116,6 +116,11 @@ END $$;`
 	drop := func() error {
 		dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
+		release, err := acquireSchemaWork(dctx, schemaDrops)
+		if err != nil {
+			return err
+		}
+		defer release()
 		return adminExec(dctx, cfg, `SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
 	}
 	db := sql.OpenDB(newPGConnector(conf, drop))
@@ -124,11 +129,39 @@ END $$;`
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
 	db.SetConnMaxIdleTime(2 * time.Second)
-	if err := preparePostgres(ctx, db, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil); err != nil {
+	release, err := acquireSchemaWork(ctx, schemaMigrations)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	err = preparePostgres(ctx, db, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
+	release()
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+// A test schema holds about two thousand relations, indexes and types, and
+// DROP SCHEMA ... CASCADE locks all of them in one transaction. The server's
+// shared lock table (max_locks_per_transaction × max_connections, 6400 slots
+// by default) runs out when parallel tests drop and migrate schemas together:
+// "out of shared memory" (SQLSTATE 53200). Drops take about 0.1 s, so they
+// run one at a time; migrations hold far fewer locks and only lose parallelism
+// beyond four.
+var (
+	schemaDrops      = make(chan struct{}, 1)
+	schemaMigrations = make(chan struct{}, 4)
+)
+
+func acquireSchemaWork(ctx context.Context, slots chan struct{}) (func(), error) {
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func adminExec(ctx context.Context, cfg *pgx.ConnConfig, sql string) error {

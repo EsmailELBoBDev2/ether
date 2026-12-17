@@ -432,6 +432,8 @@ export interface RuleConditionMeta {
 export interface PosterBadgeSetMeta {
   /** Opt into poster ratings. Push a single value/scale label per title. */
   ratingMark?: string;
+  /** Optional static SVG, up to 8192 bytes. The rating mark is the text fallback. */
+  ratingIconSvg?: string;
   key: string;
   label: string;
   description?: string;

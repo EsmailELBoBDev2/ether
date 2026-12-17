@@ -11,15 +11,16 @@ func sparseNZBNumbered(i int) string {
 	return fmt.Sprintf(`<nzb><file subject="Movie.%d.2020.1080p.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">s%da@x</segment><segment bytes="500" number="90">s%db@x</segment></segments></file></nzb>`, i, i, i)
 }
 
-// Rejected payloads use at most a tenth of the vault cap. A server that
-// rejects far more than that keeps the newest payloads; older ones keep
-// their row and aliases as a tombstone, and stay invisible to Play.
+// Rejected payloads use at most a tenth of the vault cap, or a fixed
+// allowance without one. A server that rejects far more than that keeps the
+// newest payloads; older ones keep their row and aliases as a tombstone, and
+// stay invisible to Play.
 func TestRejectedPayloadsKeepTheirOwnCap(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		rejects int
 		fit     int  // rejected payloads that fit in a tenth of the cap
-		capped  bool // false: no vault cap, nothing bounded
+		capped  bool // false: no vault cap, the default allowance applies
 	}{
 		{"far more than the cap", 40, 3, true},
 		{"under the cap", 3, 5, true},
@@ -36,25 +37,29 @@ func TestRejectedPayloadsKeepTheirOwnCap(t *testing.T) {
 			var limit int64
 			for i := range keys {
 				keys[i], _ = putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: fmt.Sprint("r", i)}, NZB: []byte(sparseNZBNumbered(i))})
-				if i == 0 && tc.capped {
+				if i == 0 {
 					var one int64
 					if err := db.QueryRowContext(ctx, `SELECT len FROM vault_releases WHERE key=?`, keys[0]).Scan(&one); err != nil {
 						t.Fatal(err)
 					}
 					// Payloads differ by a few bytes: leave room for fit of them.
 					limit = one*int64(tc.fit) + one/2
-					lib.SetCapBytes(limit * rejectedCapShare)
+					if tc.capped {
+						lib.SetCapBytes(limit * rejectedCapShare)
+					} else {
+						setRejectedLimits(t, limit, rejectedRowLimit)
+					}
 				}
 				var kept int64
 				if err := db.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=?`, rejectedDead).Scan(&kept); err != nil {
 					t.Fatal(err)
 				}
-				if tc.capped && kept > limit {
+				if kept > limit {
 					t.Fatalf("after %d rejects: %d rejected bytes kept, limit %d", i+1, kept, limit)
 				}
 			}
 			evicted := 0
-			if tc.capped && tc.rejects > tc.fit {
+			if tc.rejects > tc.fit {
 				evicted = tc.rejects - tc.fit
 			}
 			for i, k := range keys {
@@ -107,14 +112,12 @@ func TestRejectedPayloadsKeepTheirOwnCap(t *testing.T) {
 	}
 }
 
-// Rejected records whose payload was dropped keep their rows only up to a
+// Rejected records keep their rows, with or without a payload, only up to a
 // count; past it the oldest go, rows and aliases.
 func TestRejectedTombstonesAreBounded(t *testing.T) {
 	ctx := t.Context()
 	lib, db := openRejectedTest(t)
-	saved := rejectedTombstoneLimit
-	rejectedTombstoneLimit = 5
-	t.Cleanup(func() { rejectedTombstoneLimit = saved })
+	setRejectedLimits(t, rejectedDefaultBytes, 5)
 	lib.SetCapBytes(rejectedCapShare * 700) // room for one rejected payload: each new one drops the one before
 	for i := range 20 {
 		_, _ = putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: fmt.Sprint("r", i)}, NZB: []byte(sparseNZBNumbered(i))})
@@ -122,12 +125,12 @@ func TestRejectedTombstonesAreBounded(t *testing.T) {
 		if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM vault_releases WHERE dead=?),(SELECT count(*) FROM vault_releases),(SELECT count(*) FROM vault_aliases)`, rejectedEvicted).Scan(&tombstones, &rows, &aliases); err != nil {
 			t.Fatal(err)
 		}
-		if want := min(i, 5); tombstones != want || rows != want+1 || aliases != rows {
+		if want := min(i, 4); tombstones != want || rows != want+1 || aliases != rows {
 			t.Fatalf("after %d rejects: %d tombstones, %d rows, %d aliases", i+1, tombstones, rows, aliases)
 		}
 	}
 	// The newest tombstones remain; the oldest are gone with their aliases.
-	for i, want := range map[int]OutcomeState{0: -1, 13: -1, 14: OutcomeRejectedEvicted, 18: OutcomeRejectedEvicted, 19: OutcomeRejected} {
+	for i, want := range map[int]OutcomeState{0: -1, 14: -1, 15: OutcomeRejectedEvicted, 18: OutcomeRejectedEvicted, 19: OutcomeRejected} {
 		o, found, err := lib.OutcomeByAlias(ctx, "ix", fmt.Sprint("r", i))
 		if err != nil || found != (want >= 0) || (found && o.State != want) {
 			t.Fatalf("r%d: %+v found=%v err=%v, want state %d", i, o, found, err, want)

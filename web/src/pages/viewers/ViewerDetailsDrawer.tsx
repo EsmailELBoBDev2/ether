@@ -43,7 +43,7 @@ export function ViewerDetailsDrawer({
 }: {
   id: number;
   name: string;
-  pinRequired: boolean;
+  pinRequired?: boolean;
   isOwner: boolean;
   photo?: string;
   rating: string;
@@ -91,7 +91,8 @@ export function ViewerDetailsDrawer({
   const savedRating = canonicalRating(rating);
   const ratingDraft = draft.rating ?? savedRating;
   const validPIN = !draft.pin || validProfilePIN(draft.pin);
-  const pinChanged = draft.pin === null ? pinRequired : Boolean(draft.pin);
+  const pinChanged =
+    pinRequired !== undefined && (draft.pin === null ? pinRequired : Boolean(draft.pin));
   const limitsChanged = isKid && Boolean(draft.policy || ratingDraft !== savedRating);
   const skinChanged = hasSkinSetting && skinDraft !== defaultVelaSkinId;
   const canSave = validPIN && (pinChanged || limitsChanged || skinChanged) && !saving;
@@ -301,15 +302,17 @@ export function ViewerDetailsDrawer({
               ) : null}
             </Field>
           )}
-          <ProfilePINFields
-            pin={draft.pin === undefined ? "" : draft.pin}
-            pinRequired={pinRequired}
-            disabled={saving}
-            onChange={(pin) => setDraft((d) => ({ ...d, pin }))}
-            onRemove={async () => {
-              if (await confirmPINRemoval()) setDraft((d) => ({ ...d, pin: null }));
-            }}
-          />
+          {pinRequired !== undefined && (
+            <ProfilePINFields
+              pin={draft.pin === undefined ? "" : draft.pin}
+              pinRequired={pinRequired}
+              disabled={saving}
+              onChange={(pin) => setDraft((d) => ({ ...d, pin }))}
+              onRemove={async () => {
+                if (await confirmPINRemoval()) setDraft((d) => ({ ...d, pin: null }));
+              }}
+            />
+          )}
         </form>
         <section className="space-y-3">
           <div className="flex flex-wrap items-baseline justify-between gap-2">

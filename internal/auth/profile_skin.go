@@ -34,9 +34,6 @@ func (s *Service) SetProfileDefaultVelaSkin(ctx context.Context, id int64, previ
 	if err != nil || n == 0 {
 		return false, err
 	}
-	if previous == skin {
-		return true, nil
-	}
 	s.gen.Add(1)
 	err = s.reload(ctx)
 	s.notify("")

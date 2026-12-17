@@ -73,15 +73,22 @@ type perfObserver struct {
 	// settleTrace is set only by the performance gate, under mu. A blocking
 	// hydration can retain request statistics after its handler stops waiting.
 	// Settle that work before freezing a tagged trace; production leaves nil.
-	settleTrace func(context.Context)
+	settleTrace  func(context.Context)
+	sweepSettle  func(context.Context) bool
+	sweepTrace   func(PerfTraceRecord)
+	sweepCollect bool
 	// asyncTrace is gate-only: settlement must not hold the HTTP response.
 	asyncTrace bool
 	pending    sync.WaitGroup
 }
 
-func newPerfObserver(log *slog.Logger) *perfObserver {
+func newPerfObserver(log *slog.Logger, fixturePath ...string) *perfObserver {
 	p := &perfObserver{log: log, lastWarn: make(map[string]time.Time), alloc: os.Getenv(PerfAllocEnv) == "1"}
-	if path := strings.TrimSpace(os.Getenv(PerfTraceEnv)); path != "" {
+	path := strings.TrimSpace(os.Getenv(PerfTraceEnv))
+	if len(fixturePath) > 0 && fixturePath[0] != "" {
+		path = fixturePath[0]
+	}
+	if path != "" {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			log.Warn("performance trace unavailable", "err", err)
@@ -119,7 +126,9 @@ type PerfTraceRecord struct {
 	Surface           string                   `json:"surface"`
 	Method            string                   `json:"method"`
 	Path              string                   `json:"path"`
+	Unsettled         bool                     `json:"unsettled,omitempty"`
 	Route             string                   `json:"route,omitempty"`
+	Registration      string                   `json:"registration,omitempty"`
 	RenditionID       string                   `json:"renditionId,omitempty"`
 	Status            int                      `json:"status"`
 	Reason            string                   `json:"reason,omitempty"`
@@ -181,8 +190,12 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		ctx, stats := store.WithQueryStats(spanCtx)
 		p.mu.Lock()
-		tracing := p.encoder != nil
+		fileTrace := p.encoder != nil
+		tracing := fileTrace
 		settleTrace := p.settleTrace
+		sweepSettle := p.sweepSettle
+		sweepCollect := p.sweepCollect
+		tracing = tracing || sweepCollect
 		asyncTrace := p.asyncTrace
 		p.mu.Unlock()
 		guard := perfDBGuardEnabled && clientDBGuardSurface(surface, r.URL.Path)
@@ -191,7 +204,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		if tag := r.Header.Get(PerfTagHeader); tag != "" {
 			ctx = context.WithValue(ctx, perfRequestTag{}, tag)
-			if tracing && settleTrace != nil {
+			if fileTrace && settleTrace != nil {
 				stats.TrackAllStatements()
 			}
 		}
@@ -224,7 +237,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		if tracing && p.alloc && r.Header.Get(PerfTagHeader) != "" {
 			runtime.ReadMemStats(&before)
 		}
-		deferred := tracing && settleTrace != nil && asyncTrace && r.Header.Get(PerfTagHeader) != ""
+		deferred := tracing && (settleTrace != nil || sweepCollect) && asyncTrace && r.Header.Get(PerfTagHeader) != ""
 		transferred := false
 		if deferred {
 			// Register before the handler can flush a complete response. The
@@ -271,6 +284,8 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		contentType := w.Header().Get("Content-Type")
 		finish := func() {
+			tag := r.Header.Get(PerfTagHeader)
+			unsettled := sweepSettle != nil && (strings.HasPrefix(tag, "sweep-cold|") || strings.HasPrefix(tag, "sweep-warm|")) && !sweepSettle(context.WithoutCancel(ctx))
 			if tracing && settleTrace != nil && r.Header.Get(PerfTagHeader) != "" {
 				settleTrace(context.WithoutCancel(ctx))
 			}
@@ -286,7 +301,12 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 				if _, pattern, ok := strings.Cut(details.Route, " "); ok {
 					path = pattern
 				}
+				registration := details.Registration
+				if surface == "mcp" && r.Pattern == "/ether/mcp" {
+					registration = "* " + r.Pattern
+				}
 				p.writeTrace(PerfTraceRecord{
+					Unsettled: unsettled, Registration: registration,
 					Route: details.Route, RenditionID: details.RenditionID,
 					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: status, Reason: reason, Phase: phase, Phases: phases, Bytes: recorder.BytesWritten(),
 					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Reads: stats.Reads(), WriteTransactions: stats.WriteTransactions(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
@@ -467,6 +487,9 @@ func (p *perfObserver) observeLineupBuild(ctx context.Context, build func(contex
 func (p *perfObserver) writeTrace(rec PerfTraceRecord) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.sweepTrace != nil && rec.Tag != "" {
+		p.sweepTrace(rec)
+	}
 	if p.encoder != nil {
 		_ = p.encoder.Encode(rec)
 	}

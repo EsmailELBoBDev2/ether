@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -42,13 +45,21 @@ func sweepMethod(step Step) string {
 	return step.Method
 }
 
+// SweepWorker owns an HTTP listener, a private database clone and its trace
+// collector. Routes within each worker are measured sequentially.
+type SweepWorker struct {
+	Port  int
+	Cold  func(reuseStatic bool) error
+	Trace func(string) TraceRecord
+}
+
 // SweepRoutes drives the registered routes. Scenarios supply request shapes,
 // sign-in and fixture discovery, while the inventory determines coverage.
-func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, cold func() error) (SweepResults, map[SweepKey]string, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
 		matching[surface] = slices.Clone(routes)
-		if surface != "console" && surface != "vela" {
+		if surface != "vela" {
 			continue
 		}
 		head := map[string]bool{}
@@ -70,18 +81,27 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 	for _, client := range clients {
 		s := r.session(owner, client)
 		if client.SignIn != nil {
-			r.do(ctx, "sweep-setup", client, s, *client.SignIn)
+			login := s
+			if client.Surface == "console" {
+				login = r.session(portal, client)
+			}
+			res := r.do(ctx, "sweep-setup", client, login, *client.SignIn)
+			if res.Err != "" || login.vars["token"] == "" {
+				return nil, fmt.Errorf("%s fixture sign-in failed (HTTP %d)", client.Surface, res.Status)
+			}
+			if client.Surface == "console" {
+				s.vars["token"] = login.vars["token"]
+			}
 		}
 		mount := client.SharedPrefix + client.Prefix
-		if client.Surface == "vela" {
-			client.Steps = append(client.Steps, Step{Path: "/playlists?limit=24",
-				Name: "sweep playlist fixture", Class: classBrowse, Discover: discoverMatrixVelaID("velaPlaylist")})
-		}
 		// Use existing fixture discovery, without executing mutation workflows.
 		for _, step := range client.Steps {
 			if step.Discover != nil && sweepMethod(step) == http.MethodGet && step.Stream == 0 {
 				r.do(ctx, "sweep-setup", client, s, step)
 			}
+		}
+		for _, step := range sweepFixtureSteps(client) {
+			r.do(ctx, "sweep-setup", client, s, step)
 		}
 		explicit := map[MatrixRouteKey]bool{}
 		for _, entry := range inventory[client.Surface] {
@@ -89,7 +109,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 		}
 		for _, entry := range inventory[client.Surface] {
 			methods := []string{entry.Method}
-			if entry.Method == "*" || (entry.Method == http.MethodGet && (client.Surface == "console" || client.Surface == "vela")) {
+			if entry.Method == "*" || (entry.Method == http.MethodGet && client.Surface == "vela") {
 				// ServeMux supplies implicit HEAD for a GET registration.
 				methods = []string{http.MethodGet, http.MethodHead}
 			}
@@ -109,14 +129,22 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 				if reason == "" {
 					reason = skips[MatrixRouteKey{client.Surface, "*", entry.Pattern}]
 				}
-				if reason == "" && entry.Method == "*" && method == http.MethodHead {
+				if reason == "" && method == http.MethodHead {
 					reason = skips[MatrixRouteKey{client.Surface, http.MethodGet, entry.Pattern}]
 				}
 				relative, mounted := strings.CutPrefix(entry.Pattern, mount)
 				if !mounted {
-					return nil, nil, fmt.Errorf("%s: registered outside client mount %q", entry.Pattern, mount)
+					return nil, fmt.Errorf("%s: registered outside client mount %q", entry.Pattern, mount)
 				}
 				step := r.sweepStep(client, s, key, relative)
+				if client.Surface == "console" {
+					switch {
+					case relative == "/me" || strings.HasPrefix(relative, "/me/"):
+						step.Headers = sweepPortalHeader
+					case relative == "/viewer-groups":
+						step.Headers = sweepOwnerHeader
+					}
+				}
 				requests = append(requests, sweepRequest{key, client, step, reason})
 			}
 		}
@@ -134,53 +162,105 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 		requests = append(requests, sweepRequest{MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, mcp, step, reason})
 	}
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
-		return cmp.Or(cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method))
+		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method))
 	})
-	results, tags := SweepResults{}, map[SweepKey]string{}
-	for _, request := range requests {
-		if err := ctx.Err(); err != nil {
-			return results, tags, err
-		}
-		key := SweepKey{request.key, "cold"}
-		if _, exists := results[key]; exists {
-			continue
-		}
-		_, missing, pathOK := expand(request.step.Path, r.session(owner, request.client).vars)
-		if request.skip == "" && pathOK {
-			if err := cold(); err != nil {
-				return results, tags, fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
-			}
-		}
-		for _, phase := range []string{"cold", "warm"} {
-			key := SweepKey{request.key, phase}
-			sample := SweepSample{Skip: request.skip, Shape: request.step.Name}
-			if request.skip == "" && !pathOK {
-				sample.Issue = "missing fixture parameter {" + missing + "}"
-			}
-			if request.skip == "" && pathOK {
-				step := request.step
-				step.Name = request.key.Method + " " + request.key.Pattern
-				r.do(ctx, "sweep-"+phase, request.client, r.session(owner, request.client), step)
-				res := r.results[len(r.results)-1]
-				tags[key], sample.Status = res.Tag, res.Status
-				if res.Skipped != "" {
-					sample.Issue = res.Skipped
-				} else if res.Err != "" {
-					// The outcome may contain arbitrary response data. Keep
-					// the shared report limited to status and error category.
-					sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
-				} else if key.Surface != "mcp" && res.Route != key.Method+" "+key.Pattern && res.Route != "* "+key.Pattern {
-					sample.Issue = "fixture path matched a different registration"
+	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool { return a.key == b.key })
+	workers, err := setup()
+	if err != nil {
+		return nil, err
+	}
+	if len(workers) == 0 {
+		return nil, errors.New("no route sweep workers available")
+	}
+	results := SweepResults{}
+	errs := make([]error, len(workers))
+	var mu sync.Mutex
+	var running sync.WaitGroup
+	for workerID, worker := range workers {
+		running.Go(func() {
+			for n := workerID; n < len(requests); n += len(workers) {
+				request := requests[n]
+				if err := ctx.Err(); err != nil {
+					errs[workerID] = err
+					return
+				}
+				prepared := r.session(owner, request.client)
+				s := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
+				queue := request.key.Surface == "plex" && request.key.Pattern == "/playQueues/{pq}"
+				row := request.key.Surface == "vela" && request.key.Pattern == "/vela/v0/rows/{id}"
+				_, missing, pathOK := expand(request.step.Path, s.vars)
+				if request.skip == "" && (pathOK || queue || row) {
+					if err := worker.Cold(staticSweepRank(request.key) == 0); err != nil {
+						errs[workerID] = fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
+						return
+					}
+					// These handles refer to memory that is lost on restart.
+					switch {
+					case queue:
+						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars), worker.Port)
+						worker.Trace(setupResult.Tag)
+					case row:
+						delete(s.vars, "velaHomeRow")
+						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}, worker.Port)
+						worker.Trace(setupResult.Tag)
+					}
+					_, missing, pathOK = expand(request.step.Path, s.vars)
+				}
+				predecessorUnsettled := false
+				for _, phase := range []string{"cold", "warm"} {
+					key := SweepKey{request.key, phase}
+					sample := SweepSample{Skip: request.skip, Shape: request.step.Name}
+					if request.skip == "" && !pathOK {
+						sample.Issue = "missing fixture parameter {" + missing + "}"
+					}
+					if predecessorUnsettled {
+						sample.Issue = "cold request did not settle"
+					} else if request.skip == "" && pathOK {
+						step := request.step
+						step.Name = request.key.Method + " " + request.key.Pattern
+						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
+						sample.Status = res.Status
+						record := worker.Trace(res.Tag)
+						if res.Skipped != "" {
+							sample.Issue = res.Skipped
+						} else if res.Err != "" && !sweepGuideRetry(key, res) {
+							// The outcome may contain arbitrary response data. Keep
+							// the shared report limited to status and error category.
+							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
+						}
+						switch {
+						case record.Unsettled:
+							predecessorUnsettled = true
+							sample.Issue = "background work did not settle"
+						case sample.Issue != "":
+						case record.Tag == "":
+							sample.Issue = "missing per-request database trace"
+						case record.Method != key.Method || record.Status != sample.Status:
+							sample.Issue = "trace method or status differs from the measured response"
+						case !sweepRegistrationMatches(key.MatrixRouteKey, record.Registration):
+							sample.Issue = "served by a different registration (" + record.Registration + ")"
+						}
+						if !record.Unsettled {
+							sample.Trace = record
+						}
+					}
+					mu.Lock()
+					results[key] = sample
+					progress(key, sample)
+					mu.Unlock()
 				}
 			}
-			results[key] = sample
-		}
+		})
 	}
-	return results, tags, ctx.Err()
+	running.Wait()
+	return results, errors.Join(errs...)
 }
 
 func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relative string) Step {
 	mount := client.SharedPrefix + client.Prefix
+	if path := sweepSpecialPath(key); path != "" {
+		return Step{Name: "sweep " + key.Pattern, Method: key.Method, Class: classStatic, Path: path}
+	}
 	// Prefer the real client's request when it can reach this registration.
 	// Its query, headers and body often carry the window or a second fixture ID.
 	for _, step := range client.Steps {
@@ -252,12 +332,36 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 			return vars["movieKey"]
 		case "section":
 			return vars["movieSection"]
+		case "pq":
+			return vars["playQueueID"]
+		case "guide":
+			return "matrix-sports"
+		case "category":
+			return "sports"
+		case "history":
+			return vars["sweepHistory"]
+		case "dvr":
+			return "1"
+		case "row":
+			return "live-for-you"
+
 		case "ttype":
 			return "video"
 		case "type":
 			return "movie"
 		}
 	case "jellyfin", "emby":
+		if name == "playlistId" {
+			return vars["matrixPlaylist"]
+		}
+		if name == "name" {
+			switch {
+			case strings.Contains(p, "genre"):
+				return "Drama"
+			case strings.Contains(p, "/studios/"):
+				return "Sweep%20Studio"
+			}
+		}
 		if name == "id" || name == "itemId" {
 			switch {
 			case strings.Contains(p, "/users/{id}"):
@@ -292,8 +396,32 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 		}
 	case "console":
 		switch {
+		case name == "key" && strings.Contains(p, "/pages/"):
+			return "home"
 		case name == "key":
 			return vars["consoleMovieKey"]
+		case name == "show":
+			return vars["consoleKey"]
+		case name == "user":
+			return vars["viewerId"]
+		case name == "id" && strings.Contains(p, "/collections/"):
+			return vars["sweepCollection"]
+		case name == "id" && (strings.Contains(p, "/stats/plays/") || strings.Contains(p, "/activity/plays/")):
+			return "route-sweep-play"
+		case name == "plugin":
+			return vars["consolePlugin"]
+		case name == "field" || name == "facet":
+			return "genre"
+		case name == "library":
+			return "1"
+		case name == "ref":
+			return vars["consoleItemRef"]
+		case name == "app" && strings.Contains(p, "/releases/"):
+			return "radarr"
+		case name == "surface" && strings.Contains(p, "/me/apps/"):
+			return "jellyfin"
+		case name == "id" && strings.Contains(p, "/setup/presets/"):
+			return "torrentio"
 		case name == "id" && strings.Contains(p, "/viewers/"):
 			return vars["viewerId"]
 		case name == "id" && strings.Contains(p, "/users/"):
@@ -378,26 +506,58 @@ func acceptSweepTool(body []byte) bool {
 	return ok == nil || *ok
 }
 
-func (results SweepResults) AttachTraces(tags map[SweepKey]string, traces map[string]TraceRecord) {
-	for key, tag := range tags {
-		sample := results[key]
-		var ok bool
-		sample.Trace, ok = traces[tag]
-		if sample.Issue == "" {
-			switch {
-			case !ok:
-				sample.Issue = "missing per-request database trace"
-			case sample.Trace.Method != key.Method || sample.Trace.Status != sample.Status:
-				sample.Issue = "trace method or status differs from the measured response"
-			}
-		}
-		results[key] = sample
+// Only these responses are independent of serving caches. Requests still get
+// their own request memo and a worker discards the clone after any write.
+func staticSweepRank(key MatrixRouteKey) int {
+	switch key.Pattern {
+	case "/identity", "/clients/profiles", "/clients/profiles/", "/updater/status",
+		"/jellyfin/System/Ping", "/emby/System/Ping":
+		return 0
+	default:
+		return 1
 	}
+}
+
+func sweepGuideRetry(key SweepKey, response Result) bool {
+	if key.Surface != "plex" || key.Phase != "cold" || response.Status != http.StatusServiceUnavailable || !response.retryAfter {
+		return false
+	}
+	switch key.Pattern {
+	case "/tv.plex.providers.epg.xmltv:1/categories/{category}/channels",
+		"/tv.plex.providers.epg.xmltv:1/watchnow/all",
+		"/tv.plex.providers.epg.xmltv:1/watchnow/tonight",
+		"/tv.plex.providers.epg.xmltv:1/watchnow/categories/{category}":
+		// The Plex contract asks clients to retry while its day index warms.
+		// Keep the work of that first attempt and require the warm reply to pass.
+		return true
+	}
+	return false
+}
+
+func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
+	method, pattern, ok := strings.Cut(registration, " ")
+	if !ok {
+		return false
+	}
+	switch key.Surface {
+	case "mcp":
+		return method == "*" && pattern == "/ether/mcp"
+	case "console":
+		pattern = "/ether" + pattern
+	case "jellyfin", "emby":
+		pattern = "/" + key.Surface + pattern
+	}
+	return pattern == key.Pattern && (method == key.Method || method == "*" ||
+		key.Method == http.MethodHead && method == http.MethodGet && (key.Surface == "console" || key.Surface == "vela"))
 }
 
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, then large-library DB time.
-func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
+// SweepAllowList lists route-specific exceptions by measurement. Coverage and
+// request failures are never waived by the allow-list.
+type SweepAllowList map[MatrixRouteKey]map[string]string
+
+func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...SweepAllowList) int {
 	keys := make(map[SweepKey]bool, len(small)+len(large))
 	for key := range small {
 		keys[key] = true
@@ -432,20 +592,29 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 		if l.Issue != "" {
 			issues = append(issues, "large: "+l.Issue)
 		}
+		var waived []string
+		violation := func(metric, issue string) {
+			for _, list := range exceptions {
+				if reason := list[key.MatrixRouteKey][metric]; reason != "" {
+					waived = append(waived, issue+" ("+reason+")")
+					return
+				}
+			}
+			issues = append(issues, issue)
+		}
 		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && max(writes(s), writes(l)) > 0 {
-			issues = append(issues, "write on read")
+			violation("write", "write on read")
 		}
-		if StatementsGrow(s.Trace.Reads, l.Trace.Reads) {
-			issues = append(issues, "read statements grow")
-		}
-		if StatementsGrow(s.Trace.Writes, l.Trace.Writes) || StatementsGrow(s.Trace.WriteTransactions, l.Trace.WriteTransactions) {
-			issues = append(issues, "writes grow")
-		}
-		// Returned rows reveal many catalogue walks that use just one SQL
-		// statement. Engine work hidden behind a LIMIT or aggregate still
-		// needs a query-plan check. DB time is reported for that triage.
-		if l.Trace.Rows > 2*s.Trace.Rows+200 {
-			issues = append(issues, "rows returned by SQL grow")
+		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
+			if l.Trace.Reads > s.Trace.Reads {
+				violation("reads", "read statements grow")
+			}
+			if l.Trace.Rows > s.Trace.Rows {
+				violation("rows", "rows returned by SQL grow")
+			}
+			if l.Trace.Writes > s.Trace.Writes || l.Trace.WriteTransactions > s.Trace.WriteTransactions {
+				violation("write-growth", "writes grow")
+			}
 		}
 		verdict := "ok"
 		if len(issues) > 0 {
@@ -453,6 +622,8 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 			failures++
 		} else if s.Skip != "" {
 			verdict = "skip: " + s.Skip
+		} else if len(waived) > 0 {
+			verdict = "allowed: " + strings.Join(waived, "; ")
 		}
 		rows = append(rows, row{key, s, l, verdict, len(issues) > 0})
 	}

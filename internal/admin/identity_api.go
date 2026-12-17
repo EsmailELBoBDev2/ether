@@ -579,15 +579,16 @@ func (h *Handler) ownerIdentityManagement(w http.ResponseWriter, r *http.Request
 		writeError(w, 400, "invalid", "invalid viewer")
 		return
 	}
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 	switch {
-	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/identities"):
+	case read && strings.HasSuffix(r.URL.Path, "/identities"):
 		items, e := h.deps.LocalIdentity.Links(r.Context(), id)
 		if e != nil {
 			writeError(w, 500, "unavailable", "unavailable")
 			return
 		}
 		writeJSON(w, 200, map[string]any{"identities": items})
-	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/devices"):
+	case read && strings.HasSuffix(r.URL.Path, "/devices"):
 		items, e := h.deps.IdentityGrants.List(r.Context(), id)
 		if e != nil {
 			writeError(w, 500, "unavailable", "unavailable")

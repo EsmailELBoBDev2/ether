@@ -35,6 +35,8 @@ var Budgets = map[string]Budget{
 
 // traceRecord mirrors app.PerfTraceRecord (one line of ETHER_PERF_TRACE).
 type TraceRecord struct {
+	Registration      string          `json:"registration,omitempty"`
+	Unsettled         bool            `json:"unsettled,omitempty"`
 	Work              string          `json:"work,omitempty"`
 	ParentTag         string          `json:"parentTag,omitempty"`
 	MaxRows           int64           `json:"maxRows,omitempty"`

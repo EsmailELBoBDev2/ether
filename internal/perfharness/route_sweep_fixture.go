@@ -1,0 +1,105 @@
+package perfharness
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+func sweepDiscoverString(variable, field string) func(map[string]string, []byte) {
+	return func(vars map[string]string, body []byte) {
+		var response map[string]json.RawMessage
+		var value string
+		if json.Unmarshal(body, &response) == nil && json.Unmarshal(response[field], &value) == nil && value != "" {
+			vars[variable] = value
+		}
+	}
+}
+
+func sweepFixtureSteps(client Client) []Step {
+	switch client.Surface {
+	case "console":
+		return []Step{
+			{Name: "sweep console movie", Method: http.MethodPost, Path: "/catalog/browse?type=movie&sort=title&limit=24", Discover: func(vars map[string]string, body []byte) {
+				values := map[string]string{}
+				discoverConsoleKey(values, body)
+				setOnce(vars, "consoleMovieKey", values["consoleKey"])
+			}},
+			{Name: "sweep console show", Method: http.MethodPost, Path: "/catalog/browse?type=show&sort=title&limit=24", Discover: discoverConsoleKey},
+			{Name: "sweep console libraries", Method: http.MethodPost, Path: "/libraries/list", Discover: discoverPluginLibrary},
+			{Name: "sweep console plugin item", Method: http.MethodPost, Path: "/libraries/{pluginLibrary}/items?limit=24", Discover: discoverMatrixConsoleItem},
+			{Name: "sweep collection creation", Method: http.MethodPost, Path: "/collections", Body: `{"name":"Sweep fixture collection","mediaType":"movie","sources":[{"kind":"titles","keys":["{consoleMovieKey}"]}],"sort":"source","refresh":"weekly","enabled":true,"browseInApps":true,"artwork":{"mode":"custom","url":"/p.jpg"}}`, Discover: discoverMatrixID("sweepCollection")},
+			{Name: "sweep owner session", Method: http.MethodPost, Path: "/auth/local", Body: `{"username":"{username}","password":"{password}"}`, Discover: sweepDiscoverString("sweepOwner", "token")},
+			{Name: "sweep owner contact", Method: http.MethodPut, Path: "/viewers/{viewerId}/contact-info", Body: `{"email":"owner@example.com"}`},
+			{Name: "sweep portal contact", Method: http.MethodPut, Path: "/me/contact-info", Body: `{"email":"viewer@example.com"}`, Headers: sweepPortalHeader},
+		}
+	case "jellyfin", "emby":
+		return []Step{
+			{Name: "sweep playlist creation", Method: http.MethodPost, Path: "/Playlists", Body: `{"Name":"Sweep fixture playlist","Ids":["{movieId}"]}`, Discover: discoverMatrixMBPlaylist},
+			{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate", Discover: sweepDiscoverString("sweepQuickSecret", "Secret")},
+		}
+	case "plex":
+		return []Step{
+			{Name: "sweep Plex history", Path: "/status/sessions/history/all?X-Plex-Container-Size=1", Discover: func(vars map[string]string, body []byte) {
+				var path string
+				if json.Unmarshal(plexMetadata0(body)["historyKey"], &path) == nil {
+					if id, ok := strings.CutPrefix(path, "/status/sessions/history/"); ok {
+						setOnce(vars, "sweepHistory", id)
+					}
+				}
+			}},
+		}
+	case "vela":
+		return []Step{
+			{Name: "sweep playlists", Path: "/playlists?limit=24", Discover: discoverMatrixVelaID("velaPlaylist")},
+		}
+	}
+	return nil
+}
+
+func sweepPortalHeader(h http.Header, vars map[string]string) {
+	h.Del("X-Ether-Admin-Token")
+	h.Set("Authorization", "Bearer "+vars["token"])
+}
+
+func sweepOwnerHeader(h http.Header, vars map[string]string) {
+	h.Del("X-Ether-Admin-Token")
+	h.Set("Authorization", "Bearer "+vars["sweepOwner"])
+}
+
+func sweepPlexQueue(vars map[string]string) Step {
+	return Step{Name: "sweep play queue", Method: http.MethodPost, Discover: func(values map[string]string, body []byte) {
+		delete(values, "playQueueID")
+		discoverPlayQueue(values, body)
+	}, Path: "/playQueues?type=video&uri=" + url.QueryEscape("/library/metadata/"+vars["movieKey"])}
+}
+
+func sweepSpecialPath(key MatrixRouteKey) string {
+	switch key.Pattern {
+	case "/:/progress":
+		return "/:/progress?key={movieKey}&identifier=com.plexapp.plugins.library&time=60000&state=paused"
+	case "/:/rate":
+		return "/:/rate?key={movieKey}&identifier=com.plexapp.plugins.library&rating=7"
+	case "/:/scrobble":
+		return "/:/scrobble?key={movieKey}&identifier=com.plexapp.plugins.library"
+	case "/:/unscrobble":
+		return "/:/unscrobble?key={movieKey}&identifier=com.plexapp.plugins.library"
+	case "/playQueues/{pq}":
+		return "/playQueues/{playQueueID}"
+	case "/ether/api/outbound/connection":
+		return "/outbound/connection?route=metadata&host=example.invalid"
+	case "/vela/v0/calendar":
+		return "/calendar?start=2026-11-28&end=2026-12-05&timezone=UTC"
+	case "/vela/v0/libraries/{id}/jump":
+		return "/libraries/{movieLibrary}/jump?sort=title&direction=asc"
+	case "/vela/v0/rows/{id}":
+		return "/rows/{velaHomeRow}?limit=24"
+	}
+	if key.Surface == "jellyfin" || key.Surface == "emby" {
+		if key.Pattern == "/"+key.Surface+"/QuickConnect/Connect" {
+			return "/QuickConnect/Connect?secret={sweepQuickSecret}"
+		}
+	}
+	return ""
+}

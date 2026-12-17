@@ -518,7 +518,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !known {
+	if !known || r.Method == http.MethodHead {
 		writeStateMutationOK(w)
 		return
 	}
@@ -564,6 +564,10 @@ func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) 
 	ctx = frontend.WithWatchOrigin(ctx, frontend.WatchOrigin{SuppressMetadataRefresh: true, Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID})
 	key, ok := s.mutationKey(w, r, false)
 	if !ok {
+		return
+	}
+	if r.Method == http.MethodHead {
+		writeStateMutationOK(w)
 		return
 	}
 	noExpandCtx := frontend.WithNoContainerExpand(ctx)
@@ -646,6 +650,10 @@ func (s *Server) handleRate(w http.ResponseWriter, r *http.Request) {
 	}
 	key, ok := s.mutationKey(w, r, true)
 	if !ok {
+		return
+	}
+	if r.Method == http.MethodHead {
+		writeStateMutationOK(w)
 		return
 	}
 	if rating > 0 {

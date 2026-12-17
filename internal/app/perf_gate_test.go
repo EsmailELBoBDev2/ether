@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -587,7 +589,7 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		// does, into a schema of its own, and analysed as daily maintenance
 		// leaves it.
 		copied := time.Now()
-		drop := perfGatePostgres(t, ctx, dir, name, pg)
+		drop := perfGatePostgres(t, ctx, dir, name, pg, sweep)
 		defer drop()
 		t.Logf("%s: copied into PostgreSQL in %s", name, time.Since(copied).Round(time.Millisecond))
 	}
@@ -608,11 +610,15 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			t.Fatal(err)
 		}
 	}
-	t.Setenv(PerfTraceEnv, trace)
+	if !sweep {
+		t.Setenv(PerfTraceEnv, trace)
+	}
 	var appLog bytes.Buffer
 	options := Options{DataDir: dir, CatalogNow: perfGateNow, fixtureNow: perfGateNow, Logger: slog.New(slog.NewTextHandler(&appLog, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	if sweep {
 		options.plextvHTTP = &http.Client{Transport: perfMatrixPlexTV{}}
+		options.fixturePerfTracePath = trace
+		options.fixtureDisablePluginScheduler = true
 	}
 	a, err := New(ctx, options)
 	if err != nil {
@@ -869,34 +875,61 @@ func runVelaBootstrapBurst(t *testing.T, a *App, viewer perfharness.Viewer) {
 // perfGatePostgres copies the generated library in dir into a new schema on
 // the PostgreSQL server at rawURL and points dir's settings at it, as `ether
 // cluster init` does. The returned function drops the schema.
-func perfGatePostgres(t *testing.T, ctx context.Context, dir, name, rawURL string) func() {
+func perfGatePostgres(t *testing.T, ctx context.Context, dir, name, rawURL string, dedicatedDB ...bool) func() {
 	t.Helper()
 	admin, err := sql.Open(store.PostgresDriverName, rawURL)
 	if err != nil {
 		t.Fatal(err)
 	}
+	name = regexp.MustCompile(`[^a-z0-9_]+`).ReplaceAllString(strings.ToLower(name), "_")
+	name = name[:min(len(name), 18)]
 	schema := fmt.Sprintf("ether_gate_%s_%d", name, time.Now().UnixNano())
-	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil {
+	u, err := url.Parse(rawURL)
+	if err != nil {
 		admin.Close()
 		t.Fatal(err)
 	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		t.Fatal(err)
+	var dropSQL string
+	if len(dedicatedDB) > 0 && dedicatedDB[0] {
+		if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+schema); err != nil {
+			admin.Close()
+			t.Fatal(err)
+		}
+		dropSQL = "DROP DATABASE IF EXISTS " + schema
+		u.Path, u.RawPath = "/"+schema, ""
+	} else {
+		if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+			admin.Close()
+			t.Fatal(err)
+		}
+		dropSQL = "DROP SCHEMA IF EXISTS " + schema + " CASCADE"
 	}
+	drop := func() {
+		defer admin.Close()
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(cleanup, dropSQL); err != nil {
+			t.Error(err)
+		}
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			drop()
+		}
+	}()
 	q := u.Query()
-	q.Set("search_path", schema)
+	if len(dedicatedDB) > 0 && dedicatedDB[0] {
+		q.Set("search_path", "public")
+	} else {
+		q.Set("search_path", schema)
+	}
 	u.RawQuery = q.Encode()
 	if err := clusterconfig.Init(ctx, clusterconfig.InitOptions{DataDir: dir, DatabaseURL: u.String()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.ExecContext(ctx, `SET search_path TO `+schema+`; ANALYZE`); err != nil {
-		t.Fatal(err)
-	}
-	return func() {
-		_, _ = admin.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
-		admin.Close()
-	}
+	ready = true
+	return drop
 }
 
 // moveFile renames src to dst, copying across filesystems (a temp dir on
@@ -926,14 +959,27 @@ func moveFile(src, dst string) error {
 
 // cloneFile copies src to dst, as an APFS clone where the system has one.
 func cloneFile(src, dst string) error {
-	if exec.Command("cp", "-c", src, dst).Run() == nil {
+	var cloneFlag string
+	switch runtime.GOOS {
+	case "darwin":
+		cloneFlag = "-c"
+	case "linux":
+		cloneFlag = "--reflink=always"
+	}
+	if cloneFlag != "" && exec.Command("cp", cloneFlag, src, dst).Run() == nil {
 		return nil
 	}
-	b, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, b, 0o600)
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	return errors.Join(copyErr, out.Close())
 }
 
 // ownerHomeRows counts the recommender's rows (beyond Continue Watching and

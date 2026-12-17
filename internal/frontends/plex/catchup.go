@@ -239,6 +239,10 @@ func (s *Server) catchUpScrobble(w http.ResponseWriter, r *http.Request, watched
 		writeHTTPError(w, http.StatusNotFound)
 		return true
 	}
+	if r.Method == http.MethodHead {
+		writeStateMutationOK(w)
+		return true
+	}
 	if err := watch.CatchUpSetWatched(r.Context(), pr.User, id, watched); err != nil {
 		s.writeErr(w, r, err)
 		return true

@@ -137,6 +137,15 @@ func logSlowTxBegin(ctx context.Context, d time.Duration) {
 	storeLog().DebugContext(ctx, "store: slow tx begin", "duration", d)
 }
 
+// CarryQueryStats attributes detached work to the initiating request without
+// inheriting the request's deadline or other request-local values.
+func CarryQueryStats(ctx, request context.Context) context.Context {
+	if rec := recorderFrom(request); rec != nil {
+		return context.WithValue(ctx, queryStatsKey{}, rec)
+	}
+	return ctx
+}
+
 // DetachQueryStats returns ctx without its QueryStats: work a request starts
 // but does not wait for (a refresh behind the read) is not the request's
 // work, and must not show as its statements, writes or lock waits.

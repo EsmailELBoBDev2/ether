@@ -1240,7 +1240,7 @@ func (i *instance) route(method, path string, h http.HandlerFunc) {
 	route := method + " " + pattern
 	i.mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
 		if details := perftrace.FromContext(r.Context()); details != nil {
-			details.Route = route
+			details.Route, details.Registration = route, route
 		}
 		h(w, r)
 	})

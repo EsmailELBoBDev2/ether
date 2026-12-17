@@ -8,10 +8,15 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,9 +24,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestRouteScalingSweep(t *testing.T) {
@@ -39,22 +46,56 @@ func TestRouteScalingSweep(t *testing.T) {
 	case mode == "quick" || testing.Short():
 		small, large = small.Divide(10), small
 	}
-	replay := func(name string, scale perfharness.Scale) perfharness.SweepResults {
+	var partial *os.File
+	path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT")
+	if path != "" {
+		var err error
+		partial, err = os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer partial.Close()
+		fmt.Fprintln(partial, "| Scale | Surface | Registration | Cache | Reads | Writes | Write transactions | SQL rows | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+	}
+	var reportMu sync.Mutex
+	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
 		var results perfharness.SweepResults
-		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, trace string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, trace)
+		progress := func(key perfharness.SweepKey, sample perfharness.SweepSample) {
+			if partial == nil {
+				return
+			}
+			reportMu.Lock()
+			defer reportMu.Unlock()
+			rec := sample.Trace
+			note := strings.ReplaceAll(strings.TrimSpace(sample.Issue+" "+sample.Skip), "|", "\\|")
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s %s | %s | %d | %d | %d | %d | %s | %d | %s |\n",
+				name, key.Surface, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"), key.Phase,
+				rec.Reads, rec.Writes, rec.WriteTransactions, rec.Rows, rec.DBTime, sample.Status, note); err != nil {
+				t.Error(err)
+			}
+		}
+		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, progress)
 		})
 		return results
 	}
-	// Scale viewers as well as titles, episodes and plugin items. Keep the
-	// owner and the restricted viewer in both fixtures and drive the same
-	// owner credential on both sides.
 	large.Viewers = 10 * small.Viewers
-	s, l := replay("small", small), replay("large", large)
+	var s, l perfharness.SweepResults
+	t.Run("scales", func(t *testing.T) {
+		t.Run("small", func(t *testing.T) {
+			t.Parallel()
+			s = replay(t, "small", small)
+		})
+		t.Run("large", func(t *testing.T) {
+			t.Parallel()
+			l = replay(t, "large", large)
+		})
+	})
 	var report bytes.Buffer
-	n := perfharness.CompareRouteSweep(&report, s, l)
+	n := perfharness.CompareRouteSweep(&report, s, l, routeSweepAllowList())
 	t.Log("\n" + report.String())
-	if path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT"); path != "" {
+	if path != "" {
 		if err := os.WriteFile(path, report.Bytes(), 0o644); err != nil {
 			t.Error(err)
 		}
@@ -65,6 +106,9 @@ func TestRouteScalingSweep(t *testing.T) {
 }
 
 func seedRouteSweep(ctx context.Context, db *sql.DB) error {
+	if err := seedPerfMatrixCatalogue(ctx, db, false, false); err != nil {
+		return err
+	}
 	if err := seedPerfMatrixPlaylistCoverage(ctx, db); err != nil {
 		return err
 	}
@@ -76,14 +120,26 @@ func seedRouteSweep(ctx context.Context, db *sql.DB) error {
 	if err := seedPerfMatrixLive(ctx, tx, perfGateNow()); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
+		SELECT key,'Sweep Studio' FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT 1`); err != nil {
+		return err
+	}
+	at := perfGateNow().Unix()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO stats_plays
+		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,watched_ms,bytes,completed)
+		SELECT 'route-sweep-play',u.id,t.key,u.username,t.title,'plex','Sweep fixture','direct',?,?,?,60000,1024,1
+		FROM auth_users u CROSS JOIN (SELECT key,title FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT 1) t
+		WHERE u.is_owner=1`, at-60, at, at); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, trace string) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
-	current := initial
-	var active atomic.Pointer[App]
-	active.Store(current)
+	if len(viewers) < 2 {
+		t.Fatal("route sweep requires an owner and a separate viewer")
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.Header.Get("X-Api-Key") == "route-sweep-arr" {
 			switch r.URL.Path {
@@ -98,30 +154,15 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 				return
 			}
 		}
-		active.Load().Handler().ServeHTTP(w, r)
+		initial.Handler().ServeHTTP(w, r)
 	}))
-	defer func() {
-		server.Close()
-		current.Close()
-	}()
-	start := func(a *App) {
-		a.catalog.FreezeCacheMinute()
-		a.frontends.start(ctx, server.Listener.Addr())
-		a.perf.mu.Lock()
-		a.perf.asyncTrace = true
-		a.perf.settleTrace = func(context.Context) {
-			if !a.quiesce(ctx, 10*time.Second) {
-				t.Error("route sweep: work did not settle before taking the trace")
-			}
-		}
-		a.perf.mu.Unlock()
-	}
-	start(current)
-	mcpArgs, err := seedRouteSweepMCP(ctx, current, viewers, server.URL)
+	defer server.Close()
+	initial.frontends.start(ctx, server.Listener.Addr())
+	mcpArgs, err := seedRouteSweepMCP(ctx, initial, viewers, server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := seedRouteSweepApp(ctx, current, viewers[0]); err != nil {
+	if err := seedRouteSweepApp(ctx, initial, viewers[0]); err != nil {
 		t.Fatal(err)
 	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
@@ -129,15 +170,14 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	defer runner.Close()
 	runner.SetRequestTime(perfGateNow())
 	runner.SetTimeout(8 * time.Second)
-	runner.SetBefore(func(_ context.Context, _, _, _ string) { current.perf.waitTraces() })
-	inventory := perfMatrixInventory(t, current, map[string]bool{
+	inventory := perfMatrixInventory(t, initial, map[string]bool{
 		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true,
-	}, nil)
-	if current.extendRT == nil || current.extendRT.tools == nil {
+	}, nil, true)
+	if initial.extendRT == nil || initial.extendRT.tools == nil {
 		t.Fatal("MCP tools are unavailable")
 	}
 	var readTools []perfharness.SweepTool
-	for _, tool := range current.extendRT.tools.Visible(ctx, tools.Principal{
+	for _, tool := range initial.extendRT.tools.Visible(ctx, tools.Principal{
 		ViewerID: viewers[0].ID, IsOwner: true, Surface: "mcp", Scopes: []string{"read"},
 	}) {
 		var schema map[string]any
@@ -149,35 +189,232 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	if len(readTools) == 0 {
 		t.Fatal("MCP read tool inventory is empty")
 	}
-	cold := func() error {
-		// Auth credentials and fixture IDs persist in the disposable DB.
-		// Recreate every serving cache before a route's first request, then
-		// repeat that same request against the same instance for warm work.
-		current.perf.waitTraces()
-		current.Close()
-		next, err := New(ctx, opts)
-		if err != nil {
-			return err
+	var closeWorkers []func()
+	defer func() {
+		for _, closeWorker := range closeWorkers {
+			closeWorker()
 		}
-		current = next
-		start(current)
-		active.Store(current)
-		return nil
+	}()
+	setup := func() ([]perfharness.SweepWorker, error) {
+		if !initial.quiesce(ctx, 15*time.Second) {
+			return nil, fmt.Errorf("fixture background work did not settle")
+		}
+		database := initial.cfg.Read().Database.URL
+		if os.Getenv(PerfGatePGEnv) == "" {
+			var busy, log, checkpointed int
+			if err := initial.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
+				return nil, err
+			}
+			if busy != 0 {
+				return nil, fmt.Errorf("fixture WAL checkpoint did not finish")
+			}
+		}
+		initial.Close()
+		makeClone, err := routeSweepSnapshot(t, ctx, opts.DataDir, database)
+		if err != nil {
+			return nil, err
+		}
+		workers := make([]perfharness.SweepWorker, 0, 2)
+		for n := range 2 {
+			workerDir := t.TempDir()
+			if err := copyRouteSweepFiles(opts.DataDir, workerDir); err != nil {
+				return nil, err
+			}
+			databaseURL, restore, err := makeClone(workerDir, n)
+			if err != nil {
+				return nil, err
+			}
+			workerOpts := opts
+			workerOpts.DataDir = workerDir
+			cfg, err := config.Open(workerDir)
+			if err != nil {
+				return nil, err
+			}
+			ports := freePorts(t, 3)
+			err = cfg.Update(func(c *config.Config) error {
+				c.Database.URL = databaseURL
+				c.FrontendPorts = map[string]int{"jellyfin": ports[0], "emby": ports[1], "silo": ports[2]}
+				return nil
+			})
+			cfg.Close()
+			if err != nil {
+				return nil, err
+			}
+			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore)
+			workers = append(workers, worker)
+			closeWorkers = append(closeWorkers, closeWorker)
+		}
+		return workers, nil
 	}
-	results, tags, err := runner.SweepRoutes(ctx, viewers[0], inventory, routeSweepSkips(), readTools, cold)
-	current.perf.waitTraces()
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, routeSweepSkips(), readTools, setup, progress)
 	if err != nil {
 		t.Error(err)
 	}
-	traces, _, err := perfharness.ReadTrace(trace)
-	if err != nil {
-		t.Error(err)
-	}
-	results.AttachTraces(tags, traces)
 	if len(results) == 0 {
 		t.Error("empty route scaling sweep")
 	}
 	return results
+}
+
+func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error) (perfharness.SweepWorker, func()) {
+	var active atomic.Pointer[App]
+	var current *App
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		active.Load().Handler().ServeHTTP(w, r)
+	}))
+	closeApp := func() {
+		if current != nil {
+			current.perf.waitTraces()
+			current.Close()
+			current = nil
+		}
+	}
+	recent := map[string]perfharness.TraceRecord{}
+	staticClean := false
+	return perfharness.SweepWorker{
+		Port: server.Listener.Addr().(*net.TCPAddr).Port,
+		Cold: func(reuseStatic bool) error {
+			if current != nil && staticClean && reuseStatic {
+				return nil
+			}
+			staticClean = reuseStatic
+			closeApp()
+			if err := restore(); err != nil {
+				return err
+			}
+			a, err := New(ctx, opts)
+			if err != nil {
+				return err
+			}
+			current = a
+			a.catalog.FreezeCacheMinute()
+			a.frontends.start(ctx, server.Listener.Addr())
+			a.perf.mu.Lock()
+			a.perf.asyncTrace = true
+			a.perf.sweepCollect = true
+			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(ctx, 3*time.Second) }
+			a.perf.sweepTrace = func(rec PerfTraceRecord) {
+				recent[rec.Tag] = perfharness.TraceRecord{
+					Registration: rec.Registration, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
+					Status: rec.Status, Reads: rec.Reads, Writes: rec.Writes,
+					WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
+				}
+			}
+			a.perf.mu.Unlock()
+			if !a.quiesce(ctx, 5*time.Second) {
+				return fmt.Errorf("cold fixture startup did not settle")
+			}
+			active.Store(a)
+			return nil
+		},
+		Trace: func(tag string) perfharness.TraceRecord {
+			current.perf.waitTraces()
+			rec := recent[tag]
+			staticClean = staticClean && rec.Tag != "" && !rec.Unsettled && rec.Status < 400 &&
+				rec.Reads == 0 && rec.Writes == 0 && rec.WriteTransactions == 0
+			clear(recent)
+			return rec
+		},
+	}, func() {
+		server.Close()
+		closeApp()
+	}
+}
+
+func copyRouteSweepFiles(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		switch {
+		case entry.IsDir():
+			return os.MkdirAll(target, 0o700)
+		case strings.HasPrefix(rel, "ether.db") || rel == "trace.jsonl":
+			return nil
+		case entry.Type() == fs.ModeSymlink:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		case entry.Type().IsRegular():
+			return cloneFile(path, target)
+		}
+		return nil
+	})
+}
+
+type routeSweepClone func(dir string, replica int) (databaseURL string, restore func() error, err error)
+
+func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string) (routeSweepClone, error) {
+	if os.Getenv(PerfGatePGEnv) == "" {
+		pristine := filepath.Join(t.TempDir(), "pristine.db")
+		if err := os.Rename(filepath.Join(dir, "ether.db"), pristine); err != nil {
+			return nil, err
+		}
+		return func(workerDir string, _ int) (string, func() error, error) {
+			live := filepath.Join(workerDir, "ether.db")
+			return "", func() error {
+				for _, path := range []string{live, live + "-wal", live + "-shm"} {
+					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+				}
+				return cloneFile(pristine, live)
+			}, nil
+		}, nil
+	}
+	u, err := url.Parse(database)
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimPrefix(u.Path, "/")
+	// Only clone the disposable database generated by perfGatePostgres.
+	if !strings.HasPrefix(name, "ether_gate_route_") || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" {
+		return nil, fmt.Errorf("unexpected sweep database name")
+	}
+	template := name + "_pristine"
+	admin, err := sql.Open(store.PostgresDriverName, os.Getenv(PerfGatePGEnv))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+template+" TEMPLATE "+name); err != nil {
+		admin.Close()
+		return nil, err
+	}
+	drop := func(ctx context.Context, database string) error {
+		_, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+database)
+		return err
+	}
+	cleanup := func(database string) {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := drop(cleanup, database); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() {
+		defer admin.Close()
+		cleanup(template)
+	})
+	return func(_ string, replica int) (string, func() error, error) {
+		clone := fmt.Sprintf("%s_w%d", name, replica)
+		cloneURL := *u
+		cloneURL.Path, cloneURL.RawPath = "/"+clone, ""
+		t.Cleanup(func() { cleanup(clone) })
+		return cloneURL.String(), func() error {
+			if err := drop(ctx, clone); err != nil {
+				return err
+			}
+			_, err := admin.ExecContext(ctx, "CREATE DATABASE "+clone+" TEMPLATE "+template)
+			return err
+		}, nil
+	}, nil
 }
 
 func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer, fixtureURL string) (map[string]json.RawMessage, error) {
@@ -315,6 +552,12 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer) e
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer); err != nil {
 		return err
 	}
+	if err := a.livetv.SaveOwnerGroups(ctx, []livetv.OwnerGroup{{
+		ID: "matrix-sports", Name: "Matrix sports",
+		Groups: []livetv.OwnerGroupSource{{SourceID: "matrix-guide", Name: "Sports"}},
+	}}); err != nil {
+		return err
+	}
 	return a.registrar.RefreshOwner(ctx)
 }
 
@@ -322,6 +565,7 @@ func routeSweepSkips() map[perfharness.MatrixRouteKey]string {
 	// Share the explicit inventory exemptions for provider dependencies,
 	// sessions and dispatcher mounts with the route matrix.
 	skips := matrixRouteExceptions()
+	addRouteSweepFixtureSkips(skips)
 	for _, entry := range []struct{ surface, path string }{
 		{"console", "/ether/api/stream"},
 		{"vela", "/vela/v0/events"},

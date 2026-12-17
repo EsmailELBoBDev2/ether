@@ -159,7 +159,8 @@ type Options struct {
 	// pin it so a minute snapshot cannot expire while a background browse runs.
 	CatalogNow func() time.Time
 	// fixtureNow supplies a shared clock to time-sensitive fixture services.
-	fixtureNow func() time.Time
+	fixtureNow           func() time.Time
+	fixturePerfTracePath string
 	// fixtureDisableAvailability lets catalog-only fixtures ignore provider availability from startup.
 	fixtureDisableAvailability bool
 	// fixtureDisablePluginScheduler keeps periodic plugin work out of response fixtures.
@@ -527,7 +528,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		}
 		a.closers = append(a.closers, a.instanceLock.Release)
 	}
-	a.perf = newPerfObserver(a.log.With("component", "perf"))
+	a.perf = newPerfObserver(a.log.With("component", "perf"), opts.fixturePerfTracePath)
 	a.closers = append(a.closers, a.perf.close)
 	started := false
 	defer func() {

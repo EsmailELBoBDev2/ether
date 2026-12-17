@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 type usenetRoutingKey struct{}
@@ -135,13 +136,17 @@ func (s *Service) fallbackHasPlayable(ctx context.Context, route *usenetRouting,
 	return slices.ContainsFunc(ranked, func(c candidate) bool {
 		switch c.rel.Protocol {
 		case core.ProtocolTorrent:
-			if c.rel.Private || core.PrivateHashSeen(c.rel.InfoHash) {
-				// A cache hint alone cannot establish readiness for a private hash.
-				rel := c.rel
-				rel.DebridCached = nil
-				return !s.recentlyUncachedTorrent(rel) && s.knownCached(rel)
+			if s.recentlyUncachedTorrent(c.rel) {
+				return false
 			}
-			return !s.recentlyUncachedTorrent(c.rel) && (c.verified || s.candidateKnownCached(c))
+			if c.rel.Private || core.PrivateHashSeen(c.rel.InfoHash) || releaseparse.TorrentNeedsFileCacheConfirmation(c.rel) {
+				// A hash-level cache hit can come from a hint or refer to a different file in a pack.
+				s.route.mu.Lock()
+				signals, ok := s.route.signals.(interface{ KnownCachedRelease(core.Release) bool })
+				s.route.mu.Unlock()
+				return ok && signals.KnownCachedRelease(c.rel)
+			}
+			return c.verified || s.candidateKnownCached(c)
 		case core.ProtocolHTTP:
 			return c.rel.StreamURL != "" && (!c.rel.OpensOnDemand() || s.lateSourceKnownCached(ctx, c.rel))
 		default:

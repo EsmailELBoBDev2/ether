@@ -14,7 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
-var webUHDCandidateTitle = regexp.MustCompile(`<Media [^>]* title="(2160p(?: · [^"]*)?)"`)
+var webUHDCandidateTitle = regexp.MustCompile(`<Media(?: [^>]*)? title="(2160p(?: · [^"]*)?)"`)
 
 func TestPlexWebAutoWithVideoEncodeDisabled(t *testing.T) {
 	for _, playable := range []bool{true, false} {

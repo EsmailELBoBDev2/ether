@@ -353,6 +353,7 @@ func TestRecheckSleepsHoldingNothing(t *testing.T) {
 	r := NewRechecker(run.lib, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
 	defer r.Close()
 	sleeping := make(chan string, 4)
+	woke := make(chan bool, 4)
 	r.wait = func(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, bool) {
 		st := run.db.Stats()
 		var advisory int
@@ -364,20 +365,21 @@ func TestRecheckSleepsHoldingNothing(t *testing.T) {
 			}
 		}
 		sleeping <- fmt.Sprintf("%d connections in use, %d advisory locks", st.InUse, advisory)
-		return sleepCtx(ctx, d, wake)
+		woken, alive := sleepCtx(ctx, d, wake)
+		woke <- woken
+		return woken, alive
 	}
 	run.locked = true
 	r.Kick()
 	got := <-sleeping
 	run.expect("while paused by a lockout", got, "0 connections in use, 0 advisory locks")
 	run.locked = false
-	start := time.Now()
 	r.Kick()
+	if !<-woke {
+		t.Fatal("the kick did not wake the five-minute wait")
+	}
 	got = <-sleeping
 	run.expect("after the check", got, "0 connections in use, 0 advisory locks")
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("the kick woke the five-minute wait after %v", d)
-	}
 	run.expect("checks", run.v.seen(), "a@x")
 }
 

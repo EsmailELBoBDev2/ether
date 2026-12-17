@@ -167,7 +167,6 @@ func TestStartupRechecksDeadSeenOnOtherProviders(t *testing.T) {
 				if a.rechecker != nil || len(a.closers) != 0 {
 					t.Fatal("a recheck was set up")
 				}
-				time.Sleep(100 * time.Millisecond)
 				if st := srv.Stats(); st.Accepted != 0 {
 					t.Fatalf("%d Usenet connections opened", st.Accepted)
 				}

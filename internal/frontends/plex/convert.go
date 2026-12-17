@@ -1087,6 +1087,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			req.PresentedAudioLanguages = language.ProbedAudioLanguages(info)
 		}
 		vctx := ctx
+		if pr != nil && pr.playIntentVersionKey == t.Key {
+			vctx = frontend.WithoutLocalResponse(vctx)
+		}
 		pin := s.playIDs.pinned(identityKey, ps != nil || s.trackRestarts.pending(identityKey, s.now()), s.now())
 		var versions []frontend.ReleaseVariant
 		var err error

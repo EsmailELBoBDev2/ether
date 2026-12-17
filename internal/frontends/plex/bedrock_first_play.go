@@ -143,6 +143,10 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 			autoProbe = func(c context.Context) error {
 				return prober.ProbePlayMetadata(frontend.WithQueuePlayProbe(c), pr.User, t.Key, caps)
 			}
+		case frontend.MetadataProber:
+			autoProbe = func(c context.Context) error {
+				return prober.ProbeMetadata(c, pr.User, t.Key, caps)
+			}
 		default:
 			return false
 		}

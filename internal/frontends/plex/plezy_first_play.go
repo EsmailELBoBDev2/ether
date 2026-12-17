@@ -215,8 +215,8 @@ func (s *Server) plezyFirstPlay(ctx, reqCtx context.Context, pr *Request, t *fro
 func (s *Server) runPlayIntentProbes(ctx context.Context, pr *Request, t *frontend.Title, autoProbe func(context.Context) error, versionWait, versionTail time.Duration) {
 	vhp, hasVersionProber := s.playback().(frontend.VersionHeaderProber)
 	if !hasVersionProber {
-		if autoProbe != nil {
-			_ = autoProbe(ctx)
+		if autoProbe == nil || autoProbe(ctx) == nil {
+			pr.playIntentVersionKey = t.Key
 		}
 		return
 	}
@@ -224,9 +224,10 @@ func (s *Server) runPlayIntentProbes(ctx context.Context, pr *Request, t *fronte
 	defer cancel()
 	user, caps := pr.User, s.clientCapsForKey(pr, t.Key)
 	if autoProbe == nil {
+		pr.playIntentVersionKey = t.Key
 		tailCtx, cancelTail := context.WithTimeout(versionCtx, versionTail)
 		defer cancelTail()
-		_ = vhp.ProbeVersionHeaders(frontend.WithLocalResponse(tailCtx), user, t.Key, caps)
+		_ = vhp.ProbeVersionHeaders(frontend.WithoutLocalResponse(tailCtx), user, t.Key, caps)
 		return
 	}
 	autoDone := make(chan struct{})
@@ -235,13 +236,15 @@ func (s *Server) runPlayIntentProbes(ctx context.Context, pr *Request, t *fronte
 		defer close(versionDone)
 		// Reuse the Auto search's published candidates while the selected
 		// file is being probed. The version prober only opens ready sources.
-		_ = vhp.ProbeVersionHeaders(frontend.WithVersionProbeSearchWait(versionCtx, autoDone), user, t.Key, caps)
+		searchCtx := frontend.WithVersionProbeSearchWait(frontend.WithoutLocalResponse(versionCtx), autoDone)
+		_ = vhp.ProbeVersionHeaders(searchCtx, user, t.Key, caps)
 	}()
 	err := autoProbe(ctx)
 	close(autoDone)
 	if err != nil || versionCtx.Err() != nil {
 		return
 	}
+	pr.playIntentVersionKey = t.Key
 	timer := time.NewTimer(versionTail)
 	defer timer.Stop()
 	select {

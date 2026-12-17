@@ -33,6 +33,12 @@ func (m *Manager) Handler() http.Handler {
 	mux.HandleFunc("GET /", m.handleList)
 	mux.HandleFunc("GET /catalogue", m.handleCatalogue)
 	mux.HandleFunc("POST /catalogue/refresh", m.handleCatalogue)
+	mux.HandleFunc("GET /catalogue/entries/{entry}", m.handleCatalogue)
+	mux.HandleFunc("GET /marketplaces", m.handleMarketplaceSettings)
+	mux.HandleFunc("POST /marketplaces", m.handleMarketplaceSettings)
+	mux.HandleFunc("DELETE /marketplaces/{marketplace}", m.handleMarketplaceSettings)
+	mux.HandleFunc("PUT /marketplaces/adult-content", m.handleMarketplaceSettings)
+
 	mux.HandleFunc("POST /install/preview", m.handlePreview)
 	mux.HandleFunc("POST /install", m.handleInstall)
 	mux.HandleFunc("GET /{id}", m.handleGet)
@@ -89,6 +95,19 @@ func (m *Manager) handleCatalogue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cat.ServeHTTP(w, r)
+}
+
+func (m *Manager) handleMarketplaceSettings(w http.ResponseWriter, r *http.Request) {
+	if !m.deps.OperatorPolicy.AdmitHTTP(w, operatorpolicy.Marketplace) {
+		return
+	}
+	if cat, ok := m.getCatalogue().(interface {
+		SettingsHTTP(http.ResponseWriter, *http.Request)
+	}); ok {
+		cat.SettingsHTTP(w, r)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 // Summary is one row of the installed list.
@@ -191,7 +210,11 @@ func (m *Manager) resolveIconURL(ctx context.Context, r Record) string {
 	if logo := strings.TrimSpace(r.Manifest.Logo); r.Manifest.Ether == nil && isHTTPURL(logo) {
 		return logo
 	}
-	if cat, ok := m.getCatalogue().(interface{ EntryIcon(string) string }); ok {
+	if cat, ok := m.getCatalogue().(interface{ EntryIconFor(Record) string }); ok {
+		if icon := strings.TrimSpace(cat.EntryIconFor(r)); isHTTPURL(icon) {
+			return icon
+		}
+	} else if cat, ok := m.getCatalogue().(interface{ EntryIcon(string) string }); ok {
 		if catIcon := strings.TrimSpace(cat.EntryIcon(r.ID)); isHTTPURL(catIcon) {
 			return catIcon
 		}
@@ -1074,10 +1097,19 @@ func (m *Manager) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 			m.fail(w, err)
 			return
 		}
-		if cat, ok := m.getCatalogue().(interface {
+		var refresh func(context.Context) (*time.Time, error)
+		switch cat := m.getCatalogue().(type) {
+		case interface {
+			RefreshPluginSource(context.Context, Record) (*time.Time, error)
+		}:
+			refresh = func(ctx context.Context) (*time.Time, error) { return cat.RefreshPluginSource(ctx, rec) }
+		case interface {
 			RefreshForUpdateCheck(context.Context) (*time.Time, error)
-		}); ok {
-			cachedCatalogueAt, err = cat.RefreshForUpdateCheck(ctx)
+		}:
+			refresh = cat.RefreshForUpdateCheck
+		}
+		if refresh != nil {
+			cachedCatalogueAt, err = refresh(ctx)
 			if err != nil {
 				m.log.Warn("plugin update check catalogue refresh failed", "err", err, "using_cache", cachedCatalogueAt != nil)
 				if cachedCatalogueAt == nil {

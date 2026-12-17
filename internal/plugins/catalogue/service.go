@@ -58,6 +58,7 @@ type Service struct {
 	now           func() time.Time
 
 	updateRefresh singleflight.Group
+	fetchRefresh  singleflight.Group
 	ingestMu      sync.Mutex
 	mu            sync.RWMutex
 	idx           Index
@@ -194,7 +195,7 @@ func (s *Service) RefreshForUpdateCheck(ctx context.Context) (*time.Time, error)
 		// A disconnected caller must not cancel the shared refresh.
 		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), updateCheckTimeout)
 		defer cancel()
-		_, err := s.refresh(refreshCtx, false)
+		_, err := s.refreshShared(refreshCtx, false)
 		return nil, err
 	})
 	waitCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
@@ -216,6 +217,22 @@ func (s *Service) RefreshForUpdateCheck(ctx context.Context) (*time.Time, error)
 		return nil, err
 	}
 	return &fetchedAt, err
+}
+
+func (s *Service) refreshShared(ctx context.Context, checkUpdates bool) (Index, error) {
+	result := s.fetchRefresh.DoChan("index", func() (any, error) {
+		return s.refresh(ctx, false)
+	})
+	select {
+	case <-ctx.Done():
+		return Index{}, ctx.Err()
+	case res := <-result:
+		idx := res.Val.(Index)
+		if res.Err == nil && checkUpdates {
+			s.reconcile(ctx, idx, true)
+		}
+		return idx, res.Err
+	}
 }
 
 func (s *Service) refresh(ctx context.Context, checkUpdates bool) (Index, error) {

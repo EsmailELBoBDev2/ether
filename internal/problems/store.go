@@ -122,6 +122,12 @@ UPDATE problem_counts SET
  open_count=(SELECT COUNT(*) FROM problems WHERE status='open'),
  resolved_count=(SELECT COUNT(*) FROM problems WHERE status<>'open') WHERE id=1;
 `)
+	store.Register("problems", 7, `
+CREATE INDEX problems_type_listing ON problems(status, type, last_seen, id);
+CREATE INDEX problems_severity_listing ON problems(status, severity, last_seen, id);
+CREATE INDEX problems_area_listing ON problems(status, `+areaExpression+`, last_seen, id);
+CREATE INDEX problems_resolved_area_listing ON problems(`+areaExpression+`, last_seen, id) WHERE status IN ('resolved','muted');
+`)
 }
 
 // ErrNotFound is returned for an unknown problem id.
@@ -187,6 +193,31 @@ func (s *Service) resolveLibrarySyncSubject(ctx context.Context, r *record) {
 		name = resolve(ctx, r.Subject.ID, r.Subject.Name)
 	}
 	r.Subject.Name = cmp.Or(name, "A library")
+}
+
+func (s *Service) resolveLibrarySyncSubjects(ctx context.Context, records []*record) {
+	resolve := s.opts.ResolveLibrarySyncNames
+	if resolve == nil {
+		for _, r := range records {
+			s.resolveLibrarySyncSubject(ctx, r)
+		}
+		return
+	}
+	var subjects []Subject
+	for _, r := range records {
+		if r.Type == TypeLibrarySync && r.Subject.Kind == "library" && strings.HasPrefix(strings.TrimSpace(r.Subject.Name), "$t:") {
+			subjects = append(subjects, r.Subject)
+		}
+	}
+	if len(subjects) == 0 {
+		return
+	}
+	names := resolve(ctx, subjects)
+	for _, r := range records {
+		if r.Type == TypeLibrarySync && r.Subject.Kind == "library" && strings.HasPrefix(strings.TrimSpace(r.Subject.Name), "$t:") {
+			r.Subject.Name = cmp.Or(names[r.Subject.ID][r.Subject.Name], "A library")
+		}
+	}
 }
 
 const recordColumns = `id,ref,came_back,type,subject_kind,subject_id,subject_name,severity,status,headline,occurrences,first_seen,last_seen,resolved_at,resolved_by,affected,facts,log_lines`
@@ -429,8 +460,8 @@ func (s *Service) related(ctx context.Context, id string) ([]Summary, error) {
 	if err := errors.Join(found.Close(), found.Err()); err != nil {
 		return nil, err
 	}
+	s.resolveLibrarySyncSubjects(ctx, records)
 	for _, r := range records {
-		s.resolveLibrarySyncSubject(ctx, r)
 		out = append(out, r.summary())
 	}
 	return out, nil
@@ -517,8 +548,8 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		if !ok || err != nil {
 			return page, errProblemCursor
 		}
-		where = append(where, "(last_seen<? OR (last_seen=? AND id<?))")
-		args = append(args, at, at, id)
+		where = append(where, "(last_seen,id)<(?,?)")
+		args = append(args, at, id)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE `+strings.Join(where, " AND ")+
 		` ORDER BY last_seen DESC, id DESC LIMIT ?`, append(args, limit+1)...)
@@ -542,8 +573,8 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
 		return page, err
 	}
+	s.resolveLibrarySyncSubjects(ctx, records)
 	for _, r := range records {
-		s.resolveLibrarySyncSubject(ctx, r)
 		page.Items = append(page.Items, r.summary())
 	}
 	page.Counts, err = s.counts(ctx)

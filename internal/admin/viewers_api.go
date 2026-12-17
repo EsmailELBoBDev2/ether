@@ -186,19 +186,7 @@ func (h *Handler) viewerByID(w http.ResponseWriter, r *http.Request) (*ViewerRec
 		writeError(w, http.StatusBadRequest, "bad_id", "viewer id must be a number")
 		return nil, false
 	}
-	users, err := h.storedViewers(r.Context())
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "users_failed", err.Error())
-		return nil, false
-	}
-	for i := range users {
-		if users[i].ID == id {
-			u := users[i]
-			return &u, true
-		}
-	}
-	writeError(w, http.StatusNotFound, "not_found", "no such viewer")
-	return nil, false
+	return h.recordByID(w, r, id)
 }
 
 func (h *Handler) handleViewers(w http.ResponseWriter, r *http.Request) {

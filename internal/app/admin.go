@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contactinfo"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -372,10 +373,11 @@ func (a *App) buildAdmin() http.Handler {
 			}
 			return a.resolver.ConsoleTraces(), nil
 		},
-		Users:           a.users,
-		ViewerDirectory: a.viewerDirectory,
-		Personalization: a.personalize,
-		Collections:     a.collections,
+		Users:            a.users,
+		ViewerDirectory:  a.viewerDirectory,
+		ViewerRecordByID: a.viewerRecordByID,
+		Personalization:  a.personalize,
+		Collections:      a.collections,
 		CollectionViewerCount: func(ctx context.Context, viewer *core.User, library core.LibraryID, sp core.CollectionSpec) (int, error) {
 			if a.frontends == nil || a.frontends.velaExperience == nil {
 				return 0, core.ErrNotAvailable
@@ -974,9 +976,22 @@ func (a *App) viewerDirectory(ctx context.Context) ([]admin.ViewerRecord, error)
 	}
 	out := make([]admin.ViewerRecord, 0, len(stored))
 	for _, u := range stored {
-		out = append(out, admin.ViewerRecord{User: u.User, Active: u.Active, Origin: u.Origin, Home: u.Home, OwnerEnabled: u.OwnerEnabled, PlexShared: u.PlexShared, HasPlex: u.HasPlex})
+		out = append(out, ownerViewerRecord(u))
 	}
 	return out, nil
+}
+
+func (a *App) viewerRecordByID(id int64) (admin.ViewerRecord, error) {
+	u, err := a.users.UserInfoByID(id)
+	if err != nil {
+		return admin.ViewerRecord{}, err
+	}
+	return ownerViewerRecord(u), nil
+}
+
+func ownerViewerRecord(u auth.UserInfo) admin.ViewerRecord {
+	return admin.ViewerRecord{User: u.User, Active: u.Active, Origin: u.Origin, Home: u.Home,
+		OwnerEnabled: u.OwnerEnabled, PlexShared: u.PlexShared, HasPlex: u.HasPlex}
 }
 
 // pluginTitleDetail resolves a plugin-library rating key for the console's

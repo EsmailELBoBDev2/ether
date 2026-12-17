@@ -2010,12 +2010,27 @@ func (s *Service) AllUsers(ctx context.Context) ([]UserInfo, error) {
 	defer s.mu.RUnlock()
 	out := make([]UserInfo, 0, len(s.users))
 	for _, r := range s.users {
-		out = append(out, UserInfo{User: r.effective(), Active: r.Active, Origin: r.Origin, Home: r.Home,
-			Restricted: r.Restricted, PlexSections: append([]int{}, r.PlexSections...), LastSeen: r.LastSeen,
-			OwnerEnabled: r.OwnerEnabled, PlexShared: r.PlexShared, HasPlex: r.HasPlex})
+		out = append(out, r.userInfo())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+// UserInfoByID returns one stored identity for owner administration.
+func (s *Service) UserInfoByID(id int64) (UserInfo, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r := s.users[id]
+	if r == nil {
+		return UserInfo{}, core.ErrNotFound
+	}
+	return r.userInfo(), nil
+}
+
+func (r *row) userInfo() UserInfo {
+	return UserInfo{User: r.effective(), Active: r.Active, Origin: r.Origin, Home: r.Home,
+		Restricted: r.Restricted, PlexSections: append([]int{}, r.PlexSections...), LastSeen: r.LastSeen,
+		OwnerEnabled: r.OwnerEnabled, PlexShared: r.PlexShared, HasPlex: r.HasPlex}
 }
 
 // User returns one user by local id (active or not).

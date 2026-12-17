@@ -719,14 +719,38 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	ctx = frontend.WithWatchOrigin(ctx, frontend.WatchOrigin{SuppressMetadataRefresh: true, Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID})
 	entries := s.sessionEntries(ctx)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].sessionKey < entries[j].sessionKey })
+	entries = slices.DeleteFunc(entries, func(e playEntry) bool {
+		return !e.playingSeen || (!pr.User.IsOwner && e.user.ID != pr.User.ID)
+	})
+
+	// Native titles have viewer-independent stored rows. Plugin and virtual
+	// items still resolve with the session's own viewer.
+	var keys []frontend.RatingKey
+	for _, e := range entries {
+		if e.key.Kind() != frontend.KindPlaylist && e.key.Kind() != frontend.KindSeason && !s.isExpKindKey(e.key) {
+			keys = append(keys, e.key)
+		}
+	}
+	var titles map[frontend.RatingKey]frontend.Title
+	if reader, ok := s.catalog().(frontend.CachedTitleBatchReader); ok && len(keys) > 0 {
+		titles, _ = reader.CachedGetMany(ctx, dedupeKeys(keys))
+	}
+	page := make([]frontend.Title, 0, len(titles))
+	for _, title := range titles {
+		page = append(page, title)
+	}
+	pageCtx := s.withCachedPlexMeta(ctx, page)
+	pageCtx = s.host.WithReleaseSummaryPage(pageCtx, page, s.now())
+	pageCtx = s.withOwnerArtworkPage(pageCtx, page)
+	if discovery := s.discovery(); discovery != nil && discovery.Ratings != nil {
+		pageCtx = discovery.Ratings.WithPage(pageCtx, page)
+	}
+	s.sectionsForTitles(pageCtx, page)
+	s.preloadUltraBlur(pageCtx, page)
+	render := renderOpts{media: true, session: true, localAdded: s.localAddedTimes(pageCtx, page)}
+	accountIDs := make(map[int64]int64)
 	mc := &model.MediaContainer{}
 	for _, e := range entries {
-		if !e.playingSeen {
-			continue
-		}
-		if !pr.User.IsOwner && e.user.ID != pr.User.ID {
-			continue
-		}
 		viewer := &Request{
 			User:     &e.user,
 			ClientID: e.client.ClientID,
@@ -744,6 +768,9 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			md = s.playlistMetadata(withRequest(ctx, viewer), pl, false)
+		} else if title, ok := titles[e.key]; ok && !spokenAudioClass(title.MediaClass) {
+			sessionTitle = &title
+			s.metadataInto(pageCtx, viewer, sessionTitle, render, &md)
 		} else {
 			t, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), viewer, e.key)
 			if err != nil || t == nil {
@@ -767,7 +794,15 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 		md.SessionKey = strconv.Itoa(e.sessionKey)
 		md.ViewOffset = ms(e.offset)
-		sessionUserID := s.plexAccountIDFor(ctx, &e.user)
+		sessionUserID := plexAccountID(e.user)
+		if e.user.Delegated {
+			if id, ok := accountIDs[e.user.ID]; ok {
+				sessionUserID = id
+			} else {
+				sessionUserID = s.plexAccountIDFor(ctx, &e.user)
+				accountIDs[e.user.ID] = sessionUserID
+			}
+		}
 		md.User = &model.SessionUser{ID: strconv.FormatInt(sessionUserID, 10), Thumb: s.accountAvatarURL(r, &e.user), Title: e.user.Title}
 		if md.User.Title == "" {
 			md.User.Title = e.user.Username

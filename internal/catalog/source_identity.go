@@ -440,37 +440,38 @@ func sourceAliasKey(ctx context.Context, db identityDB, key core.RatingKey) (cor
 
 // ResolveTitleAliases resolves a page of client-held keys without per-item reads.
 func (c *Catalog) ResolveTitleAliases(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.RatingKey, error) {
-	var allocated []any
+	var allocated []core.RatingKey
 	for _, key := range keys {
 		if key.Allocated() {
-			allocated = append(allocated, int64(key))
+			allocated = append(allocated, key)
 		}
 	}
+	if len(allocated) == 0 {
+		return nil, nil
+	}
+	member, args := c.keyMembership("old_key", false, allocated)
+	query := "SELECT old_key,canonical_key FROM catalog_identity_alias WHERE " + member
+	if len(allocated) > inlineKeyLimit && store.DialectOf(c.db) == store.Postgres {
+		query = "SELECT a.old_key,a.canonical_key FROM " + pgKeySource + `
+			CROSS JOIN LATERAL (SELECT old_key,canonical_key FROM catalog_identity_alias WHERE old_key=keys.key OFFSET 0) a`
+	}
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var redirects map[core.RatingKey]core.RatingKey
-	for batch := range store.Chunks(allocated, 400) {
-		rows, err := c.db.QueryContext(ctx, `SELECT old_key,canonical_key FROM catalog_identity_alias
-			WHERE old_key IN (`+placeholders(len(batch))+`)`, batch...)
-		if err != nil {
+	for rows.Next() {
+		var old, canonical core.RatingKey
+		if err := rows.Scan(&old, &canonical); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var old, canonical core.RatingKey
-			if err := rows.Scan(&old, &canonical); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if redirects == nil {
-				redirects = make(map[core.RatingKey]core.RatingKey)
-			}
-			redirects[old] = canonical
+		if redirects == nil {
+			redirects = make(map[core.RatingKey]core.RatingKey)
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
+		redirects[old] = canonical
 	}
-	return redirects, nil
+	return redirects, rows.Err()
 }
 
 // PreviousTitleKeys returns the published keys replaced by a canonical title.

@@ -650,6 +650,12 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 	// batch of rows.
 	ctx = s.withSeriesRows(ctx, pr.User, page)
 	ctx = s.withCachedPlexMeta(ctx, page)
+	ctx = s.host.WithReleaseSummaryPage(ctx, page, s.now())
+	ctx = s.withHubVersionPage(ctx, pr, page)
+	ctx = s.withOwnerArtworkPage(ctx, page)
+	s.sectionsForTitles(ctx, page)
+	s.preloadUltraBlur(ctx, page)
+	ctx = s.preloadPageStreams(ctx, pr, page, renderOpts{media: true})
 	var slotPage *slotMediaPage
 	if len(page) > 1 {
 		slotPage = &slotMediaPage{}

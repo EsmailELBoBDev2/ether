@@ -2354,9 +2354,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	if !batched && reqmemo.PageSnapshot(ctx) {
 		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, ts)
 	}
-	if !batched && !o.detail && shelfContainsAll(ctx, ts) {
-		// Generation URLs reach the shared renderer directly after slicing
-		// their membership, without going through paintHubPages.
+	if !batched {
+		// The admitted page supplies release evidence and source exceptions
+		// for all rows, including section and search results.
 		ctx = s.host.WithReleaseSummaryPage(ctx, ts, s.now())
 		if o.media {
 			ctx = s.withHubVersionPage(ctx, pr, ts)

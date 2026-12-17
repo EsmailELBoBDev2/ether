@@ -526,7 +526,10 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 			}
 		}
 	}
-	if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok && len(preload) > 1 {
+	var stored map[frontend.RatingKey]frontend.Title
+	if reader, ok := s.catalog().(frontend.CachedTitleBatchReader); ok && len(preload) > 1 {
+		stored, _ = reader.CachedGetMany(ctx, preload)
+	} else if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok && len(preload) > 1 {
 		pre.PreloadStored(ctx, preload)
 	}
 
@@ -589,7 +592,15 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 			ensureContainer("", true)
 			slots = append(slots, batchSlot{md: emd})
 		default:
-			t, err := s.metadataTitle(ctx, pr, k)
+			var t *frontend.Title
+			var err error
+			if title, ok := shelfMember(ctx, k); ok {
+				t = &title
+			} else if title, ok := stored[k]; ok && k.Kind() != frontend.KindSeason {
+				t = &title
+			} else {
+				t, err = s.metadataTitle(ctx, pr, k)
+			}
 			if ctx.Err() != nil {
 				return nil, false
 			}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -1830,6 +1831,10 @@ func (s *Server) scopedCollectionCounts(ctx context.Context, u *frontend.User, c
 }
 
 func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.Context) model.Metadata {
+	return s.collectionMetadataInSection(c, nil, contexts...)
+}
+
+func (s *Server) collectionMetadataInSection(c *frontend.Collection, section *Section, contexts ...context.Context) model.Metadata {
 	rk := c.Key.String()
 	m := model.Metadata{
 		RatingKey: rk,
@@ -1870,10 +1875,16 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 	if len(contexts) > 0 {
 		ctx = contexts[0]
 	}
-	sec, ok := s.collectionSectionFor(ctx, c)
+	var sec Section
+	var ok bool
+	if section != nil {
+		sec, ok = *section, true
+	} else {
+		sec, ok = s.collectionSectionFor(ctx, c)
+	}
 	if ok {
 		m.LibrarySectionID = sec.ID
-		m.LibrarySectionKey = "/library/sections/" + strconv.Itoa(sec.ID)
+		m.LibrarySectionKey = "/library/sections/" + sec.IDString()
 		m.LibrarySectionTitle = sec.Title
 	}
 	if c.Key.IsHomeNetwork() && !c.GeneratedPoster && c.PosterPath == "" {
@@ -1939,12 +1950,7 @@ func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection, s
 	}
 	out := make([]model.Metadata, 0, len(cs))
 	for i := range cs {
-		m := s.collectionMetadata(&cs[i])
-		if sec != nil {
-			m.LibrarySectionID = sec.ID
-			m.LibrarySectionTitle = sec.Title
-			m.LibrarySectionKey = "/library/sections/" + sec.IDString()
-		}
+		m := s.collectionMetadataInSection(&cs[i], sec)
 		if state != nil {
 			st := state[cs[i].Key]
 			m.UserRating = st.UserRating
@@ -1959,7 +1965,7 @@ func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection, s
 }
 
 func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
-	ctx := r.Context()
+	ctx := core.WithPublishedCollectionReads(s.exp().NoProviderWait(r.Context()))
 	pr := FromContext(ctx)
 	mc := s.sectionContainer(sec)
 	_, mc.Title2 = sectionTypeTitle(sec)
@@ -2172,7 +2178,8 @@ func (s *Server) handleCollectionItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k frontend.RatingKey) {
-	ctx := r.Context()
+	ctx := core.WithPublishedCollectionReads(s.exp().NoProviderWait(r.Context()))
+	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	if raw := r.URL.Query().Get("sort"); strings.TrimSpace(raw) != "" {
 		if reader, ok := s.exp().(frontend.SortedCollectionReader); ok {

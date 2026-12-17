@@ -94,6 +94,18 @@ func RequestedCollectionListOptions(ctx context.Context) CollectionListOptions {
 	return options
 }
 
+// WithPublishedCollectionReads keeps a collection request on saved membership.
+func WithPublishedCollectionReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publishedCollectionReadsKey{}, true)
+}
+
+type publishedCollectionReadsKey struct{}
+
+func PublishedCollectionReads(ctx context.Context) bool {
+	published, _ := ctx.Value(publishedCollectionReadsKey{}).(bool)
+	return published
+}
+
 type collectionOrderKey struct{}
 
 func WithCollectionOrder(ctx context.Context, order CollectionOrderRequest) context.Context {

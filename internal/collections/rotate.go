@@ -71,7 +71,7 @@ func periodIndex(every string, now time.Time) int64 {
 
 // Run refreshes scheduled collections until ctx ends: anything never built
 // or edited since its last build right away, then hourly/daily/weekly per
-// spec. Live collections are evaluated on request instead.
+// spec. Live collections are refreshed at their membership cache interval.
 func (s *Service) Run(ctx context.Context) {
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
@@ -244,7 +244,7 @@ func (s *Service) due(row *specRow) bool {
 	interval := refreshInterval(row.spec.Refresh)
 	minimum := s.minimumSourceRefresh(row.spec)
 	if row.spec.Refresh == RefreshLive && minimum == 0 {
-		return false
+		interval = s.liveTTL
 	}
 	if minimum > interval {
 		interval = minimum

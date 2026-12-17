@@ -405,12 +405,17 @@ func pruneFetches(ctx context.Context, db *sql.DB, now time.Time) (int64, error)
 	if err != nil {
 		return n, err
 	}
-	var oldest int64
-	err = db.QueryRowContext(ctx, `SELECT COALESCE((SELECT fetched_at FROM newznab_fetches ORDER BY fetched_at DESC, id DESC LIMIT 1 OFFSET ?),-1)`, fetchRetainedRows).Scan(&oldest)
-	if err != nil || oldest < 0 {
+	// The newest row past the cap, by (time, id): it and everything older go.
+	var at int64
+	var id string
+	err = db.QueryRowContext(ctx, `SELECT fetched_at,id FROM newznab_fetches ORDER BY fetched_at DESC, id DESC LIMIT 1 OFFSET ?`, fetchRetainedRows).Scan(&at, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, nil
+	}
+	if err != nil {
 		return n, err
 	}
 	more, err := store.PruneBatched(ctx, db, `DELETE FROM newznab_fetches WHERE id IN
-		(SELECT id FROM newznab_fetches WHERE fetched_at<=? ORDER BY fetched_at LIMIT ?)`, oldest)
+		(SELECT id FROM newznab_fetches WHERE fetched_at<? OR (fetched_at=? AND id<=?) ORDER BY fetched_at,id LIMIT ?)`, at, at, id)
 	return n + more, err
 }

@@ -394,3 +394,60 @@ func TestRecordedReleaseIDHashesForeignIDs(t *testing.T) {
 		}
 	}
 }
+
+func insertFetchRows(t *testing.T, db *sql.DB, at ...time.Time) {
+	t.Helper()
+	for i, ts := range at {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO newznab_fetches(id,fetched_at,duration_ms,indexer_id,release_id,link_alias,name,size,title_key,show_key,purpose,requests,outcome,status,vault_key)
+			VALUES(?,?,0,'ix','r','','n',0,0,0,'p',1,'downloaded',0,'')`, fmt.Sprintf("id%02d", i), ts.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func fetchIDs(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	page, err := (&Manager{db: db}).Fetches(t.Context(), FetchQuery{Limit: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, f := range page.Fetches {
+		ids = append(ids, f.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// Pruning by age and by count are separate rules; the count keeps exactly
+// the newest rows even when many share one millisecond.
+func TestFetchRecordPruneRules(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	old, young := now.Add(-fetchRetention-time.Hour), now.Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		at     []time.Time
+		limit  int
+		pruned int64
+		left   string
+	}{
+		{"age only", []time.Time{old, old, young, young}, 100, 2, "id03,id02"},
+		{"count only, one millisecond", []time.Time{young, young, young, young, young, young}, 3, 3, "id05,id04,id03"},
+		{"count only, spread", []time.Time{young.Add(-3 * time.Minute), young.Add(-2 * time.Minute), young.Add(-time.Minute), young}, 2, 2, "id03,id02"},
+		{"both", []time.Time{old, young, young, young}, 2, 2, "id03,id02"},
+		{"under both", []time.Time{young, young}, 5, 0, "id01,id00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			insertFetchRows(t, db, tc.at...)
+			saved := fetchRetainedRows
+			fetchRetainedRows = tc.limit
+			t.Cleanup(func() { fetchRetainedRows = saved })
+			if n, err := pruneFetches(t.Context(), db, now); err != nil || n != tc.pruned {
+				t.Fatalf("pruned %d, %v; want %d", n, err, tc.pruned)
+			}
+			if got := fetchIDs(t, db); got != tc.left {
+				t.Fatalf("left %s, want %s", got, tc.left)
+			}
+		})
+	}
+}

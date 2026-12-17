@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1170,6 +1171,24 @@ func (s *Service) renewViewerLeaseLocked(ss *session) {
 	}
 }
 
+func (s *Service) renewManifestLease(r *http.Request, ss *session) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if r.Method != http.MethodHead && r.Context().Err() == nil {
+		s.renewViewerLeaseLocked(ss)
+	}
+}
+
+// writeManifest writes the already-rendered successful response to the
+// original writer and renews the lease after its full body is accepted.
+func (s *Service) writeManifest(w http.ResponseWriter, r *http.Request, ss *session, body string) {
+	if r.Method != http.MethodHead {
+		if n, err := io.WriteString(w, body); err == nil && n == len(body) && n > 0 {
+			s.renewManifestLease(r, ss)
+		}
+	}
+}
+
 func (s *Service) Session(ctx context.Context, id string, u *core.User) (SessionInfo, error) {
 	ss, err := s.getSession(ctx, id, u)
 	if err != nil {
@@ -1360,7 +1379,11 @@ func (s *Service) ServePlaylist(w http.ResponseWriter, r *http.Request, id strin
 	archive := ss.catchUp
 	ss.mu.Unlock()
 	if archive != nil {
-		s.serveCatchUp(w, r, ss, archive, nil)
+		observed := &manifestDelivery{ResponseWriter: w}
+		s.serveCatchUp(observed, r, ss, archive, nil)
+		if observed.delivered() {
+			s.renewManifestLease(r, ss)
+		}
 		return
 	}
 	if shared {
@@ -1630,7 +1653,11 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 		return
 	}
 	prefix := "/livetv/sessions/" + ss.info.ID + "/0/"
-	if serveLiveCaptionMaster(w, r, ss, lease.tl, prefix) {
+	master := &manifestDelivery{ResponseWriter: w}
+	if serveLiveCaptionMaster(master, r, ss, lease.tl, prefix) {
+		if master.delivered() {
+			s.renewManifestLease(r, ss)
+		}
 		return
 	}
 	body, window := lease.tl.renderSnapshot(func(seq int64, ext string) string {
@@ -1644,7 +1671,9 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodHead {
-		w.Write(body)
+		if n, err := w.Write(body); err == nil && n == len(body) && n > 0 {
+			s.renewManifestLease(r, ss)
+		}
 	}
 }
 

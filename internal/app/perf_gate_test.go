@@ -135,8 +135,8 @@ func hasNewPerfFailure(failures []gateFailure, debt map[string]bool) bool {
 	return false
 }
 
-// repeatedPerfFailures keeps the first run's failures whose row also failed
-// the re-measurement.
+// repeatedPerfFailures allows a rerun for the existing noisy measurements.
+// Cold Home requires a complete, zero-write measured response on each scale.
 func repeatedPerfFailures(first, rerun []gateFailure) []gateFailure {
 	again := map[string]bool{}
 	for _, f := range rerun {
@@ -144,7 +144,7 @@ func repeatedPerfFailures(first, rerun []gateFailure) []gateFailure {
 	}
 	var kept []gateFailure
 	for _, f := range first {
-		if again[f.key] {
+		if f.strict || again[f.key] {
 			kept = append(kept, f)
 		}
 	}
@@ -270,7 +270,10 @@ func readPerfDebt() (map[string]bool, error) {
 	return out, nil
 }
 
-type gateFailure struct{ key, why string }
+type gateFailure struct {
+	key, why string
+	strict   bool
+}
 
 // Gate thresholds between scales 10× apart. Each allows for noise and for
 // logarithmic growth, never for linear growth.
@@ -300,6 +303,9 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 	for _, l := range large {
 		s := bySmall[l.Client+" "+l.Step]
 		if s == nil || l.Class == "playback" {
+			if l.ColdHome {
+				failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: "missing small-catalogue Home sample", strict: true})
+			}
 			continue
 		}
 		verdict := "ok"
@@ -408,7 +414,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		}
 		if len(why) > 0 {
 			verdict = "FAIL: " + strings.Join(why, "; ")
-			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; ")})
+			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; "), strict: l.ColdHome})
 			for _, scale := range []struct {
 				name    string
 				samples []perfharness.StatementSample

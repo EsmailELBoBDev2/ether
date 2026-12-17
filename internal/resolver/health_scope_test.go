@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -74,11 +76,23 @@ type scopeRun struct {
 	scope  string
 	locked bool
 	key    vault.Key
+	ix     *countingIndexer
+}
+
+// countingIndexer counts NZB downloads.
+type countingIndexer struct {
+	fakeIndexer
+	fetches atomic.Int64
+}
+
+func (c *countingIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	c.fetches.Add(1)
+	return c.fakeIndexer.FetchNZB(ctx, r)
 }
 
 func newScopeRun(t *testing.T, path string) *scopeRun {
 	t.Helper()
-	run := &scopeRun{t: t, v: &scopeVerifier{}, scope: "S1"}
+	run := &scopeRun{t: t, v: &scopeVerifier{}, scope: "S1", ix: &countingIndexer{}}
 	run.db = store.OpenTest(t)
 	if (path == "pg") != (store.DialectOf(run.db) == store.Postgres) {
 		t.Skip("database not configured for this path")
@@ -93,8 +107,20 @@ func newScopeRun(t *testing.T, path string) *scopeRun {
 	}
 	run.lib = lib
 	lib.(vault.HealthScope).SetProviderScope(run.scope)
-	run.s = New(&fakeIndexer{}, run.v, nil, testCfg(), Options{Vault: lib, Verifier: run.v,
-		ProviderScope: func() (string, bool) { return run.scope, run.locked }})
+	run.s = New(run.ix, run.v, nil, testCfg(), Options{Vault: lib, Verifier: run.v,
+		ProviderScope: func() (string, bool) { return run.scope, run.locked },
+		// The vault's answer for the indexer release: its stored record when
+		// a check proved that record dead on the current providers.
+		DeadHereKey: func(ctx context.Context, r core.Release) (vault.Key, error) {
+			if r.IndexerID != "idx1" {
+				return "", nil
+			}
+			k, found, err := lib.(vault.AliasOutcomes).ByAliases(ctx, []vault.Alias{{Indexer: "idx1", ID: r.ID}})
+			if err != nil || !found || k.State != vault.OutcomeLive || !k.DeadHere {
+				return "", err
+			}
+			return k.Key, nil
+		}})
 	t.Cleanup(func() { _ = run.s.Close() })
 	run.key, err = lib.Put(t.Context(), vault.PutRequest{NZB: []byte(scopedNZB), Release: core.Release{IndexerID: "idx1", ID: "idx1-rel", Name: "Movie.2020.1080p.WEB-DL"}})
 	if err != nil {
@@ -219,7 +245,7 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 				t.Fatalf("a check of a missing record: %v", err)
 			}
 		})
-		t.Run(path+"/missing article mid-play, same providers: a put keeps it, a healthy read clears it", func(t *testing.T) {
+		t.Run(path+"/missing article mid-play, same providers: a put and late playback writes keep it, a healthy read clears it", func(t *testing.T) {
 			run := newScopeRun(t, path)
 			if err := vault.MarkPlaybackMissing(t.Context(), run.lib, run.key, run.scope, run.locked); err != nil {
 				t.Fatal(err)
@@ -232,7 +258,11 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			if err := run.lib.MarkHealth(t.Context(), run.key, vault.HealthOK); err != nil {
 				t.Fatal(err)
 			}
-			run.expect("after a healthy live read", run.state(run.key), okNow) // as before
+			run.expect("after a late playback write", run.state(run.key), deadOn("p:S1"))
+			if err := vault.MarkHealthyRead(t.Context(), run.lib, run.key); err != nil {
+				t.Fatal(err)
+			}
+			run.expect("after a healthy live read", run.state(run.key), okNow)
 		})
 		t.Run(path+"/missing article mid-play, then a provider change and a put: cleared", func(t *testing.T) {
 			run := newScopeRun(t, path)
@@ -323,5 +353,117 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			run.put("idx1", vault.TorrentRecord(rel, nil, nil))
 			run.expect("after put", run.state(k), unset)
 		})
+	}
+}
+
+// Playback bookkeeping queued before a missing article lands later than it:
+// a late OK, a failover's Incomplete and a Failed leave the mid-play Dead in
+// place, whichever way the release names its stored copy; only a genuine
+// healthy read clears it.
+func TestQueuedPlaybackHealthKeepsMidPlayDead(t *testing.T) {
+	for _, path := range []string{"sqlite", "pg"} {
+		for _, outcome := range []struct {
+			name string
+			err  error
+		}{
+			{"late OK", nil},
+			{"missing article", core.ErrArticleMissing},
+			{"EOF", io.EOF},
+			{"unexpected EOF", io.ErrUnexpectedEOF},
+			{"failed", errors.New("stream: provider refused")},
+		} {
+			for _, target := range []string{"stored key", "alias", "pack"} {
+				t.Run(path+"/"+outcome.name+"/"+target, func(t *testing.T) {
+					run := newScopeRun(t, path)
+					rel := core.Release{IndexerID: "idx1", ID: "idx1-rel", Name: "Movie.2020.1080p.WEB-DL", Protocol: core.ProtocolUsenet}
+					switch target {
+					case "stored key":
+						rel = core.Release{ID: "vault-play", IndexerID: vault.IndexerID, GUID: "vault:" + string(run.key), Name: rel.Name, Protocol: core.ProtocolUsenet}
+					case "pack":
+						rel.ID, rel.Target = "idx1-episode", &core.ReleaseTarget{PackID: "idx1-rel"}
+					}
+					gate := make(chan struct{})
+					run.s.queueBookkeeping(bookkeepingJob{write: func(context.Context) error { <-gate; return nil }})
+					run.s.RecordVaultPlaybackHealth(t.Context(), nil, rel, nil, outcome.err)
+					if err := vault.MarkPlaybackMissing(t.Context(), run.lib, run.key, run.scope, false); err != nil {
+						t.Fatal(err)
+					}
+					close(gate)
+					if err := run.s.flushBookkeeping(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					run.expect("after the queued playback write", run.state(run.key), deadOn("p:S1"))
+					if err := vault.MarkHealthyRead(t.Context(), run.lib, run.key); err != nil {
+						t.Fatal(err)
+					}
+					run.expect("after a healthy read", run.state(run.key), okNow)
+				})
+			}
+		}
+	}
+}
+
+// indexerCheck runs the owner's console check of the indexer release the
+// stored record came from.
+func (run *scopeRun) indexerCheck() HealthResult {
+	run.t.Helper()
+	rel := core.Release{ID: "idx1-rel", IndexerID: "idx1", Indexer: "idx1", GUID: "g1", Name: "Movie.2020.1080p.WEB-DL", Protocol: core.ProtocolUsenet}
+	run.s.con.mu.Lock()
+	if run.s.con.recent == nil {
+		run.s.con.recent = map[string]rememberedRelease{}
+	}
+	run.s.con.recent[rel.ID] = rememberedRelease{rel: rel}
+	run.s.con.mu.Unlock()
+	res, err := run.s.CheckRelease(run.t.Context(), rel.ID, 0)
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	return res
+}
+
+// The owner's console check of an indexer release that Play refuses (an
+// article check proved its stored copy dead on these providers) checks the
+// stored copy again without downloading it and records the answer on that
+// record; any other indexer release is checked as before.
+func TestConsoleRechecksDeadHere(t *testing.T) {
+	for _, path := range []string{"sqlite", "pg"} {
+		for _, tc := range []struct {
+			name      string
+			dead      string // the stored record's health scope before the check ("" healthy)
+			alive     bool
+			during    func(*scopeRun)
+			locked    bool
+			healthy   bool
+			state     string
+			downloads int64
+		}{
+			{"dead here, whole again", "S1", true, nil, false, true, okNow, 0},
+			{"dead here, still missing", "S1", false, nil, false, false, deadOn("S1"), 0},
+			{"dead here, providers change during the check", "S1", true, func(run *scopeRun) { run.setScope("S2") }, false, true, deadOn("S1"), 0},
+			{"dead here, a provider locked out, still missing", "S1", false, nil, true, false, deadOn("S1"), 0},
+			{"dead on other providers: checked as before", "S0", true, nil, false, true, deadOn("S0"), 1},
+			{"healthy: checked as before", "", true, nil, false, true, unset, 1},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				run := newScopeRun(t, path)
+				if tc.dead != "" {
+					if _, err := run.db.ExecContext(t.Context(), `UPDATE vault_releases SET health=?,outcome_scope=? WHERE key=?`, vault.HealthDead, tc.dead, run.key); err != nil {
+						t.Fatal(err)
+					}
+				}
+				run.v.alive, run.locked = tc.alive, tc.locked
+				if tc.during != nil {
+					run.v.during = func() { tc.during(run) }
+				}
+				res := run.indexerCheck()
+				if res.Healthy != tc.healthy {
+					t.Fatalf("healthy %v (%s), want %v", res.Healthy, res.Reason, tc.healthy)
+				}
+				run.expect("after the check", run.state(run.key), tc.state)
+				if got := run.ix.fetches.Load(); got != tc.downloads {
+					t.Fatalf("%d downloads, want %d", got, tc.downloads)
+				}
+			})
+		}
 	}
 }

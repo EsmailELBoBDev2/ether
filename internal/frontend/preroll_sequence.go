@@ -16,10 +16,12 @@ type prerollDevice struct {
 }
 
 type PrerollSequence struct {
-	Feature RatingKey
-	Source  string
-	Clips   []RatingKey
-	expires time.Time
+	Feature     RatingKey
+	Source      string
+	Clips       []RatingKey
+	FirstClipAt time.Time
+	LastClipAt  time.Time
+	expires     time.Time
 }
 
 // PrerollSequences scopes recent intro lists to the viewer and player that
@@ -56,13 +58,18 @@ func (s *PrerollSequences) BindSource(viewer int64, device string, feature Ratin
 }
 
 func (s *PrerollSequences) Feature(viewer int64, device string, feature RatingKey, now time.Time) bool {
+	_, ok := s.FeatureSequence(viewer, device, feature, now)
+	return ok
+}
+
+func (s *PrerollSequences) FeatureSequence(viewer int64, device string, feature RatingKey, now time.Time) (PrerollSequence, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.items == nil {
-		return false
+		return PrerollSequence{}, false
 	}
 	entry, ok := s.items.Peek(prerollDevice{viewer, device})
-	return ok && now.Before(entry.expires) && entry.Feature == feature
+	return entry, ok && now.Before(entry.expires) && entry.Feature == feature
 }
 
 func (s *PrerollSequences) Report(viewer int64, device string, clip RatingKey, now time.Time) (PrerollSequence, bool) {
@@ -71,6 +78,10 @@ func (s *PrerollSequences) Report(viewer int64, device string, clip RatingKey, n
 	key := prerollDevice{viewer, device}
 	if s.items != nil {
 		if entry, ok := s.items.Peek(key); ok && now.Before(entry.expires) && slices.Contains(entry.Clips, clip) {
+			if entry.FirstClipAt.IsZero() {
+				entry.FirstClipAt = now
+			}
+			entry.LastClipAt = now
 			entry.expires = now.Add(prerollSequenceIdle)
 			s.items.Add(key, entry)
 			return entry, true
@@ -102,4 +113,11 @@ func (s *PrerollSequences) Forget(viewer int64, device string, feature RatingKey
 			s.items.Remove(key)
 		}
 	}
+}
+
+// PrerollPlaybackTiming excludes the time spent in a reported preroll from
+// the feature's startup measurement. A zero clip time denotes a new feature
+// request using a source that was already opened before the preroll.
+type PrerollPlaybackTiming interface {
+	NotePrerollHandoff(SessionAccess, RatingKey, string, time.Time, time.Time)
 }

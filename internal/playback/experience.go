@@ -261,6 +261,32 @@ func (m *Manager) NotePlayRequest(id string, at time.Time) {
 	}
 }
 
+// NotePrerollHandoff keeps the elapsed feature setup before and after the
+// preroll. A new feature request starts a fresh clock on the reused source.
+func (m *Manager) NotePrerollHandoff(id string, clipAt, featureAt time.Time) {
+	if s := m.lookup(id); s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		e := &s.exp
+		if !e.pictureAt.IsZero() || featureAt.IsZero() {
+			return
+		}
+		if clipAt.IsZero() {
+			e.requestedAt = featureAt
+			e.startPaused = 0
+			e.pausedAt = time.Time{}
+		} else if !e.requestedAt.IsZero() && featureAt.After(e.requestedAt) {
+			if e.requestedAt.After(clipAt) {
+				clipAt = e.requestedAt
+			}
+			e.startPaused += max(0, featureAt.Sub(clipAt))
+		}
+		if e.clientStart.Before(featureAt) {
+			e.clientStart = time.Time{}
+		}
+	}
+}
+
 // NotePlaybackInfoRead credits a broker file read to its PlaybackInfo request.
 func (m *Manager) NotePlaybackInfoRead(id string) {
 	if s := m.lookup(id); s != nil {

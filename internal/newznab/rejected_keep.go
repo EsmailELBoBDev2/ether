@@ -27,10 +27,20 @@ type rejectedKeeper struct {
 	queue   []rejectedJob
 	bytes   int           // queued documents and the one being written
 	idle    chan struct{} // open while the writer runs
-	ctx     context.Context
-	cancel  context.CancelFunc // stops the writer at shutdown
-	closed  bool
 	dropped int
+}
+
+// rejectedKeepers is what the keepers of one cache writer's clients share:
+// the writers' context, cancelled when closing runs out of time, and the
+// count of running writers. A client a reload removed keeps using it, so
+// payloads already accepted for it are still kept and its writer is still
+// joined when the cache writer closes.
+type rejectedKeepers struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	closed  bool
+	running sync.WaitGroup
 }
 
 type rejectedJob struct {
@@ -44,10 +54,12 @@ func unplayable(err error) bool {
 }
 
 func (c *Client) keepRejected(ctx context.Context, req vault.PutRequest) {
-	k := &c.rejected
+	g, k := c.keepers, &c.rejected
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.closed || len(k.queue) >= rejectedQueueLimit || k.bytes+len(req.NZB) > rejectedQueueBytes {
+	if g.closed || len(k.queue) >= rejectedQueueLimit || k.bytes+len(req.NZB) > rejectedQueueBytes {
 		k.dropped++
 		return
 	}
@@ -55,19 +67,21 @@ func (c *Client) keepRejected(ctx context.Context, req vault.PutRequest) {
 	// The keep is not the caller's work: it carries none of the caller's
 	// context (deadline, accounting or statement counters), only the record
 	// of the download it settles.
-	if k.ctx == nil {
-		k.ctx, k.cancel = context.WithCancel(context.Background())
+	if g.ctx == nil {
+		g.ctx, g.cancel = context.WithCancel(context.Background())
 	}
-	k.queue = append(k.queue, rejectedJob{ctx: withFetchRecord(k.ctx, fetchRecordFrom(ctx)), req: req})
+	k.queue = append(k.queue, rejectedJob{ctx: withFetchRecord(g.ctx, fetchRecordFrom(ctx)), req: req})
 	k.bytes += len(req.NZB)
 	if k.idle == nil {
 		k.idle = make(chan struct{})
+		g.running.Add(1)
 		go c.writeRejected(k.idle)
 	}
 }
 
 func (c *Client) writeRejected(idle chan struct{}) {
 	k := &c.rejected
+	defer c.keepers.running.Done()
 	for {
 		k.mu.Lock()
 		if len(k.queue) == 0 {
@@ -97,32 +111,35 @@ func (c *Client) writeRejected(idle chan struct{}) {
 	}
 }
 
-// closeRejected stops taking documents and waits for the queue until the
-// deadline; then it cancels what is left and waits briefly for the writer
-// to end. A write that ignores the cancel is left behind.
-func (c *Client) closeRejected(deadline <-chan struct{}) {
-	k := &c.rejected
-	k.mu.Lock()
-	k.closed = true
-	idle, cancel := k.idle, k.cancel
-	k.mu.Unlock()
-	if idle == nil {
-		return
-	}
-	select {
-	case <-idle:
-	case <-deadline:
-		cancel()
-		select {
-		case <-idle:
-		case <-time.After(rejectedCancelWait):
-		}
-	}
+// close stops taking documents and waits for every running writer until
+// the deadline; then it cancels what is left and waits at most
+// rejectedCancelWait more, once for all of them. A write that ignores the
+// cancel is left behind.
+func (g *rejectedKeepers) closeWithin(d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	g.close(ctx.Done())
 }
 
-// closeRejectedKeepers stops every keeper at one deadline.
-func closeRejectedKeepers(ctx context.Context, clients []*Client) {
-	for _, c := range clients {
-		c.closeRejected(ctx.Done())
+func (g *rejectedKeepers) close(deadline <-chan struct{}) {
+	g.mu.Lock()
+	g.closed = true
+	cancel := g.cancel
+	g.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		g.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-deadline:
+		if cancel != nil {
+			cancel()
+		}
+		select {
+		case <-done:
+		case <-time.After(rejectedCancelWait):
+		}
 	}
 }

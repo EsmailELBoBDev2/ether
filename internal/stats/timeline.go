@@ -57,14 +57,16 @@ CREATE INDEX stats_play_timeline_at ON stats_play_timeline(at_ms);
 
 // TimelineEntry is one event or session-scoped log line in a play's timeline.
 type TimelineEntry struct {
-	Seq      int64  `json:"seq"`
-	AtMS     int64  `json:"atMs"`
-	OffsetMS int64  `json:"offsetMs"`
-	Type     string `json:"type"`
-	Kind     string `json:"kind,omitempty"`
-	Level    string `json:"level"`
-	Message  string `json:"message"`
-	Detail   string `json:"detail,omitempty"`
+	Seq          int64  `json:"seq"`
+	AtMS         int64  `json:"atMs"`
+	OffsetMS     int64  `json:"offsetMs"`
+	Type         string `json:"type"`
+	Kind         string `json:"kind,omitempty"`
+	Level        string `json:"level"`
+	Message      string `json:"message"`
+	Detail       string `json:"detail,omitempty"`
+	ReasonKind   string `json:"reasonKind,omitempty"`
+	ReasonDetail string `json:"reasonDetail,omitempty"`
 }
 
 // PlayTimeline is the response payload of GET /api/activity/plays/{id}/timeline.
@@ -1051,6 +1053,10 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 		}
 		e.Message = clampTimelineText(e.Message)
 		e.Detail = clampTimelineText(e.Detail)
+		if e.Type == "event" && (e.Kind == "decision" || e.Kind == "quality") &&
+			!strings.HasPrefix(e.Message, "Delivery: Direct play") {
+			e.ReasonKind, e.ReasonDetail = classifyReason(e.Detail)
+		}
 		if e.Seq > maxSeq {
 			maxSeq = e.Seq
 		}

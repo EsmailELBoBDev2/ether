@@ -41,7 +41,7 @@ func RetainArrStream(ctx context.Context, tx *sql.Tx, k Key) error {
 		return ErrNotFound
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key)
- VALUES('import:arr',?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key`, string(k), k)
+ VALUES('import:arr',?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key,added=0`, string(k), k)
 	return err
 }
 
@@ -420,7 +420,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				ids = append(ids, cacheID)
 			}
 			for _, id := range append(ids, p.Aliases...) {
-				_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key`, p.Release.IndexerID, id, k)
+				_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key,added=0`, p.Release.IndexerID, id, k)
 				if e != nil {
 					return e
 				}
@@ -434,7 +434,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		}
 		if pluginDocument {
 			_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?)
-				ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key`,
+				ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key,added=0`,
 				p.Release.IndexerID, p.PluginNZBID, k)
 			if e != nil {
 				return e
@@ -503,53 +503,71 @@ const rejectedDead = 3
 // dropped; the row and its aliases stay as its tombstone.
 const rejectedEvicted = 4
 
-// rejectedCapShare: rejected payloads may use this fraction of the vault cap
-// (a tenth), oldest evicted first. Without a vault cap they are not bounded.
+// rejectedCapShare: with a vault cap, rejected payloads may use this
+// fraction of it (a tenth), oldest dropped first.
 const rejectedCapShare = 10
+
+// rejectedDefaultBytes is the rejected payload allowance of a vault without
+// a cap, as plugin NZBs have their own (pluginNZBCapBytes).
+var rejectedDefaultBytes int64 = 2 << 30
 
 // kindRejected keeps rejected rows out of every lookup that reads usenet
 // tombstones, including those of older versions after a downgrade.
 const kindRejected = "rejected"
 
-// rejectedTombstoneLimit bounds the rejected records whose payload was
-// dropped (a row and its aliases, under a kilobyte each). Past it the oldest
-// are deleted, and such a release may be downloaded once more.
-var rejectedTombstoneLimit = 100_000
+// rejectedRowLimit bounds rejected records in both states, with or without
+// their payload (a row and its aliases, under a kilobyte each). Past it the
+// oldest are deleted, and such a release may be downloaded once more.
+var rejectedRowLimit = 100_000
 
 // rejectedAliasLimit bounds the release ids kept for one rejected document;
 // past it the oldest go, and such an id may be downloaded once more.
 const rejectedAliasLimit = 64
 
-func (v *library) evictRejected(ctx context.Context, tx *sql.Tx, keep Key) error {
-	limit := v.capBytes() / rejectedCapShare
-	if limit <= 0 {
-		return nil
+// The retention statements name the rejected states as literals, matching
+// the predicate of the partial index vault_rejected_order (vault v21), so
+// they read rejected rows only. A bound dead=? cannot use a partial index.
+const (
+	rejectedRowsWhere = `dead IN (3,4)`
+	rejectedBytesSQL  = `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE ` + rejectedRowsWhere + ` AND dead=3`
+	rejectedEvictSQL  = `WITH candidates AS (
+			SELECT key, sum(len) OVER (ORDER BY added,key) - len AS prior FROM vault_releases WHERE ` + rejectedRowsWhere + ` AND dead=3)
+		UPDATE vault_releases SET dead=4 WHERE key IN (SELECT key FROM candidates WHERE prior<?)`
+	rejectedRowsSQL   = `SELECT count(*) FROM vault_releases WHERE ` + rejectedRowsWhere
+	rejectedOldestSQL = `SELECT key FROM vault_releases WHERE ` + rejectedRowsWhere + ` AND key<>? ORDER BY added,key LIMIT ?`
+)
+
+// rejectedBudget is the byte allowance for rejected payloads: a tenth of the
+// vault cap, or rejectedDefaultBytes without one. A cap too small for any
+// payload keeps none.
+func (v *library) rejectedBudget() int64 {
+	if c := v.capBytes(); c > 0 {
+		return c / rejectedCapShare
 	}
-	var total int64
-	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=?`, rejectedDead).Scan(&total); e != nil || total <= limit {
-		return e
-	}
-	res, e := tx.ExecContext(ctx, `WITH candidates AS (
-			SELECT key, sum(len) OVER (ORDER BY added,key) - len AS prior FROM vault_releases WHERE dead=? AND key<>?)
-		UPDATE vault_releases SET dead=? WHERE key IN (SELECT key FROM candidates WHERE prior<?)`,
-		rejectedDead, keep, rejectedEvicted, total-limit)
-	if e != nil {
-		return e
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil
-	}
-	return v.pruneRejectedTombstones(ctx, tx)
+	return rejectedDefaultBytes
 }
 
-func (v *library) pruneRejectedTombstones(ctx context.Context, tx *sql.Tx) error {
-	var tombstones int
-	if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_releases WHERE dead=?`, rejectedEvicted).Scan(&tombstones); e != nil || tombstones <= rejectedTombstoneLimit {
+// retainRejected applies rejected retention: payloads beyond the byte
+// allowance are dropped oldest first (the row stays as a tombstone), the
+// record just written included when it alone no longer fits; then rows
+// beyond rejectedRowLimit are deleted oldest first with their aliases,
+// never keep's row.
+func (v *library) retainRejected(ctx context.Context, tx *sql.Tx, keep Key) error {
+	var total int64
+	if e := tx.QueryRowContext(ctx, rejectedBytesSQL).Scan(&total); e != nil {
+		return e
+	}
+	if limit := v.rejectedBudget(); total > limit {
+		if _, e := tx.ExecContext(ctx, rejectedEvictSQL, total-limit); e != nil {
+			return e
+		}
+	}
+	var rows int
+	if e := tx.QueryRowContext(ctx, rejectedRowsSQL).Scan(&rows); e != nil || rows <= rejectedRowLimit {
 		return e
 	}
 	for _, table := range []string{"vault_aliases", "vault_releases"} {
-		if _, e := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE key IN (SELECT key FROM vault_releases WHERE dead=? ORDER BY added,key LIMIT ?)`,
-			rejectedEvicted, tombstones-rejectedTombstoneLimit); e != nil {
+		if _, e := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE key IN (`+rejectedOldestSQL+`)`, keep, rows-rejectedRowLimit); e != nil {
 			return e
 		}
 	}
@@ -587,16 +605,24 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 	if p.Release.Size > 0 {
 		size = p.Release.Size
 	}
-	info := releaseparse.Parse(r.Name)
-	metadata, err := json.Marshal(info)
-	if err != nil || v.passwords(&r, true) != nil {
+	if v.passwords(&r, true) != nil {
 		return "", cause
 	}
 	ids := p.Release.TitleIDs
+	// Keeping a rejected document is background work: it waits behind the
+	// database's background writers, never ahead of a foreground write.
+	release, err := store.BackgroundWrite(ctx, v.DB)
+	if err != nil {
+		return "", cause
+	}
+	defer release()
 	err = v.write(ctx, func(tx *sql.Tx) error {
 		if l, e := v.locIn(ctx, tx, r.Key, rejectedDead); e == nil {
 			if _, e = v.read(l); e == nil {
-				return v.rejectedAliases(ctx, tx, p, r.Key)
+				if e = v.rejectedAliases(ctx, tx, p, r.Key); e != nil {
+					return e
+				}
+				return v.retainRejected(ctx, tx, r.Key)
 			}
 		} else if !errors.Is(e, ErrNotFound) && !errors.Is(e, ErrPayloadMissing) {
 			return e
@@ -605,33 +631,33 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 		if e != nil {
 			return e
 		}
-		// A document larger than the whole rejected budget keeps only its
-		// tombstone.
-		dead, l := rejectedDead, location{}
-		if limit := v.capBytes() / rejectedCapShare; limit > 0 && int64(len(frame(b))) > limit {
+		// A document larger than the whole rejected allowance keeps only
+		// its tombstone.
+		dead, l, f := rejectedDead, location{}, frame(b)
+		if int64(len(f)) > v.rejectedBudget() {
 			dead = rejectedEvicted
-		} else if l, e = v.appendFrame(frame(b)); e != nil {
+		} else if l, e = v.appendFrame(f); e != nil {
 			return e
 		}
+		// The row carries no release name or metadata derived from it:
+		// nothing lists or searches rejected rows. The stored document
+		// keeps its own.
 		now := v.Now().Unix()
 		_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb,dead,outcome_reason)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=excluded.dead`,
-			r.Key, r.Name, foldNameSort(r.Name), kindRejected, releaseparse.NormalizeTitle(info.Title), ids.TMDB, info.Year, first(info.Seasons), first(info.Episodes),
+			VALUES(?,'','',?,'',?,0,0,0,?,?,?,?,?,?,?,?,?,?,?,?,'{}',?,?,?,?)
+			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=excluded.dead,
+				name='',name_sort='',title_key='',year=0,season=0,episode=0,info='{}',
+				added=CASE WHEN excluded.dead=3 THEN excluded.added ELSE vault_releases.added END`,
+			r.Key, kindRejected, ids.TMDB,
 			size, segments, l.pack, l.off, l.length, l.crc, v.node(), cmp.Or(p.Source, p.Release.IndexerID), now, now, flag(p.Private || p.Release.Private), "",
-			string(metadata), ids.TVDB, strings.ToLower(strings.TrimSpace(ids.IMDB)), dead, reason)
+			ids.TVDB, strings.ToLower(strings.TrimSpace(ids.IMDB)), dead, reason)
 		if e != nil {
 			return e
 		}
-		if dead == rejectedEvicted {
-			e = v.pruneRejectedTombstones(ctx, tx)
-		} else {
-			e = v.evictRejected(ctx, tx, r.Key)
-		}
-		if e != nil {
+		if e = v.rejectedAliases(ctx, tx, p, r.Key); e != nil {
 			return e
 		}
-		return v.rejectedAliases(ctx, tx, p, r.Key)
+		return v.retainRejected(ctx, tx, r.Key)
 	})
 	if err != nil {
 		return "", cause

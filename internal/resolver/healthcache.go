@@ -256,8 +256,12 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return err
 	}
 	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
-	ok, _, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
+	started := time.Now()
+	ok, cached, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
 	if err != nil {
+		if !cached && protocolOf(res.Release) == core.ProtocolUsenet && errors.Is(err, core.ErrArticleMissing) {
+			core.ReportMissingUsenetCheck(ctx, id, time.Since(started))
+		}
 		if protocolOf(res.Release) == core.ProtocolUsenet && ctx.Err() == nil &&
 			!core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 			!core.IsOwnerPinnedRelease(ctx, id) && ctx.Value(speculativeHealthKey{}) == nil &&
@@ -474,6 +478,7 @@ FROM wanted
 LEFT JOIN resolver_verification_generation g ON g.scope=wanted.scope
 LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 AND v.generation=COALESCE(g.generation, 0)`, args...)
 		if err != nil {
+			core.NoteKeepEvidenceGap(ctx)
 			continue
 		}
 		type record struct {
@@ -490,10 +495,12 @@ LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 A
 			found = append(found, r)
 		}
 		if closeErr := rows.Close(); err != nil || closeErr != nil || rows.Err() != nil || ctx.Err() != nil {
+			core.NoteKeepEvidenceGap(ctx)
 			continue
 		}
 		s.mu.Lock()
 		if epoch != s.verificationEpoch {
+			core.NoteKeepEvidenceGap(ctx)
 			s.mu.Unlock()
 			return nil
 		}

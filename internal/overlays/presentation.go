@@ -21,9 +21,10 @@ type LayerReport struct {
 	Overflow []string `json:"overflow,omitempty"`
 }
 type Presentation struct {
-	Labels           []string       `json:"labels"`
-	Layers           []LayerReport  `json:"layers"`
-	EpisodeBadgesOff bool           `json:"episodeBadgesOff,omitempty"`
+	Labels           []string      `json:"labels"`
+	Layers           []LayerReport `json:"layers"`
+	EpisodeBadgesOff bool          `json:"episodeBadgesOff,omitempty"`
+	ratingStart      int
 	Elements         PosterElements `json:"elements,omitempty"`
 }
 
@@ -361,6 +362,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 		numericScore = scoreAvg
 	}
+	out.ratingStart = len(out.Labels)
 	add("ratings", cfg.Ratings, ratingLabels, ratingsReason, "No rated votes yet; optional rating providers can add more sources")
 	var details []string
 	var detailBase []string
@@ -422,6 +424,9 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			NumericScore:  numericScore,
 			ContentRating: t.ContentRating,
 			Year:          t.Year,
+		}
+		if cfg.Ratings {
+			out.Elements.ratingIcons = posterRatingIcons(scores, pluginSets, cfg)
 		}
 	}
 	return out

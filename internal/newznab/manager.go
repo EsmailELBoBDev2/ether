@@ -82,12 +82,12 @@ func (m *Manager) Close() {
 	usage.Wait()
 	m.retiringUsage.Wait()
 	cancel()
-	// Rejected documents first: their writes settle into the cache writer.
-	keepCtx, keepCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	closeRejectedKeepers(keepCtx, clients)
-	keepCancel()
+	// The cache writer closes the rejected keepers of every client of this
+	// manager, removed ones included, after draining what feeds them.
 	if m.opts.cacheWriter != nil {
 		m.opts.cacheWriter.close()
+	} else {
+		m.opts.keepers.closeWithin(5 * time.Second)
 	}
 }
 
@@ -136,8 +136,9 @@ func NewManager(db *sql.DB, cfgs []config.Indexer, opts Options) *Manager {
 	if opts.HostLimiter == nil {
 		opts.HostLimiter = NewHostLimiter(opts.MaxPerHost)
 	}
+	opts.keepers = &rejectedKeepers{}
 	if db != nil {
-		opts.cacheWriter = &searchCacheWriter{db: db}
+		opts.cacheWriter = &searchCacheWriter{db: db, keepers: opts.keepers}
 	}
 	m := &Manager{db: db, opts: opts, par: opts.MaxParallel, hosts: opts.HostLimiter}
 	m.log = opts.Logger
@@ -744,6 +745,19 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 // FetchNZB implements core.Indexer by routing to the originating client.
 // Events are emitted by the client at the point of cache hit, budget refusal
 // or HTTP download.
+// DeadHereKey is Client.DeadHereKey for the release's indexer; "" for a
+// library release, which names its record itself.
+func (m *Manager) DeadHereKey(ctx context.Context, r core.Release) (vault.Key, error) {
+	if vault.KeyOf(r) != "" || r.Protocol == core.ProtocolTorrent {
+		return "", nil
+	}
+	cl, err := m.releaseClient(r)
+	if err != nil {
+		return "", nil // no indexer for it: the check reports that as before
+	}
+	return cl.DeadHereKey(ctx, r)
+}
+
 func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
 	if r.ExecutablePayload || releaseparse.HasExecutableName(r) {
 		return nil, core.ErrNotMediaFile

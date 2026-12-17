@@ -193,22 +193,28 @@ func TestRejectedKeeperCountsTheDocumentBeingWritten(t *testing.T) {
 	}
 }
 
-// Closing stops every client's keeper at one shared deadline: writes still
-// running are cancelled and joined before Close returns.
+// Closing stops the keepers of every client of one cache writer at one
+// shared deadline: writes still running are cancelled and joined before
+// close returns.
 func TestRejectedKeepersStopAtOneDeadline(t *testing.T) {
-	var clients []*Client
+	g := &rejectedKeepers{}
 	var held []heldVault
-	for range 2 {
-		c, h := heldKeeper(t)
+	for range 3 {
+		lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := heldVault{Store: lib, gate: make(chan struct{}), started: make(chan struct{}, 64), running: new(atomic.Int32)}
+		c := New(testConfig("https://idx.invalid"), nil, Options{Vault: h, keepers: g})
 		c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
 		c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
 		<-h.started
-		clients, held = append(clients, c), append(held, h)
+		held = append(held, h)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	closeRejectedKeepers(ctx, clients)
+	g.close(ctx.Done())
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("closing took %v", d)
 	}
@@ -219,22 +225,26 @@ func TestRejectedKeepersStopAtOneDeadline(t *testing.T) {
 	}
 }
 
-// A write that does not return on cancel never holds Close for good.
+// Writes that do not return on cancel never hold close for good, and the
+// grace after the cancel is spent once for all clients, not once each.
 func TestRejectedKeeperCloseIsBoundedWhenAWriteIgnoresCancel(t *testing.T) {
-	lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	g := &rejectedKeepers{}
 	gate := make(chan struct{})
-	c := New(testConfig("https://idx.invalid"), store.OpenTest(t), Options{Vault: gatedVault{Store: lib, gate: gate}})
-	t.Cleanup(c.cacheWriter.close)
 	t.Cleanup(func() { close(gate) })
-	c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
+	for range 3 {
+		lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := New(testConfig("https://idx.invalid"), nil, Options{Vault: gatedVault{Store: lib, gate: gate}, keepers: g})
+		c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	closeRejectedKeepers(ctx, []*Client{c})
-	if d := time.Since(start); d > rejectedCancelWait+time.Second {
-		t.Fatalf("closing took %v with a write that ignores cancel", d)
+	g.close(ctx.Done())
+	// Waiting client by client would take three times the grace.
+	if d := time.Since(start); d > 2*rejectedCancelWait {
+		t.Fatalf("closing took %v with three writes that ignore cancel", d)
 	}
 }

@@ -22,6 +22,20 @@ type HealthScope interface {
 	// whose scope is no longer the current one is discarded (false).
 	MarkCheckedHealth(ctx context.Context, k Key, h Health, scope string) (bool, error)
 	MarkCheckedHealthIfUnchanged(ctx context.Context, observed Entry, h Health, scope string) (bool, error)
+	// MarkHealthyRead stores a stream's genuine healthy read: it replaces a
+	// Dead seen mid-play but not one an article check proved on the current
+	// providers.
+	MarkHealthyRead(ctx context.Context, k Key) (bool, error)
+}
+
+// MarkHealthyRead stores a stream's healthy read through HealthScope when the
+// store has it, else as plain health.
+func MarkHealthyRead(ctx context.Context, s Store, k Key) error {
+	if hs, ok := s.(HealthScope); ok {
+		_, err := hs.MarkHealthyRead(ctx, k)
+		return err
+	}
+	return s.MarkHealth(ctx, k, HealthOK)
 }
 
 // MarkChecked stores a check's result through HealthScope when the store
@@ -92,6 +106,21 @@ func (v *library) MarkCheckedHealth(ctx context.Context, k Key, h Health, scope 
 	if strings.HasPrefix(scope, PlaybackScopePrefix) || scope == "" && h == HealthDead {
 		guard, args = provenDead, v.provenArgs() // unproven evidence does not replace a proved Dead
 	}
+	return v.markGuarded(ctx, k, h, scope, guard, args...)
+}
+
+func (v *library) MarkHealthyRead(ctx context.Context, k Key) (bool, error) {
+	return v.markUnscoped(ctx, k, HealthOK, provenDead, v.provenArgs()...)
+}
+
+// markUnscoped writes h with no scope unless the row matches guard.
+func (v *library) markUnscoped(ctx context.Context, k Key, h Health, guard string, args ...any) (bool, error) {
+	return v.markGuarded(ctx, k, h, "", guard, args...)
+}
+
+// markGuarded is markScoped, with ErrNotFound for a record that is not live;
+// a guarded row is left alone without an error.
+func (v *library) markGuarded(ctx context.Context, k Key, h Health, scope, guard string, args ...any) (bool, error) {
 	stored, err := v.markScoped(ctx, k, h, scope, guard, args...)
 	if err != nil || stored {
 		return stored, err
@@ -119,7 +148,7 @@ func (v *library) MarkCheckedHealthIfUnchanged(ctx context.Context, observed Ent
 // locked out. It is excluded as before and not refused by the lookup; the
 // same set's article sample does not clear it.
 func MarkPlaybackMissing(ctx context.Context, s Store, k Key, scope string, locked bool) error {
-	if locked {
+	if locked || scope == "" { // no providers to tie it to
 		scope = ""
 	} else {
 		scope = PlaybackScopePrefix + scope

@@ -29,6 +29,8 @@ func TestProviderScopeNamesTheArticleStores(t *testing.T) {
 		{"backbone unknown is the host", with(func(p *config.UsenetProvider) { p.Backbone = "Unknown" }), true},
 		{"a disabled provider", append(with(func(*config.UsenetProvider) {}), config.UsenetProvider{Host: "news.c.example"}), true},
 		{"a provider without a host", append(with(func(*config.UsenetProvider) {}), config.UsenetProvider{Enabled: true}), true},
+		{"a provider with a blank host", append(with(func(*config.UsenetProvider) {}), config.UsenetProvider{Host: "  ", Enabled: true}), true},
+		{"a blank host with a backbone", append(with(func(*config.UsenetProvider) {}), config.UsenetProvider{Host: " ", Backbone: "Omicron", Enabled: true}), true},
 		{"a second account on the same host", append(with(func(*config.UsenetProvider) {}), config.UsenetProvider{ID: "a2", Host: "news.a.example", Enabled: true}), true},
 		{"another host", with(func(p *config.UsenetProvider) { p.Host = "news.c.example" }), false},
 		{"a backbone", with(func(p *config.UsenetProvider) { p.Backbone = "Omicron" }), false},
@@ -67,5 +69,24 @@ func TestFetcherScopeFollowsUpdates(t *testing.T) {
 	f.Update([]config.UsenetProvider{b})
 	if got, _ := f.Scope(); got != ProviderScope([]config.UsenetProvider{b}) {
 		t.Fatalf("scope after a backbone edit %q", got)
+	}
+}
+
+// A provider without a host is no article store: the fetcher opens no pool
+// for it, as the scope leaves it out.
+func TestFetcherSkipsBlankHosts(t *testing.T) {
+	a := config.UsenetProvider{ID: "a", Host: "127.0.0.1", Port: 1, Enabled: true, Connections: 1}
+	for _, blank := range []config.UsenetProvider{
+		{ID: "empty", Enabled: true, Connections: 1},
+		{ID: "spaces", Host: "  ", Enabled: true, Connections: 1},
+		{ID: "spaces with a backbone", Host: " ", Backbone: "Omicron", Enabled: true, Connections: 1},
+	} {
+		f := New([]config.UsenetProvider{a, blank}, Options{})
+		pools := len(f.pools)
+		scope, _ := f.Scope()
+		f.Close()
+		if pools != 1 || scope != ProviderScope([]config.UsenetProvider{a}) {
+			t.Errorf("%s: %d pools, scope %q", blank.ID, pools, scope)
+		}
 	}
 }

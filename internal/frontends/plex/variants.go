@@ -833,7 +833,8 @@ func partKeepsAdmittedRelease(download, pluginMusic bool) bool {
 
 func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery, allowVersionCopy bool) (*frontend.PlaySession, error) {
 	if isReleaseChoice(selector) {
-		return s.prepareReleaseChoice(ctx, pr, key, caps, selector)
+		allowFallback := allowSlotDiscovery && (allowVersionCopy || frontend.PrerollPreparation(ctx))
+		return s.prepareReleaseChoice(ctx, pr, key, caps, selector, allowFallback)
 	}
 	ik := s.playIdentityFor(pr, key)
 	slot := frontend.IsExplicitVersionSlotSelector(selector)
@@ -1060,7 +1061,7 @@ func (s *Server) watchVariantMenu(pr *Request, req frontend.ResolveRequest, plac
 					return v.Availability != frontend.VersionUnavailable
 				})
 			} else {
-				vs, err := s.svc().variants.Variants(vctx, req, frontend.MaxVariants)
+				vs, err := s.svc().variants.Variants(frontend.WithLocalResponse(vctx), req, frontend.MaxVariants)
 				updated = err == nil && len(vs) >= 2
 			}
 			cancel()
@@ -1088,7 +1089,10 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 	if pr != nil && !pr.detailWaitUntil.IsZero() {
 		budget = min(budget, time.Until(pr.detailWaitUntil))
 	}
-	return context.WithTimeout(ctx, budget)
+	if pr != nil && !pr.metadataRenderUntil.IsZero() {
+		budget = min(budget, time.Until(pr.metadataRenderUntil))
+	}
+	return context.WithTimeout(frontend.WithLocalResponse(ctx), min(budget, optionalPlexReadBudget))
 }
 
 // tvVersionInfo fills the video fields HTML TV apps need to build

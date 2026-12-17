@@ -77,6 +77,7 @@ export type Play = {
   decision: string;
   deliveryKind?: string;
   deliveryProcessor?: string;
+  softwareEncodeReason?: string;
   deliveryHeight?: number;
   transcodeNodeId?: string;
   transcodeNodeName?: string;
@@ -132,6 +133,7 @@ export type ReasonKind =
   | "container"
   | "hdr"
   | "client_setting"
+  | "server_delivery"
   | "other";
 
 /** Viewer-experience measures for one household or viewer over a window. */
@@ -258,6 +260,8 @@ export type TimelineEntry = {
   level: TimelineLevel;
   message: string;
   detail?: string;
+  reasonKind?: ReasonKind;
+  reasonDetail?: string;
 };
 
 export type PlayTimeline = {

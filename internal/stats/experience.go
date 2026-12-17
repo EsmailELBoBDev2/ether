@@ -3,10 +3,9 @@ package stats
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/store"
-	"github.com/braedonsaunders/ether/internal/textclip"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -16,6 +15,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Activity › Experience: what each viewer actually saw. Aggregation reads
@@ -66,6 +68,9 @@ func measure(p *core.PlaySession, release string) playMeasure {
 	if q.sourceKbps <= 0 && p.Info.Size > 0 && p.Info.Duration > 0 {
 		q.sourceKbps = int(float64(p.Info.Size) * 8 / 1000 / p.Info.Duration.Seconds())
 	}
+	if p.Decision == core.DecisionRemux || p.Decision == core.DecisionTranscode {
+		q.reasonKind, q.reasonDetail = classifyReason(p.DecisionReason)
+	}
 	if q.sourceKbps <= 0 {
 		return q
 	}
@@ -73,9 +78,6 @@ func measure(p *core.PlaySession, release string) playMeasure {
 	if v := p.Info.Video(); v != nil && videoCopy {
 		q.uhd = store.BoolInt(v.Height >= 1600 || v.Width >= 3200)
 		q.hdr = store.BoolInt(v.DolbyVision || v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67")
-	}
-	if p.Decision == core.DecisionRemux || p.Decision == core.DecisionTranscode {
-		q.reasonKind, q.reasonDetail = classifyReason(p.DecisionReason)
 	}
 	return q
 }
@@ -88,7 +90,8 @@ func classifyReason(reason string) (kind, detail string) {
 	if len(parts) < 2 {
 		return "", ""
 	}
-	for _, why := range strings.Split(parts[1], ", ") {
+	hls := false
+	for _, why := range strings.Split(strings.Join(parts[1:], ", "), ", ") {
 		f := strings.Fields(why)
 		word := func(i int) string {
 			if i < len(f) {
@@ -99,6 +102,14 @@ func classifyReason(reason string) (kind, detail string) {
 		switch {
 		case strings.HasPrefix(why, "audio codec "):
 			return "audio_codec", word(2)
+		case strings.HasPrefix(why, "audio ") && strings.Contains(why, " -> "):
+			return "audio_codec", word(1)
+		case strings.HasPrefix(why, "audio converted to "):
+			return "audio_limit", ""
+		case why == "audio must be encoded to match the output profile":
+			return "client_setting", ""
+		case why == "Ether chose HLS delivery":
+			hls = true
 		case strings.HasPrefix(why, "audio processing"):
 			return "audio_processing", ""
 		case strings.HasPrefix(why, "audio."):
@@ -109,17 +120,22 @@ func classifyReason(reason string) (kind, detail string) {
 			return "video_profile", word(2)
 		case strings.HasPrefix(why, "bitrate "):
 			return "bitrate", ""
+		case strings.HasPrefix(why, "burning in ") && strings.HasSuffix(why, " subtitles"):
+			return "subtitles", word(2)
 		case strings.HasSuffix(why, "subtitles must be burned in"):
 			return "subtitles", word(0)
 		case strings.HasPrefix(why, "container "):
 			return "container", word(1)
-		case strings.HasPrefix(why, "client lacks"), strings.Contains(why, "Dolby Vision"):
+		case strings.HasPrefix(why, "client lacks"), strings.Contains(why, "Dolby Vision"), strings.HasPrefix(why, "tone-mapping "):
 			return "hdr", ""
 		case strings.HasSuffix(why, "not allowed by client"):
 			return "client_setting", ""
 		case len(f) >= 3 && f[1] == "exceeds" && strings.HasSuffix(f[0], "p"):
 			return "resolution", strings.TrimSuffix(word(2), "p")
 		}
+	}
+	if hls {
+		return "server_delivery", ""
 	}
 	return "other", ""
 }
@@ -737,19 +753,40 @@ func (s *Service) PlayByID(ctx context.Context, id string) (map[string]any, erro
 	out["chapterCount"] = chapterCount
 	out["releaseId"] = releaseID
 	out["ttffMs"] = exp[0].StartMS
-	out["avgBitrateKbps"] = float64(0)
+	out["avgBitrateKbps"] = playDetailBitrate(p.Bytes, sourceKbps)
 	var ipStr string
 	if p.IP != nil {
 		ipStr = *p.IP
 	}
 	out["networkReason"] = s.localityReason(ipStr, exp[0].Remote)
-	if p.WatchedMS > 0 {
-		out["avgBitrateKbps"] = float64(p.Bytes) * 8 / float64(p.WatchedMS)
+	// Older history classified only the first clause of the decision.
+	if (p.Decision == string(core.DecisionRemux) || p.Decision == string(core.DecisionTranscode)) &&
+		(exp[0].ReasonKind == "" || exp[0].ReasonKind == "other") {
+		var reason string
+		err := s.db.QueryRowContext(ctx, `SELECT detail FROM stats_play_timeline
+			WHERE play_id=? AND entry_type='event' AND kind IN ('decision', 'quality')
+			ORDER BY at_ms DESC, seq DESC LIMIT 1`, rowID).Scan(&reason)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if kind, detail := classifyReason(reason); kind != "" && kind != "other" {
+			out["reasonKind"], out["reasonDetail"] = kind, detail
+		}
 	}
 	if isLive && live != nil {
 		s.overlayLivePlay(out, live, lv, hasViewing, p.Bytes, p.Failovers, p.WatchedMS, now)
 	}
 	return out, nil
+}
+
+// Delivered bytes can include read-ahead and retries, while watched time only
+// counts credited playback. Without a delivered media duration, use the
+// release's average bitrate when media was actually transferred.
+func playDetailBitrate(bytes int64, sourceKbps int) float64 {
+	if bytes <= 0 || sourceKbps <= 0 {
+		return 0
+	}
+	return float64(sourceKbps)
 }
 
 func liveRelease(p *core.PlaySession) string {
@@ -783,9 +820,6 @@ func (s *Service) localityReason(ip string, remote bool) string {
 func (s *Service) livePlayDetail(id string, live *core.PlaySession, lv liveViewing, hasViewing bool, now time.Time) map[string]any {
 	rel := liveRelease(live)
 	q := measure(live, rel)
-	if (live.Decision == core.DecisionRemux || live.Decision == core.DecisionTranscode) && q.reasonKind == "" {
-		q.reasonKind, q.reasonDetail = classifyReason(live.DecisionReason)
-	}
 	started := live.StartedAt
 	if hasViewing && !lv.started.IsZero() {
 		started = lv.started
@@ -827,10 +861,7 @@ func (s *Service) livePlayDetail(id string, live *core.PlaySession, lv liveViewi
 		ratingKey = 0
 		durationMS = 0
 	}
-	avgBitrateKbps := float64(0)
-	if watchedMS > 0 {
-		avgBitrateKbps = float64(bytes) * 8 / float64(watchedMS)
-	}
+	avgBitrateKbps := playDetailBitrate(bytes, q.sourceKbps)
 	out := map[string]any{
 		"id":             id,
 		"userId":         live.UserID,
@@ -918,9 +949,11 @@ func (s *Service) overlayLivePlay(out map[string]any, live *core.PlaySession, lv
 	out["watchedMs"] = watchedMS
 	out["failovers"] = failovers
 	out["switches"] = failovers
-	if watchedMS > 0 {
-		out["avgBitrateKbps"] = float64(bytes) * 8 / float64(watchedMS)
+	if sourceKbps := measure(live, "").sourceKbps; sourceKbps > 0 {
+		out["sourceKbps"] = sourceKbps
 	}
+	sourceKbps, _ := out["sourceKbps"].(int)
+	out["avgBitrateKbps"] = playDetailBitrate(bytes, sourceKbps)
 	if live.LiveChannel != nil {
 		if cid := cmp.Or(live.LiveChannel.ID, live.LiveChannel.Name); cid != "" {
 			out["channelId"] = cid

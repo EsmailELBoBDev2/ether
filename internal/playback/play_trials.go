@@ -28,7 +28,7 @@ func (m *Manager) finishPlayTrials(s *session, g *generation) {
 		return
 	}
 	s.mu.Lock()
-	firstSourceDelivered := s.mediaBytes.Load() > 0 && s.failovers == 0
+	firstSourceDelivered := s.mediaDeliveredLocked() && s.failovers == 0
 	s.mu.Unlock()
 	var winner *generation
 	if g != nil && g.res != nil && (g.historyRecorded.Load() || firstSourceDelivered) {

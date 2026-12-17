@@ -48,15 +48,7 @@ func (c *Client) legacyNZBIDs(baseIDs []string) []string {
 // rejection is never extended that way.
 func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r core.Release, baseIDs []string, read func(vault.Key) ([]byte, error)) ([]byte, error) {
 	legacy := c.legacyNZBIDs(baseIDs)
-	aliases := make([]vault.Alias, 0, 8)
-	for _, id := range c.nzbIdentities(r) {
-		if id != "" {
-			aliases = append(aliases, vault.Alias{Indexer: c.indexerID(), ID: id})
-		}
-	}
-	for _, id := range legacy {
-		aliases = append(aliases, vault.Alias{Indexer: vault.LegacyAliasIndexer, ID: id})
-	}
+	aliases := c.releaseAliases(r, legacy)
 	for range 2 {
 		k, found, err := known.ByAliases(ctx, aliases)
 		if err != nil || !found {
@@ -74,7 +66,9 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 			if errors.Is(err, vault.ErrNotFound) {
 				continue // evicted or removed since the lookup: look again
 			}
-			c.nameUnder(known, k, aliases)
+			if err == nil { // learn identities only from a copy actually read
+				c.nameUnder(known, k, aliases)
+			}
 			return body, err
 		case vault.OutcomeRemoved:
 			return nil, vault.ErrNotFound
@@ -101,6 +95,39 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 		}
 	}
 	return nil, nil
+}
+
+// releaseAliases lists every identity the vault may know an indexer release
+// by, its legacy file names included, in the lookup's order of precedence.
+func (c *Client) releaseAliases(r core.Release, legacy []string) []vault.Alias {
+	aliases := make([]vault.Alias, 0, 8)
+	for _, id := range c.nzbIdentities(r) {
+		if id != "" {
+			aliases = append(aliases, vault.Alias{Indexer: c.indexerID(), ID: id})
+		}
+	}
+	for _, id := range legacy {
+		aliases = append(aliases, vault.Alias{Indexer: vault.LegacyAliasIndexer, ID: id})
+	}
+	return aliases
+}
+
+// DeadHereKey names the stored record an indexer release resolves to when an
+// article check proved that record dead on the current providers, so the
+// owner's explicit check can test the stored copy again and record the result
+// there. It only reads the vault: nothing is downloaded and Play keeps
+// refusing the release until a check finds it whole. "" for every other
+// release.
+func (c *Client) DeadHereKey(ctx context.Context, r core.Release) (vault.Key, error) {
+	known, ok := c.vault.(vault.AliasOutcomes)
+	if !ok || isPluginNZB(ctx) || isPluginSearchNZB(r) {
+		return "", nil
+	}
+	k, found, err := known.ByAliases(ctx, c.releaseAliases(r, c.legacyNZBIDs(nzbReleaseIDs(r))))
+	if err != nil || !found || k.State != vault.OutcomeLive || !k.DeadHere {
+		return "", err
+	}
+	return k.Key, nil
 }
 
 // rejectedAnswer repeats a rejected download's answer: an executable is

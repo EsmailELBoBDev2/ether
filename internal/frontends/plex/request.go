@@ -66,8 +66,10 @@ type Request struct {
 	detailRefill          <-chan struct{}
 	detailTracksKnown     bool
 	detailWaitUntil       time.Time // shared Android TV detail probe/version wait budget
+	metadataRenderUntil   time.Time // shared budget for optional single-item metadata reads
 
 	versionDiscoveryOnPlay bool
+	playbackMetadata       bool // metadata refresh during an admitted Play or queue
 	// Set on play-intent metadata/playQueue reads (Plezy and Bedrock) so
 	// VersionSlots for that title reads concrete search/probe state instead of
 	// falling back to cold placeholders.
@@ -145,11 +147,16 @@ func withRequest(ctx context.Context, pr *Request) context.Context {
 // cards. Keep it away from the requested title's response status.
 func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request, context.CancelFunc) {
 	ctx, cancel := frontend.WithDetailEnrichment(ctx)
+	ctx, pr = withOptionalDetailRequest(ctx, pr)
+	return ctx, pr, cancel
+}
+
+func withOptionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request) {
 	copy := *pr
 	copy.versionErr = nil
 	copy.episodeBrowsePartial = false
 	copy.enrichmentOptional = true
-	return withRequest(ctx, &copy), &copy, cancel
+	return withRequest(ctx, &copy), &copy
 }
 
 // plexParam reads an X-Plex-* value from the header or the query string.

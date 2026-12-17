@@ -388,10 +388,12 @@ func (m Manifest) LiveFeedByID(id string) (LiveFeedMeta, bool) {
 // PosterBadgeSetMeta declares one poster overlay badge set contributed by a plugin (#594).
 type PosterBadgeSetMeta struct {
 	// RatingMark opts into poster ratings. Push a single value/scale label per title.
-	RatingMark  string `json:"ratingMark,omitempty"`
-	Key         string `json:"key"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	RatingMark string `json:"ratingMark,omitempty"`
+	// RatingIconSVG is an optional static SVG (up to 8192 bytes). RatingMark remains the text fallback.
+	RatingIconSVG string `json:"ratingIconSvg,omitempty"`
+	Key           string `json:"key"`
+	Label         string `json:"label"`
+	Description   string `json:"description,omitempty"`
 }
 
 // SourceMeta is mandatory for stream_source.

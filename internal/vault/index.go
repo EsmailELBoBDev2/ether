@@ -198,12 +198,6 @@ CREATE INDEX vault_tvdb ON vault_releases(tvdb);
 CREATE INDEX vault_imdb ON vault_releases(imdb);
 `)
 	store.Register("vault", 9, `SELECT 1;`)
-	store.Register("vault", 19, `
-ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
-ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
-`)
-	// When an alias was added: a rejected document keeps its newest aliases.
-	store.Register("vault", 20, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
 	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
 	store.RegisterPostgresApply("vault", 9, migrateVaultListPostgres)
 	store.Register("vault", 10, `
@@ -257,6 +251,16 @@ CREATE CONSTRAINT TRIGGER vault_releases_search_gen_update
 	)
 	store.RegisterLocalTable("vault_search_gen")
 	store.RegisterRestore("vault_search_gen", restoreVaultSearchGen, "vault_search_gen")
+	// Rejected records (records.go putRejected).
+	store.Register("vault", 19, `
+ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
+`)
+	// When an alias was added: a rejected document keeps its newest aliases.
+	store.Register("vault", 20, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
+	// Rejected retention reads rejected rows only, oldest first; its
+	// statements repeat this predicate (rejectedRowsWhere).
+	store.Register("vault", 21, `CREATE INDEX vault_rejected_order ON vault_releases(added, key, dead, len) WHERE `+rejectedRowsWhere+`;`)
 }
 
 const (
@@ -1591,23 +1595,29 @@ func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, 
 	return k, true, nil
 }
 
+// AddAliases is background work: it queues behind the database's
+// background writers and runs under the vault writer, as every other alias
+// write does. Only a record still live gains aliases.
 func (v *library) AddAliases(ctx context.Context, k Key, aliases []Alias) error {
-	tx, e := v.DB.BeginTx(ctx, nil)
-	if e != nil {
-		return e
+	release, err := store.BackgroundWrite(ctx, v.DB)
+	if err != nil {
+		return err
 	}
-	defer tx.Rollback()
-	now := v.Now().UnixNano()
-	for _, a := range aliases {
-		if _, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,added) VALUES(?,?,?,?)
-			ON CONFLICT(indexer_id,release_id) DO NOTHING`, a.Indexer, a.ID, k, now); e != nil {
+	defer release()
+	return v.write(ctx, func(tx *sql.Tx) error {
+		var live int
+		if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&live); e != nil || live == 0 {
 			return e
 		}
-	}
-	if e = trimAddedAliases(ctx, tx, k); e != nil {
-		return e
-	}
-	return tx.Commit()
+		now := v.Now().UnixNano()
+		for _, a := range aliases {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,added) VALUES(?,?,?,?)
+			ON CONFLICT(indexer_id,release_id) DO NOTHING`, a.Indexer, a.ID, k, now); e != nil {
+				return e
+			}
+		}
+		return trimAddedAliases(ctx, tx, k)
+	})
 }
 
 const outcomeColumns = `key,dead,health,outcome_reason,outcome_scope,added`
@@ -1794,21 +1804,18 @@ func (v *library) update(ctx context.Context, k Key, set string, a ...any) error
 	return e
 }
 
-// MarkHealth stores health a check did not scope (playback outcomes, debrid
-// checks). It leaves a Dead an article check proved on the current
-// providers alone; a healthy read replaces one seen mid-play, as before.
+// MarkHealth stores health that is not a scoped article check (playback
+// outcomes, failover, debrid checks). It leaves a Dead seen on the current
+// providers alone, proved by a check or seen mid-play; only a genuine
+// healthy read (MarkHealthyRead) or a later check replaces one.
 func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
-	proven, args := v.provenArgs(), []any{}
-	for _, set := range []any{h, v.Now().Unix(), ""} {
-		args = append(append(args, proven...), set)
-	}
-	if err := v.update(ctx, k, `health=CASE WHEN `+provenDead+` THEN health ELSE ? END,
-		health_at=CASE WHEN `+provenDead+` THEN health_at ELSE ? END,
-		outcome_scope=CASE WHEN `+provenDead+` THEN outcome_scope ELSE ? END`, args...); err != nil {
-		return err
-	}
-	v.healthChanged(ctx, k, h)
-	return nil
+	_, err := v.markHealthStored(ctx, k, h)
+	return err
+}
+
+// markHealthStored is MarkHealth, reporting whether the row was written.
+func (v *library) markHealthStored(ctx context.Context, k Key, h Health) (bool, error) {
+	return v.markUnscoped(ctx, k, h, stickyDead, v.stickyArgs()...)
 }
 
 func (v *library) MarkHealthIfUnchanged(ctx context.Context, observed Entry, h Health) (bool, error) {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -24,7 +25,6 @@ import (
 // a link, a header or an error body, which can carry credentials.
 func init() {
 	store.RegisterAfter("newznab_fetches", "newznab")
-	store.Register("newznab_fetches", 2, `ALTER TABLE newznab_fetches ADD COLUMN after_eviction INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("newznab_fetches", 1, `
 CREATE TABLE newznab_fetches (
   id TEXT PRIMARY KEY,
@@ -48,6 +48,10 @@ CREATE INDEX newznab_fetches_release ON newznab_fetches(indexer_id, release_id);
 CREATE INDEX newznab_fetches_title ON newznab_fetches(title_key, fetched_at);
 CREATE INDEX newznab_fetches_show ON newznab_fetches(show_key, fetched_at);
 CREATE INDEX newznab_fetches_vault ON newznab_fetches(vault_key);`)
+	// One indexer's records, newest first, as Fetches pages them.
+	store.Register("newznab_fetches", 2, `CREATE INDEX newznab_fetches_indexer ON newznab_fetches(indexer_id, fetched_at, id);`)
+	// A download of an NZB the vault had kept until its size cap dropped it.
+	store.Register("newznab_fetches", 3, `ALTER TABLE newznab_fetches ADD COLUMN after_eviction INTEGER NOT NULL DEFAULT 0;`)
 }
 
 const (
@@ -215,6 +219,12 @@ func (c *Client) settleFetchRecord(ctx context.Context, key vault.Key, err error
 	switch {
 	case errors.As(err, &rejected):
 		rec.vaultKey, rec.outcome = string(rejected.Key), fetchRejected+rejected.Reason
+	case errors.Is(err, core.ErrNotMediaFile):
+		// The verdict holds whether or not the rejected copy is kept; the key
+		// follows once it is.
+		rec.outcome = fetchRejected + vault.RejectExecutable
+	case errors.Is(err, nzb.ErrTooManyMissingPieces):
+		rec.outcome = fetchRejected + vault.RejectSparse
 	case err == nil:
 		rec.vaultKey = string(key)
 	}
@@ -235,10 +245,17 @@ type fetchLog struct {
 	mu       sync.Mutex
 	queue    []fetchLogItem
 	idle     chan struct{} // open while the writer runs
+	ctx      context.Context
+	cancel   context.CancelFunc // stops the writer when closing runs out of time
 	closed   bool
 	dropped  atomic.Int64
 	withheld atomic.Int64 // names not recorded because they looked like links or credentials
+	// write is writeFetches; tests replace it.
+	write func(context.Context, *sql.DB, []fetchLogItem) error
 }
+
+// fetchLogCancelWait bounds the wait for a cancelled write at shutdown.
+const fetchLogCancelWait = 2 * time.Second
 
 func (l *fetchLog) add(db *sql.DB, item fetchLogItem) {
 	l.mu.Lock()
@@ -248,16 +265,24 @@ func (l *fetchLog) add(db *sql.DB, item fetchLogItem) {
 		return
 	}
 	l.queue = append(l.queue, item)
+	if l.ctx == nil {
+		l.ctx, l.cancel = context.WithCancel(context.Background())
+	}
 	if l.idle == nil {
 		l.idle = make(chan struct{})
-		go l.run(db, l.idle)
+		go l.run(l.ctx, db, l.idle)
 	}
 }
 
-func (l *fetchLog) run(db *sql.DB, idle chan struct{}) {
+func (l *fetchLog) run(ctx context.Context, db *sql.DB, idle chan struct{}) {
 	for {
 		l.mu.Lock()
+		if ctx.Err() != nil { // closing ran out of time: what is left is dropped
+			l.dropped.Add(int64(len(l.queue)))
+			l.queue = nil
+		}
 		if len(l.queue) == 0 {
+			l.queue = nil // release the drained array
 			l.idle = nil
 			close(idle)
 			l.mu.Unlock()
@@ -265,27 +290,40 @@ func (l *fetchLog) run(db *sql.DB, idle chan struct{}) {
 		}
 		batch := l.queue[:min(len(l.queue), fetchLogBatch):min(len(l.queue), fetchLogBatch)]
 		l.queue = l.queue[len(batch):]
+		write := l.write
 		l.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := store.RetryWrite(ctx, 5*time.Second, func(ctx context.Context) error { return writeFetches(ctx, db, batch) })
+		if write == nil {
+			write = writeFetches
+		}
+		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := store.RetryWrite(wctx, 5*time.Second, func(ctx context.Context) error { return write(ctx, db, batch) })
 		cancel()
 		if err != nil {
 			l.dropped.Add(int64(len(batch)))
 			slog.Warn("newznab fetch record write unfinished", "records", len(batch))
 		}
+		clear(batch) // the queue no longer holds these records
 	}
 }
 
-// close waits until the queue is written or the deadline passes.
+// close waits until the queue is written or the deadline passes; then it
+// cancels the write in progress, drops what is left and waits at most
+// fetchLogCancelWait for the writer to stop.
 func (l *fetchLog) close(deadline <-chan time.Time) {
 	l.mu.Lock()
 	l.closed = true
-	idle := l.idle
+	idle, cancel := l.idle, l.cancel
 	l.mu.Unlock()
-	if idle != nil {
+	if idle == nil {
+		return
+	}
+	select {
+	case <-idle:
+	case <-deadline:
+		cancel()
 		select {
 		case <-idle:
-		case <-deadline:
+		case <-time.After(fetchLogCancelWait):
 		}
 	}
 }

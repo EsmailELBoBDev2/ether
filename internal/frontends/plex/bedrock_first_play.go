@@ -123,6 +123,9 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		caps = preferFireTVSource(caps)
 	}
 	wait := queuePlayProbeWait
+	if plexMobileOrTVBedrockClient(pr) {
+		wait = playIntentProbeWait
+	}
 	if !exact && (plexFireTV(pr) || strings.EqualFold(pr.Product, "Plex for Android (TV)")) {
 		wait = androidTVQueuePlayProbeWait
 	}
@@ -151,7 +154,11 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 			return false
 		}
 	}
-	s.runPlayIntentProbes(probeCtx, pr, t, autoProbe, playIntentProbeWait, playIntentVersionWait)
+	versionTail := playIntentVersionWait
+	if plexAndroidClient(pr) {
+		versionTail = optionalPlexReadBudget
+	}
+	s.runPlayIntentProbes(probeCtx, pr, t, autoProbe, playIntentProbeWait, versionTail)
 	return true
 }
 
@@ -168,9 +175,8 @@ func googleTVStreamer(pr *Request) bool {
 	return false
 }
 
-// joinActivePrepare waits bounded on an already-running foreground Prepare
-// flight for this client and title so a metadata read arriving during playback
-// startup receives the probed streams rather than an estimate (#758). It never
+// joinActivePrepare lets a metadata read get the probed streams from this
+// client and title's existing foreground flight or tap (#758). It never
 // starts a probe or runs version discovery.
 func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend.Title) bool {
 	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {
@@ -184,15 +190,16 @@ func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend
 	if !obs.HasActivePrepare(pr.User, t.Key, caps) {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, playIntentProbeWait)
+	probeCtx, cancel := context.WithTimeout(ctx, optionalPlexReadBudget)
 	defer cancel()
 	switch prober := s.playback().(type) {
 	case plexPlayHeaderProber:
 		_ = prober.ProbePlexPlayHeaders(probeCtx, pr.User, t.Key, caps, "", false)
-	case frontend.PlayMetadataProber:
-		_ = prober.ProbePlayMetadata(probeCtx, pr.User, t.Key, caps)
 	default:
-		return false
+		// Only a join-only interface is safe after the observation. The
+		// flight can finish before this call and a scheduling probe could
+		// then create another preparation.
+		return true
 	}
 	return true
 }
@@ -209,14 +216,14 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	if pr == nil || pr.User == nil || t == nil || libraryToolClient(pr) || s.isExpKindKey(t.Key) {
 		return false
 	}
-	if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
-		return false
-	}
 	if reqCtx == nil {
 		reqCtx = ctx
 	}
+	if s.joinActivePrepare(reqCtx, pr, t) {
+		return true
+	}
 	if plezyClient(pr) || s.queues == nil {
-		return s.joinActivePrepare(reqCtx, pr, t)
+		return false
 	}
 	detailPage := metadataOptionOn(q.Get("includeRelated")) || metadataOptionOn(q.Get("includeExtras"))
 	maxAge := playIntentActiveQueueWindow
@@ -226,14 +233,26 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	role, previous, itemID := s.queues.ActiveQueueRole(pr.User.ID, pr.ClientID, t.Key, maxAge)
 	switch role {
 	case 1:
+		// Queue creation (or ownership) admits the selected source. Metadata
+		// can join it above, or render the currently available facts while
+		// the queue request is still reaching the playback manager.
+		if _, ok := s.playback().(plexPlayHeaderProber); ok {
+			return true
+		}
+		if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
+			return true
+		}
 		reqCtx = frontend.WithExplicitPlay(reqCtx)
 	case 2:
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
-			return s.joinActivePrepare(reqCtx, pr, t)
+			return false
+		}
+		if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
+			return true
 		}
 		reqCtx = frontend.WithNextEpisodePreparation(reqCtx, previous)
 	default:
-		return s.joinActivePrepare(reqCtx, pr, t)
+		return false
 	}
 	return s.probePlayIntent(reqCtx, pr, t, itemID, nil)
 }

@@ -39,7 +39,7 @@ func normBackbone(name string) string {
 func ProviderScope(providers []config.UsenetProvider) string {
 	var stores []string
 	for _, p := range providers {
-		if !p.Enabled || p.Host == "" {
+		if !usable(p) {
 			continue
 		}
 		stores = append(stores, cmp.Or(normBackbone(p.Backbone), strings.ToLower(strings.TrimSpace(p.Host))))
@@ -50,6 +50,12 @@ func ProviderScope(providers []config.UsenetProvider) string {
 	slices.Sort(stores)
 	sum := sha256.Sum256([]byte(strings.Join(slices.Compact(stores), "\n")))
 	return hex.EncodeToString(sum[:8])
+}
+
+// usable reports whether a configured provider is an article store the
+// fetcher opens: enabled, with a host.
+func usable(p config.UsenetProvider) bool {
+	return p.Enabled && strings.TrimSpace(p.Host) != ""
 }
 
 // Scope is ProviderScope of the configured providers; locked reports a

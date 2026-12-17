@@ -29,3 +29,24 @@ func (i *instance) embyFacetRef(ctx context.Context, id string) (kind, name stri
 	}
 	return kind, name, nil
 }
+
+// embyFacetNumbers maps the returned vocabulary page in one batch. The
+// catalogue publisher has already allocated IDs for stored catalogue facts.
+func (i *instance) embyFacetNumbers(ctx context.Context, kind string, keys []string) map[string]int32 {
+	result := make(map[string]int32, len(keys))
+	refs := make([]string, len(keys))
+	for n, key := range keys {
+		refs[n] = kind + ":" + key
+	}
+	const batchSize = 250 // CompactBatch's input size, independent of the client page limit.
+	for start := 0; start < len(refs); start += batchSize {
+		batch, err := i.host.IDs.CompactBatch(ctx, "emby", embyNamedFacetKind, refs[start:min(start+batchSize, len(refs))])
+		if err != nil {
+			continue
+		}
+		for ref, id := range batch {
+			result[strings.TrimPrefix(ref, kind+":")] = id
+		}
+	}
+	return result
+}

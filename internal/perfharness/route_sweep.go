@@ -143,6 +143,16 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				if !mounted {
 					return nil, fmt.Errorf("%s: registered outside client mount %q", entry.Pattern, mount)
 				}
+				if client.Surface == "plex" && relative == "/library/sections/{section}/{sub}" && reason == "" {
+					// These requests share a router pattern but have different SQL plans.
+					for _, leaf := range []string{"collections", "categories", "firstCharacter"} {
+						variant := key
+						variant.Pattern = mount + "/library/sections/{section}/" + leaf
+						step := Step{Method: method, Class: classBrowse,
+							Path: "/library/sections/{movieSection}/" + leaf + "?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=50"}
+						requests = append(requests, sweepRequest{key: variant, client: client, step: step})
+					}
+				}
 				step := r.sweepStep(client, s, key, relative)
 				if client.Surface == "console" {
 					switch {

@@ -75,7 +75,7 @@ func matchesCollectionTitle(match func(string) bool, c core.Collection) bool {
 
 // Collections filters member visibility before calculating totals and paging.
 func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.Device, q frontend.CollectionQuery) (page frontend.CollectionPage, err error) {
-	ctx = core.WithPublishedCollectionReads(core.WithCatalogViewer(s.NoProviderWait(ctx), viewer))
+	ctx = core.WithPublishedCollectionReads(core.WithPublishedAvailability(core.WithCatalogViewer(s.NoProviderWait(ctx), viewer)))
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return frontend.CollectionPage{}, err
@@ -545,7 +545,7 @@ func (s *Service) viewCollectionsPageFirst(ctx context.Context, v *core.User, ty
 	if s.d.Franchises == nil {
 		return frontend.CollectionPage{}, false, nil
 	}
-	if q.After == 0 && !q.ExistsOnly && !q.ServerOnly && !q.AuthoredOnly &&
+	if q.After == 0 && !q.NoTotal && !q.ExistsOnly && !q.ServerOnly && !q.AuthoredOnly &&
 		(!q.Order.Mode.Valid() || q.Order.Mode == core.CollectionOrderExisting) &&
 		strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
 		page, handled, err := s.indexedOwnedCollections(ctx, v, stored, []core.MediaType{typ}, q)

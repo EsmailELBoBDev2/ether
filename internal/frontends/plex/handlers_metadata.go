@@ -1965,7 +1965,7 @@ func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection, s
 }
 
 func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
-	ctx := core.WithPublishedCollectionReads(s.exp().NoProviderWait(r.Context()))
+	ctx := core.WithPublishedCollectionReads(core.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())))
 	pr := FromContext(ctx)
 	mc := s.sectionContainer(sec)
 	_, mc.Title2 = sectionTypeTitle(sec)
@@ -2178,7 +2178,7 @@ func (s *Server) handleCollectionItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k frontend.RatingKey) {
-	ctx := core.WithPublishedCollectionReads(s.exp().NoProviderWait(r.Context()))
+	ctx := core.WithPublishedCollectionReads(core.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())))
 	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	if raw := r.URL.Query().Get("sort"); strings.TrimSpace(raw) != "" {

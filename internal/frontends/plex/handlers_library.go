@@ -1735,6 +1735,7 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 		s.libraryByGUID(w, r, &sec)
 		return
 	}
+	r = r.WithContext(frontend.WithPublishedAvailability(r.Context()))
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	// Plugin and filter libraries are served from the Experience's plugin
@@ -2076,7 +2077,7 @@ func (s *Server) filterAllowed(ctx context.Context, u *frontend.User, ts []front
 }
 
 func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
-	ctx := r.Context()
+	ctx := frontend.WithPublishedAvailability(r.Context())
 	perftrace.CataloguePhase(ctx, "facets")
 	t := typeFromParam(r.URL.Query().Get("type"))
 	if t == "" || t == "collection" {

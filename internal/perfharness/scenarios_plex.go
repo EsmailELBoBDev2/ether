@@ -53,6 +53,8 @@ func plexLibrarySteps(page string) []Step {
 		{Name: "movies Collections tab", Class: classBrowse, Path: "/library/sections/{movieSection}/collections?X-Plex-Container-Start=0&X-Plex-Container-Size=50"},
 		{Name: "movies Collections tab p2", Class: classBrowse, Path: "/library/sections/{movieSection}/collections?X-Plex-Container-Start=50&X-Plex-Container-Size=50"},
 		{Name: "movies filter collection", Class: classBrowse, Path: all + "&collection={collectionId}"},
+		{Name: "movies Categories tab", Class: classBrowse, Path: "/library/sections/{movieSection}/categories?type=1"},
+		{Name: "movies promoted section hubs", Class: classHome, Path: "/hubs/sections/{movieSection}/promoted?count=12"},
 		{Name: "movies collection dir", Class: classBrowse, Path: "/library/sections/{movieSection}/collection"},
 		{Name: "collection", Class: classDetail, Path: "/library/collections/{collectionKey}"},
 		{Name: "collection children", Class: classDetail, Path: "/library/collections/{collectionKey}/children?excludeAllLeaves=1"},

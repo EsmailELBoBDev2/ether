@@ -455,6 +455,7 @@ func (s *Service) invalidateMany(ids map[int64]struct{}) {
 	defer s.mu.Unlock()
 	for id := range ids {
 		delete(s.members, id)
+		delete(s.pluginRetries, id)
 	}
 	for k := range s.failed {
 		if _, ok := ids[k.id]; ok {

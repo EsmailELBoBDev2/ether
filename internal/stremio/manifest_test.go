@@ -427,6 +427,25 @@ func TestCatalogLegacyGenresAndIDMappingAndPageBound(t *testing.T) {
 	}
 }
 
+func TestReadCatalogContinuesPastWindowPageLimit(t *testing.T) {
+	calls := 0
+	const titles = MaxCatalogPages + 3
+	addon := Addon{Fetcher: funcFetcher(func(_ context.Context, route string, _ int64) ([]byte, error) {
+		if calls > 0 && !strings.Contains(route, fmt.Sprintf("/skip=%d.json", calls)) {
+			t.Fatalf("page %d has the wrong offset in %s", calls, route)
+		}
+		calls++
+		if calls > titles {
+			return []byte(`{"metas":[]}`), nil
+		}
+		return []byte(fmt.Sprintf(`{"metas":[{"id":"tt%07d"}]}`, calls)), nil
+	})}
+	result, err := addon.ReadCatalog(t.Context(), Catalog{Type: TypeMovie, ID: "drip", Extra: []Extra{{Name: "skip"}}}, nil, titles+1, false)
+	if err != nil || result.Stop != CatalogEnd || len(result.Rows) != titles || result.NextOffset != titles || calls != titles+1 {
+		t.Fatalf("read = %+v, calls = %d, err = %v", result, calls, err)
+	}
+}
+
 type funcFetcher func(context.Context, string, int64) ([]byte, error)
 
 func (f funcFetcher) Fetch(ctx context.Context, route string, limit int64) ([]byte, error) {

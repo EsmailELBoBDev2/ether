@@ -384,15 +384,35 @@ func (s *Service) latestIndexed(ctx context.Context, v *core.User, filter core.F
 			return filter.IncludeKeys != nil && !slices.Contains(filter.IncludeKeys, key)
 		})
 		if len(dirty) > 0 {
-			filter.IncludeKeys = dirty
-			// This second read is limited to keys with pending state. Read
-			// every one of those keys so applying the overlay cannot consume
-			// a place in the durable date window.
-			changed, err := read(filter, len(dirty))
+			if s.d.CachedGetMany == nil {
+				return nil, core.ErrNotAvailable
+			}
+			found, err := s.d.CachedGetMany(ctx, dirty)
 			if err != nil {
 				return nil, err
 			}
-			items = append(slices.Clone(items), changed...)
+			titles := make([]core.Title, 0, len(dirty))
+			for _, key := range dirty {
+				if title, ok := found[key]; ok {
+					titles = append(titles, title)
+				}
+			}
+			watched, err := s.titlesWatched(ctx, v, titles)
+			if err != nil {
+				return nil, err
+			}
+			dirty = slices.DeleteFunc(dirty, func(key core.RatingKey) bool {
+				_, exists := found[key]
+				return !exists || watched[key] != played
+			})
+			if len(dirty) != 0 {
+				filter.IncludeKeys = dirty
+				changed, err := read(filter, limit)
+				if err != nil {
+					return nil, err
+				}
+				items = append(slices.Clone(items), changed...)
+			}
 		}
 	}
 	if filterPlayed && len(items) != 0 {

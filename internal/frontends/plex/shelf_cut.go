@@ -55,7 +55,7 @@ INSERT INTO plex_shelf_members
 	frontend.RegisterPostgresMigration("plex_shelf_generations", 2, ordinalSchema+`
 INSERT INTO plex_shelf_members
  SELECT g.generation,j.ordinal-1,CAST(j.value AS BIGINT) FROM plex_shelf_generations g
- CROSS JOIN LATERAL json_array_elements_text(CAST(g.keys_json AS JSON)) WITH ORDINALITY j(value,ordinal);
+ CROSS JOIN LATERAL json_array_elements_text(CAST(COALESCE(NULLIF(g.keys_json,'null'),'[]') AS JSON)) WITH ORDINALITY j(value,ordinal);
 `+backfillCount)
 
 }

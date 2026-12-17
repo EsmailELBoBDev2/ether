@@ -143,6 +143,34 @@ func (r *VariantIDs) IDFor(key core.RatingKey, releaseID string) int64 {
 // allocated IDs once the background writer commits them so an immediate
 // request carrying the bare number can reach any node.
 func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
+	if r.db == nil {
+		return r.idsFor(ctx, refs, false)
+	}
+	fixed, err := r.configuredParts(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	if len(fixed) == 0 {
+		return r.releaseIDsFor(ctx, refs)
+	}
+	releases := make([]VariantRef, 0, len(refs))
+	for _, ref := range refs {
+		if _, ok := fixed[ref]; !ok {
+			releases = append(releases, ref)
+		}
+	}
+	if len(releases) == 0 {
+		return fixed, nil
+	}
+	ids, err := r.releaseIDsFor(ctx, releases)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(ids, fixed)
+	return ids, nil
+}
+
+func (r *VariantIDs) releaseIDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
 	if r.admissions == nil {
 		return r.idsFor(ctx, refs, false)
 	}
@@ -401,6 +429,9 @@ func (r *VariantIDs) readPairs(ctx context.Context, refs []VariantRef, visit fun
 }
 
 func (r *VariantIDs) Lookup(id int64) (VariantRef, bool) {
+	if core.IsConfiguredVersionPartID(id) {
+		return configuredPartRef(r.db, id)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.loadIDLocked(id)

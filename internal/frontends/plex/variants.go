@@ -856,6 +856,23 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	ik := s.playIdentityFor(pr, key)
 	slot := frontend.IsExplicitVersionSlotSelector(selector)
 	offer, issued := s.issuedVersion(ik, selector)
+	if slot && !issued && allowSlotDiscovery && !s.isExpKindKey(key) {
+		// A bare Part ID can arrive at a node that did not render the menu.
+		// Recheck the logical slot for this viewer against the current menu.
+		if source, ok := s.svc().variants.(frontend.VersionSlots); ok {
+			if title, err := s.metadataTitle(ctx, pr, key); err == nil && title != nil {
+				req := frontend.ResolveRequest{Title: title, User: pr.User, Client: caps}
+				if versions, err := source.VersionSlots(frontend.WithLocalResponse(ctx), req, frontend.MaxVariants, true); err == nil {
+					for _, version := range versions {
+						if !version.Auto && versionIdentity(version) == selector {
+							offer, issued = version, true
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 	release := frontend.ExactVersionRelease(selector, offer)
 	restart, pinned := s.restartRelease(ik, selector)
 	open := func(openCtx context.Context, release string) (*frontend.PlaySession, error) {

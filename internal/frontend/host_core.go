@@ -313,6 +313,9 @@ func WithoutLocalResponse(ctx context.Context) context.Context {
 	return core.WithoutLocalResponse(ctx)
 }
 
+// IsConfiguredVersionPartID checks Plex's catalogue slot Part ID range.
+var IsConfiguredVersionPartID = core.IsConfiguredVersionPartID
+
 // IsAutoVersionSelector reports whether selector denotes the Auto slot (empty
 // or an encoded {"k":"auto"} configured selector).
 func IsAutoVersionSelector(selector string) bool {

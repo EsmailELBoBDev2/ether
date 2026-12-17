@@ -253,7 +253,7 @@ func (c *librariesConsole) resolveLibraryPresentations(ctx context.Context, lib 
 }
 
 func (c *librariesConsole) decorate(ctx context.Context, lib core.Library) libraryDTO {
-	return c.decorateLocalized(ctx, lib, "en")
+	return c.decorateLocalized(ctx, lib, "en", nil)
 }
 
 func localizedConsoleKind(decl plugins.MediaKindMeta, resolve func(string) (string, bool)) plugins.MediaKindMeta {
@@ -313,7 +313,12 @@ func kindLibraryCounts(decl plugins.MediaKindMeta, tally map[string]int, stored 
 	return count, &containers
 }
 
-func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Library, locale string) libraryDTO {
+type consolePluginTallies struct {
+	levels  map[core.LibraryID]map[string]int
+	plugins map[string]int
+}
+
+func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Library, locale string, page *consolePluginTallies) libraryDTO {
 	// A hide fallback with no Show rule cannot admit a title. Report it
 	// immediately, including while catalogue writes invalidate count caches.
 	emptyByPolicy := lib.RulesBroken || (lib.VisibilityDefault == "hide" &&
@@ -343,7 +348,10 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 		if items, _, err := c.services(); err == nil && items != nil {
 			maxItems := items.MaxItemsFor(lib.PluginID)
 			dto.MaxPluginItems = &maxItems
-			if total, err := items.PluginItemCount(ctx, lib.PluginID); err == nil {
+			if page != nil {
+				total := page.plugins[lib.PluginID]
+				dto.PluginItems = &total
+			} else if total, err := items.PluginItemCount(ctx, lib.PluginID); err == nil {
 				dto.PluginItems = &total
 			}
 			if rec, err := items.GetKindByLibrary(ctx, lib.ID); err == nil {
@@ -356,7 +364,14 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 					decl = localizedConsoleKind(decl, nil)
 				}
 				dto.Kind = &decl
-				if tally, err := items.LibraryTally(ctx, lib.ID); err == nil {
+				var tally map[string]int
+				var tallyErr error
+				if page != nil {
+					tally = page.levels[lib.ID]
+				} else {
+					tally, tallyErr = items.LibraryTally(ctx, lib.ID)
+				}
+				if tallyErr == nil {
 					stored := 0
 					for _, v := range tally {
 						stored += v
@@ -742,9 +757,18 @@ func (c *librariesConsole) handler() http.Handler {
 			libError(w, libErrStatus(err), "Could not list libraries")
 			return
 		}
+		ctx := r.Context()
+		var page *consolePluginTallies
+		if slices.ContainsFunc(libs, func(lib core.Library) bool { return lib.Source == core.LibraryPlugin }) {
+			if items, _, err := c.services(); err == nil && items != nil {
+				if levels, plugins, err := items.ConsoleTallies(ctx, libs); err == nil {
+					page = &consolePluginTallies{levels: levels, plugins: plugins}
+				}
+			}
+		}
 		out := make([]libraryDTO, len(libs))
 		for i, lib := range libs {
-			out[i] = c.decorate(r.Context(), lib)
+			out[i] = c.decorateLocalized(ctx, lib, "en", page)
 		}
 		libJSON(w, http.StatusOK, map[string]any{"libraries": out})
 	})
@@ -942,7 +966,7 @@ func (c *librariesConsole) handler() http.Handler {
 		// The console sends its selected language as a single language tag.
 		locale, _, _ := strings.Cut(r.Header.Get("Accept-Language"), ",")
 		locale, _, _ = strings.Cut(locale, ";")
-		libJSON(w, http.StatusOK, c.decorateLocalized(r.Context(), lib, strings.TrimSpace(locale)))
+		libJSON(w, http.StatusOK, c.decorateLocalized(r.Context(), lib, strings.TrimSpace(locale), nil))
 	})
 	mux.HandleFunc("PATCH /{id}", func(w http.ResponseWriter, r *http.Request) {
 		lib, ok := c.library(w, r)

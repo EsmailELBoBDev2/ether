@@ -208,7 +208,11 @@ func (i *instance) guide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	finishGuide := frontend.MeasureSearch(r.Context(), "guide_reader")
-	programmes, e := pager.GuidePage(i.host.Experience.NoProviderWait(r.Context()), v, frontend.LiveGuidePageQuery{LiveGuideQuery: frontend.LiveGuideQuery{Channels: channels, From: from, Until: until, Limit: limit(r), Device: requestDevice(r)}, Offset: cursor.Offset, Snapshot: cursor.Snapshot})
+	after, _ := time.Parse(time.RFC3339Nano, cursor.GuideStart)
+	programmes, e := pager.GuidePage(i.host.Experience.NoProviderWait(r.Context()), v, frontend.LiveGuidePageQuery{
+		LiveGuideQuery: frontend.LiveGuideQuery{Channels: channels, From: from, Until: until, Limit: limit(r), Device: requestDevice(r)},
+		Offset:         cursor.Offset, Snapshot: cursor.Snapshot, Seek: true, AfterStart: after, AfterChannel: cursor.GuideChannel,
+	})
 	finishGuide()
 	if e != nil {
 		fail(w, e, r)
@@ -251,6 +255,9 @@ func (i *instance) guide(w http.ResponseWriter, r *http.Request) {
 	finishArtwork()
 	page := object{"items": out, "from": from.UTC().Format(time.RFC3339), "until": until.UTC().Format(time.RFC3339), "continuation": "exhausted"}
 	if programmes.More {
+		last := programmes.Items[len(programmes.Items)-1]
+		cursor.GuideStart = last.Start.UTC().Format(time.RFC3339Nano)
+		cursor.GuideChannel = last.ChannelID
 		next, err := i.nextLiveCursor(cursor, cursor.Offset+len(out), programmes.Snapshot)
 		if err != nil {
 			fail(w, err, r)

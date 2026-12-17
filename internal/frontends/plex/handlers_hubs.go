@@ -3015,8 +3015,6 @@ func (s *Server) filterSectionReasoned(ctx context.Context, sec Section, items [
 }
 
 func (s *Server) runSearch(ctx context.Context, pr *Request, query string, sectionID, limit int) ([]frontend.Title, error) {
-	ctx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
 	var scopedSec Section
 	scoped := false
@@ -3032,7 +3030,9 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 			}
 		}
 	}
-	result, pluginItems, err := s.resolveTitleSearch(ctx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, false, func(ctx context.Context) []frontend.Title {
+	readCtx, cancel := frontend.SearchBudget(ctx)
+	defer cancel()
+	result, pluginItems, err := s.resolveTitleSearch(readCtx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, false, func(ctx context.Context) []frontend.Title {
 		return s.searchPluginTitles(ctx, pr, query, sectionID, limit)
 	})
 	if scoped {
@@ -3185,6 +3185,49 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		plugPeople := frontend.ReadSearchResult(peopleCtx, plugins)
 		peopleDone <- mergePeopleSearchResults(catPeople, plugPeople, limit)
 	}()
+	type localSearchRead struct {
+		items    []frontend.Title
+		sections map[frontend.RatingKey]Section
+		err      error
+	}
+	_, local := localLibraryScope(ctx)
+	var localRead <-chan localSearchRead
+	if sectionID <= 0 || local && scopedSection {
+		localRead = frontend.StartSearchRead(readCtx, func(ctx context.Context) localSearchRead {
+			term := strings.TrimSpace(query)
+			if sectionID <= 0 {
+				items, sections, err := s.searchLocalTitles(ctx, pr, term, fetch)
+				return localSearchRead{items, sections, err}
+			}
+			if !s.canSeeSectionCtx(ctx, pr.User, scopedSec.ID) {
+				return localSearchRead{}
+			}
+			page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), scopedSec.IDString(), frontend.ItemQuery{
+				Filter:  frontend.Filter{Query: term, SaferPlexRating: s.plexMetaOn()},
+				Limit:   fetch,
+				NoTotal: true,
+			})
+			for i := range page.Items {
+				page.Items[i].SearchScore = fallbackTitleSearchScore(page.Items[i].Title, query)
+			}
+			return localSearchRead{items: page.Items, err: err}
+		})
+	}
+	type collectionsRead struct {
+		items []model.Directory
+		best  float64
+		more  bool
+	}
+	var ownedCollections <-chan collectionsRead
+	if q.Get("includeCollections") == "1" {
+		ownedCollections = frontend.StartSearchRead(readCtx, func(ctx context.Context) collectionsRead {
+			items, best, more := s.searchCollections(ctx, pr, query, sectionID, limit)
+			return collectionsRead{items, best, more}
+		})
+	}
+	playlistRead := frontend.StartSearchRead(readCtx, func(ctx context.Context) []model.Metadata {
+		return s.searchPlaylists(ctx, pr, query, q.Get("contentDirectoryID"), limit)
+	})
 	// Hub items render as list items (three cast members, directors,
 	// genres): the catalogue reads those facts for the titles a hub shows,
 	// not every credit, keyword and alternative title, and returns the rest
@@ -3211,32 +3254,17 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			people.titles[mt] = s.filterSectionReasoned(ctx, scopedSec, rts)
 		}
 	}
-	_, local := localLibraryScope(ctx)
-	if local && scopedSection && s.canSeeSectionCtx(ctx, pr.User, scopedSec.ID) {
-		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), scopedSec.IDString(), frontend.ItemQuery{
-			Filter:  frontend.Filter{Query: strings.TrimSpace(query), SaferPlexRating: s.plexMetaOn()},
-			Limit:   fetch,
-			NoTotal: true,
-		})
-		if err != nil {
-			s.writeSearchErr(w, r, err, emptyHubSearch())
+	if localRead != nil {
+		localResult := frontend.ReadSearchResult(readCtx, localRead)
+		if localResult.err != nil && readCtx.Err() == nil {
+			s.writeSearchErr(w, r, localResult.err, emptyHubSearch())
 			return
 		}
-		for i := range page.Items {
-			page.Items[i].SearchScore = fallbackTitleSearchScore(page.Items[i].Title, query)
-		}
-		sort.SliceStable(page.Items, func(i, j int) bool { return page.Items[i].SearchScore > page.Items[j].SearchScore })
-		pluginItems = append(pluginItems, page.Items...)
-	}
-	if sectionID <= 0 {
-		items, sections, err := s.searchLocalTitles(ctx, pr, strings.TrimSpace(query), fetch)
-		if err != nil {
-			s.writeSearchErr(w, r, err, emptyHubSearch())
-			return
-		}
-		if len(items) > 0 {
-			ctx = context.WithValue(ctx, localSearchSectionsKey{}, sections)
-			pluginItems = append(pluginItems, items...)
+		if len(localResult.items) > 0 {
+			if len(localResult.sections) > 0 {
+				ctx = context.WithValue(ctx, localSearchSectionsKey{}, localResult.sections)
+			}
+			pluginItems = append(pluginItems, localResult.items...)
 			sort.SliceStable(pluginItems, func(i, j int) bool {
 				return pluginItems[i].SearchScore > pluginItems[j].SearchScore
 			})
@@ -3245,10 +3273,11 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	var collections []model.Directory
 	var collectionBest float64
 	var collectionsMore bool
-	if !(result.CollectionSearch && result.Collection != nil) && q.Get("includeCollections") == "1" {
-		collections, collectionBest, collectionsMore = s.searchCollections(ctx, pr, query, sectionID, limit)
+	if ownedCollections != nil && !(result.CollectionSearch && result.Collection != nil) {
+		got := frontend.ReadSearchResult(readCtx, ownedCollections)
+		collections, collectionBest, collectionsMore = got.items, got.best, got.more
 	}
-	playlists := s.searchPlaylists(ctx, pr, query, q.Get("contentDirectoryID"), limit)
+	playlists := frontend.ReadSearchResult(readCtx, playlistRead)
 	vibe, isVibe := result.Collection, result.CollectionSearch
 	res, aiCount := s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch)
 	aiRank := map[frontend.RatingKey]int{}

@@ -108,6 +108,33 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 			return people
 		})
 	}
+	q.Filter.Query = ""
+	box := searchesBoxSets(r, q)
+	titlesWithBoxSets := box && searchesTitlesWithBoxSets(r, q)
+	read := func(query frontend.ItemQuery, request *http.Request) (frontend.SearchPage, error) {
+		result, err := i.searchPage(request, v, term, query, box, titlesWithBoxSets)
+		if errors.Is(err, frontend.ErrNotFound) {
+			return frontend.SearchPage{}, nil
+		}
+		return result, err
+	}
+
+	type titleRead struct {
+		page frontend.SearchPage
+		err  error
+	}
+	startTitles := func(query frontend.ItemQuery) <-chan titleRead {
+		return frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
+			page, err := read(query, r.WithContext(ctx))
+			return titleRead{page, err}
+		})
+	}
+	var resultRead <-chan titleRead
+	if start == 0 && end > 0 && includeMedia && !personsEndpoint && !onlyPeople && !liveSearchTypesOnly(r) {
+		first := q
+		first.Offset, first.Limit = 0, end
+		resultRead = startTitles(first)
+	}
 	var people []frontend.PersonDetail
 	var live []any
 	if peopleRead != nil {
@@ -128,25 +155,14 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 		return page, nil
 	}
 
-	q.Filter.Query = ""
-	box := searchesBoxSets(r, q)
-	titlesWithBoxSets := box && searchesTitlesWithBoxSets(r, q)
-	read := func(query frontend.ItemQuery, request *http.Request) (frontend.SearchPage, error) {
-		result, err := i.searchPage(request, v, term, query, box, titlesWithBoxSets)
-		if errors.Is(err, frontend.ErrNotFound) {
-			return frontend.SearchPage{}, nil
-		}
-		return result, err
-	}
-
-	// The two possible positions of the people section differ by one title.
-	// Read their union once, then use the returned full rank to choose.
+	// Read the union of the title ranges for people before or after the
+	// exact matches. The returned rank supplies the actual insertion point.
 	titlePosition := func(position, exact int) int {
 		personStart := len(live) + exact
 		return max(0, position-len(live)-min(len(people), max(0, position-personStart)))
 	}
 	titleQuery := q
-	from, to := titlePosition(start, 0), titlePosition(end, 1)
+	from, to := titlePosition(start, 0), titlePosition(end, end)
 	titleQuery.Offset, titleQuery.Limit = from, to-from
 	titleWindow := searchTitleWindow
 	if box && !titlesWithBoxSets {
@@ -155,22 +171,24 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	if titleQuery.Limit == 0 || titleQuery.Offset >= titleWindow {
 		titleQuery.Offset, titleQuery.Limit = 0, 1
 	}
-	type titleRead struct {
-		page frontend.SearchPage
-		err  error
+	if resultRead == nil {
+		resultRead = startTitles(titleQuery)
+	} else {
+		titleQuery.Offset = 0
 	}
-	resultRead := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
-		page, err := read(titleQuery, r.WithContext(ctx))
-		return titleRead{page, err}
-	})
 	answer := frontend.ReadSearchResult(ctx, resultRead)
 	if answer.err != nil && ctx.Err() == nil {
 		return page, answer.err
 	}
 	result := answer.page
 	exact := 0
-	if len(people) > 0 && q.Limit > 0 && len(result.Rank) > 0 && result.Rank[0].ExactTitle {
-		exact = 1
+	if len(people) > 0 && q.Limit > 0 {
+		for _, hit := range result.Rank {
+			if !hit.ExactTitle {
+				break
+			}
+			exact++
+		}
 	}
 	personStart := len(live) + exact
 	titleStart, titleEnd := titlePosition(start, exact), titlePosition(end, exact)

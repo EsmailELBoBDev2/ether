@@ -133,6 +133,9 @@ func (c *Catalog) reloadSummaries(ctx context.Context, titles []core.Title) []co
 }
 
 func (c *Catalog) reloadSummariesIndividually(ctx context.Context, titles []core.Title) []core.Title {
+	if core.ExplicitSearch(ctx) || ctx.Err() != nil {
+		return titles
+	}
 	out := make([]core.Title, 0, len(titles))
 	for _, t := range titles {
 		if st, err := c.loadByKey(ctx, t.Key); err == nil {

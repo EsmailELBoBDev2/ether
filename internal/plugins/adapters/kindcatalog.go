@@ -477,7 +477,10 @@ func (c *KindCatalog) Libraries(ctx context.Context) ([]core.Library, error) {
 	if c == nil || c.libs == nil {
 		return nil, nil
 	}
-	return c.libs.List(ctx)
+	libs, err := reqmemo.Do(ctx, fmt.Sprintf("plugin-catalog-libraries:%p", c), func() ([]core.Library, error) {
+		return c.libs.List(ctx)
+	})
+	return slices.Clone(libs), err
 }
 
 // Library implements experience.PluginLibraries.
@@ -2828,9 +2831,11 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 			parentWanted[item.ParentID] = true
 		}
 	}
-	for _, item := range items {
-		if parentWanted[item.ID] {
-			cacheParent(item)
+	if lib.Source == core.LibraryPlugin {
+		for _, item := range items {
+			if parentWanted[item.ID] {
+				cacheParent(item)
+			}
 		}
 	}
 

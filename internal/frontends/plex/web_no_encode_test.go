@@ -97,7 +97,7 @@ func TestPlexWebAutoWithVideoEncodeDisabled(t *testing.T) {
 			}
 			versions := f.get(t, path+"?includeMarkers=1&includeChapters=1&includeStreams=1", headers...)
 			body := versions.Body.String()
-			uhd := mediaBlock(body, "4K")
+			uhd := mediaBlock(body, "2160p")
 			if versions.Code != http.StatusOK || !strings.Contains(body, `videoResolution="1080"`) || uhd == "" {
 				t.Fatalf("Play Version should show both 1080p and 4K: %d %s", versions.Code, versions.Body.String())
 			}

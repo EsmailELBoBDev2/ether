@@ -426,8 +426,15 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 		return err
 	}
 	defer done()
-	dropped := s.historyDropped.Swap(0)
-	if err := s.insertHistory(ctx, rows, dropped); err != nil {
+	// Lost writes are counted on the first foreground row that stores a
+	// search: a row without one cannot show the count, and a background row
+	// is replaced by the title's next one. With no such row it stays pending.
+	target := slices.IndexFunc(rows, func(r historyRow) bool { return !r.background && r.search != nil })
+	var dropped int64
+	if target >= 0 {
+		dropped = s.historyDropped.Swap(0)
+	}
+	if err := s.insertHistory(ctx, rows, target, dropped); err != nil {
 		s.historyDropped.Add(dropped)
 		return err
 	}
@@ -458,14 +465,15 @@ type historyRow struct {
 }
 
 // insertHistory writes rows with their stored searches in one transaction.
-// A background search replaces the title's previous one.
-func (s *Service) insertHistory(ctx context.Context, rows []historyRow, dropped int64) error {
+// A background search replaces the title's previous one. Row target records
+// the dropped count.
+func (s *Service) insertHistory(ctx context.Context, rows []historyRow, target int, dropped int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	for _, row := range rows {
+	for i, row := range rows {
 		if row.background {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM resolver_history WHERE rating_key=? AND background=1`, row.key); err != nil {
 				return err
@@ -477,12 +485,15 @@ func (s *Service) insertHistory(ctx context.Context, rows []historyRow, dropped 
 			return err
 		}
 		if row.search != nil {
+			lost := int64(0)
+			if i == target {
+				lost = dropped
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO resolver_history_candidates(history_id, stored, complete, dropped, data) VALUES (?,?,?,?,?)`,
-				id, row.stored, store.BoolInt(row.complete), dropped, row.search); err != nil {
+				id, row.stored, store.BoolInt(row.complete), lost, row.search); err != nil {
 				return err
 			}
 		}
-		dropped = 0
 	}
 	return tx.Commit()
 }

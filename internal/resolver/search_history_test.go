@@ -971,3 +971,107 @@ func TestHistorySearchRedaction(t *testing.T) {
 }
 
 const logredactMask = "[redacted]"
+
+// A count of lost history writes goes, exactly once, on the next committed
+// foreground row that stores a search: never on a row without one (a shed
+// search, a failed redaction), never on a background row (replaced by the
+// title's next background search), and it stays pending when no batch row
+// qualifies or the transaction fails.
+func TestDroppedCountLandsOnAForegroundSearch(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	type item struct {
+		key        int64
+		background bool
+		shed       bool
+		badRedact  bool
+	}
+	work := func(items ...item) []historyWork {
+		var out []historyWork
+		for _, it := range items {
+			tr := searchTrace(core.MovieKey(it.key), 2)
+			tr.Speculative = it.background
+			w := historyWork{trace: tr, skipSearch: it.shed}
+			if it.badRedact {
+				w.redact = func(_ context.Context, s string) string {
+					if strings.HasPrefix(s, "[") {
+						return "null"
+					}
+					return s
+				}
+			}
+			out = append(out, w)
+		}
+		return out
+	}
+	dropped := func(t *testing.T, key int64) []int {
+		t.Helper()
+		rows, err := db.QueryContext(ctx, `SELECT COALESCE(c.dropped, -1) FROM resolver_history h
+			LEFT JOIN resolver_history_candidates c ON c.history_id=h.id WHERE h.rating_key=? ORDER BY h.id`, int64(core.MovieKey(key)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []int
+		for rows.Next() {
+			var n int
+			if err := rows.Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, n)
+		}
+		return out
+	}
+	const lost = 5
+	for _, tc := range []struct {
+		name    string
+		batches [][]historyWork
+		fail    int // 1-based batch whose transaction fails once, then is retried
+		want    map[int64][]int
+		pending int64
+	}{
+		{"shed search, then foreground", [][]historyWork{work(item{key: 101, shed: true}), work(item{key: 102})},
+			0, map[int64][]int{101: {-1}, 102: {lost}}, 0},
+		{"failed redaction, then foreground", [][]historyWork{work(item{key: 111, badRedact: true}), work(item{key: 112})},
+			0, map[int64][]int{111: {-1}, 112: {lost}}, 0},
+		{"background, its replacement, then foreground", [][]historyWork{work(item{key: 121, background: true}),
+			work(item{key: 121, background: true}), work(item{key: 122})}, 0, map[int64][]int{121: {0}, 122: {lost}}, 0},
+		{"mixed batch, ineligible rows first", [][]historyWork{work(item{key: 131, background: true}, item{key: 132, shed: true},
+			item{key: 133}, item{key: 134})}, 0, map[int64][]int{131: {0}, 132: {-1}, 133: {lost}, 134: {0}}, 0},
+		{"no eligible row", [][]historyWork{work(item{key: 141, background: true}, item{key: 142, shed: true})},
+			0, map[int64][]int{141: {0}, 142: {-1}}, lost},
+		{"failed transaction, then retried", [][]historyWork{work(item{key: 151})}, 1, map[int64][]int{151: {lost}}, 0},
+		{"two eligible rows", [][]historyWork{work(item{key: 161}, item{key: 162})}, 0, map[int64][]int{161: {lost}, 162: {0}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc.historyDropped.Store(lost)
+			for i, batch := range tc.batches {
+				if tc.fail == i+1 {
+					if _, err := db.ExecContext(ctx, `ALTER TABLE resolver_history_candidates RENAME TO resolver_history_candidates_away`); err != nil {
+						t.Fatal(err)
+					}
+					err := svc.writeHistory(ctx, batch)
+					if _, rerr := db.ExecContext(ctx, `ALTER TABLE resolver_history_candidates_away RENAME TO resolver_history_candidates`); rerr != nil {
+						t.Fatal(rerr)
+					}
+					if err == nil || svc.historyDropped.Load() != lost {
+						t.Fatalf("failed write err=%v left %d pending, want %d", err, svc.historyDropped.Load(), lost)
+					}
+				}
+				if err := svc.writeHistory(ctx, batch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for key, want := range tc.want {
+				if got := dropped(t, key); !slices.Equal(got, want) {
+					t.Errorf("title %d rows record %v lost, want %v", key, got, want)
+				}
+			}
+			if got := svc.historyDropped.Load(); got != tc.pending {
+				t.Errorf("%d still pending, want %d", got, tc.pending)
+			}
+		})
+	}
+}

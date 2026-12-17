@@ -57,14 +57,23 @@ func (f *lifecycleAccount) service(db *sql.DB, node clusterbus.Node) *Service {
 }
 
 // serviceAs configures the account under each of ids, in that order of
-// priority: one account's credentials under several provider ids.
+// priority: one account's credentials under several provider ids. An id
+// starting "elsewhere" is another account (other credentials); "off:id"
+// configures id disabled.
 func (f *lifecycleAccount) serviceAs(db *sql.DB, node clusterbus.Node, ids ...string) *Service {
 	opts := fastOpts(f.url)
 	opts.Now = f.clock.now
 	opts.ReadyPolls = 1
 	cfg := config.Debrid{RemoveUncached: f.state.Load() == "cleanup"}
 	for _, id := range ids {
-		cfg.Providers = append(cfg.Providers, config.DebridProvider{ID: id, Kind: f.kind, Enabled: true, APIKey: testKey})
+		key, on := testKey, true
+		if strings.HasPrefix(id, "elsewhere") {
+			key = testKey + "-elsewhere"
+		}
+		if rest, ok := strings.CutPrefix(id, "off:"); ok {
+			id, on = rest, false
+		}
+		cfg.Providers = append(cfg.Providers, config.DebridProvider{ID: id, Kind: f.kind, Enabled: on, APIKey: key})
 	}
 	if f.kind == "debridge" {
 		cfg.Providers[0].BaseURL = f.url

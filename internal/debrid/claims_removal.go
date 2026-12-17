@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/braedonsaunders/ether/internal/store"
 	"net/http"
 	"net/url"
 	"strings"
@@ -146,18 +147,29 @@ func (s *Service) accountOf(providerID string) string {
 	return ""
 }
 
-// providersOn returns the configured providers on account, and also.
-func (s *Service) providersOn(account, also string) []string {
-	ids := []string{also}
+// adoptionScope returns the configured providers on account (with also
+// first), and every configured provider id and account (with also and
+// account). Evidence under a provider or account not configured (removed
+// or disabled) cannot be mapped to an account and counts for every one.
+// Without a Service nothing is known about the configuration: only also
+// and account are matched.
+func (s *Service) adoptionScope(account, also string) (on, ids, accounts []string, known bool) {
+	on = []string{also}
 	if s == nil {
-		return ids
+		return on, nil, nil, false
 	}
+	ids, accounts = []string{also}, []string{account}
 	for _, e := range s.active() {
-		if id := e.config().ID; id != also && e.accountFP() == account {
-			ids = append(ids, id)
+		id, fp := e.config().ID, e.accountFP()
+		if id == also {
+			continue
+		}
+		ids, accounts = append(ids, id), append(accounts, fp)
+		if fp == account {
+			on = append(on, id)
 		}
 	}
-	return ids
+	return on, ids, accounts, true
 }
 
 // pendingRemoval is one item with deletes pending: every registration of
@@ -233,7 +245,8 @@ func (s *Service) takeUp(account, id string) {
 }
 
 // followsQueued reports a queued download on this node that follows the
-// item on the account, through any configured provider. It never waits: a
+// item on the account, through any configured provider or one no longer
+// configured. It never waits: a
 // busy lock counts as one.
 func (s *Service) followsQueued(provider, account, hash, id string) bool {
 	if s == nil {
@@ -247,7 +260,10 @@ func (s *Service) followsQueued(provider, account, hash, id string) bool {
 	if !ok || q.torrent != id {
 		return false
 	}
-	return q.provider == provider || s.accountOf(q.provider) == account
+	// A download through a provider no longer configured cannot be mapped
+	// to an account: it counts for every one.
+	acc := s.accountOf(q.provider)
+	return q.provider == provider || acc == "" || acc == account
 }
 
 // itemHasher reads the info hash of one item by its id (one request); an
@@ -363,23 +379,40 @@ func (a *claimAttempt) recheck(ctx context.Context, id string, mayRemove func(co
 
 // adoptionRecorded reports, from what is committed, that an acquisition on
 // any node adopted the item on this account: a provider's recorded torrent
-// for the hash naming it (through any configured provider on the account),
-// or a pending answer for the account naming it (a private Play keeps no
-// torrent record). An unreadable answer counts as one.
+// for the hash naming it (through any configured provider on the account,
+// or one no longer configured), or a pending answer naming it for the
+// account or for one no longer configured (a private Play keeps no torrent
+// record). An unreadable answer counts as one.
 func (a *claimAttempt) adoptionRecorded(ctx context.Context, id string) bool {
 	s := a.scope
 	if s.w == nil || s.w.db == nil {
 		return true
 	}
-	providers := s.svc.providersOn(s.accountFP, s.providerID)
+	on, ids, accounts, known := s.svc.adoptionScope(s.accountFP, s.providerID)
 	hash := strings.ToLower(s.hash)
-	q := `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_torrents WHERE provider_id IN (?` + strings.Repeat(",?", len(providers)-1) + `) AND info_hash IN (?, ?) AND torrent_id=?)
- OR EXISTS (SELECT 1 FROM debrid_answers WHERE account=? AND info_hash=? AND file_key='' AND verdict=? AND torrent_id=? AND expires_at>?) THEN 1 ELSE 0 END`
-	args := make([]any, 0, len(providers)+8)
-	for _, p := range providers {
+	providers, owners := `provider_id IN (`+store.Placeholders(len(on))+`)`, `account=?`
+	if known {
+		providers = `(` + providers + ` OR provider_id NOT IN (` + store.Placeholders(len(ids)) + `))`
+		owners = `(account=? OR account NOT IN (` + store.Placeholders(len(accounts)) + `))`
+	}
+	q := `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_torrents WHERE ` + providers + ` AND info_hash IN (?, ?) AND torrent_id=?)
+ OR EXISTS (SELECT 1 FROM debrid_answers WHERE ` + owners + ` AND info_hash=? AND file_key='' AND verdict=? AND torrent_id=? AND expires_at>?) THEN 1 ELSE 0 END`
+	args := make([]any, 0, len(on)+len(ids)+len(accounts)+8)
+	for _, p := range on {
 		args = append(args, p)
 	}
-	args = append(args, hash, s.hash, id, s.accountFP, hash, answerPending, id, s.now().Unix())
+	if known {
+		for _, p := range ids {
+			args = append(args, p)
+		}
+	}
+	args = append(args, hash, s.hash, id, s.accountFP)
+	if known {
+		for _, fp := range accounts {
+			args = append(args, fp)
+		}
+	}
+	args = append(args, hash, answerPending, id, s.now().Unix())
 	var n int
 	err := s.w.db.QueryRowContext(ctx, q, args...).Scan(&n)
 	return err != nil || n > 0

@@ -444,7 +444,7 @@ func TestRemovalAdoptionSameAccountTwoIDs(t *testing.T) {
 		setup := func(t *testing.T) (*lifecycleAccount, *sql.DB, *Service, *claimAttempt) {
 			f := newLifecycle(t, kind, "cleanup")
 			db := store.OpenTest(t)
-			svc := f.serviceAs(db, nil, "account", "account2")
+			svc := f.serviceAs(db, nil, "account", "account2", "elsewhere")
 			e := svc.entryByID("account")
 			scope := claimTestScope(db, kind, true)
 			scope.svc, scope.providerID, scope.accountFP, scope.now = svc, "account", e.accountFP(), f.clock.now
@@ -494,7 +494,7 @@ func TestRemovalAdoptionSameAccountTwoIDs(t *testing.T) {
 		t.Run(kind+"/a pending answer for the account", func(t *testing.T) {
 			for _, row := range []struct {
 				name    string
-				account string // "" for the trial's
+				account string // a provider id; "" for the trial's
 				verdict string
 				item    string
 				expires time.Duration
@@ -504,12 +504,12 @@ func TestRemovalAdoptionSameAccountTwoIDs(t *testing.T) {
 				{"expired", "", answerPending, "77", -time.Hour, false},
 				{"another item", "", answerPending, "78", time.Hour, false},
 				{"not pending", "", answerCold, "77", time.Hour, false},
-				{"another account", "fp-elsewhere", answerPending, "77", time.Hour, false},
+				{"another account", "elsewhere", answerPending, "77", time.Hour, false},
 			} {
-				f, db, _, a := setup(t)
-				account := row.account
-				if account == "" {
-					account = a.scope.accountFP
+				f, db, svc, a := setup(t)
+				account := a.scope.accountFP
+				if row.account != "" {
+					account = svc.entryByID(row.account).accountFP()
 				}
 				if _, err := db.Exec(`INSERT INTO debrid_answers (account, info_hash, file_key, verdict, torrent_id, files, expires_at) VALUES (?, ?, '', ?, ?, 'null', ?)`,
 					account, testHash, row.verdict, row.item, f.clock.now().Add(row.expires).Unix()); err != nil {
@@ -593,5 +593,70 @@ func TestRemovalTakeUpUnknownAccount(t *testing.T) {
 	svc.takeUp("fp-x", "78")
 	if !pending["x/78"].isTaken() {
 		t.Fatal("a take-up on the account missed its item")
+	}
+}
+
+// Evidence whose provider is not configured (its alias disabled or removed
+// from the configuration) cannot be mapped to an account: it counts for
+// every account, in each check. Evidence under a configured provider on
+// another account does not.
+func TestRemovalAdoptionUnmappedCountsEverywhere(t *testing.T) {
+	type check struct {
+		name string
+		put  func(t *testing.T, db *sql.DB, svc *Service, provider, account string)
+		kept func(a *claimAttempt) bool
+	}
+	checks := []check{
+		{"a recorded torrent", func(t *testing.T, db *sql.DB, _ *Service, provider, _ string) {
+			if _, err := db.Exec(`INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at) VALUES (?, ?, '77', 0, 1)`, provider, testHash); err != nil {
+				t.Fatal(err)
+			}
+		}, func(a *claimAttempt) bool { return a.adoptionRecorded(context.Background(), "77") }},
+		{"a pending answer", func(t *testing.T, db *sql.DB, _ *Service, _, account string) {
+			if _, err := db.Exec(`INSERT INTO debrid_answers (account, info_hash, file_key, verdict, torrent_id, files, expires_at) VALUES (?, ?, '', ?, '77', 'null', ?)`,
+				account, testHash, answerPending, claimTestNow.Add(time.Hour).Unix()); err != nil {
+				t.Fatal(err)
+			}
+		}, func(a *claimAttempt) bool { return a.adoptionRecorded(context.Background(), "77") }},
+		{"a queued download", func(_ *testing.T, _ *sql.DB, svc *Service, provider, _ string) {
+			svc.queuedMu.Lock()
+			svc.setQueuedLocked("title|1", queuedDownload{hash: testHash, provider: provider, torrent: "77", at: claimTestNow})
+			svc.queuedMu.Unlock()
+		}, func(a *claimAttempt) bool { return !sendsAt(a, "77") }},
+	}
+	for _, kind := range deletingKinds {
+		for _, c := range checks {
+			for _, row := range []struct {
+				name     string
+				ids      []string // the configuration
+				provider string   // whose evidence it is
+				kept     bool
+			}{
+				{"the alias disabled", []string{"account", "off:account2"}, "account2", true},
+				{"the alias removed from the configuration", []string{"account"}, "account2", true},
+				{"a configured provider on another account", []string{"account", "elsewhere"}, "elsewhere", false},
+			} {
+				t.Run(kind+"/"+c.name+", "+row.name, func(t *testing.T) {
+					f := newLifecycle(t, kind, "cleanup")
+					db := store.OpenTest(t)
+					svc := f.serviceAs(db, nil, row.ids...)
+					e := svc.entryByID("account")
+					scope := claimTestScope(db, kind, true)
+					scope.svc, scope.providerID, scope.accountFP, scope.now = svc, "account", e.accountFP(), func() time.Time { return claimTestNow }
+					a := takeupAttempt(t, scope, "77")
+					t.Cleanup(a.pend("77"))
+					// A pending answer is keyed by account: one no longer
+					// configured, or the other account's.
+					account := accountFingerprint(kind, testKey+"-gone")
+					if row.provider == "elsewhere" {
+						account = svc.entryByID("elsewhere").accountFP()
+					}
+					c.put(t, db, svc, row.provider, account)
+					if got := c.kept(a); got != row.kept {
+						t.Fatalf("kept %v, want %v", got, row.kept)
+					}
+				})
+			}
+		}
 	}
 }

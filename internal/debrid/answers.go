@@ -562,7 +562,9 @@ func (p *accountPacer) acquireUnderHash(ctx context.Context, req AcquireRequest,
 			return nil, core.ErrBudgetExhausted
 		}
 	}
-	if (err == nil || owner.noItem) && owner.confirmed() {
+	// Premiumize's reconciling cache hit serves this Play from the cache; it
+	// says nothing about Keep's unanswered transfer, which stays held.
+	if (err == nil || owner.noItem) && !req.reconcileTransfer && owner.confirmed() {
 		if g := clusterGuard(ctx); g != nil {
 			g.settled = true
 		}

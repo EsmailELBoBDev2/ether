@@ -164,11 +164,21 @@ func TestKeepDispatchSettlement(t *testing.T) {
 						t.Fatalf("adoption %v, sent %d", err, f.adds.Load())
 					}
 				}
-				f.evidence(a, time.Time{})
+				// A Premiumize cache hit serves the Play but does not answer
+				// Keep's transfer: the send stays held until its window ends.
+				heldOn := kind == "premiumize" && adopt
+				if heldOn {
+					f.evidence(a, start)
+				} else {
+					f.evidence(a, time.Time{})
+				}
 				if state == "adopt" {
 					// The original node must also resume beta behavior after a
 					// different owner succeeds and the ID is subsequently lost.
 					f.clock.add(70 * time.Second)
+					if heldOn {
+						f.clock.add(keepSendWindow) // past the unanswered send's window
+					}
 					f.loseID(a)
 					f.listed.Store(false)
 					if kind == "premiumize" {
@@ -180,10 +190,25 @@ func TestKeepDispatchSettlement(t *testing.T) {
 					}
 				} else {
 					e := a.active()[0]
-					e.api.mu.Lock()
-					_, held := e.api.keepSends[testHash]
-					e.api.mu.Unlock()
-					if held {
+					marker := func() bool {
+						e.api.mu.Lock()
+						defer e.api.mu.Unlock()
+						_, held := e.api.keepSends[testHash]
+						return held
+					}
+					if heldOn {
+						// The marker lives to the window's end, then clears.
+						if !marker() {
+							t.Fatal("a cache hit cleared Keep's unanswered send")
+						}
+						f.clock.add(keepSendWindow)
+						f.loseID(a)
+						f.state.Store("pending")
+						if err := f.run(core.WithExplicitPlay(t.Context()), a); f.adds.Load() != 2 {
+							t.Fatal("still guarded after the window", err)
+						}
+					}
+					if marker() {
 						t.Fatal("local marker survived settlement")
 					}
 				}

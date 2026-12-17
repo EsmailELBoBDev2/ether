@@ -3865,19 +3865,10 @@ func (s *Service) rankRejection(env rankEnv, key core.RatingKey, rel core.Releas
 const postedBeforeScreening = "Posted before the film was shown anywhere"
 
 func moviePublishCutoff(t *core.Title) time.Time {
-	if t.Type != core.TypeMovie {
+	if t.Type != core.TypeMovie || t.FirstPublicScreening.IsZero() {
 		return time.Time{}
 	}
-	first := t.FirstPublicScreening
-	for _, date := range []time.Time{t.Released, t.PrimaryReleased} {
-		if !date.IsZero() && (first.IsZero() || date.Before(first)) {
-			first = date
-		}
-	}
-	if first.IsZero() {
-		return time.Time{}
-	}
-	return first.AddDate(0, 0, -1)
+	return t.FirstPublicScreening.Add(-24 * time.Hour)
 }
 
 func moviePublishRejection(rel core.Release, cutoff time.Time) string {

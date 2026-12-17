@@ -377,7 +377,7 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 		where string
 		args  []any
 	}{
-		{`resolved_at<?`, []any{s.now().Add(-s.con.historyAge).Unix()}},
+		{`background=0 AND resolved_at<?`, []any{s.now().Add(-s.con.historyAge).Unix()}},
 		{`background=0 AND id<=(SELECT id FROM resolver_history WHERE background=0 ORDER BY id DESC LIMIT 1 OFFSET ?)`, []any{s.con.historyMax}},
 		{`background=1 AND id<=(SELECT id FROM resolver_history WHERE background=1 ORDER BY id DESC LIMIT 1 OFFSET ?)`, []any{backgroundHistoryMax}},
 	} {

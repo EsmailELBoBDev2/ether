@@ -192,6 +192,24 @@ func TestBackgroundSearchKeepsOneRowPerTitle(t *testing.T) {
 	if got := svc.lastSearchedTrace(ctx, a, time.Unix(1_900_000_000, 0)); got == nil || got.Speculative || got.Winner != "r0001" {
 		t.Fatalf("support capture did not read the latest foreground search: %+v", got)
 	}
+	// Past the age limit, foreground rows go and each title keeps its
+	// background row.
+	later := time.Unix(1_800_000_000, 0).Add(100 * 24 * time.Hour)
+	svc.now = func() time.Time { return later }
+	tr := searchTrace(b, 5)
+	tr.At = later
+	svc.queueHistory(tr, nil)
+	if err := svc.flushBookkeeping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err = svc.History(ctx, HistoryFilter{Background: true})
+	var kept []string
+	for _, h := range items {
+		kept = append(kept, fmt.Sprintf("%d/%t", h.TitleKey, h.Background))
+	}
+	if err != nil || fmt.Sprint(kept) != fmt.Sprintf("[%d/false %d/true %d/true]", b, a, b) {
+		t.Fatalf("after the age limit: %v %v", kept, err)
+	}
 }
 
 // Each disposition comes from a decision the resolver recorded; a row whose
@@ -346,6 +364,32 @@ func TestDroppedHistoryLeavesVisibleGap(t *testing.T) {
 	}
 	if total >= queued || lost == 0 || total+lost != queued {
 		t.Fatalf("%d written and %d recorded as lost, want %d in all with some lost", total, lost, queued)
+	}
+}
+
+// A large stored search never pushes a selected release out of a full queue:
+// with only selected releases waiting, the search keeps its compact row and
+// reports that its candidates were not stored.
+func TestLargeSearchNeverDisplacesSelectedRelease(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	release := holdBookkeeping(t, svc)
+	foreground := context.WithValue(ctx, requestBookkeepingKey{}, true)
+	var written atomic.Int64
+	const choices = 255
+	for range choices {
+		svc.persistChoice(foreground, func(context.Context) error { written.Add(1); return nil })
+	}
+	svc.queueHistory(searchTrace(core.MovieKey(9), 1000), nil)
+	release()
+	if err := svc.flushBookkeeping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := svc.History(ctx, HistoryFilter{})
+	if written.Load() != choices || err != nil || len(items) != 1 || items[0].SearchStored || items[0].StoredCandidates != 0 {
+		t.Fatalf("%d of %d selected releases written; history %+v %v", written.Load(), choices, items, err)
 	}
 }
 

@@ -64,6 +64,14 @@ func (j bookkeepingJob) units() int {
 	return max(1, n)
 }
 
+func (j bookkeepingJob) withoutSearch() bookkeepingJob {
+	j.history = slices.Clone(j.history)
+	for i := range j.history {
+		j.history[i].all = nil
+	}
+	return j
+}
+
 // Client admission must not wait for optional evidence/history writes behind
 // the catalog's SQLite writer. Keep a bounded queue and one lazy worker; idle
 // resolvers have no worker. Memory state is updated before enqueuing persistence.
@@ -114,12 +122,15 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 		// Prefer to replace old diagnostics before a selected release.
 		index := 0
 		if !job.choice {
-			for i, pending := range s.bookkeeping {
-				if !pending.choice {
-					index = i
-					break
-				}
+			index = slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.choice })
+			if index < 0 && units > max(1, len(job.history)) {
+				// A stored search never displaces a selected release: keep
+				// only its compact row, which weighs what it always did.
+				job = job.withoutSearch()
+				units = job.units()
+				continue
 			}
+			index = max(index, 0)
 		}
 		s.bookkeepingSize -= s.bookkeeping[index].units()
 		s.historyDropped.Add(int64(len(s.bookkeeping[index].history)))

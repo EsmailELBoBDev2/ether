@@ -66,7 +66,7 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 	responseBudget, refreshBudget := 3*time.Second, 30*time.Second
 	workers := smallHostHomeWorkers
 	if hub {
-		responseBudget, refreshBudget = 1900*time.Millisecond, 1900*time.Millisecond
+		responseBudget = 1900 * time.Millisecond
 		if !smallHost {
 			workers = plexHubWorkers
 		}
@@ -80,11 +80,17 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 			return
 		}
 		parent := r.Context()
-		if !hub {
+		if !hub && surface == "plex" {
 			parent = context.WithoutCancel(parent)
 		}
-		ctx, cancel := context.WithTimeout(parent, refreshBudget)
-		defer cancel()
+		ctx := parent
+		if hub || surface != "plex" {
+			ctx = frontend.WithHomeResponseBudget(ctx)
+		} else {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(parent, refreshBudget)
+			defer cancel()
+		}
 		if smallHost {
 			ctx = frontend.WithSmallHostHomeRead(ctx)
 		}

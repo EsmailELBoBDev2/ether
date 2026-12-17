@@ -459,7 +459,7 @@ func (i *instance) browseRoutes() error {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		if frontend.SmallHostHomeRead(r.Context()) {
+		if frontend.SmallHostHomeRead(r.Context()) || frontend.FullHomeBuild(r.Context()) {
 			// Publish navigation before artwork, counts and synthetic views.
 			items := make([]any, 0, len(vs))
 			for _, view := range vs {
@@ -472,13 +472,25 @@ func (i *instance) browseRoutes() error {
 			}
 		}
 		items := make([]any, 0, len(vs)+1)
-		for _, view := range vs {
+		for index, view := range vs {
+			frontend.SetHomeBuildStage(r.Context(), view.Name)
 			item, ok := i.collectionFolder(r, v, view)
 			if !ok {
 				continue
 			}
 			items = append(items, item)
+			if frontend.FullHomeBuild(r.Context()) {
+				partial := append([]any(nil), items...)
+				for _, remaining := range vs[index+1:] {
+					if shell, _, _, ok := i.baseCollectionFolder(r, remaining); ok {
+						partial = append(partial, shell)
+					}
+				}
+				publishMediaHomeRow(r, i.queryResult(partial, len(partial), 0))
+			}
 		}
+		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
+		frontend.SetHomeBuildStage(r.Context(), "Live TV")
 		if i.liveTVEnabled(r.Context(), v) {
 			if item, ok := i.collectionFolder(r, v, frontend.View{ID: ids.Decimal(liveTVViewNumber), Name: "Live TV", Type: "livetv"}); ok {
 				items = append(items, item)
@@ -490,6 +502,7 @@ func (i *instance) browseRoutes() error {
 		if folder, ok := i.collectionsFolder(r, v); ok {
 			items = append(items, folder)
 		}
+		frontend.SetHomeBuildStage(r.Context(), "personal views")
 		items = i.prependPersonalViews(r, v, items)
 		i.replyItems(w, r, i.queryResult(items, len(items), 0))
 	}

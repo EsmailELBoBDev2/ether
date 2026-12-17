@@ -240,6 +240,7 @@ type instance struct {
 	info          PublicInfo
 	router        *route.Router
 	pages         *browseCache
+	homeBuilds    mediaHomeCache
 	itemJSON      itemJSONCache
 	bookFiles     bookFileCache
 	listed        listedParents

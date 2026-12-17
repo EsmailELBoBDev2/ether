@@ -76,6 +76,9 @@ func activityParentKey(r *http.Request) frontend.RatingKey {
 }
 
 func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, latest bool) {
+	if latest {
+		frontend.SetHomeBuildStage(r.Context(), "Latest added")
+	}
 	r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
 	viewer, _, err := i.viewer(r)
 	if err != nil || viewer == nil {
@@ -437,6 +440,9 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		i.applyListedRatings(item, ratingFacts, title.Key)
 		applyRowCounts(r, item, title)
 		items = append(items, item)
+		if latest {
+			publishMediaHomeRow(r, items)
+		}
 	}
 	if latest {
 		i.replyItems(w, r, items)

@@ -300,8 +300,8 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 	if relType == core.TypeShow {
 		label = "Similar Series"
 	}
-	addSource("similar", label, similar)
-	addSource("recommendations", "Recommendations", recommendations)
+	addSource("similar", label, r.personalOrder(ctx, user, similar))
+	addSource("recommendations", "Recommendations", r.personalOrder(ctx, user, recommendations))
 	type personRow struct {
 		person core.Person
 		label  string

@@ -237,25 +237,20 @@ func (s *Service) provisionalGateKeys(ctx context.Context, titles map[core.Ratin
 	if len(keys) == 0 {
 		return
 	}
-	for batch := range store.Chunks(keys, 500) {
-		args := []any{input.gatePolicy, input.retentionCutoff().Unix(), input.gatePolicy}
-		for _, key := range batch {
-			args = append(args, int64(key))
-		}
-		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT DISTINCT ap.rating_key FROM availability_releases ap
+	source, encoded := s.discoveryKeys(keys)
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT DISTINCT ap.rating_key FROM availability_releases ap
  WHERE NOT EXISTS (SELECT 1 FROM availability_gate_policy apc WHERE apc.policy=?)
- AND ap.last_seen>=? AND ap.state='verified' AND `+store.AvailabilityGateNotClosedSQL("ap.rating_key")+` AND ap.rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
-		if err != nil {
-			return
-		}
-		for rows.Next() {
-			var key core.RatingKey
-			if rows.Scan(&key) == nil {
-				acceptable[key] = true
-			}
-		}
-		rows.Close()
+ AND ap.last_seen>=? AND ap.state='verified' AND `+store.AvailabilityGateNotClosedSQL("ap.rating_key")+` AND ap.rating_key IN (`+source+`)`, input.gatePolicy, input.retentionCutoff().Unix(), input.gatePolicy, encoded)
+	if err != nil {
+		return
 	}
+	for rows.Next() {
+		var key core.RatingKey
+		if rows.Scan(&key) == nil {
+			acceptable[key] = true
+		}
+	}
+	rows.Close()
 }
 
 // GateSeedsIdle signals when all active gate policy seeds finish.

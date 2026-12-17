@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // blockedCall is a provider request the fixture holds until the request
@@ -297,5 +298,45 @@ func TestRemovalDeferredRechecksSwitch(t *testing.T) {
 		if got := row.req.enabledNow(row.svc); got != row.want {
 			t.Errorf("%s: %v, want %v", row.name, got, row.want)
 		}
+	}
+}
+
+// While the Service closes, a veto that needed no read still settles the
+// item kept; one that came from a read the closing cancelled leaves it to
+// the next start.
+func TestRemovalClosingVetoes(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		veto func(a *claimAttempt) (enabled bool, mayRemove func(context.Context, string) bool)
+		kept bool
+	}{
+		{"switched off", func(*claimAttempt) (bool, func(context.Context, string) bool) { return false, nil }, true},
+		{"taken up", func(a *claimAttempt) (bool, func(context.Context, string) bool) {
+			a.scope.svc.takeUp(a.scope.providerID, "T1")
+			return true, nil
+		}, true},
+		{"a read cancelled", func(*claimAttempt) (bool, func(context.Context, string) bool) {
+			return true, func(context.Context, string) bool { return false }
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			scope := claimTestScope(store.OpenTest(t), "realdebrid", true)
+			scope.svc = &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
+			a := takeupAttempt(t, scope, "T1")
+			done := a.pend("T1")
+			defer done()
+			scope.svc.endLife()
+			enabled, mayRemove := row.veto(a)
+			snap, _ := removeProviderItem(t.Context(), a, reasonUncachedTrial, "T1", enabled, mayRemove, func(context.Context, string) error {
+				t.Fatal("deleted")
+				return nil
+			})
+			a.mu.Lock()
+			kept := a.kept
+			a.mu.Unlock()
+			if snap.key.Veto == "" || kept != row.kept {
+				t.Fatalf("veto %q, kept %v, want %v", snap.key.Veto, kept, row.kept)
+			}
+		})
 	}
 }

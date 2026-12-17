@@ -705,8 +705,12 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 			snap.key.Veto = vetoRule
 		}
 	}
-	if snap.key.Veto != "" && !att.closing() {
-		att.settleKept() // every veto is final: a start never reverses it
+	// Every veto is final: a start never reverses it. While the Service
+	// closes, only a veto that needed no read (the switch, a take-up) is:
+	// another may come from the cancellation, so that row stays due and
+	// the next start decides it again.
+	if snap.key.Veto != "" && (!att.closing() || snap.key.Veto == vetoConfig || att.isTaken()) {
+		att.settleKept()
 	}
 	return snap, nil
 }

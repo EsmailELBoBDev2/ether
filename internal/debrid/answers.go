@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -555,13 +556,33 @@ func keepAddRejected(ctx context.Context, err error) {
 	}
 	// Some providers encode refusals in successful HTTP responses.
 	// Never trust a refusal-looking body from an ambiguous server error.
-	if (o.addStatus/100 != 2 && o.addStatus/100 != 4) || o.addStatus == 408 ||
+	if (o.addStatus/100 != 2 && o.addStatus/100 != 4) || o.addStatus == 408 || o.addStatus == http.StatusTooManyRequests ||
 		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) {
+		return
+	}
+	if o.addStatus/100 == 4 {
+		// The provider answered and rejected the add: a refused Keep add
+		// cannot hold Play, so its send evidence clears at once, whatever
+		// the error's class (Debridge's unexpected codes included).
+		o.noItem = true
 		return
 	}
 	o.noItem = errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadLimit) ||
 		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, ErrBlocked) ||
 		errors.Is(err, ErrAuth) || errors.Is(err, errRDAddPaused)
+}
+
+// keepPluginAnswered is keepAddRejected for a plugin provider's add, which
+// carries no provider status: a refusal the provider returned (an add
+// refused, a torrent blocked or too large) is definitive and clears the
+// send's evidence, as a plugin's explicit "not added" answer already does
+// (ClaimAnswered). Any other plugin error stays unknown: plugin errors do
+// not disclose which upstream calls completed.
+func keepPluginAnswered(ctx context.Context, err error) {
+	o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
+	if o != nil && o.sent && keepRefused(err) {
+		o.noItem = true
+	}
 }
 
 func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, now func() time.Time, acquire func(context.Context, AcquireRequest) (*Acquired, error)) (*Acquired, error) {

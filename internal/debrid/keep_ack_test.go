@@ -112,6 +112,16 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "broken":
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
+		case "private-unsupported", "private-paid":
+			// Torrin's two answers about a private torrent.
+			if state == "private-unsupported" {
+				w.WriteHeader(http.StatusBadRequest)
+				send(`{"error":"private torrents aren't supported yet"}`)
+			} else {
+				w.WriteHeader(http.StatusForbidden)
+				send(`{"error":"seeding private trackers requires a paid plan"}`)
+			}
+			return
 		}
 	}
 	if class == "delete" {

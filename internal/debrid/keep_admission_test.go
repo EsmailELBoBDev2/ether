@@ -157,9 +157,6 @@ func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 						f.clock.add(16 * time.Minute)
 					}
 					for _, h := range play {
-						if h == hashes[9] && slices.Contains(keepAmbiguousRefusalKinds, kind) {
-							continue // held for up to 3 minutes by the unresolved-send window (question to main)
-						}
 						clearWallWindows(t, s)
 						f.hash.Store(h)
 						adds := f.adds.Load()
@@ -345,6 +342,11 @@ func TestKeepRefusalLadders(t *testing.T) {
 //     every caller because the provider holds every caller;
 //   - provider health in the success direction: a Keep success may reset
 //     Play's failure count, never raise it (compared as "never more");
+//   - the evidence of a Keep send the provider did not answer (a server
+//     or transport error): the send is unknown, so for up to three minutes
+//     a Play on that same hash is held (K1; TestKeepUnansweredSendHoldsSameHash).
+//     Keep's failing steps here are on hashes Play never adds. A refusal
+//     the provider gave clears the evidence at once and is compared;
 //   - the rows keepAllowed lists.
 func TestKeepDifferentialPlay(t *testing.T) {
 	playStates := []string{"ready", "refuse", "pending", "terminal", "blockfile"}
@@ -371,12 +373,12 @@ func TestKeepDifferentialPlay(t *testing.T) {
 						after := time.Duration(rng.IntN(300)) * time.Second
 						if keeps < 4 && rng.IntN(2) == 0 {
 							st := step{keep: true, hash: keepHash(keeps), state: keepStates[rng.IntN(len(keepStates))], hinted: rng.IntN(2) == 0, after: after}
-							if h := playHash(); rng.IntN(3) == 0 && !usedByPlay[h] && !slices.Contains(keepAmbiguousRefusalKinds, kind) {
+							if h := playHash(); rng.IntN(3) == 0 && !usedByPlay[h] {
 								// A hash Play adds later: only a refusal at the add,
-								// which leaves nothing on the account. (A refusal at
-								// the file link leaves the added item, and an
-								// ambiguous refusal the unresolved-send window,
-								// which holds a Play on that hash for a while.)
+								// which leaves nothing on the account and clears the
+								// send's evidence. (A refusal at the file link leaves
+								// the added item; a send with no answer keeps its
+								// evidence, which holds a Play on that hash: K1.)
 								st.hash, st.state = h, "refuse"
 							}
 							steps = append(steps, st)
@@ -465,10 +467,7 @@ func TestKeepDifferentialPlay(t *testing.T) {
 					}
 				})
 			}
-			want := []string{"refuse", "ready", "broken", "blockfile", "hinted"}
-			if !slices.Contains(keepAmbiguousRefusalKinds, kind) {
-				want = append(want, "same hash as Play")
-			}
+			want := []string{"refuse", "ready", "broken", "blockfile", "hinted", "same hash as Play"}
 			for _, w := range want {
 				if covered[w] == 0 {
 					t.Errorf("%s/%s: no generated Keep step is %q", kind, side, w)

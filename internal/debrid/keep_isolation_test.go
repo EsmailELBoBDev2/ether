@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,18 +28,24 @@ var keepNoPrivateAddKinds = []string{"realdebrid", "alldebrid"}
 // answer (shared on purpose), not a refusal.
 var keepHashOnlyNotCached = []string{"debridlink"}
 
-// keepAmbiguousRefusalKinds leave the hash's unresolved-send window
-// (three minutes) after a Keep refusal: a plugin's refusal carries no
-// provider status and Debridge has no refusal answer, so the send is not
-// proved to have created nothing. A Play on the same hash is then held
-// (nothing sent, "temporarily unavailable") until the window ends or a
-// listing settles it. The same holds after any Keep send whose outcome is
-// unknown (a server or transport error) on every kind.
-var keepAmbiguousRefusalKinds = []string{"plugin", "debridge"}
-
 // keepNoRefusalKinds have no refusal answer to an add: Debridge answers
 // only cached or not.
 var keepNoRefusalKinds = []string{"debridge"}
+
+// unresolvedSends is 1 while the account holds evidence of an unresolved
+// Keep send of hash (which holds a Play on that hash), else 0.
+func unresolvedSends(e *entry, hash string) int {
+	p := e.api
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.keepSends[hash]; ok {
+		return 1
+	}
+	return 0
+}
 
 // health is the provider health Play's breaker reads.
 func health(e *entry) string {
@@ -123,6 +130,9 @@ func TestKeepRefusalBeforeConversion(t *testing.T) {
 						}
 						if !keepRemembered(t, s, f.clock.now()) {
 							t.Errorf("Keep did not remember its refusal (%v)", err)
+						}
+						if n := unresolvedSends(e, h); n != 0 {
+							t.Errorf("a refused Keep add left its send evidence: Play on this hash would be held")
 						}
 						if after := playState(t, s, f.clock.now(), h); after != before {
 							t.Errorf("Keep's refusal changed Play's state:\n before %s\n after  %s", before, after)
@@ -234,5 +244,59 @@ func TestKeepMeetsPlaysRemembered(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// K1: a Keep send the provider did not answer (a server error, a transport
+// error) is unknown: its evidence stays for up to three minutes and holds
+// a Play on the same hash, which sends nothing meanwhile (accepted, and on
+// R9's allowlist). This row shows the hold is the evidence's, not a mark.
+func TestKeepUnansweredSendHoldsSameHash(t *testing.T) {
+	for _, kind := range lifecycleKinds {
+		t.Run(kind, func(t *testing.T) {
+			f := newLifecycle(t, kind, "broken")
+			s := keepAll(f.service(store.OpenTest(t), nil))
+			e := s.active()[0]
+			_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: kind != "torbox"})
+			held := unresolvedSends(e, testHash)
+			f.state.Store("pending")
+			clearWallWindows(t, s)
+			adds := f.adds.Load()
+			perr := f.run(core.WithExplicitPlay(t.Context()), s)
+			t.Logf("Keep %v; evidence %d; Play %v, sent %d", err, held, perr, f.adds.Load()-adds)
+			if held != 1 || f.adds.Load() != adds {
+				t.Errorf("an unanswered Keep send: evidence %d, Play on the same hash sent %d (want held)", held, f.adds.Load()-adds)
+			}
+			f.clock.add(keepSendWindow + time.Second)
+			clearWallWindows(t, s)
+			adds = f.adds.Load()
+			if err := f.run(core.WithExplicitPlay(t.Context()), s); f.adds.Load() == adds && unresolvedSends(e, testHash) == 1 {
+				t.Errorf("after the window Play is still held: %v", err)
+			}
+		})
+	}
+}
+
+// Torrin's two answers about a private torrent ("not supported yet", "needs
+// a paid plan") are answers about the torrent on that provider, like a
+// not-cached answer (shared on purpose, as Debrid-Link's bare-hash one):
+// not a refusal for Keep, no refusal mark for Play, and the send's
+// evidence clears (the provider answered).
+func TestKeepTorrinPrivateAnswers(t *testing.T) {
+	for _, state := range []string{"private-unsupported", "private-paid"} {
+		t.Run(state, func(t *testing.T) {
+			f := newLifecycle(t, "torrin", state)
+			f.cached.Store(true)
+			s := keepAll(f.service(store.OpenTest(t), nil))
+			e := s.active()[0]
+			_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film", Private: true}})
+			if f.adds.Load() == 0 || !errors.Is(err, core.ErrPrivateUncached) || keepRefused(err) || keepRemembered(t, s, f.clock.now()) {
+				t.Fatalf("Torrin's private answer: %v (sent %d)", err, f.adds.Load())
+			}
+			st := playState(t, s, f.clock.now(), testHash)
+			if strings.Contains(st, "refused:") || strings.Contains(st, "=blocked") || strings.Contains(st, "=too_large") || unresolvedSends(e, testHash) != 0 {
+				t.Errorf("Torrin's private answer left a refusal for Play or the send's evidence: %s", st)
+			}
+		})
 	}
 }

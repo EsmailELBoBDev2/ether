@@ -2815,7 +2815,11 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 						return nil, err
 					}
 				}
-				return e.p.Acquire(ctx, r)
+				acq, err := e.p.Acquire(ctx, r)
+				if r.TorrentID == "" {
+					keepPluginAnswered(ctx, err)
+				}
+				return acq, err
 			}
 		}
 		if keepSent(ctx) {

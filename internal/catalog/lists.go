@@ -95,7 +95,7 @@ func (c *Catalog) reloadSummaries(ctx context.Context, titles []core.Title) []co
 	for _, title := range titles {
 		keys = append(keys, title.Key)
 	}
-	filter, args := c.keyMembership("key", false, uniqueRatingKeys(keys))
+	filter, args := c.keyMembership("key", false, keys)
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT "+titleCols+" FROM catalog_titles WHERE "+filter, args...)
 	if err != nil {
 		return c.reloadSummariesIndividually(ctx, titles)

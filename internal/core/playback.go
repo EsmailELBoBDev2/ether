@@ -400,6 +400,9 @@ type PlaySession struct {
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
 
+	// VersionPick identifies an explicitly selected version for play history.
+	VersionPick string `json:"-"`
+
 	PlaybackSource *PlaybackSourceDisplay `json:"playbackSource,omitempty"`
 	AudioFallback  *AudioFallbackTracks   `json:"-"`
 

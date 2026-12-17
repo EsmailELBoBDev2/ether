@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/programmekind"
 )
 
@@ -91,7 +92,7 @@ func (i *instance) channels(w http.ResponseWriter, r *http.Request) {
 		fail(w, e, r)
 		return
 	}
-	channels, e := i.host.LiveTV.Channels(r.Context(), v)
+	channels, e := i.host.LiveTV.Channels(perftrace.WithIntentionalWaits(r.Context()), v)
 	if e != nil {
 		fail(w, e, r)
 		return

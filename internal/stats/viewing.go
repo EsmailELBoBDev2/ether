@@ -15,8 +15,8 @@ import (
 // or a stalled read. Each of those may prepare its own playback session.
 // A viewing coalesces the sessions of one viewer, client and title that
 // open within viewingWindow of its last activity into a single row unless
-// a separate failed attempt breaks continuity. A row is written only once
-// the viewing has delivered media or failed.
+// a separate failed attempt or a new Plex play breaks continuity. A row is
+// written only once the viewing has delivered media or failed.
 const (
 	// viewingWindow is the play-session window: a session that opens this
 	// soon after the viewing's last activity continues it.
@@ -218,11 +218,12 @@ func (s viewingStart) experience(t viewingPart) *core.PlayExperience {
 }
 
 type viewing struct {
-	row     string // stats_plays.id: the first session's id
-	k       viewingKey
-	started time.Time
-	last    time.Time
-	live    map[string]viewingPart
+	row           string // stats_plays.id: the first session's id
+	k             viewingKey
+	started       time.Time
+	last          time.Time
+	plexStoppedAt time.Time
+	live          map[string]viewingPart
 	// ended folds sessions that stopped; endedIDs keeps their ids (bounded)
 	// so a late sample does not reopen the viewing as a new session.
 	ended            viewingPart
@@ -283,6 +284,15 @@ func failedBeforePlayback(p core.PlaySession, ended bool, problem string) bool {
 func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, ended bool, problem string) bool {
 	if cur == nil || begin.Before(cur.started.Add(-viewingWindow)) || begin.After(cur.last.Add(viewingWindow)) {
 		return false
+	}
+	if p.Client.Protocol == "plex" && p.LiveChannel == nil {
+		// A new explicit pick after the previous source ended is a new play
+		// even if Apple TV didn't send a stop before closing that source.
+		newPick := cur.latest.ended && cur.written && begin.After(cur.last) &&
+			p.VersionPick != "" && p.VersionPick != cur.latest.p.VersionPick
+		if newPick || (!cur.plexStoppedAt.IsZero() && begin.After(cur.plexStoppedAt)) {
+			return false
+		}
 	}
 	if burst != nil && cur.started.Before(burst.started) && !begin.Before(burst.started) {
 		return false
@@ -636,6 +646,10 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 	} else {
 		v.live[p.ID] = part
+	}
+	if !isLive && p.Client.Protocol == "plex" && p.ViewerState == "stopped" &&
+		(sessionStartedPlayback(p) || p.MediaDelivered()) && v.plexStoppedAt.IsZero() {
+		v.plexStoppedAt = at
 	}
 	if p.ViewerState == "playing" {
 		v.watched = true

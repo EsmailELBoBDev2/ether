@@ -15,8 +15,8 @@ import (
 // or a stalled read. Each of those may prepare its own playback session.
 // A viewing coalesces the sessions of one viewer, client and title that
 // open within viewingWindow of its last activity into a single row unless
-// a separate failed attempt or an explicit Plex stop breaks continuity. A row is written only once
-// the viewing has delivered media or failed.
+// a separate failed attempt or a new Plex play breaks continuity. A row is
+// written only once the viewing has delivered media or failed.
 const (
 	// viewingWindow is the play-session window: a session that opens this
 	// soon after the viewing's last activity continues it.
@@ -285,8 +285,14 @@ func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, 
 	if cur == nil || begin.Before(cur.started.Add(-viewingWindow)) || begin.After(cur.last.Add(viewingWindow)) {
 		return false
 	}
-	if !cur.plexStoppedAt.IsZero() && begin.After(cur.plexStoppedAt) {
-		return false
+	if p.Client.Protocol == "plex" && p.LiveChannel == nil {
+		// A new explicit pick after the previous source ended is a new play
+		// even if Apple TV didn't send a stop before closing that source.
+		newPick := cur.latest.ended && cur.written && begin.After(cur.last) &&
+			p.VersionPick != "" && p.VersionPick != cur.latest.p.VersionPick
+		if newPick || (!cur.plexStoppedAt.IsZero() && begin.After(cur.plexStoppedAt)) {
+			return false
+		}
 	}
 	if burst != nil && cur.started.Before(burst.started) && !begin.Before(burst.started) {
 		return false

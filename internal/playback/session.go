@@ -792,6 +792,9 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	if s.cur == nil && s.rawTicketDuration > 0 {
 		ps.Info.Duration = s.rawTicketDuration
 	}
+	if s.exact && !s.ident.automaticVersion && !isAutoVersionSelector(s.prefer) {
+		ps.VersionPick = cmp.Or(s.pickedVersionSlot(), s.prefer)
+	}
 	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
 	ps.PlaybackInfoRead = s.playbackInfoRead
 	if !caps.NoPlaybackTelemetry {

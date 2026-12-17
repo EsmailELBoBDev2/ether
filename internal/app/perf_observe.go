@@ -215,7 +215,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		w = recorder
 		var details perftrace.Request
-		if tracing || guard {
+		if tracing || guard || surface == "vela" {
 			ctx = perftrace.WithRequest(ctx, &details)
 		}
 		var before runtime.MemStats
@@ -238,6 +238,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		readerBefore := poolWaitTime(p.catalogueReadDB)
 		next.ServeHTTP(w, r.WithContext(ctx))
 		elapsed := time.Since(start)
+		workElapsed := max(0, elapsed-details.IntentionalWait)
 		waits := stats.WaitTimes()
 		poolDelta := poolWaitTime(p.db) - poolBefore
 		readerDelta := poolWaitTime(p.catalogueReadDB) - readerBefore
@@ -292,7 +293,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}
-			p.budget(surface, r, contentType, max(0, elapsed-details.IntentionalWait), stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
+			p.budget(surface, r, contentType, workElapsed, stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
 		}
 		if deferred {
 			// The sequential gate joins this trace before

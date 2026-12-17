@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -2662,7 +2663,49 @@ func (m *Manager) Sessions() []*core.PlaySession {
 
 // ActivitySessions includes pending admissions in the same snapshot as open sessions.
 func (m *Manager) ActivitySessions() []*core.PlaySession {
-	return m.snapshotSessions(true)
+	rows := m.snapshotSessions(true)
+	// Android can read the item URL before PlaybackInfo opens its player
+	// binding. The fallback file read then has its own source and may have
+	// no product metadata. Once the verified player delivers the same file,
+	// report that source once while allowing both media requests to finish.
+	type fileKey struct {
+		viewer        int64
+		client        string
+		item          core.RatingKey
+		release, path string
+	}
+	file := func(p *core.PlaySession) (fileKey, bool) {
+		if p.Client.Protocol != "jellyfin" || p.ClientID == "" || p.Key == 0 ||
+			p.Resolution == nil || p.Resolution.Release.ID == "" || p.Source == nil || p.Source.Name() == "" {
+			return fileKey{}, false
+		}
+		return fileKey{p.UserID, p.ClientID, p.Key, p.Resolution.Release.ID, p.Source.Name()}, true
+	}
+	var players map[fileKey]struct{}
+	for _, p := range rows {
+		if p.IndependentRead || p.PreparedOnly || p.Client.Product == "" ||
+			!core.SessionActiveStream(p) || !p.MediaDelivered() ||
+			!(strings.Contains(strings.ToLower(p.Client.Product), "android") || strings.EqualFold(p.Client.Platform, "Android")) {
+			continue
+		}
+		if key, ok := file(p); ok {
+			if players == nil {
+				players = make(map[fileKey]struct{})
+			}
+			players[key] = struct{}{}
+		}
+	}
+	if len(players) == 0 {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(p *core.PlaySession) bool {
+		if !p.Client.StaticRead || p.Client.Product != "" || p.ViewOffset != nil {
+			return false
+		}
+		key, ok := file(p)
+		_, playing := players[key]
+		return ok && playing
+	})
 }
 
 func (m *Manager) snapshotSessions(includeReservations bool) []*core.PlaySession {

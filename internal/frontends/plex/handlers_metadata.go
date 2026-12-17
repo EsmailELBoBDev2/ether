@@ -804,8 +804,28 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 	cold := frontend.ColdDetail(ctx, t.Key)
 	ctx, cancel := frontend.WithDetailEnrichment(ctx)
 	defer cancel()
+	var keys []frontend.RatingKey
 	if !strings.HasPrefix(md.GUID, "plex://") && !virtualPlexSeason(t) {
-		if g := guidSrc.Cached(ctx, t.Key); g != "" {
+		keys = append(keys, t.Key)
+	}
+	switch t.Type {
+	case frontend.TypeSeason:
+		if !virtualPlexSeason(t) && !strings.HasPrefix(md.ParentGUID, "plex://") && titleShow(t) != 0 {
+			keys = append(keys, titleShow(t))
+		}
+	case frontend.TypeEpisode:
+		if titleShow(t) != 0 {
+			if !strings.HasPrefix(md.GrandparentGUID, "plex://") {
+				keys = append(keys, titleShow(t))
+			}
+			if !strings.HasPrefix(md.ParentGUID, "plex://") && !strings.HasPrefix(md.ParentGUID, "local://episode-order/") {
+				keys = append(keys, titleParent(t))
+			}
+		}
+	}
+	guids := guidSrc.CachedMany(ctx, keys)
+	if !strings.HasPrefix(md.GUID, "plex://") && !virtualPlexSeason(t) {
+		if g := guids[t.Key]; g != "" {
 			md.GUID = g
 		} else if extras && cold && (t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow) {
 			if resolver, ok := guidSrc.(boundedGUIDResolver); ok {
@@ -829,19 +849,19 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 	switch t.Type {
 	case frontend.TypeSeason:
 		if !virtualPlexSeason(t) && !strings.HasPrefix(md.ParentGUID, "plex://") && titleShow(t) != 0 {
-			if sg := guidSrc.Cached(ctx, titleShow(t)); sg != "" {
+			if sg := guids[titleShow(t)]; sg != "" {
 				md.ParentGUID = sg
 			}
 		}
 	case frontend.TypeEpisode:
 		if titleShow(t) != 0 {
 			if !strings.HasPrefix(md.GrandparentGUID, "plex://") {
-				if sg := guidSrc.Cached(ctx, titleShow(t)); sg != "" {
+				if sg := guids[titleShow(t)]; sg != "" {
 					md.GrandparentGUID = sg
 				}
 			}
 			if !strings.HasPrefix(md.ParentGUID, "plex://") && !strings.HasPrefix(md.ParentGUID, "local://episode-order/") {
-				if seag := guidSrc.Cached(ctx, titleParent(t)); seag != "" {
+				if seag := guids[titleParent(t)]; seag != "" {
 					md.ParentGUID = seag
 				}
 			}

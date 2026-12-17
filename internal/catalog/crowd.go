@@ -113,13 +113,17 @@ func (c *Catalog) loadCrowd(ctx context.Context, key core.RatingKey, pages int) 
 	if err != nil {
 		return nil, time.Time{}, false, err
 	}
-	keys = []core.RatingKey{}
+	return decodeCrowdKeys(recs), time.Unix(fetchedAt, 0), stored >= pages, nil
+}
+
+func decodeCrowdKeys(recs string) []core.RatingKey {
+	keys := []core.RatingKey{}
 	for _, s := range strings.Split(recs, ",") {
 		if n, perr := strconv.ParseInt(s, 10, 64); perr == nil && n != 0 {
 			keys = append(keys, core.RatingKey(n))
 		}
 	}
-	return keys, time.Unix(fetchedAt, 0), stored >= pages, nil
+	return keys
 }
 
 // fetchCrowd asks TMDB for up to pages pages of recommendations.

@@ -55,17 +55,22 @@ func (a *App) localArrRootMappings(ctx context.Context, root string, row config.
 }
 
 func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefixes []string, start func(string, int64, int64) (bool, error), visit func(int64, string) error) error {
-	folder := catalog.ArrTitleFolderSQL(store.DialectOf(a.db))
+	dialect := store.DialectOf(a.db)
+	folder := catalog.ArrTitleFolderSQL(dialect)
+	if dialect == store.Postgres {
+		folder += ` COLLATE "C"`
+	}
 	// Legacy records can have only file paths. Their translated paths still
 	// have to pass the same root check as any other title.
 	conditions := []string{folder + " IS NULL", folder + "=''"}
 	var scope []any
-	escape := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 	seen := map[string]bool{}
 	for _, prefix := range prefixes {
 		prefix = strings.ToLower(normalizeArrPath(prefix))
-		conditions = append(conditions, folder+" LIKE ? ESCAPE '!'")
-		scope = append(scope, escape.Replace(strings.TrimSuffix(prefix, "/")+"/")+"%")
+		base := strings.TrimSuffix(prefix, "/")
+		conditions = append(conditions, "("+folder+">=? AND "+folder+"<?)")
+		// Slash (0x2f) immediately precedes '0' (0x30) in binary order.
+		scope = append(scope, base+"/", base+"0")
 		// The local root can start inside a series folder, e.g. at a season.
 		for p := prefix; p != "" && p != "/" && !seen[p]; {
 			seen[p] = true

@@ -233,6 +233,8 @@ func registerArrScanRevisions() {
 			OR OLD.source_id IS NOT NEW.source_id OR OLD.arr_id IS NOT NEW.arr_id
 		BEGIN `+deleted+insert+mark+` END;`)
 	store.RegisterDialect("arr_sync", 7, store.Postgres, table+
+		`CREATE INDEX arr_titles_folder_scan ON arr_titles(source_id,arr_url, `+ArrTitleFolderSQL(store.Postgres)+` COLLATE "C");
+`+
 		`CREATE FUNCTION arr_bump_scan_revision() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			IF TG_OP = 'UPDATE' THEN

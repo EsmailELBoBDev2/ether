@@ -267,7 +267,7 @@ func needsIdentify(rel, state, source string, key core.RatingKey, evidence strin
 // matching window.
 type identifyFile struct {
 	id, size, mtime                               int64
-	relPath, probe                                string
+	relPath                                       string
 	kind                                          Kind
 	state, source, arrEvidence, matchEvidence     string
 	key                                           core.RatingKey
@@ -281,7 +281,7 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	}
 	// As in ListFilesInDir, sort after the directory seek. An SQL sort
 	// can make SQLite walk the whole root before it has statistics.
-	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key,arr_evidence,match_evidence,manual,
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,match_state,match_source,title_key,arr_evidence,match_evidence,manual,
         EXISTS (SELECT 1 FROM local_file_parts p WHERE p.file_id=local_files.id AND p.ord>0),
         (`+missingEpisodeCoordinates+`)
 		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND unreadable=0`, rootID, normDir)
@@ -292,9 +292,8 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	var files []identifyFile
 	for rows.Next() {
 		var f identifyFile
-		var probe sql.NullString
 		var manual int
-		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &f.state, &f.source, &f.key, &f.arrEvidence, &f.matchEvidence, &manual, &f.storedStack, &f.missingCoords); err != nil {
+		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &f.state, &f.source, &f.key, &f.arrEvidence, &f.matchEvidence, &manual, &f.storedStack, &f.missingCoords); err != nil {
 			return nil, err
 		}
 		// Secondary parts must be visible to the identifier on retry.
@@ -302,7 +301,6 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 		_, _, numbered := identify.StackPart(f.relPath)
 		f.secondary = f.state == StateIgnored && (numbered || f.storedStack) &&
 			(f.kind == KindVideo || f.kind == KindStrm)
-		f.probe = probe.String
 		files = append(files, f)
 	}
 	slices.SortFunc(files, func(a, b identifyFile) int { return strings.Compare(a.relPath, b.relPath) })

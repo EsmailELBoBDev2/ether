@@ -1461,7 +1461,7 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			r.resolveEpisodeCoordinates(ctx, p, &proposal)
 		}
 		if ok && !p.CompanionsOnly && f.kind == KindVideo {
-			r.reviewShortMatch(ctx, root, File{ID: f.id, Probe: f.probe}, &proposal)
+			r.reviewShortMatch(ctx, root, File{ID: f.id}, &proposal)
 		}
 		local = append(local, proposal)
 	}
@@ -1502,6 +1502,13 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 		return
 	}
 	probe, ok := ParseProbe(f.Probe)
+	if f.RootID == 0 {
+		var err error
+		probe, ok, err = r.svc.FileProbe(ctx, f.ID)
+		if err != nil {
+			return
+		}
+	}
 	run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
 	if !ok && r.opts.ProbeFile != nil && (run == nil || !run.deferMediaProbe) {
 		// Identification carries only review facts. Resolve the complete

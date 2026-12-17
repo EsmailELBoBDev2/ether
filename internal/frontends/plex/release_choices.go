@@ -304,11 +304,26 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 	return out
 }
 
-func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string) (*frontend.PlaySession, error) {
+func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowFallback bool) (*frontend.PlaySession, error) {
 	t, err := s.choiceTitle(ctx, pr, key)
 	if err != nil {
 		return nil, err
 	}
+	ps, err := s.openReleaseChoice(ctx, pr, t, caps, selector)
+	if !allowFallback || !strings.HasPrefix(selector, releaseChoicePrefix) || !versionSourceUnavailable(err) || ctx.Err() != nil {
+		return ps, err
+	}
+	s.log.Info("plex: listed release unavailable, playing auto version", "key", key, "selector", selector, "err", err)
+	// Keep the chosen Media and Part IDs. Auto can consume the tap's
+	// prepared source and the admission binds those IDs to that release.
+	if !frontend.IsPlaybackProbe(ctx) {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
+	return s.prepareForRelease(ctx, pr.User, key, caps, "", false)
+}
+
+func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string) (*frontend.PlaySession, error) {
+	key := t.Key
 	source, ok := s.svc().variants.(frontend.ReleaseChoiceSource)
 	if !ok {
 		return nil, frontend.ErrVersionUnavailable

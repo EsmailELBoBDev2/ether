@@ -1400,6 +1400,7 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 				continue
 			}
 			id = handle
+			i.listed.remember(scope, handle, title.Key)
 		}
 		source := i.mediaSourceDTO(id, version.Media)
 		if len(versions) > 1 {

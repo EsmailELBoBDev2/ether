@@ -91,7 +91,8 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 		for _, row := range pending {
 			c := channels[row.order]
 			var allowed bool
-			if row.policyTag != nil || policy.batch == nil {
+			_, hasStoredTitle := policy.rows[row.Item.Key]
+			if row.policyTag != nil || row.Item.Key != 0 && !hasStoredTitle {
 				allowed = s.allowedProgramme(ctx, u, c, &row.Programme)
 			} else if s.Enabled() {
 				allowed = s.allowedProgrammeWithLookup(ctx, u, c, &row.Programme, policy.lookup(c))
@@ -106,6 +107,15 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 		return nil
 	}
 	emit := func(row guideScanRow) error {
+		if policy.batch == nil || core.LiveApp(ctx) != "vela" {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if s.allowedProgramme(ctx, u, channels[row.order], &row.Programme) {
+				return visit(row.Programme)
+			}
+			return nil
+		}
 		pending = append(pending, row)
 		if len(pending) == guideScanNextPage {
 			return flush()

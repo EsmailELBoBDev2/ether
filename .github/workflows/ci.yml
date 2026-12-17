@@ -203,6 +203,10 @@ jobs:
           - os: ubuntu-latest
             shard: rest-p
           - os: ubuntu-latest
+            shard: adapters-k
+          - os: ubuntu-latest
+            shard: adapters-other
+          - os: ubuntu-latest
             shard: pluginitems-a-l
           - os: ubuntu-latest
             shard: pluginitems-m-z
@@ -498,6 +502,17 @@ jobs:
               fi
               run_ci_check go test -race -timeout 20m -run "$pattern" ./internal/pluginitems
               ;;
+            adapters-k|adapters-other)
+              # Under -race the package needs 880-1200 s on a shared rest-p
+              # runner (run 49945779203 timed out at 20 minutes). Its
+              # TestKind* half and the remainder each take about half.
+              if [ "$SHARD" = adapters-k ]; then
+                pattern='^TestK'
+              else
+                pattern='^(Test[^K]|Fuzz|Example)'
+              fi
+              run_ci_check go test -race -timeout 20m -run "$pattern" ./internal/plugins/adapters
+              ;;
             rest|rest-p|rest-n-z)
               # Run 48727540558 spent nearly 33 minutes testing these
               # packages. The internal/p* group alone accounted for over
@@ -506,7 +521,7 @@ jobs:
               pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)')
               case "$SHARD" in
                 rest)      pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[n-z]') ;;
-                rest-p)    pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/p' | grep -vE '/ether/internal/pluginitems$') ;;
+                rest-p)    pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/p' | grep -vE '/ether/internal/(pluginitems|plugins/adapters)$') ;;
                 rest-n-z)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[noq-z]') ;;
               esac
               # shellcheck disable=SC2086 # one argument per package

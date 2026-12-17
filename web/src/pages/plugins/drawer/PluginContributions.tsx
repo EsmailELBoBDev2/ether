@@ -1,5 +1,5 @@
 import { addRowHref } from "../../../lib/recommendations";
-import { Badge, Switch, cn, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Select, Switch, cn, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowUpRight,
   BookOpen,
@@ -184,8 +184,10 @@ export function PluginContributions({
             {part === "stream_source" && scope ? (
               <label className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3 text-sm">
                 <span>{t("Where to look for copies")}</span>
-                <select
-                  className="rounded-md border border-border bg-surface px-2 py-1 text-fg"
+                <Select
+                  className="w-auto max-w-full"
+                  aria-label={t("Where to look for copies")}
+                  sheetTitle={t("Where to look for copies")}
                   value={scope}
                   disabled={busy !== null || detail.scopeManaged}
                   title={detail.scopeManaged ? t("Managed by an environment variable") : undefined}
@@ -195,7 +197,7 @@ export function PluginContributions({
                 >
                   <option value="own">{t("This library only")}</option>
                   <option value="shared">{t("All searches")}</option>
-                </select>
+                </Select>
               </label>
             ) : null}
             {on && detail.enabled ? (

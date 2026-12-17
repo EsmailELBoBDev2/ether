@@ -46,7 +46,16 @@ func ServeChecked(w http.ResponseWriter, r *http.Request, name, identity string,
 				if r.Method == http.MethodHead || length == 0 {
 					return nil
 				}
-				return copyBody(out, io.NewSectionReader(reader, start, length))
+				bodyReader := reader
+				if core.DownloadRange(ctx) {
+					bodyReader = &checkedReader{src: src, ctx: core.WithDownloadEnd(ctx, start+length)}
+					out.reader = bodyReader
+				}
+				err := copyBody(out, io.NewSectionReader(bodyReader, start, length))
+				if bodyReader != reader && bodyReader.failure != nil {
+					reader.recordFailure(bodyReader.failure.offset, bodyReader.failure.err)
+				}
+				return err
 			},
 		})
 	} else {

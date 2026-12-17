@@ -1716,7 +1716,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			// returns. Observe its result instead of starting a second run.
 			fl, initial = initial, nil
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.first < idx && !fl.tailPrefetch {
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.stopBatch == nil && fl.first < idx && !fl.tailPrefetch {
 			// Playback read-ahead is joined even at a later block: stealing
 			// its tail duplicates bytes and strands its warm connection.
 			// A prefetch run started earlier in the file has
@@ -1967,6 +1967,7 @@ func (f *remoteFile) finish(idx int64, fl *blockFlight, mode fetchMode) {
 // published flight from fls, so a long run does not keep its blocks alive.
 func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlight, mode fetchMode, slotHeld bool) {
 	runCtx := ctx
+	batched := fls[0].stopBatch != nil
 	ctx = context.WithValue(ctx, capWaitKey{}, fls[0].capWait)
 	var stopCallerWatch func() bool
 	if caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context); caller != nil {
@@ -2001,7 +2002,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	reqCtx, httpCtx := ctx, ctx
 	var remaining atomic.Int64
 	remaining.Store(-1)
-	if fls[0].stopBatch == nil && !core.IsUnattendedMedia(ctx) && (mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) && !isTailPrefetch(ctx))) {
+	if !batched && !core.IsUnattendedMedia(ctx) && (mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) && !isTailPrefetch(ctx))) {
 		var cancelHTTP context.CancelFunc
 		if mode != fetchUrgent {
 			var stop context.CancelFunc
@@ -2119,14 +2120,11 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		fls = fls[:keep]
 		end = min((first+keep)*f.e.block, f.size) - 1
 		fallback = 0 // once
-		if mode == fetchReadAhead && slotHeld && retired > 0 {
+		if mode == fetchReadAhead && slotHeld && retired > 0 && !batched {
 			// Ask for what follows now, at a size the host serves, rather
 			// than when playback reaches the end of the retry. It takes this
 			// run's slot.
 			nextCtx := context.WithValue(context.WithValue(runCtx, spanFallbackKey{}, int64(0)), runDoneKey{}, context.CancelFunc(nil))
-			if nextCtx.Value(refillBatchKey{}) != nil {
-				nextCtx = context.WithValue(nextCtx, refillBatchKey{}, int64(1))
-			}
 			if _, started := f.startRun(nextCtx, first+keep, min(retired, next), mode, true); started {
 				slotGiven = true
 			}
@@ -2485,10 +2483,13 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 	}
 	maxRun, _, _ := f.e.tuning()
 	if core.IsUnattendedMedia(ctx) {
-		return f.prefetchSerial(ctx, ranges, min(maxRun, max(1, int64(defaultMaxRunBytes)/f.e.block)))
+		return f.prefetchSerial(ctx, ranges, f.backgroundRun(maxRun))
 	}
 	// An overlapping startup run may straddle the first media Range. Bound
 	// the retained prefix even when the owner configured very large chunks.
+	if core.SourceReadOrigin(ctx).Component == "playback.reserve" {
+		return f.prefetchSerial(ctx, ranges, f.backgroundRun(maxRun))
+	}
 	if core.HasWarmReadWindow(ctx) {
 		maxRun = min(maxRun, max(1, int64(8<<20)/f.e.block))
 	}
@@ -2717,9 +2718,12 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			return e != nil && e.config().Kind == config.DebridAllDebrid
 		}
 		if background {
-			// Charge the requested blocks even when the host answers quickly.
+			// Keep the old small-range spacing and bound the gap at the
+			// previous default full request's delay. The background slot
+			// still serializes bodies and TorBox paces every request.
 			blocks := (end-start)/f.e.block + 1
-			f.e.backgroundNext = time.Now().Add(time.Duration(blocks) * 100 * time.Millisecond)
+			charged := min(blocks, max(1, int64(defaultMaxRunBytes)/f.e.block))
+			f.e.backgroundNext = time.Now().Add(time.Duration(charged) * 100 * time.Millisecond)
 		}
 		began := f.e.now()
 		resp, tm, err := f.e.get(rctx, u, wireStart, wireEnd, wireSize, urgent, f.conns, func() (admittedRequest, error) {
@@ -4384,6 +4388,11 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	ctx, closed, rate, measured, sequentialBytes := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured, s.sustain.sequentialBytes
 	s.mu.Unlock()
 	if closed || ctx != epoch || ctx.Err() != nil {
+		return
+	}
+	if end := core.DownloadEnd(caller); end > 0 && fixed == 0 && sequentialBytes >= 4<<20 &&
+		f.e.cache != nil && s.aheadBudget() >= 128<<20 {
+		s.downloadAhead(caller, epoch, from, end, maxRun)
 		return
 	}
 	// Evaluate the source's current reserve when the transport actually dials,

@@ -68,15 +68,14 @@ type shelfCut struct {
 	revision   string
 }
 type shelfGeneration struct {
-	scope       string
-	path        string
-	keys        []frontend.RatingKey
-	expires     int64
-	items       []frontend.Title
-	bytes       int
-	serial      uint64
-	persisted   bool
-	lastPersist time.Time
+	scope     string
+	path      string
+	keys      []frontend.RatingKey
+	expires   int64
+	items     []frontend.Title
+	bytes     int
+	serial    uint64
+	persisted bool
 }
 
 func (s *Server) shelfScope(ctx context.Context, pr *Request) (string, string, bool) {
@@ -252,11 +251,7 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		}
 	}
 	g := s.shelfGenerations[generation]
-	persist := s.runtimeDB() != nil && (!g.persisted || (g.expires-now.Unix() < int64((24*time.Hour)/time.Second) && now.Sub(g.lastPersist) >= time.Hour))
-	if persist && g.persisted {
-		g.lastPersist = now
-		s.shelfGenerations[generation] = g
-	}
+	persist := s.runtimeDB() != nil && !g.persisted
 	s.shelfMu.Unlock()
 	if persist && ctx.Err() == nil {
 		s.stageShelf(ctx, shelfWrite{generation: generation, scope: g.scope, path: g.path, keys: g.keys, expires: now.Add(shelfRetention).Unix(), at: now})

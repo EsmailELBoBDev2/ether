@@ -551,6 +551,39 @@ func (m *Manager) ResolveText(ctx context.Context, plugin, key, locale string) (
 	return "", false
 }
 
+// EnglishTextByPlugin loads only the English strings for the requested plugins.
+func (m *Manager) EnglishTextByPlugin(ctx context.Context, ids []string) (map[string]map[string]string, error) {
+	out := make(map[string]map[string]string)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	wanted := "SELECT value FROM json_each(?)"
+	if store.DialectOf(m.store.db) == store.Postgres {
+		wanted = "SELECT jsonb_array_elements_text(CAST(? AS jsonb))"
+	}
+	rows, err := m.store.db.QueryContext(ctx, "SELECT plugin,strings FROM plugins_settings WHERE plugin IN ("+wanted+")", string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var text map[string]map[string]string
+		if json.Unmarshal(raw, &text) == nil {
+			out[id] = text["en"]
+		}
+	}
+	return out, rows.Err()
+}
+
 // --- runtime plumbing ---
 
 func (m *Manager) runtimeFor(ctx context.Context, r Record) (Runtime, error) {

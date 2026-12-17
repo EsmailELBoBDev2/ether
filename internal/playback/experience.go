@@ -273,11 +273,16 @@ func (m *Manager) NotePrerollHandoff(id string, clipAt, featureAt time.Time) {
 		}
 		if clipAt.IsZero() {
 			e.requestedAt = featureAt
+			e.startPaused = 0
+			e.pausedAt = time.Time{}
 		} else if !e.requestedAt.IsZero() && featureAt.After(e.requestedAt) {
 			if e.requestedAt.After(clipAt) {
 				clipAt = e.requestedAt
 			}
 			e.startPaused += max(0, featureAt.Sub(clipAt))
+		}
+		if e.clientStart.Before(featureAt) {
+			e.clientStart = time.Time{}
 		}
 	}
 }

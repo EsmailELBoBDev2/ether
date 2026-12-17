@@ -6,9 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/store"
-	"github.com/braedonsaunders/ether/internal/textclip"
 	"net/http"
 	"sort"
 	"strconv"
@@ -18,6 +15,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Activity › Experience: what each viewer actually saw. Aggregation reads
@@ -68,13 +68,16 @@ func measure(p *core.PlaySession, release string) playMeasure {
 	if q.sourceKbps <= 0 && p.Info.Size > 0 && p.Info.Duration > 0 {
 		q.sourceKbps = int(float64(p.Info.Size) * 8 / 1000 / p.Info.Duration.Seconds())
 	}
+	if p.Decision == core.DecisionRemux || p.Decision == core.DecisionTranscode {
+		q.reasonKind, q.reasonDetail = classifyReason(p.DecisionReason)
+	}
+	if q.sourceKbps <= 0 {
+		return q
+	}
 	videoCopy := p.Decision == core.DecisionDirectPlay || p.DecisionVideoCopy
 	if v := p.Info.Video(); v != nil && videoCopy {
 		q.uhd = store.BoolInt(v.Height >= 1600 || v.Width >= 3200)
 		q.hdr = store.BoolInt(v.DolbyVision || v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67")
-	}
-	if p.Decision == core.DecisionRemux || p.Decision == core.DecisionTranscode {
-		q.reasonKind, q.reasonDetail = classifyReason(p.DecisionReason)
 	}
 	return q
 }

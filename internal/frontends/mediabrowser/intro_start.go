@@ -29,7 +29,7 @@ type introStart struct {
 	expires    time.Time
 	stopped    bool
 	playing    bool
-	clipAt     time.Time
+	requested  time.Time
 	handoff    bool
 }
 
@@ -49,8 +49,7 @@ func (i *instance) rememberIntroStart(plan frontend.PlanRequest, stream frontend
 		return
 	}
 	now := time.Now()
-	sequence, ok := i.introsPlaying.FeatureSequence(plan.Viewer.ID, plan.Device.ID, plan.Item, now)
-	if !ok {
+	if !i.introsPlaying.Feature(plan.Viewer.ID, plan.Device.ID, plan.Item, now) {
 		return
 	}
 	scope, ok := strings.CutPrefix(path, "/sessions/media/")
@@ -61,10 +60,7 @@ func (i *instance) rememberIntroStart(plan frontend.PlanRequest, stream frontend
 	}
 	viewer := *plan.Viewer
 	plan.Viewer = &viewer
-	entry := &introStart{plan: plan, stream: stream, originalID: id, grant: grant, resource: resource, sessionID: id, path: path, expires: now.Add(introStartTTL)}
-	if !sequence.LastClipAt.Before(requested) {
-		entry.clipAt = sequence.FirstClipAt
-	}
+	entry := &introStart{plan: plan, stream: stream, originalID: id, grant: grant, resource: resource, sessionID: id, path: path, expires: now.Add(introStartTTL), requested: requested}
 	x := &i.introStarts
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -113,9 +109,6 @@ func (i *instance) introProgress(r *http.Request, viewer *frontend.Viewer, clip 
 		defer entry.mu.Unlock()
 		if !entry.stopped && !entry.playing && time.Now().Before(entry.expires) {
 			entry.expires = time.Now().Add(introStartTTL)
-			if !entry.handoff && entry.clipAt.IsZero() {
-				entry.clipAt = sequence.FirstClipAt
-			}
 			control.KeepPrerollAlive(access, sequence.Feature, entry.sessionID, true)
 		}
 	}
@@ -138,13 +131,15 @@ func (i *instance) introFeatureTimeline(r *http.Request, viewer *frontend.Viewer
 	if body.PlaySessionId != "" {
 		body.PlaySessionId = entry.sessionID
 	}
-	if started && !stopped && !body.IsPaused {
+	ticks, err := timelineTicks(body.PositionTicks)
+	progressing := err == nil && ticks > 0
+	if !stopped && !body.IsPaused && (started || progressing) {
 		i.noteIntroHandoff(entry, time.Now())
 	}
 	if stopped {
 		entry.stopped = true
 		i.introsPlaying.Forget(player.viewer, player.device, entry.plan.Item)
-	} else if ticks, err := timelineTicks(body.PositionTicks); err == nil && ticks > 0 {
+	} else if progressing {
 		access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
 		if control, ok := i.host.Sessions.(frontend.PrerollSessionControl); ok &&
 			control.PrerollSessionReady(access, entry.plan.Item, entry.sessionID) {
@@ -215,6 +210,7 @@ func (i *instance) resumeIntroStart(r *http.Request, entry *introStart, resource
 		if err != nil {
 			return ""
 		}
+		i.noteFeatureRequest(access, request.Item, session.ID, time.Time{}, requested)
 		stream := entry.stream
 		stream.StartedDecision = &plan.Decision
 		path, err := i.host.Sessions.StartStream(r.Context(), access, session.ID, stream)
@@ -223,7 +219,6 @@ func (i *instance) resumeIntroStart(r *http.Request, entry *introStart, resource
 			return ""
 		}
 		entry.sessionID, entry.path = session.ID, path
-		i.noteFeatureRequest(access, request.Item, session.ID, time.Time{}, requested)
 		entry.handoff = true
 	}
 	if r.Method == http.MethodGet {
@@ -243,11 +238,15 @@ func (i *instance) resumeIntroStart(r *http.Request, entry *introStart, resource
 // noteIntroHandoff runs with the intro entry locked. The first feature
 // request or playback start ends the time spent in the trailers.
 func (i *instance) noteIntroHandoff(entry *introStart, at time.Time) {
-	if entry.handoff || entry.clipAt.IsZero() || !at.After(entry.clipAt) {
+	if entry.handoff {
+		return
+	}
+	sequence, ok := i.introsPlaying.FeatureSequence(entry.plan.Viewer.ID, entry.plan.Device.ID, entry.plan.Item, at)
+	if !ok || sequence.LastClipAt.Before(entry.requested) || !at.After(sequence.LastClipAt) {
 		return
 	}
 	access := frontend.SessionAccess{Viewer: entry.plan.Viewer, Device: entry.plan.Device, Protocol: i.protocol}
-	i.noteFeatureRequest(access, entry.plan.Item, entry.sessionID, entry.clipAt, at)
+	i.noteFeatureRequest(access, entry.plan.Item, entry.sessionID, sequence.FirstClipAt, at)
 	entry.handoff = true
 }
 
@@ -264,7 +263,11 @@ func (i *instance) noteRenegotiatedFeature(access frontend.SessionAccess, item f
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if !entry.playing && !entry.stopped && at.After(entry.clipAt) && !entry.clipAt.IsZero() {
+	if entry.playing || entry.stopped || !at.Before(entry.expires) {
+		return
+	}
+	sequence, ok := i.introsPlaying.FeatureSequence(access.Viewer.ID, access.Device.ID, item, at)
+	if ok && !sequence.LastClipAt.Before(entry.requested) && at.After(sequence.LastClipAt) {
 		i.noteFeatureRequest(access, item, id, time.Time{}, at)
 	}
 }

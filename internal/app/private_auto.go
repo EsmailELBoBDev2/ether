@@ -1594,6 +1594,7 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
+		a.problemsService().StopRequested()
 		return a.runResult()
 	case err := <-a.clusterFatal:
 		return err

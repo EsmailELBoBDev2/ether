@@ -72,7 +72,6 @@ func (s *Service) Close() {
 
 func (s *Service) housekeeping(ctx context.Context) {
 	s.loadMutes(ctx)
-	var marker *runMarker
 	var snapshots, errorScans <-chan time.Time
 	var lastErrorScan time.Time
 	if s.opts.Logs != nil {
@@ -81,7 +80,7 @@ func (s *Service) housekeeping(ctx context.Context) {
 		errorScans = poll.C
 	}
 	if s.opts.RunMarker != "" {
-		marker = s.startRunMarker(ctx)
+		s.startRunMarker(ctx)
 		poll := time.NewTicker(10 * time.Second)
 		defer poll.Stop()
 		snapshots = poll.C
@@ -106,7 +105,7 @@ func (s *Service) housekeeping(ctx context.Context) {
 			case <-errorScans:
 				lastErrorScan = s.scanServerErrors(ctx, lastErrorScan)
 			case <-snapshots:
-				s.saveRunMarker(marker)
+				s.saveRunMarker()
 			case <-tick.C:
 				break housekeep
 			}

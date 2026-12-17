@@ -71,6 +71,7 @@ func (a *App) problemsService() *problems.Service {
 			},
 			ResolveLibrarySyncNames: a.problemLibrarySyncNames,
 			RunMarker:               filepath.Join(a.opts.DataDir, "problems.running"),
+			Version:                 a.opts.Version,
 			ActivePlays:             a.problemActivePlays,
 			Logger:                  logger.With("component", "problems"),
 		})

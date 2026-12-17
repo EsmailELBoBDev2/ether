@@ -33,12 +33,14 @@ func classifySQL(query string, postgres bool) statementKind {
 // submitted in one driver call and PostgreSQL data-modifying CTEs.
 func statementCounts(query string, postgres bool) (reads, writes, transactions int64) {
 	tokens := sqlTokens{rest: query, postgres: postgres, writes: &writes}
+	multiple := strings.ContainsRune(query, ';')
 	for token := tokens.next(); token != ""; token = tokens.next() {
 		if token == ";" {
 			continue
 		}
 		before := writes
-		if strings.EqualFold(token, "BEGIN") || strings.EqualFold(token, "START") {
+		transaction := strings.EqualFold(token, "BEGIN") || strings.EqualFold(token, "START")
+		if transaction {
 			body := tokens
 			readOnly := false
 			for part := body.next(); part != "" && part != ";"; part = body.next() {
@@ -52,8 +54,11 @@ func statementCounts(query string, postgres bool) (reads, writes, transactions i
 			}
 		}
 		kind := tokens.statement(token)
-		if writes == before || kind&readsRows != 0 {
+		if !transaction && (writes == before || kind&readsRows != 0) {
 			reads++
+		}
+		if !multiple {
+			break
 		}
 		for token := tokens.next(); token != "" && token != ";"; token = tokens.next() {
 		}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +41,10 @@ func TestRouteScalingSweep(t *testing.T) {
 		})
 		return results
 	}
+	// Scale viewers as well as titles, episodes and plugin items. Keep the
+	// owner and the restricted viewer in both fixtures and drive the same
+	// owner credential on both sides.
+	large.Viewers = 10 * small.Viewers
 	s, l := replay("small", small), replay("large", large)
 	var report bytes.Buffer
 	n := perfharness.CompareRouteSweep(&report, s, l)
@@ -93,7 +99,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		a.perf.mu.Unlock()
 	}
 	start(current)
-	if err := current.registrar.RefreshOwner(ctx); err != nil {
+	if err := seedRouteSweepApp(ctx, current, viewers[0]); err != nil {
 		t.Fatal(err)
 	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
@@ -152,6 +158,38 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	return results
 }
 
+func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer) error {
+	var poster bytes.Buffer
+	if err := jpeg.Encode(&poster, image.NewRGBA(image.Rect(0, 0, 10, 16)), nil); err != nil {
+		return err
+	}
+	for _, key := range []string{"original/p.jpg", "w500/p.jpg", "w185/p.jpg", "original/b.jpg"} {
+		if _, _, err := a.images.GetLoaded(ctx, key, func(context.Context) ([]byte, string, error) {
+			return poster.Bytes(), "image/jpeg", nil
+		}); err != nil {
+			return err
+		}
+	}
+	for _, seed := range []func(context.Context, *App) error{
+		seedPerfMatrixBranding, seedPerfMatrixCollectionRow, installPerfMatrixSports,
+		seedPerfMatrixConsoleAPIKey,
+	} {
+		if err := seed(ctx, a); err != nil {
+			return err
+		}
+	}
+	if err := seedPerfMatrixSkins(ctx, a, poster.Bytes()); err != nil {
+		return err
+	}
+	if err := installPerfMatrixVelaCatalogue(ctx, a, viewer, poster.Bytes()); err != nil {
+		return err
+	}
+	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer); err != nil {
+		return err
+	}
+	return a.registrar.RefreshOwner(ctx)
+}
+
 func routeSweepSkips() map[perfharness.MatrixRouteKey]string {
 	// Share the explicit inventory exemptions for provider dependencies,
 	// sessions and dispatcher mounts with the route matrix.
@@ -163,6 +201,16 @@ func routeSweepSkips() map[perfharness.MatrixRouteKey]string {
 		{"vela", "/vela/v0/sessions/{id}/events"},
 	} {
 		skips[perfharness.MatrixRouteKey{Surface: entry.surface, Method: "*", Pattern: entry.path}] = "open event stream requires an event producer and a streaming scenario"
+	}
+	skips[perfharness.MatrixRouteKey{Surface: "vela", Method: "*", Pattern: "/vela/v0/search/updates"}] = "requires an in-memory search turn created by the initiating POST"
+	// These route outputs need a session or a provider-produced file.
+	for _, path := range []string{
+		"/vela/v0/disc-sessions/{id}/state",
+		"/vela/v0/disc-sessions/{id}/assets/{asset}",
+		"/vela/v0/download/{ticket}/subtitles/{track}",
+		"/vela/v0/downloads/{job}",
+	} {
+		skips[perfharness.MatrixRouteKey{Surface: "vela", Method: "*", Pattern: path}] = "requires a resolved media asset or playback session"
 	}
 	return skips
 }

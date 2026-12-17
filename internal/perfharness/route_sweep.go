@@ -14,9 +14,11 @@ import (
 )
 
 type SweepSample struct {
-	Trace TraceRecord
-	Issue string
-	Skip  string
+	Trace  TraceRecord
+	Issue  string
+	Skip   string
+	Shape  string
+	Status int
 }
 
 type SweepKey struct {
@@ -71,6 +73,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 			r.do(ctx, "sweep-setup", client, s, *client.SignIn)
 		}
 		mount := client.SharedPrefix + client.Prefix
+		if client.Surface == "vela" {
+			client.Steps = append(client.Steps, Step{Path: "/playlists?limit=24",
+				Name: "sweep playlist fixture", Class: classBrowse, Discover: discoverMatrixVelaID("velaPlaylist")})
+		}
 		// Use existing fixture discovery, without executing mutation workflows.
 		for _, step := range client.Steps {
 			if step.Discover != nil && sweepMethod(step) == http.MethodGet && step.Stream == 0 {
@@ -95,6 +101,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 				}
 				if reason == "" {
 					reason = skips[MatrixRouteKey{client.Surface, "*", entry.Pattern}]
+				}
+				if reason == "" && entry.Method == "*" && method == http.MethodHead {
+					reason = skips[MatrixRouteKey{client.Surface, http.MethodGet, entry.Pattern}]
 				}
 				relative, mounted := strings.CutPrefix(entry.Pattern, mount)
 				if !mounted {
@@ -134,7 +143,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 		}
 		for _, phase := range []string{"cold", "warm"} {
 			key := SweepKey{request.key, phase}
-			sample := SweepSample{Skip: request.skip}
+			sample := SweepSample{Skip: request.skip, Shape: request.step.Name}
 			if request.skip == "" && !pathOK {
 				sample.Issue = "missing fixture parameter {" + missing + "}"
 			}
@@ -143,7 +152,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 				step.Name = request.key.Method + " " + request.key.Pattern
 				r.do(ctx, "sweep-"+phase, request.client, r.session(owner, request.client), step)
 				res := r.results[len(r.results)-1]
-				tags[key] = res.Tag
+				tags[key], sample.Status = res.Tag, res.Status
 				if res.Skipped != "" {
 					sample.Issue = res.Skipped
 				} else if res.Err != "" {
@@ -244,7 +253,7 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 			case strings.Contains(p, "/users/{id}"):
 				return vars["userId"]
 			case strings.Contains(p, "/shows/"):
-				return vars["showId"]
+				return vars["seriesId"]
 			case strings.Contains(p, "/livetv/channels/"):
 				return vars["mbLiveChannel"]
 			case strings.Contains(p, "/livetv/programs/"):
@@ -253,14 +262,38 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 				return vars["movieId"]
 			}
 		}
-	case "vela", "console":
+	case "vela":
+		if name == "id" {
+			switch {
+			case strings.Contains(p, "/titles/"):
+				return vars["velaMovie"]
+			case strings.Contains(p, "/playlists/"):
+				return vars["velaPlaylist"]
+			case strings.Contains(p, "/libraries/"):
+				return vars["movieLibrary"]
+			case strings.Contains(p, "/collections/"):
+				return vars["velaCollection"]
+			case strings.Contains(p, "/people/"):
+				return vars["velaPerson"]
+			}
+		}
+		if name == "field" {
+			return "genre"
+		}
+	case "console":
 		switch {
 		case name == "key":
 			return vars["consoleMovieKey"]
 		case name == "id" && strings.Contains(p, "/viewers/"):
 			return vars["viewerId"]
-		case name == "id" && strings.Contains(p, "/titles/"):
-			return vars["velaMovie"]
+		case name == "id" && strings.Contains(p, "/users/"):
+			return vars["viewerId"]
+		case name == "id" && strings.Contains(p, "/frontends/"):
+			return "jellyfin"
+		case name == "id" && strings.Contains(p, "/libraries/"):
+			return vars["pluginLibrary"]
+		case name == "surface" && strings.Contains(p, "/apps/"):
+			return "jellyfin"
 		}
 	}
 	switch name {
@@ -268,6 +301,8 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 		return "0"
 	case "language":
 		return "eng"
+	case "page":
+		return "home"
 	case "type", "kind", "imageType":
 		return "Primary"
 	}
@@ -331,8 +366,8 @@ func (results SweepResults) AttachTraces(tags map[SweepKey]string, traces map[st
 			switch {
 			case !ok:
 				sample.Issue = "missing per-request database trace"
-			case sample.Trace.Method != key.Method:
-				sample.Issue = "trace method differs from the measured request"
+			case sample.Trace.Method != key.Method || sample.Trace.Status != sample.Status:
+				sample.Issue = "trace method or status differs from the measured response"
 			}
 		}
 		results[key] = sample
@@ -366,6 +401,9 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 		}
 		if !sok || !lok || s.Skip != l.Skip {
 			issues = append(issues, "different route coverage across scales")
+		}
+		if s.Skip == "" && l.Skip == "" && s.Shape != l.Shape {
+			issues = append(issues, "different fixture request shapes across scales")
 		}
 		if s.Issue != "" {
 			issues = append(issues, "small: "+s.Issue)
@@ -420,7 +458,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 		fmt.Fprintf(w, "| %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s |\n",
 			row.key.Surface, row.key.Method, strings.ReplaceAll(row.key.Pattern, "|", "\\|"), row.key.Phase,
 			a.Reads, b.Reads, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
-			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond), row.why)
+			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond), strings.ReplaceAll(row.why, "|", "\\|"))
 	}
 	return failures
 }

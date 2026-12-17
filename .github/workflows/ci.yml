@@ -761,7 +761,7 @@ jobs:
     name: Library-scale performance gate
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    timeout-minutes: 75
+    timeout-minutes: 105
     runs-on: ubuntu-latest
     steps:
       - id: checkout

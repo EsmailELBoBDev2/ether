@@ -364,6 +364,11 @@ func buildLocalReleases(identity releaseIdentity, hits []releaseHit, stacks map[
 }
 
 type releasePageKey struct{}
+type releaseMediaFacts struct {
+	info  core.MediaInfo
+	found bool
+}
+
 type releasePage struct {
 	service    *Service
 	viewer     int64
@@ -372,6 +377,7 @@ type releasePage struct {
 	failures   map[releaseIdentity]error
 	sidecars   map[int64][]core.StreamInfo
 	sidecarErr error
+	media      map[int64]releaseMediaFacts
 	err        error
 }
 
@@ -395,6 +401,7 @@ func (s *Service) WithReleasePage(ctx context.Context, viewer *core.Viewer, requ
 	page := releasePage{
 		service: s, viewer: core.CatalogViewerID(readCtx), allowed: allowed,
 		releases: map[releaseIdentity][]core.Release{}, failures: map[releaseIdentity]error{},
+		media: map[int64]releaseMediaFacts{},
 	}
 	var identities []releaseIdentity
 	for _, req := range requests {
@@ -495,7 +502,20 @@ func (s *Service) loadReleasePage(ctx context.Context, identities []releaseIdent
 	if err != nil {
 		return err
 	}
+	seen := make(map[int64]bool)
 	for slot, key := range identities {
+		for _, hit := range hits[slot] {
+			if seen[hit.ID] {
+				continue
+			}
+			seen[hit.ID] = true
+			var facts releaseMediaFacts
+			result := stacks[hit.ID]
+			if result.err == nil {
+				facts.info, facts.found = localFileMediaInfo(hit.File, result.manifest)
+			}
+			page.media[hit.ID] = facts
+		}
 		releases, err := buildLocalReleases(key, hits[slot], stacks)
 		if err != nil {
 			page.failures[key] = err

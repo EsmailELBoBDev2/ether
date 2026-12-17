@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/partids"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -17,14 +18,17 @@ func init() {
 	const component = "vault_plex_parts"
 	store.RegisterAfter(component, "vault", "catalog", "plex_release_parts")
 	store.Register(component, 1, "SELECT 1;")
-	store.RegisterSQLiteApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
-		return backfillVaultParts(ctx, tx, store.SQLite)
-	})
-	store.RegisterPostgresApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
-		return backfillVaultParts(ctx, tx, store.Postgres)
-	})
+	store.Register(component, 2, "SELECT 1;")
+	for _, version := range []int{1, 2} {
+		store.RegisterSQLiteApply(component, version, func(ctx context.Context, tx *sql.Tx) error {
+			return backfillVaultParts(ctx, tx, store.SQLite)
+		})
+		store.RegisterPostgresApply(component, version, func(ctx context.Context, tx *sql.Tx) error {
+			return backfillVaultParts(ctx, tx, store.Postgres)
+		})
+	}
 	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		if store.RestoreSourceVersion(ctx, component) == 0 {
+		if store.RestoreSourceVersion(ctx, component) < 2 {
 			return func(ctx context.Context, tx *sql.Tx) error {
 				return backfillVaultParts(ctx, tx, store.RestoreDialect(ctx))
 			}, nil
@@ -82,17 +86,17 @@ func readVaultPartKeys(rows *sql.Rows) ([]Key, error) {
 	return keys, rows.Err()
 }
 
-// Store both the descriptor's base ID and the episode-specific IDs a
-// standard episode search derives from the saved member coordinates.
+// Publish each stored episode's pack binding in the same transaction as its
+// coordinates. The binding also covers alternate numbering selected later.
 func publishVaultParts(ctx context.Context, tx *sql.Tx, key Key, catalogue bool) error {
 	entry := Entry{Key: key, Kind: KindUsenet}
 	var raw string
 	var season, episode, year int
 	var title string
-	err := tx.QueryRowContext(ctx, `SELECT catalog_key,title_type,tmdb,tvdb,imdb,cache_id,info,season,episode,title_key,year
+	err := tx.QueryRowContext(ctx, `SELECT catalog_key,title_type,tmdb,tvdb,imdb,cache_id,info,season,episode,title_key,year,name
 		FROM vault_releases WHERE key=? AND kind='usenet' AND NOT (`+pluginNZBKeyFilter+`)`, key).
 		Scan(&entry.Binding.Key, &entry.Binding.Type, &entry.Binding.IDs.TMDB, &entry.Binding.IDs.TVDB, &entry.Binding.IDs.IMDB,
-			&entry.CacheID, &raw, &season, &episode, &title, &year)
+			&entry.CacheID, &raw, &season, &episode, &title, &year, &entry.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -102,6 +106,9 @@ func publishVaultParts(ctx context.Context, tx *sql.Tx, key Key, catalogue bool)
 	// Invalid older metadata is already handled as empty by vault reads.
 	_ = json.Unmarshal([]byte(raw), &entry.Info)
 	release := ReleaseFor(entry)
+	if release.Info.Title == "" && release.Info.Height == 0 && release.Info.Source == core.SourceUnknown {
+		release.Info = releaseparse.Parse(release.Name)
+	}
 	binding := entry.Binding
 	if binding.Key.Kind() == core.KindMovie {
 		return partids.Publish(ctx, tx, binding.Key, []string{release.ID})
@@ -255,6 +262,9 @@ func publishVaultShowParts(ctx context.Context, tx *sql.Tx, show core.RatingKey,
 
 func publishVaultEpisodeParts(ctx context.Context, tx *sql.Tx, key core.RatingKey, release core.Release, season, episode int) error {
 	ids := []string{release.ID}
+	if pack := partids.VaultPack(release); pack != "" {
+		ids = append(ids, pack)
+	}
 	if episode > 0 && release.UsenetEpisodePack() {
 		target := core.ReleaseTarget{Season: season, Episode: episode}
 		ids = append(ids, core.TargetReleaseID(release.ID, target))

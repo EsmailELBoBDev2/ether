@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
+	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/language"
 )
@@ -294,7 +296,11 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 		if len(out) == len(versions) {
 			out = append([]frontend.ReleaseVariant(nil), versions...)
 		}
-		v.ID = releaseChoicePrefix + v.Release.ID
+		id := v.Release.ID
+		if pack := partids.VaultPack(v.Release); t.Type == frontend.TypeEpisode && pack != "" {
+			id = pack
+		}
+		v.ID = releaseChoicePrefix + id
 		v.Label += " · " + releaseChoiceStatus(pr, releaseChoiceCached(v))
 		out = append(out, v)
 	}
@@ -334,9 +340,27 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 	var release frontend.Release
 	var playID string
 	if id, stock := strings.CutPrefix(selector, releaseChoicePrefix); stock {
-		release, ok = source.LookupReleaseChoice(ctx, key, id)
-		if !ok {
-			return nil, frontend.ErrVersionUnavailable
+		if partids.IsVaultPack(id) {
+			// Reapply the current episode numbering to the stored descriptor.
+			// A Part binding identifies the pack, while the release still
+			// carries the file target and the evidence needed to open it.
+			req := frontend.ResolveRequest{Title: t, Client: caps, User: pr.User}
+			choices, err := source.ReleaseChoices(frontend.WithLocalResponse(ctx), req, false)
+			if err != nil {
+				return nil, err
+			}
+			i := slices.IndexFunc(choices, func(v frontend.ReleaseVariant) bool {
+				return v.Availability != frontend.VersionUnavailable && partids.VaultPack(v.Release) == id
+			})
+			if i < 0 {
+				return nil, frontend.ErrVersionUnavailable
+			}
+			release = choices[i].Release
+		} else {
+			release, ok = source.LookupReleaseChoice(ctx, key, id)
+			if !ok {
+				return nil, frontend.ErrVersionUnavailable
+			}
 		}
 	} else {
 		admit := !frontend.PrerollPreparation(ctx)

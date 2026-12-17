@@ -206,6 +206,11 @@ func (v *library) Compact(ctx context.Context) error {
 		if err := v.expireArrRetries(ctx, tx); err != nil {
 			return err
 		}
+		// Rejected payloads over their allowance are dropped before the
+		// packs are rewritten, so a lowered cap applies now.
+		if err := v.retainRejected(ctx, tx, ""); err != nil {
+			return err
+		}
 		return v.evict(ctx, tx)
 	}); err != nil {
 		return err

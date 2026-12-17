@@ -516,6 +516,8 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 				return errEndResponse
 			}
 			return rerr
+		case errors.Is(rerr, errStalledPlaybackRead):
+			return core.ErrSourceUnavailable
 		case errors.Is(rerr, errDirectReadDeadline) && ctx.Err() == nil:
 			if freshCoordinates {
 				m.emitSessionFailed(s, nil, "delivery", core.ErrSourceUnavailable)
@@ -847,6 +849,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		}
 	}
 	encoderRange, _ := ctx.Value(encoderRangeKey{}).(bool)
+	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
+	if !background && !indexedPreview && !core.IsSubtitleRead(ctx) {
+		ctx = m.withUsenetPlaybackDemand(ctx, g, encoderRange)
+	}
 	copyOnlyViews, _ := ctx.Value(copyOnlyViewsKey{}).(bool)
 	meter := !background && !core.IsPlaybackProbe(ctx)
 	if meter && !g.sess.caps.NoPlaybackTelemetry {
@@ -861,8 +867,13 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		})
 	}
 	ctx = core.WithReadOrigin(ctx, "playback.loopback", "client Range")
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancelRead := context.WithCancelCause(ctx)
+	cancel := func() { cancelRead(nil) }
 	defer cancel()
+	var interrupt context.CancelCauseFunc
+	if meter && !encoderRange {
+		interrupt = cancelRead
+	}
 	if meter && core.DirectSeekReadFrom(ctx).Length > 0 {
 		if source, ok := g.src.(interface {
 			WithDirectRange(context.Context, int64, int64) (context.Context, func())
@@ -885,7 +896,6 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	}
 	pool := &m.bufs
 	depth := m.opts.ReadAhead
-	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
 	if indexedPreview || core.IsSubtitleRead(ctx) {
 		depth = 0
 	}
@@ -895,6 +905,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		pool = &m.analysisBufs
 	}
 	if analysis {
+		if core.IsUnattendedMedia(g.ctx) {
+			ctx = core.WithUnattendedMedia(ctx)
+		}
 		pool = &m.analysisBufs
 		depth = min(max(depth, 1), 2)
 	}
@@ -912,7 +925,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		if grant != nil && first && grant.gen == g && grant.CompareAndSwap(true, false) {
 			if _, concurrent := g.src.(core.ConcurrentRangeReaderAt); !concurrent {
 				if src, ok := g.src.(core.ProvisionalReaderAt); ok {
-					n, proceed := m.copyArticlePrefix(ctx, g, src, ch, pool, pos, rem, meter, encoderRange)
+					n, proceed := m.copyArticlePrefix(ctx, g, src, ch, pool, pos, rem, meter, encoderRange, interrupt)
 					if !proceed {
 						return
 					}
@@ -945,7 +958,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			readAt := time.Now()
 			var readFinished func()
 			if meter && g.sess.current() == g {
-				readFinished = g.reads.begin(m.now())
+				readFinished = g.reads.beginRange(m.now(), pos, want, interrupt)
 			}
 			if background {
 				if core.IsWarmExtras(ctx) {
@@ -984,8 +997,15 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			} else {
 				n, err = g.src.ReadAt((*bp)[:want], pos)
 			}
+			if stats, _ := ctx.Value(probeRangeReadsKey{}).(*probeRangeReads); stats != nil {
+				stats.reads.Add(1)
+				stats.bytes.Add(int64(n))
+			}
 			if readFinished != nil {
 				readFinished()
+			}
+			if n > 0 && meter && g.sess.current() == g {
+				m.noteStalledRangeRead(g, pos, int64(n))
 			}
 			if n > 0 && meter && g.sess.isRegistered() && g.sess.current() == g {
 				now := m.now()
@@ -1104,10 +1124,16 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			pool.Put(c.buf)
 		}
 		if c.err != nil {
+			if errors.Is(context.Cause(ctx), errStalledPlaybackRead) {
+				return written, errStalledPlaybackRead, nil
+			}
 			return written, c.err, nil
 		}
 	}
 	if err := ctx.Err(); err != nil && written < length {
+		if errors.Is(context.Cause(ctx), errStalledPlaybackRead) {
+			return written, errStalledPlaybackRead, nil
+		}
 		return written, err, nil
 	}
 	return written, nil, nil
@@ -1192,6 +1218,9 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	readCtx := context.WithValue(withViewPolicy(r.Context(), r), encoderRangeKey{}, true)
 	if r.URL.Query().Get("probe") == "1" {
 		readCtx = core.WithPlaybackProbe(readCtx)
+		if progress := g.startupProbeProgress.Load(); !background && progress != nil {
+			readCtx = core.WithSourceProgress(readCtx, progress)
+		}
 	}
 	if background && (r.URL.Query().Get("subtitle") == "1" || preview != nil && preview.subtitle) {
 		readCtx = core.WithSubtitleRead(readCtx)
@@ -1281,6 +1310,11 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			}
 			return errors.Join(rerr, werr)
 		}
+		bodyCtx := readCtx
+		if stats := g.probeRangeReads.Load(); stats != nil && core.IsPlaybackProbe(bodyCtx) {
+			stats.ranges.Add(1)
+			bodyCtx = context.WithValue(bodyCtx, probeRangeReadsKey{}, stats)
+		}
 		began, first := time.Now(), true
 		timed := func(n int) {
 			if first {
@@ -1290,9 +1324,10 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 					m.log.Info("slow source start", "session", s.id, "release", g.releaseID(), "offset", start, "wait", wait)
 				}
 			}
+			core.NoteSourceBytesRead(readCtx, n)
 			count(n)
 		}
-		n, rerr, werr := m.copyFrom(readCtx, w, g, start, length, timed, background)
+		n, rerr, werr := m.copyFrom(bodyCtx, w, g, start, length, timed, background)
 		if m.opts.TracePlayback {
 			m.log.Info("loopback read", "session", s.id, "offset", start, "length", length, "written", n,
 				"took", time.Since(began), "background", background, "err", errors.Join(rerr, werr))

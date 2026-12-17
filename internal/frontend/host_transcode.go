@@ -19,6 +19,9 @@ const (
 	MatroskaHeaderName = transcode.MatroskaHeaderName
 )
 
+// EncoderPacedHeader identifies segment responses paced by the encoder.
+const EncoderPacedHeader = core.EncoderPacedHeader
+
 var ErrTooManyTranscodes = transcode.ErrTooManyTranscodes
 
 type TranscodePolicy = transcode.Policy

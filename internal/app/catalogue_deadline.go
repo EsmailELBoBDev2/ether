@@ -22,8 +22,8 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
-	withDeadline := func(gate, render *semaphore.Weighted) http.Handler {
-		run := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serve := func(gate, render *semaphore.Weighted) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if gate != nil {
 				release := sync.OnceFunc(func() { gate.Release(1) })
 				// Early returns and timed-out handlers still release on exit.
@@ -58,24 +58,67 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			perftrace.CataloguePhase(r.Context(), "handler")
 			next.ServeHTTP(w, r)
 		})
-		return http.TimeoutHandler(run, budget, http.StatusText(http.StatusGatewayTimeout))
+	}
+	withDeadline := func(gate, render *semaphore.Weighted) http.Handler {
+		return http.TimeoutHandler(serve(gate, render), budget, http.StatusText(http.StatusGatewayTimeout))
 	}
 	regular := withDeadline(admission, nil)
 	authenticated := withDeadline(nil, nil)
 	bulk := withDeadline(sqliteBulkAdmission, sqliteBulkRender)
+	var smallHome, plexHome http.Handler
+	if (surface == "plex" || surface == "jellyfin" || surface == "emby") && smallCatalogueHost() {
+		smallHome = homeResponseHandler(surface, serve(nil, nil), true, false)
+	}
+	if surface == "plex" {
+		plexHome = homeResponseHandler(surface, serve(nil, nil), smallHome != nil, true)
+	}
 	var reserve *semaphore.Weighted
 	if len(reserves) != 0 {
 		reserve = reserves[0]
 	}
+	withReader := func(ctx context.Context) context.Context {
+		if sqliteReadGate != nil {
+			ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
+		}
+		return store.WithCatalogueRead(ctx)
+	}
 	// Keep listing and home capacity separate for each authenticated viewer.
 	var homeViewers, listingViewers catalogueViewerSlots
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !catalogueDeadlineRoute(surface, r) {
+		if sqliteReadGate != nil && (r.Method != http.MethodGet && r.Method != http.MethodHead || catalogueDeadlineRoute(surface, r) || mediaBrowserProgrammeList(surface, r) || (surface == "plex" && plexEnrichmentReadRoute(r))) {
+			defer sqliteReadGate.ClientRequest()()
+		}
+		if mediaBrowserProgrammeList(surface, r) {
+			ctx := withReader(store.WithBulkCatalogueRead(r.Context()))
+			// These are read-only even on POST. Share the listing budget
+			// without replacing the guide handler's existing deadlines.
+			if admission != nil {
+				ctx = frontend.WithCatalogueViewerAdmission(ctx, func(ctx context.Context, _ int64) (func(), error) {
+					wait, cancel := context.WithTimeout(ctx, budget)
+					defer cancel()
+					return acquireCatalogueAdmission(wait, admission, reserve, false)
+				})
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		hubOverview := plexHome != nil && plexHubOverview(surface, r)
+		floorHome := smallHome != nil && smallHostHomeRoute(surface, r)
+		if !hubOverview && !floorHome && !catalogueDeadlineRoute(surface, r) {
+			// Direct metadata and queue responses render viewer state outside
+			// the catalogue listing middleware's deadline and admission.
+			if surface == "plex" && plexEnrichmentReadRoute(r) {
+				ctx := store.WithCatalogueRead(r.Context())
+				if sqliteReadGate != nil {
+					ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
+				}
+				r = r.WithContext(ctx)
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
 		ctx := r.Context()
-		home := catalogueHomeRoute(surface, r.URL.Path)
+		home := hubOverview || floorHome || catalogueHomeRoute(surface, r.URL.Path)
 		hasViewerAdmission := surface == "plex" || surface == "jellyfin" || surface == "emby"
 		if hasViewerAdmission {
 			viewers, limit := &listingViewers, int64(2)
@@ -83,6 +126,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 				viewers, limit = &homeViewers, 3
 			}
 			ctx = frontend.WithCatalogueViewerAdmission(ctx, func(ctx context.Context, id int64) (func(), error) {
+				perftrace.CataloguePhase(ctx, "admission")
 				releaseViewer, err := viewers.acquire(ctx, id, limit)
 				if err != nil {
 					return nil, err
@@ -90,7 +134,6 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 				if admission == nil {
 					return releaseViewer, nil
 				}
-				perftrace.CataloguePhase(ctx, "admission")
 				releaseDB, err := acquireCatalogueAdmission(ctx, admission, reserve, home)
 				if err != nil {
 					releaseViewer()
@@ -110,18 +153,22 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		if surface != "console" && !home {
 			ctx = store.WithBulkCatalogueRead(ctx)
 		}
-		if sqliteReadGate != nil {
-			ctx = sqliteReadGate.Context(ctx)
-			// Read-only auxiliary queries (including policy and watch state)
-			// should not wait for the SQLite writer's sole connection.
-			ctx = sqliteReadGate.ReaderContext(ctx)
-			if sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
-				handler, gate = bulk, sqliteBulkAdmission
-				admissionBudget = 2 * budget
-			}
+		if sqliteReadGate != nil && sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
+			handler, gate = bulk, sqliteBulkAdmission
+			admissionBudget = 2 * budget
 		}
 		if surface != "console" {
-			ctx = store.WithCatalogueRead(ctx)
+			ctx = withReader(ctx)
+		} else if sqliteReadGate != nil {
+			ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
+		}
+		if hubOverview {
+			plexHome.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if floorHome {
+			smallHome.ServeHTTP(w, r.WithContext(ctx))
+			return
 		}
 		if gate != nil {
 			perftrace.CataloguePhase(ctx, "admission")
@@ -153,6 +200,26 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			}
 		}
 	})
+}
+
+func plexEnrichmentReadRoute(r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return r.URL.Path == "/playQueues"
+	}
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		(strings.HasPrefix(r.URL.Path, "/library/metadata/") || strings.HasPrefix(r.URL.Path, "/playQueues/"))
+}
+
+func mediaBrowserProgrammeList(surface string, r *http.Request) bool {
+	if surface != "jellyfin" && surface != "emby" {
+		return false
+	}
+	path := mediaBrowserCataloguePath(surface, r.URL.Path)
+	if r.Method == http.MethodPost {
+		return path == "livetv/programs"
+	}
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		(path == "livetv/programs" || path == "livetv/programs/recommended")
 }
 
 func catalogueDeadlineRoute(surface string, r *http.Request) bool {

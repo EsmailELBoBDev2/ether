@@ -62,7 +62,8 @@ type Entry struct {
 	// Verified by the scanner against the root's stable storage identity.
 	verifiedRootVolume bool
 	contentSample      string
-	sampleUnreadable   bool
+	indexed            scan.IndexedFile
+	arrProbe           string
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".
@@ -81,7 +82,6 @@ type Change struct {
 	Entry       Entry
 	FromRelPath string
 	volumeOnly  bool
-	sampleOnly  bool
 }
 
 // RootStatus is a scanner report about a root as a whole.
@@ -120,12 +120,11 @@ type ScanSummary struct {
 
 // DirFingerprint records the last observed shape of one directory for incremental scans.
 type DirFingerprint struct {
-	RelPath             string
-	DiskRelPath         string
-	ModTime             time.Time
-	EntryCount          int64
-	NamesHash           string
-	needsSampleBackfill bool
+	RelPath     string
+	DiskRelPath string
+	ModTime     time.Time
+	EntryCount  int64
+	NamesHash   string
 }
 
 // Candidate is one possible title for a file.
@@ -223,6 +222,7 @@ type SkippedLinks struct {
 	Count       int    `json:"count"`
 	Target      string `json:"target"`
 	TargetCount int    `json:"targetCount,omitempty"`
+	BrokenCount int    `json:"brokenCount,omitempty"`
 }
 
 // Root is one owner folder under a Local folders library.
@@ -288,6 +288,7 @@ type File struct {
 	probeFailed     bool
 	Episodes        []EpisodeRef
 	contentSample   string
+	indexed         scan.IndexedFile
 	identityVersion scan.FileVersion
 }
 
@@ -298,6 +299,9 @@ type EpisodeRef struct {
 	Episode  int
 	Absolute int
 }
+
+// ArrManaged reports whether the last folder listing mapped this file to an Arr record.
+func (f File) ArrManaged() bool { return f.indexed.IndexRevision != "" }
 
 // TitleIdentity is a title in the catalogue's own identity terms: the
 // rating key when known, else external IDs.

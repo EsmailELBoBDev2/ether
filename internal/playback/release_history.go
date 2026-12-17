@@ -17,13 +17,32 @@ func (m *Manager) recordDeliveredRelease(s *session, g *generation) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed || s.preparedOnly || s.cur != g || g.historyRecorded.Swap(true) {
+		s.mu.Unlock()
 		return
 	}
+	auto := !s.exact && !s.ident.discNavigation && !s.ident.staticRead && isAutoVersionSelector(s.prefer) && s.pickedVersionSlot() == "" &&
+		!core.IsExplicitVersionSlotSelector(g.res.VersionSelector)
+
 	m.recordVaultPlaybackHealth(g, nil)
 	device := cmp.Or(s.caps.DeviceName, s.caps.Device, s.caps.Product, string(s.caps.Protocol))
-	history.RecordDeliveredRelease(s.ident.key, s.titleName, profileName(s.profileKey), device, g.res.Release, g.historyFailover, g.historyReason)
+	release := g.res.Release
+	g.mu.Lock()
+	release.Size = core.VersionPayloadSize(release.Size, g.info)
+	g.mu.Unlock()
+	history.RecordDeliveredRelease(s.ident.key, s.titleName, profileName(s.profileKey), device, release, g.historyFailover, g.historyReason)
+	req := core.ResolveRequest{Title: s.title, Client: s.caps}
+	user := s.user
+	s.mu.Unlock()
+	if auto {
+		if observer, ok := m.deps.Resolver.(interface {
+			RecordDeliveredAuto(context.Context, core.ResolveRequest, *core.Resolution)
+		}); ok {
+			user = m.effectiveResolveUser(s.stopCtx, user)
+			req.User = &user
+			observer.RecordDeliveredAuto(s.stopCtx, req, g.res)
+		}
+	}
 }
 
 func (m *Manager) recordVaultPlaybackHealth(g *generation, err error) {

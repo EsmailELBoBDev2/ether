@@ -2,9 +2,11 @@ package identity
 
 import (
 	"context"
+	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // IssuePersonImages signs credited portrait URLs using the same stateless HMAC
@@ -38,6 +40,16 @@ func (s *ImageGrantService) IssuePersonImages(ctx context.Context, credential st
 		return nil, core.ErrNotAvailable
 	}
 	allowed, err := reader.AuthorizePersonImages(ctx, viewer, device, targets)
+	if errors.Is(err, viewerpolicy.ErrChanged) && ctx.Err() == nil {
+		// Repeat the bounded proof against fresh facts. An unrelated epoch
+		// advance does not mean that any of these credits lost access.
+		allowed, err = reader.AuthorizePersonImages(ctx, viewer, device, targets)
+	}
+	if errors.Is(err, viewerpolicy.ErrChanged) && ctx.Err() == nil {
+		// A changing snapshot cannot authorize a portrait. Preserve the
+		// response's title and credits while omitting unproven image URLs.
+		return make([]string, len(targets)), nil
+	}
 	if err != nil {
 		return nil, err
 	}

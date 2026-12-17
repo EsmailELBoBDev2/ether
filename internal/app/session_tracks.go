@@ -106,18 +106,36 @@ func (a *App) projectVersionAudio(ctx context.Context, req core.ResolveRequest, 
 		if v.Auto && req.ResumePlayback && v.Release.ID == req.PlayedRelease {
 			selector = req.PlayedSelector
 		}
-		if index := releasepolicy.AudioStreamForLanguage(v.Info, core.VersionSlotLanguage(selector)); index >= 0 {
+		lang := core.VersionSlotLanguage(selector)
+		index := releasepolicy.AudioStreamForLanguage(v.Info, lang)
+		showSubtitle := req.Client.Protocol == "vela" && v.Auto
+		if index >= 0 {
 			v.PreferredAudioStream = &index
-			continue
+			if !showSubtitle {
+				continue
+			}
 		}
 		if a.trackprefs == nil {
 			continue
 		}
 		scope := playbackTrackScope(req.Client.ClientID, req.Title, brokerSectionFor(func(core.MediaType) (int, bool) { return 0, false }))
 		source := scopedTrackSource{Service: a.trackprefs, scope: scope}
-		if tracks, err := source.Select(ctx, req.User.ID, req.Title.Key, v.Info, req.Title.Language); err == nil && tracks.Audio >= 0 {
-			index := v.Info.Streams[tracks.Audio].Index
-			v.PreferredAudioStream = &index
+		media := v.Info
+		if index >= 0 {
+			media.PreferredAudioLanguage = lang
+		}
+		if tracks, err := source.Select(ctx, req.User.ID, req.Title.Key, media, req.Title.Language); err == nil {
+			if index < 0 && tracks.Audio >= 0 {
+				audio := media.Streams[tracks.Audio].Index
+				v.PreferredAudioStream = &audio
+			}
+			if showSubtitle {
+				subtitle := -1
+				if tracks.Subtitle >= 0 {
+					subtitle = media.Streams[tracks.Subtitle].Index
+				}
+				v.PreferredSubtitleStream = &subtitle
+			}
 		}
 	}
 }

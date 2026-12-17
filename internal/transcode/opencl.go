@@ -51,16 +51,30 @@ func (f features) canOpenCLToneMap() bool {
 // Classify failures using the arguments that actually ran. A source error
 // from an ordinary software graph must still reach input recovery.
 type hardwareInitCheck struct {
-	device bool
-	openCL bool
+	device         bool
+	openCL         bool
+	vaapiDirectMap bool
 }
 
 func hardwareInitCheckFor(args []string) hardwareInitCheck {
+	graph := filterGraph(args)
 	return hardwareInitCheck{
 		device: contains(args, "-init_hw_device") || contains(args, "-vaapi_device") ||
 			contains(args, "-qsv_device") || hasHardwareDecode(args),
-		openCL: strings.Contains(filterGraph(args), "tonemap_opencl="),
+		openCL:         strings.Contains(graph, "tonemap_opencl="),
+		vaapiDirectMap: strings.Contains(graph, vaapiVulkanImport),
 	}
+}
+
+func (c hardwareInitCheck) vaapiMapFailed(stderr string) bool {
+	if !c.vaapiDirectMap || c.failed(stderr) {
+		return false
+	}
+	lower := strings.ToLower(stderr)
+	return strings.Contains(lower, "failed to map frame") ||
+		strings.Contains(lower, "failed to map hwframe") ||
+		strings.Contains(lower, "failed to derive device") ||
+		strings.Contains(lower, "failed to create derived frames context")
 }
 
 func (c hardwareInitCheck) failed(stderr string) bool {

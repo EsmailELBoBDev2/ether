@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sort"
 	"sync"
@@ -193,7 +194,13 @@ func (p *pendingWrites) next() (progressKey, pendingWrite, bool) {
 	return key, w, found
 }
 func (p *pendingWrites) apply(ctx context.Context, k progressKey, w pendingWrite) error {
-	return p.s.applyWatchChain(ctx, k, w.progress, true)
+	err := p.s.applyWatchChain(ctx, k, w.progress, true)
+	// database/sql can roll back on its own when the attempt expires. If
+	// that rollback wins the race with Commit, Commit returns ErrTxDone.
+	if errors.Is(err, sql.ErrTxDone) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return ctx.Err()
+	}
+	return err
 }
 func (p *pendingWrites) remove(k progressKey, seq uint64) {
 	p.mu.Lock()

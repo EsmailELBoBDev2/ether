@@ -284,6 +284,9 @@ func ApplyMemoryLimit(log *slog.Logger) {
 		}
 		if gc := os.Getenv("GOGC"); cgroup == 0 && strings.TrimSpace(gc) != "" {
 			log.Info("Go garbage collection configured by GOGC", "gogc", gc)
+			if SmallMemoryHost() {
+				go watchMemoryLimit(log, false, 0)
+			}
 			return
 		}
 		ram := PhysicalMemory()

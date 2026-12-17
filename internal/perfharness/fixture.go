@@ -200,6 +200,9 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time) error {
 		`DELETE FROM catalog_rank_b WHERE EXISTS (SELECT 1 FROM catalog_meta WHERE k='rank_side' AND v='b')`,
 		`INSERT INTO catalog_rank_b(key, type, browsable, adult, release_known, released_ts, year, language, runtime_sec, status, rk)
 		SELECT key, type, browsable, adult, CASE WHEN released_ts<>0 THEN 1 ELSE 0 END, released_ts, year, language, runtime_sec, status, -popularity FROM catalog_titles WHERE type IN ('movie','show') AND EXISTS (SELECT 1 FROM catalog_meta WHERE k='rank_side' AND v='b')`,
+		// Literal search: queue one full catch-up pass, as the migration
+		// does for a populated catalogue.
+		`INSERT OR REPLACE INTO catalog_short_bootstrap(kind,next_id) VALUES(0,-9223372036854775808),(1,-9223372036854775808)`,
 		// Every catalogue write advances the viewer-policy generation.
 		`UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`,
 	} {

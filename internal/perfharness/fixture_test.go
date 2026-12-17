@@ -219,6 +219,11 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 	for _, skip := range []string{"catalog_facet_presence", "catalog_facet_counts", "catalog_facet_ids", "catalog_facet_id_queue"} {
 		delete(tables, skip)
 	}
+	// Literal-search work waits for the catalogue's catch-up loop: live
+	// writes queue each row, the rebuild queues one full pass.
+	for _, skip := range []string{"catalog_title_short_pending", "catalog_alt_short_pending", "catalog_short_bootstrap"} {
+		delete(tables, skip)
+	}
 	// A series' rating that no episode carries any more keeps a zero row.
 	tables["catalog_show_episode_ratings"] = `SELECT * FROM catalog_show_episode_ratings WHERE known<>0`
 	// The search indexes hold the same terms.

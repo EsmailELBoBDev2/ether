@@ -38,6 +38,7 @@ import {
 } from "../../lib/health";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
+import { releaseReasonLabel } from "../../lib/releases";
 import { useTitle } from "../../lib/titles";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
@@ -112,6 +113,9 @@ function levelTag(level: TimelineLevel): string {
 }
 
 function timelineMessage(entry: TimelineEntry) {
+  if (entry.kind === "picked_release") {
+    return t("Release picked");
+  }
   if (entry.kind === "provider_connection_refused") {
     const detail = entry.detail ?? "";
     const separator = detail.indexOf("|");
@@ -122,17 +126,56 @@ function timelineMessage(entry: TimelineEntry) {
       });
     }
   }
+  if (entry.kind === "usenet_backup_added") {
+    return t("Primary provider was too slow. Added backup providers.");
+  }
+  if (entry.kind === "usenet_backup_ineffective") {
+    const [before, after] = (entry.detail ?? "").split("|");
+    if (before && after) {
+      return t(
+        "Backup providers didn't help (shared bottleneck): {before} MB/s before, {after} MB/s after",
+        { before: fixed(Number(before), 1), after: fixed(Number(after), 1) },
+      );
+    }
+  }
+  if (entry.kind === "usenet_primary_recovered") {
+    return t("Returned to the primary provider.");
+  }
   if (entry.kind === "request" && entry.message === "Playback requested") {
     return t("Playback requested");
   }
   if (entry.kind === "error" && entry.message === "Playback failed") {
     return t("Playback failed");
   }
+  if (entry.kind === "vela_source_timing") {
+    const [stage] = (entry.detail ?? "").split("|");
+    switch (stage) {
+      case "resolver":
+      case "prepared_source_recheck":
+      case "indexer_search":
+        return t("Search");
+      case "quality_replay":
+        return t("Quality");
+      case "open_and_probe":
+      case "replay_source_fetch":
+      case "alternate_source_fetch":
+      case "alternate_open":
+        return t("Open a source");
+      default:
+        return t("Source check");
+    }
+  }
+  if (entry.kind === "hls_copy_step_down") {
+    return t("Playback switched to a lower video quality");
+  }
   if (entry.kind === "media_request") {
     return t("Media request");
   }
   if (entry.kind === "version_copy") {
     return t("Picked copy unavailable; playing another copy of the same version");
+  }
+  if (entry.kind === "preferred_debrid_hold") {
+    return t("Waited for debrid sources (preferred)");
   }
   if (entry.kind === "read_ahead_gap") {
     return t("Found a gap ahead. Looking for another copy.");
@@ -161,11 +204,70 @@ function timelineMessage(entry: TimelineEntry) {
 
 function timelineDetail(entry: TimelineEntry) {
   if (
+    entry.kind === "source_selection" &&
+    entry.detail === "Prefers Dolby Vision with HDR10 fallback"
+  ) {
+    return t("Prefers Dolby Vision with HDR10 fallback");
+  }
+  if (entry.kind === "hls_copy_step_down") {
+    const [, goodput, pull, media] = (entry.detail ?? "").split("|").map(Number);
+    const delivered = goodput && media && goodput < media ? goodput : pull;
+    return delivered && media
+      ? t("{delivered} MB/s received, {needed} MB/s needed", {
+          delivered: fixed(delivered / 8000, 1),
+          needed: fixed(media / 8000, 1),
+        })
+      : "";
+  }
+  if (entry.kind === "source_startup_timeout") {
+    const [rule, received, read] = (entry.detail ?? "").split("|");
+    if (received === undefined || read === undefined) return "";
+    return rule === "stalled"
+      ? t("The source stopped making progress. Received {received} bytes and read {read} bytes.", {
+          received,
+          read,
+        })
+      : t(
+          "The source reached the startup time limit. Received {received} bytes and read {read} bytes.",
+          {
+            received,
+            read,
+          },
+        );
+  }
+  if (entry.kind === "usenet_backup_added" || entry.kind === "usenet_primary_recovered") {
+    const [delivered, needed] = (entry.detail ?? "").split("|");
+    return delivered && needed
+      ? t("{delivered} MB/s received, {needed} MB/s needed", {
+          delivered: fixed(Number(delivered), 1),
+          needed: fixed(Number(needed), 1),
+        })
+      : "";
+  }
+  if (
     !entry.detail ||
+    entry.kind === "usenet_backup_ineffective" ||
     entry.kind === "audio_language_fallback" ||
     entry.kind === "provider_connection_refused"
   )
     return "";
+  if (entry.kind === "vela_source_timing") {
+    const [, elapsed] = entry.detail.split("|");
+    return elapsed ? `${elapsed} ms` : "";
+  }
+  if (entry.kind === "source_selection") {
+    switch (entry.detail) {
+      case "This release was ready while other checks were still running.":
+        return t("This release was ready while other checks were still running.");
+      case "This release can play with less video processing.":
+        return t("This release can play with less video processing.");
+      case "Higher-ranked releases did not become ready in time.":
+        return t("Higher-ranked releases did not become ready in time.");
+      case "Higher-ranked releases did not pass their playback checks.":
+        return t("Higher-ranked releases did not pass their playback checks.");
+    }
+    return qualityFallback(releaseReasonLabel(entry.detail));
+  }
   return entry.kind === "read_ahead_gap"
     ? t("Around {position} in the video", { position: entry.detail })
     : qualityFallback(entry.detail);

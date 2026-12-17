@@ -207,6 +207,10 @@ func TestLeaseRecovery(t *testing.T) {
 	if _, err := s.UpdateJob(ctx, foreign); !errors.Is(err, ErrStale) {
 		t.Fatal("lease stolen", err)
 	}
+	expired := must(s.Job(ctx, c.ID))
+	if _, err := s.UpdateJob(ctx, expired); !errors.Is(err, ErrStale) {
+		t.Fatal("expired lease accepted as current", err)
+	}
 	c.LeaseUntil = clock.t.Add(time.Hour)
 	if _, err := s.UpdateJob(ctx, c); !errors.Is(err, ErrStale) {
 		t.Fatal("expired lease renewed", err)

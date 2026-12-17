@@ -148,8 +148,12 @@ func (a *App) maintainMediaCache(ctx context.Context) error {
 }
 
 func (a *App) maintainDatabase(ctx context.Context) error {
+	if !a.integrityChecking.CompareAndSwap(false, true) {
+		return fmt.Errorf("a database integrity check is already running")
+	}
+	defer a.integrityChecking.Store(false)
 	a.maybeAutoCompact(ctx)
-	err := store.Maintain(ctx, a.db)
+	err := store.Maintain(ctx, store.BackgroundDB(a.db))
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

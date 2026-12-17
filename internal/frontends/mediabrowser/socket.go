@@ -238,7 +238,7 @@ func (i *instance) socket(w http.ResponseWriter, r *http.Request) {
 					data["ItemsAdded"] = []string{}
 					data["ItemsUpdated"] = []string{id}
 					data["CollectionFolders"] = folders
-					i.expirePersonalShelves(event.ViewerID)
+					i.InvalidatePersonalHome(event.ViewerID)
 				}
 				if write(map[string]any{"MessageType": "LibraryChanged", "Data": data}) != nil {
 					return

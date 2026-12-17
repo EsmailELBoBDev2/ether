@@ -172,9 +172,10 @@ type KindChangePage struct {
 
 // KindChangesRequest is Ether's delta-feed request.
 type KindChangesRequest struct {
-	Kind   string `json:"-"`
-	Cursor string `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Kind     string `json:"-"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	OnDemand bool   `json:"onDemand,omitempty"`
 }
 
 // SourceQuery asks Ether to find sources (Host.ResolveSources).
@@ -295,7 +296,7 @@ type IndexerSearchStatus struct {
 	Status    string `json:"status,omitempty"` // answered|pending|timed_out|skipped|error
 	Results   int    `json:"results,omitempty"`
 	MS        int64  `json:"ms"`
-	Reason    string `json:"reason,omitempty"` // populated on automatic skips (for example paused_backoff)
+	Reason    string `json:"reason,omitempty"` // plain explanation for skips, or paused_backoff during circuit-breaker backoff
 	Error     string `json:"error,omitempty"`
 	Kind      string `json:"kind,omitempty"` // newznab|torznab|builtin|stremio|zilean|addon
 	MedianMS  *int64 `json:"medianMs,omitempty"`
@@ -598,7 +599,9 @@ type PlayableAudioFacts struct {
 // carry {itemIndex}, {pageNumber}, {byteStart}, {byteEnd} and {byteRange}
 // placeholders that Ether substitutes.
 type PlayableSource struct {
-	HTTPBasicAuth *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	ByteSourceRef  string         `json:"byteSourceRef,omitempty"`
+	ByteSourceName string         `json:"byteSourceName,omitempty"`
+	HTTPBasicAuth  *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
 	// Connections requests up to six parallel reads. Zero uses one for ordinary
 	// range sources. Authenticated shares default to two.
 	Connections int    `json:"connections,omitempty"`

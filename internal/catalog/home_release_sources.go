@@ -25,7 +25,42 @@ func observedHomeReleaseSQL(key string) string {
 	return "EXISTS (SELECT 1 FROM catalog_home_release_sources hs WHERE hs.key=" + key + " LIMIT 1 OFFSET 0)"
 }
 
+type observedHomeReleaseKey struct{ catalog *Catalog }
+
+func (c *Catalog) prepareObservedHomeReleases(ctx context.Context, keys []core.RatingKey) context.Context {
+	if len(keys) == 0 {
+		return ctx
+	}
+	observed := make(map[core.RatingKey]bool, len(keys))
+	for chunk := range store.Chunks(keys, inlineKeyLimit) {
+		for _, key := range chunk {
+			observed[key] = false
+		}
+		filter, args := c.keyMembership("key", false, chunk)
+		rows, err := c.db.QueryContext(ctx, "SELECT key FROM catalog_home_release_sources WHERE "+filter, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var key core.RatingKey
+			if rows.Scan(&key) == nil {
+				observed[key] = true
+			}
+		}
+		rows.Close()
+	}
+	return context.WithValue(ctx, observedHomeReleaseKey{c}, observed)
+}
+
 func (c *Catalog) observedHomeRelease(ctx context.Context, key core.RatingKey) bool {
+	if observed, _ := ctx.Value(observedHomeReleaseKey{c}).(map[core.RatingKey]bool); observed != nil {
+		if found, checked := observed[key]; checked {
+			return found
+		}
+	}
+	if fact, ok := c.visibilityEvidence(ctx, key); ok && fact.releaseChecked {
+		return fact.observedRelease
+	}
 	var found bool
 	err := c.db.QueryRowContext(ctx, "SELECT "+observedHomeReleaseSQL("?"), key).Scan(&found)
 	return err == nil && found

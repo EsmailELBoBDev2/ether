@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -104,6 +105,12 @@ func (s scorecardSessionWrapper) StartStream(ctx context.Context, a frontend.Ses
 	v, e := s.embeddedScorecardSessions.StartStream(ctx, a, id, r)
 	s.failure("start_stream", e)
 	return v, e
+}
+func (s scorecardSessionWrapper) PublishedOutput(ctx context.Context, a frontend.SessionAccess, req frontend.PublishedOutputRequest) []frontend.PublishedRange {
+	if port, ok := s.embeddedScorecardSessions.(frontend.VelaPublishedOutput); ok {
+		return port.PublishedOutput(ctx, a, req)
+	}
+	return nil
 }
 func (s scorecardSessionWrapper) PreferredSubtitleAtStart(ctx context.Context, a frontend.SessionAccess, id, revision string) (core.StreamInfo, bool) {
 	if reader, ok := s.embeddedScorecardSessions.(frontend.StartupSubtitleReader); ok {
@@ -599,6 +606,13 @@ func (s scorecardSessionWrapper) CheckVersionDelivery(req frontend.PlanRequest, 
 		return checker.CheckVersionDelivery(req, variant)
 	}
 	return false, nil
+}
+
+func (s scorecardSessionWrapper) VelaMasterRungs(id string, hs frontend.HLSSession, query url.Values) []frontend.HLSRung {
+	if ladder, ok := s.embeddedScorecardSessions.(frontend.VelaMasterLadder); ok {
+		return ladder.VelaMasterRungs(id, hs, query)
+	}
+	return nil
 }
 
 func (s scorecardSessionWrapper) KeepPrerollAlive(a frontend.SessionAccess, item frontend.RatingKey, id string, opened bool) {

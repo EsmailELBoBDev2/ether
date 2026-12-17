@@ -337,6 +337,31 @@ func offeredFacet(filters object, field string) bool {
 	return false
 }
 
+// Use the same sort IDs and directions as the library grid, with the
+// authored collection order as the default.
+func collectionBrowseOptions(library object) object {
+	sorts := append([]object(nil), library["sorts"].([]object)...)
+	sorts[0] = object{"id": "server", "directions": []string{"asc", "desc"}}
+	return object{"sorts": sorts, "defaultSort": "server", "defaultDirection": "asc"}
+}
+
+func requestedBrowseSort(values url.Values, sorts []object, defaultSort, defaultDirection string) (string, string, bool) {
+	sort, direction := values.Get("sort"), values.Get("direction")
+	if sort == "" {
+		sort = defaultSort
+	} else if frontend.IsLastViewedSort(sort) {
+		sort = string(frontend.SortLastViewed)
+	}
+	if direction == "" {
+		if sort == defaultSort {
+			direction = defaultDirection
+		} else {
+			direction = defaultDirectionForSort(sorts, sort, "")
+		}
+	}
+	return sort, direction, allowedSortDirection(sorts, sort, direction)
+}
+
 func libraryQuery(r *http.Request, view frontend.View, library object) (frontend.ItemQuery, string, string, int) {
 	q := frontend.ItemQuery{Limit: limit(r), NoTotal: true, CheapTotal: true}
 	options := library["browse"].(object)
@@ -410,30 +435,13 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 		defDir = activeTab.Direction
 	}
 
-	if !isPlugin && values.Get("collectionId") != "" && values.Get("direction") != "desc" {
+	if !isPlugin && values.Get("collectionId") != "" {
+		options = collectionBrowseOptions(options)
+		sorts = options["sorts"].([]object)
 		defSort, defDir = "server", "asc"
 	}
-	sort, direction := values.Get("sort"), values.Get("direction")
-	if sort == "" {
-		sort = defSort
-	} else if frontend.IsLastViewedSort(sort) {
-		sort = string(frontend.SortLastViewed)
-	}
-	if direction == "" {
-		if values.Get("sort") != "" {
-			if sort == defSort {
-				direction = defDir
-			} else {
-				// The library's default direction belongs to its default
-				// sort: a newest-first library asked for title without a
-				// direction lists A to Z, not Z to A.
-				direction = defaultDirectionForSort(sorts, sort, "")
-			}
-		} else {
-			direction = defDir
-		}
-	}
-	if !allowedSortDirection(sorts, sort, direction) {
+	sort, direction, ok := requestedBrowseSort(values, sorts, defSort, defDir)
+	if !ok {
 		return q, sort, direction, 400
 	}
 	if sort != "server" {
@@ -742,8 +750,8 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 	if startsAtBucket {
 		r = r.WithContext(frontend.WithLibraryJumpRead(r.Context()))
 	}
-	r = r.WithContext(frontend.WithLibraryCardPage(r.Context()))
-	page, err := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, q)
+	r = r.WithContext(frontend.WithLibraryCardPage(frontend.WithClientCatalogueCount(r.Context())))
+	page, err := i.host.Experience.LibraryItems(frontend.WithPluginLibraryOpen(r.Context()), v, requestDevice(r), id, q)
 	if c.After != 0 && errors.Is(err, frontend.ErrSeekUnavailable) {
 		fail(w, frontend.ErrLiveGuideStale, r)
 		return
@@ -1167,7 +1175,11 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			fail(w, frontend.ErrLiveGuideStale)
 			return
 		}
-		result, err := reader.PluginLibraryRows(r.Context(), v, requestDevice(r), id, tabID)
+		ctx := r.Context()
+		if c.Offset == 0 {
+			ctx = frontend.WithPluginLibraryOpen(ctx)
+		}
+		result, err := reader.PluginLibraryRows(ctx, v, requestDevice(r), id, tabID)
 		if err != nil {
 			fail(w, err, r)
 			return
@@ -1244,7 +1256,9 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 	art := map[frontend.RatingKey][]object{}
 	if len(cols) > 0 && i.host.ImageGrants != nil {
 		kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop}
-		if slices.ContainsFunc(cols, func(c frontend.Collection) bool { return c.Key.IsHomeNetwork() }) {
+		if slices.ContainsFunc(cols, func(c frontend.Collection) bool {
+			return c.Key.IsHomeNetwork() || c.BrandColor != "" || c.LogoIsWordmark
+		}) {
 			kinds = append(kinds, frontend.ImageLogo)
 		}
 		if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
@@ -1334,12 +1348,22 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 		if !col.Key.IsHomeNetwork() {
 			entry["itemCount"] = col.ChildCount
 		}
+		setNetworkCardBrand(entry, col.BrandColor, col.LogoIsWordmark)
 		if col.SortTitle != "" {
 			entry["sortTitle"] = col.SortTitle
 		}
 		out = append(out, entry)
 	}
 	return out, nil
+}
+
+func setNetworkCardBrand(card object, color string, wordmark bool) {
+	if color != "" {
+		card["brandColor"] = color
+	}
+	if color != "" || wordmark {
+		card["logoIsWordmark"] = wordmark
+	}
 }
 
 func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, token, facetField string, view frontend.View, items []frontend.FacetCollection) ([]object, error) {
@@ -1377,15 +1401,28 @@ func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, tok
 			"itemCount": fc.ItemCount,
 			"artwork":   images,
 		}
+		if network := fc.NetworkArtwork; network.BrandColor != "" {
+			setNetworkCardBrand(col, network.BrandColor, network.LogoIsWordmark)
+			if network.LogoURL != "" {
+				col["artwork"] = append([]object{{
+					"id":    hash(network.LogoURL),
+					"kind":  frontend.ImageLogo,
+					"tag":   hash(network.LogoURL),
+					"sizes": []object{{"url": network.LogoURL, "width": 0, "height": 0}},
+				}}, images...)
+			}
+		}
 		if fc.CountLowerBound {
 			col["countLowerBound"] = true
 		}
-		entries = append(entries, object{
+		entry := object{
 			"id":           colID,
 			"kind":         "collection",
 			"collection":   col,
 			"receiptToken": "",
-		})
+		}
+		setNetworkCardBrand(entry, fc.NetworkArtwork.BrandColor, fc.NetworkArtwork.LogoIsWordmark)
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }

@@ -139,7 +139,7 @@ func describeSourceAttempt(ctx context.Context, v validation) sourceAttemptResul
 		result.reason, result.scope, result.retry = attemptInvalidNZB, attemptRelease, retryOtherSource
 	case errors.Is(err, core.ErrNoUsableFile):
 		result.reason, result.scope, result.retry = attemptNoUsableFile, attemptTarget, retryOtherSource
-	case errors.Is(err, core.ErrReleaseRejected):
+	case errors.Is(err, core.ErrReleaseRejected), errors.Is(err, core.ErrReleaseIdentity):
 		// This error can describe a title-specific rejection. Leave the
 		// durable scope to the existing evidence and failed-grab rules.
 		result.reason, result.scope, result.retry = attemptRejected, attemptTarget, retryOtherSource
@@ -165,5 +165,5 @@ func (a sourceAttemptResult) permanentGrab() bool {
 // refundHealthSlot follows the existing admission rule even if a joined error
 // also carries another failure. The attempt did not reach the health check.
 func (a sourceAttemptResult) refundHealthSlot() bool {
-	return !a.healthChecked && errors.Is(a.err, core.ErrBudgetExhausted)
+	return !a.healthChecked && (errors.Is(a.err, core.ErrBudgetExhausted) || errors.Is(a.err, core.ErrReleaseIdentity))
 }

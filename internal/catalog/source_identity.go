@@ -631,6 +631,11 @@ func (c *Catalog) linkSourceAlias(ctx context.Context, tx *sql.Tx, old, next *co
 		) names WHERE name<>'' ON CONFLICT DO NOTHING`, next.Key, old.Key, old.Key, old.Key, old.Key); err != nil {
 		return nil, err
 	}
+	if store.DialectOf(c.db) == store.SQLite {
+		if err := shortLiteralAlt.indexKeys(ctx, tx, int64(next.Key)); err != nil {
+			return nil, err
+		}
+	}
 	if old.Type == core.TypeShow {
 		if _, err := tx.ExecContext(ctx, `UPDATE catalog_allocated_child SET show_key=?,parent_key=CASE WHEN parent_key=? THEN ? ELSE parent_key END WHERE show_key=?`, next.Key, old.Key, next.Key, old.Key); err != nil {
 			return nil, err

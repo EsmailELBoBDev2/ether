@@ -1,13 +1,14 @@
 package core
 
-import (
-	"context"
-	"fmt"
-)
+import "context"
 
 // ErrSampledArticlesAbsent carries a missing verdict based entirely on
 // explicit absence across providers, even if the check was interrupted.
-var ErrSampledArticlesAbsent = fmt.Errorf("all observed articles absent: %w", ErrArticleMissing)
+var ErrSampledArticlesAbsent error = sampledArticlesAbsent{ErrArticleMissing}
+
+type sampledArticlesAbsent struct{ error }
+
+func (e sampledArticlesAbsent) Unwrap() error { return e.error }
 
 // ArticleSampleVerdict reports what the observations establish. Confirmed
 // damage wins over incomplete coverage, including a canceled sample.

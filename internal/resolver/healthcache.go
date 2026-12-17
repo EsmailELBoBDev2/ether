@@ -272,6 +272,9 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return err
 	}
 	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
+	if usenet && core.ReleaseEvidenceFrom(ctx) == nil {
+		ctx, _ = core.WithReleaseEvidence(ctx)
+	}
 	started := time.Now()
 	ok, cached, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
 	if err != nil {

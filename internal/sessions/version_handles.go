@@ -2,16 +2,10 @@ package sessions
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -36,59 +30,39 @@ func init() {
 	DELETE FROM capability_headers WHERE namespace='sessions.version';`)
 }
 
-// versionIDSeen spaces seen_at refreshes; versionIDRetention is how long an
-// id nobody lists or resolves stays resolvable. A pruned id is not lost:
-// the next listing derives the same id again.
-const (
-	versionIDSeen      = 24 * time.Hour
-	versionIDRetention = 90 * 24 * time.Hour
-)
-
 type versionHandles struct {
-	db       *sql.DB
+	db       *sql.DB // read-only compatibility for handles issued by older nodes
 	broker   *Broker
 	protocol frontend.Protocol
-	// key derives ids; only issuing needs it.
-	key []byte
+	key      []byte
 }
 
-// NewVersionHandles creates a surface's version identifiers. An id is a
-// keyed hash of (surface, title, release) under key (a server secret), so it
-// is the same for every viewer and device and reveals nothing about the
-// release. Ids are not credentials: every lookup rechecks viewer and title
-// policy and the release must be one the viewer is offered.
+// NewVersionHandles creates a surface's version identifiers. The key is
+// shared across nodes. A handle identifies a selection but grants no access.
 func NewVersionHandles(db *sql.DB, b *Broker, protocol frontend.Protocol, key []byte) (frontend.VersionHandles, error) {
-	if db == nil || b == nil || protocol == "" || len(key) < 16 {
+	if b == nil || protocol == "" || len(key) < 16 {
 		return nil, errors.New("sessions: missing version handle dependency")
 	}
-	return &versionHandles{db: db, broker: b, protocol: protocol, key: key}, nil
+	b.versionKeyOnce.Do(func() {
+		b.versionKey = b.deps.VersionIDKey
+		if len(b.versionKey) == 0 {
+			b.versionKey = append([]byte(nil), key...)
+		}
+	})
+	return &versionHandles{db: db, broker: b, protocol: protocol, key: append([]byte(nil), key...)}, nil
 }
 
-// versionID derives the canonical UUIDv4-shaped id for one version.
-func versionID(key []byte, protocol frontend.Protocol, item core.RatingKey, release string) string {
-	mac := hmac.New(sha256.New, key)
-	var k [8]byte
-	binary.BigEndian.PutUint64(k[:], uint64(item))
-	mac.Write([]byte("ether-version-id-v1\x00" + string(protocol) + "\x00"))
-	mac.Write(k[:])
-	mac.Write([]byte(release))
-	id := mac.Sum(nil)[:16]
-	id[6] = id[6]&0x0f | 0x40
-	id[8] = id[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
-}
-
-// PruneVersionIDs deletes ids nobody listed or resolved for
-// versionIDRetention, in batches.
-func PruneVersionIDs(ctx context.Context, db *sql.DB, now time.Time) (int64, error) {
-	if db == nil {
-		return 0, nil
+func (b *Broker) versionHandles(protocol frontend.Protocol) *versionHandles {
+	key := b.deps.VersionIDKey
+	if len(key) == 0 {
+		b.versionKeyOnce.Do(func() {})
+		key = b.versionKey
 	}
-	return store.PruneBatched(ctx, db, `DELETE FROM sessions_version_ids WHERE handle IN (SELECT handle FROM sessions_version_ids WHERE seen_at<? ORDER BY seen_at LIMIT ?)`, now.Add(-versionIDRetention).Unix())
+	return &versionHandles{db: b.deps.DB, broker: b, protocol: protocol, key: key}
 }
 
 func (v *versionHandles) allowedOffers(ctx context.Context, scope frontend.VersionScope, item core.RatingKey) (*core.Viewer, map[string]bool, error) {
-	return v.versionOffers(ctx, scope, item, false)
+	return v.versionOffers(ctx, scope, item, frontend.QuietIdentity(ctx))
 }
 
 func (v *versionHandles) versionOffers(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, preview bool) (*core.Viewer, map[string]bool, error) {
@@ -196,7 +170,7 @@ func (v *versionHandles) addActiveOffers(viewer int64, device string, item core.
 	}
 }
 
-func (v *versionHandles) IssueProjectedVersions(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
+func (v *versionHandles) IssueProjectedVersions(_ context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
 	if scope.Protocol != v.protocol || scope.Viewer == nil || scope.Device.ID == "" || item == 0 || len(releases) == 0 || len(releases) > 128 {
 		return nil, core.ErrNotFound
 	}
@@ -207,24 +181,11 @@ func (v *versionHandles) IssueProjectedVersions(ctx context.Context, scope front
 		}
 		out[release] = versionID(v.key, v.protocol, item, release)
 	}
-	if v.protocol == "vela" && frontend.QuietIdentity(ctx) {
-		return out, nil
-	}
-	if err := v.remember(ctx, item, out); err != nil {
-		return nil, err
-	}
 	return out, nil
 }
 
 func (v *versionHandles) IssueBatch(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
-	out, err := v.versionHandles(ctx, scope, item, releases, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := v.remember(ctx, item, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return v.versionHandles(ctx, scope, item, releases, frontend.QuietIdentity(ctx))
 }
 
 func (v *versionHandles) PreviewVersionHandles(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
@@ -251,115 +212,6 @@ func (v *versionHandles) versionHandles(ctx context.Context, scope frontend.Vers
 	return out, nil
 }
 
-type versionWrite struct {
-	surface frontend.Protocol
-	item    core.RatingKey
-	release string
-	seen    int64
-}
-
-func (b *Broker) saveVersionID(ctx context.Context, handle string, w versionWrite) error {
-	_, err := b.deps.DB.ExecContext(ctx, saveVersionIDSQL, handle, string(w.surface), int64(w.item), w.release, w.seen)
-	return err
-}
-
-const saveVersionIDSQL = `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at)
-VALUES(?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at
-WHERE sessions_version_ids.seen_at<excluded.seen_at`
-
-func versionBookkeepingKey(handle string) store.BookkeepingKey {
-	return store.BookkeepingKey{Kind: "playback version ID", ID: handle}
-}
-
-func (b *Broker) queueVersionID(handle string, w versionWrite) bool {
-	if store.HasBookkeeping(b.deps.DB) {
-		return store.QueueBookkeeping(b.deps.DB, versionBookkeepingKey(handle), store.BookkeepingWrite{
-			Value: w, ObservedAt: w.seen,
-			Apply: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, saveVersionIDSQL, handle, string(w.surface), int64(w.item), w.release, w.seen)
-				return err
-			},
-		})
-	}
-	return b.versionWrites != nil && b.versionWrites.Enqueue(handle, w)
-}
-
-func (b *Broker) pendingVersionID(handle string) (versionWrite, bool) {
-	if value, ok := store.PendingBookkeeping(b.deps.DB, versionBookkeepingKey(handle)); ok {
-		return value.(versionWrite), true
-	}
-	if q := b.versionWrites; q != nil {
-		return q.Pending(handle)
-	}
-	return versionWrite{}, false
-}
-
-// remember stores the ids a lookup must map back, writing only ids that are
-// new or not seen for versionIDSeen, so a listing is normally one read.
-func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids map[string]string) error {
-	now := v.broker.deps.Now()
-	handles := make([]any, 0, len(ids))
-	for _, h := range ids {
-		handles = append(handles, h)
-	}
-	rows, err := v.db.QueryContext(ctx, `SELECT handle,seen_at FROM sessions_version_ids WHERE handle IN (`+store.Placeholders(len(handles))+`)`, handles...)
-	if err != nil {
-		return err
-	}
-	seenAt := make(map[string]int64, len(ids))
-	for rows.Next() {
-		var h string
-		var seen int64
-		if err := rows.Scan(&h, &seen); err != nil {
-			rows.Close()
-			return err
-		}
-		seenAt[h] = seen
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	releases := make([]string, 0, len(ids))
-	local := v.broker.deps.Cluster == nil
-	canQueue := store.HasBookkeeping(v.db) || v.broker.versionWrites != nil
-	for release, handle := range ids {
-		seen, exists := seenAt[handle]
-		if exists && now.Sub(time.Unix(seen, 0)) < versionIDSeen {
-			continue
-		}
-		if pending, ok := v.broker.pendingVersionID(handle); local && ok && now.Sub(time.Unix(pending.seen, 0)) < versionIDSeen {
-			continue
-		}
-		if canQueue && (local || (exists && now.Sub(time.Unix(seen, 0)) < versionIDRetention-versionIDSeen)) {
-			if queued := v.broker.queueVersionID(handle, versionWrite{v.protocol, item, release, now.Unix()}); !queued && !exists {
-				return core.ErrNotAvailable
-			}
-			continue
-		}
-		releases = append(releases, release)
-	}
-	if len(releases) == 0 {
-		return nil
-	}
-	// Publish new (or near-expiry) cluster mappings before returning a handle
-	// that a different node may have to resolve immediately. Batch them into
-	// one statement; ordinary activity refreshes use the shared writer.
-	slices.Sort(releases)
-	values := make([]string, 0, len(releases))
-	args := make([]any, 0, len(releases)*5)
-	for _, release := range releases {
-		values = append(values, "(?,?,?,?,?)")
-		args = append(args, ids[release], string(v.protocol), int64(item), release, now.Unix())
-	}
-	_, err = v.db.ExecContext(ctx, `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES `+strings.Join(values, ",")+
-		` ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at WHERE sessions_version_ids.seen_at<excluded.seen_at`, args...)
-	return err
-}
-
 func (v *versionHandles) Issue(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, release string) (string, error) {
 	handles, err := v.IssueBatch(ctx, scope, item, []string{release})
 	if err != nil {
@@ -381,7 +233,7 @@ func (v *versionHandles) ListedHandle(scope frontend.VersionScope, item core.Rat
 
 // ResolveListed resolves an id ListedHandle derived for item: it matches the
 // id against the projected choice first, then against current offers for
-// this item. A matched handle is recorded only outside quiet reads.
+// this item.
 func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string) (frontend.VersionTarget, error) {
 	handle = normalizeVersionHandle(handle)
 	if handle == "" {
@@ -396,7 +248,7 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 			if _, _, err := v.authorizeVersionParent(ctx, scope, item); err != nil {
 				return frontend.VersionTarget{}, err
 			}
-			return v.admitListedVersion(ctx, item, handle, selector)
+			return frontend.VersionTarget{Item: item, Release: selector}, nil
 		}
 		// A different node can reconstruct the same configured menu without
 		// relying on another node's memories or a live release listing.
@@ -420,7 +272,7 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 					for _, selector := range []string{core.ExactVersionRelease(slot.ID, slot), slot.ID} {
 						if selector != "" && len(selector) <= 512 && versionID(v.key, v.protocol, item, selector) == handle {
 							v.RememberVersionOffer(scope, handle, slot)
-							return v.admitListedVersion(ctx, item, handle, selector)
+							return frontend.VersionTarget{Item: item, Release: selector}, nil
 						}
 					}
 				}
@@ -435,35 +287,18 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 		if release == "" || len(release) > 512 || versionID(v.key, v.protocol, item, release) != handle {
 			continue
 		}
-		return v.admitListedVersion(ctx, item, handle, release)
+		return frontend.VersionTarget{Item: item, Release: release}, nil
 	}
 	return frontend.VersionTarget{}, core.ErrNotFound
 }
 
-// resolveItemVersion preserves previously issued IDs and reconstructs read-only
-// Vela menu IDs using the title supplied by the playback request.
+// resolveItemVersion resolves a handle within the title already authorized by
+// the playback request. Stored-only callers revalidate source policy on open.
 func (v *versionHandles) resolveItemVersion(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string, storedOnly bool) (core.RatingKey, string, error) {
-	lookup := v.resolveRecord
 	if storedOnly {
-		lookup = v.lookupRow
+		return v.lookupRow(ctx, scope, handle)
 	}
-	parent, release, err := lookup(ctx, scope, handle)
-	if v.protocol != "vela" || !errors.Is(err, core.ErrNotFound) || len(v.broker.deps.VersionIDKey) == 0 {
-		return parent, release, err
-	}
-	derived := *v
-	derived.key = v.broker.deps.VersionIDKey
-	target, err := derived.ResolveListed(ctx, scope, item, handle)
-	return target.Item, target.Release, err
-}
-
-func (v *versionHandles) admitListedVersion(ctx context.Context, item core.RatingKey, handle, release string) (frontend.VersionTarget, error) {
-	if !frontend.QuietIdentity(ctx) {
-		if err := v.remember(ctx, item, map[string]string{release: handle}); err != nil {
-			return frontend.VersionTarget{}, err
-		}
-	}
-	return frontend.VersionTarget{Item: item, Release: release}, nil
+	return v.resolveRecord(ctx, scope, handle)
 }
 
 func (v *versionHandles) ResolveListedPrefix(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, prefix string) (string, frontend.VersionTarget, error) {
@@ -491,8 +326,7 @@ func (v *versionHandles) ResolveListedPrefix(ctx context.Context, scope frontend
 	if match == "" {
 		return "", frontend.VersionTarget{}, core.ErrNotFound
 	}
-	target, err := v.admitListedVersion(ctx, item, match, selected)
-	return match, target, err
+	return match, frontend.VersionTarget{Item: item, Release: selected}, nil
 }
 
 func (v *versionHandles) Resolve(ctx context.Context, scope frontend.VersionScope, handle string) (frontend.VersionTarget, error) {
@@ -553,7 +387,7 @@ func (v *versionHandles) authorizeVersionParent(ctx context.Context, scope front
 		return nil, nil, err
 	}
 	caps := v.broker.playCaps(viewer, v.protocol, scope.Device, scope.Caps)
-	if v.protocol == "vela" && frontend.QuietIdentity(ctx) {
+	if frontend.QuietIdentity(ctx) {
 		viewer, err = v.broker.confirmPreview(ctx, viewer, caps, true)
 	} else {
 		viewer, err = v.broker.confirm(ctx, viewer, caps)
@@ -603,46 +437,53 @@ func (v *versionHandles) lookupRow(ctx context.Context, scope frontend.VersionSc
 	return item, release, err
 }
 
-// lookupStoredRow is lookupRow that also reports whether the SELECT ran and
-// found no row for the handle (missing), as opposed to any other failure.
+// lookupStoredRow resolves the selector without refreshing any persistent
+// state. Only UUIDs issued by older nodes need a reverse lookup row.
 func (v *versionHandles) lookupStoredRow(ctx context.Context, scope frontend.VersionScope, handle string) (core.RatingKey, string, bool, error) {
 	handle = normalizeVersionHandle(handle)
-	if scope.Protocol != v.protocol || scope.Device.ID == "" || scope.Viewer == nil || handle == "" {
+	if scope.Protocol != v.protocol || scope.Device.ID == "" || len(scope.Device.ID) > 512 || scope.Viewer == nil || handle == "" {
 		return 0, "", false, core.ErrNotFound
 	}
 	if _, err := v.broker.viewer(ctx, scope.Viewer); err != nil {
 		return 0, "", false, err
 	}
-	if pending, ok := v.broker.pendingVersionID(handle); ok && pending.surface == v.protocol {
-		return pending.item, pending.release, false, nil
+	if strings.HasPrefix(handle, versionTokenPrefix) {
+		if item, release := decodeVersionToken(v.key, v.protocol, handle); item != 0 {
+			return item, release, false, nil
+		}
+		return 0, "", false, core.ErrNotFound
 	}
-	var item, seen int64
-	var release string
-	err := v.db.QueryRowContext(ctx, `SELECT item_id,release_id,seen_at FROM sessions_version_ids WHERE handle=? AND surface=?`, handle, string(v.protocol)).Scan(&item, &release, &seen)
-	if err == nil && !frontend.QuietIdentity(ctx) && v.broker.deps.Now().Sub(time.Unix(seen, 0)) >= versionIDSeen {
-		// A client resolving a cached id keeps it alive without a listing.
-		now := v.broker.deps.Now()
-		if store.HasBookkeeping(v.db) {
-			until := now.Unix()
-			cutoff := now.Add(-versionIDSeen).Unix()
-			store.QueueBookkeeping(v.db, store.BookkeepingKey{Kind: "playback version activity", ID: handle}, store.BookkeepingWrite{
-				ObservedAt: until,
-				Apply: func(ctx context.Context, tx *sql.Tx) error {
-					_, err := tx.ExecContext(ctx, `UPDATE sessions_version_ids SET seen_at=? WHERE handle=? AND seen_at<?`, until, handle, cutoff)
-					return err
-				},
-			})
-		} else if q := v.broker.versionWrites; q != nil {
-			q.Enqueue(handle, versionWrite{v.protocol, core.RatingKey(item), release, now.Unix()})
+	if compactVersionID(v.protocol) && len(v.key) >= 16 {
+		if item := compactVersionParent(handle); item != 0 {
+			target, err := v.ResolveListed(ctx, scope, item, handle)
+			if err == nil {
+				return target.Item, target.Release, false, nil
+			}
+			if !errors.Is(err, core.ErrNotFound) {
+				return 0, "", false, err
+			}
 		}
 	}
+	return v.lookupLegacyVersion(ctx, handle)
+}
+
+func (v *versionHandles) lookupLegacyVersion(ctx context.Context, handle string) (core.RatingKey, string, bool, error) {
+	if v.db == nil {
+		return 0, "", true, core.ErrNotFound
+	}
+	var item core.RatingKey
+	var release string
+	err := v.db.QueryRowContext(ctx, `SELECT item_id,release_id FROM sessions_version_ids WHERE handle=? AND surface=?`, handle, string(v.protocol)).Scan(&item, &release)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", true, core.ErrNotFound
 	}
 	if err != nil {
 		return 0, "", false, err
 	}
-	return core.RatingKey(item), release, false, nil
+	if len(v.key) < 16 || legacyVersionID(v.key, v.protocol, item, release) != handle {
+		return 0, "", false, core.ErrNotFound
+	}
+	return item, release, false, nil
 }
 
 func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.VersionScope, handle, sessionID string) error {
@@ -654,22 +495,16 @@ func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.Versio
 	if err != nil {
 		return err
 	}
-	item := s.public.Item
-	if v.protocol != "vela" || v.broker.isKindKey(item) {
-		item, _, err = v.lookupRow(ctx, scope, handle)
-		if err != nil {
-			return err
-		}
-	}
-	if v.broker.isKindKey(item) {
-		if _, _, err := v.resolveRecord(ctx, scope, handle); err != nil {
-			return err
-		}
-	}
-	// The plan already authorized this handle and bound the concrete source
-	// that opened. The release originally named by the handle can be stale.
-	if s.public.Item != item || s.versionHandle != handle {
+	// The plan already authorized this exact handle for the opened source.
+	// Rechecking a catalogue offer here would break streams after reranking
+	// or failover. Kind playback still revalidates its source-specific offer.
+	if s.versionHandle != handle {
 		return core.ErrNotFound
+	}
+	if v.broker.isKindKey(s.public.Item) {
+		if item, _, err := v.resolveRecord(ctx, scope, handle); err != nil || item != s.public.Item {
+			return core.ErrNotFound
+		}
 	}
 	ps, ok := v.broker.deps.Playback.Session(s.playID)
 	// An Auto entry may already have failed over to another release.
@@ -680,6 +515,13 @@ func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.Versio
 }
 
 func normalizeVersionHandle(handle string) string {
+	if strings.HasPrefix(strings.ToLower(handle), versionTokenPrefix) {
+		return normalizeVersionToken(handle)
+	}
+	return normalizeVersionUUID(handle)
+}
+
+func normalizeVersionUUID(handle string) string {
 	if len(handle) == 36 {
 		if handle[8] != '-' || handle[13] != '-' || handle[18] != '-' || handle[23] != '-' {
 			return ""
@@ -693,5 +535,5 @@ func normalizeVersionHandle(handle string) string {
 	if err != nil || id[6]>>4 != 4 || id[8]>>6 != 2 {
 		return ""
 	}
-	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+	return versionUUID(id)
 }

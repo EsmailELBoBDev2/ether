@@ -85,7 +85,7 @@ func (b *Broker) issueDetailSource(ctx context.Context, req frontend.PlanRequest
 
 func (b *Broker) resolveDetailSource(ctx context.Context, scope frontend.VersionScope, handle string) (detailSourceRecord, error) {
 	var out detailSourceRecord
-	if b.deps.DB == nil || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || scope.Protocol == "" || normalizeVersionHandle(handle) == "" {
+	if b.deps.DB == nil || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || scope.Protocol == "" || normalizeVersionUUID(handle) == "" {
 		return out, core.ErrNotFound
 	}
 	viewer, err := b.viewer(ctx, scope.Viewer)
@@ -96,7 +96,7 @@ func (b *Broker) resolveDetailSource(ctx context.Context, scope frontend.Version
 	if err != nil {
 		return out, err
 	}
-	handle = normalizeVersionHandle(handle)
+	handle = normalizeVersionUUID(handle)
 	selector, ok := b.pendingDetailSource(handle, viewer.ID, scope.Protocol, scope.Device.ID)
 	if ok && selector.expires > b.deps.Now().UnixMilli() {
 		out = selector.detailSourceRecord
@@ -134,7 +134,7 @@ func (b *Broker) ResolveDetailSource(ctx context.Context, scope frontend.Version
 // issued for the same authenticated viewer, device, and surface, returning its
 // item only when that viewer can still access it.
 func (b *Broker) ResolveStaleDetailParent(ctx context.Context, scope frontend.VersionScope, handle string) (core.RatingKey, error) {
-	if b.deps.DB == nil || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || scope.Protocol == "" || normalizeVersionHandle(handle) == "" {
+	if b.deps.DB == nil || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || scope.Protocol == "" || normalizeVersionUUID(handle) == "" {
 		return 0, core.ErrNotFound
 	}
 	viewer, err := b.viewer(ctx, scope.Viewer)
@@ -146,7 +146,7 @@ func (b *Broker) ResolveStaleDetailParent(ctx context.Context, scope frontend.Ve
 		return 0, err
 	}
 	var item int64
-	err = b.deps.DB.QueryRowContext(ctx, `SELECT item_id FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=?`, normalizeVersionHandle(handle), viewer.ID, string(scope.Protocol), scope.Device.ID).Scan(&item)
+	err = b.deps.DB.QueryRowContext(ctx, `SELECT item_id FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=?`, normalizeVersionUUID(handle), viewer.ID, string(scope.Protocol), scope.Device.ID).Scan(&item)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, core.ErrNotFound
 	}

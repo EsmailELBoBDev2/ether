@@ -89,3 +89,17 @@ func decodeVersionToken(key []byte, protocol frontend.Protocol, handle string) (
 	}
 	return core.RatingKey(binary.BigEndian.Uint64(payload[:8])), string(payload[8:])
 }
+
+// legacyVersionID authenticates a reverse lookup from an older node.
+func legacyVersionID(key []byte, protocol frontend.Protocol, item core.RatingKey, release string) string {
+	mac := hmac.New(sha256.New, key)
+	var k [8]byte
+	binary.BigEndian.PutUint64(k[:], uint64(item))
+	mac.Write([]byte("ether-version-id-v1\x00" + string(protocol) + "\x00"))
+	mac.Write(k[:])
+	mac.Write([]byte(release))
+	id := mac.Sum(nil)[:16]
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return versionUUID(id)
+}

@@ -373,7 +373,8 @@ type Broker struct {
 	lazyWriteMu          sync.Mutex
 	subtitleIntentMu     sync.Mutex
 	lazyWrites           *store.Outbox[string, lazyWrite]
-	versionWrites        *store.Outbox[string, versionWrite]
+	versionKeyOnce       sync.Once
+	versionKey           []byte
 	deliveryWrites       *store.Outbox[string, func(context.Context) error]
 	sourceOfferMu        sync.Mutex
 	detailSourceMu       sync.Mutex
@@ -497,17 +498,6 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 			})
 		}
 	}
-	// Version IDs are derived deterministically. Queue their reverse lookup
-	// records on every database so read handlers never take a write lock;
-	// the shared bookkeeping writer takes them when it is running.
-	if d.DB != nil && !store.HasBookkeeping(d.DB) {
-		b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
-			SQLiteDB: d.DB,
-			Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
-			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
-		})
-	}
-
 	return b, nil
 }
 func (b *Broker) isKindKey(key core.RatingKey) bool {
@@ -1016,7 +1006,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Version == "" || b.deps.DB == nil || req.ResolvedRelease == "" || len(req.ResolvedRelease) > 512 {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+		h := b.versionHandles(req.Protocol)
 		item, release, err := h.resolveItemVersion(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Item, req.Version, true)
 		if err != nil {
 			return frontend.PlayPlan{}, err
@@ -1032,7 +1022,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Version == "" || b.deps.DB == nil {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+		h := b.versionHandles(req.Protocol)
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		item, release, err := h.resolveItemVersion(ctx, scope, req.Item, req.Version, allowListedLookup || discStart && b.deps.DiscVariants != nil)
 		if err == nil && item == req.Item && discStart && b.deps.DiscVariants != nil {
@@ -3197,7 +3187,7 @@ func (b *Broker) Close(ctx context.Context) {
 		b.waitLocalLazyFlights(drainCtx)
 		var drains sync.WaitGroup
 		for _, closeQueue := range []func(context.Context) error{
-			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),
+			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),
 		} {
 			if closeQueue != nil {
 				drains.Go(func() {

@@ -66,7 +66,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		if req.Version == "" || b.deps.DB == nil || len(req.ResolvedRelease) > 512 {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+		h := b.versionHandles(req.Protocol)
 		item, release, verr := h.resolveItemVersion(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Item, req.Version, true)
 		if verr != nil {
 			return frontend.PlayPlan{}, verr
@@ -80,7 +80,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		if req.Version == "" || b.deps.DB == nil {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+		h := b.versionHandles(req.Protocol)
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		item, release, verr := h.resolveItemVersion(ctx, scope, req.Item, req.Version, false)
 		if errors.Is(verr, core.ErrNotFound) {
@@ -96,7 +96,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 	} else if req.Version != "" && b.deps.DB != nil {
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+		h := b.versionHandles(req.Protocol)
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		if item, release, verr := h.resolveItemVersion(ctx, scope, req.Item, req.Version, false); verr == nil && item == req.Item {
 			versionHandle, req.Version = normalizeVersionHandle(req.Version), release

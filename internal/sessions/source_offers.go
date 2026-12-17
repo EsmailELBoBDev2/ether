@@ -117,7 +117,7 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		lookup = s.db
 	}
 	if target.DetailSource != "" {
-		kind, reference, revision = "detail", normalizeVersionHandle(target.DetailSource), target.ETag
+		kind, reference, revision = "detail", normalizeVersionUUID(target.DetailSource), target.ETag
 		if reference == "" || revision == "" || len(revision) > 512 || target.ListedRelease != "" {
 			return offerSelector{}, 0, core.ErrNotFound
 		}
@@ -137,17 +137,20 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		if reference == "" || target.ETag != "" {
 			return offerSelector{}, 0, core.ErrNotFound
 		}
-		var release string
-		queued := false
-		if pending, ok := s.broker.pendingVersionID(reference); ok && pending.surface == s.protocol {
-			item, release, queued = int64(pending.item), pending.release, true
-		}
-		if !queued {
-			err := lookup.QueryRowContext(ctx, `SELECT item_id,release_id FROM sessions_version_ids WHERE handle=? AND surface=?`, reference, string(s.protocol)).Scan(&item, &release)
+		handles := s.broker.versionHandles(s.protocol)
+		parent, release := decodeVersionToken(handles.key, s.protocol, reference)
+		if parent == 0 {
+			// Older Silo file offers can still reference a published UUID.
+			var err error
+			parent, release, _, err = handles.lookupLegacyVersion(ctx, reference)
 			if err != nil {
-				return offerSelector{}, 0, offerLookupError(err)
+				if errors.Is(err, core.ErrNotFound) {
+					return offerSelector{}, 0, frontend.ErrSourceGone
+				}
+				return offerSelector{}, 0, err
 			}
 		}
+		item = int64(parent)
 		// Version ids do not expire; the offer's own TTL bounds it.
 		expires = until
 		if validateOffer && !allowed[release] {
@@ -157,7 +160,7 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 			if s.protocol != "silo" || len(target.ListedRelease) > 512 || core.IsAutoVersionSelector(target.ListedRelease) || core.IsExplicitVersionSlotSelector(target.ListedRelease) {
 				return offerSelector{}, 0, core.ErrNotFound
 			}
-			// A version reference starts with a normalized UUID. Include the
+			// Include the
 			// advertised release in its identity so reranking issues a new ID
 			// and leaves the previous offer usable until it expires.
 			reference += "|" + target.ListedRelease
@@ -203,7 +206,7 @@ func (s *sourceOffers) IssueBatch(ctx context.Context, scope frontend.VersionSco
 	var allowed map[string]bool
 	for _, target := range targets {
 		if target.VersionHandle != "" {
-			handles := &versionHandles{db: s.db, broker: s.broker, protocol: s.protocol}
+			handles := s.broker.versionHandles(s.protocol)
 			_, allowed, err = handles.allowedOffers(ctx, scope, item)
 			if err != nil {
 				return nil, err
@@ -360,7 +363,7 @@ func (s *sourceOffers) Resolve(ctx context.Context, scope frontend.VersionScope,
 	validateOffer := out.Target.VersionHandle != "" && s.broker.isKindKey(out.Target.Item)
 	var allowed map[string]bool
 	if validateOffer {
-		h := &versionHandles{db: s.db, broker: s.broker, protocol: s.protocol}
+		h := s.broker.versionHandles(s.protocol)
 		_, allowed, err = h.allowedOffers(ctx, scope, out.Target.Item)
 		if err != nil {
 			return frontend.SourceOffer{}, err

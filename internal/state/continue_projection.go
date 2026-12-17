@@ -11,19 +11,19 @@ import (
 func init() {
 	const component = "state_continue_projection"
 	store.RegisterAfter(component, "state", "catalog_identity_ancestry")
-	var sqlite, postgres strings.Builder
+	var sqlite, postgres, sqliteRepair, postgresRepair strings.Builder
 	for _, src := range []struct {
-		table, name, id, stamp, eligible string
+		table, name, id, stamp, eligibilityColumn, eligible string
 	}{
-		{"state_history", "history", "id", "viewed_at", "completed=1"},
-		{"state_watch", "watch", "rating_key", "last_viewed_at", "view_count>0"},
+		{"state_history", "history", "id", "viewed_at", "completed", "completed=1"},
+		{"state_watch", "watch", "rating_key", "last_viewed_at", "view_count", "view_count>0"},
 	} {
-		build := func(pg bool) string {
-			var out strings.Builder
+		build := func(pg bool, repair *strings.Builder) string {
+			var schema, backfill, triggers strings.Builder
 			candidates := "state_continue_" + src.name + "_candidates"
 			leaders := "state_continue_" + src.name + "_leaders"
 			columns := "(user_id,source_id,rating_key,series,stamp)"
-			fmt.Fprintf(&out, `CREATE TABLE %s (
+			fmt.Fprintf(&schema, `CREATE TABLE %s (
  user_id BIGINT NOT NULL, source_id BIGINT NOT NULL, rating_key BIGINT NOT NULL,
  series BIGINT NOT NULL, stamp BIGINT NOT NULL, PRIMARY KEY(user_id,source_id));
 CREATE INDEX %s_series ON %s(user_id,series,stamp DESC,source_id DESC);
@@ -49,62 +49,86 @@ CREATE INDEX %s_recency ON %s(user_id,stamp DESC,source_id DESC);
 					",COALESCE(" + store.CatalogShowKeySQL(key, allocated) + snapshot + "," + key + ")," + alias + "." + src.stamp +
 					from + " WHERE " + alias + "." + src.eligible + " AND " + store.RatingKeyKindSQL(key) + "=" + fmt.Sprint(core.KindEpisode)
 			}
-			fmt.Fprintf(&out, "INSERT INTO %s%s %s;\n", candidates, columns, projection("s", " FROM "+src.table+" s"))
-			fmt.Fprintf(&out, `INSERT INTO %s%s
+			fmt.Fprintf(&backfill, "INSERT INTO %s%s %s;\n", candidates, columns, projection("s", " FROM "+src.table+" s"))
+			fmt.Fprintf(&backfill, `INSERT INTO %s%s
  SELECT user_id,source_id,rating_key,series,stamp FROM (
  SELECT c.*,ROW_NUMBER() OVER(PARTITION BY user_id,series ORDER BY stamp DESC,source_id DESC) AS position
  FROM %s c) ranked WHERE position=1;
 `, leaders, columns, candidates)
-			refresh := func(row string, remove bool) string {
-				match := "user_id=" + row + ".user_id AND source_id=" + row + "." + src.id
-				group := "user_id=" + row + ".user_id AND series=(SELECT series FROM " + candidates + " WHERE " + match + ")"
-				// Keep the dirty group discoverable until its replacement has been selected.
-				prefix := ""
-				if pg {
-					prefix = "PERFORM pg_advisory_xact_lock(hashtextextended('state_continue:' || CAST(" + row + ".user_id AS TEXT),0));\n"
+			lock := func(row string) string {
+				if !pg {
+					return ""
 				}
-				if remove {
-					return prefix + "DELETE FROM " + leaders + " WHERE " + group + " AND source_id=" + row + "." + src.id + ";\n" +
-						"INSERT INTO " + leaders + columns + " SELECT user_id,source_id,rating_key,series,stamp FROM " + candidates +
-						" WHERE " + group + " AND source_id<>" + row + "." + src.id +
-						" ORDER BY stamp DESC,source_id DESC LIMIT 1 ON CONFLICT(user_id,series) DO NOTHING;\n" +
-						"DELETE FROM " + candidates + " WHERE " + match + ";\n"
-				}
-				return prefix + "INSERT INTO " + candidates + columns + " " + projection(row, "") + ";\n" +
-					"INSERT INTO " + leaders + columns + " SELECT user_id,source_id,rating_key,series,stamp FROM " + candidates + " WHERE " + match +
-					" ON CONFLICT(user_id,series) DO UPDATE SET source_id=excluded.source_id,rating_key=excluded.rating_key,stamp=excluded.stamp" +
-					" WHERE excluded.stamp>" + leaders + ".stamp OR (excluded.stamp=" + leaders + ".stamp AND excluded.source_id>" + leaders + ".source_id);\n"
+				return "PERFORM pg_advisory_xact_lock(hashtextextended('state_continue:' || CAST(" + row + ".user_id AS TEXT),0));\n"
 			}
+			match := func(row string) string {
+				return "user_id=" + row + ".user_id AND source_id=" + row + "." + src.id
+			}
+			remove := func(row, condition string) string {
+				group := "user_id=" + row + ".user_id AND series=(SELECT series FROM " + candidates + " WHERE " + match(row) + ")"
+				// Keep the old candidate's series available until the leader has been replaced.
+				return "DELETE FROM " + leaders + " WHERE " + group + " AND source_id=" + row + "." + src.id + condition + ";\n" +
+					"INSERT INTO " + leaders + columns + " SELECT user_id,source_id,rating_key,series,stamp FROM " + candidates +
+					" WHERE " + group + " AND source_id<>" + row + "." + src.id + condition +
+					" ORDER BY stamp DESC,source_id DESC LIMIT 1 ON CONFLICT(user_id,series) DO NOTHING;\n" +
+					"DELETE FROM " + candidates + " WHERE " + match(row) + condition + ";\n"
+			}
+			write := "INSERT INTO " + candidates + columns + " " + projection("new", "") +
+				" ON CONFLICT(user_id,source_id) DO UPDATE SET rating_key=excluded.rating_key,series=excluded.series,stamp=excluded.stamp;\n" +
+				"INSERT INTO " + leaders + columns + " SELECT user_id,source_id,rating_key,series,stamp FROM " + candidates + " WHERE " + match("new") +
+				" ON CONFLICT(user_id,series) DO UPDATE SET source_id=excluded.source_id,rating_key=excluded.rating_key,stamp=excluded.stamp" +
+				" WHERE excluded.stamp>" + leaders + ".stamp OR (excluded.stamp=" + leaders + ".stamp AND excluded.source_id>=" + leaders + ".source_id);\n"
+			// SQLite's PMS export trigger performs a nested watch UPDATE to
+			// set pms_export_seq. Projection-neutral updates must stay out.
+			updateColumns := "user_id,rating_key," + src.stamp + "," + src.eligibilityColumn
+			if src.name == "history" {
+				updateColumns += ",id,snapshot"
+			}
+			moved := " AND (old.user_id<>new.user_id OR old." + src.id + "<>new." + src.id + ")"
 			if pg {
-				fmt.Fprintf(&out, `CREATE FUNCTION %s_refresh() RETURNS trigger LANGUAGE plpgsql AS $$
+				fmt.Fprintf(repair, "DROP TRIGGER IF EXISTS %s_refresh ON %s;\nDROP FUNCTION IF EXISTS %s_refresh();\n", leaders, src.table, leaders)
+			}
+			for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
+				name := leaders + "_" + strings.ToLower(operation)
+				event := operation
+				var body string
+				switch operation {
+				case "INSERT":
+					// A replay can find a pre-existing candidate in a different series.
+					body = lock("new") + remove("new", "") + write
+				case "UPDATE":
+					event += " OF " + updateColumns
+					body = lock("old") + lock("new") + remove("old", "") + remove("new", moved) + write
+				case "DELETE":
+					body = lock("old") + remove("old", "")
+				}
+				if pg {
+					fmt.Fprintf(repair, "DROP TRIGGER IF EXISTS %s ON %s;\nDROP FUNCTION IF EXISTS %s();\n", name, src.table, name)
+					fmt.Fprintf(&triggers, `CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- IF TG_OP <> 'INSERT' THEN %s END IF;
- IF TG_OP <> 'DELETE' THEN %s END IF;
- RETURN NULL;
+%[4]s RETURN NULL;
 END; $$;
-CREATE TRIGGER %s_refresh AFTER INSERT OR UPDATE OR DELETE ON %s FOR EACH ROW EXECUTE FUNCTION %s_refresh();
-`, leaders, refresh("old", true), refresh("new", false), leaders, src.table, leaders)
-			} else {
-				for _, operation := range []string{"INSERT", "UPDATE", "DELETE"} {
-					fmt.Fprintf(&out, "CREATE TRIGGER %s_%s AFTER %s ON %s BEGIN\n", leaders, strings.ToLower(operation), operation, src.table)
-					if operation != "INSERT" {
-						out.WriteString(refresh("old", true))
-					}
-					if operation != "DELETE" {
-						out.WriteString(refresh("new", false))
-					}
-					out.WriteString("END;\n")
+CREATE TRIGGER %[1]s AFTER %[2]s ON %[3]s FOR EACH ROW EXECUTE FUNCTION %[1]s();
+`, name, event, src.table, body)
+				} else {
+					fmt.Fprintf(repair, "DROP TRIGGER %s;\n", name)
+					fmt.Fprintf(&triggers, "CREATE TRIGGER %s AFTER %s ON %s BEGIN\n%sEND;\n", name, event, src.table, body)
 				}
 			}
-			return out.String()
+			fmt.Fprintf(repair, "DELETE FROM %s;\nDELETE FROM %s;\n", leaders, candidates)
+			repair.WriteString(backfill.String())
+			repair.WriteString(triggers.String())
+			return schema.String() + backfill.String() + triggers.String()
 		}
-		sqlite.WriteString(build(false))
-		postgres.WriteString(build(true))
+		sqlite.WriteString(build(false, &sqliteRepair))
+		postgres.WriteString(build(true, &postgresRepair))
 	}
 	store.Register(component, 1, sqlite.String())
 	store.RegisterDialect(component, 1, store.Postgres, postgres.String())
 	store.Register(component, 2, continueAncestryProjection(false))
 	store.RegisterDialect(component, 2, store.Postgres, continueAncestryProjection(true))
+	store.Register(component, 3, sqliteRepair.String())
+	store.RegisterDialect(component, 3, store.Postgres, postgresRepair.String())
 }
 
 // Allocated identity can acquire a parent after a history import, and

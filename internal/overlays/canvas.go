@@ -70,18 +70,20 @@ func (el CanvasElement) placement() ObjectPlacement {
 // CanvasDesign stores per-layer placement, custom elements, and explicit
 // bottom-to-top stacking order so the server compositor renders WYSIWYG.
 type CanvasDesign struct {
-	Objects  map[string]ObjectPlacement `json:"objects,omitempty"`  // built-in IDs: vignette, logo, ribbon, marks, age, ratings, text, shape
-	Elements []CanvasElement            `json:"elements,omitempty"` // up to 12 custom text/shape elements
-	Order    []string                   `json:"order,omitempty"`    // z-order bottom-to-top (built-in IDs + element IDs)
-	Text     string                     `json:"text,omitempty"`     // legacy shorthand text
-	Shape    string                     `json:"shape,omitempty"`    // legacy shorthand shape
+	NetworkColor    string                     `json:"networkColor,omitempty"`
+	NetworkBackdrop string                     `json:"networkBackdrop,omitempty"`
+	Objects         map[string]ObjectPlacement `json:"objects,omitempty"`  // built-in IDs: vignette, logo, network, ribbon, marks, age, ratings, text, shape
+	Elements        []CanvasElement            `json:"elements,omitempty"` // up to 12 custom text/shape elements
+	Order           []string                   `json:"order,omitempty"`    // z-order bottom-to-top (built-in IDs + element IDs)
+	Text            string                     `json:"text,omitempty"`     // legacy shorthand text
+	Shape           string                     `json:"shape,omitempty"`    // legacy shorthand shape
 }
 
 const maxCanvasElements = 12
 
 func canvasObjectID(id string) bool {
 	switch id {
-	case "vignette", "logo", "ribbon", "marks", "ratings", "age", "text", "shape":
+	case "vignette", "logo", "network", "ribbon", "marks", "ratings", "age", "text", "shape":
 		return true
 	default:
 		return false
@@ -140,6 +142,7 @@ func cloneCanvas(d *CanvasDesign) *CanvasDesign {
 		return nil
 	}
 	out := &CanvasDesign{
+		NetworkColor: d.NetworkColor, NetworkBackdrop: d.NetworkBackdrop,
 		Text:  d.Text,
 		Shape: d.Shape,
 	}
@@ -176,6 +179,8 @@ func normalizeCanvas(d *CanvasDesign) *CanvasDesign {
 		return nil
 	}
 	out := cloneCanvas(d)
+	out.NetworkColor = strings.ToLower(strings.TrimSpace(out.NetworkColor))
+	out.NetworkBackdrop = strings.ToLower(strings.TrimSpace(out.NetworkBackdrop))
 	out.Text = sanitizeLabel(out.Text)
 	out.Shape = strings.ToLower(strings.TrimSpace(out.Shape))
 	if len(out.Objects) > 0 {
@@ -209,8 +214,18 @@ func validateCanvas(d *CanvasDesign) error {
 	if d == nil {
 		return nil
 	}
-	if len(d.Objects) > 8 || len(d.Elements) > maxCanvasElements || utf8.RuneCountInString(d.Text) > 80 {
+	if len(d.Objects) > 9 || len(d.Elements) > maxCanvasElements || utf8.RuneCountInString(d.Text) > 80 {
 		return errors.New("invalid poster design")
+	}
+	switch d.NetworkColor {
+	case "", "original", "white", "black", "auto":
+	default:
+		return errors.New("Choose an available network logo color")
+	}
+	switch d.NetworkBackdrop {
+	case "", "none", "frosted", "filled":
+	default:
+		return errors.New("Choose an available network logo backing")
 	}
 	if !validCanvasShape(d.Shape) {
 		return errors.New("unknown poster shape")
@@ -358,6 +373,7 @@ func (v Settings) hasDesign() bool {
 	}
 	visible := func(id string) bool { return !v.Canvas.isHidden(id) }
 	return v.Localize || v.Personalize || v.Landscape ||
+		(v.hasNetworkLayer() && visible("network")) ||
 		(visible("logo") && v.ArtworkMode == ArtworkModeTextless) ||
 		(visible("vignette") && (v.Vignette == VignetteDark || v.Vignette == VignetteTinted)) ||
 		(visible("ribbon") && v.Status && v.RibbonShape != RibbonShapeOff) ||
@@ -372,7 +388,7 @@ type canvasPreviewKey struct{}
 // CanvasLayer describes one measured raster overlay layer returned by /canvas/{key}.
 type CanvasLayer struct {
 	ID            string  `json:"id"`
-	Kind          string  `json:"kind"` // vignette, logo, ribbon, marks, age, ratings, text, shape
+	Kind          string  `json:"kind"` // vignette, logo, network, ribbon, marks, age, ratings, text, shape
 	Name          string  `json:"name,omitempty"`
 	Src           string  `json:"src"` // data:image/png;base64,...
 	X             float64 `json:"x"`

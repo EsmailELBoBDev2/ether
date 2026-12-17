@@ -19,6 +19,10 @@ import (
 // PosterElements carries structured, truthful facts for studio layout placement
 // without requiring fragile string parsing of flattened labels.
 type PosterElements struct {
+	networkImage       image.Image
+	networkDigest      [32]byte
+	statusFallback     string
+	StatusColor        string   `json:"statusColor,omitempty"`
 	StatusLabels       []string `json:"statusLabels,omitempty"`
 	QualityTokens      []string `json:"qualityTokens,omitempty"`
 	RatingLabels       []string `json:"ratingLabels,omitempty"`
@@ -41,8 +45,11 @@ func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 	if visible("vignette") && (cfg.Vignette == VignetteDark || cfg.Vignette == VignetteTinted) {
 		return true
 	}
+	if e.networkImage != nil && cfg.hasNetworkLayer() && visible("network") {
+		return true
+	}
 	if visible("ribbon") && cfg.Status && cfg.RibbonShape != RibbonShapeOff {
-		if len(e.StatusLabels) > 0 ||
+		if (cfg.networkRibbon() && e.networkImage != nil) || len(e.StatusLabels) > 0 ||
 			((cfg.RibbonTrigger == "" || cfg.RibbonTrigger == RibbonTriggerAutomatic) && len(e.PluginLabels) > 0) ||
 			(cfg.RibbonTrigger == RibbonTriggerCustom && sanitizeLabel(cfg.RibbonText) != "") {
 			return true
@@ -189,11 +196,14 @@ func qualityDropCandidates(tokens []string, age string) []qualityCandidate {
 // topZonePlan holds exact measured bounds for both top-zone elements so they
 // are guaranteed never to overlap on any preset or poster width.
 type topZonePlan struct {
-	ribbonText     string
-	ribbonShape    string
-	ribbonRect     image.Rectangle
-	ribbonFontSize float64
-	ribbonSample   bool
+	ribbonLogo        image.Image
+	ribbonStatusColor string
+	ribbonFallback    string
+	ribbonText        string
+	ribbonShape       string
+	ribbonRect        image.Rectangle
+	ribbonFontSize    float64
+	ribbonSample      bool
 
 	qualityStyle     string
 	qualityTokens    []string
@@ -251,11 +261,21 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		} else if (cfg.RibbonTrigger == "" || cfg.RibbonTrigger == RibbonTriggerAutomatic) && len(elements.PluginLabels) > 0 {
 			ribbonText = sanitizeLabel(elements.PluginLabels[0])
 		}
-		if ribbonText == "" && isPreview {
+		var ribbonLogo image.Image
+		if cfg.networkRibbon() && (cfg.RibbonTrigger != RibbonTriggerStatus || ribbonText != "") {
+			ribbonLogo = elements.networkImage
+		}
+		if cfg.RibbonContent == RibbonContentNetwork {
+			ribbonText = ""
+		}
+		if ribbonText == "" && ribbonLogo == nil && isPreview && !cfg.networkRibbon() && cfg.RibbonTrigger != RibbonTriggerStatus {
 			ribbonText = sampleRibbonText(cfg)
 			plan.ribbonSample = true
 		}
-		if ribbonText != "" {
+		if ribbonText != "" || ribbonLogo != nil {
+			plan.ribbonLogo = ribbonLogo
+			plan.ribbonStatusColor = elements.StatusColor
+			plan.ribbonFallback = elements.statusFallback
 			plan.ribbonText = ribbonText
 			plan.ribbonShape = ribbonShape
 			switch ribbonShape {
@@ -317,6 +337,20 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				pw := min(w-2*margin, tw+2*padX)
 				plan.ribbonFontSize = fs
 				plan.ribbonRect = image.Rect(margin, margin, margin+pw, margin+ph)
+			}
+			if ribbonLogo != nil && ribbonShape != RibbonShapeSash {
+				r := plan.ribbonRect
+				r.Max.Y = r.Min.Y + max(r.Dy(), sc(48))
+				if ribbonShape == RibbonShapeBottom {
+					r = r.Add(image.Pt(0, h-r.Max.Y))
+				}
+				if r.Dx() < min(w-2*margin, sc(112)) {
+					r.Max.X = r.Min.X + min(w-2*margin, sc(112))
+					if ribbonShape == RibbonShapeNotch || ribbonShape == RibbonShapeBanner {
+						r = r.Add(image.Pt((w-r.Dx())/2-r.Min.X, 0))
+					}
+				}
+				plan.ribbonRect = r
 			}
 		}
 	}
@@ -829,7 +863,10 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 
 	// 3. Ribbon layer (from unified collision-free plan)
-	if topPlan.ribbonText != "" {
+	if cfg.hasNetworkLayer() && elements.networkImage != nil && (isPreview || !cfg.Canvas.isHidden("network")) {
+		addBuiltin("network", "network", false, networkLayer(dst, elements.networkImage, cfg.Canvas, tint, customAccent, scale))
+	}
+	if topPlan.ribbonText != "" || topPlan.ribbonLogo != nil {
 		addBuiltin("ribbon", "ribbon", topPlan.ribbonSample, func(target *image.RGBA) error {
 			return s.paintPlannedRibbon(target, topPlan, cfg, tint, posterAccent, customAccent, scale)
 		})
@@ -1061,8 +1098,12 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 		border = color.NRGBA{R: 255, G: 255, B: 255, A: 95}
 	}
 
-	if validHexColor(cfg.RibbonColor) {
-		fill = parseHexAccent(cfg.RibbonColor)
+	swatch := cfg.RibbonColor
+	if swatch == "" || swatch == "auto" {
+		swatch = plan.ribbonStatusColor
+	}
+	if validHexColor(swatch) {
+		fill = parseHexAccent(swatch)
 		if cfg.RibbonFinish == RibbonFinishFilled {
 			fill.A = 244
 		} else {
@@ -1077,7 +1118,20 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 		return err
 	}
 	defer face.Close()
+	if plan.ribbonText != "" && plan.ribbonFallback != "" {
+		for _, glyph := range plan.ribbonText {
+			if _, ok := face.GlyphAdvance(glyph); !ok {
+				plan.ribbonText = plan.ribbonFallback
+				break
+			}
+		}
+	}
 
+	content := func(rect image.Rectangle, pad int) {
+		rect.Min.X += pad
+		rect.Max.X -= pad
+		drawRibbonContent(dst, face, plan.ribbonText, plan.ribbonLogo, rect, ink, scale)
+	}
 	switch plan.ribbonShape {
 	case RibbonShapeTop:
 		r := plan.ribbonRect
@@ -1089,7 +1143,7 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 		}
 		draw.Draw(dst, r, image.NewUniform(fill), image.Point{}, draw.Over)
 		draw.Draw(dst, image.Rect(r.Min.X, r.Max.Y-1, r.Max.X, r.Max.Y), image.NewUniform(border), image.Point{}, draw.Over)
-		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-16), r, ink)
+		content(r, 8)
 	case RibbonShapeBottom:
 		r := plan.ribbonRect
 		shadowH := max(2, int(math.Round(3*scale)))
@@ -1099,10 +1153,10 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 		}
 		draw.Draw(dst, r, image.NewUniform(fill), image.Point{}, draw.Over)
 		draw.Draw(dst, image.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Min.Y+1), image.NewUniform(border), image.Point{}, draw.Over)
-		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-16), r, ink)
+		content(r, 8)
 	case RibbonShapeNotch:
 		drawTopNotch(dst, plan.ribbonRect, max(8, int(math.Round(10*scale))), fill, border)
-		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, plan.ribbonRect.Dx()-18), plan.ribbonRect, ink)
+		content(plan.ribbonRect, 9)
 	case RibbonShapeBanner:
 		r := plan.ribbonRect
 		radius := max(8, min(r.Dy()/2, int(math.Round(10*scale))))
@@ -1120,9 +1174,9 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 			rounded(dst, image.Rect(r.Min.X+tickInset, tickY, r.Min.X+tickInset+tickW, tickY+tickH), tickW/2, tickColor)
 			rounded(dst, image.Rect(r.Max.X-tickInset-tickW, tickY, r.Max.X-tickInset, tickY+tickH), tickW/2, tickColor)
 		}
-		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-2*tickInset-12), r, ink)
+		content(r, tickInset+6)
 	case RibbonShapeSash:
-		paintDiagonalSash(dst, face, plan.ribbonText, fill, ink, scale)
+		paintDiagonalSash(dst, face, plan.ribbonText, plan.ribbonLogo, fill, ink, scale)
 	default:
 		r := plan.ribbonRect
 		radius := r.Dy() / 2
@@ -1133,7 +1187,7 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 		}
 		rounded(dst, r, radius, pillBorder)
 		rounded(dst, r.Inset(1), max(1, radius-1), fill)
-		drawCenteredText(dst, face, fitStudioLabel(face, plan.ribbonText, r.Dx()-16), r, ink)
+		content(r, 8)
 	}
 	return nil
 }
@@ -1210,9 +1264,12 @@ func drawTopNotch(dst *image.RGBA, rect image.Rectangle, radius int, fill, borde
 
 // paintDiagonalSash renders a crisp 45-degree corner ribbon in pure Go by
 // drawing the horizontal strip (plus soft shadow band) and bilinear-rotating onto top-left dst.
-func paintDiagonalSash(dst *image.RGBA, face font.Face, label string, fill, ink color.NRGBA, scale float64) {
+func paintDiagonalSash(dst *image.RGBA, face font.Face, label string, logo image.Image, fill, ink color.NRGBA, scale float64) {
 	stripW := max(160, int(math.Round(240*scale)))
 	bandH := max(24, int(math.Round(34*scale)))
+	if logo != nil {
+		bandH = max(bandH, int(math.Round(52*scale)))
+	}
 	shadowPad := max(3, int(math.Round(4*scale)))
 	stripH := bandH + shadowPad
 	strip := image.NewRGBA(image.Rect(0, 0, stripW, stripH))
@@ -1231,7 +1288,9 @@ func paintDiagonalSash(dst *image.RGBA, face font.Face, label string, fill, ink 
 	cx := float64(max(44, int(math.Round(60*scale))))
 	cy := cx
 	maxTextW := max(48, int(cx*1.414*1.55))
-	drawCenteredText(strip, face, fitStudioLabel(face, label, maxTextW), bandRect, ink)
+	contentW := min(stripW, maxTextW)
+	contentRect := image.Rect((stripW-contentW)/2, 0, (stripW+contentW)/2, bandH)
+	drawRibbonContent(strip, face, label, logo, contentRect, ink, scale)
 
 	const invSqrt2 = 0.7071067811865476
 	halfW := float64(stripW) / 2.0

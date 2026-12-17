@@ -52,7 +52,7 @@ import (
 type pluginRuntime struct {
 	librarySchedules *librarySchedules
 	mgr              *plugins.Manager
-	cat              *catalogue.Service
+	cat              *catalogue.Marketplaces
 	studio           *studio.Studio
 	tunnel           *remote.TunnelServer
 	pairing          *remote.Pairing
@@ -356,18 +356,16 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		return nil, err
 	}
 	titleDetails = newTitleDetailCache(mgr, &a.background, now)
-	indexURL, indexKey := cfg.Plugins.Catalogue()
-	cat, err := catalogue.New(catalogue.Options{
+	cat := catalogue.NewMarketplaces(a.cfg, catalogue.Options{
 		OperatorPolicy: a.cfg.OperatorPolicy(),
 		DB:             a.db,
 		Manager:        mgr,
-		IndexURL:       indexURL,
-		PublicKey:      indexKey,
 		Log:            a.log.With("component", "plugins-catalogue"),
+	}, func(ctx context.Context) {
+		if a.streamRT != nil {
+			_ = a.streamRT.Publish(ctx, admin.StreamPluginsChange, map[string]any{"marketplaces": true})
+		}
 	})
-	if err != nil {
-		return nil, err
-	}
 	mgr.SetCatalogue(cat)
 
 	// Hosted plugins run sandboxed in-process (SPEC §5.2).

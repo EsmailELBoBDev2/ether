@@ -1847,6 +1847,7 @@ export interface EtherManifestBlock {
 }
 
 export interface Manifest {
+  adult?: boolean;
   id: string;
   version: string;
   minEther?: string;

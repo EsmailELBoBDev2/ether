@@ -46,16 +46,19 @@ type Options struct {
 // Service fetches, verifies, caches, and serves the signed plugin catalogue,
 // and reconciles installed plugins for revocations and auto-updates.
 type Service struct {
-	policy   operatorpolicy.Policy
-	cache    cacheStore
-	mgr      *plugins.Manager
-	indexURL string
-	pubKey   ed25519.PublicKey
-	client   *http.Client
-	log      *slog.Logger
-	now      func() time.Time
+	marketplaceID string
+	applies       func(plugins.Record) bool
+	policy        operatorpolicy.Policy
+	cache         cacheStore
+	mgr           *plugins.Manager
+	indexURL      string
+	pubKey        ed25519.PublicKey
+	client        *http.Client
+	log           *slog.Logger
+	now           func() time.Time
 
 	updateRefresh singleflight.Group
+	fetchRefresh  singleflight.Group
 	ingestMu      sync.Mutex
 	mu            sync.RWMutex
 	idx           Index
@@ -66,6 +69,10 @@ type Service struct {
 // New constructs a catalogue service and loads any previously cached index
 // from the database.
 func New(opts Options) (*Service, error) {
+	return newService(opts, "", nil)
+}
+
+func newService(opts Options, marketplaceID string, applies func(plugins.Record) bool) (*Service, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
@@ -84,14 +91,16 @@ func New(opts Options) (*Service, error) {
 		pub = k
 	}
 	s := &Service{
-		policy:   opts.OperatorPolicy,
-		cache:    cacheStore{db: opts.DB},
-		mgr:      opts.Manager,
-		indexURL: strings.TrimSpace(opts.IndexURL),
-		pubKey:   pub,
-		client:   opts.Client,
-		log:      opts.Log,
-		now:      opts.Now,
+		policy:        opts.OperatorPolicy,
+		cache:         cacheStore{db: opts.DB, marketplaceID: marketplaceID},
+		marketplaceID: marketplaceID,
+		applies:       applies,
+		mgr:           opts.Manager,
+		indexURL:      strings.TrimSpace(opts.IndexURL),
+		pubKey:        pub,
+		client:        opts.Client,
+		log:           opts.Log,
+		now:           opts.Now,
 	}
 	if idx, t, ok := s.cache.load(context.Background(), pub, s.indexURL); ok && s.Configured() {
 		s.idx = idx
@@ -186,7 +195,7 @@ func (s *Service) RefreshForUpdateCheck(ctx context.Context) (*time.Time, error)
 		// A disconnected caller must not cancel the shared refresh.
 		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), updateCheckTimeout)
 		defer cancel()
-		_, err := s.refresh(refreshCtx, false)
+		_, err := s.refreshShared(refreshCtx, false)
 		return nil, err
 	})
 	waitCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
@@ -208,6 +217,22 @@ func (s *Service) RefreshForUpdateCheck(ctx context.Context) (*time.Time, error)
 		return nil, err
 	}
 	return &fetchedAt, err
+}
+
+func (s *Service) refreshShared(ctx context.Context, checkUpdates bool) (Index, error) {
+	result := s.fetchRefresh.DoChan("index", func() (any, error) {
+		return s.refresh(ctx, false)
+	})
+	select {
+	case <-ctx.Done():
+		return Index{}, ctx.Err()
+	case res := <-result:
+		idx := res.Val.(Index)
+		if res.Err == nil && checkUpdates {
+			s.reconcile(ctx, idx, true)
+		}
+		return idx, res.Err
+	}
 }
 
 func (s *Service) refresh(ctx context.Context, checkUpdates bool) (Index, error) {
@@ -342,9 +367,12 @@ func (s *Service) reconcile(ctx context.Context, idx Index, checkUpdates bool) {
 		if ctx.Err() != nil {
 			return
 		}
+		if s.applies != nil && !s.applies(rec) {
+			continue
+		}
 		entry, inCat := byID[rec.ID]
 		if inCat && entry.Revoked {
-			if _, err := s.mgr.Revoke(ctx, rec.ID, entry.Reason); err != nil {
+			if _, err := s.mgr.RevokeMarketplace(ctx, rec.ID, entry.Reason, s.applies); err != nil {
 				s.log.Warn("catalogue revoke failed", "plugin", rec.ID, "err", err)
 			}
 			continue
@@ -378,64 +406,67 @@ func (s *Service) Resolve(ctx context.Context, idOrURL string, version string) (
 		}
 	}
 
-	key := strings.TrimSpace(idOrURL)
 	for _, e := range idx.Entries {
-		match := e.ID == key || (e.Repo != "" && strings.EqualFold(e.Repo, key))
-		if !match {
-			for _, v := range e.Versions {
-				if v.URL == key {
-					match = true
-					if version == "" {
-						version = v.Version
-					}
-					break
-				}
-			}
+		if matchedVersion, ok := matchEntry(e, strings.TrimSpace(idOrURL), version); ok {
+			return s.artifact(e, matchedVersion)
 		}
-		if !match {
-			continue
-		}
-		if e.Revoked {
-			reason := strings.TrimSpace(e.Reason)
-			if reason == "" {
-				reason = "This plugin has been revoked in the catalogue."
-			}
-			return plugins.CatalogueArtifact{}, fmt.Errorf("%w: %s", plugins.ErrRevoked, reason)
-		}
-		v, ok := e.FindVersion(version)
-		if !ok {
-			if version == "" {
-				if len(e.Versions) != 0 {
-					return plugins.CatalogueArtifact{}, plugins.CheckMinEther(e.Versions[0].MinEther)
-				}
-				return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s has no published versions", e.ID)
-			}
-			return plugins.CatalogueArtifact{}, fmt.Errorf("%w: %s %s", plugins.ErrCatalogueVersionNotFound, e.ID, version)
-		}
-		if err := plugins.CheckMinEther(v.MinEther); err != nil {
-			return plugins.CatalogueArtifact{}, err
-		}
-		permissions := e.Permissions
-		if v.Permissions != nil {
-			permissions = *v.Permissions
-		}
-		capabilities := make([]plugins.Capability, len(e.Capabilities))
-		for i, capability := range e.Capabilities {
-			capabilities[i] = plugins.Capability(capability)
-		}
-		return plugins.CatalogueArtifact{
-			ID:           e.ID,
-			Version:      v.Version,
-			MinEther:     v.MinEther,
-			URL:          v.URL,
-			SHA256:       v.SHA256,
-			Icon:         e.Icon,
-			Kind:         plugins.Kind(e.Kind),
-			Permissions:  permissions,
-			Capabilities: capabilities,
-		}, nil
 	}
 	return plugins.CatalogueArtifact{}, plugins.ErrNotFound
+}
+
+func matchEntry(e Entry, key, version string) (string, bool) {
+	if e.ID == key || (e.Repo != "" && strings.EqualFold(e.Repo, key)) {
+		return version, true
+	}
+	for _, v := range e.Versions {
+		if v.URL == key {
+			return firstNonEmpty(version, v.Version), true
+		}
+	}
+	return "", false
+}
+
+func (s *Service) artifact(e Entry, version string) (plugins.CatalogueArtifact, error) {
+	if e.Revoked {
+		reason := strings.TrimSpace(e.Reason)
+		if reason == "" {
+			reason = "This plugin has been revoked in the catalogue."
+		}
+		return plugins.CatalogueArtifact{}, fmt.Errorf("%w: %s", plugins.ErrRevoked, reason)
+	}
+	v, ok := e.FindVersion(version)
+	if !ok {
+		if version == "" {
+			if len(e.Versions) != 0 {
+				return plugins.CatalogueArtifact{}, plugins.CheckMinEther(e.Versions[0].MinEther)
+			}
+			return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s has no published versions", e.ID)
+		}
+		return plugins.CatalogueArtifact{}, fmt.Errorf("%w: %s %s", plugins.ErrCatalogueVersionNotFound, e.ID, version)
+	}
+	if err := plugins.CheckMinEther(v.MinEther); err != nil {
+		return plugins.CatalogueArtifact{}, err
+	}
+	permissions := e.Permissions
+	if v.Permissions != nil {
+		permissions = *v.Permissions
+	}
+	capabilities := make([]plugins.Capability, len(e.Capabilities))
+	for i, capability := range e.Capabilities {
+		capabilities[i] = plugins.Capability(capability)
+	}
+	return plugins.CatalogueArtifact{
+		ID:            e.ID,
+		MarketplaceID: s.marketplaceID,
+		Version:       v.Version,
+		MinEther:      v.MinEther,
+		URL:           v.URL,
+		SHA256:        v.SHA256,
+		Icon:          e.Icon,
+		Kind:          plugins.Kind(e.Kind),
+		Permissions:   permissions,
+		Capabilities:  capabilities,
+	}, nil
 }
 
 // EntryIcon returns the catalogue entry's icon URL when present and not revoked.
@@ -470,6 +501,8 @@ type Filter struct {
 // for the console's GET /api/plugins/catalogue response.
 type CatalogueItem struct {
 	Entry
+	MarketplaceID    string   `json:"marketplaceId,omitempty"`
+	MarketplaceName  string   `json:"marketplaceName,omitempty"`
 	LatestVersion    string   `json:"latestVersion,omitempty"`
 	ArtifactURL      string   `json:"artifactUrl,omitempty"`
 	SHA256           string   `json:"sha256,omitempty"`
@@ -494,13 +527,23 @@ func (s *Service) Search(ctx context.Context, f Filter) []CatalogueItem {
 		}
 	}
 
+	items := make([]CatalogueItem, 0, len(entries))
+	for _, entry := range entries {
+		items = append(items, CatalogueItem{Entry: entry})
+	}
+	return filterItems(items, installed, f)
+}
+
+func filterItems(entries []CatalogueItem, installed map[string]plugins.Record, f Filter) []CatalogueItem {
+
 	q := strings.ToLower(strings.TrimSpace(f.Query))
 	kind := strings.ToLower(strings.TrimSpace(f.Kind))
 	cat := strings.ToLower(strings.TrimSpace(f.Category))
 	capFilter := strings.ToLower(strings.TrimSpace(f.Capability))
 
 	out := make([]CatalogueItem, 0, len(entries))
-	for _, e := range entries {
+	for _, item := range entries {
+		e := item.Entry
 		if e.Revoked && !f.IncludeRevoked {
 			if _, isInst := installed[e.ID]; !isInst {
 				continue
@@ -518,7 +561,6 @@ func (s *Service) Search(ctx context.Context, f Filter) []CatalogueItem {
 		if q != "" && !matchesQuery(e, q) {
 			continue
 		}
-		item := CatalogueItem{Entry: e}
 		permissions := e.Permissions
 		if latest, ok := e.Latest(); ok {
 			item.LatestVersion = latest.Version

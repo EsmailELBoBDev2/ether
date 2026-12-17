@@ -1126,6 +1126,40 @@ export function errorMessage(err: unknown): string {
     if (err.code === "self_library_rule") return t("A library cannot use itself in a rule.");
     if (err.code === "plugin_review_changed")
       return t("Review this plugin again before installing it.");
+    if (
+      err.code?.startsWith("marketplace_") ||
+      err.code === "signature_invalid" ||
+      err.code === "refresh_failed"
+    ) {
+      switch (err.message) {
+        case "Enter a marketplace link that ends in index.json.":
+          return t("Enter a marketplace link that ends in index.json.");
+        case "Enter the signing key in the link or in the signing key field.":
+          return t("Enter the signing key in the link or in the signing key field.");
+        case "Enter a valid marketplace signing key.":
+          return t("Enter a valid marketplace signing key.");
+        case "The official signing key only works with the official marketplace.":
+          return t("The official signing key only works with the official marketplace.");
+        case "This marketplace is already in the list.":
+          return t("This marketplace is already in the list.");
+        case "This setting is managed outside the console.":
+          return t("This setting is managed outside the console.");
+        case "Choose whether to show adult content.":
+          return t("Choose whether to show adult content.");
+        case "Could not verify the marketplace signature.":
+          return t("Could not verify the marketplace signature.");
+        case "Could not refresh one or more marketplaces.":
+          return t("Could not refresh one or more marketplaces.");
+        case "Could not load the marketplace.":
+          return t("Could not load the marketplace.");
+        case "Marketplace not found.":
+          return t("Marketplace not found.");
+        case "Plugin not found.":
+          return t("Plugin not found.");
+        case "Could not save marketplace settings.":
+          return t("Could not save marketplace settings.");
+      }
+    }
     if (err.code === "marketplace_file_update")
       return t(
         "This plugin was installed from the Marketplace. To use this file, remove the plugin first, then install the file.",

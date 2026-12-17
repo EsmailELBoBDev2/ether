@@ -5,6 +5,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type visibilityEvidenceKey struct{}
@@ -82,7 +83,7 @@ func (c *Catalog) PrepareVisibilityEvidence(ctx context.Context, viewer *core.Us
 	args = append(args, scopeArgs...)
 	args = append(args, keyArgs...)
 	err := func() error {
-		rows, err := c.db.QueryContext(ctx, "SELECT t.key,"+detailSQL+","+ownedSQL+","+releaseSQL+
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT t.key,"+detailSQL+","+ownedSQL+","+releaseSQL+
 			" FROM catalog_titles t WHERE "+filter, args...)
 		if err != nil {
 			return err

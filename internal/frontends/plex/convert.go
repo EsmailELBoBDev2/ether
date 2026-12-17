@@ -3098,7 +3098,10 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		if title.Type == frontend.TypeSeason && bySeason[showKey] == nil {
 			showCovered = false
 		}
-		_, firstEpisodeLoaded := states[eps[0].Key]
+		firstEpisodeLoaded := false
+		if len(eps) > 0 {
+			_, firstEpisodeLoaded = states[eps[0].Key]
+		}
 		shared := states != nil && (showCovered || firstEpisodeLoaded)
 		if !shared {
 			missingState = append(missingState, eps...)

@@ -909,9 +909,11 @@ type blockFlight struct {
 	data         []byte
 	err          error
 	mode         fetchMode
+	end          int64        // exclusive registered run bound for cancellation
 	first        int64        // run start; urgent readers steal later blocks of a prefetch run
 	demand       *atomic.Bool // shared by the run: a viewer joined its queued range
 	capWait      *capWaitRecord
+	stopBatch    context.CancelFunc // retires a long speculative run for disjoint demand
 	stopWarm     context.CancelFunc // shared by a speculative warm run
 	tailPrefetch bool               // bounded EOF index prefetch: join instead of stealing
 	unattended   bool               // a viewer must retry independently if this run is throttled
@@ -1859,12 +1861,25 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 		f.bmu.Unlock()
 		return nil, false
 	}
+	minimum, _ := ctx.Value(refillBatchKey{}).(int64)
+	if minimum > 0 {
+		for i := idx + 1; i < idx+minimum; i++ {
+			if f.presentLocked(i) {
+				f.bmu.Unlock()
+				return nil, false
+			}
+		}
+	}
 	runs, _ := ctx.Value(seekRunsKey{}).(*seekRuns)
 	if !runs.register() {
 		f.bmu.Unlock()
 		fl := &blockFlight{done: make(chan struct{}), err: errRunCancelled}
 		close(fl.done)
 		return fl, false
+	}
+	var stopBatch context.CancelFunc
+	if minimum > 0 {
+		ctx, stopBatch = context.WithCancel(ctx)
 	}
 	var fls []*blockFlight
 	demand := new(atomic.Bool)
@@ -1881,17 +1896,25 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 		if i > idx && f.presentLocked(i) {
 			break
 		}
-		fl := &blockFlight{transfer: transfer, done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm, tailPrefetch: tailPrefetch, unattended: unattended}
+		fl := &blockFlight{transfer: transfer, done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm, stopBatch: stopBatch, tailPrefetch: tailPrefetch, unattended: unattended}
 		f.flights[i] = fl
 		fls = append(fls, fl)
 		if record != nil {
 			record[i] = fl
 		}
 	}
+	if stopBatch != nil {
+		for _, fl := range fls {
+			fl.end = idx + int64(len(fls))
+		}
+	}
 	f.runCount++
 	f.bmu.Unlock()
 	head := fls[0] // fetchRun drops published flights from fls
 	go func() {
+		if stopBatch != nil {
+			defer stopBatch()
+		}
 		if stopWarm != nil {
 			defer stopWarm()
 		}
@@ -1978,7 +2001,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	reqCtx, httpCtx := ctx, ctx
 	var remaining atomic.Int64
 	remaining.Store(-1)
-	if !core.IsUnattendedMedia(ctx) && (mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) && !isTailPrefetch(ctx))) {
+	if fls[0].stopBatch == nil && !core.IsUnattendedMedia(ctx) && (mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) && !isTailPrefetch(ctx))) {
 		var cancelHTTP context.CancelFunc
 		if mode != fetchUrgent {
 			var stop context.CancelFunc
@@ -2101,6 +2124,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			// than when playback reaches the end of the retry. It takes this
 			// run's slot.
 			nextCtx := context.WithValue(context.WithValue(runCtx, spanFallbackKey{}, int64(0)), runDoneKey{}, context.CancelFunc(nil))
+			if nextCtx.Value(refillBatchKey{}) != nil {
+				nextCtx = context.WithValue(nextCtx, refillBatchKey{}, int64(1))
+			}
 			if _, started := f.startRun(nextCtx, first+keep, min(retired, next), mode, true); started {
 				slotGiven = true
 			}
@@ -4091,7 +4117,8 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			// Overlapping forward HTTP requests may arrive out of order.
 			// A cached or in-flight block needs no new seek connection,
 			// including when it is just behind the latest request.
-			sequential = f.presentLocked(first)
+			fl := f.flights[first]
+			sequential = f.presentLocked(first) && (fl == nil || fl.stopBatch == nil)
 			f.bmu.Unlock()
 		}
 		// A disjoint head/tail probe can arrive between the player's seek
@@ -4115,6 +4142,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if seek {
 			oldRuns, _ = s.raCtx.Value(seekRunsKey{}).(*seekRuns)
 			s.sustain.playhead = off
+			s.sustain.sequentialBytes = 0
 			s.raCancel()
 			s.raCtx, s.raCancel = newSeekEpoch(f.ctx)
 			f.beginUrgentSeek()
@@ -4131,6 +4159,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			runLen = min(maxRun, max(1, lastBlock-first+1))
 		}
 		if !sideRead {
+			if !seek && (first < s.last-2 || first > s.last+2) {
+				s.sustain.sequentialBytes = 0
+			}
 			s.last = lastBlock
 		}
 		// Encoder range bytes belong to their active request. A concurrent
@@ -4169,6 +4200,17 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		present := f.presentLocked(first)
 		fl := f.flights[first]
 		f.bmu.Unlock()
+		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.first < first {
+			f.bmu.Lock()
+			fl.stopBatch()
+			for i := fl.first; i < fl.end; i++ {
+				if old := f.flights[i]; old != nil && old.demand == fl.demand {
+					delete(f.flights, i)
+				}
+			}
+			present, fl = f.presentLocked(first), f.flights[first]
+			f.bmu.Unlock()
+		}
 		demandBlocks := min(maxRun, max(runLen, lastBlock-first+1))
 		if parallel != nil && foreground && !sideRead {
 			parallel.fill(f, withAccountSample(inheritReadPriority(liveRun, ctx), ctx), first, maxRun)
@@ -4329,6 +4371,8 @@ func (e *Engine) spanLimit(maxRun int64) int64 {
 	return max(maxRun, maxAdaptiveSpan/e.block)
 }
 
+type refillBatchKey struct{}
+
 // readAhead is topped up only by a live reader; it has no background pump.
 func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	f := s.f
@@ -4337,7 +4381,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		return
 	}
 	s.mu.Lock()
-	ctx, closed, rate, measured := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured
+	ctx, closed, rate, measured, sequentialBytes := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured, s.sustain.sequentialBytes
 	s.mu.Unlock()
 	if closed || ctx != epoch || ctx.Err() != nil {
 		return
@@ -4367,6 +4411,22 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	}
 	span = min(span, window/f.e.block)
 	adaptive := span > baseRun
+	healthy := measured && sequentialBytes > 0 && !s.readAheadDialUrgent(epoch)
+	batch := int64(0)
+	if healthy {
+		target := int64(8 << 20)
+		if parallel == 1 {
+			for target < maxAdaptiveSpan && sequentialBytes >= 4*target {
+				target *= 2
+			}
+		}
+		batch = min(max(1, target/f.e.block), f.e.spanLimit(maxRun))
+		batch = f.limitLargeRun(batch)
+		if fixed == 0 {
+			window = max(window, min(budget, 2*batch*f.e.block))
+		}
+		batch = min(batch, window/f.e.block)
+	}
 	lastIdx := min(f.nblocks-1, from+window/f.e.block)
 	run := baseRun
 	if measured {
@@ -4378,6 +4438,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	if adaptive {
 		run = max(run, span)
 	}
+	run = max(run, batch)
 	for idx := from + 1; idx <= lastIdx; {
 		f.bmu.Lock()
 		present := f.presentLocked(idx)
@@ -4389,7 +4450,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		}
 		// Once the reserve is healthy, batch new space at the window
 		// edge. A depleted reserve or an EOF tail can still refill now.
-		if adaptive && lastIdx-idx+1 < run && lastIdx < f.nblocks-1 && !s.readAheadDialUrgent(epoch) {
+		if (adaptive || batch > 0) && lastIdx-idx+1 < run && lastIdx < f.nblocks-1 && !s.readAheadDialUrgent(epoch) {
 			return
 		}
 		if runs >= parallel {
@@ -4419,7 +4480,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 			// A seek can learn a clip and retire its tail while this scan is
 			// running. Refresh the span after finding the gap so those newly
 			// available blocks use the limit the seek just learned.
-			n = min(n, f.readAheadSpan(maxRun))
+			n = min(n, max(f.readAheadSpan(maxRun), f.limitLargeRun(batch)))
 		}
 		if !measured && !adaptive {
 			// Share even a small startup horizon across all available slots,
@@ -4428,6 +4489,13 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		}
 		if n > maxRun {
 			runCtx = context.WithValue(runCtx, spanFallbackKey{}, maxRun)
+		}
+		if batch > 0 {
+			minimum := int64(1)
+			if !s.readAheadDialUrgent(epoch) {
+				minimum = min(n, f.nblocks-idx)
+			}
+			runCtx = context.WithValue(runCtx, refillBatchKey{}, minimum)
 		}
 		if _, started := f.startRun(runCtx, idx, n, fetchReadAhead, true); !started {
 			<-slot

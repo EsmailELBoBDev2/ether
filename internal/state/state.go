@@ -195,7 +195,8 @@ type Options struct {
 	// RequireViewer guards writes against a viewer retired on another node.
 	RequireViewer bool
 	// ResolveTitleAlias routes queued writes that outlive a catalog alias link.
-	ResolveTitleAlias func(context.Context, *sql.Tx, core.RatingKey) (core.RatingKey, error)
+	ResolveTitleAlias   func(context.Context, *sql.Tx, core.RatingKey) (core.RatingKey, error)
+	ResolveTitleAliases func(context.Context, *sql.Tx, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
 	// SkipResume, when set, reports whether timeline progress for key must not
 	// persist a resume offset (for example music tracks). LastViewedAt and
 	// completion are still recorded.
@@ -235,11 +236,12 @@ type State struct {
 
 	// progress holds timeline writes through a database outage (nil when
 	// Options.Availability is nil).
-	progress          *store.Outbox[progressKey, progressWrite]
-	pending           *pendingWrites
-	requireViewer     bool
-	resolveTitleAlias func(context.Context, *sql.Tx, core.RatingKey) (core.RatingKey, error)
-	gen               atomic.Uint64
+	progress            *store.Outbox[progressKey, progressWrite]
+	pending             *pendingWrites
+	requireViewer       bool
+	resolveTitleAlias   func(context.Context, *sql.Tx, core.RatingKey) (core.RatingKey, error)
+	resolveTitleAliases func(context.Context, *sql.Tx, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
+	gen                 atomic.Uint64
 
 	// journalGate, when set, decides whether a watch commit also records an
 	// account-sync intent. Nil records every viewer. journalFault, when set,
@@ -298,7 +300,7 @@ func New(db *sql.DB, opts Options) *State {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer, resolveTitleAlias: opts.ResolveTitleAlias}
+	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer, resolveTitleAlias: opts.ResolveTitleAlias, resolveTitleAliases: opts.ResolveTitleAliases}
 	s.SetResumeAfter(opts.ResumeAfterSeconds)
 	if opts.PendingSQLite {
 		s.pending = newPendingWrites(s)

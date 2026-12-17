@@ -65,7 +65,7 @@ func titleDTO(t frontend.Title, state frontend.WatchStatus) map[string]any {
 
 func (i *instance) titleDTO(r *http.Request, t frontend.Title, state frontend.WatchStatus) map[string]any {
 	out := titleDTO(t, state)
-	summary, _ := i.host.ReleaseSummary(r.Context(), t, time.Now(), r.Header.Get("Accept-Language"))
+	summary, _ := i.host.ReleaseSummary(r.Context(), t, i.host.BrowseClock(), r.Header.Get("Accept-Language"))
 	out["overview"] = summary
 	return out
 }
@@ -465,17 +465,29 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 			section.trim(limit)
 		}
 	}
-	var pageTitles []frontend.Title
-	for _, section := range projected {
-		pageTitles = append(pageTitles, rowTitles(section.row)...)
-	}
-	pageKeys := make([]frontend.RatingKey, 0, len(pageTitles))
+	var pageTitles, collectionTitles []frontend.Title
 	seenKey := map[frontend.RatingKey]bool{}
-	for _, title := range pageTitles {
-		if !seenKey[title.Key] {
-			seenKey[title.Key] = true
-			pageKeys = append(pageKeys, title.Key)
+	for _, section := range projected {
+		if section.collection {
+			for _, entry := range section.row.Entries {
+				if c := entry.Collection; entry.Kind == frontend.RowEntryCollection && c != nil && !seenKey[c.Key] {
+					seenKey[c.Key] = true
+					collectionTitles = append(collectionTitles, frontend.Title{Key: c.Key, Type: "boxset"})
+				}
+			}
+			continue
 		}
+		for _, title := range rowTitles(section.row) {
+			if !seenKey[title.Key] {
+				seenKey[title.Key] = true
+				pageTitles = append(pageTitles, title)
+			}
+		}
+	}
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), pageTitles, i.host.BrowseClock()))
+	pageKeys := make([]frontend.RatingKey, 0, len(pageTitles))
+	for _, title := range pageTitles {
+		pageKeys = append(pageKeys, title.Key)
 	}
 	if len(pageKeys) > 0 {
 		if states, e := i.host.Experience.UserData(r.Context(), v, pageKeys); e != nil {
@@ -486,12 +498,13 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 			r = r.WithContext(context.WithValue(r.Context(), sectionPrepKey{}, sectionPrep{states: states, artwork: artwork, overlays: overlays, batched: batched}))
 		}
 	}
+	collectionArt := i.sectionArtwork(r.WithContext(frontend.WithCollectionCardArtwork(r.Context())), v, credential, collectionTitles)
 	sections := make([]any, 0, len(projected))
 	var impressions []frontend.NeutralImpression
 	for _, projectedSection := range projected {
 		row := projectedSection.row
 		if projectedSection.collection {
-			if section := i.collectionSection(r, v, credential, row, views); section != nil {
+			if section := i.collectionSection(r, row, views, collectionArt); section != nil {
 				for key, value := range projectedSection.metadata {
 					if key != "item_limit" {
 						section[key] = value

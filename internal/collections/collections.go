@@ -38,6 +38,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
@@ -559,6 +560,11 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 			return ms, nil
 		}
 		return nil, errNotBuilt
+	}
+	// A browse can serve the last saved membership while a refresh runs on
+	// the collection worker. A first build uses the same background path.
+	if frontend.QuietIdentity(ctx) {
+		wait = false
 	}
 	viewerAirBuild := needsAirDateHydration(row.spec)
 	if viewerAirBuild && ms != nil {
@@ -1726,6 +1732,51 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 		}
 		return cols, matched, nil
 	}
+	// Load native collection membership and its title facts in sets before
+	// walking individual proofs. Plugin and live specifications retain their
+	// existing per-source serving path.
+	var persisted []*specRow
+	persistedIndex := make(map[int64]int)
+	for _, key := range uniqueKeys {
+		base, section := s.collectionSection(ctx, key)
+		if key.IsEphemeral() || base.Kind() != core.KindSmart {
+			continue
+		}
+		row := rowsByID[base.TMDB()]
+		if row == nil || !visible(row, user) || !s.plainPersistedMembers(row) ||
+			section != "" && (row.spec.MediaType != MediaMixed || !typeMatches(row.spec, section)) {
+			continue
+		}
+		if _, dynamic := etherSource(row.spec); dynamic {
+			continue
+		}
+		if _, exists := persistedIndex[row.id]; !exists {
+			persistedIndex[row.id] = len(persisted)
+			persisted = append(persisted, row)
+		}
+	}
+	var batchedKeys [][]core.RatingKey
+	var batchedMembers []*memberSet
+	var art map[core.RatingKey]core.Title
+	if len(persisted) > 0 {
+		batchedKeys, batchedMembers, err = s.servedMembersBatch(ctx, persisted, user)
+		if err != nil {
+			// Keep per-collection recovery when the shared read fails.
+			batchedKeys, batchedMembers = nil, nil
+		} else {
+			var keys []core.RatingKey
+			for _, served := range batchedKeys {
+				keys = append(keys, served[:min(len(served), 4)]...)
+			}
+			titles, err := s.artSummaryTitles(ctx, keys)
+			if err == nil {
+				art = make(map[core.RatingKey]core.Title, len(titles))
+				for _, title := range titles {
+					art[title.Key] = title
+				}
+			}
+		}
+	}
 	type pendingSmart struct {
 		key      core.RatingKey
 		wantList []core.RatingKey
@@ -1754,11 +1805,22 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 		if row == nil || !visible(row, user) || section != "" && (row.spec.MediaType != MediaMixed || !typeMatches(row.spec, section)) {
 			continue
 		}
-		served, ms, err := s.serveWithMembers(ctx, row, user, true)
-		if err != nil {
-			continue
+		var served []core.RatingKey
+		var ms *memberSet
+		var cardArt map[core.RatingKey]core.Title
+		if index, ok := persistedIndex[row.id]; ok && batchedMembers != nil {
+			served, ms, cardArt = batchedKeys[index], batchedMembers[index], art
+			if ms == nil {
+				continue
+			}
+		} else {
+			var err error
+			served, ms, err = s.serveWithMembers(ctx, row, user, true)
+			if err != nil {
+				continue
+			}
 		}
-		c := s.collectionFor(ctx, row.withMembership(ms), user, section, served)
+		c := s.collectionWithArt(ctx, row.withMembership(ms), section, served, cardArt)
 		cols[key] = &c
 		if len(w) == 0 || scanLimit <= 0 {
 			continue

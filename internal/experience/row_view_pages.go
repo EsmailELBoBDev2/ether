@@ -71,15 +71,10 @@ func (s *RowViewService) resolveRowViews(ctx context.Context, reqs []frontend.Ro
 			out[id] = rec
 			return nil
 		}
+		var velaIDs []string
 		for _, id := range ids {
 			if strings.HasPrefix(id.(string), velaRowPrefix) {
-				row, err := s.loadVelaRow(loadCtx, id.(string), first)
-				if err != nil {
-					return nil, err
-				}
-				if err := decode(id.(string), row.payload, row.expires); err != nil {
-					return nil, err
-				}
+				velaIDs = append(velaIDs, id.(string))
 				continue
 			}
 			if row, ok := pendingVisitSnapshot(pending, id.(string)); ok {
@@ -88,6 +83,18 @@ func (s *RowViewService) resolveRowViews(ctx context.Context, reqs []frontend.Ro
 				}
 			} else {
 				args = append(args, id)
+			}
+		}
+		if len(velaIDs) > 0 {
+			rows, err := s.loadVelaRows(loadCtx, velaIDs, first)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range velaIDs {
+				row := rows[id]
+				if err := decode(id, row.payload, row.expires); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if len(args) > 3 {

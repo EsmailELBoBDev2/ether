@@ -99,8 +99,8 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 		order = core.CollectionOrderRequest{Mode: core.CollectionOrderExisting}
 	}
 	ctx = core.WithCollectionOrder(ctx, order)
-	if q.MatchTitle != nil || q.CountOnly {
-		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly})
+	if q.MatchTitle != nil || q.CountOnly || q.ExistsOnly {
+		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly || q.ExistsOnly})
 	}
 	pageRevision := collectionPageRevision(order, revision)
 	if q.Revision != "" && q.Revision != pageRevision {
@@ -440,7 +440,7 @@ func (s *Service) collectionsPageFirst(ctx context.Context, v *core.User, allowe
 	}
 	mode := core.RequestedCollectionOrder(ctx).Mode
 	mergeTypes := len(allowedTypes) > 1 && mode.Valid() && mode != core.CollectionOrderExisting
-	if !mergeTypes && !q.Order.Mode.Valid() && !q.NoTotal && !q.ExistsOnly && strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
+	if !mergeTypes && !q.Order.Mode.Valid() && !q.NoTotal && strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
 		page, handled, err := s.indexedOwnedCollections(ctx, v, nil, allowedTypes, q)
 		if handled || err != nil {
 			return page, handled, err
@@ -527,6 +527,9 @@ func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, sto
 			max(0, q.Offset-ownedTotal), collectionLimit(q)-len(owned), evaluate)
 		if err != nil || !handled {
 			return frontend.CollectionPage{}, handled, err
+		}
+		if q.ExistsOnly && (len(next) > 0 || total > 0) {
+			return frontend.CollectionPage{Total: 1}, true, nil
 		}
 		owned = append(owned, next...)
 		ownedTotal += total
@@ -1106,6 +1109,28 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	}
 	if !anyAllowed {
 		return nil, 0, true, nil
+	}
+
+	if existsOnly && matchTitle == nil && strings.TrimSpace(query) == "" && after == 0 {
+		if !s.d.Visibility.CollectionAllowed(v, &core.Collection{Type: core.TypeMovie}) {
+			return nil, 0, true, nil
+		}
+		if checker, ok := s.d.Franchises.(interface {
+			HasVisibleFranchise(context.Context, []core.Filter) (bool, error)
+		}); ok {
+			var filters []core.Filter
+			for _, lib := range extraLibs {
+				filters = append(filters, s.libraryBrowseFilter(ctx, v, lib, base))
+			}
+			if len(filters) == 0 {
+				filters = []core.Filter{base}
+			}
+			found, err := checker.HasVisibleFranchise(ctx, filters)
+			if found {
+				return nil, 1, true, err
+			}
+			return nil, 0, true, err
+		}
 	}
 
 	startCount, startID := 0, 0

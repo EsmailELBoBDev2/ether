@@ -298,6 +298,9 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 	if user != nil && state != nil {
 		seen := make(map[core.RatingKey]bool)
 		for _, ms := range members {
+			if ms == nil {
+				continue
+			}
 			pr := ms.personalRules()
 			if len(pr.include)+len(pr.exclude) == 0 {
 				continue

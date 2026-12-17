@@ -71,6 +71,7 @@ func openRecordClient(t *testing.T, cfg config.Indexer, db *sql.DB, opts Options
 func fetchRows(t *testing.T, c *Client) []FetchRecord {
 	t.Helper()
 	waitPayloadWrites(t, c.cacheWriter)
+	waitRejectedKeeps(t, c)
 	waitFetchWrites(t, &c.cacheWriter.fetches)
 	m := &Manager{db: c.db, opts: Options{cacheWriter: c.cacheWriter}}
 	page, err := m.Fetches(t.Context(), FetchQuery{Limit: 500})
@@ -388,8 +389,93 @@ func TestRecordedReleaseIDHashesForeignIDs(t *testing.T) {
 		{"https://site.invalid/nzb?apikey=K", "h:" + releaseID("idx1", "https://site.invalid/nzb?apikey=K", "")},
 		{strings.ToUpper(own), "h:" + releaseID("idx1", strings.ToUpper(own), "")},
 	} {
-		if got := recordedReleaseID("idx1", tc.in); got != tc.want {
+		if got := recordedReleaseID("idx1", core.Release{ID: tc.in, GUID: "guid-1"}); got != tc.want {
 			t.Fatalf("recordedReleaseID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func insertFetchRows(t *testing.T, db *sql.DB, at ...time.Time) {
+	t.Helper()
+	for i, ts := range at {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO newznab_fetches(id,fetched_at,duration_ms,indexer_id,release_id,link_alias,name,size,title_key,show_key,purpose,requests,outcome,status,vault_key)
+			VALUES(?,?,0,'ix','r','','n',0,0,0,'p',1,'downloaded',0,'')`, fmt.Sprintf("id%02d", i), ts.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func fetchIDs(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	page, err := (&Manager{db: db}).Fetches(t.Context(), FetchQuery{Limit: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, f := range page.Fetches {
+		ids = append(ids, f.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// Pruning by age and by count are separate rules; the count keeps exactly
+// the newest rows even when many share one millisecond.
+func TestFetchRecordPruneRules(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	old, young := now.Add(-fetchRetention-time.Hour), now.Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		at     []time.Time
+		limit  int
+		pruned int64
+		left   string
+	}{
+		{"age only", []time.Time{old, old, young, young}, 100, 2, "id03,id02"},
+		{"count only, one millisecond", []time.Time{young, young, young, young, young, young}, 3, 3, "id05,id04,id03"},
+		{"count only, spread", []time.Time{young.Add(-3 * time.Minute), young.Add(-2 * time.Minute), young.Add(-time.Minute), young}, 2, 2, "id03,id02"},
+		{"both", []time.Time{old, young, young, young}, 2, 2, "id03,id02"},
+		{"under both", []time.Time{young, young}, 5, 0, "id01,id00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			insertFetchRows(t, db, tc.at...)
+			saved := fetchRetainedRows
+			fetchRetainedRows = tc.limit
+			t.Cleanup(func() { fetchRetainedRows = saved })
+			if n, err := pruneFetches(t.Context(), db, now); err != nil || n != tc.pruned {
+				t.Fatalf("pruned %d, %v; want %d", n, err, tc.pruned)
+			}
+			if got := fetchIDs(t, db); got != tc.left {
+				t.Fatalf("left %s, want %s", got, tc.left)
+			}
+		})
+	}
+}
+
+// Names that look like links or carry credential parameters are withheld,
+// and every release id the client cannot prove it made is stored hashed.
+func TestFetchRecordWithholdsCredentialsInNamesAndIDs(t *testing.T) {
+	c, _ := openRecordClient(t, testConfig("https://idx.invalid"), store.OpenTest(t), Options{})
+	own := releaseID("idx1", "guid-1", "")
+	foreignHex := strings.Repeat("ab", 20)
+	for _, tc := range []struct {
+		name, id, guid   string
+		wantName, wantID string
+	}{
+		{"Show.S01E02.1080p.WEB-DL-GRP", own, "guid-1", "Show.S01E02.1080p.WEB-DL-GRP", own},
+		{"https://idx.invalid/getnzb/1.nzb?apikey=K", own, "guid-1", "", own},
+		{"idx.invalid/api?t=get&id=1&r=K", "", "", "", ""},
+		{"Show.S01E02 passkey=K", foreignHex, "guid-1", "", "h:" + releaseID("idx1", foreignHex, "")},
+		{"Show.S01E02.1080p", foreignHex, "", "Show.S01E02.1080p", "h:" + releaseID("idx1", foreignHex, "")},
+		{"Show.S01E02.1080p", "https://idx.invalid/nzb?apikey=K", "g", "Show.S01E02.1080p", "h:" + releaseID("idx1", "https://idx.invalid/nzb?apikey=K", "")},
+		{"Show.S01E02.1080p", releaseID("idx1", "other-guid", ""), "guid-1", "Show.S01E02.1080p", "h:" + releaseID("idx1", releaseID("idx1", "other-guid", ""), "")},
+	} {
+		rec := c.startFetchRecord(t.Context(), core.Release{ID: tc.id, GUID: tc.guid, Name: tc.name})
+		if rec.name != tc.wantName || rec.releaseID != tc.wantID {
+			t.Errorf("%q/%q: stored name %q id %q, want %q %q", tc.name, tc.id, rec.name, rec.releaseID, tc.wantName, tc.wantID)
+		}
+	}
+	if got := c.cacheWriter.fetches.withheld.Load(); got != 3 {
+		t.Fatalf("withheld names counted %d, want 3", got)
 	}
 }

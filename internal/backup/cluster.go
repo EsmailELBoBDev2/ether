@@ -19,7 +19,7 @@ import (
 // wrote it, so the listing on any node shows the whole cluster's backups
 // and where each one is. A node reconciles the records of the locations it
 // can see (its own directory, and the current shared one) with the files there
-// at startup and after settings changes. A backup job reconciles its own
+// at startup, during node housekeeping, and after settings changes. A backup job reconciles its own
 // destination. Backups in retired shared directories stay available on
 // nodes that can still reach the recorded files.
 // Retention applies per location:

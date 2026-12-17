@@ -423,10 +423,18 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 		open := func() { releaseOnce.Do(func() { close(release) }) }
 		t.Cleanup(open) // a failed wait must not leave the download hanging
 		// Release the download only once one node is downloading while
-		// holding the cross-node grab lock. The other node retries that lock
-		// every 100 ms (store.SessionLock), so it shows in pg_locks only as
-		// the holder's grant; give it a few retries before the release.
+		// holding the cross-node grab lock and the other is waiting for it.
+		// The waiter retries the lock every 100 ms (store.SessionLock), so it
+		// never shows in pg_locks; it does hold one of nzbSessionSlots while
+		// it waits, so two taken slots mean both nodes are at the lock.
 		lock := uint64(store.LockHash("nzb-grab:idx1:" + nzbFlightKey(r)))
+		bothAtLock := func() bool {
+			if nzbSessionSlots.TryAcquire(3) {
+				nzbSessionSlots.Release(3)
+				return false
+			}
+			return true
+		}
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			var held int
@@ -434,15 +442,15 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 				AND classid::bigint=? AND objid::bigint=? AND objsubid=1`, int64(lock>>32), int64(lock&0xffffffff)).Scan(&held); err != nil {
 				t.Fatal(err)
 			}
-			if grabs.Load() == 1 && held == 1 {
+			waiting := bothAtLock()
+			if grabs.Load() == 1 && held == 1 && waiting {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("downloads %d, grab lock holders %d", grabs.Load(), held)
+				t.Fatalf("downloads %d, grab lock holders %d, other node waiting %t", grabs.Load(), held, waiting)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		time.Sleep(350 * time.Millisecond)
 		open()
 		for range clients {
 			if err := <-errs; err != nil {

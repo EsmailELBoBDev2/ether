@@ -23,6 +23,9 @@ func init() {
 	store.RegisterAfter("vault_plugin_nzb", "vault")
 	store.Register("vault_plugin_nzb", 1, `
 ALTER TABLE vault_aliases ADD COLUMN nzb_password TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_aliases ADD COLUMN nzb_source TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_aliases ADD COLUMN nzb_release_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX vault_plugin_nzb_release ON vault_aliases(nzb_source,nzb_release_id) WHERE nzb_release_id<>'';
 ALTER TABLE vault_releases ADD COLUMN plugin_nzb_owner TEXT NOT NULL DEFAULT '';
 `)
 	store.RegisterAfter("vault_arr_retention", "vault")
@@ -340,9 +343,14 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	}
 	e := v.write(ctx, func(tx *sql.Tx) error {
 		addPluginAlias := func() error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,nzb_password)
-				VALUES(?,?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET nzb_password=excluded.nzb_password
-				WHERE vault_aliases.key=excluded.key AND vault_aliases.nzb_password=''`, PluginNZBAliasIndexer, pluginAlias, k, sealedPassword)
+			releaseID := p.Release.ID
+			if p.Release.Target != nil && p.Release.Target.PackID != "" {
+				releaseID = p.Release.Target.PackID
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,nzb_password,nzb_source,nzb_release_id)
+				VALUES(?,?,?,?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET nzb_password=excluded.nzb_password
+				WHERE vault_aliases.key=excluded.key AND vault_aliases.nzb_password='' AND excluded.nzb_password<>''`,
+				PluginNZBAliasIndexer, pluginAlias, k, sealedPassword, p.Release.IndexerID, releaseID)
 			return err
 		}
 		var pluginOwner string
@@ -595,7 +603,7 @@ func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep 
 		WITH `+vaultQuotaCTEs+`,
 		pin_ids(id) AS (`+pinRows+`),
 		protected(key) AS (
-			SELECT a.key FROM pin_ids p JOIN vault_aliases a ON a.release_id=p.id
+			SELECT a.key FROM pin_ids p JOIN vault_aliases a ON a.release_id=p.id OR (a.nzb_release_id<>'' AND a.nzb_release_id=p.id)
 		),
 		candidates AS (
 			SELECT r.key, sum(q.bytes) OVER (

@@ -3950,7 +3950,8 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		}
 		return nil, nil
 	}
-	ids := nzbReleaseIDs(r)
+	baseIDs := nzbReleaseIDs(r)
+	ids := baseIDs
 	if isPluginNZB(ctx) {
 		ids = c.nzbIdentities(r)
 	}

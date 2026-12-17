@@ -1594,7 +1594,14 @@ func (v *library) keysByPosition(ctx context.Context, rels []core.Release) ([]Ke
 		vals = append(vals, "(CAST(? AS INTEGER),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT))")
 		a = append(a, pos, r.ID, i, k, base)
 	}
-	rows, e := v.DB.QueryContext(ctx, "WITH candidates(pos,id,idx,k,base) AS (VALUES "+strings.Join(vals, ",")+`) SELECT c.pos, r.key FROM candidates c LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base)) JOIN vault_releases r ON r.key=CASE WHEN c.k<>'' THEN c.k ELSE a.key END OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base) WHERE r.dead=0`, a...)
+	rows, e := v.DB.QueryContext(ctx, "WITH candidates(pos,id,idx,k,base) AS (VALUES "+strings.Join(vals, ",")+`)
+		SELECT c.pos, r.key FROM candidates c
+		LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base))
+		LEFT JOIN vault_aliases pa ON pa.indexer_id='`+PluginNZBAliasIndexer+`' AND pa.nzb_source=c.idx
+			AND pa.nzb_release_id<>'' AND pa.nzb_release_id IN (c.id,c.base)
+		JOIN vault_releases r ON r.key=COALESCE(NULLIF(c.k,''),a.key,pa.key)
+			OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base)
+		WHERE r.dead=0`, a...)
 	if e != nil {
 		return nil, e
 	}

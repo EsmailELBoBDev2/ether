@@ -12,31 +12,28 @@ import (
 
 // StaleHealth lists live Usenet records whose Dead health no longer
 // speaks for the current providers: it was seen on other providers, or
-// without a scope.
+// without a scope. after is the last key seen ("" to start); records come
+// in key order.
 type StaleHealth interface {
-	StaleDead(ctx context.Context, after RecheckCursor, limit int) ([]Entry, error)
+	StaleDead(ctx context.Context, after Key, limit int) ([]Entry, error)
 }
 
-// RecheckCursor is a position in the walk over stale records, most recently
-// used first. The zero cursor starts the walk.
-type RecheckCursor struct {
-	LastUsed int64
-	Key      Key
-}
+// staleDeadSQL walks the primary key from the cursor and filters as it
+// scans, so a whole walk reads the table once and never sorts.
+const staleDeadSQL = `SELECT key,health,health_at,outcome_scope FROM vault_releases
+	WHERE key>? AND dead=0 AND kind=? AND health=? AND outcome_scope NOT IN (?,?)
+	ORDER BY key LIMIT ?`
 
-func (v *library) StaleDead(ctx context.Context, after RecheckCursor, limit int) ([]Entry, error) {
+func (v *library) staleArgs(after Key, limit int) []any {
 	cur := v.providerScope()
-	if cur == "" {
+	return []any{after, KindUsenet, HealthDead, cur, PlaybackScopePrefix + cur, limit}
+}
+
+func (v *library) StaleDead(ctx context.Context, after Key, limit int) ([]Entry, error) {
+	if v.providerScope() == "" {
 		return nil, nil
 	}
-	q := `SELECT key,health,health_at,last_used FROM vault_releases
-		WHERE dead=0 AND kind=? AND health=? AND outcome_scope NOT IN (?,?)`
-	args := []any{KindUsenet, HealthDead, cur, PlaybackScopePrefix + cur}
-	if after.Key != "" {
-		q += ` AND (last_used<? OR last_used=? AND key>?)`
-		args = append(args, after.LastUsed, after.LastUsed, after.Key)
-	}
-	rows, err := v.DB.QueryContext(ctx, q+` ORDER BY last_used DESC, key LIMIT ?`, append(args, limit)...)
+	rows, err := v.DB.QueryContext(ctx, staleDeadSQL, v.staleArgs(after, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -44,14 +41,13 @@ func (v *library) StaleDead(ctx context.Context, after RecheckCursor, limit int)
 	var out []Entry
 	for rows.Next() {
 		var e Entry
-		var healthAt, lastUsed int64
-		if err = rows.Scan(&e.Key, &e.Health, &healthAt, &lastUsed); err != nil {
+		var healthAt int64
+		if err = rows.Scan(&e.Key, &e.Health, &healthAt, &e.Scope); err != nil {
 			return nil, err
 		}
 		if healthAt > 0 {
 			e.HealthAt = time.Unix(healthAt, 0)
 		}
-		e.LastUsed = time.Unix(lastUsed, 0)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -72,6 +68,7 @@ type Rechecker struct {
 	log    *slog.Logger
 	now    func() time.Time
 	wait   func(ctx context.Context, d time.Duration) bool
+	onIdle func() // tests: the walk went idle
 
 	kick   chan struct{}
 	start  sync.Once
@@ -81,7 +78,7 @@ type Rechecker struct {
 
 	// The walk, owned by the loop.
 	pass      string
-	cursor    RecheckCursor
+	cursor    Key
 	started   time.Time
 	uncertain bool
 }
@@ -138,6 +135,9 @@ func (r *Rechecker) loop() {
 		for {
 			pause, idle := r.step(r.ctx)
 			if idle {
+				if r.onIdle != nil {
+					r.onIdle()
+				}
 				break
 			}
 			if pause > 0 && !r.wait(r.ctx, pause) {
@@ -149,7 +149,7 @@ func (r *Rechecker) loop() {
 
 // step checks at most one stale record. It returns the pause before the
 // next step, or idle when nothing is left to check. A walk visits every
-// stale record once, most recently used first; records left uncertain are
+// stale record once, in key order; records left uncertain are
 // tried again by the next walk, at most one walk an hour.
 func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 	gap := time.Hour / recheckPerHour
@@ -159,7 +159,7 @@ func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 		return 0, true
 	}
 	if scope != r.pass {
-		r.pass, r.cursor, r.started, r.uncertain = scope, RecheckCursor{}, r.now(), false
+		r.pass, r.cursor, r.started, r.uncertain = scope, "", r.now(), false
 	}
 	list, err := lister.StaleDead(ctx, r.cursor, 1)
 	if err != nil {
@@ -174,11 +174,11 @@ func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 		if wait := r.started.Add(time.Hour).Sub(r.now()); wait > 0 {
 			return wait, false
 		}
-		r.cursor, r.started, r.uncertain = RecheckCursor{}, r.now(), false
+		r.cursor, r.started, r.uncertain = "", r.now(), false
 		return 0, false
 	}
 	e := list[0]
-	r.cursor = RecheckCursor{LastUsed: e.LastUsed.Unix(), Key: e.Key}
+	r.cursor = e.Key
 	if !r.check(ctx, e, scope, locked) {
 		r.uncertain = true
 	}
@@ -196,7 +196,9 @@ func (r *Rechecker) check(ctx context.Context, e Entry, scope string, locked boo
 	if err != nil {
 		return false
 	}
-	cctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+	// Background work: its requests queue behind Play's on every provider.
+	cctx := core.WithBackgroundBudget(ctx, func(context.Context, string, string, int64) error { return nil })
+	cctx, cancel := context.WithTimeout(cctx, recheckTimeout)
 	healthy, err := VerifyRecord(cctx, rec, r.verify)
 	cancel()
 	if err != nil && !errors.Is(err, core.ErrNotMediaFile) {

@@ -163,6 +163,10 @@ type Entry struct {
 	HealthAt     time.Time
 	ProfileFP    string // profile fingerprint when it was chosen
 	Info         core.ReleaseInfo
+
+	// Scope is the provider scope a Dead health was seen on. Only the
+	// stale listing reads it; a conditional health write compares it.
+	Scope string
 }
 
 // PutRequest stores a release.

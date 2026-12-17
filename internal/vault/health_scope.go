@@ -111,7 +111,7 @@ func (v *library) MarkCheckedHealthIfUnchanged(ctx context.Context, observed Ent
 	if !observed.HealthAt.IsZero() {
 		healthAt = observed.HealthAt.Unix()
 	}
-	return v.markScoped(ctx, observed.Key, h, scope, `(health<>? OR health_at<>?)`, observed.Health, healthAt)
+	return v.markScoped(ctx, observed.Key, h, scope, `(health<>? OR health_at<>? OR outcome_scope<>?)`, observed.Health, healthAt, observed.Scope)
 }
 
 // MarkPlaybackMissing records a missing article seen mid-play: Dead with

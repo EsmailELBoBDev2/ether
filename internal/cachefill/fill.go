@@ -418,7 +418,10 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	scheduled := true
+	// Without a watchlist queue, starting a standalone manager is the
+	// initial request to fill its configured shelf. Timer passes still
+	// only service queued intents and reconcile the shelf.
+	scheduled := m.deps.WatchlistIntents != nil || m.deps.Shared != nil
 	for {
 		run, cancel := context.WithCancel(context.WithValue(ctx, scheduledPassKey{}, scheduled))
 		m.mu.Lock()

@@ -139,6 +139,15 @@ func (s *claimScope) sharingPossible(ctx context.Context, id string) bool {
 		if shared {
 			return true
 		}
+	} else if p := s.pacer; p != nil {
+		if !p.mu.TryLock() {
+			return true
+		}
+		running := p.acquiring[strings.ToLower(s.hash)] != nil
+		p.mu.Unlock()
+		if running {
+			return true
+		}
 	}
 	if s.svc == nil {
 		return false

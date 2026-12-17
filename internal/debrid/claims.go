@@ -46,6 +46,9 @@ type claimScope struct {
 	installID  string
 	purpose    string
 	cachedOnly bool
+	// pacer, for a start's scope (no acquisition owns the hash there): an
+	// acquisition of the hash running on it shares the item.
+	pacer *accountPacer
 
 	mu       sync.Mutex
 	site     string
@@ -677,11 +680,20 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 		}
 		switch {
 		case snap.key.Would() && !att.mustRecord():
-			if !att.issue(ctx) || !att.recheck(ctx, reason, id, mayRemove) {
+			// A Play's take-up from here on keeps the item.
+			done := att.pend(id)
+			defer done()
+			if !att.issue(ctx) || !att.recheck(ctx, id, mayRemove) {
 				snap.key.Veto = vetoRule
 				break
 			}
-			return snap, remove(ctx, id)
+			err := remove(att.lastCheck(ctx, reason, id), id)
+			if errors.Is(err, errRemovalKept) {
+				snap.key.Veto = vetoRule
+				att.keep()
+				return snap, nil
+			}
+			return snap, err
 		case snap.key.Would(), snap.mayDefer():
 			snap.deferred = true
 		default:

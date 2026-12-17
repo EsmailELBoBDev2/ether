@@ -571,7 +571,7 @@ func TestRemovalCrashRestartLastCheckWaitsForNothing(t *testing.T) {
 			if tc.during != nil {
 				var once sync.Once
 				f.mu.Lock()
-				f.infoHook = func() { once.Do(func() { tc.during(svc, &clock) }) }
+				f.infoHook = func(string) { once.Do(func() { tc.during(svc, &clock) }) }
 				f.mu.Unlock()
 			}
 			c, _ := svc.claimCleanup("")
@@ -630,5 +630,49 @@ func TestItemHashReadsOnlyTheAskedID(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A start marks every due row pending before it works on any: a Play that
+// takes up the second row's item while the first row's delete is still
+// being checked keeps it.
+func TestRemovalCrashRestartArmsEveryRowFirst(t *testing.T) {
+	db := store.OpenTest(t)
+	f := &fakeRD{cached: false}
+	other := "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+	f.infoHashes = map[string]string{"T2": other}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	firstRun(t, startRun(t, db, f, srv.URL, claimTestNow, nil), true, "removing", "removed")
+	if _, err := db.Exec(`UPDATE debrid_claims SET remove_state=''`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, acked_at, item_id, item_kind, origin, proof, outcome, cached_only, cleanup_due, remove_state, lane, site)
+SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id, purpose, state, sent_at, acked_at, 'T2', item_kind, origin, proof, outcome, cached_only, cleanup_due, remove_state, lane, site FROM debrid_claims`, other); err != nil {
+		t.Fatal(err)
+	}
+	svc := startRun(t, db, f, srv.URL, claimTestNow.Add(5*time.Second), nil)
+	if _, err := db.Exec(`UPDATE debrid_claims SET remove_state=?, cleanup_due=?`, removeDue, claimTestNow.Add(claimCleanupWindow).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	var taken atomic.Value
+	var once sync.Once
+	f.mu.Lock()
+	f.infoHook = func(id string) {
+		once.Do(func() {
+			next := map[string]string{"T1": "T2", "T2": "T1"}[id]
+			taken.Store(next)
+			svc.reusePlayTrial(core.WithExplicitPlay(context.Background()), Payload{Provider: "rd", TorrentID: next}, false)
+		})
+	}
+	f.mu.Unlock()
+	c, _ := svc.claimCleanup("")
+	svc.finishClaimCleanup(t.Context(), c)
+	flushClaims(t, svc.claims)
+	svc.Close()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.deleted) != 1 || f.deleted[0] == taken.Load() {
+		t.Fatalf("deleted %v, want only the item not taken up (taken %v)", f.deleted, taken.Load())
 	}
 }

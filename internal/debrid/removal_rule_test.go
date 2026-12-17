@@ -437,7 +437,7 @@ func TestRemovalRuleRechecksAfterRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecheckEnv(t)
 			var deletes atomic.Int32
-			remove := func(context.Context, string) error { deletes.Add(1); return nil }
+			remove := func(ctx context.Context, _ string) error { return fakeDelete(ctx, &deletes) }
 			if !e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove) || deletes.Load() != 0 {
 				t.Fatalf("decision: deletes %d", deletes.Load())
 			}
@@ -591,7 +591,7 @@ func TestRemovalRuleLastCheckWaitsForNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecheckEnv(t)
 			var deletes atomic.Int32
-			remove := func(context.Context, string) error { deletes.Add(1); return nil }
+			remove := func(ctx context.Context, _ string) error { return fakeDelete(ctx, &deletes) }
 			e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove)
 			e.a.settle("not-cached", "")
 			close(e.hold)
@@ -607,4 +607,14 @@ func TestRemovalRuleLastCheckWaitsForNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fakeDelete stands in for a provider's delete request: like call, it
+// runs the removal rule's last check where the request would leave.
+func fakeDelete(ctx context.Context, deletes *atomic.Int32) error {
+	if err := guardRemove(ctx); err != nil {
+		return err
+	}
+	deletes.Add(1)
+	return nil
 }

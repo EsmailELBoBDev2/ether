@@ -203,15 +203,16 @@ func (a *claimAttempt) mustRecord() bool {
 	return !a.deferred
 }
 
-// recheck runs right before the delete leaves. After the delete's own
-// record committed (a deferred or startup decision), every condition of
-// the rule is checked once more on what is committed and running now: the
-// window, sharing and Play's use, leases and Play protection, and claims
-// other acquisitions or nodes committed naming the item or its hash. A
-// failed check keeps the item and settles its row as kept. An inline
-// decision (standalone only) has just checked all of that in memory; no
-// other node writes claims there.
-func (a *claimAttempt) recheck(ctx context.Context, reason claimReason, id string, mayRemove func(context.Context, string) bool) bool {
+// recheck runs before the delete is handed to the provider. After the
+// delete's own record committed (a deferred or startup decision) it makes
+// the reads the rule needs on what is committed now: claims other
+// acquisitions or nodes committed naming the item or its hash, then
+// leases and Play protection (and at a start the item itself). A failed
+// read keeps the item and settles its row as kept. The checks that need
+// no read (the window, sharing, a Play's use) run last, where the request
+// leaves (lastCheck). An inline decision (standalone only) has just made
+// them; no other node writes claims there.
+func (a *claimAttempt) recheck(ctx context.Context, id string, mayRemove func(context.Context, string) bool) bool {
 	if a == nil {
 		return true
 	}
@@ -221,15 +222,40 @@ func (a *claimAttempt) recheck(ctx context.Context, reason claimReason, id strin
 	if !recorded {
 		return true
 	}
-	// Every read that waits comes first; the last check, with nothing that
-	// waits between it and the call, reads the clock (window), sharing and
-	// a Play's take-up again.
-	if !a.othersCommitted(ctx, id) && (mayRemove == nil || mayRemove(ctx, id)) &&
-		snapshotRemoval(ctx, a, reason, id).key.Would() && !a.isTaken() {
+	if !a.othersCommitted(ctx, id) && (mayRemove == nil || mayRemove(ctx, id)) {
 		return true
 	}
-	a.write("kept", `UPDATE debrid_claims SET remove_state=?, revision=revision+1 WHERE claim_id=? AND remove_state=?`, nil, removeKept, a.id, removeStarting)
+	a.keep()
 	return false
+}
+
+// keep settles a row whose delete may have been about to leave as kept.
+func (a *claimAttempt) keep() {
+	a.write("kept", `UPDATE debrid_claims SET remove_state=?, revision=revision+1 WHERE claim_id=? AND remove_state=?`, nil, removeKept, a.id, removeStarting)
+}
+
+// removeGuardKey carries the removal rule's last check to the shared
+// request path, which calls it where the request leaves: after the
+// account's pacing and any retry wait, right before the client sends it.
+type removeGuardKey struct{}
+
+// errRemovalKept is a delete the last check stopped before it was sent.
+var errRemovalKept = errors.New("debrid: removal kept at the last check")
+
+// lastCheck carries the checks that wait for nothing (the window, sharing,
+// a Play's use or take-up) to the request that deletes the item.
+func (a *claimAttempt) lastCheck(ctx context.Context, reason claimReason, id string) context.Context {
+	return context.WithValue(ctx, removeGuardKey{}, func() bool {
+		return snapshotRemoval(ctx, a, reason, id).key.Would() && !a.isTaken()
+	})
+}
+
+// guardRemove runs a delete's last check, if it carries one.
+func guardRemove(ctx context.Context) error {
+	if check, _ := ctx.Value(removeGuardKey{}).(func() bool); check != nil && !check() {
+		return errRemovalKept
+	}
+	return nil
 }
 
 func (a *claimAttempt) isTaken() bool {
@@ -310,22 +336,35 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 		all = append(all, d)
 	}
 	rows.Close()
+	// Every due row is marked pending before any is worked on, so a Play
+	// that takes up any of the items meanwhile keeps it.
+	type job struct {
+		d    due
+		e    *entry
+		a    *claimAttempt
+		done func()
+	}
+	var jobs []job
 	for _, d := range all {
 		e := s.entryByID(d.provider)
 		if e == nil || e.config().Kind != d.kind || e.accountFP() != d.account {
 			continue // another account now: nothing proves the item is ours there
 		}
 		scope := &claimScope{svc: s, w: c.w, now: c.now, providerID: d.provider, kind: d.kind, accountFP: d.account, hash: d.hash,
-			installID: c.install, purpose: purposeTrial, cachedOnly: true}
+			installID: c.install, purpose: purposeTrial, cachedOnly: true, pacer: e.api}
 		a := &claimAttempt{scope: scope, id: d.claimID, sent: true, answered: true, state: claimAcked, itemID: d.item, itemKind: d.itemKind,
 			origin: d.origin, proof: d.proof, ackedAt: time.UnixMilli(d.ackedAt), ackCommitted: true, trial: reasonUncachedTrial, deferred: true}
 		a.saved.Store(true)
-		// An acquisition of the hash running now or a lease keeps it, as
-		// they do inline, and after its record so does another claim naming
-		// the item or its hash (recheck). Once the
-		// delete's record committed, the provider must also still name the
-		// trial's hash for this id: an id reused for another item, gone, an
-		// unreadable answer, or a kind without that read keeps it.
+		jobs = append(jobs, job{d, e, a, a.pend(d.item)})
+	}
+	for _, j := range jobs {
+		d, e, a := j.d, j.e, j.a
+		// A lease keeps it, as inline; after its record so does another
+		// claim naming the item or its hash (recheck), and the provider must
+		// still name the trial's hash for this id: an id reused for another
+		// item, gone, an unreadable answer, or a kind without that read keeps
+		// it. A running acquisition of the hash and a Play's take-up are
+		// checked where the delete leaves (lastCheck).
 		inUse := func(ctx context.Context, id string) bool {
 			a.mu.Lock()
 			issued := a.issued
@@ -339,25 +378,13 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 					return false
 				}
 			}
-			if lease := s.mayRemove(d.provider); lease != nil && !lease(ctx, id) {
-				return false
-			}
-			// After the reads: an acquisition of the hash running now.
-			running := false
-			if p := e.api; p != nil {
-				if !p.mu.TryLock() {
-					return false
-				}
-				running = p.acquiring[strings.ToLower(d.hash)] != nil
-				p.mu.Unlock()
-			}
-			return !running
+			lease := s.mayRemove(d.provider)
+			return lease == nil || lease(ctx, id)
 		}
-		done := a.pend(d.item)
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		snap, err := removeProviderItem(rctx, a, reasonUncachedTrial, d.item, s.Config().RemoveUncached, inUse, e.p.Remove)
 		cancel()
-		done()
+		j.done()
 		removed := snap.key.Veto == "" && !snap.deferred && err == nil
 		if removed {
 			a.removed(reasonUncachedTrial)

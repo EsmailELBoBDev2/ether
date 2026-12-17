@@ -735,6 +735,11 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		}
 		claimSend(ctx) // queues the add's claim row right before it leaves; never waits
 	}
+	// A delete the removal rule allowed is checked a last time here, where
+	// it leaves: after pacing, before every attempt.
+	if err := guardRemove(ctx); err != nil {
+		return 0, nil, err
+	}
 	client := *hc
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resource := "debrid"

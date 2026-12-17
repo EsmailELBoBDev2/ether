@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -132,5 +133,55 @@ func TestSolverCookieMerge(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A solve looks only at remembered cookie scopes that the solved host can
+// see. A login kept for another host is neither dropped nor used to protect
+// a name on this one, so a later solve on that host still keeps it.
+func TestSolverCookieMergeOtherHost(t *testing.T) {
+	for _, who := range []string{"Play", "Keep"} {
+		t.Run(who, func(t *testing.T) {
+			r := testRunner(t, loadDef(t, "cf.yml"), "https://sub.site.invalid/", runnerSetup{})
+			other, _ := url.Parse("https://other.site.invalid/")
+			r.http.jar.SetCookies(other, []*http.Cookie{{Name: "remember", Value: "login", Path: "/"}})
+			r.setLoggedIn(true)
+			solves := 0
+			r.http.flareHC = &http.Client{Transport: keepTransport(func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				solves++
+				if solves == 1 {
+					w.WriteString(`{"status":"ok","solution":{"cookies":[{"name":"cf_clearance","value":"fresh","path":"/"}]}}`)
+				} else {
+					w.WriteString(`{"status":"ok","solution":{"cookies":[{"name":"remember","value":"anonymous","path":"/"}]}}`)
+				}
+				return w.Result(), nil
+			})}
+			ctx := core.WithExplicitPlay(t.Context())
+			if who == "Keep" {
+				ctx = core.WithKeptBackground(t.Context())
+			}
+			value := func(u string, name string) string {
+				req, _ := http.NewRequest(http.MethodGet, u, nil)
+				for _, c := range r.http.jar.Cookies(req.URL) {
+					if c.Name == name {
+						return c.Value
+					}
+				}
+				return ""
+			}
+			if _, err := r.http.solve(ctx, "https://solver.invalid", r.site.String()); err != nil {
+				t.Fatal(err)
+			}
+			if got := value("https://sub.site.invalid/", "cf_clearance"); got != "fresh" {
+				t.Errorf("this host: cf_clearance=%q", got)
+			}
+			if _, err := r.http.solve(ctx, "https://solver.invalid", other.String()); err != nil {
+				t.Fatal(err)
+			}
+			if got := value(other.String(), "remember"); got != "login" {
+				t.Errorf("other host lost its login: remember=%q", got)
+			}
+		})
 	}
 }

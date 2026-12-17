@@ -737,19 +737,26 @@ func (s *Service) PlayByID(ctx context.Context, id string) (map[string]any, erro
 	out["chapterCount"] = chapterCount
 	out["releaseId"] = releaseID
 	out["ttffMs"] = exp[0].StartMS
-	out["avgBitrateKbps"] = float64(0)
+	out["avgBitrateKbps"] = playDetailBitrate(p.Bytes, sourceKbps)
 	var ipStr string
 	if p.IP != nil {
 		ipStr = *p.IP
 	}
 	out["networkReason"] = s.localityReason(ipStr, exp[0].Remote)
-	if p.WatchedMS > 0 {
-		out["avgBitrateKbps"] = float64(p.Bytes) * 8 / float64(p.WatchedMS)
-	}
 	if isLive && live != nil {
 		s.overlayLivePlay(out, live, lv, hasViewing, p.Bytes, p.Failovers, p.WatchedMS, now)
 	}
 	return out, nil
+}
+
+// Delivered bytes can include read-ahead and retries, while watched time only
+// counts credited playback. Without a delivered media duration, use the
+// release's average bitrate when media was actually transferred.
+func playDetailBitrate(bytes int64, sourceKbps int) float64 {
+	if bytes <= 0 || sourceKbps <= 0 {
+		return 0
+	}
+	return float64(sourceKbps)
 }
 
 func liveRelease(p *core.PlaySession) string {
@@ -827,10 +834,7 @@ func (s *Service) livePlayDetail(id string, live *core.PlaySession, lv liveViewi
 		ratingKey = 0
 		durationMS = 0
 	}
-	avgBitrateKbps := float64(0)
-	if watchedMS > 0 {
-		avgBitrateKbps = float64(bytes) * 8 / float64(watchedMS)
-	}
+	avgBitrateKbps := playDetailBitrate(bytes, q.sourceKbps)
 	out := map[string]any{
 		"id":             id,
 		"userId":         live.UserID,
@@ -918,9 +922,11 @@ func (s *Service) overlayLivePlay(out map[string]any, live *core.PlaySession, lv
 	out["watchedMs"] = watchedMS
 	out["failovers"] = failovers
 	out["switches"] = failovers
-	if watchedMS > 0 {
-		out["avgBitrateKbps"] = float64(bytes) * 8 / float64(watchedMS)
+	if sourceKbps := measure(live, "").sourceKbps; sourceKbps > 0 {
+		out["sourceKbps"] = sourceKbps
 	}
+	sourceKbps, _ := out["sourceKbps"].(int)
+	out["avgBitrateKbps"] = playDetailBitrate(bytes, sourceKbps)
 	if live.LiveChannel != nil {
 		if cid := cmp.Or(live.LiveChannel.ID, live.LiveChannel.Name); cid != "" {
 			out["channelId"] = cid

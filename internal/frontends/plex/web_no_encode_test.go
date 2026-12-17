@@ -107,6 +107,9 @@ func TestPlexWebAutoWithVideoEncodeDisabled(t *testing.T) {
 			if versions.Code != http.StatusOK || !strings.Contains(body, `videoResolution="1080"`) || uhd == "" {
 				t.Fatalf("Play Version should show both 1080p and 4K: %d %s", versions.Code, versions.Body.String())
 			}
+			if strings.Contains(body, " · 0.0 GB · ") {
+				t.Fatalf("Play Version showed a rounded zero size: %s", body)
+			}
 			if !strings.Contains(uhd, "<Part ") || strings.Contains(uhd, "videoResolution=") || strings.Contains(uhd, "bitrate=") {
 				t.Fatalf("empty 4K slot should keep its Part without claiming file facts: %s", uhd)
 			}

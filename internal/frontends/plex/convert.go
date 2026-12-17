@@ -1182,6 +1182,17 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			(stoppedMenu || keepMenu && (!req.ResumePlayback || pin.frozen))
 		if reuseMenu {
 			versions = pin.variants
+			if singleDetail && withVariants && pin.frozen && len(versions) == 1 && versions[0].Auto &&
+				s.webVideoEncodeDisabled(pr, caps) && !s.isExpKindKey(t.Key) {
+				// An Auto decision can precede the first full picker read. A
+				// cached menu can extend that prefix without moving Auto.
+				if latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true); err == nil && len(latest) > 1 && latest[0].Auto {
+					versions = s.playIDs.extendFrozenAutoSlots(identityKey, latest[1:])
+					if len(versions) == 0 {
+						versions = pin.variants
+					}
+				}
+			}
 			if singleDetail && withVariants && !pin.frozen && !stoppedMenu &&
 				(clientcaps.AndroidMobile(caps) || strings.EqualFold(pr.Product, "Plex Web")) &&
 				slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {

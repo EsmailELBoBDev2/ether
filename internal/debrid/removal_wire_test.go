@@ -102,9 +102,31 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 				a.ack(claimAnswer{itemID: "555", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
 				a.noteTrial(reasonUncachedTrial)
 				flushClaims(t, e.scope.w)
+				// The pacer's clock is fake and its wait for a slot is the
+				// test's: the delete waits until the test lets it go.
+				var waited chan struct{}
+				resume := make(chan struct{})
 				if row.wait {
+					// From the real time now, so a request deadline (real,
+					// and only later) stays after the slot; it never moves
+					// unless the test resumes the wait.
+					var adv atomic.Int64
+					base := time.Now()
+					waited = make(chan struct{})
+					var once sync.Once
 					pacer.mu.Lock()
-					start := time.Now().Add(-time.Minute + 800*time.Millisecond)
+					pacer.now = func() time.Time { return base.Add(time.Duration(adv.Load())) }
+					pacer.wait = func(ctx context.Context, d time.Duration) error {
+						once.Do(func() { close(waited) })
+						select {
+						case <-resume:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+						adv.Add(int64(d))
+						return nil
+					}
+					start := base.Add(-time.Minute + 800*time.Millisecond)
 					for range 120 {
 						pacer.other = append(pacer.other, start)
 					}
@@ -117,19 +139,15 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 					snap, _ = removeProviderItem(ctx, a, reasonUncachedTrial, "555", true, nil, prov.Remove)
 				}()
 				if row.wait {
-					for waiting := false; !waiting; {
-						select {
-						case <-done:
-							t.Fatal("the delete did not wait for a slot")
-						case <-time.After(time.Millisecond):
-						}
-						pacer.mu.Lock()
-						waiting = pacer.waiting > 0
-						pacer.mu.Unlock()
+					select {
+					case <-done:
+						t.Fatal("the delete did not wait for a slot")
+					case <-waited:
 					}
 					if row.during != nil {
 						row.during(t, e)
 					}
+					close(resume)
 				}
 				<-done
 				if got := sent.Load(); got != row.sent {

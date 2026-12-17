@@ -788,17 +788,22 @@ func (s *Server) warmKey(ctx context.Context, pr *Request, key frontend.RatingKe
 	}
 }
 
-// BackgroundBusy is how many Home screens are queued for or being rebuilt
-// behind a response: the performance gate waits for none before each
-// measured request.
+// BackgroundBusy counts Home screens and guide work that are queued or
+// still being built behind a response.
 func (s *Server) BackgroundBusy() int {
-	if s.homeCache() == nil {
-		return 0
+	n := 0
+	s.liveGuideDay.mu.Lock()
+	if s.liveGuideDay.building {
+		n++
 	}
+	s.liveGuideDay.mu.Unlock()
 	c := s.homeCache()
+	if c == nil {
+		return n
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := len(c.queue)
+	n += len(c.queue)
 	for _, e := range c.entries {
 		if e.queued || e.flight != nil {
 			n++

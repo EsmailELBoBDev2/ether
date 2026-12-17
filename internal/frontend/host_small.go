@@ -80,6 +80,10 @@ func DatabaseLockWait(ctx context.Context) (time.Duration, bool) {
 	return stats.LockWait(), true
 }
 
+func CarryQueryStats(ctx, request context.Context) context.Context {
+	return store.CarryQueryStats(ctx, request)
+}
+
 func DetachQueryStats(ctx context.Context) context.Context {
 	return store.DetachQueryStats(ctx)
 }

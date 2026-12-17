@@ -28,17 +28,18 @@ import (
 
 // result is one timed request.
 type Result struct {
-	SchemaVersion  int           `json:"schemaVersion,omitempty"`
-	Phase          string        `json:"phase"`
-	Client         string        `json:"client"`
-	Surface        string        `json:"surface"`
-	Route          string        `json:"route,omitempty"`
-	Step           string        `json:"step"`
-	Class          string        `json:"class"`
-	Viewer         string        `json:"viewer"`
-	Tag            string        `json:"tag"`
-	Status         int           `json:"status"`
-	ExpectedStatus int           `json:"expectedStatus,omitempty"`
+	SchemaVersion  int    `json:"schemaVersion,omitempty"`
+	Phase          string `json:"phase"`
+	Client         string `json:"client"`
+	Surface        string `json:"surface"`
+	Route          string `json:"route,omitempty"`
+	Step           string `json:"step"`
+	Class          string `json:"class"`
+	Viewer         string `json:"viewer"`
+	Tag            string `json:"tag"`
+	Status         int    `json:"status"`
+	ExpectedStatus int    `json:"expectedStatus,omitempty"`
+	retryAfter     bool
 	Bytes          int           `json:"bytes"`
 	BodySHA        string        `json:"bodySha256,omitempty"`
 	Dur            time.Duration `json:"dur"`
@@ -398,6 +399,9 @@ func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, s
 		}
 	}
 	res.Bytes = len(buf)
+	if delay, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && delay > 0 {
+		res.retryAfter = true
+	}
 	if st.ColdHome && resp.Header.Get("X-Ether-Home-Partial") == "1" {
 		res.Err = "cold Home did not complete"
 	} else if st.Accept != nil && !st.Accept(buf) {

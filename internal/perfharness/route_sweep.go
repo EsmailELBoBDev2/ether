@@ -49,7 +49,7 @@ func sweepMethod(step Step) string {
 // collector. Routes within each worker are measured sequentially.
 type SweepWorker struct {
 	Port  int
-	Cold  func() error
+	Cold  func(reuseStatic bool) error
 	Trace func(string) TraceRecord
 }
 
@@ -162,7 +162,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		requests = append(requests, sweepRequest{MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, mcp, step, reason})
 	}
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
-		return cmp.Or(cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method))
+		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method))
 	})
 	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool { return a.key == b.key })
 	workers, err := setup()
@@ -190,7 +190,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				row := request.key.Surface == "vela" && request.key.Pattern == "/vela/v0/rows/{id}"
 				_, missing, pathOK := expand(request.step.Path, s.vars)
 				if request.skip == "" && (pathOK || queue || row) {
-					if err := worker.Cold(); err != nil {
+					if err := worker.Cold(staticSweepRank(request.key) == 0); err != nil {
 						errs[workerID] = fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
 						return
 					}
@@ -223,7 +223,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						record := worker.Trace(res.Tag)
 						if res.Skipped != "" {
 							sample.Issue = res.Skipped
-						} else if res.Err != "" {
+						} else if res.Err != "" && !sweepGuideRetry(key, res) {
 							// The outcome may contain arbitrary response data. Keep
 							// the shared report limited to status and error category.
 							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
@@ -237,8 +237,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							sample.Issue = "missing per-request database trace"
 						case record.Method != key.Method || record.Status != sample.Status:
 							sample.Issue = "trace method or status differs from the measured response"
-						case key.Surface != "mcp" && !sweepRegistrationMatches(key.MatrixRouteKey, record.Route):
-							sample.Issue = "served by a different registration (" + record.Route + ")"
+						case !sweepRegistrationMatches(key.MatrixRouteKey, record.Registration):
+							sample.Issue = "served by a different registration (" + record.Registration + ")"
 						}
 						if !record.Unsettled {
 							sample.Trace = record
@@ -340,10 +340,11 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 			return "sports"
 		case "history":
 			return vars["sweepHistory"]
-		case "":
-			if p == "/hubs/items/*" {
-				return vars["movieKey"]
-			}
+		case "dvr":
+			return "1"
+		case "row":
+			return "live-for-you"
+
 		case "ttype":
 			return "video"
 		case "type":
@@ -412,7 +413,7 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 		case name == "field" || name == "facet":
 			return "genre"
 		case name == "library":
-			return vars["pluginLibrary"]
+			return "1"
 		case name == "ref":
 			return vars["consoleItemRef"]
 		case name == "app" && strings.Contains(p, "/releases/"):
@@ -505,12 +506,42 @@ func acceptSweepTool(body []byte) bool {
 	return ok == nil || *ok
 }
 
+// Only these responses are independent of serving caches. Requests still get
+// their own request memo and a worker discards the clone after any write.
+func staticSweepRank(key MatrixRouteKey) int {
+	switch key.Pattern {
+	case "/identity", "/clients/profiles", "/clients/profiles/", "/updater/status",
+		"/jellyfin/System/Ping", "/emby/System/Ping":
+		return 0
+	default:
+		return 1
+	}
+}
+
+func sweepGuideRetry(key SweepKey, response Result) bool {
+	if key.Surface != "plex" || key.Phase != "cold" || response.Status != http.StatusServiceUnavailable || !response.retryAfter {
+		return false
+	}
+	switch key.Pattern {
+	case "/tv.plex.providers.epg.xmltv:1/categories/{category}/channels",
+		"/tv.plex.providers.epg.xmltv:1/watchnow/all",
+		"/tv.plex.providers.epg.xmltv:1/watchnow/tonight",
+		"/tv.plex.providers.epg.xmltv:1/watchnow/categories/{category}":
+		// The Plex contract asks clients to retry while its day index warms.
+		// Keep the work of that first attempt and require the warm reply to pass.
+		return true
+	}
+	return false
+}
+
 func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 	method, pattern, ok := strings.Cut(registration, " ")
 	if !ok {
 		return false
 	}
 	switch key.Surface {
+	case "mcp":
+		return method == "*" && pattern == "/ether/mcp"
 	case "console":
 		pattern = "/ether" + pattern
 	case "jellyfin", "emby":

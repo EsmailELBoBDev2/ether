@@ -56,14 +56,27 @@ func (m *Mux) Routes() []Route { return append([]Route(nil), m.routes...) }
 // The mux is immutable once mounted. It still sets its normal path values
 // when serving the request and handles redirects and method mismatches.
 func GuardMux(m *http.ServeMux) http.Handler {
+	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		details := perftrace.FromContext(r.Context())
+		var before string
+		if details != nil {
+			before = details.Registration
+		}
+		m.ServeHTTP(w, r)
+		if details != nil && details.Registration == before && r.Pattern != "" {
+			if selected, ok := Selected(r); ok {
+				perftrace.Route(r, selected.Method, selected.Pattern)
+			}
+		}
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, gatedRequest := r.Context().Value(gateKey{}).(routeGate); gatedRequest {
 			_, pattern := m.Handler(r)
 			r.Pattern = pattern
-			gated(m).ServeHTTP(w, r)
+			gated(serve).ServeHTTP(w, r)
 			return
 		}
-		m.ServeHTTP(w, r)
+		serve.ServeHTTP(w, r)
 	})
 }
 

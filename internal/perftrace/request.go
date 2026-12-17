@@ -13,6 +13,7 @@ type intentionalWaitKey struct{}
 // Request contains details set by the handler before it returns.
 type Request struct {
 	Route           string
+	Registration    string
 	RenditionID     string
 	IntentionalWait time.Duration
 }
@@ -47,6 +48,6 @@ func StartIntentionalWait(ctx context.Context) func() {
 // Route records the registration chosen by the serving router.
 func Route(r *http.Request, method, pattern string) {
 	if request := FromContext(r.Context()); request != nil {
-		request.Route = method + " " + pattern
+		request.Registration = method + " " + pattern
 	}
 }

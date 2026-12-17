@@ -266,9 +266,14 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 		}
 	}
 	recent := map[string]perfharness.TraceRecord{}
+	staticClean := false
 	return perfharness.SweepWorker{
 		Port: server.Listener.Addr().(*net.TCPAddr).Port,
-		Cold: func() error {
+		Cold: func(reuseStatic bool) error {
+			if current != nil && staticClean && reuseStatic {
+				return nil
+			}
+			staticClean = reuseStatic
 			closeApp()
 			if err := restore(); err != nil {
 				return err
@@ -286,7 +291,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(ctx, 3*time.Second) }
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = perfharness.TraceRecord{
-					Route: rec.Route, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
+					Registration: rec.Registration, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
 					Status: rec.Status, Reads: rec.Reads, Writes: rec.Writes,
 					WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
 				}
@@ -301,6 +306,8 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 		Trace: func(tag string) perfharness.TraceRecord {
 			current.perf.waitTraces()
 			rec := recent[tag]
+			staticClean = staticClean && rec.Tag != "" && !rec.Unsettled && rec.Status < 400 &&
+				rec.Writes == 0 && rec.WriteTransactions == 0
 			clear(recent)
 			return rec
 		},

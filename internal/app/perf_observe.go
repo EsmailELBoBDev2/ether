@@ -128,6 +128,7 @@ type PerfTraceRecord struct {
 	Path              string                   `json:"path"`
 	Unsettled         bool                     `json:"unsettled,omitempty"`
 	Route             string                   `json:"route,omitempty"`
+	Registration      string                   `json:"registration,omitempty"`
 	RenditionID       string                   `json:"renditionId,omitempty"`
 	Status            int                      `json:"status"`
 	Reason            string                   `json:"reason,omitempty"`
@@ -300,9 +301,13 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 				if _, pattern, ok := strings.Cut(details.Route, " "); ok {
 					path = pattern
 				}
+				registration := details.Registration
+				if surface == "mcp" && r.Pattern == "/ether/mcp" {
+					registration = "* " + r.Pattern
+				}
 				p.writeTrace(PerfTraceRecord{
-					Unsettled: unsettled,
-					Route:     details.Route, RenditionID: details.RenditionID,
+					Unsettled: unsettled, Registration: registration,
+					Route: details.Route, RenditionID: details.RenditionID,
 					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: status, Reason: reason, Phase: phase, Phases: phases, Bytes: recorder.BytesWritten(),
 					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Reads: stats.Reads(), WriteTransactions: stats.WriteTransactions(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
 					PoolAcquire: waits.PoolAcquire, WriterGate: waits.WriterGate, Admission: waits.BackgroundAdmission, Prepare: waits.StatementPrepare,

@@ -25,6 +25,10 @@ func addRouteSweepFixtureSkips(skips map[perfharness.MatrixRouteKey]string) {
 		"/ether/api/viewers/{id}/trakt/unmatched")
 	add("console", "requires a matched local file with an NFO sidecar",
 		"/ether/api/metadata/manual-files/matches", "/ether/api/metadata/manual-nfo")
+	add("console", "requires a manually ingested title with uploaded artwork or an episode layout",
+		"/ether/api/catalog/title/{key}/manual-artwork/{kind}", "/ether/api/catalog/title/{key}/manual-hierarchy")
+	add("console", "requires an in-memory collection rebuild job created by POST",
+		"/ether/api/collections/{id}/rebuild")
 	add("console", "requires a generated image asset",
 		"/ether/api/image/generated")
 	add("console", "requires a plugin adapter with a remote logo",
@@ -60,12 +64,14 @@ func addRouteSweepFixtureSkips(skips map[perfharness.MatrixRouteKey]string) {
 	}
 	add("plex", "only PUT is supported by the compatibility dispatcher",
 		"/actions/removeFromContinueWatching")
+	add("plex", "wildcard alias for slash-containing hub IDs requires an installed provider row", "/hubs/items/*")
 	add("plex", "requires a derived image or upstream artwork service",
 		"/accounts/avatars/{viewer}/{signature}", "/library/catchup/art/{key}/{kind}",
 		"/library/metadata/{key}/person/{kind}/{identity}", "/playlists/{key}/{element}/{ts}",
+		"/library/collections/{key}/{element}/{ts}",
 		"/tv.plex.providers.epg.xmltv:1/artwork/{programme}/{kind}")
 	add("plex", "requires a live recording target and an eligible airing",
-		"/media/subscriptions/template", "/livetv/dvrs/{dvr}/prefs")
+		"/media/subscriptions/template")
 	add("vela", "requires an available source and downloadable media",
 		"/vela/v0/titles/{id}/download/options")
 }

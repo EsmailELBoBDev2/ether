@@ -3,8 +3,11 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -213,15 +216,13 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 		}
 	}
 	if !admitting && r.admissions != nil && len(missing) > 0 {
-		for batch := range store.Chunks(refs, variantTouchChunk) {
-			if err := r.readPairs(ctx, batch, func(id int64, e variantEntry) {
-				r.cacheLocked(id, e)
-				r.touchLocked(id)
-				out[e.ref] = id
-				delete(missing, e.ref)
-			}); err != nil {
-				return nil, err
-			}
+		if err := r.readPairs(ctx, slices.Collect(maps.Keys(missing)), func(id int64, e variantEntry) {
+			r.cacheLocked(id, e)
+			r.touchLocked(id)
+			out[e.ref] = id
+			delete(missing, e.ref)
+		}); err != nil {
+			return nil, err
 		}
 		if len(missing) != 0 {
 			for ref := range missing {
@@ -360,16 +361,30 @@ func (r *VariantIDs) variantIDOccupancy(ctx context.Context, refs []VariantRef, 
 	return occupied, rows.Err()
 }
 
-// readPairs joins a bounded VALUES list against the unique pair index.
+// readPairs joins the requested pair set against the unique pair index.
 func (r *VariantIDs) readPairs(ctx context.Context, refs []VariantRef, visit func(int64, variantEntry)) error {
-	args := make([]any, 0, len(refs)*2)
-	for _, ref := range refs {
-		args = append(args, int64(ref.Key), ref.ReleaseID)
+	if len(refs) == 0 {
+		return nil
 	}
-	values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT),CAST(? AS TEXT)),", len(refs)), ",")
-	rows, err := r.db.QueryContext(ctx, `WITH wanted(rating_key,release_id) AS (VALUES `+values+`)
+	type pair struct {
+		Key     int64  `json:"rating_key"`
+		Release string `json:"release_id"`
+	}
+	keys := make([]pair, len(refs))
+	for i, ref := range refs {
+		keys[i] = pair{Key: int64(ref.Key), Release: ref.ReleaseID}
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	requested := `SELECT CAST(json_extract(value,'$.rating_key') AS BIGINT),json_extract(value,'$.release_id') FROM json_each(?)`
+	if store.DialectOf(r.db) == store.Postgres {
+		requested = `SELECT rating_key,release_id FROM jsonb_to_recordset(CAST(? AS JSONB)) AS k(rating_key BIGINT,release_id TEXT)`
+	}
+	rows, err := r.db.QueryContext(ctx, `WITH wanted(rating_key,release_id) AS (`+requested+`)
 		SELECT v.media_id,v.rating_key,v.release_id,v.last_seen FROM wanted w
-		JOIN variants_ids v ON v.rating_key=w.rating_key AND v.release_id=w.release_id`, args...)
+		JOIN variants_ids v ON v.rating_key=w.rating_key AND v.release_id=w.release_id`, string(encoded))
 	if err != nil {
 		return fmt.Errorf("read variant IDs: %w", err)
 	}

@@ -100,7 +100,7 @@ func (s *Service) validateAutoSlate(ctx context.Context, candidates []candidate,
 // rescueCandidates runs the slot's rescue without reconsidering releases
 // the primary search already saw.
 func (s *Service) rescueCandidates(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, seen []core.Release, trace *Trace, pinID, trigger string) ([]candidate, []core.Release, bool, error) {
-	return s.rankRescue(ctx, req, search, profile, seen, trace, pinID, trigger, s.discoverRescue(ctx, search, false))
+	return s.rankRescue(ctx, req, search, profile, seen, trace, pinID, trigger, s.discoverRescue(ctx, search, false, nil))
 }
 
 type rescueAnswer struct {
@@ -109,7 +109,13 @@ type rescueAnswer struct {
 	elapsed  time.Duration
 }
 
-func (s *Service) discoverRescue(ctx context.Context, search core.SearchRequest, freshBudget bool) rescueAnswer {
+const rescueSkippedPath = "rescue-skipped"
+
+func (a rescueAnswer) shareable() bool {
+	return a.path != rescueSkippedPath && a.path != "budget-exhausted"
+}
+
+func (s *Service) discoverRescue(ctx context.Context, search core.SearchRequest, freshBudget bool, skipLive func() bool) rescueAnswer {
 	started := time.Now()
 	if deadline := usenetDiscoveryDeadline(ctx); !deadline.IsZero() {
 		var cancel context.CancelFunc
@@ -124,7 +130,7 @@ func (s *Service) discoverRescue(ctx context.Context, search core.SearchRequest,
 		ctx, cancel = context.WithDeadline(ctx, pool.playDeadline)
 		defer cancel()
 	}
-	releases, path := s.searchRescue(ctx, search)
+	releases, path := s.searchRescueWithPolicy(ctx, search, skipLive)
 	return rescueAnswer{releases: releases, path: path, elapsed: time.Since(started)}
 }
 

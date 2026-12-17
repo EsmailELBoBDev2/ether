@@ -107,6 +107,9 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	budget := optionalVideoCopyBudget
 	if !canUseEncoder {
 		budget = 3 * time.Second
+	} else if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 2*budget {
+		// Leave time for the primary's own admission near the flight deadline.
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(withDeferredGenerationFills(ctx), budget)
 	defer cancel()
@@ -202,7 +205,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	if g == nil {
 		if alternativeCheckInterrupted(err) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			m.log.Debug("alternative checks did not finish before playback", "session", s.id, "candidates", len(candidates))
-			if canUseEncoder && primary.res.SelectionDetail == "" {
+			if canUseEncoder && !info.Estimated && primary.res.SelectionDetail == "" {
 				kept := *primary.res
 				kept.SelectionDetail = readyWhileCheckingReason
 				primary.res = &kept

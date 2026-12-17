@@ -636,7 +636,9 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		cooldown.Add(r.err)
 		out.unsettled = out.unsettled || !settledCooldownCandidate(r.err)
 		out.allUncached = out.allUncached && errors.Is(r.err, core.ErrNotCached)
-		if !core.SourceRetryAt(r.err).IsZero() {
+		if alternativeCheckInterrupted(r.err) {
+			m.log.Debug("alternate playback check did not finish", "session", s.id, "release", r.alt.ID)
+		} else if !core.SourceRetryAt(r.err).IsZero() {
 			// The account transition already records this refusal.
 		} else if r.fetch {
 			m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", r.alt.Name, "err", r.err)
@@ -676,7 +678,7 @@ func (m *Manager) drainInitialRace(s *session, results chan initialRaceResult, n
 			switch {
 			case r.err == nil && r.g != nil:
 				m.dropGeneration(r.g)
-			case r.err != nil && !transientDatabaseOpen(r.err) && !errors.Is(r.err, context.Canceled) && !errors.Is(r.err, errRuntimeMismatchDeferred):
+			case r.err != nil && !transientDatabaseOpen(r.err) && !alternativeCheckInterrupted(r.err) && !errors.Is(r.err, errRuntimeMismatchDeferred):
 				s.mu.Lock()
 				if !slices.Contains(s.tried, r.alt.ID) {
 					s.tried = append(s.tried, r.alt.ID)

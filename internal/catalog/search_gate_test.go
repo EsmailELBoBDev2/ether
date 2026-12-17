@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -311,26 +313,68 @@ func (*gateTMDB) FindByExternalID(context.Context, string, string) (*tmdb.FindRe
 }
 func (*gateTMDB) Genres(context.Context, string) ([]tmdb.Genre, error) { return nil, errGateOffline }
 
-// searchGate is a catalogue holding the gate's library.
-type searchGate struct {
-	c       *Catalog
+// The gate builds its database and immutable search indexes lazily. The
+// package owns them so even repeated runs (-count) only build them once.
+var gateFixture struct {
+	once    sync.Once
+	db      *sql.DB
 	fake    *gateTMDB
 	library map[core.RatingKey]core.Title
-	tail    int // tail titles indexed (0 before the tail exists)
+	index   *titleIndex
+	tail    *tailIndex
+}
+
+func TestMain(m *testing.M) {
+	m.Run()
+	if gateFixture.db != nil {
+		_ = gateFixture.db.Close()
+	}
+}
+
+type searchGate struct {
+	c       *Catalog
+	library map[core.RatingKey]core.Title
+	tail    int // tail titles indexed (0 when disabled or unavailable)
 
 	idleTime, resetTime time.Duration
 }
 
 func newSearchGate(t testing.TB) *searchGate {
 	t.Helper()
-	ctx := context.Background()
-	fake := loadGateTMDB(t)
-	c, err := New(store.OpenTest(t), fake, config.Catalog{}, nil)
+	gateFixture.once.Do(func() { buildSearchGateFixture(t) })
+	if gateFixture.index == nil {
+		t.Fatal("search gate: fixture setup failed")
+	}
+	c, err := New(gateFixture.db, gateFixture.fake, config.Catalog{}, nil, WithNow(func() time.Time { return searchGateNow }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.Close)
-	c.setNow(func() time.Time { return searchGateNow })
+	c.searchIx.ix.Store(gateFixture.index)
+	c.searchIx.gen, c.searchIx.at = c.writeGen.Load(), searchGateNow
+	g := &searchGate{c: c, library: gateFixture.library}
+	if tail := gateFixture.tail; tail != nil {
+		// The package fixture already built the short heads. Each catalogue
+		// takes its own handle to the shared, immutable in-memory index.
+		c.tail.cur.Store(&tailHandle{t: tail})
+		g.tail = tail.len()
+	}
+	return g
+}
+
+func buildSearchGateFixture(t testing.TB) {
+	t.Helper()
+	ctx := context.Background()
+	start := time.Now()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateFixture.db = db
+	t.Logf("search gate: opened fixture database in %s", time.Since(start))
+
+	start = time.Now()
+	fake := loadGateTMDB(t)
 	lib := loadGateLibrary(t)
 	if bar := os.Getenv("ETHER_SEARCH_GATE_BAR"); bar != "" {
 		// A smaller library (for example "15,500", the Most preset): the
@@ -340,25 +384,47 @@ func newSearchGate(t testing.TB) *searchGate {
 		v, _ := strconv.Atoi(votes)
 		lib = slices.DeleteFunc(lib, func(ti core.Title) bool { return ti.Popularity < p && ti.VoteCount < v })
 	}
-	g := &searchGate{c: c, fake: fake, library: make(map[core.RatingKey]core.Title, len(lib))}
+	library := make(map[core.RatingKey]core.Title, len(lib))
 	for _, ti := range lib {
-		g.library[ti.Key] = ti
+		library[ti.Key] = ti
 	}
-	for chunk := range store.Chunks(lib, 1000) {
-		if err := c.upsertMany(ctx, chunk, upsertOpts{browsable: true}); err != nil {
-			t.Fatal(err)
-		}
+	t.Logf("search gate: loaded recordings and library rows in %s", time.Since(start))
+
+	c, err := New(db, nil, config.Catalog{}, nil, WithNow(func() time.Time { return searchGateNow }))
+	if err != nil {
+		t.Fatal(err)
 	}
-	c.searchIx.fresh = nil
-	c.searchIx.latest = nil
+	defer c.Close()
+	start = time.Now()
+	seedGateLibrary(t, c, lib)
+	t.Logf("search gate: seeded %d library rows in %s", len(lib), time.Since(start))
+
+	start = time.Now()
 	ix, err := c.loadTitleIndex(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.searchIx.ix.Store(ix)
-	c.searchIx.gen, c.searchIx.at = c.writeGen.Load(), searchGateNow
-	g.tail = attachGateTail(t, g)
-	return g
+	t.Logf("search gate: built library index in %s", time.Since(start))
+
+	start = time.Now()
+	tail := loadGateTail(t, library, fake)
+	if tail != nil {
+		tail.ix.buildShortHeads()
+		t.Logf("search gate: built %d-title tail index in %s", tail.len(), time.Since(start))
+	}
+	gateFixture.fake = fake
+	gateFixture.library = library
+	gateFixture.tail = tail
+	gateFixture.index = ix
+}
+
+func seedGateLibrary(t testing.TB, c *Catalog, lib []core.Title) {
+	t.Helper()
+	for chunk := range store.Chunks(lib, 1000) {
+		if err := c.upsertMany(context.Background(), chunk, upsertOpts{browsable: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Reset only the transient summaries and title writes from this query. The

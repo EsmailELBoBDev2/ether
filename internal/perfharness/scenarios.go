@@ -49,6 +49,9 @@ type Step struct {
 	// must write nothing: a read that loops over its titles or rows, or
 	// saves what it shows, breaks it before the scale comparison would.
 	QueriesBound int
+	// WritesBound overrides protocol allowances, including an explicit zero.
+	WritesBound *int64
+	ColdHome    bool
 	// Export marks a step whose response is the whole library by design
 	// (an IPTV app's VOD list): its work grows with what it renders, so
 	// the gate compares work per response byte instead of per request.
@@ -127,8 +130,47 @@ const infuseFields = "DateCreated%2CEtag%2CGenres%2CMediaSources%2CAlternateMedi
 
 // Clients is every replayed client, in report order.
 func Clients() []Client {
-	return []Client{plexClient("plex-appletv", "Plex for Apple TV", "tvOS", "Apple TV"), plexSecondDevice(), plexClient("plex-android", "Plex for Android (TV)", "Android", "BRAVIA 4K VH21"), plexClient("plex-web", "Plex Web", "Chrome", "Windows"), plexPlayback(),
+	clients := []Client{plexClient("plex-appletv", "Plex for Apple TV", "tvOS", "Apple TV"), plexSecondDevice(), plexClient("plex-android", "Plex for Android (TV)", "Android", "BRAVIA 4K VH21"), plexClient("plex-web", "Plex Web", "Chrome", "Windows"), plexPlayback(),
 		infuseJellyfin(), swiftfin(), embySDK(), infuseEmby(), moonfin(), siloAppleTV(), vela(), stremio(), console(), xtream(), mcpClient()}
+	for n := range clients {
+		addColdHomeSteps(&clients[n])
+	}
+	return clients
+}
+
+// Use the same request and discovery inputs as the reference clients.
+func addColdHomeSteps(client *Client) {
+	zeroWrites := int64(0)
+	for _, step := range client.Steps {
+		switch client.Name {
+		case "plex-appletv":
+			switch step.Name {
+			case "/hubs/promoted", "/hubs", "/hubs/promoted bare":
+			default:
+				continue
+			}
+			step.Accept = func(body []byte) bool {
+				var response struct {
+					MediaContainer struct {
+						Hubs []json.RawMessage `json:"Hub"`
+					}
+				}
+				return json.Unmarshal(body, &response) == nil && len(response.MediaContainer.Hubs) > 0
+			}
+		case "infuse-jellyfin", "emby-sdk":
+			if step.Class != classHome {
+				continue
+			}
+		default:
+			return
+		}
+		step.Name += " cold Home"
+		step.ColdHome = true
+		step.QueriesBound = 150
+		step.WritesBound = &zeroWrites
+		step.Discover = nil
+		client.Steps = append(client.Steps, step)
+	}
 }
 
 func plexHeaders(product, platform, device string) func(*session) http.Header {

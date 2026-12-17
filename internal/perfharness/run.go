@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/google/uuid"
 )
 
 // result is one timed request.
@@ -310,6 +311,11 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 		st.Headers(req.Header, vars)
 	}
 	req.Header.Set("X-Ether-Perf-Tag", tag)
+	if st.ColdHome && c.Surface == "plex" {
+		// Client ID is intentionally absent from Plex's Home key. Use an
+		// otherwise inert parameter so every sample starts with a cache miss.
+		req.URL.RawQuery += "&etherPerfHomeBuild=" + uuid.NewString()
+	}
 	if body != "" && req.Header.Get("Content-Type") == "" && json.Valid([]byte(body)) {
 		req.Header.Set("Content-Type", "application/json")
 	}

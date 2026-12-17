@@ -56,6 +56,9 @@ func TestKeepRankingPresence(t *testing.T) {
 		{name: "tunnel unknown", step: dubStep, setup: func(m *rankingModesFake) { m.tunnelErr = context.Canceled }, gap: true, ranked: true, match: [2]bool{true, true}},
 		{name: "loading", step: dubStep, setup: func(m *rankingModesFake) { m.notReady = true }, gap: true, match: [2]bool{false, true}},
 		{name: "tunnel", step: dubStep, setup: func(m *rankingModesFake) { m.tunnel = true }, kinds: []string{core.KeepCoverageTunnelCondition, core.KeepCoverageTunnelRanking}, ranked: true, match: [2]bool{true, true}},
+		// Ready, but no instance could be leased: a gap, and Keep asks the
+		// plugin nothing more in this resolve.
+		{name: "unavailable", step: dubStep, setup: func(m *rankingModesFake) { m.rt = &countingHot{unavailable: true} }, gap: true, match: [2]bool{false, true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, keep := range []bool{false, true} {
@@ -92,6 +95,9 @@ func TestKeepRankingPresence(t *testing.T) {
 				}
 				if [2]bool{matched, known} != want {
 					t.Fatalf("keep=%t condition (%t,%t), want %v", keep, matched, known, want)
+				}
+				if h, ok := m.rt.(*countingHot); ok && h.calls != map[bool]int{false: 2, true: 1}[keep] {
+					t.Fatalf("keep=%t asked the unavailable plugin %d times", keep, h.calls)
 				}
 				if !keep {
 					continue

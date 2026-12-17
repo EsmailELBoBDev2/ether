@@ -816,7 +816,12 @@ func (j *resettableJar) mergeSolution(u *url.URL, cookies []*http.Cookie, restor
 	}
 	// The jar filters by path and drops expired cookies. Check the original
 	// scopes, even if the challenge and its reply each use a different path.
+	// A scope this host cannot see belongs to another host: leave it alone.
+	host := strings.ToLower(u.Hostname())
 	for scope := range j.scopes {
+		if host != scope.domain && !strings.HasSuffix(host, "."+scope.domain) {
+			continue
+		}
 		target := url.URL{Scheme: "https", Host: u.Host, Path: scope.path}
 		if !hasCookie(j.jar.Cookies(&target), scope.name) {
 			delete(j.scopes, scope)

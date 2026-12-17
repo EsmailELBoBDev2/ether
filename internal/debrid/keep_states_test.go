@@ -250,3 +250,138 @@ func TestKeepTorBoxPages(t *testing.T) {
 		})
 	}
 }
+
+// A failed read ends the account's listing: the caller sees that error, with
+// its retry time, and no later request can replace it. Rows already read stay.
+func TestKeepInventoryReadErrors(t *testing.T) {
+	tbRows := func(from, to int) string {
+		var rows []string
+		for i := from; i <= to; i++ {
+			rows = append(rows, fmt.Sprintf(`{"id":%d,"hash":"%040x","download_present":true,"download_finished":true}`, i, i))
+		}
+		return `{"success":true,"data":[` + strings.Join(rows, ",") + `]}`
+	}
+	trRows := func(from, to int) string {
+		var rows []string
+		for i := from; i <= to; i++ {
+			rows = append(rows, fmt.Sprintf(`{"id":"j%d","info_hash":"%040x","status":"complete","created_at":"2026-12-01T00:00:%02dZ"}`, i, i, 59-i))
+		}
+		return "[" + strings.Join(rows, ",") + "]"
+	}
+	one := func(format string) func(int) string {
+		return func(int) string { return fmt.Sprintf(format, testHash) }
+	}
+	providers := []struct {
+		name    string
+		make    func(ProviderOptions) Provider
+		page    func(n int) string
+		pageTwo bool // the listing reads a second page
+	}{
+		{"RealDebrid", func(o ProviderOptions) Provider { return newRealDebrid(testKey, o) }, one(`[{"id":"1","hash":"%s","status":"downloaded"}]`), false},
+		{"AllDebrid", func(o ProviderOptions) Provider { return newAllDebrid(testKey, o) }, one(`{"status":"success","data":{"magnets":[{"id":1,"hash":"%s","statusCode":4}]}}`), false},
+		{"TorBox", func(o ProviderOptions) Provider { return newTorBox(testKey, o) }, func(n int) string {
+			if n == 0 {
+				return tbRows(1, 1000)
+			}
+			return tbRows(951, 1001)
+		}, true},
+		{"DebridLink", func(o ProviderOptions) Provider { return newDebridLink(testKey, o) }, one(`{"success":true,"value":[{"id":"1","hashString":"%s","status":100}]}`), false},
+		{"Offcloud", func(o ProviderOptions) Provider { return newOffcloud(testKey, o) }, one(`[{"requestId":"1","originalLink":"magnet:?xt=urn:btih:%s","status":"downloaded"}]`), false},
+		{"Torrin", func(o ProviderOptions) Provider { return newTorrin(testKey, o) }, func(n int) string {
+			if n == 0 {
+				return trRows(1, 50)
+			}
+			return trRows(51, 52)
+		}, true},
+	}
+	failures := []struct {
+		name       string
+		status     int
+		retryAfter string
+		is         error
+	}{
+		{"auth", http.StatusUnauthorized, "", ErrAuth},
+		{"cooldown", http.StatusTooManyRequests, "120", nil},
+		{"outage", http.StatusServiceUnavailable, "", nil},
+	}
+	for _, pv := range providers {
+		for _, f := range failures {
+			for _, at := range []int{0, 1} {
+				if at == 1 && !pv.pageTwo {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/%s/page%d", pv.name, f.name, at+1), func(t *testing.T) {
+					listed, failed, after := 0, false, 0
+					p := pv.make(ProviderOptions{BaseURL: "https://provider.invalid", HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						status, body, h := 200, "", http.Header{}
+						switch {
+						case failed:
+							after++
+							// A malformed queued row would mark the listing incomplete.
+							body = `{"success":true,"data":[{"id":7,"hash":"bad","download_state":"queued"}]}`
+						case listed == at:
+							failed = true
+							status, body = f.status, `{"success":false,"status":"error","error":"failure"}`
+							if f.retryAfter != "" {
+								h.Set("Retry-After", f.retryAfter)
+							}
+						default:
+							body = pv.page(listed)
+							listed++
+						}
+						if r.URL.Path == "/torrents" {
+							h.Set("X-Total-Count", fmt.Sprint(strings.Count(body, `"id"`)))
+						}
+						return &http.Response{Request: r, StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
+					})}})
+					inv := KeepInventory{Items: map[string][]KeepItem{}}
+					err := inv.list(keepReadContext(t.Context()), p)
+					if err == nil || errors.Is(err, ErrListIncomplete) || f.is != nil && !errors.Is(err, f.is) {
+						t.Errorf("error %v, want the read failure", err)
+					}
+					if f.retryAfter != "" && core.SourceRetryAt(err).IsZero() {
+						t.Errorf("retry time lost: %v", err)
+					}
+					if after != 0 {
+						t.Errorf("%d requests after the failed read", after)
+					}
+					if at == 1 && len(inv.Items) == 0 {
+						t.Error("rows read before the failure were dropped")
+					}
+				})
+			}
+		}
+	}
+}
+
+// The queued listing still runs after an incomplete main listing, and its own
+// failure is reported as itself.
+func TestKeepTorBoxQueueAfterList(t *testing.T) {
+	for _, tc := range []struct {
+		name, main       string
+		queueStatus      int
+		queue            string
+		queued           bool
+		incomplete, auth bool
+	}{
+		{"incomplete then queued", `{"success":true,"data":[{"id":1,"hash":"` + testHash + `","download_state":"other"}]}`, 200,
+			`{"success":true,"data":[{"id":7,"hash":"` + strings.Repeat("b", 40) + `","download_state":"queued"}]}`, true, true, false},
+		{"listed then queue refused", `{"success":true,"data":[{"id":1,"hash":"` + testHash + `","download_present":true,"download_finished":true}]}`, 401,
+			`{"success":false,"error":"AUTH_ERROR"}`, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTorBox(testKey, keepReadOptions(func(r *http.Request) (int, string) {
+				if r.URL.Path == "/queued/getqueued" {
+					return tc.queueStatus, tc.queue
+				}
+				return 200, tc.main
+			}))
+			inv := KeepInventory{Items: map[string][]KeepItem{}}
+			err := inv.list(keepReadContext(t.Context()), p)
+			got := len(inv.Items[strings.Repeat("b", 40)]) == 1
+			if got != tc.queued || errors.Is(err, ErrListIncomplete) != tc.incomplete || errors.Is(err, ErrAuth) != tc.auth {
+				t.Errorf("items %v, err %v", inv.Items, err)
+			}
+		})
+	}
+}

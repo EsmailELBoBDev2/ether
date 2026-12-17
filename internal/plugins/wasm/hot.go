@@ -78,6 +78,9 @@ func (p *Plugin) hotCallState(ctx context.Context, start time.Time) *callState {
 		hot: true, logger: p.eng.logger, pluginID: p.id}
 }
 
+// keepHotRetry spaces the builds of Keep's ranking instance after one fails.
+const keepHotRetry = 30 * time.Second
+
 func (p *Plugin) hotFor(ctx context.Context) *pool {
 	if core.KeepWork(ctx) {
 		return p.keepHot
@@ -89,11 +92,12 @@ func (p *Plugin) hotFor(ctx context.Context) *pool {
 // but it is the resolve's time, so it is bounded by the given budget.
 func (p *Plugin) hotInstance(ctx context.Context, route string, wait time.Duration) (instance, uint64, error) {
 	if core.KeepWork(ctx) {
-		// A cold build cannot fit inside a candidate budget. Let the
-		// caller retry once the dedicated instance is ready.
+		// A cold build cannot fit inside a candidate budget. Start it, or
+		// leave the one under way, and let the caller retry once the
+		// dedicated instance is ready.
 		q := p.keepHot
 		q.mu.Lock()
-		if !q.done && q.live == 0 && ctx.Err() == nil {
+		if !q.done && (q.live == 0 || q.building > 0) && ctx.Err() == nil {
 			q.refillLocked()
 			q.mu.Unlock()
 			return nil, 0, poolBusyError()
@@ -277,9 +281,11 @@ func (p *Plugin) CondMatch(ctx context.Context, cand Candidate, operator string,
 		value = json.RawMessage("null")
 	}
 	key := hashKey(p.id, p.version, "cond", hashKey(operator, string(value)), cand.ReleaseID)
-	if v, ok := p.memo.get(key); ok && !core.KeepWork(ctx) {
-		out.MemoHits = 1
-		return v != 0, out, nil
+	if !core.KeepWork(ctx) {
+		if v, ok := p.memo.get(key); ok {
+			out.MemoHits = 1
+			return v != 0, out, nil
+		}
 	}
 	in, leaseID, gerr := p.hotInstance(ctx, "cond_match", p.lim.RankPerCandidate)
 	if gerr != nil {

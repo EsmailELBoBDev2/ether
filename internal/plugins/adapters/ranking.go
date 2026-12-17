@@ -30,6 +30,10 @@ func (a Ranking) NewResolve(ctx context.Context, caps core.ClientCaps) resolver.
 type rankingRuntime struct {
 	hot           plugins.HotRuntime
 	conditionTime time.Duration
+	// stopped is set once the plugin left a Keep resolve without its
+	// answer. The resolve cannot settle after that, so it is not asked
+	// again in this resolve.
+	stopped bool
 }
 
 // rankingPresence is how a resolve finds a ranking plugin. For Keep a
@@ -53,6 +57,15 @@ type rankingModes interface {
 }
 
 var _ rankingModes = (*plugins.Manager)(nil)
+
+// stop leaves the plugin out of the rest of a Keep resolve. Play keeps
+// asking: each answer still orders what it plays.
+func (s *rankingSession) stop(rt *rankingRuntime) {
+	core.NoteKeepEvidenceGap(s.ctx)
+	if core.KeepWork(s.ctx) {
+		rt.stopped = true
+	}
+}
 
 type rankingSession struct {
 	ctx      context.Context
@@ -155,6 +168,9 @@ func (s *rankingSession) Rank(step string, config json.RawMessage, releases []co
 		return nil
 	case rt == nil || !rt.hot.HasRankKey():
 		return nil
+	case rt.stopped:
+		core.NoteKeepEvidenceGap(s.ctx)
+		return nil
 	}
 	facts := make([]plugins.CandidateFacts, len(releases))
 	for i, r := range releases {
@@ -176,7 +192,7 @@ func (s *rankingSession) Rank(step string, config json.RawMessage, releases []co
 		if slow > 0 && (err == nil || out.Timeout()) {
 			r.Skipped++
 		}
-		core.NoteKeepEvidenceGap(s.ctx)
+		s.stop(rt)
 		return nil
 	}
 	r.Ranked++
@@ -202,6 +218,9 @@ func (s *rankingSession) Match(rel core.Release, cond core.ReleaseCondition, ver
 		return false, true
 	case rt == nil || !rt.hot.HasCondMatch():
 		return false, true
+	case rt.stopped:
+		core.NoteKeepEvidenceGap(s.ctx)
+		return false, true
 	}
 	value, _ := json.Marshal(cond.Value)
 	if cond.Operator == "range" {
@@ -214,7 +233,7 @@ func (s *rankingSession) Match(rel core.Release, cond core.ReleaseCondition, ver
 	remain := rt.hot.Budgets().PerBatch - rt.conditionTime
 	if remain <= 0 {
 		s.report(id).Slow++
-		core.NoteKeepEvidenceGap(s.ctx)
+		s.stop(rt)
 		return false, true
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, remain)
@@ -224,7 +243,7 @@ func (s *rankingSession) Match(rel core.Release, cond core.ReleaseCondition, ver
 	rt.conditionTime += time.Since(start)
 	if err != nil || (out.Status != "" && out.Status != "ok") || out.Slow > 0 {
 		s.report(id).Slow += max(1, out.Slow)
-		core.NoteKeepEvidenceGap(s.ctx)
+		s.stop(rt)
 		return false, true
 	}
 	s.matches[memo] = matched

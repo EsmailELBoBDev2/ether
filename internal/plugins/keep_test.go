@@ -2,7 +2,9 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -135,54 +137,79 @@ func TestKeepTunnelAdmission(t *testing.T) {
 	}
 }
 
+// Keep never queues ahead of a viewer and never takes an origin's last slot.
+// With one slot there is none it may take, so it is refused at once.
 func TestKeepFetchReserve(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := newFetchHostLimiter(0)
-		keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
-		const target = "https://upstream.invalid/search"
-		var held []func()
-		for range DefaultMaxFetchPerHost - 1 {
-			release, err := l.Acquire(keep, target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			held = append(held, release)
+	for _, limit := range []int{0, 1, 2, 6} {
+		for _, direct := range []bool{false, true} {
+			t.Run(fmt.Sprintf("limit=%d/direct=%t", limit, direct), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					l := newFetchHostLimiter(limit)
+					keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+					const target = "https://upstream.invalid/search"
+					acquire := func(ctx context.Context) (func(), error) {
+						if direct {
+							return l.acquireKey(ctx, fetchHostKey(target))
+						}
+						return l.Acquire(ctx, target)
+					}
+					if l.limit == 1 {
+						if _, err := acquire(keep); !errors.Is(err, core.ErrWaitingForSlot) {
+							t.Fatal("Keep with one slot:", err)
+						}
+						viewer, err := acquire(play)
+						if err != nil {
+							t.Fatal(err)
+						}
+						viewer()
+						return
+					}
+					var held []func()
+					for range l.limit - 1 {
+						release, err := acquire(keep)
+						if err != nil {
+							t.Fatal(err)
+						}
+						held = append(held, release)
+					}
+					defer func() {
+						for _, release := range held {
+							release()
+						}
+					}()
+					waiting, cancel := context.WithCancel(keep)
+					defer cancel()
+					got := make(chan func(), 1)
+					go func() {
+						release, err := acquire(waiting)
+						if err != nil {
+							t.Error(err)
+						}
+						got <- release
+					}()
+					synctest.Wait()
+					if len(got) != 0 {
+						t.Fatal("Keep took the viewer slot")
+					}
+					viewer, err := acquire(play)
+					if err != nil {
+						t.Fatal(err)
+					}
+					viewer()
+					synctest.Wait()
+					if len(got) != 0 {
+						t.Fatal("Keep took the last free slot")
+					}
+					held[0]()
+					release := <-got
+					if release == nil {
+						t.Fatal("Keep did not recover")
+					}
+					release()
+				})
+			})
 		}
-		defer func() {
-			for _, release := range held {
-				release()
-			}
-		}()
-		waiting, cancel := context.WithCancel(keep)
-		defer cancel()
-		got := make(chan func(), 1)
-		go func() {
-			release, err := l.Acquire(waiting, target)
-			if err != nil {
-				t.Error(err)
-			}
-			got <- release
-		}()
-		synctest.Wait()
-		if len(got) != 0 {
-			t.Fatal("Keep took the viewer slot")
-		}
-		viewer, err := l.Acquire(play, target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		viewer()
-		synctest.Wait()
-		if len(got) != 0 {
-			t.Fatal("Keep took the last free slot")
-		}
-		held[0]()
-		release := <-got
-		if release == nil {
-			t.Fatal("Keep did not recover")
-		}
-		release()
-	})
+	}
 }
 
 func TestKeepDeniedHealth(t *testing.T) {
@@ -219,4 +246,73 @@ func (e *acceptedEdit) Call(ctx context.Context, req Request) (Response, error) 
 		e.beforeCommit()
 	}
 	return resp, err
+}
+
+// Keep's private instance sees every committed settings document Play's
+// runtime is given, an emptied one too. A fresh runtime with no settings is
+// configured by neither.
+func TestKeepSettingsCleared(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		set, clear map[string]any
+		want       string
+	}{
+		{"public", map[string]any{"greeting": "ready"}, map[string]any{}, `{}`},
+		{"secret", map[string]any{"api_token": "token"}, map[string]any{"api_token": ""}, `{}`},
+		{"mixed", map[string]any{"greeting": "ready", "api_token": "token"}, map[string]any{"api_token": ""}, `{}`},
+		{"never set", nil, nil, `none`},
+	} {
+		for _, first := range []string{"Keep", "Play"} {
+			t.Run(tc.name+"/"+first, func(t *testing.T) {
+				e := newTestEnv(t)
+				r := e.installHello(t, "1.0.0")
+				e.m.closeRuntime(r.ID)
+				eng := wasm.NewEngine(nil)
+				defer eng.Close()
+				e.m.RegisterRuntime("hosted", func(inst Installed) (Runtime, error) {
+					inst.Files = func(string) ([]byte, bool) {
+						return []byte(`let seen="none"; globalThis.handle = req => {
+ if (req.path === "/ether/configure") { seen = JSON.stringify(req.body); return {status:200,body:{}}; }
+ return {status:200,body:seen}; };`), true
+					}
+					return HostedRuntimeFactory(eng)(inst)
+				})
+				defer e.m.closeRuntime(r.ID)
+				keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+				order := []context.Context{keep, play}
+				if first == "Play" {
+					order = []context.Context{play, keep}
+				}
+				read := func(ctx context.Context) string {
+					t.Helper()
+					resp, err := e.m.Call(ctx, r.ID, Request{Method: "GET", Path: "/ether/health"})
+					var got string
+					if err != nil || json.Unmarshal(resp.Body, &got) != nil {
+						t.Fatalf("keep=%t: %s %v", core.KeepWork(ctx), resp.Body, err)
+					}
+					return got
+				}
+				if tc.set != nil {
+					if fields, err := e.m.Configure(t.Context(), r.ID, tc.set); err != nil || len(fields) > 0 {
+						t.Fatal(fields, err)
+					}
+				}
+				for _, ctx := range order {
+					if got := read(ctx); tc.set != nil && got == "none" {
+						t.Fatalf("keep=%t not configured", core.KeepWork(ctx))
+					}
+				}
+				if tc.clear != nil {
+					if fields, err := e.m.Configure(t.Context(), r.ID, tc.clear); err != nil || len(fields) > 0 {
+						t.Fatal(fields, err)
+					}
+				}
+				for _, ctx := range order {
+					if got := read(ctx); got != tc.want {
+						t.Errorf("keep=%t sees %s, want %s", core.KeepWork(ctx), got, tc.want)
+					}
+				}
+			})
+		}
+	}
 }

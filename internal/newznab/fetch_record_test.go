@@ -71,6 +71,7 @@ func openRecordClient(t *testing.T, cfg config.Indexer, db *sql.DB, opts Options
 func fetchRows(t *testing.T, c *Client) []FetchRecord {
 	t.Helper()
 	waitPayloadWrites(t, c.cacheWriter)
+	waitRejectedKeeps(t, c)
 	waitFetchWrites(t, &c.cacheWriter.fetches)
 	m := &Manager{db: c.db, opts: Options{cacheWriter: c.cacheWriter}}
 	page, err := m.Fetches(t.Context(), FetchQuery{Limit: 500})

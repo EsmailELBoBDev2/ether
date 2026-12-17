@@ -85,6 +85,10 @@ func (m *Manager) Close() {
 	if m.opts.cacheWriter != nil {
 		m.opts.cacheWriter.close()
 	}
+	deadline := time.After(5 * time.Second)
+	for _, client := range clients {
+		client.closeRejected(deadline)
+	}
 }
 
 // SearchTiming records the most recent aggregate search's per-indexer cost.

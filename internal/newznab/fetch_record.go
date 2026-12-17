@@ -167,7 +167,7 @@ func (c *Client) finishFetchRecord(rec *fetchRecord, err error) {
 	var rejected *vault.RejectedError
 	rec.mu.Lock()
 	switch {
-	case err == nil: // downloaded, or the vault's verdict
+	case err == nil, strings.HasPrefix(rec.outcome, fetchRejected): // downloaded, or the vault's verdict
 	case errors.As(err, &rejected):
 		rec.outcome = fetchRejected + rejected.Reason
 	case errors.Is(err, core.ErrNotMediaFile):

@@ -466,6 +466,15 @@ const rejectedEvicted = 4
 // (a tenth), oldest evicted first. Without a vault cap they are not bounded.
 const rejectedCapShare = 10
 
+// kindRejected keeps rejected rows out of every lookup that reads usenet
+// tombstones, including those of older versions after a downgrade.
+const kindRejected = "rejected"
+
+// rejectedTombstoneLimit bounds the rejected records whose payload was
+// dropped (a row and its aliases, under a kilobyte each). Past it the oldest
+// are deleted, and such a release may be downloaded once more.
+var rejectedTombstoneLimit = 100_000
+
 func (v *library) evictRejected(ctx context.Context, tx *sql.Tx, keep Key) error {
 	limit := v.capBytes() / rejectedCapShare
 	if limit <= 0 {
@@ -475,11 +484,27 @@ func (v *library) evictRejected(ctx context.Context, tx *sql.Tx, keep Key) error
 	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=?`, rejectedDead).Scan(&total); e != nil || total <= limit {
 		return e
 	}
-	_, e := tx.ExecContext(ctx, `WITH candidates AS (
+	res, e := tx.ExecContext(ctx, `WITH candidates AS (
 			SELECT key, sum(len) OVER (ORDER BY added,key) - len AS prior FROM vault_releases WHERE dead=? AND key<>?)
 		UPDATE vault_releases SET dead=? WHERE key IN (SELECT key FROM candidates WHERE prior<?)`,
 		rejectedDead, keep, rejectedEvicted, total-limit)
-	return e
+	if e != nil {
+		return e
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	var tombstones int
+	if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_releases WHERE dead=?`, rejectedEvicted).Scan(&tombstones); e != nil || tombstones <= rejectedTombstoneLimit {
+		return e
+	}
+	for _, table := range []string{"vault_aliases", "vault_releases"} {
+		if _, e = tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE key IN (SELECT key FROM vault_releases WHERE dead=? ORDER BY added,key LIMIT ?)`,
+			rejectedEvicted, tombstones-rejectedTombstoneLimit); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 // putRejected keeps an NZB that parse refused as executable or too sparse.
@@ -499,7 +524,7 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 		return "", cause
 	}
 	r := Record{Kind: KindUsenet, Name: p.Release.Name, NZB: doc}
-	r.Key = RejectedKeyPrefix + ContentKey(doc)
+	r.Key = Key(RejectedKeyPrefix+reason+":") + ContentKey(doc)
 	if r.Name == "" {
 		r.Name = doc.MetaValue("name")
 	}
@@ -539,7 +564,7 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 		_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb,dead,outcome_reason)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=excluded.dead`,
-			r.Key, r.Name, foldNameSort(r.Name), r.Kind, releaseparse.NormalizeTitle(info.Title), ids.TMDB, info.Year, first(info.Seasons), first(info.Episodes),
+			r.Key, r.Name, foldNameSort(r.Name), kindRejected, releaseparse.NormalizeTitle(info.Title), ids.TMDB, info.Year, first(info.Seasons), first(info.Episodes),
 			size, segments, l.pack, l.off, l.length, l.crc, v.node(), cmp.Or(p.Source, p.Release.IndexerID), now, now, flag(p.Private || p.Release.Private), "",
 			string(metadata), ids.TVDB, strings.ToLower(strings.TrimSpace(ids.IMDB)), rejectedDead, reason)
 		if e != nil {

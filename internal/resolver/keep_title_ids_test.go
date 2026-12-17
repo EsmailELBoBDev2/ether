@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -93,9 +94,12 @@ func TestKeepRankingEntryPoints(t *testing.T) {
 	}
 }
 
-// Without a plugin host, plugin ranking does not apply: every Keep entry
-// point ranks without it as Play does and records no evidence gap, also for
-// a reusable evaluation prepared under another context.
+// Without a plugin host, a profile that ranks with plugins makes every Keep
+// entry point, direct ranking and the feed paths, rank without them as Play
+// does and record plugin-ranking-unavailable, so the title settles with the
+// kind instead of waiting on a gap that never closes. This holds for a
+// reusable evaluation prepared under another context too. A profile without
+// plugin ranking records nothing, and Play records nothing.
 func TestKeepPluginRankingGap(t *testing.T) {
 	for _, plugin := range []bool{true, false} {
 		for _, entry := range []string{"FeedCandidate", "FeedEvaluation", "SearchEvidenceCandidate", "VerifyFeedCandidate", "rankCandidates", "Play"} {
@@ -133,8 +137,18 @@ func TestKeepPluginRankingGap(t *testing.T) {
 					ctx, cov = core.WithSearchCoverage(core.WithExplicitPlay(t.Context()))
 					_, _, _ = s.FeedCandidate(ctx, title, r)
 				}
-				if cov.MissingEvidence() {
-					t.Fatal("evidence gap without a plugin host")
+				var want []string
+				if plugin && entry != "Play" {
+					want = []string{core.KeepCoveragePluginRankingUnavailable}
+				}
+				// A recorded kind leaves the pass complete for Keep (policy only);
+				// without one nothing is missing at all.
+				complete := cov.KeepPolicyOnly()
+				if len(want) == 0 {
+					complete = !cov.Incomplete()
+				}
+				if got := cov.KeepCoverage(); cov.MissingEvidence() || !complete || !slices.Equal(got, want) {
+					t.Fatalf("gap %v incomplete %v kinds %v, want %v", cov.MissingEvidence(), cov.Incomplete(), got, want)
 				}
 			})
 		}

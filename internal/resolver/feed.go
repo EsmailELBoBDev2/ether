@@ -246,6 +246,11 @@ func (e *feedEvaluation) judgeWith(ctx context.Context, req core.ResolveRequest,
 	if reason := packEvidenceReason(r, sreq); reason != "" {
 		return r, reason, nil
 	}
+	// The evaluation may be reused under another context, so the kind is
+	// recorded where each release is judged.
+	if env.hot == nil && usesPluginRanking(e.profile) {
+		notePluginRankingUnavailable(ctx)
+	}
 	trace := Trace{}
 	candidates, _, err := e.s.rankWith(ctx, env, req, sreq, e.profile, []core.Release{r}, &trace, "")
 	if err != nil {

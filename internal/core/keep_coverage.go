@@ -22,6 +22,9 @@ const (
 	KeepCoverageTunnel = "tunnel"
 	// A ranking plugin needs a tunnel; Keep ranks without it.
 	KeepCoverageTunnelRanking = "tunnel-ranking"
+	// The profile ranks with plugins but no plugin host runs; Keep ranks
+	// without them, as playback does.
+	KeepCoveragePluginRankingUnavailable = "plugin-ranking-unavailable"
 	// A release rule's plugin condition needs a tunnel; for Keep it is
 	// unknown, so the rule refuses the release.
 	KeepCoverageTunnelCondition = "tunnel-condition"
@@ -41,6 +44,7 @@ var keepCoverageKinds = []struct {
 	closes bool
 }{
 	{KeepCoverageIndexerShare, true},
+	{KeepCoveragePluginRankingUnavailable, false},
 	{KeepCoverageSignedOut, false},
 	{KeepCoverageSourceLimit, false},
 	{KeepCoverageSourceShare, true},

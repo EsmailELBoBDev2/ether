@@ -3581,6 +3581,8 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 		env.hot = s.rankingSession(ctx, req.Client)
 		if env.hot != nil {
 			defer env.hot.Close()
+		} else {
+			notePluginRankingUnavailable(ctx)
 		}
 	}
 	env.exclude = map[string]bool{}

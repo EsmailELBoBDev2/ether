@@ -1826,6 +1826,12 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	budgetExpired := func() bool {
 		return scanCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 	}
+	// A detached Home build can fetch the shelf's existing candidate
+	// window as a set before applying the host's non-SQL predicates.
+	windowReader, _ := s.d.PluginLibraries.(interface {
+		BrowseShelfWindow(context.Context, core.Library, frontend.ItemQuery) (PluginBrowsePage, error)
+	})
+	bulkShelf := frontend.FullHomeBuild(ctx) && shelfScanContext != nil && q.NoTotal && q.PluginScanLimit > 0 && windowReader != nil
 	for scanned := 0; ; {
 		if budgetExpired() {
 			scanTruncated = true
@@ -1835,7 +1841,13 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		if q.PluginScanLimit > 0 {
 			step = min(step, q.PluginScanLimit-scanned)
 		}
-		page, err := s.d.PluginLibraries.Browse(scanCtx, lib, scanQ, cursor, step)
+		var page PluginBrowsePage
+		var err error
+		if bulkShelf && scanned == 0 {
+			page, err = windowReader.BrowseShelfWindow(scanCtx, lib, scanQ)
+		} else {
+			page, err = s.d.PluginLibraries.Browse(scanCtx, lib, scanQ, cursor, step)
+		}
 		var batch []core.Title
 		if err == nil {
 			batch, err = s.filterPluginTitles(scanCtx, v, page.Items, q)

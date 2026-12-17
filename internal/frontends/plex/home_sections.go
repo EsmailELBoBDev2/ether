@@ -337,7 +337,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages, func(rows []model.Hub) {
 			partial := *mc
 			partial.Hub = stableHomeHubs(pr, plan.rows(rows))
-			publishHomeRows(ctx, homeBuild{mc: &partial, served: plan.served, section: sec.ID})
+			publishHomeRows(ctx, homeBuild{mc: &partial, served: plan.served, section: sec.ID, pluginPartial: plan.scanTruncated})
 		}))
 		if hub := readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
 			return s.sectionMusicVideoHub(ctx, pr, sec, visibleCount)

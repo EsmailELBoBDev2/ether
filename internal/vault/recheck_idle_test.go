@@ -384,3 +384,61 @@ func TestRecheckWakesKeepTheRetry(t *testing.T) {
 		t.Fatalf("still held by %q", holder)
 	}
 }
+
+// With no provider left (an empty scope) the walk ends, as it does at the
+// end of its passes: restoring the same providers later starts a new walk
+// from the first record with its own retry, not the old walk's cursor.
+func TestRecheckEmptyScopeEndsTheWalk(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before int // checks before every provider is removed
+	}{
+		{name: "during the first pass", before: 1},
+		{name: "during the retry pass", before: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := newRecheckRun(t)
+			run.add("a", "S1", 10)
+			run.add("b", "S1", 11)
+			run.v.answers["a@x"], run.v.answers["b@x"] = context.DeadlineExceeded, context.DeadlineExceeded
+			r, c := run.counted(run.v, nil)
+			for len(strings.Fields(run.v.seen())) < tc.before {
+				wait, idle := r.step(t.Context())
+				if idle {
+					t.Fatalf("idle after %q", run.v.seen())
+				}
+				run.now = run.now.Add(wait)
+			}
+			before, providers := run.v.seen(), run.scope
+			run.scope = ""
+			if _, idle := r.step(t.Context()); !idle {
+				t.Fatal("still walking with no provider")
+			}
+			if holder, _ := run.holder(); holder != "" {
+				t.Fatalf("still held by %q", holder)
+			}
+			releases := c.releases.Load()
+			run.scope = providers // the same providers again
+			run.drive(r)
+			walk := run.inKeyOrder("a", "b")
+			run.expect("checks after the providers came back", strings.TrimSpace(strings.TrimPrefix(run.v.seen(), before)), walk+" "+walk)
+			if releases != 1 {
+				t.Fatalf("%d releases when the providers went, want 1", releases)
+			}
+		})
+	}
+	t.Run("parked, then no provider", func(t *testing.T) {
+		run := newRecheckRun(t)
+		run.add("a", "S1", 10)
+		r, c := run.counted(run.v, nil)
+		run.locked = true
+		if _, idle := r.step(t.Context()); !idle || !r.Parked() {
+			t.Fatal("not parked by the lockout")
+		}
+		run.scope, run.locked = "", false // every provider removed
+		if _, idle := r.step(t.Context()); !idle || r.Parked() {
+			t.Fatalf("idle %v parked %v with no provider", idle, r.Parked())
+		}
+		run.expect("statements", c.counts(), "claims=0 stamps=0 releases=0 lists=0 reads=0")
+	})
+}

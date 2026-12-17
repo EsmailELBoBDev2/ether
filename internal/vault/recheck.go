@@ -264,7 +264,8 @@ func (r *Rechecker) loop() {
 // next step, or idle when the walk has ended or parked. A walk visits every
 // stale record once, in key order, then once more for those left uncertain,
 // an hour after it began; then it ends, leaving any still uncertain as they
-// are for the next start or provider change. Only the node holding the
+// are for the next start or provider change. With no provider left it ends
+// at once. Only the node holding the
 // deployment's walk checks anything, and no check begins sooner than
 // recheckPerHour allows after the deployment's last, however often the walk
 // is woken or changes hands. A lease or listing error ends the walk. While
@@ -277,8 +278,10 @@ func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 	lister, ok := r.store.(StaleHealth)
 	scope, locked := r.scope()
 	if !ok || scope == "" {
-		r.giveBack()
-		return 0, true
+		// No provider to speak for: the walk ends; providers added
+		// later start a new one.
+		r.parked.Store(false)
+		return r.end()
 	}
 	if locked {
 		r.parked.Store(true)

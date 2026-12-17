@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -363,10 +364,14 @@ func TestRecheckSleepsHoldingNothing(t *testing.T) {
 		return fmt.Sprintf("%d connections in use, %d advisory locks", st.InUse, advisory)
 	}
 	sleeping := make(chan string, 4)
+	paces := make(chan time.Duration, 4)
 	woke := make(chan bool, 4)
 	r.wait = func(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, bool) {
 		sleeping <- held()
-		woken, alive := sleepCtx(ctx, d, wake)
+		paces <- d
+		// The production wait, with a timer that never fires first: only
+		// the kick (or the end of the test) can end it.
+		woken, alive := sleepCtx(ctx, math.MaxInt64, wake)
 		woke <- woken
 		return woken, alive
 	}
@@ -380,6 +385,9 @@ func TestRecheckSleepsHoldingNothing(t *testing.T) {
 	r.WakeAfterLockout()
 	got = <-sleeping
 	run.expect("after the check", got, "0 connections in use, 0 advisory locks")
+	if d := <-paces; d <= 0 || d > time.Hour/recheckPerHour {
+		t.Fatalf("after the check: a pause of %v, want the pace", d)
+	}
 	run.expect("checks", run.v.seen(), "a@x")
 	r.Kick()
 	if !<-woke {

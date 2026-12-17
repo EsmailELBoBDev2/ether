@@ -1426,19 +1426,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		s.writeKindChildren(w, r, pr, parent, kids)
 		return
 	}
-	var eps []frontend.Title
-	switch parent.Type {
-	case frontend.TypeShow:
-		eps, err = s.metadataGrandchildrenOf(ctx, pr, parent)
-	case frontend.TypeSeason:
-		eps, err = s.metadataChildren(ctx, pr, k)
-	default:
-		eps = []frontend.Title{*parent}
-	}
-	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
-		s.writeErr(w, r, err)
-		return
-	}
+
 	mc := s.titleContainer(ctx, parent)
 	mc.Key = parent.Key.String()
 	mc.Title1 = parent.Title
@@ -1460,6 +1448,34 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	}
 	mc.ViewMode = viewModeList
 	mc.Mixed = model.Ptr(true)
+	if page, handled, err := s.publishedLeafPage(ctx, r, pr, parent, watchlistParent); handled {
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		now := s.now()
+		for _, ep := range page.Items[:min(50, len(page.Items))] {
+			s.recentClients.recordTitle(r, pr, ep.Key, now)
+		}
+		mc.Metadata = s.renderTitles(ctx, pr, page.Items, renderOpts{media: true, inSection: true, availabilityInSQL: true})
+		mc.Size = len(mc.Metadata)
+		mc.SetPage(min(pr.Start, page.Total), page.Total)
+		s.write(w, r, mc)
+		return
+	}
+	var eps []frontend.Title
+	switch parent.Type {
+	case frontend.TypeShow:
+		eps, err = s.metadataGrandchildrenOf(ctx, pr, parent)
+	case frontend.TypeSeason:
+		eps, err = s.metadataChildren(ctx, pr, k)
+	default:
+		eps = []frontend.Title{*parent}
+	}
+	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+		s.writeErr(w, r, err)
+		return
+	}
 	// Filter before paging, as handleChildren does, so the window and
 	// totalSize count only episodes the viewer may see.
 	var usedWatchlistEps bool
@@ -1525,6 +1541,49 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		mc.SetPage(lo, len(eps))
 	}
 	s.write(w, r, mc)
+}
+
+// publishedLeafPage handles the canonical library's ordinary numbered page.
+// Provider layouts, owned-media scopes and explicit child queries use their
+// existing ancestry and presentation rules.
+func (s *Server) publishedLeafPage(ctx context.Context, r *http.Request, pr *Request, parent *frontend.Title, watchlist bool) (frontend.Page, bool, error) {
+	reader, ok := s.catalog().(interface {
+		PlexLeafPage(context.Context, frontend.Title, frontend.Filter, int, int) (frontend.Page, bool, error)
+	})
+	if !ok || !pr.HasPage || pr.Size < 0 || pr.User == nil || watchlist ||
+		(parent.Type != frontend.TypeShow && parent.Type != frontend.TypeSeason) || s.isExpKindKey(parent.Key) {
+		return frontend.Page{}, false, nil
+	}
+	for name := range r.URL.Query() {
+		if name != "type" && !childQueryParamIgnored(name) {
+			return frontend.Page{}, false, nil
+		}
+	}
+	section, ok := s.sectionForTitle(ctx, parent)
+	if !ok || section.Subset || !section.GeneratedCatalogue || section.PluginID != "" {
+		return frontend.Page{}, false, nil
+	}
+	if s.episodeOrder() != nil {
+		custom, err := s.episodeOrder().Customized(ctx, pr.User)
+		if err != nil || custom {
+			return frontend.Page{}, false, nil
+		}
+	}
+	filter := frontend.Filter{Type: frontend.TypeEpisode, MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
+	if blocks, ok := s.policy().(frontend.BrowseBlocksPolicy); ok {
+		filter.ExcludeGenres, filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
+	}
+	if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok {
+		var none bool
+		filter, none = s.exp().MergeShareFilter(filter, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
+		if none {
+			return frontend.Page{}, false, nil
+		}
+	}
+	child := filter
+	filter.ChildVisibility = &child
+	offset, limit := pr.pageOf(0)
+	return reader.PlexLeafPage(frontend.WithCatalogViewer(ctx, pr.User), *parent, filter, offset, limit)
 }
 
 func (s *Server) handleParent(w http.ResponseWriter, r *http.Request) {

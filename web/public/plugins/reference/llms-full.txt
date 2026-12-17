@@ -5013,6 +5013,9 @@ type IndexerSearchStatus struct {
 	// SourcePartial is set on an answered entry whose source said its answer
 	// is partial ("incomplete": true). Host-side only, never sent to plugins.
 	SourcePartial bool `json:"-"`
+	// NonTorrentOnly reports a nonempty answer containing only HTTP or Usenet rows.
+	// Set before filtering and deduplication so it describes the source itself.
+	NonTorrentOnly bool `json:"-"`
 	// TorrentSource marks a source capable of returning torrent or debrid releases.
 	// Host-side only, populated in the enabled source directory.
 	TorrentSource bool `json:"-"`

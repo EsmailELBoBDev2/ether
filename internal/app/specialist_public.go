@@ -106,6 +106,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	var result error
 	select {
 	case <-ctx.Done():
+		a.problemsService().StopRequested()
 	case result = <-a.specialistPrivateErrors():
 	case result = <-a.clusterFatal:
 	case result = <-front.errc:

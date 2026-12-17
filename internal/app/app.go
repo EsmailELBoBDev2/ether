@@ -1449,6 +1449,9 @@ func (a *App) Run(ctx context.Context) error {
 	case runErr = <-a.privateErrors():
 	case runErr = <-a.clusterFatal: // nil channel (never ready) when standalone
 	}
+	if runErr == nil {
+		a.problemsService().StopRequested()
+	}
 	a.frontends.plex.StopCompanion()
 	if a.deployment != nil {
 		a.drainPrivate()

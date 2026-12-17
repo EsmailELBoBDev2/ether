@@ -65,6 +65,7 @@ func (a *App) problemsService() *problems.Service {
 			Changed:     a.problemsChanged,
 			Actions:     a.problemActions(),
 			RunMarker:   filepath.Join(a.opts.DataDir, "problems.running"),
+			Version:     a.opts.Version,
 			ActivePlays: a.problemActivePlays,
 			Logger:      logger.With("component", "problems"),
 		})

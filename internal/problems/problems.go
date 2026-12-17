@@ -225,7 +225,10 @@ type Options struct {
 	Actions map[string]Action
 	// RunMarker is a file whose presence at start means the last run ended
 	// without a clean stop. Empty skips the check.
-	RunMarker   string
+	RunMarker string
+	// Version is this build's version, kept in the run marker so the next
+	// start can tell an update from other stops.
+	Version     string
 	ActivePlays func() []InterruptedPlay
 	Now         func() time.Time
 	Logger      *slog.Logger
@@ -254,6 +257,11 @@ type Service struct {
 	wg        sync.WaitGroup
 	started   bool
 	sub       *events.Subscription
+
+	// markerMu guards the run marker and the stop request it records.
+	markerMu sync.Mutex
+	marker   *runMarker
+	stopping time.Time
 }
 
 type focusState struct {

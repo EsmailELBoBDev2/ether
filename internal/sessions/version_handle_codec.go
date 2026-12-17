@@ -1,8 +1,11 @@
 package sessions
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -37,7 +40,9 @@ func versionID(key []byte, protocol frontend.Protocol, item core.RatingKey, rele
 	payload := append(parent[:], release...)
 	tag := versionMAC(key, protocol, payload)
 	if !compactVersionID(protocol) {
-		return versionTokenPrefix + hex.EncodeToString(append(payload, tag[:versionTokenTagSize]...))
+		sealed := append([]byte(nil), tag[:versionTokenTagSize]...)
+		versionTokenCipher(key, sealed).XORKeyStream(payload, payload)
+		return versionTokenPrefix + base64.RawURLEncoding.EncodeToString(append(sealed, payload...))
 	}
 	id := tag[:16]
 	id[6] = id[6]&0x0f | 0x40
@@ -64,26 +69,39 @@ func compactVersionParent(handle string) core.RatingKey {
 	return item
 }
 
+// Release selectors may contain private URLs. A synthetic IV derived from
+// the authenticated plaintext keeps the token deterministic while keeping the
+// selector opaque. Encryption and authentication use separate keys.
+func versionTokenCipher(key, tag []byte) cipher.Stream {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("ether-version-handle-v2-encryption"))
+	block, _ := aes.NewCipher(mac.Sum(nil))
+	return cipher.NewCTR(block, tag)
+}
+
 func normalizeVersionToken(handle string) string {
-	if len(handle) < len(versionTokenPrefix)+2*(8+1+versionTokenTagSize) ||
-		len(handle) > len(versionTokenPrefix)+2*(8+512+versionTokenTagSize) {
+	if len(handle) > frontend.MaxVersionHandleLength {
 		return ""
 	}
-	if _, err := hex.DecodeString(handle[len(versionTokenPrefix):]); err != nil {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(handle[len(versionTokenPrefix):])
+	if err != nil || len(raw) < versionTokenTagSize+8+1 ||
+		len(raw) > versionTokenTagSize+8+512 ||
+		versionTokenPrefix+base64.RawURLEncoding.EncodeToString(raw) != handle {
 		return ""
 	}
-	return strings.ToLower(handle)
+	return handle
 }
 
 func decodeVersionToken(key []byte, protocol frontend.Protocol, handle string) (core.RatingKey, string) {
-	if len(key) < 16 || !strings.HasPrefix(handle, versionTokenPrefix) {
+	if len(key) < 16 || compactVersionID(protocol) || !strings.HasPrefix(handle, versionTokenPrefix) || len(handle) > frontend.MaxVersionHandleLength {
 		return 0, ""
 	}
-	raw, err := hex.DecodeString(handle[len(versionTokenPrefix):])
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(handle[len(versionTokenPrefix):])
 	if err != nil || len(raw) <= 8+versionTokenTagSize {
 		return 0, ""
 	}
-	payload, tag := raw[:len(raw)-versionTokenTagSize], raw[len(raw)-versionTokenTagSize:]
+	tag, payload := raw[:versionTokenTagSize], raw[versionTokenTagSize:]
+	versionTokenCipher(key, tag).XORKeyStream(payload, payload)
 	if !hmac.Equal(tag, versionMAC(key, protocol, payload)[:versionTokenTagSize]) {
 		return 0, ""
 	}

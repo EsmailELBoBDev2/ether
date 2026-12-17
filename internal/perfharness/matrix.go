@@ -543,8 +543,6 @@ func allowedReadWrites(route string, rec TraceRecord) int64 {
 			writes += statement.Count
 		case siloOffers && strings.HasPrefix(sql, "INSERT INTO capability_headers(namespace,digest,shard,viewer_id,surface,device_id,expires) "):
 			headerInserts += statement.Count
-		case siloOffers && strings.HasPrefix(sql, "INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES "):
-			writes += min(1, statement.Count)
 		case siloOffers && strings.HasPrefix(sql, "INSERT INTO sessions_source_offers(namespace,digest,item_id,kind,reference,revision) "):
 			offerInserts += min(128, statement.Count)
 		case siloOffers && strings.HasPrefix(sql, "INSERT INTO silo_source_offer_ids(id,offer_id) "):

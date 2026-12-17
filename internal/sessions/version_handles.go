@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -312,11 +313,14 @@ func (v *versionHandles) resolveItemVersion(ctx context.Context, scope frontend.
 // frontend. A compact handle can be checked directly with that selector even
 // if the menu changed between resolution and the playback request.
 func (v *versionHandles) verifyResolvedVersion(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle, release string) error {
+	if scope.Protocol != v.protocol || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 {
+		return core.ErrNotFound
+	}
 	handle = normalizeVersionHandle(handle)
-	if len(v.key) >= 16 && handle != "" && handle == versionID(v.key, scope.Protocol, item, release) {
+	if len(v.key) >= 16 && handle != "" && handle == versionID(v.key, v.protocol, item, release) {
 		return nil
 	}
-	if compactVersionID(v.protocol) && handle == legacyVersionID(v.key, v.protocol, item, release) {
+	if len(handle) == 36 && handle == legacyVersionID(v.key, v.protocol, item, release) {
 		parent, selector, _, err := v.lookupLegacyVersion(ctx, handle)
 		if err == nil && parent == item && selector == release {
 			return nil
@@ -488,9 +492,44 @@ func (v *versionHandles) lookupStoredRow(ctx context.Context, scope frontend.Ver
 			if !errors.Is(err, core.ErrNotFound) {
 				return 0, "", false, err
 			}
+			if v.db != nil && !v.broker.isKindKey(item) {
+				release, err := v.publishedVersion(ctx, scope, item, handle)
+				if err != nil && !errors.Is(err, core.ErrNotFound) {
+					return 0, "", false, err
+				}
+				if release != "" {
+					return item, release, false, nil
+				}
+			}
 		}
 	}
 	return v.lookupLegacyVersion(ctx, handle)
+}
+
+// A removed or reranked release can still have an existing published Part
+// identity. Use its selector to recognize a stale UUID without retaining a
+// MediaBrowser mapping. Opening the release still goes through admission.
+func (v *versionHandles) publishedVersion(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string) (string, error) {
+	if _, _, err := v.authorizeVersionParent(ctx, scope, item); err != nil {
+		return "", err
+	}
+	rows, err := v.db.QueryContext(ctx, `SELECT release_id FROM plex_release_parts WHERE rating_key=?`, item)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var release string
+		if err := rows.Scan(&release); err != nil {
+			return "", err
+		}
+		for _, selector := range []string{release, partids.ReleaseChoicePrefix + release} {
+			if selector != "" && len(selector) <= 512 && versionID(v.key, v.protocol, item, selector) == handle {
+				return selector, nil
+			}
+		}
+	}
+	return "", rows.Err()
 }
 
 func (v *versionHandles) lookupLegacyVersion(ctx context.Context, handle string) (core.RatingKey, string, bool, error) {
@@ -541,7 +580,7 @@ func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.Versio
 }
 
 func normalizeVersionHandle(handle string) string {
-	if strings.HasPrefix(strings.ToLower(handle), versionTokenPrefix) {
+	if strings.HasPrefix(handle, versionTokenPrefix) {
 		return normalizeVersionToken(handle)
 	}
 	return normalizeVersionUUID(handle)

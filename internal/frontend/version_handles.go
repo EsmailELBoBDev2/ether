@@ -17,11 +17,15 @@ type VersionScope struct {
 	Caps     core.ClientCaps
 }
 
+// MaxVersionHandleLength fits the longest version token, including a
+// 512-byte selector, an 8-byte parent, a 16-byte tag and the format prefix.
+const MaxVersionHandleLength = 718
+
 // VersionTarget is the authorized parent associated with an opaque handle.
 // A caller must still open playback and revalidate the selected source.
 type VersionTarget struct {
 	Item core.RatingKey
-	// Release is the candidate id stored with the handle. Empty when the
+	// Release is the candidate id named by the handle. Empty when the
 	// handle was resolved by an older caller that only needed the parent.
 	Release string
 }
@@ -34,15 +38,15 @@ type VersionHandles interface {
 	MatchSession(context.Context, VersionScope, string, string) error
 }
 
-// StoredVersionLookup maps an issued handle without listing offers or preparing
-// a source. The caller must authorize the item before returning metadata.
+// StoredVersionLookup maps a handle without preparing a source. A compact
+// handle may need the title's existing selector data. The caller must
+// authorize the item before returning metadata.
 type StoredVersionLookup interface {
 	LookupStoredVersion(context.Context, VersionScope, string) (VersionTarget, error)
 }
 
-// ErrVersionNotStored is a StoredVersionLookup result: the lookup read the
-// handle's row and there is none, so Resolve (which reads the same row
-// first) cannot map it either. It matches ErrNotFound with errors.Is.
+// ErrVersionNotStored means the lookup found no selector for this handle,
+// so Resolve cannot map it either. It matches ErrNotFound with errors.Is.
 var ErrVersionNotStored = fmt.Errorf("%w: version id not stored", core.ErrNotFound)
 
 // StaleVersionResolver identifies a previously issued version handle on this
@@ -81,7 +85,7 @@ type EditionBatch interface {
 	EditionsMany(context.Context, *core.Viewer, core.Device, []core.RatingKey) (map[core.RatingKey][]Version, error)
 }
 
-// ProjectedVersionHandles stores handles from an authoritative server-side
+// ProjectedVersionHandles issues handles from an authoritative server-side
 // version projection. Playback still verifies authorization and eligibility.
 type ProjectedVersionHandles interface {
 	IssueProjectedVersions(context.Context, VersionScope, RatingKey, []string) (map[string]string, error)
@@ -100,7 +104,7 @@ type VersionOfferRecorder interface {
 }
 
 // VersionHandlePreview authorizes version names for item-scoped detail.
-// Playback registers a selected name through ListedVersionHandles.
+// Playback verifies a selected name through ListedVersionHandles.
 type VersionHandlePreview interface {
 	PreviewVersionHandles(context.Context, VersionScope, core.RatingKey, []string) (map[string]string, error)
 }
@@ -152,8 +156,7 @@ type VersionSwitcher interface {
 // ListedVersionHandles names configured version slots on list rows without
 // a database write or an offer check per row. ListedHandle derives the same
 // id Issue would; ResolveListed authorizes one such id for its known parent
-// at play time (the offer check Issue skipped) and records it so later
-// lookups resolve it like any issued handle.
+// at play time (the offer check Issue skipped).
 type ListedVersionHandles interface {
 	ListedHandle(VersionScope, core.RatingKey, string) string
 	ResolveListed(context.Context, VersionScope, core.RatingKey, string) (VersionTarget, error)

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // The console lineup is 157k channels on a large IPTV source, so the page no
@@ -168,7 +170,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 			c.styleID = stream.Look.LookID
 			c.reelID = stream.Look.ReelID
 		}
-		c.ArchiveDays = (Channel{Archive: stream.Archive}).ArchiveDays()
+		c.ArchiveDays = (Channel{ID: c.ID, StreamSources: stream.StreamSources, Archive: stream.Archive}).ArchiveDays()
 		c.sweepKey = sweepSignature(Channel{StreamURL: stream.StreamURL, StreamSources: stream.StreamSources})
 		c.numberKey = parseNumberKey(c.Number)
 		out = append(out, c)
@@ -515,7 +517,7 @@ func (s *Service) readChannelsByIDs(ctx context.Context, ids []string, out map[s
 			marks = append(marks, "?")
 			args = append(args, id)
 		}
-		rows, err := s.o.DB.QueryContext(ctx, `SELECT id, data FROM livetv_channels WHERE id IN (`+strings.Join(marks, ",")+`)`, args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.o.DB), `SELECT id, data FROM livetv_channels WHERE id IN (`+strings.Join(marks, ",")+`)`, args...)
 		if err != nil {
 			return nil, err
 		}

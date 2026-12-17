@@ -150,8 +150,13 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 			}
 		}
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET `+strings.Join(assign, ",")+` WHERE key=?`, append(args, key)...)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET `+strings.Join(assign, ",")+` WHERE key=?`, append(args, key)...); err != nil {
+		return err
+	}
+	if !postgres && (field == "title" || field == "originalTitle") {
+		return shortLiteralTitle.indexKeys(ctx, tx, int64(key))
+	}
+	return nil
 }
 
 func encodeTitleEdit(field string, raw json.RawMessage, manual bool) (string, error) {

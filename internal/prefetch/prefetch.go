@@ -323,6 +323,9 @@ func (p *Prefetcher) config() config.Cache {
 
 // Stats returns current counters.
 func (p *Prefetcher) Stats() Stats {
+	if p == nil {
+		return Stats{}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := p.stats
@@ -385,7 +388,7 @@ func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, dur
 	})
 }
 
-// WarmNow triggers a keep-warm pass without waiting for the interval.
+// WarmNow handles the owner’s explicit request to warm resume points.
 func (p *Prefetcher) WarmNow() {
 	select {
 	case p.warmC <- struct{}{}:
@@ -639,9 +642,11 @@ func (p *Prefetcher) nextEpisode(ctx context.Context, user *core.User, key core.
 	}
 	p.setCurrent(ctx, next.Key, episodeLabel(next), core.CacheCauseNextEpisode)
 	var caps core.ClientCaps
+	var hasDevice bool
 	if p.deps.Hints != nil {
-		caps, _, _ = p.deps.Hints.ClientCaps(user.ID, key)
+		caps, _, hasDevice = p.deps.Hints.ClientCaps(user.ID, key)
 	}
+	caps.NoDeviceFit = !hasDevice
 	length := p.config().PrefetchBytes
 	log := p.log.With("user", user.ID, "episode", next.Key)
 	// Reuse the same opened-source/probe preparation as detail and post-play
@@ -727,8 +732,11 @@ func (p *Prefetcher) warmLoop() {
 				t.Reset(min(left, schedule.MaxWait))
 				continue
 			}
+			p.prune()
+			deadline = schedule.New(p.opts.Now(), p.opts.WarmInterval)
+			t.Reset(min(p.opts.WarmInterval, schedule.MaxWait))
+			continue
 		case <-p.warmC:
-			t.Stop()
 		}
 		if p.ctx.Err() != nil {
 			return
@@ -739,9 +747,6 @@ func (p *Prefetcher) warmLoop() {
 			p.log.Warn("keep-warm pass failed", "err", err)
 		}
 		cancel()
-		p.prune()
-		deadline = schedule.New(p.opts.Now(), p.opts.WarmInterval)
-		t.Reset(min(p.opts.WarmInterval, schedule.MaxWait))
 	}
 }
 
@@ -801,15 +806,17 @@ func maxTime(a, b time.Time) time.Time {
 // warmResume only resolves after a stored source proves permanently broken.
 // An unstarted title or missing source never spends an indexer request.
 func (p *Prefetcher) warmResume(ctx context.Context, userID int64, key core.RatingKey, offset, duration time.Duration) error {
+	ctx = core.WithUnattendedMedia(ctx)
 	if out := outcomeFromContext(ctx); out != nil {
 		out.suppress = true // Retain the normal resume throttle even when no read is needed.
 	}
 	// A queued job may outlive its timeline state. Playback already owns
 	// read-ahead for this title; resume warming must not fetch beside it.
-	caps, live, _ := p.deps.Hints.ClientCaps(userID, key)
+	caps, live, hasDevice := p.deps.Hints.ClientCaps(userID, key)
 	if live {
 		return nil
 	}
+	caps.NoDeviceFit = !hasDevice
 	rp, err := p.deps.Hints.ResumePoint(ctx, userID, key)
 	if err != nil || rp == nil || rp.Size <= 0 || len(rp.NZB) == 0 {
 		return err
@@ -913,7 +920,8 @@ func (p *Prefetcher) replaceWarmSource(ctx context.Context, userID int64, key co
 	}
 	for _, user := range users {
 		if user.ID == userID {
-			caps, _, _ := p.deps.Hints.ClientCaps(userID, key)
+			caps, _, hasDevice := p.deps.Hints.ClientCaps(userID, key)
+			caps.NoDeviceFit = !hasDevice
 			return replacer.ReplaceWarmSource(ctx, &user, key, caps, old, offset, duration, failure)
 		}
 	}

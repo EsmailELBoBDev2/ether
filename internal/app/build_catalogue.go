@@ -83,6 +83,11 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 			return fmt.Errorf("open interactive catalogue readers: %w", err)
 		}
 		a.closers = append(a.closers, func() { _ = browseReader.Close() })
+		// Read the schema on a small set of foreground connections before
+		// startup workers start competing for disk I/O.
+		if err := store.PrimeSQLiteReaders(ctx, browseReader, min(4, sqliteBrowseCapacity)); err != nil {
+			log.Warn("catalogue reader initialization", "err", err)
+		}
 		a.sqliteReadGate = store.NewCatalogueReadGate(a.db, browseReader)
 		a.sqliteBulkAdmission = semaphore.NewWeighted(int64(sqliteBrowseCapacity))
 		a.sqliteBulkRender = semaphore.NewWeighted(int64(max(1, sqliteBrowseCapacity/2)))

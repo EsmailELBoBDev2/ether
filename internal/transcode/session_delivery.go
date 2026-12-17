@@ -116,8 +116,17 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	if r.Method == http.MethodGet {
 		s.noteStartupRequestLocked("segment", t, n, &s.firstMediaRequested)
 	}
-	if s.adaptiveHLS && r.Method == http.MethodGet && s.cur != nil && s.cur.track == t {
-		s.adaptiveLastRequest = s.m.now()
+	if s.adaptiveHLS && r.Method == http.MethodGet {
+		now := s.m.now()
+		if s.velaRungSwitch {
+			if s.adaptiveMediaFetched == nil {
+				s.adaptiveMediaFetched = make(map[int]time.Time)
+			}
+			s.adaptiveMediaFetched[t] = now
+		}
+		if s.cur != nil && s.cur.track == t {
+			s.adaptiveLastRequest = now
+		}
 	}
 	if s.beginMediaReadLocked(r.Method) {
 		defer s.mediaReads.Add(-1)
@@ -186,6 +195,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		}
 	}
 	superseded := false
+	attemptedAdjacent := false
+	waitingReason := ""
 	waitingRun := 0
 	defer func() {
 		if !tracked && delivery == nil {
@@ -232,11 +243,20 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
 		stale := superseded || seq < s.movedBy
-		if stale && tracked {
-			// A newer seek owns the encoder. Drop this fetch so it cannot
-			// keep the playhead on the position the player left.
+		drivesPlayhead := s.tracksPlayheadLocked(t)
+		if tracked && (stale || !drivesPlayhead) {
+			// A newer seek or foreground rung owns the encoder playhead.
 			s.endFetchLocked(t, n)
 			tracked = false
+		}
+		if !s.adaptiveHLS && !stale && r.Method == http.MethodGet && r.Context().Err() == nil && s.claimAdjacentWarmLocked(t, n) {
+			changed := s.changed
+			s.mu.Unlock()
+			select {
+			case <-changed:
+			case <-waitCtx.Done():
+			}
+			continue
 		}
 		seekSegment := n
 		if s.measuredMKV {
@@ -244,7 +264,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			// restart point. Produce through it to discover later cuts.
 			seekSegment = min(n, len(s.measuredMKVCuts))
 		}
-		if seekSegment == n && !stale && r.Method == http.MethodGet && s.tracksPlayheadLocked(t) {
+		if seekSegment == n && !stale && r.Method == http.MethodGet && drivesPlayhead {
 			if !tracked {
 				s.beginFetchLocked(t, n)
 				tracked = true
@@ -294,6 +314,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 		}
 		if availability == segmentReady {
+			if !stale && waitCtx.Err() == nil && r.Method == http.MethodGet && s.adoptAdaptiveRungLocked(t, n) && !tracked {
+				s.beginFetchLocked(t, n)
+				tracked = true
+			}
 			s.log.Debug("segment ready to send", "segment", n, "track", t,
 				"planned_duration", s.liveDurationLocked(t, n), "ready_after", time.Since(waitStart), "restarts", restarts)
 			var timing *firstSegmentTiming
@@ -311,6 +335,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				return
 			}
 			continue
+		}
+		if s.stalledInputLocked(n) && availability != segmentFinalizing {
+			s.mu.Unlock()
+			s.writeMediaWaitError(w, "segment", t, n, core.ErrSourceUnavailable)
+			return
 		}
 		if dependency != n {
 			seekSegment = dependency
@@ -357,9 +386,30 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// Cached media requires no encoder work. A delayed request for an
 		// old representation must not switch the current video encoder.
 		// Audio shares the active video run and never chooses its rung.
+		var dwell *time.Timer
+		var adjacentWait bool
+		canSelect := !waitTail && !stale && waitCtx.Err() == nil && r.Method == http.MethodGet
+		if canSelect {
+			run := s.cur
+			waiting, grace := s.adaptiveRungDemandLocked(t, seekSegment, false, &attemptedAdjacent)
+			if s.cur != run {
+				// Attach this GET to the promoted run and advance its playhead
+				// before waiting for publication.
+				s.mu.Unlock()
+				continue
+			}
+			adjacentWait = waiting || grace > 0
+			if grace > 0 {
+				dwell = time.NewTimer(grace)
+			}
+		}
 		previousTrack := s.wantTrack
 		handoffFetch := s.handoff != nil && s.handoff.track == t
-		if !handoffFetch && !waitTail && !stale && r.Context().Err() == nil && r.Method == http.MethodGet {
+		canChooseTrack := !waitTail && !stale && r.Context().Err() == nil && r.Method == http.MethodGet
+		if s.velaRungSwitch {
+			canChooseTrack = canSelect && !adjacentWait
+		}
+		if !handoffFetch && canChooseTrack {
 			if !s.isDASH() || t != s.audioTrackLocked() {
 				s.wantTrack = t
 				if s.isDASH() {
@@ -373,17 +423,20 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			http.Error(w, "rendition not active", http.StatusServiceUnavailable)
 			return
 		}
-		var dwell *time.Timer
 		// Only the oldest outstanding fetch may move the encoder. A request
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
 		restart := r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment)
+		if s.velaRungSwitch {
+			restart = restart && canSelect && !adjacentWait
+		}
 		if restart && s.pendingStart && s.pendingTrack != s.wantTrack {
 			// Let the selected rendition finish starting. A concurrent
 			// variant GET can reconsider once that run is visible.
 			restart = false
 		}
-		if restart && !s.mayMoveEncoderLocked(t, n, tracked) {
+		otherFetch := restart && !s.mayMoveEncoderLocked(t, n, tracked)
+		if otherFetch {
 			if s.isDASH() || len(s.rungs) < 2 {
 				s.throttleLocked()
 				s.mu.Unlock()
@@ -453,6 +506,30 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		if s.pendingRunCoversLocked(t, dependency) ||
 			(s.pendingStart && s.isDASH() && t == s.audioTrackLocked()) {
 			waitingRun = s.runSeq
+		}
+		if s.adaptiveHLS {
+			reason := "segment publication"
+			switch {
+			case adjacentWait && dwell != nil:
+				reason = "recent foreground fetch and no adjacent encoder"
+			case adjacentWait:
+				reason = "adjacent encoder output"
+			case s.retryRecovering:
+				reason = "encoder retry backoff"
+			case s.failedInputDrain != nil:
+				reason = "failed input readers"
+			case waitingRun != 0:
+				reason = "encoder launch"
+			case otherFetch:
+				reason = "earlier segment request"
+			case waitTail:
+				reason = "segment finalization"
+			}
+			if waitingReason != reason {
+				s.log.Debug("adaptive segment waiting", "track", t, "segment", n,
+					"dependency", dependency, "run", s.runSeq, "reason", reason)
+				waitingReason = reason
+			}
 		}
 		ch := s.changed
 		s.mu.Unlock()
@@ -686,9 +763,15 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
-// tracksPlayheadLocked reports whether a fetch of track t shares the
-// timeline index. DASH audio uses the same segment numbers as video.
-func (s *Session) tracksPlayheadLocked(int) bool { return true }
+// A fetch on the spare adaptive encoder must leave the foreground playhead
+// and its throttle alone. DASH audio still shares its video playhead.
+func (s *Session) tracksPlayheadLocked(track int) bool {
+	if !s.velaRungSwitch || !s.adaptiveHLS {
+		return true
+	}
+	foreground := s.adaptiveForegroundTrackLocked()
+	return foreground < 0 || track == foreground
+}
 
 // beginFetchLocked records provisional encoder demand for a GET.
 func (s *Session) beginFetchLocked(t, n int) {
@@ -935,6 +1018,11 @@ func (s *Session) needsRestartLocked(n int) bool {
 		// Behind the run's start, or already passed by it (pruned).
 		return true
 	}
+	// Promotion already committed this encoder to catching up to the GET.
+	// Preserve the usual seek window for requests beyond that demand.
+	if n <= r.warmCatchupSegment {
+		return false
+	}
 	return n > r.next()+s.restartLimit() || s.indexedMKVSeekAheadLocked(n)
 }
 
@@ -999,6 +1087,12 @@ func (s *Session) adaptiveFloorOpeningLocked(primed, requested, n int) bool {
 func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	r := s.cur
 	if r == nil || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
+		return 0
+	}
+	// A ready adjacent run can serve the requested rung without restarting.
+	if warm := s.adjacentWarm; s.velaRungSwitch && warm != nil && warm.track == s.wantTrack &&
+		warm.ctx.Err() == nil && warm.run != nil && !warm.run.finished && !warm.run.stopped &&
+		warm.run.err == nil && (!media || n >= warm.run.startSeg && n <= warm.run.maxDone) {
 		return 0
 	}
 	// Legitimate switches can bypass the full probe dwell. Keep a short
@@ -1106,6 +1200,8 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 	s.mu.Unlock()
 	restarted := false
 	superseded := false
+	attemptedAdjacent := false
+	waitingReason := ""
 	waitingRun := 0
 	for {
 		if err := waitCtx.Err(); err != nil {
@@ -1151,6 +1247,16 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
+		if !s.adaptiveHLS && !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
+			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
+			changed := s.changed
+			s.mu.Unlock()
+			select {
+			case <-changed:
+			case <-waitCtx.Done():
+			}
+			continue
+		}
 		name := s.initFileLocked(t)
 		if version > 0 {
 			name = s.fmp4InitVersions[clockScope{t, version}]
@@ -1177,6 +1283,10 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			// delete) this one as soon as the lock is released, and the
 			// open handle keeps serving the bytes the lookup chose.
 			f, err := os.Open(filepath.Join(s.dir, name))
+			if warm := s.adjacentWarm; err == nil && r.Method == http.MethodGet && warm != nil &&
+				warm.run != nil && warm.track == t && s.fmp4InitVersions[clockScope{t, warm.run.seq}] == name {
+				warm.serving = true
+			}
 			if err == nil && s.emptyAliasSize() > 0 && r.Method == http.MethodGet {
 				s.reqSeq++
 				evidence := &segmentDeliveryEvidence{seq: s.reqSeq, generation: s.budgetGeneration}
@@ -1191,6 +1301,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				}
 			}
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return
+		}
+		if s.stalledInputLocked(InitSegment) {
+			s.mu.Unlock()
+			s.writeMediaWaitError(w, "init", t, InitSegment, core.ErrSourceUnavailable)
 			return
 		}
 		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
@@ -1236,7 +1351,31 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 		}
 		previousTrack := s.wantTrack
 		var dwell *time.Timer
-		if (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing && s.failedInputDrain == nil {
+		var adjacentWait bool
+		if !probe && !stale && waitCtx.Err() == nil {
+			start := max(0, s.lastReq)
+			if s.total > 0 {
+				start = min(start, s.total-1)
+			}
+			waiting, grace := s.adaptiveRungDemandLocked(t, start, true, &attemptedAdjacent)
+			adjacentWait = waiting || grace > 0
+			if grace > 0 {
+				dwell = time.NewTimer(grace)
+			}
+			if adjacentWait {
+				reason := "adjacent encoder output"
+				if grace > 0 {
+					reason = "recent foreground fetch and no adjacent encoder"
+				}
+				if waitingReason != reason {
+					s.log.Debug("adaptive init waiting", "track", t, "segment", start, "reason", reason)
+					waitingReason = reason
+				}
+			} else {
+				waitingReason = ""
+			}
+		}
+		if !adjacentWait && (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing && s.failedInputDrain == nil {
 			if selectTrack {
 				s.wantTrack = t
 			}
@@ -1441,6 +1580,9 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	// Range requests can prove playback, including when If-Range falls back
 	// to a full body. Keep them out of sequential bitrate sampling.
 	sample := n != InitSegment && r.Header.Get("Range") == ""
+	if s.velaOpening != nil && (padded != nil && padded.committed || w.Header().Get(core.EncoderPacedHeader) != "") {
+		sample = false
+	}
 	size, err := content.Seek(0, io.SeekEnd)
 	if err == nil {
 		_, err = content.Seek(0, io.SeekStart)
@@ -1515,10 +1657,19 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		return
 	}
 	var event *RemoteDeliveryEvent
+	var copyEvent core.HLSCopyDelivery
+	copyObserver := core.HLSCopyDeliveryObserver(r.Context())
 	var timing *firstSegmentTiming
+	var velaKbps int
 	defer func() {
 		s.mu.Unlock()
+		if velaKbps > 0 && s.velaOpening.ObserveDelivery != nil {
+			s.velaOpening.ObserveDelivery(velaKbps)
+		}
 		s.logFirstSegmentSent(timing)
+		if !copyEvent.At.IsZero() {
+			copyObserver(copyEvent)
+		}
 		if event != nil {
 			s.m.notifyRemoteDelivery(*event)
 		}
@@ -1561,8 +1712,23 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	if !full || !sample {
 		return
 	}
+	if copyObserver != nil {
+		write := time.Duration(0)
+		if remoteDelivery(r) {
+			write = d.duration
+		}
+		copyEvent = s.noteCopyDeliveryLocked(t, n, d.accepted, write, evidence != nil && evidence.seek)
+		if s.copyRecovery != nil && t == s.wantTrack && t < len(s.rungs) && s.rungs[t].decision.EncodesVideo(s.info) {
+			copyEvent = *s.copyRecovery
+			copyEvent.Switched, copyEvent.Segment = true, n
+			s.copyRecovery = nil
+		}
+	}
 	if remoteDelivery(r) {
 		s.goodput.add(d.accepted, d.duration)
+		if pull, ok := r.Context().Value(pullRequestKey{}).(pullRequest); ok {
+			velaKbps = s.noteVelaReadLocked(pull, time.Now(), t, n, d)
+		}
 		if s.m != nil {
 			segDur := s.segDur
 			if s.plan != nil {
@@ -1621,7 +1787,9 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		}
 		s.deliveredTrack, s.deliveredSeg = t, n
 		s.deliveredCount++
-		if s.adaptiveHLS {
+		if s.velaRungSwitch {
+			s.maybeWarmAdjacentLocked()
+		} else if s.adaptiveHLS {
 			s.warmAdaptiveOpeningLocked(t, n)
 		}
 	}

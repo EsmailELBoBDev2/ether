@@ -66,6 +66,9 @@ func (s Source) ArtPath(ctx context.Context, req frontend.ArtworkRequest, elemen
 			if element == "art" {
 				return pre.BackdropPath, 1280, nil
 			}
+			if pre.LogoPath != "" && (element == "clearLogo" || element == "logo") {
+				return pre.LogoPath, 500, nil
+			}
 			return pre.PosterPath, 500, nil
 		}
 		if s.Collections == nil {
@@ -77,6 +80,9 @@ func (s Source) ArtPath(ctx context.Context, req frontend.ArtworkRequest, elemen
 		}
 		if element == "art" {
 			return c.BackdropPath, 1280, nil
+		}
+		if c.LogoPath != "" && (element == "clearLogo" || element == "logo") {
+			return c.LogoPath, 500, nil
 		}
 		if c.PosterPath == "" {
 			// Fall back to the first item's poster the viewer may see:
@@ -133,7 +139,7 @@ func (s Source) ArtPath(ctx context.Context, req frontend.ArtworkRequest, elemen
 	if err != nil {
 		return "", 0, err
 	}
-	if t.IsFutureRelease(s.now()) || !s.visible(ctx, req.Viewer, t) {
+	if (!frontend.CalendarArtwork(ctx) && t.IsFutureRelease(s.now())) || !s.visible(ctx, req.Viewer, t) {
 		return "", 0, core.ErrNotFound
 	}
 	parent := func() *core.Title {

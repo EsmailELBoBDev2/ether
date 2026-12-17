@@ -43,6 +43,7 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	}
 	// The VCN 3 decoder can hang on a UHD Main10 VOD opening even at
 	// offset zero. Pick software decode before FFmpeg submits frames.
+	// The process watchdog cannot recover a wedged GPU.
 	if !spec.LiveInput && isUHDMain10HEVC(v) && amdVAAPIMain10Unsafe(vaapiDevice(spec.Accel)) {
 		spec.SoftwareDecode = true
 		return
@@ -232,7 +233,7 @@ func (r *decodePipeReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func watchHTTPDecode(proc Process, reader *decodePipeReader, corruption *decodeCorruption, input decodeInput, timeout time.Duration) <-chan string {
+func watchHTTPDecode(proc Process, reader *decodePipeReader, corruption *decodeCorruption, input decodeInput, timeout time.Duration, stderr *tailBuffer) <-chan string {
 	done := make(chan string, 1)
 	var tick <-chan time.Time
 	var ticker *time.Ticker
@@ -267,7 +268,9 @@ func watchHTTPDecode(proc Process, reader *decodePipeReader, corruption *decodeC
 				if !flowing && reader.started.Load() {
 					continue
 				}
-				coolDownHardwareProcess(proc)
+				if !unsupportedHardwareDecode(stderr.String()) {
+					coolDownHardwareProcess(proc)
+				}
 				_ = reader.CloseWithError(errors.New("transcode: HTTP encoder stalled"))
 				proc.Stop()
 				reason := ""

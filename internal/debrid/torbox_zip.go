@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 const (
@@ -129,6 +130,7 @@ func (p *torBox) acquireFromZip(
 	}
 
 	mediaCtx := withMediaOrigin(inspectCtx, p.mediaOrigin, dl.URL)
+	mediaCtx = withProviderProxyDNS(mediaCtx, providerIssuedURL(p, dl.URL), dl.URL)
 	hc := p.opts.MediaHTTPClient
 	if req.mediaEngine != nil && p.defaultMediaClient {
 		mediaCtx = context.WithValue(req.mediaEngine.providerMediaContext(mediaCtx, req.mediaAccount, dl.URL), archiveMediaEngineKey{}, req.mediaEngine)
@@ -288,7 +290,7 @@ type httpZipReaderAt struct {
 
 func newHTTPZipReaderAt(ctx context.Context, hc *http.Client, rawURL string, declaredSize int64) (*httpZipReaderAt, error) {
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = (&safefetch.Guard{RequireProxyDNSOrigin: true}).Client(newDebridClient(0))
 	}
 	r := &httpZipReaderAt{ctx: ctx, hc: hc, rawURL: rawURL}
 

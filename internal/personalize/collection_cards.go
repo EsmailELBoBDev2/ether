@@ -104,6 +104,13 @@ func (e *Engine) CollectionCardHubs(ctx context.Context, user *core.User, hc cor
 		hub.More = len(hub.Collections) > limit
 		hub.Collections = hub.Collections[:min(limit, len(hub.Collections))]
 		hub.ItemCount = len(hub.Collections)
+		if row.rule.Source == SourceNetworks {
+			if artwork, ok := source.(interface {
+				QueueHomeNetworkArtwork(context.Context, []core.Collection)
+			}); ok {
+				artwork.QueueHomeNetworkArtwork(ctx, hub.Collections)
+			}
+		}
 		e.registerHub(hub.ID, row.rule.Source)
 		hubs = append(hubs, hub)
 	}

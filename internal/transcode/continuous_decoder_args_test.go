@@ -60,6 +60,43 @@ func TestLiveSlowHardwareDecoderRemembersSourceFormat(t *testing.T) {
 	}
 }
 
+func TestLiveSlowHardwareDecoderRemembersInputWithUnknownScan(t *testing.T) {
+	manager := &Manager{}
+	hw := &hardwareState{hw: core.HWAccel{Name: AccelVAAPI, Device: "gpu0"}}
+	video := core.StreamInfo{Codec: "h264", Width: 1920, Height: 1080}
+	request := DecoderRequest{SessionID: "broadcast-channel-admit-first", InputVideo: &video, LiveInputKey: "station-input", LiveDecode: &LiveDecodeState{}}
+	d := &liveHardwareDecoder{manager: manager, request: request}
+	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{}), liveSpeedKey: liveSpeedKey(hw, request)})
+	if requested, trial := d.RetrySlowLiveVideo(); !requested || trial {
+		t.Fatal("slow hardware should request CPU decoding")
+	}
+	retune := request
+	retune.SessionID = "broadcast-channel-admit-second"
+	retune.LiveDecode = &LiveDecodeState{}
+	key := liveSpeedKey(hw, retune)
+	if !manager.liveDecodeSpeeds.wasSlow(key) {
+		t.Fatal("a new grant for the same input lost the decision")
+	}
+	smaller, interlaced := video, video
+	smaller.Height = 720
+	interlaced.FieldOrder = "tt"
+	for _, tc := range []struct {
+		name, input string
+		video       *core.StreamInfo
+	}{
+		{"backup input", "backup-input", &video},
+		{"missing input key", "", &video},
+		{"changed dimensions", retune.LiveInputKey, &smaller},
+		{"known scan type", retune.LiveInputKey, &interlaced},
+	} {
+		different := retune
+		different.LiveInputKey, different.InputVideo = tc.input, tc.video
+		if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, different)) {
+			t.Errorf("%s reused the decision", tc.name)
+		}
+	}
+}
+
 func TestLiveFramePTSUsesExactTicks(t *testing.T) {
 	const log = "[Parsed_showinfo_4 @ 0x1] n:  10 pts: 2500001 pts_time:100000"
 	got, ok := liveFramePTS(log, 1, 25)
@@ -101,7 +138,7 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 		name, route, surface, scale, deinterlace, pad string
 	}{
 		{AccelQSV, "qsv", "qsv", "vpp_qsv=w=", ":deinterlace=advanced:rate=field", ",pad="},
-		{AccelVAAPI, "vaapi", "vaapi", "scale_vaapi=w=", "deinterlace_vaapi=mode=motion_adaptive:rate=field:auto=1", ",pad_vaapi="},
+		{AccelVAAPI, "vaapi", "vaapi", "scale_vaapi=w=", "deinterlace_vaapi=mode=motion_adaptive:rate=field:auto=1", ",pad="},
 		{AccelNVENC, "cuda", "cuda", "scale_cuda=w=", "bwdif_cuda=mode=send_field:deint=interlaced", ",pad_cuda="},
 		{AccelVideoToolbox, "videotoolbox", "videotoolbox_vld", "scale_vt=w=", "bwdif_videotoolbox=mode=send_field:deint=interlaced", ",pad="},
 		{AccelAMF, "d3d11va", "d3d11", "scale_d3d11=width=", "bwdif_d3d11=mode=send_field:deint=interlaced", ",pad="},
@@ -149,6 +186,10 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 						if !strings.Contains(vf, arg) {
 							t.Errorf("filter graph missing %q: %s", arg, vf)
 						}
+					}
+					if tc.route == AccelVAAPI && (!strings.Contains(vf, ":out_range=tv") || !strings.Contains(vf, "hwdownload,format=nv12,setsar=1,pad=") ||
+						!strings.Contains(vf, ":(ow-iw)/2:(oh-ih)/2:color=black") || strings.Contains(vf, "pad_vaapi=")) {
+						t.Errorf("VAAPI should pad with black after downloading: %s", vf)
 					}
 					if strings.Count(vf, "hwdownload") != 1 || strings.Contains(vf, tc.deinterlace) != scan.interlaced {
 						t.Errorf("wrong field processing or transfers for interlaced=%t: %s", scan.interlaced, vf)

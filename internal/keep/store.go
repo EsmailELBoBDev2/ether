@@ -1,15 +1,20 @@
 package keep
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/jackc/pgx/v5/pgconn"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 var (
@@ -17,6 +22,10 @@ var (
 	ErrNotFound = errors.New("keep: not found")
 	// ErrStale is a write based on a revision another writer replaced.
 	ErrStale = errors.New("keep: changed since it was read")
+	// ErrAlreadyKept is an Add with settings that differ from the saved keep.
+	ErrAlreadyKept = errors.New("keep: title is already kept with different settings")
+	// ErrSlotConflict is an Update to a slot already used by this title and scope.
+	ErrSlotConflict = errors.New("keep: title is already kept in that slot")
 )
 
 // Scope is what a keep covers.
@@ -265,11 +274,13 @@ func nonNil(s []string) []string {
 
 // Add takes the parent lock even on conflict. A concurrent last removal
 // either waits or finishes first, in which case this inserts a new keep.
+// ErrAlreadyKept is returned before adding a reason if the settings differ.
 func (s *Store) Add(ctx context.Context, k Keep, r Reason) (Keep, error) {
 	return s.add(ctx, k, r, "")
 }
 
-// A nonempty batch schedules work only when we create the title row.
+// A nonempty batch is a Keep press. Its settings are defaults for creation,
+// and it schedules work only when we create the title row.
 func (s *Store) add(ctx context.Context, k Keep, r Reason, batch string) (Keep, error) {
 	if k.TitleKey == 0 || !validReason(r.Reason) {
 		return Keep{}, fmt.Errorf("keep: missing title or invalid reason")
@@ -305,6 +316,9 @@ VALUES(?,?,?,?,?,?,1,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=e
 		if err != nil {
 			return err
 		}
+		if batch == "" && (got.Profile != k.Profile || !sameMonitor(got.Monitor, monitor) || !slices.Equal(got.TargetProviders, k.TargetProviders)) {
+			return ErrAlreadyKept
+		}
 		if got.Scope == ScopeTitle {
 			res, err := tx.ExecContext(ctx, `INSERT INTO keep_bindings(keep_id,title_key) VALUES(?,?) ON CONFLICT DO NOTHING`, got.ID, got.TitleKey)
 			if err != nil {
@@ -324,6 +338,14 @@ VALUES(?,?,?,?,?,?,1,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=e
 		return insertReason(ctx, tx, got.ID, r, now)
 	})
 	return out, err
+}
+
+func sameMonitor(saved json.RawMessage, requested string) bool {
+	var savedJSON, requestedJSON bytes.Buffer
+	if json.Compact(&savedJSON, saved) != nil || json.Compact(&requestedJSON, []byte(requested)) != nil {
+		return false
+	}
+	return bytes.Equal(savedJSON.Bytes(), requestedJSON.Bytes())
 }
 
 // A second principal needs no profile lookup. Lock the same parent as
@@ -492,6 +514,13 @@ func (s *Store) Update(ctx context.Context, k Keep) (Keep, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE keep_titles SET slot=?,profile=?,monitor=?,target_providers=?,revision=revision+1,updated_at=?
 WHERE id=? AND revision=?`, k.Slot, k.Profile, monitor, targets, ms(now), k.ID, k.Revision)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		var sqliteErr *sqlite.Error
+		// Slot is the only part of a unique key this statement can change.
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "keep_titles_title_key_scope_slot_key" ||
+			errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+			return Keep{}, ErrSlotConflict
+		}
 		return Keep{}, err
 	}
 	if err := s.revisionCheck(ctx, res, `SELECT 1 FROM keep_titles WHERE id=?`, k.ID); err != nil {

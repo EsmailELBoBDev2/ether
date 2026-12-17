@@ -544,7 +544,11 @@ func readTools(d Deps) []tools.Tool {
 					return tools.Result{}, tools.Userf("that spec could not be used: %v", err)
 				}
 				core.ReportDescribeStage(ctx, "find")
-				preview, err := d.Collections.Preview(ctx, *spec, draftPreviewTitles)
+				count := draftPreviewTitles
+				if collections.IsSearchPreview(ctx) {
+					count = 200
+				}
+				preview, err := d.Collections.Preview(ctx, *spec, count)
 				if err != nil {
 					return tools.Result{}, err
 				}
@@ -558,8 +562,8 @@ func readTools(d Deps) []tools.Tool {
 				if err := json.Unmarshal(specJSON, &specMap); err != nil {
 					return tools.Result{}, err
 				}
-				titles := make([]any, 0, len(preview.Items))
-				for _, t := range preview.Items {
+				titles := make([]any, 0, min(len(preview.Items), draftPreviewTitles))
+				for _, t := range preview.Items[:min(len(preview.Items), draftPreviewTitles)] {
 					titles = append(titles, titleSummary(t))
 				}
 				data := map[string]any{"spec": specMap, "total": preview.Total, "titles": titles}

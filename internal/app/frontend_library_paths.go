@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -15,6 +17,7 @@ import (
 
 func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error) {
 	out := map[core.LibraryID][]string{}
+	localSources := map[string][]string{}
 	if svc := a.localMediaService(); svc != nil {
 		roots, err := svc.ListRoots(ctx, 0)
 		if err != nil {
@@ -22,44 +25,37 @@ func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error
 		}
 		for _, root := range roots {
 			out[root.LibraryID] = append(out[root.LibraryID], root.Path)
+			source := core.LocalCatalogueSource(root.LibraryID)
+			localSources[source] = append(localSources[source], root.Path)
+			localSources[core.FolderSource(root.ID)] = []string{root.Path}
 		}
 	}
-	if a.libraries == nil || a.db == nil {
+	if a.libraries == nil {
 		return out, nil
 	}
 	libs, err := a.libraries.List(ctx)
 	if err != nil {
 		return out, err
 	}
-	arrRoots := map[string][]string{}
-	for _, row := range a.cfg.Read().ArrIntegrations {
-		if !row.Disabled {
-			arrRoots[row.ID] = []string{row.RootFolder, row.ArrPath, row.EtherPath}
+	connections := a.activeArrSources()
+	arrRoots, cacheErr := a.storedArrLibraryRoots(ctx, connections)
+	// TMDB titles can play from Arr-managed folders even when the library
+	// takes its title list from TMDB. Match only the declared media kind.
+	tmdbRoots := map[string][]string{}
+	for _, source := range slices.Sorted(maps.Keys(connections)) {
+		row := connections[source]
+		tmdbSource := libraries.TMDBMoviesSource
+		if row.Kind == "sonarr" {
+			tmdbSource = libraries.TMDBShowsSource
 		}
-	}
-	if len(arrRoots) != 0 {
-		rows, err := a.db.QueryContext(ctx, `SELECT connection_id,arr_root,ether_root FROM arr_node_roots WHERE node_id=?`, a.clusterNodeID())
-		if err != nil {
-			return out, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id, remote, local string
-			if err := rows.Scan(&id, &remote, &local); err != nil {
-				return out, err
-			}
-			if _, active := arrRoots[id]; active {
-				arrRoots[id] = append(arrRoots[id], remote, local)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return out, err
-		}
+		tmdbRoots[tmdbSource] = append(tmdbRoots[tmdbSource], arrRoots[source]...)
 	}
 	for _, lib := range libs {
 		for _, source := range lib.Sources {
-			if id, ok := strings.CutPrefix(source, core.ArrCatalogueSourcePrefix); ok {
-				out[lib.ID] = append(out[lib.ID], arrRoots[id]...)
+			out[lib.ID] = append(out[lib.ID], localSources[source]...)
+			out[lib.ID] = append(out[lib.ID], arrRoots[source]...)
+			if lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog {
+				out[lib.ID] = append(out[lib.ID], tmdbRoots[source]...)
 			}
 		}
 	}
@@ -79,7 +75,44 @@ func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error
 		})
 		slices.Sort(out[id])
 	}
-	return out, nil
+	return out, cacheErr
+}
+
+// storedArrLibraryRoots reads the same per-node root discoveries that
+// populate the unpublished on-disk libraries. The connection ties each
+// mapping to the libraries it feeds, independent of those libraries' names.
+func (a *App) storedArrLibraryRoots(ctx context.Context, sources map[string]config.ArrIntegration) (map[string][]string, error) {
+	roots := make(map[string][]string, len(sources))
+	for source, row := range sources {
+		roots[source] = []string{row.RootFolder, row.ArrPath, row.EtherPath, manualEtherRoot(row, row.RootFolder)}
+	}
+	if a.db == nil || len(sources) == 0 {
+		return roots, nil
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT connection_id,arr_root,ether_root,manual FROM arr_node_roots WHERE node_id=? ORDER BY connection_id,arr_root`, a.clusterNodeID())
+	if err != nil {
+		return roots, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, remote, local string
+		var manual int
+		if err := rows.Scan(&id, &remote, &local, &manual); err != nil {
+			return roots, err
+		}
+		source := core.ArrCatalogueSourcePrefix + id
+		row, active := sources[source]
+		if !active {
+			continue
+		}
+		roots[source] = append(roots[source], remote)
+		if explicit := manualEtherRoot(row, remote); explicit != "" {
+			roots[source] = append(roots[source], explicit)
+		} else if manual == 0 {
+			roots[source] = append(roots[source], local)
+		}
+	}
+	return roots, rows.Err()
 }
 
 func absoluteMediaPath(raw string) bool {

@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/egress"
 )
 
 const (
@@ -38,7 +37,7 @@ type debridge struct {
 func newDebridge(key string, opts ProviderOptions) *debridge {
 	streamClient := opts.HTTPClient
 	if streamClient == nil {
-		streamClient = egress.Client(egress.CapDebrid, debridgeStreamTimeout)
+		streamClient = newProviderAPIClient(opts.BaseURL, debridgeStreamTimeout)
 	}
 	return &debridge{api: opts.paces.forAccount("debridge", key, opts.Now), key: key, opts: opts.withDefaults(""), streamClient: streamClient}
 }
@@ -227,10 +226,15 @@ func (p *debridge) checkCachedVerdicts(ctx context.Context, items []string) (map
 			key = strings.ToLower(key)
 		}
 		state := result.state()
-		if previous := out[key].State; previous == CacheCached || state == CacheUnknown {
-			state = previous
+		verdict := CacheVerdict{State: state, TTL: -1}
+		if state == CacheCached && result.Files != nil {
+			verdict.Files = debridgeFiles(result.Files, false)
 		}
-		out[key] = CacheVerdict{State: state, TTL: -1}
+		previous := out[key]
+		if state == CacheUnknown || previous.State == CacheCached && verdict.Files == nil {
+			verdict = previous
+		}
+		out[key] = verdict
 	}
 	return out, nil
 }

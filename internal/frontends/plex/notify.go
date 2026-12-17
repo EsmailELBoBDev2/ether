@@ -327,6 +327,10 @@ func encodeNotification(nc model.NotificationContainer) (notification, bool) {
 
 // deliver hands an encoded notification to every interested subscriber.
 func (n *notifier) deliver(msg notification, userID int64) int {
+	return n.deliverScoped(msg, userID, false)
+}
+
+func (n *notifier) deliverScoped(msg notification, userID int64, viewerOnly bool) int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	queued := 0
@@ -334,7 +338,10 @@ func (n *notifier) deliver(msg notification, userID int64) int {
 		if msg.typ == "log" && !sub.owner {
 			continue
 		}
-		if userID != 0 && sub.userID != userID && !sub.owner {
+		if viewerOnly && sub.userID != userID {
+			continue
+		}
+		if !viewerOnly && userID != 0 && sub.userID != userID && !sub.owner {
 			continue
 		}
 		if (len(sub.filters) == 0 && !sub.includeLogs && msg.typ == "log") || (len(sub.filters) > 0 && !sub.filters[msg.typ]) {
@@ -549,10 +556,46 @@ func (s *Server) WatchStateChanged(userID int64, key frontend.RatingKey) {
 	s.notifyTimeline(key, kind, "", userID)
 }
 
+// watchDetailProbe runs after the detail response has been written. Playback
+// grants one observer per preparation, including when the probe just finished.
+func (s *Server) watchDetailProbe(pr *Request, t *frontend.Title) {
+	if pr.User == nil {
+		return
+	}
+	source, ok := s.playback().(frontend.DetailProbeObserver)
+	if !ok {
+		return
+	}
+	wait := source.ObserveDetailProbe(pr.User, s.clientCapsForKey(pr, t.Key), t.Key)
+	if wait == nil {
+		return
+	}
+	userID, key, kind, title := pr.User.ID, t.Key, t.Type, t.Title
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if !wait(s.ctx) {
+			return
+		}
+		msg, ok := encodeNotification(s.timelineNotification(key, kind, title))
+		if !ok {
+			return
+		}
+		s.notifier.deliverScoped(msg, userID, true)
+		if s.cl != nil {
+			s.cl.publish(topicViewerNotify, notifyEvent{UserID: userID, Type: msg.typ, Data: json.RawMessage(msg.data)})
+		}
+	}()
+}
+
 // notifyTimeline publishes a completed metadata change (watch state or versions).
+func (s *Server) notifyTimeline(key frontend.RatingKey, t frontend.MediaType, title string, userID int64) int {
+	return s.publishNotification(s.timelineNotification(key, t, title), userID)
+}
+
 // PMS terminal state 5 must omit metadataState/mediaState: carrying "created"
 // is a processing hint, not the completed invalidation native detail pages need.
-func (s *Server) notifyTimeline(key frontend.RatingKey, t frontend.MediaType, title string, userID int64) int {
+func (s *Server) timelineNotification(key frontend.RatingKey, t frontend.MediaType, title string) model.NotificationContainer {
 	sec, _ := s.sectionFor(t)
 	switch key.Kind() {
 	case frontend.KindMovie, frontend.KindShow, frontend.KindSeason, frontend.KindEpisode:
@@ -590,7 +633,7 @@ func (s *Server) notifyTimeline(key frontend.RatingKey, t frontend.MediaType, ti
 		// leaves the toolbar on "Mark as Watched" until the page is reopened.
 		root = key.String()
 	}
-	return s.publishNotification(model.NotificationContainer{
+	return model.NotificationContainer{
 		Type: "timeline",
 		Size: 1,
 		TimelineEntry: []model.TimelineEntry{{
@@ -604,7 +647,7 @@ func (s *Server) notifyTimeline(key frontend.RatingKey, t frontend.MediaType, ti
 			State:        5,
 			UpdatedAt:    s.now().Unix(),
 		}},
-	}, userID)
+	}
 }
 
 // publishNotification delivers a notification to this node's subscribers

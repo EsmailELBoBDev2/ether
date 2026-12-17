@@ -77,6 +77,7 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 		}
 		for _, network := range networks {
 			if slices.Contains(keys, network.card.Key) && network.visibleKey(proofs) != 0 {
+				applyNetworkArtwork(&network.card, s.NetworkCardArtwork(ctx, network.card.Title, false))
 				out[network.card.Key] = &network.card
 			}
 		}

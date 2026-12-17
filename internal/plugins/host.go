@@ -346,14 +346,23 @@ func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL
 	if err != nil {
 		return "", nil, err
 	}
+	signed := HasQuerySecret(artworkURL)
 	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
 		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil {
 			return ctx, ErrPermissionDenied
 		}
 		ctx = safefetch.WithoutMediaURLPolicy(ctx)
 		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+		if signed {
+			if _, err := h.queryWithSecret(ctx, u); err != nil {
+				return ctx, err
+			}
+		}
 		if networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u)) {
 			return safefetch.WithTrustedHosts(ctx, trusted), nil
+		}
+		if signed {
+			return ctx, ErrPermissionDenied
 		}
 		// Ungranted local/LAN/IP hosts are refused immediately; public artwork
 		// origins and public CDN redirects use the public-only transport, which
@@ -488,6 +497,7 @@ func fetchError(host string, err error) error {
 }
 
 type fetchOptions struct {
+	requireManifestNetwork  bool
 	stripCrossOriginHeaders []string
 	stripAllCallerHeaders   bool
 	applyHostLimit          bool
@@ -545,6 +555,17 @@ func hostPatternCoveredByNetwork(network []string, wildcardSuffix string) bool {
 	return false
 }
 
+// sourceNZBNetworkDeclared checks the literal URL and manifest before the
+// normal fetch grant check, which still requires owner approval for LAN hosts.
+func sourceNZBNetworkDeclared(man Manifest, u *url.URL) bool {
+	if man.Ether == nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	network := man.Ether.Permissions.Network
+	return networkAllowedURL(network, u) ||
+		(IsLocalNetworkHost(u.Hostname()) && safefetch.TrustedHostMatchesURL(network, u))
+}
+
 func (h *host) openFetch(ctx context.Context, req FetchRequest) (*http.Response, error) {
 	return h.openFetchWithOptions(ctx, req, fetchOptions{})
 }
@@ -567,6 +588,12 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	if g.revoked("network") {
 		h.noteDenied("network")
 		return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
+	}
+	if opts.requireManifestNetwork {
+		if !sourceNZBNetworkDeclared(r.Manifest, u) {
+			return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
+		}
+		ctx = withSourceEgress(ctx, r.Manifest)
 	}
 	if !networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) &&
 		!g.allowsLocalURL(u) &&
@@ -625,8 +652,17 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		return nil, err
 	}
 	shareLimits := configuredShareLimits(row, runtimeContentSettings(r, row))
-	if len(shareLimits) > 0 {
+	if req.HTTPBasicAuth != nil {
+		wrap, _, err := h.m.RangeBasicAuth(ctx, h.plugin, req.URL, *req.HTTPBasicAuth, 0, false)
+		if err != nil {
+			return nil, err
+		}
+		client.Transport = wrap(client.Transport)
+	} else if len(shareLimits) > 0 {
 		client.Transport = shareHTTPTransport{base: client.Transport, limiter: &h.m.shareRequests, plugin: h.plugin, limits: shareLimits}
+	}
+	if HasQuerySecret(req.URL) {
+		client.Transport = h.m.QuerySecretTransport(h.plugin, client.Transport)
 	}
 	if _, ok := ctx.Deadline(); ok {
 		client.Timeout = 0
@@ -651,7 +687,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	release := func() {}
 	acquire := func(ctx context.Context, target *url.URL) error {
 		release = func() {}
-		if !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
+		if req.HTTPBasicAuth != nil || !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
 			return nil
 		}
 		var err error
@@ -665,6 +701,9 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		lastURL = next.URL
 		initial := via[0]
+		if req.HTTPBasicAuth != nil {
+			return safefetch.ErrBlocked
+		}
 		if shareLimits[fetchHostKey(initial.URL.String())] > 0 &&
 			strings.HasPrefix(strings.ToLower(initial.Header.Get("Authorization")), "basic ") &&
 			!safefetch.SameOrigin(initial.URL.String(), next.URL.String()) {
@@ -680,6 +719,9 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		}
 		if grants.revoked("network") {
 			h.noteDenied("network")
+			return fmt.Errorf("%w: network", ErrPermissionDenied)
+		}
+		if opts.requireManifestNetwork && !sourceNZBNetworkDeclared(current.Manifest, next.URL) {
 			return fmt.Errorf("%w: network", ErrPermissionDenied)
 		}
 		if !networkAllowedURL(current.Manifest.Ether.Permissions.Network, next.URL) &&

@@ -168,6 +168,9 @@ func (s *Service) RejectRelease(ctx context.Context, key core.RatingKey, r core.
 	}
 	s.rejectionWriteMu.Lock()
 	defer s.rejectionWriteMu.Unlock()
+	if r.RuntimeRejection != "" && s.RuntimeReleaseAllowed(ctx, key, r.ID) {
+		return nil
+	}
 	if pin, ok := s.PinFor(key); ok && nearRelease(pin.Release, r) {
 		return nil
 	}

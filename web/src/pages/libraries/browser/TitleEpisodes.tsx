@@ -204,6 +204,7 @@ export function TitleEpisodes({
   );
   const [menuEpisode, setMenuEpisode] = useState<string | null>(null);
   const [pinningSeason, setPinningSeason] = useState(false);
+  const [savedEpisodePins, setSavedEpisodePins] = useState<Set<string>>(() => new Set());
   const focused = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (focus?.key && episodes.data?.length)
@@ -289,7 +290,12 @@ export function TitleEpisodes({
               const st = episodeState(e, today);
               return st === "aired" || st === "today";
             })) ? (
-            <Button size="sm" variant="outline" onClick={() => setPinningSeason(true)}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-auto max-w-full py-1.5 whitespace-normal"
+              onClick={() => setPinningSeason(true)}
+            >
               <Pin size={14} aria-hidden />
               {t("Pin a release for every episode")}
             </Button>
@@ -342,6 +348,9 @@ export function TitleEpisodes({
                         ? ` · ${t("{minutes} min", { minutes: e.runtimeMinutes })}`
                         : ""}
                       <EpisodeBadges e={e} />
+                      {savedEpisodePins.has(e.key) ? (
+                        <Badge variant="secondary">{t("Pinned")}</Badge>
+                      ) : null}
                     </span>
                   </span>
                   <StateBadge state={state} />
@@ -469,6 +478,11 @@ export function TitleEpisodes({
         target={season != null ? { show: title.key, season } : null}
         label={current ? `${title.title} · ${current.title}` : title.title}
         onClose={() => setPinningSeason(false)}
+        onPinned={(pins) =>
+          setSavedEpisodePins(
+            (previous) => new Set([...previous, ...pins.map((pin) => pin.titleKey)]),
+          )
+        }
       />
     </div>
   );

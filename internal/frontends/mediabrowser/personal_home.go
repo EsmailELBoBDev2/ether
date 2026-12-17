@@ -263,7 +263,8 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 	return done
 }
 
-func (i *instance) expirePersonalShelves(viewerID int64) {
+// InvalidatePersonalHome makes the next client request refresh the shelf list.
+func (i *instance) InvalidatePersonalHome(viewerID int64) {
 	prefix := fmt.Sprintf("%s\n%d\n", i.protocol, viewerID)
 	i.personal.mu.Lock()
 	defer i.personal.mu.Unlock()
@@ -479,7 +480,11 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	gen := i.policyGeneration(ctx)
+	var gen int64
+	demandOnly := frontend.SmallHostHomeRead(ctx)
+	if !demandOnly {
+		gen = i.policyGeneration(ctx)
+	}
 	for _, user := range users {
 		body, err := i.host.PersonalHomes.LoadPersonalHome(ctx, string(i.protocol), user.ID, personalConfigKey(cfg))
 		if err != nil || len(body) == 0 {
@@ -495,7 +500,9 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 		}
 		i.personal.saved[personalSavedKey(string(i.protocol), user.ID, cfg)] = shelves
 		i.personal.mu.Unlock()
-		i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
+		if !demandOnly {
+			i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
+		}
 	}
 }
 
@@ -512,7 +519,7 @@ func (i *instance) RefreshPersonalHome(userID int64) {
 		return
 	}
 	cfg := i.personalConfig()
-	i.expirePersonalShelves(userID)
+	i.InvalidatePersonalHome(userID)
 	for _, user := range users {
 		if user.ID != userID {
 			continue
@@ -1545,7 +1552,11 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	// Recommendation ranking consumes the published gate. Feed reconciliation
 	// belongs to the availability worker, even on the first read for a viewer.
 	r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
-	rows, plugin, err := i.personalLibraryRows(r.Context(), v, device(r), viewID)
+	ctx := r.Context()
+	if scoped {
+		ctx = frontend.WithPluginLibraryOpen(ctx)
+	}
+	rows, plugin, err := i.personalLibraryRows(ctx, v, device(r), viewID)
 	if errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, []any{})
 		return

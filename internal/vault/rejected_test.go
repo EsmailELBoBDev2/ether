@@ -184,7 +184,7 @@ func TestOutcomeColumnsUpgradeExistingVault(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `ALTER TABLE vault_releases DROP COLUMN outcome_reason`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component='vault' AND version=18`); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component='vault' AND version=19`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {

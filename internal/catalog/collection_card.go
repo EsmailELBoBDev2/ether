@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,4 +145,81 @@ func (c *Catalog) CollectionCardCount(ctx context.Context, f core.Filter, id int
 	var count int
 	err = c.db.QueryRowContext(ctx, query+") visible_members", args...).Scan(&count)
 	return count, err
+}
+
+// SortedCollectionCardPage applies browse ordering to the authorized member
+// keys and hydrates only the requested page. The authored cap selects members
+// in the original order before the client changes their display order.
+func (c *Catalog) SortedCollectionCardPage(ctx context.Context, filters []core.Filter, query core.BrowseQuery, id int64, facet, value string, anyPersonal *core.FilterGroup, releaseMode string, lookahead, cap int) (core.Page, error) {
+	if len(filters) == 0 {
+		return core.Page{TotalExact: true}, nil
+	}
+	var parts []string
+	var args []any
+	for _, filter := range filters {
+		from, where, pos, bind, err := c.collectionCardQuery(ctx, filter, id, facet, value, anyPersonal, releaseMode, lookahead, 0)
+		if err != nil {
+			return core.Page{}, err
+		}
+		parts = append(parts, "SELECT DISTINCT t.key,t.type, "+pos+" AS member_position FROM "+from+" WHERE "+where)
+		args = append(args, bind...)
+	}
+	members := "SELECT * FROM (" + strings.Join(parts, " UNION ALL ") + ") candidates ORDER BY member_position LIMIT ?"
+	args = append(args, cap)
+	return c.sortedCollectionMembers(ctx, query, id, releaseMode, members, args)
+}
+
+// SortedCollectionCardWindow reorders a collection whose authored membership
+// depends on a viewer's ranking or the current rotation. Its keys and
+// positions were selected under the same indexed card policy.
+func (c *Catalog) SortedCollectionCardWindow(ctx context.Context, query core.BrowseQuery, id int64, releaseMode string, window []core.CollectionCardMember) (core.Page, error) {
+	if len(window) == 0 {
+		return core.Page{TotalExact: true}, nil
+	}
+	// Membership is already validated and consists only of typed integer
+	// keys and ordinals. A VALUES relation avoids per-item bind parameters.
+	var values []string
+	for _, member := range window {
+		values = append(values, "("+strconv.FormatInt(int64(member.Key), 10)+","+strconv.FormatInt(member.Position, 10)+")")
+	}
+	members := "WITH selected(key, member_position) AS (VALUES " + strings.Join(values, ",") + ") SELECT selected.*, t.type FROM selected" + c.orderedJoin() + "catalog_titles t ON t.key=selected.key"
+	return c.sortedCollectionMembers(ctx, query, id, releaseMode, members, nil)
+}
+
+func (c *Catalog) sortedCollectionMembers(ctx context.Context, query core.BrowseQuery, id int64, releaseMode, members string, args []any) (core.Page, error) {
+	view := query.Filter
+	view.CatalogViewerID = 0
+	viewType := view.Type
+	view.Type = ""
+	if reflect.ValueOf(view).IsZero() {
+		if viewType != "" {
+			members = "SELECT * FROM (" + members + ") capped WHERE capped.type=?"
+			args = append(args, viewType)
+		}
+	} else {
+		where, bind, err := c.browseWhereMode(c.viewerPaging(ctx, query.Filter), releaseMode == "mixed" || releaseMode == "upcoming")
+		if err != nil {
+			return core.Page{}, err
+		}
+		members = "SELECT capped.* FROM (" + members + ") capped" + c.orderedJoin() + "catalog_titles t ON t.key=capped.key WHERE " + where
+		args = append(args, bind...)
+	}
+	var total int
+	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+members+") admitted", args...).Scan(&total); err != nil {
+		return core.Page{}, err
+	}
+	page := core.Page{Total: total, TotalExact: true}
+	if query.Offset >= total || query.Limit <= 0 {
+		return page, nil
+	}
+	from := "(" + members + ") admitted" + c.orderedJoin() + "catalog_titles t ON t.key=admitted.key"
+	order := "admitted.member_position DESC"
+	if len(query.SortTerms) > 0 {
+		query.Filter.CollectionMembers = id
+		sort := c.compileBrowseSort(ctx, query, "t", from)
+		from, order = sort.from, strings.Join(sort.expressions, ", ")
+	}
+	items, err := c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+" FROM "+from+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, query.Limit, query.Offset)...)
+	page.Items = items
+	return page, err
 }

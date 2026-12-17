@@ -600,7 +600,7 @@ func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, byt
 
 // bodyChain fetches one article through the ordinary coalesced provider
 // chain. serving, when set, tracks the provider currently being asked.
-func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, prio core.Priority, serving *atomic.Pointer[pool], progress *core.ArticleProgress) (*yenc.Part, error) {
+func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, prio core.Priority, serving *atomic.Pointer[bodyServing], progress *core.ArticleProgress) (*yenc.Part, error) {
 	var part *yenc.Part
 	rprio := routePriority(ctx, prio)
 	req := routeReq{prio: rprio}
@@ -614,7 +614,7 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		}
 		if metered {
 			if serving != nil {
-				serving.Store(p)
+				serving.Store(&bodyServing{pool: p, promoted: ctx.Value(throughputPromotionKey{}) == true})
 			}
 			var err error
 			part, err = p.meteredBody(ctx, id, groups, prio)
@@ -628,7 +628,7 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 			return e
 		}
 		if serving != nil {
-			serving.Store(p)
+			serving.Store(&bodyServing{pool: p, promoted: ctx.Value(throughputPromotionKey{}) == true})
 		}
 		debug := debuggate.Enabled(ctx, f.log)
 		var start time.Time
@@ -1368,7 +1368,7 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 			var candidate *pool
 			var soonest time.Duration
 			for _, p := range f.order() {
-				if slices.Contains(knownMissing, p.key) {
+				if (p.cfg.Backfill && unmeteredPrefetch(ctx, kind)) || slices.Contains(knownMissing, p.key) {
 					continue
 				}
 				if delay, ok := p.brk.recoveryDelay(); ok && (candidate == nil || delay < soonest) {
@@ -1402,6 +1402,13 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 	return err
 }
 
+// Only cache-fill BODY requests exclude block accounts entirely. A
+// viewer's missing-article fallback and standalone health checks keep their
+// existing provider chain.
+func unmeteredPrefetch(ctx context.Context, kind string) bool {
+	return (kind == "body" || kind == "fetch-body") && core.IsUsenetCacheFill(ctx)
+}
+
 // eachOnce is one pass over the providers, in route order for req. It sets
 // *swapped when a pool turned out to be closed by a concurrent Update.
 func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, op func(context.Context, *pool) error, swapped *bool) error {
@@ -1412,6 +1419,15 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 	}
 	ordered, balanced := f.orderSnapshot()
 	pools, spill := routePools(ctx, req, known, ordered, balanced)
+	blockExcluded := false
+	if unmeteredPrefetch(ctx, kind) {
+		pools = slices.DeleteFunc(slices.Clone(pools), func(p *pool) bool {
+			if p.cfg.Backfill && !slices.Contains(known, p.key) {
+				blockExcluded = true
+			}
+			return p.cfg.Backfill
+		})
+	}
 	if len(pools) == 0 {
 		return ErrNoProviders
 	}
@@ -1467,9 +1483,13 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 		if lacking != nil {
 			asked = append(asked, p)
 		}
+		attemptCtx := ctx
+		if p == spill && (p.cfg.Backfill || p.cfg.Metered) {
+			attemptCtx = context.WithValue(ctx, throughputPromotionKey{}, true)
+		}
 	attempts:
 		for attempt := 0; attempt <= f.o.Retries; attempt++ {
-			err := op(ctx, p)
+			err := op(attemptCtx, p)
 			if err == nil {
 				if kind == "body" || kind == "fetch-body" {
 					evidence.NoteHost(p.cfg.Host)
@@ -1593,6 +1613,9 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 	switch {
 
 	case answered > 0 && missing == answered:
+		if blockExcluded {
+			return fmt.Errorf("%s: %w", id, core.ErrUnmeteredArticleUnavailable)
+		}
 		miss := fmt.Errorf("%s: %w", id, core.ErrArticleMissing)
 		if lastMissing != nil {
 			// Keep the original NNTP reply available through errors.As.
@@ -1666,7 +1689,7 @@ func (f *Fetcher) MaxConnections() int {
 // slots while no live viewer uses them, matching spill.go's quiet spillover
 // rule. Backfill (block) accounts and unreachable/disabled pools contribute 0.
 func (f *Fetcher) ReadAheadConnections() int {
-	conns, _ := f.readAheadCapacity(false)
+	conns, _ := f.readAheadCapacity(false, false)
 	return conns
 }
 
@@ -1674,11 +1697,18 @@ func (f *Fetcher) ReadAheadConnections() int {
 // read-ahead connections twice when a second pipelined BODY pays there (see
 // pool.pipelinePays): a single active reader may then queue that many fetches.
 func (f *Fetcher) ReadAheadSlots() int {
-	_, slots := f.readAheadCapacity(true)
+	_, slots := f.readAheadCapacity(true, false)
 	return slots
 }
 
-func (f *Fetcher) readAheadCapacity(includePipeline bool) (conns, slots int) {
+// PlaybackAssistConnections includes spare-capable regular backup pools in
+// the active reader's existing concurrency budget. Admission is still per pool.
+func (f *Fetcher) PlaybackAssistConnections() int {
+	conns, _ := f.readAheadCapacity(false, true)
+	return conns
+}
+
+func (f *Fetcher) readAheadCapacity(includePipeline, assisted bool) (conns, slots int) {
 	if f == nil {
 		return 0, 0
 	}
@@ -1698,7 +1728,7 @@ func (f *Fetcher) readAheadCapacity(includePipeline bool) (conns, slots int) {
 			if headTier < 0 {
 				headTier = rank
 			}
-			if rank == headTier {
+			if rank == headTier || assisted {
 				if ss.Size >= 2 {
 					n := ss.Size - 1
 					conns += n

@@ -774,7 +774,8 @@ func (e *continuousEncoder) startRTXChild(startSeq, startTick, tsOffsetTick int6
 
 	st := e.hardware()
 	muxArgs := e.rtxMuxArgsFor(st, plan, h264Sock, audioSock, e.store.url(), startSeq, tsOffsetTick)
-	muxProc, muxErr := e.m.startContinuousCommand(e.ctx, Command{Path: st.ffmpeg, Args: muxArgs, Dir: e.dir, Stdout: e.stream}, false, []*rawSocket{h264Sock, audioSock}, nil, e.speedObserver)
+	muxCmd := Command{Path: st.ffmpeg, Args: muxArgs, Dir: e.dir, Stdout: e.stream, audioForHardwareVideo: true}
+	muxProc, muxErr := e.m.startContinuousCommand(e.ctx, muxCmd, false, []*rawSocket{h264Sock, audioSock}, nil, e.speedObserver)
 	if muxErr != nil {
 		rtxCancel()
 		for _, s := range sockets {

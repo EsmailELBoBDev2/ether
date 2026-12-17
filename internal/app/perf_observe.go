@@ -147,6 +147,9 @@ type PerfTraceRecord struct {
 // path should not do).
 var perfTestRequest func(context.Context, *http.Request)
 
+// Enabled by the dev build or the app test binary.
+var perfDBGuardEnabled bool
+
 type perfRequestTag struct{}
 
 type catalogueOutcomeKey struct{}
@@ -180,6 +183,10 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		settleTrace := p.settleTrace
 		asyncTrace := p.asyncTrace
 		p.mu.Unlock()
+		guard := perfDBGuardEnabled && clientDBGuardSurface(surface, r.URL.Path)
+		if guard {
+			stats.TrackLongestStatement()
+		}
 		if tag := r.Header.Get(PerfTagHeader); tag != "" {
 			ctx = context.WithValue(ctx, perfRequestTag{}, tag)
 			if tracing && settleTrace != nil {
@@ -208,7 +215,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		w = recorder
 		var details perftrace.Request
-		if tracing {
+		if tracing || guard {
 			ctx = perftrace.WithRequest(ctx, &details)
 		}
 		var before runtime.MemStats
@@ -264,6 +271,9 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			if tracing && settleTrace != nil && r.Header.Get(PerfTagHeader) != "" {
 				settleTrace(context.WithoutCancel(ctx))
 			}
+			if guard {
+				p.warnClientDBBudget(surface, r, details.Route, stats, elapsed)
+			}
 			if tracing {
 				var after runtime.MemStats
 				if p.alloc && r.Header.Get(PerfTagHeader) != "" {
@@ -294,6 +304,33 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			finish()
 		}
 	})
+}
+
+func clientDBGuardSurface(surface, path string) bool {
+	switch surface {
+	case "plex", "jellyfin", "emby", "silo", "vela":
+		return true
+	case "console":
+		return strings.HasPrefix(path, "/ether/api/")
+	default:
+		return false
+	}
+}
+
+func (p *perfObserver) warnClientDBBudget(surface string, r *http.Request, route string, stats *store.QueryStats, elapsed time.Duration) {
+	dbTime := stats.DBTime()
+	if dbTime <= time.Second {
+		return
+	}
+	fingerprint, statementTime := stats.LongestStatement()
+	if statementTime <= time.Second && dbTime <= 2*time.Second {
+		return
+	}
+	if route == "" {
+		route = routeShape(r.URL.Path)
+	}
+	p.log.Warn("client database budget exceeded", "surface", surface, "method", traceMethod(r.Method), "route", route,
+		"sql_hash", fingerprint, "statement_time", statementTime, "db_time", dbTime, "duration", elapsed)
 }
 
 // responseStatus is the status sent, or 200 when a handler returned without

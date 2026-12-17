@@ -28,7 +28,16 @@ func (i *instance) openCollectionCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size := limit(r)
-	cursor, err := i.readLiveCursor(r, scope, hashJSON([]any{"collection", k, size, i.bootstrapFreshness()}))
+	sorted, supportsSort := i.host.Experience.(frontend.SortedCollectionCardReader)
+	values := r.URL.Query()
+	options := collectionBrowseOptions(libraryWire(frontend.View{})["browse"].(object))
+	sort, direction, valid := requestedBrowseSort(values, options["sorts"].([]object), "server", "asc")
+	explicit := values.Has("sort") || values.Has("direction")
+	if !valid || len(values["sort"]) > 1 || len(values["direction"]) > 1 || explicit && !supportsSort {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	cursor, err := i.readLiveCursor(r, scope, hashJSON([]any{"collection", k, size, i.bootstrapFreshness(), sort, direction}))
 	if err != nil {
 		fail(w, err, r)
 		return
@@ -37,7 +46,16 @@ func (i *instance) openCollectionCard(w http.ResponseWriter, r *http.Request) {
 	if cursor.Offset > 0 {
 		after = cursor.MemberAfter
 	}
-	page, err := source.OpenCollectionCard(r.Context(), viewer, k, after, cursor.Offset, size)
+	var page frontend.CollectionCardPage
+	if sort == "server" && direction == "asc" {
+		page, err = source.OpenCollectionCard(r.Context(), viewer, k, after, cursor.Offset, size)
+	} else {
+		q := frontend.ItemQuery{Offset: cursor.Offset, Limit: size, Desc: direction == "desc"}
+		if sort != "server" {
+			q.Sort = frontend.SortOrder(sort)
+		}
+		page, err = sorted.OpenSortedCollectionCard(r.Context(), viewer, k, q)
+	}
 	if err != nil {
 		fail(w, err, r)
 		return
@@ -65,6 +83,9 @@ func (i *instance) openCollectionCard(w http.ResponseWriter, r *http.Request) {
 		items = append(items, object{"id": title["id"], "kind": "title", "title": title, "receiptToken": ""})
 	}
 	out := object{"collection": collection, "items": items, "continuation": "exhausted"}
+	if supportsSort && cursor.Offset == 0 {
+		out["browse"] = options
+	}
 	if page.More {
 		cursor.MemberAfter = page.Next
 		next, err := i.nextLiveCursor(cursor, cursor.Offset+page.Consumed, revision)
@@ -141,7 +162,7 @@ func (i *instance) openCollectionLayout(w http.ResponseWriter, r *http.Request) 
 	}
 	id := ids.RatingKeyGUID(k)
 	collection := object{"id": id, "kind": "collection", "name": page.Collection.Title, "summary": page.Collection.Summary}
-	if k.IsHomeNetwork() {
+	if k.IsHomeNetwork() || page.Collection.BrandColor != "" || page.Collection.LogoIsWordmark {
 		ctx := frontend.WithCollectionCardArtwork(r.Context())
 		cols, err := i.collectionsWire(r.WithContext(ctx), viewer, token, []frontend.Collection{page.Collection})
 		if err != nil {
@@ -149,6 +170,7 @@ func (i *instance) openCollectionLayout(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		collection["artwork"] = cols[0]["artwork"]
+		setNetworkCardBrand(collection, page.Collection.BrandColor, page.Collection.LogoIsWordmark)
 	}
 	varyLanguage(w)
 	cache(w, r, object{

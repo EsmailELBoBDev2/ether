@@ -56,14 +56,14 @@ func ratingKeyJSON(keys []core.RatingKey) string {
 	return string(b)
 }
 
-func (c *Catalog) stepAsideCondition(column string, f core.Filter) (string, []any) {
+func (c *Catalog) stepAsideCondition(heldColumn, itemColumn string, f core.Filter) (string, []any) {
 	if f.StepAsideProtocol == "" {
 		return "", nil
 	}
-	cond := "NOT EXISTS (SELECT 1 FROM media_server_hidden msh WHERE msh.protocol=? AND msh.key=" + column + ")"
+	cond := "NOT EXISTS (SELECT 1 FROM media_server_hidden msh WHERE msh.protocol=? AND msh.key=" + heldColumn + ")"
 	args := []any{f.StepAsideProtocol}
-	if len(f.StepAsideKeepKeys) > 0 {
-		keep, keys := c.keyMembership(column, false, f.StepAsideKeepKeys)
+	if len(f.StepAsideSessionKeys) > 0 {
+		keep, keys := c.keyMembership(itemColumn, false, f.StepAsideSessionKeys)
 		cond = "(" + cond + " OR " + keep + ")"
 		args = append(args, keys...)
 	}

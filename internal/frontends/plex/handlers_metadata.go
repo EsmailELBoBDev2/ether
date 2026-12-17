@@ -231,7 +231,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			mc.Metadata = mc.Metadata[lo:hi]
 			mc.SetPage(lo, total)
 		}
-		s.projectFileAvailability(r, mc)
+		// A paged batch can render just one item. Its file checks still
+		// use cached verdicts, just like an unpaged batch.
+		s.projectFileAvailability(r.WithContext(frontend.WithLocalResponse(ctx)), mc)
 		mc.Size = len(mc.Metadata)
 		if ranked && len(mc.Metadata) != 0 {
 			mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
@@ -240,6 +242,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var mc *model.MediaContainer
+	var detailProbeTitle *frontend.Title
 	pending := false
 	for _, k := range keys {
 		var md model.Metadata
@@ -356,6 +359,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, err)
 				return
 			}
+			pr.episodeBrowse = t.Type == frontend.TypeEpisode
 			var warmDetail bool
 			if isPlayable(t.Type) {
 				s.recentClients.recordTitle(r, pr, t.Key, s.now())
@@ -423,6 +427,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && !pr.detailTracksKnown {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
+				detailProbeTitle = t
 			}
 			if url := s.themeURL(*t, true); url != "" {
 				switch t.Type {
@@ -450,13 +455,18 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if pending {
 		markDetailPending(w, mc)
 	}
-	s.projectFileAvailability(r, mc)
+	// The catalogue's local-read policy must not suppress an explicit
+	// file check on a single title.
+	s.projectFileAvailability(r.WithContext(reqCtx), mc)
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"
 	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, wide) {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
 	}
 	s.write(w, r, mc)
+	if detailProbeTitle != nil && reqCtx.Err() == nil && pr.versionErr == nil {
+		s.watchDetailProbe(pr, detailProbeTitle)
+	}
 }
 
 func metadataOptionOn(raw string) bool {
@@ -1094,7 +1104,13 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		s.write(w, r, pendingDetailContainer(w))
+		if k.Kind() == frontend.KindShow {
+			s.log.WarnContext(ctx, "show children pending after cold read", "show", k, "err", err)
+			w.Header().Set("Cache-Control", "no-store")
+			s.writeErr(w, r, frontend.ErrNotAvailable)
+		} else {
+			s.write(w, r, pendingDetailContainer(w))
+		}
 		return
 	}
 	if err != nil {
@@ -1119,42 +1135,46 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.writeKindChildren(w, r, pr, parent, kids)
 		return
 	}
+	pr.episodeBrowse = parent.Type == frontend.TypeSeason
 	// Fill the episode mirror before reading the season rows. A provider's
 	// summary may disagree with its episode payload, including on which
 	// seasons have aired episodes at all.
 	var showEpisodes []frontend.Title
+	var fillErr error
 	if parent.Type == frontend.TypeShow {
-		fillCtx := ctx
-		cancelFill := func() {}
+		budget := 3 * time.Second
 		if deadline, ok := ctx.Deadline(); ok {
 			reserve := min(250*time.Millisecond, max(0, time.Until(deadline)/4))
-			fillCtx, cancelFill = context.WithDeadline(ctx, deadline.Add(-reserve))
+			budget = min(budget, time.Until(deadline)-reserve)
 		}
-		showEpisodes, err = s.metadataGrandchildren(fillCtx, pr, k)
+		fillCtx, cancelFill := context.WithTimeout(ctx, budget)
+		showEpisodes, fillErr = s.metadataGrandchildren(fillCtx, pr, k)
 		cancelFill()
-		if err != nil {
-			s.write(w, r, pendingDetailContainer(w))
-			return
-		}
 	}
 	kids, err := s.childrenForDisplay(ctx, pr, k)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+		if parent.Type == frontend.TypeShow {
+			w.Header().Set("Cache-Control", "no-store")
+			s.log.WarnContext(ctx, "show children unavailable after cold read", "show", k, "err", err)
+		}
 		s.writeErr(w, r, err)
 		return
 	}
 	if parent.Type == frontend.TypeShow && len(kids) == 0 {
-		if len(pending.Fields()) != 0 {
+		w.Header().Set("Cache-Control", "no-store")
+		if fillErr != nil || len(pending.Fields()) != 0 {
+			s.log.WarnContext(ctx, "show has no season children after cold fill", "show", k, "err", fillErr)
 			s.write(w, r, pendingDetailContainer(w))
 			return
 		}
-		// A show row can exist before its season summaries commit. Prevent
-		// an empty catalogue read from becoming the cached season list.
-		w.Header().Set("Cache-Control", "no-store")
 	}
 	s.revealDetail(pr, parent)
 	mc := s.titleContainer(ctx, parent)
 	mc.Key = parent.Key.String()
 	mc.Nocache = model.Ptr(true)
+	if fillErr != nil || len(pending.Fields()) != 0 {
+		markDetailPending(w, mc)
+	}
 	mc.Thumb = s.thumbURL(parent)
 	mc.Art = s.artURL(parent)
 	var allLeaves *model.Directory
@@ -1211,7 +1231,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
 		if r.URL.Query().Get("unwatched") != "1" {
 			kids = nil
-		} else {
+		} else if fillErr == nil {
 			states := s.stateFor(ctx, pr, showEpisodes)
 			hasUnplayed := map[int]bool{}
 			for _, ep := range showEpisodes {
@@ -1293,6 +1313,9 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		leaves := 0
 		for _, season := range kids {
 			count := counts[season.Season]
+			if fillErr != nil {
+				count.aired = season.ChildCount
+			}
 			bySeason[season.Key.String()] = count
 			leaves += count.aired
 		}
@@ -1710,6 +1733,18 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		AddedAt:   s.now().Unix(),
 		UpdatedAt: s.now().Unix(),
 	}
+	m.CollectionSort = "2"
+	switch c.Sort {
+	case frontend.SortReleased:
+		m.CollectionSort = "0"
+	case frontend.SortTitle:
+		m.CollectionSort = "1"
+	default:
+		if c.Kind == "franchise" && c.Sort == "" {
+			m.CollectionSort = "0"
+		}
+	}
+
 	// PMS omits childCount for an empty collection on detail and listing
 	// responses, while retaining the collection itself.
 	if c.ChildCount > 0 {
@@ -1746,7 +1781,12 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		m.LibrarySectionKey = "/library/sections/" + strconv.Itoa(sec.ID)
 		m.LibrarySectionTitle = sec.Title
 	}
-	m.Image = []model.Image{{Alt: c.Title, Type: "coverPoster", URL: m.Thumb}}
+	if c.Key.IsHomeNetwork() && !c.GeneratedPoster && c.PosterPath == "" {
+		m.Thumb = ""
+	}
+	if m.Thumb != "" {
+		m.Image = []model.Image{{Alt: c.Title, Type: "coverPoster", URL: m.Thumb}}
+	}
 	if m.Art != "" {
 		m.Image = append(m.Image, model.Image{Alt: c.Title, Type: "background", URL: m.Art})
 	}
@@ -2011,6 +2051,32 @@ func (s *Server) handleCollectionItems(w http.ResponseWriter, r *http.Request) {
 func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k frontend.RatingKey) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	if raw := r.URL.Query().Get("sort"); strings.TrimSpace(raw) != "" {
+		if reader, ok := s.exp().(frontend.SortedCollectionReader); ok {
+			var browse browseRequest
+			browse.applySortParam(raw, "", false)
+			if browse.invalidSort || len(browse.q.SortTerms) == 0 {
+				writeHTTPError(w, http.StatusBadRequest)
+				return
+			}
+			offset, size := pr.pageOf(0)
+			first := browse.q.SortTerms[0]
+			ctx = frontend.WithBrowseScope(withStoredPolicy(ctx), "plex-collection:"+pr.ClientID+":"+k.String()+":"+raw)
+			c, page, err := reader.SortedCollectionItems(ctx, pr.User, k, frontend.ItemQuery{
+				Sort: first.Sort, Desc: first.Desc, CollectionSortTerms: browse.q.SortTerms, Offset: offset, Limit: max(size, 1),
+			})
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			if size == 0 {
+				page.Items = nil
+			}
+			s.writeOrderedCollectionPage(w, r.WithContext(ctx), &c, k, page, offset)
+			return
+		}
+	}
+
 	c, err := s.collectionRaw(ctx, pr.User, k)
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -2077,10 +2143,21 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 		s.writeErr(w, r, err)
 		return
 	}
+	s.writeOrderedCollectionPage(w, r, c, k, page, offset)
+}
+
+func (s *Server) writeOrderedCollectionPage(w http.ResponseWriter, r *http.Request, c *frontend.Collection, k frontend.RatingKey, page frontend.Page, offset int) {
+	ctx := r.Context()
+	pr := FromContext(ctx)
+	mc := s.collectionItemsContainer(c, k)
+	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
+		mc.SetSyncProjection(true)
+	}
+
 	now := s.now()
 	var released []frontend.Title
 	for i := range page.Items {
-		if !page.Items[i].IsFutureRelease(now) {
+		if !c.Upcoming || !page.Items[i].IsFutureRelease(now) {
 			released = append(released, page.Items[i])
 		}
 	}
@@ -2095,7 +2172,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 	mc.Metadata = make([]model.Metadata, 0, len(page.Items))
 	for i := range page.Items {
 		t := &page.Items[i]
-		if t.IsFutureRelease(now) {
+		if c.Upcoming && t.IsFutureRelease(now) {
 			mc.Metadata = append(mc.Metadata, s.placeholderMetadata(ctx, pr, t, k))
 		} else if md, ok := renderedByKey[t.Key.String()]; ok {
 			mc.Metadata = append(mc.Metadata, md)

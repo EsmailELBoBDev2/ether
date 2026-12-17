@@ -231,6 +231,7 @@ type brokerSession struct {
 	clientID              string
 	playbackID            string
 	startupSuccessAt      time.Time
+	startOver             bool
 	confirmedPlayback     bool // accepted playing timeline for this binding
 	playbackInfoAt        time.Time
 	caps                  core.ClientCaps
@@ -239,6 +240,7 @@ type brokerSession struct {
 	allowTranscoding      *bool
 	format                frontend.StreamFormat
 	streamReplacing       chan struct{}
+	streamOutgoing        *hlsSeekHandover
 	httpExt               string
 	streamPosition        time.Duration
 	adaptiveHLS           bool
@@ -304,6 +306,7 @@ type retiredSession struct {
 
 // Broker coordinates playback admission for every protocol, including Plex.
 type Broker struct {
+	velaDelivery     map[velaDeliveryKey]velaDeliveryLimit // guarded by mu
 	discTitles       map[discTitleKey]discTitle
 	discReleaseFacts map[discReleaseKey]discTitle
 	discBDJ          map[discReleaseKey]time.Time
@@ -695,8 +698,8 @@ func publicMedia(info core.MediaInfo) core.MediaInfo {
 	return info
 }
 
-// prepareSurface honors a caller's wait budget. WebDAV reads and Vela starts
-// can return ErrPrepareSlow while the shared flight continues.
+// prepareSurface honors a caller's shorter wait budget when set. Otherwise
+// the caller joins the flight under playback's preparation deadline.
 func (b *Broker) prepareSurface(ctx context.Context, playback core.SurfaceScopedPlayback, v *core.User, key core.RatingKey, caps core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
 	if deadline, ok := ctx.Value(prepareDeadlineKey{}).(time.Time); ok {
 		wait := time.Until(deadline)
@@ -1052,6 +1055,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 	}
+	viewportWidth, viewportHeight := req.Intent.Options.SDRViewportMaxWidth, req.Intent.Options.SDRViewportMaxHeight
+	if req.Intent.ExactVersion && !core.IsAutoVersionSelector(req.Version) {
+		clearSDRViewport(&req.Intent.Options)
+	}
 	if req.ListedRelease != "" {
 		if versionHandle == "" || req.Protocol != "silo" || core.IsAutoVersionSelector(req.ListedRelease) || core.IsExplicitVersionSlotSelector(req.ListedRelease) {
 			return frontend.PlayPlan{}, core.ErrNotFound
@@ -1222,10 +1229,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if !req.Intent.Queued && !req.Intent.AudioSet && !req.Intent.SubtitleSet &&
 		req.Intent.AudioOrdinal == nil && req.Intent.SubtitleOrdinal == nil && detail == nil &&
 		req.ExpectedSourceETag == "" {
-		ctx = b.withSourceDecision(ctx, req)
+		ctx = b.withSourceDecision(ctx, req, title)
 	}
 	if conversionForbidden && req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
-		ctx = b.withOriginalSource(ctx, copyRequest(req))
+		ctx = b.withOriginalSource(ctx, copyRequest(req), title)
 	}
 	var ps *core.PlaySession
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)
@@ -1255,9 +1262,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	} else {
 		waitForPreparation, _ := ctx.Value(waitForPreparationKey{}).(bool)
-		if req.Protocol == "vela" && play && !discStart && !waitForPreparation {
-			// Return the existing preparation retry while the source flight
-			// continues. A retry can claim its completed result.
+		foregroundPlay := req.Intent.ViewerPlay && !req.Intent.Queued
+		if req.Protocol == "vela" && play && !discStart && !foregroundPlay && !waitForPreparation {
+			// Let queued preparation yield while the source flight continues.
+			// Foreground Play waits for the result under the service deadline.
 			ctx = withPrepareWait(ctx, 750*time.Millisecond)
 		}
 		prepareCtx := ctx
@@ -1321,9 +1329,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			// Try the existing over-preset copy fallback only after searching
 			// within the preset. Household and network limits still apply.
 			lifted := clientCapLifted(req, clientCap.ownerKbps, clientCap.ownerHeight)
-			liftedCtx := b.withSourceDecision(prepareCtx, lifted)
+			liftedCtx := b.withSourceDecision(prepareCtx, lifted, title)
 			if lifted.Intent.Options.DirectPlay && lifted.Intent.OriginalPlayback.Valid() {
-				liftedCtx = b.withOriginalSource(liftedCtx, copyRequest(lifted))
+				liftedCtx = b.withOriginalSource(liftedCtx, copyRequest(lifted), title)
 			}
 			if rememberedFallback || autoRelease {
 				liftedCtx = core.WithAutomaticVersion(liftedCtx)
@@ -1434,7 +1442,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			}
 		}
 	}
+	b.clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution, title, v.ID)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
+	// A later switch to Auto uses the viewport declared on the original request.
+	admission.opts.SDRViewportMaxWidth = viewportWidth
+	admission.opts.SDRViewportMaxHeight = viewportHeight
 	var pinErr error
 	if ps.Resolution != nil && offered.Release.ID != "" && offered.Release.ID != ps.Resolution.Release.ID {
 		remapOfferedAudio(&req.Intent, offered.Info, ps.Info)
@@ -1824,7 +1836,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if deliverySession == "" {
 		deliverySession = id
 	}
-	s := &brokerSession{versionAdmission: p.versionAdmission, autoSubtitleIdentity: new(int), manualSubtitle: p.request.Intent.SubtitleSet || (p.request.Intent.Hints != nil && p.request.Intent.Hints.ManualSubtitle), public: copySession(session), grant: grant, playID: ps.ID, clientID: p.request.Caps.ClientID, playbackID: playbackID, caps: p.request.Caps, opts: p.request.Intent.Options, decision: p.decision, allowTranscoding: p.request.Intent.AllowTranscoding, versionHandle: p.versionHandle, detailSource: normalizeVersionHandle(p.request.DetailSource), exactRelease: p.exactRelease, autoRelease: p.autoRelease, sourcePinned: p.pinned, sourceETag: p.etag, clientCap: p.clientCap, deliverySession: deliverySession}
+	s := &brokerSession{versionAdmission: p.versionAdmission, startOver: p.request.Intent.StartOver, autoSubtitleIdentity: new(int), manualSubtitle: p.request.Intent.SubtitleSet || (p.request.Intent.Hints != nil && p.request.Intent.Hints.ManualSubtitle), public: copySession(session), grant: grant, playID: ps.ID, clientID: p.request.Caps.ClientID, playbackID: playbackID, caps: p.request.Caps, opts: p.request.Intent.Options, decision: p.decision, allowTranscoding: p.request.Intent.AllowTranscoding, versionHandle: p.versionHandle, detailSource: normalizeVersionHandle(p.request.DetailSource), exactRelease: p.exactRelease, autoRelease: p.autoRelease, sourcePinned: p.pinned, sourceETag: p.etag, clientCap: p.clientCap, deliverySession: deliverySession}
 	s.discAuthored = p.discAuthored
 	if p.request.Intent.PlaybackInfoPlay {
 		s.playbackInfoAt = session.StartedAt
@@ -2407,7 +2419,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	if b.policy(s.public.Protocol).ExternalAdmission && s.playbackID != "" {
 		originSession = s.playbackID
 	}
-	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.public.Protocol, SessionID: originSession, ClientID: s.public.Device.ID, AudioSource: audioSource})
+	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.public.Protocol, SessionID: originSession, StartOver: s.startOver, ClientID: s.public.Device.ID, AudioSource: audioSource})
 	if s.discAuthored {
 		ctx = core.WithDiscNavigation(ctx)
 	}
@@ -3203,7 +3215,14 @@ func (b *Broker) admitPlanReplacement(ps *core.PlaySession, req *frontend.PlanRe
 	}
 	if decisionEncodesVideo(dec, ps.Info) {
 		if err := b.admitPlannedEncoder(ps.Info, dec, replacing); err != nil {
-			return core.Decision{}, capacityError(err)
+			// The segmented encoder can choose a smaller rendition or a
+			// different processor on the same source at delivery time.
+			opts := req.Intent.Options
+			segmented := opts.Protocol == core.ProtocolHLS || opts.Protocol == core.ProtocolDASH ||
+				opts.Protocol == "" && (req.Protocol == "vela" || req.Protocol == "plex")
+			if req.Channel != "" || !segmented || !errors.Is(err, transcode.ErrVAAPIToneCapacity) {
+				return core.Decision{}, capacityError(err)
+			}
 		}
 	}
 	if req.Protocol == "vela" && dec.Kind != core.DecisionDirectPlay {
@@ -3269,7 +3288,7 @@ func (b *Broker) admitWithClientCap(ps *core.PlaySession, req *frontend.PlanRequ
 }
 
 func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision, admit func(*core.PlaySession, *frontend.PlanRequest) (core.Decision, error)) core.Decision {
-	if (dec.Kind != core.DecisionDirectPlay && !dec.VideoCopy) || req.Protocol != "vela" || req.Channel != "" ||
+	if req.Intent.VelaABROpening || (dec.Kind != core.DecisionDirectPlay && !dec.VideoCopy) || req.Protocol != "vela" || req.Channel != "" ||
 		!req.Intent.Options.DirectStream || req.Caps.NoVideoTranscode || b.videoOff(req.Caps) ||
 		(req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding) || b.deps.Transcoder == nil {
 		return dec
@@ -3305,10 +3324,11 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 	segmented.Intent.Options.DirectPlay = false
 	segmented.Intent.Options.DirectStream = false
 	segmented.Intent.Options.MaxBitrateKbps = stricterLimit(segmented.Intent.Options.MaxBitrateKbps, outputKbps)
+	segmented.Intent.Options.BudgetedDolbyVisionEncode = clientOpening && transcode.OutputDynamicRange(ps.Info, dec) == "dv"
 	encoded, encodeErr := admit(ps, &segmented)
 	if encodeErr != nil || !encoded.EncodesVideo(ps.Info) ||
 		segmented.Intent.Options.SubtitleStream != req.Intent.Options.SubtitleStream ||
-		(clientOpening && transcode.HDROutput(ps.Info, dec) && !transcode.HDROutput(ps.Info, encoded)) {
+		(clientOpening && transcode.OutputDynamicRange(ps.Info, dec) != "dv" && transcode.HDROutput(ps.Info, dec) && !transcode.HDROutput(ps.Info, encoded)) {
 		return dec
 	}
 	if clientOpening {
@@ -3329,7 +3349,7 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision) (capKbps, peakKbps int, measured bool) {
 	video := ps.Info.Video()
 	if !req.Intent.ViewerPlay || req.Intent.Queued || !req.Intent.AdaptiveHLS || req.Intent.Position != 0 ||
-		!dec.VideoCopy || dec.Kind == core.DecisionDirectPlay || ps.Info.Estimated ||
+		req.Intent.Options.QualityPinned || !dec.VideoCopy || dec.Kind == core.DecisionDirectPlay || ps.Info.Estimated ||
 		video == nil || (video.Width < 3800 && video.Height < 2000) {
 		return 0, 0, false
 	}
@@ -3338,26 +3358,21 @@ func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequ
 		info.BitrateKbps = max(info.BitrateKbps, int(float64(info.Size)*8/info.Duration.Seconds()/1000))
 	}
 	peak := transcode.HLSCopyPeakKbps(info, 0)
-	const maxOpeningKbps = 30_000
-	cap := maxOpeningKbps
-	if estimate, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int }); ok {
-		if link := estimate.ClientOpeningBudgetKbps(ps); link >= 1000 {
-			cap, measured = link, true
-		}
+	estimate, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int })
+	link := 0
+	if ok {
+		link = estimate.ClientOpeningBudgetKbps(ps)
 	}
-	// An inferred opening ceiling would replace a compatible Dolby Vision
-	// copy with an encode that cannot carry Dolby Vision metadata. Keep the
-	// copy unless a measured connection or a separate delivery policy limits it.
-	if !measured && transcode.OutputDynamicRange(info, dec) == "dv" {
+	if link < 1000 {
+		if b.deps.Logger != nil {
+			b.deps.Logger.Info("keeping video copy without a measured client delivery limit", "session", ps.ID, "copy_peak_kbps", peak)
+		}
 		return 0, 0, false
 	}
-	// The opening runs before this play can report goodput. With no recent
-	// sample, compare the copy peak with the normal UHD opening ceiling.
-	// Provider throughput and the file's average cannot establish link fit.
-	if peak <= cap {
-		return 0, 0, measured
+	if peak <= link {
+		return 0, 0, true
 	}
-	return min(cap, maxOpeningKbps), peak, measured
+	return min(link, 30_000), peak, true
 }
 
 // clientCapLifted is req without the client's own streaming cap (bitrate and

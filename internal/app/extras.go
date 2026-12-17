@@ -52,6 +52,12 @@ func (a *App) buildExtras() {
 			}
 			return pg.PeekCached(ctx, key)
 		},
+		CachedGUIDs: func(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]string {
+			a.plexMetaMu.Lock()
+			pg := a.plexGUID
+			a.plexMetaMu.Unlock()
+			return pg.PeekCachedMany(ctx, keys)
+		},
 		ResolveGUID: func(ctx context.Context, key core.RatingKey) (string, error) {
 			if plexToken() == "" {
 				return "", nil

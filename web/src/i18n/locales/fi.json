@@ -7750,6 +7750,7 @@
   "m_1073abec097e6c": "Julkinen isäntänimi",
   "m_1074073a1e68a4": "Palveluntarjoajaa ei löytynyt. Tarkista palvelimen osoite.",
   "m_1074fd39160982": "Kuukaudet",
+  "m_1075b17ad751c7": "Levyä odotettiin {time}",
   "m_1075b2c673100d": "Asettaa, kuinka kauan Ether odottaa ennen saman nimikkeen uuden toistettavan julkaisun etsimistä. Jos sarjan uusi jakso esitettiin viimeisten 48 tunnin aikana eikä julkaisua löydy, Ether tarkistaa silti tunnin välein. Sallitut arvot ovat 1–168 tuntia.",
   "m_1075b2cb3dafcd": "Viisto",
   "m_1075f0d6a2bebd": "Lisäosan toiminnot",

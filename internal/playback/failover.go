@@ -2033,12 +2033,15 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	openCtx := ctx
 	if !pinned && !s.exact && res.Release.GrantedLocalFile() && bytes.HasPrefix(res.NZB, []byte("ETHER-LOCAL/1\n")) {
 		var cancel context.CancelFunc
-		openCtx, cancel = context.WithTimeout(ctx, core.LocalFileProbeTimeout(ctx))
+		openCtx, cancel = core.WithLocalStartupTimeout(ctx, core.LocalFileProbeTimeout(ctx), nil)
 		defer cancel()
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
 	if err == nil {
 		noteStartupAdvance(ctx)
+		if err = readLocalStartup(openCtx, src); err != nil {
+			finish(src.Close())
+		}
 	}
 	confirmWarm := len(cached) > 0 && cached[0] != nil && cached[0].confirmOpening &&
 		cached[0].releaseID == res.Release.ID && cached[0].nzbHash == nzbHash(res.NZB)

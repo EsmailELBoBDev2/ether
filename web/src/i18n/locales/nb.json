@@ -7750,6 +7750,7 @@
   "m_1073abec097e6c": "Offentlig vertsnavn",
   "m_1074073a1e68a4": "Leverandøren ble ikke funnet. Kontroller serveradressen.",
   "m_1074fd39160982": "Måneder",
+  "m_1075b17ad751c7": "Ventet {time} på disken",
   "m_1075b2c673100d": "Angir hvor lenge Ether venter før det leter igjen etter en avspillbar utgivelse av samme tittel. Hvis en ny serieepisode er sendt de siste 48 timene uten at en utgivelse finnes, sjekker Ether hver time uansett. Tillatte verdier er 1 til 168 timer.",
   "m_1075b2cb3dafcd": "Skrå",
   "m_1075f0d6a2bebd": "Plugin-handlinger",

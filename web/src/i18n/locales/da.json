@@ -7750,6 +7750,7 @@
   "m_1073abec097e6c": "Offentligt værtsnavn",
   "m_1074073a1e68a4": "Udbyderen blev ikke fundet. Kontrollér serveradressen.",
   "m_1074fd39160982": "Måneder",
+  "m_1075b17ad751c7": "Ventede {time} på disken",
   "m_1075b2c673100d": "Hvor længe Ether venter med at lede igen efter en afspilbar udgivelse af samme titel. Hvis et nyt serieafsnit er sendt inden for 48 timer og endnu ikke er fundet, søger Ether hver time. Tilladt interval er 1 til 168 timer.",
   "m_1075b2cb3dafcd": "Skrå",
   "m_1075f0d6a2bebd": "Plugin-handlinger",

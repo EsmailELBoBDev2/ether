@@ -7907,6 +7907,7 @@
   "m_1073abec097e6c": "Nome host pubblico",
   "m_1074073a1e68a4": "Fornitore non trovato. Verifica l’indirizzo del server.",
   "m_1074fd39160982": "Mesi",
+  "m_1075b17ad751c7": "Attesa del disco per {time}",
   "m_1075b2c673100d": "Imposta quanto Ether aspetta prima di ricercare una versione riproducibile dello stesso titolo. Se un episodio è andato in onda nelle ultime 48 ore e manca una versione, Ether controlla ogni ora indipendentemente da questo valore. L’intervallo va da 1 a 168 ore.",
   "m_1075b2cb3dafcd": "Smusso",
   "m_1075f0d6a2bebd": "Azioni del plugin",

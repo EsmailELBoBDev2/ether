@@ -8066,6 +8066,7 @@
   "m_1073abec097e6c": "Veřejný název hostitele",
   "m_1074073a1e68a4": "Poskytovatel nebyl nalezen. Zkontrolujte adresu serveru.",
   "m_1074fd39160982": "Měsíce",
+  "m_1075b17ad751c7": "Čekání na disk trvalo {time}",
   "m_1075b2c673100d": "Nastaví, jak dlouho Ether čeká před dalším hledáním přehratelného vydání stejného titulu. Pokud u seriálu vyšla během posledních 48 hodin nová epizoda a není nalezené vydání, hledá i tak každou hodinu. Povolený rozsah je 1 až 168 hodin.",
   "m_1075b2cb3dafcd": "Zkosené",
   "m_1075f0d6a2bebd": "Akce pluginu",

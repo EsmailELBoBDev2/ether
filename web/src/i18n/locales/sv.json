@@ -7750,6 +7750,7 @@
   "m_1073abec097e6c": "Offentligt värdnamn",
   "m_1074073a1e68a4": "Leverantören hittades inte. Kontrollera serveradressen.",
   "m_1074fd39160982": "Månader",
+  "m_1075b17ad751c7": "Väntade {time} på disken",
   "m_1075b2c673100d": "Anger hur länge Ether väntar innan den söker efter en spelbar utgåva av samma titel igen. Om ett serieavsnitt visats de senaste 48 timmarna och ingen utgåva hittas, kontrollerar Ether det varje timme. Välj 1 till 168 timmar.",
   "m_1075b2cb3dafcd": "Avfasat",
   "m_1075f0d6a2bebd": "Plugin-åtgärder",

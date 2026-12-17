@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
@@ -32,9 +33,10 @@ type multiFileSource struct {
 	name      string
 	releaseID string
 
-	mu     sync.Mutex
-	failed bool
-	onFail func()
+	mu               sync.Mutex
+	failed           bool
+	onFail           func()
+	startupRootCheck func(context.Context) error
 }
 
 var (
@@ -209,7 +211,49 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	if f.Kind == KindStrm || f.Unreadable || f.MatchState == StateIgnored {
 		return nil, core.ErrNotAvailable
 	}
-	hook := s.failHook(root, fileID)
+	if root.Network {
+		return s.openPlaybackFiles(ctx, full, root, f, stack, releaseID)
+	}
+	checkRoot := func(ctx context.Context) error {
+		checkCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		current, err := s.GetRoot(checkCtx, root.ID)
+		if errors.Is(err, ErrNotFound) || err == nil && (!current.Online || current.generation != root.generation) {
+			return ErrRootOffline
+		}
+		return nil
+	}
+	return core.RunLocalStartupIO(ctx, func() error { return checkRoot(ctx) }, func(src core.MediaSource) {
+		_ = src.Close()
+	}, func() (core.MediaSource, error) {
+		src, err := s.openPlaybackFiles(ctx, full, root, f, stack, releaseID)
+		switch src := src.(type) {
+		case *multiFileSource:
+			if src != nil {
+				src.startupRootCheck = checkRoot
+			}
+		case *singleFileSource:
+			src.startupRootCheck = checkRoot
+		}
+		return src, err
+	})
+}
+
+func (s *multiFileSource) ReadLocalStartup(ctx context.Context) error {
+	if s.startupRootCheck == nil {
+		return nil
+	}
+	_, err := core.RunLocalStartupIO(ctx, func() error { return s.startupRootCheck(ctx) }, nil, func() (struct{}, error) {
+		return struct{}{}, core.ReadLocalStartupByte(s)
+	})
+	if errors.Is(err, ErrRootOffline) {
+		return core.ErrLocalRootOffline
+	}
+	return err
+}
+
+func (s *Service) openPlaybackFiles(ctx context.Context, full string, root Root, f File, stack stackManifest, releaseID string) (core.MediaSource, error) {
+	hook := s.failHook(root, f.ID)
 	open := s.fileOpener(ctx, root)
 	if len(stack.members) > 0 {
 		return stack.open(root.Path, path.Base(f.RelPath), releaseID, hook, open)

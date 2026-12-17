@@ -854,7 +854,7 @@ func validateGrantedFile(ctx context.Context, pluginID, rawPath string, folders 
 		path string
 		info os.FileInfo
 	}
-	res, err := runFSWithContext(ctx, nil, func() (validated, error) {
+	res, err := runGrantedFileIO(ctx, nil, func() (validated, error) {
 		for _, root := range folders {
 			root = strings.TrimSpace(root)
 			if root == "" {
@@ -914,6 +914,13 @@ func validateGrantedFile(ctx context.Context, pluginID, rawPath string, folders 
 	return res.path, res.info, nil
 }
 
+func runGrantedFileIO[T any](ctx context.Context, cleanup func(T), fn func() (T, error)) (T, error) {
+	if ctx != nil && core.LocalStartupIOAllowed(ctx) {
+		return core.RunLocalStartupIO(ctx, nil, cleanup, fn)
+	}
+	return runFSWithContext(ctx, cleanup, fn)
+}
+
 func runFSWithContext[T any](ctx context.Context, cleanup func(T), fn func() (T, error)) (T, error) {
 	var zero T
 	if ctx == nil || ctx.Done() == nil {
@@ -971,7 +978,7 @@ func (s *StreamSources) openGrantedLocalFile(ctx context.Context, pluginID, reso
 			return nil, plugins.ErrPermissionDenied
 		}
 	}
-	return runFSWithContext(ctx, func(f *os.File) {
+	return runGrantedFileIO(ctx, func(f *os.File) {
 		if f != nil {
 			_ = f.Close()
 		}
@@ -1494,6 +1501,13 @@ func (l *localFileSource) ReadAtContext(ctx context.Context, p []byte, off int64
 		}
 	}
 	return l.file.ReadAt(p, off)
+}
+
+func (l *localFileSource) ReadLocalStartup(ctx context.Context) error {
+	_, err := core.RunLocalStartupIO(ctx, nil, nil, func() (struct{}, error) {
+		return struct{}{}, core.ReadLocalStartupByte(l)
+	})
+	return err
 }
 
 func (l *localFileSource) Size() int64           { return l.size }

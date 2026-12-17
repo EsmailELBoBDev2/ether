@@ -7907,6 +7907,7 @@
   "m_1073abec097e6c": "Nom d’hôte public",
   "m_1074073a1e68a4": "Le fournisseur est introuvable. Vérifiez l’adresse du serveur.",
   "m_1074fd39160982": "Mois",
+  "m_1075b17ad751c7": "Attente du disque pendant {time}",
   "m_1075b2c673100d": "Définit le délai avant qu’Ether cherche de nouveau une version lisible du même titre. Si un épisode est sorti depuis moins de 48 heures et qu’aucune version n’a été trouvée, Ether vérifie toutes les heures. Choisissez de 1 à 168 heures.",
   "m_1075b2cb3dafcd": "Biseau",
   "m_1075f0d6a2bebd": "Actions du plugin",

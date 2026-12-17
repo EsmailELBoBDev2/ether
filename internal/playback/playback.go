@@ -23,6 +23,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1714,7 +1715,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	}()
 	s, err := m.prepare(ctx, fk.id, user, caps, fk.prefer, fk.exact, fk.deferSupersession, f.kind, f, fk.reuseID)
 	f.deadlineExceeded = errors.Is(ctx.Err(), context.DeadlineExceeded)
-	if errors.Is(context.Cause(ctx), core.ErrPlaybackSourceTimeout) && errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(context.Cause(ctx), core.ErrPlaybackSourceTimeout) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 		err = core.ErrPlaybackSourceTimeout
 	}
 	if err != nil && core.ClientConversionDisabled(ctx) {
@@ -1898,6 +1899,15 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		s.addonPlay = f.addonPlay
 	}
 	s.timelineEnabled = !core.IsBackgroundAnalysis(ctx)
+	ctx = core.WithLocalStartupWaitObserver(ctx, func(waited time.Duration) {
+		if waited >= startupStallEvidence {
+			m.recordTimeline(s, TimelineEvent{
+				Kind: "local_disk_wait", Level: "info",
+				Message: fmt.Sprintf("Waited %d s for the disk", waited.Round(time.Second)/time.Second),
+				Detail:  strconv.FormatInt(int64(waited.Round(time.Second)/time.Second), 10),
+			})
+		}
+	})
 	log = log.With("session", s.id)
 	if kind != nil {
 		s.kindOpen = kind.Open

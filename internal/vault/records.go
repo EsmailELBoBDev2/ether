@@ -475,6 +475,10 @@ const kindRejected = "rejected"
 // are deleted, and such a release may be downloaded once more.
 var rejectedTombstoneLimit = 100_000
 
+// rejectedAliasLimit bounds the release ids kept for one rejected document;
+// past it the oldest go, and such an id may be downloaded once more.
+const rejectedAliasLimit = 64
+
 func (v *library) evictRejected(ctx context.Context, tx *sql.Tx, keep Key) error {
 	limit := v.capBytes() / rejectedCapShare
 	if limit <= 0 {
@@ -494,12 +498,16 @@ func (v *library) evictRejected(ctx context.Context, tx *sql.Tx, keep Key) error
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
+	return v.pruneRejectedTombstones(ctx, tx)
+}
+
+func (v *library) pruneRejectedTombstones(ctx context.Context, tx *sql.Tx) error {
 	var tombstones int
-	if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_releases WHERE dead=?`, rejectedEvicted).Scan(&tombstones); e != nil || tombstones <= rejectedTombstoneLimit {
+	if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_releases WHERE dead=?`, rejectedEvicted).Scan(&tombstones); e != nil || tombstones <= rejectedTombstoneLimit {
 		return e
 	}
 	for _, table := range []string{"vault_aliases", "vault_releases"} {
-		if _, e = tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE key IN (SELECT key FROM vault_releases WHERE dead=? ORDER BY added,key LIMIT ?)`,
+		if _, e := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE key IN (SELECT key FROM vault_releases WHERE dead=? ORDER BY added,key LIMIT ?)`,
 			rejectedEvicted, tombstones-rejectedTombstoneLimit); e != nil {
 			return e
 		}
@@ -556,8 +564,12 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 		if e != nil {
 			return e
 		}
-		l, e := v.appendFrame(frame(b))
-		if e != nil {
+		// A document larger than the whole rejected budget keeps only its
+		// tombstone.
+		dead, l := rejectedDead, location{}
+		if limit := v.capBytes() / rejectedCapShare; limit > 0 && int64(len(frame(b))) > limit {
+			dead = rejectedEvicted
+		} else if l, e = v.appendFrame(frame(b)); e != nil {
 			return e
 		}
 		now := v.Now().Unix()
@@ -566,11 +578,16 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=excluded.dead`,
 			r.Key, r.Name, foldNameSort(r.Name), kindRejected, releaseparse.NormalizeTitle(info.Title), ids.TMDB, info.Year, first(info.Seasons), first(info.Episodes),
 			size, segments, l.pack, l.off, l.length, l.crc, v.node(), cmp.Or(p.Source, p.Release.IndexerID), now, now, flag(p.Private || p.Release.Private), "",
-			string(metadata), ids.TVDB, strings.ToLower(strings.TrimSpace(ids.IMDB)), rejectedDead, reason)
+			string(metadata), ids.TVDB, strings.ToLower(strings.TrimSpace(ids.IMDB)), dead, reason)
 		if e != nil {
 			return e
 		}
-		if e = v.evictRejected(ctx, tx, r.Key); e != nil {
+		if dead == rejectedEvicted {
+			e = v.pruneRejectedTombstones(ctx, tx)
+		} else {
+			e = v.evictRejected(ctx, tx, r.Key)
+		}
+		if e != nil {
 			return e
 		}
 		return v.rejectedAliases(ctx, tx, p, r.Key)
@@ -590,13 +607,17 @@ func (v *library) rejectedAliases(ctx context.Context, tx *sql.Tx, p PutRequest,
 	if t := p.Release.Target; t != nil && t.PackID != "" && t.PackID != p.Release.ID {
 		ids = append(ids, t.PackID)
 	}
+	now := v.Now().UnixNano()
 	for _, id := range append(ids, p.Aliases...) {
-		if _, e := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?)
-			ON CONFLICT(indexer_id,release_id) DO NOTHING`, p.Release.IndexerID, id, k); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,added) VALUES(?,?,?,?)
+			ON CONFLICT(indexer_id,release_id) DO NOTHING`, p.Release.IndexerID, id, k, now); e != nil {
 			return e
 		}
 	}
-	return nil
+	_, e := tx.ExecContext(ctx, `DELETE FROM vault_aliases WHERE key=? AND (indexer_id,release_id) IN
+		(SELECT indexer_id,release_id FROM vault_aliases WHERE key=? ORDER BY added DESC,indexer_id DESC,release_id DESC LIMIT 1000000000 OFFSET ?)`,
+		k, k, rejectedAliasLimit)
+	return e
 }
 
 func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) {

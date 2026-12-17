@@ -38,7 +38,7 @@ func TestRejectedReasonIsPartOfItsIdentity(t *testing.T) {
 func TestOlderVersionsIgnoreRejectedRows(t *testing.T) {
 	ctx := t.Context()
 	lib, db := openRejectedTest(t)
-	lib.SetCapBytes(rejectedCapShare) // one byte for rejected payloads: the second put drops the first (state 4)
+	lib.SetCapBytes(rejectedCapShare * 700) // room for one rejected payload: the second put drops the first (state 4)
 	k1, _ := putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: "s1", Name: "Movie.2020.1080p", Size: 1000}, NZB: []byte(sparseNZB)})
 	k2, _ := putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: "e1", Name: "Movie.2020.1080p.exe", Size: 1000}, NZB: []byte(executableNZB)})
 	var states int

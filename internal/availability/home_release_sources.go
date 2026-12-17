@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -15,14 +16,6 @@ func init() {
 	store.RegisterAfter(component, "availability", "catalog_home_release_sources")
 	store.Register(component, 1, "SELECT 1;")
 	store.RegisterApply(component, 1, backfillHomeReleaseSources)
-}
-
-func isHomeRelease(source core.Source) bool {
-	switch source {
-	case core.SourceDVD, core.SourceBluRay, core.SourceRemux, core.SourceWEBDL, core.SourceWEBRip, core.SourceHDTV:
-		return true
-	}
-	return false
 }
 
 // Older observations already hold their original names, even if they were
@@ -46,7 +39,7 @@ ORDER BY id,rating_key,source_id LIMIT 500`, lastID, lastKey, lastSource)
 				return err
 			}
 			key := core.RatingKey(lastKey)
-			if key.Kind() == core.KindMovie && isHomeRelease(releaseparse.Parse(name).Source) {
+			if key.Kind() == core.KindMovie && releasepolicy.IsHomeVideoSource(releaseparse.Parse(name).Source) {
 				keys = append(keys, key)
 			}
 			count++

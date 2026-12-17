@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -589,7 +590,7 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 	var toOpen []gateOpening
 	openedSet := map[core.RatingKey]bool{}
 	for _, o := range found {
-		if o.t.Type == core.TypeMovie && !o.t.Adult && o.t.IsReleased(input.now) && isHomeRelease(o.r.Info.Source) {
+		if o.t.Type == core.TypeMovie && !o.t.Adult && o.t.IsReleased(input.now) && releasepolicy.IsHomeVideoSource(o.r.Info.Source) {
 			homeKeys[o.t.Key] = true
 		}
 		okKey := observationKey(o.r.ID, o.t.Key, o.feed.ID)

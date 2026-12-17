@@ -46,6 +46,15 @@ func MoviePublicationFor(t *core.Title, now time.Time) MoviePublication {
 	return policy
 }
 
+func IsHomeVideoSource(source core.Source) bool {
+	switch source {
+	case core.SourceDVD, core.SourceBluRay, core.SourceRemux, core.SourceWEBDL, core.SourceWEBRip, core.SourceHDTV:
+		return true
+	default:
+		return false
+	}
+}
+
 func (p MoviePublication) Reject(r core.Release) string {
 	// Native local releases use their modification time as PubDate.
 	if p == (MoviePublication{}) || r.GrantedLocalFile() {
@@ -56,8 +65,7 @@ func (p MoviePublication) Reject(r core.Release) string {
 		if source == core.SourceUnknown {
 			source = releaseparse.Parse(r.Name).Source
 		}
-		switch source {
-		case core.SourceDVD, core.SourceBluRay, core.SourceRemux, core.SourceWEBDL, core.SourceWEBRip, core.SourceHDTV:
+		if IsHomeVideoSource(source) {
 			if p.AwaitingHomeDate || (r.PubDate.IsZero() && p.HomeReleasePending) ||
 				(!r.PubDate.IsZero() && r.PubDate.Before(p.HomeCutoff)) {
 				return PostedBeforeHomeRelease
@@ -67,7 +75,7 @@ func (p MoviePublication) Reject(r core.Release) string {
 			}
 		}
 	}
-	if !r.PubDate.IsZero() && r.PubDate.Before(p.ScreeningCutoff) {
+	if !p.ScreeningCutoff.IsZero() && !r.PubDate.IsZero() && r.PubDate.Before(p.ScreeningCutoff) {
 		return PostedBeforeScreening
 	}
 	return ""

@@ -17,6 +17,24 @@ import (
 type partialAnimeMap struct {
 	available atomic.Bool
 	attempts  atomic.Int32
+	checked   atomic.Bool
+}
+
+// Like the real map, a Keep generation exists only after a Keep lookup
+// has checked the map.
+func (m *partialAnimeMap) LookupWithGeneration(ctx context.Context, req core.SearchRequest, db string) (int64, int, uint64, bool, error) {
+	id, ep, ok, err := m.Lookup(ctx, req, db)
+	if err == nil && core.KeepWork(ctx) {
+		m.checked.Store(true)
+	}
+	return id, ep, m.KeepGeneration(), ok, err
+}
+
+func (m *partialAnimeMap) KeepGeneration() uint64 {
+	if m.checked.Load() {
+		return 1
+	}
+	return 0
 }
 
 func (m *partialAnimeMap) Lookup(ctx context.Context, _ core.SearchRequest, _ string) (int64, int, bool, error) {

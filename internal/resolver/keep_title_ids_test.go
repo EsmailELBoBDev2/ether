@@ -2,6 +2,8 @@ package resolver
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -88,5 +90,54 @@ func TestKeepRankingEntryPoints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// With plugin ranking configured but no ranking session, every Keep entry
+// point records an evidence gap on the context it judges with, including a
+// reusable evaluation prepared under another context. The same release
+// without plugin ranking leaves no gap, and Play records none.
+func TestKeepPluginRankingGap(t *testing.T) {
+	for _, plugin := range []bool{true, false} {
+		for _, entry := range []string{"FeedCandidate", "FeedEvaluation", "SearchEvidenceCandidate", "VerifyFeedCandidate", "rankCandidates", "Play"} {
+			t.Run(fmt.Sprintf("plugin=%v/%s", plugin, entry), func(t *testing.T) {
+				cfg := testCfg()
+				if plugin {
+					for i := range cfg.Quality.Profiles {
+						cfg.Quality.Profiles[i].PluginScores = map[string]json.RawMessage{"plugin:test.dub/dub": json.RawMessage(`{}`)}
+					}
+				}
+				s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+				defer s.Close()
+				ctx, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
+				title := matrixTitle()
+				r := signalRelease("r", "GROUP", "english")
+				r.Protocol = core.ProtocolHTTP
+				r.StreamURL = "https://fixture.invalid/movie"
+				switch entry {
+				case "FeedCandidate":
+					_, _, _ = s.FeedCandidate(ctx, title, r)
+				case "FeedEvaluation":
+					e, err := s.FeedEvaluation(core.WithKeptBackground(t.Context()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer e.Close()
+					_, _ = e.Evaluate(ctx, title, []core.Release{r})
+				case "SearchEvidenceCandidate":
+					_ = s.SearchEvidenceCandidate(ctx, title, []core.Release{r})
+				case "VerifyFeedCandidate":
+					_ = s.VerifyFeedCandidate(ctx, title, r)
+				case "rankCandidates":
+					_, _, _ = s.rankCandidates(ctx, core.ResolveRequest{Title: title, Client: feedClient}, searchRequestFor(title), s.ProfileForTitle(ctx, feedClient, nil, title), []core.Release{r}, nil, "")
+				case "Play":
+					ctx, cov = core.WithSearchCoverage(core.WithExplicitPlay(t.Context()))
+					_, _, _ = s.FeedCandidate(ctx, title, r)
+				}
+				if want := plugin && entry != "Play"; cov.MissingEvidence() != want {
+					t.Fatalf("evidence gap %v, want %v", cov.MissingEvidence(), want)
+				}
+			})
+		}
 	}
 }

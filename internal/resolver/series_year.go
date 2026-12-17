@@ -111,12 +111,9 @@ func (s *Service) prepareSeriesYears(ctx context.Context, t *core.Title, sreq co
 	}
 }
 
-// seriesYearAccepted reports a differing series year the catalogue showed
-// names no other show. Unknown answers keep the year check.
-func (s *Service) seriesYearAccepted(show core.RatingKey, year int) bool {
-	return s.seriesYearAcceptedFor(false, show, year)
-}
-
+// seriesYearAcceptedFor reports a differing series year the catalogue
+// showed names no other show, from the asking lane's answers. Unknown
+// answers keep the year check.
 func (s *Service) seriesYearAcceptedFor(keep bool, show core.RatingKey, year int) bool {
 	cache := s.yearCache(keep)
 	cache.mu.Lock()

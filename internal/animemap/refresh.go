@@ -52,23 +52,16 @@ func (s *Service) feedConfigs() [feedCount]feedConfig {
 func (s *Service) load(ctx context.Context) (*index, error) {
 	if core.KeepWork(ctx) {
 		idx := s.idx.Load()
-		if idx == nil || s.expired(idx) {
+		// A current map without primary mappings cannot answer Keep. It
+		// is refreshed under Keep's own retry hour, not left for the TTL.
+		if idx == nil || s.expired(idx) || !keepUsable(idx) {
 			var err error
 			idx, err = s.refreshKeep(ctx, true)
 			if err != nil {
 				return nil, err
 			}
 		}
-		if s.expired(idx) {
-			core.NoteKeepEvidenceGap(ctx)
-		} else if !idx.keepChecked.Load() {
-			if idx.asOf.IsZero() || !hasPrimaryMappings(idx) {
-				core.NoteKeepEvidenceGap(ctx)
-				return nil, ErrUnavailable
-			}
-			idx.keepChecked.Store(true)
-		}
-		return idx, nil
+		return s.checkForKeep(ctx, idx)
 	}
 	configs := s.feedConfigs()
 	for {
@@ -131,6 +124,21 @@ func (s *Service) load(ctx context.Context) (*index, error) {
 	}
 }
 
+// checkForKeep marks a current, usable snapshot as checked by Keep. An
+// expired one stays a hint and records a gap.
+func (s *Service) checkForKeep(ctx context.Context, idx *index) (*index, error) {
+	if s.expired(idx) {
+		core.NoteKeepEvidenceGap(ctx)
+	} else if !idx.keepChecked.Load() {
+		if !keepUsable(idx) {
+			core.NoteKeepEvidenceGap(ctx)
+			return nil, ErrUnavailable
+		}
+		idx.keepChecked.Store(true)
+	}
+	return idx, nil
+}
+
 // Cached hits remain usable. A miss is authoritative only on a current map.
 func (s *Service) expired(idx *index) bool {
 	return !s.opts.Now().Before(idx.asOf.Add(s.opts.TTL))
@@ -155,7 +163,7 @@ func (s *Service) refreshKeep(ctx context.Context, allowStale bool) (*index, err
 // per-feed failure deadlines. A concurrent ordinary refresh wins publication.
 func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
 	old := s.idx.Load()
-	if old != nil && !s.expired(old) {
+	if old != nil && !s.expired(old) && keepUsable(old) {
 		return old, nil
 	}
 	// Decode on private state. A Play must never take a lock behind a
@@ -173,10 +181,10 @@ func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
 			}
 			current := s.idx.Load()
 			s.mu.Unlock()
-			if current != nil && !s.expired(current) {
+			if current != nil && !s.expired(current) && keepUsable(current) {
 				return current, nil
 			}
-			if !s.expired(idx) {
+			if !s.expired(idx) && keepUsable(idx) {
 				return idx, nil
 			}
 		}
@@ -190,14 +198,14 @@ func (s *Service) loadForKeep(ctx context.Context) (*index, error) {
 		due[i] = c.url != ""
 	}
 	next, idx := s.refresh(ctx, configs, due, [feedCount]feedState{}, nil, false)
-	if idx == nil || idx.asOf.IsZero() || !hasPrimaryMappings(idx) || ctx.Err() != nil {
+	if idx == nil || !keepUsable(idx) || ctx.Err() != nil {
 		s.keepRetry = s.opts.Now().Add(failureBackoff)
 		return nil, ErrUnavailable
 	}
 	s.mu.Lock()
 	if current := s.idx.Load(); current != old || s.loading != nil {
 		s.mu.Unlock()
-		if current != nil && !s.expired(current) {
+		if current != nil && !s.expired(current) && keepUsable(current) {
 			return current, nil
 		}
 		return idx, nil
@@ -339,6 +347,25 @@ func indexFromFeeds(feeds [feedCount]feedState) *index {
 
 func hasMappings(idx *index) bool {
 	return idx != nil && len(idx.shows)+len(idx.movies)+len(idx.tvdbShows)+len(idx.imdbMovies) > 0
+}
+
+// keepUsable reports a dated snapshot with primary mappings, which Keep
+// needs before it trusts a miss. An index never changes, so the scan
+// runs once per index, whatever the answer.
+func keepUsable(idx *index) bool {
+	switch idx.usableState.Load() {
+	case 1:
+		return true
+	case 2:
+		return false
+	}
+	ok := !idx.asOf.IsZero() && hasPrimaryMappings(idx)
+	state := int32(2)
+	if ok {
+		state = 1
+	}
+	idx.usableState.Store(state)
+	return ok
 }
 
 func hasPrimaryMappings(idx *index) bool {

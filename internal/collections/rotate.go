@@ -116,6 +116,42 @@ func (s *Service) RunDueRebuilds(ctx context.Context) int {
 	return s.runDue(ctx, false, 250*time.Millisecond)
 }
 
+type pluginRefreshRetry struct {
+	spec  string
+	next  time.Time
+	delay time.Duration
+}
+
+func (s *Service) pluginRefreshWaiting(row *specRow) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	retry := s.pluginRetries[row.id]
+	return retry.spec == row.rawSpec && s.now().Before(retry.next)
+}
+
+func (s *Service) recordPluginRefresh(row *specRow, err error) (firstFailure bool) {
+	maxDelay := max(s.tick, s.minimumSourceRefresh(row.spec))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.pluginRetries, row.id)
+		return false
+	}
+	if s.pluginRetries == nil {
+		s.pluginRetries = make(map[int64]pluginRefreshRetry)
+	}
+	retry := s.pluginRetries[row.id]
+	firstFailure = retry.spec != row.rawSpec || retry.delay == 0
+	if firstFailure {
+		retry = pluginRefreshRetry{spec: row.rawSpec, delay: s.tick}
+	} else {
+		retry.delay = min(retry.delay*2, maxDelay)
+	}
+	retry.next = s.now().Add(retry.delay)
+	s.pluginRetries[row.id] = retry
+	return firstFailure
+}
+
 func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Duration) int {
 	if maintenance {
 		s.repairMemberTiers(ctx)
@@ -152,7 +188,7 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 			continue
 		}
 		addonID := pluginAddonID(row.spec)
-		if addonID != "" && addonBuilds[addonID] >= perAddonLimit {
+		if addonID != "" && (addonBuilds[addonID] >= perAddonLimit || s.pluginRefreshWaiting(row)) {
 			continue
 		}
 		if attempted && spacing > 0 && !schedule.Wait(ctx, time.Now, spacing) {
@@ -171,6 +207,10 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 		cancel()
 		if addonID != "" {
 			addonBuilds[addonID]++
+		}
+		if addonID != "" && ctx.Err() == nil && !s.recordPluginRefresh(row, err) && err != nil {
+			s.log.Debug("collections: refresh retry failed", "collection", row.spec.Name, "err", err)
+			continue
 		}
 		if err != nil {
 			if ctx.Err() == nil {

@@ -115,13 +115,14 @@ type Service struct {
 	buildBudget            time.Duration
 	maxPluginBuildsPerTick int
 
-	mu         sync.Mutex
-	airGate    chan struct{} // context-aware admission to serialized air-date refreshes
-	remoteGate chan struct{} // bounds concurrent background remote-list builds
-	members    map[int64]*memberSet
-	failed     map[buildKey]time.Time
-	flights    flight.Group[buildKey, *buildFlightResult]
-	personal   map[string]personalEntry
+	mu            sync.Mutex
+	airGate       chan struct{} // context-aware admission to serialized air-date refreshes
+	remoteGate    chan struct{} // bounds concurrent background remote-list builds
+	members       map[int64]*memberSet
+	failed        map[buildKey]time.Time
+	pluginRetries map[int64]pluginRefreshRetry
+	flights       flight.Group[buildKey, *buildFlightResult]
+	personal      map[string]personalEntry
 
 	invalMu       sync.Mutex
 	inval         *clusterbus.Invalidator // nil on a standalone server
@@ -687,8 +688,8 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 		s.log.Warn("collections: rule lookup failed", "id", row.publicID(), "warnings", res.warnings)
 		return nil, errIncompleteBuild
 	}
-	if res.partialList != "" && !row.lastBuilt.IsZero() {
-		return nil, errors.New(res.partialList)
+	if res.partialList != "" {
+		return nil, &partialListError{msg: res.partialList}
 	}
 	for _, w := range row.warnings {
 		if strings.Contains(w, "has a damaged value and was skipped") && !slices.Contains(res.warnings, w) {

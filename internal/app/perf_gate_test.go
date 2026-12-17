@@ -617,6 +617,11 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	options := Options{DataDir: dir, CatalogNow: perfGateNow, fixtureNow: perfGateNow, Logger: slog.New(slog.NewTextHandler(&appLog, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	if sweep {
 		options.plextvHTTP = &http.Client{Transport: perfMatrixPlexTV{}}
+		// The route sweep uses the same synthetic upload URL as the matrix.
+		options.urlImages = staticUntrustedImages{byURL: map[string]struct {
+			data []byte
+			ct   string
+		}{matrixAlbumCoverURL: {makeTestPNG(t, 10, 16), "image/png"}}}
 		options.fixturePerfTracePath = trace
 		options.fixtureDisablePluginScheduler = true
 	}

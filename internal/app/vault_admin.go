@@ -268,6 +268,7 @@ func (a *App) registerVaultAdmin(mux interface {
 			vaultError(w, err)
 			return
 		}
+		a.invalidateCacheSnapshots()
 		w.WriteHeader(204)
 	})
 	route("POST /vault/{key}/check", a.checkVaultRecord)
@@ -329,6 +330,7 @@ func (a *App) registerVaultAdmin(mux interface {
 		mu.Unlock()
 		go func() {
 			defer active.Done()
+			defer a.invalidateCacheSnapshots()
 			defer cleanup()
 			err := importer.Run(importCtx, a.vault, path, guard, func(success, completed bool) {
 				mu.Lock()
@@ -351,6 +353,7 @@ func (a *App) registerVaultAdmin(mux interface {
 			}
 			jobs[len(jobs)-1].State = state
 		}()
+		a.invalidateCacheSnapshots()
 		vaultJSON(w, 202, map[string]string{"id": id})
 	})
 }
@@ -438,6 +441,7 @@ func (a *App) checkVaultRecord(w http.ResponseWriter, r *http.Request) {
 		vaultError(w, err)
 		return
 	}
+	a.invalidateCacheSnapshots()
 	vaultJSON(w, 200, map[string]string{"health": vaultHealthNames[h]})
 }
 

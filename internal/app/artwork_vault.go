@@ -45,10 +45,13 @@ func (a *App) registerArtworkStorage(mux *route.Mux) {
 			http.Error(w, "Could not save artwork budget", http.StatusInternalServerError)
 			return
 		}
+		a.invalidateCacheSnapshots()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /artwork/clear-working", func(w http.ResponseWriter, r *http.Request) {
-		if err := a.images.ClearWorkingArtwork(r.Context()); err != nil {
+		err := a.images.ClearWorkingArtwork(r.Context())
+		a.invalidateCacheSnapshots()
+		if err != nil {
 			http.Error(w, "Could not clear working artwork", http.StatusServiceUnavailable)
 			return
 		}

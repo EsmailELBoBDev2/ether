@@ -84,6 +84,7 @@ func (a *App) cacheHandler() http.Handler {
 			return
 		}
 		result := a.evictCachedRelease(r.Context(), "", clearAllCache, protection.ids)
+		a.invalidateCacheSnapshots()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"freedBytes": result.freed, "complete": result.complete(), "retainedLayers": result.retained,
@@ -107,6 +108,7 @@ func (a *App) cacheHandler() http.Handler {
 			return
 		}
 		freed, err := a.mediaFiles.EvictFile(body.LibraryKey, body.Ref)
+		a.invalidateCacheSnapshots()
 		switch {
 		case errors.Is(err, blobcache.ErrNotFound):
 			http.NotFound(w, r)
@@ -153,6 +155,7 @@ func (a *App) cacheHandler() http.Handler {
 			return
 		}
 		a.prefetch.WarmNow()
+		a.invalidateCacheSnapshots()
 		w.WriteHeader(http.StatusAccepted)
 	})
 	mux.HandleFunc("POST /pin", func(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +192,7 @@ func (a *App) cacheHandler() http.Handler {
 		} else {
 			err = a.cache.Unpin(body.ReleaseID, "owner")
 		}
+		a.invalidateCacheSnapshots()
 		if err != nil {
 			http.Error(w, "Could not save pin", http.StatusInternalServerError)
 			return
@@ -210,7 +214,9 @@ func (a *App) cacheHandler() http.Handler {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if err := a.cachefill.Pause(body.Paused); err != nil {
+		err := a.cachefill.Pause(body.Paused)
+		a.invalidateCacheSnapshots()
+		if err != nil {
 			http.Error(w, "Could not save preload pause", 500)
 			return
 		}
@@ -300,16 +306,19 @@ func (a *App) clearReleaseCache(w http.ResponseWriter, r *http.Request, block bo
 	policy := clearOneCache
 	if block {
 		if err := a.playback.RejectReleaseID(r.Context(), body.ReleaseID); err != nil {
+			a.invalidateCacheSnapshots()
 			http.Error(w, "Could not persist release rejection", 500)
 			return
 		}
 		if _, err := a.blockBadRelease(r.Context(), resolver.BlockRequest{ReleaseID: body.ReleaseID, Name: title}, "Cleared and blocked from Cache by owner"); err != nil {
+			a.invalidateCacheSnapshots()
 			http.Error(w, "Could not persist release block", 500)
 			return
 		}
 		policy = blockReleaseCache
 	}
 	result := a.evictCachedRelease(r.Context(), body.ReleaseID, policy, protection.ids)
+	a.invalidateCacheSnapshots()
 	message := clearMessage(block, a.cache.Shared(), result.complete())
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{

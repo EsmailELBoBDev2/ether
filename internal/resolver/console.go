@@ -1089,7 +1089,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	}
 	vkey := vault.KeyOf(rel)
 	deadHere := false
-	if s.deadHereKey != nil && s.vault != nil && s.indexer != nil {
+	if vkey == "" && s.deadHereKey != nil && s.vault != nil && s.indexer != nil {
 		// Play refuses a release whose stored copy a check proved dead on
 		// these providers; the owner's check tests that stored copy again,
 		// without a new download, and records the result on it.
@@ -1119,15 +1119,9 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		// The stored copy, read through Play's own entry for this release:
 		// the same content policy, pack narrowing and descriptor checks,
 		// from the vault only, and not counted as a use of the copy.
-		// A release the owner pinned is read as Play reads its pin: with
-		// the owner's authority over the content policy.
 		stored := rel
 		stored.IndexerID, stored.GUID = vault.IndexerID, "vault:"+string(vkey)
-		readCtx := vault.WithUncountedRead(ctx)
-		if releasePinned {
-			readCtx = core.WithOwnerPinnedRelease(readCtx, stored.ID)
-		}
-		nzb, err = s.FetchPlaybackNZB(readCtx, stored, s.indexer.FetchNZB)
+		nzb, err = s.FetchPlaybackNZB(vault.WithUncountedRead(ctx), stored, s.indexer.FetchNZB)
 		if err != nil && !errors.Is(err, core.ErrNotMediaFile) {
 			if ctx.Err() != nil {
 				return HealthResult{}, ctx.Err()

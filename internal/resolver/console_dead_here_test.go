@@ -267,9 +267,9 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 			{name: "still missing: stays dead, blocked", want: outcome{blocked: true, state: dead}},
 			{name: "still missing, pinned: stays dead, not blocked", pin: true, want: outcome{state: dead}},
 			// A check that meets a provider change or a lockout, before or
-			// during its sampling, proves nothing about the providers:
-			// nothing changes (record, its time, blocklist, reputation,
-			// failed grabs, remembered results, pins).
+			// during its sampling, proves nothing about the providers: it
+			// records no verdict (record, its time, blocklist, reputation,
+			// verified keys, failed grabs, remembered results, pins).
 			{name: "providers change during the check: nothing changes", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
 				run.h.alive = true
 				run.h.during = func() { run.scope = "S2"; run.lib.(vault.HealthScope).SetProviderScope("S2") }
@@ -314,9 +314,13 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 				run.h.alive = true
 				run.hubBlocked.Store(contentKey("movie1@x", "movie2@x"), true)
 			}, want: outcome{err: "stored copy", state: dead}},
-			{name: "content policy blocks the stored copy, the owner pinned it: read as Play reads the pin", pin: true, prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+			{name: "content policy blocks the stored copy of a pinned release: an error, no verdict", pin: true, prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
 				run.h.alive = true
 				run.hubBlocked.Store(contentKey("movie1@x", "movie2@x"), true)
+			}, want: outcome{err: "stored copy", state: dead}},
+			{name: "a library record: read from the vault and recorded on it, as before", prep: func(run *deadHereRun, rel *core.Release, k vault.Key) {
+				run.h.alive = true
+				rel.IndexerID, rel.GUID = vault.IndexerID, "vault:"+string(k)
 			}, want: outcome{healthy: true, state: ok}},
 			{name: "release without its indexer id: found as Play finds it", prep: func(run *deadHereRun, rel *core.Release, _ vault.Key) {
 				run.h.alive = true
@@ -390,9 +394,11 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 	}
 }
 
-// bookkeeping is everything a check may change besides the record's state:
-// the record's health time, the blocklist, the indexer's reputation, failed
-// grabs, remembered results and pins.
+// bookkeeping is every verdict a check may record besides the record's
+// state: the record's health time, the blocklist, the indexer's
+// reputation, verified keys, failed grabs, remembered results and pins.
+// (What a check learns about the release's identity, its metadata and
+// content links, is not a verdict and may be kept.)
 func (run *deadHereRun) bookkeeping(k vault.Key, rel core.Release) string {
 	run.t.Helper()
 	var at int64
@@ -410,7 +416,8 @@ func (run *deadHereRun) bookkeeping(k vault.Key, rel core.Release) string {
 	_, remembered := run.s.con.checks[rel.ID]
 	pins := fmt.Sprint(run.s.con.pins)
 	run.s.con.mu.Unlock()
-	return fmt.Sprintf("health_at=%d blocked=%d rep=%+v failed=%d remembered=%v pins=%s", at, blocked, rep, failed, remembered, pins)
+	verified := run.s.recentlyVerifiedKeys(run.t.Context(), run.s.allVerificationKeys(rel))
+	return fmt.Sprintf("health_at=%d blocked=%d rep=%+v verified=%v failed=%d remembered=%v pins=%s", at, blocked, rep, verified, failed, remembered, pins)
 }
 
 // Only a release Play fetches from a Newznab indexer can name a stored copy

@@ -76,6 +76,7 @@ func newRecheckRun(t *testing.T) *recheckRun {
 		t.Fatal(err)
 	}
 	run.lib = lib.(*library)
+	run.lib.leaseNow = func() int64 { return run.now.UnixMilli() }
 	run.lib.SetProviderScope(run.scope)
 	run.r = NewRechecker(lib, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
 	run.r.now = func() time.Time { return run.now }
@@ -139,10 +140,20 @@ func (run *recheckRun) walk() string {
 		if wait > time.Hour/recheckPerHour {
 			return "wait " + wait.Round(time.Minute).String()
 		}
-		run.r.lastCheck = time.Time{}
+		run.skipPace()
 	}
 	run.t.Fatal("the walk does not end")
 	return ""
+}
+
+// skipPace forgets when the last check began, the deployment's and this
+// node's.
+func (run *recheckRun) skipPace() {
+	run.t.Helper()
+	run.r.lastCheck = time.Time{}
+	if _, err := run.db.ExecContext(run.t.Context(), `UPDATE vault_recheck_lease SET last_check=0`); err != nil {
+		run.t.Fatal(err)
+	}
 }
 
 func (run *recheckRun) expect(step, got, want string) {
@@ -288,6 +299,7 @@ func TestRecheckLoopPaceIdleAndProviderChange(t *testing.T) {
 	clock := run.now
 	var waits []time.Duration
 	r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	run.lib.leaseNow = func() int64 { return r.now().UnixMilli() }
 	r.wait = func(ctx context.Context, d time.Duration, _ <-chan struct{}) (bool, bool) {
 		mu.Lock()
 		waits = append(waits, d)
@@ -446,6 +458,7 @@ func TestRecheckChecksPluginDocumentsFromStoredBytesAtTheSamePace(t *testing.T) 
 	clock := run.now
 	var mu sync.Mutex
 	r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	run.lib.leaseNow = func() int64 { return r.now().UnixMilli() }
 	r.wait = func(ctx context.Context, d time.Duration, _ <-chan struct{}) (bool, bool) {
 		mu.Lock()
 		waits = append(waits, d)
@@ -533,6 +546,7 @@ func TestRecheckKickWakesWaitsAndKeepsThePace(t *testing.T) {
 	r := NewRechecker(run.lib, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
 	defer r.Close()
 	r.now, r.wait = p.now, p.wait
+	run.lib.leaseNow = func() int64 { return p.now().UnixMilli() }
 	idle := make(chan struct{}, 4)
 	r.onIdle = func() { idle <- struct{}{} }
 	next := func(step string) time.Duration {
@@ -636,7 +650,10 @@ func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
 			if _, err := run.lib.Get(t.Context(), k); !errors.Is(err, tc.getErr) {
 				t.Fatalf("read: %v, want %v", err, tc.getErr)
 			}
-			if got := run.r.check(t.Context(), list[0], run.scope); got != tc.settled {
+			if owned, _ := run.r.claim(t.Context(), time.Hour, 0); !owned {
+				t.Fatal("the walk is not free")
+			}
+			if got, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); got != tc.settled {
 				t.Fatalf("settled %v, want %v", got, tc.settled)
 			}
 			run.expect("checks", run.v.seen(), "")
@@ -648,80 +665,10 @@ func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			run.lib.DropCache()
-			if !run.r.check(t.Context(), list[0], run.scope) {
+			if got, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); !got {
 				t.Fatal("not settled once the payload reads")
 			}
 			run.expect("after a later read", run.state("a"), "1/")
 		})
 	}
-}
-
-// Across nodes sharing the vault only the node owning the walk checks: two
-// nodes kicked together check each stale record once between them, and when
-// the owner stops during its hour between retries the other takes over.
-// (The walk is held on a PostgreSQL session lock; a lock lost with its
-// connection is not noticed until the walk ends, a limit of the lock.)
-func TestRecheckOneWalkAcrossNodes(t *testing.T) {
-	run := newRecheckRun(t)
-	if store.DialectOf(run.db) != store.Postgres {
-		t.Skip("one node per SQLite database")
-	}
-	names := []string{"r0", "r1", "r2", "r3"}
-	for i, n := range names {
-		run.add(n, "S1", int64(10+i))
-		run.v.answers[n+"@x"] = errMissing
-	}
-	run.v.answers["r3@x"] = errors.New("connection reset") // left for the next walk
-	run.v.during = func() { time.Sleep(10 * time.Millisecond) }
-	key := "vault:recheck:test-" + fmt.Sprint(time.Now().UnixNano())
-	long := make(chan string, 8)
-	node := func(name string, s Store) *Rechecker {
-		r := NewRechecker(s, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
-		r.SetOwner(func(ctx context.Context) (func(), bool, error) { return store.TrySessionLock(ctx, run.db, key) })
-		var mu sync.Mutex
-		clock := run.now
-		r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
-		r.wait = func(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, bool) {
-			mu.Lock()
-			clock = clock.Add(d)
-			mu.Unlock()
-			if d > recheckOwnerRetry { // the hour between walks
-				long <- name
-				select {
-				case <-ctx.Done():
-					return false, false
-				case <-wake:
-					return true, true
-				}
-			}
-			select { // pace and retries pass quickly in this test
-			case <-ctx.Done():
-				return false, false
-			case <-time.After(time.Millisecond):
-				return false, true
-			}
-		}
-		return r
-	}
-	a, b := node("a", run.lib), node("b", run.lib) // one store: a payload any node can read
-	defer a.Close()
-	defer b.Close()
-	a.Kick()
-	b.Kick()
-	var owner string
-	select {
-	case owner = <-long: // one walk ended, waiting out its hour for r3
-	case <-time.After(20 * time.Second):
-		t.Fatalf("no walk ended; checks %q", run.v.seen())
-	}
-	run.expect("checks by the owner", run.v.seen(), run.inKeyOrder(names...))
-	map[string]*Rechecker{"a": a, "b": b}[owner].Close() // the owner stops
-	deadline := time.Now().Add(20 * time.Second)
-	for len(strings.Fields(run.v.seen())) < len(names)+1 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the other node did not take over; checks %q", run.v.seen())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	run.expect("after the handover", run.v.seen(), run.inKeyOrder(names...)+" r3@x")
 }

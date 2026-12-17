@@ -358,3 +358,24 @@ func (s *clusteredStore) Hold(ids ...string) func() {
 	}
 	return func() {}
 }
+
+func (s *clusteredStore) ClaimRecheck(ctx context.Context, node string, hold, pace time.Duration) (bool, time.Duration, error) {
+	if l, ok := s.ReplicaStore.(RecheckLease); ok {
+		return l.ClaimRecheck(ctx, node, hold, pace)
+	}
+	return true, 0, nil
+}
+
+func (s *clusteredStore) StampRecheck(ctx context.Context, node string, hold time.Duration) (bool, error) {
+	if l, ok := s.ReplicaStore.(RecheckLease); ok {
+		return l.StampRecheck(ctx, node, hold)
+	}
+	return true, nil
+}
+
+func (s *clusteredStore) ReleaseRecheck(ctx context.Context, node string) error {
+	if l, ok := s.ReplicaStore.(RecheckLease); ok {
+		return l.ReleaseRecheck(ctx, node)
+	}
+	return nil
+}

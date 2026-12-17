@@ -261,6 +261,12 @@ ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
 	// Rejected retention reads rejected rows only, oldest first; its
 	// statements repeat this predicate (rejectedRowsWhere).
 	store.Register("vault", 21, `CREATE INDEX vault_rejected_order ON vault_releases(added, key, dead, len) WHERE `+rejectedRowsWhere+`;`)
+	// The deployment's one recheck walk: who holds it, until when, and when
+	// its last check began (database clock, milliseconds).
+	store.Register("vault", 22, `
+CREATE TABLE vault_recheck_lease (id INTEGER PRIMARY KEY, node_id TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL DEFAULT 0, last_check BIGINT NOT NULL DEFAULT 0);
+INSERT INTO vault_recheck_lease(id) VALUES (1);
+`)
 }
 
 const (

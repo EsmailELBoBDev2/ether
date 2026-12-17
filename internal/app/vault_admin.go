@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
-	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/vault/importer"
 )
@@ -528,28 +526,11 @@ func (a *App) startRechecker(ctx context.Context, roles config.NodeRoles) {
 		return
 	}
 	r := vault.NewRechecker(a.vault, v, a.fetcher.Scope, a.log)
-	if db := a.db; db != nil {
-		key := recheckLockKey(ctx, db)
-		r.SetOwner(func(ctx context.Context) (func(), bool, error) { return store.TrySessionLock(ctx, db, key) })
-	}
 	a.scopeMu.Lock()
 	a.rechecker = r
 	a.scopeMu.Unlock()
 	a.closers = append(a.closers, r.Close)
 	r.Kick()
-}
-
-// recheckLockKey names the deployment's one recheck walk: per schema, since
-// several deployments may share a PostgreSQL database.
-func recheckLockKey(ctx context.Context, db *sql.DB) string {
-	key := "vault:recheck"
-	if store.DialectOf(db) == store.Postgres {
-		var schema string
-		if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err == nil {
-			key += ":" + schema
-		}
-	}
-	return key
 }
 
 func (a *App) vaultVerifier() vault.Verifier {

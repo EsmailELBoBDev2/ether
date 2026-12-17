@@ -109,12 +109,6 @@ func (p *plexTapHeaders) stop() {
 	p.payloads, p.facts = nil, nil
 }
 
-func (p *plexTapHeaders) snapshot() (*probeCache, bool, <-chan struct{}) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.facts, p.completed != "" && p.completed == p.lead, p.changed
-}
-
 // probeFor lets preparation reuse the header read it started for this
 // candidate. A failed read leaves the ordinary playback probe available.
 func (p *plexTapHeaders) probeFor(ctx context.Context, releaseID string) *probeCache {
@@ -134,25 +128,6 @@ func (p *plexTapHeaders) probeFor(ctx context.Context, releaseID string) *probeC
 		case <-changed:
 		case <-ctx.Done():
 			return nil
-		}
-	}
-}
-
-func (p *plexTapHeaders) wait(ctx context.Context, published <-chan struct{}) error {
-	for {
-		facts, complete, changed := p.snapshot()
-		if facts != nil {
-			return nil
-		}
-		if complete {
-			return core.ErrPrepareSlow
-		}
-		select {
-		case <-published:
-			return core.ErrPrepareSlow
-		case <-changed:
-		case <-ctx.Done():
-			return ctx.Err()
 		}
 	}
 }

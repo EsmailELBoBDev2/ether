@@ -675,6 +675,10 @@ func (s *session) touch(now time.Time) {
 	s.mu.Unlock()
 }
 
+func (s *session) mediaDeliveredLocked() bool {
+	return core.MediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)
+}
+
 // touchMedia records client-facing media delivery. Unlike touch it must not
 // clear a client stop: a player that already reported "stopped" can keep
 // draining segments or an open range, and those reads are not the viewer
@@ -686,7 +690,7 @@ func (s *session) touchMedia(now time.Time) {
 	s.lastRead = now
 	s.lastMediaAt = now
 	if !s.closed && !s.caps.NoPlaybackTelemetry && s.caps.Protocol == "jellyfin" &&
-		s.exp.pictureAt.IsZero() && !s.exp.clientStart.IsZero() && s.mediaBytes.Load() > 0 {
+		s.exp.pictureAt.IsZero() && !s.exp.clientStart.IsZero() && s.mediaDeliveredLocked() {
 		s.exp.pictureAt, s.exp.failure = now, ""
 	}
 	s.mu.Unlock()
@@ -771,6 +775,10 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DownFailovers:     s.downFailovers,
 		RequiresRemux:     s.requiresRemux,
 		DirectRestartAt:   s.directRestartAt,
+
+		SourceRedirected:        s.redirect.delivered(),
+		SourceRedirectPending:   s.redirect.pending(),
+		SourceRedirectAbandoned: s.redirect.host != "" && !s.redirect.confirmed && s.redirect.relay,
 	}
 	ps.RestartBitrateKbps = s.directRestartBitrate
 	ps.ReplacementRestartHeight = s.replacementRestartHeight

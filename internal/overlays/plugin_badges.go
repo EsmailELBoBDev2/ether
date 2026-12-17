@@ -14,13 +14,14 @@ import (
 
 // PluginBadgeSet describes one enabled plugin poster badge set (#594).
 type PluginBadgeSet struct {
-	RatingMark  string `json:"ratingMark,omitempty"`
-	PluginID    string `json:"pluginId"`
-	PluginName  string `json:"pluginName"`
-	Key         string `json:"key"`
-	LayerKey    string `json:"layerKey"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	RatingMark    string `json:"ratingMark,omitempty"`
+	RatingIconSVG string `json:"-"`
+	PluginID      string `json:"pluginId"`
+	PluginName    string `json:"pluginName"`
+	Key           string `json:"key"`
+	LayerKey      string `json:"layerKey"`
+	Label         string `json:"label"`
+	Description   string `json:"description,omitempty"`
 }
 
 // IsBadgeSetDisabled reports whether the owner switched off a plugin badge set.

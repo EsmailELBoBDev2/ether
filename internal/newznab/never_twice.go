@@ -74,7 +74,9 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 			if errors.Is(err, vault.ErrNotFound) {
 				continue // evicted or removed since the lookup: look again
 			}
-			c.nameUnder(known, k, aliases)
+			if err == nil { // learn identities only from a copy actually read
+				c.nameUnder(known, k, aliases)
+			}
 			return body, err
 		case vault.OutcomeRemoved:
 			return nil, vault.ErrNotFound

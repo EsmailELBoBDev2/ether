@@ -189,7 +189,10 @@ export function PresetsPopover({
   const [renameDraft, setRenameDraft] = useState("");
 
   const allPresets = useMemo(() => [...customPresets, ...STUDIO_LOOKS], [customPresets, locale]);
-  const activeId = useMemo(() => detectPresetId(settings, allPresets), [settings, allPresets]);
+  const activeId = useMemo(
+    () => detectPresetId(settings, allPresets),
+    [settings, allPresets, locale],
+  );
 
   const ratingSourcesKey = useMemo(
     () => (settings.ratingSources ? settings.ratingSources.join(",") : ""),

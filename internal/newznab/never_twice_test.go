@@ -584,3 +584,59 @@ func TestPluginDocumentsAndIndexerReleasesKeepTheirOwnPaths(t *testing.T) {
 		}
 	}
 }
+
+// learnSpy answers every lookup with one live record named by the first
+// alias asked, and counts the alias writes queued for it.
+type learnSpy struct {
+	vault.AliasOutcomes
+	state  vault.OutcomeState
+	reason string
+	added  atomic.Int32
+}
+
+func (s *learnSpy) ByAliases(_ context.Context, aliases []vault.Alias) (vault.Known, bool, error) {
+	return vault.Known{Key: "nzb:k", State: s.state, Reason: s.reason, Matched: aliases[:1]}, true, nil
+}
+
+func (s *learnSpy) AddAliases(context.Context, vault.Key, []vault.Alias) error {
+	s.added.Add(1)
+	return nil
+}
+
+// A release's other identities are learned only after its stored copy was
+// actually read: not when the read failed or was cancelled, and never for a
+// rejection.
+func TestIdentitiesAreLearnedOnlyFromASuccessfulRead(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name    string
+		state   vault.OutcomeState
+		reason  string
+		readErr error
+		learned bool
+	}{
+		{"read", vault.OutcomeLive, "", nil, true},
+		{"payload missing", vault.OutcomeLive, "", vault.ErrPayloadMissing, false},
+		{"cancelled", vault.OutcomeLive, "", cancelled.Err(), false},
+		{"executable refusal", vault.OutcomeRejected, vault.RejectExecutable, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(testConfig("https://idx.invalid"), store.OpenTest(t), Options{})
+			t.Cleanup(c.cacheWriter.close)
+			spy := &learnSpy{state: tc.state, reason: tc.reason}
+			r := core.Release{IndexerID: "idx1", GUID: "g1", NZBURL: "https://idx.invalid/nzb?id=g1", Name: "Movie.2020.1080p"}
+			r.ID = releaseID("idx1", r.GUID, "")
+			_, _ = c.keptByAliases(t.Context(), spy, r, nzbReleaseIDs(r), func(vault.Key) ([]byte, error) {
+				if tc.readErr != nil {
+					return nil, tc.readErr
+				}
+				return []byte(playableNZB), nil
+			})
+			c.closeUsage(t.Context()) // runs what was queued
+			if got := spy.added.Load() > 0; got != tc.learned {
+				t.Fatalf("aliases learned %v, want %v", got, tc.learned)
+			}
+		})
+	}
+}

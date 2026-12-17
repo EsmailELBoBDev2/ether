@@ -73,6 +73,8 @@ type Settings struct {
 	Canvas            *CanvasDesign `json:"canvas,omitempty"`
 	Rules             []StyleRule   `json:"rules,omitempty"`
 	CustomPresets     []Preset      `json:"customPresets,omitempty"`
+
+	RatingSourceFormat string `json:"ratingSourceFormat,omitempty"`
 }
 
 func (v Settings) BadgesOnEpisodes() bool { return v.EpisodeBadges == nil || *v.EpisodeBadges }
@@ -185,6 +187,7 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 		return v, e
 	}
 	if row == nil {
+		v.RatingSourceFormat = RatingSourceIcon
 		return normalizeSettings(v), nil
 	}
 	raw := *row
@@ -268,7 +271,7 @@ func (s *Service) readArtworkPage(ctx context.Context, keys []core.RatingKey) (c
 	}
 	// Page signing needs settings and saved variants together. Use the same
 	// read snapshot and a single trip to the database.
-	settings := settingsSnapshot{value: normalizeSettings(Settings{})}
+	settings := settingsSnapshot{value: normalizeSettings(Settings{RatingSourceFormat: RatingSourceIcon})}
 	batch, err := s.artworkMany(ctx, keys, &settings)
 	return context.WithValue(ctx, settingsSnapshotKey{s}, settings), batch, err
 }
@@ -750,6 +753,11 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v5"}
 	if cfg.UsesStudioCompositor() {
 		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v5")
+		if len(plan.Elements.ratingIcons) > 0 {
+			parts = append(parts, plan.Elements.ratingIcons)
+		}
+	} else if len(plan.Elements.ratingIcons) > 0 {
+		parts = append(parts, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
 	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
@@ -862,14 +870,14 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	if len(plan.Labels) == 0 {
 		return data, ct, nil
 	}
-	return s.compositeSized(ctx, data, plan.Labels, cfg, width)
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
 }
 
 func (s *Service) compositeContext(ctx context.Context, data []byte, labels []string, settings Settings) ([]byte, string, error) {
-	return s.compositeSized(ctx, data, labels, settings, 500)
+	return s.compositeSized(ctx, data, labels, settings, 500, legacyRatingMarks{})
 }
 
-func (s *Service) compositeSized(ctx context.Context, data []byte, labels []string, settings Settings, width int) ([]byte, string, error) {
+func (s *Service) compositeSized(ctx context.Context, data []byte, labels []string, settings Settings, width int, marks legacyRatingMarks) ([]byte, string, error) {
 	settings = normalizeSettings(settings)
 	if err := validateSettings(settings); err != nil {
 		return nil, "", err
@@ -878,16 +886,20 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 		return nil, "", err
 	}
 	if kitimages.NoStore(ctx) {
-		result, err := s.renderPoster(ctx, data, labels, settings, width)
+		result, err := s.renderPoster(ctx, data, labels, settings, width, marks)
 		return result, "image/jpeg", err
 	}
 	// Hash incrementally; never duplicate the source image on a warm request.
 	hash := sha256.New()
 	_, _ = hash.Write(data)
-	_ = json.NewEncoder(hash).Encode([]any{labels, pixelStyle(settings, len(labels) > 0), "compositor-v6", width})
+	parts := []any{labels, pixelStyle(settings, len(labels) > 0), "compositor-v6", width}
+	if len(marks.Icons) > 0 {
+		parts = append(parts, marks)
+	}
+	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))
 	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
-		return s.renderPoster(workCtx, data, labels, settings, width)
+		return s.renderPoster(workCtx, data, labels, settings, width, marks)
 	})
 	return result, "image/jpeg", err
 }
@@ -910,7 +922,11 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		logoSum := sha256.Sum256(logoBytes)
 		_, _ = hash.Write(logoSum[:])
 	}
-	_ = json.NewEncoder(hash).Encode([]any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v5", width})
+	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v5", width}
+	if len(elements.ratingIcons) > 0 {
+		parts = append(parts, elements.ratingIcons)
+	}
+	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))
 	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
 		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)
@@ -977,12 +993,12 @@ func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*
 	return dst, ctx.Err()
 }
 
-func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string, settings Settings, width int) ([]byte, error) {
+func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string, settings Settings, width int, marks legacyRatingMarks) ([]byte, error) {
 	dst, e := s.decodeAndScale(ctx, data, width)
 	if e != nil {
 		return nil, e
 	}
-	if e = s.paintBadges(dst, labels, settings); e != nil {
+	if e = s.paintBadgesWithRatingMarks(ctx, dst, labels, settings, marks); e != nil {
 		return nil, e
 	}
 	if e = ctx.Err(); e != nil {
@@ -1092,7 +1108,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if len(plan.Labels) == 0 {
 		return data, ct, nil
 	}
-	return s.compositeSized(ctx, data, plan.Labels, cfg, width)
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
 }
 
 func (s *Service) Backdrop(ctx context.Context, u *core.User, t *core.Title, lang string) ([]byte, string, error) {

@@ -18,6 +18,8 @@ import (
 
 // runSpec is everything needed to build one ffmpeg HLS run.
 type runSpec struct {
+	softwareEncodeReason core.SoftwareEncodeReason
+
 	hardwareSkipReason  string
 	hardwareOwner       hardwareOwner
 	hardwareReservation *hardwareReservation

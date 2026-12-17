@@ -287,7 +287,7 @@ type App struct {
 	serving atomic.Bool
 
 	tmdb                 *tmdb.Client
-	tvmaze               tvmazeVerification
+	tvmaze, keepTVmaze   tvmazeVerification
 	libraries            *libraries.Service
 	localMedia           *localmedia.Service
 	localRunnerMu        sync.Mutex

@@ -1101,6 +1101,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 	}
 	seenBadgeSets := map[string]bool{}
 	for i, pb := range c.PosterBadges {
+		if pb.RatingIconSVG != "" && (pb.RatingMark == "" || !validRatingIconSVG(pb.RatingIconSVG)) {
+			add(fmt.Sprintf("ether.contributes.posterBadges[%d].ratingIconSvg", i), "needs a source label and a static SVG up to 8192 bytes")
+		}
 		if pb.RatingMark != "" && !ratingMarkRe.MatchString(pb.RatingMark) {
 			add(fmt.Sprintf("ether.contributes.posterBadges[%d].ratingMark", i), "must be a short source mark")
 		}

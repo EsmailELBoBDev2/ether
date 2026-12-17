@@ -100,6 +100,7 @@ type Options struct {
 	testDB      *sql.DB
 	onEvent     func(Event)
 	cacheWriter *searchCacheWriter
+	keepers     *rejectedKeepers
 	// Events receives non-blocking indexer.* domain events when set.
 	Events *events.Bus
 }
@@ -236,6 +237,7 @@ type Client struct {
 	nzbRefusals      map[string]time.Time
 	nzbStoreFailures map[string]time.Time
 	rejected         rejectedKeeper
+	keepers          *rejectedKeepers // shared by the clients of one manager
 
 	cfgMu            sync.RWMutex
 	quotaGeneration  uint64 // guarded by cfgMu
@@ -281,10 +283,14 @@ var _ core.Indexer = (*Client)(nil)
 // then live in memory).
 func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	c := &Client{cfg: cfg, db: db, prowlarrURL: strings.TrimSpace(opts.ProwlarrURL), reqTimeout: opts.RequestTimeout, customHTTP: opts.HTTPClient != nil, onEvent: opts.onEvent, events: opts.Events, vault: opts.Vault, legacyDir: opts.LegacyNZBDir, publicIndexer: opts.PublicIndexer, backends: opts.Backend}
+	c.keepers = opts.keepers
+	if c.keepers == nil {
+		c.keepers = &rejectedKeepers{}
+	}
 	if db != nil {
 		c.cacheWriter = opts.cacheWriter
 		if c.cacheWriter == nil {
-			c.cacheWriter = &searchCacheWriter{db: db}
+			c.cacheWriter = &searchCacheWriter{db: db, keepers: c.keepers}
 		}
 	}
 	c.backgroundBR.threshold = backgroundBreakerThreshold

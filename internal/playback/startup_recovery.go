@@ -27,7 +27,7 @@ func (m *Manager) checkStartupStarvation(s *session, g *generation, b core.Recov
 		s.mu.Unlock()
 		return true
 	}
-	if b.ReadyUntil > b.Position || !s.exp.pictureAt.IsZero() || s.mediaBytes.Load() > 0 {
+	if b.ReadyUntil > b.Position || !s.exp.pictureAt.IsZero() || s.mediaDeliveredLocked() {
 		s.startupReady = true
 	}
 	if s.startupReady {
@@ -71,7 +71,7 @@ func (m *Manager) checkStartupStarvation(s *session, g *generation, b core.Recov
 
 func (m *Manager) startupHasOutput(s *session) bool {
 	s.mu.Lock()
-	ready := s.startupReady || !s.exp.pictureAt.IsZero() || s.mediaBytes.Load() > 0
+	ready := s.startupReady || !s.exp.pictureAt.IsZero() || s.mediaDeliveredLocked()
 	s.mu.Unlock()
 	if !ready {
 		hls, _ := m.deps.HLSLookup(s.id)

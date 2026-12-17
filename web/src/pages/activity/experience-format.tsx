@@ -139,6 +139,8 @@ export function reasonPhrase(kind: ReasonKind | "", detail: string): string {
       return t("missing HDR or Dolby Vision support");
     case "client_setting":
       return t("the app's own quality settings");
+    case "server_delivery":
+      return t("the way Ether streams this video");
     case "other":
       return t("other reasons");
     default:

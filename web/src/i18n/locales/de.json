@@ -9866,6 +9866,7 @@
   "m_14f20f436c846e": "Voreinstellung prüfen",
   "m_14f3858b0a9ad6": "Läuft ab",
   "m_14f3fea60a9f7e": "{name} abspielen",
+  "m_14f3ff0db9445d": "Ether konnte die Sicherung nicht speichern. {error}",
   "m_14f405a4e7f3d2": "TLS-Zertifikat und Hostnamen prüfen",
   "m_14f427b76a4a9c": "Gespeichert auf {node}: Lade es von der Admin-Seite dieses Knotens herunter",
   "m_14f4d9c176bf14": "Nur für einen zuverlässigen Proxy einschalten. Behalten Sie die voreingestellte Auswahl der Anfragen bei.",

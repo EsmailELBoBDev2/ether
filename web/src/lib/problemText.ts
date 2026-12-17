@@ -19,6 +19,7 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.backup.failed.done.kept": (p) => t("Kept your older backups", p),
   "problems.backup.failed.headline": (p) => t("Backups are failing", p),
   "problems.backup.failed.summary": (p) => t("Ether couldn't save a backup. If something goes wrong with the server, recent changes could be lost.", p),
+  "problems.backup.failed.summary_error": (p) => t("Ether couldn't save the backup. {error}", p),
   "problems.cache.folder_unavailable.done.fallback": (p) => t("Kept Ether running with a local fallback.", p),
   "problems.cache.folder_unavailable.fix.settings": (p) => t("Open Cache settings", p),
   "problems.cache.folder_unavailable.headline": (p) => t("Ether couldn't open the cache folder", p),

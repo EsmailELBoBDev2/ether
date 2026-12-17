@@ -9866,6 +9866,7 @@
   "m_14f20f436c846e": "Tarkista esiasetuksesi",
   "m_14f3858b0a9ad6": "Vanhenee",
   "m_14f3fea60a9f7e": "Toista {name}",
+  "m_14f3ff0db9445d": "Ether ei voinut tallentaa varmuuskopiota. {error}",
   "m_14f405a4e7f3d2": "Vahvista TLS-varmenne ja isäntänimi",
   "m_14f427b76a4a9c": "Tallennettu solmulle {node}: lataa se kyseisen solmun hallintasivulta",
   "m_14f4d9c176bf14": "Ota käyttöön vain välityspalvelimella, jonka saatavuuteen luotat. Säilytä oletusreitit.",

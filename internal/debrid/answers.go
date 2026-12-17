@@ -345,6 +345,7 @@ type hashOwner struct {
 	// mayHoldItem: the add's answer may follow an item that exists
 	// (Torrin's "job not complete"); keepAddRejected keeps the record.
 	mayHoldItem bool
+	sentAt      time.Time // when the send left (keepSends), under p.mu
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -369,6 +370,7 @@ func (o *hashOwner) beginDispatch() error {
 		}
 		o.p.keepSends[o.hash] = now
 		o.sent = true
+		o.sentAt = now
 	}
 	return nil
 }

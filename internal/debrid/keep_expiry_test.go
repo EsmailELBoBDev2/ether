@@ -78,8 +78,11 @@ func TestKeepDefinitiveAnswer(t *testing.T) {
 				if err := guardDispatch(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if !r.cleanupAdded(ctx, reasonFailedTrial, true, "id", func(context.Context, string) error { return nil }) {
-					t.Fatal("cleanup failed")
+				// The removal rule keeps an item no claim proves is the add's
+				// own, so the send stays held (removed trials end it: see
+				// TestKeepDispatchSettlement).
+				if r.cleanupAdded(ctx, reasonFailedTrial, true, "id", func(context.Context, string) error { return nil }) {
+					t.Fatal("an unproven trial was removed")
 				}
 				return nil, core.ErrNotCached
 			})
@@ -91,8 +94,8 @@ func TestKeepDefinitiveAnswer(t *testing.T) {
 			if err := db.QueryRow(`SELECT claimed_by FROM debrid_torrents WHERE info_hash=?`, testHash).Scan(&token); err != nil {
 				t.Fatal(err)
 			}
-			if token != "" || len(p.api.keepSends) != 0 {
-				t.Fatalf("rejection still held: %q %v", token, p.api.keepSends)
+			if held := code == "cleanup"; (token != "") != held || (len(p.api.keepSends) != 0) != held {
+				t.Fatalf("held %t: %q %v", held, token, p.api.keepSends)
 			}
 		})
 	}

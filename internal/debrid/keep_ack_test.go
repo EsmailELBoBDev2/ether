@@ -37,6 +37,15 @@ type lifecycleAccount struct {
 	hash          atomic.Value           // the release's info hash; testHash when unset
 	hold          atomic.Pointer[func()] // when set, runs at the start of every provider request (and a plugin's Find)
 	unsupported   atomic.Bool            // the plugin's Find answers ErrUnsupported
+	// onItem, when set, runs with the request's context before an answer
+	// to a read of item 77 by its id, outside any lock; onDelete likewise
+	// before the answer to a delete (counted already).
+	onItem, onDelete atomic.Value // func(context.Context)
+	// deleteStatus, when set, is the HTTP status every delete answers.
+	deleteStatus atomic.Int32
+	// itemHash, when set, is the hash a read of item 77 by its id reports
+	// ("-" for none).
+	itemHash atomic.Value // string
 }
 
 func (f *lifecycleAccount) held() {
@@ -63,17 +72,35 @@ func newLifecycle(t *testing.T, kind, state string) *lifecycleAccount {
 }
 
 func (f *lifecycleAccount) service(db *sql.DB, node clusterbus.Node) *Service {
+	return f.serviceAs(db, node, "account")
+}
+
+// serviceAs configures the account under each of ids, in that order of
+// priority: one account's credentials under several provider ids. An id
+// starting "elsewhere" is another account (other credentials); "off:id"
+// configures id disabled.
+func (f *lifecycleAccount) serviceAs(db *sql.DB, node clusterbus.Node, ids ...string) *Service {
 	opts := fastOpts(f.url)
 	opts.Now = f.clock.now
 	opts.ReadyPolls = 1
-	cfg := config.Debrid{RemoveUncached: f.state.Load() == "cleanup", Providers: []config.DebridProvider{{ID: "account", Kind: f.kind, Enabled: true, APIKey: testKey}}}
+	cfg := config.Debrid{RemoveUncached: f.state.Load() == "cleanup"}
+	for _, id := range ids {
+		key, on := testKey, true
+		if strings.HasPrefix(id, "elsewhere") {
+			key = testKey + "-elsewhere"
+		}
+		if rest, ok := strings.CutPrefix(id, "off:"); ok {
+			id, on = rest, false
+		}
+		cfg.Providers = append(cfg.Providers, config.DebridProvider{ID: id, Kind: f.kind, Enabled: on, APIKey: key})
+	}
 	if f.kind == "debridge" {
 		cfg.Providers[0].BaseURL = f.url
 	}
 	if f.kind == "plugin" {
 		cfg.Providers = nil
 	}
-	s := NewService(cfg, Options{DB: db, UncachedTTL: time.Second, Now: f.clock.now, ProviderOptions: opts, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := NewService(cfg, Options{DB: db, UncachedTTL: time.Second, Now: f.clock.now, ProviderOptions: opts, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), InstallID: claimTestInstall})
 	if f.kind == "plugin" {
 		s.RegisterPluginProvider("fixture", "fixture", &lifecyclePlugin{f: f})
 	}
@@ -155,8 +182,26 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if class == "delete" {
 		f.removes.Add(1)
+		if code := f.deleteStatus.Load(); code != 0 {
+			w.WriteHeader(int(code))
+			send(`{"success":false,"error":"INTERNAL"}`)
+			return
+		}
+		if hook, _ := f.onDelete.Load().(func(context.Context)); hook != nil {
+			// The server sees the client go away only once the body is read.
+			_, _ = io.Copy(io.Discard, r.Body)
+			hook(r.Context())
+		}
 		send(`{"status":"success","success":true,"data":{},"value":{}}`)
 		return
+	}
+	if hook, _ := f.onItem.Load().(func(context.Context)); hook != nil && class == "info" &&
+		(path == "/torrents/info/77" || path == "/api/jobs/77" || q.Get("id") == "77") {
+		hook(r.Context())
+	}
+	h := f.cur()
+	if v, _ := f.itemHash.Load().(string); v != "" {
+		h = strings.TrimPrefix(v, "-")
 	}
 	if class == "info" && state == "throttle" {
 		w.Header().Set("Retry-After", "30")
@@ -190,7 +235,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if state == "terminal" {
 			status = "dead"
 		}
-		send(`{"id":"77","hash":"%s","status":"%s","files":[{"id":1,"path":"/Film.mkv","bytes":2000000000,"selected":1}],"links":["https://rd.example/film"]}`, f.cur(), status)
+		send(`{"id":"77","hash":"%s","status":"%s","files":[{"id":1,"path":"/Film.mkv","bytes":2000000000,"selected":1}],"links":["https://rd.example/film"]}`, h, status)
 	case "/unrestrict/link":
 		if state == "blockfile" {
 			w.WriteHeader(http.StatusUnavailableForLegalReasons)
@@ -219,7 +264,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			send(`{"status":"success","data":{"magnets":[]}}`)
 			return
 		}
-		send(`{"status":"success","data":{"magnets":[{"id":77,"hash":"%s","statusCode":%d}]}}`, f.cur(), code)
+		send(`{"status":"success","data":{"magnets":[{"id":77,"hash":"%s","statusCode":%d}]}}`, h, code)
 	case "/v4/magnet/files":
 		send(`{"status":"success","data":{"magnets":[{"id":"77","files":[{"n":"Film.mkv","s":2000000000,"l":"https://alldebrid.com/f/film"}]}]}}`)
 	case "/v4/link/unlock":
@@ -248,7 +293,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if state == "terminal" {
 			status = "removed"
 		}
-		tbOK(w, fmt.Sprintf(`{"id":77,"hash":"%s","created_at":"%s","download_state":"%s","download_present":%t,"files":[{"id":1,"name":"Film.mkv","size":2000000000}]}`, f.cur(), f.clock.now().UTC().Format(time.RFC3339), status, ready))
+		tbOK(w, fmt.Sprintf(`{"id":77,"hash":"%s","created_at":"%s","download_state":"%s","download_present":%t,"files":[{"id":1,"name":"Film.mkv","size":2000000000}]}`, h, f.clock.now().UTC().Format(time.RFC3339), status, ready))
 	case "/torrents/checkcached":
 		if f.cached.Load() {
 			tbOK(w, fmt.Sprintf(`{"%s":{"name":"Film","size":2000000000,"hash":"%s"}}`, f.cur(), f.cur()))
@@ -336,7 +381,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if state == "invisible" || state == "failure" {
 			status = "complete"
 		}
-		send(`{"id":"77","status":"%s"}`, status)
+		send(`{"id":"77","info_hash":"%s","status":"%s"}`, h, status)
 	case "/v1/streams":
 		if ready {
 			send(`{"files":[{"path":"Film.mkv","size":2000000000,"link":"https://cdn.example/film"}],"ttl_seconds":3600}`)

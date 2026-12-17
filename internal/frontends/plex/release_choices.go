@@ -294,6 +294,7 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 		return versions
 	}
 	out := versions
+	var packChoices map[string]bool
 	for _, v := range choices {
 		if v.Availability == frontend.VersionUnavailable {
 			continue
@@ -302,7 +303,11 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 			out = append([]frontend.ReleaseVariant(nil), versions...)
 		}
 		id := v.Release.ID
-		if pack := partids.VaultPack(v.Release); t.Type == frontend.TypeEpisode && pack != "" {
+		if pack := partids.VaultPack(v.Release); t.Type == frontend.TypeEpisode && pack != "" && !packChoices[pack] {
+			if packChoices == nil {
+				packChoices = make(map[string]bool)
+			}
+			packChoices[pack] = true
 			id = pack
 		}
 		v.ID = releaseChoicePrefix + id

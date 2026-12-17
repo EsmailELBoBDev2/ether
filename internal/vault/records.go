@@ -292,9 +292,8 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 					r.Layout = old.Layout
 					write = true
 				}
-				// The same post from another indexer can carry the archive
-				// password the stored copy lacks; without it the release is
-				// unplayable, so merge it into the stored record.
+				// A repeat of this record can supply a password the stored
+				// copy lacks. Plugin records only merge within their own key.
 				if r.NZB != nil {
 					if merged, ok := v.mergePasswords(b[12:], r.NZB.Meta); ok {
 						r = *merged
@@ -400,7 +399,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			}
 		}
 		if pluginDocument {
-			return v.enforcePluginQuota(ctx, tx, k)
+			return v.evictPluginQuota(ctx, tx, true, k)
 		}
 		cap := v.cap.Load()
 		if enforceCap && cap != nil && (write || !cap.checked.Load()) {
@@ -462,7 +461,7 @@ func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
 	if err := v.evictAtCap(ctx, tx, v.capBytes(), keep...); err != nil {
 		return err
 	}
-	return v.evictPluginQuota(ctx, tx, keep...)
+	return v.evictPluginQuota(ctx, tx, false, keep...)
 }
 
 // Keep the old quota exemption for pre-namespace records with legacy aliases.

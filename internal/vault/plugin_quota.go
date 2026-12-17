@@ -20,7 +20,7 @@ func pluginQuotaBytes(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return total, err
 }
 
-func (v *library) evictPluginQuota(ctx context.Context, tx *sql.Tx, keep ...Key) error {
+func (v *library) evictPluginQuota(ctx context.Context, tx *sql.Tx, requireFit bool, keep ...Key) error {
 	total, err := pluginQuotaBytes(ctx, tx)
 	if err != nil || total <= pluginNZBCapBytes {
 		return err
@@ -29,15 +29,11 @@ func (v *library) evictPluginQuota(ctx context.Context, tx *sql.Tx, keep ...Key)
 	if err != nil {
 		return err
 	}
-	return v.evictQuotaRecords(ctx, tx, pluginQuotaCTEs, "r.last_used,r.key", string(pinned), total-pluginNZBCapBytes)
-}
-
-// A plugin write must fit the cap even if every existing record is protected.
-func (v *library) enforcePluginQuota(ctx context.Context, tx *sql.Tx, key Key) error {
-	if err := v.evictPluginQuota(ctx, tx, key); err != nil {
+	if err := v.evictQuotaRecords(ctx, tx, pluginQuotaCTEs, "r.last_used,r.key", string(pinned), total-pluginNZBCapBytes); err != nil || !requireFit {
 		return err
 	}
-	total, err := pluginQuotaBytes(ctx, tx)
+	// A plugin write must fit even when remaining records are protected.
+	total, err = pluginQuotaBytes(ctx, tx)
 	if err == nil && total > pluginNZBCapBytes {
 		return errors.New("vault: plugin NZB storage is full")
 	}

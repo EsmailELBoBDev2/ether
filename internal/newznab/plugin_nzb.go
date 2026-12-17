@@ -375,6 +375,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		defer vault.Hold(m.opts.Vault, string(key), hint.ID, nzbFlightKey(hint), hint.ContentID, linkAlias)()
 	}
 	if key == "" && err == nil && isPluginSearchNZB(hint) {
+		defer vault.Hold(m.opts.Vault, hint.GUID)()
 		key, _, err = m.opts.Vault.ByAlias(ctx, hint.IndexerID, hint.GUID)
 	}
 	if key == "" && err == nil && hint.IndexerID != "" && hint.ID != "" {
@@ -423,6 +424,9 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 				}
 				alternate := fallback.release()
 				defer vault.Hold(m.opts.Vault, alternate.ID, nzbFlightKey(alternate), alternate.ContentID)()
+				if isPluginSearchNZB(alternate) {
+					defer vault.Hold(m.opts.Vault, alternate.GUID)()
+				}
 				var nextErr error
 				data, nextErr = m.FetchNZB(grabCtx, alternate)
 				if nextErr == nil {

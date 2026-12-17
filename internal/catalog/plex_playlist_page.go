@@ -2,7 +2,7 @@ package catalog
 
 import (
 	"context"
-	"slices"
+	"database/sql"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -22,40 +22,44 @@ func (c *Catalog) PlexStaticMoviePlaylistPage(ctx context.Context, userID int64,
  LEFT JOIN catalog_titles t ON t.key=i.rating_key
  WHERE i.playlist_id=? AND pl.user_id=? AND pl.smart_uri=''`
 	const nativeMovie = `t.key IS NOT NULL AND i.rating_key>=1000000000000000 AND i.rating_key<2000000000000000 AND t.runtime_sec>0`
-	var total, admitted int
-	page := core.Page{TotalExact: true}
-	summary := "SELECT COUNT(*),COUNT(CASE WHEN " + nativeMovie + " AND (" + where + ") THEN 1 END),COALESCE(SUM(t.runtime_sec),0)" + from
-	if err := c.db.QueryRowContext(ctx, summary, append(args, key.TMDB(), userID)...).Scan(&total, &admitted, &page.PlaylistDurationSec); err != nil {
-		return core.Page{}, true, err
-	}
-	if total != admitted {
-		return core.Page{}, false, nil
-	}
-	page.Total = total
-	if limit <= 0 || offset >= total {
-		return page, true, nil
-	}
-	rows, err := c.db.QueryContext(ctx, `SELECT i.rating_key,i.item_id,i.position`+from+` ORDER BY i.position LIMIT ? OFFSET ?`, key.TMDB(), userID, limit, offset)
+	const membership = ` FROM state_playlist_items i JOIN state_playlists pl ON pl.id=i.playlist_id
+ WHERE i.playlist_id=? AND pl.user_id=? AND pl.smart_uri=''`
+	summary := "SELECT COUNT(*) AS total,COUNT(CASE WHEN " + nativeMovie + " AND (" + where +
+		") THEN 1 END) AS admitted,COALESCE(SUM(t.runtime_sec),0) AS runtime" + from
+	query := `WITH summary AS (` + summary + `), page AS (
+ SELECT i.rating_key,i.item_id,i.position` + membership + ` ORDER BY i.position LIMIT ? OFFSET ?
+) SELECT summary.total,summary.admitted,summary.runtime,page.rating_key,page.item_id
+FROM summary LEFT JOIN page ON summary.total=summary.admitted ORDER BY page.position`
+	args = append(args, key.TMDB(), userID, key.TMDB(), userID, limit, offset)
+	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return core.Page{}, true, err
 	}
+	defer rows.Close()
 	var keys []core.RatingKey
+	page := core.Page{TotalExact: true}
 	for rows.Next() {
-		var k core.RatingKey
-		var id, position int64
-		if err := rows.Scan(&k, &id, &position); err != nil {
-			rows.Close()
+		var admitted int
+		var k, id sql.NullInt64
+		if err := rows.Scan(&page.Total, &admitted, &page.PlaylistDurationSec, &k, &id); err != nil {
 			return core.Page{}, true, err
 		}
-		keys = append(keys, k)
-		page.PlaylistItemIDs = append(page.PlaylistItemIDs, id)
+		if page.Total != admitted {
+			return core.Page{}, false, nil
+		}
+		if k.Valid && id.Valid {
+			keys = append(keys, core.RatingKey(k.Int64))
+			page.PlaylistItemIDs = append(page.PlaylistItemIDs, id.Int64)
+		}
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	if err := rows.Err(); err != nil {
 		return core.Page{}, true, err
 	}
-	titles, err := c.CachedGetMany(ctx, slices.Clone(keys))
+	rows.Close()
+	if len(keys) == 0 {
+		return page, true, nil
+	}
+	titles, err := c.CachedGetMany(ctx, keys)
 	if err != nil {
 		return core.Page{}, true, err
 	}

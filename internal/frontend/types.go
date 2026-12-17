@@ -1,6 +1,11 @@
 package frontend
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"context"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // Protocol adapters use these aliases to exchange host values without importing
 // domain packages directly. Their implementations remain owned by core.

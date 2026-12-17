@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -136,11 +137,15 @@ func (a *App) buildCacheSnapshot(ctx context.Context, includeFiles bool) ([]byte
 	}
 
 	live := map[string]*core.PlaySession{}
-	for _, session := range a.playback.Sessions() {
+	for _, session := range append(a.playback.Sessions(), a.playback.RemoteSessions(ctx)...) {
 		if session.Resolution == nil || session.Resolution.Release.ID == "" {
 			continue
 		}
-		live[session.Resolution.Release.ID] = session
+		id := session.Resolution.Release.ID
+		if previous := live[id]; previous == nil || core.SessionActiveStream(session) ||
+			(!core.SessionActiveStream(previous) && core.SessionPaused(session)) {
+			live[id] = session
+		}
 	}
 
 	for i := range releases {
@@ -149,10 +154,23 @@ func (a *App) buildCacheSnapshot(ctx context.Context, includeFiles bool) ([]byte
 			continue
 		}
 		id := releases[i].ReleaseID
+		// Stored playback causes describe when bytes were fetched. Only the
+		// current session snapshot can establish whether they are in use now.
+		var played core.CacheCause
+		reason.Causes = slices.DeleteFunc(reason.Causes, func(c core.CacheCause) bool {
+			if c.Code != core.CacheCausePlaying && c.Code != core.CacheCausePaused {
+				return false
+			}
+			if played.Code == "" || (!c.FirstSeen.IsZero() && (played.FirstSeen.IsZero() || c.FirstSeen.Before(played.FirstSeen))) {
+				played = core.CacheCause{Code: core.CacheCausePlayed, FirstSeen: c.FirstSeen}
+			}
+			return true
+		})
+		reason.AddCause(played)
 		if session, ok := live[id]; ok {
-			switch session.ViewerState {
-			case "playing", "paused":
-				reason.AddCause(core.CacheCause{Code: session.ViewerState, FirstSeen: session.StartedAt})
+			switch state := core.PlaySessionLiveness(session); state {
+			case core.SessionLivenessPlaying, core.SessionLivenessPaused:
+				reason.AddCause(core.CacheCause{Code: string(state), FirstSeen: session.StartedAt})
 			}
 			if reason.Origin == "" && session.Origin != "" {
 				reason.Origin = session.Origin

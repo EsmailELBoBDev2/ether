@@ -14498,6 +14498,7 @@
   "m_1eb1b4c358d91a": "Chooses which requests the rule covers: all searches, one indexer, a host, NZB downloads or torrent downloads.",
   "m_1eb24748a2dfb4": "Loading language features",
   "m_1eb24ca6e5ded6": "Check requested",
+  "m_1eb284ec973c64": "Fetched during playback.",
   "m_1eb2eb9aa60cf2": "Checking installed definitions…",
   "m_1eb329e25cc73e": "Torrent releases stream through your debrid account.",
   "m_1eb372d794ccb7": "The server answered but refused the request. {detail}",

@@ -79,6 +79,7 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					stopBookkeeping := store.TrackBookkeeping(db)
 					defer stopBookkeeping()
 					now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+					clock := func() time.Time { return now }
 					path := filepath.Join(t.TempDir(), "source.mp4")
 					if err := os.WriteFile(path, []byte("immutable source"), 0600); err != nil {
 						t.Fatal(err)
@@ -103,7 +104,7 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					}
 					slot := core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUiLCJvIjoxfQ"
 					changedSlot := []core.ReleaseVariant{{ID: slot, Release: core.Release{ID: "local:other"}}}
-					broker, err := NewBroker(BrokerDeps{SurfacePolicy: testSessionPolicy, DB: db, Now: func() time.Time { return now }, Events: events, Playback: playback, Lookup: lookup, MediaLookup: lookup, ActiveViewer: active, CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 }, Progress: &fakeProgress{}, OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {}, Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
+					broker, err := NewBroker(BrokerDeps{SurfacePolicy: testSessionPolicy, DB: db, Now: clock, Events: events, Playback: playback, Lookup: lookup, MediaLookup: lookup, ActiveViewer: active, CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 }, Progress: &fakeProgress{}, OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {}, Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
 						return append([]core.ReleaseVariant{{ID: "local:test"}}, changedSlot...), nil
 					}, ProjectVersionSlots: func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error) {
 						return changedSlot, nil
@@ -157,7 +158,7 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 						}
 					}
 					wrapped := &offerAdmissionBroker{Broker: broker, boundary: boundary, reached: make(chan struct{}), resume: make(chan struct{})}
-					inst, err := (silo.Frontend{MachineID: "admission-test"}).Mount(ctx, frontend.Host{Identity: offerAdmissionIdentity{Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*core.Viewer, error) { return scope.Viewer, nil }}, expires: now.Add(time.Hour)}, Sessions: wrapped, Capabilities: frontendtest.Capabilities{}, VersionHandles: versionAPI, SourceOffers: offers})
+					inst, err := (silo.Frontend{MachineID: "admission-test", AuthNow: clock}).Mount(ctx, frontend.Host{Identity: offerAdmissionIdentity{Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*core.Viewer, error) { return scope.Viewer, nil }}, expires: now.Add(time.Hour)}, Sessions: wrapped, Capabilities: frontendtest.Capabilities{}, VersionHandles: versionAPI, SourceOffers: offers})
 					if err != nil {
 						t.Fatal(err)
 					}

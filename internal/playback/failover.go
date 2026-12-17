@@ -796,7 +796,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				maxBudget = m.opts.MaxAttempts - attempt
 			}
 			finishRace := m.velaSelectionStage(ctx, s, "alternate_open")
-			out := m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
+			out := m.raceInitialAlternates(renewPlayHealthDeadline(alternateCtx), s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
 			finishRace()
 			tried = append(tried, out.failed...)
 			if out.cooldown != nil {
@@ -1114,7 +1114,13 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			rt.tryingPreferred(res.PreferenceUsed)
 		}
 		finishOpen := m.velaSelectionStage(ctx, s, "open_and_probe")
-		g, err := m.openInitialGeneration(openCtx, s, res, fallback, cached)
+		attemptOpenCtx := openCtx
+		if attempt > 0 {
+			// Cold alternates can still be verified during recovery under
+			// the enclosing startup timeout.
+			attemptOpenCtx = renewPlayHealthDeadline(openCtx)
+		}
+		g, err := m.openInitialGeneration(attemptOpenCtx, s, res, fallback, cached)
 		finishOpen()
 		if transientDatabaseOpen(err) {
 			if fallbackGen != nil {
@@ -2011,7 +2017,13 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		noteStartupPhase(ctx, "release_validation")
 		started := time.Now()
 		finishVerification := m.velaSelectionStage(ctx, s, "release_validation")
-		err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res)
+		healthCtx := core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+		cancelHealth := func() {}
+		if deadline := playHealthDeadline(ctx); !deadline.IsZero() && !debrid.IsPayload(res.NZB) {
+			healthCtx, cancelHealth = context.WithDeadline(healthCtx, deadline)
+		}
+		err := verifier.VerifyPlaybackResolution(healthCtx, res)
+		cancelHealth()
 		finishVerification()
 		m.log.DebugContext(ctx, "playback pre-open verification", "session", s.id,
 			"release_ref", logredact.Fingerprint(res.Release.ID), "verify_ms", time.Since(started).Milliseconds(),

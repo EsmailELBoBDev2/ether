@@ -879,13 +879,14 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	var wg sync.WaitGroup
 
 	type event struct {
-		ref      slotRef
-		body     bool
-		statDone bool // the STAT stream ended; err explains undecided ids
-		missing  bool
-		id       string
-		err      error
-		dur      time.Duration
+		ref         slotRef
+		body        bool
+		statDone    bool // the STAT stream ended; err explains undecided ids
+		missing     bool
+		id          string
+		err         error
+		dur         time.Duration
+		interrupted bool
 	}
 	events := make(chan event, len(plan)+1)
 	bodySlots := make(chan struct{}, e.opts.HealthParallel)
@@ -898,7 +899,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	observe := func(ev event, settled bool) {
 		// An interrupted request contributes no answer. Provider failures
 		// reported while the probe was live still make the sample mixed.
-		if errors.Is(ev.err, context.Canceled) || (parent.Err() != nil && ev.err == parent.Err()) {
+		if ev.interrupted {
 			return
 		}
 		if ev.statDone && ev.err == nil {
@@ -925,7 +926,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 		}
 		// Use the completed check's damage threshold on the observations
 		// actually made. Unanswered probes never count toward it.
-		out.allObservedAbsent = observed == absent &&
+		out.allObservedAbsent = observed == absent && !statTrace.Stats().Undecided &&
 			core.ArticleSampleVerdict(parent, observed, observed, absent) == "sampled-damaged"
 	}()
 	for _, probe := range plan {
@@ -957,7 +958,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				} else {
 					err = e.probeSampleBody(ctx, ref, id)
 				}
-				events <- event{body: true, ref: ref, missing: isMissing(err), id: id, err: err, dur: time.Since(started)}
+				events <- event{body: true, ref: ref, missing: isMissing(err), id: id, err: err, dur: time.Since(started), interrupted: err != nil && err == ctx.Err()}
 			}(ref, id, full)
 		default:
 			if _, exists := statRefs[id]; exists {
@@ -985,7 +986,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				events <- event{missing: !present, id: id}
 				return ctx.Err() == nil
 			})
-			events <- event{statDone: true, err: err}
+			events <- event{statDone: true, err: err, interrupted: err != nil && err == ctx.Err()}
 		}()
 	} else {
 		jobs := make(chan string, len(statIDs))
@@ -1009,7 +1010,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 						if err == nil && present {
 							e.noteStatPresent(id)
 						}
-						events <- event{missing: (!present && err == nil) || isMissing(err), id: id, err: err}
+						events <- event{missing: (!present && err == nil) || isMissing(err), id: id, err: err, interrupted: err != nil && err == ctx.Err()}
 					}
 				}
 			}()

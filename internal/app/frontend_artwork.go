@@ -45,6 +45,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 	palettes := artworkservice.NewPaletteCache(paletteDB, queue.Submit, now, a.log, func(ctx context.Context, key core.RatingKey, path string) (artworkservice.Palette, error) {
 		return artworkservice.ComputeItemPalette(artwork.CachedArtworkOnly(ctx), images, imageURL, key, path, now(), collectionArt)
 	})
+	palettes.PluginArtwork = a.readPluginArtworkForPlugin
 	visibility := experienceVisibility(a.safety, a.catalog.StoredTitle, func(ctx context.Context, titles []core.Title) []core.Title {
 		if a.availability == nil {
 			return titles

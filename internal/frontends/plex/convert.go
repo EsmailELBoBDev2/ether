@@ -715,7 +715,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		m.Image = append([]model.Image{{Alt: t.Title, Type: "coverPoster", URL: m.Thumb}}, m.Image...)
 	}
 	if ultraBlurType(t.Type) {
-		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath)
+		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin())
 	}
 
 	withMedia := o.media

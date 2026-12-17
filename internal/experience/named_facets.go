@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -122,6 +123,12 @@ func (s *Service) PrefetchNamedFacetIDs(ctx context.Context, viewer *core.Viewer
 		return err
 	}
 	rows, err := s.visibilityRows(ctx, active, keys, facts)
+	_, scoped := core.LibraryVisibilityScope(ctx)
+	storedEpisodes := !scoped && core.PublishedAvailability(ctx) &&
+		!slices.ContainsFunc(keys, func(key core.RatingKey) bool { return key.Kind() != core.KindEpisode || key.Allocated() })
+	if err == nil && rows == nil && storedEpisodes {
+		rows, err = s.policyRows(ctx, active, keys, facts, s.d.ArtworkRows)
+	}
 	if err != nil {
 		return err
 	}
@@ -151,7 +158,13 @@ func (s *Service) PrefetchNamedFacetIDs(ctx context.Context, viewer *core.Viewer
 			}
 		}
 		if len(parentKeys) > 0 {
-			parents, err := s.d.CachedGetMany(ctx, parentKeys)
+			var parents map[core.RatingKey]core.Title
+			if storedEpisodes {
+				parents, err = s.visibilityRows(ctx, active, parentKeys, core.VisibilityFacts)
+			}
+			if err == nil && parents == nil {
+				parents, err = s.d.CachedGetMany(ctx, parentKeys)
+			}
 			if err != nil {
 				return err
 			}

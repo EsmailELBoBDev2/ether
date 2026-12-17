@@ -252,7 +252,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
-	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == t.Key && pr.catalogueDetailKey != t.Key
 	htmlTV := plexSmartTVClient(pr)
 	_, hasReleaseChoices := s.svc().variants.(frontend.ReleaseChoiceSource)
 	stored := selection{}
@@ -456,11 +455,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
 				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
 			}
-			// iOS queue responses carry full source titles, and empty Web
-			// slots carry their configured search labels. Keep those titles
-			// alongside the compact display text with readiness.
-			preserveTitle := iosQueue || plexWeb && placeholderSlot(labelVariant)
-			compactPlexVersionTitle(pr, &m, labelVariant, preserveTitle, compactLabels)
+			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels)
 		}
 		out = append(out, m)
 	}
@@ -478,7 +473,7 @@ func compactPlexVersionMenu(pr *Request) bool {
 	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
 }
 
-func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, preserveTitle bool, used map[string]bool) {
+func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
 	resolutionSuffix := ""
 	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
 		v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
@@ -503,7 +498,11 @@ func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVari
 	}
 	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
 	attr := "title"
-	if preserveTitle {
+	// iOS queues carry full source titles, and empty Web choices carry
+	// their configured search labels. Put readiness in their display text.
+	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == key && pr.catalogueDetailKey != key
+	emptyWebChoice := strings.EqualFold(pr.Product, "Plex Web") && !v.Auto && placeholderSlot(v)
+	if iosQueue || emptyWebChoice {
 		attr = "displayTitle"
 	}
 	hasLabel := false

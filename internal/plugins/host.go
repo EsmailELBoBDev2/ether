@@ -589,8 +589,11 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		h.noteDenied("network")
 		return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
 	}
-	if opts.requireManifestNetwork && !sourceNZBNetworkDeclared(r.Manifest, u) {
-		return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
+	if opts.requireManifestNetwork {
+		if !sourceNZBNetworkDeclared(r.Manifest, u) {
+			return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
+		}
+		ctx = withSourceEgress(ctx, r.Manifest)
 	}
 	if !networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) &&
 		!g.allowsLocalURL(u) &&

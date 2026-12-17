@@ -853,6 +853,22 @@ func (m *Manager) RedactDiagnostic(ctx context.Context, pluginID, text string) s
 // callOnce makes one call to a plugin through its runtime, records it in the
 // inspector ring (secrets redacted) and feeds failures into health.
 // Adapters (WS9) call plugins only through here.
+func withSourceEgress(ctx context.Context, man Manifest) context.Context {
+	if man.Ether == nil || man.Ether.Contributes.Source == nil {
+		return ctx
+	}
+	switch man.Ether.Contributes.Source.Class {
+	case "debrid":
+		return egress.WithPluginSourceRoute(ctx, egress.CapDebrid)
+	case "usenet":
+		return egress.WithPluginSourceRoute(ctx, egress.CapUsenet)
+	case "indexer":
+		return egress.WithPluginSourceRoute(ctx, egress.CapIndexers)
+	default:
+		return ctx
+	}
+}
+
 func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (Response, error) {
 	if req.Path == byteSourceReadPath {
 		session, _ := ctx.Value(byteSourceContextKey{}).(*byteSourceSession)
@@ -1006,17 +1022,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	path, _, _ := strings.Cut(req.Path, "?")
 	if strings.HasPrefix(path, "/ether/debrid/") {
 		vctx = egress.WithPluginSourceRoute(vctx, egress.CapDebrid)
-	} else if (strings.HasPrefix(path, "/stream/") || strings.HasPrefix(path, "/ether/open/") ||
-		strings.HasPrefix(path, "/ether/nzb/") || wasm.IsSourceSearchPath(path)) &&
-		r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Source != nil {
-		switch r.Manifest.Ether.Contributes.Source.Class {
-		case "debrid":
-			vctx = egress.WithPluginSourceRoute(vctx, egress.CapDebrid)
-		case "usenet":
-			vctx = egress.WithPluginSourceRoute(vctx, egress.CapUsenet)
-		case "indexer":
-			vctx = egress.WithPluginSourceRoute(vctx, egress.CapIndexers)
-		}
+	} else if strings.HasPrefix(path, "/stream/") || strings.HasPrefix(path, "/ether/open/") ||
+		strings.HasPrefix(path, "/ether/nzb/") || wasm.IsSourceSearchPath(path) {
+		vctx = withSourceEgress(vctx, r.Manifest)
 	}
 	cctx, cancel := context.WithTimeout(withCallSearchQuery(withCallPath(vctx, req.Path), searchQuery), callTimeout)
 	defer cancel()

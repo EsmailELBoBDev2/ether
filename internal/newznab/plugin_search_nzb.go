@@ -100,6 +100,10 @@ func PreparePluginSearchNZB(body []byte, password string) ([]byte, error) {
 
 // PreparePluginSearchNZBDownload validates a URL-supplied NZB at the indexer limit.
 func PreparePluginSearchNZBDownload(body []byte, password string) ([]byte, error) {
+	body, _, ok, err := unwrapNZB(body, MaxPluginSearchNZBDownloadBytes)
+	if err != nil || !ok {
+		return nil, errPluginNZB
+	}
 	return preparePluginRouteNZB(body, password, MaxPluginSearchNZBDownloadBytes)
 }
 

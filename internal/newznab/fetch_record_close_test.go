@@ -90,6 +90,9 @@ func TestManagerCloseSettlesFetchRecords(t *testing.T) {
 					if len(got) != 1 || !strings.HasPrefix(got[0], fetchRejected+body.reason+" "+vault.RejectedKeyPrefix+body.reason+":") {
 						t.Fatalf("records after Close: %q, want one %s%s with its rejected key", got, fetchRejected, body.reason)
 					}
+					if n := w.fetches.dropped.Load(); n != 0 {
+						t.Fatalf("%d records dropped at Close, want none", n)
+					}
 				})
 			}
 		}

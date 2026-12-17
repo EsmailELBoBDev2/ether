@@ -459,10 +459,13 @@ func (s *Service) loadReleasePage(ctx context.Context, identities []releaseIdent
 		json_extract(value,'$.imdb'), json_extract(value,'$.tvdb'), json_extract(value,'$.anidb'),
 		json_extract(value,'$.season'), json_extract(value,'$.episode') FROM json_each(?)`
 	libraries := `SELECT value FROM json_each(?)`
+	unrestricted := `NOT ?`
 	if store.DialectOf(s.db) == store.Postgres {
 		requested = `SELECT * FROM json_to_recordset(CAST(? AS JSON)) AS target(slot INTEGER,title_key BIGINT,tmdb BIGINT,
 			imdb TEXT,tvdb BIGINT,anidb BIGINT,season INTEGER,episode INTEGER)`
 		libraries = `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
+		// The store's PostgreSQL driver binds Go booleans as integer flags.
+		unrestricted = `?=0`
 	}
 	movies, restricted := s.effectiveAllowedLibraries(ctx, "movie")
 	episodes, _ := s.effectiveAllowedLibraries(ctx, "episode")
@@ -484,8 +487,8 @@ func (s *Service) loadReleasePage(ctx context.Context, identities []releaseIdent
 		LEFT JOIN local_file_episodes ep ON w.season>=0 AND ep.file_id=f.id
 		WHERE ` + RootOnlineSQL + `<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
 		AND f.kind IN (?,?,?) AND f.extra_type=''
-		AND ((w.season<0 AND f.match_kind='movie' AND (NOT ? OR r.library_id IN (` + libraries + `)))
-			OR (w.season>=0 AND f.match_kind='episode' AND (NOT ? OR r.library_id IN (` + libraries + `))
+		AND ((w.season<0 AND f.match_kind='movie' AND (` + unrestricted + ` OR r.library_id IN (` + libraries + `)))
+			OR (w.season>=0 AND f.match_kind='episode' AND (` + unrestricted + ` OR r.library_id IN (` + libraries + `))
 				AND EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=f.id AND e.season=w.season AND e.episode=w.episode)))
 		ORDER BY w.slot,f.size DESC,f.id,ep.season,ep.episode`
 	rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, q, string(encoded), s.nodeID, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm),

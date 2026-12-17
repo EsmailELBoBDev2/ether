@@ -1558,7 +1558,7 @@ func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, 
 	}
 	var dead int
 	e := v.DB.QueryRowContext(ctx, `SELECT r.key,r.dead,r.outcome_reason FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
-		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind='usenet')
+		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind IN ('usenet','`+kindRejected+`'))
 		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 3 THEN 1 WHEN 4 THEN 2 WHEN 1 THEN 3 ELSE 4 END, r.key LIMIT 1`, args...).Scan(&k.Key, &dead, &k.Reason)
 	if errors.Is(e, sql.ErrNoRows) {
 		return Known{}, false, nil

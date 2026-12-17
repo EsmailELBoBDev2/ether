@@ -236,6 +236,7 @@ type Client struct {
 	nzbRefusals      map[string]time.Time
 	nzbStoreFailures map[string]time.Time
 	rejected         rejectedKeeper
+	rejectedAnswers  knownRejected
 
 	cfgMu            sync.RWMutex
 	quotaGeneration  uint64 // guarded by cfgMu
@@ -3202,7 +3203,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 	if c.nzbFlights == nil {
 		c.nzbFlights = map[string]*nzbFlight{}
 	}
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nzbFlightTimeout)
+	fctx, cancel := context.WithTimeout(withEvictedRefetchNote(context.WithoutCancel(ctx)), nzbFlightTimeout)
 	f := &nzbFlight{key: id, done: make(chan struct{}), background: backgroundFlight(ctx), keep: pluginDocument || isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
 	c.nzbFlights[id] = f
 	flightHold := vault.Hold(c.vault, c.nzbHoldIDs(r)...)
@@ -3951,6 +3952,9 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 			}
 		}
 		return nil, nil
+	}
+	if known, ok := c.vault.(vault.AliasOutcomes); ok && !isPluginNZB(ctx) {
+		return c.keptByAliases(ctx, known, r, baseIDs, read)
 	}
 	ids := baseIDs
 	if isPluginNZB(ctx) {

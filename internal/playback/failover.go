@@ -74,7 +74,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	var probeViewer *core.User
 	takeWarm := func() {
 		if warm := m.takeWarmResolution(ctx, s.ident, profile, s.caps, prefer, original, holds); warm != nil {
-			recentPlayProbe := warm.playProbe && !warm.resolvedAt.IsZero() && m.now().Sub(warm.resolvedAt) < playProbeReuseWindow
+			recentPlayProbe := (warm.plexTap || warm.playProbe) && !warm.resolvedAt.IsZero() && m.now().Sub(warm.resolvedAt) < playProbeReuseWindow
 			if recentPlayProbe || warm.detailPreparation && isWarmPlay(ctx) {
 				u := m.effectiveResolveUser(ctx, s.user)
 				w := warm.resolveViewer
@@ -85,6 +85,14 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 				}
 				if recentPlayProbe {
 					probeViewer = &u
+				}
+			}
+			if checks := warm.missingUsenet; checks != nil {
+				checks.mu.Lock()
+				completed := slices.Clone(checks.checks)
+				checks.mu.Unlock()
+				for _, check := range completed {
+					core.ReportMissingUsenetCheck(ctx, check.releaseID, check.elapsed)
 				}
 			}
 			res, cached = warm.res, warm.probe
@@ -220,6 +228,12 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
+	var reportedMissing sync.Map
+	ctx = core.WithMissingUsenetCheck(ctx, func(id string, elapsed time.Duration) {
+		if _, reported := reportedMissing.LoadOrStore(id, struct{}{}); !reported {
+			m.recordMissingUsenetCheck(s, elapsed)
+		}
+	})
 	if s.caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
 		timingCtx := ctx
 		ctx = core.WithSourceSelectionTiming(ctx, func(stage string) func() {
@@ -363,7 +377,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
-	slowPrepared := !replaying && auto && res != nil && !racedWarm && s.offlineOriginal == nil && !s.caps.Download &&
+	reusePlexTap := s.caps.Protocol == "plex" && probeViewer != nil && res != nil &&
+		(res.ProfileIdentity == "" || res.ProfileIdentity == profileKey(profile))
+	slowPrepared := !replaying && !reusePlexTap && auto && res != nil && !racedWarm && s.offlineOriginal == nil && !s.caps.Download &&
 		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.rememberedSourceSlow(ctx, s.ident.key, playbackDeliveryRelease(res, nil)) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID)
 	if slowPrepared {
@@ -385,7 +401,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	reusePlexTap := s.caps.Protocol == "plex" && probeViewer != nil && !profileChanged
 	if !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {

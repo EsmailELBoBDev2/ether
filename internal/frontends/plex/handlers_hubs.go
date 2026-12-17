@@ -2025,17 +2025,25 @@ func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key front
 	}
 	// The opened title's direct lookup must not waive browsing rules for its rows.
 	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
-	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
-	defer cancel()
-	var out []model.Hub
+	lookupCtx, pr, cancelLookup := optionalDetailRequest(ctx, pr)
+	var hubs []frontend.Hub
 	if s.recommender() != nil {
-		hubs, err := s.detailRelated(ctx, pr).Rows(ctx, pr.User, key, count)
+		var err error
+		hubs, err = s.detailRelated(lookupCtx, pr).Rows(lookupCtx, pr.User, key, count)
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 			s.log.Debug("related hubs", "key", key, "err", err)
 		}
-		if len(hubs) > 0 && ctx.Err() == nil {
-			out = s.renderHubs(ctx, pr, hubs, hubCtx{related: key})
-		}
+	}
+	cancelLookup()
+	// Membership lookup has its own short wait. Viewer state, stream
+	// preferences and episode orders need a fresh local render budget
+	// derived from the metadata request, even if lookup used its whole wait.
+	ctx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+	defer cancel()
+	ctx = withRequest(ctx, pr)
+	var out []model.Hub
+	if len(hubs) > 0 && ctx.Err() == nil {
+		out = s.renderHubs(ctx, pr, hubs, hubCtx{related: key})
 	}
 	if title != nil && s.isExpKindKey(key) && ctx.Err() == nil {
 		if hub := s.artistMusicVideoHub(ctx, pr, title, count); hub.Size > 0 {

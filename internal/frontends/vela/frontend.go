@@ -498,6 +498,9 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		return
 	}
 	if code, status, msg := frontend.PlaybackSourceProblem(err, acceptLanguage); msg != "" {
+		if code == "not_available" {
+			status = http.StatusConflict
+		}
 		class := "source"
 		if status == http.StatusTooManyRequests {
 			class = "capacity"

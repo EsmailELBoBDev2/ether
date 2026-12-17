@@ -5652,6 +5652,7 @@
     "one": "{count} step",
     "other": "{count} steps"
   },
+  "m_0c0032c2ddc5fd": "Skipped the cached copy because of {reason}.",
   "m_0c006c1d66cfeb": "Search catalogue…",
   "m_0c00b1f9d1ab41": "Shows what the imported profile will add to Ether: its resolution range, HDR policy, the qualities it allows and, once previewed, the number of custom formats that come with it.",
   "m_0c00eba063ae02": "Airing today",
@@ -7982,6 +7983,7 @@
   "m_10df1192f14097": "Live model",
   "m_10df4bba8fe3ad": "Valid for",
   "m_10dfa5db2ee54f": "Titles that share something with two different viewer favourites.",
+  "m_10dfd6e40ef521": "Reused the copy already cached.",
   "m_10dff2217d2776": "Plex account services (plex.tv)",
   "m_10e009421f852d": "Which score shows as the main rating on a title's page.",
   "m_10e0ed710cd211": "Personal picks",

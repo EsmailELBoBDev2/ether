@@ -5648,6 +5648,7 @@
     "one": "{count} steg",
     "other": "{count} steg"
   },
+  "m_0c0032c2ddc5fd": "Kopian i cachen hoppades över. Orsak: {reason}.",
   "m_0c006c1d66cfeb": "Sök i katalogen…",
   "m_0c00b1f9d1ab41": "Visar vad den importerade profilen lägger till i Ether: upplösningsintervall, HDR-regler, tillåtna kvaliteter och, efter förhandsvisning, hur många anpassade format som ingår.",
   "m_0c00eba063ae02": "Sänds i dag",
@@ -7975,6 +7976,7 @@
   "m_10df1192f14097": "Livemodell",
   "m_10df4bba8fe3ad": "Giltig i",
   "m_10dfa5db2ee54f": "Titlar som har något gemensamt med två olika tittarfavoriter.",
+  "m_10dfd6e40ef521": "Kopian i cachen återanvändes.",
   "m_10dff2217d2776": "Plex-kontotjänster (plex.tv)",
   "m_10e009421f852d": "Vilket betyg som visas som huvudbetyg på titelns sida.",
   "m_10e0ed710cd211": "Personliga val",

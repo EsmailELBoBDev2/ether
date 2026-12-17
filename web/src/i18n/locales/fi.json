@@ -5648,6 +5648,7 @@
     "one": "{count} vaihe",
     "other": "{count} vaihetta"
   },
+  "m_0c0032c2ddc5fd": "Välimuistissa oleva kopio ohitettiin. Syy: {reason}.",
   "m_0c006c1d66cfeb": "Hae luettelosta…",
   "m_0c00b1f9d1ab41": "Näyttää, mitä tuotu profiili lisää Etheriin: tarkkuusalueen, HDR-käytännön, sallitut laadut sekä esikatselun jälkeen mukaan tulevien mukautettujen muotojen lukumäärän.",
   "m_0c00eba063ae02": "Esitetään tänään",
@@ -7975,6 +7976,7 @@
   "m_10df1192f14097": "Live-malli",
   "m_10df4bba8fe3ad": "Voimassa",
   "m_10dfa5db2ee54f": "Nimikkeitä, joissa on jotain yhteistä kahden eri suosikin kanssa.",
+  "m_10dfd6e40ef521": "Välimuistissa olevaa kopiota käytettiin uudelleen.",
   "m_10dff2217d2776": "Plex-tilipalvelut (plex.tv)",
   "m_10e009421f852d": "Mikä arvosana näytetään nimikkeen sivulla ensisijaisena.",
   "m_10e0ed710cd211": "Henkilökohtaiset valinnat",

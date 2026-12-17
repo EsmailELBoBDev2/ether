@@ -5648,6 +5648,7 @@
     "one": "{count} trin",
     "other": "{count} trin"
   },
+  "m_0c0032c2ddc5fd": "Kopien i cachen blev sprunget over på grund af {reason}.",
   "m_0c006c1d66cfeb": "Søg i kataloget…",
   "m_0c00b1f9d1ab41": "Viser, hvad den importerede profil tilføjer: opløsningsområde, HDR-regler, tilladte kvaliteter og, efter forhåndsvisning, antallet af brugerdefinerede formater.",
   "m_0c00eba063ae02": "Sendes i dag",
@@ -7975,6 +7976,7 @@
   "m_10df1192f14097": "Live model",
   "m_10df4bba8fe3ad": "Gyldigt i",
   "m_10dfa5db2ee54f": "Titler, der har noget til fælles med to forskellige seerfavoritter.",
+  "m_10dfd6e40ef521": "Kopien i cachen blev genbrugt.",
   "m_10dff2217d2776": "Plex-kontotjenester (plex.tv)",
   "m_10e009421f852d": "Hvilken score der vises som hovedbedømmelse på titlens side.",
   "m_10e0ed710cd211": "Personlige valg",

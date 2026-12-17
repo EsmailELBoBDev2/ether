@@ -5648,6 +5648,7 @@
     "one": "{count} stap",
     "other": "{count} stappen"
   },
+  "m_0c0032c2ddc5fd": "De kopie in de cache is overgeslagen. Reden: {reason}.",
   "m_0c006c1d66cfeb": "Catalogus doorzoeken…",
   "m_0c00b1f9d1ab41": "Toont wat het geïmporteerde profiel toevoegt aan Ether: het resolutiebereik, HDR-beleid, toegestane kwaliteiten en na het voorbeeld het aantal meegeleverde aangepaste formaten.",
   "m_0c00eba063ae02": "Vandaag op tv",
@@ -7975,6 +7976,7 @@
   "m_10df1192f14097": "Live model",
   "m_10df4bba8fe3ad": "Geldig voor",
   "m_10dfa5db2ee54f": "Titels met iets gemeen met twee verschillende favorieten van de kijker.",
+  "m_10dfd6e40ef521": "De kopie in de cache is opnieuw gebruikt.",
   "m_10dff2217d2776": "Plex-accountdiensten (plex.tv)",
   "m_10e009421f852d": "Welke score als hoofdbeoordeling op de titelpagina staat.",
   "m_10e0ed710cd211": "Persoonlijke keuzes",

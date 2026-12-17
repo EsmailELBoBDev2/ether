@@ -5648,6 +5648,7 @@
     "one": "{count} steg",
     "other": "{count} steg"
   },
+  "m_0c0032c2ddc5fd": "Kopien i hurtigbufferen ble hoppet over. Årsak: {reason}.",
   "m_0c006c1d66cfeb": "Søk i katalogen …",
   "m_0c00b1f9d1ab41": "Viser hva den importerte profilen vil legge til i Ether: oppløsningsområdet, HDR-reglene, tillatte kvaliteter og, etter forhåndsvisning, antall egendefinerte formater.",
   "m_0c00eba063ae02": "Sendes i dag",
@@ -7975,6 +7976,7 @@
   "m_10df1192f14097": "Live modell",
   "m_10df4bba8fe3ad": "Gyldig i",
   "m_10dfa5db2ee54f": "Titler med noe til felles med to forskjellige favoritter hos seeren.",
+  "m_10dfd6e40ef521": "Kopien i hurtigbufferen ble brukt på nytt.",
   "m_10dff2217d2776": "Plex-kontotjenester (plex.tv)",
   "m_10e009421f852d": "Hvilken poengsum som vises som hovedvurdering på tittelsiden.",
   "m_10e0ed710cd211": "Personlige valg",

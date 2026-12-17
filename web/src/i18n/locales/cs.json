@@ -5876,6 +5876,7 @@
     "one": "{count} krok",
     "other": "{count} kroků"
   },
+  "m_0c0032c2ddc5fd": "Kopie z mezipaměti byla přeskočena z tohoto důvodu: {reason}.",
   "m_0c006c1d66cfeb": "Hledat v katalogu…",
   "m_0c00b1f9d1ab41": "Ukáže, co importovaný profil přidá do Etheru: rozsah rozlišení, pravidla HDR, povolené kvality a po zobrazení náhledu i počet zahrnutých vlastních formátů.",
   "m_0c00eba063ae02": "Dnes vysílané",
@@ -8309,6 +8310,7 @@
   "m_10df1192f14097": "Živý model",
   "m_10df4bba8fe3ad": "Platnost",
   "m_10dfa5db2ee54f": "Tituly, které mají něco společného se dvěma různými oblíbenými tituly diváka.",
+  "m_10dfd6e40ef521": "Byla znovu použita kopie z mezipaměti.",
   "m_10dff2217d2776": "Služby účtu Plex (plex.tv)",
   "m_10e009421f852d": "Které skóre se zobrazí jako hlavní hodnocení na stránce titulu.",
   "m_10e0ed710cd211": "Osobní výběr",

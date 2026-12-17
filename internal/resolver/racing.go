@@ -38,7 +38,9 @@ type candidate struct {
 	rel                core.Release
 	trace              int
 	verified           bool
-	langOK             bool            // declares no audio, or an accepted audio language (acceptedAudio)
+	langOK             bool // declares no audio, or an accepted audio language (acceptedAudio)
+	subtitlesProbed    bool
+	subtitlesMissing   bool
 	hasViewerSubtitles bool            // has evidence of subtitles in a configured viewer language
 	trackPreference    int             // evidence for the profile's preferred or original audio
 	audioKnownWrong    bool            // the release declares its audio languages and the wanted one is absent

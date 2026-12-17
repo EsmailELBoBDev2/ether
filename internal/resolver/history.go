@@ -129,7 +129,7 @@ func packHistoryTrace(raw []byte, tr Trace) string {
 				ReleaseID: summary.Winner, Name: historyField(c.Name), Indexer: historyField(c.Indexer), origin: c.origin,
 				IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Size: c.Size,
 				Height: c.Height, Score: c.Score, Pinned: c.Pinned, Attempted: c.Attempted,
-				HealthChecked: c.HealthChecked, Healthy: c.Healthy,
+				HealthChecked: c.HealthChecked, Healthy: c.Healthy, CachePromoted: c.CachePromoted,
 			}}
 			summary.Omitted--
 			break
@@ -285,10 +285,12 @@ func compactTrace(tr Trace) Trace {
 			return 2
 		case c.localFile:
 			return 3
-		case !c.Rejected:
+		case c.CacheBlock != "":
 			return 4
+		case !c.Rejected:
+			return 5
 		}
-		return 5
+		return 6
 	}
 	cands := append([]CandidateTrace(nil), tr.Candidates...)
 	sort.SliceStable(cands, func(i, j int) bool { return rank(cands[i]) < rank(cands[j]) })

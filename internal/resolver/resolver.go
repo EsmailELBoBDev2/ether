@@ -191,6 +191,8 @@ type CandidateTrace struct {
 	Route            string        `json:"route,omitempty"`
 	Rejected         bool          `json:"rejected"`
 	Reason           string        `json:"reason,omitempty"`
+	CacheBlock       string        `json:"cacheBlock,omitempty"`
+	CachePromoted    bool          `json:"cachePromoted,omitempty"`
 	Size             int64         `json:"size,omitempty"`
 	Height           int           `json:"height,omitempty"`    // parsed resolution, 0 unknown
 	Pinned           bool          `json:"pinned,omitempty"`    // the owner's pin for the title
@@ -455,6 +457,7 @@ type Service struct {
 	probePage            func(context.Context, []core.Release) context.Context
 	localCacheHas        func(releaseID string) bool
 	localCacheStates     func(context.Context, []string) map[string]core.ReleaseCacheState
+	activeCachedReleases func([]string) map[string]bool
 	scorer               *FormatScorer
 	indexerPriority      map[string]int  // indexer id → Priority (lower ranks first)
 	indexerAddonOrder    map[string]bool // indexer id → keep Stremio add-on's own result order
@@ -2623,7 +2626,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	prioritizeOwnerTracksAt(cands, declaredHeight(req.Client))
 	if pin == nil && titleVC == nil && showVC == nil {
 		s.preferReadyVelaVideoCopy(ctx, req, cands, &trace)
-		s.preferCachedUsenetPeers(ctx, req, cands)
+		s.preferCachedUsenetPeers(ctx, req, cands, &trace)
 	}
 	early.attach(cands)
 	// A viewer's pick of a listed release (Jellyfin and Emby open a picked
@@ -2925,7 +2928,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		batch = s.demoteBackingOffUsenet(batch, &trace)
 		prioritizeOwnerTracks(batch)
 		if pin == nil && titleVC == nil && showVC == nil {
-			s.preferCachedUsenetPeers(ctx, req, batch)
+			s.preferCachedUsenetPeers(ctx, req, batch, &trace)
 		}
 		early.attach(batch)
 		at := time.Now()
@@ -4470,6 +4473,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			langRank = langMatch.Rank + 1
 		}
 		hasSubs := releaseHasWantedSubtitles(rel, probe, probed, env.wantedSubs)
+		subtitlesMissing := probed && !probe.Estimated && !probe.StreamListIncomplete && len(env.wantedSubs) > 0 && !hasSubs
 		trackPreference := candidateTrackPreference(langRel, probe, probed, probedLangs, anyProbedAudio, t, original, wanted, prefLang, preferOriginal, langActive, inferAddonOrder, langMatch)
 		// audioKnownWrong: the release declares its audio languages and the
 		// wanted one is not among them (an untagged release is not known wrong).
@@ -4661,7 +4665,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		audioSearch := core.PlaybackAudioSearch(ctx)
 		sizeFit := sourceSizeFit(rel, probe, sourceMaxWidth, sourceMaxHeight)
-		cands = append(cands, candidate{sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, playbackSlowness: slowness, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, subtitlesProbed: probed, subtitlesMissing: subtitlesMissing, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, playbackSlowness: slowness, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	// An unknown height cannot bypass a ceiling that excludes every
 	// measured option. Only matching candidates that survived the gates
@@ -4753,7 +4757,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		clientRejected = true
 	}
 	if pinID == "" && !inferAddonOrder && !menu {
-		s.preferCachedUsenetPeers(ctx, req, ordered)
+		s.preferCachedUsenetPeers(ctx, req, ordered, trace)
 	}
 	if copyFirst && !inferAddonOrder {
 		rankAutoVideoCopy(ordered)

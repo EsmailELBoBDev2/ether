@@ -83,6 +83,12 @@ func torrinQuotaError(body []byte) error {
 	return nil // Includes the API rate limiter's "rate limit exceeded" response.
 }
 
+// errTorrinJobNotComplete is Torrin's 409 "job not complete" to a job
+// submit: not cached for Play, as before, but it reads as a job for the
+// torrent already existing, so a Keep send answered this way is not proof
+// that nothing was added (keepAddRejected keeps its record).
+var errTorrinJobNotComplete = fmt.Errorf("torrin: job not complete: %w", core.ErrNotCached)
+
 func torrinStatusError(status int, message string) error {
 	switch {
 	case status == http.StatusForbidden && message == "content blocked by safety policy":
@@ -95,7 +101,9 @@ func torrinStatusError(status int, message string) error {
 		return core.ErrPrivateUncached
 	case status == http.StatusForbidden && message == "seeding private trackers requires a paid plan":
 		return core.ErrPrivateUncached
-	case status == http.StatusConflict && (message == "job not complete" || message == "not cached"):
+	case status == http.StatusConflict && message == "job not complete":
+		return errTorrinJobNotComplete
+	case status == http.StatusConflict && message == "not cached":
 		return core.ErrNotCached
 	}
 	return statusError("debrid", status, "")

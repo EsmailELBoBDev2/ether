@@ -112,6 +112,24 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "broken":
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
+		case "no-upstream", "quota":
+			// Debridge's two account answers.
+			w.WriteHeader(http.StatusBadRequest)
+			if state == "no-upstream" {
+				send(`{"error":"no_upstream_configured"}`)
+			} else {
+				send(`{"error":"quota_exceeded"}`)
+			}
+			return
+		case "job-not-complete", "conflict-not-cached":
+			// Torrin's two 409 answers to a job submit.
+			w.WriteHeader(http.StatusConflict)
+			if state == "job-not-complete" {
+				send(`{"error":"job not complete"}`)
+			} else {
+				send(`{"error":"not cached"}`)
+			}
+			return
 		case "private-unsupported", "private-paid":
 			// Torrin's two answers about a private torrent.
 			if state == "private-unsupported" {

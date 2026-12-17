@@ -2623,6 +2623,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		remembered = e.api.answer(ctx, answerKey{hash: hash}, e.api.now())
 		if err := remembered.refusal(); err != nil && (remembered.verdict != answerCold || !download && base.TorrentID == "") {
 			e.api.noteRemembered()
+			keepNoteAnswer(ctx, err) // a remembered refusal met by a Keep add is Keep's too
 			return Payload{}, err
 		}
 	}

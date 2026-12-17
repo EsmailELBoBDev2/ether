@@ -557,7 +557,11 @@ func keepAddRejected(ctx context.Context, err error) {
 	// Some providers encode refusals in successful HTTP responses.
 	// Never trust a refusal-looking body from an ambiguous server error.
 	if (o.addStatus/100 != 2 && o.addStatus/100 != 4) || o.addStatus == 408 || o.addStatus == http.StatusTooManyRequests ||
-		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) {
+		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) ||
+		errors.Is(err, errTorrinJobNotComplete) {
+		// Unanswered, throttled, or an answer that may follow an item that
+		// exists (a duplicate, Torrin's "job not complete"): the send stays
+		// unknown. Only Keep's sends carry this record; Play is unchanged.
 		return
 	}
 	if o.addStatus/100 == 4 {
@@ -573,11 +577,13 @@ func keepAddRejected(ctx context.Context, err error) {
 }
 
 // keepPluginAnswered is keepAddRejected for a plugin provider's add, which
-// carries no provider status: a refusal the provider returned (an add
+// carries no provider status: a refusal error from the provider (an add
 // refused, a torrent blocked or too large) is definitive and clears the
-// send's evidence, as a plugin's explicit "not added" answer already does
-// (ClaimAnswered). Any other plugin error stays unknown: plugin errors do
-// not disclose which upstream calls completed.
+// send's evidence, as an explicit "not added" answer already does
+// (ClaimAnswered). The HTTP plugin contract has no refusal answer (its 409
+// is "not cached" and does not say whether an upstream add was made), so
+// today only a provider registered in Go can return one; any other plugin
+// error stays unknown and holds the hash for the window.
 func keepPluginAnswered(ctx context.Context, err error) {
 	o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
 	if o != nil && o.sent && keepRefused(err) {

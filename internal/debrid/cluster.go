@@ -803,6 +803,7 @@ type keepGuard struct {
 	now                   func() time.Time
 	provision             bool
 	fresh, settled        bool
+	sentAt                int64 // the claim time of this request's sent claim (guardClaim)
 }
 
 func clusterGuard(ctx context.Context) *keepGuard {
@@ -859,7 +860,7 @@ func (s *Service) claimReuse(ctx context.Context, e *entry, hash string) (func()
 
 func guardDispatch(ctx context.Context) error {
 	g := clusterGuard(ctx)
-	if g.reconciling() {
+	if g.reconciling() && !g.unreconcile(ctx) {
 		return errKeepUnconfirmed
 	}
 	if err := guardClaim(ctx, g); err != nil {
@@ -879,22 +880,48 @@ func guardDispatch(ctx context.Context) error {
 	return nil
 }
 
+// withdrawSend undoes a sent claim whose add never left. A request that
+// took the claim over meanwhile (to reconcile it, or that already released
+// it as sent/keep/pending) holds the same claim time: it gets the claim
+// back as an ordinary one, or the pending mark is cleared, so nothing holds
+// the hash as if it had been sent.
 func (g *keepGuard) withdrawSend(ctx context.Context) {
 	if g == nil || !strings.HasPrefix(g.token, "keep/") {
 		return
 	}
-	_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=? WHERE provider_id=? AND info_hash=? AND claimed_by=?`, g.token, g.provider, g.hash, "sent/"+g.token)
+	_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET
+ claimed_by = CASE WHEN claimed_by=? THEN ? WHEN claimed_by LIKE 'reconcile/%' THEN substr(claimed_by, 11) ELSE '' END,
+ claimed_at = CASE WHEN claimed_by=? THEN claimed_at WHEN claimed_by LIKE 'reconcile/%' THEN ? ELSE 0 END
+WHERE provider_id=? AND info_hash=? AND (claimed_by=? OR (claimed_at=? AND (claimed_by LIKE 'reconcile/%' OR claimed_by='sent/keep/pending')))`,
+		"sent/"+g.token, g.token, "sent/"+g.token, g.clock().Unix(), g.provider, g.hash, "sent/"+g.token, g.sentAt)
+}
+
+// unreconcile reports whether the send this request took over to reconcile
+// was withdrawn before it left (withdrawSend handed the claim back as an
+// ordinary one); if so the request goes on as that ordinary claim.
+func (g *keepGuard) unreconcile(ctx context.Context) bool {
+	plain := strings.TrimPrefix(g.token, "reconcile/")
+	var one int
+	if g.db.QueryRowContext(ctx, `SELECT 1 FROM debrid_torrents WHERE provider_id=? AND info_hash=? AND claimed_by=?`, g.provider, g.hash, plain).Scan(&one) != nil {
+		return false
+	}
+	g.token = plain
+	return true
+}
+
+func (g *keepGuard) clock() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
 }
 
 func guardClaim(ctx context.Context, g *keepGuard) error {
 	if g == nil || !strings.HasPrefix(g.token, "keep/") {
 		return nil
 	}
-	now := time.Now
-	if g.now != nil {
-		now = g.now
-	}
-	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=?, claimed_at=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND (torrent_id='' OR ?=1)`, "sent/"+g.token, now().Unix(), g.provider, g.hash, g.token, boolInt(g.provision))
+	g.sentAt = g.clock().Unix()
+	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=?, claimed_at=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND (torrent_id='' OR ?=1)`, "sent/"+g.token, g.sentAt, g.provider, g.hash, g.token, boolInt(g.provision))
 	if err != nil {
 		return err
 	}

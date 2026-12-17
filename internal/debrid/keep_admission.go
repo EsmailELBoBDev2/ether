@@ -156,10 +156,13 @@ func keepLastCheck(ctx context.Context) error {
 	if t.beforeSend != nil {
 		t.beforeSend()
 	}
+	// The Play check takes the account's locks and may wait for them, so
+	// the switch is read after it, last.
+	waiting := t.waiting != nil && t.waiting()
 	if !t.sw.enabled(t.class) {
 		return ErrKeepAddsOff
 	}
-	if t.waiting != nil && t.waiting() {
+	if waiting {
 		return errKeepPlayWaiting
 	}
 	return nil

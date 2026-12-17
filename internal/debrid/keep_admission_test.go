@@ -111,6 +111,9 @@ func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 	for _, kind := range lifecycleKinds {
 		for _, side := range []string{"memory", "database"} {
 			t.Run(kind+"/"+side, func(t *testing.T) {
+				if slices.Contains(keepFixtureOnlyRefusalKinds, kind) {
+					t.Log("fixture-only refusal: the plugin contract has no refusal answer; this row tests the mechanism")
+				}
 				f := newLifecycle(t, kind, "refuse")
 				var s *Service
 				if side == "database" {
@@ -342,6 +345,11 @@ func TestKeepRefusalLadders(t *testing.T) {
 //     every caller because the provider holds every caller;
 //   - provider health in the success direction: a Keep success may reset
 //     Play's failure count, never raise it (compared as "never more");
+//   - Debridge's two answers about the account itself (no upstream
+//     configured, the month's byte cap used up): they stop every stream
+//     request on the account, Play's too, as Play's own first request
+//     would learn (TestKeepDebridgeAccountAnswers); the fixture here never
+//     gives them;
 //   - the evidence of a Keep send the provider did not answer (a server
 //     or transport error): the send is unknown, so for up to three minutes
 //     a Play on that same hash is held (K1; TestKeepUnansweredSendHoldsSameHash).

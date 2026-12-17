@@ -21,14 +21,19 @@ import (
 type routeSweepPlans struct {
 	mu   sync.Mutex
 	db   *sql.DB
-	work map[string]perfharness.SweepWork
+	work map[string]routeSweepPlanResult
 	rows map[string]int64
+}
+
+type routeSweepPlanResult struct {
+	work perfharness.SweepWork
+	err  error
 }
 
 func newRouteSweepPlans(db *sql.DB) *routeSweepPlans {
 	return &routeSweepPlans{
 		db:   db,
-		work: make(map[string]perfharness.SweepWork),
+		work: make(map[string]routeSweepPlanResult),
 		rows: make(map[string]int64),
 	}
 }
@@ -53,26 +58,26 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 		if statement.Open != 0 {
 			return total, fmt.Errorf("scan work unavailable: a database statement is still open")
 		}
-		work, cached := p.work[query]
+		result, cached := p.work[query]
 		if !cached {
-			var err error
 			if store.DialectOf(db) == store.Postgres {
-				work, err = p.postgres(ctx, db, query)
+				result.work, result.err = p.postgres(ctx, db, query)
 			} else {
-				work, err = p.sqlite(ctx, db, query)
+				result.work, result.err = p.sqlite(ctx, db, query)
 			}
-			if err != nil {
-				// Driver errors can include SQL literals. Keep the report
-				// limited to the operation and the error category.
-				id := sha256.Sum256([]byte(query))
-				var coded interface{ SQLState() string }
-				if errors.As(err, &coded) {
-					return total, fmt.Errorf("scan plan unavailable on %s for statement %x (SQLSTATE %s)", store.DialectOf(db), id[:6], coded.SQLState())
-				}
-				return total, fmt.Errorf("scan plan unavailable on %s for statement %x (%T)", store.DialectOf(db), id[:6], err)
-			}
-			p.work[query] = work
+			p.work[query] = result
 		}
+		if result.err != nil {
+			// Driver errors can include SQL literals. Keep the report
+			// limited to the operation and the error category.
+			id := sha256.Sum256([]byte(query))
+			var coded interface{ SQLState() string }
+			if errors.As(result.err, &coded) {
+				return total, fmt.Errorf("scan plan unavailable on %s for statement %x (SQLSTATE %s)", store.DialectOf(db), id[:6], coded.SQLState())
+			}
+			return total, fmt.Errorf("scan plan unavailable on %s for statement %x (%T)", store.DialectOf(db), id[:6], result.err)
+		}
+		work := result.work
 		scanRows := work.ScanRows * statement.Count
 		if sweepSimpleLimit.MatchString(query) {
 			scanRows = min(scanRows, statement.Rows)

@@ -33,9 +33,8 @@ const (
 	// variantRetention is how long an id nobody lists or resolves is kept.
 	variantRetention = 90 * 24 * time.Hour
 	// variantTouchFlush is how often queued touches are written.
-	variantTouchFlush        = time.Minute
-	variantWriteTimeout      = time.Second
-	variantAdmissionCoalesce = 20 * time.Millisecond
+	variantTouchFlush   = time.Minute
+	variantWriteTimeout = time.Second
 	// maxVariantTouches bounds queued touches; past it a touch is dropped
 	// unstamped and the next use retries.
 	maxVariantTouches = 8192
@@ -74,59 +73,24 @@ func (r *VariantIDs) Start(ctx context.Context, wg *sync.WaitGroup) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		interval := variantTouchFlush
-		if r.deferAdmission || r.admissions != nil {
-			interval = 500 * time.Millisecond
-		}
-		t := time.NewTicker(interval)
+		t := time.NewTicker(variantTouchFlush)
 		defer t.Stop()
 		defer func() {
 			fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = store.RetryWrite(fctx, variantWriteTimeout, r.flushAdmissions)
 			_ = store.RetryWrite(fctx, variantWriteTimeout, r.Flush)
 		}()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-r.admissionWake:
-				timer := time.NewTimer(variantAdmissionCoalesce)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-					fctx, cancel := context.WithTimeout(ctx, variantWriteTimeout)
-					_ = r.flushAdmissions(fctx)
-					cancel()
-				}
 			case <-t.C:
 				fctx, cancel := context.WithTimeout(ctx, variantWriteTimeout)
-				_ = r.flushAdmissions(fctx)
 				_ = r.Flush(fctx)
 				cancel()
 			}
 		}
 	}()
-}
-
-func (r *VariantIDs) flushAdmissions(ctx context.Context) error {
-	r.mu.Lock()
-	refs := make([]VariantRef, 0, len(r.admissions))
-	for ref := range r.admissions {
-		refs = append(refs, ref)
-	}
-	r.mu.Unlock()
-	if len(refs) == 0 {
-		return nil
-	}
-	_, err := r.idsFor(ctx, refs, true)
-	r.mu.Lock()
-	close(r.admissionReady)
-	r.admissionReady = make(chan struct{})
-	r.mu.Unlock()
-	return err
 }
 
 type variantRow struct {
@@ -156,7 +120,6 @@ func (r *VariantIDs) Flush(ctx context.Context) error {
 		for _, row := range chunk {
 			if r.pending[row.id] == row.ref {
 				delete(r.pending, row.id)
-				delete(r.pendingFresh, row.ref)
 			}
 		}
 		r.mu.Unlock()

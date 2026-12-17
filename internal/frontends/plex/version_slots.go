@@ -71,7 +71,16 @@ func (s *Server) variantIDsFor(ctx context.Context, refs []frontend.VariantRef) 
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	return s.variantIDs.shared.IDsFor(ctx, refs)
+	ids, err := s.variantIDs.shared.ReadIDs(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range refs {
+		if ids[ref] == 0 {
+			return nil, frontend.ErrPreparing
+		}
+	}
+	return ids, nil
 }
 
 const optionalPlexReadBudget = 250 * time.Millisecond

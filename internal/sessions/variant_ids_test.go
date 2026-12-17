@@ -109,7 +109,7 @@ func TestReadVariantIDsDoesNotPublishMissesOrTouchHits(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(2 * time.Hour * 24)
-	reader := newPlaybackVariantIDs(db, func() time.Time { return now })
+	reader := NewVariantIDs(db, func() time.Time { return now })
 	choice := VariantRef{Key: key, ReleaseID: partids.ReleaseChoicePrefix + concrete.ReleaseID}
 	missing := VariantRef{Key: key, ReleaseID: "no stored source"}
 	ids, err := reader.ReadIDs(ctx, []VariantRef{legacy, concrete, choice, missing})
@@ -124,7 +124,7 @@ func TestReadVariantIDsDoesNotPublishMissesOrTouchHits(t *testing.T) {
 			t.Fatalf("replay of %d: %+v, %v", ids[want], got, ok)
 		}
 	}
-	if len(reader.pending) != 0 || len(reader.admissions) != 0 {
-		t.Fatalf("reads scheduled writes: %v %v", reader.pending, reader.admissions)
+	if len(reader.pending) != 0 {
+		t.Fatalf("reads scheduled writes: %v", reader.pending)
 	}
 }

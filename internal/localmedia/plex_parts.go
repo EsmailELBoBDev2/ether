@@ -16,12 +16,18 @@ const localPartCandidates = `f.match_state='matched' AND f.extra_type=''
 
 func init() {
 	const component = "localmedia_plex_parts"
-	store.RegisterAfter(component, "localmedia", "plex_release_parts")
-	const schema = `CREATE INDEX local_file_parts_path ON local_file_parts(relpath, file_id);`
+	store.RegisterAfter(component, "localmedia", "catalog", "plex_release_parts")
+	const schema = `CREATE TABLE local_file_plex_releases (
+		file_id BIGINT PRIMARY KEY REFERENCES local_files(id) ON DELETE CASCADE,
+		release_id TEXT NOT NULL
+	);`
 	store.Register(component, 1, schema)
 	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
 		apply := func(ctx context.Context, tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, schema); err != nil {
+				return err
+			}
+			if err := installCataloguePartPublication(ctx, tx, dialect); err != nil {
 				return err
 			}
 			var after int64
@@ -128,6 +134,11 @@ func publishLocalPartBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialec
 			hit.Episodes = nil
 		}
 		release := []string{ReleaseIDFor(stack.manifest.releaseGUID(hit.File))}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_file_plex_releases(file_id,release_id) VALUES(?,?)
+			ON CONFLICT(file_id) DO UPDATE SET release_id=excluded.release_id
+			WHERE local_file_plex_releases.release_id<>excluded.release_id`, hit.ID, release[0]); err != nil {
+			return err
+		}
 		if hit.MatchKind == "movie" {
 			if err := partids.Publish(ctx, tx, hit.TitleKey, release); err != nil {
 				return err
@@ -144,4 +155,64 @@ func publishLocalPartBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialec
 		}
 	}
 	return nil
+}
+
+// Catalogue IDs can arrive after a file is matched (including IMDb- or
+// TVDB-only matches). Publish from both sides of that join.
+func installCataloguePartPublication(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	exists := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='catalog_titles')`
+	if dialect == store.Postgres {
+		exists = `SELECT to_regclass('catalog_titles') IS NOT NULL`
+	}
+	var catalog bool
+	if err := tx.QueryRowContext(ctx, exists).Scan(&catalog); err != nil || !catalog {
+		return err
+	}
+	const identity = `(f.title_key=t.key OR (f.tmdb<>0 AND f.tmdb=t.tmdb_id)
+		OR (f.imdb<>'' AND f.imdb=t.imdb) OR (f.tvdb<>0 AND f.tvdb=t.tvdb))`
+	const candidates = `CREATE VIEW local_file_plex_targets AS
+		SELECT f.id AS file_id, t.key AS rating_key, t.key AS identity_key
+		FROM local_files f JOIN catalog_titles t ON t.type='movie' AND ` + identity + `
+		WHERE f.match_state='matched' AND f.match_kind='movie'
+		UNION ALL
+		SELECT f.id, e.key, t.key
+		FROM local_files f JOIN catalog_titles t ON t.type='show' AND ` + identity + `
+		JOIN local_file_episodes p ON p.file_id=f.id
+		JOIN catalog_titles e ON e.type='episode' AND e.show_key=t.key
+			AND e.season=p.season AND e.episode=p.episode
+		WHERE f.match_state='matched' AND f.match_kind='episode';`
+	if _, err := tx.ExecContext(ctx, candidates); err != nil {
+		return err
+	}
+	const base = `INSERT INTO plex_release_parts(rating_key,release_id)
+		SELECT t.rating_key, r.release_id FROM local_file_plex_targets t
+		JOIN local_file_plex_releases r ON r.file_id=t.file_id WHERE `
+	const conflict = ` ON CONFLICT(rating_key,release_id) DO NOTHING;`
+	fromFile := base + `t.file_id=NEW.file_id` + conflict
+	fromTitle := base + `t.rating_key=NEW.key OR t.identity_key=NEW.key` + conflict
+	if dialect == store.Postgres {
+		_, err := tx.ExecContext(ctx, `
+		CREATE FUNCTION local_plex_parts_from_file() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN `+fromFile+` RETURN NEW; END; $$;
+		CREATE FUNCTION local_plex_parts_from_title() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN `+fromTitle+` RETURN NEW; END; $$;
+		CREATE TRIGGER local_plex_parts_file AFTER INSERT OR UPDATE ON local_file_plex_releases
+			FOR EACH ROW EXECUTE FUNCTION local_plex_parts_from_file();
+		CREATE TRIGGER local_plex_parts_title_insert AFTER INSERT ON catalog_titles
+			FOR EACH ROW EXECUTE FUNCTION local_plex_parts_from_title();
+		CREATE TRIGGER local_plex_parts_title_update AFTER UPDATE OF tmdb_id,imdb,tvdb,show_key,season,episode,type ON catalog_titles
+			FOR EACH ROW WHEN (OLD.tmdb_id<>NEW.tmdb_id OR OLD.imdb<>NEW.imdb OR OLD.tvdb<>NEW.tvdb OR OLD.show_key<>NEW.show_key
+				OR OLD.season<>NEW.season OR OLD.episode<>NEW.episode OR OLD.type<>NEW.type)
+			EXECUTE FUNCTION local_plex_parts_from_title();`)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		CREATE TRIGGER local_plex_parts_file_insert AFTER INSERT ON local_file_plex_releases BEGIN `+fromFile+` END;
+		CREATE TRIGGER local_plex_parts_file_update AFTER UPDATE ON local_file_plex_releases BEGIN `+fromFile+` END;
+		CREATE TRIGGER local_plex_parts_title_insert AFTER INSERT ON catalog_titles BEGIN `+fromTitle+` END;
+		CREATE TRIGGER local_plex_parts_title_update AFTER UPDATE OF tmdb_id,imdb,tvdb,show_key,season,episode,type ON catalog_titles
+			WHEN OLD.tmdb_id<>NEW.tmdb_id OR OLD.imdb<>NEW.imdb OR OLD.tvdb<>NEW.tvdb OR OLD.show_key<>NEW.show_key
+				OR OLD.season<>NEW.season OR OLD.episode<>NEW.episode OR OLD.type<>NEW.type
+			BEGIN `+fromTitle+` END;`)
+	return err
 }

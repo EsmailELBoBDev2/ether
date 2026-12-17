@@ -806,6 +806,9 @@ type SearchRequest struct {
 	// A nil map means adjacent-date uniqueness could not be checked.
 	BroadcastEpisodes map[string][]EpisodeNumber `json:"-"`
 
+	// ItemKey is the catalogue item that owns the result, even for an episode
+	// searched under its series identity.
+	ItemKey        RatingKey `json:"-"`
 	ArrTitleKey    RatingKey `json:"-"`
 	ArrEpisodeTVDB int64     `json:"-"`
 	AttachedKey    RatingKey `json:"-"`

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/vault/importer"
 )
@@ -122,6 +124,42 @@ func (a *App) registerVaultAdmin(mux interface {
 			return
 		}
 		vaultJSON(w, 200, map[string]any{"releases": s.Releases, "titles": s.Titles, "bytes": s.Bytes, "capBytes": s.CapBytes, "grabsAvoided": s.GrabsAvoided, "searchesAvoided": s.SearchesAvoided})
+	})
+	// The record of NZB downloads from indexers, newest first (owner only;
+	// it needs no vault).
+	mux.HandleFunc("GET /vault/fetches", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		query := newznab.FetchQuery{Limit: 50, Cursor: q.Get("cursor"), IndexerID: q.Get("indexer"), VaultKey: q.Get("vaultKey")}
+		if v := q.Get("limit"); v != "" {
+			n, e := strconv.Atoi(v)
+			if e != nil || n < 1 || n > 500 {
+				http.Error(w, "Invalid limit", 400)
+				return
+			}
+			query.Limit = n
+		}
+		if v := q.Get("title"); v != "" {
+			n, e := strconv.ParseInt(v, 10, 64)
+			if e != nil || n <= 0 {
+				http.Error(w, "Invalid title", 400)
+				return
+			}
+			query.Title = core.RatingKey(n)
+		}
+		page := newznab.FetchPage{Fetches: []newznab.FetchRecord{}}
+		var err error
+		if a.indexers != nil {
+			page, err = a.indexers.Fetches(r.Context(), query)
+		}
+		if errors.Is(err, newznab.ErrFetchCursor) {
+			http.Error(w, "Invalid cursor", 400)
+			return
+		}
+		if err != nil {
+			vaultError(w, err)
+			return
+		}
+		vaultJSON(w, 200, page)
 	})
 	route("GET /vault/releases", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

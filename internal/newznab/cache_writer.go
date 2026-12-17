@@ -47,6 +47,7 @@ type searchCacheWriter struct {
 	hot      *lru.Cache[string, *searchCacheWrite]
 	nzbs     map[string]nzbCacheWrite
 	nzbBytes int
+	fetches  fetchLog
 	idle     chan struct{}
 	cancel   context.CancelFunc
 	closed   bool
@@ -104,6 +105,7 @@ type nzbCacheWrite struct {
 	rel    core.Release
 	body   []byte
 	queued time.Time
+	record *fetchRecord
 }
 
 func (c *Client) nzbCacheKey(r core.Release) string {
@@ -139,7 +141,7 @@ func (c *Client) keepPlaybackNZB(ctx context.Context, r core.Release, body []byt
 		if w.nzbs == nil {
 			w.nzbs = make(map[string]nzbCacheWrite)
 		}
-		w.nzbs[key] = nzbCacheWrite{client: c, rel: r, body: copyBody, queued: time.Now()}
+		w.nzbs[key] = nzbCacheWrite{client: c, rel: r, body: copyBody, queued: time.Now(), record: fetchRecordFrom(ctx)}
 		w.nzbBytes += len(body)
 		w.startLocked()
 	}
@@ -211,6 +213,9 @@ func (w *searchCacheWriter) close() {
 		}
 		stop()
 	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	w.fetches.close(deadline.C)
 	w.budget.close()
 }
 
@@ -250,7 +255,7 @@ func (w *searchCacheWriter) run(ctx context.Context) {
 			// Preserve the original indexer binding across reload.
 			if nzbKey == nzbWrite.client.nzbCacheKey(nzbWrite.rel) {
 				if err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
-					return nzbWrite.client.persistPlaybackNZB(attempt, nzbWrite.rel, nzbWrite.body)
+					return nzbWrite.client.persistPlaybackNZB(withFetchRecord(attempt, nzbWrite.record), nzbWrite.rel, nzbWrite.body)
 				}); err != nil {
 					nzbWrite.client.log.Warn("newznab playback payload write unfinished", "outcome", logredact.ErrorKind(err))
 				}

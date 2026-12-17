@@ -3279,7 +3279,16 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 
 // fetchNZB downloads r's NZB from the indexer, spending one grab, and
 // stores it in the vault. The bool reports whether a grab slot was reserved.
+// A download that reached the indexer is recorded after the bytes are in hand.
 func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
+	rec := c.startFetchRecord(ctx, r)
+	started := time.Now()
+	body, reserved, err := c.downloadNZB(withFetchRecord(ctx, rec), r)
+	c.finishFetchRecord(rec, started, err)
+	return body, reserved, err
+}
+
+func (c *Client) downloadNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
 	if !grabPermitted(ctx) {
 		return nil, false, core.ErrForegroundOnly
 	}
@@ -3317,6 +3326,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 				return err
 			}
 			reserved = true
+			fetchRecordFrom(ctx).sent()
 			return nil
 		})
 		if err != nil {
@@ -3382,6 +3392,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	hc.Timeout = c.nzbTimeout
 	gctx := withIdentityRequestType(hctx, RequestTypeNZBGrab)
 	body, sent, err := c.get(gctx, &hc, rawURL, c.maxNZB, id, "grab")
+	if sent {
+		fetchRecordFrom(ctx).sent()
+	}
 	if err != nil && guidParams != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 		alt, aerr := c.apiURLForPath(guidParams, id, true)
 		if aerr != nil {
@@ -3389,6 +3402,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		}
 		var fallbackSent bool
 		body, fallbackSent, err = c.get(gctx, &hc, alt, c.maxNZB, id, "grab")
+		if fallbackSent {
+			fetchRecordFrom(ctx).sent()
+		}
 		sent = sent || fallbackSent
 		if err == nil {
 			c.rememberNewznabPath(ctx)
@@ -3402,6 +3418,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		return nil, true, err
 	}
 	if !ok {
+		fetchRecordFrom(ctx).setOutcome(FetchNotNZB)
 		// A Newznab error document (bad API key, grab limit) says why.
 		if _, perr := parseFeed(body, c.Name()); perr != nil {
 			return nil, true, perr
@@ -4042,7 +4059,8 @@ func (c *Client) putNZB(ctx context.Context, r core.Release, body []byte, aliase
 	r.IndexerID = c.indexerID()
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
 	plugin := c.pluginSearchNZBIdentity(r)
-	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: plugin, KeepRejected: plugin == ""})
+	key, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: plugin, KeepRejected: plugin == ""})
+	c.settleFetchRecord(ctx, key, err)
 	return err
 }
 

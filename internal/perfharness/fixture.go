@@ -41,6 +41,9 @@ type Scale struct {
 	// item store at the scale's size, so a request path that scales with a
 	// plugin library fails the browse class bounds (§12 row F).
 	PluginItems int
+	// SweepFactor scales the owner's activity and the entire fixture's
+	// activity by the same factor. The default fixture keeps its household.
+	SweepFactor int
 }
 
 // Rows is the number of catalogue rows the scale produces.
@@ -658,10 +661,16 @@ func (g *generator) viewers(s Scale) error {
 		if err := g.recommendations(id); err != nil {
 			return err
 		}
-		if err := g.history(id, s); err != nil {
+		history, playlists := s, len(fixturePlaylists)
+		if s.SweepFactor > 0 {
+			history.HistoryPerViewer = sweepViewerShare(s.HistoryPerViewer, s, v)
+			history.InProgressPerViewer = sweepViewerShare(s.InProgressPerViewer, s, v)
+			playlists = sweepViewerShare(len(fixturePlaylists), s, v)
+		}
+		if err := g.history(id, history); err != nil {
 			return err
 		}
-		if err := g.playlists(id); err != nil {
+		if err := g.playlists(id, playlists); err != nil {
 			return err
 		}
 		if err := g.favorites(id); err != nil {
@@ -669,6 +678,21 @@ func (g *generator) viewers(s Scale) error {
 		}
 	}
 	return g.flush()
+}
+
+// The sweep starts with an owner and two additional viewers. Keep one
+// third of the activity on the account used to measure requests and
+// distribute the remainder exactly over the other viewers.
+func sweepViewerShare(base int, s Scale, viewer int) int {
+	owner := base * s.SweepFactor
+	if viewer == 0 {
+		return owner
+	}
+	share := 2 * owner / s.Viewers
+	if viewer <= 2*owner%s.Viewers {
+		share++
+	}
+	return share
 }
 
 // recommendations gives both library scales the same household activity.
@@ -855,9 +879,10 @@ func (g *generator) favorites(user int64) error {
 // marathon and one that holds a sizeable part of the library.
 var fixturePlaylists = []int{40, 600, 3000}
 
-func (g *generator) playlists(user int64) error {
+func (g *generator) playlists(user int64, count int) error {
 	now := g.now.UnixNano()
-	for i, n := range fixturePlaylists {
+	for i := range count {
+		n := fixturePlaylists[i%len(fixturePlaylists)]
 		if err := g.flush(); err != nil {
 			return err
 		}

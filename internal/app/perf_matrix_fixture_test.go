@@ -87,7 +87,7 @@ func seedPerfMatrixPlaylistCoverage(ctx context.Context, db *sql.DB) error {
 
 const matrixAvatarURL = "https://plex.tv/matrix/fixture-avatar.jpg"
 
-func seedPerfMatrixCatalogue(ctx context.Context, db *sql.DB, live, exercisePluginHost bool) error {
+func seedPerfMatrixCatalogue(ctx context.Context, db *sql.DB, live, exercisePluginHost bool, sweep ...perfharness.Scale) error {
 	now := time.Now().UTC()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -111,6 +111,12 @@ func seedPerfMatrixCatalogue(ctx context.Context, db *sql.DB, live, exercisePlug
 			}
 			args = []any{at.Unix(), at.Unix()}
 		}
+		if len(sweep) != 0 && strings.HasPrefix(q, "INSERT INTO auth_users") {
+			// Reuse a fixture viewer for the Plex Home role so the sweep's
+			// user count includes every record in the household.
+			q = "UPDATE auth_users SET plex_id=9100,is_home=1 WHERE username='viewer02'"
+			args = nil
+		}
 		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return err
 		}
@@ -118,7 +124,7 @@ func seedPerfMatrixCatalogue(ctx context.Context, db *sql.DB, live, exercisePlug
 	if err := seedPerfRemotePlugin(ctx, tx, now.Unix(), exercisePluginHost); err != nil {
 		return err
 	}
-	if err := seedPerfMatrixCollections(ctx, tx, now); err != nil {
+	if err := seedPerfMatrixCollections(ctx, tx, now, sweep...); err != nil {
 		return err
 	}
 	if live {
@@ -129,8 +135,14 @@ func seedPerfMatrixCatalogue(ctx context.Context, db *sql.DB, live, exercisePlug
 	return tx.Commit()
 }
 
-func seedPerfMatrixCollections(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	for i := range 240 {
+func seedPerfMatrixCollections(ctx context.Context, tx *sql.Tx, now time.Time, sweep ...perfharness.Scale) error {
+	count, movies, shows, first := 240, 5000, 5000, 101
+	if len(sweep) != 0 {
+		scale := sweep[0]
+		count *= scale.SweepFactor
+		movies, shows, first = scale.Movies, scale.Shows, 1
+	}
+	for i := range count {
 		kind, media := "movie", core.TypeMovie
 		if i%4 == 0 {
 			kind, media = "show", core.TypeShow
@@ -152,10 +164,10 @@ func seedPerfMatrixCollections(ctx context.Context, tx *sql.Tx, now time.Time) e
 		}
 		keys := make([]core.RatingKey, 48)
 		for j := range keys {
-			id := int64(101 + (i*19+j)%5_000)
+			id := int64(first + (i*19+j)%movies)
 			key := core.MovieKey(id)
 			if media == core.TypeShow {
-				key = core.ShowKey(id)
+				key = core.ShowKey(int64(first + (i*19+j)%shows))
 			}
 			keys[j] = key
 			spec.Sources[0].Keys = append(spec.Sources[0].Keys, fmt.Sprint(key))

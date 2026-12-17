@@ -773,7 +773,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		pr.supportSession = sessionID
 	}
 	var entry *transcodeEntry
-	var hasEntry, directPlayFallback bool
+	var hasEntry, directPlayFallback, appleAudioRetry bool
 	capsPR := pr
 	isDecision := strings.HasSuffix(r.URL.Path, "/decision")
 	rejectsOriginal := q.Get("directPlay") == "0" && q.Get("directStream") == "0"
@@ -787,7 +787,8 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			if fallback && !isDecision && prior.requested.directPlayFallback && !q.Has("directPlay") && !q.Has("directStream") {
 				rejectsOriginal = true
 			}
-			if !isDecision || (fallback && rejectsOriginal) {
+			appleAudioRetry = sameAttempt && rejectsOriginal && appleTVAudioOnlyDecision(profile, prior)
+			if !isDecision || (fallback && rejectsOriginal) || appleAudioRetry {
 				entry, hasEntry, capsPR = prior, true, profile
 				directPlayFallback = fallback && rejectsOriginal
 			}
@@ -894,6 +895,22 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		SubtitleStream: -1,
 		Protocol:       p.protocol,
 	}
+	if appleAudioRetry && p.protocol == frontend.ProtocolHLS &&
+		p.requestedPart == entry.requested.requestedPart && p.mediaIndex == entry.requested.mediaIndex {
+		// The prior decision already required a converted stream. A loader
+		// declining Direct Stream can still use its audio-only conversion.
+		p.opts.DirectStream = true
+	}
+	if strings.EqualFold(capsPR.Product, "Plex for Apple TV") {
+		width, _, ok := parseResolutionDimensions(q.Get("videoResolution"))
+		if !ok {
+			switch p.opts.MaxHeight {
+			case 720, 1080, 2160:
+				width = p.opts.MaxHeight * 16 / 9
+			}
+		}
+		p.opts.MaxWidth = width
+	}
 	if directPlayFallback {
 		p.opts.DirectPlay, p.opts.DirectStream = false, false
 		p.fallbackEntry = entry
@@ -920,6 +937,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			p.opts.MaxBitrateKbps = prior.opts.MaxBitrateKbps
 			p.caps.MaxBitrateKbps = prior.opts.MaxBitrateKbps
 			p.caps.DefaultRemoteBitrate = prior.caps.DefaultRemoteBitrate
+		}
+		if !q.Has("videoResolution") {
+			p.opts.MaxWidth = prior.opts.MaxWidth
 		}
 		if !q.Has("videoResolution") && prior.opts.MaxHeight > 0 {
 			p.opts.MaxHeight = prior.opts.MaxHeight
@@ -1044,6 +1064,17 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	p.offset = durationParam(q.Get("offset"), time.Second)
 	p.offsetSet = q.Has("offset")
 	return p, nil
+}
+
+// appleTVAudioOnlyDecision recognizes the H.264 + DTS conversion the same
+// player already negotiated. A fresh request can still disable Direct Stream.
+func appleTVAudioOnlyDecision(pr *Request, entry *transcodeEntry) bool {
+	if !strings.EqualFold(pr.Product, "Plex for Apple TV") || entry.requested.protocol != frontend.ProtocolHLS ||
+		entry.decision.Kind != frontend.DecisionRemux || !entry.decision.VideoCopy || entry.decision.AudioCopy {
+		return false
+	}
+	v, a := entry.info.Video(), selectedAudioStream(entry.info, entry.decision)
+	return v != nil && v.Codec == "h264" && a != nil && isDTS(a.Codec)
 }
 
 // resumeStartHint chooses a speculative start position when a start request
@@ -2119,7 +2150,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	// MDE client: Plex for Mac re-asks with directPlay=1 after a quality
 	// change, and answering direct play makes it keep ranging the original
 	// part instead of calling start (#420).
-	belowSource := !dec.VideoCopy && qualityBelowSource(p.caps, ps.Info)
+	belowSource := !dec.VideoCopy && qualityBelowSource(p.caps, ps.Info, p.opts.MaxWidth)
 	// The Android TV player needs the real decision for a TrueHD track the
 	// file path could not keep, including a client without passthrough.
 	trueHDConversion := false
@@ -2127,8 +2158,13 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 		audio := selectedAudioStream(ps.Info, dec)
 		trueHDConversion = audio != nil && audio.Codec == "truehd"
 	}
+	appleDTSConversion := false
+	if strings.EqualFold(pr.Product, "Plex for Apple TV") && mustConvert && !dec.AudioCopy {
+		audio := selectedAudioStream(ps.Info, dec)
+		appleDTSConversion = audio != nil && isDTS(audio.Codec)
+	}
 	mdeDirect := p.mde && p.opts.DirectPlay && !belowSource && !dec.StripDolbyVision && !dec.ConvertDolbyVision && !dec.BurnSubtitles && (!pm4k || dec.Kind == frontend.DecisionDirectPlay) && len(p.opts.AudioFilters) == 0 && !p.opts.ForceAudioEncode && !ownerConverts &&
-		!trueHDConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
+		!trueHDConversion && !appleDTSConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
 	shown := dec
 	if mdeDirect {
 		shown = frontend.Decision{Kind: frontend.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Container: ps.Info.Container}
@@ -2256,15 +2292,14 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 
 // qualityBelowSource reports whether the request's own quality limits
 // (applyDecisionQuery) are below the source: a bitrate cap under the
-// source bitrate, or an explicit resolution under the source height.
-func qualityBelowSource(caps frontend.ClientCaps, info frontend.MediaInfo) bool {
+// source bitrate, or an explicit resolution smaller than the source.
+func qualityBelowSource(caps frontend.ClientCaps, info frontend.MediaInfo, maxWidth int) bool {
 	if caps.MaxBitrateKbps > 0 && !caps.DefaultRemoteBitrate && info.BitrateKbps > caps.MaxBitrateKbps {
 		return true
 	}
-	if v := info.Video(); v != nil && caps.ExplicitMaxHeight && caps.MaxHeight > 0 && v.Height > caps.MaxHeight {
-		return true
-	}
-	return false
+	v := info.Video()
+	return v != nil && ((maxWidth > 0 && v.Width > maxWidth) ||
+		(caps.ExplicitMaxHeight && caps.MaxHeight > 0 && v.Height > caps.MaxHeight))
 }
 
 // decisionMedia renders the Media with decision attributes.

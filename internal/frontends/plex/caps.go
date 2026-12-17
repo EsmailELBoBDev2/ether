@@ -1311,15 +1311,24 @@ func parseResolutionHeight(s string) int {
 	if s == "" {
 		return 0
 	}
-	if i := strings.IndexAny(s, "x:X"); i >= 0 {
-		w, err1 := strconv.Atoi(s[:i])
-		h, err2 := strconv.Atoi(s[i+1:])
-		if err1 != nil || err2 != nil {
-			return 0
-		}
-		// Portrait requests (e.g. 1080x1920) still mean 1080p.
-		return min(w, h)
+	if strings.ContainsAny(s, "x:X") {
+		_, h, _ := parseResolutionDimensions(s)
+		return h
 	}
 	n, _ := strconv.Atoi(strings.TrimSuffix(strings.ToLower(s), "p"))
 	return n
+}
+
+func parseResolutionDimensions(s string) (width, height int, ok bool) {
+	i := strings.IndexAny(s, "x:X")
+	if i < 0 {
+		return 0, 0, false
+	}
+	w, werr := strconv.Atoi(s[:i])
+	h, herr := strconv.Atoi(s[i+1:])
+	if werr != nil || herr != nil || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	// A portrait display declaration still describes a landscape quality tier.
+	return max(w, h), min(w, h), true
 }

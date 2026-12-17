@@ -38,6 +38,13 @@ type homeObservation struct {
 	Features                                []homeRankItem `json:",omitempty"`
 }
 
+func (o homeObservation) contentHash() [sha256.Size]byte {
+	o.Day, o.At, o.Position = 0, 0, 0
+	o.Session, o.Surface, o.Features = "", "", nil
+	content, _ := json.Marshal(o)
+	return sha256.Sum256(content)
+}
+
 type homeRankItem struct {
 	Key, TasteKey     core.RatingKey
 	Position, Version int
@@ -155,8 +162,7 @@ func (r *recorder) recordHome(imp impression) {
 			App: imp.app, Hub: row.hubID, Kind: row.kind, Title: row.title,
 			Home: imp.home, Recommendation: !row.skipAnalytics && recommendationKind(row.kind), Keys: keys,
 		}
-		content, _ := json.Marshal(obs)
-		hash := sha256.Sum256(content)
+		hash := obs.contentHash()
 		if _, seen := window.seen[hash]; seen {
 			continue
 		}
@@ -191,43 +197,142 @@ func (r *recorder) flushHome(ctx context.Context, viewer int64) {
 	r.mu.Unlock()
 	keys := slices.Collect(maps.Keys(batch))
 	for chunk := range slices.Chunk(keys, homeWriteBatch) {
-		args := make([]any, 0, len(chunk)*4)
-		for _, key := range chunk {
-			window := batch[key]
-			payload, err := json.Marshal(window.rows)
-			if err != nil {
-				r.log.Warn("personalize: cannot encode Home impressions", "err", err)
-				return
-			}
-			at := window.rows[0].At
-			for _, row := range window.rows[1:] {
-				at = max(at, row.At)
-			}
-			args = append(args, key.viewer, key.window, at, string(payload))
-		}
-		err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
-			_, err := store.WorkDB(attempt, r.store.db).ExecContext(attempt, `INSERT INTO personalize_home_impressions
-				(user_id, window_id, observed_at, payload) VALUES `+recommendationValues(len(chunk), 4)+`
-				ON CONFLICT(user_id, window_id) DO NOTHING`, args...)
-			return err
-		})
-		if err != nil {
+		if err := r.writeHomeWindows(ctx, chunk, batch, current); err != nil {
 			r.log.Warn("personalize: Home impressions still pending", "err", err)
 			return
 		}
-		r.mu.Lock()
-		for _, key := range chunk {
-			for _, observation := range batch[key].rows {
-				r.homePendingItems -= len(observation.Keys)
-			}
-			batch[key].rows = nil
-			if key.window < current {
-				delete(r.home, key)
-			}
+	}
+}
+
+func (r *recorder) writeHomeWindows(ctx context.Context, keys []homeWindowKey, batch map[homeWindowKey]*homeWindow, current int64) error {
+	db := store.WorkDB(ctx, r.store.db)
+	args := make([]any, 0, len(keys)*2)
+	for _, key := range keys {
+		args = append(args, key.viewer, key.window)
+	}
+	stored := map[homeWindowKey][]homeObservation{}
+	rows, err := db.QueryContext(ctx, `SELECT user_id,window_id,payload FROM personalize_home_impressions
+		WHERE (user_id,window_id) IN (VALUES `+recommendationValues(len(keys), 2)+`)`, args...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var key homeWindowKey
+		var payload string
+		var observations []homeObservation
+		if err := rows.Scan(&key.viewer, &key.window, &payload); err != nil {
+			rows.Close()
+			return err
 		}
-		r.mu.Unlock()
+		if err := json.Unmarshal([]byte(payload), &observations); err != nil {
+			rows.Close()
+			return err
+		}
+		stored[key] = observations
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
 	}
 
+	args = make([]any, 0, len(keys)*4)
+	for _, key := range keys {
+		window := batch[key]
+		if prior, exists := stored[key]; exists {
+			r.carryHomeChanges(key, window, prior, current)
+			continue
+		}
+		payload, err := json.Marshal(window.rows)
+		if err != nil {
+			return err
+		}
+		at := window.rows[0].At
+		for _, row := range window.rows[1:] {
+			at = max(at, row.At)
+		}
+		args = append(args, key.viewer, key.window, at, string(payload))
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	written := make([]homeWindowKey, 0, len(args)/4)
+	err = store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+		written = written[:0]
+		rows, err := store.WorkDB(attempt, r.store.db).QueryContext(attempt, `INSERT INTO personalize_home_impressions
+			(user_id, window_id, observed_at, payload) VALUES `+recommendationValues(len(args)/4, 4)+`
+			ON CONFLICT(user_id, window_id) DO NOTHING RETURNING user_id,window_id`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key homeWindowKey
+			if err := rows.Scan(&key.viewer, &key.window); err != nil {
+				return err
+			}
+			written = append(written, key)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, key := range written {
+		r.finishHomeWindow(key, batch[key], current)
+	}
+	return nil
+}
+
+// A concurrent server can win the window. Discard shelves it already
+// recorded and retain any distinct shelves for the next available window.
+func (r *recorder) carryHomeChanges(key homeWindowKey, window *homeWindow, stored []homeObservation, current int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prior := make(map[[sha256.Size]byte]struct{}, len(stored))
+	for _, observation := range stored {
+		prior[observation.contentHash()] = struct{}{}
+	}
+	nextKey := homeWindowKey{key.viewer, max(key.window+1, current)}
+	for r.home[nextKey] != nil && r.home[nextKey].sealed {
+		nextKey.window++
+	}
+	next := r.home[nextKey]
+	for _, observation := range window.rows {
+		hash := observation.contentHash()
+		if _, exists := prior[hash]; exists {
+			continue
+		}
+		if next == nil {
+			if len(r.home) >= cap(r.ch) {
+				break
+			}
+			next = &homeWindow{seen: make(map[[sha256.Size]byte]struct{})}
+			r.home[nextKey] = next
+		}
+		if len(next.rows) >= maxHomeRowsPerWindow {
+			break
+		}
+		if _, exists := next.seen[hash]; exists {
+			continue
+		}
+		next.seen[hash] = struct{}{}
+		next.rows = append(next.rows, observation)
+		r.homePendingItems += len(observation.Keys)
+	}
+	r.finishHomeWindow(key, window, current)
+}
+
+func (r *recorder) finishHomeWindow(key homeWindowKey, window *homeWindow, current int64) {
+	for _, observation := range window.rows {
+		r.homePendingItems -= len(observation.Keys)
+	}
+	window.rows = nil
+	if key.window < current {
+		delete(r.home, key)
+	}
 }
 
 func init() {

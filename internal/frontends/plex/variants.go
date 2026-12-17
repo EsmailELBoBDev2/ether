@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,9 @@ const variantRenderBudget = 3 * time.Second // incl. the resolver's in-flight wa
 // the Auto part, or a registry id for a variant part (with its release).
 // releaseID is non-empty only when the registry resolved a variant.
 func (s *Server) partTitle(partID int64) (key frontend.RatingKey, releaseID string, ok bool) {
+	if isUnboundVariantPart(partID) {
+		return 0, "", false
+	}
 	if partID >= releaseHandlePartBase && partID < 2*releaseHandlePartBase {
 		return s.releaseChoices.partHandle(partID)
 	}
@@ -58,6 +62,51 @@ func (s *Server) partTitle(partID int64) (key frontend.RatingKey, releaseID stri
 		return k, "", true
 	}
 	return 0, "", false
+}
+
+// Reserve IDs above the allocated movie keys and below the next key kind.
+const unboundVariantPartBase int64 = 1_950_000_000_000_000
+const unboundVariantPartSpan int64 = 50_000_000_000_000
+
+func unboundVariantPartID(ref frontend.VariantRef) int64 {
+	return unboundVariantPartBase + (frontend.VariantHash(ref.Key, ref.ReleaseID)-frontend.VariantIDBase)%unboundVariantPartSpan
+}
+
+func isUnboundVariantPart(id int64) bool {
+	return id >= unboundVariantPartBase && id < unboundVariantPartBase+unboundVariantPartSpan
+}
+
+func isVersionPartID(id int64) bool {
+	return isUnboundVariantPart(id) || frontend.IsStoredVersionPartID(id) ||
+		id >= releaseHandlePartBase && id < 2*releaseHandlePartBase
+}
+
+func partItemHint(q url.Values) frontend.RatingKey {
+	key, err := strconv.ParseInt(q.Get("etherItem"), 10, 64)
+	k := frontend.RatingKey(key)
+	if err != nil || !k.Valid() || !isPlayableKey(k) || isUnboundVariantPart(key) {
+		return 0
+	}
+	return k
+}
+
+// An unbound ID can still select a version in a menu issued to this client.
+func (s *Server) unboundPartSelector(pr *Request, key frontend.RatingKey, id int64) string {
+	if pr.User == nil || !isUnboundVariantPart(id) {
+		return ""
+	}
+	now := s.now()
+	ik := s.playIdentityFor(pr, key)
+	for _, v := range s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants {
+		if !v.Auto && unboundVariantPartID(frontend.VariantRef{Key: key, ReleaseID: versionIdentity(v)}) == id {
+			return versionIdentity(v)
+		}
+	}
+	return ""
+}
+
+func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingKey, id int64) {
+	s.log.InfoContext(ctx, "Plex version Part unavailable, playing Auto", "key", key, "part", id)
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +450,9 @@ func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id i
 		m.ID = id
 		m.Part[0].ID = id
 		m.Part[0].Key = mediaPartKey(id, stamp, v.Info)
+		if isUnboundVariantPart(id) {
+			m.Part[0].Key += "?etherItem=" + t.Key.String()
+		}
 	}
 	if label != "" {
 		m.Extra = []model.Attr{model.A("title", label)}
@@ -954,6 +1006,9 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 // addressed, the Play Version it picked by position, or Auto.
 func (s *Server) admittedMedia(ctx context.Context, p *playRequest) (int64, error) {
 	if p.requestedPart != 0 {
+		if isUnboundVariantPart(p.requestedPart) && p.partReleaseID != "" {
+			return p.requestedPart, nil
+		}
 		if k, rel, ok := s.partTitle(p.requestedPart); ok && k == p.key {
 			if rel == "" {
 				return int64(p.key), nil

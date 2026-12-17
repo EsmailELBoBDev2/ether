@@ -407,6 +407,7 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 			return nil, err
 		}
 	}
+	presentedMovies := core.CollectionRowPresentedMovies(ctx)
 	for i, t := range titles {
 		entry := entryFromTitle(t, in, now)
 		if snap != nil && snap.entries[t.Key] != nil {
@@ -422,7 +423,8 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 			plugin, _, _ := core.ParsePluginMediaType(string(kind))
 			ownPluginItem := sourcePlugin != "" && t.Key.IsPluginKey() && plugin == sourcePlugin
 			if !ownPluginItem && !slices.ContainsFunc(scopes, func(scope string) bool {
-				return core.MatchesCollectionContentKind(scope, t.Key, typ, kind)
+				return (scope == MediaMovie && presentedMovies[t.Key]) ||
+					core.MatchesCollectionContentKind(scope, t.Key, typ, kind)
 			}) {
 				continue
 			}

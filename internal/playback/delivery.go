@@ -166,7 +166,9 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 	// when it changes or omits Range. Only an identical retry quarantines the host.
 	if !preview && s.redirect.pending() {
 		s.mu.Unlock()
-		m.failRedirect(s, false, byteRange)
+		if !m.failRedirect(s, false, byteRange) {
+			m.noteMediaDelivery(s, "Relay: retry after direct URL delivery")
+		}
 		return core.DirectSourceLink{}, false
 	}
 	if !preview && s.redirect.host != host {
@@ -268,7 +270,7 @@ func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool
 	now := m.now()
 	s.mu.Lock()
 	attempt := s.redirect
-	if attempt.relay || attempt.host == "" || (!reported && attempt.confirmed) {
+	if attempt.relay || attempt.host == "" || (!reported && (attempt.confirmed || attempt.byteRange != byteRange)) {
 		s.mu.Unlock()
 		return attempt.relay
 	}
@@ -276,7 +278,7 @@ func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool
 	directPlay := s.decision == "" || s.decision == core.DecisionDirectPlay
 	s.mu.Unlock()
 	m.reg.poke()
-	if reported || (attempt.byteRange == byteRange && now.Sub(attempt.at) <= redirectStartup) {
+	if reported || now.Sub(attempt.at) <= redirectStartup {
 		m.updateRedirectHost(attempt.host, redirectHost{failedUntil: now.Add(15 * time.Minute)}, now)
 	}
 	if directPlay {

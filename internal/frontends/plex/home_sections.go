@@ -349,7 +349,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			err = ctx.Err()
 		}
 		mc.Hub = stableHomeHubs(pr, hubs)
-		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.scanTruncated && !frontend.FullHomeBuild(ctx)}
+		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, pluginPartial: plan.scanTruncated}
 	}
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
@@ -1366,7 +1366,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			buildSec = allowedSecs[0].ID
 		}
 		pluginErr := pluginErr
-		skipCache := pluginErr != nil || pluginScanTruncated && !frontend.FullHomeBuild(ctx)
+		skipCache := pluginErr != nil
 		if multiSection {
 			// The plugin read already logged its failure. Serve the other libraries
 			// and let the next request rebuild the missing rows.
@@ -1374,7 +1374,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		} else if pluginErr == nil && len(allowedSecs) == 1 && isPluginKindSection(allowedSecs[0]) {
 			pluginErr = ctx.Err()
 		}
-		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache}
+		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache, pluginPartial: pluginScanTruncated}
 	}
 	painted := s.paintHomePages(ctx, pr, pages, func(rows []model.Hub) {
 		publishHomeRows(ctx, assemble(rows))

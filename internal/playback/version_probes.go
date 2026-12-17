@@ -698,30 +698,32 @@ func (m *Manager) loadReleaseProbeKeys(ctx context.Context, keys []string) (map[
 	for _, key := range keys {
 		probes[key] = core.MediaInfo{}
 	}
-	for chunk := range store.Chunks(keys, 500) {
-		args := make([]any, 0, len(chunk))
-		for _, key := range chunk {
-			args = append(args, key)
-		}
-		rows, err := m.deps.DB.QueryContext(ctx, `SELECT content_key, info_json FROM release_probes WHERE content_key IN (`+store.Placeholders(len(chunk))+`)`, args...)
-		if err != nil {
+	if len(keys) == 0 {
+		return probes, nil
+	}
+	encoded, _ := json.Marshal(keys)
+	keyRows := "SELECT value FROM json_each(?)"
+	if store.DialectOf(m.deps.DB) == store.Postgres {
+		keyRows = "SELECT value FROM jsonb_array_elements_text(CAST(? AS jsonb))"
+	}
+	rows, err := m.deps.DB.QueryContext(ctx, `SELECT content_key, info_json FROM release_probes WHERE content_key IN (`+keyRows+`)`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, raw string
+		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var key, raw string
-			if err = rows.Scan(&key, &raw); err != nil {
-				break
-			}
-			if facts, ok := decodeReleaseProbeFacts(raw); ok {
-				probes[key] = facts
-			}
-		}
-		scanErr := rows.Err()
-		rows.Close()
-		if err != nil || scanErr != nil {
-			return nil, errors.Join(err, scanErr)
+		if facts, ok := decodeReleaseProbeFacts(raw); ok {
+			probes[key] = facts
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
 	return probes, nil
 }
 

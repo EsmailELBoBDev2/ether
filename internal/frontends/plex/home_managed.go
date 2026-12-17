@@ -156,7 +156,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		c.mu.Unlock()
 		if progress != nil && responseexpiry.Valid(progress.until, s.now()) && progress.checks.Valid(ctx) {
 			publishHomePartial(r, progress.body)
-			if joined || expired || updated == nil {
+			if joined || expired || updated == nil || progress.snapshot != nil && progress.snapshot.pluginPartial {
 				s.writeManagedHomePartial(w, r, progress)
 				return
 			}

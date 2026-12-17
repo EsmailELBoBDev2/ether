@@ -65,6 +65,8 @@ func seriesOfTitle(t core.Title) core.RatingKey {
 	return t.EpisodeShowKey()
 }
 
+const continueSuccessorLimit = 32
+
 func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []core.Title, state map[core.RatingKey]core.WatchStatus) []core.Title {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	// Prefer one completed anchor per series, so a binge or movie history
@@ -207,6 +209,9 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 			return titles
 		}
 	}
+	if (frontend.FullHomeBuild(ctx) || frontend.HasHomeResponseBudget(ctx)) && c.NextEpisodes != nil {
+		return c.appendNextHome(ctx, viewer, titles, state, recent, showByEpisode, grouped)
+	}
 	// Each show's first next episode and its watch state are read up front
 	// in one batch; the walk below reads further only past a watched one.
 	firstNext := map[core.RatingKey]*core.Title{}
@@ -285,9 +290,9 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		}
 		orderedCtx := ctx
 		if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) && len(ordered) > 0 {
-			orderedCtx = c.PrepareVisibility(ctx, viewer, ordered[:min(32, len(ordered))])
+			orderedCtx = c.PrepareVisibility(ctx, viewer, ordered[:min(continueSuccessorLimit, len(ordered))])
 		}
-		for n := 0; n < 32; n++ {
+		for n := 0; n < continueSuccessorLimit; n++ {
 			var next *core.Title
 			var nextErr error
 			visibleCtx := ctx
@@ -347,6 +352,122 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 			state[next.Key] = st
 			titles = append(titles, *next)
 			break
+		}
+	}
+	return titles
+}
+
+// appendNextHome walks one successor per unfinished show at each step, so a
+// watched episode or a title outside the library does not start point reads.
+func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles []core.Title, state map[core.RatingKey]core.WatchStatus, recent []core.HistoryEntry, showByEpisode map[core.RatingKey]core.RatingKey, grouped map[core.RatingKey]bool) []core.Title {
+	type walk struct {
+		key     core.RatingKey
+		ordered []core.Title
+		grouped bool
+		result  *core.Title
+	}
+	walks := make([]walk, len(recent))
+	for i, h := range recent {
+		show := showByEpisode[h.Key]
+		walks[i].key, walks[i].grouped = h.Key, grouped[show]
+		if !grouped[show] {
+			continue
+		}
+		ordered, err := c.Grandchildren(ctx, show)
+		if err != nil {
+			continue
+		}
+		for j := range ordered {
+			if ordered[j].Key == h.Key {
+				walks[i].ordered = ordered[j+1:]
+				break
+			}
+		}
+	}
+	now := c.Now()
+	for step := 0; step < continueSuccessorLimit && ctx.Err() == nil; step++ {
+		var anchors []core.RatingKey
+		active := false
+		for _, w := range walks {
+			active = active || w.key != 0
+			if !w.grouped && w.key != 0 {
+				anchors = append(anchors, w.key)
+			}
+		}
+		if !active {
+			break
+		}
+		var next map[core.RatingKey]*core.Title
+		if len(anchors) != 0 {
+			next, _ = c.NextEpisodes(ctx, anchors)
+		}
+		var candidates []core.Title
+		var keys []core.RatingKey
+		byWalk := make([]*core.Title, len(walks))
+		for i := range walks {
+			w := &walks[i]
+			if w.key == 0 {
+				continue
+			}
+			candidate := next[w.key]
+			if w.grouped && step < len(w.ordered) {
+				candidate = &w.ordered[step]
+			}
+			if candidate == nil || candidate.Key == w.key {
+				w.key = 0
+				continue
+			}
+			w.key = candidate.Key
+			if candidate.Season != 0 {
+				byWalk[i] = candidate
+				candidates = append(candidates, *candidate)
+				keys = append(keys, candidate.Key)
+			}
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		listed := make(map[core.RatingKey]bool, len(candidates))
+		if c.Listed != nil {
+			for _, candidate := range c.Listed(ctx, candidates) {
+				listed[candidate.Key] = true
+			}
+		}
+		visibleCtx := ctx
+		if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) {
+			visibleCtx = c.PrepareVisibility(ctx, viewer, candidates)
+		}
+		unavailable := func(t *core.Title) bool { return c.SameDayUnavailable(ctx, t) }
+		if c.PrepareAvailability != nil {
+			unavailable = c.PrepareAvailability(ctx, candidates)
+		}
+		statuses, err := c.State.GetMany(ctx, viewer.ID, keys)
+		if err != nil {
+			break
+		}
+		for i, candidate := range byWalk {
+			if candidate == nil || c.Listed != nil && !listed[candidate.Key] {
+				continue
+			}
+			if candidate.Released.After(now) || !c.Visible(visibleCtx, viewer, candidate) || unavailable(candidate) {
+				walks[i].key = 0
+				continue
+			}
+			status := statuses[candidate.Key]
+			if watchstate.ContinueFinished(status) && !status.CurrentResume() {
+				continue
+			}
+			walks[i].key, walks[i].result = 0, candidate
+			status.Key = candidate.Key
+			if status.LastViewedAt.Before(recent[i].ViewedAt) {
+				status.LastViewedAt = recent[i].ViewedAt
+			}
+			state[candidate.Key] = status
+		}
+	}
+	for _, w := range walks {
+		if w.result != nil {
+			titles = append(titles, *w.result)
 		}
 	}
 	return titles

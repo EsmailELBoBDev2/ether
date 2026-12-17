@@ -73,6 +73,8 @@ type homeBuild struct {
 	outcome     homeOutcome
 	pluginItems bool
 	skipCache   bool
+
+	pluginPartial bool
 }
 
 type homeBuildFunc func(ctx context.Context, r *http.Request) homeBuild
@@ -107,6 +109,8 @@ type homeEntry struct {
 	pending     bool // refresh template without a reusable response
 	queued      bool
 	flight      *homeFlight
+
+	pluginPartial bool
 }
 
 type homeFlight struct {
@@ -200,7 +204,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				e.tmpl, e.pr = detachedTemplate(r, pr)
 				e.smallHost = smallHost
 			}
-			stale := e.soft != soft || age >= homeRefreshAfter || e.outcome == homeProvisional && age >= homeProvisionalRefresh
+			stale := e.soft != soft || age >= homeRefreshAfter || (e.outcome == homeProvisional || e.pluginPartial) && age >= homeProvisionalRefresh
 			body, gz, offset, total := e.body, e.gz, e.offset, e.total
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
@@ -255,6 +259,9 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	// prewarming or impression recording schedules follow-up work.
 	if !b.skipCache && cacheable {
 		s.storeHome(ctx, e)
+		if e.pluginPartial {
+			s.queueHomeRefresh(key, e)
+		}
 	}
 	s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
 	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
@@ -272,6 +279,7 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 	e.builtAt = time.Now()
 	e.usedAt = e.builtAt
 	e.outcome, e.pluginItems, e.section = b.outcome, b.pluginItems, b.section
+	e.pluginPartial = b.pluginPartial && !frontend.FullHomeBuild(r.Context())
 	if e.outcome == homeComplete && len(b.mc.Hub) == 0 {
 		e.outcome = homeEmpty
 	}
@@ -316,6 +324,11 @@ func (s *Server) homeRevision(ctx context.Context, viewer *frontend.User) (front
 
 type homePluginReadKey struct{}
 
+func buildingHomeScreen(ctx context.Context) bool {
+	_, ok := ctx.Value(homePluginReadKey{}).(*atomic.Bool)
+	return ok
+}
+
 // A plugin sync invalidates screens whose contents came from plugin items.
 func markHomePluginRead(ctx context.Context) {
 	if read, ok := ctx.Value(homePluginReadKey{}).(*atomic.Bool); ok {
@@ -326,6 +339,7 @@ func markHomePluginRead(ctx context.Context) {
 func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild {
 	var read atomic.Bool
 	ctx := context.WithValue(s.exp().NoProviderWait(r.Context()), homePluginReadKey{}, &read)
+	ctx = reqmemo.WithPageSnapshot(ctx)
 	b := build(ctx, r.WithContext(ctx))
 	b.pluginItems = read.Load()
 	b.skipCache = b.skipCache || homeRowsPartial(ctx)
@@ -711,7 +725,7 @@ func (s *Server) refreshHome(key string) {
 		// This entry cannot be served under the new visibility rules.
 		return
 	}
-	if !e.pending && isSectionHome(route) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
+	if !e.pending && !e.pluginPartial && isSectionHome(route) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
 		return
 	}
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))

@@ -439,9 +439,7 @@ func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ 
 	d := time.Since(start)
 	if rec != nil {
 		finishStatement(rec, open, s.query, 0, d)
-		if kind&mutates != 0 {
-			rec.wrote()
-		}
+		rec.addSQLCounts(statementCounts(s.query, false))
 	}
 	if signal {
 		logSlowQuery(ctx, "exec", s.query, d)
@@ -467,7 +465,7 @@ func (s stmtHold) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.queryRows(ctx, args, kind)
+	rows, err := s.queryRows(ctx, args)
 	if err != nil {
 		release()
 		return nil, s.owner.observeIO(err)
@@ -481,7 +479,7 @@ func (s stmtHold) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 	return rows, nil
 }
 
-func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue, kind statementKind) (driver.Rows, error) {
+func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	rec := recorderFrom(ctx)
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
@@ -495,9 +493,7 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue, kind 
 		logSlowQuery(ctx, "query", s.query, d)
 	}
 	if rec != nil {
-		if kind&mutates != 0 {
-			rec.wrote()
-		}
+		rec.addSQLCounts(statementCounts(s.query, false))
 		if err != nil {
 			finishStatement(rec, open, s.query, 0, d)
 			return nil, err

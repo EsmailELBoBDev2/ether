@@ -466,9 +466,6 @@ func matrixBudget(step Step, rec TraceRecord, route string) matrixWork {
 	case classBrowse, classConsole:
 		b.Rows = 10_000
 	}
-	if step.QueriesBound > 0 {
-		b.Queries = min(b.Queries, int64(step.QueriesBound))
-	}
 	if step.RowsBound > 0 {
 		b.Rows = min(b.Rows, int64(step.RowsBound))
 	}

@@ -1093,7 +1093,7 @@ func (s *Server) liveCategoryHubs(r *http.Request) []model.Hub {
 		if b.id == "all" {
 			continue
 		}
-		items, channels, err := s.liveDiscoveryItems(r, b.id, 96)
+		items, channels, err := s.liveDiscoveryBucketItems(r, snapshot, b.id, 96)
 		if err != nil || len(items) == 0 {
 			continue
 		}

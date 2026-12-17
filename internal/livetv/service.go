@@ -2548,7 +2548,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 // OnNow is the bounded guide used to build a live row: one policy read, then
 // at most the current and next programme for each enabled channel.
 func (s *Service) OnNow(ctx context.Context, u *core.User, now, until time.Time) ([]Channel, []Programme, error) {
-	return s.onNow(ctx, u, now, until, 0, nil)
+	return s.onNow(ctx, u, now, until, 0, 0, nil)
 }
 
 // OnNowN stops after limit allowed channels. Home uses it so a large guide

@@ -497,7 +497,8 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			checkedCap = cap
 		}
 		if (write || checkedCap != nil) && v.Events != nil && cap != nil {
-			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(r.len),0), count(*) FROM vault_releases r WHERE r.dead=0 AND `+outsidePluginNZBQuota).Scan(&quotaUsed, &quotaCount)
+			_ = tx.QueryRowContext(ctx, `WITH `+vaultQuotaCTEs+`
+				SELECT COALESCE(sum(bytes),0), count(*) FROM quota_entries`, pluginNZBExemptBytes).Scan(&quotaUsed, &quotaCount)
 		}
 		return nil
 	})
@@ -548,16 +549,37 @@ func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
 	return v.evictAtCap(ctx, tx, v.capBytes(), keep...)
 }
 
-const outsidePluginNZBQuota = `NOT EXISTS (
-	SELECT 1 FROM vault_aliases a WHERE a.key=r.key AND a.indexer_id='` + PluginNZBAliasIndexer + `'
-)`
+const pluginNZBExemptBytes int64 = 2 << 30
+
+// The oldest plugin-owned entries fit in a fixed reserve. A new alias on a
+// shared record does not grant it an exemption. The window counts each record
+// once even when multiple plugin aliases point to it.
+const vaultQuotaCTEs = `
+	plugin_aliases AS (
+		SELECT key, SUM(LENGTH(nzb_password)) AS password_bytes,
+		       MAX(CASE WHEN release_id NOT LIKE 'v2:%' THEN 1 ELSE 0 END) AS legacy
+		FROM vault_aliases WHERE indexer_id='` + PluginNZBAliasIndexer + `' GROUP BY key
+	),
+	plugin_reserve AS (
+		SELECT r.key, SUM(r.len + a.password_bytes) OVER (ORDER BY r.added,r.key) AS bytes
+		FROM plugin_aliases a JOIN vault_releases r ON r.key=a.key
+		WHERE r.dead=0 AND (r.plugin_nzb_owner<>'' OR a.legacy=1)
+	),
+	quota_entries AS (
+		SELECT r.key, r.len + COALESCE(a.password_bytes,0) AS bytes
+		FROM vault_releases r
+		LEFT JOIN plugin_aliases a ON a.key=r.key
+		LEFT JOIN plugin_reserve reserve ON reserve.key=r.key
+		WHERE r.dead=0 AND (reserve.key IS NULL OR reserve.bytes>?)
+	)`
 
 func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep ...Key) error {
 	if limit <= 0 {
 		return nil
 	}
 	var total int64
-	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(r.len),0) FROM vault_releases r WHERE r.dead=0 AND `+outsidePluginNZBQuota).Scan(&total); e != nil {
+	if e := tx.QueryRowContext(ctx, `WITH `+vaultQuotaCTEs+`
+		SELECT COALESCE(sum(bytes),0) FROM quota_entries`, pluginNZBExemptBytes).Scan(&total); e != nil {
 		return e
 	}
 	if total <= limit {
@@ -569,26 +591,32 @@ func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep 
 		return err
 	}
 	pinRows := v.retainedIDRows()
-	_, e := tx.ExecContext(ctx, `
-		WITH pin_ids(id) AS (`+pinRows+`),
+	_, err = tx.ExecContext(ctx, `
+		WITH `+vaultQuotaCTEs+`,
+		pin_ids(id) AS (`+pinRows+`),
 		protected(key) AS (
 			SELECT a.key FROM pin_ids p JOIN vault_aliases a ON a.release_id=p.id
 		),
 		candidates AS (
-			SELECT r.key, sum(r.len) OVER (
+			SELECT r.key, sum(q.bytes) OVER (
 				ORDER BY CASE WHEN r.uses<=1 THEN 0 ELSE 1 END,r.last_used,r.key
-			) - r.len AS prior
-			FROM vault_releases r
-			WHERE r.dead=0 AND r.owner_match=0 AND r.source<>'import:arr'
-			  AND `+outsidePluginNZBQuota+`
+			) - q.bytes AS prior
+			FROM quota_entries q JOIN vault_releases r ON r.key=q.key
+			WHERE r.owner_match=0 AND r.source<>'import:arr'
 			  AND NOT EXISTS (SELECT 1 FROM vault_aliases a WHERE a.key=r.key AND a.indexer_id='import:arr')
 			  AND NOT EXISTS (SELECT 1 FROM protected p WHERE p.key=r.key)
 			  AND NOT EXISTS (SELECT 1 FROM pin_ids p
 			                  WHERE p.id IN (r.key,'vault-'||r.key,'vault-record:'||r.key,NULLIF(r.cache_id,'')))
 		)
 		UPDATE vault_releases SET dead=? WHERE key IN (SELECT key FROM candidates WHERE prior<?)`,
-		string(pinned), quotaEvicted, total-limit)
-	return e
+		pluginNZBExemptBytes, string(pinned), quotaEvicted, total-limit)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE vault_aliases SET nzb_password=''
+		WHERE indexer_id=? AND nzb_password<>'' AND key IN (SELECT key FROM vault_releases WHERE dead=?)`,
+		PluginNZBAliasIndexer, quotaEvicted)
+	return err
 }
 
 // Retire expired retry payloads during scheduled vault compaction. Active

@@ -440,6 +440,9 @@ func (a *claimAttempt) ack(ans claimAnswer) {
 		encodeEvidence(a.evidence), baselineAt, boolInt(ans.baselineComplete), a.id}
 	a.ackPending = true
 	a.mu.Unlock()
+	// An add whose answer names an item adopts it: a delete of that item
+	// still pending (another acquisition's trial) is taken up.
+	s.svc.takeUp(s.accountFP, ans.itemID)
 	a.writeOp(claimOp{kind: "ack", query: `UPDATE debrid_claims SET state=?, acked_at=?, item_id=?, item_kind=?, alt_id=?, origin=?, proof=?, evidence=?, baseline_at=?, baseline_complete=?, revision=revision+1 WHERE claim_id=?`,
 		args: args, after: a.ackDone, rows: func(n int64) {
 			a.mu.Lock()

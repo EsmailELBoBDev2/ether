@@ -660,3 +660,41 @@ func TestRemovalAdoptionUnmappedCountsEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// Another add whose answer names the item (a provider that returns the
+// item it already holds for the hash) adopts it: a pending delete of it is
+// taken up at the answer, before any claim of the add has committed.
+func TestRemovalAddAnswerTakesUp(t *testing.T) {
+	for _, kind := range deletingKinds {
+		for _, row := range []struct {
+			name, account, item string
+			taken               bool
+		}{
+			{"names the item", "", "77", true},
+			{"names another item", "", "78", false},
+			{"names the item on another account", "fp-elsewhere", "77", false},
+		} {
+			t.Run(kind+"/"+row.name, func(t *testing.T) {
+				db := store.OpenTest(t)
+				svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
+				scope := claimTestScope(db, kind, true)
+				scope.svc = svc
+				a := takeupAttempt(t, scope, "77")
+				t.Cleanup(a.pend("77"))
+				other := claimTestScope(db, kind, true)
+				other.svc = svc
+				if row.account != "" {
+					other.accountFP = row.account
+				}
+				b := other.begin()
+				b.send(context.Background())
+				ans, _ := ruleAnswer(kind)
+				ans.itemID = row.item
+				b.ack(ans)
+				if got := a.isTaken(); got != row.taken {
+					t.Fatalf("taken %v, want %v", got, row.taken)
+				}
+			})
+		}
+	}
+}

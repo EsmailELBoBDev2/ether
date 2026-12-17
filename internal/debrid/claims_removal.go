@@ -356,8 +356,8 @@ func (a *claimAttempt) isTaken() bool {
 }
 
 // othersCommitted reports a committed claim of another acquisition naming
-// the item, or adding its hash since the window before this ack began; an
-// unreadable answer counts as one.
+// the item (same kind and id), or adding its hash since the window before
+// this ack began; an unreadable answer counts as one.
 func (a *claimAttempt) othersCommitted(ctx context.Context, id string) bool {
 	s := a.scope
 	if s.w == nil || s.w.db == nil {
@@ -365,11 +365,21 @@ func (a *claimAttempt) othersCommitted(ctx context.Context, id string) bool {
 	}
 	a.mu.Lock()
 	since := a.ackedAt.Add(-claimCleanupWindow).UnixMilli()
+	kind := a.itemKind
 	a.mu.Unlock()
 	var n int
-	err := s.w.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_claims WHERE account_fp=? AND claim_id<>? AND (item_id=? OR info_hash=? AND sent_at>=?)`,
-		s.accountFP, a.id, id, s.hash, since).Scan(&n)
+	err := s.w.db.QueryRowContext(ctx, othersCommittedQuery, othersCommittedArgs(s.accountFP, a.id, kind, id, s.hash, since)...).Scan(&n)
 	return err != nil || n > 0
+}
+
+// othersCommittedQuery is two lookups, each served by one index of
+// debrid_claims, that stop at their first match. The hash lookup takes
+// any kind: an add not answered yet names no item.
+const othersCommittedQuery = `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_claims WHERE account_fp=? AND item_kind=? AND item_id=? AND claim_id<>?)
+ OR EXISTS (SELECT 1 FROM debrid_claims WHERE account_fp=? AND info_hash=? AND sent_at>=? AND claim_id<>?) THEN 1 ELSE 0 END`
+
+func othersCommittedArgs(account, claim, kind, item, hash string, since int64) []any {
+	return []any{account, kind, item, claim, account, strings.ToLower(hash), since, claim}
 }
 
 // claimCleanup is what one startup cleanup reads from the Service, taken

@@ -202,8 +202,8 @@ func TestRemovalCrashRestartScope(t *testing.T) {
 			}
 		}},
 		{name: "item named by another claim", edit: func(t *testing.T, db *sql.DB, _ *time.Time, _ *string) {
-			if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, install_id, purpose, state, sent_at, item_id)
-SELECT 'reuse', provider_id, provider_kind, account_fp, 'other', install_id, purpose, 'acked', sent_at+1, item_id FROM debrid_claims`); err != nil {
+			if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, install_id, purpose, state, sent_at, item_id, item_kind)
+SELECT 'reuse', provider_id, provider_kind, account_fp, 'other', install_id, purpose, 'acked', sent_at+1, item_id, item_kind FROM debrid_claims`); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -430,8 +430,8 @@ func TestRemovalCrashRestartRechecksAfterRecord(t *testing.T) {
 			}()
 			<-recording
 			if tc.other {
-				if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id)
-SELECT 'two', provider_id, provider_kind, account_fp, '0000000000000000000000000000000000000009', 'two', install_id, purpose, 'acked', sent_at+1, item_id FROM debrid_claims`); err != nil {
+				if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id, item_kind)
+SELECT 'two', provider_id, provider_kind, account_fp, '0000000000000000000000000000000000000009', 'two', install_id, purpose, 'acked', sent_at+1, item_id, item_kind FROM debrid_claims`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -473,8 +473,8 @@ func TestRemovalPlayTakesItemUp(t *testing.T) {
 			}
 		}, 0},
 		{"two nodes, the other node recorded it", 2, func(t *testing.T, db *sql.DB, _, _ *Service) {
-			if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id, origin)
-SELECT 'two', provider_id, provider_kind, account_fp, info_hash, 'b', install_id, purpose, 'acked', sent_at+1, item_id, 'reused' FROM debrid_claims`); err != nil {
+			if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id, item_kind, origin)
+SELECT 'two', provider_id, provider_kind, account_fp, info_hash, 'b', install_id, purpose, 'acked', sent_at+1, item_id, item_kind, 'reused' FROM debrid_claims`); err != nil {
 				t.Fatal(err)
 			}
 		}, 0},

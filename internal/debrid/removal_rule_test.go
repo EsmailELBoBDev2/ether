@@ -482,9 +482,18 @@ type recheckEnv struct {
 // newRecheckEnv is a Play's Real-Debrid uncached trial whose ack is still
 // queued at the decision, so the removal waits for it off the caller.
 func newRecheckEnv(t *testing.T) *recheckEnv {
+	return newRecheckEnvKind(t, config.DebridRealDebrid, nil)
+}
+
+// newRecheckEnvKind is newRecheckEnv on another provider class; edit
+// changes the scope before the add is sent.
+func newRecheckEnvKind(t *testing.T, kind string, edit func(*claimScope)) *recheckEnv {
 	t.Helper()
 	e := &recheckEnv{db: store.OpenTest(t), hold: make(chan struct{}), recording: make(chan struct{}), record: make(chan struct{})}
-	e.scope = claimTestScope(e.db, config.DebridRealDebrid, true)
+	e.scope = claimTestScope(e.db, kind, true)
+	if edit != nil {
+		edit(e.scope)
+	}
 	e.scope.now = func() time.Time { return claimTestNow.Add(time.Duration(e.offset.Load())) }
 	e.svc = &Service{playTrials: map[leaseKey]*playTrial{}}
 	e.scope.svc = e.svc
@@ -515,7 +524,11 @@ func newRecheckEnv(t *testing.T) *recheckEnv {
 	}
 	e.scope.w.write("hold", `SELECT 1`)
 	<-entered
-	e.a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+	ans, prove := ruleAnswer(kind)
+	e.a.ack(ans)
+	if prove {
+		e.a.prove(originCreated, proofPartial, map[string]string{"created_at": "x"})
+	}
 	// The acquisition ends; its owner leaves the hash.
 	e.p.mu.Lock()
 	delete(e.p.acquiring, testHash)
@@ -523,11 +536,22 @@ func newRecheckEnv(t *testing.T) *recheckEnv {
 	return e
 }
 
-// otherClaim commits another node's claim naming item or hash.
+// otherClaim commits another node's claim naming item (a torrent) or hash.
 func (e *recheckEnv) otherClaim(t *testing.T, id, item, hash string) {
 	t.Helper()
-	if _, err := e.db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id)
-VALUES (?, ?, ?, ?, ?, 'two', ?, ?, ?, ?, ?)`, id, e.scope.providerID, e.scope.kind, e.scope.accountFP, hash, claimTestInstall, purposeTrial, claimAcked, claimTestNow.Add(time.Second).UnixMilli(), item); err != nil {
+	kind := ""
+	if item != "" {
+		kind = itemTorrent
+	}
+	e.claimRow(t, id, e.scope.accountFP, kind, item, hash, claimTestNow.Add(time.Second))
+}
+
+// claimRow commits another acquisition's claim on account, naming item of
+// kind, or hash, sent at sent.
+func (e *recheckEnv) claimRow(t *testing.T, id, account, kind, item, hash string, sent time.Time) {
+	t.Helper()
+	if _, err := e.db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id, item_kind)
+VALUES (?, ?, ?, ?, ?, 'two', ?, ?, ?, ?, ?, ?)`, id, e.scope.providerID, e.scope.kind, account, hash, claimTestInstall, purposeTrial, claimAcked, sent.UnixMilli(), item, kind); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -617,4 +641,79 @@ func fakeDelete(ctx context.Context, deletes *atomic.Int32) error {
 	}
 	deletes.Add(1)
 	return nil
+}
+
+// Another acquisition's committed claim keeps the item when it names the
+// same account and the same item (of the same kind), or the same account
+// and the trial's hash, sent from the window before the trial's answer
+// on. The hash is compared lowercase, as claims record it. Checked after
+// the delete's own record, on every class the rule deletes on.
+func TestRemovalRuleOtherClaims(t *testing.T) {
+	other := strings.Repeat("cd", 20)
+	cutoff := claimTestNow.Add(-claimCleanupWindow)
+	for _, kind := range []string{config.DebridRealDebrid, config.DebridAllDebrid, config.DebridTorBox, config.DebridTorrin} {
+		for _, tc := range []struct {
+			name  string
+			upper bool // the trial's hash given in capitals
+			claim func(t *testing.T, e *recheckEnv)
+			want  int32
+		}{
+			{"no other claim", false, nil, 1},
+			{"the same item under another hash", false, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", e.scope.accountFP, itemTorrent, "T1", other, claimTestNow.Add(time.Second))
+			}, 0},
+			{"the same id as another kind of item", false, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", e.scope.accountFP, itemQueued, "T1", other, claimTestNow.Add(time.Second))
+			}, 1},
+			{"the hash, no item yet", false, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", e.scope.accountFP, "", "", testHash, claimTestNow.Add(time.Second))
+			}, 0},
+			{"the hash, the trial's hash given in capitals", true, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", e.scope.accountFP, "", "", testHash, claimTestNow.Add(time.Second))
+			}, 0},
+			{"the same item, the trial's hash given in capitals", true, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", e.scope.accountFP, itemTorrent, "T1", testHash, cutoff.Add(-time.Hour))
+			}, 0},
+			{"the hash, sent at the cutoff", false, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", e.scope.accountFP, "", "", testHash, cutoff)
+			}, 0},
+			{"the hash, sent before the cutoff", false, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", e.scope.accountFP, itemTorrent, "T0", testHash, cutoff.Add(-time.Millisecond))
+			}, 1},
+			{"another account's claim on the item and the hash", false, func(t *testing.T, e *recheckEnv) {
+				e.claimRow(t, "o", "fp-other", itemTorrent, "T1", testHash, claimTestNow.Add(time.Second))
+			}, 1},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				e := newRecheckEnvKind(t, kind, func(s *claimScope) {
+					if tc.upper {
+						s.hash = strings.ToUpper(testHash)
+					}
+				})
+				var deletes atomic.Int32
+				remove := func(ctx context.Context, _ string) error { return fakeDelete(ctx, &deletes) }
+				e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove)
+				e.a.settle("not-cached", "")
+				close(e.hold)
+				<-e.recording
+				if tc.claim != nil {
+					tc.claim(t, e)
+				}
+				close(e.record)
+				settleRemovals(t, e.scope)
+				if got := deletes.Load(); got != tc.want {
+					t.Fatalf("deletes %d, want %d", got, tc.want)
+				}
+			})
+		}
+		t.Run(kind+"/unreadable", func(t *testing.T) {
+			scope := claimTestScope(store.OpenTest(t), kind, true)
+			a := takeupAttempt(t, scope, "T1")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if !a.othersCommitted(ctx, "T1") {
+				t.Fatal("an unreadable answer let the delete leave")
+			}
+		})
+	}
 }

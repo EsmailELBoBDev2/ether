@@ -155,6 +155,11 @@ func (c *PaletteCache) schedule(key core.RatingKey, path, pluginID string) {
 			}
 			var data []byte
 			data, _, err = c.PluginArtwork(artwork.CachedArtworkOnly(cctx), pluginID, path)
+			if errors.Is(err, artwork.ErrNotFound) {
+				// The client may load this image after asking for its colours.
+				// Retry on the next lookup once the artwork has been cached.
+				return
+			}
 			if err == nil {
 				colors, err = paletteFromBytes(data)
 			}

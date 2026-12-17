@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -255,6 +256,17 @@ func (a *App) readPluginArtworkForPlugin(ctx context.Context, pluginID, rawURL s
 	scope, authorize, err := a.pluginsRT.mgr.ArtworkNetworkPolicy(ctx, pluginID, rawURL)
 	if err != nil {
 		return nil, "", err
+	}
+	// The app's injected image reader can supply fixture images for unsigned URLs.
+	if a.opts.urlImages != nil && !plugins.HasQuerySecret(rawURL) {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := authorize(ctx, u); err != nil {
+			return nil, "", err
+		}
+		return a.opts.urlImages.GetUntrustedURL(ctx, rawURL)
 	}
 	ctx = artwork.WithRemoteSource(ctx, pluginID)
 	if plugins.HasQuerySecret(rawURL) {

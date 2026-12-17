@@ -300,6 +300,15 @@ func artworkSourceWidth(transform frontend.ArtworkTransform) int {
 	return transform.Width
 }
 
+// ReadProjectedPluginArtwork is for protocol readers that have already
+// authorized access and selected an image from the projected item.
+func (a Source) ReadProjectedPluginArtwork(ctx context.Context, pluginID, path string) ([]byte, string, error) {
+	if a.PluginItemArtwork == nil {
+		return nil, "", core.ErrNotAvailable
+	}
+	return a.PluginItemArtwork(ctx, pluginID, path)
+}
+
 func (a Source) remote(ctx context.Context, path string, width int) ([]byte, string, error) {
 	// Plugin items (and any other source) can carry absolute artwork URLs;
 	// fetch those through the untrusted-URL client, like programme and

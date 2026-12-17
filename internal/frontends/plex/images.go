@@ -652,7 +652,11 @@ func (s *Server) servePersonImage(w http.ResponseWriter, r *http.Request, key fr
 		return
 	}
 	if key.IsPluginKey() && (strings.HasPrefix(imagePath, "https://") || strings.HasPrefix(imagePath, "http://")) {
-		s.servePluginPersonImage(w, r, key, matchedPerson.TMDB, imagePath, width)
+		pluginID := ""
+		if matchedPerson.ThumbPath != "" {
+			pluginID = t.ItemRef.Plugin()
+		}
+		s.servePluginPersonImage(w, r, key, matchedPerson.TMDB, pluginID, imagePath, width)
 		return
 	}
 	if plexImageURL(imagePath) {

@@ -10,12 +10,23 @@ export type RibbonShape =
   "" | "pill" | "notch" | "sash" | "banner" | "top_strip" | "bottom_strip" | "off";
 export type RibbonFinish = "" | "frosted" | "filled";
 export type RibbonTrigger =
-  "" | "automatic" | "new" | "leaving" | "top_rated" | "quality" | "collection" | "custom";
+  | ""
+  | "automatic"
+  | "new"
+  | "leaving"
+  | "top_rated"
+  | "quality"
+  | "collection"
+  | "custom"
+  | "status";
+export type RibbonContent = "" | "text" | "network" | "network_and_label";
+export type NetworkLogoColor = "original" | "white" | "black" | "auto";
 export type QualityStyle =
   "" | "pills" | "bookmark" | "edge_pill" | "quality_age" | "icon_row" | "age_only" | "off";
 export type AgeStyle = "" | "shield" | "pill" | "minimal";
 
-export type BuiltinLayerId = "vignette" | "logo" | "ribbon" | "marks" | "age" | "ratings";
+export type BuiltinLayerId =
+  "vignette" | "logo" | "network" | "ribbon" | "marks" | "age" | "ratings";
 export type CanvasElementKind = "text" | "shape";
 export type CanvasShapeKind = "rectangle" | "rounded" | "ellipse" | "frame" | "line";
 export type CanvasTextBackdrop = "" | "none" | "frosted" | "filled";
@@ -52,6 +63,8 @@ export type CanvasElement = {
 };
 
 export type CanvasDesign = {
+  networkColor?: NetworkLogoColor;
+  networkBackdrop?: CanvasTextBackdrop;
   objects?: Record<string, ObjectPlacement>;
   elements?: CanvasElement[];
   order?: string[];
@@ -108,6 +121,7 @@ export type StyleOverride = {
   ribbonShape?: RibbonShape;
   ribbonFinish?: RibbonFinish;
   ribbonTrigger?: RibbonTrigger;
+  ribbonContent?: RibbonContent;
   ribbonText?: string;
   ribbonColor?: string;
   qualityStyle?: QualityStyle;
@@ -177,6 +191,7 @@ export type Overlays = {
   ribbonShape: RibbonShape;
   ribbonFinish: RibbonFinish;
   ribbonTrigger: RibbonTrigger;
+  ribbonContent?: RibbonContent;
   ribbonText: string;
   ribbonColor: string;
   qualityStyle: QualityStyle;
@@ -204,6 +219,8 @@ function normalizeCanvas(canvas: CanvasDesign | undefined): CanvasDesign | undef
   if (Object.keys(objects).length > 0 || canvas.objects) out.objects = objects;
   if (elements) out.elements = elements;
   if (order) out.order = order;
+  if (canvas.networkColor !== undefined) out.networkColor = canvas.networkColor;
+  if (canvas.networkBackdrop !== undefined) out.networkBackdrop = canvas.networkBackdrop;
   if (canvas.text !== undefined) out.text = canvas.text;
   if (canvas.shape !== undefined) out.shape = canvas.shape;
   return out;
@@ -239,6 +256,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
     ribbonShape: s.ribbonShape ?? "",
     ribbonFinish: s.ribbonFinish ?? "",
     ribbonTrigger: s.ribbonTrigger ?? "",
+    ribbonContent: s.ribbonContent ?? "",
     ribbonText: s.ribbonText ?? "",
     ribbonColor: s.ribbonColor ?? "",
     qualityStyle: s.qualityStyle ?? "",
@@ -308,6 +326,7 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
   const isHidden = (id: BuiltinLayerId) => Boolean(objects?.[id]?.hidden);
 
   if ((s.vignette === "dark" || s.vignette === "tinted") && !isHidden("vignette")) return true;
+  if (objects?.network && !isHidden("network")) return true;
   if (s.artworkMode === "textless" && !isHidden("logo")) return true;
   if (s.status && s.ribbonShape !== "off" && !isHidden("ribbon")) return true;
   if (s.quality && s.qualityStyle !== "off" && !isHidden("marks")) return true;
@@ -335,6 +354,27 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       ratingLayout: "off",
       ribbonShape: "off",
       qualityStyle: "off",
+    },
+  },
+  {
+    id: "network_sash",
+    name: t("Network and show status"),
+    description: t("Network logo and show status in the top-left corner"),
+    override: {
+      enabled: true,
+      status: true,
+      quality: false,
+      ratings: false,
+      details: false,
+      ageRating: false,
+      artworkMode: "original",
+      vignette: "none",
+      ribbonShape: "sash",
+      ribbonFinish: "filled",
+      ribbonTrigger: "status",
+      ribbonContent: "network_and_label",
+      ribbonColor: "auto",
+      canvas: {},
     },
   },
   {
@@ -562,6 +602,7 @@ export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
     ribbonShape: settings.ribbonShape,
     ribbonFinish: settings.ribbonFinish,
     ribbonTrigger: settings.ribbonTrigger,
+    ribbonContent: settings.ribbonContent || "text",
     ribbonText: settings.ribbonText,
     ribbonColor: settings.ribbonColor,
     qualityStyle: settings.qualityStyle,
@@ -590,6 +631,7 @@ export function applyPresetById(
     ribbonShape: "",
     ribbonFinish: "",
     ribbonTrigger: "",
+    ribbonContent: "",
     ribbonText: "",
     ribbonColor: "",
     qualityStyle: "",

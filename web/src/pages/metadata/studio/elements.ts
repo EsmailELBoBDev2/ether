@@ -37,6 +37,7 @@ export type PosterLayerEntry = {
 export const DEFAULT_LAYER_ORDER: readonly (BuiltinLayerId | CanvasElementKind)[] = [
   "vignette",
   "logo",
+  "network",
   "shape",
   "marks",
   "age",
@@ -48,6 +49,7 @@ export const DEFAULT_LAYER_ORDER: readonly (BuiltinLayerId | CanvasElementKind)[
 const BUILTIN_IDS: readonly BuiltinLayerId[] = [
   "vignette",
   "logo",
+  "network",
   "marks",
   "age",
   "ribbon",
@@ -68,6 +70,8 @@ function builtinLayerName(id: BuiltinLayerId): string {
       return t("Vignette");
     case "logo":
       return t("Clearlogo");
+    case "network":
+      return t("Network");
     case "ribbon":
       return t("Ribbon");
     case "marks":
@@ -101,6 +105,8 @@ function isBuiltinActive(settings: Overlays, id: BuiltinLayerId): boolean {
       return settings.vignette === "dark" || settings.vignette === "tinted";
     case "logo":
       return settings.artworkMode === "textless";
+    case "network":
+      return Boolean(settings.canvas?.objects?.network);
     case "ribbon":
       return settings.status && settings.ribbonShape !== "off";
     case "marks":
@@ -125,6 +131,8 @@ function cloneCanvas(canvas: CanvasDesign | undefined): CanvasDesign {
     }
   }
   return {
+    ...(canvas?.networkColor !== undefined ? { networkColor: canvas.networkColor } : {}),
+    ...(canvas?.networkBackdrop !== undefined ? { networkBackdrop: canvas.networkBackdrop } : {}),
     ...(canvas?.text !== undefined ? { text: canvas.text } : {}),
     ...(canvas?.shape !== undefined ? { shape: canvas.shape } : {}),
     objects,
@@ -147,6 +155,8 @@ function compactCanvas(canvas: CanvasDesign): CanvasDesign | undefined {
   if (hasObjects) out.objects = objects;
   if (hasElements) out.elements = elements;
   if (hasOrder) out.order = order;
+  if (canvas.networkColor !== undefined) out.networkColor = canvas.networkColor;
+  if (canvas.networkBackdrop !== undefined) out.networkBackdrop = canvas.networkBackdrop;
   if (canvas.text !== undefined) out.text = canvas.text;
   if (canvas.shape !== undefined) out.shape = canvas.shape;
   return out;
@@ -303,6 +313,10 @@ export function addPosterElement(
   let addedId: string = kind;
 
   switch (kind) {
+    case "network": {
+      objects.network = { ...objects.network, hidden: false };
+      break;
+    }
     case "ribbon": {
       patch.status = true;
       patch.ribbonShape =
@@ -416,6 +430,9 @@ export function removePosterElement(settings: Overlays, id: string): Overlays {
 
   if (isBuiltinLayerId(id)) {
     switch (id) {
+      case "network":
+        delete objects.network;
+        break;
       case "ribbon":
         patch.status = false;
         patch.ribbonShape = "off";
@@ -528,7 +545,7 @@ export function updateObjectPlacement(
         delete merged[key];
       }
     }
-    if (Object.keys(merged).length === 0 && id !== "age") {
+    if (Object.keys(merged).length === 0 && id !== "age" && id !== "network") {
       delete objects[id];
     } else {
       objects[id] = merged;
@@ -621,7 +638,7 @@ export function resetObjectPlacement(settings: Overlays, id: string): Overlays {
       delete cleaned.x;
       delete cleaned.y;
       delete cleaned.scale;
-      if (Object.keys(cleaned).length === 0 && id !== "age") {
+      if (Object.keys(cleaned).length === 0 && id !== "age" && id !== "network") {
         delete objects[id];
       } else {
         objects[id] = cleaned;
@@ -648,6 +665,7 @@ export function clearAllOverlays(settings: Overlays): Overlays {
     ratingLayout: "off",
     ribbonShape: "off",
     ribbonTrigger: "",
+    ribbonContent: "",
     ribbonText: "",
     ribbonColor: "",
     qualityStyle: "off",

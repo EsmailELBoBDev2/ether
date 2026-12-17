@@ -64,7 +64,7 @@ func (a Acceptance) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "auth
 func (a Acceptance) MarshalJSON() ([]byte, error) { return []byte(`"auth.Acceptance"`), nil }
 
 // ReceiptCurrent reports whether a still names the credential Accept minted
-// and that credential's current local revocation state. It does not ask plex.tv.
+// and that credential's current revocation state. It does not ask plex.tv.
 func (s *Service) ReceiptCurrent(ctx context.Context, a Acceptance) error {
 	if s == nil || a.id == 0 || a.incarnation == 0 || a.incarnation != s.incarnation || a.viewer == 0 {
 		return core.ErrUnauthorized
@@ -74,6 +74,17 @@ func (s *Service) ReceiptCurrent(ctx context.Context, a Acceptance) error {
 	if !ok || rec.viewer != a.viewer {
 		s.mu.RUnlock()
 		return core.ErrUnauthorized
+	}
+	if rec.origin != originDelegation {
+		s.mu.RUnlock()
+		if err := s.syncPlexCredential(ctx, rec.hash); err != nil {
+			return err
+		}
+		s.mu.RLock()
+		if current, ok := s.receipts[a.id]; !ok || current != rec {
+			s.mu.RUnlock()
+			return core.ErrUnauthorized
+		}
 	}
 	now := s.o.Now()
 	switch rec.origin {

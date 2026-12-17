@@ -96,7 +96,12 @@ func (s *Service) rejectRevokedPlexToken(ctx context.Context, hash string) error
 	s.mu.RUnlock()
 	s.reject(hash)
 	if !known {
-		return nil
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_checked_plex_tokens WHERE token_hash=?)`, hash).Scan(&known); err != nil {
+			return err
+		}
+		if !known {
+			return nil
+		}
 	}
 	// Only persist revocation for a credential we previously accepted.
 	// Arbitrary bad input must not grow a durable denial list.

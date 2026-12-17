@@ -1469,13 +1469,20 @@ func (f *remoteFile) rerouteHost(ctx context.Context, failed string, gen int, st
 // are the metronome because a slow-but-answering route never trips the
 // zero-byte stall detector: without this, a healthy edge behind a fully
 // dribbled set would stay unfound while the degraded route kept playing.
-// The kick never queues: one flight at a time, no-op when settled.
-func (f *remoteFile) kickDiscovery() {
+// The kick never queues: it claims the shared reroute slot before starting
+// the worker. It returns the completion channel only if it starts a wave.
+func (f *remoteFile) kickDiscovery() <-chan struct{} {
 	f.mu.Lock()
 	now := f.e.now()
-	if f.closed || !f.routeDegraded || f.discoverLeft <= 0 || f.discovering || now.Before(f.replayAt) {
+	if f.ctx.Err() != nil || f.closed || !f.routeDegraded || f.discoverLeft <= 0 || f.discovering || now.Before(f.replayAt) {
 		f.mu.Unlock()
-		return
+		return nil
+	}
+	select {
+	case f.rerouteSem <- struct{}{}:
+	default:
+		f.mu.Unlock()
+		return nil
 	}
 	f.discovering = true
 	// An exploration is cancellable at the next lifecycle transition: stream
@@ -1486,7 +1493,12 @@ func (f *remoteFile) kickDiscovery() {
 	f.huntSeq++
 	baseGen := f.gen // the degraded generation this hunt serves; the replacement payload is not its business
 	f.mu.Unlock()
-	go f.discoverStrictRoute(hctx, cancel, seq, baseGen)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.discoverStrictRoute(hctx, cancel, seq, baseGen)
+	}()
+	return done
 }
 
 type edgeDiscoveryKey struct{}
@@ -1504,28 +1516,21 @@ func (f *remoteFile) discoverStrictRoute(hctx context.Context, cancel context.Ca
 	defer cancel()
 	defer func() {
 		f.mu.Lock()
+		<-f.rerouteSem
 		f.discovering = false
 		if seq == f.huntSeq-1 {
-			f.huntCancel = nil // only the newest flight may retire the handle; a stolen one stays armed
+			f.huntCancel = nil // only the newest flight may retire the handle
 		}
 		f.mu.Unlock()
 	}()
-	select {
-	case f.rerouteSem <- struct{}{}:
-	case <-hctx.Done():
-		return
-	default: // a wave already owns the slot; this beat is not queued
-		return
-	}
-	defer func() { <-f.rerouteSem }()
 	f.mu.Lock()
 	now := f.e.now()
 	if hctx.Err() != nil || f.closed || f.gen != baseGen || now.Before(f.replayAt) {
 		f.mu.Unlock()
 		return
 	}
-	// Pace actual waves with replay. A kick that loses the shared slot
-	// or belongs to a closed stream must leave the next delivery eligible.
+	// Pace actual waves with replay. A wave cancelled before it reaches
+	// this point leaves the next delivery eligible.
 	f.replayAt = now.Add(rerouteSpacing)
 	visit, from := f.freshVisit(), f.degradedFrom
 	f.mu.Unlock()

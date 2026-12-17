@@ -373,10 +373,11 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	engine := wasm.NewEngine(a.log.With("component", "plugins-wasm"))
 	mgr.RegisterRuntime("hosted", plugins.HostedRuntimeFactory(engine))
 	if err := cat.EnforceCachedRevocations(ctx); err != nil {
+		cat.Close()
 		_ = engine.Close()
 		return nil, err
 	}
-	a.closers = append(a.closers, func() { _ = engine.Close() })
+	a.closers = append(a.closers, func() { _ = engine.Close() }, cat.Close)
 	grants, err := identity.NewGrants(a.db, a.users, 30*24*time.Hour, nil)
 	if err != nil {
 		a.log.Warn("plugin credentials unavailable", "err", err)
@@ -841,6 +842,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	}
 	a.closers = append(a.closers, func() {
 		cancelRun()
+		cat.Close()
 		kindResolver.Close()
 		stopPlayback()
 		stopState()

@@ -20,7 +20,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
-	"golang.org/x/sync/singleflight"
 )
 
 // DefaultRefreshInterval is how often the background loop refreshes the signed index.
@@ -57,8 +56,9 @@ type Service struct {
 	log           *slog.Logger
 	now           func() time.Time
 
-	updateRefresh singleflight.Group
-	fetchRefresh  singleflight.Group
+	lifetime      *refreshLifetime
+	updateRefresh refreshFlight
+	fetchRefresh  refreshFlight
 	ingestMu      sync.Mutex
 	mu            sync.RWMutex
 	idx           Index
@@ -69,10 +69,10 @@ type Service struct {
 // New constructs a catalogue service and loads any previously cached index
 // from the database.
 func New(opts Options) (*Service, error) {
-	return newService(opts, "", nil)
+	return newService(context.Background(), newRefreshLifetime(), opts, "", nil)
 }
 
-func newService(opts Options, marketplaceID string, applies func(plugins.Record) bool) (*Service, error) {
+func newService(ctx context.Context, lifetime *refreshLifetime, opts Options, marketplaceID string, applies func(plugins.Record) bool) (*Service, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
@@ -91,6 +91,7 @@ func newService(opts Options, marketplaceID string, applies func(plugins.Record)
 		pub = k
 	}
 	s := &Service{
+		lifetime:      lifetime,
 		policy:        opts.OperatorPolicy,
 		cache:         cacheStore{db: opts.DB, marketplaceID: marketplaceID},
 		marketplaceID: marketplaceID,
@@ -102,11 +103,16 @@ func newService(opts Options, marketplaceID string, applies func(plugins.Record)
 		log:           opts.Log,
 		now:           opts.Now,
 	}
-	if idx, t, ok := s.cache.load(context.Background(), pub, s.indexURL); ok && s.Configured() {
+	if idx, t, ok := s.cache.load(ctx, pub, s.indexURL); ok && s.Configured() {
 		s.idx = idx
 		s.fetchedAt = t
 	}
 	return s, nil
+}
+
+// Close cancels refreshes and waits for them to finish.
+func (s *Service) Close() {
+	s.lifetime.close()
 }
 
 // Configured reports whether both an index URL and a public key are set.
@@ -147,6 +153,11 @@ func (s *Service) RunRevocations(ctx context.Context, interval time.Duration) {
 }
 
 func (s *Service) run(ctx context.Context, interval time.Duration, checkUpdates bool) {
+	ctx, finish, err := s.lifetime.begin(ctx)
+	if err != nil {
+		return
+	}
+	defer finish()
 	if interval <= 0 {
 		interval = DefaultRefreshInterval
 	}
@@ -185,27 +196,34 @@ func (s *Service) RefreshForUpdateCheck(ctx context.Context) (*time.Time, error)
 	if !s.Configured() {
 		return nil, nil
 	}
-	result := s.updateRefresh.DoChan("index", func() (any, error) {
+	ctx, finish, err := s.lifetime.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+
+	// A disconnected caller must not cancel the shared refresh.
+	result, err := s.updateRefresh.start(s.lifetime, context.WithoutCancel(ctx), func(ctx context.Context) (Index, error) {
 		s.mu.RLock()
 		fetchedAt := s.fetchedAt
 		s.mu.RUnlock()
 		if !fetchedAt.IsZero() && s.now().Sub(fetchedAt) < updateCheckMaxAge {
-			return nil, nil
+			return Index{}, nil
 		}
-		// A disconnected caller must not cancel the shared refresh.
-		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), updateCheckTimeout)
+		refreshCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 		defer cancel()
-		_, err := s.refreshShared(refreshCtx, false)
-		return nil, err
+		return s.refreshShared(refreshCtx, false)
 	})
+	if err != nil {
+		return nil, err
+	}
 	waitCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()
-	var err error
 	select {
 	case <-waitCtx.Done():
 		err = waitCtx.Err()
-	case res := <-result:
-		err = res.Err
+	case <-result.done:
+		err = result.err
 	}
 	if err == nil {
 		return nil, nil
@@ -220,22 +238,40 @@ func (s *Service) RefreshForUpdateCheck(ctx context.Context) (*time.Time, error)
 }
 
 func (s *Service) refreshShared(ctx context.Context, checkUpdates bool) (Index, error) {
-	result := s.fetchRefresh.DoChan("index", func() (any, error) {
-		return s.refresh(ctx, false)
+	ctx, finish, err := s.lifetime.begin(ctx)
+	if err != nil {
+		return Index{}, err
+	}
+	defer finish()
+	// The initiating caller owns cancellation of this fetch. The flight
+	// registers its own scope so we can return before the fetch unwinds.
+	result, err := s.fetchRefresh.start(s.lifetime, ctx, func(ctx context.Context) (Index, error) {
+		return s.fetchAndIngest(ctx, false)
 	})
+	if err != nil {
+		return Index{}, err
+	}
 	select {
 	case <-ctx.Done():
 		return Index{}, ctx.Err()
-	case res := <-result:
-		idx := res.Val.(Index)
-		if res.Err == nil && checkUpdates {
-			s.reconcile(ctx, idx, true)
+	case <-result.done:
+		if result.err == nil && checkUpdates && ctx.Err() == nil {
+			s.reconcile(ctx, result.idx, true)
 		}
-		return idx, res.Err
+		return result.idx, result.err
 	}
 }
 
 func (s *Service) refresh(ctx context.Context, checkUpdates bool) (Index, error) {
+	ctx, finish, err := s.lifetime.begin(ctx)
+	if err != nil {
+		return Index{}, err
+	}
+	defer finish()
+	return s.fetchAndIngest(ctx, checkUpdates)
+}
+
+func (s *Service) fetchAndIngest(ctx context.Context, checkUpdates bool) (Index, error) {
 	if err := s.policy.Require(operatorpolicy.Marketplace); err != nil {
 		return Index{}, err
 	}
@@ -258,6 +294,11 @@ func (s *Service) refresh(ctx context.Context, checkUpdates bool) (Index, error)
 // Ingest verifies and stores an index and signature directly, then reconciles
 // installed plugins.
 func (s *Service) Ingest(ctx context.Context, indexBytes, sigBytes []byte) (Index, error) {
+	ctx, finish, err := s.lifetime.begin(ctx)
+	if err != nil {
+		return Index{}, err
+	}
+	defer finish()
 	return s.ingest(ctx, indexBytes, sigBytes, true)
 }
 

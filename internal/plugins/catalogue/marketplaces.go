@@ -17,6 +17,7 @@ import (
 )
 
 type Marketplaces struct {
+	lifetime *refreshLifetime
 	config   *config.Store
 	options  Options
 	onChange func(context.Context)
@@ -47,7 +48,12 @@ func NewMarketplaces(cfg *config.Store, opts Options, onChange func(context.Cont
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	return &Marketplaces{config: cfg, options: opts, onChange: onChange, services: make(map[string]*Service)}
+	return &Marketplaces{lifetime: newRefreshLifetime(), config: cfg, options: opts, onChange: onChange, services: make(map[string]*Service)}
+}
+
+// Close stops refreshes across all marketplaces and waits for their workers.
+func (m *Marketplaces) Close() {
+	m.lifetime.close()
 }
 
 func marketplaceID(entry config.Marketplace) string {
@@ -71,6 +77,11 @@ func (m *Marketplaces) installSource(rec plugins.Record) string {
 }
 
 func (m *Marketplaces) snapshot() []marketplace {
+	ctx, finish, err := m.lifetime.begin(context.Background())
+	if err != nil {
+		return nil
+	}
+	defer finish()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cfg := m.config.Read().Plugins
@@ -95,7 +106,7 @@ func (m *Marketplaces) snapshot() []marketplace {
 			(key != config.OfficialCataloguePublicKey || official) {
 			opts := m.options
 			opts.IndexURL, opts.PublicKey = entry.IndexURL, key
-			service, _ = newService(opts, id, func(rec plugins.Record) bool {
+			service, _ = newService(ctx, m.lifetime, opts, id, func(rec plugins.Record) bool {
 				if !m.active(id) {
 					return false
 				}
@@ -190,6 +201,11 @@ func (m *Marketplaces) Add(ctx context.Context, link, key string) error {
 	if m.config.Locked("plugins.marketplaces") {
 		return errMarketplaceLocked
 	}
+	ctx, finish, err := m.lifetime.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer finish()
 	entry, err := config.ParseMarketplace(link, key)
 	if err != nil {
 		return &marketplaceInputError{err}
@@ -204,7 +220,7 @@ func (m *Marketplaces) Add(ctx context.Context, link, key string) error {
 	}
 	opts := m.options
 	opts.IndexURL, opts.PublicKey, opts.Manager = entry.IndexURL, entry.PublicKey, nil
-	service, err := newService(opts, marketplaceID(entry), nil)
+	service, err := newService(ctx, m.lifetime, opts, marketplaceID(entry), nil)
 	if err != nil {
 		return err
 	}
@@ -449,6 +465,11 @@ func (m *Marketplaces) EntryIconFor(rec plugins.Record) string {
 }
 
 func (m *Marketplaces) refresh(ctx context.Context, stale, updates bool, source string) (*time.Time, error) {
+	ctx, finish, err := m.lifetime.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	var group errgroup.Group
 	group.SetLimit(4)
 	var mu sync.Mutex
@@ -495,6 +516,11 @@ func (m *Marketplaces) RefreshPluginSource(ctx context.Context, rec plugins.Reco
 }
 
 func (m *Marketplaces) RunRevocations(ctx context.Context, interval time.Duration) {
+	ctx, finish, err := m.lifetime.begin(ctx)
+	if err != nil {
+		return
+	}
+	defer finish()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

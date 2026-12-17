@@ -766,7 +766,9 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 }
 
 func (im *Images) getRevalidatingURLWithOptions(ctx context.Context, key string, client *http.Client, rawURL string, pluginArtwork bool) ([]byte, string, error) {
-	defer im.recordVaultUse(ctx, key)
+	if !pluginArtwork || !im.cachedArtworkOnly(ctx) {
+		defer im.recordVaultUse(ctx, key)
+	}
 	host := urlHost(rawURL)
 	im.mu.Lock()
 	now := im.now()

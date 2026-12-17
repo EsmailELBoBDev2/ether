@@ -306,6 +306,7 @@ export async function apiFetch<T>(
   try {
     const headers = authHeaders(init);
     if (!headers.has("Accept")) headers.set("Accept", API_CALL_HEADERS.Accept);
+    headers.set("X-Ether-Scoped-Artwork", "1");
     res = await fetch(API_BASE + path, { redirect: "manual", ...init, headers });
   } catch (e) {
     if (isAbort(e)) throw e;

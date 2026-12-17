@@ -63,7 +63,7 @@ func (h *Handler) handleCatalogExternal(w http.ResponseWriter, r *http.Request) 
 	}
 	items := []card{}
 	for _, t := range ext.TitlesByIMDB(r.Context(), ids) {
-		items = append(items, card{h.cardFor(t), t.IDs.IMDB})
+		items = append(items, card{h.cardFor(r, t), t.IDs.IMDB})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -269,7 +269,7 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	cards := h.cardsFor(page.Items)
+	cards := h.cardsFor(r, page.Items)
 	if h.deps.CatalogPoster != nil {
 		for i, title := range page.Items {
 			if !title.Key.IsPluginKey() && (title.Type == core.TypeMovie || title.Type == core.TypeShow) &&
@@ -418,9 +418,10 @@ func (h *Handler) handleGeneratedImage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) cardFor(t core.Title) TitleCard {
+func (h *Handler) cardFor(r *http.Request, t core.Title) TitleCard {
 	card := CardFor(t)
-	if pluginID := t.ItemRef.Plugin(); t.Key.IsPluginKey() && pluginID != "" && h.deps.PluginArtwork != nil {
+	if pluginID := t.ItemRef.Plugin(); t.Key.IsPluginKey() && pluginID != "" &&
+		h.deps.PluginArtwork != nil && r.Header.Get("X-Ether-Scoped-Artwork") == "1" {
 		key := h.deps.Config.DerivedKey(PluginArtworkProxyKey)
 		card.Poster = PluginArtworkProxyURL(key, pluginID, card.Poster)
 		card.Backdrop = PluginArtworkProxyURL(key, pluginID, card.Backdrop)
@@ -428,10 +429,10 @@ func (h *Handler) cardFor(t core.Title) TitleCard {
 	return card
 }
 
-func (h *Handler) cardsFor(ts []core.Title) []TitleCard {
+func (h *Handler) cardsFor(r *http.Request, ts []core.Title) []TitleCard {
 	out := make([]TitleCard, 0, len(ts))
 	for _, t := range ts {
-		out = append(out, h.cardFor(t))
+		out = append(out, h.cardFor(r, t))
 	}
 	return out
 }
@@ -524,7 +525,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		items = items[:min(limit, len(items))]
 	}
 	if !withOrder {
-		writeJSON(w, http.StatusOK, map[string]any{"items": h.cardsFor(items), "titleQuery": titleQuery})
+		writeJSON(w, http.StatusOK, map[string]any{"items": h.cardsFor(r, items), "titleQuery": titleQuery})
 		return
 	}
 	type card struct {
@@ -533,7 +534,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]card, 0, min(len(items), limit))
 	for _, title := range items[:min(len(items), limit)] {
-		item := card{TitleCard: h.cardFor(title)}
+		item := card{TitleCard: h.cardFor(r, title)}
 		if order, err := h.deps.TitleManagement.StoredTitleEpisodeOrder(ctx, title.Key); err == nil {
 			item.EpisodeOrder = &order
 		}
@@ -744,7 +745,7 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	d := titleDetail{IMDBID: t.IDs.IMDB, TitleCard: h.cardFor(*t), Cast: people(t.Cast, 20), Directors: people(t.Directors, 5), Keywords: t.Keywords,
+	d := titleDetail{IMDBID: t.IDs.IMDB, TitleCard: h.cardFor(r, *t), Cast: people(t.Cast, 20), Directors: people(t.Directors, 5), Keywords: t.Keywords,
 		Tagline: t.Tagline, Language: t.Language, Status: t.Status, Studios: t.Studios, Countries: t.Countries,
 		IsReleased: t.IsReleased(now), ReleaseDate: airDate(t.Released), HomeRelease: airDate(t.HomeReleased), LastAirDate: airDate(t.LastAirDate),
 		Seasons: t.ChildCount, Episodes: t.LeafCount}

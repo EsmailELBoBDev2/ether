@@ -750,7 +750,7 @@ func (q *MetadataQueue) hashImage(ctx context.Context, job artworkMetadataJob) (
 		return artworkMetadata{}, err
 	}
 	thumbhash := base64.StdEncoding.EncodeToString(thumb)
-	if q.RememberHashes != nil {
+	if q.RememberHashes != nil && !job.request.Item.IsPluginKey() {
 		q.RememberHashes(ctx, data, hash, thumbhash)
 	}
 	return artworkMetadata{width: decoded.Bounds().Dx(), height: decoded.Bounds().Dy(), blurhash: hash, thumbhash: thumbhash}, nil

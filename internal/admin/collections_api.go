@@ -549,7 +549,7 @@ func (h *Handler) handleSavedCollectionBuild(w http.ResponseWriter, r *http.Requ
 	out := struct {
 		Items       []TitleCard `json:"items"`
 		LastBuiltAt *time.Time  `json:"lastBuiltAt,omitempty"`
-	}{Items: h.cardsFor(items)}
+	}{Items: h.cardsFor(r, items)}
 	if !at.IsZero() {
 		out.LastBuiltAt = &at
 	}
@@ -586,9 +586,9 @@ func (h *Handler) handlePreviewCollection(w http.ResponseWriter, r *http.Request
 	if took == 0 {
 		took = time.Since(started).Milliseconds()
 	}
-	out := previewResponse{Total: p.Total, MatchedTotal: p.MatchedTotal, PopularityRange: p.PopularityRange, Items: h.cardsFor(p.Items), Warnings: warnings, TookMs: took}
+	out := previewResponse{Total: p.Total, MatchedTotal: p.MatchedTotal, PopularityRange: p.PopularityRange, Items: h.cardsFor(r, p.Items), Warnings: warnings, TookMs: took}
 	if p.BuildItems != nil {
-		cards := h.cardsFor(p.BuildItems)
+		cards := h.cardsFor(r, p.BuildItems)
 		out.BuildItems = &cards
 	}
 	writeJSON(w, http.StatusOK, out)

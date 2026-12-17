@@ -247,7 +247,7 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 			items = items[:visibleCount]
 		}
 		plan.layout = append(plan.layout, frontend.NeutralHomeRow{Present: row.Layout.Present})
-		plan.pages = append(plan.pages, hubRender{titles: items, paint: func(ctx context.Context) model.Hub {
+		plan.pages = append(plan.pages, hubRender{homeID: row.ID, titles: items, paint: func(ctx context.Context) model.Hub {
 			byKey := make(map[string]*frontend.Title, len(items))
 			for i := range items {
 				byKey[items[i].Key.String()] = &items[i]
@@ -1381,11 +1381,8 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	})
 	if wantPlaylists {
 		frontend.SetHomeBuildStage(ctx, "playlists")
-		plHub := readHomeRow(ctx, func(ctx context.Context) model.Hub {
-			hub, _, _ := s.playlistsHubProjection(ctx, pr, count)
-			return hub
-		})
-		if plHub.HubIdentifier != "" && (candidateSelection == nil || candidateSelection[plHub.HubIdentifier]) {
+		plHub, _, ok := s.playlistsHubProjection(ctx, pr, count)
+		if ok && (candidateSelection == nil || candidateSelection[plHub.HubIdentifier]) {
 			arranged := []model.Hub{plHub}
 			if !composed {
 				hFact, nFact := homeLayoutFacts(plHub)

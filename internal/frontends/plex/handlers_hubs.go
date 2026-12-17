@@ -1191,15 +1191,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	publish := func(rows []model.Hub) { publishHomeRows(ctx, assemble(rows)) }
 	paintedRows := s.paintHomePages(ctx, pr, pages, publish)
 	frontend.SetHomeBuildStage(ctx, "playlists")
-	type playlistResult struct {
-		hub model.Hub
-		ok  bool
-	}
-	playlistRead := readHomeRow(ctx, func(ctx context.Context) playlistResult {
-		hub, _, ok := s.playlistsHubProjection(ctx, pr, count)
-		return playlistResult{hub, ok}
-	})
-	playlist, hasPlaylist = playlistRead.hub, playlistRead.ok
+	playlist, _, hasPlaylist = s.playlistsHubProjection(ctx, pr, count)
 	if hasPlaylist && frontend.FullHomeBuild(ctx) {
 		publish(paintedRows)
 	}
@@ -1361,6 +1353,7 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 		pls, err = s.playlists().List(ctx, pr.User.ID)
 	}
 	if err != nil {
+		frontend.ReportHomeWorkPending(ctx)
 		return model.Hub{}, frontend.Row{}, false
 	}
 	owned := pls[:0:0]
@@ -1388,6 +1381,7 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 	if pageFirst && len(pls) > 0 {
 		pls, err = reader.LoadPlaylistMembers(ctx, pr.User.ID, pls)
 		if err != nil {
+			frontend.ReportHomeWorkPending(ctx)
 			return model.Hub{}, frontend.Row{}, false
 		}
 	}

@@ -846,7 +846,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	ik := s.playIdentityFor(pr, key)
 	slot := frontend.IsExplicitVersionSlotSelector(selector)
 	offer, issued := s.issuedVersion(ik, selector)
-	if slot && !issued && allowSlotDiscovery && !s.isExpKindKey(key) {
+	if slot && !issued && !s.isExpKindKey(key) {
 		// A bare Part ID can arrive at a node that did not render the menu.
 		// Recheck the logical slot for this viewer against the current menu.
 		if source, ok := s.svc().variants.(frontend.VersionSlots); ok {

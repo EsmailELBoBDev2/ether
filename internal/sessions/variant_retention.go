@@ -146,10 +146,7 @@ func (r *VariantIDs) Flush(ctx context.Context) error {
 		rows = append(rows, variantRow{id: id, ref: ref})
 	}
 	r.mu.Unlock()
-	now := time.Now().Unix()
-	if !r.deferAdmission {
-		now = r.now().Unix()
-	}
+	now := r.now().Unix()
 	for i := 0; i < len(rows); i += variantTouchChunk {
 		chunk := rows[i:min(i+variantTouchChunk, len(rows))]
 		if err := r.writeSeen(ctx, chunk, now); err != nil {

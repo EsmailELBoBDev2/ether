@@ -819,8 +819,12 @@ func (s *sharedCache) readReleaseCacheStates(ctx context.Context, ids []string, 
 	if err != nil {
 		return err
 	}
+	idsSQL := `SELECT value FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		idsSQL = `SELECT jsonb_array_elements_text(CAST(? AS jsonb))`
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT release_id,bytes,size,played FROM segcache_releases
-		WHERE release_id IN (SELECT value FROM json_each(?))`, string(encoded))
+		WHERE release_id IN (`+idsSQL+`)`, string(encoded))
 	if err != nil {
 		return err
 	}

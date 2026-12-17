@@ -458,6 +458,9 @@ type Service struct {
 	localCacheHas        func(releaseID string) bool
 	localCacheStates     func(context.Context, []string) map[string]core.ReleaseCacheState
 	activeCachedReleases func([]string) map[string]bool
+	playingCopies        func(core.RatingKey) []core.PlayingCopy
+	cachedCopyAllowed    func(context.Context, *core.User, *core.Title) bool
+	cachedCopySubtitles  func(context.Context, *core.Title, *core.User, core.MediaInfo, core.Release) []core.StreamInfo
 	scorer               *FormatScorer
 	indexerPriority      map[string]int  // indexer id → Priority (lower ranks first)
 	indexerAddonOrder    map[string]bool // indexer id → keep Stremio add-on's own result order
@@ -659,6 +662,11 @@ func (s *Service) probedMediaFor(rel core.Release) (core.MediaInfo, bool) {
 }
 
 func (s *Service) probedMediaIn(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
+	if copies, _ := ctx.Value(playingCopyMediaKey{}).(map[string]core.MediaInfo); copies != nil {
+		if info, ok := copies[rel.ID]; ok {
+			return info, true
+		}
+	}
 	if s == nil {
 		return core.MediaInfo{}, false
 	}
@@ -1744,6 +1752,15 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if needArr && mayHaveLocal {
 		localFiles = s.localFilesFor(ctx, sreq)
 	}
+	if pin == nil && s.viewerTitleChoiceForResolve(req, exclude) == nil && s.viewerShowChoiceForResolve(req) == nil {
+		if res := s.resolveCachedCopyFit(ctx, req, sreq, profile, localFiles, &trace); res != nil {
+			if req.Prefer != "" {
+				selector, slotRelease = req.Prefer, res.Release.ID
+			}
+			return res, nil
+		}
+	}
+
 	preferLocal := core.IsAutoVersionSelector(req.Prefer)
 	waitForLocal := false
 	if preferLocal && mayHaveLocal && localFirstPreparation(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
@@ -3914,6 +3931,7 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 // the hosted ranking session, resolver settings and audio languages. The
 // feed evidence pass prepares it once and reuses it for every release.
 type rankEnv struct {
+	cacheFit               bool
 	keep                   bool
 	consolePin             *core.Release
 	animeIDOnly            *bool // records admission without title evidence for this ranking pass
@@ -4044,7 +4062,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	var rankKey [32]byte
 	var reuseRanking bool
-	if !req.Client.NoDeviceFit && env.animeIDOnly == nil && effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
+	if !env.cacheFit && !req.Client.NoDeviceFit && env.animeIDOnly == nil && effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
 		rankKey, reuseRanking = s.versionRankingKey(req, sreq, profile, pinID)
 	}
 	if menu && reuseRanking && ctx.Value(usenetRoutingKey{}) == nil {
@@ -4196,7 +4214,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	ctx = s.withProbePage(ctx, pool)
 	var playbackHistory slowPlaybackHistory
-	if !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
+	if !env.cacheFit && !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
 		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
 	}
 	var matched []core.Release
@@ -4319,6 +4337,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
 		}
+		if env.cacheFit && probed && !probe.Estimated {
+			if v := probe.Video(); v != nil && core.ResolutionTier(v.Width, v.Height) > 0 {
+				rel.Info.Height = core.ResolutionTier(v.Width, v.Height)
+				ct.Height = rel.Info.Height
+			}
+		}
 		if rel.Info.Stereo3D == "" || probed {
 			rel.Info.Stereo3D = releaseparse.StereoLayout(rel, "", probe)
 		}
@@ -4371,7 +4395,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		videoPenalty, audio, native := 0, audioUnknown, false
 		if !req.Client.NoDeviceFit && (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) &&
-			(autoStereo || videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || copyOptions != nil || req.Client.PreferredSourceHeight >= 720) {
+			(env.cacheFit || autoStereo || videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || copyOptions != nil || req.Client.PreferredSourceHeight >= 720) {
 			videoPenalty, audio, native = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted, copyOptions)
 			// The original-file route needs probed media. A matching declaration
 			// keeps an estimated release eligible until those facts are available.
@@ -4532,7 +4556,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		belowScore := !addonOrdered && profile.MinCustomFormatScore != nil && sc.counted < *profile.MinCustomFormatScore
-		belowQuality := !localFirst && !addonOrdered && belowPreferredQuality(rel.Info, profile)
+		belowQuality := (env.cacheFit || !localFirst) && !addonOrdered && belowPreferredQuality(rel.Info, profile)
 		if belowScore {
 			ct.MinimumFormatScore = profile.MinCustomFormatScore
 			ct.Reason = fmt.Sprintf("Best available — below this profile's minimum (score %d of %d)", sc.counted, *profile.MinCustomFormatScore)
@@ -4701,6 +4725,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		s.addPluginScores(hot, profile, cands, trace)
 	}
 
+	if env.cacheFit {
+		return cands, clientRejected, titleRej, nil
+	}
 	if req.Client.Protocol == "vela" && pinID == "" && core.IsAutoVersionSelector(req.Prefer) {
 		markAutoDeliveryReasons(cands, t)
 	}

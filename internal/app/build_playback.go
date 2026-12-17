@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -164,6 +165,11 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	}
 	a.initMediaEventBridges()
 	if a.resolver != nil {
+		a.resolver.SetCachedCopyPlayback(a.playback.PlayingCopies,
+			func(ctx context.Context, viewer *core.User, title *core.Title) bool {
+				return frontend.TitleAllowedContext(ctx, surfaceViewerPolicy{app: a}, viewer, title) &&
+					!frontend.PlaybackRatingBlocked(ctx, viewer, title, a.catalog.CachedTitle)
+			}, (subtitleSurface{app: a}).CachedReleaseSidecars)
 		a.resolver.SetProbedMediaPage(func(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 			if svc := a.localMediaService(); svc != nil {
 				if info, ok := svc.ReleaseMediaInfo(ctx, rel); ok {

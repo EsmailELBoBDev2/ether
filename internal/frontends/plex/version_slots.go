@@ -252,6 +252,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
+	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == t.Key && pr.catalogueDetailKey != t.Key
 	htmlTV := plexSmartTVClient(pr)
 	_, hasReleaseChoices := s.svc().variants.(frontend.ReleaseChoiceSource)
 	stored := selection{}
@@ -455,7 +456,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
 				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
 			}
-			compactPlexVersionTitle(pr, &m, labelVariant, compactLabels)
+			// iOS queue responses carry full source titles, and empty Web
+			// slots carry their configured search labels. Keep those titles
+			// alongside the compact display text with readiness.
+			preserveTitle := iosQueue || plexWeb && placeholderSlot(labelVariant)
+			compactPlexVersionTitle(pr, &m, labelVariant, preserveTitle, compactLabels)
 		}
 		out = append(out, m)
 	}
@@ -473,7 +478,7 @@ func compactPlexVersionMenu(pr *Request) bool {
 	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
 }
 
-func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
+func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, preserveTitle bool, used map[string]bool) {
 	resolutionSuffix := ""
 	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
 		v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
@@ -497,18 +502,21 @@ func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVari
 		v.Availability = frontend.VersionInstant
 	}
 	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
-	hasTitle := false
+	attr := "title"
+	if preserveTitle {
+		attr = "displayTitle"
+	}
+	hasLabel := false
 	for i := range m.Extra {
-		switch m.Extra[i].Name {
-		case "title":
-			hasTitle = true
-			m.Extra[i].Value = label
-		case "displayTitle":
+		if m.Extra[i].Name == attr {
+			hasLabel = true
+		}
+		if m.Extra[i].Name == attr || m.Extra[i].Name == "displayTitle" {
 			m.Extra[i].Value = label
 		}
 	}
-	if !hasTitle {
-		m.Extra = append(m.Extra, model.A("title", label))
+	if !hasLabel {
+		m.Extra = append(m.Extra, model.A(attr, label))
 	}
 }
 

@@ -242,6 +242,7 @@ func (s *Server) renderHubWithVisibility(ctx context.Context, pr *Request, hs hu
 // hubRender holds the selected page and its wire projection. Keeping these
 // separate lets a screen load the facts for its pages before painting them.
 type hubRender struct {
+	homeID           string
 	titles           []frontend.Title
 	total            int
 	paint            func(context.Context) model.Hub
@@ -1037,6 +1038,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	var hubs []frontend.Hub
 	outcome := homeComplete
 	if s.recommender() != nil {
+		frontend.SetHomeBuildStage(ctx, "recommendations")
 		var err error
 		hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount))
 		if err != nil {
@@ -1101,84 +1103,109 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		ids = append(ids, spec.ID)
 	}
 	perftrace.CataloguePhase(ctx, "home_render")
-	paintedRows := s.paintHomePages(ctx, pr, pages)
-	painted := make(map[string][]model.Hub, len(ids))
-	layoutTitles := make(map[string][]frontend.Title, len(pages))
-	for i, page := range pages {
-		row := paintedRows[i]
-		if row.HubIdentifier != "" {
-			if _, found := layoutTitles[row.HubIdentifier]; !found {
-				layoutTitles[row.HubIdentifier] = page.titles
+	// Optional producers also run through the row budget. Interim layouts
+	// can use these completed rows without repeating their reads.
+	var playlist model.Hub
+	var hasPlaylist bool
+	var live []model.Hub
+	assemble := func(paintedRows []model.Hub) homeBuild {
+		hubs := slices.Clone(hubs)
+		mc := *mc
+		painted := make(map[string][]model.Hub, len(ids))
+		layoutTitles := make(map[string][]frontend.Title, len(pages))
+		for i, page := range pages {
+			row := paintedRows[i]
+			if row.HubIdentifier != "" {
+				if _, found := layoutTitles[row.HubIdentifier]; !found {
+					layoutTitles[row.HubIdentifier] = page.titles
+				}
 			}
 		}
-	}
-	for i, id := range ids {
-		painted[id] = append(painted[id], paintedRows[len(progress)+i])
-	}
-	hubs, ondeckHub := s.placeHomeOnDeck(ctx, pr, hc, hubs, candidateSelection, progress, paintedRows[:len(progress)])
+		for i, id := range ids {
+			painted[id] = append(painted[id], paintedRows[len(progress)+i])
+		}
+		hubs, ondeckHub := s.placeHomeOnDeck(ctx, pr, hc, hubs, candidateSelection, progress, paintedRows[:len(progress)])
 
-	assembly := frontend.HomeAssembly[model.Hub]{
-		Render: func(hub frontend.Hub) model.Hub {
-			if hub.ID == "home.ondeck" && ondeckHub != nil {
-				return *ondeckHub
+		assembly := frontend.HomeAssembly[model.Hub]{
+			Render: func(hub frontend.Hub) model.Hub {
+				if hub.ID == "home.ondeck" && ondeckHub != nil {
+					return *ondeckHub
+				}
+				rows := painted[hub.ID]
+				painted[hub.ID] = rows[1:]
+				return rows[0]
+			},
+			Identity: func(row model.Hub) string { return row.HubIdentifier },
+			Report: func(row model.Hub) (frontend.Hub, frontend.NeutralHomeRow) {
+				if suggestionSlots {
+					return paintedLayoutFacts(row, layoutTitles[row.HubIdentifier])
+				}
+				return homeLayoutFacts(row)
+			},
+			InLibraries: func(frontend.Hub) bool { return true },
+			Continue: func() (frontend.Hub, model.Hub) {
+				if len(progress) == 0 {
+					return frontend.Hub{}, model.Hub{}
+				}
+				return progress[0].Hub, paintedRows[0]
+			},
+			Playlists: func() (model.Hub, bool) {
+				return playlist, hasPlaylist
+			},
+			Discovery: func() []frontend.Hub { return discovery },
+			LiveRows:  func() []model.Hub { return live },
+			Keep:      func(row model.Hub) bool { return candidateSelection == nil || candidateSelection[row.HubIdentifier] },
+			Layout: func(rows []model.Hub, hubs []frontend.Hub, neutral []frontend.NeutralHomeRow) []model.Hub {
+				return s.arrangeHomeRows(ctx, pr, hc, "home", rows, hubs, neutral)
+			},
+		}
+		rows, served := assembly.Rows(hubs, includeContinue, filterPromoted, true, frontend.HomePurpose)
+		if excludeContinue && composed {
+			rows = slices.DeleteFunc(rows, func(row model.Hub) bool {
+				return row.HubIdentifier == "home.ondeck" || (!promoteContinue && row.HubIdentifier == "home.continue")
+			})
+			if !promoteContinue {
+				delete(served, "home.continue")
 			}
-			rows := painted[hub.ID]
-			painted[hub.ID] = rows[1:]
-			return rows[0]
-		},
-		Identity: func(row model.Hub) string { return row.HubIdentifier },
-		Report: func(row model.Hub) (frontend.Hub, frontend.NeutralHomeRow) {
-			if suggestionSlots {
-				return paintedLayoutFacts(row, layoutTitles[row.HubIdentifier])
+			delete(served, "home.ondeck")
+		}
+		mc.Hub = stableHomeHubs(pr, rows)
+		if composed {
+			for i := range mc.Hub {
+				mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
+				if promotedOnly {
+					mc.Hub[i].Promoted = model.Ptr(true)
+				}
 			}
-			return homeLayoutFacts(row)
-		},
-		InLibraries: func(frontend.Hub) bool { return true },
-		Continue: func() (frontend.Hub, model.Hub) {
-			if len(progress) == 0 {
-				return frontend.Hub{}, model.Hub{}
+			if promoteContinue {
+				projectMovedHomeRows(mc.Hub, served)
 			}
-			return progress[0].Hub, paintedRows[0]
-		},
-		Playlists: func() (model.Hub, bool) {
-			hub, _, ok := s.playlistsHubProjection(ctx, pr, count)
-			return hub, ok
-		},
-		Discovery: func() []frontend.Hub { return discovery },
-		LiveRows:  func() []model.Hub { return s.budgetedHomeLiveRows(ctx, r, count) },
-		Keep:      func(row model.Hub) bool { return candidateSelection == nil || candidateSelection[row.HubIdentifier] },
-		Layout: func(rows []model.Hub, hubs []frontend.Hub, neutral []frontend.NeutralHomeRow) []model.Hub {
-			return s.arrangeHomeRows(ctx, pr, hc, "home", rows, hubs, neutral)
-		},
-	}
-	rows, served := assembly.Rows(hubs, includeContinue, filterPromoted, true, frontend.HomePurpose)
-	if excludeContinue && composed {
-		rows = slices.DeleteFunc(rows, func(row model.Hub) bool {
-			return row.HubIdentifier == "home.ondeck" || (!promoteContinue && row.HubIdentifier == "home.continue")
+		} else {
+			mc.Hub = heroReadyHomeHubs(mc.Hub)
+		}
+		finalizeHomeHubs(pr, &mc, count, func(row model.Hub) bool {
+			return selection.keep(row.HubIdentifier)
 		})
-		if !promoteContinue {
-			delete(served, "home.continue")
-		}
-		delete(served, "home.ondeck")
+		return homeBuild{mc: &mc, served: served, outcome: outcome}
 	}
-	mc.Hub = stableHomeHubs(pr, rows)
-	if composed {
-		for i := range mc.Hub {
-			mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
-			if promotedOnly {
-				mc.Hub[i].Promoted = model.Ptr(true)
-			}
-		}
-		if promoteContinue {
-			projectMovedHomeRows(mc.Hub, served)
-		}
-	} else {
-		mc.Hub = heroReadyHomeHubs(mc.Hub)
+	publish := func(rows []model.Hub) { publishHomeRows(ctx, assemble(rows)) }
+	paintedRows := s.paintHomePages(ctx, pr, pages, publish)
+	frontend.SetHomeBuildStage(ctx, "playlists")
+	type playlistResult struct {
+		hub model.Hub
+		ok  bool
 	}
-	finalizeHomeHubs(pr, mc, count, func(row model.Hub) bool {
-		return selection.keep(row.HubIdentifier)
+	playlistRead := readHomeRow(ctx, func(ctx context.Context) playlistResult {
+		hub, _, ok := s.playlistsHubProjection(ctx, pr, count)
+		return playlistResult{hub, ok}
 	})
-	return homeBuild{mc: mc, served: served, outcome: outcome}
+	playlist, hasPlaylist = playlistRead.hub, playlistRead.ok
+	if hasPlaylist && frontend.FullHomeBuild(ctx) {
+		publish(paintedRows)
+	}
+	frontend.SetHomeBuildStage(ctx, "Live now")
+	live = s.budgetedHomeLiveRows(ctx, r, count)
+	return assemble(paintedRows)
 }
 
 // homeRecommendationOutcome distinguishes a failed read from a model that

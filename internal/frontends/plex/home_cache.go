@@ -48,8 +48,7 @@ const (
 	// homeMaxStale: rebuild on the request if a refresh is not already running.
 	homeMaxStale = 30 * time.Minute
 	// homeRefreshQueue bounds pending background rebuilds; one runs at a time.
-	homeRefreshQueue   = 64
-	homeRefreshTimeout = 30 * time.Second
+	homeRefreshQueue = 64
 )
 
 type homeOutcome uint8
@@ -102,13 +101,18 @@ type homeEntry struct {
 	build       homeBuildFunc
 	tmpl        *http.Request // the latest request of this shape, detached
 	pr          Request
+	progress    *homeEntry
+	failedAt    time.Time
 	pending     bool // refresh template without a reusable response
 	queued      bool
 	flight      *homeFlight
 }
 
 type homeFlight struct {
-	hard homeStamp
+	hard    homeStamp
+	cancel  context.CancelFunc
+	updated chan struct{}
+	err     error
 }
 
 type homeCache struct {
@@ -145,7 +149,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		}
 		s.writeHomeBuild(w, r, s.buildHomeScreen(r, build))
 	}
-	if s.homeCache() == nil || pr == nil || pr.User == nil || s.liveSessionOnClient(pr) {
+	if s.homeCache() == nil || pr == nil || pr.User == nil {
 		uncached()
 		return
 	}
@@ -156,6 +160,18 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	key := s.homeKey(route, r, pr)
 	hard, soft := s.homeStamps(ctx, pr, rev, route)
+	if frontend.HasHomeResponseBudget(ctx) {
+		live := s.liveSessionOnClient(pr)
+		if live {
+			key += "|live|" + pr.ClientID + "|" + pr.SessionID
+		}
+		s.serveManagedHome(w, r, route, key, hard, soft, rev, build, live)
+		return
+	}
+	if s.liveSessionOnClient(pr) {
+		uncached()
+		return
+	}
 	c := s.homeCache()
 	now := time.Now()
 	c.mu.Lock()
@@ -538,11 +554,12 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 	for len(c.entries) >= homeCacheMaxEntries || c.bytes+e.size > homeCacheMaxBytes {
 		var victim *homeEntry
 		for _, o := range c.entries {
-			if victim == nil || o.usedAt.Before(victim.usedAt) {
+			if (o.flight == nil || o.flight.updated == nil) && (victim == nil || o.usedAt.Before(victim.usedAt)) {
 				victim = o
 			}
 		}
 		if victim == nil {
+			// Retain the entry owning the flight even under cache pressure.
 			break
 		}
 		c.bytes -= victim.size
@@ -624,8 +641,13 @@ func (s *Server) refreshHome(key string) {
 	}()
 	// Start from the server context so an exact rebuild has its own deadline
 	// and can fill rows that exceeded the foreground budget.
-	ctx, cancel := context.WithTimeout(s.ctx, homeRefreshTimeout)
-	defer cancel()
+	ctx, finish, admitted := frontend.StartHomeBuild(s.ctx, func(row string) {
+		s.log.Warn("Home took too long to build", "route", route, "row", row)
+	})
+	if !admitted {
+		return
+	}
+	defer finish()
 	prc.wideCardOverlays = s.wideCardOverlaysAvailable()
 	ctx = frontend.WithSectionHubScope(withRequest(ctx, &prc), e.scope)
 	if s.plexMetaOn() {

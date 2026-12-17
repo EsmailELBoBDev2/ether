@@ -2919,13 +2919,16 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
 	ctx, pending := core.WithSearchPending(ctx)
+	readCtx, cancelRead := frontend.SearchBudget(ctx)
+	defer cancelRead()
+
 	externalID := catalog.IsExternalTitleSearch(query)
 	personID := catalog.IsPersonIDSearch(query)
 	if personID {
 		window = catalog.PersonSearchCandidateLimit
 		ctx = catalog.WithPersonSearchCandidates(ctx)
 	}
-	findCtx, cand := ctx, s.searchCandidates(ctx, v, q)
+	findCtx, cand := readCtx, s.searchCandidates(ctx, v, q)
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(ctx, cand)
 	}
@@ -2937,18 +2940,19 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	// Plugin libraries are searched alongside the catalogue, never after
 	// it, and never wait on a plugin's remote catalogue: what a plugin is
 	// still fetching arrives on the next ask (SearchPage.Pending).
-	var (
-		pluginHits []core.Title
-		pluginBest float64
-		pluginErr  error
-		pluginDone = make(chan struct{})
-	)
-	go func() {
-		defer close(pluginDone)
-		if !externalID && q.SearchView == "" {
-			pluginHits, pluginBest, pluginErr = s.pluginSearchItems(ctx, v, query, q, window)
-		}
-	}()
+	type pluginRead struct {
+		items []core.Title
+		best  float64
+		err   error
+	}
+	var plugins <-chan pluginRead
+	if !externalID && q.SearchView == "" {
+		pluginQuery, pluginWindow := q, window
+		plugins = frontend.StartSearchRead(readCtx, func(ctx context.Context) pluginRead {
+			items, best, err := s.pluginSearchItems(ctx, v, query, pluginQuery, pluginWindow)
+			return pluginRead{items, best, err}
+		})
+	}
 	var items []core.Title
 	if len(types) > 0 && s.d.Search.Catalog != nil {
 		search := s.d.Search
@@ -2959,19 +2963,16 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		}
 		candidates, err := search.Find(findCtx, v, query, types, window)
 		if err != nil {
-			<-pluginDone
 			return frontend.SearchPage{}, false, err
 		}
 		candidates, err = s.visibleCandidates(findCtx, v, candidates)
 		if err != nil {
-			<-pluginDone
 			return frontend.SearchPage{}, false, err
 		}
 		if s.d.Protocol == "vela" && show && q.CatalogueOnly && slices.Equal(q.Types, []core.MediaType{core.TypeShow}) &&
 			containsMediaType(types, core.TypeShow) && !externalID {
 			parents, err := s.exactEpisodeShows(findCtx, v, query)
 			if err != nil {
-				<-pluginDone
 				return frontend.SearchPage{}, false, err
 			}
 			candidates = mergeRankedSearchTitles(parents, candidates)
@@ -2980,7 +2981,6 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		for _, title := range candidates {
 			ok, e := s.matchesUserQuery(ctx, v, title, q)
 			if e != nil {
-				<-pluginDone
 				return frontend.SearchPage{}, false, e
 			}
 			if ok {
@@ -2988,9 +2988,12 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			}
 		}
 	}
-	<-pluginDone
-	if pluginErr != nil {
-		return frontend.SearchPage{}, false, pluginErr
+	var plugin pluginRead
+	if plugins != nil {
+		plugin = frontend.ReadSearchResult(readCtx, plugins)
+	}
+	if plugin.err != nil && len(items) == 0 && ctx.Err() == nil {
+		return frontend.SearchPage{}, false, plugin.err
 	}
 	if q.SearchView != "" {
 		items, err = s.searchScopeItems(ctx, v, scope, items)
@@ -2998,8 +3001,8 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return frontend.SearchPage{}, false, err
 		}
 	}
-	items = mergeKeywordSearch(query, items, pluginHits)
-	confident := pluginBest >= pluginNamedScore || namesTitle(query, items)
+	items = mergeKeywordSearch(query, items, plugin.items)
+	confident := plugin.best >= pluginNamedScore || namesTitle(query, items)
 	var aiItems []core.Title
 	if externalID {
 		if !core.SearchOfferWork(ctx) {
@@ -3011,8 +3014,8 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		} else {
 			search := s.d.Search
 			search.gate = s.ensureSearchGate()
-			_, aiRaw, handled, err := search.resolveDescriptive(ctx, v, query, types, false, false)
-			if err != nil {
+			_, aiRaw, handled, err := search.resolveDescriptive(readCtx, v, query, types, false, false)
+			if err != nil && readCtx.Err() == nil {
 				return frontend.SearchPage{}, false, err
 			}
 			if handled && len(aiRaw) > 0 {
@@ -3074,6 +3077,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	}
 	result := searchWindowPage(query, items, q, pending.Pending(), false)
 	page := result.Page.Items
+	findCtx = core.WithSearchCandidates(ctx, cand)
 	// A summary search (Stremio) shows the rows as they are.
 	if cand != nil && !core.SearchSummaryFacts(ctx) && len(page) > 0 {
 		hasPlugin := false

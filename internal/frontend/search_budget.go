@@ -1,0 +1,42 @@
+package frontend
+
+import (
+	"context"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const searchReadBudget = 850 * time.Millisecond
+
+// SearchBudget shares a single cutoff across nested reads and leaves time
+// for the frontend to project and encode the selected page.
+func SearchBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, searchReadBudget)
+}
+
+// StartSearchRead allows a source and its siblings to run concurrently.
+// The buffered result lets a cancelled request leave independently.
+func StartSearchRead[T any](ctx context.Context, run func(context.Context) T) <-chan T {
+	out := make(chan T, 1)
+	go func() { out <- run(ctx) }()
+	return out
+}
+
+// ReadSearchResult keeps a completed result even when the deadline and its
+// arrival are observed in the same turn.
+func ReadSearchResult[T any](ctx context.Context, source <-chan T) T {
+	select {
+	case result := <-source:
+		return result
+	case <-ctx.Done():
+		select {
+		case result := <-source:
+			return result
+		default:
+			core.SearchPendingFrom(ctx).Mark()
+			var zero T
+			return zero
+		}
+	}
+}

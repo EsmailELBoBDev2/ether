@@ -610,7 +610,11 @@ export function detectPresetId(
     const presetHasCanvas = hasCustomCanvas(p.override.canvas);
     if (customCanvas !== presetHasCanvas) continue;
     const matches = Object.entries(p.override).every(([k, v]) => {
-      if (v === undefined || (k === "ratingSourceFormat" && STUDIO_PRESETS.some((preset) => preset.id === p.id))) return true;
+      if (
+        v === undefined ||
+        (k === "ratingSourceFormat" && STUDIO_PRESETS.some((preset) => preset.id === p.id))
+      )
+        return true;
       if (k === "canvas") {
         return JSON.stringify(settings.canvas ?? null) === JSON.stringify(v ?? null);
       }

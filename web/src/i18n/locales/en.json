@@ -7839,6 +7839,7 @@
     "other": "{count} members"
   },
   "m_10b0c8a1deba20": "Moving this row changes the order for everyone.",
+  "m_10b13c0e0c16d5": "Show the source as",
   "m_10b1aab37075a7": "Found on the web: {query}",
   "m_10b2118b89e69e": "Lets Plex apps reach Ether from outside your network by publishing your public address to plex.tv.",
   "m_10b2e98b866877": "Your Usenet releases are often broken, so you would see many switches.",
@@ -10132,6 +10133,7 @@
   "m_1580bb509c84e4": "{name} rejected Ether's sign-in",
   "m_15812f96b20f95": "Profile photo",
   "m_158152b33f41df": "The best-loved animated films.",
+  "m_158279b74f9a6e": "Icon",
   "m_15834969e08c19": "Plex watchlists",
   "m_15843c4ca8147e": "Chooses whose viewing the weekly report covers: everyone, or one viewer.",
   "m_1584dfdff14349": "Kept existing items.",

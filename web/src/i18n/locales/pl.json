@@ -8152,6 +8152,7 @@
     "other": "{count} członka"
   },
   "m_10b0c8a1deba20": "Przeniesienie tego rzędu zmieni kolejność dla wszystkich.",
+  "m_10b13c0e0c16d5": "Pokaż źródło jako",
   "m_10b1aab37075a7": "Znaleziono w sieci: {query}",
   "m_10b2118b89e69e": "Umożliwia aplikacjom Plex dostęp do Ether spoza sieci przez opublikowanie publicznego adresu w plex.tv.",
   "m_10b2e98b866877": "Wydania z Usenet często są wadliwe i odtwarzanie często przełączałoby się na inną wersję.",
@@ -10543,6 +10544,7 @@
   "m_1580bb509c84e4": "{name} odrzucił logowanie Ether",
   "m_15812f96b20f95": "Zdjęcie profilowe",
   "m_158152b33f41df": "Najbardziej lubiane filmy animowane.",
+  "m_158279b74f9a6e": "Ikona",
   "m_15834969e08c19": "Listy obserwowanych w Plex",
   "m_15843c4ca8147e": "Pozwala wybrać, czy raport tygodniowy ma obejmować wszystkich widzów, czy jednego.",
   "m_1584dfdff14349": "Zachowano istniejące pozycje.",

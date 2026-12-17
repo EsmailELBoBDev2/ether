@@ -7832,6 +7832,7 @@
     "other": "{count} jäsentä"
   },
   "m_10b0c8a1deba20": "Tämän rivin siirtäminen muuttaa järjestystä kaikille.",
+  "m_10b13c0e0c16d5": "Näytä lähde muodossa",
   "m_10b1aab37075a7": "Löytyi verkosta: {query}",
   "m_10b2118b89e69e": "Julkaisee julkisen osoitteesi plex.tv:ssä, jotta Plex-sovellukset voivat käyttää Etheriä verkkosi ulkopuolelta.",
   "m_10b2e98b866877": "Usenet-julkaisusi ovat usein viallisia, joten toistolähde vaihtuisi usein.",
@@ -10125,6 +10126,7 @@
   "m_1580bb509c84e4": "{name} hylkäsi Etherin kirjautumisen",
   "m_15812f96b20f95": "Profiilikuva",
   "m_158152b33f41df": "Suosituimmat animaatioelokuvat.",
+  "m_158279b74f9a6e": "Kuvake",
   "m_15834969e08c19": "Plex-seurantalistat",
   "m_15843c4ca8147e": "Valitsee, keiden katselu sisältyy viikkoraporttiin: kaikkien vai yhden katselijan.",
   "m_1584dfdff14349": "Nykyiset kohteet säilytetty.",

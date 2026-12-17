@@ -250,6 +250,8 @@ type fetchLog struct {
 	closed   bool
 	dropped  atomic.Int64
 	withheld atomic.Int64 // names not recorded because they looked like links or credentials
+	// write is writeFetches; tests replace it.
+	write func(context.Context, *sql.DB, []fetchLogItem) error
 }
 
 // fetchLogCancelWait bounds the wait for a cancelled write at shutdown.
@@ -288,9 +290,13 @@ func (l *fetchLog) run(ctx context.Context, db *sql.DB, idle chan struct{}) {
 		}
 		batch := l.queue[:min(len(l.queue), fetchLogBatch):min(len(l.queue), fetchLogBatch)]
 		l.queue = l.queue[len(batch):]
+		write := l.write
 		l.mu.Unlock()
+		if write == nil {
+			write = writeFetches
+		}
 		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := store.RetryWrite(wctx, 5*time.Second, func(ctx context.Context) error { return writeFetches(ctx, db, batch) })
+		err := store.RetryWrite(wctx, 5*time.Second, func(ctx context.Context) error { return write(ctx, db, batch) })
 		cancel()
 		if err != nil {
 			l.dropped.Add(int64(len(batch)))

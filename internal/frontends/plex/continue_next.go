@@ -135,10 +135,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 // loadHomeDeckEpisodes prepares the ordered episode lists before the selector
 // chooses among watched, resumable and available episodes.
 func (s *Server) loadHomeDeckEpisodes(ctx context.Context, pr *Request, shows []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, map[frontend.RatingKey]frontend.WatchStatus, bool) {
-	reader, ok := s.catalog().(interface {
-		HomeGroupEpisodes(context.Context, []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, error)
-		StoredGrandchildren(context.Context, []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, error)
-	})
+	reader, ok := s.catalog().(frontend.HomeContinueEpisodeCatalog)
 	if !ok || !buildingHomeScreen(ctx) {
 		return nil, nil, false
 	}

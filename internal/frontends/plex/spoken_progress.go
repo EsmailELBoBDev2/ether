@@ -112,9 +112,7 @@ func (s *Server) withSpokenBookPage(ctx context.Context, pr *Request, titles []f
 	if ctx.Value(spokenBookPageKey{}) != nil || pr == nil || pr.User == nil {
 		return ctx
 	}
-	reader, ok := s.exp().(interface {
-		StoredSpokenChildren(context.Context, *frontend.Viewer, []frontend.RatingKey) (map[frontend.RatingKey]frontend.StoredSpokenBook, error)
-	})
+	reader, ok := s.exp().(frontend.StoredSpokenChildrenReader)
 	if !ok {
 		return ctx
 	}

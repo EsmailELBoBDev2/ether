@@ -2199,6 +2199,11 @@ type MusicParentReader interface {
 	MusicParentItems(context.Context, *Viewer, Device, string, []MusicParentGroup, ItemQuery) (Page, bool, error)
 }
 
+// StoredSpokenChildrenReader loads viewer-visible tracks for a batch of audiobooks.
+type StoredSpokenChildrenReader interface {
+	StoredSpokenChildren(context.Context, *Viewer, []RatingKey) (map[RatingKey]StoredSpokenBook, error)
+}
+
 // StoredSpokenBook contains the stored album identity and its viewer-visible tracks.
 type StoredSpokenBook struct {
 	Title  Title

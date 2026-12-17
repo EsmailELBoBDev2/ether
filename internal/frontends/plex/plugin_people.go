@@ -650,9 +650,7 @@ func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) readPluginImageURL(ctx context.Context, pluginID, path string) ([]byte, string, error) {
-	if scoped, ok := s.getHost().Artwork.(interface {
-		ReadProjectedPluginArtwork(context.Context, string, string) ([]byte, string, error)
-	}); ok && pluginID != "" {
+	if scoped, ok := s.getHost().Artwork.(frontend.ProjectedPluginArtworkReader); ok && pluginID != "" {
 		return scoped.ReadProjectedPluginArtwork(ctx, pluginID, path)
 	}
 	if s.channelLogos == nil {

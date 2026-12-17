@@ -264,7 +264,27 @@ Use optional `ether.contributes.setup.intro` and `ether.contributes.setup.closin
 
 ## Device pairing in guided setup
 
-Add a step like this to `ether.contributes.setup.steps`:
+For a frontend adapter that uses Ether-issued codes, add this step to
+`ether.contributes.setup.steps`:
+
+```json
+{
+  "key": "connect-device",
+  "title": "Connect a device",
+  "required": true,
+  "pairing": { "adapter": "reader" }
+}
+```
+
+Use the key of a frontend adapter declared by the same plugin with
+`pairingPaths`. Ether defaults to the owner and lets them choose another viewer,
+approve or deny a device request, or create a one-time code using the adapter's
+`pairingCodeLength`. The QR code contains the adapter's server address. The
+step completes once Ether sees an active grant from pairing on that adapter
+for the selected viewer. The adapter uses its existing pairing handlers and
+needs no setup pairing provider.
+
+If your plugin issues its own codes, add a step like this instead:
 
 ```json
 {
@@ -10994,17 +11014,19 @@ type SetupStep struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `start` | `string` | emitted (validation may require a value) | POST returns a SetupPairingChallenge. |
-| `poll` | `string` | emitted (validation may require a value) | POST returns a SetupPairingResult. |
+| `adapter` | `string` | may be omitted (see validation for conditions) | Key of this plugin's frontend adapter with pairingPaths. |
+| `start` | `string` | may be omitted (see validation for conditions) | POST returns a SetupPairingChallenge. |
+| `poll` | `string` | may be omitted (see validation for conditions) | POST returns a SetupPairingResult. |
 
 
 ## Source: internal/plugins/contract.go#SetupPairing
 
 ``````
-// SetupPairing declares the two plugin routes for a device pairing step.
+// SetupPairing selects an Ether adapter or two distinct plugin-issued routes.
 type SetupPairing struct {
-	Start string `json:"start"` // POST returns a SetupPairingChallenge.
-	Poll  string `json:"poll"`  // POST returns a SetupPairingResult.
+	Adapter string `json:"adapter,omitempty"` // Key of this plugin's frontend adapter with pairingPaths.
+	Start   string `json:"start,omitempty"`   // POST returns a SetupPairingChallenge.
+	Poll    string `json:"poll,omitempty"`    // POST returns a SetupPairingResult.
 }
 ``````
 
@@ -37866,11 +37888,22 @@ func validateSetup(e *EtherBlock, add func(string, string), label func(string, s
 			add(base+".appToken", "must name a frontend adapter that uses an app sign-in")
 		}
 		if s.Pairing != nil {
-			if !validSetupPairingRoute(s.Key, s.Pairing.Start) {
-				add(base+".pairing.start", "must be a route under /ether/v1/setup/<step>/")
-			}
-			if !validSetupPairingRoute(s.Key, s.Pairing.Poll) || s.Pairing.Poll == s.Pairing.Start {
-				add(base+".pairing.poll", "must be a different route under /ether/v1/setup/<step>/")
+			if s.Pairing.Adapter != "" {
+				if s.Pairing.Start != "" || s.Pairing.Poll != "" {
+					add(base+".pairing", "choose an adapter or plugin pairing routes")
+				}
+				if !slices.ContainsFunc(e.Contributes.FrontendAdapters, func(adapter FrontendAdapterMeta) bool {
+					return adapter.Key == s.Pairing.Adapter && adapter.SupportsPairing()
+				}) {
+					add(base+".pairing.adapter", "must name this plugin's frontend adapter with pairingPaths")
+				}
+			} else {
+				if !validSetupPairingRoute(s.Key, s.Pairing.Start) {
+					add(base+".pairing.start", "must be a route under /ether/v1/setup/<step>/")
+				}
+				if !validSetupPairingRoute(s.Key, s.Pairing.Poll) || s.Pairing.Poll == s.Pairing.Start {
+					add(base+".pairing.poll", "must be a different route under /ether/v1/setup/<step>/")
+				}
 			}
 			if s.Test != "" || s.WaitFor || s.Action != "" || s.Grant != "" || s.AppToken != "" || s.Link != "" {
 				add(base+".pairing", "cannot be combined with a test, waitFor, action, grant, appToken, or link")
@@ -38382,7 +38415,7 @@ func (m *Manager) setupPairingStep(ctx context.Context, plugin, key string) (Rec
 		return Record{}, SetupStep{}, err
 	}
 	step, ok := setupStepOf(record, key)
-	if !ok || step.Pairing == nil || !record.Enabled || m.store.sealer == nil {
+	if !ok || step.Pairing == nil || step.Pairing.Adapter != "" || !record.Enabled || m.store.sealer == nil {
 		return Record{}, SetupStep{}, fmt.Errorf("%w: device pairing is unavailable", ErrUnavailable)
 	}
 	return record, step, nil
@@ -38504,6 +38537,32 @@ func (m *Manager) callSetupPairing(ctx context.Context, plugin, locale, path str
 		return fmt.Errorf("invalid pairing reply")
 	}
 	return nil
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.CompleteAdapterSetupPairing
+
+``````
+// CompleteAdapterSetupPairing records success only for a live pairing grant
+// on the surface declared by the installed step.
+func (m *Manager) CompleteAdapterSetupPairing(ctx context.Context, plugin, key string, viewerID int64) (bool, error) {
+	record, err := m.Get(ctx, plugin)
+	if err != nil {
+		return false, err
+	}
+	step, ok := setupStepOf(record, key)
+	if !ok || step.Pairing == nil || step.Pairing.Adapter == "" || !record.Enabled {
+		return false, ErrUnavailable
+	}
+	surface := "plugin:" + record.ID + ":" + step.Pairing.Adapter
+	paired, err := identity.HasAdapterPairing(ctx, m.store.db, surface, viewerID, m.store.now())
+	if err != nil || !paired {
+		return false, err
+	}
+	if err := m.recordSetupResult(ctx, record, key, SetupOK, ""); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 ``````
 
@@ -45170,9 +45229,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.setup.closing` | `string` | false | {"description":"Markdown shown after all steps pass or are skipped. Supports $t: strings.","maxLength":300} |
 | `ether.contributes.setup.intro` | `string` | false | {"description":"Markdown shown before the steps. Supports $t: strings.","maxLength":300} |
 | `ether.contributes.setup.steps` | `array` | true | {"minItems":1} |
-| `ether.contributes.setup.steps[].pairing` | `object` | false | {"additionalProperties":false,"description":"Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.","required":["start","poll"]} |
-| `ether.contributes.setup.steps[].pairing.poll` | `string` | true | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
-| `ether.contributes.setup.steps[].pairing.start` | `string` | true | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
+| `ether.contributes.setup.steps[].pairing` | `object` | false | {"additionalProperties":false,"description":"Use Ether pairing for a frontend adapter with pairingPaths, or declare both plugin-issued routes.","oneOf":[{"not":{"anyOf":[{"required":["start"]},{"required":["poll"]}]},"required":["adapter"]},{"not":{"required":["adapter"]},"required":["start","poll"]}]} |
+| `ether.contributes.setup.steps[].pairing.adapter` | `string` | false | {"pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
+| `ether.contributes.setup.steps[].pairing.poll` | `string` | false | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
+| `ether.contributes.setup.steps[].pairing.start` | `string` | false | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
 | `ether.contributes.slots` | `array` | false | {} |
 | `ether.contributes.slots[].action` | `string` | false | {"pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
 | `ether.contributes.slots[].key` | `string` | true | {} |
@@ -47436,8 +47496,16 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                     "properties": {
                       "pairing": {
                         "additionalProperties": false,
-                        "description": "Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.",
+                        "description": "Use Ether pairing for a frontend adapter with pairingPaths, or declare both plugin-issued routes.",
+                        "oneOf": [
+                          { "required": ["adapter"], "not": { "anyOf": [{ "required": ["start"] }, { "required": ["poll"] }] } },
+                          { "required": ["start", "poll"], "not": { "required": ["adapter"] } }
+                        ],
                         "properties": {
+                          "adapter": {
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          },
                           "poll": {
                             "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
                             "type": "string"
@@ -47447,10 +47515,6 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                             "type": "string"
                           }
                         },
-                        "required": [
-                          "start",
-                          "poll"
-                        ],
                         "type": "object"
                       }
                     },
@@ -49862,6 +49926,9 @@ action is one of `frontend.quickConnect.initiate(device)`,
 request. Use the existing Quick Connect form to approve the code shown by
 the client, or create a one-time code in Connect apps for the client to
 exchange. Both issue the same adapter-scoped credential as Connect apps.
+In guided setup, declare `"pairing": {"adapter": "<adapter key>"}` on a step
+to show the same controls inline. The step passes after the chosen viewer's
+device redeems a pairing code on that adapter.
 See [the example](examples/frontend-pairing/README.md) and
 [pairing sign-in](../docs/plugin-kinds.md#pairing-sign-in).
 
@@ -79718,17 +79785,19 @@ type SetupStep struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `start` | `string` | emitted (validation may require a value) |  |
-| `poll` | `string` | emitted (validation may require a value) |  |
+| `adapter` | `string` | may be omitted (see validation for conditions) | Key of this plugin's frontend adapter with pairingPaths. |
+| `start` | `string` | may be omitted (see validation for conditions) | POST returns a SetupPairingChallenge. |
+| `poll` | `string` | may be omitted (see validation for conditions) | POST returns a SetupPairingResult. |
 
 
 ## Source: sdk/go/types.go#SetupPairing
 
 ``````
-// SetupPairing declares two distinct plugin routes under /ether/v1/setup/<step>/.
+// SetupPairing selects an Ether adapter or two distinct plugin-issued routes.
 type SetupPairing struct {
-	Start string `json:"start"`
-	Poll  string `json:"poll"`
+	Adapter string `json:"adapter,omitempty"` // Key of this plugin's frontend adapter with pairingPaths.
+	Start   string `json:"start,omitempty"`   // POST returns a SetupPairingChallenge.
+	Poll    string `json:"poll,omitempty"`    // POST returns a SetupPairingResult.
 }
 ``````
 
@@ -82801,6 +82870,12 @@ class SetupPairing(TypedDict):
     poll: str
 
 
+class AdapterSetupPairing(TypedDict):
+    """Key of this plugin's frontend adapter with pairingPaths."""
+
+    adapter: str
+
+
 class SetupStep(_SetupStepRequired, total=False):
     label: str
     hint: str
@@ -82819,7 +82894,7 @@ class SetupStep(_SetupStepRequired, total=False):
     optional: bool
     grant: Literal["folders"]
     appToken: str
-    pairing: SetupPairing
+    pairing: Union[SetupPairing, AdapterSetupPairing]
     link: str
     linkLabel: str
 
@@ -88379,7 +88454,27 @@ restart the sidecar after a disconnection.
 
 ## Device pairing in guided setup
 
-Add a step like this to `ether.contributes.setup.steps`:
+For a frontend adapter that uses Ether-issued codes, add this step to
+`ether.contributes.setup.steps`:
+
+```json
+{
+  "key": "connect-device",
+  "title": "Connect a device",
+  "required": true,
+  "pairing": { "adapter": "reader" }
+}
+```
+
+Use the key of a frontend adapter declared by the same plugin with
+`pairingPaths`. Ether defaults to the owner and lets them choose another viewer,
+approve or deny a device request, or create a one-time code using the adapter's
+`pairingCodeLength`. The QR code contains the adapter's server address. The
+step completes once Ether sees an active grant from pairing on that adapter
+for the selected viewer. The adapter uses its existing pairing handlers and
+needs no setup pairing provider.
+
+If your plugin issues its own codes, add a step like this instead:
 
 ```json
 {
@@ -95334,15 +95429,23 @@ export interface SetupStep {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
-  pairing?: SetupPairing;
+  pairing?: SetupPairing | AdapterSetupPairing;
   link?: string;
   linkLabel?: string;
 }
 
 /** Two distinct plugin routes under /ether/v1/setup/<step>/. */
 export interface SetupPairing {
+  adapter?: never;
   start: string;
   poll: string;
+}
+
+/** Key of this plugin's frontend adapter with pairingPaths. */
+export interface AdapterSetupPairing {
+  adapter: string;
+  start?: never;
+  poll?: never;
 }
 
 export interface SetupMeta {

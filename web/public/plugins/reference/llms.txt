@@ -1085,6 +1085,9 @@ action is one of `frontend.quickConnect.initiate(device)`,
 request. Use the existing Quick Connect form to approve the code shown by
 the client, or create a one-time code in Connect apps for the client to
 exchange. Both issue the same adapter-scoped credential as Connect apps.
+In guided setup, declare `"pairing": {"adapter": "<adapter key>"}` on a step
+to show the same controls inline. The step passes after the chosen viewer's
+device redeems a pairing code on that adapter.
 See [the example](examples/frontend-pairing/README.md) and
 [pairing sign-in](../docs/plugin-kinds.md#pairing-sign-in).
 

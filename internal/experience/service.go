@@ -90,6 +90,8 @@ type ServiceDeps struct {
 	CachedGet func(context.Context, core.RatingKey) (*core.Title, error)
 	// CachedGetMany reads current cached rows in bounded batches without refresh.
 	CachedGetMany func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+	// LocalMovieTitles reads stored movies admitted by a Local folders library.
+	LocalMovieTitles func(context.Context, *core.User, core.Filter, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// ArtworkGet and ArtworkGetMany are CachedGet and CachedGetMany for
 	// image grants: they also admit search and list hits held in memory
 	// without a row, so those hits keep their poster. Nil uses the cached
@@ -506,6 +508,9 @@ func (s *Service) playable(ctx context.Context, v *core.User, key core.RatingKey
 		}
 		return &item.Title, nil
 	}
+	if title, err := s.localMovieTitle(ctx, v, key); title != nil || err != nil {
+		return title, err
+	}
 	t, err := s.d.Get(ctx, v, key)
 	if err != nil {
 		return nil, err
@@ -543,6 +548,9 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 			return nil, err
 		}
 		return &item.Title, nil
+	}
+	if title, err := s.localMovieTitle(ctx, v, key); title != nil || err != nil {
+		return title, err
 	}
 	t, err := s.d.Get(ctx, v, key)
 	if err != nil {
@@ -1460,6 +1468,12 @@ func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (fro
 			Unavailable:         piv.Unavailable,
 		}, nil
 	}
+	if title, err := s.localMovieTitle(ctx, v, req.Key); title != nil || err != nil {
+		if err != nil {
+			return frontend.ItemDetail{}, err
+		}
+		return frontend.ItemDetail{Title: *title}, nil
+	}
 	if s.d.CachedGet == nil {
 		return frontend.ItemDetail{}, core.ErrNotAvailable
 	}
@@ -1767,6 +1781,25 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 					}
 				}
 			}
+		}
+		if s.d.LocalMovieTitles != nil {
+			var unresolved []core.RatingKey
+			for _, key := range catalogKeys {
+				if _, ok := allowed[key]; !ok {
+					unresolved = append(unresolved, key)
+				}
+			}
+			local, err := s.localMovieTitles(ctx, v, unresolved)
+			if err != nil {
+				return nil, err
+			}
+			for key, title := range local {
+				allowed[key] = title
+			}
+			missed = slices.DeleteFunc(missed, func(key core.RatingKey) bool {
+				_, ok := local[key]
+				return ok
+			})
 		}
 		for _, k := range missed {
 			if storedOnly && k.Kind() == core.KindSeason && s.d.CachedVirtualSeason != nil {
@@ -2160,6 +2193,21 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 		for _, t := range allowedList {
 			tmdbAllowed[t.Key] = t
 		}
+		if !frontend.CalendarArtwork(ctx) && s.d.LocalMovieTitles != nil {
+			var unresolved []core.RatingKey
+			for _, key := range tmdbKeys {
+				if _, ok := tmdbAllowed[key]; !ok {
+					unresolved = append(unresolved, key)
+				}
+			}
+			local, err := s.localMovieTitles(ctx, v, unresolved)
+			if err != nil {
+				return nil, err
+			}
+			for key, title := range local {
+				tmdbAllowed[key] = title
+			}
+		}
 	}
 	out := make([]core.Title, 0, len(keys))
 	for _, k := range keys {
@@ -2221,6 +2269,17 @@ func (s *Service) authorizeArtwork(ctx context.Context, v *core.Viewer, device c
 		frontend.ArtworkRowsFrom(ctx).Put(item.Title)
 		return nil
 	}
+	if !frontend.CalendarArtwork(ctx) {
+		title, err := s.localMovieTitle(ctx, v, key)
+		if err != nil {
+			return err
+		}
+		if title != nil {
+			frontend.ArtworkRowsFrom(ctx).Put(*title)
+			return nil
+		}
+	}
+
 	if key.Kind() == core.KindPlaylist {
 		if reader, ok := s.d.Playlists.(interface {
 			Exists(context.Context, int64, core.RatingKey) (bool, error)

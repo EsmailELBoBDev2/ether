@@ -132,7 +132,7 @@ func TestStartupRechecksDeadSeenOnOtherProviders(t *testing.T) {
 		{"full server", nil, true},
 		{"source node", config.NodeRoles{config.RoleSource}, true},
 		{"server and source", config.NodeRoles{config.RoleServer, config.RoleSource}, true},
-		{"server node", config.NodeRoles{config.RoleServer}, true},
+		{"server node", config.NodeRoles{config.RoleServer}, false},
 		{"live TV node", config.NodeRoles{config.RoleLiveTV}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

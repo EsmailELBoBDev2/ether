@@ -239,6 +239,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	}
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
+	compactLabels := make(map[string]bool, len(versions))
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
@@ -438,6 +439,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, label, labelVariant.MenuEdition)
+		if len(versions) > 1 && streams && compactPlexVersionMenu(pr) {
+			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
+				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
+			}
+			compactPlexVersionTitle(pr, &m, labelVariant, compactLabels)
+		}
 		out = append(out, m)
 	}
 	// A settings list is issued only by detail/queue. Hubs and batch lookups
@@ -446,6 +453,26 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		s.playIDs.issueConfiguredSlots(ik, versions, now)
 	}
 	return out
+}
+
+// Android's picker appends its resolution from Media.videoResolution.
+// Keep the title self-contained on Apple TV, Web, and third-party clients.
+func compactPlexVersionMenu(pr *Request) bool {
+	return plexAndroidClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
+}
+
+func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
+	resolutionSuffix := ""
+	if plexAndroidClient(pr) {
+		resolutionSuffix = m.VideoResolution
+	}
+	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, used)
+	for i := range m.Extra {
+		switch m.Extra[i].Name {
+		case "title", "displayTitle":
+			m.Extra[i].Value = label
+		}
+	}
 }
 
 // The saved selector identifies a logical slot even if its current pick has

@@ -159,7 +159,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			s.log.Debug("variants unavailable", "key", t.Key, "err", err)
 			resolved = nil
 		}
-		resolved = quality.OrderedVersionMenu(resolved)
+		if compactPlexVersionMenu(pr) && slices.ContainsFunc(resolved, hasVersionAvailability) {
+			resolved = quality.OrderedVersionMenu(resolved)
+		}
 		if s.versionFlows != nil && pr.versionItemKey == t.Key {
 			mode := versionOffer
 			if pr.versionFlowKey == t.Key {
@@ -251,6 +253,8 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	stored := s.selections.get(pr.User.ID, int64(t.Key))
 	out := make([]model.Media, 0, len(vs))
 	usedLabels := make(map[string]bool, len(vs))
+	compactLabels := make(map[string]bool, len(vs))
+	compactMenu := compactPlexVersionMenu(pr) && slices.ContainsFunc(vs, hasVersionAvailability)
 	usedFiles := make(map[string]bool, len(vs))
 	htmlTV := plexSmartTVClient(pr)
 	for i, v := range vs {
@@ -326,6 +330,14 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		}
 		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, quality.VariantLabel(v), v.MenuEdition)
+		if compactMenu {
+			labelVariant := v
+			if played || warmAuto {
+				labelVariant.Info = probed
+				labelVariant.Release.Info = probedReleaseInfo(v.Release, v.Info, probed)
+			}
+			compactPlexVersionTitle(pr, &m, labelVariant, compactLabels)
+		}
 		out = append(out, m)
 	}
 	// A recorded PMS movie has one Media and does not set Media@selected
@@ -346,6 +358,12 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		edition = vs[0].Edition
 	}
 	return out, edition
+}
+
+// Older version providers supply authored names and ordering without
+// availability data. Their menus retain that presentation contract.
+func hasVersionAvailability(v frontend.ReleaseVariant) bool {
+	return v.Availability != ""
 }
 
 func anyMediaSelected(media []model.Media) bool {

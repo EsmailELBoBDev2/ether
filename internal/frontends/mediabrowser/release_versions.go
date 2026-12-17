@@ -359,6 +359,7 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 		return &prefetch.choices[n]
 	}
 	out := make([]any, 0, len(variants))
+	compactLabels := make(map[string]bool, len(variants))
 	if auto != nil {
 		auto["Name"] = autoVersionName
 		hadProbedStreams := auto["SupportsProbing"] == true
@@ -366,6 +367,9 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 			if v.Auto {
 				if v.MenuEdition != "" {
 					auto["Name"] = editionSourceName(quality.VariantLabel(v), v.MenuEdition)
+				}
+				if compactMediaBrowserVersion(v) {
+					auto["Name"] = quality.CompactVersionMenuLabel(v, scope.Device.Language, "", compactLabels)
 				}
 				i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), v.DisplayMedia(title.Runtime))
 				if !hadProbedStreams && auto["SupportsProbing"] == true {
@@ -415,7 +419,11 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 		if !ok {
 			continue
 		}
-		source["Name"] = quality.DistinctVersionLabel(source["Name"].(string), usedLabels)
+		name := source["Name"].(string)
+		if compactMediaBrowserVersion(v) && v.ID != frontend.MoreVersionsSelector {
+			name = versionPickerCodec(v, quality.CompactVersionMenuLabel(v, scope.Device.Language, "", compactLabels))
+		}
+		source["Name"] = quality.DistinctVersionLabel(name, usedLabels)
 		fileMedia := v.Info
 		if fileMedia.Container == "" {
 			fileMedia.Container = v.Release.Info.Container
@@ -428,6 +436,10 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 		return nil
 	}
 	return out
+}
+
+func compactMediaBrowserVersion(v frontend.ReleaseVariant) bool {
+	return v.Availability != "" || frontend.IsExplicitVersionSlotSelector(v.ID)
 }
 
 // menuReleases lists the distinct non-Auto releases a version list issues

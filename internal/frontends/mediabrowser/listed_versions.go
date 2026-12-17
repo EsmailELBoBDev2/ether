@@ -147,6 +147,7 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	listed := i.host.VersionHandles.(frontend.ListedVersionHandles)
 	out := make([]any, 0, len(versions)-1)
 	usedLabels := map[string]bool{versions[0].Label: true}
+	compactLabels := make(map[string]bool, len(versions))
 	primary := versions[0]
 	if primary.Auto {
 		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.DisplayMedia(title.Runtime))
@@ -172,6 +173,9 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		} else {
 			label = editionSourceName(versionPickerCodec(v, label), v.MenuEdition)
 		}
+		if compactMediaBrowserVersion(v) {
+			label = versionPickerCodec(v, quality.CompactVersionMenuLabel(v, scope.Device.Language, "", compactLabels))
+		}
 		if v.ID == frontend.MoreVersionsSelector {
 			label = quality.MoreVersionsLabel(scope.Device.Language)
 		}
@@ -189,6 +193,9 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		name := primary.Label
 		if primary.MenuEdition != "" {
 			name = editionSourceName(quality.VariantLabel(primary), primary.MenuEdition)
+		}
+		if compactMediaBrowserVersion(primary) {
+			name = quality.CompactVersionMenuLabel(primary, scope.Device.Language, "", compactLabels)
 		}
 		auto["Name"] = name
 	}

@@ -2510,6 +2510,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	if err != nil {
 		return core.Page{}, err
 	}
+	var admitted map[core.RatingKey]bool
 	visible := s.visible
 	if len(arrSources) > 0 {
 		items = s.d.Visibility.Listed(core.WithCatalogViewer(ctx, v), items)
@@ -2517,9 +2518,23 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		if s.d.StepAside != nil {
 			items = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), items)
 		}
+	} else if s.d.Protocol == "jellyfin" || s.d.Protocol == "emby" {
+		// Use the same batched visibility proof as the indexed season page.
+		// Keep the original ordering so waiting episodes can fill their slots.
+		shown, err := s.visibleCandidates(s.preparePageVisibility(ctx, v, items), v, items)
+		if err != nil {
+			return core.Page{}, err
+		}
+		admitted = make(map[core.RatingKey]bool, len(shown))
+		for _, title := range shown {
+			admitted[title.Key] = true
+		}
+		visible = func(_ context.Context, _ *core.User, item *core.Title) bool {
+			return admitted[item.Key]
+		}
 	}
 	var waiting map[core.RatingKey]core.Title
-	if len(arrSources) == 0 && episodePlaceholderQuery(parent, q) {
+	if len(arrSources) == 0 && episodePlaceholderQuery(parent, q) && (admitted == nil || len(admitted) < len(items)) {
 		waiting = s.waitingEpisodes(ctx, v, items)
 	}
 	out := make([]core.Title, 0, len(items))

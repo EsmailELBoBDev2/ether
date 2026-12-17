@@ -548,7 +548,7 @@ func (e *profileDecisionError) Error() string { return e.message }
 
 // nativeAppleTVRule adds the enhanced player's formats to the legacy tvOS
 // profile. Request-local profile directives are applied after these defaults.
-func nativeAppleTVRule(rule devicePlaybackRule, p *playRequest) devicePlaybackRule {
+func nativeAppleTVRule(rule devicePlaybackRule, p *playRequest, video *frontend.StreamInfo) devicePlaybackRule {
 	c := p.caps
 	if c.SupportsContainer(frontend.ContainerMatroska) {
 		rule.direct = append(slices.Clone(rule.direct), deviceMediaRule{
@@ -562,7 +562,7 @@ func nativeAppleTVRule(rule devicePlaybackRule, p *playRequest) devicePlaybackRu
 		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
 			return l.field == "video.width" || l.field == "video.height"
 		})
-		if len(p.caps.HLSContainers) == 0 {
+		if video != nil && video.Codec == "hevc" && len(p.caps.HLSContainers) == 0 {
 			p.caps.HLSContainers = []string{frontend.ContainerMatroska}
 		}
 		rule.output = append(slices.Clone(rule.output), deviceMediaRule{
@@ -586,14 +586,11 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	}
 	nativeAppleTV := resolvedPlayerProfile(pr) == "tvOS" && strings.EqualFold(pr.Product, "Plex for Apple TV") && p.protocol == frontend.ProtocolHLS
 	if nativeAppleTV {
-		rule = nativeAppleTVRule(rule, p)
+		rule = nativeAppleTVRule(rule, p, ps.Info.Video())
 		if len(p.caps.TranscodeVideoCodecs) == 0 {
 			if target := profileTarget(rule, pr, p.protocol); target != nil {
 				p.caps.TranscodeVideoCodecs = splitList(target.video)
 			}
-		}
-		if p.mde && p.opts.DirectPlay {
-			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, profileTarget(rule, pr, p.protocol), ps.Info, p)
 		}
 	}
 	if resolvedPlayerProfile(pr) == "Android" && (clientcaps.AndroidMobile(p.caps) || plexAndroidTVClient(pr)) && p.caps.MaxHeight > 1080 {
@@ -1030,7 +1027,8 @@ func applyExtraTranscodeTargetLimits(extra, protocol string, target *deviceMedia
 				p.opts.MaxBitrateKbps = n
 			}
 		}
-		if height > 0 && sn != "*" && plexAndroidTVProduct(p.caps.Product) &&
+		if height > 0 && sn != "*" &&
+			(plexAndroidTVProduct(p.caps.Product) || strings.EqualFold(p.caps.Product, "Plex for Apple TV")) &&
 			(a["name"] == "video.height" || a["name"] == "video.width") {
 			for _, codec := range splitList(sn) {
 				if profileContains(targetVideo, codec) {

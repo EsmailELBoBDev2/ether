@@ -389,7 +389,7 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 	o.p.mu.Lock()
 	since, sent := o.p.keepSends[o.hash]
 	o.p.mu.Unlock()
-	if !sent && !clusterGuard(ctx).reconciling() {
+	if !sent && (!clusterGuard(ctx).reconciling() || o.handedBack(ctx)) {
 		return nil
 	}
 	// Debridge provisions on every stream request, even with a handle.
@@ -398,6 +398,7 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 	case *debridge:
 		return errKeepUnconfirmed
 	case *premiumize:
+		req.cachedOnlyBefore = req.CachedOnly
 		req.CachedOnly = true
 		req.reconcileTransfer = true
 		return nil
@@ -428,11 +429,30 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 			return err
 		}
 		if id == "" || err != nil {
+			if !sent && o.handedBack(ctx) {
+				return nil // the send was withdrawn while the list was read
+			}
 			return errKeepUnconfirmed
 		}
 		req.TorrentID = id
 	}
 	return nil
+}
+
+// handedBack reports that the send this request took over to reconcile was
+// withdrawn before it left: the other node handed the claim back as an
+// ordinary one (withdrawSend), and this node holds no send of its own on
+// the hash. The request then goes on as an ordinary acquisition. Only that
+// proof counts; a list that cannot answer is no permission to add.
+func (o *hashOwner) handedBack(ctx context.Context) bool {
+	g := clusterGuard(ctx)
+	if !g.reconciling() {
+		return false
+	}
+	o.p.mu.Lock()
+	_, sent := o.p.keepSends[o.hash]
+	o.p.mu.Unlock()
+	return !sent && g.unreconcile(ctx)
 }
 
 func (o *hashOwner) release() {

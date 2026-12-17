@@ -559,9 +559,10 @@ func (s *Service) reclaimAdd(ctx context.Context, e *entry, hash, stale string) 
 		e.config().ID, hash, stale); err != nil {
 		s.log.Debug("debrid: forget stale torrent", "err", err)
 	}
-	if clusterGuard(ctx).reconciling() {
-		// This request already owns reconciliation. Recheck the hash
-		// under the same claim after discarding the stale ID.
+	if g := clusterGuard(ctx); g.reconciling() || g != nil && g.handedBack {
+		// This request already owns reconciliation, or the claim it took
+		// over to reconcile was handed back to it. Recheck the hash under
+		// the same claim after discarding the stale ID.
 		return "", func() {}, nil
 	}
 	id, release, err := s.claimAdd(ctx, e, hash)
@@ -804,6 +805,7 @@ type keepGuard struct {
 	now                   func() time.Time
 	provision             bool
 	fresh, settled        bool
+	handedBack            bool  // a claim taken over to reconcile was handed back (unreconcile): this request holds it
 	sentAt                int64 // the claim time of this request's sent claim (guardClaim)
 	log                   *slog.Logger
 }
@@ -914,7 +916,7 @@ func (g *keepGuard) unreconcile(ctx context.Context) bool {
 	if g.db.QueryRowContext(ctx, `SELECT 1 FROM debrid_torrents WHERE provider_id=? AND info_hash=? AND claimed_by=?`, g.provider, g.hash, plain).Scan(&one) != nil {
 		return false
 	}
-	g.token = plain
+	g.token, g.handedBack = plain, true
 	return true
 }
 

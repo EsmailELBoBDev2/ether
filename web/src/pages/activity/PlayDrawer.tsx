@@ -203,9 +203,6 @@ function timelineMessage(entry: TimelineEntry) {
 }
 
 function conversionReason(kind: PlayDetail["reasonKind"] | undefined, detail = "") {
-  if (kind === "server_delivery") {
-    return decisionReasonLabel("Ether chose HLS delivery");
-  }
   const why = kind && kind !== "other" ? reasonPhrase(kind, detail) : "";
   return why ? t("Converted because of {reason}", { reason: why }) : "";
 }
@@ -561,7 +558,8 @@ export function PlayDrawer({
 
   const converting = live ? isStreamConverting(live) : p?.decision === "transcode";
   const decision = live ? liveDecisionLabel(live) : p ? historyDecisionLabel(p.decision) : "";
-  const why = p && p.decision !== "directplay" ? conversionReason(p.reasonKind, p.reasonDetail) : "";
+  const why =
+    p && p.decision !== "directplay" ? conversionReason(p.reasonKind, p.reasonDetail) : "";
 
   const viewer = live?.user || p?.username || t("Unknown viewer");
   const userId = live?.userId || p?.userId || 0;
@@ -956,11 +954,7 @@ export function PlayDrawer({
             <dl className="divide-y divide-border">
               <Detail label={t("Delivered as")}>
                 {decision || DASH}
-                {why ? (
-                  <span className="block text-xs text-fg-muted">
-                    {why}
-                  </span>
-                ) : null}
+                {why ? <span className="block text-xs text-fg-muted">{why}</span> : null}
                 {live && live.decision !== "directplay" && live.decisionReason ? (
                   <span className="block text-xs text-fg-muted">
                     {decisionReasonLabel(live.decisionReason)}

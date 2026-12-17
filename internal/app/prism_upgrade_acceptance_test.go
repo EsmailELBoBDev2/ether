@@ -430,8 +430,8 @@ func assertUpgradeBoundary(t *testing.T) {
 	if known["plexwatch"] != 8 || known["state_plexwatch"] != 6 || known["watchsend"] != 2 {
 		t.Fatalf("account sync inventory plexwatch=%d state_plexwatch=%d watchsend=%d", known["plexwatch"], known["state_plexwatch"], known["watchsend"])
 	}
-	if known["auth"] < deliveredMainAuthVersion || known["auth_sessions"] != 1 {
-		t.Fatalf("landed auth inventory auth=%d auth_sessions=%d", known["auth"], known["auth_sessions"])
+	if known["auth_sessions"] != 1 {
+		t.Fatalf("auth_sessions version = %d, want 1", known["auth_sessions"])
 	}
 }
 

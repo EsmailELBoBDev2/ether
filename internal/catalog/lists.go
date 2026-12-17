@@ -588,6 +588,28 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			tmdbLookupStarted = false
 		}
 	}
+	// Start the explicit provider read while local rows and policy facts
+	// are loaded. An exact local answer can leave the same lookup running.
+	type discoveryResult struct {
+		items   []core.Title
+		started bool
+	}
+	var discovery <-chan discoveryResult
+	tmdbConfigured := c.TMDBConfigured()
+	explicitTMDB := tmdbConfigured && boundedExplicitTMDB(ctx)
+	tmdbReady := tmdbConfigured && !skipTMDB
+	if (wantMovie || wantTV) && !core.IsShortSearch(query) && explicitTMDB && tmdbReady && !core.SearchLocalOnly(ctx) {
+		ch := make(chan discoveryResult, 1)
+		discovery = ch
+		language := c.config().Language
+		key := fmt.Sprintf("explicit-title:%t%t:%s:%q", wantMovie, wantTV, language, strings.ToLower(query))
+		go func() {
+			items, started := c.cachedExplicitTMDBSearch(ctx, key, 250*time.Millisecond, func(work context.Context) ([]core.Title, error) {
+				return c.fetchTitleSearch(work, query, wantMovie, wantTV, limit, 1)
+			})
+			ch <- discoveryResult{items, started}
+		}()
+	}
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
 	if scoped {
 		var supplemental []core.RatingKey
@@ -855,9 +877,6 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	if (!wantMovie && !wantTV) || ((core.IsShortSearch(query) || core.SearchLocalOnly(ctx)) && !core.WantsSearchOffers(ctx)) {
 		return localAnswer()
 	}
-	tmdbConfigured := c.TMDBConfigured()
-	explicitTMDB := tmdbConfigured && boundedExplicitTMDB(ctx)
-	tmdbReady := tmdbConfigured && !skipTMDB
 	sources := c.sourceSearches(wantMovie, wantTV)
 	if !tmdbReady && len(sources) == 0 {
 		return localAnswer()
@@ -872,7 +891,26 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		return c.fetchTitleSearch(ctx, query, wantMovie, wantTV, limit, 3)
 	}
 	var remote []core.Title
-	if explicitTMDB && tmdbReady {
+	if discovery != nil {
+		tmdbLookupStarted = true
+		if tailAnswered || slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) {
+			select {
+			case hit := <-discovery:
+				remote = hit.items
+				tmdbLookupStarted = hit.started
+			default:
+				core.SearchPendingFrom(ctx).Mark()
+			}
+		} else {
+			select {
+			case hit := <-discovery:
+				remote = hit.items
+				tmdbLookupStarted = hit.started
+			case <-ctx.Done():
+				core.SearchPendingFrom(ctx).Mark()
+			}
+		}
+	} else if explicitTMDB && tmdbReady {
 		wait := time.Duration(0)
 		if !tailAnswered && !slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) {
 			wait = explicitTMDBSearchWait

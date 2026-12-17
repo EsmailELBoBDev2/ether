@@ -59,6 +59,21 @@ func (s *Service) AISearchVisible(ctx context.Context, v *core.Viewer, keys []co
 
 // DescriptiveSearch reads/schedules the shared job and returns immediately.
 func (s *Service) DescriptiveSearch(ctx context.Context, v *core.Viewer, d core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
+	readCtx, cancel := frontend.SearchBudget(ctx)
+	defer cancel()
+	titlePage, confident, err := s.search(core.WithLocalResponse(readCtx), v, d, query, q, true)
+	if err != nil {
+		return frontend.SearchPage{}, err
+	}
+	if confident {
+		titlePage.Descriptive = &frontend.DescriptiveSearchStatus{State: frontend.DescriptiveReady}
+		titlePage.Pending = false
+		return titlePage, nil
+	}
+	return s.readDescriptiveSearch(readCtx, v, d, query, q)
+}
+
+func (s *Service) readDescriptiveSearch(ctx context.Context, v *core.Viewer, d core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
 	if core.SearchClientFrom(ctx) == "" {
 		ctx = core.WithSearchClient(ctx, d.ID)
 	}

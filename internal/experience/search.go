@@ -353,7 +353,13 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 		err   error
 	}
 	catalogue := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
-		items, err := s.Catalog(ctx, query, types, want)
+		fetch := want
+		if !unrestricted && !externalID {
+			// Reserve a bounded policy margin without rerunning the index
+			// when blocked children or unavailable titles occupy the top.
+			fetch = max(want, min(want*3, searchWindowLimit))
+		}
+		items, err := s.Catalog(ctx, query, types, fetch)
 		if err == nil {
 			if unrestricted {
 				items = s.filterCandidates(ctx, viewer, items, allowed, false)
@@ -627,16 +633,24 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 		if bound <= 0 {
 			bound = DescriptiveSearchWaitBound
 		}
-		waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
-		stop := context.AfterFunc(slotCtx, cancelWait)
-		result, _ = ds.DescribeSearch(waitCtx, viewer, query, true)
-		stop()
-		waitExpired := waitCtx.Err() != nil
-		cancelWait()
-		if waitExpired && slotCtx.Err() == nil && ctx.Err() == nil {
-			// Read any partial answer. The job can finish in the background.
-			result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+		// Subscribe before waiting so a timed-out HTTP request leaves
+		// the shared job alive for the next request for this query.
+		result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+		if describePending(result.State) {
+			core.SearchPendingFrom(ctx).Mark()
+			waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
+			stop := context.AfterFunc(slotCtx, cancelWait)
+			waited, _ := ds.DescribeSearch(waitCtx, viewer, query, true)
+			stop()
+			cancelWait()
+			if waited.State != "" {
+				result = waited
+			} else if slotCtx.Err() == nil && ctx.Err() == nil {
+				// A provisional answer may have been published during the wait.
+				result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+			}
 		}
+
 	}
 	if slotCtx.Err() != nil {
 		return nil, nil, false, nil

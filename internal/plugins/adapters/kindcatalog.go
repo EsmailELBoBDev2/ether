@@ -2305,18 +2305,26 @@ func (c *KindCatalog) mergeLiveSearch(ctx context.Context, rec pluginitems.KindR
 }
 
 func (c *KindCatalog) projectSearchHits(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, plan pluginitems.SearchQuery, q frontend.ItemQuery, combined []core.KindItem, namedKey core.RatingKey, discography map[core.RatingKey]bool) ([]core.Title, error) {
-	visCtx := core.WithExplicitSearch(ctx)
-	refs := make([]core.ItemRef, len(combined))
-	for i, it := range combined {
-		refs[i] = it.Ref
+	// The indexed search and the bounded live-ref browse both enforce
+	// policy in their own reads. Only the separately expanded children
+	// from a named container need another policy check.
+	var expanded []core.ItemRef
+	for _, it := range combined {
+		if discography[it.Key] {
+			expanded = append(expanded, it.Ref)
+		}
 	}
-	visibleRefs, err := c.items.FilterVisibleRefs(visCtx, lib, refs)
-	if err != nil {
-		return nil, err
+	var visible map[core.ItemRef]bool
+	if len(expanded) > 0 {
+		var err error
+		visible, err = c.items.FilterVisibleRefs(core.WithExplicitSearch(ctx), lib, expanded)
+		if err != nil {
+			return nil, err
+		}
 	}
 	allowed := combined[:0]
 	for _, it := range combined {
-		if visibleRefs[it.Ref] && (len(plan.Levels) == 0 || slices.Contains(plan.Levels, it.Level)) {
+		if (!discography[it.Key] || visible[it.Ref]) && (len(plan.Levels) == 0 || slices.Contains(plan.Levels, it.Level)) {
 			allowed = append(allowed, it)
 		}
 	}
@@ -2803,12 +2811,29 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 		ok       bool
 	}
 	itemCache := make(map[string]cachedParent)
+	cacheParent := func(parent core.KindItem) {
+		title := pluginitems.ProjectWithText(parent, rec.Decl, lib.Present, resolveText, lib.CardShape)
+		title.LibraryID = lib.ID
+		scopeTitleMediaParents(&title, lib.ID)
+		if title.ContentRating == "" {
+			title.ContentRating = pluginitems.ItemContentRating(parent.Fields)
+		}
+		itemCache[parent.ID] = cachedParent{title: title, parentID: parent.ParentID, ok: true}
+	}
 	var parentIDs []string
+	parentWanted := make(map[string]bool)
 	for _, item := range items {
-		if item.ParentID != "" {
+		if item.ParentID != "" && !parentWanted[item.ParentID] {
 			parentIDs = append(parentIDs, item.ParentID)
+			parentWanted[item.ParentID] = true
 		}
 	}
+	for _, item := range items {
+		if parentWanted[item.ID] {
+			cacheParent(item)
+		}
+	}
+
 	for depth := 0; depth < 4 && len(parentIDs) > 0; depth++ {
 		var refs []core.ItemRef
 		for _, id := range parentIDs {
@@ -2827,13 +2852,7 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 				continue
 			}
 			parent := entry.Item
-			title := pluginitems.ProjectWithText(parent, rec.Decl, lib.Present, resolveText, lib.CardShape)
-			title.LibraryID = lib.ID
-			scopeTitleMediaParents(&title, lib.ID)
-			if title.ContentRating == "" {
-				title.ContentRating = pluginitems.ItemContentRating(parent.Fields)
-			}
-			itemCache[parent.ID] = cachedParent{title: title, parentID: parent.ParentID, ok: true}
+			cacheParent(parent)
 			if parent.ParentID != "" {
 				parentIDs = append(parentIDs, parent.ParentID)
 			}

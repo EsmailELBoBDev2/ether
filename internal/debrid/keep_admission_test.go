@@ -62,7 +62,7 @@ func playState(t *testing.T, s *Service, now time.Time, hashes ...string) string
 	e := s.active()[0]
 	var b strings.Builder
 	e.mu.Lock()
-	fmt.Fprintf(&b, "pause=%v refusals=%d;", e.addsUntil.After(now), e.addRefusals)
+	fmt.Fprintf(&b, "pause=%v refusals=%d failures=%d breaker=%q;", e.addsUntil.After(now), e.addRefusals, e.failures, e.state)
 	e.mu.Unlock()
 	for _, h := range hashes {
 		if s.refusedFor(e.config().ID, h) {
@@ -319,7 +319,7 @@ func TestKeepRefusalLadders(t *testing.T) {
 //     indexer solver results (later steps).
 func TestKeepDifferentialPlay(t *testing.T) {
 	playStates := []string{"ready", "refuse", "pending", "terminal"}
-	keepStates := []string{"refuse", "refuse", "ready"}
+	keepStates := []string{"refuse", "refuse", "ready", "broken"}
 	for _, kind := range lifecycleKinds {
 		for _, side := range []string{"memory", "database"} {
 			for seed := range uint64(6) {
@@ -486,8 +486,13 @@ var sharedTables = []string{"debrid_answers", "debrid_claims", "debrid_payloads"
 // must be identical with Keep running or not.
 //   - Rows about a hash only Keep sent (its own answer, claim, payload or
 //     torrent record): Play never asked for that hash in the sequence.
-//   - Provider answer cache: cached, pending and cold answers are facts
-//     about the provider's cache whoever asked (accepted by main).
+//   - Provider answer cache on a hash only Keep sent: cached, pending,
+//     cold and reconcile answers are facts about the provider's cache or
+//     the account (an add that may have arrived), whoever asked (accepted
+//     by main). Refusal answers (blocked, too large) stay compared.
+//   - Provider health in the success direction: a provider answering a
+//     Keep add resets the failure count (main's ruling); compared in
+//     playState, where Play's own count stays 0 in these sequences.
 //   - Real-Debrid's minute windows (Admissions lists) and the row's expiry
 //     that follows them: Keep's sends count in the provider's per-minute
 //     add budget. Waits, rungs and marks are compared.
@@ -497,7 +502,9 @@ func keepAllowed(table string, row map[string]string, keeps map[string]bool) (st
 	case "debrid_answers":
 		if keeps[hash] {
 			switch row["verdict"] {
-			case string(answerCached), string(answerCold), string(answerPending):
+			case string(answerBlockedHash), string(answerBlockedFile), string(answerTooLarge):
+				// A refusal answer is never Keep's to write: compared.
+			default:
 				return "", false
 			}
 		}
@@ -605,5 +612,49 @@ func TestKeepAdmissionPrune(t *testing.T) {
 	}
 	if !slices.Equal(left, []string{"live"}) {
 		t.Fatalf("rows after prune: %v", left)
+	}
+}
+
+// Provider health: a provider answering a Keep add is a fact about the
+// provider and resets the failure count Play's breaker reads; a Keep add
+// that fails never counts against the provider for Play.
+func TestKeepAddsAndProviderHealth(t *testing.T) {
+	health := func(e *entry) (int, string) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.failures, e.state
+	}
+	for _, kind := range lifecycleKinds {
+		t.Run(kind, func(t *testing.T) {
+			f := newLifecycle(t, kind, "broken")
+			s := keepAll(f.service(nil, nil))
+			e := s.active()[0]
+			add := func(h string) error {
+				f.hash.Store(h)
+				_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: kind != "torbox"})
+				f.clock.add(16 * time.Minute)
+				clearWallWindows(t, s)
+				return err
+			}
+			for i := range 4 {
+				if err := add(keepHash(i)); err == nil {
+					t.Fatal("broken provider answered")
+				}
+			}
+			if failures, state := health(e); failures != 0 || state != "" || f.adds.Load() == 0 {
+				t.Fatalf("Keep failures counted for Play: failures=%d state=%q (sent %d)", failures, state, f.adds.Load())
+			}
+			// The success direction is shared.
+			e.mu.Lock()
+			e.failures = 2
+			e.mu.Unlock()
+			f.state.Store("ready")
+			if err := add(keepHash(9)); err != nil {
+				t.Fatal(err)
+			}
+			if failures, _ := health(e); failures != 0 {
+				t.Fatalf("a Keep success left Play's failure count at %d", failures)
+			}
+		})
 	}
 }

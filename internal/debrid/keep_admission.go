@@ -302,3 +302,14 @@ var errKeepRDDeclined = fmt.Errorf("real-debrid: add declined: %w", ErrAddRefuse
 func keepRefused(err error) bool {
 	return errors.Is(err, ErrAddRefused) || errors.Is(err, ErrBlocked) || errors.Is(err, ErrTooLarge)
 }
+
+// keepCountsForPlay is a Keep add's outcome that the provider health Play
+// reads may see: the provider answered (a success or a release-level
+// answer, which only resets failure counts), or the provider throttled
+// (a limit on the account whoever sent). A failure is Keep's alone.
+func keepCountsForPlay(err error) bool {
+	var rl *rateLimitError
+	return err == nil || errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrWrongContent) || errors.Is(err, ErrGone) ||
+		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrSourceUnavailable) ||
+		errors.As(err, &rl) || errors.Is(err, ErrRateLimited)
+}

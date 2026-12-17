@@ -2596,6 +2596,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	// its own providerOpTimeout, move the breaker.
 	parent := ctx
 	observe := func(err error) {
+		if keepSent(parent) && !keepCountsForPlay(err) {
+			return // a Keep add's failure never counts against the provider for Play
+		}
 		if err == nil || parent.Err() == nil {
 			s.observe(e, err)
 		}

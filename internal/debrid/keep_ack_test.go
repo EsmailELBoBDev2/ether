@@ -108,6 +108,9 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "refuse":
 			f.refuse(w)
 			return
+		case "broken":
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
 		}
 	}
 	if class == "delete" {
@@ -318,7 +321,7 @@ func (p *lifecyclePlugin) Acquire(ctx context.Context, r AcquireRequest) (*Acqui
 			r.ClaimAnswered(ctx, claim, "", false, nil)
 			return nil, core.ErrNotCached
 		}
-		if state == "503" {
+		if state == "503" || state == "broken" {
 			r.ClaimAnswered(ctx, claim, "", false, ErrTransport)
 			return nil, ErrTransport
 		}

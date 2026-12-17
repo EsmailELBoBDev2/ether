@@ -232,7 +232,8 @@ func (r *Rechecker) loop() {
 // holding the deployment's walk checks anything, and no check begins
 // sooner than recheckPerHour allows after the deployment's last, however
 // often the walk is woken or changes hands. While a provider is locked out
-// the walk pauses where it is: nothing is listed, checked or skipped.
+// the walk pauses where it is (nothing is listed, checked or skipped) and
+// this node gives the walk back, so another node may carry on.
 func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 	gap := time.Hour / recheckPerHour
 	lister, ok := r.store.(StaleHealth)
@@ -242,10 +243,9 @@ func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 		return 0, true
 	}
 	if locked {
-		if owned, _ := r.claim(ctx, recheckLockoutPoll+recheckLeaseGrace, 0); !owned {
-			r.lose()
-			return recheckOwnerRetry, false
-		}
+		// A lockout here may be this node's alone: give the walk back (the
+		// last check's time stays) so a node that can check takes it.
+		r.giveBack()
 		return recheckLockoutPoll, false
 	}
 	owned, wait := r.claim(ctx, gap+recheckLeaseGrace, gap)

@@ -94,6 +94,8 @@ CREATE INDEX catalog_episode_count_keys ON catalog_titles(key, show_key, season,
  WHERE type='episode' AND adult=0 AND show_key<>0;
 CREATE INDEX catalog_episode_parent_count ON catalog_titles(show_key, season, key, released_ts)
  WHERE type='episode' AND adult=0 AND show_key<>0;
+CREATE INDEX catalog_episode_parent_airing ON catalog_titles(show_key, released_ts, key)
+ WHERE type='episode' AND adult=0 AND season>0 AND release_known=1;
 `)
 	store.Register(component, 1, schema.String())
 }

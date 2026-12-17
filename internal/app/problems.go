@@ -94,7 +94,10 @@ func (a *App) wireProblems() {
 	// ping that gets through.
 	a.problemsRT.heartbeatFailing.Store(true)
 	svc.Start()
-	a.background.Start(func(ctx context.Context) { a.reportCacheStartupIssue(ctx, svc) })
+	// The node ID is fixed by now; read it here so the background report
+	// never reads cluster state concurrently with later changes.
+	cacheIssueID := "cache-folder-" + a.cacheNodeID()
+	a.background.Start(func(ctx context.Context) { a.reportCacheStartupIssue(ctx, svc, cacheIssueID) })
 	a.background.Start(func(ctx context.Context) { a.checkDatabaseFolder(ctx, svc) })
 	a.closers = append(a.closers, svc.Close)
 	if a.playback != nil {
@@ -131,8 +134,7 @@ func (a *App) optionalStartup(ctx context.Context, id, name string, err error) {
 
 // reportCacheStartupIssue keeps one problem open until the configured folder
 // opens successfully on a later start.
-func (a *App) reportCacheStartupIssue(ctx context.Context, svc *problems.Service) {
-	id := "cache-folder-" + a.cacheNodeID()
+func (a *App) reportCacheStartupIssue(ctx context.Context, svc *problems.Service, id string) {
 	if issue := a.cacheStartupIssue; issue != nil {
 		svc.Report(ctx, problems.Occurrence{
 			Type:    problems.TypeCacheFolder,

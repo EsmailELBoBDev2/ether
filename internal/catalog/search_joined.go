@@ -134,3 +134,51 @@ func rankJoinedTitles(items []core.Title, groups [][]core.RatingKey, limit int, 
 	}
 	return out
 }
+
+// Check the small candidate set with the same membership conditions as
+// scoped title search. Both media kinds share this bounded read.
+func (c *Catalog) filterJoinedTitleScope(ctx context.Context, scope core.Filter, items []core.Title) ([]core.Title, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	var arms []string
+	var args []any
+	for _, kind := range []core.MediaType{core.TypeMovie, core.TypeShow} {
+		var keys []any
+		for _, t := range items {
+			if t.Type == kind {
+				keys = append(keys, int64(t.Key))
+			}
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		where, membership, err := c.scopedSearchMembership(ctx, scope, kind)
+		if err != nil {
+			return nil, err
+		}
+		arms = append(arms, "SELECT t.key FROM catalog_titles t WHERE t.key IN ("+placeholders(len(keys))+") AND ("+where+")")
+		args = append(args, keys...)
+		args = append(args, membership...)
+	}
+	if len(arms) == 0 {
+		return nil, nil
+	}
+	rows, err := c.db.QueryContext(ctx, strings.Join(arms, " UNION ALL "), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	allowed := make(map[core.RatingKey]bool, len(items))
+	for rows.Next() {
+		var key int64
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		allowed[core.RatingKey(key)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(items, func(t core.Title) bool { return !allowed[t.Key] }), nil
+}

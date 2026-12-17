@@ -549,7 +549,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 	}
 	// Resolve a joined title query before fuzzy child and provider searches.
-	if core.ExplicitSearch(ctx) && !scoped && (wantMovie || wantTV) && year == 0 {
+	if core.ExplicitSearch(ctx) && (wantMovie || wantTV) && year == 0 {
 		keys, scores, tail, groups := c.joinedRootTitles(ctx, query, wantMovie, wantTV, ix != nil, skipRelease, unfiltered, min(max(limit, 4), 20))
 		if len(groups) > 0 {
 			local, err := c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
@@ -558,6 +558,16 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			}
 			if err := c.hydrateFacts(ctx, local, windowFacts); err != nil {
 				return nil, err
+			}
+			if scoped && !localLibrary {
+				local, err = c.filterJoinedTitleScope(ctx, searchScope, local)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if scoped {
+				// Provider-only summaries cannot prove stored membership.
+				tail = nil
 			}
 			for i := range local {
 				local[i].SearchScore = scores[local[i].Key]

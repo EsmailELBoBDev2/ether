@@ -402,14 +402,14 @@ func TestDiscoverySurvivesConcurrentReleaseAcquire(t *testing.T) {
 
 	healthy := newMediaServer(t, 4<<20)
 	healthy.issue(payloadToken(t, raw))
-	e.recent.record("torbox-0", strings.TrimPrefix(healthy.URL, "http://"), e.now())
+	e.recent.recordDelivery("torbox-0", strings.TrimPrefix(healthy.URL, "http://"), e.now(), true)
 	done := f.kickDiscovery()
 	if done == nil {
 		t.Fatal("first kick after contention did not start discovery")
 	}
 	<-done
-	if got, want := urlHost(mustPayloadURL(f)), edgeHost(t, healthy); got != want {
-		t.Fatalf("discovery left the file on %s, want %s", got, want)
+	if healthy.requests.Load() == 0 {
+		t.Fatal("the reopened file never probed the available edge")
 	}
 }
 

@@ -21,6 +21,7 @@ import { invalidateRegistry, textOf, useRegistry } from "../../../lib/extend";
 import { formatNumber } from "../../../lib/format";
 import type { PluginDetail } from "../types";
 import { callImdb, resultCount, type PluginCall } from "./calls";
+import { IndexerActivity, isIndexerSource, type IndexerActivityState } from "./IndexerActivity";
 import { contributionsOf, liveTVKind, type Contribution } from "./kinds";
 
 const META: Record<
@@ -92,11 +93,13 @@ const META: Record<
 export function PluginContributions({
   detail,
   calls,
+  indexerActivity,
   onChanged,
   onClose,
 }: {
   detail: PluginDetail;
   calls: PluginCall[] | null;
+  indexerActivity: IndexerActivityState;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -126,6 +129,7 @@ export function PluginContributions({
     <div className="space-y-4">
       {parts.map((part) => {
         const meta = META[part];
+        const indexer = part === "stream_source" && isIndexerSource(detail);
         const role = roles.find((r) => r.role === part);
         const on = role ? role.on : true;
         return (
@@ -143,7 +147,11 @@ export function PluginContributions({
               </span>
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-semibold text-fg">{meta.title()}</h3>
-                <p className="mt-0.5 text-sm text-fg-muted">{meta.about()}</p>
+                <p className="mt-0.5 text-sm text-fg-muted">
+                  {indexer
+                    ? t("Finds copies and tells Ether where to download them.")
+                    : meta.about()}
+                </p>
               </div>
               {role ? (
                 <Switch
@@ -156,13 +164,23 @@ export function PluginContributions({
             </header>
             {on && detail.enabled ? (
               <div className="border-t border-border">
-                <PartRows
-                  part={part}
-                  detail={detail}
-                  calls={calls}
-                  usage={usage}
-                  onClose={onClose}
-                />
+                {indexer ? (
+                  <div className="space-y-3 px-5 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-sm font-medium text-fg">{t("This month")}</h4>
+                      <RowLink to="/sources" label={t("Open Sources")} onClose={onClose} />
+                    </div>
+                    <IndexerActivity state={indexerActivity} />
+                  </div>
+                ) : (
+                  <PartRows
+                    part={part}
+                    detail={detail}
+                    calls={calls}
+                    usage={usage}
+                    onClose={onClose}
+                  />
+                )}
               </div>
             ) : null}
           </section>

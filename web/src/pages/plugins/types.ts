@@ -227,6 +227,7 @@ export interface PluginManifest {
     };
     permissions?: DeclaredPermissions;
     contributes?: {
+      source?: { class?: string };
       frontendAdapters?: { uploadPaths?: { path: string; maxBytes: number }[] }[];
       mediaKinds?: { key: string; label: string; library: { name: string } }[];
       liveFeeds?: LiveFeedContribution[];

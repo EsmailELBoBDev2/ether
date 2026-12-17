@@ -606,6 +606,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	batch := hubTitlePage{slots: &slotMediaPage{}}
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
+		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, all)
 		s.sectionsForTitles(ctx, attribution)
 		if len(ordered) > 0 {
 			order := s.episodeOrderList(withStoredPolicy(ctx), pr, ordered, false)

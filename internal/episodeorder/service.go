@@ -316,6 +316,11 @@ func (s *Service) effectiveViewerGroups(ctx context.Context, grouped map[core.Ra
 		return nil, err
 	}
 	for key, title := range shows {
+		if reqmemo.PageSnapshot(ctx) {
+			_, _ = reqmemo.Do(ctx, s.overlayShowMemoKey(key), func() (*core.Title, error) {
+				return &title, nil
+			})
+		}
 		if !allowsViewerOrder(title) {
 			delete(grouped, key)
 		}
@@ -530,8 +535,12 @@ func allowsViewerOrder(t core.Title) bool {
 		t.EpisodeOrder.Source == core.MetadataTMDB && t.EpisodeOrder.Kind == core.OrderAired)
 }
 
+func (s *Service) overlayShowMemoKey(key core.RatingKey) string {
+	return fmt.Sprintf("episodeorder:overlay-show:%p:%d", s, key)
+}
+
 func (s *Service) overlayShow(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	return reqmemo.Do(ctx, fmt.Sprintf("episodeorder:overlay-show:%p:%d", s, key), func() (*core.Title, error) {
+	return reqmemo.Do(ctx, s.overlayShowMemoKey(key), func() (*core.Title, error) {
 		if local, ok := s.catalog.(interface {
 			CachedGet(context.Context, core.RatingKey) (*core.Title, error)
 		}); ok {

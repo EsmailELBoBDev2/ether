@@ -2341,6 +2341,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		s.sectionsForTitles(ctx, ts)
 	}
 	batch, batched := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
+	if !batched && reqmemo.PageSnapshot(ctx) {
+		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, ts)
+	}
 	if !batched && !o.detail && shelfContainsAll(ctx, ts) {
 		// Generation URLs reach the shared renderer directly after slicing
 		// their membership, without going through paintHubPages.

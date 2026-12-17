@@ -2102,6 +2102,85 @@ If the field is omitted or set to `false`, Ether skips the plugin on a
 background cache miss and reports “Background searches don't call source
 plugins.” Explicit cache-only searches still use cached answers.
 
+#### A library that offers its own copies
+
+An audiobook plugin can keep its catalogue, resolver and archive source in
+one package. Add `stream_source` to the capabilities you already declare
+and keep the catalogue and resolver. Give the audiobook kind the same search
+category as the source. These are the relevant manifest fields to merge with
+your existing library, levels, runtime and network permissions:
+
+```json
+{
+  "ether": {
+    "kind": "content",
+    "capabilities": ["catalog_provider", "kind_resolver", "stream_source"],
+    "permissions": { "sources": "search" },
+    "contributes": {
+      "mediaKinds": [{ "key": "audiobooks", "searchCategories": [7000] }],
+      "source": {
+        "class": "direct",
+        "scope": "own",
+        "search": { "categories": [7000], "lookups": ["audiobook"] }
+      }
+    }
+  }
+}
+```
+
+From the kind's resolver, ask Ether to find copies for that item. Pass
+`mediaKind` in place of `category` so Ether can include the library's own
+source. Keep the result's candidate intact when returning it for playback.
+
+```ts
+plugin.onResolve("audiobooks", {
+  async resolve({ item }, ctx) {
+    const candidates = await ctx.ether?.kinds.resolveSources({
+      kind: "indexer_search",
+      mediaKind: "audiobooks",
+      query: item.title,
+      lookup: { type: "audiobook", fields: { id: item.id } },
+      firstResults: true,
+    });
+    const copy = candidates?.find((candidate) => candidate.pluginRelease);
+    if (!copy?.pluginRelease) return { sources: [] };
+    return {
+      sources: [{
+        id: copy.pluginRelease.id,
+        pattern: "release",
+        mime: "audio/mp4",
+        release: { candidate: copy, fileIndex: 0 },
+      }],
+    };
+  },
+});
+```
+
+Implement `sourceSearch` to read the archive directly. Match the supplied ID
+when present and the title for shared queries. If an audio file exists, return
+one lazy stream with `ether: {lazy: true, id, releaseName}`. Have
+`releaseFiles` list its audio file and `openStream` return its Range URL.
+Keep these GET handlers read-only. The resolver consumes search, while the
+source handler answers it. A source can also request `permissions.sources`
+for its other handlers, such as a scheduled job. Ether rejects a search
+started from a source callback. Ask for NZBs only through the vault-backed
+host operations.
+
+In Go, set `MediaKindMeta.SearchCategories`, `SourceMeta.Scope` and
+`SourceMeta.Search` on the manifest. Set `SourceQuery.MediaKind` and
+`FirstResults` on the resolver's `ResolveSourcesWithResult` call.
+
+`own` keeps this source within searches for its own library. `shared` also
+offers the source to other matching searches and is the default for existing
+packages. The owner can change scope and turn roles on or off in the installed
+plugin drawer. Deployments can set
+`ETHER_PLUGIN_COMMUNITY_DOT_EXAMPLE_DOT_AUDIOBOOKS_SOURCE_SCOPE=own` or
+`ETHER_PLUGIN_COMMUNITY_DOT_EXAMPLE_DOT_AUDIOBOOKS_ROLES_OFF=stream_source,library_search`.
+Use a comma-separated list of role IDs. An empty list keeps every role on.
+Environment settings take precedence over saved settings. The MCP
+`plugins_list` result includes the current settings, and `plugin_roles_set`
+and `plugin_source_scope_set` propose changes for owner approval.
+
 #### Supply an NZB from a category search
 
 Give the result a name in `ether.releaseName` and choose one way to supply its NZB:
@@ -5019,9 +5098,10 @@ type SourceQuery struct {
 	Query string `json:"query,omitempty"`
 	// Category accepts comma-separated Newznab IDs or standard family names.
 	// When set with an empty Query, indexer_search requests recent releases.
-	Category    string `json:"category,omitempty"`
-	MediaKind   string `json:"mediaKind,omitempty"`
-	CategoryKey string `json:"-"`
+	Category      string `json:"category,omitempty"`
+	MediaKind     string `json:"mediaKind,omitempty"`
+	CategoryKey   string `json:"-"`
+	SourceLibrary string `json:"-"`
 	// Lookup, on an indexer_search with a Category, adds a typed lookup
 	// (e.g. {type: "album", fields: {artist, title}}) for plugin sources that
 	// declared it. Every other indexer searches Query alone.
@@ -8659,7 +8739,8 @@ type Manifest struct {
 	Ether         *EtherBlock           `json:"ether,omitempty"`
 	// rolesOff are capabilities the owner switched off on the installed
 	// record (Record.RolesOff); EffectiveEther leaves them out.
-	rolesOff []Capability
+	rolesOff    []Capability
+	sourceScope string
 }
 ``````
 
@@ -9240,6 +9321,7 @@ type PosterBadgeSetMeta struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `scope` | `string` | may be omitted (see validation for conditions) | Scope controls where Ether offers this source. Empty means shared. |
 | `class` | `string` | emitted (validation may require a value) | debrid\|usenet\|indexer\|direct |
 | `abilities` | `[]string` | may be omitted (see validation for conditions) |  |
 | `limits` | `json.RawMessage` | may be omitted (see validation for conditions) |  |
@@ -9253,6 +9335,8 @@ type PosterBadgeSetMeta struct {
 ``````
 // SourceMeta is mandatory for stream_source.
 type SourceMeta struct {
+	// Scope controls where Ether offers this source. Empty means shared.
+	Scope     string          `json:"scope,omitempty"`
 	Class     string          `json:"class"` // debrid|usenet|indexer|direct
 	Abilities []string        `json:"abilities,omitempty"`
 	Limits    json.RawMessage `json:"limits,omitempty"`
@@ -11210,6 +11294,8 @@ type Request struct {
 	Query    map[string]string `json:"query,omitempty"`
 	// SearchPurpose is Ether-owned metadata for hosted source searches.
 	SearchPurpose string `json:"-"`
+	// SourceConsumer marks a remote call that needs an authenticated source callback.
+	SourceConsumer bool `json:"-"`
 	// RepeatedQuery holds every value of query keys that appeared more than
 	// once on a frontend adapter request (Subsonic sends id=1&id=2). Hosted
 	// runtimes deliver those keys as arrays; the remote wire keeps Query's
@@ -12757,8 +12843,8 @@ func (m *Manager) syncDescriptors(ctx context.Context, r Record) {
 	}
 	if m.deps.Tools != nil {
 		var ts []tools.Tool
-		if r.Enabled && r.Manifest.Ether != nil {
-			for _, tl := range r.Manifest.Ether.Contributes.Tools {
+		if r.Enabled {
+			for _, tl := range r.Manifest.EffectiveEther().Contributes.Tools {
 				ts = append(ts, m.pluginTool(r, tl))
 			}
 		}
@@ -23383,9 +23469,9 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 	}
 	man := r.Manifest
 	man.Ether = man.EffectiveEther()
-	if !man.HasCapability(CapKindResolver) {
-		h.noteDenied(ctx, string(CapKindResolver))
-		return core.SourceResolveResult{}, fmt.Errorf("%w: %s", ErrPermissionDenied, CapKindResolver)
+	if !man.HasCapability(CapKindResolver) && !man.HasCapability(CapStreamSource) {
+		h.noteDenied(ctx, "sources")
+		return core.SourceResolveResult{}, fmt.Errorf("%w: sources", ErrPermissionDenied)
 	}
 	if q.TimeoutMS < 0 && (q.Kind == "indexer_search" || q.Kind == "release_files" || q.Kind == "usenet_check") {
 		return core.SourceResolveResult{}, &ValidationError{Fields: []FieldError{{
@@ -23396,6 +23482,15 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 	need := "search"
 	switch q.Kind {
 	case "indexer_search":
+		path, _, _ := strings.Cut(callPathFromContext(ctx), "?")
+		if SourceCallbackPath(path) {
+			return core.SourceResolveResult{}, ErrPermissionDenied
+		}
+		// A remote package that provides and consumes sources must attach
+		// its active call token, so its source callback cannot re-enter search.
+		if man.RuntimeKind() == "remote" && man.HasCapability(CapStreamSource) && path == "" {
+			return core.SourceResolveResult{}, ErrPermissionDenied
+		}
 		if q.MediaKind != "" {
 			i := slices.IndexFunc(man.Ether.Contributes.MediaKinds, func(k MediaKindMeta) bool { return k.Key == q.MediaKind })
 			if i < 0 || len(man.Ether.Contributes.MediaKinds[i].SearchCategories) == 0 || q.Category != "" {
@@ -23408,6 +23503,9 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 			}
 			q.Category = strings.Join(categories, ",")
 			q.CategoryKey = r.ID + ":" + q.MediaKind
+			if man.Ether.Contributes.MediaKinds[i].HasLibrary() {
+				q.SourceLibrary = r.ID
+			}
 		}
 		if strings.TrimSpace(q.Query) == "" && strings.TrimSpace(q.Category) == "" {
 			return core.SourceResolveResult{}, &ValidationError{Fields: []FieldError{{
@@ -25894,6 +25992,7 @@ func HostedRuntimeFactory(eng *wasm.Engine) RuntimeFactory {
 		host := hostBridge{h: inst.Host}
 		lim := HotLimits(inst.Manifest)
 		lim.Stremio = inst.Manifest.SpeaksStremio()
+		lim.IsolateSourceSearch = inst.Manifest.Ether.Kind == KindContent && inst.Manifest.SourceSearch() != nil
 		if inst.RuntimeLimits != nil {
 			l := inst.RuntimeLimits
 			lim.MemoryBytes = l.MemoryBytes
@@ -31704,7 +31803,7 @@ func LintCopy(s string, max int) string {
 ``````
 // capabilityKinds is the SPEC §5.1.3 table. A nil set means any kind.
 var capabilityKinds = map[Capability]map[Kind]bool{
-	CapStreamSource:    {KindSource: true},
+	CapStreamSource:    {KindSource: true, KindContent: true},
 	CapOnAirContent:    {KindExtension: true},
 	CapLiveTVPack:      {KindExtension: true},
 	CapDebridProvider:  {KindSource: true},
@@ -31955,8 +32054,8 @@ func (m Manifest) Validate() error {
 		}
 	}
 	validatePermissions(e.Permissions, add)
-	if normLevel(e.Permissions.Sources) != "none" && !m.HasCapability(CapKindResolver) {
-		add("ether.permissions.sources", "needs the kind_resolver capability")
+	if normLevel(e.Permissions.Sources) != "none" && !m.HasCapability(CapKindResolver) && !m.HasCapability(CapStreamSource) {
+		add("ether.permissions.sources", "needs kind_resolver or stream_source")
 	}
 	validateSettings(e.Settings, add)
 	if search := e.Search; search != nil {
@@ -32470,6 +32569,13 @@ func validateContributes(m Manifest, add func(string, string)) {
 			add("ether.contributes.source", "is required for stream_source")
 		} else if !map[string]bool{"debrid": true, "usenet": true, "indexer": true, "direct": true}[c.Source.Class] {
 			add("ether.contributes.source.class", "must be debrid, usenet, indexer or direct")
+		}
+	}
+	if c.Source != nil && c.Source.Scope != "" {
+		if !m.HasCapability(CapStreamSource) {
+			add("ether.contributes.source.scope", "needs the stream_source capability")
+		} else if c.Source.Scope != "shared" && (c.Source.Scope != "own" || !m.AllowsOwnSource()) {
+			add("ether.contributes.source.scope", "use shared, or own for a content plugin with a library and source search")
 		}
 	}
 	if c.Source != nil && c.Source.Search != nil {
@@ -35300,6 +35406,15 @@ func (m *Manager) CallSingleSlice(ctx context.Context, pluginID string, req Requ
 func isSourceCallerBoundRoute(path string) bool {
 	p, _, _ := strings.Cut(path, "?")
 	return wasm.IsSourceSearchPath(p) || strings.HasPrefix(p, "/ether/open/")
+}
+``````
+
+## Source: internal/plugins/pending.go#SourceCallbackPath
+
+``````
+// SourceCallbackPath identifies a source route that must not re-enter indexer search.
+func SourceCallbackPath(path string) bool {
+	return isSourceCallerBoundRoute(path) || strings.HasPrefix(path, "/stream/")
 }
 ``````
 
@@ -43301,12 +43416,13 @@ func ChargeUnits(ctx context.Context, units int64) error {
 ``````
 // Limits bound one plugin. Zero fields take the defaults in normalize.
 type Limits struct {
-	MemoryBytes uint64        // per instance; default 32 MiB, max wasm32 4 GiB
-	Deadline    time.Duration // per handle call; default 30s
-	UnitBudget  int64         // per handle call; default UnitsForDeadline(Deadline)
-	Stremio     bool          // plugin answers Stremio add-on routes (uses StremioDeadline)
-	Busy        func() bool   // background work yields while playback or host load is high
-	PoolSize    int           // instances per pool; default DefaultPoolSize (2), default ceiling DefaultPoolCeiling (4), max MaxPoolSize (16)
+	MemoryBytes         uint64        // per instance; default 32 MiB, max wasm32 4 GiB
+	Deadline            time.Duration // per handle call; default 30s
+	UnitBudget          int64         // per handle call; default UnitsForDeadline(Deadline)
+	IsolateSourceSearch bool          // Give a library plugin its own source search lane.
+	Stremio             bool          // plugin answers Stremio add-on routes (uses StremioDeadline)
+	Busy                func() bool   // background work yields while playback or host load is high
+	PoolSize            int           // instances per pool; default DefaultPoolSize (2), default ceiling DefaultPoolCeiling (4), max MaxPoolSize (16)
 	// Hot-path budgets. A manifest may lower these, never raise them:
 	// normalize clamps to the defaults below.
 	RankPerCandidate time.Duration // default (and max) 2ms
@@ -44544,6 +44660,8 @@ type Plugin struct {
 	caps             caps
 	svc              *pool
 	keepSvc, keepHot *pool
+	sourceSvc        *pool
+	sourceVersion    uint64 // Owned by the single source search lease.
 	keepSettings     func(context.Context, bool) (Request, error)
 	keepAccept       func(Response) error
 	settingsVersion  atomic.Uint64
@@ -44578,6 +44696,12 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 		p.keepVersion = 0
 		return makeSvc(ctx)
 	})
+	if p.lim.IsolateSourceSearch {
+		p.sourceSvc = newPool(1, func(ctx context.Context) (instance, error) {
+			p.sourceVersion = 0
+			return makeSvc(ctx)
+		})
+	}
 	p.keepHot = newWarmPool(1, makeHot)
 	p.keepHot.retry = keepHotRetry
 	p.svc = newPool(p.lim.PoolSize, makeSvc)
@@ -44613,15 +44737,15 @@ func (p *Plugin) SettingsCommitted() {
 }
 ``````
 
-## Source: internal/plugins/wasm/wasm.go#*Plugin.configureKeep
+## Source: internal/plugins/wasm/wasm.go#*Plugin.configureIsolated
 
 ``````
-func (p *Plugin) configureKeep(ctx context.Context, in instance) error {
+func (p *Plugin) configureIsolated(ctx context.Context, in instance, current *uint64) error {
 	version := p.settingsVersion.Load()
-	if p.keepSettings == nil || version == p.keepVersion {
+	if p.keepSettings == nil || version == *current {
 		return nil
 	}
-	req, err := p.keepSettings(ctx, p.keepVersion > 0)
+	req, err := p.keepSettings(ctx, *current > 0)
 	if err != nil {
 		return err
 	}
@@ -44647,7 +44771,7 @@ func (p *Plugin) configureKeep(ctx context.Context, in instance) error {
 			return err
 		}
 	}
-	p.keepVersion = version
+	*current = version
 	return nil
 }
 ``````
@@ -44762,6 +44886,9 @@ func (p *Plugin) Close() error {
 		p.keepSvc.close()
 		p.keepHot.close()
 	}
+	if p.sourceSvc != nil {
+		p.sourceSvc.close()
+	}
 	if p.svc != nil {
 		p.svc.close()
 	}
@@ -44821,8 +44948,11 @@ func (p *Plugin) acquireLane(ctx context.Context, lane chan struct{}, noWait boo
 func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, out Outcome, callRetErr error) {
 	keep := core.KeepWork(ctx)
 	svc := p.svc
+	var configVersion *uint64
 	if keep {
-		svc = p.keepSvc
+		svc, configVersion = p.keepSvc, &p.keepVersion
+	} else if p.sourceSvc != nil && IsSourceSearchPath(req.Path) {
+		svc, configVersion = p.sourceSvc, &p.sourceVersion
 	}
 	start := time.Now()
 	out = Outcome{Status: StatusOK}
@@ -44985,8 +45115,8 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 		}
 		svc.putLease(in, leaseID, healthy)
 	}()
-	if keep {
-		if err := p.configureKeep(callCtx, in); err != nil {
+	if configVersion != nil {
+		if err := p.configureIsolated(callCtx, in, configVersion); err != nil {
 			out.Status = StatusError
 			return Response{}, out, err
 		}
@@ -45397,6 +45527,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.source.abilities` | `array` | false | {} |
 | `ether.contributes.source.class` | `any` | true | {"enum":["debrid","usenet","indexer","direct"]} |
 | `ether.contributes.source.fileCoverage` | `boolean` | false | {"description":"Opt a hosted stream_source with folders read permission in to POST /ether/source/file-coverage. Ether sends {root, paths} with up to 32 slash-relative paths, including directories. Return {covered} with the exact requested paths already matched by the plugin. Ether keeps entries visible if the callback fails."} |
+| `ether.contributes.source.scope` | `any` | false | {"default":"shared","description":"Offer the source to its own library or to shared searches. Own scope requires a content plugin with a source search.","enum":["own","shared"]} |
 | `ether.contributes.source.search` | `object` | false | {"additionalProperties":false,"description":"Opt a stream_source plugin in to category searches (GET /ether/search). Ether routes an indexer_search with a category only to source plugins that declared one of the requested Newznab categories; a top category (3000) covers its subcategories (3010, 3040). Answers use the stream route's shape: lazy releases are listed on GET /ether/files/{id} and opened on GET /ether/open/{id}?file=\u0026fileIndex=; the bytes stream as a Range source on the plugin's permissions.network hosts.","required":["categories"]} |
 | `ether.contributes.source.search.background` | `boolean` | false | {"default":false,"description":"Let Ether send scheduled and warm-up category searches. The plugin's search limits and Ether's request spacing still apply."} |
 | `ether.contributes.source.search.categories` | `array` | true | {"maxItems":16,"minItems":1,"uniqueItems":true} |
@@ -45425,7 +45556,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.permissions.media` | `any` | false | {"description":"Probe container metadata ({durationSec, container, width, height, sizeBytes}) for a PlayableSource via media.probe from jobs, actions, background sync, and other non-viewer routes (\"probe\"). Reuses Ether's durable release_probes cache, is rate-limited per plugin, and is bounded at 10 s per probe. Every viewer or client request path is refused.","enum":["none","probe"]} |
 | `ether.permissions.network` | `array` | false | {} |
 | `ether.permissions.secrets` | `array` | false | {} |
-| `ether.permissions.sources` | `any` | false | {"description":"Ask Ether to search indexers and inspect or acquire debrid/Usenet releases via sources.resolve (\"search\", \"search+check\", \"acquire\", or \"acquire+check\"). The \"+check\" variants also permit background usenet_check calls in jobs and schedules within the owner's per-plugin daily allowance. Requires the kind_resolver capability.","enum":["none","search","search+check","acquire","acquire+check"]} |
+| `ether.permissions.sources` | `any` | false | {"description":"Ask Ether to search indexers and inspect or acquire debrid/Usenet releases via sources.resolve (\"search\", \"search+check\", \"acquire\", or \"acquire+check\"). The \"+check\" variants also permit background usenet_check calls in jobs and schedules within the owner's per-plugin daily allowance. Requires the kind_resolver or stream_source capability.","enum":["none","search","search+check","acquire","acquire+check"]} |
 | `ether.permissions.storage` | `any` | false | {"description":"Keep up to 1 GiB of durable blobs per plugin. Durable blobs are removed by cache.delete or plugin uninstall.","enum":["none","durable"]} |
 | `ether.permissions.tcp` | `object` | false | {"additionalProperties":false,"required":["destinations"]} |
 | `ether.permissions.tcp.caSetting` | `string` | false | {} |
@@ -47773,6 +47904,11 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                   "type": "boolean"
                 },
                 "limits": true,
+                "scope": {
+                  "description": "Offer the source to its own library or to shared searches. Own scope requires a content plugin with a source search.",
+                  "enum": ["own", "shared"],
+                  "default": "shared"
+                },
                 "search": {
                   "additionalProperties": false,
                   "description": "Opt a stream_source plugin in to category searches (GET /ether/search). Ether routes an indexer_search with a category only to source plugins that declared one of the requested Newznab categories; a top category (3000) covers its subcategories (3010, 3040). Answers use the stream route's shape: lazy releases are listed on GET /ether/files/{id} and opened on GET /ether/open/{id}?file=\u0026fileIndex=; the bytes stream as a Range source on the plugin's permissions.network hosts.",
@@ -47962,7 +48098,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
               "type": "array"
             },
             "sources": {
-              "description": "Ask Ether to search indexers and inspect or acquire debrid/Usenet releases via sources.resolve (\"search\", \"search+check\", \"acquire\", or \"acquire+check\"). The \"+check\" variants also permit background usenet_check calls in jobs and schedules within the owner's per-plugin daily allowance. Requires the kind_resolver capability.",
+              "description": "Ask Ether to search indexers and inspect or acquire debrid/Usenet releases via sources.resolve (\"search\", \"search+check\", \"acquire\", or \"acquire+check\"). The \"+check\" variants also permit background usenet_check calls in jobs and schedules within the owner's per-plugin daily allowance. Requires the kind_resolver or stream_source capability.",
               "enum": [
                 "none",
                 "search",
@@ -49084,6 +49220,17 @@ For a service declared in `ether.contributes.integrations`, choose
 playable media. Playback source cards appear under Integrations → Library
 sources. Use the plugin's normal playback handlers to provide the media.
 
+An audiobook library can also provide playable copies in the same package.
+Keep `catalog_provider` and `kind_resolver`, add `stream_source`, and declare
+`contributes.source.search` with the library's `searchCategories`. Set
+`contributes.source.scope` to `own` for that library, or `shared` to offer it
+to matching searches across Ether. In the resolver, call `indexer_search`
+with `mediaKind` set to the library's kind key and `firstResults: true`.
+In `sourceSearch`, read the archive and return a lazy release. Let
+`releaseFiles` list the file and `openStream` serve it. Keep the source
+handlers read-only and use the vault for NZBs. See the
+[worked audiobook example](../docs/plugin-kinds.md#a-library-that-offers-its-own-copies).
+
 ## Files
 
 ```text
@@ -49366,7 +49513,7 @@ credentials, endpoint URLs, or raw upstream error bodies ever reach the plugin.
 
 ## Indexer search controls, streaming, and listing (`sources.resolve`)
 
-With `kind_resolver` and `permissions.sources: "search"` (or `"acquire"`, plus
+With `kind_resolver` or `stream_source` and `permissions.sources: "search"` (or `"acquire"`, plus
 `"+check"` — `"search+check"` / `"acquire+check"` — to allow background
 `usenet_check` in jobs and schedules), `sources.resolve` (use
 `resolveSourcesWithResult` / `ResolveSourcesWithResult` /
@@ -70594,6 +70741,7 @@ type KindChangesRequest struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `mediaKind` | `string` | may be omitted (see validation for conditions) | MediaKind names the caller's kind to use its declared search categories. Use it in place of Category to include the library's own source. |
 | `kind` | `string` | emitted (validation may require a value) | indexer_search\|indexer_search_results\|indexer_search_cancel\|indexers\|debrid\|debrid_check\|debrid_acquire\|release_files\|usenet_check\|nzb_request |
 | `query` | `string` | may be omitted (see validation for conditions) |  |
 | `category` | `string` | may be omitted (see validation for conditions) | Category accepts comma-separated Newznab IDs or standard family names; when set with an empty Query, indexer_search requests recent releases. Source plugins that declared the category answer it too. |
@@ -70629,8 +70777,11 @@ type KindChangesRequest struct {
 ``````
 // SourceQuery asks Ether to find sources (Host.ResolveSources).
 type SourceQuery struct {
-	Kind  string `json:"kind"` // indexer_search|indexer_search_results|indexer_search_cancel|indexers|debrid|debrid_check|debrid_acquire|release_files|usenet_check|nzb_request
-	Query string `json:"query,omitempty"`
+	// MediaKind names the caller's kind to use its declared search categories.
+	// Use it in place of Category to include the library's own source.
+	MediaKind string `json:"mediaKind,omitempty"`
+	Kind      string `json:"kind"` // indexer_search|indexer_search_results|indexer_search_cancel|indexers|debrid|debrid_check|debrid_acquire|release_files|usenet_check|nzb_request
+	Query     string `json:"query,omitempty"`
 	// Category accepts comma-separated Newznab IDs or standard family names;
 	// when set with an empty Query, indexer_search requests recent releases.
 	// Source plugins that declared the category answer it too.
@@ -79208,6 +79359,7 @@ type Presentations struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `searchCategories` | `[]int` | may be omitted (see validation for conditions) | SearchCategories are the default indexer categories for this library. |
 | `key` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `media` | `string` | may be omitted (see validation for conditions) | video\|music\|audiobook\|book\|podcast\|photo |
@@ -79229,18 +79381,20 @@ type Presentations struct {
 ``````
 // MediaKindMeta declares one content kind; each kind becomes its own library.
 type MediaKindMeta struct {
-	Key     string          `json:"key"`
-	Label   string          `json:"label"`
-	Media   string          `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
-	Library KindLibraryDecl `json:"library"`
-	Levels  []KindLevel     `json:"levels"`
-	Fields  []KindField     `json:"fields,omitempty"`
-	Art     []KindArt       `json:"art,omitempty"`
-	Present Presentations   `json:"present,omitempty"`
-	Browse  KindBrowseDecl  `json:"browse"`
-	Sync    KindSyncDecl    `json:"sync"`
-	Cache   *KindCacheDecl  `json:"cache,omitempty"`
-	Match   *KindMatchDecl  `json:"match,omitempty"`
+	// SearchCategories are the default indexer categories for this library.
+	SearchCategories []int           `json:"searchCategories,omitempty"`
+	Key              string          `json:"key"`
+	Label            string          `json:"label"`
+	Media            string          `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
+	Library          KindLibraryDecl `json:"library"`
+	Levels           []KindLevel     `json:"levels"`
+	Fields           []KindField     `json:"fields,omitempty"`
+	Art              []KindArt       `json:"art,omitempty"`
+	Present          Presentations   `json:"present,omitempty"`
+	Browse           KindBrowseDecl  `json:"browse"`
+	Sync             KindSyncDecl    `json:"sync"`
+	Cache            *KindCacheDecl  `json:"cache,omitempty"`
+	Match            *KindMatchDecl  `json:"match,omitempty"`
 	// Lyrics: the provider implements LyricsProvider (POST /ether/v1/kinds/{kind}/lyrics).
 	Lyrics bool `json:"lyrics,omitempty"`
 	// Related: the provider implements RelatedProvider (POST /ether/v1/kinds/{kind}/related).
@@ -79977,6 +80131,7 @@ type SetupPairing struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `scope` | `string` | may be omitted (see validation for conditions) | Scope controls where Ether offers this source. Empty means shared. |
 | `class` | `string` | emitted (validation may require a value) |  |
 | `abilities` | `[]string` | may be omitted (see validation for conditions) |  |
 | `limits` | `map[string]any` | may be omitted (see validation for conditions) |  |
@@ -79990,6 +80145,8 @@ type SetupPairing struct {
 ``````
 // SourceMeta describes a stream source contribution.
 type SourceMeta struct {
+	// Scope controls where Ether offers this source. Empty means shared.
+	Scope     string         `json:"scope,omitempty"`
 	Class     string         `json:"class"`
 	Abilities []string       `json:"abilities,omitempty"`
 	Limits    map[string]any `json:"limits,omitempty"`
@@ -94749,6 +94906,8 @@ export interface SettingsSchema {
 }
 
 export interface SourceMeta {
+  /** Where Ether offers the source. Defaults to shared. */
+  scope?: "own" | "shared";
   class: "debrid" | "usenet" | "indexer" | "direct";
   abilities?: string[];
   limits?: Record<string, unknown>;
@@ -95762,7 +95921,7 @@ export interface NZBIdentity {
 }
 
 export interface SourceQuery {
-  /** Caller-owned media kind whose search categories Ether should use. */
+  /** Caller-owned media kind whose search categories Ether should use. Use it instead of category to include the library’s own source. */
   mediaKind?: string;
   kind:
     | "indexer_search"

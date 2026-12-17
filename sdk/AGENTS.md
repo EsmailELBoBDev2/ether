@@ -317,7 +317,7 @@ credentials, endpoint URLs, or raw upstream error bodies ever reach the plugin.
 
 ## Indexer search controls, streaming, and listing (`sources.resolve`)
 
-With `kind_resolver` and `permissions.sources: "search"` (or `"acquire"`, plus
+With `kind_resolver` or `stream_source` and `permissions.sources: "search"` (or `"acquire"`, plus
 `"+check"` — `"search+check"` / `"acquire+check"` — to allow background
 `usenet_check` in jobs and schedules), `sources.resolve` (use
 `resolveSourcesWithResult` / `ResolveSourcesWithResult` /

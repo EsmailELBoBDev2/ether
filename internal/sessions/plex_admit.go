@@ -169,7 +169,7 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	// evidence that the video decoder failed.
 	// Apple TV can also decline the original container or Dolby Vision
 	// signaling and accept the same video in a different container.
-	copyFallback := dec.VideoCopy && (opts.ForceAudioEncode || plexAppleTVStartupRecovery(req.Protocol, caps))
+	copyFallback := dec.VideoCopy && (opts.ForceAudioEncode || plexAppleTVClient(string(req.Protocol), caps))
 	if !copyFallback {
 		b.noteClientStartupRetry(ctx, recovery, ps, req.Intent.ClientSessionID)
 	}

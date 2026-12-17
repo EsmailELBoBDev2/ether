@@ -2324,7 +2324,7 @@ func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
 	}
 	delivery := core.PlayDelivery{
 		Decision: encoder.Decision.Kind, AudioCopy: encoder.Decision.AudioCopy,
-		Processor: encoder.Processor, Height: height,
+		Processor: encoder.Processor, Height: height, SoftwareEncodeReason: encoder.SoftwareEncodeReason,
 	}
 	changed := s.deliveredOutput == nil || *s.deliveredOutput != delivery
 	s.deliveredOutputAt = at

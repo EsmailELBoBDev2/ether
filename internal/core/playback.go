@@ -519,11 +519,23 @@ type PlaySession struct {
 	SegmentStart time.Duration `json:"segmentStart,omitempty"`
 }
 
+// SoftwareEncodeReason describes why delivered video was encoded on the CPU.
+type SoftwareEncodeReason string
+
+const (
+	SoftwareEncodeUnavailable SoftwareEncodeReason = "unavailable"
+	SoftwareEncodeFormat      SoftwareEncodeReason = "format"
+	SoftwareEncodeBusy        SoftwareEncodeReason = "busy"
+	SoftwareEncodeFailed      SoftwareEncodeReason = "failed"
+	SoftwareEncodeSpeed       SoftwareEncodeReason = "speed"
+)
+
 type PlayDelivery struct {
-	Decision  DecisionKind
-	AudioCopy bool
-	Processor string
-	Height    int
+	SoftwareEncodeReason SoftwareEncodeReason
+	Decision             DecisionKind
+	AudioCopy            bool
+	Processor            string
+	Height               int
 }
 
 // ProbedChapterCount identifies source chapter facts, including a probed
@@ -689,6 +701,8 @@ type EncoderStatus struct {
 	MinOffsetAvailable time.Duration `json:"minOffsetAvailable,omitempty"`
 	HWDecoder          string        `json:"hwDecoder,omitempty"`
 	HWEncoder          string        `json:"hwEncoder,omitempty"`
+
+	SoftwareEncodeReason SoftwareEncodeReason `json:"-"`
 }
 
 // PlaybackAttemptRecorder records a refusal before the caller opens a session.

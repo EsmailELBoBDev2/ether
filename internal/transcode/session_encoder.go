@@ -1042,6 +1042,14 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.Features.softwareToneMapOnly = true
 		}
 	}
+	if spec.softwareEncodeReason == "" && !spec.usesHardwarePipeline() {
+		switch {
+		case s.forceCPU || len(s.gpuFailover.failed) > 0 || len(failedRungRoutes) > 0:
+			spec.softwareEncodeReason = core.SoftwareEncodeFailed
+		case len(busy) > 0 || len(capacityBusy) > 0:
+			spec.softwareEncodeReason = core.SoftwareEncodeBusy
+		}
+	}
 	if warm != nil {
 		if s.cur == nil {
 			return errStartSuperseded

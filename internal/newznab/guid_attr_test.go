@@ -224,6 +224,16 @@ func TestRefetchIDNeverCarriesAConfiguredSecret(t *testing.T) {
 			})
 		})
 	}
+	// A short secret clears an id equal to it but not one that only contains
+	// it.
+	short := config.Indexer{ID: "idx4", Name: "ix", URL: "https://ix.example", SecretSettings: map[string]string{"passkey": "pk42"}, Enabled: true}
+	got := New(short, nil, Options{}).feedReleases([]core.Release{
+		{ID: "equal", GUID: "equal", GUIDAttr: "pk42"},
+		{ID: "contains", GUID: "contains", GUIDAttr: "abpk42cd"},
+	})
+	if got[0].GUIDAttr != "" || got[1].GUIDAttr != "abpk42cd" {
+		t.Errorf("short secret: refetch ids %q and %q, want \"\" and \"abpk42cd\"", got[0].GUIDAttr, got[1].GUIDAttr)
+	}
 	if cacheableSearch([]core.Release{{ID: "n", GUIDAttr: "bad\x00guid"}}) {
 		t.Fatal("a refetch id with NUL admitted to the cache")
 	}

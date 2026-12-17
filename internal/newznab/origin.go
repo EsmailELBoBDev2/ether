@@ -91,8 +91,9 @@ func (c *Client) bindReleases(results []core.Release) []core.Release {
 }
 
 // dropSecretGUIDs clears a refetch id (core.Release.GUIDAttr) that is not
-// plain or that contains a secret configured for this client, in any of the
-// forms the search cache tokenizes. Every path results leave a client by
+// plain, that equals a secret configured for this client, or that contains
+// one of minAddonSecret bytes or more, in any of the forms the search cache
+// tokenizes. A shorter secret inside an id is likely chance, not the secret. Every path results leave a client by
 // (fresh, memory, pending and hydrated cache reads) binds them here, so none
 // hands a secret back in the field.
 func (c *Client) dropSecretGUIDs(results []core.Release) {
@@ -111,7 +112,7 @@ func (c *Client) dropSecretGUIDs(results []core.Release) {
 			secrets, listed = c.cacheSecrets(), true
 		}
 		for _, s := range secrets {
-			if strings.Contains(guid, s.text) {
+			if guid == s.text || len(s.text) >= minAddonSecret && strings.Contains(guid, s.text) {
 				results[i].GUIDAttr = ""
 				break
 			}

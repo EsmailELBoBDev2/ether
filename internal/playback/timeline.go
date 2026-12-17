@@ -477,13 +477,14 @@ func timelineStopEvent(s *session, now time.Time) (TimelineEvent, bool) {
 	}
 	s.mu.Lock()
 	bytes := s.mediaBytes.Load()
+	delivered := s.mediaDeliveredLocked()
 	preparedOnly := s.preparedOnly
 	failure := s.exp.failure
 	hasViewerPos := !s.viewerAt.IsZero()
 	viewerPos := s.viewerPosition
 	watched := s.viewerState == "playing" || s.exp.reported
 	s.mu.Unlock()
-	if preparedOnly && bytes == 0 && failure == "" && !watched {
+	if preparedOnly && !delivered && failure == "" && !watched {
 		return TimelineEvent{}, false
 	}
 	var details []string
@@ -494,7 +495,7 @@ func timelineStopEvent(s *session, now time.Time) (TimelineEvent, bool) {
 		details = append(details, formatTimelineBytes(bytes)+" served")
 	}
 	msg := "Playback stopped"
-	if failure != "" && bytes == 0 {
+	if failure != "" && !delivered {
 		msg = "Session closed after failed start"
 	}
 	return TimelineEvent{

@@ -2193,7 +2193,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 				if err != nil || viewer == nil {
 					return core.ErrUnauthorized
 				}
-				return b.recordItemTimeline(ctx, a, viewer, id, item, t)
+				return b.recordItemTimeline(ctx, a, viewer, id, item, &t)
 			}
 			return nil
 		}
@@ -2402,7 +2402,12 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return err
 	}
 	var audioSource frontend.AudioSource
+	saveProgress := !t.SuppressWatch
 	if source, ok := b.deps.Playback.Session(s.playID); ok && source != nil {
+		if saveProgress && s.format == frontend.StreamDirect && s.public.Protocol != "plex" &&
+			(source.Decision == "" || source.Decision == core.DecisionDirectPlay) {
+			saveProgress = b.redirectTimelineDelivered(source, &t)
+		}
 		if source.Info.Duration > 0 && (t.Duration <= 0 || !source.Info.Estimated) {
 			t.Duration = source.Info.Duration
 		}
@@ -2445,6 +2450,8 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if sequenced {
 		err = b.deps.Progress.(receiptProgress).ProgressWithReceipt(ctx, s.public.ViewerID, s.public.Item, t.Position, t.Duration, t.State, b.sampleReceipt(ctx, s, report))
+	} else if !saveProgress {
+		// Keep timeline and stop handling for a start that delivered no media.
 	} else if progress, ok := b.deps.Progress.(interface {
 		AcceptProgress(context.Context, int64, core.RatingKey, time.Duration, time.Duration, string) (func(), error)
 	}); ok && s.public.Protocol == "vela" && s.public.Item.Kind() != core.KindExtra {
@@ -2470,7 +2477,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		if live := b.sessions[id]; live != nil {
 			position := t.Position
 			live.originalPosition = &position
-			if t.State == "playing" {
+			if t.State == "playing" && saveProgress {
 				live.originalAwaitingProgress = false
 				live.confirmedPlayback = true
 			}
@@ -2524,13 +2531,20 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 
 // recordItemTimeline writes a Jellyfin or Emby watch update without stopping
 // the playback that replaced this session.
-func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAccess, viewer *core.Viewer, sessionID string, item core.RatingKey, t frontend.Timeline) error {
+func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAccess, viewer *core.Viewer, sessionID string, item core.RatingKey, t *frontend.Timeline) error {
 	origin := t.PlaybackID
 	if origin == "" {
 		origin = sessionID
 	}
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: a.Protocol, SessionID: origin, ClientID: a.Device.ID})
-	if !mediaBrowserStartAtZero(a.Protocol, t) {
+	saveProgress := true
+	if scoped, ok := b.deps.Playback.(core.SurfaceScopedPlayback); ok {
+		source, found := scoped.SessionForSurface(string(a.Protocol), viewer.ID, clientKey(a.Protocol, a.Device), item, "", false)
+		if found && source != nil && source.Decision == core.DecisionDirectPlay {
+			saveProgress = b.redirectTimelineDelivered(source, t)
+		}
+	}
+	if saveProgress && !mediaBrowserStartAtZero(a.Protocol, *t) {
 		if err := RecordProgress(ctx, b.deps.Progress, viewer.ID, item, t.Position, t.Duration, t.State); err != nil {
 			return err
 		}
@@ -2678,7 +2692,7 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 		}
 	}
 	if !mediaBrowserStopWithoutProgress(a.Protocol, t) {
-		if err := b.recordItemTimeline(ctx, a, viewer, t.PlaybackID, item, t); err != nil {
+		if err := b.recordItemTimeline(ctx, a, viewer, t.PlaybackID, item, &t); err != nil {
 			return err
 		}
 	}
@@ -2735,8 +2749,10 @@ func (b *Broker) ReportProgress(ctx context.Context, a frontend.SessionAccess, i
 		return core.ErrUnauthorized
 	}
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: a.Protocol, SessionID: t.PlaybackID, ClientID: a.Device.ID})
-	if err := RecordProgress(ctx, b.deps.Progress, viewer.ID, item, t.Position, t.Duration, t.State); err != nil {
-		return err
+	if !t.SuppressWatch {
+		if err := RecordProgress(ctx, b.deps.Progress, viewer.ID, item, t.Position, t.Duration, t.State); err != nil {
+			return err
+		}
 	}
 	if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(viewer.ID, a.Device.ID, item, t.Position, t.State)

@@ -34,6 +34,7 @@ type lifecycleAccount struct {
 	requests      atomic.Int32           // every provider request
 	hash          atomic.Value           // the release's info hash; testHash when unset
 	hold          atomic.Pointer[func()] // when set, runs at the start of every provider request (and a plugin's Find)
+	unsupported   atomic.Bool            // the plugin's Find answers ErrUnsupported
 }
 
 func (f *lifecycleAccount) held() {
@@ -367,6 +368,9 @@ func (p *lifecyclePlugin) CheckCached(_ context.Context, hashes []string) (map[s
 func (p *lifecyclePlugin) Find(context.Context, string) (string, error) {
 	p.f.held()
 	p.f.requests.Add(1)
+	if p.f.unsupported.Load() {
+		return "", ErrUnsupported
+	}
 	if p.f.listed.Load() {
 		return "77", nil
 	}

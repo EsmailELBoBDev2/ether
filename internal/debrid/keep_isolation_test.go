@@ -406,17 +406,30 @@ func TestKeepTorrinConflictAnswers(t *testing.T) {
 // claim over (to reconcile) before Keep withdraws it, or after; either way
 // nothing may stay to hold Play. Here the Play released the claim already
 // (to sent/keep/pending) or runs on Keep's own node; a later Play adds at
-// once. The Play still reconciling when Keep withdraws is
-// TestKeepHandBackThroughAcquire.
+// once. dispatch-guard checks the last guard alone: a request that took the
+// claim over and still holds it as a reconciler when it reaches the
+// dispatch goes on once Keep withdrew. The Play still reconciling through
+// its real acquisition is TestKeepHandBackThroughAcquire.
 func TestKeepWithdrawAfterTakeover(t *testing.T) {
 	for _, kind := range lifecycleKinds {
-		for _, when := range []string{"play-released", "same-node"} {
+		for _, when := range []string{"play-released", "same-node", "dispatch-guard"} {
 			t.Run(kind+"/"+when, func(t *testing.T) {
 				f := newLifecycle(t, kind, "pending")
 				a, b := f.nodes(true)
 				keepAll(a)
-				ea := a.active()[0]
+				ea, eb := a.active()[0], b.active()[0]
+				var playCtx context.Context
+				var release func()
 				a.keepBeforeSend = func() {
+					if when == "dispatch-guard" {
+						playCtx = context.WithValue(core.WithExplicitPlay(t.Context()), keepGuardKey{}, &keepGuard{db: b.db, provider: eb.config().ID, hash: testHash})
+						var err error
+						if _, release, err = b.claimAdd(playCtx, eb, testHash); err != nil || !clusterGuard(playCtx).reconciling() {
+							t.Fatalf("Play did not take the sent claim over: %v", err)
+						}
+						a.keepAdds.set(false, keepClass(kind))
+						return
+					}
 					// same-node: the Play on Keep's own node also takes the
 					// hash from Keep there, which cancels Keep's context; the
 					// withdrawal must not depend on it.
@@ -434,6 +447,12 @@ func TestKeepWithdrawAfterTakeover(t *testing.T) {
 				// over, so it may report that instead of the switch.
 				if err == nil || f.adds.Load() != 0 {
 					t.Fatalf("Keep: %v, sent %d", err, f.adds.Load())
+				}
+				if when == "dispatch-guard" {
+					if err := guardDispatch(playCtx); err != nil {
+						t.Errorf("the request that took the claim over is held at its dispatch after Keep withdrew: %v", err)
+					}
+					release()
 				}
 				if held := sendClaims(t, b); held != 0 {
 					t.Errorf("%d send or reconcile claims left after a withdrawn Keep add", held)
@@ -490,12 +509,14 @@ func holdHash(t *testing.T, s *Service, hash string) func() {
 // is not handed back: the Play is held and sends nothing.
 func TestKeepHandBackThroughAcquire(t *testing.T) {
 	type form struct {
-		kind, when string
-		cached     bool  // the account's cache check reports the hash cached
-		cachedOnly bool  // the Play is a cached-only acquisition
-		refresh    bool  // a Debridge stream refresh instead of an acquisition
-		adds       int32 // provisioning requests the Play sends
-		err        error // the Play's error; nil: served
+		kind, when  string
+		cached      bool  // the account's cache check reports the hash cached
+		cachedOnly  bool  // the Play is a cached-only acquisition
+		private     bool  // a private torrent: cached at first, then the reconciling cache check misses
+		unsupported bool  // the plugin's Find cannot answer
+		refresh     bool  // a Debridge stream refresh instead of an acquisition
+		adds        int32 // provisioning requests the Play sends
+		err         error // the Play's error; nil: served
 	}
 	var forms []form
 	for _, kind := range lifecycleKinds {
@@ -512,18 +533,23 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 		case "premiumize":
 			forms = append(forms, form{kind: kind, when: "miss", adds: 1, err: served},
 				form{kind: kind, when: "miss", cached: true},
-				form{kind: kind, when: "miss", cachedOnly: true, err: core.ErrNotCached})
+				form{kind: kind, when: "miss", cachedOnly: true, err: core.ErrNotCached},
+				// Private: preparation made it cached-only; it stays so.
+				form{kind: kind, when: "miss", cached: true, private: true, err: core.ErrPrivateUncached})
 		default:
 			forms = append(forms, form{kind: kind, when: "miss", adds: 1}, form{kind: kind, when: "found"})
 		}
-		if kind == "realdebrid" {
+		switch kind {
+		case "realdebrid":
 			// The Play remembers a torrent that is gone, so it re-adds under
 			// the claim it already holds.
 			forms = append(forms, form{kind: kind, when: "readd", adds: 1})
+		case "plugin":
+			forms = append(forms, form{kind: kind, when: "miss", unsupported: true, adds: 1})
 		}
 	}
 	for _, c := range forms {
-		name := fmt.Sprintf("%s/%s/cached=%t/cached-only=%t/refresh=%t", c.kind, c.when, c.cached, c.cachedOnly, c.refresh)
+		name := fmt.Sprintf("%s/%s/cached=%t/cached-only=%t/private=%t/unsupported=%t/refresh=%t", c.kind, c.when, c.cached, c.cachedOnly, c.private, c.unsupported, c.refresh)
 		t.Run(name, func(t *testing.T) {
 			f := newLifecycle(t, c.kind, "pending")
 			a, b := f.nodes(true)
@@ -549,8 +575,8 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 					switch {
 					case c.refresh:
 						_, err = b.relink(ctx, eb, Payload{Provider: eb.config().ID, Kind: c.kind, InfoHash: testHash, TorrentID: testHash, Magnet: bareMagnet(testHash), Path: "Film.mkv", Size: 2000000000})
-					case c.cachedOnly:
-						_, err = b.acquireOn(ctx, eb, Payload{InfoHash: testHash, Magnet: bareMagnet(testHash)}, acquireReq(false).Choose, false, false)
+					case c.cachedOnly, c.private:
+						_, err = b.acquireOn(ctx, eb, Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), Private: c.private}, acquireReq(false).Choose, !c.cachedOnly, false)
 					default:
 						err = f.run(ctx, b)
 					}
@@ -566,6 +592,7 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 					f.state.Store("ready")
 				}
 				f.cached.Store(c.cached)
+				f.unsupported.Store(c.unsupported)
 				if c.when == "readd" {
 					eb.api.writeAnswer(t.Context(), answerKey{hash: testHash}, learnedAnswer{verdict: answerPending, torrentID: "88"}, f.clock.now())
 				}
@@ -579,6 +606,9 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 						close(out)
 						<-withdrawn
 						f.listed.Store(c.when == "found")
+						if c.private {
+							f.cached.Store(false)
+						}
 					}
 					f.hold.Store(&hold)
 					startPlay()

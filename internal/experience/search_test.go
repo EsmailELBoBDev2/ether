@@ -28,10 +28,11 @@ func TestSearchDiscoveryAndFallback(t *testing.T) {
 		},
 	}
 	got, err := s.Find(ctx, viewer, "test", []core.MediaType{core.TypeMovie}, 10)
-	if err != nil || called || len(got) != 1 || got[0].Key != 1 {
+	if err != nil || !called || len(got) != 1 || got[0].Key != 1 {
 		t.Fatalf("discovery results: %+v, %v, catalog called %v", got, err, called)
 	}
 	s.Natural = nil
+	called = false
 	_, err = s.Find(ctx, viewer, "test", []core.MediaType{core.TypeMovie}, 10)
 	if !called || err == nil {
 		t.Fatal("catalogue errors must propagate")

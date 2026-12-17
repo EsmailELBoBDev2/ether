@@ -23,8 +23,7 @@ const (
 	DescriptiveSearchSettleDelay = 200 * time.Millisecond
 )
 
-// Search resolves discovery-first keyword searches for the viewer's libraries.
-// Natural is optional; false falls back to the catalogue.
+// Search resolves title, people and optional discovery searches for the viewer's libraries.
 type Search struct {
 	Visibility   Visibility
 	Vibe         VibeSearch
@@ -321,7 +320,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 	ctx, cancel := frontend.SearchBudget(ctx)
 	defer cancel()
 	items, err := s.findTitles(ctx, viewer, query, types, limit)
-	if err != nil || s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
+	if s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
 		catalog.IsExternalTitleSearch(query) || catalog.IsPersonIDSearch(query) || HasPersonOrTitleMatch(items) || namesTitle(query, items) {
 		return items, err
 	}
@@ -329,6 +328,9 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 		return s.naturalTitles(ctx, viewer, query, types, limit)
 	})
 	found := frontend.ReadSearchResult(ctx, natural)
+	if len(found) == 0 && err != nil {
+		return items, err
+	}
 	items, _ = frontend.MergeSearchTitleIdentities(found, items)
 	if limit > 0 {
 		items = items[:min(len(items), limit)]
@@ -387,7 +389,7 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 	}
 	catalogue := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
 		fetch := want
-		if !unrestricted && !externalID {
+		if !unrestricted && !externalID && !(core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx)) {
 			// Reserve a bounded policy margin without rerunning the index
 			// when blocked children or unavailable titles occupy the top.
 			fetch = max(want, min(want*3, searchWindowLimit))

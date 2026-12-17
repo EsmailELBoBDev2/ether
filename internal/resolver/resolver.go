@@ -4354,9 +4354,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			if v := probe.Video(); v != nil && core.ResolutionTier(v.Width, v.Height) > 0 {
 				rel.Info.Height = core.ResolutionTier(v.Width, v.Height)
 				ct.Height = rel.Info.Height
+				rel.Info.VideoCodec = v.Codec
 				rel.Info.DolbyVision = v.DolbyVision
-				rel.Info.HDR10 = v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67" ||
-					(v.DolbyVision && transcode.HasHDR10Base(v))
+				rel.Info.HDR10 = v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67"
+				if v.DolbyVision {
+					rel.Info.HDR10 = transcode.HasHDR10Base(v, core.ClientCaps{HDR10: true})
+				}
 			}
 		}
 		if rel.Info.Stereo3D == "" || probed {

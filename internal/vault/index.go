@@ -1590,23 +1590,29 @@ func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, 
 	return k, true, nil
 }
 
+// AddAliases is background work: it queues behind the database's
+// background writers and runs under the vault writer, as every other alias
+// write does. Only a record still live gains aliases.
 func (v *library) AddAliases(ctx context.Context, k Key, aliases []Alias) error {
-	tx, e := v.DB.BeginTx(ctx, nil)
-	if e != nil {
-		return e
+	release, err := store.BackgroundWrite(ctx, v.DB)
+	if err != nil {
+		return err
 	}
-	defer tx.Rollback()
-	now := v.Now().UnixNano()
-	for _, a := range aliases {
-		if _, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,added) VALUES(?,?,?,?)
-			ON CONFLICT(indexer_id,release_id) DO NOTHING`, a.Indexer, a.ID, k, now); e != nil {
+	defer release()
+	return v.write(ctx, func(tx *sql.Tx) error {
+		var live int
+		if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&live); e != nil || live == 0 {
 			return e
 		}
-	}
-	if e = trimAddedAliases(ctx, tx, k); e != nil {
-		return e
-	}
-	return tx.Commit()
+		now := v.Now().UnixNano()
+		for _, a := range aliases {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,added) VALUES(?,?,?,?)
+			ON CONFLICT(indexer_id,release_id) DO NOTHING`, a.Indexer, a.ID, k, now); e != nil {
+				return e
+			}
+		}
+		return trimAddedAliases(ctx, tx, k)
+	})
 }
 
 const outcomeColumns = `key,dead,health,outcome_reason,outcome_scope,added`

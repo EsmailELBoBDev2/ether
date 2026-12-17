@@ -689,13 +689,7 @@ func (i *instance) prefetchSeriesFacts(r *http.Request, viewer *frontend.Viewer,
 		seen[key] = true
 		keys = append(keys, key)
 	}
-	read := source.BatchTitles
-	if display, ok := source.(interface {
-		BatchSeriesDisplayTitles(context.Context, *frontend.Viewer, []frontend.RatingKey) ([]frontend.Title, error)
-	}); ok {
-		read = display.BatchSeriesDisplayTitles
-	}
-	parents, err := read(r.Context(), viewer, keys)
+	parents, err := seriesDisplayTitles(r.Context(), source, viewer, keys)
 	if err != nil {
 		return
 	}
@@ -705,6 +699,15 @@ func (i *instance) prefetchSeriesFacts(r *http.Request, viewer *frontend.Viewer,
 	for _, key := range keys {
 		i.rememberSeriesStudio(r, key, nil)
 	}
+}
+
+func seriesDisplayTitles(ctx context.Context, source frontend.TitleBatchReader, viewer *frontend.Viewer, keys []frontend.RatingKey) ([]frontend.Title, error) {
+	if display, ok := source.(interface {
+		BatchSeriesDisplayTitles(context.Context, *frontend.Viewer, []frontend.RatingKey) ([]frontend.Title, error)
+	}); ok {
+		return display.BatchSeriesDisplayTitles(ctx, viewer, keys)
+	}
+	return source.BatchTitles(ctx, viewer, keys)
 }
 
 // fillSeriesTitles copies each episode or season's show title onto the row
@@ -727,7 +730,7 @@ func (i *instance) fillSeriesTitles(r *http.Request, viewer *frontend.Viewer, ti
 			}
 		}
 		if len(keys) > 0 {
-			parents, _ := batch.BatchTitles(r.Context(), viewer, keys)
+			parents, _ := seriesDisplayTitles(r.Context(), batch, viewer, keys)
 			// Keep the stored lookup as a fallback for catalogue shows that
 			// the batch reader could not supply.
 			for _, key := range keys {

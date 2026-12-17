@@ -1970,6 +1970,40 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 			}
 		}
 	}
+	// Library membership and inherited visibility can ask about the same
+	// series. Keep one snapshot for both checks, including missing parents.
+	if readParents != nil {
+		read := readParents
+		seen := make(map[core.RatingKey]bool)
+		parents := make(map[core.RatingKey]core.Title)
+		readParents = func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+			var missing []core.RatingKey
+			for _, key := range keys {
+				if !seen[key] {
+					missing = append(missing, key)
+				}
+			}
+			if len(missing) > 0 {
+				rows, err := read(ctx, missing)
+				if err != nil {
+					return nil, err
+				}
+				for _, key := range missing {
+					seen[key] = true
+					if row, ok := rows[key]; ok {
+						parents[key] = row
+					}
+				}
+			}
+			out := make(map[core.RatingKey]core.Title, len(keys))
+			for _, key := range keys {
+				if row, ok := parents[key]; ok {
+					out[key] = row
+				}
+			}
+			return out, nil
+		}
+	}
 	sectionAllowed, err := s.readSectionOrFilterAllowedBatch(ctx, v, titles, s.d.Visibility.SectionFor, readParents)
 	if err != nil {
 		return nil, err

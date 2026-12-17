@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -548,7 +549,18 @@ func (s *Service) getKind(ctx context.Context, libraryID core.LibraryID, pluginI
 		}
 	}
 
-	rev, err := s.catalogueRevision(ctx)
+	// A Home request may resolve the same declaration while building views,
+	// policies, rows and artwork. Share the declaration identity only; data
+	// snapshots and the revision checks bracketing a browse stay independent.
+	var rev catalogueRevision
+	var err error
+	if snap := s.snapshot(ctx); snap != nil {
+		rev = snap.revision
+	} else {
+		rev, err = reqmemo.Do(ctx, fmt.Sprintf("plugin-kind-revision:%p", s), func() (catalogueRevision, error) {
+			return s.catalogueRevision(ctx)
+		})
+	}
 	if err != nil {
 		return KindRecord{}, err
 	}

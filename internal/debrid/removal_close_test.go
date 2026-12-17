@@ -471,11 +471,13 @@ func TestRemovalDeferredAgainWhileClosing(t *testing.T) {
 			scope := claimTestScope(db, kind, true)
 			svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
 			scope.svc = svc
-			hold, held := make(chan struct{}), make(chan struct{})
+			hold, held, acked := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			var removedWrites atomic.Int32
 			setBeforeWrite(scope.w, func(ctx context.Context) bool {
 				switch ctx.Value(claimOpKindKey{}) {
+				case "ack":
+					<-acked // both callbacks wait for the ack, in order
 				case "prove":
 					once.Do(func() { close(held); <-hold })
 				case "removed":
@@ -495,6 +497,7 @@ func TestRemovalDeferredAgainWhileClosing(t *testing.T) {
 			AcquireRequest{RemoveUncached: true}.deferRemoval(t.Context(), a, reasonUncachedTrial, "T1",
 				func(context.Context, string) bool { svc.endLife(); return true },
 				func(context.Context, string) error { t.Error("deleted"); return nil })
+			close(acked)
 			<-held
 			scope.removals.Wait()
 			close(hold)

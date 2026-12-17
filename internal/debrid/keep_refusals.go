@@ -22,11 +22,15 @@ CREATE TABLE debrid_keep_admission (
   expires_at BIGINT NOT NULL
 );
 CREATE INDEX debrid_keep_admission_expiry ON debrid_keep_admission(expires_at);`)
+	// Keep counts an account's uncached adds of the last hour
+	// (keepUncachedQuery): read by account and send time, so the count
+	// costs the hour's claims, not the account's whole history.
+	store.Register("debrid", 11, `CREATE INDEX debrid_claims_account_sent ON debrid_claims(account_fp, sent_at);`)
 	// Like Play's add pacing: waits, not data worth restoring.
 	store.RegisterBackupExcludedTable("debrid_keep_admission")
 }
 
-// keepAdmissionState is Keep's own record of refused adds on one account, shared
+// keepAdmissionState is Keep's own record of adds on one account, shared
 // by every node through the database: the wait refusals started, and the
 // releases Keep does not send there again for a while. Play never reads
 // it, and Keep's refusals write nothing Play reads.
@@ -36,6 +40,10 @@ type keepAdmissionState struct {
 	Refusals int        `json:",omitempty"` // other providers: refusals in a row
 	Last     time.Time  `json:",omitzero"`  // the latest refusal
 	Marks    []keepMark `json:",omitempty"`
+	// Keep's allowance (keep_allowance.go): its adds in the last minute,
+	// and its uncached adds in the last hour.
+	Sends    []time.Time `json:",omitempty"`
+	Uncached []time.Time `json:",omitempty"`
 }
 
 type keepMark struct {
@@ -125,6 +133,12 @@ func (s *keepAdmissionState) expires() time.Time {
 	at := s.Until
 	if next := s.Last.Add(rdAddDeclineRecentWindow); next.After(at) {
 		at = next
+	}
+	if n := len(s.Sends); n > 0 {
+		at = later(at, s.Sends[n-1].Add(time.Minute))
+	}
+	if n := len(s.Uncached); n > 0 {
+		at = later(at, s.Uncached[n-1].Add(time.Hour))
 	}
 	for _, m := range s.Marks {
 		if m.Until.After(at) {
@@ -233,8 +247,9 @@ func (s *Service) updateKeepState(ctx context.Context, e *entry, update func(*ke
 			s.keepMemory.accounts = map[string]keepAdmissionState{}
 		}
 		st := s.keepMemory.accounts[account]
-		update(&st)
-		s.keepMemory.accounts[account] = st
+		if update(&st) {
+			s.keepMemory.accounts[account] = st
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

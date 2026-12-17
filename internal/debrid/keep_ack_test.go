@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ type lifecycleAccount struct {
 	cached        atomic.Bool // the cache checks report the hash cached
 	adds, removes atomic.Int32
 	requests      atomic.Int32           // every provider request
+	downloading   atomic.Int32           // AllDebrid: other magnets the listing shows downloading
 	hash          atomic.Value           // the release's info hash; testHash when unset
 	hold          atomic.Pointer[func()] // when set, runs at the start of every provider request (and a plugin's Find)
 	unsupported   atomic.Bool            // the plugin's Find answers ErrUnsupported
@@ -166,7 +168,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
-	case "/torrents/addMagnet":
+	case "/torrents/addMagnet", "/torrents/addTorrent":
 		w.WriteHeader(201)
 		send(`{"id":"77"}`)
 	case "/torrents":
@@ -204,6 +206,14 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			code = 4
 		} else if state == "terminal" {
 			code = 11
+		}
+		if q.Get("id") == "" && f.downloading.Load() > 0 {
+			var ms []string
+			for i := range f.downloading.Load() {
+				ms = append(ms, fmt.Sprintf(`{"id":%d,"hash":"%040x","statusCode":1}`, 1000+i, 1000+i))
+			}
+			send(`{"status":"success","data":{"magnets":[%s]}}`, strings.Join(ms, ","))
+			return
 		}
 		if q.Get("id") == "" && !f.listed.Load() || state == "invisible" {
 			send(`{"status":"success","data":{"magnets":[]}}`)

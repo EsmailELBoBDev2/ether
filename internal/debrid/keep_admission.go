@@ -118,13 +118,25 @@ func (k *keepSwitch) set(on bool, classes ...string) {
 // SetKeepAdds switches Keep adds on or off for provider kinds. All
 // plugins are one class: "plugin" and any plugin's own kind
 // ("plugin:<name>") switch it alike. Nothing calls it yet: every kind
-// stays off until the step that turns Keep on.
-func (s *Service) SetKeepAdds(on bool, kinds ...string) {
+// stays off until the step that turns Keep on. A kind without measured
+// numbers for Keep (keepPaceFor) cannot be switched on.
+func (s *Service) SetKeepAdds(on bool, kinds ...string) error {
 	classes := make([]string, len(kinds))
 	for i, kind := range kinds {
 		classes[i] = keepClass(kind)
+		if _, measured := keepPaceFor(classes[i], false); on && !measured {
+			return fmt.Errorf("%w: %s", ErrKeepUnmeasured, kind)
+		}
 	}
 	s.keepAdds.set(on, classes...)
+	return nil
+}
+
+// SetKeepBackup turns the backup-copy rule on or off (off by default).
+func (s *Service) SetKeepBackup(on bool) {
+	s.keepAdds.mu.Lock()
+	s.keepAdds.backup = on
+	s.keepAdds.mu.Unlock()
 }
 
 // keepTicket travels with an admitted Keep add. It is the only thing that
@@ -316,20 +328,37 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if err := s.keepRefusalWait(ctx, e, hash, now); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // nothing reserved for an add that cannot run
+	}
+	base, download := keepPayload(rel, hash, req.Download)
+	pace, _ := keepPaceFor(kind, req.Hinted)
+	reserved, err := s.reserveKeepAdd(ctx, e, pace, download, now)
+	if err != nil {
+		return nil, err
+	}
 	t := &keepTicket{class: class, purpose: req.Purpose, sw: &s.keepAdds, recheck: req.Recheck, waiting: e.playWaiting, beforeSend: s.keepBeforeSend}
 	ctx = context.WithValue(core.WithKeepAdd(ctx), keepTicketKey{}, t)
-	base, download := keepPayload(rel, hash, req.Download)
+	if pace.spaced {
+		ctx = context.WithValue(ctx, keepOwnPaceKey{}, true)
+	}
 	choose := func(files []File) (File, error) { return chooseReleaseFile(files, rel) }
 	p, err := s.acquireOn(hintedAdd(ctx, req.Hinted), e, base, choose, download, false)
 	t.mu.Lock()
 	vetoed, granted, refused := t.vetoed, t.granted, t.refused
 	t.mu.Unlock()
-	if vetoed != nil {
-		return nil, fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
-	}
 	if err != nil && refused != nil {
 		err = refused // as the provider answered
 	}
+	var rerr error
+	if !granted {
+		// No add request went out: the allowance is given back.
+		rerr = s.refundKeepAdd(ctx, e, reserved)
+	}
+	if vetoed != nil {
+		return nil, errors.Join(fmt.Errorf("%w: %w", errKeepVetoed, vetoed), rerr)
+	}
+	err = errors.Join(err, rerr)
 	// Only an add that was sent can reset Keep's ladder; a refusal is
 	// recorded even when nothing was sent (a remembered answer).
 	if granted || err != nil && refused != nil {

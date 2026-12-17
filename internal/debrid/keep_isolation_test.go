@@ -129,7 +129,9 @@ func TestKeepRefusalBeforeConversion(t *testing.T) {
 						h := keepHash(1)
 						f.hash.Store(h)
 						before := playState(t, s, f.clock.now(), h)
-						_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film", Private: private}, Download: true})
+						// Without a database Keep sends no uncached TorBox add.
+						download := kind != "torbox" || side == "database"
+						_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film", Private: private}, Download: download})
 						if f.adds.Load() == 0 && !held {
 							t.Fatalf("no add sent: %v", err)
 						}

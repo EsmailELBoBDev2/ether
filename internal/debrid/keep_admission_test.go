@@ -139,7 +139,10 @@ func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 				for i, h := range hashes {
 					f.hash.Store(h)
 					adds := f.adds.Load()
-					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: true})
+					// Without a database Keep cannot count Play's uncached
+					// TorBox adds, so it sends none: a cached add there.
+					download := kind != "torbox" || side == "database"
+					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: download})
 					if err == nil || !keepRefused(err) && !slices.Contains(keepNoRefusalKinds, kind) {
 						t.Fatalf("Keep add %d was not refused: %v", i, err)
 					}
@@ -446,7 +449,7 @@ func TestKeepDifferentialPlay(t *testing.T) {
 								if withKeep {
 									forgetKeepState(t, s)
 									adds := f.adds.Load()
-									_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: st.hash, Name: "Film"}, Download: true, Hinted: st.hinted})
+									_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: st.hash, Name: "Film"}, Download: kind != "torbox" || side == "database", Hinted: st.hinted})
 									if msg := keepStepWrong(kind, st.state, err, f.adds.Load()-adds); msg != "" {
 										t.Fatalf("Keep step %d (%s on %s): %s", i, st.state, st.hash[:4], msg)
 									}
@@ -632,6 +635,10 @@ func TestKeepSwitchReadAtGate(t *testing.T) {
 						after := f.requests.Load() - atRecheck
 						if p != nil || !errors.Is(err, want) || refusal == "veto" && !errors.Is(err, cause) || f.adds.Load() != 0 || after != 0 || rechecks != 1 || lastChecks != 0 {
 							t.Fatalf("refused at the gate: %v, payload %t, sent %d, requests after the re-check %d, re-checks %d, last checks %d", err, p != nil, f.adds.Load(), after, rechecks, lastChecks)
+						}
+						// Nothing was sent: Keep's allowance is given back.
+						if st, err := s.readKeepState(t.Context(), s.active()[0]); err != nil || len(st.Sends)+len(st.Uncached) != 0 {
+							t.Errorf("Keep's allowance after a refusal at the gate: %d sends, %d uncached, %v", len(st.Sends), len(st.Uncached), err)
 						}
 					})
 				}
@@ -838,7 +845,8 @@ func TestKeepSuccessResetsOnlyAfterDispatch(t *testing.T) {
 						// The account holds the torrent and this node knows its id.
 						e.api.writeAnswer(t.Context(), answerKey{hash: testHash}, learnedAnswer{verdict: answerCached, torrentID: "77"}, f.clock.now())
 					}
-					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: true})
+					// Without a database Keep sends no uncached TorBox add.
+					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: kind != "torbox" || side == "database"})
 					if err != nil || (f.adds.Load() > 0) != sent {
 						t.Fatalf("Keep: %v, sent %d (want sent %t)", err, f.adds.Load(), sent)
 					}
@@ -856,10 +864,12 @@ func TestKeepSuccessResetsOnlyAfterDispatch(t *testing.T) {
 }
 
 // SetKeepAdds takes a plugin provider's own kind ("plugin:<name>") as well
-// as "plugin": all plugins are one Keep class, so either spelling switches
-// the one class every plugin account reads, on and off.
+// as "plugin": all plugins are one Keep class, which has no measured
+// numbers yet, so either spelling is refused when switching on and
+// switches the one class off. The measured kinds switch on and off.
 func TestKeepSwitchClasses(t *testing.T) {
 	plugin := keepClass("plugin:fixture") // the class a plugin account reads
+	measured := map[string]bool{"realdebrid": true, "alldebrid": true, "torbox": true, "offcloud": true}
 	for _, kind := range append(slices.Clone(lifecycleKinds), "plugin:x", "plugin:y") {
 		t.Run(kind, func(t *testing.T) {
 			s := NewService(config.Debrid{}, Options{})
@@ -867,38 +877,31 @@ func TestKeepSwitchClasses(t *testing.T) {
 			if strings.HasPrefix(kind, "plugin") {
 				reads = plugin
 			}
-			s.SetKeepAdds(true, kind)
-			if !s.keepAdds.enabled(reads) {
-				t.Fatalf("%s switched on: class %q still off", kind, reads)
+			if err := s.SetKeepAdds(true, kind); (err == nil) != measured[kind] || s.keepAdds.enabled(reads) != measured[kind] {
+				t.Fatalf("%s switched on: %v, class %q on %t (measured %t)", kind, err, reads, s.keepAdds.enabled(reads), measured[kind])
 			}
-			s.SetKeepAdds(false, kind)
-			if s.keepAdds.enabled(reads) {
-				t.Fatalf("%s switched off: class %q still on", kind, reads)
+			s.keepAdds.set(true, reads)
+			if err := s.SetKeepAdds(false, kind); err != nil || s.keepAdds.enabled(reads) {
+				t.Fatalf("%s switched off: %v, class %q still on %t", kind, err, reads, s.keepAdds.enabled(reads))
 			}
 		})
 	}
 	s := NewService(config.Debrid{}, Options{})
-	s.SetKeepAdds(true, "plugin:x")
-	s.SetKeepAdds(false, "plugin:y")
-	if s.keepAdds.enabled(plugin) {
-		t.Error("plugins are one class: switched off as another plugin, it is still on")
-	}
-	// Through the real entry: switched on by its own kind, a plugin
-	// account admits the add.
-	f := newLifecycle(t, "plugin", "ready")
-	s = f.service(nil, nil)
-	s.SetKeepAdds(true, s.active()[0].config().Kind)
-	if _, err := s.AcquireForKeep(t.Context(), s.active()[0].config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: true}); err != nil || f.adds.Load() != 1 {
-		t.Errorf("plugin switched on by its kind: %v, sent %d", err, f.adds.Load())
+	s.keepAdds.set(true, plugin)
+	if err := s.SetKeepAdds(false, "plugin:y"); err != nil || s.keepAdds.enabled(plugin) {
+		t.Errorf("plugins are one class: switched off as another plugin, it is still on (%v)", err)
 	}
 }
 
 // keepPruneRefreshes are Keep states written onto an account whose row
-// had expired: a new wait, a new mark.
+// had expired: a new wait, a new mark, new allowance use.
 func keepPruneRefreshes(now time.Time) map[string]keepAdmissionState {
 	return map[string]keepAdmissionState{
 		"wait": {Until: now.Add(time.Hour), Refusals: 2, Last: now},
 		"mark": {Marks: []keepMark{{Hash: testHash, Until: now.Add(time.Hour), At: now}}},
+		// Keep's allowance windows: an add this minute, an uncached add this hour.
+		"minute": {Sends: []time.Time{now}},
+		"hour":   {Uncached: []time.Time{now}},
 	}
 }
 

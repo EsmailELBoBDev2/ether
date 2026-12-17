@@ -994,6 +994,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			} else {
 				n, err = g.src.ReadAt((*bp)[:want], pos)
 			}
+			if stats, _ := ctx.Value(probeRangeReadsKey{}).(*probeRangeReads); stats != nil {
+				stats.reads.Add(1)
+				stats.bytes.Add(int64(n))
+			}
 			if readFinished != nil {
 				readFinished()
 			}
@@ -1303,6 +1307,11 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			}
 			return errors.Join(rerr, werr)
 		}
+		bodyCtx := readCtx
+		if stats := g.probeRangeReads.Load(); stats != nil && core.IsPlaybackProbe(bodyCtx) {
+			stats.ranges.Add(1)
+			bodyCtx = context.WithValue(bodyCtx, probeRangeReadsKey{}, stats)
+		}
 		began, first := time.Now(), true
 		timed := func(n int) {
 			if first {
@@ -1315,7 +1324,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			core.NoteSourceBytesRead(readCtx, n)
 			count(n)
 		}
-		n, rerr, werr := m.copyFrom(readCtx, w, g, start, length, timed, background)
+		n, rerr, werr := m.copyFrom(bodyCtx, w, g, start, length, timed, background)
 		if m.opts.TracePlayback {
 			m.log.Info("loopback read", "session", s.id, "offset", start, "length", length, "written", n,
 				"took", time.Since(began), "background", background, "err", errors.Join(rerr, werr))

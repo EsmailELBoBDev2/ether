@@ -477,6 +477,7 @@ type flight struct {
 	addonPlay *core.OnDemandPlay
 	done      chan struct{}
 	sourced   chan struct{} // closed when Prepare starts opening a resolved release
+	headers   plexHeaderProbe
 	cancel    context.CancelFunc
 	waiters   int
 	detached  bool
@@ -1954,6 +1955,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		g, err = m.openKindInitial(ctx, s, admit)
 	} else {
 		ctx = context.WithValue(ctx, prepareSourceReadyKey{}, sync.OnceFunc(func() { close(f.sourced) }))
+		if caps.Protocol == "plex" {
+			ctx = context.WithValue(ctx, plexHeaderProbeKey{}, &f.headers)
+		}
 		if caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())

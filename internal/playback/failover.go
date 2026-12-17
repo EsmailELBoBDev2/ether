@@ -385,7 +385,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	if !replaying && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
+	reusePlexTap := s.caps.Protocol == "plex" && probeViewer != nil && !profileChanged
+	if !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {
@@ -723,6 +724,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		openFailuresSettled = openFailuresSettled && settledCooldownCandidate(err)
 	}
 	for attempt := 0; (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+		resetPlexHeaderProbe(ctx)
 		if slowPrepared && (capFallbackAttempted || !m.attemptAllowed(attempt)) {
 			slowPrepared, capFallbackAttempted = false, false
 			alternates = nil
@@ -1921,6 +1923,7 @@ func (m *Manager) openGenerationRetryDatabase(ctx context.Context, s *session, r
 // marked bad. When the probe fails for another reason, fallback supplies the
 // media info.
 func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Resolution, fallback func(size int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	resetPlexHeaderProbe(ctx)
 	if s.trials != nil {
 		ctx = s.trials.Context(ctx)
 	}
@@ -2249,6 +2252,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			return nil, err
 		}
 	}
+	if headers, ok := ctx.Value(plexHeaderProbeKey{}).(*plexHeaderProbe); ok {
+		headers.started()
+	}
 	probeStarted := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, m.opts.ProbeTimeout)
 	var info *core.MediaInfo
@@ -2286,17 +2292,11 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 	}
 	if info == nil && !s.isKind() && fileRetry == 0 {
-		if relInfo, ok := m.cachedReleaseProbeForPayload(ctx, res.Release, res.NZB); ok {
-			if clean, valid := validCachedPlaybackProbe(relInfo, src.Size(), s.caps.Protocol); valid {
-				facts = &probeCache{
-					releaseID:    res.Release.ID,
-					info:         clean,
-					needsAugment: true,
-				}
-				copy := facts.info
-				info = &copy
-				prober = "release-cache"
-			}
+		if clean, ok := m.cachedReleaseProbeForPayload(ctx, res.Release, res.NZB, src.Size(), s.caps.Protocol); ok {
+			facts = &probeCache{releaseID: res.Release.ID, info: clean, needsAugment: true}
+			copy := facts.info
+			info = &copy
+			prober = "release-cache"
 		}
 	}
 	if rel := res.Release; !storedLocalFacts && rel.GrantedLocalFile() && m.deps.ProbeDeferredLocal != nil &&
@@ -2388,6 +2388,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				if payload, ok := selector.NZBWithoutStream(res.NZB); ok {
 					next := *res
 					next.NZB = payload
+					resetPlexHeaderProbe(ctx)
 					nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next)
 					if err == nil || transientDatabaseOpen(err) {
 						m.dropGeneration(g)
@@ -2491,6 +2492,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 					m.log.Info("trying next file in NZB", "session", s.id, "release", res.Release.Name,
 						"reason", "runtime doesn't match this title", "file", src.Name(), "file_size", src.Size(),
 						"probed", mi.Duration, "catalogue", effTitle.Runtime)
+					resetPlexHeaderProbe(ctx)
 					nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next)
 					if err == nil {
 						m.dropGeneration(g)
@@ -2803,7 +2805,24 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		g.startupProbeProgress.Store(progress)
 		defer g.startupProbeProgress.Store(nil)
 	}
+	if !background && g.res != nil && g.sess.caps.Protocol == "plex" && !g.res.Release.GrantedLocalFile() {
+		switch containerFromName(src.Name()) {
+		case "mkv", "webm":
+			ctx = transcode.WithRemoteMatroskaProbe(ctx, g.res.Release.Info.DolbyVision)
+		}
+	}
+	reads := &probeRangeReads{}
+	countReads := g.probeRangeReads.CompareAndSwap(nil, reads)
+	if countReads {
+		defer g.probeRangeReads.CompareAndSwap(reads, nil)
+	}
+	started := time.Now()
 	info, err := m.deps.Transcoder.Probe(ctx, input)
+	if countReads {
+		m.log.DebugContext(ctx, "ffprobe source reads", "session", g.sess.id, "release", g.releaseID(),
+			"ranges", reads.ranges.Load(), "source_reads", reads.reads.Load(), "source_bytes", reads.bytes.Load(),
+			"ffprobe_ms", time.Since(started).Milliseconds())
+	}
 	info = applyAuthoredDuration(info)
 	if err == nil && m.deps.ReadMatroskaTracks != nil && transcode.NeedsMatroskaSubtitleTracks(info) {
 		if tracks == nil && trackCtx != nil {

@@ -36,7 +36,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		c.mu.Lock()
 		e := c.entries[key]
 		match := e != nil && e.hard.matches(hard, e.pluginItems)
-		if e != nil && e.flight != nil && e.flight.updated != nil && e.flight.hard != hard {
+		if e != nil && e.flight != nil && e.flight.updated != nil && !e.flight.hard.matches(hard, true) {
 			e.flight.cancel()
 		}
 		valid := match && !e.pending && responseexpiry.Valid(e.until, s.now())
@@ -53,10 +53,10 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		if live && started == nil && observed == nil && (e == nil || e.flight == nil) {
 			valid = false
 		}
-		stale := !valid || e.soft != soft || now.Sub(e.builtAt) >= homeRefreshAfter ||
+		stale := !valid || e.soft != soft || hard.volatileKindSync && e.pluginItems && e.hard.kindSync != hard.kindSync || now.Sub(e.builtAt) >= homeRefreshAfter ||
 			e.outcome == homeProvisional && now.Sub(e.builtAt) >= homeProvisionalRefresh
 		head := r.Method == http.MethodHead
-		if !c.closing && !head && !expired && started == nil && stale && (e == nil || e.flight == nil) &&
+		if !c.closing && !head && started == nil && stale && (e == nil || e.flight == nil) &&
 			(!match || now.Sub(e.failedAt) >= homeProvisionalRefresh) {
 			if !valid {
 				var progress *homeEntry
@@ -141,7 +141,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			e.usedAt = now
 			if e.flight != nil {
 				observed, updated = e.flight, e.flight.updated
-				joined = joined || started == nil && observed.hard == hard
+				joined = joined || started == nil && observed.hard.matches(hard, true)
 			}
 			if match && e.progress != nil && e.progress.hard.matches(hard, e.progress.pluginItems) {
 				progress = e.progress
@@ -150,7 +150,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		var buildErr error
 		if started != nil {
 			buildErr = started.err
-		} else if observed != nil && observed.hard == hard {
+		} else if observed != nil && observed.hard.matches(hard, true) {
 			buildErr = observed.err
 		}
 		c.mu.Unlock()

@@ -165,8 +165,8 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		return
 	}
 	key := s.homeKey(route, r, pr)
-	hard, soft := s.homeStamps(ctx, pr, rev, route)
 	if frontend.HasHomeResponseBudget(ctx) {
+		hard, soft := s.homeResponseStamps(ctx, pr, rev, route, true)
 		live := s.liveSessionOnClient(pr)
 		if live {
 			key += "|live|" + pr.ClientID + "|" + pr.SessionID
@@ -178,6 +178,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		uncached()
 		return
 	}
+	hard, soft := s.homeStamps(ctx, pr, rev, route)
 	c := s.homeCache()
 	now := time.Now()
 	c.mu.Lock()
@@ -427,22 +428,27 @@ type homeStamp struct {
 	recommendations  uint64
 	sectionCatalogue uint64
 	kindSync         uint64
+	volatileKindSync bool
 }
 
 func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
-	return s.authorization == other.authorization && s.recommendations == other.recommendations && s.sectionCatalogue == other.sectionCatalogue && (!pluginItems || s.kindSync == other.kindSync)
+	return s.authorization == other.authorization && s.recommendations == other.recommendations && s.sectionCatalogue == other.sectionCatalogue && (s.volatileKindSync && other.volatileKindSync || !pluginItems || s.kindSync == other.kindSync)
 }
 
 // homeStamps returns the hard stamp (a mismatch rebuilds on the request)
 // and the soft one (a mismatch refreshes behind the response).
 func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
+	return s.homeResponseStamps(ctx, pr, rev, route, false)
+}
+
+func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev frontend.HomeRevision, route string, serveStale bool) (homeStamp, string) {
 	restricted := s.viewerRestricted(pr.User)
 	userJSON, _ := json.Marshal(pr.User)
-	var layout, config, catalog, libs, kindSync, availability, pins uint64
+	var layout, config, catalog, libs, kindSync, availability, pins, grants, accounts, safety uint64
 	if fn := s.getHost().PageFreshness; fn != nil {
 		f := fn()
 		layout, config, catalog, libs, kindSync, availability = f.Layout, f.Config, f.Catalog, f.Libraries, f.KindSync, f.Availability
-		pins = f.PlaybackPins
+		pins, grants, accounts, safety = f.PlaybackPins, f.Grants, f.Accounts, f.Safety
 	}
 	section := isSectionHome(route)
 	viewer := rev.Viewer
@@ -466,7 +472,22 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 			soft += fmt.Sprintf("|%d|%d", revisions.Generation, revisions.Admissions)
 		}
 	}
+	// Restricted views and library Recommended keep the existing scope
+	// and availability guarantees. Unrestricted Home can show its last
+	// screen while refreshing layout, plugin content and viewing activity.
+	volatile := serveStale && !restricted && !section
+	if volatile {
+		soft += fmt.Sprintf("|layout:%d", layout)
+		layout = 0
+		if rev.ViewerVisibility != "" {
+			soft += "|" + rev.Viewer
+			viewer = rev.ViewerVisibility
+		}
+	}
 	hard := viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON) + sectionHard
+	if serveStale {
+		hard += fmt.Sprintf("|%d|%d|%d", grants, accounts, safety)
+	}
 	if restricted {
 		hard += "|" + strconv.FormatInt(rev.Policy, 36)
 	} else if !section || !rev.ScopedSectionHubs {
@@ -477,7 +498,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	}
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
-	stamp := homeStamp{authorization: hard, kindSync: kindSync}
+	stamp := homeStamp{authorization: hard, kindSync: kindSync, volatileKindSync: volatile}
 	if section {
 		stamp.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
 		if !rev.ScopedSectionHubs {

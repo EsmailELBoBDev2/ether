@@ -142,5 +142,9 @@ func (r ViewerRevision) Home() HomeRevision {
 		b = append(b, '.')
 	}
 	listing := string(strconv.AppendUint(b, m.PendingWatch, 36))
-	return HomeRevision{Viewer: listing + "." + strconv.FormatInt(r.Watch.Persisted, 36), Listing: listing, Policy: r.Policy}
+	return HomeRevision{
+		Viewer:           listing + "." + strconv.FormatInt(r.Watch.Persisted, 36),
+		ViewerVisibility: strconv.FormatInt(m.Rules, 36),
+		Listing:          listing, Policy: r.Policy,
+	}
 }

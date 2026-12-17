@@ -3013,7 +3013,7 @@ const extracted = await ctx.ether.archive!.extract(cached.blob, xmlMembers[0]!.i
 // {ref: "blob:<sha256>", size, sha1, md5, crc32} streamed directly into the library cache
 ```
 
-`http.fetchToCache({url, headers?, keepHeadersOnRedirect?, libraryKey, name, timeoutMs?, resume?, connections?})` performs a GET, streams
+`http.fetchToCache({url, headers?, keepHeadersOnRedirect?, libraryKey, name, timeoutMs?, resume?, connections?, member?})` performs a GET, streams
 up to the owner download ceiling (8 GiB by default), subject to the media budget and any library limit, into the plugin's library namespace, and returns
 `{blob, size, crc32, md5, sha1, status}`. SHA-256 is the blob reference.
 Digests cover the stored response bytes in one pass. Compare the digest with
@@ -3041,6 +3041,38 @@ from a different URL need the same strong ETag and total length as the probe. Wi
 `resume: true`, retries continue each range's saved progress.
 Incompatible range responses fall back to a single download. The operation
 runs synchronously within the calling plugin invocation. Cache eviction still applies to returned refs.
+
+A single explicit HTTP byte range also supports parallel downloads and resume
+when the server returns a verifiable range with a known total length. For
+example, set `headers: { Range: "bytes=100000000-119999999" }` and `connections: 4`
+to divide that span into smaller requests. Parallel downloads use parts of at
+least about 4 MiB. The cached blob contains the bytes of the requested span.
+
+From a job, schedule, or background call, pass `member` to download one file
+from a remote ZIP, including ZIP64:
+
+```typescript
+const cached = await ctx.ether.http.fetchToCache!({
+  url: archiveUrl,
+  libraryKey: "software-cache",
+  name: "manual.pdf",
+  member: "docs/manual.pdf",
+  connections: 4,
+  resume: true,
+});
+```
+
+Use the exact, case-sensitive path stored in the ZIP. Ether fetches the
+directory and local header by range, then downloads the selected member's
+compressed bytes. It supports stored and deflated files, verifies their
+uncompressed size and CRC-32, and returns the usual result with status
+`206` and digests for the extracted file. Omit `Range` and `If-Range` when
+setting `member`. The server must support byte ranges and provide a strong
+ETag or a Last-Modified date that qualifies as a strong HTTP validator.
+Ether uses `If-Range` against the resource that supplied the validator and
+fails the call if it can no longer verify the archive. Existing network,
+download, archive, disk, and cache limits apply. While a deflated member is
+being extracted, the compressed download and the output both use cache space.
 
 The per-call byte ceiling `readBytes` for `cache.read`, `archive.open`, and `archive.read`
 scales with the plugin's granted memory: `readBytes = clamp(memoryBytes / 4, 8 MiB, 512 MiB)`
@@ -15579,6 +15611,9 @@ type fetchOptions struct {
 	applyHostLimit          bool
 	client                  *http.Client
 	redirectHeaderOrigin    *url.URL
+	// Host-generated If-Range belongs to the resource that supplied it.
+	rangeValidator string
+	rangeSource    string
 }
 ``````
 
@@ -15732,6 +15767,15 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	for k, v := range req.Headers {
 		hr.Header.Set(k, v)
 	}
+	applyRangeValidator := func(target *http.Request) {
+		if opts.rangeValidator == "" {
+			return
+		}
+		target.Header.Del("If-Range")
+		if fetchCacheURLSource(target.URL) == opts.rangeSource {
+			target.Header.Set("If-Range", opts.rangeValidator)
+		}
+	}
 	// Recheck the current grant before every redirect, as well as the SSRF
 	// guard's own redirect policy. A redirect is another network request.
 	// Credentials and caller-supplied headers follow redirects only within the
@@ -15783,6 +15827,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		// headers using the original origin. Keep the wire headers intact.
 		redirectHeaders.Apply(hr.Clone(ctx))
 	}
+	applyRangeValidator(hr)
 	previousRedirect := client.CheckRedirect
 	release := func() {}
 	acquire := func(ctx context.Context, target *url.URL) error {
@@ -15813,6 +15858,7 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 			return err
 		}
 		redirectHeaders.Apply(next)
+		applyRangeValidator(next)
 		current, grants, err := h.record(next.Context())
 		if err != nil {
 			return err
@@ -18855,6 +18901,7 @@ type ArchiveReadResult struct {
 |---|---|---|---|
 | `libraryKey` | `string` | emitted (validation may require a value) |  |
 | `name` | `string` | emitted (validation may require a value) |  |
+| `member` | `string` | may be omitted (see validation for conditions) |  |
 | `resume` | `bool` | may be omitted (see validation for conditions) | Resume continues a partial cached download with Range: bytes=<cached>- when the server supports ranges and ETag / Last-Modified validators match. |
 | `connections` | `int` | may be omitted (see validation for conditions) | Connections requests 1 to 6 parallel ranges in jobs and background calls. Defaults to 1 and shares the host's per-origin limit of 6. |
 
@@ -18866,6 +18913,7 @@ type FetchCacheRequest struct {
 	FetchRequest
 	LibraryKey string `json:"libraryKey"`
 	Name       string `json:"name"`
+	Member     string `json:"member,omitempty"`
 	// Resume continues a partial cached download with Range: bytes=<cached>-
 	// when the server supports ranges and ETag / Last-Modified validators match.
 	Resume bool `json:"resume,omitempty"`
@@ -19232,12 +19280,25 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 	fetchCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	fetchLimit := h.DataLimits(ctx).FetchBytes
+	limits := h.DataLimits(ctx)
+	fetchLimit := limits.FetchBytes
 	cacheQuota := h.m.kindBackends().libraryLimit(h.plugin, req.LibraryKey, decl.Cache)
-	maxBytes := min(fetchLimit, cacheQuota)
 
 	connections := h.fetchCacheConnections(ctx, req)
+	if req.Member != "" {
+		if !h.allowsLongFetchToCache(ctx) {
+			return FetchCacheResult{}, fmt.Errorf("%w: ZIP member downloads require a job or background call", ErrPermissionDenied)
+		}
+		if fetchCacheHeader(req.Headers, "Range") != "" || fetchCacheHeader(req.Headers, "If-Range") != "" {
+			return FetchCacheResult{}, fmt.Errorf("plugins: a ZIP member download manages its own byte ranges")
+		}
+		result, err := h.fetchCacheZIPMember(fetchCtx, req, limits, cacheQuota, connections)
+		return result, wrapFetchCacheError(fetchCtx, req.URL, err)
+	}
 	if req.Resume || connections > 1 {
+		if rawRange := fetchCacheHeader(req.Headers, "Range"); rawRange != "" {
+			return h.fetchCacheExplicitRange(fetchCtx, req, rawRange, connections, fetchLimit, cacheQuota)
+		}
 		if openPartial := h.m.kindBackends().CachePartial; openPartial != nil {
 			return h.httpFetchToCacheResumable(ctx, fetchCtx, req, connections, fetchLimit, cacheQuota, openPartial)
 		}
@@ -19248,6 +19309,15 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 		return FetchCacheResult{}, err
 	}
 	defer resp.Body.Close()
+	return h.storeFetchCacheResponse(fetchCtx, req, resp, fetchLimit, cacheQuota)
+}
+``````
+
+## Source: internal/plugins/host_data.go#*host.storeFetchCacheResponse
+
+``````
+func (h *host) storeFetchCacheResponse(fetchCtx context.Context, req FetchCacheRequest, resp *http.Response, fetchLimit, cacheQuota int64) (FetchCacheResult, error) {
+	maxBytes := min(fetchLimit, cacheQuota)
 	if !fetchCacheBodyStatus(resp.StatusCode) {
 		return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache HTTP %d", resp.StatusCode)
 	}
@@ -19469,12 +19539,6 @@ func (h *host) httpFetchToCacheResumable(
 	fetchLimit, cacheQuota int64,
 	openPartial func(ctx context.Context, pluginID, libraryKey, key string) (*blobcache.Partial, error),
 ) (FetchCacheResult, error) {
-	for k := range req.Headers {
-		if strings.EqualFold(k, "Range") {
-			return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache resume cannot be combined with an explicit Range header")
-		}
-	}
-
 	maxBytes := min(fetchLimit, cacheQuota)
 	partialKey := req.URL + "\x00" + req.Name
 	if !req.Resume {
@@ -20036,8 +20100,6 @@ func (r *zipDirectoryReader) ReadAt(p []byte, off int64) (int, error) {
 
 ``````
 func parseDataZIP(rc io.ReadSeeker, ra *archiveIOBudget, limits RuntimeLimits) (*zip.Reader, error) {
-	directoryCap := archiveDirectoryCap(limits)
-
 	size, err := rc.Seek(0, io.SeekEnd)
 	if err != nil {
 		return nil, err
@@ -20045,14 +20107,28 @@ func parseDataZIP(rc io.ReadSeeker, ra *archiveIOBudget, limits RuntimeLimits) (
 	if size < 22 || size > limits.FetchBytes {
 		return nil, fmt.Errorf("plugins: ZIP size outside limit")
 	}
-	tailSize := min(size, int64(65557))
+	reader := &zipDirectoryReader{source: ra}
+	z, err := parseDataZIPDirectory(reader, limits, size, min(size, 65557))
+	if err != nil {
+		return nil, err
+	}
+	return z, validateDataZIPMembers(z, size, limits)
+}
+``````
+
+## Source: internal/plugins/host_data.go#parseDataZIPDirectory
+
+``````
+// parseDataZIPDirectory reads only the end records and central directory.
+// The source stays available to zip.File for later local-header reads.
+func parseDataZIPDirectory(reader *zipDirectoryReader, limits RuntimeLimits, size, tailSize int64) (*zip.Reader, error) {
+	directoryCap := archiveDirectoryCap(limits)
 	tail := make([]byte, tailSize)
-	if _, err := ra.ReadAt(tail, size-tailSize); err != nil {
+	if _, err := reader.source.ReadAt(tail, size-tailSize); err != nil {
 		return nil, err
 	}
 	// Inspect classic/ZIP64 EOCD before zip.NewReader allocates the directory.
 	// Split archives are refused; counts and bytes use owner ceilings.
-	reader := &zipDirectoryReader{source: ra}
 	var comment string
 	for i := len(tail) - 22; i >= 0; i-- {
 		if binary.LittleEndian.Uint32(tail[i:]) != 0x06054b50 || i+22+int(binary.LittleEndian.Uint16(tail[i+20:])) != len(tail) {
@@ -20067,12 +20143,14 @@ func parseDataZIP(rc io.ReadSeeker, ra *archiveIOBudget, limits RuntimeLimits) (
 		if binary.LittleEndian.Uint16(e[4:]) != 0 || binary.LittleEndian.Uint16(e[6:]) != 0 || uint64(binary.LittleEndian.Uint16(e[8:])) != count {
 			return nil, fmt.Errorf("plugins: split ZIP archives are unsupported")
 		}
-		if count == 65535 || directory == 0xffffffff || offset == 0xffffffff {
+		// Some writers include ZIP64 records even when the classic
+		// fields fit. The gap before EOCD can only contain those records.
+		if count == 65535 || directory == 0xffffffff || offset == 0xffffffff || offset+directory < uint64(directoryEnd) {
 			locator := make([]byte, 20)
 			if directoryEnd < 20 {
 				return nil, fmt.Errorf("plugins: invalid ZIP64 locator")
 			}
-			if _, err := ra.ReadAt(locator, directoryEnd-20); err != nil {
+			if _, err := reader.source.ReadAt(locator, directoryEnd-20); err != nil {
 				return nil, err
 			}
 			if binary.LittleEndian.Uint32(locator) != 0x07064b50 || binary.LittleEndian.Uint32(locator[4:]) != 0 || binary.LittleEndian.Uint32(locator[16:]) != 1 {
@@ -20083,7 +20161,7 @@ func parseDataZIP(rc io.ReadSeeker, ra *archiveIOBudget, limits RuntimeLimits) (
 				return nil, fmt.Errorf("plugins: invalid ZIP64 directory offset")
 			}
 			record := make([]byte, 56)
-			if _, err := ra.ReadAt(record, int64(recordAt)); err != nil {
+			if _, err := reader.source.ReadAt(record, int64(recordAt)); err != nil {
 				return nil, err
 			}
 			recordLength := binary.LittleEndian.Uint64(record[4:])
@@ -20102,7 +20180,7 @@ func parseDataZIP(rc io.ReadSeeker, ra *archiveIOBudget, limits RuntimeLimits) (
 			return nil, fmt.Errorf("plugins: ZIP directory exceeds owner limits or has unsupported layout")
 		}
 		raw := make([]byte, int(directory), int(directory)+len(zip64End)+22)
-		if _, err := ra.ReadAt(raw, int64(offset)); err != nil {
+		if _, err := reader.source.ReadAt(raw, int64(offset)); err != nil {
 			return nil, err
 		}
 		pos := 0
@@ -20125,6 +20203,11 @@ func parseDataZIP(rc io.ReadSeeker, ra *archiveIOBudget, limits RuntimeLimits) (
 		raw = append(raw, zip64End...)
 		raw = append(raw, e[:20]...)
 		raw = append(raw, 0, 0)
+		if len(zip64End) != 0 {
+			// Tell archive/zip to consult the ZIP64 end records even
+			// when the original classic values were not sentinels.
+			binary.LittleEndian.PutUint16(raw[len(raw)-12:], 0xffff)
+		}
 		reader.directory, reader.offset = raw, int64(offset)
 		break
 	}
@@ -20142,28 +20225,37 @@ func parseDataZIP(rc io.ReadSeeker, ra *archiveIOBudget, limits RuntimeLimits) (
 	if len(z.File) > limits.ArchiveMembers {
 		return nil, fmt.Errorf("plugins: ZIP has too many members")
 	}
+	return z, nil
+}
+``````
+
+## Source: internal/plugins/host_data.go#validateDataZIPMembers
+
+``````
+func validateDataZIPMembers(z *zip.Reader, size int64, limits RuntimeLimits) error {
+	directoryCap := archiveDirectoryCap(limits)
 	var total uint64
 	names := 0
 	for _, f := range z.File {
 		names += len(f.Name)
 		if int64(names) > directoryCap {
-			return nil, fmt.Errorf("plugins: ZIP member names exceed directory grant")
+			return fmt.Errorf("plugins: ZIP member names exceed directory grant")
 		}
 		if !f.FileInfo().IsDir() && !f.Mode().IsRegular() {
-			return nil, fmt.Errorf("plugins: unsupported ZIP member type")
+			return fmt.Errorf("plugins: unsupported ZIP member type")
 		}
 		if f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate) {
-			return nil, fmt.Errorf("plugins: encrypted or unsupported ZIP member")
+			return fmt.Errorf("plugins: encrypted or unsupported ZIP member")
 		}
 		if f.CompressedSize64 > uint64(size) || f.UncompressedSize64 > uint64(limits.ArchiveMemberBytes) || (f.UncompressedSize64 > 0 && (f.CompressedSize64 == 0 || (f.CompressedSize64 <= ^uint64(0)/maxArchiveRatio && f.UncompressedSize64 > f.CompressedSize64*maxArchiveRatio))) {
-			return nil, fmt.Errorf("plugins: ZIP member exceeds size or compression-ratio limit")
+			return fmt.Errorf("plugins: ZIP member exceeds size or compression-ratio limit")
 		}
 		if f.UncompressedSize64 > uint64(limits.ArchiveExpandedBytes)-total {
-			return nil, fmt.Errorf("plugins: ZIP expanded size exceeds limit")
+			return fmt.Errorf("plugins: ZIP expanded size exceeds limit")
 		}
 		total += f.UncompressedSize64
 	}
-	return z, nil
+	return nil
 }
 ``````
 
@@ -20241,6 +20333,7 @@ func CallDataHost(ctx context.Context, h Host, name string, raw json.RawMessage)
 			KeepHeadersOnRedirect []string          `json:"keepHeadersOnRedirect"`
 			LibraryKey            string            `json:"libraryKey"`
 			Name                  string            `json:"name"`
+			Member                string            `json:"member"`
 			Resume                bool              `json:"resume"`
 			Connections           int               `json:"connections"`
 		}
@@ -20269,6 +20362,7 @@ func CallDataHost(ctx context.Context, h Host, name string, raw json.RawMessage)
 			},
 			LibraryKey:  req.LibraryKey,
 			Name:        req.Name,
+			Member:      req.Member,
 			Resume:      req.Resume,
 			Connections: req.Connections,
 		})
@@ -38743,7 +38837,7 @@ func viewspecRenderTool(deps ToolDeps) tools.Tool {
 				if route == "" {
 					return tools.Result{}, tools.Userf("Page %q was not found on plugin %q.", pageKey, pluginID)
 				}
-				resp, err := deps.Manager.Call(ctx, pluginID, plugins.Request{
+				resp, err := deps.Manager.Call(plugins.WithDeferredCallRecords(ctx), pluginID, plugins.Request{
 					PluginID: pluginID,
 					Method:   "GET",
 					Path:     route,
@@ -49523,6 +49617,19 @@ to request parallel ranges, sharing the host's limit of 6 per origin. The
 server must advertise byte ranges, a known length, and a strong validator.
 Ranges served from a different URL need the same strong ETag and total
 length as the probe. Use `resume: true` to continue each range's saved progress.
+
+A single explicit `headers.Range` such as `bytes=100000000-119999999`
+can also be split across connections and resumed. To fetch one file from
+a remote ZIP (including ZIP64), use
+`ether.http.fetchToCache({url,libraryKey,name,member:"path/in/archive.pdf",connections:4,resume:true})`
+in a job, schedule, or background call. Use the exact member path and omit
+`Range` and `If-Range`. The origin must support byte ranges and provide a
+strong ETag or Last-Modified validator. Ether downloads the directory,
+the selected file's local header, and its packed bytes, then verifies size
+and CRC-32 and returns the stored or deflated member as an ordinary cache
+blob with status `206`. Both the packed and decoded bytes use cache space
+during deflate extraction.
+
 Hosted code can catch `e.code === "timeout"`. Remote SDK fetches use their local
 request context/timeout.
 
@@ -67230,6 +67337,7 @@ type ArchiveReadResult struct {
 | `keepHeadersOnRedirect` | `[]string` | may be omitted (see validation for conditions) |  |
 | `libraryKey` | `string` | emitted (validation may require a value) |  |
 | `name` | `string` | emitted (validation may require a value) |  |
+| `member` | `string` | may be omitted (see validation for conditions) | Member selects one stored or deflated file by its exact ZIP path. Use from a job, schedule or background call and omit Range and If-Range. |
 | `resume` | `bool` | may be omitted (see validation for conditions) |  |
 | `connections` | `int` | may be omitted (see validation for conditions) |  |
 
@@ -67255,8 +67363,11 @@ type FetchCacheRequest struct {
 	KeepHeadersOnRedirect []string          `json:"keepHeadersOnRedirect,omitempty"`
 	LibraryKey            string            `json:"libraryKey"`
 	Name                  string            `json:"name"`
-	Resume                bool              `json:"resume,omitempty"`
-	Connections           int               `json:"connections,omitempty"`
+	// Member selects one stored or deflated file by its exact ZIP path.
+	// Use from a job, schedule or background call and omit Range and If-Range.
+	Member      string `json:"member,omitempty"`
+	Resume      bool   `json:"resume,omitempty"`
+	Connections int    `json:"connections,omitempty"`
 }
 ``````
 
@@ -88643,9 +88754,11 @@ export interface FetchCacheRequest {
   keepHeadersOnRedirect?: string[];
   libraryKey: string;
   name: string;
+  /** Exact path of one stored or deflated file in a remote ZIP, including ZIP64. For jobs, schedules, and background calls. Requires byte ranges and a strong ETag or Last-Modified date. Omit Range and If-Range when using member. */
+  member?: string;
   /** Continue an incomplete download, including per-range progress, when the server supports ranges and validators still match. */
   resume?: boolean;
-  /** Defaults to 1. Jobs, schedules, and background calls can request 1–6 concurrent byte ranges, sharing the host's limit of 6 per origin. */
+  /** Defaults to 1. Jobs, schedules, and background calls can request 1–6 concurrent byte ranges, sharing the host's limit of 6 per origin. Supports one explicit HTTP byte range. */
   connections?: number;
 }
 export interface FetchCacheResult { blob: string; size: number; crc32: string; md5: string; sha1: string; status: number }

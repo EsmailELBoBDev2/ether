@@ -240,6 +240,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
 	compactLabels := make(map[string]bool, len(versions))
+	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
+		(versions[0].ID == frontend.KindAutoVersionID || slices.ContainsFunc(versions, hasVersionAvailability))
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
@@ -439,7 +441,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, label, labelVariant.MenuEdition)
-		if len(versions) > 1 && streams && compactPlexVersionMenu(pr) {
+		if compactMenu {
 			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
 				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
 			}
@@ -467,11 +469,18 @@ func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVari
 		resolutionSuffix = m.VideoResolution
 	}
 	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, used)
+	hasTitle := false
 	for i := range m.Extra {
 		switch m.Extra[i].Name {
-		case "title", "displayTitle":
+		case "title":
+			hasTitle = true
+			m.Extra[i].Value = label
+		case "displayTitle":
 			m.Extra[i].Value = label
 		}
+	}
+	if !hasTitle {
+		m.Extra = append(m.Extra, model.A("title", label))
 	}
 }
 

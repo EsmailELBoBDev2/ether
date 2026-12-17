@@ -34,11 +34,12 @@ func VersionMenuOrder(versions []core.ReleaseVariant) []int {
 	}
 	entries := make([]entry, len(versions))
 	for n, v := range versions {
-		priority := 2
-		if VersionReady(v) {
+		priority := 3
+		primary, _, _ := core.VersionSlotPickerFacts(v.ID)
+		if versionReady(v) {
 			priority = 1
-		} else if core.IsAlternativeVersionSlot(v.ID) {
-			priority = 3
+		} else if primary {
+			priority = 2
 		}
 		height := versionMenuHeight(v)
 		switch {
@@ -65,7 +66,7 @@ func VersionMenuOrder(versions []core.ReleaseVariant) []int {
 	return order
 }
 
-func VersionReady(v core.ReleaseVariant) bool {
+func versionReady(v core.ReleaseVariant) bool {
 	return v.Availability == core.VersionInstant || v.Availability == core.VersionCached
 }
 
@@ -112,31 +113,39 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 		parts = append(parts, layout)
 	}
 
-	// Leave room for a short ordinal if two copies have identical facts.
+	required := len(parts)
 	const budget = 28
+	separator := " · "
 	add := func(part string) {
-		if part != "" && (len(parts) == 0 || utf8.RuneCountInString(strings.Join(parts, " · "))+3+utf8.RuneCountInString(part) <= budget) {
-			parts = append(parts, part)
+		if part == "" {
+			return
+		}
+		candidate := append(parts, part)
+		if utf8.RuneCountInString(strings.Join(candidate, separator)) <= budget || len(parts) == 0 {
+			parts = candidate
+		} else if utf8.RuneCountInString(strings.Join(candidate, "·")) <= budget {
+			separator, parts = "·", candidate
 		}
 	}
+	_, alt, slotSource := core.VersionSlotPickerFacts(v.ID)
 	source := core.SourceLabel(info.Source)
-	if placeholder && !v.Auto {
-		// Cold source slots carry the target in their label and publish
-		// no source facts until a concrete release fills the slot.
-		if head, _, _ := strings.Cut(v.Label, " · "); strings.Contains(head, " ") {
-			_, source, _ = strings.Cut(head, " ")
+	if placeholder {
+		switch slotSource {
+		case "remux":
+			source = "Remux"
+		case "disc":
+			source = "Blu-ray"
+		case "web":
+			source = "WEB-DL"
+		default:
+			source = ""
 		}
-	}
-	if placeholder && v.Auto {
-		source = ""
 	}
 	switch source {
 	case "Blu-ray":
-		source = "BluRay"
+		source = word(extend.T("BluRay").Source)
 	case "WEB-DL", "WEBRip":
-		source = "WEB"
-	case "UHD":
-		source = ""
+		source = word(extend.T("WEB").Source)
 	}
 	add(source)
 	if !placeholder {
@@ -147,11 +156,10 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 			add(rowtext.Template(format, "size", gb).Render(locale, strings.ReplaceAll(format, "{size}", gb)))
 		}
 	}
-	alt := core.IsAlternativeVersionSlot(v.ID)
 	if alt && (placeholder || source == "" && VersionAudioLabel(info) == "") {
 		add(word(extend.T("Alt").Source))
 	}
-	if VersionReady(v) && !v.Auto {
+	if versionReady(v) && !v.Auto {
 		add(word(extend.T("Ready").Source))
 	} else if v.Availability == core.VersionFetch && !placeholder {
 		add(word(extend.T("Needs download").Source))
@@ -160,14 +168,14 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 		parts = append(parts, word(extend.T("Version").Source))
 	}
 
-	label := strings.Join(parts, " · ")
+	label := strings.Join(parts, separator)
 	key := func(label string) string { return resolutionSuffix + "\x00" + label }
 	for n := 2; used[key(label)]; n++ {
 		suffix := " · " + strconv.Itoa(n)
-		for len(parts) > 1 && utf8.RuneCountInString(strings.Join(parts, " · ")+suffix) > budget {
+		for len(parts) > max(1, required) && utf8.RuneCountInString(strings.Join(parts, separator)+suffix) > budget {
 			parts = parts[:len(parts)-1]
 		}
-		label = strings.Join(parts, " · ") + suffix
+		label = strings.Join(parts, separator) + suffix
 	}
 	used[key(label)] = true
 	return label

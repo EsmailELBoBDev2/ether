@@ -2372,6 +2372,7 @@
   "m_04d6da1f1afe82": "Ether include i programmi che gli servono. Cambia un percorso solo se hai installato una tua copia.",
   "m_04d734230171ae": "Il limite della TV in diretta può essere più restrittivo di quello generale, ma non può allentarlo.",
   "m_04d74f29223130": "Nessun carico aggiuntivo. Amplia l’accesso di questa sola estensione, che può comunicare con dispositivi della tua rete.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "many": "Vengono mostrate le {shown} più recenti di {count} decisioni.",
     "one": "Viene mostrata la più recente ({shown}) di {count} decisione.",
@@ -9696,6 +9697,7 @@
   "m_1417e84947b481": "Cerca",
   "m_1418b0d33f2092": "Imposta il formato manualmente se quello della lingua del catalogo non è il formato usato a casa.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Usa l'accesso di questa fonte",
   "m_141c2f7f41bb91": "Limite di connessioni dell'account raggiunto.",
   "m_141c798535ae44": "Una richiesta a Trakt per spettatore collegato a ogni controllo, fino a 1000 titoli ciascuno. Serve il monitoraggio delle liste.",

@@ -768,13 +768,15 @@ type Version struct {
 
 // VersionDisplay describes a named source before or after it is probed.
 type VersionDisplay struct {
-	FileLabel   string
-	Label       string
-	ReleaseName string
-	Height      int
-	AudioCodec  string
-	HDR         bool
-	Size        int64
+	ReleaseInfo  core.ReleaseInfo
+	Availability core.VersionAvailability
+	FileLabel    string
+	Label        string
+	ReleaseName  string
+	Height       int
+	AudioCodec   string
+	HDR          bool
+	Size         int64
 }
 
 type Marker struct {

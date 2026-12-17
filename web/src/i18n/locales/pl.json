@@ -2417,6 +2417,7 @@
   "m_04d6da1f1afe82": "Ether zawiera programy, których potrzebuje. Zmień ścieżkę tylko wtedy, gdy zainstalowano własną kopię.",
   "m_04d734230171ae": "Jeśli chcesz złagodzić wymagania telewizji na żywo względem ogólnego limitu, to ustawienie tego nie umożliwia.",
   "m_04d74f29223130": "Bez dodatkowego obciążenia. Poszerza dostęp tej jednej wtyczki. Wtyczka działająca w Twojej sieci może komunikować się z innymi urządzeniami w tej sieci.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "few": "Wyświetlono najnowsze {shown} z {count} decyzji.",
     "many": "Wyświetlono najnowsze {shown} z {count} decyzji.",
@@ -9895,6 +9896,7 @@
   "m_1417e84947b481": "Szukaj",
   "m_1418b0d33f2092": "Ręczne ustawienie, gdy język katalogu daje format godziny inny niż używany w domu.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Użyj danych logowania tego źródła",
   "m_141c2f7f41bb91": "Osiągnięto limit połączeń konta.",
   "m_141c798535ae44": "Jedno żądanie do Trakt na powiązanego widza w każdym przebiegu, po maksymalnie 1000 tytułów. Wymaga włączonego monitorowania list.",

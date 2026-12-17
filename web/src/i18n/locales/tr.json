@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether ihtiyaç duyduğu programları içerir. Yolu yalnızca kendi kopyanızı kurduysanız değiştirin.",
   "m_04d734230171ae": "Canlı TV için genel sınırdan daha gevşek bir sınır istiyorsanız bu ayar genel sınırı gevşetmez.",
   "m_04d74f29223130": "Ek yük getirmez. Yalnızca bu eklentinin erişimini genişletir. Ağınızda çalışan eklenti, ağdaki diğer cihazlarla iletişim kurabilir.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "{count} karardan en yeni {shown} tanesi gösteriliyor.",
     "other": "{count} karardan en yeni {shown} tanesi gösteriliyor."
@@ -9490,6 +9491,7 @@
   "m_1417e84947b481": "Ara",
   "m_1418b0d33f2092": "Katalog dili evinizde kullanılan saat biçimiyle uyuşmuyorsa elle ayarlamak için.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Bu kaynağın girişini kullan",
   "m_141c2f7f41bb91": "Hesap bağlantı sınırına ulaşıldı.",
   "m_141c798535ae44": "Her turda, bağlı izleyici başına bir Trakt isteği ve en fazla 1000 içerik. İzleme listesi takibinin açık olması gerekir.",

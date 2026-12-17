@@ -2372,6 +2372,7 @@
   "m_04d6da1f1afe82": "Ether inclut les programmes dont il a besoin. Ne changez un chemin que si vous avez installé votre propre copie.",
   "m_04d734230171ae": "Ce réglage peut rendre la TV en direct plus stricte que la limite générale. Il ne permet pas de l’assouplir.",
   "m_04d74f29223130": "Aucune charge supplémentaire. Ce réglage étend les accès de cette seule extension, qui peut alors communiquer avec des appareils de votre réseau.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "many": "Affichage des {shown} plus récentes sur {count} de décisions.",
     "one": "Affichage des {shown} plus récentes sur {count} décision.",
@@ -9696,6 +9697,7 @@
   "m_1417e84947b481": "Rechercher",
   "m_1418b0d33f2092": "Choisissez le format à la main si la langue du catalogue ne correspond pas aux habitudes de votre foyer.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Utiliser l’identifiant de cette source",
   "m_141c2f7f41bb91": "Limite de connexions du compte atteinte.",
   "m_141c798535ae44": "Une requête à Trakt par spectateur associé et à chaque passage, jusqu’à 1000 titres chacun. La surveillance des listes de suivi doit être activée.",

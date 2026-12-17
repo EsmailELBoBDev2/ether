@@ -2372,6 +2372,7 @@
   "m_04d6da1f1afe82": "O Ether inclui os programas de que precisa. Mude um caminho só se você instalou a sua própria cópia.",
   "m_04d734230171ae": "A TV ao vivo pode ter um limite mais rigoroso. Esse limite não pode liberar algo que a regra geral bloqueia.",
   "m_04d74f29223130": "Não acrescenta carga. Aumenta o que esta extensão pode acessar, o que pode incluir outros aparelhos na sua rede.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "many": "Mostrando as {shown} decisões mais recentes de {count}.",
     "one": "Mostrando a decisão mais recente ({shown} de {count}).",
@@ -9696,6 +9697,7 @@
   "m_1417e84947b481": "Pesquisar",
   "m_1418b0d33f2092": "Para escolher manualmente quando o idioma do catálogo usa outro formato de horário que o habitual da sua casa.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Usar o login desta fonte",
   "m_141c2f7f41bb91": "Limite de conexões da conta atingido.",
   "m_141c798535ae44": "Uma consulta ao Trakt por espectador vinculado em cada rodada, com até 1000 títulos por pessoa. O acompanhamento das listas precisa estar ligado.",

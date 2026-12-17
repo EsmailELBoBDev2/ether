@@ -237,22 +237,27 @@ func IsExplicitVersionSlotSelector(selector string) bool {
 	return strings.HasPrefix(selector, VersionSelectorPrefix) && !IsAutoVersionSelector(selector)
 }
 
-// IsAlternativeVersionSlot reads the picker role of a configured slot.
+// VersionSlotPickerFacts describes a configured slot for display only.
 // Only the resolver authorizes a selector for playback.
-func IsAlternativeVersionSlot(selector string) bool {
+func VersionSlotPickerFacts(selector string) (primary, alternative bool, source string) {
 	if !strings.HasPrefix(selector, VersionSelectorPrefix) || len(selector) > 256 {
-		return false
+		return false, false, ""
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(selector, VersionSelectorPrefix))
 	if err != nil {
-		return false
+		return false, false, ""
 	}
 	var slot struct {
 		Kind    string `json:"k"`
 		Ordinal int    `json:"n"`
+		Source  string `json:"s"`
 	}
-	return json.Unmarshal(raw, &slot) == nil &&
-		(slot.Kind == "alternative" || slot.Kind == "distinct" || slot.Kind == "tier" && slot.Ordinal > 0)
+	if json.Unmarshal(raw, &slot) != nil {
+		return false, false, ""
+	}
+	return slot.Kind == "resolution" || slot.Kind == "tier" && slot.Ordinal == 0,
+		slot.Kind == "alternative" || slot.Kind == "distinct" || slot.Kind == "tier" && slot.Ordinal > 0,
+		slot.Source
 }
 
 // VersionSlotLanguage returns the audio language a per-language version

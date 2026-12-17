@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether har med de program som behövs. Ändra en sökväg bara om du har installerat en egen kopia.",
   "m_04d734230171ae": "En lättare gräns för direktsänd TV än den allmänna går inte att ställa in här.",
   "m_04d74f29223130": "Ingen extra belastning. Det här insticksprogrammet får större räckvidd och kan ansluta till andra enheter i nätverket.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Visar de nyaste {shown} av {count} beslut.",
     "other": "Visar de nyaste {shown} av {count} beslut."
@@ -9499,6 +9500,7 @@
   "m_1417e84947b481": "Sök",
   "m_1418b0d33f2092": "Ställ in manuellt när katalogspråket ger ett annat tidsformat än det hushållet använder.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Använd den här källans inloggning",
   "m_141c2f7f41bb91": "Kontots anslutningsgräns har nåtts.",
   "m_141c798535ae44": "En förfrågan till Trakt per ansluten tittare och kontroll, upp till 1000 titlar per tittare. Bevakning av listor måste vara på.",

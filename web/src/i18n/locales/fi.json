@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether sisältää tarvitsemansa ohjelmat. Vaihda polku vain, jos olet asentanut oman kopion.",
   "m_04d734230171ae": "Suoran TV:n raja ei voi olla yleistä rajaa väljempi.",
   "m_04d74f29223130": "Ei kustannuksia. Laajentaa tämän lisäosan käyttöoikeuksia. Verkossasi toimiva lisäosa voi muodostaa yhteyden muihin saman verkon laitteisiin.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Näytetään uusimmat {shown} / {count} päätöksestä.",
     "other": "Näytetään uusimmat {shown} / {count} päätöksestä."
@@ -9499,6 +9500,7 @@
   "m_1417e84947b481": "Haku",
   "m_1418b0d33f2092": "Aseta käsin, jos katalogin kielen kellonajan esitystapa ei sovi kotitaloudellesi.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Käytä tämän lähteen kirjautumistietoja",
   "m_141c2f7f41bb91": "Tilin yhteysraja saavutettu.",
   "m_141c798535ae44": "Yksi pyyntö Traktiin yhdistettyä katselijaa kohti kierroksella, enintään 1000 nimikettä kullakin. Vaatii katselulistojen seurannan käyttöön.",

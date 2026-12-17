@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether har med programmene det trenger. Endre en sti bare hvis du har installert din egen kopi.",
   "m_04d734230171ae": "Grensen for direkte-TV kan ikke være romsligere enn den generelle grensen.",
   "m_04d74f29223130": "Ingen kostnad. Gir dette programtillegget større rekkevidde. Et tillegg på nettverket kan kommunisere med andre enheter på det.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Viser de nyeste {shown} av {count} beslutning.",
     "other": "Viser de nyeste {shown} av {count} beslutninger."
@@ -9499,6 +9500,7 @@
   "m_1417e84947b481": "Søk",
   "m_1418b0d33f2092": "Sett det manuelt når språket i katalogen ikke samsvarer med hvordan husstanden leser klokkeslett.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Bruk påloggingen til denne kilden",
   "m_141c2f7f41bb91": "Kontoens tilkoblingsgrense er nådd.",
   "m_141c798535ae44": "Én forespørsel til Trakt per tilkoblet seer på hver gjennomgang, opptil 1000 titler per seer. Overvåking av seerlister må være på.",

@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether includes the programs it needs. Change a path only if you installed your own copy.",
   "m_04d734230171ae": "Wanting looser Live TV than the general limit: it cannot loosen it.",
   "m_04d74f29223130": "No cost. It widens what this one plugin can reach: a plugin on your network can talk to other devices there.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Showing the newest {shown} of {count} decision.",
     "other": "Showing the newest {shown} of {count} decisions."
@@ -9506,6 +9507,7 @@
   "m_1417e84947b481": "Search",
   "m_1418b0d33f2092": "Setting it by hand when the catalogue language does not match how your household reads the clock.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Use this source's login",
   "m_141c2f7f41bb91": "Account connection limit reached.",
   "m_141c798535ae44": "One request to Trakt per linked viewer on each pass, up to 1000 titles each. Needs Watchlist monitoring on.",

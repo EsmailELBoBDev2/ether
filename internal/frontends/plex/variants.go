@@ -159,7 +159,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			s.log.Debug("variants unavailable", "key", t.Key, "err", err)
 			resolved = nil
 		}
-		if compactPlexVersionMenu(pr) && slices.ContainsFunc(resolved, hasVersionAvailability) {
+		if slices.ContainsFunc(resolved, hasVersionAvailability) {
 			resolved = quality.OrderedVersionMenu(resolved)
 		}
 		if s.versionFlows != nil && pr.versionItemKey == t.Key {

@@ -2417,6 +2417,7 @@
   "m_04d6da1f1afe82": "Ether obsahuje programy, které potřebuje. Cestu změňte, jen když jste nainstalovali vlastní kopii.",
   "m_04d734230171ae": "Živé vysílání nemůže mít volnější limit, než je obecný limit.",
   "m_04d74f29223130": "Bez nákladů. Rozšíří přístup tohoto doplňku, takže doplněk ve vaší síti může komunikovat s dalšími zařízeními v ní.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "few": "Zobrazeno nejnovějších {shown} z {count} rozhodnutí.",
     "many": "Zobrazeno nejnovějších {shown} z {count} rozhodnutí.",
@@ -9895,6 +9896,7 @@
   "m_1417e84947b481": "Hledat",
   "m_1418b0d33f2092": "Ruční nastavení formátu času, když jazyk katalogu neodpovídá tomu, na co je domácnost zvyklá.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Použít přihlášení tohoto zdroje",
   "m_141c2f7f41bb91": "Dosažen limit připojení účtu.",
   "m_141c798535ae44": "Jeden dotaz na Trakt na každého propojeného diváka při každém průchodu. Až 1000 titulů na každého. Vyžaduje sledování seznamů ke zhlédnutí.",

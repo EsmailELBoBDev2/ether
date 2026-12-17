@@ -146,6 +146,7 @@ type ServiceDeps struct {
 	HasNamedFacet   func(context.Context, string, string) (bool, error)
 	PersonByFacetID func(context.Context, string) (int64, bool, error)
 	// CountBrowsable is the indexed library size. The view list uses it instead
+	CountLibraryBrowse func(context.Context, core.Filter) (int, error)
 	// of browsing titles.
 	CountBrowsable func(context.Context, core.MediaType) (int, error)
 	// CreditItems enumerates cached credit-title keys without browsing or hydration.

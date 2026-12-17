@@ -204,6 +204,7 @@ func (run *neverTwiceRun) do(op string) fetchStep {
 	waitPayloadWrites(t, c.cacheWriter)
 	waitRejectedKeeps(t, c)
 	waitUsageWrites(t, c)
+	waitFetchWrites(t, &c.cacheWriter.fetches)
 	return fetchStep{err: fetchErrName(err), body: len(b) > 0, grabs: run.grabs.Load(), queries: stats.Queries()}
 }
 

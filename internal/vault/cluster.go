@@ -25,9 +25,10 @@ type clusteredStore struct {
 }
 
 var (
-	_ Capper        = (*clusteredStore)(nil)
-	_ SearchCounter = (*clusteredStore)(nil)
-	_ PageLister    = (*clusteredStore)(nil)
+	_ Capper         = (*clusteredStore)(nil)
+	_ SearchCounter  = (*clusteredStore)(nil)
+	_ PageLister     = (*clusteredStore)(nil)
+	_ RejectedForget = (*clusteredStore)(nil)
 )
 
 func WithCluster(ctx context.Context, local ReplicaStore, node clusterbus.Node, peer FramePeer, log *slog.Logger) (Store, func()) {

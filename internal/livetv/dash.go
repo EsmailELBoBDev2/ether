@@ -34,16 +34,14 @@ func (s *Service) ServeDASH(w http.ResponseWriter, r *http.Request, id string, u
 	hasDash := ss.dash != nil
 	archive := ss.catchUp
 	ss.mu.Unlock()
-	observed := s.observeManifest(w, r, ss)
-	defer observed.done()
 	if archive != nil {
-		return s.serveCatchUpDASH(observed, r, ss, archive)
+		return s.serveCatchUpDASH(w, r, ss, archive)
 	}
 	if shared {
-		return s.serveBroadcastDASH(observed, r, ss)
+		return s.serveBroadcastDASH(w, r, ss)
 	}
 	if owned != nil && !hasDash && (owned.tl.isFMP4() || broadcastUsesFMP4(ss.caps)) {
-		if s.serveOwnedDASH(observed, r, ss, owned) {
+		if s.serveOwnedDASH(w, r, ss, owned) {
 			return nil
 		}
 	}
@@ -71,7 +69,7 @@ func (s *Service) ServeDASH(w http.ResponseWriter, r *http.Request, id string, u
 	w.Header().Set("Content-Type", "application/dash+xml")
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != "HEAD" {
-		fmt.Fprint(observed, body)
+		fmt.Fprint(w, body)
 	}
 	return nil
 }
@@ -225,6 +223,9 @@ func (s *Service) serveOwnedDASHPart(w http.ResponseWriter, r *http.Request, ss 
 		http.Error(w, "invalid DASH segment", http.StatusInternalServerError)
 		return
 	}
+	if r.Method != http.MethodHead {
+		s.touchMedia(ss)
+	}
 	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	observed.Header().Set("Content-Type", tracks[rep].Kind+"/mp4")
@@ -355,6 +356,9 @@ func (s *Service) ServeDASHPart(w http.ResponseWriter, r *http.Request, id strin
 		if init {
 			dash.ServeInit(w, r, rep)
 		} else {
+			if r.Method != http.MethodHead {
+				s.touchMedia(ss)
+			}
 			observed := s.observeRequestedMedia(w, r, ss)
 			defer observed.done()
 			dash.ServeMedia(observed, r, rep, n)
@@ -372,6 +376,9 @@ func (s *Service) ServeDASHPart(w http.ResponseWriter, r *http.Request, id strin
 	if ds == nil {
 		writeStreamError(w, core.ErrNotFound)
 		return
+	}
+	if !init && r.Method != http.MethodHead {
+		s.touchMedia(ss)
 	}
 	if init {
 		ds.ServeInit(w, r, rep)

@@ -267,7 +267,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, nil
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, routeSweepSkips(), readTools, setup, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, setup, progress)
 	if err != nil {
 		t.Error(err)
 	}

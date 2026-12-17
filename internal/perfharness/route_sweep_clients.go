@@ -1,12 +1,18 @@
 package perfharness
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 )
 
 func (request sweepRequest) variantName() string {
 	if request.variant {
+		if request.step.Body != "" || request.step.sweepSkip != "" {
+			hash := sha256.Sum256([]byte(request.step.Body + "\n" + request.step.sweepSkip))
+			return fmt.Sprintf("%s (%x)", request.client.Name, hash[:6])
+		}
 		return request.client.Name
 	}
 	return ""
@@ -52,7 +58,7 @@ func (r *Runner) sweepClientRequests(client Client, s *session, skips map[Matrix
 			reason = sweepSkip(skips, MatrixRouteKey{client.Surface, method, pattern}, MatrixRouteKey{client.Surface, regMethod, pattern})
 		}
 		if reason == "" {
-			reason = skips[key]
+			reason = step.sweepSkip
 		}
 		step.Discover = nil
 		requests = append(requests, sweepRequest{key: key, client: client, step: step, skip: reason, variant: true})

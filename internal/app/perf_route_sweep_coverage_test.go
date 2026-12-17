@@ -66,6 +66,10 @@ func addRouteSweepFixtureSkips(skips map[perfharness.MatrixRouteKey]string) {
 			prefix+"/UserImage", prefix+"/Users/{userId}/Images/Primary",
 			prefix+"/Users/{userId}/Images/Primary/{index}")
 	}
+	add("plex", "PMS advertises Recommendations at /hubs/sections/{id}; the section subpath is unsupported",
+		"/library/sections/{movieSection}/recommended")
+	add("plex", "PMS section hub management is unsupported by Ether",
+		"/hubs/sections/{movieSection}/manage")
 	add("plex", "only PUT is supported by the compatibility dispatcher",
 		"/actions/removeFromContinueWatching")
 	add("plex", "wildcard alias for slash-containing hub IDs requires an installed provider row", "/hubs/items/*")

@@ -64,7 +64,7 @@ type SweepWorker struct {
 
 // SweepRoutes drives the registered routes. Scenarios supply request shapes,
 // sign-in and fixture discovery, while the inventory determines coverage.
-func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
 		matching[surface] = slices.Clone(routes)
@@ -87,6 +87,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 	r.SetMatrixRoutes(matching)
 	clients := MatrixClients(true, false)
 	primary := map[string]string{"plex": "plex-appletv", "jellyfin": "infuse-jellyfin", "emby": "emby-sdk", "vela": "vela", "console": "console"}
+	corpus, err := sweepCorpora(profileDir, clients)
+	if err != nil {
+		return nil, err
+	}
 	requests := []sweepRequest{}
 	for _, client := range clients {
 		if primary[client.Surface] == "" {
@@ -117,7 +121,16 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 			r.do(ctx, "sweep-setup", client, s, step)
 		}
 		if client.Surface != "console" {
+			client.Steps = append(client.Steps, sweepContractSteps(client)...)
 			requests = append(requests, r.sweepClientRequests(client, s, skips)...)
+			for _, captured := range corpus {
+				if primary[client.Surface] != client.Name || captured.Surface != client.Surface {
+					continue
+				}
+				prepared := r.session(owner, captured)
+				maps.Copy(prepared.vars, s.vars)
+				requests = append(requests, r.sweepClientRequests(captured, prepared, skips)...)
+			}
 		}
 		if primary[client.Surface] != client.Name {
 			continue
@@ -172,7 +185,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		requests = append(requests, sweepRequest{key: MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, client: mcp, step: step, skip: reason})
 	}
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
-		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()))
+		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()), cmp.Compare(a.step.Body, b.step.Body))
 	})
 	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool {
 		return a.key == b.key && a.variant == b.variant && (!a.variant || a.client.Name == b.client.Name && a.step.Body == b.step.Body)

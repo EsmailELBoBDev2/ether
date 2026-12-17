@@ -109,7 +109,7 @@ type VersionHandlePreview interface {
 type ReleaseChoiceSource interface {
 	ReleaseChoices(context.Context, ResolveRequest, bool) ([]ReleaseVariant, error)
 	CheckReleaseChoice(context.Context, ResolveRequest, Release, MediaInfo) error
-	LookupReleaseChoice(RatingKey, string) (Release, bool)
+	LookupReleaseChoice(context.Context, RatingKey, string) (Release, bool)
 }
 
 // VersionSlots is the cache-independent, configured version menu capability.

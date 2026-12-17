@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -154,6 +155,9 @@ func (r *VariantIDs) ReadIDs(ctx context.Context, refs []VariantRef) (map[Varian
 	if err != nil {
 		return nil, err
 	}
+	if err := r.readStoredReleases(ctx, refs, out); err != nil {
+		return nil, err
+	}
 	// Prefer already-issued IDs, including retired bindings, so a client
 	// that keeps a Media ID can still match the row in a fresh menu.
 	if err := r.readPairs(ctx, refs, func(id int64, entry variantEntry) {
@@ -168,37 +172,28 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 	if r.db == nil {
 		return r.idsFor(ctx, refs, false)
 	}
-	fixed, err := r.configuredParts(ctx, refs)
+	known, err := r.ReadIDs(ctx, refs)
 	if err != nil {
 		return nil, err
 	}
-	if len(fixed) == 0 {
-		return r.releaseIDsFor(ctx, refs)
+	if len(known) == len(refs) {
+		return known, nil
 	}
-	fixedRefs := make([]VariantRef, 0, len(fixed))
-	for ref := range fixed {
-		fixedRefs = append(fixedRefs, ref)
-	}
-	if err := r.readPairs(ctx, fixedRefs, func(id int64, entry variantEntry) {
-		fixed[entry.ref] = id
-	}); err != nil {
-		return nil, err
-	}
-	releases := make([]VariantRef, 0, len(refs))
+	missing := make([]VariantRef, 0, len(refs)-len(known))
 	for _, ref := range refs {
-		if _, ok := fixed[ref]; !ok {
-			releases = append(releases, ref)
+		if _, ok := known[ref]; !ok {
+			missing = append(missing, ref)
 		}
 	}
-	if len(releases) == 0 {
-		return fixed, nil
+	if len(missing) == 0 {
+		return known, nil
 	}
-	ids, err := r.releaseIDsFor(ctx, releases)
+	ids, err := r.releaseIDsFor(ctx, missing)
 	if err != nil {
 		return nil, err
 	}
-	maps.Copy(ids, fixed)
-	return ids, nil
+	maps.Copy(known, ids)
+	return known, nil
 }
 
 func (r *VariantIDs) releaseIDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
@@ -421,30 +416,12 @@ func (r *VariantIDs) variantIDOccupancy(ctx context.Context, refs []VariantRef, 
 	return occupied, rows.Err()
 }
 
-// readPairs joins the requested pair set against the unique pair index.
 func (r *VariantIDs) readPairs(ctx context.Context, refs []VariantRef, visit func(int64, variantEntry)) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	type pair struct {
-		Key     int64  `json:"rating_key"`
-		Release string `json:"release_id"`
-	}
-	keys := make([]pair, len(refs))
-	for i, ref := range refs {
-		keys[i] = pair{Key: int64(ref.Key), Release: ref.ReleaseID}
-	}
-	encoded, err := json.Marshal(keys)
-	if err != nil {
-		return err
-	}
-	requested := `SELECT CAST(json_extract(value,'$.rating_key') AS BIGINT),json_extract(value,'$.release_id') FROM json_each(?)`
-	if store.DialectOf(r.db) == store.Postgres {
-		requested = `SELECT rating_key,release_id FROM jsonb_to_recordset(CAST(? AS JSONB)) AS k(rating_key BIGINT,release_id TEXT)`
-	}
-	rows, err := r.db.QueryContext(ctx, `WITH wanted(rating_key,release_id) AS (`+requested+`)
-		SELECT v.media_id,v.rating_key,v.release_id,v.last_seen FROM wanted w
-		JOIN variants_ids v ON v.rating_key=w.rating_key AND v.release_id=w.release_id`, string(encoded))
+	rows, err := r.queryPairs(ctx, refs, `SELECT v.media_id,v.rating_key,v.release_id,v.last_seen FROM wanted w
+		JOIN variants_ids v ON v.rating_key=w.rating_key AND v.release_id=w.release_id`)
 	if err != nil {
 		return fmt.Errorf("read variant IDs: %w", err)
 	}
@@ -460,7 +437,71 @@ func (r *VariantIDs) readPairs(ctx context.Context, refs []VariantRef, visit fun
 	return rows.Err()
 }
 
+func (r *VariantIDs) readStoredReleases(ctx context.Context, refs []VariantRef, out map[VariantRef]int64) error {
+	raw := make([]VariantRef, 0, len(refs))
+	aliases := make(map[VariantRef][]VariantRef)
+	for _, ref := range refs {
+		if core.IsExplicitVersionSlotSelector(ref.ReleaseID) {
+			continue
+		}
+		key := VariantRef{Key: ref.Key, ReleaseID: strings.TrimPrefix(ref.ReleaseID, partids.ReleaseChoicePrefix)}
+		if _, ok := aliases[key]; !ok {
+			raw = append(raw, key)
+		}
+		aliases[key] = append(aliases[key], ref)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	rows, err := r.queryPairs(ctx, raw, `SELECT v.id,v.rating_key,v.release_id FROM wanted w
+		JOIN plex_release_parts v ON v.rating_key=w.rating_key AND v.release_id=w.release_id`)
+	if err != nil {
+		return fmt.Errorf("read stored release Parts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var key VariantRef
+		if err := rows.Scan(&id, &key.Key, &key.ReleaseID); err != nil {
+			return err
+		}
+		for _, ref := range aliases[key] {
+			if part := partids.EncodeRelease(id, ref.ReleaseID != key.ReleaseID); part != 0 {
+				out[ref] = part
+			}
+		}
+	}
+	return rows.Err()
+}
+
+// queryPairs builds a bounded indexed join using one parameter on both stores.
+func (r *VariantIDs) queryPairs(ctx context.Context, refs []VariantRef, query string) (*sql.Rows, error) {
+	type pair struct {
+		Key     int64  `json:"rating_key"`
+		Release string `json:"release_id"`
+	}
+	keys := make([]pair, len(refs))
+	for i, ref := range refs {
+		keys[i] = pair{Key: int64(ref.Key), Release: ref.ReleaseID}
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	requested := `SELECT CAST(json_extract(value,'$.rating_key') AS BIGINT),json_extract(value,'$.release_id') FROM json_each(?)`
+	if store.DialectOf(r.db) == store.Postgres {
+		requested = `SELECT rating_key,release_id FROM jsonb_to_recordset(CAST(? AS JSONB)) AS k(rating_key BIGINT,release_id TEXT)`
+	}
+	return r.db.QueryContext(ctx, `WITH wanted(rating_key,release_id) AS (`+requested+`) `+query, string(encoded))
+}
+
 func (r *VariantIDs) Lookup(id int64) (VariantRef, bool) {
+	if partids.IsReleasePart(id) {
+		ctx, cancel := context.WithTimeout(context.Background(), variantWriteTimeout)
+		defer cancel()
+		key, release, ok := partids.LookupRelease(ctx, r.db, id)
+		return VariantRef{Key: key, ReleaseID: release}, ok
+	}
 	if core.IsConfiguredVersionPartID(id) {
 		return configuredPartRef(r.db, id)
 	}

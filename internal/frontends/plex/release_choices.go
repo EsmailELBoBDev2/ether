@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	releaseChoicePrefix   = "choose-release:"
+	releaseChoicePrefix   = frontend.PlexReleaseChoicePrefix
 	releaseHandlePrefix   = "release-handle:"
 	releaseSearchInterval = 30 * time.Second
 	releaseHandleTTL      = 5 * time.Minute
@@ -334,7 +334,7 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 	var release frontend.Release
 	var playID string
 	if id, stock := strings.CutPrefix(selector, releaseChoicePrefix); stock {
-		release, ok = source.LookupReleaseChoice(key, id)
+		release, ok = source.LookupReleaseChoice(ctx, key, id)
 		if !ok {
 			return nil, frontend.ErrVersionUnavailable
 		}

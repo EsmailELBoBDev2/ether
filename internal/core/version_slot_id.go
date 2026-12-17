@@ -38,7 +38,7 @@ func ParseVersionSlotSelector(id string) (VersionSlotSelector, bool) {
 // for Plex's temporary release handles.
 const (
 	ConfiguredVersionPartStride int64 = 32768
-	ConfiguredVersionPartEnd    int64 = 500_000_000_000_000
+	ConfiguredVersionPartEnd    int64 = 250_000_000_000_000
 )
 
 func IsConfiguredVersionPartID(id int64) bool {

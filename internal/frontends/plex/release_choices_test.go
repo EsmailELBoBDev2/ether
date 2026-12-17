@@ -30,7 +30,7 @@ func (v testReleaseChoices) CheckReleaseChoice(context.Context, core.ResolveRequ
 	return nil
 }
 
-func (v testReleaseChoices) LookupReleaseChoice(core.RatingKey, string) (core.Release, bool) {
+func (v testReleaseChoices) LookupReleaseChoice(context.Context, core.RatingKey, string) (core.Release, bool) {
 	return v.choice.Release, true
 }
 

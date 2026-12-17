@@ -724,7 +724,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 				continue
 			}
 		}
-		if id, err := strconv.ParseInt(strings.TrimPrefix(raw, "/library/metadata/"), 10, 64); err == nil && frontend.IsConfiguredVersionPartID(id) {
+		if id, err := strconv.ParseInt(strings.TrimPrefix(raw, "/library/metadata/"), 10, 64); err == nil && frontend.IsStoredVersionPartID(id) {
 			choiceIDs = append(choiceIDs, id)
 			continue
 		}
@@ -745,7 +745,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	}
 	for _, id := range choiceIDs {
 		k, rel, found := s.partTitle(id)
-		if !found && (frontend.IsConfiguredVersionPartID(id) || id >= releaseHandlePartBase && id < 2*releaseHandlePartBase) {
+		if !found && (frontend.IsStoredVersionPartID(id) || id >= releaseHandlePartBase && id < 2*releaseHandlePartBase) {
 			return playRequest{}, fmt.Errorf("unknown playback part")
 		}
 		if !found {

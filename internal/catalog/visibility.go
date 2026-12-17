@@ -32,7 +32,7 @@ func (c *Catalog) visibilityFilter() *libraryfilter.Filter {
 func (c *Catalog) visibleFor(ctx context.Context, f *libraryfilter.Filter, t *core.Title) bool {
 	id := core.CatalogViewerID(ctx)
 	if t != nil && !c.hasCustomViewerRules(id) && c.isTitleOrShowOwnerIncluded(t) {
-		return c.visibleWith(nil, t)
+		return c.visibleWithContext(ctx, nil, t)
 	}
 	return c.strictVisible(ctx, f, c.strictViewer(id, core.CatalogViewerRestricted(ctx)), t)
 }

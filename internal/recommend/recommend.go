@@ -5,14 +5,15 @@ package recommend
 import (
 	"context"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
-	"github.com/braedonsaunders/ether/internal/state"
 	"log/slog"
 	"math"
 	"slices"
 	"sort"
 	"sync"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
+	"github.com/braedonsaunders/ether/internal/state"
 )
 
 // TraktSource is the optional Trakt dependency (internal/trakt.Client).
@@ -293,9 +294,6 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 		if h, ok := makeHub(id, label, "hub."+id, relType, items, user, limit, nil); ok {
 			h.TitleMessage = rowtext.Label(label)
 			hubs = append(hubs, h)
-			for _, item := range h.Items {
-				seen[item.Key] = true
-			}
 		}
 	}
 	label := "Similar Movies"
@@ -378,21 +376,13 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 			if !slices.ContainsFunc(items, func(item core.Title) bool { return item.Key == key }) {
 				items = append(slices.Clone(items), *title)
 			}
-			sort.SliceStable(items, func(i, j int) bool {
-				a, b := items[i], items[j]
-				if a.Released.Equal(b.Released) {
-					return a.Key < b.Key
-				}
-				if a.Released.IsZero() || b.Released.IsZero() {
-					return b.Released.IsZero()
-				}
-				return a.Released.After(b.Released)
-			})
+			core.SortDetailCollection(items)
 			if name == "" {
 				name = title.CollectionName
 			}
 			if h, ok := makeHub(prefix+".collection", name, "hub."+prefix+".collection", title.Type, items, user, 0, nil); ok {
 				h.Key = core.CollectionKey(title.CollectionID)
+				h.More = len(h.Items) > limit
 				h.Items = core.LimitDetailCollection(h.Items, key, limit)
 				hubs = append(hubs, h)
 			}

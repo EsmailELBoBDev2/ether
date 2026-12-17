@@ -57,9 +57,6 @@ func LoadRelated(ctx context.Context, viewer *core.User, visibility Visibility, 
 			default:
 				items = UniqueRelated(ctx, viewer, visibility, row.Items, trial, count)
 			}
-			for _, item := range items {
-				trial[item.Key] = true
-			}
 			if !core.IsDetailCollectionRow(row.ID) && !core.IsTMDBMatchRow(row.ID) && len(items) < count && len(row.Items) >= fetch {
 				more = true
 			}

@@ -17,34 +17,43 @@ func init() {
 		source TEXT NOT NULL,
 		id BIGINT NOT NULL,
 		fetched_at BIGINT NOT NULL,
+		name TEXT NOT NULL,
 		items TEXT NOT NULL,
 		PRIMARY KEY(source, id)
 	);`)
 }
 
-func (c *Catalog) loadDetailList(ctx context.Context, source string, id int64) ([]core.RatingKey, time.Time, error) {
+func (c *Catalog) loadDetailList(ctx context.Context, source string, id int64) ([]core.RatingKey, time.Time, string, error) {
 	var at int64
-	var encoded string
-	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT fetched_at, items FROM catalog_detail_lists WHERE source=? AND id=?`, source, id).Scan(&at, &encoded)
+	var name, encoded string
+	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT fetched_at, name, items FROM catalog_detail_lists WHERE source=? AND id=?`, source, id).Scan(&at, &name, &encoded)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, time.Time{}, nil
+		return nil, time.Time{}, "", nil
 	}
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, "", err
 	}
 	var keys []core.RatingKey
 	err = json.Unmarshal([]byte(encoded), &keys)
-	return keys, time.Unix(at, 0), err
+	return keys, time.Unix(at, 0), name, err
 }
 
 // saveDetailList publishes membership only once its summaries can be read.
-func (c *Catalog) saveDetailList(ctx context.Context, source string, id int64, items []core.Title) error {
-	if err := c.upsertSummaryBatch(ctx, items, false, true); err != nil {
+func (c *Catalog) saveDetailList(ctx context.Context, source string, id int64, name string, items []core.Title) error {
+	list := fmt.Sprintf("detail:%s:%d", source, id)
+	stored, err := c.storedKeys(ctx, items, false)
+	if err != nil {
 		return err
 	}
-	_, err := c.db.ExecContext(ctx, `INSERT INTO catalog_detail_lists(source,id,fetched_at,items) VALUES(?,?,?,?)
-		ON CONFLICT(source,id) DO UPDATE SET fetched_at=excluded.fetched_at, items=excluded.items`,
-		source, id, c.now().Unix(), ratingKeyJSON(keyList(items)))
+	if source == "collection" || len(stored) < len(items) || c.listMirrorDue(list) {
+		if err := c.upsertSummaryBatch(ctx, items, false, true); err != nil {
+			return err
+		}
+		c.stampListMirrored(list)
+	}
+	_, err = c.db.ExecContext(ctx, `INSERT INTO catalog_detail_lists(source,id,fetched_at,name,items) VALUES(?,?,?,?,?)
+		ON CONFLICT(source,id) DO UPDATE SET fetched_at=excluded.fetched_at, name=excluded.name, items=excluded.items`,
+		source, id, c.now().Unix(), name, ratingKeyJSON(keyList(items)))
 	return err
 }
 
@@ -73,29 +82,31 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 // DetailCollection reads the last TMDB membership. Older mirrors can serve
 // their known members while the existing collection fill obtains the parts.
 func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
-	keys, at, err := c.loadDetailList(ctx, "collection", id)
+	keys, at, name, err := c.loadDetailList(ctx, "collection", id)
 	if err != nil {
 		return "", nil, err
 	}
 	refreshKey := fmt.Sprintf("collection-refresh:%d", id)
 	if c.TMDBConfigured() && c.now().Sub(at) >= collectionRefreshAfter && !c.refreshMissed(refreshKey) {
 		_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
-			_, _, err := c.fetchCollection(core.WithoutCatalogViewer(bg), id)
+			_, _, err := c.fetchCollection(core.WithoutCatalogViewer(bg), id, true)
 			return err
 		})
-	}
-	var name string
-	err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT name FROM catalog_collections WHERE tmdb_id=?`, id).Scan(&name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", nil, err
 	}
 	if !at.IsZero() {
 		items, err := c.readDetailListTitles(ctx, keys)
 		return name, c.visibleDetailCollection(ctx, viewer, items), err
 	}
+	err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT name FROM catalog_collections WHERE tmdb_id=?`, id).Scan(&name)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", nil, err
+	}
 	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
 	if err != nil {
 		return name, nil, err
+	}
+	if name == "" && len(items) > 0 {
+		name = items[0].CollectionName
 	}
 	return name, c.visibleDetailCollection(ctx, viewer, items), nil
 }
@@ -119,8 +130,8 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 	if !ok {
 		return nil, nil, core.ErrNotFound
 	}
-	similarKeys, similarAt, simErr := c.loadDetailList(ctx, "similar", int64(key))
-	recKeys, recAt, recErr := c.loadDetailList(ctx, "recommendations", int64(key))
+	similarKeys, similarAt, _, simErr := c.loadDetailList(ctx, "similar", int64(key))
+	recKeys, recAt, _, recErr := c.loadDetailList(ctx, "recommendations", int64(key))
 	if c.TMDBConfigured() && !c.refreshMissed("similar:"+key.String()) &&
 		(simErr == nil && c.now().Sub(similarAt) >= c.listTTL || recErr == nil && c.now().Sub(recAt) >= c.listTTL) {
 		_, _ = c.refreshSimilar(ctx, key, 0)

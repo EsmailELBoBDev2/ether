@@ -1987,7 +1987,23 @@ func (s *Service) listFranchises(ctx context.Context, user *core.User) ([]core.C
 }
 
 func (s *Service) getFranchise(ctx context.Context, user *core.User, key core.RatingKey) (*core.Collection, error) {
-	name, items, err := s.cat.Collection(ctx, key.TMDB())
+	var name string
+	var items []core.Title
+	var err error
+	stored, ok := s.cat.(interface {
+		DetailCollection(context.Context, *core.User, int64) (string, []core.Title, error)
+	})
+	if ok && core.DetailCollectionPolicy(ctx) {
+		name, items, err = stored.DetailCollection(ctx, user, key.TMDB())
+		if err == nil && len(items) == 0 {
+			err = core.ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		name, items, err = s.cat.Collection(ctx, key.TMDB())
+	}
 	if err != nil {
 		fr, ferr := s.listFranchises(ctx, nil)
 		if ferr == nil {

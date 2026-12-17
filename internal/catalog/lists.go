@@ -1578,10 +1578,10 @@ func (c *Catalog) fetchSimilar(ctx context.Context, key core.RatingKey) ([]core.
 	similar = slices.DeleteFunc(similar, func(t core.Title) bool { return t.Key == key })
 	recs = slices.DeleteFunc(recs, func(t core.Title) bool { return t.Key == key })
 	if simErr == nil {
-		simErr = c.saveDetailList(ctx, "similar", int64(key), similar)
+		simErr = c.saveDetailList(ctx, "similar", int64(key), "", similar)
 	}
 	if recErr == nil {
-		recErr = c.saveDetailList(ctx, "recommendations", int64(key), recs)
+		recErr = c.saveDetailList(ctx, "recommendations", int64(key), "", recs)
 	}
 	if simErr != nil || recErr != nil {
 		c.noteRefreshMiss("similar:" + key.String())
@@ -1625,7 +1625,7 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 	if len(items) > 0 {
 		if c.TMDBConfigured() && c.now().Sub(time.Unix(fetchedAt, 0)) > collectionRefreshAfter {
 			_ = c.hydrate(ctx, fmt.Sprintf("collection-refresh:%d", tmdbCollection), 0, func(ctx context.Context) error {
-				_, _, err := c.fetchCollection(ctx, tmdbCollection)
+				_, _, err := c.fetchCollection(ctx, tmdbCollection, true)
 				return err
 			})
 		}
@@ -1636,12 +1636,12 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 	}
 	if c.TMDBConfigured() {
 		if !core.LocalResponse(ctx) {
-			return c.fetchCollection(ctx, tmdbCollection)
+			return c.fetchCollection(ctx, tmdbCollection, false)
 		}
 		refreshKey := fmt.Sprintf("collection-refresh:%d", tmdbCollection)
 		if !c.refreshMissed(refreshKey) {
 			_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
-				_, _, err := c.fetchCollection(bg, tmdbCollection)
+				_, _, err := c.fetchCollection(bg, tmdbCollection, true)
 				return err
 			})
 		}
@@ -1652,8 +1652,8 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 // collectionRefreshAfter spaces a mirrored franchise's TMDB refreshes.
 const collectionRefreshAfter = 24 * time.Hour
 
-// fetchCollection reads a franchise from TMDB and mirrors its parts.
-func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64) (string, []core.Title, error) {
+// fetchCollection reads TMDB parts. Only the detached fill writes them directly.
+func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64, background bool) (string, []core.Title, error) {
 	d, err := c.tmdb().CollectionDetails(ctx, tmdbCollection)
 	if err != nil {
 		if isNotFound(err) {
@@ -1661,7 +1661,6 @@ func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64) (st
 		}
 		return "", nil, core.ErrNotFound
 	}
-	c.saveCollection(ctx, d.ID, d.Name, d.Overview, d.PosterPath, d.BackdropPath)
 	var items []core.Title
 	for _, m := range d.Parts {
 		t := c.movieToTitle(ctx, m)
@@ -1670,8 +1669,19 @@ func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64) (st
 		items = append(items, t)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Released.Before(items[j].Released) })
-	if err := c.saveDetailList(ctx, "collection", tmdbCollection, items); err != nil {
-		return d.Name, nil, err
+	save := func(ctx context.Context) error {
+		if err := c.saveCollection(ctx, d.ID, d.Name, d.Overview, d.PosterPath, d.BackdropPath); err != nil {
+			return err
+		}
+		return c.saveDetailList(ctx, "collection", tmdbCollection, d.Name, items)
+	}
+	if background {
+		if err := save(ctx); err != nil {
+			return d.Name, nil, err
+		}
+	} else {
+		c.rememberListSummaries(items)
+		_ = c.hydrate(ctx, fmt.Sprintf("collection-refresh:%d", tmdbCollection), 0, save)
 	}
 	out := c.reloadSummaries(ctx, items)
 	return d.Name, c.releasedTitles(ctx, out), nil

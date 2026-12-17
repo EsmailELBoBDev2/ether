@@ -1923,7 +1923,7 @@ func (i *instance) itemCollections(w http.ResponseWriter, r *http.Request) {
 		req := frontend.ItemRequest{Viewer: v, Device: device(r), Key: key, IntroOnly: true}
 		if detail, err := i.host.Experience.Item(ctx, req); err == nil && detail.Title.CollectionID > 0 {
 			req.Key = frontend.CollectionKey(detail.Title.CollectionID)
-			if detail, err := i.host.Experience.Item(ctx, req); err == nil && detail.Collection != nil {
+			if detail, err := i.host.Experience.Item(frontend.WithDetailCollectionPolicy(ctx), req); err == nil && detail.Collection != nil {
 				total = 1
 				if start == 0 && queryInt(r, "Limit", 50) != 0 {
 					items = append(items, i.boxSetDTO(*detail.Collection))

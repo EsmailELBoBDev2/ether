@@ -1,6 +1,9 @@
 package core
 
-import "context"
+import (
+	"context"
+	"sort"
+)
 
 func IsDetailCollectionRow(id string) bool { return id == "movie.collection" }
 
@@ -23,6 +26,20 @@ func WithDetailCollectionPolicy(ctx context.Context) context.Context {
 func DetailCollectionPolicy(ctx context.Context) bool {
 	enabled, _ := ctx.Value(detailCollectionPolicyKey{}).(bool)
 	return enabled
+}
+
+// SortDetailCollection orders dated films newest first, followed by undated films.
+func SortDetailCollection(items []Title) {
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.Released.Equal(b.Released) {
+			return a.Key < b.Key
+		}
+		if a.Released.IsZero() || b.Released.IsZero() {
+			return b.Released.IsZero()
+		}
+		return a.Released.After(b.Released)
+	})
 }
 
 // LimitDetailCollection keeps the opened film in a count-limited shelf

@@ -106,6 +106,7 @@ var ReservedCapabilities = map[Capability]bool{
 // add-on. Every Stremio rule (resources, ids, catalogs, extras) is the
 // library's, reached through Stremio().
 type Manifest struct {
+	Adult         bool                  `json:"adult,omitempty"`
 	ID            string                `json:"id"`
 	Version       string                `json:"version"`
 	MinEther      string                `json:"minEther,omitempty"`

@@ -577,9 +577,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 // prepareHubPages loads read-only rendering facts for all the cards together.
 // Home can still give each painter its own deadline and variant error state.
 func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRender) (context.Context, hubTitlePage) {
-	if !reqmemo.Active(ctx) {
-		ctx = reqmemo.With(ctx)
-	}
+	ctx = reqmemo.WithPageSnapshot(ctx)
 	var possible []frontend.Title
 	for _, page := range pages {
 		if page.admit != nil {
@@ -655,7 +653,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	if len(all) > 0 {
 		// Shelf pages share track memory and show-language lookups. Preload
 		// the rendered cards together, including any that request streams.
-		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true, detailEpisodes: true})
+		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true, detail: true, storedOnly: true})
 	}
 	return ctx, batch
 }
@@ -1482,7 +1480,9 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	} else {
 		spec = s.continueHub(ctx, pr, cwGlobal, sec, count)
 	}
-	hub := s.renderHub(ctx, pr, spec, hubCtx{})
+	hc, vis := s.hubVisibility(ctx, spec, hubCtx{})
+	page := s.prepareHub(ctx, pr, spec, hc, vis)
+	hub := s.paintHubPages(ctx, pr, []hubRender{page})[0]
 	mc.Hub = []model.Hub{hub}
 	mc.Size = 1
 	s.write(w, r, mc)
@@ -1581,6 +1581,9 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 		count = min(pr.Size, 200)
 	}
 	end := start + min(count, total-start)
+	ctx = reqmemo.WithPageSnapshot(ctx)
+	ctx = s.withHubVersionPage(ctx, pr, items[start:end])
+	ctx = s.host.WithReleaseSummaryPage(ctx, items[start:end], s.now())
 	mc.Metadata = s.renderTitles(ctx, pr, items[start:end], opts)
 	if hs.included {
 		stampIncluded(mc.Metadata)

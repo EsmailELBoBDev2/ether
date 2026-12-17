@@ -135,12 +135,6 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						// Retiring the durable row at the boundary must also
-						// retire the handle. Publish the queued ID first so
-						// it cannot outlive or re-create the deleted row.
-						if err := store.FlushBookkeeping(ctx, db, []store.BookkeepingKey{versionBookkeepingKey(target.VersionHandle)}); err != nil {
-							t.Fatal(err)
-						}
 					}
 					offers, err := NewSourceOffers(db, broker, "silo")
 					if err != nil {

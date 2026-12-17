@@ -275,13 +275,11 @@ func (s Search) peopleTitlesFor(ctx context.Context, viewer *core.User, query st
 // visibleCandidates checks a ranking window in one availability read. The
 // playback and inherited series policy still apply to each surviving title.
 func (s Search) visibleCandidates(ctx context.Context, viewer *core.User, raw []core.Title, types map[core.MediaType]bool) []core.Title {
-	var eligible []core.Title
-	for i := range raw {
-		title := &raw[i]
-		if (len(types) == 0 || types[title.Type]) && s.Visibility.TitleAllowedContext(ctx, viewer, title) {
-			eligible = append(eligible, *title)
-		}
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	if len(types) > 0 {
+		raw = slices.DeleteFunc(slices.Clone(raw), func(t core.Title) bool { return !types[t.Type] })
 	}
+	ctx, eligible := s.Visibility.AdmitTitles(ctx, viewer, raw)
 	available := s.Visibility.Available(ctx, viewer, eligible)
 	vis := s.Visibility
 	var parents []core.RatingKey
@@ -764,12 +762,10 @@ func mergeAIAndKeyword(ai, keyword []core.Title) []core.Title {
 }
 
 func (s Search) filterCandidates(ctx context.Context, viewer *core.User, items []core.Title, allowed map[core.MediaType]bool, filterTypes bool) []core.Title {
-	filtered := make([]core.Title, 0, len(items))
-	for i := range items {
-		if (!filterTypes || allowed[items[i].Type]) && s.Visibility.TitleAllowedContext(ctx, viewer, &items[i]) {
-			filtered = append(filtered, items[i])
-		}
+	if filterTypes {
+		items = slices.DeleteFunc(slices.Clone(items), func(t core.Title) bool { return !allowed[t.Type] })
 	}
+	_, filtered := s.Visibility.AdmitTitles(ctx, viewer, items)
 	return filtered
 }
 

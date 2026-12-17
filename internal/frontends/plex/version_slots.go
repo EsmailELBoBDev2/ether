@@ -241,6 +241,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	htmlTV := plexSmartTVClient(pr)
+	_, hasReleaseChoices := s.svc().variants.(frontend.ReleaseChoiceSource)
 	stored := selection{}
 	if streams {
 		stored = s.selections.get(pr.User.ID, int64(t.Key))
@@ -317,9 +318,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
-		// Keep release choices visible by label and Part ID. Publishing their
-		// filename-derived facts on Android makes Watch rank them alongside Auto.
-		mobileFacts := !listedChoice && (mobileDetail || mobileSummary) && v.Release.ID != "" && !placeholderSlot(v)
+		// ReleaseChoiceSource appends the extra picker offers after the
+		// configured slots. Keep their labels and IDs, and reserve file facts
+		// for the chosen offer once it is admitted. Android ranks those facts
+		// for Watch even when a different Media is marked selected.
+		pickerOnly := hasReleaseChoices && listedChoice && id != selected
+		mobileFacts := !pickerOnly && (mobileDetail || mobileSummary) && v.Release.ID != "" && !placeholderSlot(v)
 		if mobileFacts {
 			v.Info = s.mobileReleaseFacts(t, v, pr)
 		}

@@ -2252,7 +2252,7 @@ func rankProjectionFrom(ctx context.Context) *rankProjection {
 
 func (c *Catalog) getMeta(ctx context.Context, k string) string {
 	var v string
-	_ = c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, k).Scan(&v)
+	_ = store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, k).Scan(&v)
 	return v
 }
 
@@ -2260,7 +2260,7 @@ func (c *Catalog) getMeta(ctx context.Context, k string) string {
 // so it leaves the write generation, which every title, page and count
 // cache is stamped with, alone.
 func (c *Catalog) setMeta(ctx context.Context, k, v string) error {
-	_, err := c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+	_, err := store.WorkDB(ctx, c.db).ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	return err
 }
 

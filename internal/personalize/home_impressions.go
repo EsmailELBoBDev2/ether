@@ -3,8 +3,10 @@ package personalize
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ const (
 	homeWriteBatch       = 16
 	maxHomeRowsPerWindow = 256
 	maxHomeItemsPerRow   = 1000
+	maxHomePendingItems  = 256_000
 )
 
 type homeWindowKey struct {
@@ -56,13 +59,45 @@ func (e *Engine) attachHomeFeatures(imp *impression, user *core.User, hubs []cor
 		return
 	}
 	imp.surface = surface
+	rankedAt := imp.observationTime()
+	signature := sha256.New()
+	content, _ := json.Marshal([]any{imp.app, imp.hc.Bucket(), pass.generation})
+	signature.Write(content)
+	for _, row := range imp.rows {
+		data, _ := json.Marshal([]any{row.hubID, row.position, row.keys})
+		signature.Write(data)
+	}
+	key := sigKey{user.ID, surface, binary.LittleEndian.Uint64(signature.Sum(nil))}
+	day := dailyKey{user.ID, dayOf(rankedAt, e.loc)}
+	rs.mu.Lock()
+	if prior, ok := rs.lastSig[key]; ok && !rankedAt.Before(prior.at) && rankedAt.Sub(prior.at) < serveRepeatWindow ||
+		rs.daily[day] >= rs.opts.MaxServesPerDay {
+		rs.mu.Unlock()
+		return
+	}
+	if len(rs.lastSig) >= 4096 {
+		for old := range rs.lastSig {
+			delete(rs.lastSig, old)
+			break
+		}
+	}
+	if len(rs.daily) >= 4096 {
+		for old := range rs.daily {
+			if old.day != day.day {
+				delete(rs.daily, old)
+			}
+		}
+	}
+	rs.lastSig[key] = lastServe{at: rankedAt}
+	rs.daily[day]++
+	rs.mu.Unlock()
 	for i := range imp.rows {
 		row := &imp.rows[i]
 		if row.position >= rs.opts.LogRows || row.kind == KindContinue || row.kind == KindUpNext {
 			continue
 		}
 		for j, key := range row.keys[:min(len(row.keys), rs.opts.LogItems)] {
-			if sn := pass.snaps[featKey{row.hubID, key}]; sn != nil {
+			if sn := pass.snaps[featKey{row.hubID, key}]; sn != nil && !math.IsNaN(float64(sn.baseline)) && !math.IsInf(float64(sn.baseline), 0) {
 				row.features = append(row.features, homeRankItem{key, tasteKey(key), j, rawFeatureVersion, ms(imp.observationTime().Add(rs.opts.Retention)), sn.baseline, encodeFeatures(sn.raw[:])})
 			}
 		}
@@ -113,6 +148,9 @@ func (r *recorder) recordHome(imp impression) {
 		if len(keys) == 0 {
 			continue
 		}
+		if r.homePendingItems+len(keys) > maxHomePendingItems {
+			break
+		}
 		obs := homeObservation{
 			App: imp.app, Hub: row.hubID, Kind: row.kind, Title: row.title,
 			Home: imp.home, Recommendation: !row.skipAnalytics && recommendationKind(row.kind), Keys: keys,
@@ -129,6 +167,7 @@ func (r *recorder) recordHome(imp impression) {
 		obs.Day, obs.At, obs.Session = dayOf(at, r.store.loc), ms(at), imp.hc.SessionID
 		obs.Position, obs.Surface, obs.Features = row.position, imp.surface, row.features
 		next.rows = append(next.rows, obs)
+		r.homePendingItems += len(keys)
 	}
 }
 
@@ -162,7 +201,7 @@ func (r *recorder) flushHome(ctx context.Context, viewer int64) {
 			}
 			at := window.rows[0].At
 			for _, row := range window.rows[1:] {
-				at = min(at, row.At)
+				at = max(at, row.At)
 			}
 			args = append(args, key.viewer, key.window, at, string(payload))
 		}
@@ -178,6 +217,9 @@ func (r *recorder) flushHome(ctx context.Context, viewer int64) {
 		}
 		r.mu.Lock()
 		for _, key := range chunk {
+			for _, observation := range batch[key].rows {
+				r.homePendingItems -= len(observation.Keys)
+			}
 			batch[key].rows = nil
 			if key.window < current {
 				delete(r.home, key)

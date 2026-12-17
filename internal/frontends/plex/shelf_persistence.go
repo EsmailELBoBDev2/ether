@@ -23,7 +23,6 @@ type shelfWrite struct {
 	generation, scope, path string
 	keys                    []frontend.RatingKey
 	expires                 int64
-	at                      time.Time
 }
 type shelfBatchKey struct{}
 type shelfBatch struct{ records map[string]shelfWrite }

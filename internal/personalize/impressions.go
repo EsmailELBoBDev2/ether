@@ -45,17 +45,18 @@ type servedRow struct {
 // recorder holds one batch for replay and a bounded buffer of newer
 // impressions. Recording does not wait for the database.
 type recorder struct {
-	store    *sqlStore
-	log      *slog.Logger
-	ch       chan impression
-	flushReq chan impressionFlush
-	every    time.Duration
-	maxBatch int
-	mu       sync.Mutex
-	closed   bool
-	home     map[homeWindowKey]*homeWindow
-	dropped  atomic.Int64
-	written  atomic.Int64
+	store            *sqlStore
+	log              *slog.Logger
+	ch               chan impression
+	flushReq         chan impressionFlush
+	every            time.Duration
+	maxBatch         int
+	mu               sync.Mutex
+	closed           bool
+	home             map[homeWindowKey]*homeWindow
+	homePendingItems int
+	dropped          atomic.Int64
+	written          atomic.Int64
 }
 
 func newRecorder(st *sqlStore, log *slog.Logger, buffer int, every time.Duration) *recorder {

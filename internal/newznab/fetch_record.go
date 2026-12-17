@@ -247,7 +247,8 @@ type fetchLog struct {
 	closed   bool
 	dropped  atomic.Int64
 	withheld atomic.Int64 // names not recorded because they looked like links or credentials
-	write    func(context.Context, *sql.DB, []fetchLogItem) error // writeFetches; tests replace it
+	// write is writeFetches; tests replace it.
+	write func(context.Context, *sql.DB, []fetchLogItem) error
 }
 
 // fetchLogCancelWait bounds the wait for a cancelled write at shutdown.

@@ -46,6 +46,7 @@ import (
 //	ETHER_SEARCH_GATE_REPORT=<file>  write the per-query report (JSON)
 //	ETHER_SEARCH_GATE_ONLY=<substr>  run only queries containing substr (debugging)
 //	ETHER_SEARCH_GATE_LATENCY=1      also time warm searches (p50/p95) and count rows read
+//	ETHER_SEARCH_GATE_SNAPSHOT=<file> use a prepared SQLite library for -race
 //	ETHER_SEARCH_GATE_BAR=15,500     library = pop >= 15 or votes >= 500 (the Most preset), rest in the tail; report only
 
 const searchGateDir = "testdata/searchgate"
@@ -322,12 +323,16 @@ var gateFixture struct {
 	library map[core.RatingKey]core.Title
 	index   *titleIndex
 	tail    *tailIndex
+	tempDir string
 }
 
 func TestMain(m *testing.M) {
 	m.Run()
 	if gateFixture.db != nil {
 		_ = gateFixture.db.Close()
+	}
+	if gateFixture.tempDir != "" {
+		_ = os.RemoveAll(gateFixture.tempDir)
 	}
 }
 
@@ -356,7 +361,7 @@ func newSearchGate(t testing.TB) *searchGate {
 	if tail := gateFixture.tail; tail != nil {
 		// The package fixture already built the short heads. Each catalogue
 		// takes its own handle to the shared, immutable in-memory index.
-		c.tail.cur.Store(&tailHandle{t: tail})
+		c.setTailIndex(tail)
 		g.tail = tail.len()
 	}
 	return g
@@ -366,17 +371,27 @@ func buildSearchGateFixture(t testing.TB) {
 	t.Helper()
 	ctx := context.Background()
 	start := time.Now()
-	db, err := store.OpenMemory(ctx)
-	if err != nil {
-		t.Fatal(err)
+	bar := os.Getenv("ETHER_SEARCH_GATE_BAR")
+	snapshot := os.Getenv("ETHER_SEARCH_GATE_SNAPSHOT")
+	useSnapshot := raceEnabled && snapshot != "" && bar == "" && os.Getenv(store.TestPostgresEnv) == ""
+	var db *sql.DB
+	if useSnapshot {
+		db = openGateSnapshot(t, snapshot)
+		t.Logf("search gate: copied and opened prepared library database in %s", time.Since(start))
+	} else {
+		var err error
+		db, err = store.OpenMemory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("search gate: opened empty fixture database in %s", time.Since(start))
 	}
 	gateFixture.db = db
-	t.Logf("search gate: opened fixture database in %s", time.Since(start))
 
 	start = time.Now()
 	fake := loadGateTMDB(t)
 	lib := loadGateLibrary(t)
-	if bar := os.Getenv("ETHER_SEARCH_GATE_BAR"); bar != "" {
+	if bar != "" {
 		// A smaller library (for example "15,500", the Most preset): the
 		// rest of the Some library moves to the tail. Not baseline-checked.
 		pop, votes, _ := strings.Cut(bar, ",")
@@ -395,9 +410,11 @@ func buildSearchGateFixture(t testing.TB) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	start = time.Now()
-	seedGateLibrary(t, c, lib)
-	t.Logf("search gate: seeded %d library rows in %s", len(lib), time.Since(start))
+	if !useSnapshot {
+		start = time.Now()
+		seedGateLibrary(t, c, lib)
+		t.Logf("search gate: seeded %d library rows in %s", len(lib), time.Since(start))
+	}
 
 	start = time.Now()
 	ix, err := c.loadTitleIndex(ctx)

@@ -218,3 +218,23 @@ func TestRejectedKeepersStopAtOneDeadline(t *testing.T) {
 		}
 	}
 }
+
+// A write that does not return on cancel never holds Close for good.
+func TestRejectedKeeperCloseIsBoundedWhenAWriteIgnoresCancel(t *testing.T) {
+	lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	c := New(testConfig("https://idx.invalid"), store.OpenTest(t), Options{Vault: gatedVault{Store: lib, gate: gate}})
+	t.Cleanup(c.cacheWriter.close)
+	t.Cleanup(func() { close(gate) })
+	c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	closeRejectedKeepers(ctx, []*Client{c})
+	if d := time.Since(start); d > rejectedCancelWait+time.Second {
+		t.Fatalf("closing took %v with a write that ignores cancel", d)
+	}
+}

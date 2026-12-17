@@ -18,6 +18,8 @@ import (
 const (
 	rejectedQueueLimit = 16
 	rejectedQueueBytes = 32 << 20
+	// rejectedCancelWait bounds the wait for a cancelled write at shutdown.
+	rejectedCancelWait = 2 * time.Second
 )
 
 type rejectedKeeper struct {
@@ -93,7 +95,8 @@ func (c *Client) writeRejected(idle chan struct{}) {
 }
 
 // closeRejected stops taking documents and waits for the queue until the
-// deadline; then it cancels what is left and waits for the writer to end.
+// deadline; then it cancels what is left and waits briefly for the writer
+// to end. A write that ignores the cancel is left behind.
 func (c *Client) closeRejected(deadline <-chan struct{}) {
 	k := &c.rejected
 	k.mu.Lock()
@@ -107,7 +110,10 @@ func (c *Client) closeRejected(deadline <-chan struct{}) {
 	case <-idle:
 	case <-deadline:
 		cancel()
-		<-idle
+		select {
+		case <-idle:
+		case <-time.After(rejectedCancelWait):
+		}
 	}
 }
 

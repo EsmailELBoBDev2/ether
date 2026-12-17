@@ -614,13 +614,15 @@ func (v *library) rejectedAliases(ctx context.Context, tx *sql.Tx, p PutRequest,
 			return e
 		}
 	}
-	return trimRejectedAliases(ctx, tx, k)
+	return trimAddedAliases(ctx, tx, k)
 }
 
-// trimRejectedAliases keeps a rejected record's newest aliases.
-func trimRejectedAliases(ctx context.Context, tx *sql.Tx, k Key) error {
+// trimAddedAliases keeps a record's newest 64 aliases among those added
+// with a time (a rejected record's, and those AddAliases names). Aliases an
+// ordinary store wrote carry no time and are never trimmed.
+func trimAddedAliases(ctx context.Context, tx *sql.Tx, k Key) error {
 	_, e := tx.ExecContext(ctx, `DELETE FROM vault_aliases WHERE key=? AND (indexer_id,release_id) IN
-		(SELECT indexer_id,release_id FROM vault_aliases WHERE key=? ORDER BY added DESC,indexer_id DESC,release_id DESC LIMIT 1000000000 OFFSET ?)`,
+		(SELECT indexer_id,release_id FROM vault_aliases WHERE key=? AND added>0 ORDER BY added DESC,indexer_id DESC,release_id DESC LIMIT 1000000000 OFFSET ?)`,
 		k, k, rejectedAliasLimit)
 	return e
 }

@@ -1560,7 +1560,7 @@ func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, 
 	}
 	rows, e := v.DB.QueryContext(ctx, `SELECT r.key,r.dead,r.outcome_reason,a.indexer_id,a.release_id FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
 		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind IN ('usenet','`+kindRejected+`'))
-		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 3 THEN 1 WHEN 4 THEN 2 WHEN 1 THEN 3 ELSE 4 END, r.key`, args...)
+		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 3 ELSE 4 END, r.key`, args...)
 	if e != nil {
 		return Known{}, false, e
 	}
@@ -1599,10 +1599,8 @@ func (v *library) AddAliases(ctx context.Context, k Key, aliases []Alias) error 
 			return e
 		}
 	}
-	if strings.HasPrefix(string(k), RejectedKeyPrefix) {
-		if e = trimRejectedAliases(ctx, tx, k); e != nil {
-			return e
-		}
+	if e = trimAddedAliases(ctx, tx, k); e != nil {
+		return e
 	}
 	return tx.Commit()
 }

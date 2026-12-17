@@ -256,13 +256,15 @@ type Known struct {
 }
 
 // AliasOutcomes finds, in one statement, the record any of a release's
-// identities names, in any state: a playable record first, then a rejected
-// one, a removed one, and last one the size cap evicted.
+// identities names, in any state: a playable record first, then one the
+// size cap evicted (a good record outranks a rejection), then a rejected
+// one, and last a removed one.
 type AliasOutcomes interface {
 	ByAliases(ctx context.Context, aliases []Alias) (Known, bool, error)
 	RejectedRecord(ctx context.Context, key Key) (*Record, error)
 	// AddAliases names key under aliases that are still free; an alias
-	// that already names a record is never moved.
+	// that already names a record is never moved. The key keeps the newest
+	// 64 aliases added this way.
 	AddAliases(ctx context.Context, key Key, aliases []Alias) error
 }
 

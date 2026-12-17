@@ -40,6 +40,7 @@ type neverTwiceRun struct {
 	now     time.Time
 	grabs   atomic.Int64
 	server  *httptest.Server
+	body    atomic.Pointer[string] // what the indexers serve
 }
 
 func newNeverTwiceRun(t *testing.T, body, path string) *neverTwiceRun {
@@ -47,8 +48,9 @@ func newNeverTwiceRun(t *testing.T, body, path string) *neverTwiceRun {
 	run := &neverTwiceRun{t: t, now: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC), clients: map[string]*Client{}}
 	run.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		run.grabs.Add(1)
-		fmt.Fprint(w, body)
+		fmt.Fprint(w, *run.body.Load())
 	}))
+	run.body.Store(&body)
 	t.Cleanup(run.server.Close)
 	if path == "pg" {
 		run.db = store.OpenTest(t)
@@ -89,10 +91,15 @@ func (run *neverTwiceRun) release(indexer, guid, link string) core.Release {
 //	purge:<idx>:<guid>        the owner removes the stored record
 //	drop:<idx>:<guid>         the rejected cap drops the kept document
 //	later                     six minutes pass
+//	serve:<good|executable|sparse>  the indexers serve that document from now on
 func (run *neverTwiceRun) do(op string) fetchStep {
 	t := run.t
 	parts := strings.Split(op, ":")
 	switch parts[0] {
+	case "serve":
+		body := map[string]string{"good": playableNZB, "executable": unplayableExecutableNZB, "sparse": unplayableSparseNZB}[parts[1]]
+		run.body.Store(&body)
+		return fetchStep{}
 	case "later":
 		run.now = run.now.Add(6 * time.Minute)
 		return fetchStep{}
@@ -198,6 +205,14 @@ func TestPlayFetchCounts(t *testing.T) {
 		// too, so the third fetch (new GUID, new link) is known.
 		{"good, other guid then both new", playableNZB, []string{"play:idx1:g1:a", "play:idx1:g2:a", "play:idx1:g2:b"},
 			[]fetchStep{ok(1, 8), ok(1, 2), ok(1, 2)}, []fetchStep{ok(1, 21), ok(1, 2), ok(1, 2)}},
+		// New: a rejection found through a shared link refuses that request
+		// but is never extended to the request's other identities.
+		{"executable, other guid on its link, then both new", unplayableExecutableNZB, []string{"play:idx1:g1:a", "play:idx1:g2:a", "play:idx1:g2:b"},
+			[]fetchStep{ok(1, 8), fail("not media", 1, 1), ok(2, 8)}, []fetchStep{fail("not media", 1, 13), fail("not media", 1, 1), fail("not media", 2, 13)}},
+		// New: when a request names both an evicted good record and a
+		// rejected one, the good one wins and is downloaded again.
+		{"good evicted, its guid on a rejected link", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "serve:executable", "play:idx1:g2:b", "serve:good", "play:idx1:g1:b"},
+			[]fetchStep{ok(1, 8), ok(2, 8), ok(3, 8)}, []fetchStep{ok(1, 21), fail("not media", 2, 13), ok(3, 21)}},
 		{"good on two indexers", playableNZB, []string{"play:idx1:g1:a", "play:idx2:g1:a"},
 			[]fetchStep{ok(1, 8), ok(2, 8)}, []fetchStep{ok(1, 21), ok(2, 20)}},
 		{"good evicted", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "play:idx1:g1:a", "bg:idx1:g1:a"},
@@ -349,11 +364,12 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 		}
 		// Release the download only once one node is downloading and the
 		// other is waiting on the cross-node grab lock.
+		lock := uint64(store.LockHash("nzb-grab:idx1:" + nzbFlightKey(r)))
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			var waiting int
 			if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted
-				AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Scan(&waiting); err != nil {
+				AND classid::bigint=? AND objid::bigint=? AND objsubid=1`, int64(lock>>32), int64(lock&0xffffffff)).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 			if grabs.Load() == 1 && waiting == 1 {
@@ -377,8 +393,8 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 }
 
 // A known sparse release is answered with the kept NZB re-serialised from the
-// vault: not the downloaded bytes, but the same files, groups, posters,
-// segment numbers, sizes and message ids once parsed.
+// vault: not the downloaded bytes, but the same meta, files, dates, groups,
+// posters, segment numbers, sizes and message ids once parsed.
 func TestKnownSparseReleaseKeepsItsContent(t *testing.T) {
 	for _, path := range []string{"sqlite", "pg"} {
 		t.Run(path, func(t *testing.T) {
@@ -404,8 +420,9 @@ func TestKnownSparseReleaseKeepsItsContent(t *testing.T) {
 					t.Fatal(err)
 				}
 				var out strings.Builder
+				fmt.Fprintf(&out, "%v\n", doc.Meta)
 				for _, f := range doc.Files {
-					fmt.Fprintf(&out, "%s|%s|%s|%v\n", f.Name, f.Subject, f.Poster, f.Groups)
+					fmt.Fprintf(&out, "%s|%s|%s|%s|%v\n", f.Name, f.Subject, f.Poster, f.Date, f.Groups)
 					for _, s := range f.Segments {
 						fmt.Fprintf(&out, "  %d %d %s %v\n", s.Number, s.Bytes, s.MessageID, s.Alternates)
 					}
@@ -416,5 +433,22 @@ func TestKnownSparseReleaseKeepsItsContent(t *testing.T) {
 				t.Fatalf("kept content differs:\n%s\nvs\n%s", a, b)
 			}
 		})
+	}
+}
+
+// The alias write that names a release under its new GUID is best effort and
+// off Play's path: a fetch before it lands may download once more, never
+// twice.
+func TestNewIdentityBeforeItsAliasLands(t *testing.T) {
+	run := newNeverTwiceRun(t, playableNZB, "sqlite")
+	c := run.clients["idx1"]
+	for _, rel := range []core.Release{run.release("idx1", "g1", "a"), run.release("idx1", "g2", "a"), run.release("idx1", "g2", "b")} {
+		if _, err := c.FetchNZB(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), rel); err != nil {
+			t.Fatal(err)
+		}
+		waitPayloadWrites(t, c.cacheWriter) // the stored NZB, but not the alias write
+	}
+	if n := run.grabs.Load(); n < 1 || n > 2 {
+		t.Fatalf("downloads %d, want one, or two when the alias write had not landed", n)
 	}
 }

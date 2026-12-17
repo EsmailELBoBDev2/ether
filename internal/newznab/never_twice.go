@@ -42,8 +42,9 @@ func (c *Client) legacyNZBIDs(baseIDs []string) []string {
 // rejected release gives the same answer its download gave, without
 // downloading it again; a removed one stays refused; an evicted good one is
 // downloaded again, and its download record says so. nil, nil means
-// download. A hit through one identity names the record under the
-// release's other identities too, written in the background.
+// download. A hit on a playable record through one identity names it under
+// the release's other identities too, written in the background; a
+// rejection is never extended that way.
 func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r core.Release, baseIDs []string, read func(vault.Key) ([]byte, error)) ([]byte, error) {
 	legacy := c.legacyNZBIDs(baseIDs)
 	aliases := make([]vault.Alias, 0, 8)
@@ -74,7 +75,7 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 		case vault.OutcomeRemoved:
 			return nil, vault.ErrNotFound
 		case vault.OutcomeRejected, vault.OutcomeRejectedEvicted:
-			c.nameUnder(known, k, aliases)
+			// Only the identities the rejection recorded answer for it.
 			return c.rejectedAnswer(ctx, known, k)
 		default: // evicted by the size cap: downloaded again, and the record says so
 			if note, _ := ctx.Value(evictedRefetchKey{}).(*atomic.Bool); note != nil {

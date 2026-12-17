@@ -170,3 +170,31 @@ func TestRejectedDocumentOverTheBudgetKeepsItsTombstoneOnly(t *testing.T) {
 		t.Fatalf("outcome %+v %v %v", o, found, err)
 	}
 }
+
+// Aliases named on a playable record after the fact keep their newest 64;
+// the aliases its store wrote are never trimmed.
+func TestAddedAliasesAreBounded(t *testing.T) {
+	ctx := t.Context()
+	lib, db := openRejectedTest(t)
+	k, err := lib.Put(ctx, PutRequest{Release: core.Release{IndexerID: "ix", ID: "stored"}, NZB: []byte(goodNZB), Aliases: []string{"stored-link"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range rejectedAliasLimit + 10 {
+		if err := lib.AddAliases(ctx, k, []Alias{{Indexer: "ix", ID: fmt.Sprintf("new-%03d", i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var added, stored int
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM vault_aliases WHERE key=? AND added>0),(SELECT count(*) FROM vault_aliases WHERE key=? AND added=0)`, k, k).Scan(&added, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if added != rejectedAliasLimit || stored != 2 {
+		t.Fatalf("added aliases %d (want %d), stored aliases %d (want 2)", added, rejectedAliasLimit, stored)
+	}
+	for id, want := range map[string]bool{"new-000": false, "new-009": false, "new-010": true, "stored": true, "stored-link": true} {
+		if got, found, _ := lib.ByAlias(ctx, "ix", id); found != want || (found && got != k) {
+			t.Fatalf("%s: found %v, want %v", id, found, want)
+		}
+	}
+}

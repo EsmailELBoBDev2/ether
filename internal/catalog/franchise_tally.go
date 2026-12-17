@@ -878,17 +878,42 @@ func (c *Catalog) FranchiseItemWindow(ctx context.Context, id int64, filters []c
 	if id <= 0 || len(filters) == 0 || limit <= 0 {
 		return nil, nil
 	}
+	where, args, err := c.franchiseItemPredicate(id, filters)
+	if err != nil {
+		return nil, err
+	}
+	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+where+
+		" ORDER BY t.released_ts ASC, t.key ASC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+}
+
+// FranchiseItemPage uses the same admission test for the total and the page.
+func (c *Catalog) FranchiseItemPage(ctx context.Context, id int64, filters []core.Filter, offset, limit int) (core.Page, error) {
+	where, args, err := c.franchiseItemPredicate(id, filters)
+	if err != nil {
+		return core.Page{}, err
+	}
+	var page core.Page
+	if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, args...).Scan(&page.Total); err != nil {
+		return core.Page{}, err
+	}
+	if offset >= page.Total {
+		return page, nil
+	}
+	page.Items, err = c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+where+
+		" ORDER BY t.released_ts ASC, t.key ASC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	return page, err
+}
+
+func (c *Catalog) franchiseItemPredicate(id int64, filters []core.Filter) (string, []any, error) {
 	clauses := make([]string, 0, len(filters))
 	args := []any{id}
 	for _, filter := range filters {
 		where, binds, err := c.franchiseMemberWhere(filter)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		clauses = append(clauses, "("+where+")")
 		args = append(args, binds...)
 	}
-	return c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t
-		WHERE t.collection_id=? AND (`+strings.Join(clauses, " OR ")+`)
-		ORDER BY t.released_ts ASC, t.key ASC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	return " FROM catalog_titles t WHERE t.collection_id=? AND (" + strings.Join(clauses, " OR ") + ")", args, nil
 }

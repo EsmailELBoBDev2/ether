@@ -18,6 +18,8 @@ func episodeSeekSpecs(q core.BrowseQuery) []core.SortSpec {
 	switch q.Sort {
 	case core.SortEpisodeSequence:
 		return []core.SortSpec{{}, {}}
+	case core.SortContentRating:
+		return []core.SortSpec{{}, {Desc: q.Desc}}
 	case core.SortTitle, core.SortAdded, core.SortReleased, core.SortUpdated, core.SortRating, core.SortDuration, core.SortPopularity, core.SortYear:
 		return []core.SortSpec{{Sort: q.Sort, Desc: q.Desc}}
 	}
@@ -27,8 +29,11 @@ func episodeSeekSpecs(q core.BrowseQuery) []core.SortSpec {
 func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs []core.SortSpec, after core.RatingKey, limit int) ([]core.Title, error) {
 	column := browseSortColumn("e", core.TypeEpisode, specs[0].Sort)
 	columns := []string{column}
-	if q.Sort == core.SortEpisodeSequence {
+	switch q.Sort {
+	case core.SortEpisodeSequence:
 		columns = []string{"e.season", "e.episode"}
+	case core.SortContentRating:
+		columns = []string{"(e.content_rating_rank = 0)", "e.content_rating_rank"}
 	}
 	return c.seekEpisodeOrder(ctx, q, specs, columns, c.episodeOrderIndexName(q), storedChildOrder("e", q)+browseKeyOrder("e", q), after, limit)
 }

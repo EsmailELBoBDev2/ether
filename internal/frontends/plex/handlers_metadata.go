@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -985,6 +986,15 @@ func (s *Server) showOnDeck(ctx context.Context, pr *Request, show frontend.Rati
 	vis := frontend.Visibility{Policy: s.policy()}
 	eps = vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps)
 	st := s.stateFor(ctx, pr, eps)
+	next := s.exp().ShowOnDeck(eps, st, nil)
+	if next == nil || st[next.Key].CurrentResume() {
+		return next, st
+	}
+	if !s.sameDayUnavailableFunc(ctx, pr, []frontend.Title{*next})(next) {
+		return next, st
+	}
+	// The next ordered episode is gated. Check its alternatives in one
+	// batch so a series with many held episodes never opens them one by one.
 	return s.exp().ShowOnDeck(eps, st, s.sameDayUnavailableFunc(ctx, pr, eps)), st
 }
 
@@ -1175,7 +1185,19 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		showEpisodes, fillErr = s.metadataGrandchildren(fillCtx, pr, k)
 		cancelFill()
 	}
-	kids, err := s.childrenForDisplay(ctx, pr, k)
+	var kids []frontend.Title
+	var indexedPage *frontend.Page
+	if parent.Type == frontend.TypeSeason && !s.cfg().Catalog.ShowUpcomingEpisodes &&
+		s.cfg().Availability.ModeFor("episode") == config.ModeImmediate {
+		page, handled, pageErr := s.publishedLeafPage(ctx, r, pr, parent, watchlistParent)
+		if handled {
+			indexedPage = &page
+			kids, err = page.Items, pageErr
+		}
+	}
+	if indexedPage == nil {
+		kids, err = s.childrenForDisplay(ctx, pr, k)
+	}
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		if parent.Type == frontend.TypeShow {
 			w.Header().Set("Cache-Control", "no-store")
@@ -1247,54 +1269,65 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	default:
 		mc.ViewMode = viewModeList
 	}
-	var usedWatchlistKids bool
-	kids, usedWatchlistKids = s.visibleOrWatchlistTitles(ctx, pr, kids)
-	if watchlistParent || usedWatchlistKids {
-		ctx = withShelfMembers(ctx, kids)
-	}
-	if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
-		if r.URL.Query().Get("unwatched") != "1" {
-			kids = nil
-		} else if fillErr == nil {
-			states := s.stateFor(ctx, pr, showEpisodes)
-			hasUnplayed := map[int]bool{}
-			for _, ep := range showEpisodes {
-				if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
-					hasUnplayed[ep.Season] = true
-				}
-			}
-			filtered := kids[:0]
-			for _, season := range kids {
-				if season.Season != 0 && hasUnplayed[season.Season] {
-					filtered = append(filtered, season)
-				}
-			}
-			kids = filtered
-		}
-	}
-
-	childQ := r.URL.Query()
-	if parent.Type == frontend.TypeShow {
-		for name := range childQ {
-			if strings.TrimRight(name, "!<>=") == "unwatched" {
-				childQ.Del(name)
-			}
-		}
-	}
-	kids, err = s.childQuery(ctx, pr, kids, childQ)
-	if err != nil {
-		s.writeErr(w, r, err)
-		return
-	}
-	// Establish the visible collection before computing offsets and totals.
-	// Rendering must use that same set even if availability changes.
-	ctx = withStoredPolicy(ctx)
-	waiting := s.gatedSeasonEpisodes(ctx, pr, parent, kids)
-	openable := s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
 	opts := renderOpts{media: true, inSection: true, membershipChecked: true, skipLeafCounts: parent.Type == frontend.TypeShow}
-	kids, placeholders := appendEpisodePlaceholders(kids, openable, waiting, s.scheduledEpisodes(ctx, pr, k))
-	lo, hi := pr.window(len(kids))
-	page := kids[lo:hi]
+	var lo, total int
+	var page []frontend.Title
+	var placeholders map[frontend.RatingKey]bool
+	if indexedPage != nil {
+		total, page = indexedPage.Total, indexedPage.Items
+		lo = min(pr.Start, total)
+		opts.membershipChecked = false
+		opts.availabilityInSQL = true
+	} else {
+		var usedWatchlistKids bool
+		kids, usedWatchlistKids = s.visibleOrWatchlistTitles(ctx, pr, kids)
+		if watchlistParent || usedWatchlistKids {
+			ctx = withShelfMembers(ctx, kids)
+		}
+		if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
+			if r.URL.Query().Get("unwatched") != "1" {
+				kids = nil
+			} else if fillErr == nil {
+				states := s.stateFor(ctx, pr, showEpisodes)
+				hasUnplayed := map[int]bool{}
+				for _, ep := range showEpisodes {
+					if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
+						hasUnplayed[ep.Season] = true
+					}
+				}
+				filtered := kids[:0]
+				for _, season := range kids {
+					if season.Season != 0 && hasUnplayed[season.Season] {
+						filtered = append(filtered, season)
+					}
+				}
+				kids = filtered
+			}
+		}
+
+		childQ := r.URL.Query()
+		if parent.Type == frontend.TypeShow {
+			for name := range childQ {
+				if strings.TrimRight(name, "!<>=") == "unwatched" {
+					childQ.Del(name)
+				}
+			}
+		}
+		kids, err = s.childQuery(ctx, pr, kids, childQ)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		// Establish the visible collection before computing offsets and totals.
+		// Rendering must use that same set even if availability changes.
+		ctx = withStoredPolicy(ctx)
+		waiting := s.gatedSeasonEpisodes(ctx, pr, parent, kids)
+		openable := s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
+		kids, placeholders = appendEpisodePlaceholders(kids, openable, waiting, s.scheduledEpisodes(ctx, pr, k))
+		var hi int
+		lo, hi = pr.window(len(kids))
+		total, page = len(kids), kids[lo:hi]
+	}
 	playable := page
 	if len(placeholders) > 0 {
 		playable = make([]frontend.Title, 0, len(page))
@@ -1376,7 +1409,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	mc.Size = len(mc.Metadata) + len(mc.Directory)
 	if pr.HasPage {
-		mc.SetPage(lo, len(kids))
+		mc.SetPage(lo, total)
 	}
 	s.write(w, r, mc)
 }

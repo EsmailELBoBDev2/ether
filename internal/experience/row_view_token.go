@@ -148,42 +148,73 @@ func (s *RowViewService) openVelaRow(id string, req frontend.RowViewRequest) (ve
 // A row token is portable between nodes. After an eviction, rebuild its
 // placement once and accept only the exact content named by the token.
 func (s *RowViewService) loadVelaRow(ctx context.Context, id string, first frontend.RowViewPageRequest) (storedVisit, error) {
-	req := frontend.RowViewRequest{Viewer: first.Viewer, Device: first.Device, Protocol: first.Protocol}
-	token, ok := s.openVelaRow(id, req)
-	if !ok {
-		return storedVisit{}, ErrRowViewStale
+	rows, err := s.loadVelaRows(ctx, []string{id}, first)
+	return rows[id], err
+}
+
+// loadVelaRows rebuilds a lost visit once per placement. The token's digest
+// still has to match the rebuilt row before its original time and expiry
+// can be restored, including on a node that never served the first page.
+func (s *RowViewService) loadVelaRows(ctx context.Context, ids []string, first frontend.RowViewPageRequest) (map[string]storedVisit, error) {
+	out := make(map[string]storedVisit, len(ids))
+	base := frontend.RowViewRequest{Viewer: first.Viewer, Device: first.Device, Protocol: first.Protocol}
+	type placement struct {
+		kind      frontend.Placement
+		view, tab string
+		item      frontend.RatingKey
 	}
-	if row, ok := s.cachedVelaRow(id); ok {
-		return row, nil
+	type missingRow struct {
+		id    string
+		token velaRowToken
 	}
-	req.Placement, req.ViewID, req.Tab, req.Item = token.Placement, token.View, token.Tab, token.Item
-	views, err := s.ListRowViews(ctx, req)
-	if err != nil {
-		return storedVisit{}, err
-	}
-	for _, view := range views {
-		candidate, ok := s.openVelaRow(view.ID, req)
-		if !ok || candidate.Digest != token.Digest {
+	missing := make(map[placement][]missingRow)
+	for _, id := range ids {
+		token, ok := s.openVelaRow(id, base)
+		if !ok {
+			return nil, ErrRowViewStale
+		}
+		if row, ok := s.cachedVelaRow(id); ok {
+			out[id] = row
 			continue
 		}
-		row, ok := s.cachedVelaRow(view.ID)
-		if !ok {
-			break
-		}
-		var snap RowViewSnapshot
-		if err := json.Unmarshal([]byte(row.payload), &snap); err != nil {
-			return storedVisit{}, err
-		}
-		snap.Situation.Now, snap.Row.Situation.Now = token.RankedAt, token.RowTime
-		payload, err := json.Marshal(snap)
-		if err != nil {
-			return storedVisit{}, err
-		}
-		row = storedVisit{ref: manifestRow{Snapshot: id}, expires: token.Expires, payload: string(payload)}
-		s.visitMu.Lock()
-		s.velaRows.Add(id, row)
-		s.visitMu.Unlock()
-		return row, nil
+		key := placement{token.Placement, token.View, token.Tab, token.Item}
+		missing[key] = append(missing[key], missingRow{id, token})
 	}
-	return storedVisit{}, ErrRowViewStale
+	for key, group := range missing {
+		req := base
+		req.Placement, req.ViewID, req.Tab, req.Item = key.kind, key.view, key.tab, key.item
+		views, err := s.ListRowViews(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		byDigest := make(map[[32]byte]string, len(views))
+		for _, view := range views {
+			if token, ok := s.openVelaRow(view.ID, req); ok {
+				if _, exists := byDigest[token.Digest]; !exists {
+					byDigest[token.Digest] = view.ID
+				}
+			}
+		}
+		for _, miss := range group {
+			row, ok := s.cachedVelaRow(byDigest[miss.token.Digest])
+			if !ok {
+				return nil, ErrRowViewStale
+			}
+			var snap RowViewSnapshot
+			if err := json.Unmarshal([]byte(row.payload), &snap); err != nil {
+				return nil, err
+			}
+			snap.Situation.Now, snap.Row.Situation.Now = miss.token.RankedAt, miss.token.RowTime
+			payload, err := json.Marshal(snap)
+			if err != nil {
+				return nil, err
+			}
+			row = storedVisit{ref: manifestRow{Snapshot: miss.id}, expires: miss.token.Expires, payload: string(payload)}
+			s.visitMu.Lock()
+			s.velaRows.Add(miss.id, row)
+			s.visitMu.Unlock()
+			out[miss.id] = row
+		}
+	}
+	return out, nil
 }

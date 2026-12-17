@@ -40,7 +40,7 @@ func (a *App) identifyPluginListing(ctx context.Context, arrFolder string, files
 	}
 	if filepath.IsAbs(arrFolder) && len(listing) > 0 {
 		var err error
-		options.Arr, err = a.localArrLookup(ctx, localmedia.Root{Path: filepath.Clean(arrFolder)}, nil, true)
+		options.Arr, err = a.localArrLookup(ctx, localmedia.Root{Path: filepath.Clean(arrFolder)}, nil, true, nil)
 		if err != nil {
 			return nil, err
 		}

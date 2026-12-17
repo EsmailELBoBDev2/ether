@@ -230,7 +230,7 @@ func nextSeq(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
 	return next - 1, nil
 }
 
-const rootCols = `r.id, r.library_id, r.path, r.link_mount, r.skipped_link_count, r.skipped_link_target, r.skipped_link_target_count,
+const rootCols = `r.id, r.library_id, r.path, r.link_mount, r.skipped_link_count, r.skipped_link_target, r.skipped_link_target_count, r.broken_link_count,
 	r.device_id, COALESCE(nr.network, r.network), ` + RootOnlineSQL + `,
 	COALESCE(nr.offline_reason, r.offline_reason), COALESCE(nr.dir_times_unreliable, r.dir_times_unreliable),
 	COALESCE(nr.last_scan_started, r.last_scan_started), COALESCE(nr.last_scan_finished, r.last_scan_finished),
@@ -241,7 +241,7 @@ func scanRoot(row interface{ Scan(...any) error }) (Root, error) {
 	var network, online, dirUnrel int
 	var started, finished, created, updated int64
 	var libID int64
-	err := row.Scan(&r.ID, &libID, &r.Path, &r.LinkMount, &r.SkippedLinks.Count, &r.SkippedLinks.Target, &r.SkippedLinks.TargetCount, &r.DeviceID, &network, &online, &r.OfflineReason,
+	err := row.Scan(&r.ID, &libID, &r.Path, &r.LinkMount, &r.SkippedLinks.Count, &r.SkippedLinks.Target, &r.SkippedLinks.TargetCount, &r.SkippedLinks.BrokenCount, &r.DeviceID, &network, &online, &r.OfflineReason,
 		&dirUnrel, &started, &finished, &r.FileCount, &r.NeedsLookCount, &r.UnreadableCount, &created, &updated, &r.generation)
 	if err != nil {
 		return Root{}, err
@@ -447,7 +447,7 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 	defer func() { _ = tx.Rollback() }()
 	var libraryID core.LibraryID
 	err = tx.QueryRowContext(ctx, `UPDATE local_roots
-		SET path=?, skipped_link_count=0, skipped_link_target='', skipped_link_target_count=0,
+		SET path=?, skipped_link_count=0, skipped_link_target='', skipped_link_target_count=0, broken_link_count=0,
 			device_id='', file_key_volume=0, dir_times_unreliable=0, scan_interrupted=1,
             online=0, offline_reason='', binding_pending=1, last_scan_finished=0,
             binding_generation=binding_generation+1,

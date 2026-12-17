@@ -57,7 +57,9 @@ type RunnerOptions struct {
 	// ArrForRoot returns Arr-asserted identities keyed by path
 	// relative to the root, for the files an Arr manages. Best
 	// effort: an error is logged and matching falls back to Ether.
-	ArrForRoot     func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
+	ArrForRoot func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
+	// ArrForScan also reports links rejected while mapping current Arr files.
+	ArrForScan     func(ctx context.Context, root Root, skipLink func(rel, target string, err error)) (map[string]identify.ArrInfo, error)
 	ArrManagesRoot func(context.Context, Root) bool
 	// ArrForPreview can restrict filesystem lookups to the sampled files.
 	ArrForPreview func(ctx context.Context, root Root, entries []Entry) (map[string]identify.ArrInfo, error)
@@ -222,7 +224,7 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 			if err != nil || stored.Path != root.Path {
 				return scan.LinkPaths{}
 			}
-			return svc.mountLinkPaths(ctx, stored)
+			return svc.RootLinkPaths(ctx, stored)
 		},
 		IndexedOnly: func(ctx context.Context) bool {
 			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
@@ -868,9 +870,24 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		rootID: root.ID, binding: root, changedDirs: map[string]bool{},
 		progress: ScanProgress{Phase: "walking"},
 	}
-	if r.opts.ArrForRoot != nil {
+	var arrSkipped scan.Summary
+	if r.opts.ArrForRoot != nil || r.opts.ArrForScan != nil {
 		rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
-		rs.arr, err = r.opts.ArrForRoot(ctx, root)
+		if rs.arrManagesRoot && r.opts.ArrForScan != nil {
+			seen := make(map[string]bool)
+			rs.arr, err = r.opts.ArrForScan(ctx, root, func(rel, target string, err error) {
+				dir := path.Dir(rel)
+				if retryDir != "" && dir != retryDir && !strings.HasPrefix(dir, retryDir+"/") {
+					return
+				}
+				if !seen[rel] {
+					seen[rel] = true
+					arrSkipped.RecordSkippedLink(rel, target, err)
+				}
+			})
+		} else if r.opts.ArrForRoot != nil {
+			rs.arr, err = r.opts.ArrForRoot(ctx, root)
+		}
 		if err != nil {
 			return ScanSummary{}, err
 		}
@@ -924,6 +941,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	default:
 		sum, err = r.scanner.ScanRoot(ctx, rootID)
 	}
+	sum.SkippedLinks = append(sum.SkippedLinks, arrSkipped.SkippedLinks...)
+	sum.RejectedLinkTargets = append(sum.RejectedLinkTargets, arrSkipped.RejectedLinkTargets...)
+	sum.BrokenLinkCount += arrSkipped.BrokenLinkCount
 	if count := len(sum.SkippedLinks); count > 0 {
 		r.log.WarnContext(ctx, "local folders scan skipped links", "root", rootID, "folder", root.Path, "count", count)
 	}

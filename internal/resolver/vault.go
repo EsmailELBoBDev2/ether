@@ -337,16 +337,14 @@ func (s *Service) checkScope() (string, bool) {
 	return s.providerScope()
 }
 
-// landedScope is the scope a check's result is stored with: "" when a
-// provider was locked out before or after it (the check proves nothing about
-// the set); current is false when the set changed meanwhile.
+// landedScope is the scope a check's result is stored with. current is
+// false, and nothing may be stored, when the set changed meanwhile or a
+// provider was locked out before or after the check: it proves nothing
+// about the set.
 func (s *Service) landedScope(before string, lockedBefore bool) (scope string, current bool) {
 	after, lockedAfter := s.checkScope()
-	if after != before {
+	if after != before || lockedBefore || lockedAfter {
 		return "", false
-	}
-	if lockedBefore || lockedAfter {
-		return "", true
 	}
 	return before, true
 }

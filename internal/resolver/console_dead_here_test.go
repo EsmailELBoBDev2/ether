@@ -71,8 +71,11 @@ type deadHereRun struct {
 	h      *firstArticleHealth
 	scope  string
 	locked bool
-	hits   atomic.Int64
-	body   string
+	// beforeCheck runs once the release is known (and pinned), just before
+	// the check.
+	beforeCheck func()
+	hits        atomic.Int64
+	body        string
 	// hubBlocked are content keys the release-health hub calls unplayable.
 	hubBlocked sync.Map
 }
@@ -229,6 +232,9 @@ func (run *deadHereRun) check(rel core.Release, pin bool) (HealthResult, error) 
 		run.s.con.pinsByRelease[rel.ID] = []core.RatingKey{7}
 	}
 	run.s.con.mu.Unlock()
+	if run.beforeCheck != nil {
+		run.beforeCheck()
+	}
 	return run.s.CheckRelease(run.t.Context(), rel.ID, 0)
 }
 
@@ -244,6 +250,7 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 		err              string // "" none; else a substring
 		state            string
 		hits             int64 // indexer requests the check made
+		untouched        bool  // nothing at all changes, the result is not remembered
 	}
 	dead := fmt.Sprintf("%d/S1", vault.HealthDead)
 	ok := fmt.Sprintf("%d/", vault.HealthOK)
@@ -259,12 +266,36 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 				want: outcome{healthy: true, state: ok}},
 			{name: "still missing: stays dead, blocked", want: outcome{blocked: true, state: dead}},
 			{name: "still missing, pinned: stays dead, not blocked", pin: true, want: outcome{state: dead}},
-			{name: "providers change during the check: not recorded", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+			// A check that meets a provider change or a lockout, before or
+			// during its sampling, proves nothing about the providers:
+			// nothing changes (record, its time, blocklist, reputation,
+			// failed grabs, remembered results, pins).
+			{name: "providers change during the check: nothing changes", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
 				run.h.alive = true
 				run.h.during = func() { run.scope = "S2"; run.lib.(vault.HealthScope).SetProviderScope("S2") }
-			}, want: outcome{healthy: true, state: dead}},
-			{name: "a provider locked out, still missing: stays dead", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) { run.locked = true },
-				want: outcome{blocked: true, state: dead}},
+			}, want: outcome{state: dead, untouched: true}},
+			{name: "a provider locked out before, reads whole: nothing changes", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+				run.h.alive = true
+				run.locked = true
+			}, want: outcome{state: dead, untouched: true}},
+			{name: "a provider locked out before, still missing: nothing changes", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) { run.locked = true },
+				want: outcome{state: dead, untouched: true}},
+			{name: "locked out before, cleared during the sampling, reads whole: nothing changes", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+				run.h.alive = true
+				run.locked = true
+				run.h.during = func() { run.locked = false }
+			}, want: outcome{state: dead, untouched: true}},
+			{name: "locked out during the sampling, reads whole: nothing changes", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+				run.h.alive = true
+				run.h.during = func() { run.locked = true }
+			}, want: outcome{state: dead, untouched: true}},
+			{name: "locked out during the sampling, still missing: nothing changes", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+				run.h.during = func() { run.locked = true }
+			}, want: outcome{state: dead, untouched: true}},
+			{name: "locked out during the sampling, pinned, reads whole: nothing changes", pin: true, prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+				run.h.alive = true
+				run.h.during = func() { run.locked = true }
+			}, want: outcome{state: dead, untouched: true}},
 			{name: "check times out: no verdict", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) { run.h.err = context.DeadlineExceeded },
 				want: outcome{state: dead}},
 			{name: "stored payload missing: an error, no verdict", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
@@ -283,6 +314,10 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 				run.h.alive = true
 				run.hubBlocked.Store(contentKey("movie1@x", "movie2@x"), true)
 			}, want: outcome{err: "stored copy", state: dead}},
+			{name: "content policy blocks the stored copy, the owner pinned it: read as Play reads the pin", pin: true, prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+				run.h.alive = true
+				run.hubBlocked.Store(contentKey("movie1@x", "movie2@x"), true)
+			}, want: outcome{healthy: true, state: ok}},
 			{name: "release without its indexer id: found as Play finds it", prep: func(run *deadHereRun, rel *core.Release, _ vault.Key) {
 				run.h.alive = true
 				rel.IndexerID = ""
@@ -318,6 +353,8 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 					tc.prep(run, &rel, k)
 				}
 				hits, ledger, uses := run.hits.Load(), run.ledger(), run.uses(k)
+				var book string
+				run.beforeCheck = func() { book = run.bookkeeping(k, rel) }
 				res, err := run.check(rel, tc.pin)
 				switch {
 				case tc.want.err == "" && err != nil:
@@ -340,9 +377,40 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 				if got := run.uses(k); got != uses {
 					t.Fatalf("the check counted as a use of the stored copy:\n before %s\n after  %s", uses, got)
 				}
+				if tc.want.untouched {
+					if res.Reason != consoleUnscopedReason {
+						t.Fatalf("result reason %q", res.Reason)
+					}
+					if got := run.bookkeeping(k, rel); got != book {
+						t.Fatalf("bookkeeping changed:\n before %s\n after  %s", book, got)
+					}
+				}
 			})
 		}
 	}
+}
+
+// bookkeeping is everything a check may change besides the record's state:
+// the record's health time, the blocklist, the indexer's reputation, failed
+// grabs, remembered results and pins.
+func (run *deadHereRun) bookkeeping(k vault.Key, rel core.Release) string {
+	run.t.Helper()
+	var at int64
+	if err := run.db.QueryRowContext(run.t.Context(), `SELECT health_at FROM vault_releases WHERE key=?`, k).Scan(&at); err != nil {
+		run.t.Fatal(err)
+	}
+	_, blocked, err := run.s.Blocklist(run.t.Context(), BlockFilter{})
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	run.s.mu.Lock()
+	rep, failed := run.s.reps[rel.Indexer], len(run.s.failedGrabs)
+	run.s.mu.Unlock()
+	run.s.con.mu.Lock()
+	_, remembered := run.s.con.checks[rel.ID]
+	pins := fmt.Sprint(run.s.con.pins)
+	run.s.con.mu.Unlock()
+	return fmt.Sprintf("health_at=%d blocked=%d rep=%+v failed=%d remembered=%v pins=%s", at, blocked, rep, failed, remembered, pins)
 }
 
 // Only a release Play fetches from a Newznab indexer can name a stored copy
@@ -387,11 +455,14 @@ func TestConsoleDeadHereLeavesOtherSourcesAlone(t *testing.T) {
 			k := run.grab(rel)
 			run.setDead(k, "S1")
 			run.h.alive = true // a stored-copy check would clear it
-			asked := 0
+			named := 0         // stored copies the console was given
 			lookup := run.s.deadHereKey
 			run.s.deadHereKey = func(ctx context.Context, r core.Release) (vault.Key, error) {
-				asked++
-				return lookup(ctx, r)
+				k, err := lookup(ctx, r)
+				if k != "" {
+					named++
+				}
+				return k, err
 			}
 			other := tc.rel(run)
 			if got, err := run.m.DeadHereKey(t.Context(), other); err != nil || got != "" {
@@ -401,8 +472,8 @@ func TestConsoleDeadHereLeavesOtherSourcesAlone(t *testing.T) {
 				return
 			}
 			_, _ = run.check(other, false) // whatever the old path answers
-			if asked != 0 {
-				t.Fatalf("the console asked for a stored copy %d time(s)", asked)
+			if named != 0 {
+				t.Fatalf("the console was given a stored copy %d time(s)", named)
 			}
 			if got := run.state(k); got != dead {
 				t.Fatalf("record after the check: %s, want %s", got, dead)

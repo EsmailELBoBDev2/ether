@@ -1027,6 +1027,10 @@ func (s *Service) consoleHealth(ctx context.Context, rel core.Release, blockReas
 // is blocklisted automatically like a failed optimistic check. Transient
 // failures are reported but change nothing. titleKey, when known, names
 // the title for the blocklist.
+// consoleUnscopedReason is the answer to a check that met a provider
+// lockout or a provider change.
+const consoleUnscopedReason = "not checked: a provider is locked out or the providers changed; nothing recorded"
+
 func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey core.RatingKey) (HealthResult, error) {
 	// A release ID can be shared by pins targeting different files.
 	// Without a title, only a single matching pin is unambiguous.
@@ -1085,7 +1089,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	}
 	vkey := vault.KeyOf(rel)
 	deadHere := false
-	if s.deadHereKey != nil && s.vault != nil && s.indexer != nil && newznab.IndexerUsenetRelease(rel) {
+	if s.deadHereKey != nil && s.vault != nil && s.indexer != nil {
 		// Play refuses a release whose stored copy a check proved dead on
 		// these providers; the owner's check tests that stored copy again,
 		// without a new download, and records the result on it.
@@ -1099,6 +1103,12 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		return HealthResult{}, fmt.Errorf("resolver: no indexer configured")
 	}
 	res := HealthResult{ReleaseID: releaseID, Source: "check"}
+	// unscoped answers an article check that met a provider lockout or a
+	// provider change: it proves nothing about the providers, so nothing
+	// is recorded, remembered, blocked or cleared.
+	unscoped := func() HealthResult {
+		return HealthResult{ReleaseID: releaseID, Source: "check", Reason: consoleUnscopedReason, CheckedAt: s.now(), Duration: time.Since(start)}
+	}
 	definitive := false
 	var checked, lockedBefore bool // checked: the verdict came from an article check
 	var scope string
@@ -1109,9 +1119,15 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		// The stored copy, read through Play's own entry for this release:
 		// the same content policy, pack narrowing and descriptor checks,
 		// from the vault only, and not counted as a use of the copy.
+		// A release the owner pinned is read as Play reads its pin: with
+		// the owner's authority over the content policy.
 		stored := rel
 		stored.IndexerID, stored.GUID = vault.IndexerID, "vault:"+string(vkey)
-		nzb, err = s.FetchPlaybackNZB(vault.WithUncountedRead(ctx), stored, s.indexer.FetchNZB)
+		readCtx := vault.WithUncountedRead(ctx)
+		if releasePinned {
+			readCtx = core.WithOwnerPinnedRelease(readCtx, stored.ID)
+		}
+		nzb, err = s.FetchPlaybackNZB(readCtx, stored, s.indexer.FetchNZB)
 		if err != nil && !errors.Is(err, core.ErrNotMediaFile) {
 			if ctx.Err() != nil {
 				return HealthResult{}, ctx.Err()
@@ -1146,9 +1162,15 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		definitive = permanentGrabFailure(err)
 	case s.health == nil && vkey != "" && vaultRec != nil && s.verifier != nil:
 		before, locked := s.checkScope()
+		if locked {
+			return unscoped(), nil
+		}
 		healthy, verr := vault.VerifyRecord(ctx, vaultRec, s.verifier)
+		if _, current := s.landedScope(before, false); !current {
+			return unscoped(), nil
+		}
 		if verr == nil {
-			checked, scope, lockedBefore = true, before, locked
+			checked, scope = true, before
 		}
 		switch {
 		case errors.Is(verr, core.ErrNotMediaFile):
@@ -1165,11 +1187,18 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		res.Healthy = true
 		res.Reason = "no health checker configured"
 	default:
+		articles := rel.Protocol != core.ProtocolTorrent
 		before, locked := s.checkScope()
+		if articles && locked {
+			return unscoped(), nil
+		}
 		healthy, herr := core.CheckReleaseHealth(ctx, s.health, releaseID, nzb)
+		if _, current := s.landedScope(before, false); articles && !current {
+			return unscoped(), nil
+		}
 		// Sampled articles the providers lack are an article verdict too.
-		if (herr == nil || errors.Is(herr, core.ErrArticleMissing)) && rel.Protocol != core.ProtocolTorrent {
-			checked, scope, lockedBefore = true, before, locked
+		if (herr == nil || errors.Is(herr, core.ErrArticleMissing)) && articles {
+			checked, scope = true, before
 		}
 		switch {
 		case errors.Is(herr, core.ErrNotMediaFile):

@@ -749,30 +749,32 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 // release named as Play's fetch names it; "" for a library release, which
 // names its record itself.
 func (m *Manager) DeadHereKey(ctx context.Context, r core.Release) (vault.Key, error) {
-	if !IndexerUsenetRelease(r) {
+	cl, r, ok := m.indexerUsenetRelease(r)
+	if !ok {
 		return "", nil
-	}
-	cl, r, err := m.boundClient(r)
-	if err != nil {
-		return "", nil // no indexer for it: the check reports that as before
 	}
 	return cl.DeadHereKey(ctx, r)
 }
 
-// IndexerUsenetRelease reports whether Play fetches r from a Newznab
-// indexer: a Usenet release that is not a library record, a plugin's
-// stream, a local or imported file. Only such a release can name a stored
-// copy through an indexer's identities.
-func IndexerUsenetRelease(r core.Release) bool {
-	if r.Protocol != core.ProtocolUsenet || vault.KeyOf(r) != "" {
-		return false
+// indexerUsenetRelease reports whether Play fetches r from one of the
+// configured Newznab indexers, and returns that indexer and r as it names
+// its own results. Only such a release can name a stored copy through an
+// indexer's identities. Play's own classification decides the rest: a
+// library record, a plugin's lazy or file stream, a reserved local or
+// imported file and a plugin's NZB are not fetched from an indexer, nor is
+// anything that is not Usenet. The GUID is otherwise the indexer's own, so
+// one such as "plugin:123" is admitted. A release without an indexer id is
+// bound by its indexer's name, as Play binds it.
+func (m *Manager) indexerUsenetRelease(r core.Release) (*Client, core.Release, bool) {
+	if r.Protocol != core.ProtocolUsenet || vault.KeyOf(r) != "" ||
+		core.IsPluginStreamGUID(r.GUID) || core.IsReservedLocalGUID(r.GUID) || isPluginSearchNZB(r) {
+		return nil, r, false
 	}
-	for _, prefix := range []string{"plugin:", "local-file:", "arr-file:"} {
-		if strings.HasPrefix(r.GUID, prefix) {
-			return false
-		}
+	cl, bound, err := m.boundClient(r)
+	if err != nil || cl.Config().IsAddon() {
+		return nil, r, false
 	}
-	return true
+	return cl, bound, true
 }
 
 // boundClient is the client a release came from, and the release as that

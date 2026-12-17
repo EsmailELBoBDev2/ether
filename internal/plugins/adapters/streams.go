@@ -335,7 +335,7 @@ func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchReq
 func isReservedLocalGUID(guid string) bool {
 	// "arr-file:" is retired (0.4): no code mints it, and an
 	// untrusted source must never smuggle one in.
-	return strings.HasPrefix(guid, "local-file:") || strings.HasPrefix(guid, "arr-file:")
+	return core.IsReservedLocalGUID(guid)
 }
 
 func dropReservedLocalGUIDs(rels []core.Release) []core.Release {

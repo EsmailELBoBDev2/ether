@@ -1,7 +1,7 @@
 package catalog
 
 import (
- "strings"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -71,8 +71,7 @@ func init() {
 			if column == "released_ts" {
 				extra = ",browsable,release_known,content_rating_rank"
 			}
-			ddl.WriteString("CREATE INDEX " + plexClientCoverName(column, desc) + " ON catalog_titles(type,adult," + column + dir + ",key ASC" + extra + ");
-")
+			ddl.WriteString("CREATE INDEX " + plexClientCoverName(column, desc) + " ON catalog_titles(type,adult," + column + dir + ",key ASC" + extra + ");\n")
 		}
 	}
 	store.RegisterAfter(component, "catalog")

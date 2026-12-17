@@ -191,14 +191,15 @@ const (
 	// claimPruneBatch is how many old claims one retention statement
 	// deletes: small enough to finish well inside claimWriteTimeout.
 	claimPruneBatch = 100
-	// claimDrainWait bounds the whole drain at shutdown.
-	claimDrainWait = 5 * time.Second
 	// claimCleanupWindow is how long after the answer a trial the add made
 	// may still be finished.
 	claimCleanupWindow = 30 * time.Second
 	// claimRetention is how long finished claims are kept.
 	claimRetention = 90 * 24 * time.Hour
 )
+
+// claimDrainWait bounds the whole drain at shutdown; a test may shorten it.
+var claimDrainWait = 5 * time.Second
 
 func newClaimID() string {
 	var b [16]byte

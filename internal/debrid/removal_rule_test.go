@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
@@ -73,8 +74,15 @@ func runRuleRow(t *testing.T, kind string, change func(*ruleEnv)) int {
 }
 
 // runRuleRowAt also reports the deletes made before the decision returned.
-func runRuleRowAt(t *testing.T, kind string, change func(*ruleEnv)) (int, int) {
+// It runs in a synctest bubble, so whether the decision waits for its
+// queued claim is read once every goroutine is blocked, never by time.
+func runRuleRowAt(t *testing.T, kind string, change func(*ruleEnv)) (n, atReturn int) {
 	t.Helper()
+	synctest.Test(t, func(t *testing.T) { n, atReturn = runRuleRowIn(t, kind, change) })
+	return n, atReturn
+}
+
+func runRuleRowIn(t *testing.T, kind string, change func(*ruleEnv)) (int, int) {
 	db := store.OpenTest(t)
 	e := &ruleEnv{t: t, ctx: context.Background(), reason: reasonUncachedTrial, id: "T1", route: "inline"}
 	e.scope = claimTestScope(db, kind, true)
@@ -122,20 +130,25 @@ func runRuleRowAt(t *testing.T, kind string, change func(*ruleEnv)) (int, int) {
 		e.atReturn = e.deletes.Load()
 	} else {
 		returned := make(chan struct{})
+		start := time.Now() // the bubble's clock: it moves only when every goroutine waits
 		go func() { decide(); e.atReturn = e.deletes.Load(); close(returned) }()
 		if e.keepWait {
-			time.Sleep(20 * time.Millisecond) // the order does not change the result: the wait is long
+			synctest.Wait() // the decision has returned, or waits for its claim
 			release()
 			<-returned
 		} else {
-			waitFor(t, "the decision returns while its claim is queued", func() bool {
-				select {
-				case <-returned:
-					return true
-				default:
-					return false
-				}
-			})
+			// The claim stays queued: a decision that waited for it would
+			// leave every goroutine of the bubble blocked, which fails
+			// the test. Only Keep work waits, and only keepClaimWait of
+			// the bubble's time.
+			<-returned
+			bound := time.Duration(0)
+			if core.KeepWork(e.ctx) {
+				bound = keepClaimWait
+			}
+			if took := time.Since(start); took > bound {
+				t.Fatalf("the decision waited %v for its queued claim, want at most %v", took, bound)
+			}
 			release()
 		}
 	}

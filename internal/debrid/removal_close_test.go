@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
@@ -65,23 +66,14 @@ func closeWithin(t *testing.T, s *Service, d time.Duration) {
 	}
 }
 
-// ended checks, when Close has returned, that s runs no removal work any
-// more and that the held request was cancelled by Close, not let go. The
-// fixture's server notices the cancelled request a moment later.
+// ended checks, when Close has returned, that the held request was
+// cancelled by Close, not let go: the test never releases it, so it can
+// only end by the cancellation, which the fixture's server notices a
+// moment later. That Close waits for the removal work is shown in a
+// bubble ("a deferred decision slow to return").
 func (b *blockedCall) ended(t *testing.T, s *Service) {
 	t.Helper()
-	idle := make(chan struct{})
-	go func() { s.cleanups.Wait(); close(idle) }()
-	select {
-	case <-idle:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("Close returned while its removal work was still running")
-	}
-	select {
-	case <-b.running:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the request is still held at the provider")
-	}
+	<-b.running
 	if !b.cancelled {
 		t.Fatal("the request ended without being cancelled")
 	}
@@ -160,9 +152,10 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 			s := e.f.service(e.db, nil) // a start for node "" finds nothing
 			s.cleanups.Wait()
 			closeWithin(t, s, 10*time.Second)
+			// No start begins once Close began: nothing is registered to
+			// wait for.
 			s.SetCluster(clusterbus.NewHub().Node("a"))
 			s.cleanups.Wait()
-			time.Sleep(50 * time.Millisecond)
 			if got := e.f.removes.Load(); got != 0 {
 				t.Fatalf("deletes %d after Close, want 0", got)
 			}
@@ -174,36 +167,50 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 	}
 	// A deferred decision still busy at the provider when it is cancelled:
 	// Close returns only once it has returned.
+	// It runs in a synctest bubble: once every goroutine is blocked, Close
+	// must still be waiting for the delete the test holds.
 	t.Run("a deferred decision slow to return", func(t *testing.T) {
-		e := newRecheckEnv(t)
-		entered := make(chan struct{})
-		var returned atomic.Bool
-		remove := func(ctx context.Context, _ string) error {
-			close(entered)
-			<-ctx.Done()
-			time.Sleep(300 * time.Millisecond)
-			returned.Store(true)
-			return ctx.Err()
-		}
-		e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove)
-		e.a.settle("not-cached", "")
-		close(e.hold)
-		<-e.recording
-		close(e.record)
-		select {
-		case <-entered:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the delete never left")
-		}
-		closeWithin(t, e.svc, 10*time.Second)
-		if !returned.Load() {
-			t.Fatal("Close returned before the delete did")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			e := newRecheckEnv(t)
+			entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var returned atomic.Bool
+			remove := func(ctx context.Context, _ string) error {
+				close(entered)
+				<-ctx.Done()
+				close(cancelled)
+				<-release // still busy at the provider after the cancellation
+				returned.Store(true)
+				return ctx.Err()
+			}
+			e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove)
+			e.a.settle("not-cached", "")
+			close(e.hold)
+			<-e.recording
+			close(e.record)
+			<-entered
+			closed := make(chan struct{})
+			go func() { e.svc.Close(); close(closed) }()
+			<-cancelled
+			synctest.Wait()
+			select {
+			case <-closed:
+				t.Fatal("Close returned before the delete did")
+			default:
+			}
+			close(release)
+			<-closed
+			if !returned.Load() {
+				t.Fatal("Close returned before the delete did")
+			}
+		})
 	})
 	// The claim writer stalled in a statement: Close still returns within
 	// its drain budget, and the deferred decision waiting on its record
 	// ends with it.
 	t.Run("a stalled writer", func(t *testing.T) {
+		old := claimDrainWait
+		claimDrainWait = 10 * time.Millisecond
+		t.Cleanup(func() { claimDrainWait = old })
 		e := newAdoptEnv(t, "realdebrid", 1)
 		recording := make(chan struct{})
 		var first bool
@@ -362,39 +369,43 @@ func TestRemovalSharingSampleWaitsOnlyOffCaller(t *testing.T) {
 		holdFor time.Duration // how long the pacer's lock stays held (0: all along)
 		cancel  bool
 		shared  bool
-		within  time.Duration
+		took    time.Duration // in the bubble's time
 	}{
-		{"caller, busy", false, 0, false, true, 50 * time.Millisecond},
-		{"off the caller, busy a moment", true, 60 * time.Millisecond, false, false, time.Second},
-		{"off the caller, busy all along", true, 0, false, true, 2 * time.Second},
-		{"off the caller, closing", true, 0, true, true, 50 * time.Millisecond},
+		{"caller, busy", false, 0, false, true, 0},
+		// Tries at 0, 5, 25 and 100 ms: the lock is free at the fourth.
+		{"off the caller, busy a moment", true, 60 * time.Millisecond, false, false, 100 * time.Millisecond},
+		// Every pause of lockRetries, then busy counts as shared.
+		{"off the caller, busy all along", true, 0, false, true, 900 * time.Millisecond},
+		{"off the caller, closing", true, 0, true, true, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			scope := claimTestScope(nil, "realdebrid", true)
-			p := &accountPacer{acquiring: map[string]*hashOwner{}}
-			o := &hashOwner{p: p, hash: testHash, parallel: 1}
-			p.acquiring[testHash] = o
-			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), hashOwnerKey{}, o))
-			defer cancel()
-			if row.cancel {
-				cancel()
-			}
-			p.mu.Lock()
-			released := make(chan struct{})
-			if row.holdFor > 0 {
-				go func() { time.Sleep(row.holdFor); p.mu.Unlock(); close(released) }()
-			}
-			start := time.Now()
-			got := scope.sharingPossible(ctx, "T1", row.patient)
-			took := time.Since(start)
-			if row.holdFor > 0 {
-				<-released
-			} else {
-				p.mu.Unlock()
-			}
-			if got != row.shared || took > row.within {
-				t.Fatalf("shared %v after %v, want %v within %v", got, took, row.shared, row.within)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				scope := claimTestScope(nil, "realdebrid", true)
+				p := &accountPacer{acquiring: map[string]*hashOwner{}}
+				o := &hashOwner{p: p, hash: testHash, parallel: 1}
+				p.acquiring[testHash] = o
+				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), hashOwnerKey{}, o))
+				defer cancel()
+				if row.cancel {
+					cancel()
+				}
+				p.mu.Lock()
+				released := make(chan struct{})
+				if row.holdFor > 0 {
+					go func() { time.Sleep(row.holdFor); p.mu.Unlock(); close(released) }()
+				}
+				start := time.Now()
+				got := scope.sharingPossible(ctx, "T1", row.patient)
+				took := time.Since(start)
+				if row.holdFor > 0 {
+					<-released
+				} else {
+					p.mu.Unlock()
+				}
+				if got != row.shared || took != row.took {
+					t.Fatalf("shared %v after %v, want %v after %v", got, took, row.shared, row.took)
+				}
+			})
 		})
 	}
 }

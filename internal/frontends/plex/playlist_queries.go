@@ -495,12 +495,8 @@ func (s *Server) storedPlaylistTitles(ctx context.Context, pr *Request, keys []f
 // ordered movie grid. A playlist with a plugin, unmatched, or unprobed entry
 // still needs the full membership rules used by playlistItemRows.
 func (s *Server) writeStaticMoviePlaylistPage(w http.ResponseWriter, r *http.Request, pr *Request, query playlistQuery) bool {
-	reader, ok := s.catalog().(interface {
-		PlexStaticMoviePlaylistPage(context.Context, int64, frontend.RatingKey, frontend.Filter, int, int) (frontend.Page, bool, error)
-	})
-	headers, hasHeaders := s.playlists().(interface {
-		GetHeader(context.Context, int64, frontend.RatingKey) (*frontend.Playlist, error)
-	})
+	reader, ok := s.catalog().(frontend.StaticMoviePlaylistPageCatalog)
+	headers, hasHeaders := s.playlists().(frontend.PlaylistHeaderReader)
 	q := r.URL.Query()
 	if !ok || !hasHeaders || pr.User == nil || !pr.User.IsOwner || s.viewerRestricted(pr.User) || s.plexMetaOn() ||
 		!pr.HasPage || pr.Size < 0 || len(query.sorts) != 0 || query.limit != 0 || playlistHasItemFilters(q) ||
@@ -522,7 +518,7 @@ func (s *Server) writeStaticMoviePlaylistPage(w http.ResponseWriter, r *http.Req
 	}
 	offset, limit := pr.pageOf(0)
 	filter := frontend.Filter{Type: frontend.TypeMovie, MaxContentRating: pr.User.MaxContentRating}
-	page, handled, err := reader.PlexStaticMoviePlaylistPage(ctx, pr.User.ID, key, filter, offset, limit)
+	page, handled, err := reader.StaticMoviePlaylistPage(ctx, pr.User.ID, key, filter, offset, limit)
 	if !handled {
 		return false
 	}

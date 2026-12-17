@@ -482,9 +482,7 @@ func (s *Server) preloadPageStreams(ctx context.Context, pr *Request, ts []front
 			}
 		}
 		ctx = context.WithValue(ctx, streamEpisodeParentsKey{}, parents)
-		if source, ok := s.host.SkipMarkers.(interface {
-			WithCachedMarkerPage(context.Context, []frontend.RatingKey) context.Context
-		}); ok {
+		if source, ok := s.host.SkipMarkers.(frontend.CachedMarkerPageReader); ok {
 			ctx = source.WithCachedMarkerPage(ctx, episodes)
 		}
 	}

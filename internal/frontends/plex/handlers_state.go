@@ -749,9 +749,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	var titles map[frontend.RatingKey]frontend.Title
 	if len(keys) > 0 {
 		keys = dedupeKeys(keys)
-		if reader, ok := s.catalog().(interface {
-			SessionTitles(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]frontend.Title, error)
-		}); ok {
+		if reader, ok := s.catalog().(frontend.SessionTitleCatalog); ok {
 			titles, _ = reader.SessionTitles(ctx, keys)
 		} else if reader, ok := s.catalog().(frontend.CachedTitleBatchReader); ok {
 			titles, _ = reader.CachedGetMany(ctx, keys)

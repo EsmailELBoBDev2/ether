@@ -7,10 +7,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// PlexStaticMoviePlaylistPage reads ordered entries and the runtime aggregate
+// StaticMoviePlaylistPage reads ordered entries and the runtime aggregate
 // of a static native movie playlist. Other sources can derive runtime or type
 // from plugin data, so their existing renderer retains membership selection.
-func (c *Catalog) PlexStaticMoviePlaylistPage(ctx context.Context, userID int64, key core.RatingKey, filter core.Filter, offset, limit int) (core.Page, bool, error) {
+func (c *Catalog) StaticMoviePlaylistPage(ctx context.Context, userID int64, key core.RatingKey, filter core.Filter, offset, limit int) (core.Page, bool, error) {
 	filter.Type = core.TypeMovie
 	filter = c.viewerPaging(ctx, filter)
 	where, args, err := c.browseWhere(filter)

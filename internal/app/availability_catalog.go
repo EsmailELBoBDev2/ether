@@ -144,9 +144,9 @@ func (c *availabilityCatalog) PeopleTitles(ctx context.Context, viewer *core.Use
 	return c.stepAside.FilterAvailable(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }
 
-// PlexLeafPage applies the same viewer and availability filter used by the
+// LeafPage applies the same viewer and availability filter used by the
 // section episode listing before reading a canonical item page.
-func (c *availabilityCatalog) PlexLeafPage(ctx context.Context, parent core.Title, f core.Filter, offset, limit int) (core.Page, bool, error) {
+func (c *availabilityCatalog) LeafPage(ctx context.Context, parent core.Title, f core.Filter, offset, limit int) (core.Page, bool, error) {
 	f.Type = core.TypeEpisode
 	f, err := c.availability.PagingFilter(ctx, f)
 	if err != nil {
@@ -160,13 +160,13 @@ func (c *availabilityCatalog) PlexLeafPage(ctx context.Context, parent core.Titl
 		}
 		f.IndexedSeasons = indexed
 	}
-	return c.Catalog.PlexLeafPage(core.WithPublishedAvailability(ctx), parent, f, offset, limit)
+	return c.Catalog.LeafPage(core.WithPublishedAvailability(ctx), parent, f, offset, limit)
 }
 
-func (c *availabilityCatalog) PlexYearFacets(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
+func (c *availabilityCatalog) YearFacets(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
 	f, err := c.availability.PagingFilter(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	return c.Catalog.PlexYearFacets(ctx, c.withStepAside(ctx, f), facet)
+	return c.Catalog.YearFacets(ctx, c.withStepAside(ctx, f), facet)
 }

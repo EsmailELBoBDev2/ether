@@ -206,3 +206,28 @@ type PlaylistMemberLoader interface {
 type ProviderIDKeyReader interface {
 	KeysByProviderID(context.Context, string, string, []MediaType) ([]RatingKey, error)
 }
+
+// YearFacetCatalog reads year and decade labels in descending order without title counts.
+type YearFacetCatalog interface {
+	YearFacets(context.Context, Filter, string) ([]FacetValue, error)
+}
+
+// LeafPageCatalog pages descendant episodes when the stored hierarchy is complete.
+type LeafPageCatalog interface {
+	LeafPage(context.Context, Title, Filter, int, int) (Page, bool, error)
+}
+
+// SessionTitleCatalog reads stored playback metadata, including locally owned titles, in one batch.
+type SessionTitleCatalog interface {
+	SessionTitles(context.Context, []RatingKey) (map[RatingKey]Title, error)
+}
+
+// StaticMoviePlaylistPageCatalog pages eligible static movie playlists and includes their runtime aggregate.
+type StaticMoviePlaylistPageCatalog interface {
+	StaticMoviePlaylistPage(context.Context, int64, RatingKey, Filter, int, int) (Page, bool, error)
+}
+
+// PlaylistHeaderReader reads one playlist header without loading its members.
+type PlaylistHeaderReader interface {
+	GetHeader(context.Context, int64, RatingKey) (*Playlist, error)
+}

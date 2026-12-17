@@ -17,10 +17,10 @@ WHERE type='episode' AND adult=0 AND key<5000000000000000;
 `)
 }
 
-// PlexLeafPage uses the canonical mirror when its completeness has already
+// LeafPage uses the canonical mirror when its completeness has already
 // been established. Cold and alternate provider layouts retain their detail
 // path, which determines the episode set as part of opening the item.
-func (c *Catalog) PlexLeafPage(ctx context.Context, parent core.Title, f core.Filter, offset, limit int) (core.Page, bool, error) {
+func (c *Catalog) LeafPage(ctx context.Context, parent core.Title, f core.Filter, offset, limit int) (core.Page, bool, error) {
 	if parent.Key.Allocated() || parent.ManualType != "" {
 		return core.Page{}, false, nil
 	}

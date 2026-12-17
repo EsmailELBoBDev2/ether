@@ -24,11 +24,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// historyTestTime is when test searches happened: an hour ago, so the real
+// clock's age limit never expires them.
+var historyTestTime = time.Now().Add(-time.Hour).Truncate(time.Second)
+
 // searchTrace is a decision over n candidates: the first is the winner and
 // every seventh has a copy from another source, its own candidate grouped
 // under it as the same release.
 func searchTrace(key core.RatingKey, n int) Trace {
-	tr := Trace{At: time.Unix(1_800_000_000, 0), TitleKey: key, TitleName: "The Signal"}
+	tr := Trace{At: historyTestTime, TitleKey: key, TitleName: "The Signal"}
 	if key.Kind() == core.KindEpisode {
 		tr.ShowKey = key.Parent().Parent()
 	}
@@ -201,12 +205,12 @@ func TestBackgroundSearchKeepsOneRowPerTitle(t *testing.T) {
 	if rows != 4 || searches != 4 {
 		t.Fatalf("%d rows and %d stored searches, want 4 and 4 (replaced searches removed)", rows, searches)
 	}
-	if got := svc.lastSearchedTrace(ctx, a, time.Unix(1_900_000_000, 0)); got == nil || got.Speculative || got.Winner != "r0001" {
+	if got := svc.lastSearchedTrace(ctx, a, historyTestTime.Add(24*time.Hour)); got == nil || got.Speculative || got.Winner != "r0001" {
 		t.Fatalf("support capture did not read the latest foreground search: %+v", got)
 	}
 	// Past the age limit, foreground rows go and each title keeps its
 	// background row.
-	later := time.Unix(1_800_000_000, 0).Add(100 * 24 * time.Hour)
+	later := historyTestTime.Add(100 * 24 * time.Hour)
 	svc.now = func() time.Time { return later }
 	tr := searchTrace(b, 5)
 	tr.At = later
@@ -1349,7 +1353,7 @@ func TestHistoryFiltersAndIndexes(t *testing.T) {
 	}
 	show := core.ShowKey(88)
 	e1, e2, movie := core.EpisodeKey(88, 1, 1), core.EpisodeKey(88, 1, 2), core.MovieKey(880)
-	base := time.Unix(1_800_000_000, 0)
+	base := historyTestTime.Add(-10 * time.Hour)
 	type seed struct {
 		key        core.RatingKey
 		at         int
@@ -1426,52 +1430,33 @@ func TestHistoryFiltersAndIndexes(t *testing.T) {
 
 // Each write prunes the foreground by age, and by count only the kinds the
 // batch inserted: a background-only batch still expires old foreground rows
-// (their stored searches with them) but does not walk the foreground count.
+// (their stored searches with them) but leaves the foreground count alone,
+// and a foreground-only batch leaves the background count alone. Shown by
+// effect, with both kinds seeded over their caps.
 func TestHistoryPruningByBatchKind(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{HistoryMax: 3})
 	defer svc.Close()
 	now := svc.now()
-	old := searchTrace(core.MovieKey(901), 2)
-	old.At = now.Add(-svc.con.historyAge - time.Hour)
-	if _, err := db.ExecContext(ctx, `INSERT INTO resolver_history(resolved_at, rating_key, title_name, profile, release_id, release_name, indexer, size, error, failover, pinned, candidates, trace)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, old.At.Unix(), int64(old.TitleKey), "old", "", "", "", "", 0, "", 0, 0, 0, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO resolver_history_candidates(history_id, stored, complete, dropped, data)
-		SELECT id, 0, 1, 0, ? FROM resolver_history WHERE rating_key=?`, []byte{searchBlobVersion}, int64(old.TitleKey)); err != nil {
-		t.Fatal(err)
-	}
-	trace := func(key int64, background bool) historyWork {
-		tr := searchTrace(core.MovieKey(key), 2)
-		tr.At, tr.Speculative = now, background
-		return historyWork{trace: tr}
-	}
-	prunes := func(t *testing.T, batch ...historyWork) string {
+	seq := int64(100000)
+	seed := func(t *testing.T, n int, background bool, at time.Time) {
 		t.Helper()
-		sctx, stats := store.WithQueryStats(ctx)
-		stats.TrackAllStatements()
-		if err := svc.writeHistory(sctx, batch); err != nil {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		var kinds []string
-		for _, st := range stats.Statements() {
-			sql := strings.Join(strings.Fields(st.SQL), " ")
-			if !strings.HasPrefix(sql, "DELETE FROM resolver_history WHERE id IN") {
-				continue
-			}
-			switch {
-			case strings.Contains(sql, "resolved_at<"):
-				kinds = append(kinds, "age")
-			case strings.Contains(sql, "background=1"):
-				kinds = append(kinds, "background count")
-			default:
-				kinds = append(kinds, "foreground count")
+		defer tx.Rollback() //nolint:errcheck
+		for range n {
+			seq++
+			if _, err := tx.ExecContext(ctx, `INSERT INTO resolver_history(resolved_at, rating_key, title_name, profile, release_id, release_name, indexer, size, error, failover, pinned, candidates, trace, show_key, background)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, at.Unix(), int64(core.MovieKey(seq)), "seeded", "", "", "", "", 0, "", 0, 0, 0, "", 0, store.BoolInt(background)); err != nil {
+				t.Fatal(err)
 			}
 		}
-		slices.Sort(kinds)
-		return strings.Join(kinds, ", ")
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	count := func(t *testing.T, q string, args ...any) int {
 		t.Helper()
@@ -1481,24 +1466,51 @@ func TestHistoryPruningByBatchKind(t *testing.T) {
 		}
 		return n
 	}
-	if got := prunes(t, trace(902, true)); got != "age, background count" {
-		t.Errorf("background-only batch prunes %q", got)
+	counts := func(t *testing.T) (fg, bg int) {
+		t.Helper()
+		return count(t, `SELECT COUNT(*) FROM resolver_history WHERE background=0`), count(t, `SELECT COUNT(*) FROM resolver_history WHERE background=1`)
 	}
-	if n := count(t, `SELECT COUNT(*) FROM resolver_history WHERE rating_key=?`, int64(old.TitleKey)); n != 0 {
-		t.Errorf("old foreground row kept through background-only activity")
+	write := func(t *testing.T, kinds ...bool) {
+		t.Helper()
+		var batch []historyWork
+		for _, background := range kinds {
+			seq++
+			tr := searchTrace(core.MovieKey(seq), 2)
+			tr.At, tr.Speculative = now, background
+			batch = append(batch, historyWork{trace: tr})
+		}
+		if err := svc.writeHistory(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An expired foreground row with its stored search, 6 foreground rows
+	// (cap 3) and backgroundHistoryMax+3 background rows.
+	seed(t, 1, false, now.Add(-svc.con.historyAge-time.Hour))
+	if _, err := db.ExecContext(ctx, `INSERT INTO resolver_history_candidates(history_id, stored, complete, dropped, data)
+		SELECT id, 0, 1, 0, ? FROM resolver_history WHERE resolved_at<?`, []byte{searchBlobVersion}, now.Add(-svc.con.historyAge).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	seed(t, 5, false, now)
+	seed(t, backgroundHistoryMax+3, true, now)
+
+	write(t, false) // foreground only: age and foreground count
+	if fg, bg := counts(t); fg != 3 || bg != backgroundHistoryMax+3 {
+		t.Errorf("after a foreground batch: %d foreground (want 3) and %d background (want %d, not pruned)", fg, bg, backgroundHistoryMax+3)
 	}
 	if n := count(t, `SELECT COUNT(*) FROM resolver_history_candidates c LEFT JOIN resolver_history h ON h.id=c.history_id WHERE h.id IS NULL`); n != 0 {
 		t.Errorf("%d stored searches outlived their rows", n)
 	}
-	for i := range 5 {
-		if got := prunes(t, trace(int64(910+i), false)); got != "age, foreground count" {
-			t.Errorf("foreground-only batch prunes %q", got)
-		}
+
+	seed(t, 3, false, now)
+	seed(t, 1, false, now.Add(-svc.con.historyAge-time.Hour))
+	write(t, true) // background only: age and background count
+	if fg, bg := counts(t); fg != 6 || bg != backgroundHistoryMax {
+		t.Errorf("after a background batch: %d foreground (want 6: expired row gone, count not pruned) and %d background (want %d)", fg, bg, backgroundHistoryMax)
 	}
-	if got := prunes(t, trace(920, false), trace(921, true)); got != "age, background count, foreground count" {
-		t.Errorf("mixed batch prunes %q", got)
-	}
-	if fg, bg := count(t, `SELECT COUNT(*) FROM resolver_history WHERE background=0`), count(t, `SELECT COUNT(*) FROM resolver_history WHERE background=1`); fg != 3 || bg != 2 {
-		t.Errorf("kept %d foreground and %d background rows, want 3 and 2", fg, bg)
+
+	seed(t, 2, true, now)
+	write(t, false, true) // mixed: every prune
+	if fg, bg := counts(t); fg != 3 || bg != backgroundHistoryMax {
+		t.Errorf("after a mixed batch: %d foreground and %d background, want 3 and %d", fg, bg, backgroundHistoryMax)
 	}
 }

@@ -761,7 +761,7 @@ jobs:
     name: Client route scaling sweep on PostgreSQL
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    timeout-minutes: 45
+    timeout-minutes: 150
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -785,18 +785,35 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # The PostgreSQL half of scripts/perf-route-sweep.sh: the large fixture
+      # (10x on every axis) and the real client request corpora.
       - name: Client route scaling sweep
         env:
           CGO_ENABLED: "0"
           ETHER_PERF_GATE_PG: postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable
-          ETHER_ROUTE_SWEEP_REPORT: ${{ runner.temp }}/route-sweep-postgres.md
+          ETHER_ROUTE_SWEEP_REPORT: ${{ runner.temp }}/route-sweep/route-sweep-042-postgres.txt
         shell: bash
-        run: bash scripts/ci/checks.sh run go test -short ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 35m -v -args -perf-gate=quick
+        run: |
+          mkdir -p "$RUNNER_TEMP/route-sweep"
+          bash scripts/ci/checks.sh run go test ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 135m -v -args -perf-gate=large
       - name: Publish the sweep report
         if: always()
         shell: bash
         run: |
-          if [ -f "$RUNNER_TEMP/route-sweep-postgres.md" ]; then cat "$RUNNER_TEMP/route-sweep-postgres.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          report="$RUNNER_TEMP/route-sweep/route-sweep-042-postgres.txt"
+          if [ -f "$report" ]; then
+            # Request columns can carry synthetic client credentials.
+            sed -E -i 's/((X-Plex-Token|X-Emby-Token|api_key|apikey|ApiKey|access_token|token|password)=)[^&|[:space:]]*/\1REDACTED/gI' "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain the sweep report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: route-sweep-042-postgres-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/route-sweep/route-sweep-042-postgres.txt
+          retention-days: 14
+          if-no-files-found: warn
 
   performance:
     name: Library-scale performance gate

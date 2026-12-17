@@ -259,8 +259,17 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 	}
 
 	if batcher, ok := m.deps.Resolver.(core.ReleaseBatchBlockChecker); ok && len(releaseIDs) > 0 {
-		if blocked, err := batcher.ReleasesBlocked(ctx, releaseIDs); err == nil {
+		blocked, err := batcher.ReleasesBlocked(ctx, releaseIDs)
+		if err == nil {
 			ctx = withPreloadedBlocks(ctx, blocked)
+		} else if reqmemo.PageSnapshot(ctx) {
+			// Point checks already treat an unreadable blocklist as blocked.
+			blocked = make(map[string]bool, len(releaseIDs))
+			for _, id := range releaseIDs {
+				blocked[id] = true
+			}
+			ctx = withPreloadedBlocks(ctx, blocked)
+			return ctx, nil
 		}
 	}
 

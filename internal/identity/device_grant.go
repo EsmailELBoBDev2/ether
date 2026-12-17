@@ -73,7 +73,7 @@ type grantRead struct {
 }
 
 func (g *Grants) readGrant(ctx context.Context, surface, hash string) (grantRead, error) {
-	key := fmt.Sprintf("identity:grant:%p:%s:%s", g, surface, hash)
+	key := fmt.Sprintf("identity:grant:%p:%d:%s:%s", g, g.Generation(), surface, hash)
 	return reqmemo.Do(ctx, key, func() (grantRead, error) {
 		var r grantRead
 		deadline := "0"

@@ -41,6 +41,20 @@ func ReadWatchRevision(ctx context.Context, db *sql.DB, id int64, pending uint64
 	return rev, err
 }
 
+// ReadCachedRowRevision reads all of the row cache's database inputs from
+// one statement snapshot. Publication still checks policy again after build.
+func ReadCachedRowRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (int64, WatchRevision, WatchlistRevision, error) {
+	watch := WatchRevision{Pending: pending}
+	var policy int64
+	var list WatchlistRevision
+	err := db.QueryRowContext(ctx, `SELECT generation,`+watchRevisionSQL+`,`+watchlistRevisionSQL+`,
+COALESCE((SELECT revision FROM watchlist_revisions WHERE user_id=?),0),
+COALESCE((SELECT item_count FROM watchlist_revisions WHERE user_id=?),0)
+FROM viewer_policy_epoch WHERE id=1`, id, id, id, id).Scan(
+		&policy, &watch.Persisted, &list.Generation, &list.Revision, &list.Count)
+	return policy, watch, list, err
+}
+
 // ViewerRevision holds all the viewer-level inputs to Home and row visits.
 // Membership is shared by both keys. Committed playheads only refresh cards.
 type ViewerRevision struct {

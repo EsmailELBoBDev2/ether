@@ -120,7 +120,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			e.flight = f
 			e.soft = soft
 			p, _ := r.Context().Value(principalKey{}).(principal)
-			ctx = reqmemo.With(frontend.WithRequestMemo(context.WithValue(ctx, principalKey{}, p)))
+			ctx = reqmemo.With(frontend.WithRequestMemo(frontend.WithQuietIdentity(context.WithValue(ctx, principalKey{}, p))))
 			template := r.Clone(ctx)
 			template.Method = http.MethodGet
 			if !i.startBackground(func(context.Context) { i.buildMediaHome(ctx, template, next, e, f) }) {

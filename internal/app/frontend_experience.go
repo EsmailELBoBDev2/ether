@@ -998,6 +998,14 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.cfg != nil {
 		detail.enabled = func() bool { return a.cfg.Read().Personalize.MicroReasons }
 	}
+	rowPolicyVersion := func(gen int64) int64 {
+		if stepAside != nil {
+			if heldGen := stepAside.Generation(); heldGen != 0 {
+				return int64(uint64(gen)*1099511628211 ^ heldGen)
+			}
+		}
+		return gen
+	}
 	scoped := &surfaceExperience{pickLibraryTitles: a.addLibraryPicks, rememberHomeArtwork: a.rememberHomeArtwork, background: &a.background, Service: service, receipts: receipts, protocol: protocol, artwork: artworkSource, pluginLibs: deps.PluginLibraries, active: a.users.ActiveUser, rowViews: rowViews, rowCandidates: rows, revealDetail: func(viewer *core.Viewer, device core.Device, key core.RatingKey) {
 		if a.playback == nil || viewer == nil {
 			return
@@ -1005,17 +1013,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		a.playback.RevealDetail(&core.User{ID: viewer.ID}, device.ID, key)
 	}, detail: detail, generation: func(ctx context.Context) (int64, error) {
 		gen, err := viewerpolicy.Read(ctx, a.db)
-		if err != nil || stepAside == nil {
-			return gen, err
-		}
-		if heldGen := stepAside.Generation(); heldGen != 0 {
-			gen = int64(uint64(gen)*1099511628211 ^ heldGen)
-		}
-		return gen, nil
-	}, rowWatch: func(ctx context.Context, id int64) (experience.WatchRevision, error) {
-		return experience.ReadWatchRevision(ctx, a.db, id, a.state.PendingWatchRevision(id))
-	}, rowWatchlist: func(ctx context.Context, id int64) (experience.WatchlistRevision, error) {
-		return experience.ReadWatchlistRevision(ctx, a.db, id)
+		return rowPolicyVersion(gen), err
+	}, rowRevision: func(ctx context.Context, id int64) (int64, experience.WatchRevision, experience.WatchlistRevision, error) {
+		policy, watch, list, err := experience.ReadCachedRowRevision(ctx, a.db, id, a.state.PendingWatchRevision(id))
+		return rowPolicyVersion(policy), watch, list, err
 	}, layoutGen: func() uint64 {
 		if a.personalize == nil {
 			return 0
@@ -1135,8 +1136,7 @@ type surfaceExperience struct {
 	layoutGen             func() uint64
 	recommendationGen     func(int64) uint64
 	now                   func() time.Time
-	rowWatchlist          func(context.Context, int64) (experience.WatchlistRevision, error)
-	rowWatch              func(context.Context, int64) (experience.WatchRevision, error)
+	rowRevision           func(context.Context, int64) (int64, experience.WatchRevision, experience.WatchlistRevision, error)
 	posters               func(context.Context, core.MediaType, int) ([]core.Title, error)
 	modelReady            func(int64) bool
 	rowMu                 sync.Mutex
@@ -1869,26 +1869,18 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 	if s.layoutGen != nil {
 		gen.layout = s.layoutGen()
 	}
-	if s.generation != nil {
+	if s.rowRevision != nil && req.Viewer != nil {
+		policy, watch, list, err := s.rowRevision(ctx, req.Viewer.ID)
+		if err != nil {
+			return nil, err
+		}
+		gen.policy, gen.watch, gen.watchlist = policy, watch, list
+	} else if s.generation != nil {
 		policy, err := s.generation(ctx)
 		if err != nil {
 			return nil, err
 		}
 		gen.policy = policy
-	}
-	if s.rowWatch != nil && req.Viewer != nil {
-		watch, err := s.rowWatch(ctx, req.Viewer.ID)
-		if err != nil {
-			return nil, err
-		}
-		gen.watch = watch
-	}
-	if s.rowWatchlist != nil && req.Viewer != nil {
-		rev, err := s.rowWatchlist(ctx, req.Viewer.ID)
-		if err != nil {
-			return nil, err
-		}
-		gen.watchlist = rev
 	}
 
 	s.rowMu.Lock()

@@ -194,6 +194,9 @@ type Service struct {
 	prevStream StreamSample
 	// vmu serializes play records: viewings maps playback sessions onto
 	// history rows, and a row's writes must land in observation order.
+	restartAt  time.Time
+	restartMu  sync.Mutex
+	restarted  map[restartScope]core.PlaySession
 	vmu        sync.Mutex
 	viewings   *viewings
 	playWrites map[string]*list.List
@@ -384,9 +387,10 @@ func New(db *sql.DB, opts Options) *Service {
 			Apply: func(ctx context.Context, _ string, r playSnapshot) error { return svc.record(ctx, r) },
 		})
 	}
+	svc.restartAt = opts.Now()
 	if _, err := db.Exec(`UPDATE stats_plays SET ended=updated,
 		restart_closed_at=CASE WHEN channel_id='' AND pictured=1 AND error='' AND completed=0 THEN ? ELSE 0 END
-		WHERE ended=0 AND node_id=?`, opts.Now().UnixMilli(), opts.NodeID); err != nil {
+		WHERE ended=0 AND node_id=?`, svc.restartAt.UnixMilli(), opts.NodeID); err != nil {
 		opts.Logger.Warn("close prior playback stats", "err", err)
 	}
 	// The first start with experience accounting dates "measured from".
@@ -464,6 +468,7 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 }
 
 func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at time.Time, ended bool, problem string, refusal bool) error {
+	s.resumeSource(ctx, p, at, ended, refusal)
 	s.vmu.Lock()
 	r, rowID, v, ok := s.viewings.observe(*p, at, ended, problem, refusal)
 	if rowID != "" && rowID != p.ID {
@@ -689,7 +694,7 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 	_, err := exec(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,bytes,watched_ms,completed,duration_ms,failovers,error,node_id,`+
 		`measured,played,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,client_ip,audio_copy,product,device_match,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,chapter_count,model,source_indexer,client_protocol,release_id,screen_width,screen_height,attempt_outcome,transcode_node_id,delivery_processor,delivery_height,audio_effects,live_genres,software_encode_reason,playback_client_id,playback_position_ms) `+
 		`VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,title=excluded.title,platform=excluded.platform,device=excluded.device,decision=COALESCE(NULLIF(excluded.decision,''),stats_plays.decision),updated=excluded.updated,`+
-		`ended=excluded.ended,started=CASE WHEN stats_plays.attempt_ms IS NULL THEN stats_plays.started ELSE excluded.started END,attempt_ms=NULL,product=CASE WHEN excluded.product='' THEN stats_plays.product ELSE excluded.product END,device_match=CASE WHEN excluded.device_match='' THEN stats_plays.device_match ELSE excluded.device_match END,`+
+		`ended=excluded.ended,restart_closed_at=0,started=CASE WHEN stats_plays.attempt_ms IS NULL THEN stats_plays.started ELSE excluded.started END,attempt_ms=NULL,product=CASE WHEN excluded.product='' THEN stats_plays.product ELSE excluded.product END,device_match=CASE WHEN excluded.device_match='' THEN stats_plays.device_match ELSE excluded.device_match END,`+
 		`model=CASE WHEN excluded.model='' THEN stats_plays.model ELSE excluded.model END,`+
 		`playback_client_id=COALESCE(NULLIF(excluded.playback_client_id,''),stats_plays.playback_client_id),`+
 		`playback_position_ms=CASE WHEN excluded.playback_position_ms>=0 THEN excluded.playback_position_ms ELSE stats_plays.playback_position_ms END,`+
@@ -812,8 +817,9 @@ func (s *Service) observeOnlineState(ctx context.Context, ev state.Event) error 
 	// These reports can be replayed after a writer hold. A play created
 	// after the event or on another known surface cannot be its target.
 	const eligible = `user_id=? AND rating_key=? AND ended=0 AND channel_id='' AND started<=?
-AND (?='' OR client_protocol='' OR client_protocol=?)`
-	scope := []any{ev.UserID, int64(ev.Key), now.Unix(), string(ev.Origin.Surface), string(ev.Origin.Surface)}
+AND (?='' OR client_protocol='' OR client_protocol=?)
+AND (restart_closed_at=0 OR (node_id=? AND playback_client_id=?))`
+	scope := []any{ev.UserID, int64(ev.Key), now.Unix(), string(ev.Origin.Surface), string(ev.Origin.Surface), s.opts.NodeID, ev.Origin.ClientID}
 	completed := 0
 	var newlyCompletedID string
 	if ev.Completed && ev.Kind != state.EventPlayback {
@@ -830,6 +836,11 @@ AND (?='' OR client_protocol='' OR client_protocol=?)`
 	position := int64(-1)
 	if !ev.Origin.TimelinePositionOmitted && (ev.HasOffset || ev.Offset > 0) {
 		position = ev.Offset.Milliseconds()
+	}
+	if isTimeline && ev.State != "" {
+		if err := s.resumeTimeline(ctx, ev, now, position); err != nil {
+			return err
+		}
 	}
 	var timelineAt int64
 	if isTimeline && ev.State != "" {

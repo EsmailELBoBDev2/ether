@@ -40,10 +40,14 @@ func fireTVStartupRecovery(protocol frontend.Protocol, caps core.ClientCaps) boo
 	return protocol == "plex" && (frontend.IsFireTV(caps.Product, caps.Device) || frontend.IsFireTV("", caps.Model))
 }
 
-// Scope Plex Fire TV recovery to the source that failed. The prefix also
+func plexAppleTVStartupRecovery(protocol frontend.Protocol, caps core.ClientCaps) bool {
+	return protocol == "plex" && strings.EqualFold(caps.Product, "Plex for Apple TV")
+}
+
+// Scope recovery on these clients to the source that failed. The prefix
 // excludes legacy device-wide observations, whose source is unknown.
 func startupFailurePrefix(protocol frontend.Protocol, caps core.ClientCaps, ps *core.PlaySession) string {
-	if !fireTVStartupRecovery(protocol, caps) {
+	if !fireTVStartupRecovery(protocol, caps) && !plexAppleTVStartupRecovery(protocol, caps) {
 		return ""
 	}
 	if revision := sourceRevision(ps); revision != "" {

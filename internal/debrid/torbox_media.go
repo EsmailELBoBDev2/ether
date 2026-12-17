@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,8 +14,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/retryafter"
 )
 
-// A request-rate lockout was observed to last 60–67 minutes.
-const torBoxHostCooldown = 67 * time.Minute
+const (
+	// 240 requests per minute leaves room below the measured limit of 300.
+	torBoxRequestGap = 250 * time.Millisecond
+	// A request-rate lockout was observed to last 60–67 minutes.
+	torBoxHostCooldown = 67 * time.Minute
+)
 
 type torBoxHostThrottle struct {
 	origin string
@@ -32,8 +37,97 @@ func (e *torBoxHostThrottle) Unwrap() []error {
 }
 
 type torBoxMediaBudget struct {
-	mu     sync.Mutex
-	paused map[string]time.Time
+	mu        sync.Mutex
+	hosts     map[string]*torBoxMediaHost
+	nextSweep time.Time
+}
+
+type torBoxMediaHost struct {
+	next, pausedUntil time.Time
+	waiters           []*http.Request
+	changed           chan struct{}
+}
+
+func (h *torBoxMediaHost) signal() {
+	close(h.changed)
+	h.changed = make(chan struct{})
+}
+
+func torBoxPlayback(req *http.Request) bool {
+	ctx := req.Context()
+	return ctx.Value(hedgeDialKey{}) == nil && ctx.Value(speedDialKey{}) == nil &&
+		gateUrgent(ctx) && providerPlayback(ctx)
+}
+
+// Waiters share a single clock per hostname across accounts and transports.
+// Recheck priority before each admission because a waiting prefetch can be
+// promoted when a viewer needs its range.
+func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now func() time.Time) (*torBoxMediaHost, error) {
+	ctx := req.Context()
+	b.mu.Lock()
+	wall := time.Now()
+	if !wall.Before(b.nextSweep) {
+		clock := now()
+		for k, h := range b.hosts {
+			if len(h.waiters) == 0 && !wall.Before(h.next) && !clock.Before(h.pausedUntil) {
+				delete(b.hosts, k)
+			}
+		}
+		b.nextSweep = wall.Add(time.Minute)
+	}
+	h := b.hosts[host]
+	if h == nil {
+		if b.hosts == nil {
+			b.hosts = make(map[string]*torBoxMediaHost)
+		}
+		h = &torBoxMediaHost{changed: make(chan struct{})}
+		b.hosts[host] = h
+	}
+	h.waiters = append(h.waiters, req)
+	defer func() {
+		i := slices.Index(h.waiters, req)
+		h.waiters = slices.Delete(h.waiters, i, i+1)
+		h.signal()
+		b.mu.Unlock()
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if now().Before(h.pausedUntil) {
+			return nil, &torBoxHostThrottle{origin, h.pausedUntil}
+		}
+		if expired, ok := ctx.Value(linkExpiredKey{}).(func() bool); ok && expired() {
+			return nil, errLinkExpired
+		}
+		wall = time.Now()
+		wait := h.next.Sub(wall)
+		if wait <= 0 {
+			first := h.waiters[0]
+			for _, waiter := range h.waiters {
+				if torBoxPlayback(waiter) {
+					first = waiter
+					break
+				}
+			}
+			if first == req {
+				h.next = wall.Add(torBoxRequestGap)
+				return h, nil
+			}
+			// Another waiter has priority. Its departure will wake us.
+			wait = torBoxRequestGap
+		}
+		changed := h.changed
+		b.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-timer.C:
+		}
+		timer.Stop()
+		b.mu.Lock()
+	}
 }
 
 func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time) *http.Client {
@@ -58,11 +152,9 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	host := strings.ToLower(strings.TrimSuffix(req.URL.Hostname(), "."))
 	origin := (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
 	b := t.budget
-	b.mu.Lock()
-	until := b.paused[host]
-	b.mu.Unlock()
-	if t.now().Before(until) {
-		return nil, &torBoxHostThrottle{origin, until}
+	h, err := b.admit(req, host, origin, t.now)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := t.next.RoundTrip(req)
 	if err != nil || resp.StatusCode != http.StatusTooManyRequests {
@@ -74,20 +166,20 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if !ok {
 		delay = torBoxHostCooldown
 	}
-	until = now.Add(delay)
+	until := now.Add(delay)
 	b.mu.Lock()
-	if b.paused == nil {
-		b.paused = make(map[string]time.Time)
+	// Sweep can retire a host while a very long request is in flight.
+	// Apply its response to whichever state currently owns the hostname.
+	if current := b.hosts[host]; current != nil {
+		h = current
+	} else {
+		b.hosts[host] = h
 	}
-	for h, at := range b.paused {
-		if !now.Before(at) {
-			delete(b.paused, h)
-		}
+	if h.pausedUntil.After(until) {
+		until = h.pausedUntil
 	}
-	if old := b.paused[host]; old.After(until) {
-		until = old
-	}
-	b.paused[host] = until
+	h.pausedUntil = until
+	h.signal()
 	b.mu.Unlock()
 	resp.Body.Close()
 	return nil, &torBoxHostThrottle{origin, until}

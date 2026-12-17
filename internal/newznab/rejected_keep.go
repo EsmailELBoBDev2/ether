@@ -49,8 +49,9 @@ func (c *Client) keepRejected(ctx context.Context, req vault.PutRequest) {
 	}
 	req.NZB, req.KeepRejected = bytes.Clone(req.NZB), true
 	// The keep is not the caller's work: it carries none of the caller's
-	// context (deadline, accounting or statement counters).
-	k.queue = append(k.queue, rejectedJob{ctx: context.Background(), req: req})
+	// context (deadline, accounting or statement counters), only the record
+	// of the download it settles.
+	k.queue = append(k.queue, rejectedJob{ctx: withFetchRecord(context.Background(), fetchRecordFrom(ctx)), req: req})
 	k.bytes += len(req.NZB)
 	if k.idle == nil {
 		k.idle = make(chan struct{})

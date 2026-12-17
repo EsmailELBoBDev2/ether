@@ -29,7 +29,7 @@ func TestKeptUnplayableNZBsDoNotChangeLibraryPlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rejectedKeys := []vault.Key{vault.RejectedKeyPrefix + vault.ContentKey(sparseDoc), vault.RejectedKeyPrefix + vault.ContentKey(execDoc)}
+	rejectedKeys := []vault.Key{vault.RejectedKeyPrefix + vault.RejectSparse + ":" + vault.ContentKey(sparseDoc), vault.RejectedKeyPrefix + vault.RejectExecutable + ":" + vault.ContentKey(execDoc)}
 
 	type outcome struct {
 		release  string

@@ -51,7 +51,7 @@ func TestUnplayableNZBIsKeptAsRejected(t *testing.T) {
 			if !errors.Is(err, tc.cause) || err.Error() != plainErr.Error() {
 				t.Fatalf("put error %q must read like the refused put %q", err, plainErr)
 			}
-			if !strings.HasPrefix(string(key), RejectedKeyPrefix+nzb.ContentIDPrefix) {
+			if !strings.HasPrefix(string(key), RejectedKeyPrefix+tc.reason+":"+nzb.ContentIDPrefix) {
 				t.Fatalf("key %q is not in the rejected namespace", key)
 			}
 			o, err := lib.Outcome(ctx, key)
@@ -63,7 +63,7 @@ func TestUnplayableNZBIsKeptAsRejected(t *testing.T) {
 				t.Fatalf("outcome by alias %+v found=%v err=%v, want %+v", byAlias, found, err, o)
 			}
 			rec, err := lib.RejectedRecord(ctx, key)
-			if err != nil || len(rec.NZB.Files) != tc.files || len(rec.XML) == 0 || Key(RejectedKeyPrefix+rec.NZB.ContentID()) != key {
+			if err != nil || len(rec.NZB.Files) != tc.files || len(rec.XML) == 0 || Key(RejectedKeyPrefix+tc.reason+":"+rec.NZB.ContentID()) != key {
 				t.Fatalf("stored payload: %+v, %v", rec, err)
 			}
 			// The payload is the document as listed, not a playable subset.

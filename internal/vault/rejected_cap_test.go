@@ -106,3 +106,31 @@ func TestRejectedPayloadsKeepTheirOwnCap(t *testing.T) {
 		})
 	}
 }
+
+// Rejected records whose payload was dropped keep their rows only up to a
+// count; past it the oldest go, rows and aliases.
+func TestRejectedTombstonesAreBounded(t *testing.T) {
+	ctx := t.Context()
+	lib, db := openRejectedTest(t)
+	saved := rejectedTombstoneLimit
+	rejectedTombstoneLimit = 5
+	t.Cleanup(func() { rejectedTombstoneLimit = saved })
+	lib.SetCapBytes(rejectedCapShare) // every new rejected payload drops the one before
+	for i := range 20 {
+		_, _ = putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: fmt.Sprint("r", i)}, NZB: []byte(sparseNZBNumbered(i))})
+		var tombstones, rows, aliases int
+		if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM vault_releases WHERE dead=?),(SELECT count(*) FROM vault_releases),(SELECT count(*) FROM vault_aliases)`, rejectedEvicted).Scan(&tombstones, &rows, &aliases); err != nil {
+			t.Fatal(err)
+		}
+		if want := min(i, 5); tombstones != want || rows != want+1 || aliases != rows {
+			t.Fatalf("after %d rejects: %d tombstones, %d rows, %d aliases", i+1, tombstones, rows, aliases)
+		}
+	}
+	// The newest tombstones remain; the oldest are gone with their aliases.
+	for i, want := range map[int]OutcomeState{0: -1, 13: -1, 14: OutcomeRejectedEvicted, 18: OutcomeRejectedEvicted, 19: OutcomeRejected} {
+		o, found, err := lib.OutcomeByAlias(ctx, "ix", fmt.Sprint("r", i))
+		if err != nil || found != (want >= 0) || (found && o.State != want) {
+			t.Fatalf("r%d: %+v found=%v err=%v, want state %d", i, o, found, err, want)
+		}
+	}
+}

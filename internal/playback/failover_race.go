@@ -199,11 +199,11 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		case r = <-results:
 		case <-deadline:
 			cancel()
-			m.drainRace(s, results, running, swap)
+			m.drainRace(s, results, running)
 			return held, failed, nil
 		case <-ctx.Done():
 			cancel()
-			m.drainRace(s, results, running, swap)
+			m.drainRace(s, results, running)
 			if held != nil {
 				m.dropGeneration(held)
 			}
@@ -229,13 +229,13 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 				m.dropGeneration(held)
 			}
 			if running > 0 {
-				m.drainRace(s, results, running, swap)
+				m.drainRace(s, results, running)
 			}
 			return r.g, failed, nil
 		}
 		if ctx.Err() != nil {
 			cancel()
-			m.drainRace(s, results, running, swap)
+			m.drainRace(s, results, running)
 			if held != nil {
 				m.dropGeneration(held)
 			}
@@ -248,12 +248,12 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		} else {
 			failed = append(failed, r.alt.ID)
 			lastErr = r.err
-			if r.fetch && core.SourceRetryAt(r.err).IsZero() {
+			if swap && r.fetch && core.SourceRetryAt(r.err).IsZero() {
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "warn",
 					Failing: true,
-					Message: "Candidate failed: " + releaseLabel(r.alt),
+					Message: "Candidate failed: " + timelineReleaseName(r.alt),
 					Detail:  OwnerError(r.err),
 				})
 			}
@@ -284,7 +284,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 // drainRace waits for the remaining racers, releases any that opened and
 // records the ones that failed so later failovers skip them. Racers that
 // were only cancelled or rejected solely for needing video encoding are left untried.
-func (m *Manager) drainRace(s *session, results chan raceResult, n int, swap bool) {
+func (m *Manager) drainRace(s *session, results chan raceResult, n int) {
 	m.mu.Lock()
 	track := !m.closed
 	if track {
@@ -300,7 +300,7 @@ func (m *Manager) drainRace(s *session, results chan raceResult, n int, swap boo
 			switch {
 			case r.err == nil && r.g != nil:
 				m.dropGeneration(r.g)
-			case swap && r.err != nil && !transientDatabaseOpen(r.err) && !alternativeCheckInterrupted(r.err) && !isNeedsEncodingRejection(r.err):
+			case r.err != nil && !transientDatabaseOpen(r.err) && !alternativeCheckInterrupted(r.err) && !isNeedsEncodingRejection(r.err):
 				s.mu.Lock()
 				if !slices.Contains(s.tried, r.alt.ID) {
 					s.tried = append(s.tried, r.alt.ID)
@@ -478,7 +478,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 					m.recordTimeline(s, TimelineEvent{
 						Kind:    "candidate",
 						Level:   "info",
-						Message: "Skipped candidate " + releaseLabel(res.Release),
+						Message: "Skipped candidate " + timelineReleaseName(res.Release),
 						Detail:  reason,
 					})
 					m.dropGeneration(g)
@@ -559,7 +559,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
-					Message: "Skipped candidate " + releaseLabel(r.alt),
+					Message: "Skipped candidate " + timelineReleaseName(r.alt),
 					Detail:  reason,
 				})
 				out.allUncached = false
@@ -644,7 +644,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
-				Message: "Candidate failed: " + releaseLabel(r.alt),
+				Message: "Candidate failed: " + timelineReleaseName(r.alt),
 				Detail:  OwnerError(r.err),
 			})
 		} else {

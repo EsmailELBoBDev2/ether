@@ -268,9 +268,6 @@ func timelineStartDetail(ctx context.Context, caps core.ClientCaps, prefer strin
 
 func timelineCandidateDetail(r core.Release, alternates int) string {
 	var parts []string
-	if r.Indexer != "" {
-		parts = append(parts, r.Indexer)
-	}
 	if r.Protocol != "" {
 		parts = append(parts, r.Protocol)
 	}
@@ -308,9 +305,6 @@ func timelineOpenedDetail(info core.MediaInfo, r core.Release, size int64) strin
 	}
 	if size > 0 {
 		parts = append(parts, formatTimelineBytes(size))
-	}
-	if r.Indexer != "" {
-		parts = append(parts, r.Indexer)
 	}
 	return strings.Join(parts, " · ")
 }
@@ -529,14 +523,26 @@ func formatTimelineBytes(n int64) string {
 	}
 }
 
+const readyWhileCheckingReason = "This release was ready while other checks were still running."
+
+func timelineReleaseName(r core.Release) string {
+	name := strings.TrimSpace(r.Name)
+	if strings.EqualFold(name, strings.TrimSpace(r.Indexer)) {
+		return ""
+	}
+	return logredact.String(name)
+}
+
 func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.QualityProfile, tried []string) {
-	info := g.infoSnapshot()
-	v := info.Video()
-	if v == nil {
+	if g.res == nil {
 		return
 	}
+	info := g.infoSnapshot()
+	v := info.Video()
 	videoRange := "SDR"
 	switch {
+	case v == nil:
+		videoRange = ""
 	case v.DolbyVision:
 		videoRange = "Dolby Vision"
 	case v.ColorTransfer == "smpte2084":
@@ -544,7 +550,7 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 	case v.ColorTransfer == "arib-std-b67":
 		videoRange = "HLG"
 	}
-	if info.Estimated {
+	if v != nil && info.Estimated {
 		videoRange = "unknown range"
 		switch {
 		case g.res.Release.Info.DolbyVision:
@@ -556,6 +562,9 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 		}
 	}
 	reason := g.res.SelectionDetail
+	if reason == "" {
+		reason = g.res.QualityFallback
+	}
 	if reason == "" {
 		switch {
 		case !isAutoVersionSelector(s.prefer) && g.res.MatchesVersion(s.prefer):
@@ -573,6 +582,14 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 		default:
 			reason = "an available source matched Auto's playback requirements"
 		}
+	}
+	if name := timelineReleaseName(g.res.Release); name != "" {
+		m.recordTimeline(s, TimelineEvent{
+			Kind: "picked_release", Level: "info", Message: "Release picked", Detail: name,
+		})
+	}
+	if videoRange == "" {
+		return
 	}
 	m.recordTimeline(s, TimelineEvent{
 		Kind: "source_selection", Level: "info",

@@ -1400,7 +1400,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 							m.recordTimeline(s, TimelineEvent{
 								Kind:    "candidate",
 								Level:   "info",
-								Message: "Skipped candidate " + releaseLabel(g.res.Release),
+								Message: "Skipped candidate " + timelineReleaseName(g.res.Release),
 								Detail:  refusal.Error(),
 							})
 							continue

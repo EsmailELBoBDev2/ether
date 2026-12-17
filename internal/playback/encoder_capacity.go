@@ -143,7 +143,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 		}
 	}
 	ctx = m.withPreloadedReleaseProbes(ctx, pool)
-	if ctx.Value(velaReplayAlternatesKey{}) == true {
+	if len(primary.res.VerifiedAlternates) > 0 {
 		ctx = context.WithValue(ctx, verifiedAlternatesKey{}, primary.res.VerifiedAlternates)
 	}
 	var candidates []core.Release
@@ -202,6 +202,11 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	if g == nil {
 		if alternativeCheckInterrupted(err) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			m.log.Debug("alternative checks did not finish before playback", "session", s.id, "candidates", len(candidates))
+			if canUseEncoder && primary.res.SelectionDetail == "" {
+				kept := *primary.res
+				kept.SelectionDetail = readyWhileCheckingReason
+				primary.res = &kept
+			}
 			return nil
 		}
 		m.log.Debug("keeping the selected version after checking alternatives", "session", s.id, "candidates", len(candidates), "err", err, "reason", d.Reason)
@@ -211,6 +216,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	switch {
 	case canUseEncoder:
 		g.res.AutoSelectionReason = core.AutoSourceSelection
+		g.res.SelectionDetail = "This release can play with less video processing."
 	case videoOff:
 		g.res.AutoSelectionReason = core.AutoEncoderDisabled
 		g.res.SelectionDetail = "The higher-ranked version needed video encoding and video transcoding was disabled"

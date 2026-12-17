@@ -385,6 +385,16 @@ type TrackStore interface {
 	SetTracks(ctx context.Context, key Key, season, episode int, info core.MediaInfo) error
 }
 
+// TrackTarget identifies the same file or episode record as TrackStore.Tracks.
+type TrackTarget struct {
+	Key             Key
+	Season, Episode int
+}
+
+type BatchTrackStore interface {
+	TracksMany(context.Context, []TrackTarget) (map[TrackTarget]core.MediaInfo, error)
+}
+
 // AliasResolver maps candidate releases to their vault keys in one batched
 // query without grabbing NZBs or touching pack files.
 type AliasResolver interface {

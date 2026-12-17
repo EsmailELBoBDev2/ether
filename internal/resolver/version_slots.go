@@ -1647,8 +1647,14 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		if releasepolicy.PrefersOriginalAudio(p.profile, p.req.User) && original != "" {
 			want = []string{original}
 		}
+		releases := make([]core.Release, 0, len(pool)+1)
+		releases = append(releases, shown)
+		for _, c := range pool {
+			releases = append(releases, c.rel)
+		}
+		probeCtx := s.withProbePage(ctx, releases)
 		if len(offer.Info.Streams) == 0 {
-			offer.Info, _ = s.probedMediaFor(shown)
+			offer.Info, _ = s.probedMediaIn(probeCtx, shown)
 		}
 		// Use the same language evidence as the menu for untagged files.
 		// A parsed language or a real probe takes priority over estimates.
@@ -1665,7 +1671,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			if (p.slot.Kind == "resolution" || (p.slot.Kind == "tier" && p.slot.Source != "")) && !matchesSlot(c) {
 				return false
 			}
-			probe, _ := s.probedMediaFor(c.rel)
+			probe, _ := s.probedMediaIn(probeCtx, c.rel)
 			return equivalent.Allows(withLanguageEstimate(c.rel), probe)
 		}
 	}

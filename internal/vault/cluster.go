@@ -255,6 +255,13 @@ func (s *clusteredStore) Tracks(ctx context.Context, key Key, season, episode in
 	return core.MediaInfo{}, false, nil
 }
 
+func (s *clusteredStore) TracksMany(ctx context.Context, targets []TrackTarget) (map[TrackTarget]core.MediaInfo, error) {
+	if ts, ok := s.ReplicaStore.(BatchTrackStore); ok {
+		return ts.TracksMany(ctx, targets)
+	}
+	return nil, ErrNotImplemented
+}
+
 func (s *clusteredStore) SetTracks(ctx context.Context, key Key, season, episode int, info core.MediaInfo) error {
 	if ts, ok := s.ReplicaStore.(TrackStore); ok {
 		err := ts.SetTracks(ctx, key, season, episode, info)

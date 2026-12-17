@@ -163,14 +163,14 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	}
 	a.initMediaEventBridges()
 	if a.resolver != nil {
-		a.resolver.SetProbedMedia(func(rel core.Release) (core.MediaInfo, bool) {
+		a.resolver.SetProbedMediaPage(func(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 			if svc := a.localMediaService(); svc != nil {
-				if info, ok := svc.ReleaseMediaInfo(context.Background(), rel); ok {
+				if info, ok := svc.ReleaseMediaInfo(ctx, rel); ok {
 					return info, true
 				}
 			}
-			return a.playback.CachedReleaseProbe(rel)
-		})
+			return a.playback.CachedReleaseProbeIn(ctx, rel)
+		}, a.playback.WithReleaseProbePage)
 		if video, ok := tc.(interface{ VideoTranscodingOff() bool }); ok {
 			a.resolver.SetVideoUnavailable(video.VideoTranscodingOff)
 		}

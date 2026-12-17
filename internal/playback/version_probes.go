@@ -569,6 +569,44 @@ func (m *Manager) CachedReleaseProbe(rel core.Release) (core.MediaInfo, bool) {
 }
 
 type preloadedReleaseProbesKey struct{}
+type preloadedVaultTracksKey struct{}
+
+// WithReleaseProbePage batches durable probe facts for a menu or candidate pool.
+func (m *Manager) WithReleaseProbePage(ctx context.Context, pool []core.Release) context.Context {
+	ctx = m.withPreloadedReleaseProbes(ctx, pool)
+	ts, ok := m.deps.Vault.(vault.BatchTrackStore)
+	if !ok {
+		return ctx
+	}
+	var targets []vault.TrackTarget
+	seen := make(map[vault.TrackTarget]bool)
+	for _, rel := range pool {
+		key, season, episode := vaultTrackTarget(rel, nil, m.deps.ContentIDOf)
+		target := vault.TrackTarget{Key: key, Season: season, Episode: episode}
+		if key != "" && !seen[target] {
+			seen[target] = true
+			targets = append(targets, target)
+		}
+	}
+	if len(targets) == 0 {
+		return ctx
+	}
+	facts, err := ts.TracksMany(ctx, targets)
+	if err != nil {
+		return ctx
+	}
+	for _, target := range targets {
+		if _, ok := facts[target]; !ok {
+			facts[target] = core.MediaInfo{}
+		}
+	}
+	return context.WithValue(ctx, preloadedVaultTracksKey{}, facts)
+}
+
+// CachedReleaseProbeIn reads release facts using any probe page carried by ctx.
+func (m *Manager) CachedReleaseProbeIn(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
+	return m.cachedReleaseProbe(ctx, rel)
+}
 
 type preloadedReleaseProbes struct {
 	generation uint64
@@ -700,6 +738,10 @@ func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (cor
 	}
 	if ts, ok := m.deps.Vault.(vault.TrackStore); ok {
 		if vk, season, episode := vaultTrackTarget(rel, nil, m.deps.ContentIDOf); vk != "" {
+			batch, _ := ctx.Value(preloadedVaultTracksKey{}).(map[vault.TrackTarget]core.MediaInfo)
+			if info, covered := batch[vault.TrackTarget{Key: vk, Season: season, Episode: episode}]; covered {
+				return core.CloneMediaInfo(info), len(info.Streams) != 0
+			}
 			if info, hit, err := ts.Tracks(ctx, vk, season, episode); err == nil && hit {
 				return core.CloneMediaInfo(info), true
 			}

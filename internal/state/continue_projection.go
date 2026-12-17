@@ -103,4 +103,60 @@ CREATE TRIGGER %s_refresh AFTER INSERT OR UPDATE OR DELETE ON %s FOR EACH ROW EX
 	}
 	store.Register(component, 1, sqlite.String())
 	store.RegisterDialect(component, 1, store.Postgres, postgres.String())
+	store.Register(component, 2, continueAncestryProjection(false))
+	store.RegisterDialect(component, 2, store.Postgres, continueAncestryProjection(true))
+}
+
+// Allocated identity can acquire a parent after a history import, and
+// provider rematches can move an existing child to another show.
+func continueAncestryProjection(pg bool) string {
+	var schema, update strings.Builder
+	for _, name := range []string{"history", "watch"} {
+		candidates := "state_continue_" + name + "_candidates"
+		leaders := "state_continue_" + name + "_leaders"
+		fmt.Fprintf(&schema, "CREATE INDEX %s_leaf ON %s(rating_key,user_id,series);\n", candidates, candidates)
+		if pg {
+			fmt.Fprintf(&update, `PERFORM pg_advisory_xact_lock(hashtextextended('state_continue:' || CAST(viewers.user_id AS TEXT),0))
+ FROM (SELECT DISTINCT user_id FROM %s WHERE rating_key=new.key ORDER BY user_id) viewers;
+`, candidates)
+		}
+		fmt.Fprintf(&update, `
+DELETE FROM %[2]s WHERE rating_key=new.key AND series<>new.show_key AND user_id IN
+ (SELECT user_id FROM %[1]s WHERE rating_key=new.key);
+INSERT INTO %[2]s(user_id,source_id,rating_key,series,stamp)
+ SELECT c.user_id,c.source_id,c.rating_key,c.series,c.stamp
+ FROM (SELECT DISTINCT user_id,series FROM %[1]s WHERE rating_key=new.key AND series<>new.show_key) g
+ JOIN %[1]s c ON c.user_id=g.user_id AND c.source_id=(
+  SELECT x.source_id FROM %[1]s x WHERE x.user_id=g.user_id AND x.series=g.series AND x.rating_key<>new.key
+  ORDER BY x.stamp DESC,x.source_id DESC LIMIT 1
+ ) WHERE true ON CONFLICT(user_id,series) DO NOTHING;
+UPDATE %[1]s SET series=new.show_key WHERE rating_key=new.key AND series<>new.show_key;
+INSERT INTO %[2]s(user_id,source_id,rating_key,series,stamp)
+ SELECT c.user_id,c.source_id,c.rating_key,c.series,c.stamp
+ FROM (SELECT DISTINCT user_id FROM %[1]s WHERE rating_key=new.key) g
+ JOIN %[1]s c ON c.user_id=g.user_id AND c.source_id=(
+  SELECT x.source_id FROM %[1]s x WHERE x.user_id=g.user_id AND x.series=new.show_key
+  ORDER BY x.stamp DESC,x.source_id DESC LIMIT 1
+ ) WHERE true ON CONFLICT(user_id,series) DO UPDATE SET
+ source_id=excluded.source_id,rating_key=excluded.rating_key,stamp=excluded.stamp;
+`, candidates, leaders)
+		schema.WriteString("CREATE INDEX " + leaders + "_leaf ON " + leaders + "(rating_key,user_id);\n")
+	}
+	if pg {
+		fmt.Fprintf(&schema, `CREATE FUNCTION state_continue_reparent() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF new.kind=4 AND new.show_key<>0 THEN %s END IF;
+ RETURN NULL;
+END; $$;
+CREATE TRIGGER state_continue_reparent AFTER INSERT OR UPDATE OF show_key ON catalog_allocated_child
+ FOR EACH ROW EXECUTE FUNCTION state_continue_reparent();
+`, update.String())
+	} else {
+		for _, event := range []string{"INSERT", "UPDATE OF show_key"} {
+			fmt.Fprintf(&schema, `CREATE TRIGGER state_continue_reparent_%s AFTER %s ON catalog_allocated_child
+ WHEN new.kind=4 AND new.show_key<>0 BEGIN %s END;
+`, strings.ToLower(strings.Fields(event)[0]), event, update.String())
+		}
+	}
+	return schema.String()
 }

@@ -2905,6 +2905,9 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 		}
 		changed := s.decision != d.Kind || s.decisionReason != d.Reason
 		hasVideo := s.cur == nil || !s.cur.videoAbsent()
+		if d.Kind != core.DecisionDirectPlay && !s.redirect.confirmed {
+			s.redirect = redirectAttempt{}
+		}
 		s.decision, s.explicit = d.Kind, true
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason

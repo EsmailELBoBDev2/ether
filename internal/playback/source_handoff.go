@@ -37,9 +37,13 @@ func (m *Manager) replaceGeneration(ctx context.Context, s *session, old, next *
 		s.directBitrateRestart.Store(false)
 	}
 	updateLocked()
+	if !s.redirect.confirmed {
+		s.redirect = redirectAttempt{}
+	}
 	s.cur = next
 	s.failovers++
 	s.mu.Unlock()
+	m.reg.poke()
 
 	if afterPublish != nil {
 		afterPublish()

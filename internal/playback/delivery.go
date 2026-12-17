@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -34,24 +35,45 @@ func (a redirectAttempt) delivered() bool {
 	return a.host != "" && (a.confirmed || !a.relay)
 }
 
+func (a redirectAttempt) pending() bool {
+	return a.host != "" && !a.confirmed && !a.relay
+}
+
+func (m *Manager) relayOriginal(s *session) {
+	s.mu.Lock()
+	pending := s.redirect.pending()
+	if pending {
+		s.redirect.relay = true
+	}
+	s.mu.Unlock()
+	if pending {
+		m.reg.poke()
+	}
+}
+
 type redirectHost struct {
 	goodUntil, failedUntil time.Time
 }
 
 // MediaRedirect is called only after admission for an original-file request.
 // Preview is for the Plex authorization hop and does not spend an attempt.
-func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview bool, byteRange string) (core.DirectSourceLink, bool) {
+func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview bool, byteRange string) (_ core.DirectSourceLink, redirected bool) {
 	cfg := m.config()
 	s := m.lookup(id)
 	if s == nil {
 		return core.DirectSourceLink{}, false
 	}
+	defer func() {
+		if !preview && !redirected {
+			m.relayOriginal(s)
+		}
+	}()
 	if !cfg.Server.DirectMediaEnabled() {
 		m.NoteMediaRelay(id, "all apps are set to relay")
 		return core.DirectSourceLink{}, false
 	}
 	// A retry relays immediately, even if the offered URL has since expired.
-	if m.failRedirect(s, false, byteRange) {
+	if !preview && m.failRedirect(s, false, byteRange) {
 		return core.DirectSourceLink{}, false
 	}
 	g, ok := s.directDeliveryGeneration()
@@ -108,7 +130,7 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 	}
 
 	now := m.now()
-	host := strings.ToLower(link.Edge)
+	host := strings.ToLower(cmp.Or(link.Edge, dest.Hostname()))
 	reason := "redirect mode"
 	m.deliveryMu.Lock()
 	status := m.deliveryHosts[host]
@@ -140,19 +162,23 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 		s.mu.Unlock()
 		return core.DirectSourceLink{}, false
 	}
-	var retry bool
-	if !preview && s.redirect.host != "" && !s.redirect.confirmed && s.redirect.byteRange == byteRange {
-		retry = true
-	} else if !preview && s.redirect.host != host {
-		s.redirect = redirectAttempt{host: host, at: now, position: s.viewerPosition, byteRange: byteRange}
-	} else if !preview && !s.redirect.confirmed {
-		s.redirect.byteRange = byteRange
-	}
-	s.mu.Unlock()
-	if retry {
-		m.failRedirect(s, false, byteRange)
+	// A second request before the player advances is a fallback, even
+	// when it changes or omits Range. Only an identical retry quarantines the host.
+	if !preview && s.redirect.pending() {
+		if s.redirect.byteRange != byteRange {
+			s.redirect.relay = true
+			s.mu.Unlock()
+			m.reg.poke()
+		} else {
+			s.mu.Unlock()
+			m.failRedirect(s, false, byteRange)
+		}
 		return core.DirectSourceLink{}, false
 	}
+	if !preview && s.redirect.host != host {
+		s.redirect = redirectAttempt{host: host, at: now, position: s.viewerPosition, byteRange: byteRange, confirmed: s.redirect.confirmed}
+	}
+	s.mu.Unlock()
 	if preview {
 		return link, true
 	}
@@ -168,6 +194,7 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 			"delivery", "redirect", "reason", reason, "edge", host)
 	}
 	s.touchMedia(now)
+	m.reg.poke()
 	return link, true
 }
 
@@ -254,6 +281,7 @@ func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool
 	s.redirect.relay = true
 	directPlay := s.decision == "" || s.decision == core.DecisionDirectPlay
 	s.mu.Unlock()
+	m.reg.poke()
 	if reported || now.Sub(attempt.at) <= redirectStartup {
 		m.updateRedirectHost(attempt.host, redirectHost{failedUntil: now.Add(15 * time.Minute)}, now)
 	}
@@ -290,13 +318,14 @@ func (m *Manager) updateRedirectHost(host string, state redirectHost, now time.T
 	}
 }
 
-// Called with s.mu held, after the viewer's playback position advances.
+// Called with s.mu held for an authenticated playback report.
 func (m *Manager) confirmRedirect(s *session, position time.Duration, state string, now time.Time) {
 	attempt := &s.redirect
-	if attempt.host == "" || attempt.relay || attempt.confirmed || state != "playing" || position <= attempt.position {
+	if s.closed || s.exp.failure != "" || !attempt.pending() || state != "playing" || position <= attempt.position {
 		return
 	}
 	attempt.confirmed = true
+	m.reg.poke()
 	m.updateRedirectHost(attempt.host, redirectHost{goodUntil: now.Add(time.Hour)}, now)
 	m.log.Info("debrid playback throughput", "session", s.id, "delivery", "redirect",
 		"edge", attempt.host, "playbackObservedMs", now.Sub(attempt.at).Milliseconds())

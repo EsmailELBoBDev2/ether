@@ -372,6 +372,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	var pending []*rowVisitWrite
 	visit := &rowVisitWrite{scope: visitScope(req), manifestScope: manifestScope, rows: map[string]storedVisit{}, retired: map[string]bool{}}
 	var statements []rowVisitStatement
+	changed := false
 	var tx *sql.Tx
 	unlock := func() {}
 	if async {
@@ -394,6 +395,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		q = tx
 	}
 	exec := func(query string, args ...any) error {
+		changed = true
 		if async {
 			statements = append(statements, rowVisitStatement{query, args})
 			return nil
@@ -494,7 +496,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		for n, c := range candidates {
 			args[n] = c.scope
 		}
-		reuse := req.Protocol == "vela" && req.Placement == frontend.PlacementHome && s.o.PrepareListing != nil && !req.Refresh
+		reuse := req.Protocol == "vela" && req.Placement == frontend.PlacementHome && s.o.PrepareListing != nil
 		columns := "scope_hash,id,snapshot,expires"
 		if reuse {
 			columns += ",payload"
@@ -584,6 +586,17 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	b, err := json.Marshal(refs)
 	if err != nil {
 		return nil, err
+	}
+	if !changed && expires > now && oldPayload == string(b) {
+		if err := commit(); err != nil {
+			return nil, err
+		}
+		unlock()
+		views, found, err := s.loadManifest(ctx, req, manifestScope)
+		if err == nil && !found {
+			err = ErrRowViewStale
+		}
+		return views, err
 	}
 	generation, err := rowViewToken()
 	if err != nil {

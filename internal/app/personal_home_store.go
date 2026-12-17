@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"strings"
@@ -74,6 +75,10 @@ func (p personalHomeDisk) SavePersonalHome(ctx context.Context, protocol string,
 	key := homeDiskKey(protocol, viewerID, config)
 	write := personalHomeWrite{config: config, body: string(body), at: time.Now().UnixMilli()}
 	if q := p.app.personalHomeWrites; q != nil {
+		if pending, ok := q.Pending(key); ok && pending.config == config &&
+			sha256.Sum256([]byte(pending.body)) == sha256.Sum256(body) {
+			return nil
+		}
 		if !q.Enqueue(key, write) {
 			return core.ErrNotAvailable
 		}
@@ -99,13 +104,23 @@ func (a *App) initPersonalHomeWriter() {
 }
 
 func (a *App) storePersonalHome(ctx context.Context, key personalHomeKey, write personalHomeWrite) error {
+	var body string
+	err := store.WorkDB(ctx, a.db).QueryRowContext(ctx, `SELECT body FROM mediabrowser_personal_home
+		WHERE protocol=? AND viewer_id=? AND config=?`, key.protocol, key.viewerID, write.config).Scan(&body)
+	if err == nil && sha256.Sum256([]byte(body)) == sha256.Sum256([]byte(write.body)) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	tx, finish, err := store.BeginJoinedTx(ctx, a.db)
 	if err != nil {
 		return err
 	}
 	defer finish()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO mediabrowser_personal_home (protocol, viewer_id, config, body, updated_ms)
-VALUES (?,?,?,?,?) ON CONFLICT(protocol, viewer_id, config) DO UPDATE SET body=excluded.body, updated_ms=excluded.updated_ms`,
+VALUES (?,?,?,?,?) ON CONFLICT(protocol, viewer_id, config) DO UPDATE SET body=excluded.body, updated_ms=excluded.updated_ms
+WHERE mediabrowser_personal_home.body<>excluded.body`,
 		key.protocol, key.viewerID, write.config, write.body, write.at); err != nil {
 		return err
 	}

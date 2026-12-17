@@ -42,7 +42,13 @@ func (e *Engine) RecordDeliveredRows(user *core.User, rows []core.NeutralImpress
 		}
 	}
 	if len(entry.rows) > 0 {
-		e.rec.record(entry)
+		if entry.home && (entry.app == "jellyfin" || entry.app == "emby") {
+			entry.analyticsOnly = false
+			e.noteImpressionViewer(user, entry)
+			e.rec.recordHome(entry)
+		} else {
+			e.rec.record(entry)
+		}
 	}
 }
 

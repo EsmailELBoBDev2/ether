@@ -3968,6 +3968,8 @@ const OfficialCataloguePublicKey = "vy26IJ+BfNVKqj9jHhrSszio24Jab76fC2L33cfBEm8=
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `marketplaces` | `[]Marketplace` | may be omitted (see validation for conditions) |  |
+| `showAdultContent` | `bool` | may be omitted (see validation for conditions) |  |
 | `runtimeLimits` | `PluginRuntimeLimits` | may be omitted (see validation for conditions) |  |
 | `runtimeOverrides` | `map[string]PluginRuntimeLimits` | may be omitted (see validation for conditions) |  |
 | `indexUrl` | `string` | may be omitted (see validation for conditions) | IndexURL is the URL of index.json (with a sibling index.json.sig). Empty means the official marketplace. |
@@ -3981,6 +3983,8 @@ const OfficialCataloguePublicKey = "vy26IJ+BfNVKqj9jHhrSszio24Jab76fC2L33cfBEm8=
 // IndexURL Ether reads the official marketplace; an owner who runs their
 // own catalogue sets both IndexURL and the PublicKey that signs it.
 type Plugins struct {
+	Marketplaces     []Marketplace                  `json:"marketplaces,omitzero"`
+	ShowAdultContent bool                           `json:"showAdultContent,omitempty"`
 	RuntimeLimits    PluginRuntimeLimits            `json:"runtimeLimits,omitempty"`
 	RuntimeOverrides map[string]PluginRuntimeLimits `json:"runtimeOverrides,omitempty"`
 	// IndexURL is the URL of index.json (with a sibling index.json.sig).
@@ -4002,6 +4006,117 @@ func (p Plugins) Catalogue() (indexURL, publicKey string) {
 		return url, strings.TrimSpace(p.PublicKey)
 	}
 	return OfficialCatalogueURL, OfficialCataloguePublicKey
+}
+``````
+
+## Source: internal/config/plugins.go#Marketplace.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `indexUrl` | `string` | emitted (validation may require a value) |  |
+| `publicKey` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: internal/config/plugins.go#Marketplace
+
+``````
+// Marketplace is an index and the key trusted to sign it.
+type Marketplace struct {
+	IndexURL  string `json:"indexUrl"`
+	PublicKey string `json:"publicKey"`
+}
+``````
+
+## Source: internal/config/plugins.go#OfficialMarketplace
+
+``````
+func OfficialMarketplace() Marketplace {
+	return Marketplace{IndexURL: OfficialCatalogueURL, PublicKey: OfficialCataloguePublicKey}
+}
+``````
+
+## Source: internal/config/plugins.go#Plugins.MarketplaceList
+
+``````
+func (p Plugins) MarketplaceList() []Marketplace {
+	if p.Marketplaces != nil {
+		return p.Marketplaces
+	}
+	indexURL, key := p.Catalogue()
+	return []Marketplace{{IndexURL: indexURL, PublicKey: key}}
+}
+``````
+
+## Source: internal/config/plugins.go#ParseMarketplace
+
+``````
+// ParseMarketplace accepts a link with a key fragment or a URL and key.
+func ParseMarketplace(link, key string) (Marketplace, error) {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") ||
+		u.User != nil || path.Base(u.Path) != "index.json" {
+		return Marketplace{}, errors.New("Enter a marketplace link that ends in index.json.")
+	}
+	key = strings.TrimSpace(key)
+	if u.Fragment != "" {
+		fragmentKey, ok := strings.CutPrefix(u.Fragment, "key=")
+		if !ok || key != "" {
+			return Marketplace{}, errors.New("Enter the signing key in the link or in the signing key field.")
+		}
+		key = fragmentKey
+		u.Fragment, u.RawFragment = "", ""
+	}
+	indexURL := u.String()
+	officialURL := indexURL == OfficialCatalogueURL
+	if officialURL && key == "" {
+		return OfficialMarketplace(), nil
+	}
+	canonical, err := MarketplacePublicKey(key)
+	if err != nil {
+		return Marketplace{}, err
+	}
+	if officialURL != (canonical == OfficialCataloguePublicKey) {
+		return Marketplace{}, errors.New("The official signing key only works with the official marketplace.")
+	}
+	return Marketplace{IndexURL: indexURL, PublicKey: canonical}, nil
+}
+``````
+
+## Source: internal/config/plugins.go#MarketplacePublicKey
+
+``````
+func MarketplacePublicKey(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if b, err := hex.DecodeString(raw); err == nil && len(b) == ed25519.PublicKeySize {
+		return base64.StdEncoding.EncodeToString(b), nil
+	}
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := encoding.DecodeString(raw); err == nil && len(b) == ed25519.PublicKeySize {
+			return base64.StdEncoding.EncodeToString(b), nil
+		}
+	}
+	return "", errors.New("Enter a valid marketplace signing key.")
+}
+``````
+
+## Source: internal/config/plugins.go#NormalizeMarketplaces
+
+``````
+func NormalizeMarketplaces(list []Marketplace) ([]Marketplace, error) {
+	out := make([]Marketplace, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, entry := range list {
+		market, err := ParseMarketplace(entry.IndexURL, entry.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		if seen[market.IndexURL] {
+			return nil, errors.New("This marketplace is already in the list.")
+		}
+		seen[market.IndexURL] = true
+		out = append(out, market)
+	}
+	return out, nil
 }
 ``````
 
@@ -8501,6 +8616,7 @@ var ReservedCapabilities = map[Capability]bool{
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `adult` | `bool` | may be omitted (see validation for conditions) |  |
 | `id` | `string` | emitted (validation may require a value) |  |
 | `version` | `string` | emitted (validation may require a value) |  |
 | `minEther` | `string` | may be omitted (see validation for conditions) |  |
@@ -8526,6 +8642,7 @@ var ReservedCapabilities = map[Capability]bool{
 // add-on. Every Stremio rule (resources, ids, catalogs, extras) is the
 // library's, reached through Stremio().
 type Manifest struct {
+	Adult         bool                  `json:"adult,omitempty"`
 	ID            string                `json:"id"`
 	Version       string                `json:"version"`
 	MinEther      string                `json:"minEther,omitempty"`
@@ -8543,6 +8660,15 @@ type Manifest struct {
 	// rolesOff are capabilities the owner switched off on the installed
 	// record (Record.RolesOff); EffectiveEther leaves them out.
 	rolesOff []Capability
+}
+``````
+
+## Source: internal/plugins/contract.go#Manifest.MarketplaceAdult
+
+``````
+// MarketplaceAdult also recognizes the existing Stremio manifest flag.
+func (m Manifest) MarketplaceAdult() bool {
+	return m.Adult || m.BehaviorHints.Adult
 }
 ``````
 
@@ -12135,15 +12261,16 @@ type ClientCaps struct {
 ``````
 // CatalogueArtifact is a resolved version from the signed plugin catalogue (WS12).
 type CatalogueArtifact struct {
-	MinEther     string
-	ID           string
-	Version      string
-	URL          string
-	SHA256       string
-	Icon         string
-	Kind         Kind
-	Permissions  Permissions
-	Capabilities []Capability
+	MarketplaceID string
+	MinEther      string
+	ID            string
+	Version       string
+	URL           string
+	SHA256        string
+	Icon          string
+	Kind          Kind
+	Permissions   Permissions
+	Capabilities  []Capability
 }
 ``````
 
@@ -44906,6 +45033,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 
 | Field | Type | Required in parent | Constraints and defaults |
 |---|---|---|---|
+| `adult` | `boolean` | false | {} |
 | `background` | `string` | false | {} |
 | `catalogs` | `array` | false | {} |
 | `catalogs[].id` | `string` | true | {} |
@@ -45347,6 +45475,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A Stremio add-on manifest plus the ether block. This schema mirrors the rules enforced by internal/plugins Manifest.Validate; the Go validator is authoritative.",
   "properties": {
+    "adult": {
+      "type": "boolean"
+    },
     "background": {
       "type": "string"
     },
@@ -78111,6 +78242,7 @@ const (
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `adult` | `bool` | may be omitted (see validation for conditions) |  |
 | `id` | `string` | emitted (validation may require a value) |  |
 | `version` | `string` | emitted (validation may require a value) |  |
 | `name` | `string` | emitted (validation may require a value) |  |
@@ -78130,6 +78262,7 @@ const (
 ``````
 // Manifest is the EPP/1 manifest document served at GET /manifest.json.
 type Manifest struct {
+	Adult         bool                 `json:"adult,omitempty"`
 	ID            string               `json:"id"`
 	Version       string               `json:"version"`
 	Name          string               `json:"name"`
@@ -96135,6 +96268,7 @@ export interface EtherManifestBlock {
 }
 
 export interface Manifest {
+  adult?: boolean;
   id: string;
   version: string;
   minEther?: string;

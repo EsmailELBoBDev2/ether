@@ -500,6 +500,19 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			return err
 		}
 	}
+	// Reserve the maintenance lock before any per-table reads or writes.
+	// Otherwise the late ANALYZE can wait on a vacuum while the vacuum
+	// waits on locks the restore already holds. Use the same ordered lock
+	// acquisition for every restore, regardless of the dump's table order.
+	if d == Postgres && len(targetTables) > 0 {
+		names := make([]string, len(targetTables))
+		for i, table := range targetTables {
+			names[i] = quoteIdent(table)
+		}
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+strings.Join(names, ", ")+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return fmt.Errorf("lock restore tables: %w", err)
+		}
+	}
 	seeded := seededTables()
 	for _, t := range targetTables {
 		var any int

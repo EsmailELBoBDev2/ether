@@ -875,7 +875,7 @@ func perfGatePostgres(t *testing.T, ctx context.Context, dir, name, rawURL strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema := fmt.Sprintf("ether_gate_%s_%d", name, time.Now().UnixNano())
+	schema := fmt.Sprintf("ether_gate_%s_%d", strings.ReplaceAll(name, "-", "_"), time.Now().UnixNano())
 	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil {
 		admin.Close()
 		t.Fatal(err)

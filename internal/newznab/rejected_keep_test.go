@@ -84,12 +84,9 @@ func TestUnplayableNZBRetentionNeverDelaysTheFetch(t *testing.T) {
 					_, err := c.FetchNZB(ctx, core.Release{ID: "r1", GUID: "g1", Name: "Movie.2020.1080p", NZBURL: server.URL + "/nzb?id=g1"})
 					done <- err
 				}()
-				select {
-				case <-done:
-				case <-time.After(3 * time.Second):
-					release()
-					t.Fatal("the fetch waited for the vault to keep the rejected document")
-				}
+				// The fetch answers while the vault is still held; one that
+				// waited for the keep would never get here.
+				<-done
 				release()
 				deadline := time.Now().Add(10 * time.Second)
 				for {
@@ -211,13 +208,13 @@ func TestRejectedKeepersStopAtOneDeadline(t *testing.T) {
 		<-h.started
 		held = append(held, h)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	g.close(ctx.Done())
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("closing took %v", d)
-	}
+	// The deadline has passed when close starts: the running writes are
+	// cancelled at once, and close returns once they have ended. A close
+	// that waited for the writes without cancelling them would never
+	// return.
+	deadline := make(chan struct{})
+	close(deadline)
+	g.close(deadline)
 	for i, h := range held {
 		if n := h.running.Load(); n != 0 {
 			t.Fatalf("client %d: %d rejected writes still running after close", i, n)
@@ -239,12 +236,19 @@ func TestRejectedKeeperCloseIsBoundedWhenAWriteIgnoresCancel(t *testing.T) {
 		c := New(testConfig("https://idx.invalid"), nil, Options{Vault: gatedVault{Store: lib, gate: gate}, keepers: g})
 		c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	g.close(ctx.Done())
-	// Waiting client by client would take three times the grace.
-	if d := time.Since(start); d > 2*rejectedCancelWait {
-		t.Fatalf("closing took %v with three writes that ignore cancel", d)
+	var graces int
+	g.grace = func() <-chan time.Time {
+		graces++
+		ch := make(chan time.Time)
+		close(ch) // the grace runs out at once
+		return ch
+	}
+	deadline := make(chan struct{})
+	close(deadline)
+	g.close(deadline)
+	// Three writes still running past the grace: it was waited once, not
+	// once per client.
+	if graces != 1 {
+		t.Fatalf("%d grace waits for three clients, want 1", graces)
 	}
 }

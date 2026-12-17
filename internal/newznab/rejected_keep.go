@@ -41,6 +41,8 @@ type rejectedKeepers struct {
 	cancel  context.CancelFunc
 	closed  bool
 	running sync.WaitGroup
+	// grace starts the wait after the cancel; tests replace it.
+	grace func() <-chan time.Time
 }
 
 type rejectedJob struct {
@@ -130,13 +132,20 @@ func (g *rejectedKeepers) close(deadline <-chan struct{}) {
 	}()
 	select {
 	case <-done:
+		if cancel != nil {
+			cancel()
+		}
 	case <-deadline:
 		if cancel != nil {
 			cancel()
 		}
+		grace := g.grace
+		if grace == nil {
+			grace = func() <-chan time.Time { return time.After(rejectedCancelWait) }
+		}
 		select {
 		case <-done:
-		case <-time.After(rejectedCancelWait):
+		case <-grace():
 		}
 	}
 }

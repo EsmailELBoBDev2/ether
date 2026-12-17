@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -202,10 +201,7 @@ func loadGateLibrary(t testing.TB) []core.Title {
 // gateTMDB answers searches from recordings and fails everything else, as
 // an unreachable provider would.
 type gateTMDB struct {
-	mu     sync.Mutex
-	pages  map[string]gateRecorded // path|query|page
-	served map[core.RatingKey]bool // keys returned since the last reset
-	calls  int
+	pages map[string]gateRecorded // path|query|page, immutable after loading
 }
 
 type gateRecorded struct {
@@ -216,7 +212,7 @@ type gateRecorded struct {
 var errGateOffline = errors.New("search gate: offline")
 
 func loadGateTMDB(t testing.TB) *gateTMDB {
-	g := &gateTMDB{pages: map[string]gateRecorded{}, served: map[core.RatingKey]bool{}}
+	g := &gateTMDB{pages: map[string]gateRecorded{}}
 	gateLines(t, "tmdb_search.jsonl.gz", func(b []byte) error {
 		var r struct {
 			Path  string `json:"path"`
@@ -233,10 +229,7 @@ func loadGateTMDB(t testing.TB) *gateTMDB {
 	return g
 }
 
-func gateSearch[T any](g *gateTMDB, path, q string, page int, key func(*T) core.RatingKey) (*tmdb.Paged[T], error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.calls++
+func gateSearch[T any](g *gateTMDB, path, q string, page int) (*tmdb.Paged[T], error) {
 	rec, ok := g.pages[path+"|"+q+"|"+strconv.Itoa(page)]
 	out := &tmdb.Paged[T]{Page: page, TotalPages: rec.TotalPages}
 	if !ok {
@@ -247,9 +240,6 @@ func gateSearch[T any](g *gateTMDB, path, q string, page int, key func(*T) core.
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return nil, err
 		}
-		if k := key(&v); k != 0 {
-			g.served[k] = true
-		}
 		out.Results = append(out.Results, v)
 	}
 	out.TotalResults = len(out.Results)
@@ -257,34 +247,15 @@ func gateSearch[T any](g *gateTMDB, path, q string, page int, key func(*T) core.
 }
 
 func (g *gateTMDB) SearchMulti(_ context.Context, q string, page int) (*tmdb.Paged[tmdb.MultiResult], error) {
-	return gateSearch(g, "/search/multi", q, page, func(r *tmdb.MultiResult) core.RatingKey {
-		switch r.MediaType {
-		case "movie":
-			return core.MovieKey(r.ID)
-		case "tv":
-			return core.ShowKey(r.ID)
-		}
-		return 0
-	})
+	return gateSearch[tmdb.MultiResult](g, "/search/multi", q, page)
 }
 
 func (g *gateTMDB) SearchMovies(_ context.Context, q string, page int) (*tmdb.Paged[tmdb.Movie], error) {
-	return gateSearch(g, "/search/movie", q, page, func(r *tmdb.Movie) core.RatingKey { return core.MovieKey(r.ID) })
+	return gateSearch[tmdb.Movie](g, "/search/movie", q, page)
 }
 
 func (g *gateTMDB) SearchTV(_ context.Context, q string, page int) (*tmdb.Paged[tmdb.TVShow], error) {
-	return gateSearch(g, "/search/tv", q, page, func(r *tmdb.TVShow) core.RatingKey { return core.ShowKey(r.ID) })
-}
-
-func (g *gateTMDB) takeServed() []core.RatingKey {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	out := make([]core.RatingKey, 0, len(g.served))
-	for k := range g.served {
-		out = append(out, k)
-	}
-	clear(g.served)
-	return out
+	return gateSearch[tmdb.TVShow](g, "/search/tv", q, page)
 }
 
 func (*gateTMDB) MovieDetails(context.Context, int64) (*tmdb.MovieDetails, error) {
@@ -346,6 +317,8 @@ type searchGate struct {
 	fake    *gateTMDB
 	library map[core.RatingKey]core.Title
 	tail    int // tail titles indexed (0 before the tail exists)
+
+	idleTime, resetTime time.Duration
 }
 
 func newSearchGate(t testing.TB) *searchGate {
@@ -388,47 +361,61 @@ func newSearchGate(t testing.TB) *searchGate {
 	return g
 }
 
-// reset returns the catalogue to the library alone, so every query is
-// answered as a first search: today's search stores TMDB's hits (and they
-// would answer the next query); the gate measures each query on its own.
+// Reset only the transient summaries and title writes from this query. The
+// immutable library and tail indexes and the per-query remote result cache
+// are reused. Drain detached work before inspecting what the query changed.
 func (g *searchGate) reset(t testing.TB) {
 	t.Helper()
 	c := g.c
+	start := time.Now()
 	if idle := c.BackgroundIdle(); idle != nil {
 		<-idle
 	}
+	g.idleTime += time.Since(start)
+	start = time.Now()
+	c.listSummaryMu.Lock()
+	if len(c.listSummaries) > 0 {
+		c.listSummaries = nil
+	}
+	c.listSummaryMu.Unlock()
+
+	c.searchIx.freshMu.Lock()
+	changed := c.searchIx.latest
+	if len(changed) == 0 {
+		c.searchIx.freshMu.Unlock()
+		g.resetTime += time.Since(start)
+		return
+	}
+	c.searchIx.fresh = nil
+	c.searchIx.latest = nil
+	c.searchIx.freshMu.Unlock()
+
+	// Recent-write keys come from publication after a commit. Reads and the
+	// recorded search responses do not add keys to this overlay.
 	ctx := context.Background()
 	var extra []any
-	for _, k := range g.fake.takeServed() {
-		if lt, ok := g.library[k]; ok {
-			if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET popularity=?, vote_count=?, rating=? WHERE key=?`, lt.Popularity, lt.VoteCount, lt.Rating, int64(k)); err != nil {
+	for rawKey := range changed {
+		if lt, ok := g.library[core.RatingKey(rawKey)]; ok {
+			if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET popularity=?, vote_count=?, rating=?
+				WHERE key=? AND (popularity<>? OR vote_count<>? OR rating<>?)`,
+				lt.Popularity, lt.VoteCount, lt.Rating, rawKey, lt.Popularity, lt.VoteCount, lt.Rating); err != nil {
 				t.Fatal(err)
 			}
 			continue
 		}
-		extra = append(extra, int64(k))
+		extra = append(extra, rawKey)
 	}
 	for chunk := range store.Chunks(extra, 200) {
 		if _, err := c.db.ExecContext(ctx, `DELETE FROM catalog_titles WHERE key IN (`+placeholders(len(chunk))+`)`, chunk...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	c.listSummaryMu.Lock()
-	c.listSummaries = nil
-	c.listSummaryMu.Unlock()
 	c.cacheMu.Lock()
-	c.titleCache = map[core.RatingKey]cachedStoredTitle{}
+	for key := range changed {
+		delete(c.titleCache, core.RatingKey(key))
+	}
 	c.cacheMu.Unlock()
-	c.personMu.Lock()
-	c.listMirrored = map[string]time.Time{}
-	c.personMu.Unlock()
-	c.listMu.Lock()
-	c.listCache = map[string]listEntry{}
-	c.listMu.Unlock()
-	c.searchIx.freshMu.Lock()
-	c.searchIx.fresh = nil
-	c.searchIx.latest = nil
-	c.searchIx.freshMu.Unlock()
+	g.resetTime += time.Since(start)
 }
 
 func (q gateQuery) types() []core.MediaType {
@@ -631,6 +618,7 @@ func TestSearchQualityGate(t *testing.T) {
 	}
 	g := newSearchGate(t)
 	only := os.Getenv("ETHER_SEARCH_GATE_ONLY")
+	started := time.Now()
 	var results []gateResult
 	for _, q := range corpus {
 		if only != "" && !strings.Contains(q.id(), only) {
@@ -638,6 +626,7 @@ func TestSearchQualityGate(t *testing.T) {
 		}
 		results = append(results, g.run(t, q))
 	}
+	t.Logf("search gate: queries took %s including %s waiting for background work and %s resetting", time.Since(started), g.idleTime, g.resetTime)
 	classes := summarize(results)
 	names := make([]string, 0, len(classes))
 	for cl := range classes {

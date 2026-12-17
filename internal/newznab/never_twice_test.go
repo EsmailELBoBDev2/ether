@@ -112,9 +112,9 @@ func (run *neverTwiceRun) do(op string) fetchStep {
 	}
 	ctx, stats := store.WithQueryStats(ctx)
 	b, err := c.FetchNZB(ctx, run.release(parts[1], parts[2], parts[3]))
-	step := fetchStep{err: fetchErrName(err), body: len(b) > 0, grabs: run.grabs.Load(), queries: stats.Queries()}
 	waitPayloadWrites(t, c.cacheWriter)
-	return step
+	waitRejectedKeeps(t, c)
+	return fetchStep{err: fetchErrName(err), body: len(b) > 0, grabs: run.grabs.Load(), queries: stats.Queries()}
 }
 
 type neverTwiceCase struct {

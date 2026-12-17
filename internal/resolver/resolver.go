@@ -4472,8 +4472,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if langMatch.Matched {
 			langRank = langMatch.Rank + 1
 		}
-		subtitlesProbed := probed && !probe.Estimated && !probe.StreamListIncomplete
-		hasSubs := releaseHasWantedSubtitles(rel, probe, subtitlesProbed, env.wantedSubs)
+		hasSubs := releaseHasWantedSubtitles(rel, probe, probed, env.wantedSubs)
+		subtitlesMissing := probed && !probe.Estimated && !probe.StreamListIncomplete && len(env.wantedSubs) > 0 && !hasSubs
 		trackPreference := candidateTrackPreference(langRel, probe, probed, probedLangs, anyProbedAudio, t, original, wanted, prefLang, preferOriginal, langActive, inferAddonOrder, langMatch)
 		// audioKnownWrong: the release declares its audio languages and the
 		// wanted one is not among them (an untagged release is not known wrong).
@@ -4665,7 +4665,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		audioSearch := core.PlaybackAudioSearch(ctx)
 		sizeFit := sourceSizeFit(rel, probe, sourceMaxWidth, sourceMaxHeight)
-		cands = append(cands, candidate{sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, subtitlesProbed: subtitlesProbed, subtitlesMissing: subtitlesProbed && len(env.wantedSubs) > 0 && !hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, playbackSlowness: slowness, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{sizeFit: sizeFit, autoVideo: fit, nativePlayback: native, audioEvidence: audioSearch.Evidence(rel, probe), audioWithinQuality: req.Client.Protocol == "plex" && audioSearch.HasEvidence(), media: probe, rangeFit: ct.rangeFit, hybridDV: ct.hybridDV, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, subtitlesProbed: probed, subtitlesMissing: subtitlesMissing, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, playbackSlowness: slowness, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	// An unknown height cannot bypass a ceiling that excludes every
 	// measured option. Only matching candidates that survived the gates

@@ -62,6 +62,63 @@ func TestAutoCachePreferenceKeepsOwnerAndDeviceRules(t *testing.T) {
 	}
 }
 
+func TestActiveCachedPeerUsesCompatibleEvidenceWithoutSharedIndex(t *testing.T) {
+	s := &Service{}
+	s.SetLocalCacheStates(func(context.Context, []string) map[string]core.ReleaseCacheState {
+		return nil
+	})
+	s.SetActiveCachedReleases(func([]string) map[string]bool {
+		return map[string]bool{"active": true}
+	})
+	ctx := context.WithValue(t.Context(), cacheAutoKey{}, &autoCacheStates{})
+	listing := candidate{
+		rel:    core.Release{ID: "listing", Protocol: core.ProtocolUsenet},
+		keys:   rankKeys{height: 1080},
+		langOK: true,
+	}
+	for _, tc := range []struct {
+		name  string
+		edit  func(*candidate, *candidate)
+		block string
+	}{
+		{name: "probed subtitles and unprobed peer"},
+		{name: "both probed", edit: func(a, b *candidate) { b.subtitlesProbed = true }, block: "subtitles"},
+		{name: "both listings", edit: func(a, b *candidate) { a.subtitlesProbed = false }, block: "subtitles"},
+		{name: "known missing subtitles", edit: func(a, b *candidate) {
+			a.hasViewerSubtitles, a.subtitlesMissing, b.hasViewerSubtitles = false, true, true
+		}, block: "subtitles"},
+		{name: "known wrong audio", edit: func(a, _ *candidate) { a.audioEvidence = core.AudioProbeMismatch }, block: "audioLanguage"},
+		{name: "unverified required audio", edit: func(a, _ *candidate) { a.audioUnverified = true }, block: "audioLanguage"},
+		{name: "below score", edit: func(a, _ *candidate) { a.belowScore = true }, block: "score"},
+		{name: "below quality", edit: func(a, _ *candidate) { a.fallback = true }, block: "quality"},
+		{name: "policy fallback", edit: func(a, _ *candidate) { a.policy.Fallback = 1 }, block: "profile"},
+		{name: "device preference", edit: func(a, _ *candidate) { a.videoPenalty = 1 }, block: "device"},
+		{name: "edition", edit: func(a, _ *candidate) { a.rel.Info.Edition = "extended" }, block: "edition"},
+		{name: "height", edit: func(a, _ *candidate) { a.keys.height = 720 }, block: "height"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer, active := listing, listing
+			active.rel.ID, active.trace = "active", 1
+			active.audioEvidence = core.AudioConfirmed
+			active.subtitlesProbed, active.hasViewerSubtitles = true, true
+			if tc.edit != nil {
+				tc.edit(&active, &peer)
+			}
+			ranked := []candidate{peer, active}
+			trace := &Trace{Candidates: []CandidateTrace{{ReleaseID: peer.rel.ID}, {ReleaseID: active.rel.ID}}}
+			s.preferCachedUsenetPeers(ctx, core.ResolveRequest{}, ranked, trace)
+			got := trace.Candidates[1]
+			if tc.block == "" {
+				if ranked[0].rel.ID != active.rel.ID || !got.CachePromoted || !cachedUsenetPrecedes(ranked[0], ranked[1]) {
+					t.Fatalf("active release was not promoted: winner=%s trace=%+v", ranked[0].rel.ID, got)
+				}
+			} else if ranked[0].rel.ID != peer.rel.ID || got.CachePromoted || got.CacheBlock != tc.block {
+				t.Fatalf("want block %q: winner=%s trace=%+v", tc.block, ranked[0].rel.ID, got)
+			}
+		})
+	}
+}
+
 func TestResolveAutoChoosesEquivalentCachedCopy(t *testing.T) {
 	a := rel("recent", "The.Signal.1999.1080p.WEB-DL.H264.AAC-GRPA", 4000)
 	b := rel("disk", "The.Signal.1999.1080p.WEB-DL.H264.AAC-GRPB", 4000)

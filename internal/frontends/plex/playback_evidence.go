@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -45,5 +44,5 @@ func (s *Server) playbackNeverDelivered(ps *frontend.PlaySession, tids []string,
 	if ps == nil || ps.MediaDelivered() {
 		return false
 	}
-	return !ps.SourceRedirectPending || !core.ConfirmMediaRedirect(s.playback(), ps.ID, position, state)
+	return !ps.SourceRedirectPending || !frontend.ConfirmMediaRedirect(s.playback(), ps.ID, position, state)
 }

@@ -421,6 +421,7 @@
   },
   "m_00ea2ad531db34": "Synchronisation… {count} sur {total} ajoutés",
   "m_00eab1013d53c4": "llm ollama openai résumés recherche",
+  "m_00eb3d47e1b6eb": "Impossible de vérifier les fichiers de cette copie",
   "m_00ebab4b069ffa": "Holika Dahan et Holi",
   "m_00ebd01c1dafa4": "Écrans d’accueil montre ce que voit chaque personne après application des règles de la page et suppression des titres en double.",
   "m_00ece539f246da": "Ajouter le format",
@@ -7999,6 +8000,7 @@
     "one": "Terminez ou supprimez la règle incomplète.",
     "other": "Terminez ou supprimez {count} règles incomplètes."
   },
+  "m_10b53ade6fa686": "Cette copie ne contient aucun fichier vidéo correspondant",
   "m_10b68bf6bc6714": "Tous les films de TMDB",
   "m_10b6ee3109d35a": "Comment Ether choisit les rangées et leurs titres.",
   "m_10b701e9bbcf51": "Vous pouvez ajouter jusqu'à {max} adresses publiées.",
@@ -8443,6 +8445,7 @@
   "m_11797a6621d386": "Active ou désactive la chaîne personnelle de TV en direct de ce spectateur. La chaîne est masquée quand ce réglage est désactivé ou si le serveur ne peut pas créer de grille personnalisée.",
   "m_117a97fe9e6e62": "Watchtower peut récupérer les nouvelles images automatiquement pour vous.",
   "m_117b0c7300e87d": "Les recherches vers {name} échouent sans cesse",
+  "m_117b2b8d2ba08e": "Publié avant la première projection du film",
   "m_117b7516dcae62": "Peut utiliser un certificat que vous fournissez dans {setting}",
   "m_117bc5bd0b52f7": "Tout désélectionner",
   "m_117c4d2a75c3d8": "Certains disques Blu-ray utilisent Java pour leurs menus. Activez cette option pour télécharger environ 41 MB et permettre à Ether d’afficher ces menus. Sinon, les disques qui en ont besoin lancent la vidéo principale.",

@@ -414,6 +414,7 @@
   },
   "m_00ea2ad531db34": "Synchroniseren… {count} van {total} toegevoegd",
   "m_00eab1013d53c4": "llm ollama openai samenvattingen zoeken",
+  "m_00eb3d47e1b6eb": "Kon niet controleren welke bestanden deze kopie bevat",
   "m_00ebab4b069ffa": "Holika Dahan en Holi",
   "m_00ebd01c1dafa4": "Startschermen laat zien wat een kijker krijgt nadat de paginaregels zijn toegepast en dubbele titels zijn verwijderd.",
   "m_00ece539f246da": "Formaat toevoegen",
@@ -7839,6 +7840,7 @@
     "one": "Voltooi of verwijder de onvolledige regel.",
     "other": "Voltooi of verwijder {count} onvolledige regels."
   },
+  "m_10b53ade6fa686": "Deze kopie bevat geen passend videobestand",
   "m_10b68bf6bc6714": "Alle films op TMDB",
   "m_10b6ee3109d35a": "Hoe Ether rijen en de titels daarin kiest.",
   "m_10b701e9bbcf51": "Je kunt maximaal {max} gepubliceerde adressen toevoegen.",
@@ -8271,6 +8273,7 @@
   "m_11797a6621d386": "Zet de persoonlijke live-tv-zender van deze kijker aan of uit. Ether verbergt de zender als het uitstaat voor de kijker of als de server geen persoonlijke programmering kan maken.",
   "m_117a97fe9e6e62": "Watchtower kan nieuwe images automatisch voor je ophalen.",
   "m_117b0c7300e87d": "Zoekopdrachten naar {name} blijven mislukken",
+  "m_117b2b8d2ba08e": "Geplaatst vóór de eerste vertoning van de film",
   "m_117b7516dcae62": "Kan een certificaat gebruiken dat je opgeeft in {setting}",
   "m_117bc5bd0b52f7": "Alles deselecteren",
   "m_117c4d2a75c3d8": "Sommige Blu-ray-schijven hebben Java nodig voor hun menu’s. Aan downloadt ongeveer 41 MB en laat Ether die menu’s uitvoeren. Zonder Java speelt een schijf die het nodig heeft de hoofdfilm af.",

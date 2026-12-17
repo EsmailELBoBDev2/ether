@@ -414,6 +414,7 @@
   },
   "m_00ea2ad531db34": "Synkroniserer… {count} av {total} lagt til",
   "m_00eab1013d53c4": "llm ollama openai oppsummeringer søk",
+  "m_00eb3d47e1b6eb": "Kunne ikke sjekke hvilke filer denne kopien inneholder",
   "m_00ebab4b069ffa": "Holika Dahan og Holi",
   "m_00ebd01c1dafa4": "Startskjermer viser hva seeren får etter at sidereglene er brukt og gjentatte titler er fjernet.",
   "m_00ece539f246da": "Legg til format",
@@ -7839,6 +7840,7 @@
     "one": "Fullfør eller fjern den ufullstendige regelen.",
     "other": "Fullfør eller fjern {count} ufullstendige regler."
   },
+  "m_10b53ade6fa686": "Denne kopien inneholder ingen samsvarende videofil",
   "m_10b68bf6bc6714": "Alle filmer på TMDB",
   "m_10b6ee3109d35a": "Slik velger Ether rader og titlene i dem.",
   "m_10b701e9bbcf51": "Du kan legge til opptil {max} publiserte adresser.",
@@ -8271,6 +8273,7 @@
   "m_11797a6621d386": "Slår den personlige direkte-TV-kanalen på eller av for seeren. Ether skjuler kanalen når seerens bryter er av eller serveren ikke kan bygge et personlig program.",
   "m_117a97fe9e6e62": "Watchtower kan hente nye bilder for deg automatisk.",
   "m_117b0c7300e87d": "Søk til {name} mislykkes hele tiden",
+  "m_117b2b8d2ba08e": "Lagt ut før filmen ble vist for første gang",
   "m_117b7516dcae62": "Kan bruke et sertifikat du angir i {setting}",
   "m_117bc5bd0b52f7": "Fjern alle valg",
   "m_117c4d2a75c3d8": "Noen Blu-ray-plater trenger Java for å kjøre menyene. På laster ned omtrent 41 MB og lar Ether kjøre dem. Uten Java spilles hovedfilmen på disse platene.",

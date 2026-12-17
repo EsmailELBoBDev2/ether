@@ -414,6 +414,7 @@
   },
   "m_00ea2ad531db34": "Synkroniserer… {count} af {total} tilføjet",
   "m_00eab1013d53c4": "llm ollama openai resuméer søgning",
+  "m_00eb3d47e1b6eb": "Kunne ikke se, hvilke filer denne kopi indeholder",
   "m_00ebab4b069ffa": "Holika Dahan og Holi",
   "m_00ebd01c1dafa4": "Startskærme viser, hvad seeren får, efter sidens regler er anvendt, og gentagne titler er fjernet.",
   "m_00ece539f246da": "Tilføj format",
@@ -7839,6 +7840,7 @@
     "one": "Gør den ufuldstændige regel færdig, eller fjern den.",
     "other": "Gør {count} ufuldstændige regler færdige, eller fjern dem."
   },
+  "m_10b53ade6fa686": "Denne kopi indeholder ingen matchende videofil",
   "m_10b68bf6bc6714": "Alle film på TMDB",
   "m_10b6ee3109d35a": "Sådan vælger Ether rækkerne og titlerne i dem.",
   "m_10b701e9bbcf51": "Du kan tilføje op til {max} udgivne adresser.",
@@ -8271,6 +8273,7 @@
   "m_11797a6621d386": "Slår denne seers personlige direkte tv-kanal til eller fra. Ether skjuler den, når seerens indstilling er slået fra, eller når serveren ikke kan bygge personlig programlægning.",
   "m_117a97fe9e6e62": "Watchtower kan hente nye images for dig automatisk.",
   "m_117b0c7300e87d": "Søgninger til {name} fejler hele tiden",
+  "m_117b2b8d2ba08e": "Lagt ud før filmen blev vist første gang",
   "m_117b7516dcae62": "Kan bruge et certifikat, du angiver i {setting}",
   "m_117bc5bd0b52f7": "Fravælg alle",
   "m_117c4d2a75c3d8": "Nogle Blu-ray-diske kræver Java til deres menuer. Til henter cirka 41 MB og lader Ether køre menuerne. Uden Java afspilles hovedfilmen på disse diske.",

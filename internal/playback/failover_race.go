@@ -114,6 +114,11 @@ func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string
 	return m.raceGenerations(ctx, s, tried, alternates, fallback, width, accept, prefer, true, nil)
 }
 
+func alternativeCheckInterrupted(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, core.ErrPlaybackSourceTimeout)
+}
+
 func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool, swap bool, budget *failoverBudget) (*generation, []string, error) {
 	var cands []core.Release
 	gate := m.failoverPreferenceGate(ctx, s, tried)
@@ -194,11 +199,11 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		case r = <-results:
 		case <-deadline:
 			cancel()
-			m.drainRace(s, results, running)
+			m.drainRace(s, results, running, swap)
 			return held, failed, nil
 		case <-ctx.Done():
 			cancel()
-			m.drainRace(s, results, running)
+			m.drainRace(s, results, running, swap)
 			if held != nil {
 				m.dropGeneration(held)
 			}
@@ -224,13 +229,13 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 				m.dropGeneration(held)
 			}
 			if running > 0 {
-				m.drainRace(s, results, running)
+				m.drainRace(s, results, running, swap)
 			}
 			return r.g, failed, nil
 		}
 		if ctx.Err() != nil {
 			cancel()
-			m.drainRace(s, results, running)
+			m.drainRace(s, results, running, swap)
 			if held != nil {
 				m.dropGeneration(held)
 			}
@@ -238,6 +243,8 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		}
 		if transientDatabaseOpen(r.err) {
 			databaseErr = r.err
+		} else if alternativeCheckInterrupted(r.err) {
+			lastErr = r.err
 		} else {
 			failed = append(failed, r.alt.ID)
 			lastErr = r.err
@@ -277,7 +284,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 // drainRace waits for the remaining racers, releases any that opened and
 // records the ones that failed so later failovers skip them. Racers that
 // were only cancelled or rejected solely for needing video encoding are left untried.
-func (m *Manager) drainRace(s *session, results chan raceResult, n int) {
+func (m *Manager) drainRace(s *session, results chan raceResult, n int, swap bool) {
 	m.mu.Lock()
 	track := !m.closed
 	if track {
@@ -293,7 +300,7 @@ func (m *Manager) drainRace(s *session, results chan raceResult, n int) {
 			switch {
 			case r.err == nil && r.g != nil:
 				m.dropGeneration(r.g)
-			case r.err != nil && !transientDatabaseOpen(r.err) && !errors.Is(r.err, context.Canceled) && !isNeedsEncodingRejection(r.err):
+			case swap && r.err != nil && !transientDatabaseOpen(r.err) && !alternativeCheckInterrupted(r.err) && !isNeedsEncodingRejection(r.err):
 				s.mu.Lock()
 				if !slices.Contains(s.tried, r.alt.ID) {
 					s.tried = append(s.tried, r.alt.ID)

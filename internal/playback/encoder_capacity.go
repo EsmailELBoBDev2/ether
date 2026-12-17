@@ -13,9 +13,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// preferVideoCopy holds the primary while verifying compatible alternatives
-// within the existing alternate preparation budget. It can also verify an
-// alternate that avoids tone mapping a 4K source.
+const optionalVideoCopyBudget = 200 * time.Millisecond
+
+// preferVideoCopy gives a fast compatible alternative a chance to avoid a
+// video encode. A source that cannot use an encoder still needs the full
+// alternate budget to find a playable copy.
 func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.QualityProfile, primary *generation, tried []string) *generation {
 	videoOff := m.videoOff(s.caps)
 	// A disc open keeps the authored disc it resolved. A video file that copies
@@ -102,7 +104,11 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 			(opts.DirectStream && d.Kind != "" && d.Kind != core.DecisionDirectPlay && d.VideoCopy)
 	}
 
-	ctx, cancel := context.WithTimeout(withDeferredGenerationFills(ctx), 3*time.Second)
+	budget := optionalVideoCopyBudget
+	if !canUseEncoder {
+		budget = 3 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(withDeferredGenerationFills(ctx), budget)
 	defer cancel()
 	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
 	estimator, _ := m.deps.Resolver.(interface {
@@ -194,7 +200,11 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	fallback := func(size int64) core.MediaInfo { return core.MediaInfo{Size: size, Estimated: true} }
 	g, _, err := m.raceGenerations(ctx, s, tried, candidates, fallback, failoverRaceWidth, verify, nil, false, nil)
 	if g == nil {
-		m.log.Warn("keeping the selected version after checking alternatives", "session", s.id, "candidates", len(candidates), "err", err, "reason", d.Reason)
+		if alternativeCheckInterrupted(err) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			m.log.Debug("alternative checks did not finish before playback", "session", s.id, "candidates", len(candidates))
+			return nil
+		}
+		m.log.Debug("keeping the selected version after checking alternatives", "session", s.id, "candidates", len(candidates), "err", err, "reason", d.Reason)
 		return nil
 	}
 	g.res.VersionSelector = primary.res.VersionSelector

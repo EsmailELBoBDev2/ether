@@ -2851,6 +2851,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
+			// A pending item the provider named is taken up before a
+			// private miss hides its id.
+			s.takeUp(e.accountFP(), pendingTorrent(err))
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
 		}
 		switch {

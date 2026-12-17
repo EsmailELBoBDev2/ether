@@ -498,3 +498,76 @@ func TestRemovalAdoptionSameAccountTwoIDs(t *testing.T) {
 		})
 	}
 }
+
+// A trackerless private Play's answer hides the provider's pending id (a
+// private miss), yet the Play adopted the item: it is taken up on its node
+// before the id is hidden, and another node's delete sees its pending
+// answer for the account. Rows are the cases where the Play reaches the
+// item: without a held id only Torrin's lookup finds it (the others check
+// the cache first and stop). Another node holding the id on Real-Debrid or
+// Torrin is a stated limit: neither leaves a record of it.
+func TestRemovalPrivatePlayAdopts(t *testing.T) {
+	type row struct {
+		kind  string
+		nodes int
+		held  bool
+	}
+	var rows []row
+	for _, kind := range deletingKinds {
+		rows = append(rows, row{kind, 0, true})
+	}
+	rows = append(rows, row{"torrin", 0, false}, row{"torrin", 2, false}, row{"alldebrid", 2, true}, row{"torbox", 2, true})
+	for _, r := range rows {
+		name := r.kind + "/on this node"
+		if r.nodes > 0 {
+			name = r.kind + "/on another node"
+		}
+		if r.held {
+			name += ", holding the id"
+		} else {
+			name += ", found by the adapter"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newAdoptEnv(t, r.kind, r.nodes)
+			var took error
+			e.trial(func(e *adoptEnv) {
+				p := Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), Private: true}
+				if r.held {
+					p.TorrentID = "77"
+				}
+				_, took = e.b.acquireOn(core.WithExplicitPlay(t.Context()), e.b.active()[0], p, acquireReq(false).Choose, false, false)
+			})
+			if !errors.Is(took, core.ErrPrivateUncached) {
+				t.Fatalf("the private Play answered %v", took)
+			}
+			if got := e.f.removes.Load(); got != 0 || !e.saw("kept") {
+				t.Fatalf("deleted the item a private Play adopted (%d)", got)
+			}
+		})
+	}
+}
+
+// A take-up whose provider is no longer configured names no account: it
+// marks the item's pending deletes on every account, keeping too much
+// rather than too little, and no other item.
+func TestRemovalTakeUpUnknownAccount(t *testing.T) {
+	svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
+	pending := map[string]*claimAttempt{}
+	for _, r := range []struct{ name, account, item string }{{"x/77", "fp-x", "77"}, {"y/77", "fp-y", "77"}, {"x/78", "fp-x", "78"}} {
+		scope := claimTestScope(store.OpenTest(t), "realdebrid", true)
+		scope.svc, scope.accountFP = svc, r.account
+		a := takeupAttempt(t, scope, r.item)
+		t.Cleanup(a.pend(r.item))
+		pending[r.name] = a
+	}
+	svc.takeUp("", "77")
+	for name, want := range map[string]bool{"x/77": true, "y/77": true, "x/78": false} {
+		if got := pending[name].isTaken(); got != want {
+			t.Fatalf("%s taken %v, want %v", name, got, want)
+		}
+	}
+	svc.takeUp("fp-x", "78")
+	if !pending["x/78"].isTaken() {
+		t.Fatal("a take-up on the account missed its item")
+	}
+}

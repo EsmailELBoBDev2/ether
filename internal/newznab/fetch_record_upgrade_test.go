@@ -1,0 +1,48 @@
+package newznab
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// A database written by the first version of the download record gains the
+// indexer index on upgrade and keeps its rows.
+func TestFetchRecordUpgradesFromItsFirstVersion(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	// Back to version 1: the later steps undone and forgotten.
+	for _, stmt := range []string{
+		`DROP INDEX newznab_fetches_indexer`,
+		`DELETE FROM schema_migrations WHERE component='newznab_fetches' AND version>1`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3 {
+		if _, err := db.ExecContext(ctx, `INSERT INTO newznab_fetches(id,fetched_at,duration_ms,indexer_id,release_id,link_alias,name,size,title_key,show_key,purpose,requests,outcome,status,vault_key)
+			VALUES(?,?,0,'idx1',?,'','',0,0,0,'play',1,'downloaded',200,'')`, fmt.Sprint("old", i), 1000+i, fmt.Sprint("r", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	indexQuery := `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='newznab_fetches_indexer'`
+	if store.DialectOf(db) == store.Postgres {
+		indexQuery = `SELECT count(*) FROM pg_indexes WHERE indexname='newznab_fetches_indexer'`
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, indexQuery).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("indexer index after upgrade: %d (%v)", n, err)
+	}
+	if got := countFetchRows(t, db); got != 3 {
+		t.Fatalf("%d rows after upgrade, want 3", got)
+	}
+	var version int
+	if err := db.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations WHERE component='newznab_fetches'`).Scan(&version); err != nil || version != 2 {
+		t.Fatalf("recorded version %d (%v), want 2", version, err)
+	}
+}

@@ -66,9 +66,11 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 		s.prepareSeriesYears(ctx, t, req, []core.Release{rel})
 		s.prepareTitleIDVerifications(ctx, t, req, s.catalogLanguage(), []core.Release{rel})
 	}
-	rel = s.applyVerifiedTitleIDs(rel, t, req)
+	// Read the verdicts of the lane that just prepared them.
+	keep := core.KeepWork(ctx)
+	rel = s.applyVerifiedTitleIDsFor(keep, rel, t, req)
 	// An ID-only copy must compete with the current pool before it can play.
-	if checkIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req), nil, anime) != "" {
+	if checkIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAcceptedFor(keep, t.ShowKey, y) }, s.metadataTitleMatches(rel, req), nil, anime) != "" {
 		return false
 	}
 	if check := s.movieTitleCheck(ctx, t, candidateReq); check != nil && check(rel) {

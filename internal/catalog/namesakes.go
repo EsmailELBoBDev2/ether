@@ -215,3 +215,10 @@ func (c *Catalog) UpdateRuntime(ctx context.Context, key core.RatingKey, runtime
 	}
 	return nil
 }
+
+// SeriesReleaseYearConflict reports another show indexed under this release name and year.
+func (c *Catalog) SeriesReleaseYearConflict(ctx context.Context, show core.RatingKey, title string, year int) (bool, error) {
+	var found bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_release_names rn JOIN catalog_titles t ON t.key=rn.key WHERE rn.name=? AND t.type=? AND t.year=? AND t.key<>?)`, releaseparse.NormalizeTitle(title), string(core.TypeShow), year, show).Scan(&found)
+	return found, err
+}

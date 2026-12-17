@@ -161,8 +161,8 @@ type Client struct {
 	log      *slog.Logger
 	opts     options
 
-	lim *rateLimiter
-	brk breaker
+	lim          *rateLimiter
+	brk, keepBrk breaker
 
 	mu          sync.Mutex
 	cache       *respCache

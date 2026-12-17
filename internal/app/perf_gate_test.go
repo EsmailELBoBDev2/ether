@@ -487,7 +487,7 @@ type perfRouteReplay func(context.Context, *App, Options, []perfharness.Viewer, 
 
 func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool, routeReplay ...perfRouteReplay) []*perfharness.Row {
 	sweep := len(routeReplay) != 0
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := t.TempDir()
 	start := time.Now()
 	cfg, err := config.Open(dir)

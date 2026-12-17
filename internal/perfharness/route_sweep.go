@@ -83,6 +83,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 				r.do(ctx, "sweep-setup", client, s, step)
 			}
 		}
+		explicit := map[MatrixRouteKey]bool{}
+		for _, entry := range inventory[client.Surface] {
+			explicit[MatrixRouteKey{client.Surface, entry.Method, entry.Pattern}] = true
+		}
 		for _, entry := range inventory[client.Surface] {
 			methods := []string{entry.Method}
 			if entry.Method == "*" || (entry.Method == http.MethodGet && (client.Surface == "console" || client.Surface == "vela")) {
@@ -94,6 +98,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 					continue
 				}
 				key := MatrixRouteKey{client.Surface, method, entry.Pattern}
+				if entry.Method != method && explicit[key] {
+					continue
+				}
 				registered := MatrixRouteKey{client.Surface, entry.Method, entry.Pattern}
 				reason := skips[registered]
 				if reason == "" {
@@ -131,6 +138,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 	})
 	results, tags := SweepResults{}, map[SweepKey]string{}
 	for _, request := range requests {
+		if err := ctx.Err(); err != nil {
+			return results, tags, err
+		}
 		key := SweepKey{request.key, "cold"}
 		if _, exists := results[key]; exists {
 			continue

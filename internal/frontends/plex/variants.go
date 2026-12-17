@@ -814,6 +814,11 @@ func withPluginMusicFallback(ctx context.Context, allow bool) context.Context {
 	return context.WithValue(ctx, partPluginMusicFallbackCtxKey{}, true)
 }
 
+func etherMusicTrack(t *frontend.Title) bool {
+	return t != nil && t.ItemRef.Plugin() == "ether.music" && isPlayable(t.Type) &&
+		t.MediaClass != frontend.MediaClassVideo
+}
+
 // isPluginMusicTitle reports whether key/t is a plugin music track rather than
 // a plugin video, photo, or non-plugin title.
 func (s *Server) isPluginMusicTitle(ctx context.Context, key frontend.RatingKey, t *frontend.Title) bool {

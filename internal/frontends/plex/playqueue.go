@@ -872,11 +872,11 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			}
 		}
 	}
-	// Only the selected song can open its album for artwork. Reading queue
-	// rows in bulk stays a stored-only operation.
+	// Use stored artwork for this response. A missing backdrop can refresh
+	// the selected album in the background.
 	if selected := byKey[selItem.Key]; selected != nil && selected.ItemRef.Plugin() == "ether.music" && selected.BackdropPath == "" {
 		if track, ok := selected.MusicTrack(); ok && track.Album.Key != 0 && track.Album.BackdropPath == "" && track.Artist.BackdropPath == "" {
-			albumCtx := frontend.WithColdDetail(ctx, track.Album.Key)
+			albumCtx := frontend.WithColdDetail(frontend.WithLocalResponse(ctx), track.Album.Key)
 			if album, err := s.kindItem(albumCtx, pr, track.Album.Key); err == nil && album.BackdropPath != "" {
 				updated := *selected
 				updated.MediaParents = append([]frontend.TitleParent(nil), selected.MediaParents...)
@@ -1011,7 +1011,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			*md = *row.extra
 		} else {
 			rowCtx := catalogCtx
-			if s.isExpKindKey(row.t.Key) {
+			if s.isExpKindKey(row.t.Key) && !etherMusicTrack(row.t) {
 				rowCtx = ctx
 			}
 			s.metadataInto(rowCtx, pr, row.t, renderOpts{detail: true, media: true, playbackResponse: true, listRender: len(rows) > 1 && row.it.ID != selItem.ID, state: state, slotPage: slotPage}, md)

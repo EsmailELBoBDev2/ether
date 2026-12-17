@@ -1025,6 +1025,21 @@ func (i *instance) notePersonalDelivery(r *http.Request, v *frontend.Viewer, she
 	if len(titles) == 0 {
 		return
 	}
+	if shelf.placement == "" || shelf.placement == frontend.PlacementHome {
+		if recorder, ok := i.host.Experience.(frontend.DeliveredRowRecorder); ok {
+			row := shelf.row
+			imp := frontend.NeutralImpression{
+				RowID: row.ID, Kind: row.Kind, Title: row.Title, Rank: row.Rank,
+				Purpose: row.Purpose, Placement: string(frontend.PlacementHome), Situation: row.Situation,
+				Items: make([]frontend.RatingKey, 0, len(titles)),
+			}
+			for _, title := range titles {
+				imp.Items = append(imp.Items, title.Key)
+			}
+			recorder.RecordDeliveredRows(v, []frontend.NeutralImpression{imp})
+			return
+		}
+	}
 	dev := device(r)
 	if shelf.row.Handle == "" {
 		i.queuePersonalCredit(v, dev, shelf.placement, shelf.viewID, shelf.row, titles)

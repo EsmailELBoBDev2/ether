@@ -915,7 +915,7 @@ func validateGrantedFile(ctx context.Context, pluginID, rawPath string, folders 
 }
 
 func runGrantedFileIO[T any](ctx context.Context, cleanup func(T), fn func() (T, error)) (T, error) {
-	if core.LocalStartupIOAllowed(ctx) {
+	if ctx != nil && core.LocalStartupIOAllowed(ctx) {
 		return core.RunLocalStartupIO(ctx, nil, cleanup, fn)
 	}
 	return runFSWithContext(ctx, cleanup, fn)
@@ -1363,26 +1363,14 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		if name == "" {
 			name = filepath.Base(resolved)
 		}
-		src := &localFileSource{
+		return &localFileSource{
 			file:      f,
 			path:      resolved,
 			size:      fi.Size(),
 			name:      name,
 			releaseID: relID,
 			origin:    lp.Origin,
-		}
-		_, err = core.RunLocalStartupIO(ctx, nil, func(core.MediaSource) { _ = src.Close() }, func() (core.MediaSource, error) {
-			if err := core.ReadLocalStartupByte(ctx, src); err != nil {
-				_ = src.Close()
-				return nil, err
-			}
-			return src, nil
-		})
-		if err != nil {
-			_ = src.Close()
-			return nil, err
-		}
-		return src, nil
+		}, nil
 	}
 	if e.inner == nil {
 		return nil, errors.New("plugins: no inner stream engine")
@@ -1513,6 +1501,13 @@ func (l *localFileSource) ReadAtContext(ctx context.Context, p []byte, off int64
 		}
 	}
 	return l.file.ReadAt(p, off)
+}
+
+func (l *localFileSource) ReadLocalStartup(ctx context.Context) error {
+	_, err := core.RunLocalStartupIO(ctx, nil, nil, func() (struct{}, error) {
+		return struct{}{}, core.ReadLocalStartupByte(l)
+	})
+	return err
 }
 
 func (l *localFileSource) Size() int64           { return l.size }

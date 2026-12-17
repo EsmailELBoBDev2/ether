@@ -7745,6 +7745,7 @@
   "m_1073abec097e6c": "Public host name",
   "m_1074073a1e68a4": "The provider could not be found. Check the server address.",
   "m_1074fd39160982": "Months",
+  "m_1075b17ad751c7": "Waited {time} for the disk",
   "m_1075b2c673100d": "Sets how long Ether waits before it looks for a playable release of the same title again. Shows are different: while a new episode has aired in the last 48 hours and no release is found, Ether checks every hour regardless. Allowed values are 1 to 168 hours.",
   "m_1075b2cb3dafcd": "Bevel",
   "m_1075f0d6a2bebd": "Plugin actions",

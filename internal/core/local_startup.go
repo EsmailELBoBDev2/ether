@@ -29,8 +29,7 @@ func WithLocalStartupWaitObserver(ctx context.Context, report func(time.Duration
 
 func LocalStartupWaitTime(ctx context.Context) (time.Duration, bool) {
 	if wait, _ := ctx.Value(localStartupKey{}).(*localStartup); wait != nil {
-		elapsed, active, _ := wait.snapshot()
-		return elapsed, active
+		return wait.snapshot()
 	}
 	return 0, false
 }
@@ -40,14 +39,18 @@ func LocalStartupIOAllowed(ctx context.Context) bool {
 		!IsWarmExtras(ctx) && (ExplicitPlay(ctx) || IsPlaybackDelivery(ctx))
 }
 
-// BeginLocalStartupIO excludes a pending local filesystem operation from
+// beginLocalStartupIO excludes a pending local filesystem operation from
 // playback startup budgets. Explicit cancellation and external deadlines still apply.
-func BeginLocalStartupIO(ctx context.Context) (func(), bool) {
+func beginLocalStartupIO(ctx context.Context) (func(), bool) {
 	if !LocalStartupIOAllowed(ctx) {
 		return func() {}, false
 	}
 	wait := ctx.Value(localStartupKey{}).(*localStartup)
 	wait.mu.Lock()
+	if ctx.Err() != nil {
+		wait.mu.Unlock()
+		return func() {}, false
+	}
 	if wait.active == 0 {
 		wait.since = time.Now()
 	}
@@ -80,18 +83,22 @@ type localStartupDeadline struct {
 	initial  time.Duration
 }
 
-func (w *localStartup) snapshot() (time.Duration, bool, <-chan struct{}) {
+func (w *localStartup) snapshot() (time.Duration, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.elapsedLocked(), w.active > 0
+}
+
+func (w *localStartup) elapsedLocked() time.Duration {
 	elapsed := w.waited
 	if w.active > 0 {
 		elapsed += time.Since(w.since)
 	}
-	return elapsed, w.active > 0, w.changed
+	return elapsed
 }
 
 func (d localStartupDeadline) Deadline() (time.Time, bool) {
-	waited, _, _ := d.wait.snapshot()
+	waited, _ := d.wait.snapshot()
 	end := d.deadline.Add(waited - d.initial)
 	if parent, ok := d.parent.Deadline(); ok && parent.Before(end) {
 		end = parent
@@ -122,50 +129,48 @@ func WithLocalStartupTimeout(parent context.Context, budget time.Duration, cause
 		return context.WithTimeoutCause(parent, budget, cause)
 	}
 	ctx, cancel := context.WithCancelCause(parent)
-	initial, _, _ := wait.snapshot()
+	initial, _ := wait.snapshot()
 	deadline := localStartupDeadline{Context: ctx, parent: parent, wait: wait, deadline: time.Now().Add(budget), initial: initial}
 	go func() {
 		timer := time.NewTimer(budget)
+		timer.Stop()
 		defer timer.Stop()
 		for {
-			waited, active, changed := wait.snapshot()
-			remaining := time.Until(deadline.deadline.Add(waited - initial))
-			if !active {
+			wait.mu.Lock()
+			changed := wait.changed
+			var expiry <-chan time.Time
+			if wait.active == 0 {
+				remaining := time.Until(deadline.deadline.Add(wait.waited - initial))
 				if remaining <= 0 {
 					cancel(startupDeadlineCause{cause})
+					wait.mu.Unlock()
 					return
 				}
 				timer.Reset(remaining)
-				select {
-				case <-timer.C:
-					continue
-				case <-changed:
-					timer.Stop()
-					continue
-				case <-ctx.Done():
-					return
-				}
+				expiry = timer.C
 			}
+			wait.mu.Unlock()
 			select {
+			case <-expiry:
 			case <-changed:
+				timer.Stop()
 			case <-ctx.Done():
 				return
 			}
 		}
 	}()
+
 	return deadline, func() { cancel(nil) }
 }
 
-type localStartupReadKey struct{}
-
-// WithLocalStartupRead asks the real playback open to wait for the first byte
-// before handing the source to probing, direct play or the encoder.
-func WithLocalStartupRead(ctx context.Context) context.Context {
-	return context.WithValue(ctx, localStartupReadKey{}, true)
+// LocalStartupReader confirms the first byte of an on-host file before the
+// source is handed to the client or encoder.
+type LocalStartupReader interface {
+	ReadLocalStartup(context.Context) error
 }
 
-func ReadLocalStartupByte(ctx context.Context, src MediaSource) error {
-	if ctx.Value(localStartupReadKey{}) == nil || !LocalStartupIOAllowed(ctx) || src.Size() <= 0 {
+func ReadLocalStartupByte(src MediaSource) error {
+	if src.Size() <= 0 {
 		return nil
 	}
 	var b [1]byte
@@ -184,8 +189,11 @@ func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, clean
 	if err := ctx.Err(); err != nil {
 		return value, err
 	}
-	finish, active := BeginLocalStartupIO(ctx)
+	finish, active := beginLocalStartupIO(ctx)
 	if !active {
+		if err := ctx.Err(); err != nil {
+			return value, err
+		}
 		return call()
 	}
 	defer finish()

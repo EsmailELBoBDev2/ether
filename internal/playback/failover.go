@@ -2036,9 +2036,12 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		openCtx, cancel = core.WithLocalStartupTimeout(ctx, core.LocalFileProbeTimeout(ctx), nil)
 		defer cancel()
 	}
-	src, finish, err := m.openSource(core.WithLocalStartupRead(openCtx), s.sources, res)
+	src, finish, err := m.openSource(openCtx, s.sources, res)
 	if err == nil {
 		noteStartupAdvance(ctx)
+		if err = readLocalStartup(openCtx, src); err != nil {
+			finish(src.Close())
+		}
 	}
 	confirmWarm := len(cached) > 0 && cached[0] != nil && cached[0].confirmOpening &&
 		cached[0].releaseID == res.Release.ID && cached[0].nzbHash == nzbHash(res.NZB)

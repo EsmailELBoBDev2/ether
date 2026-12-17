@@ -131,6 +131,22 @@ func (a *startupAttempt) timeout(ctx context.Context) (startupTimeout, bool) {
 	return startupTimeout{rule: rule, phase: a.phase, received: a.received, read: a.read}, true
 }
 
+// Confirm local readability while the clients still use the normal pending
+// preparation path. Once a generation is published, its delivery watchdog
+// uses the ordinary startup stall deadline.
+func readLocalStartup(ctx context.Context, src core.MediaSource) error {
+	local, ok := sharedInner(src).(core.LocalStartupReader)
+	if !ok || !core.LocalStartupIOAllowed(ctx) {
+		return nil
+	}
+	noteStartupPhase(ctx, "read_opening")
+	if err := local.ReadLocalStartup(ctx); err != nil {
+		return err
+	}
+	noteStartupAdvance(ctx)
+	return nil
+}
+
 func (m *Manager) openInitialGeneration(ctx context.Context, s *session, res *core.Resolution, fallback func(int64) core.MediaInfo, cached *probeCache) (*generation, error) {
 	if !boundedStartup(ctx, s.caps) {
 		return m.openGenerationRetryDatabase(ctx, s, res, fallback, cached)

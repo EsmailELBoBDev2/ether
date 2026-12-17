@@ -287,6 +287,10 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 		HealthVerified: true,
 		Release:        rel,
 	}
+	if err := readLocalStartup(ctx, src); err != nil {
+		_ = src.Close()
+		return nil, res, err
+	}
 	if m.titleReleaseRejected(ctx, s.ident.key, rel) {
 		_ = src.Close()
 		return nil, res, core.ErrReleaseRejected
@@ -379,7 +383,8 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session, admit func(*g
 		if errors.Is(err, core.ErrStreamLimit) {
 			limitErr = err
 		}
-		if err == nil || s.exact || res == nil || !(timedOut || errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrStereoRequiresVersion) || errors.Is(err, core.ErrStreamLimit)) {
+		if err == nil || s.exact || res == nil || !(timedOut || errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrStereoRequiresVersion) || errors.Is(err, core.ErrStreamLimit) ||
+			res.Release.GrantedLocalFile() && (errors.Is(err, core.ErrLocalRootOffline) || errors.Is(err, core.ErrSourceUnavailable))) {
 			break
 		}
 		excluded = append(excluded, res.Release.ID)

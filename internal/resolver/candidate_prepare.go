@@ -89,7 +89,13 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		if end, ok := parent.Deadline(); ok && m.rel.OpensOnDemand() && m.keys.addonOrder > 0 && playbackSearch(parent) {
 			budget = time.Until(end)
 		}
-		checkCtx, cancel := core.WithLocalStartupTimeout(parent, budget, nil)
+		timeout := context.WithTimeout
+		if m.rel.GrantedLocalFile() {
+			timeout = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+				return core.WithLocalStartupTimeout(ctx, d, nil)
+			}
+		}
+		checkCtx, cancel := timeout(parent, budget)
 		defer cancel()
 		var checked validation
 		if m.prepared != nil {

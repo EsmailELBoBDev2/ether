@@ -7895,6 +7895,7 @@
   "m_1073abec097e6c": "Nome de host público",
   "m_1074073a1e68a4": "O provedor não foi encontrado. Verifique o endereço do servidor.",
   "m_1074fd39160982": "Meses",
+  "m_1075b17ad751c7": "O disco levou {time} para responder",
   "m_1075b2c673100d": "Tempo que o Ether espera antes de procurar outra vez uma versão do mesmo título. Se um episódio foi ao ar nas últimas 48 horas e não há uma versão, a busca é feita a cada hora, independentemente deste ajuste. Escolha de 1 a 168 horas.",
   "m_1075b2cb3dafcd": "Chanfro",
   "m_1075f0d6a2bebd": "Ações do plugin",

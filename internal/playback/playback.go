@@ -1903,7 +1903,8 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		if waited >= startupStallEvidence {
 			m.recordTimeline(s, TimelineEvent{
 				Kind: "local_disk_wait", Level: "info",
-				Detail: strconv.FormatInt(int64(waited.Round(time.Second)/time.Second), 10),
+				Message: fmt.Sprintf("Waited %d s for the disk", waited.Round(time.Second)/time.Second),
+				Detail:  strconv.FormatInt(int64(waited.Round(time.Second)/time.Second), 10),
 			})
 		}
 	})

@@ -114,6 +114,14 @@ function levelTag(level: TimelineLevel): string {
 }
 
 function timelineMessage(entry: TimelineEntry) {
+  if (entry.kind === "local_disk_wait") {
+    const time = new Intl.NumberFormat(getLocale(), {
+      style: "unit",
+      unit: "second",
+      unitDisplay: "long",
+    }).format(Number(entry.detail));
+    return t("Waited {time} for the disk", { time });
+  }
   if (entry.kind === "picked_release") {
     return t("Release picked");
   }
@@ -214,7 +222,7 @@ function conversionReason(kind: PlayDetail["reasonKind"] | undefined, detail = "
 }
 
 function timelineDetail(entry: TimelineEntry) {
-  if (entry.kind === "usenet_check_missing") {
+  if (entry.kind === "usenet_check_missing" || entry.kind === "local_disk_wait") {
     return "";
   }
   if (

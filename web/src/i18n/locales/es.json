@@ -7895,6 +7895,7 @@
   "m_1073abec097e6c": "Nombre de host público",
   "m_1074073a1e68a4": "No se encontró el proveedor. Comprueba la dirección del servidor.",
   "m_1074fd39160982": "Meses",
+  "m_1075b17ad751c7": "Se esperó {time} a que el disco respondiera",
   "m_1075b2c673100d": "Define cuánto espera Ether antes de volver a buscar una versión reproducible del mismo título. Si un episodio salió hace menos de 48 horas y no aparece ninguna versión, Ether vuelve a buscar cada hora. Se permiten de 1 a 168 horas.",
   "m_1075b2cb3dafcd": "Bisel",
   "m_1075f0d6a2bebd": "Acciones del plugin",

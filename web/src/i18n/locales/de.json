@@ -7738,6 +7738,7 @@
   "m_1073abec097e6c": "Öffentlicher Hostname",
   "m_1074073a1e68a4": "Der Anbieter wurde nicht gefunden. Prüfe die Serveradresse.",
   "m_1074fd39160982": "Monate",
+  "m_1075b17ad751c7": "{time} auf das Laufwerk gewartet",
   "m_1075b2c673100d": "Legt fest, wie lange Ether nach einer erfolglosen Suche wartet, bis es denselben Titel erneut sucht. Kann Ether für eine Serienfolge aus den letzten 48 Stunden keine Version finden, prüft es weiterhin stündlich. Erlaubt sind 1 bis 168 Stunden.",
   "m_1075b2cb3dafcd": "Abgeschrägt",
   "m_1075f0d6a2bebd": "Plugin-Aktionen",

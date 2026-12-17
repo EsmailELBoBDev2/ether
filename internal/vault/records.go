@@ -519,7 +519,7 @@ const (
 	rejectedRowsWhere = `dead IN (3,4)`
 	rejectedBytesSQL  = `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE ` + rejectedRowsWhere + ` AND dead=3`
 	rejectedEvictSQL  = `WITH candidates AS (
-			SELECT key, sum(len) OVER (ORDER BY added,key) - len AS prior FROM vault_releases WHERE ` + rejectedRowsWhere + ` AND dead=3 AND key<>?)
+			SELECT key, sum(len) OVER (ORDER BY added,key) - len AS prior FROM vault_releases WHERE ` + rejectedRowsWhere + ` AND dead=3)
 		UPDATE vault_releases SET dead=4 WHERE key IN (SELECT key FROM candidates WHERE prior<?)`
 	rejectedRowsSQL   = `SELECT count(*) FROM vault_releases WHERE ` + rejectedRowsWhere
 	rejectedOldestSQL = `SELECT key FROM vault_releases WHERE ` + rejectedRowsWhere + ` AND key<>? ORDER BY added,key LIMIT ?`
@@ -536,16 +536,17 @@ func (v *library) rejectedBudget() int64 {
 }
 
 // retainRejected applies rejected retention: payloads beyond the byte
-// allowance are dropped oldest first (the row stays as a tombstone), then
-// rows beyond rejectedRowLimit are deleted oldest first with their aliases.
-// keep, the record just written, is never touched.
+// allowance are dropped oldest first (the row stays as a tombstone), the
+// record just written included when it alone no longer fits; then rows
+// beyond rejectedRowLimit are deleted oldest first with their aliases,
+// never keep's row.
 func (v *library) retainRejected(ctx context.Context, tx *sql.Tx, keep Key) error {
 	var total int64
 	if e := tx.QueryRowContext(ctx, rejectedBytesSQL).Scan(&total); e != nil {
 		return e
 	}
 	if limit := v.rejectedBudget(); total > limit {
-		if _, e := tx.ExecContext(ctx, rejectedEvictSQL, keep, total-limit); e != nil {
+		if _, e := tx.ExecContext(ctx, rejectedEvictSQL, total-limit); e != nil {
 			return e
 		}
 	}
@@ -633,6 +634,7 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 		_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb,dead,outcome_reason)
 			VALUES(?,'','',?,'',?,0,0,0,?,?,?,?,?,?,?,?,?,?,?,?,'{}',?,?,?,?)
 			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=excluded.dead,
+				name='',name_sort='',title_key='',year=0,season=0,episode=0,info='{}',
 				added=CASE WHEN excluded.dead=3 THEN excluded.added ELSE vault_releases.added END`,
 			r.Key, kindRejected, ids.TMDB,
 			size, segments, l.pack, l.off, l.length, l.crc, v.node(), cmp.Or(p.Source, p.Release.IndexerID), now, now, flag(p.Private || p.Release.Private), "",

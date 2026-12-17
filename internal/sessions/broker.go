@@ -373,7 +373,7 @@ type Broker struct {
 	lazyWriteMu          sync.Mutex
 	subtitleIntentMu     sync.Mutex
 	lazyWrites           *store.Outbox[string, lazyWrite]
-	versionKeyOnce       sync.Once
+
 	versionKey           []byte
 	deliveryWrites       *store.Outbox[string, func(context.Context) error]
 	sourceOfferMu        sync.Mutex
@@ -1003,16 +1003,14 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	}
 	if req.Intent.ExactVersion && req.ResolvedRelease != "" {
-		if req.Version == "" || b.deps.DB == nil || req.ResolvedRelease == "" || len(req.ResolvedRelease) > 512 {
+		if req.Version == "" || b.deps.DB == nil || len(req.ResolvedRelease) > 512 {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
 		h := b.versionHandles(req.Protocol)
-		item, release, err := h.resolveItemVersion(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Item, req.Version, true)
-		if err != nil {
+		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
+		release := req.ResolvedRelease
+		if err := h.verifyResolvedVersion(ctx, scope, req.Item, req.Version, release); err != nil {
 			return frontend.PlayPlan{}, err
-		}
-		if item != req.Item || release != req.ResolvedRelease {
-			return frontend.PlayPlan{}, core.ErrNotFound
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 		if !core.IsExplicitVersionSlotSelector(release) {

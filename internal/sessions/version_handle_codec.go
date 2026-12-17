@@ -29,7 +29,7 @@ func versionMAC(key []byte, protocol frontend.Protocol, payload []byte) []byte {
 // MediaBrowser clients use UUIDs for version item IDs, and Infuse sometimes
 // returns only the first eight hex digits. Put the selector-dependent MAC
 // first and encode the parent in the trailing seven bytes. RatingKeys fit
-// within 53 bits. The 66-bit MAC is checked against a title-scoped selector
+// within 56 bits. The 66-bit MAC is checked against a title-scoped selector
 // before the encoded parent or selection can be used.
 func versionID(key []byte, protocol frontend.Protocol, item core.RatingKey, release string) string {
 	var parent [8]byte
@@ -58,7 +58,7 @@ func compactVersionParent(handle string) core.RatingKey {
 	var parent [8]byte
 	copy(parent[1:], id[9:])
 	item := core.RatingKey(binary.BigEndian.Uint64(parent[:]))
-	if item >= 1<<53 || !item.Valid() {
+	if !item.Valid() {
 		return 0
 	}
 	return item

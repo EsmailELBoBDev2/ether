@@ -67,12 +67,10 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
 		h := b.versionHandles(req.Protocol)
-		item, release, verr := h.resolveItemVersion(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Item, req.Version, true)
-		if verr != nil {
-			return frontend.PlayPlan{}, verr
-		}
-		if item != req.Item || release != req.ResolvedRelease {
-			return frontend.PlayPlan{}, core.ErrNotFound
+		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
+		release := req.ResolvedRelease
+		if err := h.verifyResolvedVersion(ctx, scope, req.Item, req.Version, release); err != nil {
+			return frontend.PlayPlan{}, err
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 		chosen = &core.ReleaseVariant{ID: release, Auto: release == core.KindAutoVersionID}

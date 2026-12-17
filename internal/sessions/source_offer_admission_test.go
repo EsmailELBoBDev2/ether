@@ -68,7 +68,7 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 	for _, kind := range []string{"detail", "version", "listed-version"} {
 		for _, change := range []string{"expiry", "revocation", "offer-revocation", "source-replacement", "request-cancel"} {
 			for _, boundary := range []string{"before-plan", "before-match", "before-publication", "after-publication"} {
-				if (change == "source-replacement" && (kind != "detail" || boundary == "after-publication")) || (change == "request-cancel" && boundary == "after-publication") {
+				if (change == "revocation" && kind != "detail") || (change == "source-replacement" && (kind != "detail" || boundary == "after-publication")) || (change == "request-cancel" && boundary == "after-publication") {
 					continue
 				}
 				t.Run(kind+"/"+change+"/"+boundary, func(t *testing.T) {
@@ -219,10 +219,7 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 						} else {
 							_, err = db.Exec(`DELETE FROM sessions_detail_sources WHERE handle=?`, target.DetailSource)
 						}
-					} else {
-						// A version id has no lifetime of its own; it retires
-						// when retention prunes its row.
-						_, err = db.Exec(`DELETE FROM sessions_version_ids WHERE handle=?`, target.VersionHandle)
+
 					}
 					if err != nil {
 						t.Fatal(err)

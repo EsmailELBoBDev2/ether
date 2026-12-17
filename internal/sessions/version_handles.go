@@ -43,20 +43,22 @@ func NewVersionHandles(db *sql.DB, b *Broker, protocol frontend.Protocol, key []
 	if b == nil || protocol == "" || len(key) < 16 {
 		return nil, errors.New("sessions: missing version handle dependency")
 	}
-	b.versionKeyOnce.Do(func() {
-		b.versionKey = b.deps.VersionIDKey
+	if len(b.deps.VersionIDKey) == 0 {
+		b.mu.Lock()
 		if len(b.versionKey) == 0 {
 			b.versionKey = append([]byte(nil), key...)
 		}
-	})
+		b.mu.Unlock()
+	}
 	return &versionHandles{db: db, broker: b, protocol: protocol, key: append([]byte(nil), key...)}, nil
 }
 
 func (b *Broker) versionHandles(protocol frontend.Protocol) *versionHandles {
 	key := b.deps.VersionIDKey
 	if len(key) == 0 {
-		b.versionKeyOnce.Do(func() {})
+		b.mu.Lock()
 		key = b.versionKey
+		b.mu.Unlock()
 	}
 	return &versionHandles{db: b.deps.DB, broker: b, protocol: protocol, key: key}
 }
@@ -171,7 +173,7 @@ func (v *versionHandles) addActiveOffers(viewer int64, device string, item core.
 }
 
 func (v *versionHandles) IssueProjectedVersions(_ context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
-	if scope.Protocol != v.protocol || scope.Viewer == nil || scope.Device.ID == "" || item == 0 || len(releases) == 0 || len(releases) > 128 {
+	if scope.Protocol != v.protocol || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || item == 0 || len(releases) == 0 || len(releases) > 128 {
 		return nil, core.ErrNotFound
 	}
 	out := make(map[string]string, len(releases))
@@ -298,7 +300,32 @@ func (v *versionHandles) resolveItemVersion(ctx context.Context, scope frontend.
 	if storedOnly {
 		return v.lookupRow(ctx, scope, handle)
 	}
-	return v.resolveRecord(ctx, scope, handle)
+	parent, release, err := v.resolveRecord(ctx, scope, handle)
+	if v.protocol == "vela" && errors.Is(err, core.ErrNotFound) {
+		target, listedErr := v.ResolveListed(ctx, scope, item, handle)
+		return target.Item, target.Release, listedErr
+	}
+	return parent, release, err
+}
+
+// verifyResolvedVersion authenticates a release already resolved by the
+// frontend. A compact handle can be checked directly with that selector even
+// if the menu changed between resolution and the playback request.
+func (v *versionHandles) verifyResolvedVersion(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle, release string) error {
+	handle = normalizeVersionHandle(handle)
+	if len(v.key) >= 16 && handle != "" && handle == versionID(v.key, scope.Protocol, item, release) {
+		return nil
+	}
+	if compactVersionID(v.protocol) && handle == legacyVersionID(v.key, v.protocol, item, release) {
+		parent, selector, _, err := v.lookupLegacyVersion(ctx, handle)
+		if err == nil && parent == item && selector == release {
+			return nil
+		}
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return err
+		}
+	}
+	return core.ErrNotFound
 }
 
 func (v *versionHandles) ResolveListedPrefix(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, prefix string) (string, frontend.VersionTarget, error) {
@@ -334,9 +361,8 @@ func (v *versionHandles) Resolve(ctx context.Context, scope frontend.VersionScop
 	return frontend.VersionTarget{Item: item, Release: release}, err
 }
 
-// LookupStoredVersion reports a handle with no stored row as
-// frontend.ErrVersionNotStored, so a caller can skip Resolve, which reads
-// the same row first and fails the same way.
+// LookupStoredVersion maps a selection without opening a source. A miss
+// means Resolve cannot find the selector either.
 func (v *versionHandles) LookupStoredVersion(ctx context.Context, scope frontend.VersionScope, handle string) (frontend.VersionTarget, error) {
 	item, release, missing, err := v.lookupStoredRow(frontend.WithQuietIdentity(ctx), scope, handle)
 	if missing {
@@ -430,8 +456,8 @@ func (v *versionHandles) resolveRecord(ctx context.Context, scope frontend.Versi
 	return item, release, nil
 }
 
-// lookupRow reads the version an id names. It does not check that the
-// viewer is offered the release; resolveRecord does that.
+// lookupRow identifies a selector. resolveRecord checks current eligibility
+// before exposing it as an offered version.
 func (v *versionHandles) lookupRow(ctx context.Context, scope frontend.VersionScope, handle string) (core.RatingKey, string, error) {
 	item, release, _, err := v.lookupStoredRow(ctx, scope, handle)
 	return item, release, err
@@ -488,7 +514,7 @@ func (v *versionHandles) lookupLegacyVersion(ctx context.Context, handle string)
 
 func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.VersionScope, handle, sessionID string) error {
 	handle = normalizeVersionHandle(handle)
-	if handle == "" {
+	if handle == "" || scope.Protocol != v.protocol {
 		return core.ErrNotFound
 	}
 	s, _, err := v.broker.access(ctx, frontend.SessionAccess{Viewer: scope.Viewer, Device: scope.Device, Protocol: scope.Protocol}, sessionID)

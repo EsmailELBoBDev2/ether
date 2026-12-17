@@ -2134,7 +2134,13 @@ func newLabProfileTarget(t *testing.T, listing labReferenceData, dialect, profil
 				t.Fatal("grid invalid")
 			}
 			found := false
-			seeded := int64(core.MovieKey(10378))
+			seeded := core.MovieKey(10378)
+			protocol := core.Protocol(dialect)
+			handles, err := sessions.NewVersionHandles(a.db, a.frontends.broker, protocol, a.cfg.DerivedKey("ether-version-id-v1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := frontend.VersionScope{Viewer: viewer, Device: core.Device{ID: target.values["device_id"]}, Protocol: protocol}
 			for _, entry := range grid.Items {
 				if entry.ImageTags["Primary"] == "" {
 					continue
@@ -2145,8 +2151,7 @@ func newLabProfileTarget(t *testing.T, listing labReferenceData, dialect, profil
 				}
 				// Several probed copies are separate items. The rating-key id
 				// stays on the detail route; the grid lists each copy by handle.
-				var parent int64
-				if err := a.db.QueryRow(`SELECT item_id FROM sessions_version_ids WHERE handle=?`, entry.Id).Scan(&parent); err == nil && parent == seeded {
+				if version, err := handles.(frontend.StoredVersionLookup).LookupStoredVersion(context.Background(), scope, entry.Id); err == nil && version.Item == seeded {
 					found = true
 					break
 				}

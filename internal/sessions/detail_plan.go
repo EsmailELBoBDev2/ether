@@ -73,7 +73,7 @@ func (b *Broker) DetailPlan(ctx context.Context, req frontend.PlanRequest) (fron
 		if req.Version == "" || b.deps.DB == nil {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+		h := b.versionHandles(req.Protocol)
 		item, _, err := h.resolveRecord(ctx, frontend.VersionScope{Viewer: viewer, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Version)
 		if err != nil || item != req.Item {
 			return frontend.PlayPlan{}, core.ErrNotFound

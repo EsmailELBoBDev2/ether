@@ -349,7 +349,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			err = ctx.Err()
 		}
 		mc.Hub = stableHomeHubs(pr, hubs)
-		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.scanTruncated}
+		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.scanTruncated && !frontend.FullHomeBuild(ctx)}
 	}
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
@@ -1366,7 +1366,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			buildSec = allowedSecs[0].ID
 		}
 		pluginErr := pluginErr
-		skipCache := pluginErr != nil || pluginScanTruncated
+		skipCache := pluginErr != nil || pluginScanTruncated && !frontend.FullHomeBuild(ctx)
 		if multiSection {
 			// The plugin read already logged its failure. Serve the other libraries
 			// and let the next request rebuild the missing rows.

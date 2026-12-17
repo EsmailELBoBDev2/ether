@@ -3161,6 +3161,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	}()
 	browseShelf := func(q frontend.ItemQuery) (core.Page, error) {
 		page, err := s.readPluginLibraryItems(ctx, v, lib, q, func() context.Context {
+			if frontend.FullHomeBuild(ctx) {
+				return ctx
+			}
 			if scanCtx == nil {
 				scanCtx, cancelScan = context.WithTimeout(ctx, browseBudget)
 			}

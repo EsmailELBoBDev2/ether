@@ -111,3 +111,31 @@ func TestUnplayableNZBRetentionNeverDelaysTheFetch(t *testing.T) {
 		}
 	}
 }
+
+// The background keep is not the caller's work: none of its statements are
+// counted on the fetch's context.
+func TestUnplayableNZBRetentionIsNotCountedOnTheFetch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, unplayableSparseNZB) }))
+	t.Cleanup(server.Close)
+	db := store.OpenTest(t)
+	lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	c := New(testConfig(server.URL), db, Options{Vault: gatedVault{Store: lib, gate: gate}})
+	t.Cleanup(c.cacheWriter.close)
+	ctx, stats := store.WithQueryStats(t.Context())
+	if _, err := c.FetchNZB(ctx, core.Release{ID: "r1", GUID: "g1", Name: "Movie.2020.1080p", NZBURL: server.URL + "/nzb?id=g1"}); err != nil {
+		t.Fatal(err)
+	}
+	before := stats.Queries()
+	close(gate)
+	waitRejectedKeeps(t, c)
+	if _, found, err := lib.(vault.OutcomeReader).OutcomeByAlias(t.Context(), "idx1", "r1"); err != nil || !found {
+		t.Fatalf("not kept: %v", err)
+	}
+	if after := stats.Queries(); after != before {
+		t.Fatalf("the fetch's statements grew from %d to %d after it returned", before, after)
+	}
+}

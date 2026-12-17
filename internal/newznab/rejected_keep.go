@@ -48,7 +48,9 @@ func (c *Client) keepRejected(ctx context.Context, req vault.PutRequest) {
 		return
 	}
 	req.NZB, req.KeepRejected = bytes.Clone(req.NZB), true
-	k.queue = append(k.queue, rejectedJob{ctx: context.WithoutCancel(ctx), req: req})
+	// The keep is not the caller's work: it carries none of the caller's
+	// context (deadline, accounting or statement counters).
+	k.queue = append(k.queue, rejectedJob{ctx: context.Background(), req: req})
 	k.bytes += len(req.NZB)
 	if k.idle == nil {
 		k.idle = make(chan struct{})

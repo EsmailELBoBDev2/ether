@@ -95,7 +95,7 @@ func (m *Marketplaces) RegisterTools(cat *tools.Catalogue) error {
 					return tools.Result{}, tools.Userf("%s", err.Error())
 				}
 				title := extend.T("Add marketplace").Source
-				return marketplaceProposal(ctx, title, extend.T("Add this marketplace to Ether.").Source,
+				return marketplaceProposal(title, extend.T("Add this marketplace to Ether.").Source,
 					map[string]any{"link": entry.IndexURL, "publicKey": entry.PublicKey},
 					[]tools.ProposalDetail{{Label: extend.T("Marketplace link").Source, Value: entry.IndexURL},
 						{Label: extend.T("Signing key").Source, Value: entry.PublicKey}},
@@ -112,7 +112,7 @@ func (m *Marketplaces) RegisterTools(cat *tools.Catalogue) error {
 					if market.ID != id {
 						continue
 					}
-					return marketplaceProposal(ctx, extend.T("Remove marketplace").Source,
+					return marketplaceProposal(extend.T("Remove marketplace").Source,
 						extend.T("Remove this marketplace from Ether. Its installed plugins will keep working.").Source,
 						map[string]any{"marketplaceId": id},
 						[]tools.ProposalDetail{{Label: extend.T("Marketplace").Source, Value: market.Name}},
@@ -134,7 +134,7 @@ func (m *Marketplaces) RegisterTools(cat *tools.Catalogue) error {
 				if show {
 					description = extend.T("Show adult listings in the marketplace.").Source
 				}
-				return marketplaceProposal(ctx, extend.T("Show adult content").Source, description,
+				return marketplaceProposal(extend.T("Show adult content").Source, description,
 					map[string]any{"showAdultContent": show}, nil,
 					func(context.Context) error { return m.SetAdultContent(show) })
 			},
@@ -142,7 +142,7 @@ func (m *Marketplaces) RegisterTools(cat *tools.Catalogue) error {
 	)
 }
 
-func marketplaceProposal(ctx context.Context, title, description string, input map[string]any, details []tools.ProposalDetail, change func(context.Context) error) (tools.Result, error) {
+func marketplaceProposal(title, description string, input map[string]any, details []tools.ProposalDetail, change func(context.Context) error) (tools.Result, error) {
 	apply := func(ctx context.Context) (tools.Result, error) {
 		if err := change(ctx); err != nil {
 			var input *marketplaceInputError
@@ -155,9 +155,6 @@ func marketplaceProposal(ctx context.Context, title, description string, input m
 			}
 		}
 		return tools.Result{Data: map[string]any{"changed": true}}, nil
-	}
-	if tools.IsApprovalReplay(ctx) {
-		return apply(ctx)
 	}
 	return tools.Result{Proposal: &tools.Proposal{
 		Category: title, Description: description, Details: details, Input: input, Apply: apply,

@@ -353,6 +353,9 @@ export interface CatalogueVersion {
 }
 
 export interface CatalogueEntry {
+  adult?: boolean;
+  marketplaceId?: string;
+  marketplaceName?: string;
   id: string;
   name: string;
   summary: string;

@@ -51,7 +51,7 @@ func NewMarketplaces(cfg *config.Store, opts Options) *Marketplaces {
 
 func marketplaceID(entry config.Marketplace) string {
 	key, _ := config.MarketplacePublicKey(entry.PublicKey)
-	return sourceHash(entry.IndexURL + "\x00" + key)
+	return sourceHash(strings.TrimSpace(entry.IndexURL) + "\x00" + key)
 }
 
 func (m *Marketplaces) legacyID() string {
@@ -264,6 +264,7 @@ func (m *Marketplaces) entries(ctx context.Context, cfg config.Plugins) ([]Catal
 		market.service.mu.RUnlock()
 		for _, entry := range entries {
 			item := CatalogueItem{Entry: entry, MarketplaceID: market.ID, MarketplaceName: market.Name}
+			item.Adult = item.Adult || installed[entry.ID].Manifest.Adult
 			pos, exists := positions[entry.ID]
 			if !exists {
 				positions[entry.ID] = len(out)

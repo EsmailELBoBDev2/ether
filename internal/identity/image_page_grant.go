@@ -254,7 +254,16 @@ func (s *ImageGrantService) openClaims(secret string) (imageClaims, error) {
 // stateless image grant scheme, writing zero rows. Serve rechecks viewer
 // activation and current artwork policy before returning bytes.
 func (s *ImageGrantService) SignPage(ctx context.Context, req frontend.ImagePageRequest) ([]frontend.ImageBatchItem, error) {
-	if len(req.Titles) > frontend.MaxImagePageTitles || len(req.Kinds) > 6 {
+	if len(req.Titles) > frontend.MaxImagePageTitles {
+		return nil, frontend.ErrImageBatchLimit
+	}
+	return s.SignArtworkSet(ctx, req)
+}
+
+// SignArtworkSet reads the distinct keys from server-assembled shelves in
+// one policy pass, even when the response contains several client pages.
+func (s *ImageGrantService) SignArtworkSet(ctx context.Context, req frontend.ImagePageRequest) ([]frontend.ImageBatchItem, error) {
+	if len(req.Kinds) > 6 {
 		return nil, frontend.ErrImageBatchLimit
 	}
 	kinds := req.Kinds

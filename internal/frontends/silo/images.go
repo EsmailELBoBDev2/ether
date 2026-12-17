@@ -1,6 +1,7 @@
 package silo
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -109,6 +110,22 @@ func (i *instance) batchCardArtwork(r *http.Request, v *frontend.Viewer, credent
 		return out
 	}
 	kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop, frontend.ImageLogo, frontend.ImageStill}
+	collect := func(page []frontend.ImageBatchItem) {
+		for _, item := range page {
+			if item.Authoritative && len(item.Images) > 0 {
+				out[item.Item] = item.Images
+			}
+		}
+	}
+	if signer, ok := i.host.ImageGrants.(interface {
+		SignArtworkSet(context.Context, frontend.ImagePageRequest) ([]frontend.ImageBatchItem, error)
+	}); ok {
+		page, err := signer.SignArtworkSet(r.Context(), frontend.ImagePageRequest{Credential: credential, Device: device(r), Titles: titles, Kinds: kinds})
+		if err == nil {
+			collect(page)
+		}
+		return out
+	}
 	if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
 		for start := 0; start < len(titles); start += batch {
 			end := min(start+batch, len(titles))
@@ -116,11 +133,7 @@ func (i *instance) batchCardArtwork(r *http.Request, v *frontend.Viewer, credent
 			if err != nil {
 				continue
 			}
-			for _, item := range page {
-				if item.Authoritative && len(item.Images) > 0 {
-					out[item.Item] = item.Images
-				}
-			}
+			collect(page)
 		}
 		return out
 	}

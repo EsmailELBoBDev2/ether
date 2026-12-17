@@ -726,10 +726,25 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	// Native titles have viewer-independent stored rows. Plugin and virtual
 	// items still resolve with the session's own viewer.
 	var keys []frontend.RatingKey
+	pluginKeys := make(map[int64][]frontend.RatingKey)
+	sessionViewers := make(map[int64]frontend.User)
+	_, canBatchPlugins := s.exp().(frontend.TitleBatchReader)
 	for _, e := range entries {
-		if e.key.Kind() != frontend.KindPlaylist && (e.key.Kind() != frontend.KindSeason || s.episodeOrder() == nil) && !s.isExpKindKey(e.key) {
+		switch {
+		case s.isExpKindKey(e.key):
+			if canBatchPlugins {
+				pluginKeys[e.user.ID] = append(pluginKeys[e.user.ID], e.key)
+				sessionViewers[e.user.ID] = e.user
+			}
+		case e.key.Kind() != frontend.KindPlaylist && (e.key.Kind() != frontend.KindSeason || s.episodeOrder() == nil):
 			keys = append(keys, e.key)
 		}
+	}
+	pluginTitles := make(map[int64]map[frontend.RatingKey]frontend.Title, len(pluginKeys))
+	for id, keys := range pluginKeys {
+		user := sessionViewers[id]
+		viewer := &Request{User: &user}
+		pluginTitles[id] = s.kindItemsBatch(withRequest(ctx, viewer), viewer, dedupeKeys(keys))
 	}
 	var titles map[frontend.RatingKey]frontend.Title
 	if len(keys) > 0 {
@@ -775,6 +790,9 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			md = s.playlistMetadata(withRequest(ctx, viewer), pl, false)
+		} else if title, ok := pluginTitles[e.user.ID][e.key]; ok {
+			sessionTitle = &title
+			md = s.metadata(withRequest(ctx, viewer), viewer, sessionTitle, renderOpts{media: true, session: true})
 		} else if title, ok := titles[e.key]; ok && !spokenAudioClass(title.MediaClass) {
 			sessionTitle = &title
 			s.metadataInto(pageCtx, viewer, sessionTitle, render, &md)

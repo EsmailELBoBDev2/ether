@@ -14,6 +14,7 @@ import (
 )
 
 const cacheSnapshotInterval = 5 * time.Second
+const cacheSnapshotWait = 2 * time.Second
 
 type cacheSnapshots struct {
 	mu         sync.Mutex
@@ -24,8 +25,9 @@ type cacheSnapshots struct {
 
 // Both variants are guarded by cacheSnapshots.mu.
 type cacheSnapshot struct {
-	refreshDone chan struct{}
-	published   *cacheSnapshotPayload
+	refreshDone       chan struct{}
+	refreshGeneration uint64
+	published         *cacheSnapshotPayload
 }
 
 type cacheSnapshotPayload struct {
@@ -42,19 +44,8 @@ func (a *App) invalidateCacheSnapshots() {
 	snapshots.mu.Unlock()
 }
 
-func (a *App) serveCacheSnapshot(w http.ResponseWriter, includeFiles bool) {
-	snapshots := &a.cacheSnapshots
-	snapshot := &snapshots.summary
-	if includeFiles {
-		snapshot = &snapshots.withFiles
-	}
-	snapshots.mu.Lock()
-	last := snapshot.published
-	if (last == nil || time.Since(last.completed) >= cacheSnapshotInterval) && snapshot.refreshDone == nil {
-		a.startCacheSnapshotRefresh(snapshot, includeFiles)
-	}
-	snapshots.mu.Unlock()
-
+func (a *App) serveCacheSnapshot(w http.ResponseWriter, r *http.Request, includeFiles bool) {
+	last := a.readCacheSnapshot(r.Context(), includeFiles)
 	w.Header().Set("Cache-Control", "no-store")
 	if last == nil {
 		w.Header().Set("Retry-After", "1")
@@ -65,6 +56,44 @@ func (a *App) serveCacheSnapshot(w http.ResponseWriter, includeFiles bool) {
 	_, _ = w.Write(last.body)
 }
 
+func (a *App) readCacheSnapshot(ctx context.Context, includeFiles bool) *cacheSnapshotPayload {
+	snapshots := &a.cacheSnapshots
+	snapshot := &snapshots.summary
+	if includeFiles {
+		snapshot = &snapshots.withFiles
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, cacheSnapshotWait)
+	defer cancel()
+	for waitCtx.Err() == nil {
+		snapshots.mu.Lock()
+		last := snapshot.published
+		if (last == nil || time.Since(last.completed) >= cacheSnapshotInterval) && snapshot.refreshDone == nil {
+			a.startCacheSnapshotRefresh(snapshot, includeFiles)
+		}
+		done, generation := snapshot.refreshDone, snapshot.refreshGeneration
+		snapshots.mu.Unlock()
+		if last != nil || done == nil {
+			return last
+		}
+
+		select {
+		case <-done:
+			snapshots.mu.Lock()
+			last = snapshot.published
+			invalidated := snapshots.generation != generation
+			snapshots.mu.Unlock()
+			if last != nil || !invalidated {
+				return last
+			}
+			// The finished build was invalidated. Use the remaining wait
+			// budget for a build of the current generation.
+		case <-waitCtx.Done():
+			return nil
+		}
+	}
+	return nil
+}
+
 // startCacheSnapshotRefresh starts at most one build per variant. The caller
 // holds cacheSnapshots.mu until the refresh has been registered.
 func (a *App) startCacheSnapshotRefresh(snapshot *cacheSnapshot, includeFiles bool) {
@@ -72,6 +101,7 @@ func (a *App) startCacheSnapshotRefresh(snapshot *cacheSnapshot, includeFiles bo
 	generation := snapshots.generation
 	done := make(chan struct{})
 	snapshot.refreshDone = done
+	snapshot.refreshGeneration = generation
 	if !a.background.Start(func(ctx context.Context) {
 		body, err := a.buildCacheSnapshot(ctx, includeFiles)
 		if err != nil {

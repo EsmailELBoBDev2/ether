@@ -139,7 +139,7 @@ func (a *App) cacheHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		a.serveCacheSnapshot(w, r.URL.Query().Get("files") == "1")
+		a.serveCacheSnapshot(w, r, r.URL.Query().Get("files") == "1")
 	})
 	mux.HandleFunc("POST /warm", func(w http.ResponseWriter, r *http.Request) {
 		if !a.cfg.OperatorPolicy().AdmitHTTP(w, operatorpolicy.PersistentCache) {

@@ -696,6 +696,12 @@ function cacheBlockLabel(block?: string): string | undefined {
       return t("Device");
     case "source":
       return t("Source");
+    case "bitrate":
+      return t("Bitrate");
+    case "tracks":
+      return t("Audio and subtitles");
+    case "access":
+      return t("Access");
     case "subtitles":
       return t("Subtitles");
   }
@@ -725,7 +731,11 @@ export function TraceDetail({
   playbackReason?: string;
 }) {
   const isPhone = useMediaQuery("(max-width: 767px)");
-  const reason = playbackReason || trace.playbackReason;
+  const cacheFitReason = "Reused the copy already playing/cached — fits your profile";
+  const reason =
+    trace.playbackReason === cacheFitReason
+      ? cacheFitReason
+      : playbackReason || trace.playbackReason;
   const reasonText =
     reason === "Higher-ranked releases did not pass their playback checks."
       ? t("Higher-ranked releases did not pass their playback checks.")
@@ -733,7 +743,9 @@ export function TraceDetail({
         ? t("Higher-ranked releases did not become ready in time.")
         : reason === "Ether reused this release because it passed an earlier playback check."
           ? t("Ether reused this release because it passed an earlier playback check.")
-          : reason && releaseReasonLabel(reason);
+          : reason === cacheFitReason
+            ? t("Reused a saved or already playing copy that fits your profile.")
+            : reason && releaseReasonLabel(reason);
   const ceilings = resolutionCeilings(trace);
   const rawError = trace.err || error;
   const summaryError = decisionErrorSummary(rawError);

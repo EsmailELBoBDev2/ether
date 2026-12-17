@@ -965,6 +965,13 @@ func normalizedReleaseIdentity(name string) string {
 	return b.String()
 }
 
+// PlayingCopy is the source evidence from a local playback session.
+type PlayingCopy struct {
+	Resolution Resolution
+	Media      MediaInfo
+	LastPlayed time.Time
+}
+
 // ReleaseCacheState describes the indexed local segments for one release.
 type ReleaseCacheState struct {
 	Bytes, Size int64

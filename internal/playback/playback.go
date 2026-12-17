@@ -2670,6 +2670,42 @@ func bytesForDuration(info core.MediaInfo, d time.Duration) int64 {
 	return int64(float64(info.Size) * float64(d) / float64(info.Duration))
 }
 
+// PlayingCopies reads current sources for one title from local sessions.
+func (m *Manager) PlayingCopies(key core.RatingKey) []core.PlayingCopy {
+	m.mu.Lock()
+	var sessions []*session
+	for _, session := range m.sessions {
+		if session.ident.key == key {
+			sessions = append(sessions, session)
+		}
+	}
+	m.mu.Unlock()
+
+	now := m.now()
+	var copies []core.PlayingCopy
+	for _, session := range sessions {
+		live := m.sessionLiveness(session, now)
+		if live.Expired || live.State != core.SessionLivenessPlaying {
+			continue
+		}
+		session.mu.Lock()
+		g := session.cur
+		if !session.closed && !session.preparedOnly && session.inputFailureReason == "" && g != nil &&
+			core.MediaDelivered(session.mediaBytes.Load(), session.redirect.delivered()) {
+			g.mu.Lock()
+			info := g.info
+			info.Streams = slices.Clone(info.Streams)
+			info.Chapters, info.Keyframes, info.CopyTimeline = nil, nil, nil
+			g.mu.Unlock()
+			copies = append(copies, core.PlayingCopy{
+				Resolution: *g.res, Media: info, LastPlayed: session.lastActive,
+			})
+		}
+		session.mu.Unlock()
+	}
+	return copies
+}
+
 // Sessions returns snapshots of every live session, oldest first.
 func (m *Manager) Sessions() []*core.PlaySession {
 	return m.snapshotSessions(false)

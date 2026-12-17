@@ -24,6 +24,8 @@ func fixedSlotOrdinal(selector string) int64 {
 		if slot.Ordinal >= 0 && slot.Ordinal < 3 {
 			n = 6 + int64(slot.Ordinal)
 		}
+	case "language":
+		n = languageSlotOrdinal(slot.Language)
 	case "copy":
 		n = 9
 	case "stream":
@@ -79,6 +81,11 @@ func fixedSlotSelector(n int64) string {
 		v.Kind = "stream"
 	case n >= 16 && n <= 19:
 		v.Kind, v.Height = "resolution", []int{480, 720, 1080, 2160}[n-16]
+	case n >= 8192:
+		v.Kind, v.Language = "language", languageForSlotOrdinal(n)
+		if v.Language == "" {
+			return ""
+		}
 	case n >= 128:
 		height, choice := (n-128)/9, (n-128)%9
 		v.Kind = "tier"
@@ -104,6 +111,64 @@ func fixedSlotSelector(n int64) string {
 		return ""
 	}
 	return v.ID()
+}
+
+// Keep this order stable. A number identifies a language independently of
+// the viewer's preference order and the language detected in a source.
+var slotLanguageNames = []string{
+	"afrikaans", "albanian", "arabic", "bengali", "bosnian", "bulgarian", "catalan",
+	"chinese", "croatian", "czech", "danish", "dutch", "english", "estonian",
+	"finnish", "french", "georgian", "german", "greek", "hebrew", "hindi",
+	"hungarian", "icelandic", "indonesian", "irish", "italian", "japanese",
+	"kannada", "korean", "latvian", "lithuanian", "macedonian", "malay",
+	"malayalam", "marathi", "mongolian", "norwegian", "persian", "polish",
+	"portuguese", "portuguese-brazil", "portuguese-portugal", "romanian",
+	"romansh", "russian", "serbian", "slovak", "slovenian", "spanish",
+	"spanish-latino", "spanish-spain", "swedish", "tagalog", "tamil", "telugu",
+	"thai", "turkish", "ukrainian", "urdu", "vietnamese",
+}
+
+func languageSlotOrdinal(lang string) int64 {
+	if i := slices.Index(slotLanguageNames, lang); i >= 0 {
+		return 8192 + int64(i)
+	}
+	// Canonical languages outside the release parser's name vocabulary
+	// may still use their ISO primary code.
+	if len(lang) != 2 && len(lang) != 3 {
+		return 0
+	}
+	var n int64
+	for i := range len(lang) {
+		if lang[i] < 'a' || lang[i] > 'z' {
+			return 0
+		}
+		n = n*26 + int64(lang[i]-'a')
+	}
+	if len(lang) == 3 {
+		n += 26 * 26
+	}
+	return 9216 + n
+}
+
+func languageForSlotOrdinal(n int64) string {
+	if i := n - 8192; i >= 0 && i < int64(len(slotLanguageNames)) {
+		return slotLanguageNames[i]
+	}
+	n -= 9216
+	width := 2
+	if n >= 26*26 {
+		n -= 26 * 26
+		width = 3
+	}
+	if n < 0 || n >= 26*26*26 {
+		return ""
+	}
+	var code [3]byte
+	for i := width - 1; i >= 0; i-- {
+		code[i] = 'a' + byte(n%26)
+		n /= 26
+	}
+	return string(code[:width])
 }
 
 func configuredPartRef(db *sql.DB, id int64) (VariantRef, bool) {

@@ -60,7 +60,7 @@ func TestVariantRegistryRetentionAcrossEviction(t *testing.T) {
 	}
 
 	now = now.Add(variantRetention + time.Hour)
-	if _, ok := r.Lookup(ids[touched]); !ok {
+	if got := r.IDFor(touched.Key, touched.ReleaseID); got != ids[touched] {
 		t.Fatal("lookup before eviction missed")
 	}
 	for i := int64(0); len(r.byID) < maxVariantIDs; i++ {
@@ -84,7 +84,10 @@ func TestVariantRegistryRetentionAcrossEviction(t *testing.T) {
 			t.Fatalf("prune lost %v after eviction", ref)
 		}
 	}
-	if _, ok := r.Lookup(ids[expired]); ok {
-		t.Fatal("prune kept an expired, unreferenced mapping")
+	if _, ok := r.byID[ids[expired]]; ok {
+		t.Fatal("prune kept an expired, unreferenced mapping in the cache")
+	}
+	if got, ok := r.Lookup(ids[expired]); !ok || got != expired {
+		t.Fatal("prune lost a previously issued binding")
 	}
 }

@@ -25,8 +25,6 @@ import (
 // selector is stable across cache fills and is revalidated at admission.
 type versionSlot core.VersionSlotSelector
 
-const versionSlotPrefix = core.VersionSelectorPrefix
-
 func (v versionSlot) id() string {
 	return core.VersionSlotSelector(v).ID()
 }

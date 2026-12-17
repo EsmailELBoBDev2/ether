@@ -135,16 +135,35 @@ func (r *VariantIDs) IDFor(key core.RatingKey, releaseID string) int64 {
 	ref := VariantRef{Key: key, ReleaseID: releaseID}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := r.Flush(ctx); err != nil {
+	ids, err := r.idsFor(ctx, []VariantRef{ref}, true)
+	if err != nil || r.Flush(ctx) != nil {
 		return 0
 	}
-	ids, _ := r.idsFor(ctx, []VariantRef{ref}, true)
 	return ids[ref]
 }
 
-// IDsFor reads a page of existing mappings. PostgreSQL publishes newly
-// allocated IDs once the background writer commits them so an immediate
-// request carrying the bare number can reach any node.
+// ReadIDs resolves published release bindings and fixed configured slots.
+func (r *VariantIDs) ReadIDs(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if r.db == nil {
+		return r.idsFor(ctx, refs, false)
+	}
+	out, err := r.configuredParts(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	// Prefer already-issued IDs, including retired bindings, so a client
+	// that keeps a Media ID can still match the row in a fresh menu.
+	if err := r.readPairs(ctx, refs, func(id int64, entry variantEntry) {
+		out[entry.ref] = id
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
 	if r.db == nil {
 		return r.idsFor(ctx, refs, false)
@@ -155,6 +174,15 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 	}
 	if len(fixed) == 0 {
 		return r.releaseIDsFor(ctx, refs)
+	}
+	fixedRefs := make([]VariantRef, 0, len(fixed))
+	for ref := range fixed {
+		fixedRefs = append(fixedRefs, ref)
+	}
+	if err := r.readPairs(ctx, fixedRefs, func(id int64, entry variantEntry) {
+		fixed[entry.ref] = id
+	}); err != nil {
+		return nil, err
 	}
 	releases := make([]VariantRef, 0, len(refs))
 	for _, ref := range refs {
@@ -239,7 +267,9 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 	for _, ref := range refs {
 		if id, ok := r.byPair[ref]; ok {
 			out[ref] = id
-			r.touchLocked(id)
+			if admitting {
+				r.touchLocked(id)
+			}
 		} else if id, ok := r.pendingFresh[ref]; ok {
 			out[ref] = id
 		} else {
@@ -249,7 +279,6 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 	if !admitting && r.admissions != nil && len(missing) > 0 {
 		if err := r.readPairs(ctx, slices.Collect(maps.Keys(missing)), func(id int64, e variantEntry) {
 			r.cacheLocked(id, e)
-			r.touchLocked(id)
 			out[e.ref] = id
 			delete(missing, e.ref)
 		}); err != nil {
@@ -287,10 +316,10 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 		read := func() error {
 			return r.readPairs(ctx, batch, func(id int64, e variantEntry) {
 				r.cacheLocked(id, e)
-				r.touchLocked(id)
 				out[e.ref] = id
 				delete(missing, e.ref)
 				if admitting {
+					r.touchLocked(id)
 					delete(r.admissions, e.ref)
 				}
 			})
@@ -439,9 +468,6 @@ func (r *VariantIDs) Lookup(id int64) (VariantRef, bool) {
 	defer r.mu.Unlock()
 	r.loadIDLocked(id)
 	e, ok := r.byID[id]
-	if ok {
-		r.touchLocked(id)
-	}
 	return e.ref, ok
 }
 

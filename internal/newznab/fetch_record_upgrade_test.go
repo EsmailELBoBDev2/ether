@@ -7,14 +7,30 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// The download record's table comes with the indexes its reads use: one
+// indexer's records newest first, and no index by release.
+func TestFetchRecordSchema(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	indexQuery := `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`
+	if store.DialectOf(db) == store.Postgres {
+		indexQuery = `SELECT count(*) FROM pg_indexes WHERE indexname=?`
+	}
+	for name, want := range map[string]int{"newznab_fetches_indexer": 1, "newznab_fetches_release": 0} {
+		var n int
+		if err := db.QueryRowContext(ctx, indexQuery, name).Scan(&n); err != nil || n != want {
+			t.Fatalf("index %s: %d (%v), want %d", name, n, err, want)
+		}
+	}
+}
+
 // A database written by the first version of the download record gains the
-// indexer index and the after-eviction column on upgrade and keeps its rows.
+// after-eviction column on upgrade and keeps its rows.
 func TestFetchRecordUpgradesFromItsFirstVersion(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
-	// Back to version 1: the later steps undone and forgotten.
+	// Back to version 1: the later step undone and forgotten.
 	for _, stmt := range []string{
-		`DROP INDEX newznab_fetches_indexer`,
 		`ALTER TABLE newznab_fetches DROP COLUMN after_eviction`,
 		`DELETE FROM schema_migrations WHERE component='newznab_fetches' AND version>1`,
 	} {
@@ -31,14 +47,6 @@ func TestFetchRecordUpgradesFromItsFirstVersion(t *testing.T) {
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	indexQuery := `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='newznab_fetches_indexer'`
-	if store.DialectOf(db) == store.Postgres {
-		indexQuery = `SELECT count(*) FROM pg_indexes WHERE indexname='newznab_fetches_indexer'`
-	}
-	var n int
-	if err := db.QueryRowContext(ctx, indexQuery).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("indexer index after upgrade: %d (%v)", n, err)
-	}
 	if got := countFetchRows(t, db); got != 3 {
 		t.Fatalf("%d rows after upgrade, want 3", got)
 	}
@@ -47,7 +55,7 @@ func TestFetchRecordUpgradesFromItsFirstVersion(t *testing.T) {
 		t.Fatalf("after_eviction after upgrade: %d rows at 0 (%v), want 3", later, err)
 	}
 	var version int
-	if err := db.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations WHERE component='newznab_fetches'`).Scan(&version); err != nil || version != 3 {
-		t.Fatalf("recorded version %d (%v), want 3", version, err)
+	if err := db.QueryRowContext(ctx, `SELECT max(version) FROM schema_migrations WHERE component='newznab_fetches'`).Scan(&version); err != nil || version != 2 {
+		t.Fatalf("recorded version %d (%v), want 2", version, err)
 	}
 }

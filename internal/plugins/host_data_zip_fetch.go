@@ -9,6 +9,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash"
 	"hash/crc32"
@@ -55,6 +56,9 @@ func (r *remoteZIPReader) ReadAt(p []byte, offset int64) (int, error) {
 		n, err := r.host.fetchCacheRangePart(r.ctx, r.req, out, r.meta, offset+int64(out.Len()), offset+int64(prefix), opts, make([]byte, 64<<10))
 		r.left -= n
 		r.host.noteFetchTraffic(r.req, n)
+		if errors.Is(err, errFetchCacheRangeFallback) {
+			return out.Len(), errInvalidCacheRange
+		}
 		if err != nil {
 			return out.Len(), err
 		}
@@ -66,7 +70,7 @@ func (h *host) openRemoteZIP(ctx context.Context, req FetchRequest, limit int64)
 	if limit < zipEndRecordSize {
 		return nil, errDataExceedsSizeLimit
 	}
-	probe := cacheRangeRequest(req, "bytes=-22")
+	probe := cacheRangeRequest(req, fmt.Sprintf("bytes=-%d", zipEndRecordSize))
 	resp, err := h.openFetchWithOptions(ctx, probe, fetchOptions{applyHostLimit: true})
 	if err != nil {
 		return nil, err

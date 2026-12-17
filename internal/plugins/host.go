@@ -497,6 +497,7 @@ func fetchError(host string, err error) error {
 }
 
 type fetchOptions struct {
+	requireManifestNetwork  bool
 	stripCrossOriginHeaders []string
 	stripAllCallerHeaders   bool
 	applyHostLimit          bool
@@ -575,6 +576,9 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	}
 	if g.revoked("network") {
 		h.noteDenied("network")
+		return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
+	}
+	if opts.requireManifestNetwork && (u.User != nil || !networkAllowedURL(r.Manifest.Ether.Permissions.Network, u)) {
 		return nil, fmt.Errorf("%w: network", ErrPermissionDenied)
 	}
 	if !networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) &&
@@ -701,6 +705,9 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		}
 		if grants.revoked("network") {
 			h.noteDenied("network")
+			return fmt.Errorf("%w: network", ErrPermissionDenied)
+		}
+		if opts.requireManifestNetwork && (next.URL.User != nil || !networkAllowedURL(current.Manifest.Ether.Permissions.Network, next.URL)) {
 			return fmt.Errorf("%w: network", ErrPermissionDenied)
 		}
 		if !networkAllowedURL(current.Manifest.Ether.Permissions.Network, next.URL) &&

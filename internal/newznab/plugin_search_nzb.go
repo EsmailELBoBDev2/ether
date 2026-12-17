@@ -14,6 +14,7 @@ const (
 	pluginSearchNZBStoredPrefix     = "plugin-nzb:stored:"
 	pluginSearchNZBSeal             = "plugin-search-nzb/v1"
 	MaxPluginSearchNZBBytes         = 8 << 20
+	MaxPluginSearchNZBDownloadBytes = defaultMaxNZBBytes
 	MaxPluginSearchNZBPasswordBytes = 4096
 )
 
@@ -74,7 +75,7 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 			return core.Release{}, err
 		}
 	}
-	body, doc, err := preparePluginSearchNZB(body, password)
+	body, doc, err := preparePluginSearchNZB(body, password, MaxPluginSearchNZBBytes)
 	if err != nil {
 		return core.Release{}, err
 	}
@@ -94,15 +95,24 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 // PreparePluginSearchNZB validates a route response and embeds its password
 // before the indexer client stores the XML in the vault.
 func PreparePluginSearchNZB(body []byte, password string) ([]byte, error) {
-	body, doc, err := preparePluginSearchNZB(body, password)
+	return preparePluginRouteNZB(body, password, MaxPluginSearchNZBBytes)
+}
+
+// PreparePluginSearchNZBDownload validates a URL-supplied NZB at the indexer limit.
+func PreparePluginSearchNZBDownload(body []byte, password string) ([]byte, error) {
+	return preparePluginRouteNZB(body, password, MaxPluginSearchNZBDownloadBytes)
+}
+
+func preparePluginRouteNZB(body []byte, password string, maxBytes int) ([]byte, error) {
+	body, doc, err := preparePluginSearchNZB(body, password, maxBytes)
 	if err == nil && doc.HasExecutablePayload() {
 		return nil, core.ErrNotMediaFile
 	}
 	return body, err
 }
 
-func preparePluginSearchNZB(body []byte, password string) ([]byte, *nzb.NZB, error) {
-	if len(body) > MaxPluginSearchNZBBytes || len(password) > MaxPluginSearchNZBPasswordBytes {
+func preparePluginSearchNZB(body []byte, password string, maxBytes int) ([]byte, *nzb.NZB, error) {
+	if len(body) > maxBytes || len(password) > MaxPluginSearchNZBPasswordBytes {
 		return nil, nil, errPluginNZB
 	}
 	doc, err := nzb.Parse(body)
@@ -112,7 +122,7 @@ func preparePluginSearchNZB(body []byte, password string) ([]byte, *nzb.NZB, err
 	if password = strings.TrimSpace(password); password != "" && password != doc.Password() {
 		var ok bool
 		body, ok = doc.SubsetMeta(func(*nzb.File) bool { return true }, map[string]string{"password": password})
-		if !ok || len(body) > MaxPluginSearchNZBBytes {
+		if !ok || len(body) > maxBytes {
 			return nil, nil, errPluginNZB
 		}
 	}

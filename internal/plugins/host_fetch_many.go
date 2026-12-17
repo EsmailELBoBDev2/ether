@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 const (
@@ -426,6 +427,36 @@ func (h *host) fetchOne(
 		out.Headers[k] = resp.Header.Get(k)
 	}
 	return out, nil
+}
+
+// DownloadSourceNZB downloads a document named by a source plugin's route.
+// It uses the host fetch transport and current network grants, with the
+// caller's NZB size limit and a deadline separate from the plugin route.
+func (m *Manager) DownloadSourceNZB(ctx context.Context, pluginID, rawURL string, maxBytes int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, maxHostHTTPFetchTimeout)
+	defer cancel()
+	ctx = safefetch.WithoutMediaURLPolicy(ctx)
+	ctx = safefetch.WithTrustedOriginFor(ctx, "", rawURL)
+	ctx = safefetch.WithTrustedHosts(ctx, nil)
+	h := &host{m: m, plugin: pluginID}
+	req := FetchRequest{URL: rawURL}
+	resp, err := h.openFetchWithOptions(ctx, req, fetchOptions{applyHostLimit: true, requireManifestNetwork: true})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: NZB download returned HTTP %d", ErrFetchFailed, resp.StatusCode)
+	}
+	body, totalRead, err := readFetchBody(resp.Body, maxBytes, nil)
+	h.noteFetchTraffic(req, totalRead)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: could not read the NZB download", ErrFetchFailed)
+	}
+	return body, nil
 }
 
 // HTTPFetchMany runs up to MaxFetchManyRequests outbound HTTP calls concurrently

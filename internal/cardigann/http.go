@@ -768,11 +768,17 @@ func newResettableJar() *resettableJar {
 	return j
 }
 
-type cookieScope struct{ name, domain, path string }
+// hostOnly marks a cookie set without a Domain attribute: only its own host
+// sees it, never a subdomain.
+type cookieScope struct {
+	name, domain, path string
+	hostOnly           bool
+}
 
 func scopeOf(u *url.URL, c *http.Cookie) cookieScope {
 	domain := strings.TrimPrefix(c.Domain, ".")
-	if domain == "" {
+	hostOnly := domain == ""
+	if hostOnly {
 		domain = u.Hostname()
 	}
 	path := c.Path
@@ -782,7 +788,7 @@ func scopeOf(u *url.URL, c *http.Cookie) cookieScope {
 			path = u.Path[:end]
 		}
 	}
-	return cookieScope{c.Name, strings.ToLower(domain), path}
+	return cookieScope{c.Name, strings.ToLower(domain), path, hostOnly}
 }
 
 func (j *resettableJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
@@ -819,7 +825,7 @@ func (j *resettableJar) mergeSolution(u *url.URL, cookies []*http.Cookie, restor
 	// A scope this host cannot see belongs to another host: leave it alone.
 	host := strings.ToLower(u.Hostname())
 	for scope := range j.scopes {
-		if host != scope.domain && !strings.HasSuffix(host, "."+scope.domain) {
+		if host != scope.domain && (scope.hostOnly || !strings.HasSuffix(host, "."+scope.domain)) {
 			continue
 		}
 		target := url.URL{Scheme: "https", Host: u.Host, Path: scope.path}

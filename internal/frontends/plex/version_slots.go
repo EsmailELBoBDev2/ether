@@ -386,13 +386,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 		}
 		if manualOffer && !mobileFacts {
-			bitrate := v.Info.BitrateKbps
-			if coldWebOffer && placeholderSlot(v) {
-				// An empty search tier keeps its Part and selector without
-				// reporting a planning rate as a file bitrate.
-				bitrate = 0
-			}
-			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: bitrate}
+			// The display projection already removes planning rates. Keep
+			// any independently known source rate on the picker row.
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
 		} else if htmlTV {
 			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, v.Release.Info.Height, !v.Auto)
 		}
@@ -503,6 +499,14 @@ func compactPlexVersionMenu(pr *Request) bool {
 	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
 }
 
+func (s *Server) webVideoEncodeDisabled(pr *Request, caps frontend.ClientCaps) bool {
+	if !strings.EqualFold(pr.Product, "Plex Web") {
+		return false
+	}
+	transcode := s.cfg().Transcode
+	return caps.NoVideoTranscode || transcode.VideoTranscodingOff() || transcode.VideoEncodeBlocked()
+}
+
 func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
 	resolution := ""
 	if video := v.Info.Video(); !v.Info.Estimated && video != nil {
@@ -527,15 +531,11 @@ func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media
 		// This slot has a search tier but no file resolution for Web to use.
 		m.VideoResolution = ""
 	}
-	// Suppress the title's resolution even when Web has no suffix to show.
-	resolutionSuffix := resolution
-	if resolutionSuffix == "" {
-		resolutionSuffix = "unknown"
-	}
 	if v.Availability == "" && v.Release.GrantedLocalFile() {
 		v.Availability = frontend.VersionInstant
 	}
-	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
+	// When Web has no resolution field, the title carries the search tier.
+	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, m.VideoResolution, true, used)
 	attr := "title"
 	// iOS queues carry full source titles alongside the picker label.
 	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == key && pr.catalogueDetailKey != key
@@ -619,4 +619,19 @@ func (p *playIdentities) issueConfiguredSlots(k playIdentityKey, vs []frontend.R
 	e.configured = true
 	e.resolved = true
 	e.at = now
+}
+
+// extendFrozenAutoSlots completes the picker of a client that started on
+// Auto with no other issued Media indices. A concurrent render may win.
+func (p *playIdentities) extendFrozenAutoSlots(k playIdentityKey, tail []frontend.ReleaseVariant) []frontend.ReleaseVariant {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e := p.m[k]
+	if e == nil || !e.frozen || !e.configured || !e.resolved || len(e.variants) == 0 || !e.variants[0].Auto {
+		return nil
+	}
+	if len(e.variants) == 1 {
+		e.variants = append(e.variants, cloneVariants(tail)...)
+	}
+	return cloneVariants(e.variants)
 }

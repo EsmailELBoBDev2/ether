@@ -19,6 +19,7 @@ import (
 // and their current init segments. Guarded by Session.mu.
 type dashState struct {
 	pms      bool // Plex TV manifest shape and buffer requirements
+	played   bool // client has reported playing at least once
 	reps     []dashRep
 	initURL  string
 	mediaURL string

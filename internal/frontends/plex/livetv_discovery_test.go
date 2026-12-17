@@ -111,12 +111,19 @@ func TestLiveDiscoveryBoundedProjection(t *testing.T) {
 	}
 }
 
-type coldDiscoveryLineup struct{ discoveryLineup }
+type coldDiscoveryLineup struct {
+	discoveryLineup
+	release chan struct{}
+}
 
-func (*coldDiscoveryLineup) GuideForChannels(ctx context.Context, _ *frontend.User, _, _ time.Time, _ []string) ([]frontend.LiveTVProgramme, error) {
+func (d *coldDiscoveryLineup) GuideForChannels(ctx context.Context, _ *frontend.User, _, _ time.Time, _ []string) ([]frontend.LiveTVProgramme, error) {
 	// The category index stays cold for every request in this regression.
-	<-ctx.Done()
-	return nil, ctx.Err()
+	select {
+	case <-d.release:
+		return nil, frontend.ErrNotAvailable
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (*coldDiscoveryLineup) SampleOnNow(_ context.Context, _ *frontend.User, now time.Time, limit int) ([]frontend.LiveTVChannel, []frontend.LiveTVProgramme, error) {
@@ -134,7 +141,9 @@ func (*coldDiscoveryLineup) SampleOnNow(_ context.Context, _ *frontend.User, now
 func TestPlexWebLiveDiscoveryWhileCategoryIndexWarms(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()
-	f.srv.setLiveTV(&coldDiscoveryLineup{})
+	live := &coldDiscoveryLineup{release: make(chan struct{})}
+	defer close(live.release)
+	f.srv.setLiveTV(live)
 	f.srv.setTestSubscription(true)
 	for _, path := range []string{"/hubs/discover", "/hubs/discover?promoted=1&includeTypeFirst=1", "/watchnow/all"} {
 		res := f.request(t, "GET", liveProviderPath+path, map[string]string{

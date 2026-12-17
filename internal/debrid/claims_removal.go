@@ -103,10 +103,11 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 			defer cancel()
 			snap, err := removeProviderItem(ctx, att, reason, id, r.enabledNow(s.svc), inUse, remove)
 			// A later proof write is queued again: the item is kept, and
-			// while the Service closes the row stays due for the next start.
+			// while the Service closes the row stays due for the next start,
+			// unless the item was taken up meanwhile (as removeProviderItem).
 			if snap.deferred {
 				snap.key.Veto = vetoRule
-				if !s.svc.closing() {
+				if !s.svc.closing() || att.isTaken() {
 					att.settleKept()
 				}
 			}

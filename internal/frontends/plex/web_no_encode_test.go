@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -98,10 +99,8 @@ func TestPlexWebAutoWithVideoEncodeDisabled(t *testing.T) {
 			versions := f.get(t, path+"?includeMarkers=1&includeChapters=1&includeStreams=1", headers...)
 			body := versions.Body.String()
 			var uhd string
-			for _, label := range []string{"2160p · Needs download", "2160p · Unavailable", "2160p"} {
-				if uhd = mediaBlock(body, label); uhd != "" {
-					break
-				}
+			if title := regexp.MustCompile(`<Media [^>]* title="(2160p(?: · [^"]*)?)"`).FindStringSubmatch(body); title != nil {
+				uhd = mediaBlock(body, title[1])
 			}
 			if versions.Code != http.StatusOK || !strings.Contains(body, `videoResolution="1080"`) || uhd == "" {
 				t.Fatalf("Play Version should show both 1080p and 4K: %d %s", versions.Code, versions.Body.String())

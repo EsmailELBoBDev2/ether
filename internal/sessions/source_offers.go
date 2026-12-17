@@ -139,10 +139,8 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		}
 		var release string
 		queued := false
-		if q := s.broker.versionWrites; q != nil {
-			if pending, ok := q.Pending(reference); ok && pending.surface == s.protocol {
-				item, release, queued = int64(pending.item), pending.release, true
-			}
+		if pending, ok := s.broker.pendingVersionID(reference); ok && pending.surface == s.protocol {
+			item, release, queued = int64(pending.item), pending.release, true
 		}
 		if !queued {
 			err := lookup.QueryRowContext(ctx, `SELECT item_id,release_id FROM sessions_version_ids WHERE handle=? AND surface=?`, reference, string(s.protocol)).Scan(&item, &release)

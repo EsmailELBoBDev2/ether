@@ -615,7 +615,7 @@ func (s *Server) handlePlayQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var snap playQueue
-	if r.URL.Query().Get("own") == "1" {
+	if r.Method != http.MethodHead && r.URL.Query().Get("own") == "1" {
 		snap, ok = s.queues.Take(id, u.ID, FromContext(r.Context()).ClientID, s.now())
 	} else {
 		snap, ok = s.queues.Get(id, u.ID)

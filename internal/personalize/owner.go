@@ -1028,7 +1028,6 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 	if err != nil {
 		return nil, err
 	}
-	e.rec.flush(ctx)
 	seen, err := e.store.lastSeen(ctx)
 	if err != nil {
 		return nil, err

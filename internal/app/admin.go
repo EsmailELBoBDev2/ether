@@ -15,7 +15,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/artwork"
-	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contactinfo"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -130,12 +129,7 @@ func (a *App) buildAdmin() http.Handler {
 			viewer := a.users.ActivePlexUserByPlexID(a.users.OwnerPlexID())
 			return viewer != nil && viewer.IsOwner
 		},
-		ResolveOwnerToken: func(ctx context.Context, token string) (*core.User, error) {
-			if auth.IsOwnerSession(token) {
-				return a.users.OwnerSession(ctx, token)
-			}
-			return a.users.Authenticate(ctx, token)
-		},
+		ResolveOwnerToken:        a.users.ReadOwner,
 		ResolveHistoryOwnerToken: a.users.ReadOwner,
 		Sessions:                 a.users,
 		TestProviderSpeed:        a.testProviderSpeed,

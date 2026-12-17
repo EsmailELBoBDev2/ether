@@ -256,10 +256,39 @@ type versionWrite struct {
 }
 
 func (b *Broker) saveVersionID(ctx context.Context, handle string, w versionWrite) error {
-	_, err := b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at)
-VALUES(?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at
-WHERE sessions_version_ids.seen_at<excluded.seen_at`, handle, string(w.surface), int64(w.item), w.release, w.seen)
+	_, err := b.deps.DB.ExecContext(ctx, saveVersionIDSQL, handle, string(w.surface), int64(w.item), w.release, w.seen)
 	return err
+}
+
+const saveVersionIDSQL = `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at)
+VALUES(?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at
+WHERE sessions_version_ids.seen_at<excluded.seen_at`
+
+func versionBookkeepingKey(handle string) store.BookkeepingKey {
+	return store.BookkeepingKey{Kind: "playback version ID", ID: handle}
+}
+
+func (b *Broker) queueVersionID(handle string, w versionWrite) bool {
+	if store.HasBookkeeping(b.deps.DB) {
+		return store.QueueBookkeeping(b.deps.DB, versionBookkeepingKey(handle), store.BookkeepingWrite{
+			Value: w, ObservedAt: w.seen,
+			Apply: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, saveVersionIDSQL, handle, string(w.surface), int64(w.item), w.release, w.seen)
+				return err
+			},
+		})
+	}
+	return b.versionWrites != nil && b.versionWrites.Enqueue(handle, w)
+}
+
+func (b *Broker) pendingVersionID(handle string) (versionWrite, bool) {
+	if value, ok := store.PendingBookkeeping(b.deps.DB, versionBookkeepingKey(handle)); ok {
+		return value.(versionWrite), true
+	}
+	if q := b.versionWrites; q != nil {
+		return q.Pending(handle)
+	}
+	return versionWrite{}, false
 }
 
 // remember stores the ids a lookup must map back, writing only ids that are
@@ -296,9 +325,9 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 	if len(releases) == 0 {
 		return nil
 	}
-	if v.broker.versionWrites != nil {
+	if v.broker.versionWrites != nil || (v.broker.deps.Cluster == nil && store.HasBookkeeping(v.db)) {
 		for _, release := range releases {
-			if !v.broker.versionWrites.Enqueue(ids[release], versionWrite{v.protocol, item, release, now.Unix()}) {
+			if !v.broker.queueVersionID(ids[release], versionWrite{v.protocol, item, release, now.Unix()}) {
 				return core.ErrNotAvailable
 			}
 		}
@@ -541,10 +570,8 @@ func (v *versionHandles) lookupStoredRow(ctx context.Context, scope frontend.Ver
 	if _, err := v.broker.viewer(ctx, scope.Viewer); err != nil {
 		return 0, "", false, err
 	}
-	if q := v.broker.versionWrites; q != nil {
-		if pending, ok := q.Pending(handle); ok && pending.surface == v.protocol {
-			return pending.item, pending.release, false, nil
-		}
+	if pending, ok := v.broker.pendingVersionID(handle); ok && pending.surface == v.protocol {
+		return pending.item, pending.release, false, nil
 	}
 	var item, seen int64
 	var release string
@@ -552,10 +579,18 @@ func (v *versionHandles) lookupStoredRow(ctx context.Context, scope frontend.Ver
 	if err == nil && !frontend.QuietIdentity(ctx) && v.broker.deps.Now().Sub(time.Unix(seen, 0)) >= versionIDSeen {
 		// A client resolving a cached id keeps it alive without a listing.
 		now := v.broker.deps.Now()
-		if q := v.broker.versionWrites; q != nil {
+		if store.HasBookkeeping(v.db) {
+			until := now.Unix()
+			cutoff := now.Add(-versionIDSeen).Unix()
+			store.QueueBookkeeping(v.db, store.BookkeepingKey{Kind: "playback version activity", ID: handle}, store.BookkeepingWrite{
+				ObservedAt: until,
+				Apply: func(ctx context.Context, tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, `UPDATE sessions_version_ids SET seen_at=? WHERE handle=? AND seen_at<?`, until, handle, cutoff)
+					return err
+				},
+			})
+		} else if q := v.broker.versionWrites; q != nil {
 			q.Enqueue(handle, versionWrite{v.protocol, core.RatingKey(item), release, now.Unix()})
-		} else {
-			_, _ = v.db.ExecContext(ctx, `UPDATE sessions_version_ids SET seen_at=? WHERE handle=? AND seen_at<?`, now.Unix(), handle, now.Add(-versionIDSeen).Unix())
 		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {

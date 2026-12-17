@@ -250,7 +250,6 @@ type App struct {
 	familyWrites       *store.Outbox[frontendFamilyKey, string]
 	familyMu           sync.Mutex
 	familyClosed       bool
-	homeArtworkWrites  *store.Outbox[core.RatingKey, struct{}]
 	personalHomeWrites *store.Outbox[personalHomeKey, personalHomeWrite]
 	db                 *sql.DB
 	sqliteMonitor      *store.SQLiteMonitor
@@ -718,14 +717,13 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.log.Info("startup phase", "phase", name, "duration", time.Since(phaseStart))
 		phaseStart = time.Now()
 	}
-	a.closers = append(a.closers, func() { a.db.Close() })
+	a.closers = append(a.closers, func() { a.db.Close() }, store.TrackBookkeeping(a.db))
 	if dialect == store.Postgres {
 		if err := a.startDatabaseMonitor(ctx, dbCfg.URL); err != nil {
 			a.Close()
 			return nil, err
 		}
 	}
-	a.initHomeArtworkWriter()
 	a.initPersonalHomeWriter()
 	if dialect == store.SQLite {
 		monitor, stop := store.MonitorSQLite(filepath.Join(opts.DataDir, "ether.db"))

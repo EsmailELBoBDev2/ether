@@ -725,6 +725,20 @@ func (s *Service) RecordPersonMappings(ctx context.Context, mappings []PersonMap
 	if len(toWrite) == 0 {
 		return
 	}
+	now := time.Now().Unix()
+	if store.HasBookkeeping(s.db) {
+		for _, m := range toWrite {
+			store.QueueBookkeeping(s.db, personMappingKey(m.TagKey), store.BookkeepingWrite{
+				Value: m,
+				Apply: func(ctx context.Context, tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, personMappingInsert+"(?,?,?,?,?)"+personMappingUpsert, m.TagKey, m.PersonTMDB, m.Name, m.Thumb, now)
+					return err
+				},
+			})
+		}
+		return
+	}
+
 	// Shared writers lock tag rows in the same order.
 	sort.Slice(toWrite, func(i, j int) bool { return toWrite[i].TagKey < toWrite[j].TagKey })
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -732,7 +746,6 @@ func (s *Service) RecordPersonMappings(ctx context.Context, mappings []PersonMap
 		return
 	}
 	defer tx.Rollback()
-	now := time.Now().Unix()
 	// Evaluate no-ops against the durable row. A local memo cannot see another
 	// writer's correction. Only keep omitted fields when the person is the same.
 	const chunk = 100
@@ -744,7 +757,15 @@ func (s *Service) RecordPersonMappings(ctx context.Context, mappings []PersonMap
 			values = append(values, "(?,?,?,?,?)")
 			args = append(args, m.TagKey, m.PersonTMDB, m.Name, m.Thumb, now)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plexguid_person_map(tag_key,person_tmdb,name,thumb,updated_at) VALUES`+strings.Join(values, ",")+`
+		if _, err := tx.ExecContext(ctx, personMappingInsert+strings.Join(values, ",")+personMappingUpsert, args...); err != nil {
+			return
+		}
+	}
+	_ = tx.Commit()
+}
+
+const personMappingInsert = `INSERT INTO plexguid_person_map(tag_key,person_tmdb,name,thumb,updated_at) VALUES`
+const personMappingUpsert = `
 			ON CONFLICT(tag_key) DO UPDATE SET
 				person_tmdb=excluded.person_tmdb,
 				name=CASE WHEN excluded.person_tmdb<>plexguid_person_map.person_tmdb OR excluded.name<>'' THEN excluded.name ELSE plexguid_person_map.name END,
@@ -752,11 +773,10 @@ func (s *Service) RecordPersonMappings(ctx context.Context, mappings []PersonMap
 				updated_at=excluded.updated_at
 			WHERE excluded.person_tmdb<>plexguid_person_map.person_tmdb
 				OR (excluded.name<>'' AND excluded.name<>plexguid_person_map.name)
-				OR (excluded.thumb<>'' AND excluded.thumb<>plexguid_person_map.thumb)`, args...); err != nil {
-			return
-		}
-	}
-	_ = tx.Commit()
+				OR (excluded.thumb<>'' AND excluded.thumb<>plexguid_person_map.thumb)`
+
+func personMappingKey(tag string) store.BookkeepingKey {
+	return store.BookkeepingKey{Kind: "Plex person mapping", ID: tag}
 }
 
 // PersonByTagKey resolves a real 24-hex Plex person tagKey to its mapped TMDB
@@ -768,6 +788,9 @@ func (s *Service) PersonByTagKey(ctx context.Context, tagKey string) (PersonMapp
 	tagKey = strings.ToLower(strings.TrimSpace(tagKey))
 	if !IsPersonTagKey(tagKey) {
 		return PersonMapping{}, false
+	}
+	if value, ok := store.PendingBookkeeping(s.db, personMappingKey(tagKey)); ok {
+		return value.(PersonMapping), true
 	}
 	var m PersonMapping
 	if err := s.db.QueryRowContext(ctx, `SELECT tag_key, person_tmdb, name, thumb FROM plexguid_person_map WHERE tag_key=?`, tagKey).

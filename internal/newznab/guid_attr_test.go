@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -180,12 +181,12 @@ func checkGUIDSecrets(t *testing.T, path, secret string, got []core.Release) {
 }
 
 // Whichever way results leave a client (memory cache, a pending cache write,
-// a hydrated cache row), a refetch id holding one of its configured secrets
-// Whichever way results leave a client (memory cache, a pending cache write,
 // a hydrated cache row), a refetch id holding a secret the client sends is
 // dropped and a plain one kept. Results are bound when cached too, so the
-// memory and pending rows put the secret back into the cached copy before
-// reading, to show the read side binds on its own.
+// memory row puts the secret back into the cached copy, and the pending row
+// is read from a copy of the write with the secret put back (the write
+// itself is left to the background writer), to show the read side binds on
+// its own.
 func TestRefetchIDNeverCarriesAConfiguredSecret(t *testing.T) {
 	ctx := context.Background()
 	reinject := func(rels []core.Release, secret string) {
@@ -237,20 +238,26 @@ func TestRefetchIDNeverCarriesAConfiguredSecret(t *testing.T) {
 					t.Fatal("no pending write")
 				}
 				checkGUIDSecrets(t, "pending insert", tc.secret, job.results)
-				reinject(job.results, tc.secret)
 				got, ok := c.cacheGet(ctx, "k")
 				if !ok {
 					_ = tx.Rollback()
 					t.Fatal("not served from the pending write")
 				}
 				checkGUIDSecrets(t, "pending read", tc.secret, got)
+				// The writer may be encoding job.results right now, so the
+				// secret goes back into a copy of the write, read as
+				// cacheGet reads a pending one.
+				carried := *job
+				carried.results = slices.Clone(job.results)
+				reinject(carried.results, tc.secret)
+				got, ok = c.readSearchWrite(ctx, &carried)
+				if !ok {
+					_ = tx.Rollback()
+					t.Fatal("pending write copy not read")
+				}
+				checkGUIDSecrets(t, "pending read with the secret put back", tc.secret, got)
 				// Written, the row holds no secret, also in the link, and
 				// reads back with the link whole.
-				for i := range job.results {
-					if job.results[i].GUID != "plain" {
-						job.results[i].GUIDAttr = ""
-					}
-				}
 				_ = tx.Rollback()
 				waitSearchCache(t, c.cacheWriter)
 				var raw string

@@ -205,7 +205,7 @@ func (p *pass) usenet(ctx context.Context, t *core.Title, r core.Release, now ti
 	// identity so another episode cannot overwrite this route's coverage.
 	itemID := fmt.Sprintf("member:%x", sha256.Sum256([]byte(member.Name)))
 	return decision{
-		hold:    keep.Hold{ContentKey: string(key), VaultKey: string(key), ReleaseID: r.ID, Name: r.Name, Size: r.Size, VerifiedAt: at},
+		hold:    keep.Hold{ReleaseID: r.ID, Protocol: core.ProtocolUsenet, ContentKey: string(key), VaultKey: string(key), Name: r.Name, Size: r.Size, VerifiedAt: at},
 		binding: keep.Binding{FilePath: f.Path, FileSize: f.Size, BoundBy: keep.BoundByMatch},
 		routes:  []keep.Route{{ProviderID: "usenet", ItemID: itemID, AccountFP: p.UsenetFingerprint, Origin: keep.OriginServed, Status: keep.RoutePresent, Selection: keep.Selection{Paths: []string{f.Path}}, SeenAt: at}},
 	}, "matched", nil

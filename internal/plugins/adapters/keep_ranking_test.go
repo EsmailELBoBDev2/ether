@@ -14,9 +14,15 @@ type rankingModesFake struct {
 	*rankingManagerFake
 	shadow, tunnel bool
 	tunnelErr      error
+	asked          *int // counts mode lookups
 }
 
-func (m rankingModesFake) HotShadow(string) bool { return m.shadow }
+func (m rankingModesFake) HotShadow(string) bool {
+	if m.asked != nil {
+		*m.asked++
+	}
+	return m.shadow
+}
 func (m rankingModesFake) HotTunnel(context.Context, string) (bool, error) {
 	return m.tunnel, m.tunnelErr
 }
@@ -62,7 +68,8 @@ func TestKeepRankingPresence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, keep := range []bool{false, true} {
-				m := rankingModesFake{rankingManagerFake: fixtureRanking(t)}
+				asked := 0
+				m := rankingModesFake{rankingManagerFake: fixtureRanking(t), asked: &asked}
 				if tc.setup != nil {
 					tc.setup(&m)
 				}
@@ -95,6 +102,11 @@ func TestKeepRankingPresence(t *testing.T) {
 				}
 				if [2]bool{matched, known} != want {
 					t.Fatalf("keep=%t condition (%t,%t), want %v", keep, matched, known, want)
+				}
+				// Playback finds a shadow plugin not offered by HotReady and
+				// never asks for the mode.
+				if !keep && asked != 0 {
+					t.Fatalf("playback looked up the mode %d times", asked)
 				}
 				if h, ok := m.rt.(*countingHot); ok && h.calls != map[bool]int{false: 2, true: 1}[keep] {
 					t.Fatalf("keep=%t asked the unavailable plugin %d times", keep, h.calls)

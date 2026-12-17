@@ -119,11 +119,16 @@ func (s *rankingSession) load(id string) (*rankingRuntime, rankingPresence) {
 	if s.manager == nil {
 		return nil, rankingAbsent
 	}
+	// Only Keep tells apart why a runtime is not offered. Playback ranks
+	// without it whatever the reason, so it skips the lookups.
 	modes, _ := s.manager.(rankingModes)
+	if !core.KeepWork(s.ctx) {
+		modes = nil
+	}
 	if modes != nil && modes.HotShadow(id) {
 		return nil, rankingAbsent // never offered, so never run
 	}
-	if modes != nil && core.KeepWork(s.ctx) {
+	if modes != nil {
 		switch tunnel, err := modes.HotTunnel(s.ctx, id); {
 		case err != nil:
 			return nil, rankingLoading // unknown for now; a later pass asks again

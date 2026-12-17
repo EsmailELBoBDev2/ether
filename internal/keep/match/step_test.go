@@ -281,7 +281,7 @@ func TestUsenetMember(t *testing.T) {
 			check(t, r.Publish(ctx, s.Store, j))
 			b := must(s.Store.Bindings(ctx, j.KeepID))[0]
 			h := must(s.Store.Hold(ctx, b.HoldID))
-			if h.ContentKey != string(k) || !strings.HasPrefix(h.ContentKey, "nzb:") {
+			if h.ContentKey != string(k) || !strings.HasPrefix(h.ContentKey, "nzb:") || h.Protocol != "usenet" {
 				t.Fatal(h)
 			}
 		}

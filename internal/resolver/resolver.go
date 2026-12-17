@@ -455,6 +455,7 @@ type Service struct {
 	probePage            func(context.Context, []core.Release) context.Context
 	localCacheHas        func(releaseID string) bool
 	localCacheStates     func(context.Context, []string) map[string]core.ReleaseCacheState
+	activeCachedReleases func([]string) map[string]bool
 	scorer               *FormatScorer
 	indexerPriority      map[string]int  // indexer id → Priority (lower ranks first)
 	indexerAddonOrder    map[string]bool // indexer id → keep Stremio add-on's own result order

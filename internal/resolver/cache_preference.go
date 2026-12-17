@@ -57,6 +57,12 @@ func (s *Service) SetLocalCacheStates(fn func(context.Context, []string) map[str
 	s.cfgMu.Unlock()
 }
 
+func (s *Service) SetActiveCachedReleases(fn func([]string) map[string]bool) {
+	s.cfgMu.Lock()
+	s.activeCachedReleases = fn
+	s.cfgMu.Unlock()
+}
+
 // preferCachedUsenetPeers ranks cached copies after the profile and device
 // gates. Only eligible Usenet slots are reordered, preserving the positions
 // reserved for local files, other sources and explicitly preferred editions.
@@ -65,7 +71,7 @@ func (s *Service) preferCachedUsenetPeers(ctx context.Context, req core.ResolveR
 		return
 	}
 	s.cfgMu.RLock()
-	load := s.localCacheStates
+	load, active := s.localCacheStates, s.activeCachedReleases
 	s.cfgMu.RUnlock()
 	if load == nil {
 		return
@@ -106,8 +112,12 @@ func (s *Service) preferCachedUsenetPeers(ctx context.Context, req core.ResolveR
 	if !ok {
 		read = &autoCacheStates{}
 	}
+	var playing map[string]bool
+	if active != nil {
+		playing = active(ids)
+	}
 	states := read.read(ctx, ids, load)
-	if len(states) == 0 {
+	if len(states) == 0 && len(playing) == 0 {
 		return
 	}
 	var newest string
@@ -120,6 +130,8 @@ func (s *Service) preferCachedUsenetPeers(ctx context.Context, req core.ResolveR
 		}
 		state := states[c.rel.ID]
 		switch {
+		case playing[c.rel.ID]:
+			c.cacheTier = 3
 		case core.CacheComplete(state.Bytes, state.Size):
 			c.cacheTier = 2
 		case state.Bytes <= 0 || state.LastPlayed.IsZero():

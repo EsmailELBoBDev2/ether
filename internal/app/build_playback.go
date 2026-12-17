@@ -180,6 +180,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 				return releaseID != "" && a.cache.ReleaseBytes(releaseID) > 0
 			})
 			a.resolver.SetLocalCacheStates(a.cache.ReleaseCacheStates)
+			a.resolver.SetActiveCachedReleases(a.cache.ActiveCachedReleases)
 		}
 	}
 	a.playback.Subscribe(func(ev playback.Event) {

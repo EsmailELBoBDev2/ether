@@ -300,7 +300,7 @@ func TestKeepRealDebridLedgers(t *testing.T) {
 							}
 						}
 						e := s.active()[0]
-						playState := func() string {
+						rdState := func() string {
 							var st rdAddState
 							if db != nil {
 								var err error
@@ -315,7 +315,7 @@ func TestKeepRealDebridLedgers(t *testing.T) {
 							out, _ := json.Marshal(st)
 							return string(out)
 						}
-						before := playState()
+						before, playBefore := rdState(), playState(t, s, f.clock.now(), testHash, declined)
 						var data []byte
 						if upload {
 							data = []byte("d4:infod4:name4:Filmee")
@@ -342,12 +342,20 @@ func TestKeepRealDebridLedgers(t *testing.T) {
 						if kerr != nil {
 							t.Fatal(kerr)
 						}
+						if caller != "play" {
+							// Everything Play reads before an add (pauses, refusal
+							// marks, answers, the add wait and marks), whatever
+							// the outcome.
+							if after := playState(t, s, f.clock.now(), testHash, declined); after != playBefore {
+								t.Errorf("a Keep add changed Play's state:\n%s\nwas\n%s", after, playBefore)
+							}
+						}
 						if wait == "play-closed" || wait == "play-open" && caller != "play" {
 							var retry *core.DebridThrottleError
 							if f.adds.Load() != 0 || !errors.As(err, &retry) || !retry.Until.Equal(seeded.Until) {
 								t.Fatalf("an add during the decline wait: %v, sent %d (want held until %v)", err, f.adds.Load(), seeded.Until)
 							}
-							if after := playState(); after != before {
+							if after := rdState(); after != before {
 								t.Errorf("Play's add state changed:\n%s\nwas\n%s", after, before)
 							}
 							if len(keep.Sends) != 0 {
@@ -360,12 +368,12 @@ func TestKeepRealDebridLedgers(t *testing.T) {
 						}
 						switch {
 						case hinted:
-							if after := playState(); after != before || len(keep.Sends) != 1 {
+							if after := rdState(); after != before || len(keep.Sends) != 1 {
 								t.Errorf("hinted: Play's ledger %s (was %s), Keep's sends %d", after, before, len(keep.Sends))
 							}
 						case caller == "keep":
 							var play rdAddState
-							_ = json.Unmarshal([]byte(playState()), &play)
+							_ = json.Unmarshal([]byte(rdState()), &play)
 							if len(play.KeepAdmissions) != 1 || len(keep.Sends) != 0 {
 								t.Errorf("unhinted: Play's ledger %+v, Keep's sends %d", play, len(keep.Sends))
 							}

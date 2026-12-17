@@ -22,6 +22,10 @@ CREATE TABLE debrid_keep_admission (
   expires_at BIGINT NOT NULL
 );
 CREATE INDEX debrid_keep_admission_expiry ON debrid_keep_admission(expires_at);`)
+	// Keep counts an account's uncached adds of the last hour
+	// (keepUncachedQuery): read by account and send time, so the count
+	// costs the hour's claims, not the account's whole history.
+	store.Register("debrid", 11, `CREATE INDEX debrid_claims_account_sent ON debrid_claims(account_fp, sent_at);`)
 	// Like Play's add pacing: waits, not data worth restoring.
 	store.RegisterBackupExcludedTable("debrid_keep_admission")
 }

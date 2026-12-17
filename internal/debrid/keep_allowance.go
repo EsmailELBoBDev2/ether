@@ -9,7 +9,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // keepPace is Keep's add allowance on one account of a provider kind, on
@@ -173,13 +172,6 @@ func (s *Service) refundKeepAdd(ctx context.Context, e *entry, at time.Time) err
 		st.Sends, st.Uncached = drop(st.Sends), drop(st.Uncached)
 		return changed // nothing to give back (already given, or expired): no write
 	})
-}
-
-func init() {
-	// Keep counts an account's uncached adds of the last hour
-	// (keepUncachedQuery): read by account and send time, so the count
-	// costs the hour's claims, not the account's whole history.
-	store.Register("debrid", 11, `CREATE INDEX debrid_claims_account_sent ON debrid_claims(account_fp, sent_at);`)
 }
 
 // keepUncachedQuery counts an account's uncached adds since a time, Keep's

@@ -73,12 +73,42 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 			hasProvider = true
 		}
 	}
-	emit := func(row guideScanRow) error {
+	policy := newSearchPolicyCache(s)
+	var pending []guideScanRow
+	flush := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.allowedProgramme(ctx, u, channels[row.order], &row.Programme) {
-			return visit(row.Programme)
+		var keys []core.RatingKey
+		for _, row := range pending {
+			if row.policyTag == nil && row.Item.Key != 0 {
+				keys = append(keys, row.Item.Key)
+			}
+		}
+		if err := policy.preload(ctx, keys); err != nil {
+			return err
+		}
+		for _, row := range pending {
+			c := channels[row.order]
+			var allowed bool
+			if row.policyTag != nil || policy.batch == nil {
+				allowed = s.allowedProgramme(ctx, u, c, &row.Programme)
+			} else if s.Enabled() {
+				allowed = s.allowedProgrammeWithLookup(ctx, u, c, &row.Programme, policy.lookup(c))
+			}
+			if allowed {
+				if err := visit(row.Programme); err != nil {
+					return err
+				}
+			}
+		}
+		pending = pending[:0]
+		return nil
+	}
+	emit := func(row guideScanRow) error {
+		pending = append(pending, row)
+		if len(pending) == guideScanNextPage {
+			return flush()
 		}
 		return nil
 	}
@@ -113,7 +143,7 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 			return err
 		}
 	}
-	return nil
+	return flush()
 }
 
 func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, keys [][2]string, from, until, minStart time.Time, emit func(guideScanRow) error) error {

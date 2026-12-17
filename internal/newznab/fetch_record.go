@@ -233,10 +233,15 @@ type fetchLog struct {
 	mu       sync.Mutex
 	queue    []fetchLogItem
 	idle     chan struct{} // open while the writer runs
+	ctx      context.Context
+	cancel   context.CancelFunc // stops the writer when closing runs out of time
 	closed   bool
 	dropped  atomic.Int64
 	withheld atomic.Int64 // names not recorded because they looked like links or credentials
 }
+
+// fetchLogCancelWait bounds the wait for a cancelled write at shutdown.
+const fetchLogCancelWait = 2 * time.Second
 
 func (l *fetchLog) add(db *sql.DB, item fetchLogItem) {
 	l.mu.Lock()
@@ -246,16 +251,24 @@ func (l *fetchLog) add(db *sql.DB, item fetchLogItem) {
 		return
 	}
 	l.queue = append(l.queue, item)
+	if l.ctx == nil {
+		l.ctx, l.cancel = context.WithCancel(context.Background())
+	}
 	if l.idle == nil {
 		l.idle = make(chan struct{})
-		go l.run(db, l.idle)
+		go l.run(l.ctx, db, l.idle)
 	}
 }
 
-func (l *fetchLog) run(db *sql.DB, idle chan struct{}) {
+func (l *fetchLog) run(ctx context.Context, db *sql.DB, idle chan struct{}) {
 	for {
 		l.mu.Lock()
+		if ctx.Err() != nil { // closing ran out of time: what is left is dropped
+			l.dropped.Add(int64(len(l.queue)))
+			l.queue = nil
+		}
 		if len(l.queue) == 0 {
+			l.queue = nil // release the drained array
 			l.idle = nil
 			close(idle)
 			l.mu.Unlock()
@@ -264,26 +277,35 @@ func (l *fetchLog) run(db *sql.DB, idle chan struct{}) {
 		batch := l.queue[:min(len(l.queue), fetchLogBatch):min(len(l.queue), fetchLogBatch)]
 		l.queue = l.queue[len(batch):]
 		l.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := store.RetryWrite(ctx, 5*time.Second, func(ctx context.Context) error { return writeFetches(ctx, db, batch) })
+		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := store.RetryWrite(wctx, 5*time.Second, func(ctx context.Context) error { return writeFetches(ctx, db, batch) })
 		cancel()
 		if err != nil {
 			l.dropped.Add(int64(len(batch)))
 			slog.Warn("newznab fetch record write unfinished", "records", len(batch))
 		}
+		clear(batch) // the queue no longer holds these records
 	}
 }
 
-// close waits until the queue is written or the deadline passes.
+// close waits until the queue is written or the deadline passes; then it
+// cancels the write in progress, drops what is left and waits at most
+// fetchLogCancelWait for the writer to stop.
 func (l *fetchLog) close(deadline <-chan time.Time) {
 	l.mu.Lock()
 	l.closed = true
-	idle := l.idle
+	idle, cancel := l.idle, l.cancel
 	l.mu.Unlock()
-	if idle != nil {
+	if idle == nil {
+		return
+	}
+	select {
+	case <-idle:
+	case <-deadline:
+		cancel()
 		select {
 		case <-idle:
-		case <-deadline:
+		case <-time.After(fetchLogCancelWait):
 		}
 	}
 }

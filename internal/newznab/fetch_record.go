@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -47,6 +48,8 @@ CREATE INDEX newznab_fetches_release ON newznab_fetches(indexer_id, release_id);
 CREATE INDEX newznab_fetches_title ON newznab_fetches(title_key, fetched_at);
 CREATE INDEX newznab_fetches_show ON newznab_fetches(show_key, fetched_at);
 CREATE INDEX newznab_fetches_vault ON newznab_fetches(vault_key);`)
+	// One indexer's records, newest first, as Fetches pages them.
+	store.Register("newznab_fetches", 2, `CREATE INDEX newznab_fetches_indexer ON newznab_fetches(indexer_id, fetched_at, id);`)
 }
 
 const (
@@ -213,6 +216,12 @@ func (c *Client) settleFetchRecord(ctx context.Context, key vault.Key, err error
 	switch {
 	case errors.As(err, &rejected):
 		rec.vaultKey, rec.outcome = string(rejected.Key), fetchRejected+rejected.Reason
+	case errors.Is(err, core.ErrNotMediaFile):
+		// The verdict holds whether or not the rejected copy is kept; the key
+		// follows once it is.
+		rec.outcome = fetchRejected + vault.RejectExecutable
+	case errors.Is(err, nzb.ErrTooManyMissingPieces):
+		rec.outcome = fetchRejected + vault.RejectSparse
 	case err == nil:
 		rec.vaultKey = string(key)
 	}

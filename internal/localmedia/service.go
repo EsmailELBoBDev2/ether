@@ -395,8 +395,20 @@ func (s *Service) PlaybackDevice(ctx context.Context, fileID int64) string {
 	return device
 }
 
+// A root can exist without a library row (for example a detached folder source).
+// Keep the root declaration when its library is soft-deleted so it can be restored.
+const activeRootSQL = `NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=r.library_id AND l.deleted<>0)`
+
 func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
-	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, id))
+	return s.getRoot(ctx, id, false)
+}
+
+func (s *Service) getRoot(ctx context.Context, id int64, activeOnly bool) (Root, error) {
+	query := `SELECT ` + rootCols + ` FROM local_roots r` + RootNodeJoinSQL + ` WHERE r.id=?`
+	if activeOnly {
+		query += ` AND ` + activeRootSQL
+	}
+	r, err := scanRoot(s.db.QueryRowContext(ctx, query, s.nodeID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Root{}, ErrNotFound
 	}
@@ -405,10 +417,10 @@ func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
 
 // ListRoots lists roots, optionally for one library (0 = all).
 func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Root, error) {
-	q := `SELECT ` + rootCols + ` FROM local_roots r` + RootNodeJoinSQL
+	q := `SELECT ` + rootCols + ` FROM local_roots r` + RootNodeJoinSQL + ` WHERE ` + activeRootSQL
 	args := []any{s.nodeID}
 	if libraryID != 0 {
-		q += ` WHERE r.library_id=?`
+		q += ` AND r.library_id=?`
 		args = append(args, int64(libraryID))
 	}
 	q += ` ORDER BY r.id`
@@ -636,7 +648,8 @@ func (s *Service) applyRootStatus(ctx context.Context, root Root, st RootStatus,
 	defer tx.Rollback()
 	// Lock the binding before reading its previous online state (also on PostgreSQL).
 	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET updated_at=?
-		WHERE id=? AND binding_generation=? AND binding_pending=0 AND (?=0 OR scan_epoch=?)`,
+		WHERE id=? AND binding_generation=? AND binding_pending=0 AND (?=0 OR scan_epoch=?)
+ AND NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=local_roots.library_id AND l.deleted<>0)`,
 		now, root.ID, root.generation, epoch, epoch)
 	if err != nil {
 		return 0, err
@@ -704,6 +717,7 @@ func (s *Service) fenceScan(ctx context.Context, tx *sql.Tx, rootID int64) error
                 AND nr.online<>0 AND nr.scan_interrupted=0)`
 		args = append(args, run.epoch, s.nodeID)
 	}
+	query += ` AND NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=local_roots.library_id AND l.deleted<>0)`
 	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err

@@ -125,7 +125,7 @@ func rekeyVaultParts(ctx context.Context, tx *sql.Tx, query string, args ...any)
 		return err
 	}
 	for _, key := range keys {
-		if err := publishVaultParts(ctx, tx, key); err != nil {
+		if err := publishVaultParts(ctx, tx, key, true); err != nil {
 			return err
 		}
 	}

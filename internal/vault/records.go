@@ -419,7 +419,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			}
 		}
 		if r.Kind == KindUsenet && !pluginDocument {
-			if err := publishVaultParts(ctx, tx, k); err != nil {
+			if err := publishVaultParts(ctx, tx, k, v.partsCatalogue); err != nil {
 				return err
 			}
 		}
@@ -704,7 +704,7 @@ func (v *library) SetLayout(ctx context.Context, k Key, l Layout) error {
 		if e = members(ctx, tx, k, l.Members); e != nil {
 			return e
 		}
-		if err := publishVaultParts(ctx, tx, k); err != nil {
+		if err := publishVaultParts(ctx, tx, k, v.partsCatalogue); err != nil {
 			return err
 		}
 

@@ -32,6 +32,7 @@ type quotaCap struct {
 type library struct {
 	Options
 	keepTables      bool
+	partsCatalogue  bool
 	cap             atomic.Pointer[quotaCap] // nil = no limit
 	quotaWarned     atomic.Bool
 	mu              sync.Mutex // writer name and transaction ordering on standalone SQLite
@@ -124,6 +125,11 @@ func Open(ctx context.Context, o Options) (Store, error) {
 	if err := o.DB.QueryRowContext(ctx, query).Scan(&lib.keepTables); err != nil {
 		return nil, err
 	}
+	catalogue, err := vaultPartsHaveCatalogue(ctx, o.DB, store.DialectOf(o.DB))
+	if err != nil {
+		return nil, err
+	}
+	lib.partsCatalogue = catalogue
 	lib.SetCapBytes(o.CapBytes)
 	return lib, nil
 }

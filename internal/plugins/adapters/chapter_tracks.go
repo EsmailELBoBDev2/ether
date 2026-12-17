@@ -8,12 +8,16 @@ import (
 
 // Only chapter expansion and chapter-key lookup ask for cached probe facts.
 func (c *KindCatalog) withCachedAudioChapters(parent core.Title) core.Title {
-	if c.cachedAudioProbe == nil || parent.Audio != nil && len(parent.Audio.Chapters) > 0 || parent.ChildCount > 1 ||
-		parent.MediaClass != core.MediaClassAudiobook && parent.MediaClass != core.MediaClassPodcast {
+	if c.cachedAudioProbe == nil || !needsAudioChapterProbe(parent) {
 		return parent
 	}
 	info, _ := c.cachedAudioProbe(parent.Key)
 	return withAudioChapterProbe(parent, info)
+}
+
+func needsAudioChapterProbe(parent core.Title) bool {
+	return (parent.Audio == nil || len(parent.Audio.Chapters) == 0) && parent.ChildCount <= 1 &&
+		(parent.MediaClass == core.MediaClassAudiobook || parent.MediaClass == core.MediaClassPodcast)
 }
 
 func withAudioChapterProbe(parent core.Title, info core.MediaInfo) core.Title {

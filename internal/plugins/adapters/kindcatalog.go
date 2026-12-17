@@ -1498,6 +1498,16 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 			pivCache.mu.Unlock()
 		}
 	}
+	var chapterProbeKeys []core.RatingKey
+	for _, request := range partReqs {
+		if pp, ok := parents[request.parentKey]; ok && request.chapter && needsAudioChapterProbe(pp.view.Title) {
+			chapterProbeKeys = append(chapterProbeKeys, request.parentKey)
+		}
+	}
+	var chapterProbes map[core.RatingKey]core.MediaInfo
+	if c.cachedAudioProbes != nil && len(chapterProbeKeys) > 0 {
+		chapterProbes = c.cachedAudioProbes(ctx, chapterProbeKeys)
+	}
 	chapterPages := make(map[core.RatingKey][]core.Title)
 	for _, pr := range partReqs {
 		pp, ok := parents[pr.parentKey]
@@ -1507,7 +1517,13 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 		if pr.chapter {
 			titles, built := chapterPages[pr.parentKey]
 			if !built {
-				titles = chapterTracks(c.withCachedAudioChapters(pp.view.Title))
+				parent := pp.view.Title
+				if c.cachedAudioProbes == nil {
+					parent = c.withCachedAudioChapters(parent)
+				} else if info, found := chapterProbes[pr.parentKey]; found {
+					parent = withAudioChapterProbe(parent, info)
+				}
+				titles = chapterTracks(parent)
 				chapterPages[pr.parentKey] = titles
 			}
 			if pr.partIdx < len(titles) {

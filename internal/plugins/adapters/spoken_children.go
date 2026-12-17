@@ -46,6 +46,18 @@ func (c *KindCatalog) SpokenChildrenPage(ctx context.Context, keys []core.Rating
 	plans := make(map[core.ItemRef]childPlan, len(parents))
 	var scopes []pluginitems.SpokenChildScope
 	for _, page := range byLibrary {
+		refs := make([]core.ItemRef, 0, len(page.parents))
+		for _, parent := range page.parents {
+			refs = append(refs, parent.Ref)
+		}
+		visible, err := c.items.FilterVisibleRefs(core.WithExplicitSearch(ctx), page.lib, refs)
+		if err != nil {
+			return nil, err
+		}
+		page.parents = slices.DeleteFunc(page.parents, func(parent core.KindItem) bool { return !visible[parent.Ref] })
+		if len(page.parents) == 0 {
+			continue
+		}
 		policy, err := c.items.LibraryPolicy(ctx, page.lib)
 		if err != nil {
 			return nil, err
@@ -117,7 +129,7 @@ func (c *KindCatalog) SpokenChildrenPage(ctx context.Context, keys []core.Rating
 			}
 			if n == 0 && plans[item.Ref].parts {
 				fallback = append(fallback, parent.Key)
-				if (parent.Audio == nil || len(parent.Audio.Chapters) == 0) && parent.ChildCount <= 1 {
+				if needsAudioChapterProbe(parent) {
 					probeKeys = append(probeKeys, parent.Key)
 				}
 			}

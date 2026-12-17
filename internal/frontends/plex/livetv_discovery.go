@@ -319,7 +319,8 @@ func (s *Server) buildLiveDiscovery(ctx context.Context, viewer *frontend.User) 
 }
 
 func (s *Server) liveDiscoveryItems(r *http.Request, id string, limit int) ([]frontend.LiveTVProgramme, map[string]frontend.LiveTVChannel, error) {
-	snapshot := s.liveDiscoverySnapshot(r.Context(), FromContext(r.Context()).User)
+	viewer := FromContext(r.Context()).User
+	snapshot := s.liveDiscoverySnapshot(r.Context(), viewer)
 	items, channels, err := s.liveDiscoveryBucketItems(r, snapshot, id, limit)
 	if id != "all" {
 		return items, channels, err
@@ -333,11 +334,11 @@ func (s *Server) liveDiscoveryItems(r *http.Request, id string, limit int) ([]fr
 	// A cold build, expired airings or a temporarily unavailable category
 	// index must not hide the current guide.
 	sampler, ok := s.svc().liveTV.(frontend.LiveTVOnNowSampler)
-	if !ok {
+	if !ok || !s.liveTVEnabled() || viewer == nil || !s.svc().liveTV.VisibleTo(r.Context(), viewer) {
 		return items, channels, err
 	}
 	current, currentChannels, sampleErr := s.liveDiscoverySample(r, sampler, now, limit)
-	if sampleErr == nil && (len(current) > 0 || err != nil) {
+	if sampleErr == nil && len(current) > 0 {
 		return current, currentChannels, nil
 	}
 	return items, channels, err

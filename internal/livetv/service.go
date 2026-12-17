@@ -2605,6 +2605,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 	}
 	channels := make([]Channel, 0, min(len(cs), max(limit, 1)))
 	programmes := make([]Programme, 0, 2*min(len(cs), max(limit, 1)))
+	var withoutProgramme []Channel
 	// Channels are read a batch at a time (one guide query per batch, never
 	// one per channel) and the walk stops once the row is full.
 	const guideChunk = 128
@@ -2661,7 +2662,14 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 			c.StreamURL = ""
 			c.redactArchiveSource()
 			c.StreamSources = nil
-			channels = append(channels, s.personalChannel(ctx, c, u))
+			cardChannel := s.personalChannel(ctx, c, u)
+			if maxCandidates > 0 && current == nil {
+				if len(withoutProgramme) < limit {
+					withoutProgramme = append(withoutProgramme, cardChannel)
+				}
+				continue
+			}
+			channels = append(channels, cardChannel)
 			for n := range ps {
 				p := &ps[n]
 				if p != current && !s.allowedOnNow(ctx, u, c, p) {
@@ -2682,6 +2690,9 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		if maxCandidates > 0 && candidates == maxCandidates {
 			break
 		}
+	}
+	if maxCandidates > 0 {
+		channels = append(channels, withoutProgramme[:min(len(withoutProgramme), limit-len(channels))]...)
 	}
 	return channels, programmes, nil
 }

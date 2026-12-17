@@ -3,6 +3,7 @@ package newznab
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -131,17 +132,27 @@ func TestParseKeepsBareGUIDAttribute(t *testing.T) {
 type guidSecretCase struct {
 	name, secret string
 	cfg          config.Indexer
+	policy       config.ClientIdentity
 }
 
-// guidSecretCases are clients with a configured secret of each kind the
-// search cache tokenizes.
+// guidSecretCases are clients with a secret of each kind they send: the
+// configured API key, a secret setting, an add-on credential and an API key
+// a request identity rule sends in place of the configured one.
 func guidSecretCases() []guidSecretCase {
-	const apiKey, passkey, addonKey = "APIKEY0123456789abcdef", "PASSKEY0123456789", "ADDONKEY0123456789abcdef"
+	const apiKey, passkey, addonKey, ruleKey = "APIKEY0123456789abcdef", "PASSKEY0123456789", "ADDONKEY0123456789abcdef", "RULEKEY0123456789abcdef"
 	return []guidSecretCase{
-		{"api key", apiKey, config.Indexer{ID: "idx1", Name: "ix", URL: "https://ix.example", APIKey: apiKey, Enabled: true}},
-		{"passkey setting", passkey, config.Indexer{ID: "idx2", Name: "ix", URL: "https://ix.example", SecretSettings: map[string]string{"passkey": passkey}, Enabled: true}},
-		{"add-on credential", addonKey, config.Indexer{ID: "idx3", Name: "addon", Kind: config.IndexerKindStremio, URL: "https://addon.example/realdebrid=" + addonKey + "/manifest.json", Enabled: true}},
+		{"api key", apiKey, config.Indexer{ID: "idx1", Name: "ix", URL: "https://ix.example", APIKey: apiKey, Enabled: true}, config.ClientIdentity{}},
+		{"passkey setting", passkey, config.Indexer{ID: "idx2", Name: "ix", URL: "https://ix.example", SecretSettings: map[string]string{"passkey": passkey}, Enabled: true}, config.ClientIdentity{}},
+		{"add-on credential", addonKey, config.Indexer{ID: "idx3", Name: "addon", Kind: config.IndexerKindStremio, URL: "https://addon.example/realdebrid=" + addonKey + "/manifest.json", Enabled: true}, config.ClientIdentity{}},
+		{"identity rule api key", ruleKey, config.Indexer{ID: "idx5", Name: "ix", URL: "https://ix.example", APIKey: apiKey, Enabled: true},
+			config.ClientIdentity{Rules: []config.IdentityRule{{ID: "r1", Target: config.TargetIndexer, IndexerID: "idx5", Profile: "ether", Params: []config.KVOverride{{Name: "apikey", Value: ruleKey}}}}}},
 	}
+}
+
+func (tc guidSecretCase) client(db *sql.DB) *Client {
+	c := New(tc.cfg, db, Options{})
+	c.SetClientIdentity(tc.policy)
+	return c
 }
 
 // guidSecretReleases hold the secret as the whole refetch id and embedded in
@@ -150,7 +161,7 @@ func guidSecretReleases(secret string) []core.Release {
 	return []core.Release{
 		{ID: "whole", Name: "A.2020.1080p-G", GUID: "whole", GUIDAttr: secret},
 		{ID: "embedded", Name: "B.2020.1080p-G", GUID: "embedded", GUIDAttr: "id-" + secret + "-1"},
-		{ID: "plain", Name: "C.2020.1080p-G", GUID: "plain", GUIDAttr: "plainid42"},
+		{ID: "plain", Name: "C.2020.1080p-G", GUID: "plain", GUIDAttr: "plainid42", NZBURL: "https://ix.example/api?t=get&id=c&apikey=" + secret},
 	}
 }
 
@@ -170,27 +181,46 @@ func checkGUIDSecrets(t *testing.T, path, secret string, got []core.Release) {
 
 // Whichever way results leave a client (memory cache, a pending cache write,
 // a hydrated cache row), a refetch id holding one of its configured secrets
-// is dropped and a plain one is kept.
+// Whichever way results leave a client (memory cache, a pending cache write,
+// a hydrated cache row), a refetch id holding a secret the client sends is
+// dropped and a plain one kept. Results are bound when cached too, so the
+// memory and pending rows put the secret back into the cached copy before
+// reading, to show the read side binds on its own.
 func TestRefetchIDNeverCarriesAConfiguredSecret(t *testing.T) {
 	ctx := context.Background()
+	reinject := func(rels []core.Release, secret string) {
+		for i := range rels {
+			switch rels[i].GUID {
+			case "whole":
+				rels[i].GUIDAttr = secret
+			case "embedded":
+				rels[i].GUIDAttr = "id-" + secret + "-1"
+			}
+		}
+	}
 	for _, tc := range guidSecretCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("memory", func(t *testing.T) {
-				c := New(tc.cfg, nil, Options{})
+				c := tc.client(nil)
 				c.cachePut(ctx, "k", guidSecretReleases(tc.secret))
+				c.cacheMu.Lock()
+				stored := c.memCache["k"].results
+				checkGUIDSecrets(t, "memory insert", tc.secret, stored)
+				reinject(stored, tc.secret)
+				c.cacheMu.Unlock()
 				got, ok := c.cacheGet(ctx, "k")
 				if !ok {
 					t.Fatal("memory cache miss")
 				}
-				checkGUIDSecrets(t, "memory", tc.secret, got)
+				checkGUIDSecrets(t, "memory read", tc.secret, got)
 			})
-			t.Run("pending", func(t *testing.T) {
+			t.Run("pending and stored", func(t *testing.T) {
 				db, err := store.OpenPath(ctx, filepath.Join(t.TempDir(), "ether.db"))
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer db.Close()
-				c := New(tc.cfg, db, Options{})
+				c := tc.client(db)
 				defer c.cacheWriter.close()
 				tx, err := db.BeginTx(ctx, nil)
 				if err != nil {
@@ -202,21 +232,49 @@ func TestRefetchIDNeverCarriesAConfiguredSecret(t *testing.T) {
 				}
 				c.cachePut(ctx, "k", guidSecretReleases(tc.secret))
 				job := c.cacheWriter.lookup("k", c.now())
-				got, ok := c.cacheGet(ctx, "k")
-				_ = tx.Rollback()
-				if job == nil || !ok {
-					t.Fatalf("not served from a pending write: job %v ok %v", job != nil, ok)
+				if job == nil {
+					_ = tx.Rollback()
+					t.Fatal("no pending write")
 				}
-				checkGUIDSecrets(t, "pending", tc.secret, got)
+				checkGUIDSecrets(t, "pending insert", tc.secret, job.results)
+				reinject(job.results, tc.secret)
+				got, ok := c.cacheGet(ctx, "k")
+				if !ok {
+					_ = tx.Rollback()
+					t.Fatal("not served from the pending write")
+				}
+				checkGUIDSecrets(t, "pending read", tc.secret, got)
+				// Written, the row holds no secret, also in the link, and
+				// reads back with the link whole.
+				for i := range job.results {
+					if job.results[i].GUID != "plain" {
+						job.results[i].GUIDAttr = ""
+					}
+				}
+				_ = tx.Rollback()
+				waitSearchCache(t, c.cacheWriter)
+				var raw string
+				if err := db.QueryRowContext(ctx, `SELECT `+searchCacheResultsSQL+` FROM newznab_cache WHERE cache_key='k'`).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if data, err := store.UnpackJSONText(raw, maxSearchCacheDecoded); err != nil || strings.Contains(string(data), tc.secret) {
+					t.Fatalf("stored row holds the secret (err %v): %s", err, data)
+				}
+				got, ok = c.cacheGet(ctx, "k")
+				if !ok || len(got) != 3 || got[2].NZBURL != "https://ix.example/api?t=get&id=c&apikey="+tc.secret {
+					t.Fatalf("stored row read back %v: %+v", ok, got)
+				}
+				checkGUIDSecrets(t, "stored read", tc.secret, got)
 			})
 			t.Run("hydrated", func(t *testing.T) {
 				// A row written without binding stores the secret as a token
 				// and hydration puts it back; binding then drops it.
-				raw, ok := encodeCached(tc.cfg, guidSecretReleases(tc.secret), nil)
+				c := tc.client(nil)
+				raw, ok := encodeCached(tc.cfg, guidSecretReleases(tc.secret), nil, c.identityKeys()...)
 				if !ok || strings.Contains(string(raw), tc.secret) {
 					t.Fatalf("stored row ok=%v holds the secret: %s", ok, raw)
 				}
-				got, ok := New(tc.cfg, nil, Options{}).decodeCached(string(raw))
+				got, ok := c.decodeCached(string(raw))
 				if !ok {
 					t.Fatal("row not decoded")
 				}

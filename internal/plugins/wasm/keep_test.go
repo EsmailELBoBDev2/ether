@@ -104,6 +104,11 @@ func TestKeepSettingsLease(t *testing.T) {
 	p.SetKeepSettings(func(_ context.Context, before bool) (Request, error) {
 		leased = append(leased, before)
 		return Request{Method: "POST", Path: "/ether/configure", Body: json.RawMessage(doc)}, nil
+	}, func(resp Response) error {
+		if resp.Status != 0 && (resp.Status < 200 || resp.Status >= 300) {
+			return ErrMalformedResponse
+		}
+		return nil
 	})
 	ctx := core.WithKeptBackground(t.Context())
 	call := func() (string, error) {
@@ -207,10 +212,34 @@ func TestKeepHotBuilds(t *testing.T) {
 				step("cold", false, 1)
 				settle()
 				step("after a failed build", false, 1)
-				now.Add(int64(keepHotRetry))
+				// Play's own pool still builds while Keep's waits.
+				for p.hot.snapshot().Building != 0 {
+					runtime.Gosched()
+				}
+				playBuild := p.hot.makeFn
+				var playBuilds atomic.Int32
+				p.hot.makeFn = func(ctx context.Context) (instance, error) {
+					playBuilds.Add(1)
+					return playBuild(ctx)
+				}
+				play := core.WithExplicitPlay(t.Context())
+				in, id, err := p.hot.getForRoute(play, "rank_key")
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.hot.putLease(in, id, false)
+				for p.hot.snapshot().Building != 0 {
+					runtime.Gosched()
+				}
+				if playBuilds.Load() != 1 || !ready(play) || builds.Load() != 1 {
+					t.Fatalf("during Keep's wait: Play builds %d, Keep builds %d", playBuilds.Load(), builds.Load())
+				}
+				now.Add(int64(29 * time.Second))
 				fail.Store(false)
+				step("29 s after the failure", false, 1)
+				now.Add(int64(time.Second))
 				block.Store(true)
-				step("retry time passed", false, 2)
+				step("30 s after the failure", false, 2)
 				got := make(chan error, 1)
 				go func() {
 					_, _, err := p.hotInstance(keep, "rank_key", time.Hour)
@@ -237,7 +266,7 @@ func TestKeepHotBuilds(t *testing.T) {
 				settle()
 				step("built", true, 2)
 				// An instance that failed in use is replaced in the background.
-				in, id, err := q.getForRoute(keep, "rank_key")
+				in, id, err = q.getForRoute(keep, "rank_key")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -245,12 +274,14 @@ func TestKeepHotBuilds(t *testing.T) {
 				q.putLease(in, id, false)
 				settle()
 				step("after a failed replacement", false, 3)
-				now.Add(int64(keepHotRetry))
+				now.Add(int64(29 * time.Second))
 				fail.Store(false)
+				step("29 s after the failed replacement", false, 3)
+				now.Add(int64(time.Second))
 				step("replacement retried", false, 4)
 				settle()
 				step("recovered", true, 4)
-				if !ready(core.WithExplicitPlay(t.Context())) || builds.Load() != 4 {
+				if !ready(play) || builds.Load() != 4 {
 					t.Fatal("Play used the Keep instance")
 				}
 			})

@@ -1626,6 +1626,20 @@ func settingsDeliveryRequest(id string, values map[string]any) (Request, error) 
 	return Request{PluginID: id, Method: http.MethodPost, Path: "/ether/configure", Body: body}, err
 }
 
+// errSettingsRejected is a configure answer that named field errors.
+var errSettingsRejected = errors.New("plugin rejected stored settings")
+
+// configureAccepted is the test of a configure answer for stored settings,
+// delivered to a new runtime or to Keep's instance: any field error refuses
+// the document, as configureResponse's caller does for an edit.
+func configureAccepted(resp Response) error {
+	fields, err := configureResponse(resp)
+	if err == nil && len(fields) > 0 {
+		err = errSettingsRejected
+	}
+	return err
+}
+
 func configureResponse(resp Response) (map[string]string, error) {
 	if resp.Status != 0 && (resp.Status < http.StatusOK || resp.Status >= http.StatusMultipleChoices) {
 		return nil, ErrUnavailable

@@ -600,6 +600,8 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 			}
 			req, err := settingsDeliveryRequest(r.ID, settings)
 			return wasm.Request{HostAPIVersion: HostedAPIVersion, Method: req.Method, Path: req.Path, Body: req.Body}, err
+		}, func(resp wasm.Response) error {
+			return configureAccepted(Response{Status: resp.Status, Body: resp.Body})
 		})
 	}
 	// Never publish a Keep-opened runtime with only its background
@@ -654,11 +656,7 @@ func (m *Manager) deliverSettings(ctx context.Context, pluginID string, rt Runti
 	defer cancel()
 	resp, err := rt.Call(cctx, req)
 	if err == nil {
-		var fields map[string]string
-		fields, err = configureResponse(resp)
-		if len(fields) != 0 {
-			err = errors.New("plugin rejected stored settings")
-		}
+		err = configureAccepted(resp)
 	}
 	if err != nil {
 		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID)

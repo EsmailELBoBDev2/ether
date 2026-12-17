@@ -284,3 +284,9 @@ func OutputGeometry(video *StreamInfo, maxHeight int) (int, int) {
 func WithMovieResumeCutoff(ctx context.Context, since time.Time) context.Context {
 	return core.WithMovieResumeCutoff(ctx, since)
 }
+
+// WithCollectionRowPresentedMovies applies the frontend's movie presentation
+// when filtering an edited row.
+func WithCollectionRowPresentedMovies(ctx context.Context, keys map[RatingKey]bool) context.Context {
+	return core.WithCollectionRowPresentedMovies(ctx, keys)
+}

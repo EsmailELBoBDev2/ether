@@ -2280,7 +2280,7 @@ func (s *Server) kindItemsBatch(ctx context.Context, pr *Request, keys []fronten
 		for _, t := range titles {
 			if t.LibraryID != 0 {
 				sec, ok := s.sectionForLibraryCtx(ctx, t.LibraryID)
-				if !ok || !s.canSeeSection(viewer, sec.ID) {
+				if !ok || !s.canSeeSectionCtx(ctx, viewer, sec.ID) {
 					continue
 				}
 			}

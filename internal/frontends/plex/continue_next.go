@@ -82,7 +82,12 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 				return nil, frontend.ErrNotFound
 			}
 			return s.catalog().NextEpisode(ctx, k)
-		}, Visible: s.visibleTitle,
+		}, Visible: func(ctx context.Context, u *frontend.User, title *frontend.Title) bool {
+			if title != nil && s.isExpKindKey(title.Key) {
+				return s.canSeePluginTitle(ctx, u, title)
+			}
+			return s.visibleTitle(ctx, u, title)
+		},
 		PreloadRatings: func(ctx context.Context, viewer *frontend.User, items []frontend.Title) context.Context {
 			// Keep inherited series policy with the selected candidates for this
 			// request, even when the shared catalog cache changes generation.

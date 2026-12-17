@@ -155,10 +155,15 @@ func titleMatchForDialect(d store.Dialect, alias, query string, postgresFold boo
 			return alias + `key IN (SELECT key FROM catalog_titles WHERE ` + primary + `
 				UNION SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `)`, append(primaryArgs, alternateArgs...)
 		}
-		if postgresFold && !store.IsASCII(query) {
-			return postgresTitleMatchRow(alias, query, true)
-		}
 	}
+	return titleMatchRow(d, alias, query, postgresFold)
+}
+
+func titleMatchRow(d store.Dialect, alias, query string, postgresFold bool) (string, []any) {
+	if d == store.Postgres {
+		return postgresTitleMatchRow(alias, query, postgresFold)
+	}
+	like := "%" + escapeLike(query) + "%"
 	op := store.Like(d)
 	return "(" + alias + "title " + op + ` ? ESCAPE '\' OR ` + alias + "original_title " + op + ` ? ESCAPE '\' OR EXISTS (SELECT 1 FROM catalog_alt_titles a WHERE a.key=` + alias + "key AND a.title " + op + ` ? ESCAPE '\'))`, []any{like, like, like}
 }

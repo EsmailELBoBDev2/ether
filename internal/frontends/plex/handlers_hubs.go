@@ -432,8 +432,10 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if frozen {
 			opts.listRender = len(page) > 1
 			opts.membershipChecked = true
-		} else {
+		} else if !opts.membershipChecked {
 			page = s.hubPageTitles(ctx, pr, page, &opts)
+		} else {
+			opts.listRender = len(page) > 1
 		}
 		total = len(page)
 		start, end := pr.window(total)
@@ -805,6 +807,9 @@ func (s *Server) readContinueHub(ctx context.Context, pr *Request, v cwVariant, 
 	bounded := count >= plexOnDeckLimit
 	count = min(count, plexOnDeckLimit)
 	t := frontend.MediaType("")
+	if v == cwGlobal {
+		return s.readGlobalContinueHub(ctx, pr, sec, nil, count)
+	}
 	if sec.ID != 0 {
 		t = sec.Type
 	}
@@ -882,9 +887,6 @@ func (s *Server) readContinueHub(ctx context.Context, pr *Request, v cwVariant, 
 	switch v {
 	case cwHome:
 		hs.ID, hs.Context, hs.key, hs.plain = "home.continue", "hub.home.continue", "/hubs/home/continueWatching", true
-	case cwGlobal:
-		hs.ID, hs.Context, hs.key, hs.noPromoted = "continueWatching", "hub.continueWatching", "/hubs/continueWatching/items", true
-		hs.included = true
 	case cwSection:
 		id := strconv.Itoa(sec.ID)
 		secCopy := sec
@@ -1464,39 +1466,10 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 			sec = allowed[0]
 		}
 	}
-	count := countParam(r, 20)
-	var spec hubSpec
-	if raw != "" {
-		// Select a common bounded candidate window before narrowing it to a
-		// library. Applying the preference filter to a window already narrowed
-		// to count could otherwise leave the combined shelf shorter than a
-		// single-library shelf.
-		fetch := min(200, count*2+24)
-		if sec.ID != 0 {
-			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
-		}
-		if isKindSection(sec) && isVideoSection(sec) {
-			spec = s.continueHub(ctx, pr, cwGlobal, sec, fetch)
-			spec.renderSec = &sec
-			spec.Items = s.sectionVisibility(ctx, sec).Available(ctx, pr.User, spec.Items)
-		} else {
-			spec = s.continueHub(ctx, pr, cwGlobal, Section{}, fetch)
-			spec.Items = s.availableForViewer(ctx, pr.User, spec.Items)
-		}
-		if sec.ID != 0 {
-			ctx = withPreferredSections(ctx, sec.ID)
-			sections := s.sectionsForTitles(ctx, spec.Items)
-			spec.Items = slices.DeleteFunc(spec.Items, func(title frontend.Title) bool {
-				return sections[title.Key].ID != sec.ID
-			})
-		}
-		spec.More = len(spec.Items) > count || (sec.ID == 0 && spec.More)
-		if len(spec.Items) > count {
-			spec.Items = spec.Items[:count]
-		}
-	} else {
-		spec = s.continueHub(ctx, pr, cwGlobal, sec, count)
+	if sec.ID != 0 {
+		ctx = withPreferredSections(s.withSectionVisibilityScope(ctx, sec, pr.User), sec.ID)
 	}
+	spec := s.continueHub(ctx, pr, cwGlobal, sec, countParam(r, 20))
 	hc, vis := s.hubVisibility(ctx, spec, hubCtx{})
 	page := s.prepareHub(ctx, pr, spec, hc, vis)
 	hub := s.paintHubPages(ctx, pr, []hubRender{page})[0]
@@ -1570,27 +1543,35 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	if sec.ID != 0 {
 		ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	}
-	hs := s.continueHub(ctx, pr, v, sec, 200)
-	if raw != "" && v != cwSection {
-		// The filter and the section each row then reports agree: a title
-		// the named sections list is attributed to them.
-		ctx = withPreferredSections(ctx, ids...)
-		secs := s.sectionsForTitles(ctx, hs.Items)
-		filtered := hs.Items[:0]
-		for _, item := range hs.Items {
-			if section, ok := secs[item.Key]; ok && slices.Contains(ids, section.ID) {
-				filtered = append(filtered, item)
-			}
+	var hs hubSpec
+	if v == cwGlobal {
+		if raw == "" {
+			ids = nil
+		} else {
+			ctx = withPreferredSections(ctx, ids...)
 		}
-		hs.Items = filtered
+		hs = readHomeRow(ctx, func(ctx context.Context) hubSpec {
+			return s.readGlobalContinueHub(ctx, pr, sec, ids, plexOnDeckLimit)
+		})
+	} else {
+		hs = s.continueHub(ctx, pr, v, sec, 200)
+		if raw != "" && v != cwSection {
+			ctx = withPreferredSections(ctx, ids...)
+			hs.Items = s.continueDirectoryItems(ctx, hs.Items, ids)
+		}
 	}
 	mc := hubContainer()
-	opts := renderOpts{media: true, state: hs.state, detailEpisodes: !hs.plain}
+	opts := renderOpts{media: true, state: hs.state, detailEpisodes: !hs.plain, membershipChecked: hs.membershipChecked}
 	if isKindSection(sec) && isVideoSection(sec) {
 		vis := s.sectionVisibility(ctx, sec)
 		opts.vis, opts.section = &vis, &sec
 	}
-	items := s.hubPageTitles(ctx, pr, hs.Items, &opts)
+	items := hs.Items
+	if !opts.membershipChecked {
+		items = s.hubPageTitles(ctx, pr, items, &opts)
+	} else {
+		opts.listRender = len(items) > 1
+	}
 	total := len(items)
 	start := min(max(pr.Start, 0), total)
 	count := countParam(r, 50)

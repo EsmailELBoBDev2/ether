@@ -46,6 +46,7 @@ type playbackThroughput struct {
 	backups map[string]struct{}
 
 	before        float64
+	tier          core.UsenetAssistTier
 	evaluateSince time.Time
 	evaluateFrom  core.SourceDelivery
 	cooldownUntil time.Time
@@ -98,42 +99,46 @@ func (s *source) throughputRoute(c *cursor, prio core.Priority) core.UsenetThrou
 	// Only foreground work may spend block bytes. Give regular backups one
 	// more observation window to cover the shortfall before borrowing blocks.
 	critical := float64(t.buffer) <= t.need/adaptiveHeadroom*criticalRunway.Seconds()
-	allowBlock := prio == core.PriorityLive && critical && t.evaluateSince.IsZero() &&
+	escalate := !t.first.IsZero() &&
 		!t.lowSince.IsZero() && now.Sub(t.lowSince) >= throughputLow &&
-		(t.first.IsZero() || now.Sub(t.first) >= throughputLow)
+		now.Sub(t.first) >= throughputLow
 	route.PreferBackup = true
-	route.AllowBlock = allowBlock
-	route.Valid = func() bool {
+	route.AllowBackfill = escalate && (t.evaluateSince.IsZero() || t.tier >= core.UsenetAssistBackfill)
+	route.AllowBlock = prio == core.PriorityLive && critical &&
+		escalate && (t.evaluateSince.IsZero() || t.tier == core.UsenetAssistMetered)
+	route.UseBackup = func(primary, backup string, tier core.UsenetAssistTier) bool {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		return t.epoch == epoch && t.active && t.trialSince.IsZero() && s.ctx.Err() == nil
-	}
-	route.UseBackup = func(primary, backup string) {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		if t.epoch != epoch || !t.active || s.ctx.Err() != nil {
-			return
+		if t.epoch != epoch || !t.active || !t.trialSince.IsZero() || s.ctx.Err() != nil ||
+			(tier > t.tier && !t.evaluateSince.IsZero()) {
+			return false
+		}
+		if t.first.IsZero() || tier > t.tier {
+			at := time.Now()
+			if t.first.IsZero() {
+				t.first = at
+				t.demand.Report(core.UsenetThroughputEvent{Delivered: t.rate, Needed: t.need})
+			} else {
+				t.before = t.rate
+			}
+			t.tier = tier
+			t.evaluateSince, t.evaluateFrom = at, s.meter.snapshot()
 		}
 		if t.backups == nil {
 			t.backups = make(map[string]struct{})
 		}
 		if _, seen := t.backups[backup]; seen {
-			return
+			return true
 		}
 		// Bound names even across provider configuration reloads.
 		if len(t.backups) >= maxAdaptiveParallel {
-			return
+			return true
 		}
 		t.backups[backup] = struct{}{}
 		t.primary = primary
 		s.e.log.Info("Usenet playback added a backup provider", "primary", primary, "backup", backup,
 			"delivered_bytes_per_second", t.rate, "needed_bytes_per_second", t.need)
-		if t.first.IsZero() {
-			t.first = time.Now()
-			t.evaluateSince = t.first
-			t.evaluateFrom = s.meter.snapshot()
-			t.demand.Report(core.UsenetThroughputEvent{Delivered: t.rate, Needed: t.need})
-		}
+		return true
 	}
 	return route
 }
@@ -189,6 +194,7 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 		if !t.active && buffer < t.lowBuffer && buffer <= t.buffer && (remaining <= 0 || runningOut) {
 			t.active = true
 			t.before = rate
+			t.tier = core.UsenetAssistRegular
 		}
 	case rate >= need:
 		t.lowSince = time.Time{}

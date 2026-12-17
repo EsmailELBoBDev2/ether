@@ -328,16 +328,13 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 // returns nil when the bounds or spare capacity do not allow one now.
 func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace, blocksWindow bool) (chan hedgeResult, context.CancelCauseFunc) {
 	assist := core.UsenetThroughputRouteFrom(ctx)
-	if assist.PrimaryOnly != nil && assist.PrimaryOnly() {
-		return nil, nil
-	}
 	h := f.live
 	if !h.admit(id, f.hedgeLimit()) {
 		return nil, nil
 	}
 	hint := core.ProviderMissHintFrom(ctx)
-	allowBlock := assist.AllowBlock && (assist.Valid == nil || assist.Valid())
-	target := f.hedgeTarget(id, primary, hint, blocksWindow, allowBlock)
+	primaryOnly := assist.PrimaryOnly != nil && assist.PrimaryOnly()
+	target := f.hedgeTarget(id, primary, hint, blocksWindow, assist.AllowBackfill || assist.AllowBlock, primaryOnly)
 	if target == nil {
 		h.release(id)
 		return nil, nil
@@ -412,25 +409,28 @@ func (f *Fetcher) hedgeLimit() int {
 // hedgeTarget reserves a spare live slot for a hedge: another provider in the
 // usual order first, then the primary's own pool. Block accounts qualify only
 // when the primary path has already fallen back to one.
-func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissHint, blocksWindow, blockThroughput bool) *pool {
-	if primary != nil && primary.cfg.Backfill && blockThroughput {
+func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissHint, blocksWindow, blockThroughput, primaryOnly bool) *pool {
+	if primary != nil && (primary.cfg.Backfill || primary.cfg.Metered) && blockThroughput {
 		// A block account engaged for speed must not start a second block
 		// transfer. The existing hedge can still use a regular account.
 		primary = nil
 	}
 	known := f.misses.get(id)
 	backfill := primary != nil && primary.cfg.Backfill
-	pools, balanced := f.orderSnapshot()
 	minSamples := f.live.policy.minSamples
-	for _, p := range demoteMissed(hint, pools, balanced) {
-		if p == primary || (p.cfg.Backfill && !backfill) || slices.Contains(known, p.key) {
-			continue
-		}
-		if p.reserveHedge(minSamples, blocksWindow) {
-			return p
+	if !primaryOnly {
+		pools, balanced := f.orderSnapshot()
+		for _, p := range demoteMissed(hint, pools, balanced) {
+			if p == primary || ((p.cfg.Backfill || p.cfg.Metered) && !backfill) || slices.Contains(known, p.key) {
+				continue
+			}
+			if p.reserveHedge(minSamples, blocksWindow) {
+				return p
+			}
 		}
 	}
-	if primary != nil && !slices.Contains(known, primary.key) && primary.reserveHedge(minSamples, blocksWindow) {
+	if primary != nil && (!primaryOnly || (!primary.cfg.Backfill && !primary.cfg.Metered)) &&
+		!slices.Contains(known, primary.key) && primary.reserveHedge(minSamples, blocksWindow) {
 		return primary
 	}
 	return nil

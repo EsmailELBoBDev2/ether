@@ -2,6 +2,7 @@ package availability
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // NewRelease is one movie inside the evidence window, for the owner list.
@@ -63,6 +65,13 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		theatrical = s.theatricalOnlyMovies(ctx, hidden)
 	}
 	evidence := s.evidenceSources(ctx, movies)
+	var keys []core.RatingKey
+	for _, t := range movies {
+		if evidenceWindow(t, input.now, cfg) && t.IsReleased(input.now) {
+			keys = append(keys, t.Key)
+		}
+	}
+	checks, _ := s.consoleTitleChecks(ctx, input.gatePolicy, keys)
 	out := make([]NewRelease, 0, len(movies))
 	for _, t := range movies {
 		if !evidenceWindow(t, input.now, cfg) || !t.IsReleased(input.now) {
@@ -72,7 +81,7 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		if at, known := homes[t.Key]; known && !at.IsZero() {
 			row.Digital = at.Unix()
 		}
-		check, _ := s.titleCheck(ctx, t.Key)
+		check := checks[t.Key]
 		state := check.state
 		row.Reason = check.reason
 		src := evidence[t.Key]
@@ -97,6 +106,32 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		out = append(out, row)
 	}
 	return out, nil
+}
+
+func (s *Service) consoleTitleChecks(ctx context.Context, policy string, keys []core.RatingKey) (map[core.RatingKey]titleCheck, error) {
+	out := make(map[core.RatingKey]titleCheck, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,state,reason FROM availability_title_checks
+		WHERE gate_policy=? AND rating_key IN (`+consoleTitleKeys(store.DialectOf(s.db))+`)`, policy, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var check titleCheck
+		if err := rows.Scan(&key, &check.state, &check.reason); err != nil {
+			return nil, err
+		}
+		out[key] = check
+	}
+	return out, rows.Err()
 }
 
 func (s *Service) evidenceSources(ctx context.Context, movies []core.Title) map[core.RatingKey]string {

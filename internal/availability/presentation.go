@@ -3,10 +3,8 @@ package availability
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -88,15 +86,16 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if s.d.Active != nil && s.d.Active() && c.Verify {
 		out.Message = "Source checks are paused while playback is active; feed monitoring can continue."
 	}
-	for _, f := range s.d.Feeds.FeedSources() {
-		x := FeedStatus{ReleaseFeed: f, Selected: selected(c.IndexerIDs, f.ID)}
-		var gap int
-		var oldest, started int64
-		err := s.db.QueryRowContext(ctx, `SELECT checked_at,synced_at,gap,message,discovered,catchup_oldest,catchup_started FROM availability_feeds WHERE source_id=? AND generation=?`, f.ID, f.Generation).Scan(&x.LastAttempt, &x.LastSync, &gap, &x.Message, &x.Matched, &oldest, &started)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return out, err
-		}
-		x.Gap = gap != 0
+	feeds := s.d.Feeds.FeedSources()
+	feedRows, err := s.consoleFeedRows(ctx, feeds)
+	if err != nil {
+		return out, err
+	}
+	for _, f := range feeds {
+		row := feedRows[[2]string{f.ID, f.Generation}]
+		x := FeedStatus{ReleaseFeed: f, Selected: selected(c.IndexerIDs, f.ID),
+			LastAttempt: row.checked, LastSync: row.synced, Gap: row.gap != 0, Message: row.message, Matched: row.discovered}
+		oldest, started := row.oldest, row.started
 		x.Queued = x.Message == "Sync queued"
 		if x.Gap && oldest > 0 {
 			window := time.Duration(c.EffectiveMovieEvidenceDays()) * 24 * time.Hour
@@ -137,7 +136,9 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if used := out.Usage["feedRequests"]; (live.FeedRequests > 0 || live.CustomBudgets()) && used > int64(live.FeedRequests) && out.Ceilings["feedRequests"] >= used {
 		out.OverAllowance = true
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT CASE WHEN state='verified' AND (verified_at<? OR policy<>?) THEN 'stale' ELSE state END AS label,COUNT(*) FROM availability_releases GROUP BY label`, s.now().Add(-6*time.Hour).Unix(), s.policy())
+	cutoff, policy := s.now().Add(-6*time.Hour).Unix(), s.policy()
+	rows, err = s.db.QueryContext(ctx, `SELECT state,COUNT(*) FROM availability_releases GROUP BY state
+		UNION ALL SELECT 'current_verified',COUNT(*) FROM availability_releases WHERE state='verified' AND policy=? AND verified_at>=?`, policy, cutoff)
 	if err != nil {
 		return out, err
 	}
@@ -155,19 +156,28 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return out, err
 	}
+	current := out.Counts["current_verified"]
+	delete(out.Counts, "current_verified")
+	if stale := out.Counts["verified"] - current; stale > 0 {
+		out.Counts["stale"] += stale
+	}
+	if current == 0 {
+		delete(out.Counts, "verified")
+	} else {
+		out.Counts["verified"] = current
+	}
 	rows, err = s.db.QueryContext(ctx, `SELECT rating_key,title,name,protocol,state,reason,first_seen,first_verified,verified_at,next_check,policy FROM availability_releases ORDER BY last_seen DESC LIMIT 60`)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
-	policy := s.policy()
 	for rows.Next() {
 		var r Observation
 		var p string
 		if err = rows.Scan(&r.Key, &r.Title, &r.Release, &r.Protocol, &r.State, &r.Reason, &r.FirstSeen, &r.FirstVerified, &r.VerifiedAt, &r.NextCheck, &p); err != nil {
 			return out, err
 		}
-		if r.State == "verified" && (p != policy || r.VerifiedAt < s.now().Add(-6*time.Hour).Unix()) {
+		if r.State == "verified" && (p != policy || r.VerifiedAt < cutoff) {
 			r.State = "stale"
 			r.Reason = "Earlier verification needs refreshing"
 		}

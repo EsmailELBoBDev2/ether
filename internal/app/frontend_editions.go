@@ -354,18 +354,21 @@ func (s surfaceEditions) CheckReleaseChoice(ctx context.Context, req core.Resolv
 }
 
 func (s surfaceEditions) LookupReleaseChoice(ctx context.Context, key core.RatingKey, id string) (core.Release, bool) {
-	if s.app == nil {
-		return core.Release{}, false
+	if rel, ok := s.lookupRecentRelease(key, id); ok {
+		return rel, true
 	}
-	if s.app.resolver != nil {
-		if rel, item, ok := s.app.resolver.LookupReleaseMeta(id); ok && key == item {
-			return rel, true
-		}
-	}
-	if s.app.availability != nil {
+	if s.app != nil && s.app.availability != nil {
 		return s.app.availability.Candidate(ctx, key, id)
 	}
 	return core.Release{}, false
+}
+
+func (s surfaceEditions) lookupRecentRelease(key core.RatingKey, id string) (core.Release, bool) {
+	if s.app == nil || s.app.resolver == nil {
+		return core.Release{}, false
+	}
+	rel, item, ok := s.app.resolver.LookupReleaseMeta(id)
+	return rel, ok && key == item
 }
 
 // DownloadVersionFacts uses the local version menu and verified probe cache.

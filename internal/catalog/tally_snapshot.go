@@ -23,6 +23,8 @@ CREATE TRIGGER ether_catalog_stats_base AFTER INSERT OR UPDATE OR DELETE OR TRUN
 	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 CREATE TRIGGER ether_catalog_known_episodes AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_show_episodes
 	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
+CREATE TRIGGER ether_catalog_release_boundary AFTER UPDATE OF released_ts, last_air_ts, content_rating, enforcement_rating ON catalog_titles
+	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 `)
 }
 
@@ -37,14 +39,18 @@ func (c *Catalog) FollowTallyChanges(bus clusterbus.Bus) func() {
 	if bus == nil {
 		return func() {}
 	}
-	invalidate := func([]byte) { c.writeGen.Add(1) }
+	invalidate := func([]byte) { c.tallyGen.Add(1) }
 	changed := bus.Subscribe("catalog-tallies", invalidate)
 	resync := bus.Subscribe(clusterbus.TopicResync, invalidate)
 	return func() { changed(); resync() }
 }
 
+func (c *Catalog) tallyGeneration() uint64 {
+	return c.ContentGeneration() + c.tallyGen.Load()
+}
+
 func (c *Catalog) tallyKinds(ctx context.Context) (map[string]int, error) {
-	gen := c.ContentGeneration()
+	gen := c.tallyGeneration()
 	c.cacheMu.RLock()
 	cached := c.tallySnapshot
 	c.cacheMu.RUnlock()
@@ -69,7 +75,7 @@ func (c *Catalog) tallyKinds(ctx context.Context) (map[string]int, error) {
 		return nil, err
 	}
 	c.cacheMu.Lock()
-	if c.ContentGeneration() == gen {
+	if c.tallyGeneration() == gen {
 		c.tallySnapshot = tallySnapshot{gen, kinds}
 	}
 	c.cacheMu.Unlock()

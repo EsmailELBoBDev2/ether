@@ -195,7 +195,7 @@ type dashboardTallies struct {
 // tallyStats holds dashboard counts until the next committed generation or
 // the next stored movie release, whichever comes first.
 func (c *Catalog) tallyStats(ctx context.Context, s *Stats) (int, error) {
-	now, generation := c.now().Unix(), c.ContentGeneration()
+	now, generation := c.now().Unix(), c.tallyGeneration()
 	c.cacheMu.RLock()
 	cached := c.dashboardTallies
 	c.cacheMu.RUnlock()
@@ -208,7 +208,7 @@ func (c *Catalog) tallyStats(ctx context.Context, s *Stats) (int, error) {
 		return 0, err
 	}
 	c.cacheMu.Lock()
-	if c.ContentGeneration() == generation {
+	if c.tallyGeneration() == generation {
 		c.dashboardTallies = dashboardTallies{stats, generation, now, next, pending, true}
 	}
 	c.cacheMu.Unlock()

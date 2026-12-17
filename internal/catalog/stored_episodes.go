@@ -634,7 +634,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		}
 		ckey += evidence
 	}
-	gen, minute := c.writeGen.Load(), c.minuteBucket()
+	gen, minute := c.tallyGeneration(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
 	c.cacheMu.RUnlock()
@@ -715,7 +715,7 @@ func (c *Catalog) cachedBoundedEpisodeCount(ctx context.Context, show core.Filte
 		return c.boundedEpisodeCount(ctx, show)
 	}
 	key := "bounded-episodes:" + c.browseCountKey(show) + responseexpiry.Partition(ctx)
-	gen, minute := c.writeGen.Load(), c.minuteBucket()
+	gen, minute := c.tallyGeneration(), c.minuteBucket()
 	c.cacheMu.RLock()
 	count, ok := c.countCache[key]
 	c.cacheMu.RUnlock()

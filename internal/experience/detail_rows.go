@@ -47,7 +47,7 @@ func DetailRows(ctx context.Context, viewer *core.User, key core.RatingKey, limi
 		}
 		rows := make([]RelatedCandidate, len(candidates))
 		for i, c := range candidates {
-			rows[i] = RelatedCandidate{Index: i, Items: c.Items}
+			rows[i] = RelatedCandidate{Index: i, ID: c.ID, Current: key, Items: c.Items}
 		}
 		return rows, nil
 	})

@@ -357,6 +357,10 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 	}
 	related := hc.related != 0
+	detailCollection := related && frontend.IsDetailCollectionRow(h.ID)
+	if detailCollection {
+		ctx = frontend.WithDetailCollectionPolicy(ctx)
+	}
 	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
@@ -432,6 +436,10 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if frozen {
 			opts.listRender = len(page) > 1
 			opts.membershipChecked = true
+		} else if detailCollection {
+			memberCtx := withShelfMembers(ctx, page)
+			page = s.openableTitlesWith(memberCtx, vis, pr.User, page, true)
+			opts.membershipChecked = true
 		} else if !opts.membershipChecked {
 			page = s.hubPageTitles(ctx, pr, page, &opts)
 		} else {
@@ -445,6 +453,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if details, err := s.collectionSelectionDetails(ctx, h.Key, page); err == nil {
 			page = details
 		}
+	}
+	if detailCollection {
+		// Collection membership remains visible before playback is available.
+		// The renderer still checks the viewer's title and library policy.
+		opts.availabilityInSQL = true
 	}
 	var admit func(context.Context) hubAdmission
 	if !opts.membershipChecked && !opts.availabilityInSQL && !frozen && !isWatchlist && !local {
@@ -468,8 +481,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if local {
 			ctx = frontend.WithLibraryVisibilityScope(ctx, localScope)
 		}
-		if frozen || isWatchlist {
+		if frozen || isWatchlist || detailCollection {
 			ctx = withShelfMembers(ctx, page)
+		}
+		if detailCollection {
+			ctx = frontend.WithDetailCollectionPolicy(ctx)
 		}
 		md := s.renderTitles(ctx, pr, page, opts)
 		if kindSec && !pinned && len(md) > 0 {
@@ -2060,6 +2076,7 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 	var out []model.Hub
 	if len(hubs) > 0 {
 		out = s.renderHubs(ctx, pr, hubs, hubCtx{related: key})
+		out = slices.DeleteFunc(out, func(h model.Hub) bool { return h.Size == 0 })
 	}
 	if artist && ctx.Err() == nil {
 		if hub := s.artistMusicVideoHub(ctx, pr, title, count); hub.Size > 0 {

@@ -689,6 +689,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	type rowLease struct {
 		id      string
 		expires time.Time
+		limit   int
 	}
 	var rowLeases map[string]rowLease
 	var excludedHeroes []string
@@ -786,11 +787,20 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			outerMore = true
 			vv = vv[:rowLimit]
 		}
+		pageRequest := func(view frontend.RowView) frontend.RowViewPageRequest {
+			limit := rowItemLimit(r)
+			if placement == frontend.PlacementDetail && frontend.IsDetailCollectionRow(view.Key) {
+				// Detail snapshots keep up to 50 members, with the opened film
+				// included. Deliver that window together in chronological order.
+				limit = 50
+			}
+			return frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: view.ID, Limit: limit}
+		}
 		var pages []frontend.RowViewPage
 		if batch, ok := i.host.Experience.(frontend.RowViewPages); ok && len(vv) > 1 {
 			reqs := make([]frontend.RowViewPageRequest, len(vv))
 			for n, view := range vv {
-				reqs[n] = frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: view.ID, Limit: rowItemLimit(r)}
+				reqs[n] = pageRequest(view)
 			}
 			// The row-view service accepts at most 100 requests per batch.
 			for chunk := range slices.Chunk(reqs, 100) {
@@ -816,7 +826,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			if pages != nil {
 				page = pages[n]
 			} else {
-				page, e = i.resolveRowPage(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: view.ID, Limit: rowItemLimit(r)})
+				page, e = i.resolveRowPage(r, pageRequest(view))
 			}
 			if e != nil {
 				if r.Context().Err() != nil {
@@ -840,7 +850,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			if row.Layout.Present.Surface != nil {
 				wireID = surfaceRowWire(row)["id"].(string)
 			}
-			rowLeases[wireID] = rowLease{id: view.ID, expires: expiry}
+			rowLeases[wireID] = rowLease{id: view.ID, expires: expiry, limit: pageRequest(view).Limit}
 			rows = append(rows, row)
 		}
 	} else {
@@ -889,7 +899,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		id, _ := row["id"].(string)
 		if lease, ok := rowLeases[id]; ok {
 			noteBootstrapDeadline(r, lease.expires)
-			noteBootstrapRow(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: lease.id, Limit: rowItemLimit(r)})
+			noteBootstrapRow(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: lease.id, Limit: lease.limit})
 			delete(rowLeases, id)
 		}
 	}

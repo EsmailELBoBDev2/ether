@@ -2464,8 +2464,14 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		return s.localPersonalChildren(ctx, v, key, q)
 	}
 	if key.Kind() == core.KindCollection || key.Kind() == core.KindSmart || key.Kind() == core.KindPlaylist {
+		storedFranchises, hasStoredFranchises := s.d.Franchises.(interface {
+			DetailCollection(context.Context, *core.User, int64) (string, []core.Title, error)
+		})
+		detailFranchise := hasStoredFranchises && q.MediaBrowserTypes && key.Kind() == core.KindCollection && q.Sort == "" && !q.Desc
 		if key.Kind() != core.KindPlaylist {
 			ctx = core.WithPublishedCollectionReads(core.WithPublishedAvailability(ctx))
+		}
+		if key.Kind() != core.KindPlaylist && !detailFranchise {
 			if _, page, handled, err := s.indexedCollectionSort(ctx, v, key, q, core.Filter{}); handled {
 				return page, err
 			}
@@ -2488,6 +2494,12 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			entries = contents.Entries
 			for _, entry := range contents.Entries {
 				items = append(items, entry.Title)
+			}
+		} else if detailFranchise {
+			ctx = core.WithDetailCollectionPolicy(ctx)
+			if _, err = s.visibleCollection(ctx, v, key); err == nil {
+				_, items, err = storedFranchises.DetailCollection(ctx, v, key.TMDB())
+				items = s.d.Visibility.TitlesAllowedContext(ctx, v, items)
 			}
 		} else {
 			var collection *core.Collection
@@ -2531,6 +2543,8 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		}
 		if entries != nil {
 			err = s.sortTitles(ctx, items, q)
+		} else if detailFranchise {
+			core.SortDetailCollection(items)
 		} else {
 			err = s.sortCollectionTitles(ctx, v, items, q)
 		}

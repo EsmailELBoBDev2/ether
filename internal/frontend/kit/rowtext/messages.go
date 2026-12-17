@@ -4,6 +4,10 @@ import "github.com/braedonsaunders/ether/internal/extend"
 
 // Declare the row copy in the shared console catalogue.
 var messages = [...]extend.Text{
+	extend.T("Similar Movies"),
+	extend.T("Similar Series"),
+	extend.T("Recommendations"),
+	extend.T("More Like This"),
 	extend.T("No copy is ready to play."),
 	extend.T("No copy was found"),
 	extend.T("No matching copy was found."),

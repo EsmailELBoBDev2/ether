@@ -18,7 +18,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -318,6 +320,9 @@ func TestStoredSearchKeepsNoSecrets(t *testing.T) {
 	}
 	releases = slices.Insert(releases, 1, core.Release{ID: "copy", GUID: "plainguid7", Name: "query-key.1080p-G", IndexerID: "slug", Indexer: "slug",
 		Protocol: core.ProtocolUsenet, NZBURL: "https://slug.example/api?t=get&id=7&apikey=SLUGKEY7"})
+	// The indexer client vets the refetch id (GUIDAttr); only the plain
+	// GUIDs pass it.
+	releases[0].GUIDAttr, releases[1].GUIDAttr = "plainguid1", "plainguid7"
 	secrets := []string{"QUERYKEY1", "PATHKEY2", "GUIDKEY2", "CRED3", "SIGNED3", "GUIDPATH3", "USERPASS4", "GUIDPASS4", "PASSKEY5",
 		"SIGNEDSIG6", "HEADERTOKEN6", "SLUGKEY7", "BODYKEY", "BEARERTOKEN8"}
 	tr := Trace{At: time.Now(), TitleKey: core.MovieKey(603), Winner: "query-key"}
@@ -616,11 +621,11 @@ func TestEpisodeResolveStoresItsSearch(t *testing.T) {
 	db := store.OpenTest(t)
 	usenet := func(id, name string) core.Release {
 		r := rel(id, name, 4000)
-		r.IndexerID, r.Indexer, r.Protocol = "geek", "geek", core.ProtocolUsenet
+		r.IndexerID, r.Indexer, r.Protocol, r.GUIDAttr = "geek", "geek", core.ProtocolUsenet, id
 		return r
 	}
 	first := usenet("ep-a", "Boundary.Bay.S01E03.1080p.WEB-DL.DDP5.1.H.264-GRPA")
-	first.Fallbacks = []core.Release{{ID: "ep-a-slug", GUID: "slugguid", Name: first.Name, IndexerID: "slug", Indexer: "slug", Protocol: core.ProtocolUsenet,
+	first.Fallbacks = []core.Release{{ID: "ep-a-slug", GUID: "slugguid", GUIDAttr: "slugguid", Name: first.Name, IndexerID: "slug", Indexer: "slug", Protocol: core.ProtocolUsenet,
 		Size: first.Size, PubDate: first.PubDate, Grabs: first.Grabs}}
 	releases := []core.Release{first, usenet("ep-b", "Boundary.Bay.S01E03.720p.WEB-DL.DDP5.1.H.264-GRPB"),
 		usenet("ep-c", "Boundary.Bay.S01E03.480p.WEB-DL.AAC2.0.H.264-GRPC")}
@@ -851,36 +856,88 @@ func TestOptimisticRepostKeepsTheOfferedRanking(t *testing.T) {
 	}
 }
 
-// The stored GUID is one a later fetch can ask the indexer for: the bare
-// newznab guid attribute when the feed sent one, a plain <guid>, and never a
-// link. A result with only a details-page link keeps no GUID (its release id
-// still identifies it in a fresh search).
+// The stored GUID is the refetch id the indexer client vetted (GUIDAttr: the
+// guid attribute, else a bare <guid>, never a link or a configured secret);
+// history never reads GUID, which may be a link or the raw attribute. End to
+// end from a real feed: an attribute holding the indexer's key, whole or as
+// the only guid, reaches neither the stored search nor the browser payload,
+// fresh or answered from the indexer's cache.
 func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		guid, attr string
 		want       string
 	}{
-		{"permalink and attribute", "https://ix.example/details/abc123", "abc123", "abc123"},
-		{"permalink only", "https://ix.example/details/def456", "", ""},
-		{"permalink with a key", "https://ix.example/details/x?apikey=KEY", "", ""},
-		{"bare id", "ghi789", "", "ghi789"},
-		{"attribute that is a link", "jkl012", "https://ix.example/details/jkl012", "jkl012"},
-		{"encoded path", "abc%2Fdef", "", ""},
-		{"backslash path", `abc\def`, "", ""},
-		{"inner whitespace", "abc def", "", ""},
-		{"control character", "abc\x01def", "", ""},
-		{"named credential", "apikey=GUIDKEY", "", ""},
-		{"signed token", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmVk", "", ""},
-		{"oversized", strings.Repeat("a", 300), "", ""},
-		{"unsafe attribute, plain element", "mno345", "abc%2Fdef", "mno345"},
-		{"unsafe attribute only", "", "user:GUIDPASS@x", ""},
+		{"vetted id", "https://ix.example/details/abc123", "abc123", "abc123"},
+		{"bare GUID, not vetted", "APIKEY0123456789abcdef", "", ""},
+		{"link GUID", "https://ix.example/details/x?apikey=KEY", "", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := sourceOf(core.Release{GUID: tc.guid, GUIDAttr: tc.attr}).guid; got != tc.want {
-				t.Fatalf("stored guid %q, want %q", got, tc.want)
+		if got := sourceOf(core.Release{GUID: tc.guid, GUIDAttr: tc.attr}).guid; got != tc.want {
+			t.Errorf("%s: stored guid %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	const apiKey = "APIKEY0123456789abcdef"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("t") == "caps" {
+			fmt.Fprint(w, `<caps><searching><search available="yes" supportedParams="q"/><movie-search available="yes" supportedParams="q,imdbid,tmdbid"/></searching><categories><category id="2000" name="Movies"/></categories></caps>`)
+			return
+		}
+		fmt.Fprint(w, `<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>`)
+		for _, it := range []struct{ name, guid, attr string }{
+			{"The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-KEYA", "<guid>https://ix.example/details/a</guid>", apiKey},
+			{"The.Signal.1999.720p.WEB-DL.DDP5.1.H.264-KEYB", "", apiKey},
+			{"The.Signal.1999.2160p.WEB-DL.DDP5.1.H.265-PLAIN", "<guid>https://ix.example/details/c</guid>", "plainid42"},
+			{"The.Signal.1999.1080p.BluRay.x264-ELEM", "<guid>elemid7</guid>", ""},
+		} {
+			fmt.Fprintf(w, `<item><title>%s</title>%s<link>http://%s/api?t=get&amp;id=%s&amp;apikey=%s</link>`, it.name, it.guid, r.Host, it.name, apiKey)
+			if it.attr != "" {
+				fmt.Fprintf(w, `<newznab:attr name="guid" value="%s"/>`, it.attr)
 			}
-		})
+			fmt.Fprint(w, `<newznab:attr name="size" value="2500000000"/><newznab:attr name="category" value="2000"/></item>`)
+		}
+		fmt.Fprint(w, `</channel></rss>`)
+	}))
+	defer server.Close()
+	indexers := newznab.NewManager(nil, []config.Indexer{{ID: "fixture", Name: "fixture", URL: server.URL, APIKey: apiKey, Enabled: true}},
+		newznab.Options{HTTPClient: server.Client()})
+	defer indexers.Close()
+	db := store.OpenTest(t)
+	svc := New(indexers, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole)
+	for _, pass := range []string{"fresh", "cached"} {
+		res, err := svc.SearchReleases(ctx, matrixTitle(), SearchOptions{Fresh: pass == "fresh"})
+		if err != nil || len(res.Releases) != 4 {
+			t.Fatalf("%s search: %d releases, err %v", pass, len(res.Releases), err)
+		}
+		redactSearchResults(res.Releases, res.Pin)
+		if payload, _ := json.Marshal(res); strings.Contains(string(payload), apiKey) {
+			t.Fatalf("%s browser payload holds the key: %s", pass, payload)
+		}
+		if err := svc.flushBookkeeping(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		items, _, err := svc.History(t.Context(), HistoryFilter{Limit: 1})
+		if err != nil || len(items) != 1 {
+			t.Fatalf("%s history %+v %v", pass, items, err)
+		}
+		var blob []byte
+		if err := db.QueryRowContext(t.Context(), `SELECT data FROM resolver_history_candidates WHERE history_id=?`, items[0].ID).Scan(&blob); err != nil {
+			t.Fatal(err)
+		}
+		dec, _ := searchDecoder()
+		raw, err := dec.DecodeAll(blob[1:], nil)
+		if err != nil || strings.Contains(string(raw), apiKey) {
+			t.Fatalf("%s stored search holds the key (err %v): %s", pass, err, raw)
+		}
+		guids := map[string]string{}
+		for _, r := range storedSearch(t, svc, items[0].ID) {
+			guids[r.Name[strings.LastIndex(r.Name, "-")+1:]] = r.GUID
+		}
+		if fmt.Sprint(guids) != "map[ELEM:elemid7 KEYA: KEYB: PLAIN:plainid42]" {
+			t.Fatalf("%s stored guids %v", pass, guids)
+		}
 	}
 }
 
@@ -1153,8 +1210,8 @@ func TestHistoryCandidateSourceByWriter(t *testing.T) {
 		{"torznab", core.Release{Protocol: core.ProtocolTorrent, GUID: "https://tracker.example/details/2", InfoHash: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
 			MagnetURL: "magnet:?xt=urn:btih:abcdef&tr=https%3A%2F%2Ft.example%2Fa%3Fpasskey%3DK"}, "torrent", "abcdef0123456789abcdef0123456789abcdef01", ""},
 		{"add-on stream", core.Release{Protocol: core.ProtocolHTTP, GUID: "https://addon.example/s/3", StreamURL: "https://cdn.example/3.mkv?sig=K"}, "http", "", ""},
-		{"local file", core.Release{Protocol: "direct", GUID: "localguid4"}, "direct", "", "localguid4"},
-		{"unstated preview", core.Release{Protocol: core.ProtocolUnstated, GUID: "previewguid5"}, "", "", "previewguid5"},
+		{"local file", core.Release{Protocol: "direct", GUID: "localguid4"}, "direct", "", ""},
+		{"unstated preview", core.Release{Protocol: core.ProtocolUnstated, GUID: "previewguid5"}, "", "", ""},
 	}
 	writers := []struct {
 		name  string

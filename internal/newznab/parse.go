@@ -111,25 +111,31 @@ func (r *rawItem) addSize(value string) {
 	}
 }
 
-// maxGUIDAttr bounds a release identifier kept by BareGUID.
+// maxGUIDAttr bounds a release identifier kept by bareGUID.
 const maxGUIDAttr = 256
 
-// BareGUID returns guid when it is a bare release identifier, the id an
-// indexer answers t=get&id= for: at most maxGUIDAttr ASCII letters, digits
-// and "-._~", and nothing a log redactor would mask. Links, paths (plain or
-// percent-encoded), credentials, spaces and control characters give "".
-func BareGUID(guid string) string {
-	guid = strings.TrimSpace(guid)
+// plainGUIDBytes is bareGUID's cheap part: 1 to maxGUIDAttr ASCII letters,
+// digits and "-._~". Links, paths (plain or percent-encoded), key=value
+// credentials, spaces and control characters fail it.
+func plainGUIDBytes(guid string) bool {
 	if guid == "" || len(guid) > maxGUIDAttr {
-		return ""
+		return false
 	}
 	for i := range len(guid) {
 		c := guid[i]
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~') {
-			return ""
+			return false
 		}
 	}
-	if logredact.String(guid) != guid {
+	return true
+}
+
+// bareGUID returns guid when it is a bare release identifier, the id an
+// indexer answers t=get&id= for: plainGUIDBytes, then nothing a log redactor
+// would mask (a signed token, for one). Anything else gives "".
+func bareGUID(guid string) string {
+	guid = strings.TrimSpace(guid)
+	if !plainGUIDBytes(guid) || logredact.String(guid) != guid {
 		return ""
 	}
 	return guid
@@ -137,6 +143,12 @@ func BareGUID(guid string) string {
 
 func (r rawItem) toRelease(indexer string) core.Release {
 	name := strings.TrimSpace(r.title)
+	// The refetch id is the guid attribute, else a bare <guid> element; an
+	// attribute that only stands in for a missing element below is not one.
+	refetch := bareGUID(r.guidAttr)
+	if refetch == "" && r.guid != "" {
+		refetch = bareGUID(r.guid)
+	}
 	if r.guid == "" {
 		r.guid = r.guidAttr
 	}
@@ -157,7 +169,7 @@ func (r rawItem) toRelease(indexer string) core.Release {
 		pub = usenetDate
 	}
 	rel := core.Release{
-		GUID: r.guid, GUIDAttr: BareGUID(r.guidAttr), Indexer: indexer, Name: name, NZBURL: nzbURL,
+		GUID: r.guid, GUIDAttr: refetch, Indexer: indexer, Name: name, NZBURL: nzbURL,
 		Size: r.size, EnclosureLength: length, PubDate: pub, UsenetDate: usenetDate, Poster: strings.TrimSpace(r.poster),
 		Grabs: r.grabs, Password: r.password, Category: r.category,
 		IndexerSubtitles: r.subs,

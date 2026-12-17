@@ -135,7 +135,7 @@ type Release struct {
 	Fallbacks        []Release   `json:"-"`                    // alternate indexer copies merged during multi-indexer search
 	ID               string      `json:"id"`                   // stable: sha1(indexer + guid)
 	GUID             string      `json:"guid"`                 // indexer guid
-	GUIDAttr         string      `json:"guidAttr,omitempty"`   // bare newznab:attr guid (<guid> is often a details link); read by search history only
+	GUIDAttr         string      `json:"guidAttr,omitempty"`   // plain refetch id vetted by the indexer client: the newznab guid attribute, else a bare <guid> (often a details link); never a link or a configured secret; read by search history only
 	Indexer          string      `json:"indexer"`              // indexer name
 	Name             string      `json:"name"`                 // release name
 	NZBURL           string      `json:"nzbUrl"`

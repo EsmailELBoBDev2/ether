@@ -10,7 +10,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
-	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/klauspost/compress/zstd"
 )
@@ -137,10 +136,6 @@ type candidateSource struct {
 }
 
 func sourceOf(rel core.Release) candidateSource {
-	guid := historyGUID(rel.GUIDAttr)
-	if guid == "" {
-		guid = historyGUID(rel.GUID)
-	}
 	// The release's own protocol, Usenet being its zero value. A preview
 	// with no protocol fact stores none, as does a row with no release.
 	protocol := rel.Protocol
@@ -150,7 +145,10 @@ func sourceOf(rel core.Release) candidateSource {
 	case core.ProtocolUnstated:
 		protocol = ""
 	}
-	return candidateSource{protocol: protocol, infoHash: rel.InfoHash, guid: guid}
+	// The refetch id comes only from GUIDAttr, which the indexer client that
+	// produced the release vetted (no link, no configured secret); GUID may
+	// be a link or the raw attribute and is never read.
+	return candidateSource{protocol: protocol, infoHash: rel.InfoHash, guid: rel.GUIDAttr}
 }
 
 // traceRanks gives each candidate the 1-based place validation was offered
@@ -251,7 +249,7 @@ func searchCandidates(tr Trace) []SearchCandidate {
 		row := SearchCandidate{
 			ReleaseID: historyField(c.ReleaseID), Name: historyField(c.Name), Indexer: historyField(c.Indexer),
 			IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Protocol: historyField(c.src.protocol),
-			InfoHash: strings.ToLower(historyField(c.src.infoHash)), GUID: historyGUID(c.src.guid), Size: c.Size, Height: c.Height,
+			InfoHash: strings.ToLower(historyField(c.src.infoHash)), GUID: c.src.guid, Size: c.Size, Height: c.Height,
 			Score: c.Score, CustomFormats: c.CustomFormats, Rank: ranks[i], DuplicateOf: sameAs[i],
 			Disposition: disposition(tr, c, ranks[i], winnerRank, sameAs[i] > 0),
 			Code:        c.Outcome.Code, Reason: historyReason(c.Reason), Pinned: c.Pinned, Attempted: c.Attempted,
@@ -268,14 +266,6 @@ func searchCandidates(tr Trace) []SearchCandidate {
 		out = append(out, row)
 	}
 	return out
-}
-
-// historyGUID keeps an indexer's plain release GUID, the identity a later
-// fetch asks the indexer for (t=get&id=), by the rule the feed parser keeps
-// the guid attribute by: a link or path (it may carry a key, as the search
-// cache assumes) or anything credential-shaped is not kept.
-func historyGUID(guid string) string {
-	return newznab.BareGUID(guid)
 }
 
 var (

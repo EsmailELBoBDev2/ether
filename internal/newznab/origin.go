@@ -86,7 +86,37 @@ func (c *Client) bindReleases(results []core.Release) []core.Release {
 	}
 	c.markOnDemand(out)
 	c.stampSourceOrder(out)
+	c.dropSecretGUIDs(out)
 	return out
+}
+
+// dropSecretGUIDs clears a refetch id (core.Release.GUIDAttr) that is not
+// plain or that contains a secret configured for this client, in any of the
+// forms the search cache tokenizes. Every path results leave a client by
+// (fresh, memory, pending and hydrated cache reads) binds them here, so none
+// hands a secret back in the field.
+func (c *Client) dropSecretGUIDs(results []core.Release) {
+	var secrets []cacheSecret
+	listed := false
+	for i := range results {
+		guid := results[i].GUIDAttr
+		if guid == "" {
+			continue
+		}
+		if !plainGUIDBytes(guid) {
+			results[i].GUIDAttr = ""
+			continue
+		}
+		if !listed {
+			secrets, listed = c.cacheSecrets(), true
+		}
+		for _, s := range secrets {
+			if strings.Contains(guid, s.text) {
+				results[i].GUIDAttr = ""
+				break
+			}
+		}
+	}
 }
 
 // stampSourceOrder records each Stremio add-on result's 1-based position in

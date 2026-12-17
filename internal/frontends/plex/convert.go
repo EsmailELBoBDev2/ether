@@ -960,11 +960,8 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		if info, rel, sel, ok := s.resumedVersion(ctx, pr, t); ok {
 			return info, nil, resumedVersionResult{info: info, rel: rel, selector: sel, ok: true}, true
 		}
-		if wp, ok := s.playback().(frontend.WarmProber); ok {
-			caps := s.clientCapsForKey(pr, t.Key)
-			if info, warm := wp.WarmProbeInfo(pr.User, caps, t.Key); warm {
-				return info, nil, resumedVersionResult{}, true
-			}
+		if info, warm := s.warmPageProbe(ctx, pr, t.Key); warm {
+			return info, nil, resumedVersionResult{}, true
 		}
 	}
 	if t.Key.IsPluginKey() && pr.User != nil {
@@ -978,6 +975,19 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		return s.clientCapsForKey(pr, t.Key)
 	})
 	return info, ps, resumedVersionResult{}, false
+}
+
+func (s *Server) warmPageProbe(ctx context.Context, pr *Request, key frontend.RatingKey) (frontend.MediaInfo, bool) {
+	caps := s.clientCapsForKey(pr, key)
+	if source, ok := s.playback().(interface {
+		WarmProbeInfoForPage(context.Context, *frontend.User, frontend.ClientCaps, frontend.RatingKey) (frontend.MediaInfo, bool)
+	}); ok && reqmemo.PageSnapshot(ctx) {
+		return source.WarmProbeInfoForPage(ctx, pr.User, caps, key)
+	}
+	if source, ok := s.playback().(frontend.WarmProber); ok {
+		return source.WarmProbeInfo(pr.User, caps, key)
+	}
+	return frontend.MediaInfo{}, false
 }
 
 // A prepared session may still expose its estimate after playback has

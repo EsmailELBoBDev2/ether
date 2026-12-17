@@ -5,18 +5,24 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/perfharness"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestRouteScalingSweep(t *testing.T) {
@@ -34,22 +40,56 @@ func TestRouteScalingSweep(t *testing.T) {
 	case mode == "quick" || testing.Short():
 		small, large = small.Divide(10), small
 	}
-	replay := func(name string, scale perfharness.Scale) perfharness.SweepResults {
+	var partial *os.File
+	path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT")
+	if path != "" {
+		var err error
+		partial, err = os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer partial.Close()
+		fmt.Fprintln(partial, "| Scale | Surface | Registration | Cache | Reads | Writes | Write transactions | SQL rows | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+	}
+	var reportMu sync.Mutex
+	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
 		var results perfharness.SweepResults
-		runPerfScale(t, "route-"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, trace string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, trace)
+		progress := func(key perfharness.SweepKey, sample perfharness.SweepSample) {
+			if partial == nil {
+				return
+			}
+			reportMu.Lock()
+			defer reportMu.Unlock()
+			rec := sample.Trace
+			note := strings.ReplaceAll(strings.TrimSpace(sample.Issue+" "+sample.Skip), "|", "\\|")
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s %s | %s | %d | %d | %d | %d | %s | %d | %s |\n",
+				name, key.Surface, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"), key.Phase,
+				rec.Reads, rec.Writes, rec.WriteTransactions, rec.Rows, rec.DBTime, sample.Status, note); err != nil {
+				t.Error(err)
+			}
+		}
+		runPerfScale(t, "route-"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, progress)
 		})
 		return results
 	}
-	// Scale viewers as well as titles, episodes and plugin items. Keep the
-	// owner and the restricted viewer in both fixtures and drive the same
-	// owner credential on both sides.
 	large.Viewers = 10 * small.Viewers
-	s, l := replay("small", small), replay("large", large)
+	var s, l perfharness.SweepResults
+	t.Run("scales", func(t *testing.T) {
+		t.Run("small", func(t *testing.T) {
+			t.Parallel()
+			s = replay(t, "small", small)
+		})
+		t.Run("large", func(t *testing.T) {
+			t.Parallel()
+			l = replay(t, "large", large)
+		})
+	})
 	var report bytes.Buffer
 	n := perfharness.CompareRouteSweep(&report, s, l)
 	t.Log("\n" + report.String())
-	if path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT"); path != "" {
+	if path != "" {
 		if err := os.WriteFile(path, report.Bytes(), 0o644); err != nil {
 			t.Error(err)
 		}
@@ -60,6 +100,9 @@ func TestRouteScalingSweep(t *testing.T) {
 }
 
 func seedRouteSweep(ctx context.Context, db *sql.DB) error {
+	if err := seedPerfMatrixCatalogue(ctx, db, false, false); err != nil {
+		return err
+	}
 	if err := seedPerfMatrixPlaylistCoverage(ctx, db); err != nil {
 		return err
 	}
@@ -74,7 +117,7 @@ func seedRouteSweep(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, trace string) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	current := initial
 	var active atomic.Pointer[App]
@@ -86,14 +129,21 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		server.Close()
 		current.Close()
 	}()
+	recent := map[string]perfharness.TraceRecord{}
 	start := func(a *App) {
 		a.catalog.FreezeCacheMinute()
 		a.frontends.start(ctx, server.Listener.Addr())
 		a.perf.mu.Lock()
 		a.perf.asyncTrace = true
-		a.perf.settleTrace = func(context.Context) {
-			if !a.quiesce(ctx, 10*time.Second) {
-				t.Error("route sweep: work did not settle before taking the trace")
+		a.perf.sweepCollect = true
+		a.perf.sweepSettle = func(context.Context) bool {
+			return a.quiesce(ctx, 3*time.Second)
+		}
+		a.perf.sweepTrace = func(rec PerfTraceRecord) {
+			recent[rec.Tag] = perfharness.TraceRecord{
+				Route: rec.Route, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
+				Status: rec.Status, Reads: rec.Reads, Writes: rec.Writes,
+				WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
 			}
 		}
 		a.perf.mu.Unlock()
@@ -127,35 +177,112 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	if len(readTools) == 0 {
 		t.Fatal("MCP read tool inventory is empty")
 	}
+	var snapshot func() error
 	cold := func() error {
-		// Auth credentials and fixture IDs persist in the disposable DB.
-		// Recreate every serving cache before a route's first request, then
-		// repeat that same request against the same instance for warm work.
 		current.perf.waitTraces()
-		current.Close()
+		if snapshot == nil {
+			if !current.quiesce(ctx, 15*time.Second) {
+				return fmt.Errorf("fixture background work did not settle")
+			}
+			database := current.cfg.Read().Database.URL
+			if os.Getenv(PerfGatePGEnv) == "" {
+				var busy, log, checkpointed int
+				if err := current.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
+					return err
+				}
+				if busy != 0 {
+					return fmt.Errorf("fixture WAL checkpoint did not finish")
+				}
+			}
+			current.Close()
+			var err error
+			snapshot, err = routeSweepSnapshot(t, ctx, opts.DataDir, database)
+			if err != nil {
+				return err
+			}
+		} else {
+			current.Close()
+		}
+		if err := snapshot(); err != nil {
+			return err
+		}
 		next, err := New(ctx, opts)
 		if err != nil {
 			return err
 		}
 		current = next
 		start(current)
+		if !current.quiesce(ctx, 5*time.Second) {
+			return fmt.Errorf("cold fixture startup did not settle")
+		}
 		active.Store(current)
 		return nil
 	}
-	results, tags, err := runner.SweepRoutes(ctx, viewers[0], inventory, routeSweepSkips(), readTools, cold)
-	current.perf.waitTraces()
+	results, err := runner.SweepRoutes(ctx, viewers[0], inventory, routeSweepSkips(), readTools, cold, func(tag string) perfharness.TraceRecord {
+		current.perf.waitTraces()
+		rec := recent[tag]
+		clear(recent)
+		return rec
+	}, progress)
 	if err != nil {
 		t.Error(err)
 	}
-	traces, _, err := perfharness.ReadTrace(trace)
-	if err != nil {
-		t.Error(err)
-	}
-	results.AttachTraces(tags, traces)
 	if len(results) == 0 {
 		t.Error("empty route scaling sweep")
 	}
 	return results
+}
+
+func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string) (func() error, error) {
+	if os.Getenv(PerfGatePGEnv) == "" {
+		live := filepath.Join(dir, "ether.db")
+		pristine := filepath.Join(dir, "route-sweep-pristine.db")
+		if err := os.Rename(live, pristine); err != nil {
+			return nil, err
+		}
+		return func() error {
+			for _, path := range []string{live, live + "-wal", live + "-shm"} {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+			return cloneFile(pristine, live)
+		}, nil
+	}
+	u, err := url.Parse(database)
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimPrefix(u.Path, "/")
+	// perfGatePostgres generated this identifier for the sweep. Never
+	// replace a database selected by unrelated process configuration.
+	if !strings.HasPrefix(name, "ether_gate_route_") || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" {
+		return nil, fmt.Errorf("unexpected sweep database name")
+	}
+	template := name + "_pristine"
+	admin, err := sql.Open(store.PostgresDriverName, os.Getenv(PerfGatePGEnv))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+template+" TEMPLATE "+name); err != nil {
+		admin.Close()
+		return nil, err
+	}
+	t.Cleanup(func() {
+		defer admin.Close()
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(cleanup, "DROP DATABASE IF EXISTS "+template); err != nil {
+			t.Error(err)
+		}
+	})
+	return func() error {
+		if _, err := admin.ExecContext(ctx, "DROP DATABASE "+name); err != nil {
+			return err
+		}
+		_, err := admin.ExecContext(ctx, "CREATE DATABASE "+name+" TEMPLATE "+template)
+		return err
+	}, nil
 }
 
 func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer) error {

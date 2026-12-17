@@ -44,7 +44,7 @@ func sweepMethod(step Step) string {
 
 // SweepRoutes drives the registered routes. Scenarios supply request shapes,
 // sign-in and fixture discovery, while the inventory determines coverage.
-func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, cold func() error) (SweepResults, map[SweepKey]string, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, cold func() error, trace func(string) TraceRecord, progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
 		matching[surface] = slices.Clone(routes)
@@ -114,7 +114,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 				}
 				relative, mounted := strings.CutPrefix(entry.Pattern, mount)
 				if !mounted {
-					return nil, nil, fmt.Errorf("%s: registered outside client mount %q", entry.Pattern, mount)
+					return nil, fmt.Errorf("%s: registered outside client mount %q", entry.Pattern, mount)
 				}
 				step := r.sweepStep(client, s, key, relative)
 				requests = append(requests, sweepRequest{key, client, step, reason})
@@ -136,10 +136,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
 		return cmp.Or(cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method))
 	})
-	results, tags := SweepResults{}, map[SweepKey]string{}
+	results := SweepResults{}
 	for _, request := range requests {
 		if err := ctx.Err(); err != nil {
-			return results, tags, err
+			return results, err
 		}
 		key := SweepKey{request.key, "cold"}
 		if _, exists := results[key]; exists {
@@ -148,7 +148,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 		_, missing, pathOK := expand(request.step.Path, r.session(owner, request.client).vars)
 		if request.skip == "" && pathOK {
 			if err := cold(); err != nil {
-				return results, tags, fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
+				return results, fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
 			}
 		}
 		for _, phase := range []string{"cold", "warm"} {
@@ -160,23 +160,36 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 			if request.skip == "" && pathOK {
 				step := request.step
 				step.Name = request.key.Method + " " + request.key.Pattern
-				r.do(ctx, "sweep-"+phase, request.client, r.session(owner, request.client), step)
-				res := r.results[len(r.results)-1]
-				tags[key], sample.Status = res.Tag, res.Status
+				res := r.do(ctx, "sweep-"+phase, request.client, r.session(owner, request.client), step)
+				sample.Status = res.Status
+				record := trace(res.Tag)
 				if res.Skipped != "" {
 					sample.Issue = res.Skipped
 				} else if res.Err != "" {
 					// The outcome may contain arbitrary response data. Keep
 					// the shared report limited to status and error category.
 					sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
-				} else if key.Surface != "mcp" && res.Route != key.Method+" "+key.Pattern && res.Route != "* "+key.Pattern {
-					sample.Issue = "fixture path matched a different registration"
+				}
+				switch {
+				case record.Unsettled:
+					sample.Issue = "background work did not settle"
+				case sample.Issue != "":
+				case record.Tag == "":
+					sample.Issue = "missing per-request database trace"
+				case record.Method != key.Method || record.Status != sample.Status:
+					sample.Issue = "trace method or status differs from the measured response"
+				case key.Surface != "mcp" && !sweepRegistrationMatches(key.MatrixRouteKey, record.Route):
+					sample.Issue = "served by a different registration (" + record.Route + ")"
+				}
+				if !record.Unsettled {
+					sample.Trace = record
 				}
 			}
 			results[key] = sample
+			progress(key, sample)
 		}
 	}
-	return results, tags, ctx.Err()
+	return results, ctx.Err()
 }
 
 func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relative string) Step {
@@ -367,26 +380,28 @@ func acceptSweepTool(body []byte) bool {
 	return json.Unmarshal(body, &response) == nil && response.Result != nil && !response.Result.IsError && len(response.Error) == 0
 }
 
-func (results SweepResults) AttachTraces(tags map[SweepKey]string, traces map[string]TraceRecord) {
-	for key, tag := range tags {
-		sample := results[key]
-		var ok bool
-		sample.Trace, ok = traces[tag]
-		if sample.Issue == "" {
-			switch {
-			case !ok:
-				sample.Issue = "missing per-request database trace"
-			case sample.Trace.Method != key.Method || sample.Trace.Status != sample.Status:
-				sample.Issue = "trace method or status differs from the measured response"
-			}
-		}
-		results[key] = sample
+func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
+	method, pattern, ok := strings.Cut(registration, " ")
+	if !ok {
+		return false
 	}
+	switch key.Surface {
+	case "console":
+		pattern = "/ether" + pattern
+	case "jellyfin", "emby":
+		pattern = "/" + key.Surface + pattern
+	}
+	return pattern == key.Pattern && (method == key.Method || method == "*" ||
+		key.Method == http.MethodHead && method == http.MethodGet && (key.Surface == "console" || key.Surface == "vela"))
 }
 
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, then large-library DB time.
-func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
+// SweepAllowList lists route-specific exceptions by measurement. Coverage and
+// request failures are never waived by the allow-list.
+type SweepAllowList map[MatrixRouteKey]map[string]string
+
+func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...SweepAllowList) int {
 	keys := make(map[SweepKey]bool, len(small)+len(large))
 	for key := range small {
 		keys[key] = true
@@ -421,20 +436,29 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 		if l.Issue != "" {
 			issues = append(issues, "large: "+l.Issue)
 		}
-		if (key.Method == http.MethodGet || key.Method == http.MethodHead) && max(writes(s), writes(l)) > 0 {
-			issues = append(issues, "write on read")
+		var waived []string
+		violation := func(metric, issue string) {
+			for _, list := range exceptions {
+				if reason := list[key.MatrixRouteKey][metric]; reason != "" {
+					waived = append(waived, issue+" ("+reason+")")
+					return
+				}
+			}
+			issues = append(issues, issue)
 		}
-		if StatementsGrow(s.Trace.Reads, l.Trace.Reads) {
-			issues = append(issues, "read statements grow")
-		}
-		if StatementsGrow(s.Trace.Writes, l.Trace.Writes) || StatementsGrow(s.Trace.WriteTransactions, l.Trace.WriteTransactions) {
-			issues = append(issues, "writes grow")
-		}
-		// Returned rows reveal many catalogue walks that use just one SQL
-		// statement. Engine work hidden behind a LIMIT or aggregate still
-		// needs a query-plan check. DB time is reported for that triage.
-		if l.Trace.Rows > 2*s.Trace.Rows+200 {
-			issues = append(issues, "rows returned by SQL grow")
+		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
+			if (key.Method == http.MethodGet || key.Method == http.MethodHead) && max(writes(s), writes(l)) > 0 {
+				violation("write", "write on read")
+			}
+			if l.Trace.Reads > s.Trace.Reads {
+				violation("reads", "read statements grow")
+			}
+			if l.Trace.Rows > s.Trace.Rows {
+				violation("rows", "rows returned by SQL grow")
+			}
+			if l.Trace.Writes > s.Trace.Writes || l.Trace.WriteTransactions > s.Trace.WriteTransactions {
+				violation("write-growth", "writes grow")
+			}
 		}
 		verdict := "ok"
 		if len(issues) > 0 {
@@ -442,6 +466,8 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 			failures++
 		} else if s.Skip != "" {
 			verdict = "skip: " + s.Skip
+		} else if len(waived) > 0 {
+			verdict = "allowed: " + strings.Join(waived, "; ")
 		}
 		rows = append(rows, row{key, s, l, verdict, len(issues) > 0})
 	}

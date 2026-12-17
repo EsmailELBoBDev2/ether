@@ -3,6 +3,7 @@ package perftrace
 
 import (
 	"context"
+	"net/http"
 	"time"
 )
 
@@ -41,4 +42,11 @@ func StartIntentionalWait(ctx context.Context) func() {
 		return func() { request.IntentionalWait += time.Since(start) }
 	}
 	return func() {}
+}
+
+// Route records the registration chosen by the serving router.
+func Route(r *http.Request, method, pattern string) {
+	if request := FromContext(r.Context()); request != nil {
+		request.Route = method + " " + pattern
+	}
 }

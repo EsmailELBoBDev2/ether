@@ -227,7 +227,7 @@ func (r *Runner) runClient(ctx context.Context, phase string, c Client, v Viewer
 	}
 }
 
-func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st Step) {
+func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st Step) Result {
 	if r.before != nil {
 		r.before(ctx, phase, c.Name, st.Name)
 	}
@@ -268,7 +268,7 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 		}
 		res.Skipped = "missing {" + missing + "}"
 		r.record(res)
-		return
+		return res
 	}
 	fullPath := path
 	if r.shared {
@@ -304,7 +304,7 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 	if err != nil {
 		res.Err = err.Error()
 		r.record(res)
-		return
+		return res
 	}
 	req.Header = c.Headers(&session{Viewer: s.Viewer, vars: vars})
 	if st.Headers != nil {
@@ -337,7 +337,7 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 	if err != nil {
 		res.Dur, res.Err = time.Since(start), err.Error()
 		r.record(res)
-		return
+		return res
 	}
 	buf, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -373,13 +373,13 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 		if decodeErr != nil {
 			res.Err = "could not decode gzip: " + decodeErr.Error()
 			r.record(res)
-			return
+			return res
 		}
 	}
 	if err != nil && !streamWindowEnded {
 		res.Err = err.Error()
 		r.record(res)
-		return
+		return res
 	}
 	if measure && bodyComplete {
 		res.GzipBytes = gzipSize(buf)
@@ -420,6 +420,7 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 	}
 	r.saveBody(res, buf)
 	r.record(res)
+	return res
 }
 
 // SetBefore runs fn before each request: the gate waits there for the

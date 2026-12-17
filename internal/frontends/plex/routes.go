@@ -95,6 +95,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get := func(pattern string, h http.HandlerFunc) {
 			memo := memoizePlexReadPattern(pattern)
 			handler := func(w http.ResponseWriter, r *http.Request) {
+				perftrace.Route(r, r.Method, pattern)
 				if memo && !reqmemo.Active(r.Context()) {
 					r = r.WithContext(reqmemo.With(r.Context()))
 				}
@@ -112,7 +113,10 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 			if observe != nil {
 				observe(pattern)
 			}
-			r.HandleFunc(pattern, h)
+			r.HandleFunc(pattern, func(w http.ResponseWriter, req *http.Request) {
+				perftrace.Route(req, "*", pattern)
+				h(w, req)
+			})
 		}
 		return get, any
 	}

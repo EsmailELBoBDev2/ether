@@ -78,6 +78,7 @@ func (r *accountPaces) forAccount(kind, key string, now func() time.Time) *accou
 }
 
 type accountPacer struct {
+	reads                                           keepReadWindow
 	mu                                              sync.Mutex
 	adds, other                                     []time.Time
 	waiting, spacingWaiters, foreground, background int
@@ -199,6 +200,9 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func()
 			return admission{}, nil, fmt.Errorf("%w: %w", p.throttleErrorAt(p.until), core.ErrBudgetExhausted)
 		}
 		if waiting > 0 || p.foreground > 0 || p.background > 0 {
+			if core.KeepWork(ctx) {
+				return admission{}, nil, core.ErrWaitingForSlot
+			}
 			return admission{}, nil, core.ErrBudgetExhausted
 		}
 		p.background++
@@ -215,7 +219,9 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func()
 		case ctx.Err() != nil:
 			err = ctx.Err()
 		case !next.IsZero() && core.KeepWork(ctx):
-			err = &core.SourceCooldownError{Account: p.kind, Until: next, Cause: core.ErrBudgetExhausted}
+			err = &core.SourceCooldownError{Account: p.kind, Until: next, Cause: core.ErrWaitingForSlot}
+		case core.KeepWork(ctx) && (waiting > 0 || p.foreground > 0):
+			err = core.ErrWaitingForSlot
 		case !next.IsZero() || waiting > 0 || p.foreground > 0 || p.clock().Before(p.until):
 			err = core.ErrBudgetExhausted
 		}

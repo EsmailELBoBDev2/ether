@@ -559,6 +559,9 @@ func (m *Manager) runtimeFor(ctx context.Context, r Record) (Runtime, error) {
 }
 
 func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, uint64, error) {
+	if core.KeepWork(ctx) && m.UsesTunnel(r) {
+		return nil, 0, core.ErrSourceUnavailable
+	}
 	if err := m.requireRuntimeAllowed(r.Manifest); err != nil {
 		return nil, 0, err
 	}
@@ -588,6 +591,26 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 	if err != nil {
 		return nil, 0, err
 	}
+	if hosted, ok := rt.(*hostedRuntime); ok {
+		hosted.p.SetKeepSettings(func(ctx context.Context, leased bool) (wasm.Request, error) {
+			// An emptied document still replaces what an earlier lease saw.
+			settings, err := m.mergedSettings(ctx, r.ID)
+			if err != nil || len(settings) == 0 && !leased {
+				return wasm.Request{}, err
+			}
+			req, err := settingsDeliveryRequest(r.ID, settings)
+			return wasm.Request{HostAPIVersion: HostedAPIVersion, Method: req.Method, Path: req.Path, Body: req.Body}, err
+		}, func(resp wasm.Response) error {
+			return configureAccepted(Response{Status: resp.Status, Body: resp.Body})
+		})
+	}
+	// Never publish a Keep-opened runtime with only its background
+	// instance configured. Play can still open its own runtime concurrently.
+	if core.KeepWork(ctx) {
+		initCtx, cancel := context.WithTimeout(context.Background(), DeadlineFor("/ether/configure"))
+		m.deliverSettings(initCtx, r.ID, rt)
+		cancel()
+	}
 	m.mu.Lock()
 	if epoch != m.runtimeEpoch[r.ID] || m.runtimeReplacing[r.ID] {
 		m.mu.Unlock()
@@ -606,7 +629,9 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 	}
 	m.runtimeManifests[r.ID] = r.Manifest
 	m.mu.Unlock()
-	m.deliverSettings(ctx, r.ID, rt)
+	if !core.KeepWork(ctx) {
+		m.deliverSettings(ctx, r.ID, rt)
+	}
 	return rt, epoch, nil
 }
 
@@ -631,11 +656,7 @@ func (m *Manager) deliverSettings(ctx context.Context, pluginID string, rt Runti
 	defer cancel()
 	resp, err := rt.Call(cctx, req)
 	if err == nil {
-		var fields map[string]string
-		fields, err = configureResponse(resp)
-		if len(fields) != 0 {
-			err = errors.New("plugin rejected stored settings")
-		}
+		err = configureAccepted(resp)
 	}
 	if err != nil {
 		m.log.Warn("plugins: deliver settings to new runtime", "plugin", pluginID)
@@ -907,6 +928,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	if err != nil {
 		return Response{}, err
 	}
+	if core.KeepWork(ctx) && m.UsesTunnel(r) {
+		return Response{}, core.ErrSourceUnavailable
+	}
 	if !m.effectiveRecord(r).Enabled {
 		return Response{}, ErrDisabled
 	}
@@ -999,7 +1023,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 			Body: truncate(cleanRouteDiagnostic(message, nil), 2048)}
 		m.recordCall(ctx, CallRecord{Plugin: pluginID, Route: failure.Route, Method: req.Method,
 			MS: m.now().Sub(start).Milliseconds(), Error: failure.Error(), Failure: failure})
-		m.recordFailure(ctx, pluginID, "runtime unavailable: "+message, false)
+		if !core.KeepWork(ctx) {
+			m.recordFailure(ctx, pluginID, "runtime unavailable: "+message, false)
+		}
 		if message != err.Error() {
 			err = errors.New(message)
 		}
@@ -1113,7 +1139,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		}
 		rec.Error = m.store.redactKnown(ctx, pluginID, err.Error())
 		m.recordCall(ctx, rec)
-		if !wasm.OptionalCallPath(req.Path) {
+		if !core.KeepWork(ctx) && !wasm.OptionalCallPath(req.Path) {
 			m.recordTimeout(ctx, pluginID, rec.Error)
 		}
 		if rec.Error != err.Error() {
@@ -1144,8 +1170,10 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		m.recordCall(ctx, rec)
 		// Crash policy: drop the runtime for this epoch so the next call
 		// restarts it without disturbing a newer runtime.
-		m.closeRuntimeAtEpoch(pluginID, epoch)
-		m.recordFailure(ctx, pluginID, rec.Error, true)
+		if !core.KeepWork(ctx) {
+			m.closeRuntimeAtEpoch(pluginID, epoch)
+			m.recordFailure(ctx, pluginID, rec.Error, true)
+		}
 		if rec.Error != err.Error() {
 			err = errors.New(rec.Error)
 		}
@@ -1182,6 +1210,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	}
 	resp.Failure = rec.Failure
 	m.recordCall(ctx, rec)
+	if core.KeepWork(ctx) {
+		return resp, nil
+	}
 	if rec.Failure.IsRetryable() {
 		m.recordUnhealthy(ctx, pluginID, rec.Failure.Error(), false, max(time.Second, rec.Failure.RetryAfter()))
 	}
@@ -1464,6 +1495,19 @@ func (m *Manager) SetSidecarState(f SidecarState) {
 	m.mu.Lock()
 	m.sidecarState = f
 	m.mu.Unlock()
+}
+
+// UsesTunnel uses the remote factory's endpoint selection even when the
+// sidecar is disconnected.
+func (m *Manager) UsesTunnel(r Record) bool {
+	m.mu.Lock()
+	f := m.sidecarState
+	m.mu.Unlock()
+	if f == nil {
+		return false
+	}
+	needs, _ := f(r)
+	return needs
 }
 
 // SetConnectionEndpoint installs the remote runtime's display origin lookup.

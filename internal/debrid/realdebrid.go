@@ -937,7 +937,9 @@ func (p *realDebrid) Remove(ctx context.Context, torrentID string) error {
 }
 
 func (p *realDebrid) Account(ctx context.Context) (Account, error) {
-	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeTest)
+	if !core.KeepWork(ctx) {
+		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeTest)
+	}
 	var out struct {
 		Username   string `json:"username"`
 		Type       string `json:"type"`

@@ -696,6 +696,13 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		if err := pace.cooldown(); err != nil {
 			return 0, nil, err
 		}
+		if pace.separateKeepReads() {
+			release, err := pace.enterRead(ctx, r.path)
+			if err != nil {
+				return 0, nil, err
+			}
+			defer release()
+		}
 		pace.noteAttempt(ctx, class, r.retry)
 		replayCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -718,6 +725,15 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 						return
 					}
 					release()
+				}
+				if pace.separateKeepReads() && core.KeepWork(ctx) {
+					pace.mu.Lock()
+					err := pace.reserveRead(replayCtx, r.path, true)
+					pace.mu.Unlock()
+					if err != nil {
+						cancel(err)
+						return
+					}
 				}
 				pace.noteAttempt(ctx, class, true)
 			},
@@ -758,6 +774,9 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		claimFrom(ctx).answer(resp.StatusCode, date)
 	}
 	delay := retryAfter(resp.Header.Get("Retry-After"))
+	if pace != nil && pace.separateKeepReads() && core.KeepWork(ctx) {
+		delay, _ = retryafter.Parse(resp.Header.Get("Retry-After"), pace.clock(), 0)
+	}
 	if r.retryDelay != nil {
 		*r.retryDelay = delay
 	}
@@ -774,9 +793,9 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		if pace != nil {
 			pace.noteLimit(true)
 			if !r.paced {
-				pace.pauseRefusal(delay)
+				until := pace.pauseRead(ctx, delay)
 				if core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
-					return resp.StatusCode, nil, fmt.Errorf("%w: %w", pace.throttleErrorAt(pace.retryAt()), limited)
+					return resp.StatusCode, nil, fmt.Errorf("%w: %w", pace.throttleErrorAt(until), limited)
 				}
 			}
 		}
@@ -1318,6 +1337,10 @@ func chooseNonVideoFile(files []File, target *core.ReleaseTarget) (File, error) 
 // target.AllowNonVideo is set) or picks the main playable video: the target
 // episode or largest video.
 func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
+	return chooseFile(files, target, true)
+}
+
+func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) (File, error) {
 	if target != nil && target.FileSelector != nil {
 		paths := make([]string, len(files))
 		for i, file := range files {
@@ -1615,7 +1638,7 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 	// A single-episode torrent whose file name carries no episode number.
 	// A file that names a different episode (a partial pack) never stands
 	// in for the wanted one.
-	if len(videos) == 1 {
+	if allowUnnumbered && len(videos) == 1 {
 		normPath := strings.ReplaceAll(videos[0].Path, "\\", "/")
 		baseInfo := releaseparse.Parse(path.Base(normPath))
 		info := releaseparse.Parse(strings.ReplaceAll(normPath, "/", " "))

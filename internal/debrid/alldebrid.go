@@ -209,6 +209,11 @@ var errADList = errors.New("alldebrid: unexpected magnet list")
 // or hashless entry, or a non-empty object that is not one magnet. A
 // missing, null, [] or {} magnets field is an empty account.
 func adMagnetList(data json.RawMessage) ([]adListed, error) {
+	return decodeADMagnetList(data, false)
+}
+
+// Keep assesses missing hashes per row so unrelated matches survive.
+func decodeADMagnetList(data json.RawMessage, allowMissingHash bool) ([]adListed, error) {
 	if t := bytes.TrimSpace(data); len(t) == 0 || t[0] != '{' {
 		return nil, errADList
 	}
@@ -240,7 +245,7 @@ func adMagnetList(data json.RawMessage) ([]adListed, error) {
 	ms := make([]adListed, 0, len(rows))
 	for _, row := range rows {
 		var m adListed
-		if bytes.Equal(bytes.TrimSpace(row), []byte("null")) || json.Unmarshal(row, &m) != nil || m.Hash == "" {
+		if bytes.Equal(bytes.TrimSpace(row), []byte("null")) || json.Unmarshal(row, &m) != nil || (!allowMissingHash && m.Hash == "") {
 			return nil, errADList
 		}
 		ms = append(ms, m)
@@ -333,6 +338,10 @@ func (p *allDebrid) status(ctx context.Context, id string) (*adMagnet, error) {
 
 // files lists a ready magnet's files, flattening folders.
 func (p *allDebrid) files(ctx context.Context, id string) ([]File, error) {
+	return p.magnetFiles(ctx, id, "")
+}
+
+func (p *allDebrid) magnetFiles(ctx context.Context, id, expectedHash string) ([]File, error) {
 	data, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/v4/magnet/files", form: url.Values{"id[]": {id}}})
 	if err != nil {
 		return nil, err
@@ -346,11 +355,19 @@ func (p *allDebrid) files(ctx context.Context, id string) ([]File, error) {
 	var wrap struct {
 		Magnets []struct {
 			ID    json.Number       `json:"id"`
+			Hash  json.RawMessage   `json:"hash"`
 			Files []json.RawMessage `json:"files"`
 		} `json:"magnets"`
 	}
 	if err := json.Unmarshal(data, &wrap); err != nil || len(wrap.Magnets) == 0 {
 		return nil, fmt.Errorf("alldebrid: no files for magnet %s: %w", id, ErrGone)
+	}
+	if expectedHash != "" {
+		m := wrap.Magnets[0]
+		var hash string
+		if len(wrap.Magnets) != 1 || m.ID.String() != id || len(m.Hash) > 0 && (json.Unmarshal(m.Hash, &hash) != nil || !strings.EqualFold(hash, expectedHash)) {
+			return nil, ErrListIncomplete
+		}
 	}
 	var out []File
 	var walk func(prefix string, raws []json.RawMessage, depth int)
@@ -572,7 +589,9 @@ func (p *allDebrid) Remove(ctx context.Context, torrentID string) error {
 }
 
 func (p *allDebrid) Account(ctx context.Context) (Account, error) {
-	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeTest)
+	if !core.KeepWork(ctx) {
+		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeTest)
+	}
 	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/v4/user"})
 	if err != nil {
 		return Account{}, err

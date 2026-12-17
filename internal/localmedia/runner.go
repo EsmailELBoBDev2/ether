@@ -59,10 +59,11 @@ type RunnerOptions struct {
 	// effort: an error is logged and matching falls back to Ether.
 	ArrForRoot func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
 	// ArrForScan also reports links rejected while mapping current Arr files.
-	ArrScanIndex   func(ctx context.Context, root Root, skipLink func(rel, target string, err error), add func(string, ArrScanRow) error) error
-	ArrMedia       func([]byte, bool) (identify.ArrInfo, error)
-	ArrForScan     func(ctx context.Context, root Root, skipLink func(rel, target string, err error)) (map[string]identify.ArrInfo, error)
-	ArrManagesRoot func(context.Context, Root) bool
+	ArrScanIndex    func(ctx context.Context, root Root, skipLink func(rel, target string, err error), writer ArrScanWriter) error
+	ArrScanRevision func(context.Context, Root) (string, error)
+	ArrMedia        func([]byte, bool) (identify.ArrInfo, error)
+	ArrForScan      func(ctx context.Context, root Root, skipLink func(rel, target string, err error)) (map[string]identify.ArrInfo, error)
+	ArrManagesRoot  func(context.Context, Root) bool
 	// ArrForPreview can restrict filesystem lookups to the sampled files.
 	ArrForPreview func(ctx context.Context, root Root, entries []Entry) (map[string]identify.ArrInfo, error)
 	// ResolveNFO supplies a catalogue ID for a match whose NFO only
@@ -139,11 +140,15 @@ var (
 )
 
 type rootLifecycle struct {
-	mu       sync.Mutex // serializes scans and observer replacement
-	binding  Root
-	run      *scanRunState
-	queued   int // background scans awaiting or holding this lifecycle, guarded by Runner.mu
-	observer *scan.Watcher
+	mu            sync.Mutex // serializes scans and observer replacement
+	binding       Root
+	run           *scanRunState
+	queued        int // background scans awaiting or holding this lifecycle, guarded by Runner.mu
+	observer      *scan.Watcher
+	arrCheckpoint *arrScanIndex // protected by mu
+	arrRevision   string
+	libraryID     core.LibraryID                       // protected by Runner.mu
+	activeScans   map[*scanRunState]context.CancelFunc // protected by Runner.mu
 }
 
 type scanRunState struct {
@@ -871,6 +876,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		life.mu.Unlock()
 	})
 	defer finishScan()
+	defer func() {
+		if ctx.Err() != nil && life.mu.TryLock() {
+			life.stopObserver()
+			life.mu.Unlock()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return ScanSummary{}, err
 	}
@@ -882,6 +893,32 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err != nil {
 		return ScanSummary{}, err
 	}
+	rs := &scanRunState{
+		rootID: root.ID, binding: root, changedDirs: map[string]bool{},
+		progress: ScanProgress{Phase: "walking"},
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.mu.Lock()
+	life.libraryID = root.LibraryID
+	if life.activeScans == nil {
+		life.activeScans = make(map[*scanRunState]context.CancelFunc)
+	}
+	life.activeScans[rs] = cancel
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(life.activeScans, rs)
+		r.mu.Unlock()
+	}()
+	// Close the race between reading the root and registering the cancellation
+	// hook for a library deleted on this node.
+	root, err = r.svc.GetRoot(ctx, id)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	rs.binding = root
+
 	if life.binding.generation != root.generation || life.binding.Path != root.Path {
 		if observer != nil {
 			return ScanSummary{}, nil
@@ -894,13 +931,40 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		return ScanSummary{}, err
 	}
 
-	rs := &scanRunState{
-		rootID: root.ID, binding: root, changedDirs: map[string]bool{},
-		progress: ScanProgress{Phase: "walking"},
+	recoverWatch := observer != nil && !observer.Status(rootID).Watching
+	if recoverWatch {
+		mode, dirRel = modeFull, ""
 	}
+	var cleanupDue bool
+	if mode != modeTargeted && !retryFailed {
+		cleanupDue, err = r.svc.hasExpiredMissing(ctx, root.ID)
+		if err != nil {
+			return ScanSummary{}, err
+		}
+	}
+	var arrRevision string
+	if r.opts.ArrScanRevision != nil {
+		arrRevision, err = r.opts.ArrScanRevision(ctx, root)
+		if err != nil {
+			return ScanSummary{}, err
+		}
+	}
+	rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
+	if mode == modePoll && rs.arrManagesRoot && !cleanupDue && root.Online &&
+		!root.LastScanFinished.IsZero() && arrRevision != "" && arrRevision == life.arrRevision && life.arrCheckpoint != nil {
+		unchanged, err := life.arrCheckpoint.foldersUnchanged(ctx)
+		if err != nil {
+			return ScanSummary{}, err
+		}
+		if unchanged {
+			return ScanSummary{}, nil
+		}
+	}
+	life.clearArrCheckpoint()
+
+	var keepArrCheckpoint bool
 	var arrSkipped scan.Summary
 	if r.opts.ArrScanIndex != nil || r.opts.ArrForRoot != nil || r.opts.ArrForScan != nil {
-		rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
 		seen := make(map[string]bool)
 		skip := func(rel, target string, err error) {
 			dir := path.Dir(rel)
@@ -912,18 +976,22 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 				arrSkipped.RecordSkippedLink(rel, target, err)
 			}
 		}
-		if r.opts.ArrScanIndex != nil {
+		if r.opts.ArrScanIndex != nil && (r.opts.ArrScanRevision == nil || arrRevision != "") {
 			rs.arrIndex, err = newArrScanIndex(ctx)
 			if err != nil {
 				return ScanSummary{}, err
 			}
-			defer rs.arrIndex.close()
+			defer func() {
+				if !keepArrCheckpoint {
+					rs.arrIndex.close()
+				}
+			}()
 			var report func(string, string, error)
 			if rs.arrManagesRoot {
 				report = skip
 			}
-			err = rs.arrIndex.fill(ctx, func(add func(string, ArrScanRow) error) error {
-				return r.opts.ArrScanIndex(ctx, root, report, add)
+			err = rs.arrIndex.fill(ctx, func(writer ArrScanWriter) error {
+				return r.opts.ArrScanIndex(ctx, root, report, writer)
 			})
 		} else if rs.arrManagesRoot && r.opts.ArrForScan != nil {
 			rs.arr, err = r.opts.ArrForScan(ctx, root, skip)
@@ -958,20 +1026,8 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	r.mu.Lock()
 	life.run = rs
 	r.mu.Unlock()
-	recoverWatch := observer != nil && !observer.Status(rootID).Watching
-	if recoverWatch {
-		mode, dirRel = modeFull, ""
-	}
 	// Fingerprints from an earlier path still describe the stored rows.
-	// Reconcile them with a full walk on the next whole-root scan.
 	rebound := mode != modeTargeted && root.generation != 0 && root.LastScanFinished.IsZero()
-	var cleanupDue bool
-	if mode != modeTargeted && !retryFailed {
-		cleanupDue, err = r.svc.hasExpiredMissing(ctx, root.ID)
-		if err != nil {
-			return ScanSummary{}, err
-		}
-	}
 	var sum scan.Summary
 	switch {
 	case retryFailed || recoverWatch || rebound || cleanupDue:
@@ -1040,6 +1096,10 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		}
 	} else if err := r.svc.markScanFinished(ctx, root.ID, complete); err != nil {
 		return out, err
+	}
+	if complete && rs.arrManagesRoot && arrRevision != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
+		life.arrCheckpoint, life.arrRevision = rs.arrIndex, arrRevision
+		keepArrCheckpoint = true
 	}
 	finishScan()
 	r.recheckPending(rootID, sum.Recheck)
@@ -2155,9 +2215,42 @@ func (r *Runner) Close() {
 	for _, life := range lives {
 		life.mu.Lock()
 		life.stopObserver()
+		life.clearArrCheckpoint()
 		life.mu.Unlock()
 	}
 	r.wg.Wait()
+}
+
+func (life *rootLifecycle) clearArrCheckpoint() {
+	if life.arrCheckpoint != nil {
+		life.arrCheckpoint.close()
+		life.arrCheckpoint = nil
+		life.arrRevision = ""
+	}
+}
+
+// StopLibrary cancels admitted walks and follow-up probes after soft deletion.
+// Future scans are rejected by GetRoot, while the saved folder stays restorable.
+func (r *Runner) StopLibrary(id core.LibraryID) {
+	r.mu.Lock()
+	var lives []*rootLifecycle
+	for _, life := range r.roots {
+		if life.libraryID != id {
+			continue
+		}
+		for _, cancel := range life.activeScans {
+			cancel()
+		}
+		lives = append(lives, life)
+	}
+	r.mu.Unlock()
+	for _, life := range lives {
+		if life.mu.TryLock() {
+			life.stopObserver()
+			life.clearArrCheckpoint()
+			life.mu.Unlock()
+		}
+	}
 }
 
 func (life *rootLifecycle) stopObserver() {
@@ -2254,6 +2347,7 @@ func (r *Runner) pollOnceAll(ctx context.Context) {
 		life := r.lifecycle(id)
 		life.mu.Lock()
 		life.stopObserver()
+		life.clearArrCheckpoint()
 		r.scanner.RemoveRoot(strconv.FormatInt(id, 10))
 		life.mu.Unlock()
 	}

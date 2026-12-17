@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -25,6 +26,7 @@ CREATE INDEX arr_titles_key ON arr_titles(key);
 	store.Register("arr_sync", 1, migration)
 	store.RegisterDialect("arr_sync", 1, store.Postgres, migration)
 
+	registerArrScanRevisions()
 	registerArrDownloads()
 	registerArrLocalRoots()
 	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
@@ -203,4 +205,38 @@ CREATE TRIGGER arr_project_downloads_update AFTER UPDATE ON arr_titles BEGIN
 CREATE TRIGGER arr_project_downloads_delete AFTER DELETE ON arr_titles BEGIN
 ` + remove + `END;
 `
+}
+
+// An Arr scan reads these counters before staging files. The trigger covers
+// polling, webhooks, pruning and restores in the same transaction as the data.
+func registerArrScanRevisions() {
+	const table = `CREATE TABLE arr_scan_revisions (
+		source_id TEXT PRIMARY KEY, revision BIGINT NOT NULL
+	);`
+	const bump = `INSERT INTO arr_scan_revisions(source_id,revision) VALUES (%s.source_id,1)
+		ON CONFLICT(source_id) DO UPDATE SET revision=arr_scan_revisions.revision+1;`
+	store.RegisterDialect("arr_sync", 7, store.SQLite, table+
+		`CREATE TRIGGER arr_scan_insert AFTER INSERT ON arr_titles BEGIN `+fmt.Sprintf(bump, "NEW")+` END;
+		CREATE TRIGGER arr_scan_delete AFTER DELETE ON arr_titles BEGIN `+fmt.Sprintf(bump, "OLD")+` END;
+		CREATE TRIGGER arr_scan_update AFTER UPDATE ON arr_titles
+		WHEN OLD.data IS NOT NEW.data OR OLD.key IS NOT NEW.key OR OLD.arr_url IS NOT NEW.arr_url OR OLD.source_id IS NOT NEW.source_id
+		BEGIN `+fmt.Sprintf(bump, "OLD")+fmt.Sprintf(bump, "NEW")+` END;`)
+	store.RegisterDialect("arr_sync", 7, store.Postgres, table+
+		`CREATE FUNCTION arr_bump_scan_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF TG_OP = 'UPDATE' THEN
+				IF (OLD.data,OLD.key,OLD.arr_url,OLD.source_id) IS NOT DISTINCT FROM (NEW.data,NEW.key,NEW.arr_url,NEW.source_id) THEN
+					RETURN NULL;
+				END IF;
+			END IF;
+			IF TG_OP <> 'INSERT' THEN `+fmt.Sprintf(bump, "OLD")+` END IF;
+			IF TG_OP = 'INSERT' THEN `+fmt.Sprintf(bump, "NEW")+`
+			ELSIF TG_OP = 'UPDATE' AND OLD.source_id <> NEW.source_id THEN `+fmt.Sprintf(bump, "NEW")+`
+			END IF;
+			RETURN NULL;
+		END;
+		$$;
+		CREATE TRIGGER arr_scan_revision AFTER INSERT OR UPDATE OR DELETE ON arr_titles
+		FOR EACH ROW EXECUTE FUNCTION arr_bump_scan_revision();`)
+	store.RegisterBackupExcludedTable("arr_scan_revisions")
 }

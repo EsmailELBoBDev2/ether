@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,6 +51,7 @@ func newArrScanIndex(ctx context.Context) (*arrScanIndex, error) {
 		);
 		CREATE INDEX files_dir ON files(dir,rel);
 		CREATE INDEX files_key ON files(key);
+		CREATE TABLE folders (path TEXT PRIMARY KEY, stamp TEXT NOT NULL);
 	`)
 	if err != nil {
 		idx.close()
@@ -62,7 +65,7 @@ func (idx *arrScanIndex) close() {
 	_ = os.Remove(idx.path)
 }
 
-func (idx *arrScanIndex) fill(ctx context.Context, fill func(func(string, ArrScanRow) error) error) error {
+func (idx *arrScanIndex) fill(ctx context.Context, fill func(ArrScanWriter) error) error {
 	tx, err := idx.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -74,10 +77,14 @@ func (idx *arrScanIndex) fill(ctx context.Context, fill func(func(string, ArrSca
 		return err
 	}
 	defer stmt.Close()
-	if err := fill(func(rel string, row ArrScanRow) error {
+	writer := ArrScanWriter{Add: func(rel string, row ArrScanRow) error {
 		_, err := stmt.ExecContext(ctx, rel, dirOf(rel), row.IndexKey, row.IndexedSize, row.PreviousPath, row.DiskRelPath, row.IndexRevision, row.Payload)
 		return err
-	}); err != nil {
+	}, ObserveDir: func(path string) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO folders(path,stamp) VALUES(?,?) ON CONFLICT(path) DO NOTHING`, path, arrFolderStamp(path))
+		return err
+	}}
+	if err := fill(writer); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -137,4 +144,40 @@ func ignoreNoRows(err error) error {
 		return nil
 	}
 	return err
+}
+
+// ArrScanWriter stages scan rows and the filesystem directories that can
+// invalidate their translated paths on the next poll.
+type ArrScanWriter struct {
+	Add        func(string, ArrScanRow) error
+	ObserveDir func(string) error
+}
+
+func arrFolderStamp(path string) string {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "missing"
+	}
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d/%d", info.ModTime().UnixNano(), info.Mode())
+}
+
+func (idx *arrScanIndex) foldersUnchanged(ctx context.Context) (bool, error) {
+	rows, err := idx.db.QueryContext(ctx, `SELECT path,stamp FROM folders`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path, stamp string
+		if err := rows.Scan(&path, &stamp); err != nil {
+			return false, err
+		}
+		if stamp == "" || stamp != arrFolderStamp(path) {
+			return false, nil
+		}
+	}
+	return rows.Err() == nil, rows.Err()
 }

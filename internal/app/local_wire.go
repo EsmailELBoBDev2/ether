@@ -57,6 +57,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		BeginIdentify:             beginLocalSearchScope,
 		ResolveEpisodeCoordinates: a.resolveLocalEpisodeCoordinates,
 		ArrScanIndex:              a.buildLocalArrIndex,
+		ArrScanRevision:           a.localArrRevision,
 		ArrMedia:                  localArrIndexedMedia,
 		ArrManagesRoot:            a.arrManagesLocalRoot,
 		ArrForPreview:             a.localArrForPreview,
@@ -315,7 +316,7 @@ func (a *App) localArrForPreview(ctx context.Context, root localmedia.Root, entr
 
 func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error)) (map[string]identify.ArrInfo, error) {
 	out := map[string]identify.ArrInfo{}
-	err := a.visitLocalArrFiles(ctx, root, preview, listingOnly, skipLink, func(rel string, mapped localArrMapped) error {
+	err := a.visitLocalArrFiles(ctx, root, preview, listingOnly, skipLink, nil, func(rel string, mapped localArrMapped) error {
 		out[rel] = mapped.full()
 		return nil
 	})
@@ -340,7 +341,7 @@ func (m localArrMapped) full() identify.ArrInfo {
 	return info
 }
 
-func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error), visit func(string, localArrMapped) error) error {
+func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error), observeDir func(string) error, visit func(string, localArrMapped) error) error {
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
 		return nil
 	}
@@ -354,6 +355,11 @@ func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, prev
 			linkPaths = a.localLinkPaths(ctx, root.Path)
 		}
 		paths = newLocalArrScanPaths(root.Path, linkPaths)
+		paths.observeDir = observeDir
+		paths.observe(root.Path)
+		for _, mount := range linkPaths.Mounts {
+			paths.observe(mount)
+		}
 		relative = paths.relative
 	}
 	managedLookup := !listingOnly && preview == nil && a.arrManagesLocalRoot(ctx, root)
@@ -479,6 +485,9 @@ func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, prev
 		if err != nil {
 			return err
 		}
+	}
+	if paths != nil && paths.observeErr != nil {
+		return paths.observeErr
 	}
 	return ctx.Err()
 }

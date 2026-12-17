@@ -116,13 +116,13 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 	}
 }
 
-func (a *App) buildLocalArrIndex(ctx context.Context, root localmedia.Root, skipLink func(string, string, error), add func(string, localmedia.ArrScanRow) error) error {
-	return a.visitLocalArrFiles(ctx, root, nil, false, skipLink, func(rel string, mapped localArrMapped) error {
+func (a *App) buildLocalArrIndex(ctx context.Context, root localmedia.Root, skipLink func(string, string, error), writer localmedia.ArrScanWriter) error {
+	return a.visitLocalArrFiles(ctx, root, nil, false, skipLink, writer.ObserveDir, func(rel string, mapped localArrMapped) error {
 		payload, err := json.Marshal(mapped)
 		if err != nil {
 			return err
 		}
-		return add(rel, localmedia.ArrScanRow{
+		return writer.Add(rel, localmedia.ArrScanRow{
 			IndexedFile: scan.IndexedFile{
 				IndexKey:      localArrIndexKey(mapped.Connection, mapped.URL, mapped.Source.ID),
 				IndexRevision: fmt.Sprintf("%x", sha256.Sum256(payload)),
@@ -142,4 +142,45 @@ func localArrIndexedMedia(payload []byte, media bool) (identify.ArrInfo, error) 
 		return mapped.full(), nil
 	}
 	return mapped.Identity, nil
+}
+
+// Hash only connections that can contribute files to this root. The revision
+// rows are maintained with the snapshots, so a poll needn't read their JSON.
+func (a *App) localArrRevision(ctx context.Context, root localmedia.Root) (string, error) {
+	if a.cfg == nil || a.db == nil {
+		return "", nil
+	}
+	links := a.localLinkPaths(ctx, root.Path)
+	if svc := a.localMediaService(); svc != nil {
+		links = svc.RootLinkPaths(ctx, root)
+	}
+	hash := sha256.New()
+	encode := json.NewEncoder(hash)
+	_ = encode.Encode(root.Path)
+	_ = encode.Encode(links.Mounts)
+	found := false
+	for _, row := range a.cfg.Read().ArrIntegrations {
+		if row.Disabled {
+			continue
+		}
+		mappings, prefixes := a.localArrRootMappings(ctx, root.Path, row, links)
+		if len(prefixes) == 0 {
+			continue
+		}
+		found = true
+		source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
+		var revision int64
+		err := a.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM arr_scan_revisions WHERE source_id=?),0)`, source).Scan(&revision)
+		if err != nil {
+			return "", err
+		}
+		_ = encode.Encode([]string{row.ID, row.Kind, row.URL})
+		_ = encode.Encode(row.MountPairs)
+		_ = encode.Encode(mappings)
+		_ = encode.Encode(revision)
+	}
+	if !found {
+		return "", nil
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }

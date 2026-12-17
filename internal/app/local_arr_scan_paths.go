@@ -18,11 +18,19 @@ type localArrScanFolder struct {
 
 // localArrScanPaths belongs to one Arr lookup for a local root.
 type localArrScanPaths struct {
-	diskRoot string
-	root     string
-	folders  map[string]localArrScanFolder
-	links    scan.LinkResolver
-	byTarget map[string][]string
+	diskRoot   string
+	root       string
+	folders    map[string]localArrScanFolder
+	links      scan.LinkResolver
+	byTarget   map[string][]string
+	observeDir func(string) error
+	observeErr error
+}
+
+func (p *localArrScanPaths) observe(dir string) {
+	if p.observeDir != nil && p.observeErr == nil && filepath.IsAbs(dir) {
+		p.observeErr = p.observeDir(dir)
+	}
 }
 
 // mountAliases maps a translated Arr mount path back to file names in the
@@ -67,6 +75,7 @@ func (p *localArrScanPaths) mountAliases(ctx context.Context, name string, entri
 	if len(p.byTarget) == 0 || ctx.Err() != nil {
 		return nil
 	}
+	p.observe(filepath.Dir(name))
 	target, err := p.links.Resolve(name)
 	if err != nil {
 		return nil
@@ -92,7 +101,12 @@ func (p *localArrScanPaths) indexRootLinks(ctx context.Context) {
 }
 
 func (p *localArrScanPaths) indexLink(rel string) {
-	target, err := p.links.Resolve(filepath.Join(p.diskRoot, filepath.FromSlash(rel)))
+	name := filepath.Join(p.diskRoot, filepath.FromSlash(rel))
+	p.observe(filepath.Dir(name))
+	target, err := p.links.Resolve(name)
+	if target != "" {
+		p.observe(filepath.Dir(target))
+	}
 	if err != nil {
 		return
 	}
@@ -115,7 +129,11 @@ func newLocalArrScanPaths(root string, linkPaths scan.LinkPaths) *localArrScanPa
 func (p *localArrScanPaths) folder(dir string) localArrScanFolder {
 	folder, ok := p.folders[dir]
 	if !ok {
+		p.observe(dir)
 		folder.path, folder.resolved = resolveArrFolder(dir)
+		if len(p.folders) >= 256 {
+			clear(p.folders)
+		}
 		p.folders[dir] = folder
 	}
 	return folder
@@ -141,6 +159,9 @@ func (p *localArrScanPaths) relativeForScan(path string, skipLink func(string, s
 		if err == nil {
 			if scan.IsLink(info.Mode()) {
 				target, err := p.links.ResolveForScan(path)
+				if target != "" {
+					p.observe(filepath.Dir(target))
+				}
 				var st os.FileInfo
 				if err == nil {
 					st, err = os.Stat(target)

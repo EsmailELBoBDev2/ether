@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -506,6 +507,52 @@ func TestRemovalDeferredAgainWhileClosing(t *testing.T) {
 			}
 			if kept {
 				t.Fatal("settled kept while closing: the next start no longer decides it")
+			}
+		})
+	}
+}
+
+// The same under a real Close: the trial's settlement is already queued
+// behind the acknowledgement when the item is taken up and Close begins.
+// The row is not left due, and a second start deletes nothing.
+func TestRemovalClosedBeforeDecisionKeepsTakenAtClose(t *testing.T) {
+	for _, kind := range deletingKinds {
+		t.Run(kind, func(t *testing.T) {
+			e := newAdoptEnv(t, kind, 0)
+			hold, entered := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			setBeforeWrite(e.a.claims, func(ctx context.Context) bool {
+				if ctx.Value(claimOpKindKey{}) == "hold" {
+					once.Do(func() { close(entered); <-hold })
+				}
+				return true
+			})
+			e.a.claims.write("hold", `SELECT 1`)
+			<-entered
+			if err := e.f.run(core.WithExplicitPlay(t.Context()), e.a); !errors.Is(err, core.ErrNotCached) {
+				t.Fatalf("trial: %v", err)
+			}
+			e.a.takeUp(e.a.active()[0].accountFP(), "77")
+			closed := make(chan struct{})
+			go func() { e.a.Close(); close(closed) }()
+			waitFor(t, "Close to begin", e.a.closing)
+			close(hold)
+			<-closed
+			if got := e.f.removes.Load(); got != 0 {
+				t.Fatalf("deletes %d, want 0", got)
+			}
+			var state string
+			var due int64
+			if err := e.db.QueryRow(`SELECT remove_state, cleanup_due FROM debrid_claims ORDER BY sent_at, claim_id LIMIT 1`).Scan(&state, &due); err != nil || state == removeDue || due != 0 {
+				t.Fatalf("row %q due %d (%v): a taken item was left due", state, due, err)
+			}
+			e.f.listed.Store(true)
+			e.f.clock.add(2 * time.Second)
+			s := e.f.service(e.db, nil)
+			s.cleanups.Wait()
+			flushClaims(t, s.claims)
+			if got := e.f.removes.Load(); got != 0 {
+				t.Fatalf("a second start deleted the taken item (%d)", got)
 			}
 		})
 	}

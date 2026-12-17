@@ -3,6 +3,9 @@ package debrid
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -74,14 +77,14 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 	att.deferred = true
 	att.mu.Unlock()
 	s.removals.Add(1)
-	taken, done := s.pend(id)
+	done := att.pend(id)
 	att.whenKnown(func() {
 		go func() {
 			defer s.removals.Done()
 			defer done()
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			snap, err := removeProviderItem(ctx, att, reason, id, r.RemoveUncached, keepTaken(taken, inUse), remove)
+			snap, err := removeProviderItem(ctx, att, reason, id, r.RemoveUncached, inUse, remove)
 			if snap.deferred { // a later proof write is queued again: keep it
 				snap.key.Veto = vetoRule
 			}
@@ -94,11 +97,12 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 	})
 }
 
-// pend marks a delete of id as pending until done is called; taken reports
-// whether a Play took the item up meanwhile (reusePlayTrial).
-func (s *claimScope) pend(id string) (taken func() bool, done func()) {
+// pend marks a delete of id as pending until done is called; a Play that
+// takes the item up meanwhile (reusePlayTrial) sets the attempt's taken.
+func (a *claimAttempt) pend(id string) (done func()) {
+	s := a.scope
 	if s.svc == nil {
-		return func() bool { return false }, func() {}
+		return func() {}
 	}
 	key, flag := leaseKey{s.providerID, id}, new(atomic.Bool)
 	s.svc.playTrialsMu.Lock()
@@ -110,7 +114,10 @@ func (s *claimScope) pend(id string) (taken func() bool, done func()) {
 	}
 	s.svc.pendingRemovals[key] = flag
 	s.svc.playTrialsMu.Unlock()
-	return flag.Load, func() {
+	a.mu.Lock()
+	a.taken = flag
+	a.mu.Unlock()
+	return func() {
 		s.svc.playTrialsMu.Lock()
 		if s.svc.pendingRemovals[key] == flag {
 			delete(s.svc.pendingRemovals, key)
@@ -119,25 +126,36 @@ func (s *claimScope) pend(id string) (taken func() bool, done func()) {
 	}
 }
 
-// itemHasher reads the info hash of one item by its id (one request).
+// itemHasher reads the info hash of one item by its id (one request); an
+// answer that is not exactly that one item is an error.
 type itemHasher interface {
 	itemHash(ctx context.Context, id string) (string, error)
 }
+
+// errOtherItem is an answer that is not exactly the one item asked for.
+var errOtherItem = errors.New("debrid: the answer names another item")
 
 func (p *realDebrid) itemHash(ctx context.Context, id string) (string, error) {
 	i, err := p.info(ctx, id)
 	if err != nil {
 		return "", err
 	}
+	if i.ID != id {
+		return "", errOtherItem
+	}
 	return i.Hash, nil
 }
 
 func (p *allDebrid) itemHash(ctx context.Context, id string) (string, error) {
-	m, err := p.status(ctx, id)
+	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/v4.1/magnet/status", query: url.Values{"id": {id}}})
 	if err != nil {
 		return "", err
 	}
-	return m.Hash, nil
+	ms := adMagnets(data)
+	if len(ms) != 1 || ms[0].ID.String() != id {
+		return "", errOtherItem
+	}
+	return ms[0].Hash, nil
 }
 
 func (p *torBox) itemHash(ctx context.Context, id string) (string, error) {
@@ -145,19 +163,15 @@ func (p *torBox) itemHash(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if tbID(t.ID) != id {
+		return "", errOtherItem
+	}
 	return t.Hash, nil
 }
 
 func (p *torrin) itemHash(ctx context.Context, id string) (string, error) {
-	j, err := p.job(ctx, id)
+	j, err := p.job(ctx, id) // job refuses an answer for another id
 	return j.InfoHash, err
-}
-
-// keepTaken adds a Play's take-up to an in-use check.
-func keepTaken(taken func() bool, inUse func(context.Context, string) bool) func(context.Context, string) bool {
-	return func(ctx context.Context, id string) bool {
-		return !taken() && (inUse == nil || inUse(ctx, id))
-	}
 }
 
 // markRemoving records that a delete of the item may follow and waits for
@@ -207,11 +221,22 @@ func (a *claimAttempt) recheck(ctx context.Context, reason claimReason, id strin
 	if !recorded {
 		return true
 	}
-	if snapshotRemoval(ctx, a, reason, id).key.Would() && !a.othersCommitted(ctx, id) && (mayRemove == nil || mayRemove(ctx, id)) {
+	// Every read that waits comes first; the last check, with nothing that
+	// waits between it and the call, reads the clock (window), sharing and
+	// a Play's take-up again.
+	if !a.othersCommitted(ctx, id) && (mayRemove == nil || mayRemove(ctx, id)) &&
+		snapshotRemoval(ctx, a, reason, id).key.Would() && !a.isTaken() {
 		return true
 	}
 	a.write("kept", `UPDATE debrid_claims SET remove_state=?, revision=revision+1 WHERE claim_id=? AND remove_state=?`, nil, removeKept, a.id, removeStarting)
 	return false
+}
+
+func (a *claimAttempt) isTaken() bool {
+	a.mu.Lock()
+	t := a.taken
+	a.mu.Unlock()
+	return t != nil && t.Load()
 }
 
 // othersCommitted reports a committed claim of another acquisition naming
@@ -314,6 +339,10 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 					return false
 				}
 			}
+			if lease := s.mayRemove(d.provider); lease != nil && !lease(ctx, id) {
+				return false
+			}
+			// After the reads: an acquisition of the hash running now.
 			running := false
 			if p := e.api; p != nil {
 				if !p.mu.TryLock() {
@@ -322,15 +351,11 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 				running = p.acquiring[strings.ToLower(d.hash)] != nil
 				p.mu.Unlock()
 			}
-			if running {
-				return false
-			}
-			lease := s.mayRemove(d.provider)
-			return lease == nil || lease(ctx, id)
+			return !running
 		}
-		taken, done := scope.pend(d.item)
+		done := a.pend(d.item)
 		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		snap, err := removeProviderItem(rctx, a, reasonUncachedTrial, d.item, s.Config().RemoveUncached, keepTaken(taken, inUse), e.p.Remove)
+		snap, err := removeProviderItem(rctx, a, reasonUncachedTrial, d.item, s.Config().RemoveUncached, inUse, e.p.Remove)
 		cancel()
 		done()
 		removed := snap.key.Veto == "" && !snap.deferred && err == nil

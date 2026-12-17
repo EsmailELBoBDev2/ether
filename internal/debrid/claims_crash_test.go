@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -524,3 +526,101 @@ SELECT 'two', provider_id, provider_kind, account_fp, info_hash, 'b', install_id
 
 // Every class the rule deletes on can read an item's hash by its id.
 var _ = []itemHasher{(*realDebrid)(nil), (*allDebrid)(nil), (*torBox)(nil), (*torrin)(nil)}
+
+// A start's last check before its delete waits for nothing: a Play that
+// takes the item up, or a window that passes, while the start's read of
+// the item is still out keeps it.
+func TestRemovalCrashRestartLastCheckWaitsForNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		during func(svc *Service, clock *atomic.Int64)
+		after  int
+	}{
+		{"nothing changed", nil, 1},
+		{"a Play takes the item up during the read", func(svc *Service, _ *atomic.Int64) {
+			svc.reusePlayTrial(core.WithExplicitPlay(context.Background()), Payload{Provider: "rd", TorrentID: "T1"}, false)
+		}, 0},
+		{"the window passes during the read", func(_ *Service, clock *atomic.Int64) {
+			clock.Store(int64(claimCleanupWindow + time.Second))
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			f := &fakeRD{cached: false}
+			srv := httptest.NewServer(f.handler(t))
+			defer srv.Close()
+			firstRun(t, startRun(t, db, f, srv.URL, claimTestNow, nil), true, "removing", "removed")
+			arm := func(state string) {
+				if _, err := db.Exec(`UPDATE debrid_claims SET remove_state=?`, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			arm("")
+			svc := startRun(t, db, f, srv.URL, claimTestNow.Add(5*time.Second), nil)
+			arm(removeDue)
+			var clock atomic.Int64
+			clock.Store(int64(5 * time.Second))
+			if tc.during != nil {
+				var once sync.Once
+				f.mu.Lock()
+				f.infoHook = func() { once.Do(func() { tc.during(svc, &clock) }) }
+				f.mu.Unlock()
+			}
+			c, _ := svc.claimCleanup("")
+			c.now = func() time.Time { return claimTestNow.Add(time.Duration(clock.Load())) }
+			svc.finishClaimCleanup(t.Context(), c)
+			flushClaims(t, svc.claims)
+			svc.Close()
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.deleted) != tc.after {
+				t.Fatalf("deleted %v, want %d", f.deleted, tc.after)
+			}
+		})
+	}
+}
+
+// Each reader trusts an answer only for the id it asked for: another id,
+// no item, or more than one keeps the item.
+func TestItemHashReadsOnlyTheAskedID(t *testing.T) {
+	type shapes struct{ match, other, none, two string }
+	h := testHash
+	for _, tc := range []struct {
+		kind string
+		mk   func(url string) itemHasher
+		body shapes
+	}{
+		{"realdebrid", func(u string) itemHasher { return newRealDebrid(testKey, fastOpts(u)) }, shapes{
+			`{"id":"555","hash":"` + h + `"}`, `{"id":"556","hash":"` + h + `"}`, `{}`,
+			`[{"id":"555","hash":"` + h + `"},{"id":"555","hash":"` + h + `"}]`}},
+		{"alldebrid", func(u string) itemHasher { return newAllDebrid(testKey, fastOpts(u)) }, shapes{
+			`{"status":"success","data":{"magnets":{"id":555,"hash":"` + h + `"}}}`,
+			`{"status":"success","data":{"magnets":[{"id":556,"hash":"` + h + `"}]}}`,
+			`{"status":"success","data":{"magnets":[]}}`,
+			`{"status":"success","data":{"magnets":[{"id":555,"hash":"` + h + `"},{"id":555,"hash":"` + h + `"}]}}`}},
+		{"torbox", func(u string) itemHasher { return newTorBox(testKey, fastOpts(u)) }, shapes{
+			`{"success":true,"data":{"id":555,"hash":"` + h + `"}}`, `{"success":true,"data":{"id":556,"hash":"` + h + `"}}`,
+			`{"success":true,"data":null}`,
+			`{"success":true,"data":[{"id":555,"hash":"` + h + `"},{"id":555,"hash":"` + h + `"}]}`}},
+		{"torrin", func(u string) itemHasher { return newTorrin(testKey, fastOpts(u)) }, shapes{
+			`{"id":"555","info_hash":"` + h + `"}`, `{"id":"556","info_hash":"` + h + `"}`, `{}`,
+			`[{"id":"555","info_hash":"` + h + `"},{"id":"555","info_hash":"` + h + `"}]`}},
+	} {
+		for _, row := range []struct {
+			name, body string
+			ok         bool
+		}{{"same id", tc.body.match, true}, {"another id", tc.body.other, false}, {"no item", tc.body.none, false}, {"two items", tc.body.two, false}} {
+			t.Run(tc.kind+"/"+row.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, row.body)
+				}))
+				defer srv.Close()
+				got, err := tc.mk(srv.URL).itemHash(t.Context(), "555")
+				if ok := err == nil && got == h; ok != row.ok {
+					t.Fatalf("hash %q err %v, want trusted %v", got, err, row.ok)
+				}
+			})
+		}
+	}
+}

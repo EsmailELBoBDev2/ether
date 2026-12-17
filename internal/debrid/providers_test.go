@@ -45,6 +45,7 @@ type fakeRD struct {
 	// another item); infoStatus, when set, is the info's error status.
 	infoHash   string
 	infoStatus int
+	infoHook   func() // runs before each info answer, outside the lock
 }
 
 func (f *fakeRD) handler(t *testing.T) http.Handler {
@@ -90,6 +91,12 @@ func (f *fakeRD) handler(t *testing.T) http.Handler {
 		fmt.Fprint(w, `[]`)
 	}))
 	mux.HandleFunc("GET /torrents/info/{id}", auth(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		hook := f.infoHook
+		f.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		id := r.PathValue("id")

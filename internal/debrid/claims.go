@@ -229,7 +229,8 @@ type claimAttempt struct {
 	// have left, so the settlement never arms the startup cleanup after it.
 	deferred bool
 	issued   bool
-	extra    bool // see beginExtra
+	taken    *atomic.Bool // set by a Play's take-up while a delete is pending (pend)
+	extra    bool         // see beginExtra
 
 	saved atomic.Bool // the "sent" row committed
 	lost  atomic.Bool // a statement of this row failed or was dropped

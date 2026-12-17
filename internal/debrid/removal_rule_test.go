@@ -415,9 +415,7 @@ func TestRemovalRuleRechecksAfterRecord(t *testing.T) {
 		want   int32
 	}{
 		{"nothing changed", nil, 1},
-		{"window passed", func(_ *testing.T, e *recheckEnv) {
-			e.scope.now = func() time.Time { return claimTestNow.Add(claimCleanupWindow + time.Second) }
-		}, 0},
+		{"window passed", func(_ *testing.T, e *recheckEnv) { e.offset.Store(int64(claimCleanupWindow + time.Second)) }, 0},
 		{"another acquisition of the hash started", func(_ *testing.T, e *recheckEnv) {
 			e.p.mu.Lock()
 			e.p.acquiring[testHash] = &hashOwner{p: e.p, hash: testHash, parallel: 1}
@@ -474,6 +472,8 @@ type recheckEnv struct {
 	req       AcquireRequest
 	ctx       context.Context
 	leased    atomic.Bool
+	offset    atomic.Int64  // the clock, after claimTestNow
+	stall     atomic.Value  // func(), run inside MayRemove once armed
 	hold      chan struct{} // releases the claim's ack
 	recording chan struct{} // closed when the delete's record is about to be written
 	record    chan struct{} // releases that record
@@ -485,13 +485,19 @@ func newRecheckEnv(t *testing.T) *recheckEnv {
 	t.Helper()
 	e := &recheckEnv{db: store.OpenTest(t), hold: make(chan struct{}), recording: make(chan struct{}), record: make(chan struct{})}
 	e.scope = claimTestScope(e.db, config.DebridRealDebrid, true)
+	e.scope.now = func() time.Time { return claimTestNow.Add(time.Duration(e.offset.Load())) }
 	e.svc = &Service{playTrials: map[leaseKey]*playTrial{}}
 	e.scope.svc = e.svc
 	e.p = &accountPacer{acquiring: map[string]*hashOwner{}}
 	o := &hashOwner{p: e.p, hash: testHash, parallel: 1}
 	e.p.acquiring[testHash] = o
 	e.ctx = context.WithValue(core.WithExplicitPlay(t.Context()), hashOwnerKey{}, o)
-	e.req = AcquireRequest{claims: e.scope, RemoveUncached: true, MayRemove: func(context.Context, string) bool { return !e.leased.Load() }}
+	e.req = AcquireRequest{claims: e.scope, RemoveUncached: true, MayRemove: func(context.Context, string) bool {
+		if f, _ := e.stall.Load().(func()); f != nil {
+			f()
+		}
+		return !e.leased.Load()
+	}}
 	e.a = e.scope.begin()
 	e.a.send(e.ctx)
 	flushClaims(t, e.scope.w)
@@ -560,5 +566,45 @@ func TestRemovalRuleReadsOtherNodesClaims(t *testing.T) {
 		if want := map[bool]int32{false: 1, true: 0}[other]; deletes.Load() != want {
 			t.Fatalf("another node's claim %v: deletes %d, want %d", other, deletes.Load(), want)
 		}
+	}
+}
+
+// The last check before the call waits for nothing: a Play that takes the
+// item up, or a window that passes, while a read after the delete's own
+// record is still out keeps the item.
+func TestRemovalRuleLastCheckWaitsForNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		during func(t *testing.T, e *recheckEnv)
+		want   int32
+	}{
+		{"nothing changed", nil, 1},
+		{"a Play takes the item up during the lease read", func(t *testing.T, e *recheckEnv) {
+			if !e.svc.reusePlayTrial(core.WithExplicitPlay(t.Context()), Payload{Provider: e.scope.providerID, TorrentID: "T1"}, false) {
+				t.Fatal("Play refused the item")
+			}
+		}, 0},
+		{"the window passes during the lease read", func(_ *testing.T, e *recheckEnv) {
+			e.offset.Store(int64(claimCleanupWindow + time.Second))
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecheckEnv(t)
+			var deletes atomic.Int32
+			remove := func(context.Context, string) error { deletes.Add(1); return nil }
+			e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove)
+			e.a.settle("not-cached", "")
+			close(e.hold)
+			<-e.recording
+			if tc.during != nil {
+				var once sync.Once
+				e.stall.Store(func() { once.Do(func() { tc.during(t, e) }) })
+			}
+			close(e.record)
+			settleRemovals(t, e.scope)
+			if got := deletes.Load(); got != tc.want {
+				t.Fatalf("deletes %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

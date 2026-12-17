@@ -18,6 +18,8 @@ type discoveryLineup struct {
 	scans, guideCalls atomic.Int64
 }
 
+func (*discoveryLineup) NoteClientActivity() {}
+
 func (*discoveryLineup) Enabled() bool                                  { return true }
 func (*discoveryLineup) VisibleTo(context.Context, *frontend.User) bool { return true }
 func (*discoveryLineup) LineupChangedFor(*frontend.User) time.Time      { return fixedNow }

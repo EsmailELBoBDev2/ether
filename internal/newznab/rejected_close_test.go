@@ -2,6 +2,7 @@ package newznab
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +39,8 @@ func (h playbackHeldVault) Put(ctx context.Context, req vault.PutRequest) (vault
 type closeFixture struct {
 	m      *Manager
 	lib    vault.Store
+	dir    string // the vault's, to open it again after Close
+	vdb    *sql.DB
 	held   playbackHeldVault
 	server *httptest.Server
 }
@@ -52,11 +55,12 @@ func newCloseFixture(t *testing.T, body string, hold func(vault.Store) vault.Sto
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	lib, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+	dir, vdb := t.TempDir(), store.OpenTest(t)
+	lib, err := vault.Open(ctx, vault.Options{Dir: dir, DB: vdb})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := closeFixture{lib: lib, server: server, held: playbackHeldVault{Store: lib, gate: make(chan struct{}), waiting: make(chan struct{}, 8), kept: new(atomic.Int32)}}
+	f := closeFixture{lib: lib, dir: dir, vdb: vdb, server: server, held: playbackHeldVault{Store: lib, gate: make(chan struct{}), waiting: make(chan struct{}, 8), kept: new(atomic.Int32)}}
 	var v vault.Store = f.held
 	if hold != nil {
 		v = hold(lib)
@@ -114,6 +118,19 @@ func TestManagerCloseKeepsQueuedUnplayablePlayback(t *testing.T) {
 			<-closed
 			if !f.kept(t) {
 				t.Fatalf("unplayable playback payload queued at Close was not kept (keeps %d)", f.held.kept.Load())
+			}
+			// What Close kept is there for the next start: a vault opened
+			// afresh reads the record and its payload.
+			reopened, err := vault.Open(context.Background(), vault.Options{Dir: f.dir, DB: f.vdb})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, found, err := reopened.(vault.OutcomeReader).OutcomeByAlias(context.Background(), "idx1", "r1")
+			if err != nil || !found || o.State != vault.OutcomeRejected {
+				t.Fatalf("after reopening: %+v found=%v err=%v", o, found, err)
+			}
+			if _, err := reopened.(vault.OutcomeReader).RejectedRecord(context.Background(), o.Key); err != nil {
+				t.Fatalf("payload after reopening: %v", err)
 			}
 		})
 	}

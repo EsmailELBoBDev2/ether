@@ -12,7 +12,12 @@ func (c *KindCatalog) withCachedAudioChapters(parent core.Title) core.Title {
 		parent.MediaClass != core.MediaClassAudiobook && parent.MediaClass != core.MediaClassPodcast {
 		return parent
 	}
-	if info, ok := c.cachedAudioProbe(parent.Key); ok && !info.Estimated && len(info.Chapters) > 0 {
+	info, _ := c.cachedAudioProbe(parent.Key)
+	return withAudioChapterProbe(parent, info)
+}
+
+func withAudioChapterProbe(parent core.Title, info core.MediaInfo) core.Title {
+	if !info.Estimated && len(info.Chapters) > 0 {
 		audio := core.TitleAudio{Chapters: info.Chapters}
 		if parent.Audio != nil {
 			audio.Chapter = parent.Audio.Chapter

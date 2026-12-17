@@ -51,11 +51,12 @@ const (
 
 // KindCatalogDeps configures a KindCatalog adapter.
 type KindCatalogDeps struct {
-	Background       *lifecycle.Group
-	ScheduleNow      func() time.Time
-	CachedAudioProbe func(core.RatingKey) (core.MediaInfo, bool)
-	TitleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
-	TitlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	Background        *lifecycle.Group
+	ScheduleNow       func() time.Time
+	CachedAudioProbe  func(core.RatingKey) (core.MediaInfo, bool)
+	CachedAudioProbes func(context.Context, []core.RatingKey) map[core.RatingKey]core.MediaInfo
+	TitleInLibrary    func(context.Context, core.Library, core.RatingKey) (bool, error)
+	TitlesInLibrary   func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	Manager           *plugins.Manager
 	Libraries         *libraries.Service
@@ -102,13 +103,14 @@ type liveSearchMemo struct {
 // experience.PluginLibraries so client surfaces read exclusively from the
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
-	background       *lifecycle.Group
-	scheduleNow      func() time.Time
-	cachedAudioProbe func(core.RatingKey) (core.MediaInfo, bool)
-	hostKindsMu      sync.RWMutex
-	hostKinds        map[string]*HostKind
-	titleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
-	titlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	background        *lifecycle.Group
+	scheduleNow       func() time.Time
+	cachedAudioProbe  func(core.RatingKey) (core.MediaInfo, bool)
+	cachedAudioProbes func(context.Context, []core.RatingKey) map[core.RatingKey]core.MediaInfo
+	hostKindsMu       sync.RWMutex
+	hostKinds         map[string]*HostKind
+	titleInLibrary    func(context.Context, core.Library, core.RatingKey) (bool, error)
+	titlesInLibrary   func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	syncCtx           context.Context
 	mgr               *plugins.Manager
@@ -156,6 +158,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		background:        deps.Background,
 		scheduleNow:       deps.ScheduleNow,
 		cachedAudioProbe:  deps.CachedAudioProbe,
+		cachedAudioProbes: deps.CachedAudioProbes,
 		syncCtx:           syncCtx,
 		titleInLibrary:    deps.TitleInLibrary,
 		titlesInLibrary:   deps.TitlesInLibrary,

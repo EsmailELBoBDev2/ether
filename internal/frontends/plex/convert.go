@@ -2385,6 +2385,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		// The admitted page supplies release evidence and source exceptions
 		// for all rows, including section and search results.
 		ctx = s.host.WithReleaseSummaryPage(ctx, ts, s.now())
+		if buildingHomeScreen(ctx) {
+			ctx = s.withSpokenBookPage(ctx, pr, ts)
+		}
 		if o.media {
 			ctx = s.withHubVersionPage(ctx, pr, ts)
 			if buildingHomeScreen(ctx) {
@@ -2444,7 +2447,11 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 			o.state = s.stateFor(ctx, pr, ts)
 		}
 	}
-	o.spokenCounts = s.spokenAlbumCounts(ctx, pr, ts)
+	if batch.spokenPrepared {
+		o.spokenCounts = batch.spokenCounts
+	} else {
+		o.spokenCounts = s.spokenAlbumCounts(ctx, pr, ts)
+	}
 	if !batched {
 		ctx = s.withOwnerArtworkPage(ctx, ts)
 		s.preloadUltraBlur(ctx, ts)

@@ -32,9 +32,16 @@ type lifecycleAccount struct {
 	listed        atomic.Bool
 	cached        atomic.Bool // the cache checks report the hash cached
 	adds, removes atomic.Int32
-	requests      atomic.Int32 // every provider request
-	downloading   atomic.Int32 // AllDebrid: other magnets the listing shows downloading
-	hash          atomic.Value // the release's info hash; testHash when unset
+	requests      atomic.Int32           // every provider request
+	downloading   atomic.Int32           // AllDebrid: other magnets the listing shows downloading
+	hash          atomic.Value           // the release's info hash; testHash when unset
+	hold          atomic.Pointer[func()] // when set, runs at the start of every provider request (and a plugin's Find)
+}
+
+func (f *lifecycleAccount) held() {
+	if h := f.hold.Load(); h != nil {
+		(*h)()
+	}
 }
 
 func (f *lifecycleAccount) cur() string {
@@ -82,6 +89,7 @@ func (f *lifecycleAccount) run(ctx context.Context, s *Service) error {
 }
 
 func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.held()
 	f.requests.Add(1)
 	state := f.state.Load().(string)
 	ready := state == "ready" || state == "blockfile" // blockfile: the add is served, the file link refused
@@ -168,6 +176,8 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			send("[]")
 		}
+	case "/torrents/info/88": // a remembered torrent that is gone from the account
+		http.NotFound(w, r)
 	case "/torrents/info/77":
 		if state == "invisible" {
 			http.NotFound(w, r)
@@ -365,6 +375,7 @@ func (p *lifecyclePlugin) CheckCached(_ context.Context, hashes []string) (map[s
 }
 
 func (p *lifecyclePlugin) Find(context.Context, string) (string, error) {
+	p.f.held()
 	p.f.requests.Add(1)
 	if p.f.listed.Load() {
 		return "77", nil

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -405,36 +406,28 @@ func TestKeepTorrinConflictAnswers(t *testing.T) {
 // A Keep add stopped by the last check after its sent claim was written
 // was never sent. With two nodes, a Play on the same hash may take that
 // claim over (to reconcile) before Keep withdraws it, or after; either way
-// nothing may stay to hold Play: the Play mid-reconcile may add once Keep
-// withdrew, and a later Play adds at once.
+// nothing may stay to hold Play. Here the Play released the claim already
+// (to sent/keep/pending) or runs on Keep's own node; a later Play adds at
+// once. The Play still reconciling when Keep withdraws is
+// TestKeepHandBackThroughAcquire.
 func TestKeepWithdrawAfterTakeover(t *testing.T) {
 	for _, kind := range lifecycleKinds {
-		for _, when := range []string{"play-released", "play-reconciling", "same-node"} {
+		for _, when := range []string{"play-released", "same-node"} {
 			t.Run(kind+"/"+when, func(t *testing.T) {
 				f := newLifecycle(t, kind, "pending")
 				a, b := f.nodes(true)
 				keepAll(a)
-				ea, eb := a.active()[0], b.active()[0]
-				var playCtx context.Context
-				var release func()
+				ea := a.active()[0]
 				a.keepBeforeSend = func() {
-					if when != "play-reconciling" {
-						// same-node: the Play on Keep's own node also takes the
-						// hash from Keep there, which cancels Keep's context; the
-						// withdrawal must not depend on it.
-						node := b
-						if when == "same-node" {
-							node = a
-						}
-						if err := f.run(core.WithExplicitPlay(t.Context()), node); !errors.Is(err, errKeepUnconfirmed) {
-							t.Errorf("Play during Keep's send: %v (want held)", err)
-						}
-					} else {
-						playCtx = context.WithValue(core.WithExplicitPlay(t.Context()), keepGuardKey{}, &keepGuard{db: b.db, provider: eb.config().ID, hash: testHash})
-						var err error
-						if _, release, err = b.claimAdd(playCtx, eb, testHash); err != nil || !clusterGuard(playCtx).reconciling() {
-							t.Fatalf("Play did not take the sent claim over: %v", err)
-						}
+					// same-node: the Play on Keep's own node also takes the
+					// hash from Keep there, which cancels Keep's context; the
+					// withdrawal must not depend on it.
+					node := b
+					if when == "same-node" {
+						node = a
+					}
+					if err := f.run(core.WithExplicitPlay(t.Context()), node); !errors.Is(err, errKeepUnconfirmed) {
+						t.Errorf("Play during Keep's send: %v (want held)", err)
 					}
 					a.keepAdds.set(false, keepClass(kind))
 				}
@@ -444,17 +437,7 @@ func TestKeepWithdrawAfterTakeover(t *testing.T) {
 				if err == nil || f.adds.Load() != 0 {
 					t.Fatalf("Keep: %v, sent %d", err, f.adds.Load())
 				}
-				if when == "play-reconciling" {
-					if err := guardDispatch(playCtx); err != nil {
-						t.Errorf("the Play that took the claim over is held after Keep withdrew: %v", err)
-					}
-					release()
-				}
-				var held int
-				if err := b.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM debrid_torrents WHERE claimed_by LIKE 'sent/%' OR claimed_by LIKE 'reconcile/%'`).Scan(&held); err != nil {
-					t.Fatal(err)
-				}
-				if held != 0 {
+				if held := sendClaims(t, b); held != 0 {
 					t.Errorf("%d send or reconcile claims left after a withdrawn Keep add", held)
 				}
 				f.state.Store("ready")
@@ -465,6 +448,187 @@ func TestKeepWithdrawAfterTakeover(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// sendClaims counts the claims that hold a hash as sent: a Keep send's own,
+// or one a Play took over to reconcile it.
+func sendClaims(t *testing.T, s *Service) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM debrid_torrents WHERE claimed_by LIKE 'sent/%' OR claimed_by LIKE 'reconcile/%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// holdHash parks every acquisition of hash on s's account at the hash lock
+// (as a Play already acquiring it would) until the returned func runs.
+func holdHash(t *testing.T, s *Service, hash string) func() {
+	t.Helper()
+	p := s.active()[0].api
+	o := &hashOwner{p: p, hash: hash, done: make(chan struct{})}
+	p.mu.Lock()
+	if p.acquiring == nil {
+		p.acquiring = make(map[string]*hashOwner)
+	}
+	if p.acquiring[hash] != nil {
+		p.mu.Unlock()
+		t.Fatal("hash already held")
+	}
+	p.acquiring[hash] = o
+	p.mu.Unlock()
+	return o.release
+}
+
+// A Keep send withdrawn before it left (stopped by the last check) hands the
+// claim back to the Play on another node that took it over, wherever that
+// Play is in its real acquisition: before it reconciles, or while its
+// reconciling request is out (the account list or Find, Premiumize's cache
+// check). That Play then goes on as an ordinary acquisition under its own
+// permissions: it adds once, reuses an item the list shows, serves a
+// Premiumize cache hit, and a cached-only Play still never transfers. A
+// Debridge stream refresh likewise. A Keep send that left and got no answer
+// is not handed back: the Play is held and sends nothing.
+func TestKeepHandBackThroughAcquire(t *testing.T) {
+	type form struct {
+		kind, when string
+		cached     bool  // the account's cache check reports the hash cached
+		cachedOnly bool  // the Play is a cached-only acquisition
+		refresh    bool  // a Debridge stream refresh instead of an acquisition
+		adds       int32 // provisioning requests the Play sends
+		err        error // the Play's error; nil: served
+	}
+	var forms []form
+	for _, kind := range lifecycleKinds {
+		served := error(nil)
+		if kind == "premiumize" {
+			served = core.ErrNotCached // a transfer is queued; Play never waits for it
+		}
+		forms = append(forms, form{kind: kind, when: "before", adds: 1, err: served},
+			form{kind: kind, when: "unanswered", err: errKeepUnconfirmed})
+		switch kind {
+		case "debridge":
+			// Debridge has no reconciling request: it refuses at once.
+			forms = append(forms, form{kind: kind, when: "before", refresh: true, adds: 1})
+		case "premiumize":
+			forms = append(forms, form{kind: kind, when: "miss", adds: 1, err: served},
+				form{kind: kind, when: "miss", cached: true},
+				form{kind: kind, when: "miss", cachedOnly: true, err: core.ErrNotCached})
+		default:
+			forms = append(forms, form{kind: kind, when: "miss", adds: 1}, form{kind: kind, when: "found"})
+		}
+		if kind == "realdebrid" {
+			// The Play remembers a torrent that is gone, so it re-adds under
+			// the claim it already holds.
+			forms = append(forms, form{kind: kind, when: "readd", adds: 1})
+		}
+	}
+	for _, c := range forms {
+		name := fmt.Sprintf("%s/%s/cached=%t/cached-only=%t/refresh=%t", c.kind, c.when, c.cached, c.cachedOnly, c.refresh)
+		t.Run(name, func(t *testing.T) {
+			f := newLifecycle(t, c.kind, "pending")
+			a, b := f.nodes(true)
+			keepAll(a)
+			ea, eb := a.active()[0], b.active()[0]
+			took := func() bool { // a Play on b took Keep's sent claim over
+				var n int
+				err := b.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM debrid_torrents WHERE claimed_by LIKE 'reconcile/%'`).Scan(&n)
+				return err == nil && n == 1
+			}
+			wait := func(what string, done func() bool) {
+				for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(2 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatalf("no %s", what)
+					}
+				}
+			}
+			play := make(chan error, 1)
+			startPlay := func() {
+				ctx := core.WithExplicitPlay(t.Context())
+				go func() {
+					var err error
+					switch {
+					case c.refresh:
+						_, err = b.relink(ctx, eb, Payload{Provider: eb.config().ID, Kind: c.kind, InfoHash: testHash, TorrentID: testHash, Magnet: bareMagnet(testHash), Path: "Film.mkv", Size: 2000000000})
+					case c.cachedOnly:
+						_, err = b.acquireOn(ctx, eb, Payload{InfoHash: testHash, Magnet: bareMagnet(testHash)}, acquireReq(false).Choose, false, false)
+					default:
+						err = f.run(ctx, b)
+					}
+					play <- err
+				}()
+			}
+			withdrawn := make(chan struct{})
+			var release func()
+			a.keepBeforeSend = func() {
+				// Keep's own checks are behind it: from here the account
+				// answers as the form needs.
+				if c.kind != "premiumize" {
+					f.state.Store("ready")
+				}
+				f.cached.Store(c.cached)
+				if c.when == "readd" {
+					eb.api.writeAnswer(t.Context(), answerKey{hash: testHash}, learnedAnswer{verdict: answerPending, torrentID: "88"}, f.clock.now())
+				}
+				if c.when == "miss" || c.when == "found" {
+					var once atomic.Bool
+					out := make(chan struct{})
+					hold := func() {
+						if !took() || !once.CompareAndSwap(false, true) {
+							return
+						}
+						close(out)
+						<-withdrawn
+						f.listed.Store(c.when == "found")
+					}
+					f.hold.Store(&hold)
+					startPlay()
+					select {
+					case <-out:
+					case err := <-play:
+						t.Fatalf("the Play ended before its reconciling request: %v", err)
+					case <-time.After(10 * time.Second):
+						t.Fatal("no reconciling request")
+					}
+				} else {
+					release = holdHash(t, b, testHash)
+					startPlay()
+					wait("takeover", took)
+				}
+				if c.when == "unanswered" {
+					f.state.Store("broken") // Keep's add leaves and gets no answer
+					return
+				}
+				a.keepAdds.set(false, keepClass(c.kind))
+			}
+			_, kerr := a.AcquireForKeep(t.Context(), ea.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: c.kind != "torbox"})
+			keepAdds := f.adds.Load()
+			want := int32(0) // Keep's send is withdrawn before it leaves
+			if c.when == "unanswered" {
+				want = 1
+			}
+			if keepAdds != want || kerr == nil {
+				t.Fatalf("Keep: %v, sent %d (want %d)", kerr, keepAdds, want)
+			}
+			close(withdrawn)
+			if release != nil {
+				release()
+			}
+			var err error
+			select {
+			case err = <-play:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the Play did not finish")
+			}
+			sent := f.adds.Load() - keepAdds
+			if sent != c.adds || !errors.Is(err, c.err) || c.err == nil && err != nil {
+				t.Errorf("the Play that took Keep's claim over: %v, sent %d (want %v, sent %d)", err, sent, c.err, c.adds)
+			}
+			if held := sendClaims(t, b); c.when != "unanswered" && held != 0 {
+				t.Errorf("%d send or reconcile claims left after the hand-back", held)
+			}
+		})
 	}
 }
 

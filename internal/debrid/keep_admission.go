@@ -115,18 +115,20 @@ func (k *keepSwitch) set(on bool, classes ...string) {
 	}
 }
 
-// SetKeepAdds switches Keep adds on or off for provider kinds (a plugin
-// provider's kind is "plugin"). Nothing calls it yet: every kind stays
-// off until the step that turns Keep on.
-// A kind without measured numbers for Keep (keepPaceFor) cannot be
-// switched on.
+// SetKeepAdds switches Keep adds on or off for provider kinds. All
+// plugins are one class: "plugin" and any plugin's own kind
+// ("plugin:<name>") switch it alike. Nothing calls it yet: every kind
+// stays off until the step that turns Keep on. A kind without measured
+// numbers for Keep (keepPaceFor) cannot be switched on.
 func (s *Service) SetKeepAdds(on bool, kinds ...string) error {
-	for _, kind := range kinds {
-		if _, measured := keepPaceFor(kind, false); on && !measured {
+	classes := make([]string, len(kinds))
+	for i, kind := range kinds {
+		classes[i] = keepClass(kind)
+		if _, measured := keepPaceFor(classes[i], false); on && !measured {
 			return fmt.Errorf("%w: %s", ErrKeepUnmeasured, kind)
 		}
 	}
-	s.keepAdds.set(on, kinds...)
+	s.keepAdds.set(on, classes...)
 	return nil
 }
 
@@ -270,6 +272,22 @@ func keepAddGate(ctx context.Context, r *lane.Read, c lane.Class) lane.Cell {
 	return lane.Decide(*r, lane.Add, c)
 }
 
+// keepGateRefusal is why the add gate refused the admitted Keep add in
+// ctx: the job's re-check vetoed it, or its class is switched off.
+func keepGateRefusal(ctx context.Context) error {
+	t := keepTicketOf(ctx)
+	t.mu.Lock()
+	vetoed := t.vetoed
+	t.mu.Unlock()
+	switch {
+	case vetoed != nil:
+		return fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
+	case !t.sw.enabled(t.class):
+		return ErrKeepAddsOff
+	}
+	return errBackgroundUndecided // the lane refused it
+}
+
 // AcquireForKeep admits one Keep add on the provider account providerID
 // and runs it. It returns the payload Play would serve, or why nothing
 // was added: switched off, over the job's cap, a Play waiting, Keep's own
@@ -338,7 +356,9 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if vetoed != nil {
 		return nil, fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
 	}
-	if err == nil || granted || refused != nil {
+	// Only an add that was sent can reset Keep's ladder; a refusal is
+	// recorded even when nothing was sent (a remembered answer).
+	if granted || err != nil && refused != nil {
 		if rerr := s.noteKeepOutcome(ctx, e, hash, err); rerr != nil {
 			err = errors.Join(err, rerr)
 		}

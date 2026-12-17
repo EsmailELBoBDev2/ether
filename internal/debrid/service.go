@@ -2686,6 +2686,11 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	// and its cached-only Acquire can then only read, never add.
 	cacheOnlyBackground := false
 	if torrentID == "" && !addAllowed(ctx, lane.SiteAcquireAdd, e.laneClass()) {
+		if keepSent(ctx) {
+			// An admitted Keep add the gate refused stops here: no cache
+			// read, add or link follows.
+			return Payload{}, keepGateRefusal(ctx)
+		}
 		fast, ok := e.p.(backgroundCacheOnlyProvider)
 		if !ok || !fast.supportsBackgroundCacheOnly() {
 			if PlayCacheOnly(ctx) {

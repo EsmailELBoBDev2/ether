@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -576,26 +577,53 @@ func TestKeepPrivatePayload(t *testing.T) {
 	}
 }
 
-// Switching a class off stops an admitted add at the gate: the switch is
-// read after the job's re-check, right before the request, on every kind.
-// The re-check runs once per add.
+// Once the add gate refuses an admitted Keep add, the add stops there: the
+// job's re-check vetoed it, or its class was switched off during the
+// re-check. No request reaches the provider after the re-check (no cache
+// check, add or link; Premiumize's background cache read included), nothing
+// is served, the re-check runs once and the last check is never reached.
+// The veto keeps its cause; a switch turned off is reported as off. Both
+// purposes, with the torrent cached on the account and not.
 func TestKeepSwitchReadAtGate(t *testing.T) {
+	cause := errors.New("the job no longer wants it")
 	for _, kind := range lifecycleKinds {
-		t.Run(kind, func(t *testing.T) {
-			// Pending: an add that must reach the provider (a Premiumize
-			// cache hit would be served without one).
-			f := newLifecycle(t, kind, "pending")
-			s := keepAll(f.service(nil, nil))
-			id := s.active()[0].config().ID
-			rechecks, lastChecks := 0, 0
-			s.keepBeforeSend = func() { lastChecks++ }
-			_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: kind != "torbox", // TorBox: a cached add; uncached needs the database
-				Recheck: func(context.Context) error { rechecks++; s.keepAdds.set(false, keepClass(kind)); return nil }})
-			// The gate itself stops it: the last check is never reached.
-			if err == nil || f.adds.Load() != 0 || rechecks != 1 || lastChecks != 0 {
-				t.Fatalf("add after the class was switched off: %v, sent %d, re-checks %d, last checks %d", err, f.adds.Load(), rechecks, lastChecks)
+		for _, purpose := range []string{KeepPurposeNew, KeepPurposeRestore} {
+			for _, refusal := range []string{"veto", "switch-off"} {
+				for _, cached := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/%s/%s/cached=%t", kind, purpose, refusal, cached), func(t *testing.T) {
+						f := newLifecycle(t, kind, "pending")
+						f.cached.Store(cached)
+						s := keepAll(f.service(nil, nil))
+						id := s.active()[0].config().ID
+						rechecks, lastChecks := 0, 0
+						var atRecheck int32
+						s.keepBeforeSend = func() { lastChecks++ }
+						p, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: purpose, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: kind != "torbox",
+							Recheck: func(context.Context) error {
+								rechecks++
+								atRecheck = f.requests.Load()
+								if refusal == "veto" {
+									return cause
+								}
+								s.keepAdds.set(false, keepClass(kind))
+								return nil
+							}})
+						want := ErrKeepAddsOff
+						if refusal == "veto" {
+							want = errKeepVetoed
+						}
+						after := f.requests.Load() - atRecheck
+						if p != nil || !errors.Is(err, want) || refusal == "veto" && !errors.Is(err, cause) || f.adds.Load() != 0 || after != 0 || rechecks != 1 || lastChecks != 0 {
+							t.Fatalf("refused at the gate: %v, payload %t, sent %d, requests after the re-check %d, re-checks %d, last checks %d", err, p != nil, f.adds.Load(), after, rechecks, lastChecks)
+						}
+						// Nothing was sent: Keep's allowance is given back.
+						if st, err := s.readKeepState(t.Context(), s.active()[0]); err != nil || len(st.Sends)+len(st.Uncached) != 0 {
+							t.Errorf("Keep's allowance after a refusal at the gate: %d sends, %d uncached, %v", len(st.Sends), len(st.Uncached), err)
+						}
+					})
+				}
 			}
-		})
+		}
 	}
 }
 
@@ -737,7 +765,9 @@ func TestKeepAdmissionPrune(t *testing.T) {
 	f := newLifecycle(t, "torbox", "ready")
 	s := f.service(db, nil)
 	now := f.clock.now()
-	for account, expires := range map[string]time.Time{"old": now.Add(-pruneMargin - time.Minute), "live": now.Add(time.Hour)} {
+	// "edge" expired exactly at the prune cutoff: not before it, so it stays.
+	for account, expires := range map[string]time.Time{"old": now.Add(-pruneMargin - time.Minute), "past": now.Add(-pruneMargin - time.Second),
+		"edge": now.Add(-pruneMargin), "live": now.Add(time.Hour)} {
 		if _, err := db.ExecContext(t.Context(), `INSERT INTO debrid_keep_admission(account,state,expires_at) VALUES(?,?,?)`, account, "{}", expires.Unix()); err != nil {
 			t.Fatal(err)
 		}
@@ -746,7 +776,7 @@ func TestKeepAdmissionPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	var left []string
-	rows, err := db.QueryContext(t.Context(), `SELECT account FROM debrid_keep_admission`)
+	rows, err := db.QueryContext(t.Context(), `SELECT account FROM debrid_keep_admission ORDER BY account`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,8 +788,163 @@ func TestKeepAdmissionPrune(t *testing.T) {
 		}
 		left = append(left, a)
 	}
-	if !slices.Equal(left, []string{"live"}) {
+	if !slices.Equal(left, []string{"edge", "live"}) {
 		t.Fatalf("rows after prune: %v", left)
+	}
+}
+
+// Only a Keep add that was sent and succeeded resets Keep's refusal
+// ladder. A Keep add served from what the account already holds (an item
+// the listing shows, a Premiumize cache hit) proves nothing about adds and
+// leaves the ladder as it was. Debridge provisions on every request, so it
+// has no held row; Premiumize's only sent add is a queued transfer (no
+// success), so it has no sent row. A refusal without a send is still
+// recorded (TestKeepMeetsPlaysRemembered).
+func TestKeepSuccessResetsOnlyAfterDispatch(t *testing.T) {
+	for _, kind := range lifecycleKinds {
+		for _, side := range []string{"memory", "database"} {
+			for _, sent := range []bool{false, true} {
+				if kind == "debridge" && !sent || kind == "premiumize" && sent {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/%s/sent=%t", kind, side, sent), func(t *testing.T) {
+					f := newLifecycle(t, kind, "ready")
+					f.listed.Store(!sent)
+					f.cached.Store(!sent && kind == "premiumize")
+					var db *sql.DB
+					if side == "database" {
+						db = store.OpenTest(t)
+					}
+					s := keepAll(f.service(db, nil))
+					e := s.active()[0]
+					seeded := keepAdmissionState{Rung: 1, Refusals: 2, Last: f.clock.now()}
+					if err := s.updateKeepState(t.Context(), e, func(st *keepAdmissionState) bool { *st = seeded; return true }); err != nil {
+						t.Fatal(err)
+					}
+					if !sent && kind != "premiumize" {
+						// The account holds the torrent and this node knows its id.
+						e.api.writeAnswer(t.Context(), answerKey{hash: testHash}, learnedAnswer{verdict: answerCached, torrentID: "77"}, f.clock.now())
+					}
+					// Without a database Keep sends no uncached TorBox add.
+					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: kind != "torbox" || side == "database"})
+					if err != nil || (f.adds.Load() > 0) != sent {
+						t.Fatalf("Keep: %v, sent %d (want sent %t)", err, f.adds.Load(), sent)
+					}
+					st, err := s.readKeepState(t.Context(), e)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if reset := st.Rung == 0 && st.Refusals == 0; reset != sent {
+						t.Errorf("ladder after a Keep success (sent %t): rung %d, refusals %d", sent, st.Rung, st.Refusals)
+					}
+				})
+			}
+		}
+	}
+}
+
+// SetKeepAdds takes a plugin provider's own kind ("plugin:<name>") as well
+// as "plugin": all plugins are one Keep class, which has no measured
+// numbers yet, so either spelling is refused when switching on and
+// switches the one class off. The measured kinds switch on and off.
+func TestKeepSwitchClasses(t *testing.T) {
+	plugin := keepClass("plugin:fixture") // the class a plugin account reads
+	measured := map[string]bool{"realdebrid": true, "alldebrid": true, "torbox": true, "offcloud": true}
+	for _, kind := range append(slices.Clone(lifecycleKinds), "plugin:x", "plugin:y") {
+		t.Run(kind, func(t *testing.T) {
+			s := NewService(config.Debrid{}, Options{})
+			reads := kind
+			if strings.HasPrefix(kind, "plugin") {
+				reads = plugin
+			}
+			if err := s.SetKeepAdds(true, kind); (err == nil) != measured[kind] || s.keepAdds.enabled(reads) != measured[kind] {
+				t.Fatalf("%s switched on: %v, class %q on %t (measured %t)", kind, err, reads, s.keepAdds.enabled(reads), measured[kind])
+			}
+			s.keepAdds.set(true, reads)
+			if err := s.SetKeepAdds(false, kind); err != nil || s.keepAdds.enabled(reads) {
+				t.Fatalf("%s switched off: %v, class %q still on %t", kind, err, reads, s.keepAdds.enabled(reads))
+			}
+		})
+	}
+	s := NewService(config.Debrid{}, Options{})
+	s.keepAdds.set(true, plugin)
+	if err := s.SetKeepAdds(false, "plugin:y"); err != nil || s.keepAdds.enabled(plugin) {
+		t.Errorf("plugins are one class: switched off as another plugin, it is still on (%v)", err)
+	}
+}
+
+// keepPruneRefreshes are Keep states written onto an account whose row
+// had expired: a new wait, a new mark.
+func keepPruneRefreshes(now time.Time) map[string]keepAdmissionState {
+	return map[string]keepAdmissionState{
+		"wait": {Until: now.Add(time.Hour), Refusals: 2, Last: now},
+		"mark": {Marks: []keepMark{{Hash: testHash, Until: now.Add(time.Hour), At: now}}},
+	}
+}
+
+// Prune deletes a Keep admission row only if it is still expired when the
+// delete takes effect. A row the delete's subquery picked as expired, then
+// refreshed by a Keep add on another connection (a new wait or mark) while
+// the delete waited for its lock, keeps its new state and expiry.
+func TestKeepAdmissionPruneRechecksExpiry(t *testing.T) {
+	now := time.Now()
+	for name, fresh := range keepPruneRefreshes(now) {
+		t.Run(name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			if store.DialectOf(db) != store.Postgres {
+				t.Skip("requires concurrent row updates")
+			}
+			s := NewService(config.Debrid{}, Options{DB: db})
+			defer s.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, err := db.ExecContext(ctx, `INSERT INTO debrid_keep_admission(account,state,expires_at) VALUES('acct','{}',?)`, now.Add(-pruneMargin-time.Hour).Unix()); err != nil {
+				t.Fatal(err)
+			}
+			payload, err := json.Marshal(fresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			// The upsert updateKeepState writes.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO debrid_keep_admission(account,state,expires_at) VALUES(?,?,?)
+ON CONFLICT(account) DO UPDATE SET state=excluded.state,expires_at=excluded.expires_at`, "acct", string(payload), fresh.expires().Unix()); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { _, err := s.Prune(ctx); done <- err }()
+			// Commit the refresh only once the delete is blocked on it, so
+			// the delete must recheck its predicate on the new row.
+			for {
+				var blocked bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
+					t.Fatal(err)
+				}
+				if blocked {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatal("prune missed the locked row", err)
+				default:
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			var expires int64
+			if err := db.QueryRowContext(ctx, `SELECT state, expires_at FROM debrid_keep_admission WHERE account='acct'`).Scan(&state, &expires); err != nil || state != string(payload) || expires != fresh.expires().Unix() {
+				t.Fatalf("refreshed Keep state after prune: %q expires %d, %v (want %s expires %d)", state, expires, err, payload, fresh.expires().Unix())
+			}
+		})
 	}
 }
 

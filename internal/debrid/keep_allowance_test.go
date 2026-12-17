@@ -31,6 +31,7 @@ func TestKeepPaceTable(t *testing.T) {
 		{config.DebridDebridge, false, keepPace{}, false},
 		{config.DebridTorrin, false, keepPace{}, false},
 		{"plugin", false, keepPace{}, false},
+		{"plugin:x", false, keepPace{}, false}, // a plugin's own kind: the same class
 	} {
 		got, measured := keepPaceFor(tc.kind, tc.hinted)
 		if got != tc.want || measured != tc.measured {

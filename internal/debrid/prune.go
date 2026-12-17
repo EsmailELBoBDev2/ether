@@ -90,8 +90,8 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 		return total, err
 	}
 	n, err = store.PruneBatched(ctx, s.db,
-		`DELETE FROM debrid_keep_admission WHERE account IN (SELECT account FROM debrid_keep_admission WHERE expires_at<? ORDER BY expires_at LIMIT ?)`,
-		now.Add(-pruneMargin).Unix())
+		`DELETE FROM debrid_keep_admission WHERE expires_at<? AND account IN (SELECT account FROM debrid_keep_admission WHERE expires_at<? ORDER BY expires_at LIMIT ?)`,
+		now.Add(-pruneMargin).Unix(), now.Add(-pruneMargin).Unix())
 	total += n
 	if err != nil {
 		return total, err

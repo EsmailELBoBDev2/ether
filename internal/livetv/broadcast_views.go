@@ -475,7 +475,6 @@ func (s *Service) serveBroadcastFMP4(w http.ResponseWriter, r *http.Request, ss 
 		writeStreamError(w, core.ErrUnauthorized)
 		return
 	}
-	s.touchMedia(ss)
 	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	index.ServeFMP4(observed, r, seq)
@@ -495,7 +494,6 @@ func (s *Service) serveBroadcastTS(w http.ResponseWriter, r *http.Request, ss *s
 		writeStreamError(w, core.ErrUnauthorized)
 		return
 	}
-	s.touchMedia(ss)
 	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	index.ServeTS(observed, r, seq)
@@ -564,7 +562,6 @@ func (s *Service) serveBroadcastDASHPart(w http.ResponseWriter, r *http.Request,
 		writeStreamError(w, core.ErrUnauthorized)
 		return
 	}
-	s.touchMedia(ss)
 	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	if separate {

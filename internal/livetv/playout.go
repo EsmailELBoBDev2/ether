@@ -1143,10 +1143,13 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	return ss, nil
 }
 
-// Media consumption renews the lease and records playback evidence. Playlist
-// polls do neither: a repeatedly requested manifest must not hold a tune.
+// Media consumption renews the lease and records playback evidence.
 func (s *Service) touchMedia(ss *session) {
 	ss.mu.Lock()
+	if ss.closed {
+		ss.mu.Unlock()
+		return
+	}
 	first := !ss.consumed
 	ss.consumed = true
 	ss.mediaStarted = true
@@ -1352,15 +1355,17 @@ func (s *Service) ServePlaylist(w http.ResponseWriter, r *http.Request, id strin
 	shared := ss.broadcast != nil
 	archive := ss.catchUp
 	ss.mu.Unlock()
+	observed := s.observeManifest(w, r, ss)
+	defer observed.done()
 	if archive != nil {
-		s.serveCatchUp(w, r, ss, archive, nil)
+		s.serveCatchUp(observed, r, ss, archive, nil)
 		return
 	}
 	if shared {
-		s.serveBroadcastPlaylist(w, r, ss)
+		s.serveBroadcastPlaylist(observed, r, ss)
 		return
 	}
-	s.serveOwnedPlaylist(w, r, ss)
+	s.serveOwnedPlaylist(observed, r, ss)
 }
 func withAuth(raw, grant string) string { return streamgrant.GrantURL(raw, grant) }
 
@@ -1741,9 +1746,6 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	if err != nil {
 		writeStreamError(w, err)
 		return
-	}
-	if r.Method != http.MethodHead {
-		s.touchMedia(ss)
 	}
 	ctype := "video/mp2t"
 	if seg.ext == "m4s" {

@@ -59,7 +59,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
 		matching[surface] = slices.Clone(routes)
-		if surface != "console" && surface != "vela" {
+		if surface != "vela" {
 			continue
 		}
 		head := map[string]bool{}
@@ -109,7 +109,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		}
 		for _, entry := range inventory[client.Surface] {
 			methods := []string{entry.Method}
-			if entry.Method == "*" || (entry.Method == http.MethodGet && (client.Surface == "console" || client.Surface == "vela")) {
+			if entry.Method == "*" || (entry.Method == http.MethodGet && client.Surface == "vela") {
 				// ServeMux supplies implicit HEAD for a GET registration.
 				methods = []string{http.MethodGet, http.MethodHead}
 			}
@@ -359,7 +359,7 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 			case strings.Contains(p, "genre"):
 				return "Drama"
 			case strings.Contains(p, "/studios/"):
-				return "Studio%201"
+				return "Sweep%20Studio"
 			}
 		}
 		if name == "id" || name == "itemId" {

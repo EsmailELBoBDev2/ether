@@ -148,6 +148,31 @@ func Registered(h http.Handler) ([]Route, bool) {
 	return nil, false
 }
 
+// RegisteredWithImplicitHEAD includes HEAD only when the serving router
+// provides it for a GET registration.
+func RegisteredWithImplicitHEAD(h http.Handler) ([]Route, bool) {
+	if h, ok := h.(wrapped); ok {
+		return RegisteredWithImplicitHEAD(h.inner)
+	}
+	mux, ok := h.(*Mux)
+	if !ok {
+		return Registered(h)
+	}
+	routes := mux.Routes()
+	explicit := make(map[string]bool)
+	for _, rt := range routes {
+		if rt.Method == http.MethodHead {
+			explicit[rt.Pattern] = true
+		}
+	}
+	for _, rt := range routes {
+		if rt.Method == http.MethodGet && !explicit[rt.Pattern] {
+			routes = append(routes, Route{Method: http.MethodHead, Pattern: rt.Pattern})
+		}
+	}
+	return routes, true
+}
+
 // Operations enumerates HTTP registrations for documentation. Unlike
 // Selected, it can look inside a router with an opaque authorization identity.
 // A leaf without enumerable methods retains its method-less registration.

@@ -510,10 +510,19 @@ func NewHandler(deps Deps) *Handler {
 
 // Routes returns the owner API and any enumerable mounted extension routes.
 func (h *Handler) Routes() []route.Route {
-	routes := h.mux.Routes()
+	return h.registeredRoutes(route.Registered)
+}
+
+// RoutesWithImplicitHEAD includes the HEAD methods supplied by ServeMux.
+func (h *Handler) RoutesWithImplicitHEAD() []route.Route {
+	return h.registeredRoutes(route.RegisteredWithImplicitHEAD)
+}
+
+func (h *Handler) registeredRoutes(register func(http.Handler) ([]route.Route, bool)) []route.Route {
+	routes, _ := register(h.mux)
 	for _, extensions := range []map[string]http.Handler{h.deps.Extensions, h.deps.PublicExtensions} {
 		for name, handler := range extensions {
-			registered, ok := route.Registered(handler)
+			registered, ok := register(handler)
 			if !ok {
 				continue
 			}

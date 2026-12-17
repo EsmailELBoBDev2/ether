@@ -21,6 +21,10 @@ func addRouteSweepFixtureSkips(skips map[perfharness.MatrixRouteKey]string) {
 	add("console", "requires a linked media server with accounts and step-aside mappings",
 		"/ether/api/media-servers/{id}/explain", "/ether/api/plex-servers/{id}/accounts",
 		"/ether/api/plex-servers/step-aside/explain")
+	add("console", "requires an external source for quality profile definitions",
+		"/ether/api/releases/dictionarry/{app}/profiles", "/ether/api/releases/trash/{app}/profiles")
+	add("console", "requires an external metadata provider for alternate episode groups",
+		"/ether/api/metadata/shows/{show}/groups")
 	add("console", "requires a connected Trakt account with unmatched titles",
 		"/ether/api/viewers/{id}/trakt/unmatched")
 	add("console", "requires a matched local file with an NFO sidecar",

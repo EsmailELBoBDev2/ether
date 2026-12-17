@@ -37,13 +37,13 @@ import (
 // measured). That is not a wall-clock bound when the filesystem itself
 // stalls, or when another process holds the database's lock, where the
 // claim statement waits in SQLite's busy handler until its deadline (any
-// base writer waits there too). No removal reads the rows in this release. A later rule that removes on the
-// strength of a claim may act only on a row that committed; a row that was
-// lost (dropped, refused by the database, out of time, abandoned at
-// shutdown) means its item can never be removed by that rule: a leftover,
+// base writer waits there too). The removal rule reads the rows: it
+// removes on the strength of a claim only when its row committed; a row
+// that was lost (dropped, refused by the database, out of time, abandoned
+// at shutdown) means its item is never removed by the rule: a leftover,
 // never a wrongful removal.
 //
-// What a later rule may rely on. It must require a committed, explicit
+// What the rule relies on. It requires a committed, explicit
 // outcome that makes the item eligible, never an acknowledgement alone:
 // an ack that committed can stay without its settlement when the queue
 // later drops both the settlement and the "unclear" update that marks a

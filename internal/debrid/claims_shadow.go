@@ -13,10 +13,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 )
 
-// The removal shadow. At every place Ether removes an item from an account
-// today, it also asks what a gate keyed on claims would decide, and counts
-// both side by side by provider and reason. It authorizes nothing and
-// changes no removal: the counts are read before any gate is enforced.
+// The removal counts. Every automatic delete goes through the gate keyed on
+// claims (removeProviderItem), which decides it; these count, by provider
+// and reason, what the gate decided next to what was done (removed, failed
+// or kept).
 
 // claimFacts is the part of a claim the gate looks at.
 type claimFacts struct {

@@ -400,16 +400,60 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	out := make([]frontend.LiveProgramme, 0, len(selected))
 	names := make(map[string]frontend.LiveChannel)
 	imageCache := make(map[core.RatingKey][]frontend.Image)
+	keys := make([]core.RatingKey, 0, len(selected))
+	seen := make(map[core.RatingKey]bool, len(selected))
+	for _, row := range selected {
+		key := row.programme.Item.Key
+		if key != 0 && !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	var titles map[core.RatingKey]core.Title
+	if s.app.catalog != nil && len(keys) > 0 && (!genreFilters || s.guideArtwork != nil && !q.SkipImages) {
+		titles, _ = s.app.catalog.CachedGetMany(ctx, keys)
+	}
+	var imageKeys []core.RatingKey
+	clear(seen)
 	for _, row := range selected {
 		p := row.programme
 		c := allowed[p.ChannelID]
-		var facts *frontend.LiveProgramme
-		if genreFilters {
-			facts = &row.facts
+		facts := row.facts
+		if !genreFilters {
+			enrichLiveProgramme(&facts, titles[p.Item.Key])
 		}
-		out = append(out, s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages, facts))
+		var item frontend.LiveProgramme
+		if q.SkipImages || s.guideArtwork == nil {
+			item = s.liveProgramme(ctx, viewer, q.Device, p, c.ArchiveDays(), imageCache, q.SkipImages, &facts)
+		} else {
+			item = facts
+			if s.programmeArtwork != nil {
+				item.Images = s.programmeArtwork(viewer, p)
+			}
+			if item.Item != 0 && len(item.Images) == 0 && !seen[item.Item] {
+				seen[item.Item] = true
+				imageKeys = append(imageKeys, item.Item)
+			}
+		}
+		out = append(out, item)
 		names[c.ID] = frontend.LiveChannel{ID: c.ID, Name: c.Name, Number: c.Number, Favorite: c.Favorite}
 	}
+	if len(imageKeys) > 0 {
+		artCtx := frontend.WithArtworkRows(ctx)
+		memo := frontend.ArtworkRowsFrom(artCtx)
+		for _, key := range imageKeys {
+			if title, ok := titles[key]; ok {
+				memo.Put(title)
+			}
+		}
+		images, _ := s.guideArtwork.ItemArtworkPage(artCtx, viewer, q.Device, imageKeys)
+		for i := range out {
+			if len(out[i].Images) == 0 {
+				out[i].Images = images[out[i].Item]
+			}
+		}
+	}
+
 	if standalone {
 		return frontend.LiveGuidePage{Items: out, Channels: names, Total: total}, nil
 	}

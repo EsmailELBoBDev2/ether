@@ -58,7 +58,13 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 	if err != nil || point == nil {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
-	profile := m.selectProfile(caps, user, key)
+	selectProfile := func(caps core.ClientCaps) core.QualityProfile {
+		if reqmemo.PageSnapshot(ctx) && m.deps.SelectTitleProfileContext != nil {
+			return m.deps.SelectTitleProfileContext(ctx, caps, user, key)
+		}
+		return m.selectProfile(caps, user, key)
+	}
+	profile := selectProfile(caps)
 	rp, err := m.resumeForProfile(ctx, user, key, known, caps, point, profile)
 	if rp == nil && err == nil && !caps.Remote && m.deps.SelectProfile != nil {
 		// A client behind a Docker bridge or LAN subnet may send location=wan
@@ -69,7 +75,7 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 		if limit > 0 && (rcaps.MaxBitrateKbps == 0 || limit < rcaps.MaxBitrateKbps) {
 			rcaps.MaxBitrateKbps = limit
 		}
-		if remote := m.selectProfile(rcaps, user, key); profileKey(remote) != profileKey(profile) {
+		if remote := selectProfile(rcaps); profileKey(remote) != profileKey(profile) {
 			rp, err = m.resumeForProfile(ctx, user, key, known, rcaps, point, remote)
 		}
 	}

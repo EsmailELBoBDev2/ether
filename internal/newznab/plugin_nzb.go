@@ -465,7 +465,10 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		}
 		key = vault.ContentKey(doc)
 		if isPluginSearchNZB(hint) {
-			key = vault.PluginNZBKey(hint.IndexerID, hint.GUID, key)
+			key, err = m.grabbedPluginSearchNZBKey(ctx, hint, key)
+			if err != nil {
+				return nil, "", errPluginNZB
+			}
 		}
 		// A successful central grab must have reached durable storage.
 		if _, err := m.opts.Vault.Entry(ctx, key); err != nil {
@@ -484,6 +487,28 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		return nil, "", errPluginNZB
 	}
 	return data, storeRef, nil
+}
+
+func (m *Manager) grabbedPluginSearchNZBKey(ctx context.Context, hint core.Release, content vault.Key) (vault.Key, error) {
+	key := vault.PluginNZBKey(hint.IndexerID, hint.GUID, content)
+	// A fallback grab can replay a v0.4.1 document without writing a new
+	// record. Only its own aliases can establish a legacy content key.
+	ids := append([]string{hint.GUID}, nzbReleaseIDs(hint)...)
+	ids = append(ids, releaseID(hint.IndexerID, hint.GUID, ""))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		found, _, err := m.opts.Vault.ByAlias(ctx, hint.IndexerID, id)
+		if err != nil || found == content || found == key {
+			return found, err
+		}
+	}
+	found, _, err := m.opts.Vault.ByAlias(ctx, vault.PluginNZBAliasIndexer, hint.GUID)
+	if found == content || err != nil {
+		return found, err
+	}
+	return key, nil
 }
 
 func (m *Manager) readPluginNZBReference(ctx context.Context, key vault.Key) ([]byte, error) {

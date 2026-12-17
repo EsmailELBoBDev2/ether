@@ -257,12 +257,14 @@ func TestRemovalAdoptedItemIsKeptAtStart(t *testing.T) {
 				if got := e.f.removes.Load(); got != row.removes {
 					t.Fatalf("deletes %d, want %d", got, row.removes)
 				}
+				// The trial's row is the oldest: a queued download that
+				// re-sends the add writes its own claim.
 				want := removeKept
 				if row.removes > 0 {
 					want = "removed"
 				}
 				var state string
-				if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims`).Scan(&state); err != nil || state != want {
+				if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims ORDER BY sent_at, claim_id LIMIT 1`).Scan(&state); err != nil || state != want {
 					t.Fatalf("row %q (%v), want %q", state, err, want)
 				}
 				// A second start finds nothing left to decide.
@@ -276,7 +278,7 @@ func TestRemovalAdoptedItemIsKeptAtStart(t *testing.T) {
 				if got := e.f.removes.Load(); got != row.removes {
 					t.Fatalf("after a second start deletes %d, want %d", got, row.removes)
 				}
-				if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims`).Scan(&state); err != nil || state != want {
+				if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims ORDER BY sent_at, claim_id LIMIT 1`).Scan(&state); err != nil || state != want {
 					t.Fatalf("after a second start row %q (%v), want %q", state, err, want)
 				}
 			})

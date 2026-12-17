@@ -170,17 +170,31 @@ func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`)
 
 // ExportLogical writes a consistent logical dump of every table in db to w.
 func ExportLogical(ctx context.Context, db *sql.DB, w io.Writer) error {
+	write, closeSnapshot, err := PrepareLogicalExport(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer closeSnapshot()
+	return write(ctx, w)
+}
+
+// PrepareLogicalExport opens a database snapshot before a backup captures
+// files referenced by the database. The caller closes it after writing the
+// dump, or if backup creation fails first.
+func PrepareLogicalExport(ctx context.Context, db *sql.DB) (write func(context.Context, io.Writer) error, closeSnapshot func(), err error) {
 	d := DialectOf(db)
 	tx, err := beginLogicalSnapshot(ctx, db, d)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer tx.Rollback()
 	tables, err := listTables(ctx, tx, d)
 	if err != nil {
-		return err
+		tx.Rollback()
+		return nil, nil, err
 	}
-	return writeLogicalSnapshot(ctx, tx, d, tables, w)
+	return func(ctx context.Context, w io.Writer) error {
+		return writeLogicalSnapshot(ctx, tx, d, tables, w)
+	}, func() { _ = tx.Rollback() }, nil
 }
 
 // ExportSelectedLogical writes only the requested tables. prepare runs in

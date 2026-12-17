@@ -59,7 +59,6 @@ CREATE INDEX backup_files_created ON backup_files(created);`)
 	store.Register("backup", 5, `ALTER TABLE backup_files ADD COLUMN ether_version TEXT NOT NULL DEFAULT '';`)
 }
 
-const maxBundleFile int64 = 8 << 30
 const maxBundleMetadata int64 = 16 << 20
 
 // LogicalDumpFile is the PostgreSQL bundle's database entry. Left in a data
@@ -207,6 +206,8 @@ type Manifest struct {
 	SHA256         map[string]string `json:"sha256"`
 	// Dialect is "postgres" for a logical dump; empty means SQLite.
 	Dialect string `json:"dialect,omitempty"`
+	// LogicalParts means the database size and checksum follow its tar parts.
+	LogicalParts bool `json:"logicalParts,omitempty"`
 	// OnAirAssets are the On Air asset files in the bundle, each an
 	// onair-assets/<digest> entry whose name is its sha256.
 	OnAirAssets []string `json:"onairAssets,omitempty"`
@@ -232,24 +233,6 @@ func validateLogical(path string) error {
 	defer f.Close()
 	_, e = store.ValidateLogical(f)
 	return e
-}
-
-func exportLogical(ctx context.Context, db *sql.DB, path string, space *stageSpace) error {
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if e != nil {
-		return e
-	}
-	e = store.ExportLogical(ctx, db, space.writer(f))
-	if se := f.Sync(); e == nil {
-		e = se
-	}
-	if ce := f.Close(); e == nil {
-		e = ce
-	}
-	if e != nil {
-		return e
-	}
-	return validateLogical(path)
 }
 
 func (s *Service) Settings(ctx context.Context) (Settings, error) {
@@ -545,11 +528,20 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		defer unpin()
 	}
 	dbPath := filepath.Join(stage, dbEntry(dialect))
+	names := []string{"config.json"}
+	var writeLogical func(context.Context, io.Writer) error
+	var closeLogical func()
 	if dialect != "" {
-		if e = exportLogical(ctx, s.db, dbPath, &space); e != nil {
-			return out, e
+		// Pin the database view before copying the vault packs it references.
+		// A pack append can land while the files are being copied.
+		writeLogical, closeLogical, e = store.PrepareLogicalExport(ctx, s.db)
+		if e != nil {
+			return out, fmt.Errorf("could not read the database for backup: %w", e)
 		}
+		closeLogical = sync.OnceFunc(closeLogical)
+		defer closeLogical()
 	} else {
+		names = append(names, "ether.db")
 		// SQLite writes the VACUUM output itself, so reserve space for the
 		// current database before starting the copy.
 		var dbBytes int64
@@ -558,13 +550,13 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			return out, e
 		}
 		if e = space.check(dbBytes); e != nil {
-			return out, e
+			return out, fmt.Errorf("could not make a copy of the database (%d bytes): %w", dbBytes, e)
 		}
 		endRead := store.BeginLongRead(s.db, "a backup")
 		_, e = s.db.ExecContext(ctx, `VACUUM INTO '`+strings.ReplaceAll(dbPath, "'", "''")+`'`)
 		endRead()
 		if e != nil {
-			return out, e
+			return out, fmt.Errorf("could not make a copy of the database (%d bytes): %w", dbBytes, e)
 		}
 		if e = space.check(0); e != nil {
 			return out, e
@@ -573,7 +565,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			return out, e
 		}
 	}
-	names := []string{"config.json", dbEntry(dialect)}
+	hasKey := false
 	if key, keyErr := os.ReadFile(filepath.Join(filepath.Dir(s.configPath), config.CredentialKeyFile)); keyErr == nil {
 		if len(key) != 32 {
 			return out, errors.New("invalid credential key")
@@ -582,13 +574,14 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			return out, e
 		}
 		names = append(names, config.CredentialKeyFile)
+		hasKey = true
 	} else if !os.IsNotExist(keyErr) {
 		return out, keyErr
 	} else if strings.Contains(string(conf), sealedPrefix) {
 		return out, errors.New("encrypted config has no credential key")
 	}
-	manifest := Manifest{Version: 1, EtherVersion: s.version, Created: time.Now().UTC(), SHA256: map[string]string{}, Dialect: dialect}
-	if len(names) == 3 {
+	manifest := Manifest{Version: 1, EtherVersion: s.version, Created: time.Now().UTC(), SHA256: map[string]string{}, Dialect: dialect, LogicalParts: dialect != ""}
+	if hasKey {
 		manifest.Version = 2
 	}
 	media, e := s.onairMedia(ctx, dbPath, dialect, withMedia, &manifest)
@@ -598,15 +591,6 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	defer closeMedia(media)
 	for _, name := range names {
 		path := filepath.Join(stage, name)
-		if name == dbEntry(dialect) {
-			st, e := os.Stat(path)
-			if e != nil {
-				return out, e
-			}
-			if st.Size() > maxBundleFile {
-				return out, errors.New("backup database is too large")
-			}
-		}
 		h, e := hashFile(path)
 		if e != nil {
 			return out, e
@@ -685,11 +669,16 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			e = se
 			break
 		}
-		_, e = io.Copy(tw, src)
+		_, e = io.CopyN(tw, src, st.Size())
 		src.Close()
 		if e != nil {
+			e = fmt.Errorf("could not add %s to the backup (%d bytes): %w", name, st.Size(), e)
 			break
 		}
+	}
+	if e == nil && manifest.LogicalParts {
+		e = writeLogicalBundle(ctx, writeLogical, tw, manifest.Created)
+		closeLogical()
 	}
 	if e == nil {
 		e = writeMedia(tw, media, manifest.Created)
@@ -700,6 +689,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		}
 	}
 	if e != nil {
+		if info, statErr := os.Stat(temp); statErr == nil {
+			e = fmt.Errorf("could not finish the backup file (%d bytes written): %w", info.Size(), e)
+		}
 		return out, e
 	}
 	if e = space.check(0); e != nil {
@@ -840,19 +832,15 @@ func closeMedia(media []mediaFile) {
 
 func writeMedia(tw *tar.Writer, media []mediaFile, created time.Time) error {
 	for _, m := range media {
-		if m.size > maxBundleFile {
-			return errors.New("an On Air media file is too large to back up")
-		}
 		if e := tw.WriteHeader(&tar.Header{Name: onairEntryPrefix + m.digest, Mode: 0600, Size: m.size, ModTime: created}); e != nil {
 			return e
 		}
 		h := sha256.New()
 		if _, e := io.CopyN(io.MultiWriter(tw, h), m.f, m.size); e != nil {
-			slog.Warn("backup: could not copy On Air media", "error", e)
-			return errors.New("could not copy an On Air media file")
+			return fmt.Errorf("could not copy an On Air media file (%d bytes): %w", m.size, e)
 		}
 		if hex.EncodeToString(h.Sum(nil)) != m.digest {
-			return errors.New("an On Air media file is damaged")
+			return fmt.Errorf("an On Air media file (%d bytes) is damaged", m.size)
 		}
 	}
 	return nil
@@ -965,6 +953,7 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 	tr := tar.NewReader(gz)
 	seen := map[string]bool{}
 	var m Manifest
+	digests := map[string]string{}
 	packCount := 0
 	media := map[string]bool{}
 	for {
@@ -1000,7 +989,7 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 			continue
 		}
 		if d, ok := strings.CutPrefix(h.Name, onairEntryPrefix); ok {
-			if h.Typeflag != tar.TypeReg || !validDigest(d) || media[d] || h.Size < 0 || h.Size > maxBundleFile {
+			if h.Typeflag != tar.TypeReg || !validDigest(d) || media[d] || h.Size < 0 {
 				return errors.New("invalid or unsafe bundle entry")
 			}
 			media[d] = true
@@ -1009,9 +998,22 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 			}
 			continue
 		}
+		if h.Name == logicalPart {
+			if !m.LogicalParts || m.Dialect != string(store.Postgres) || seen[LogicalDumpFile] {
+				return errors.New("unexpected database part in backup")
+			}
+			if e := extractLogicalBundle(ctx, tr, h, filepath.Join(stage, LogicalDumpFile), &space); e != nil {
+				return e
+			}
+			seen[LogicalDumpFile] = true
+			continue
+		}
 		isDB := h.Name == "ether.db" || h.Name == LogicalDumpFile
-		if h.Typeflag != tar.TypeReg || (h.Name != "manifest.json" && h.Name != "config.json" && !isDB && h.Name != config.CredentialKeyFile) || seen[h.Name] || h.Size < 0 || h.Size > maxBundleFile {
+		if h.Typeflag != tar.TypeReg || (h.Name != "manifest.json" && h.Name != "config.json" && !isDB && h.Name != config.CredentialKeyFile) || seen[h.Name] || h.Size < 0 {
 			return errors.New("invalid or unsafe bundle entry")
+		}
+		if m.LogicalParts && isDB {
+			return errors.New("unexpected database file in backup")
 		}
 		if !isDB && h.Size > maxBundleMetadata {
 			return errors.New("bundle metadata too large")
@@ -1028,7 +1030,9 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 		if h.Name == "manifest.json" {
 			e = decodeManifest(h, io.TeeReader(tr, dst), &m)
 		} else {
-			_, e = io.CopyN(dst, tr, h.Size)
+			hash := sha256.New()
+			_, e = io.CopyN(io.MultiWriter(dst, hash), tr, h.Size)
+			digests[h.Name] = hex.EncodeToString(hash.Sum(nil))
 		}
 		ce := f.Close()
 		if e != nil {
@@ -1058,7 +1062,14 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 	if m.Version == 2 {
 		names = append(names, config.CredentialKeyFile)
 	}
-	if (m.Version != 1 && m.Version != 2) || len(m.SHA256) != len(names) || len(seen) != len(names)+1 {
+	hashCount := len(names)
+	if m.LogicalParts {
+		if m.Dialect != string(store.Postgres) || !seen[LogicalDumpFile] {
+			return errors.New("incomplete database backup")
+		}
+		hashCount--
+	}
+	if (m.Version != 1 && m.Version != 2) || len(m.SHA256) != hashCount || len(seen) != len(names)+1 {
 		return errors.New("unsupported backup manifest")
 	}
 	if packCount != m.VaultPackCount {
@@ -1073,11 +1084,10 @@ func restore(ctx context.Context, r io.Reader, destination string, finish func()
 		}
 	}
 	for _, name := range names {
-		sum, e := hashFile(filepath.Join(stage, name))
-		if e != nil {
-			return e
+		if m.LogicalParts && name == LogicalDumpFile {
+			continue // checked against the trailer during extraction
 		}
-		if sum != m.SHA256[name] {
+		if sum, ok := digests[name]; !ok || sum != m.SHA256[name] {
 			return fmt.Errorf("checksum mismatch for %s", name)
 		}
 	}

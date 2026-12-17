@@ -10081,6 +10081,7 @@
   "m_14f20f436c846e": "Revise sua predefinição",
   "m_14f3858b0a9ad6": "Expira",
   "m_14f3fea60a9f7e": "Reproduzir {name}",
+  "m_14f3ff0db9445d": "O Ether não conseguiu salvar o backup. {error}",
   "m_14f405a4e7f3d2": "Verificar certificado TLS e nome do host",
   "m_14f427b76a4a9c": "Armazenado em {node}: baixe-o na página de administração desse nó",
   "m_14f4d9c176bf14": "Ative apenas para um proxy confiável e mantenha os tipos de tráfego padrão.",

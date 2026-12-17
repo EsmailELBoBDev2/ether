@@ -9880,6 +9880,7 @@
   "m_14f20f436c846e": "Gjennomgå forhåndsvalget ditt",
   "m_14f3858b0a9ad6": "Utløper",
   "m_14f3fea60a9f7e": "Spill av {name}",
+  "m_14f3ff0db9445d": "Ether kunne ikke lagre sikkerhetskopien. {error}",
   "m_14f405a4e7f3d2": "Verifiser TLS-sertifikat og vertsnavn",
   "m_14f427b76a4a9c": "Lagret på {node}: last den ned fra administrasjonssiden til den noden",
   "m_14f4d9c176bf14": "Slå på bare med en proxy du stoler på vil være tilgjengelig. Behold standardrutene.",

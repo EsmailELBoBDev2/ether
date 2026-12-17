@@ -10081,6 +10081,7 @@
   "m_14f20f436c846e": "Revisa tu preajuste",
   "m_14f3858b0a9ad6": "Caduca",
   "m_14f3fea60a9f7e": "Reproducir {name}",
+  "m_14f3ff0db9445d": "Ether no pudo guardar la copia de seguridad. {error}",
   "m_14f405a4e7f3d2": "Verificar el certificado TLS y el nombre de host",
   "m_14f427b76a4a9c": "Guardada en {node}: descárgala desde la página de administración de ese nodo",
   "m_14f4d9c176bf14": "Actívalo solo con un proxy fiable. Mantén los tipos de tráfico seleccionados por defecto.",

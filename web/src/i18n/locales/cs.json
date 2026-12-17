@@ -10284,6 +10284,7 @@
   "m_14f20f436c846e": "Zkontrolujte svou předvolbu",
   "m_14f3858b0a9ad6": "Vyprší",
   "m_14f3fea60a9f7e": "Přehrát {name}",
+  "m_14f3ff0db9445d": "Ether nemohl uložit zálohu. {error}",
   "m_14f405a4e7f3d2": "Ověřit certifikát TLS a název hostitele",
   "m_14f427b76a4a9c": "Uloženo na uzlu {node}: stáhněte ji z administrační stránky tohoto uzlu",
   "m_14f4d9c176bf14": "Zapněte pouze s proxy, které důvěřujete, že bude dostupná. Ponechte výchozí směrování.",

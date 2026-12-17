@@ -268,6 +268,13 @@ func TestKeepInventoryReadErrors(t *testing.T) {
 		}
 		return "[" + strings.Join(rows, ",") + "]"
 	}
+	rdRows := func(from, to int) string {
+		var rows []string
+		for i := from; i <= to; i++ {
+			rows = append(rows, fmt.Sprintf(`{"id":"%d","hash":"%040x","status":"downloaded"}`, i, i))
+		}
+		return "[" + strings.Join(rows, ",") + "]"
+	}
 	one := func(format string) func(int) string {
 		return func(int) string { return fmt.Sprintf(format, testHash) }
 	}
@@ -277,7 +284,13 @@ func TestKeepInventoryReadErrors(t *testing.T) {
 		page    func(n int) string
 		pageTwo bool // the listing reads a second page
 	}{
-		{"RealDebrid", func(o ProviderOptions) Provider { return newRealDebrid(testKey, o) }, one(`[{"id":"1","hash":"%s","status":"downloaded"}]`), false},
+		// A full first page and one more row, read with one row of overlap.
+		{"RealDebrid", func(o ProviderOptions) Provider { return newRealDebrid(testKey, o) }, func(n int) string {
+			if n == 0 {
+				return rdRows(1, rdListPage)
+			}
+			return rdRows(rdListPage, rdListPage+1)
+		}, true},
 		{"AllDebrid", func(o ProviderOptions) Provider { return newAllDebrid(testKey, o) }, one(`{"status":"success","data":{"magnets":[{"id":1,"hash":"%s","statusCode":4}]}}`), false},
 		{"TorBox", func(o ProviderOptions) Provider { return newTorBox(testKey, o) }, func(n int) string {
 			if n == 0 {
@@ -335,6 +348,9 @@ func TestKeepInventoryReadErrors(t *testing.T) {
 						}
 						if r.URL.Path == "/torrents" {
 							h.Set("X-Total-Count", fmt.Sprint(strings.Count(body, `"id"`)))
+							if pv.name == "RealDebrid" {
+								h.Set("X-Total-Count", fmt.Sprint(rdListPage+1))
+							}
 						}
 						return &http.Response{Request: r, StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
 					})}})

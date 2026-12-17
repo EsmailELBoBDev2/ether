@@ -971,7 +971,7 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 				})
 			}
 		case errors.Is(s.err, core.ErrForegroundOnly), errors.Is(s.err, ErrIndexerPaused), errors.Is(s.err, ErrCategoryUnsupported):
-			st = buildIndexerStatus(nil, s.id, s.name, s.configuredName, s.results, s.err, s.duration)
+			st = buildIndexerStatus(context.Background(), s.id, s.name, s.configuredName, s.results, s.err, s.duration)
 		case s.err != nil:
 			hasError = true
 			st.MS = max(int64(0), s.duration.Milliseconds())

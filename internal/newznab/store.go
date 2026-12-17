@@ -434,6 +434,10 @@ func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.D
 // Give lease contention its own identity while preserving the host-busy error.
 var errBudgetLeaseHeld = fmt.Errorf("%w", core.ErrIndexerHostBusy)
 
+// backgroundCategoryHitKey authorizes a search hit for the client whose
+// category backend opted in. The normal background budgets still apply.
+type backgroundCategoryHitKey struct{}
+
 // reserveBudget is the shared ceiling gate for backend and guarded HTTP
 // requests. It claims a slot atomically across nodes. Guarded HTTP returns
 // the slot if the request never went out.
@@ -445,7 +449,9 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 	if capsCaller, _, caps := capsRequest(ctx); caps {
 		caller = capsCaller
 	}
-	if core.WarmingUsesKnownSources(caller) {
+	backgroundCategoryHit := kind == "hit" && caller.Value(backgroundCategoryHitKey{}) == c &&
+		!core.ExplicitCachedIndexerSearch(caller)
+	if core.WarmingUsesKnownSources(caller) && !backgroundCategoryHit {
 		return nil, core.ErrForegroundOnly
 	}
 	manual := core.IndexerPurpose(ctx) == core.IndexerPurposeTest

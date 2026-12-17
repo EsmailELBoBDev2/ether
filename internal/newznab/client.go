@@ -2231,6 +2231,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 			c.noteQuery(ctx, "cache", req.Title, nil, len(cached), nil, 0)
 			return cached, nil
 		}
+		ctx = context.WithValue(ctx, backgroundCategoryHitKey{}, c)
 	}
 	// Exhausted limits prohibit new requests, not reuse of already fetched
 	// results and NZBs. The manager must reach this cache before this check.

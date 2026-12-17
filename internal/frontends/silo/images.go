@@ -101,7 +101,20 @@ func (i *instance) creditPortraitGrants(r *http.Request, credential string, item
 // authorized. The page signer resolves the artwork identity the image server
 // accepts; a stored PosterPath is a different identity and Issue rejects it.
 func (i *instance) sectionArtwork(r *http.Request, v *frontend.Viewer, credential string, titles []frontend.Title) map[frontend.RatingKey][]frontend.GrantedImage {
-	return i.batchCardArtwork(r, v, credential, titles, frontend.MaxImagePageTitles)
+	if len(titles) == 0 {
+		return nil
+	}
+	if signer, ok := i.host.ImageGrants.(interface {
+		SignArtworkSet(context.Context, frontend.ImagePageRequest) ([]frontend.ImageBatchItem, error)
+	}); ok {
+		page, err := signer.SignArtworkSet(r.Context(), frontend.ImagePageRequest{Credential: credential, Device: device(r), Titles: titles, Kinds: cardArtworkKinds()})
+		if err == nil {
+			out := make(map[frontend.RatingKey][]frontend.GrantedImage, len(page))
+			addCardArtwork(out, page)
+			return out
+		}
+	}
+	return i.batchCardArtwork(r, v, credential, titles, 50)
 }
 
 func (i *instance) batchCardArtwork(r *http.Request, v *frontend.Viewer, credential string, titles []frontend.Title, batch int) map[frontend.RatingKey][]frontend.GrantedImage {
@@ -109,23 +122,7 @@ func (i *instance) batchCardArtwork(r *http.Request, v *frontend.Viewer, credent
 	if i.host.ImageGrants == nil || len(titles) == 0 {
 		return out
 	}
-	kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop, frontend.ImageLogo, frontend.ImageStill}
-	collect := func(page []frontend.ImageBatchItem) {
-		for _, item := range page {
-			if item.Authoritative && len(item.Images) > 0 {
-				out[item.Item] = item.Images
-			}
-		}
-	}
-	if signer, ok := i.host.ImageGrants.(interface {
-		SignArtworkSet(context.Context, frontend.ImagePageRequest) ([]frontend.ImageBatchItem, error)
-	}); ok {
-		page, err := signer.SignArtworkSet(r.Context(), frontend.ImagePageRequest{Credential: credential, Device: device(r), Titles: titles, Kinds: kinds})
-		if err == nil {
-			collect(page)
-		}
-		return out
-	}
+	kinds := cardArtworkKinds()
 	if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
 		for start := 0; start < len(titles); start += batch {
 			end := min(start+batch, len(titles))
@@ -133,7 +130,7 @@ func (i *instance) batchCardArtwork(r *http.Request, v *frontend.Viewer, credent
 			if err != nil {
 				continue
 			}
-			collect(page)
+			addCardArtwork(out, page)
 		}
 		return out
 	}
@@ -143,6 +140,18 @@ func (i *instance) batchCardArtwork(r *http.Request, v *frontend.Viewer, credent
 		}
 	}
 	return out
+}
+
+func cardArtworkKinds() []string {
+	return []string{frontend.ImagePoster, frontend.ImageBackdrop, frontend.ImageLogo, frontend.ImageStill}
+}
+
+func addCardArtwork(out map[frontend.RatingKey][]frontend.GrantedImage, page []frontend.ImageBatchItem) {
+	for _, item := range page {
+		if item.Authoritative && len(item.Images) > 0 {
+			out[item.Item] = item.Images
+		}
+	}
 }
 
 func (i *instance) paintCardArtwork(r *http.Request, granted []frontend.GrantedImage, out map[string]any) {

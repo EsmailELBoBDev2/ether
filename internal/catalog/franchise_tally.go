@@ -883,7 +883,7 @@ func (c *Catalog) FranchiseItemWindow(ctx context.Context, id int64, filters []c
 		return nil, err
 	}
 	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+where+
-		" ORDER BY t.released_ts ASC, t.key ASC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+		" ORDER BY CASE WHEN t.released_ts=0 THEN 1 ELSE 0 END, t.released_ts DESC, t.key ASC LIMIT ? OFFSET ?", append(args, limit, offset)...)
 }
 
 // FranchiseItemPage uses the same admission test for the total and the page.
@@ -900,7 +900,7 @@ func (c *Catalog) FranchiseItemPage(ctx context.Context, id int64, filters []cor
 		return page, nil
 	}
 	page.Items, err = c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+where+
-		" ORDER BY t.released_ts ASC, t.key ASC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+		" ORDER BY CASE WHEN t.released_ts=0 THEN 1 ELSE 0 END, t.released_ts DESC, t.key ASC LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	return page, err
 }
 

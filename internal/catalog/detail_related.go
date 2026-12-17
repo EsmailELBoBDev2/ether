@@ -101,7 +101,7 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 }
 
 func (c *Catalog) visibleDetailCollection(ctx context.Context, viewer *core.User, items []core.Title) []core.Title {
-	ctx = c.PrepareVisibilityEvidence(ctx, viewer, items)
+	ctx = core.WithDetailCollectionPolicy(c.PrepareVisibilityEvidence(ctx, viewer, items))
 	policy := c.visibilityFor(ctx)
 	out := items[:0]
 	for _, item := range items {

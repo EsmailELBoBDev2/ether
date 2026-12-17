@@ -34,16 +34,16 @@ func (s DetailRelated) Rows(ctx context.Context, viewer *core.User, key core.Rat
 	if ctx.Err() != nil {
 		return nil, nil
 	}
-	out := make([]core.Hub, len(hubs))
-	copy(out, hubs)
-	for i := range out {
-		items := make([]core.Title, 0, len(out[i].Items))
-		for _, item := range out[i].Items {
-			if s.Visibility.TitleAllowed(viewer, &item) {
-				items = append(items, item)
-			}
+	out := make([]core.Hub, 0, len(hubs))
+	for _, hub := range hubs {
+		policyCtx := ctx
+		if core.IsDetailCollectionRow(hub.ID) {
+			policyCtx = core.WithDetailCollectionPolicy(ctx)
 		}
-		out[i].Items = items
+		hub.Items = s.Visibility.TitlesAllowedContext(policyCtx, viewer, hub.Items)
+		if len(hub.Items) > 0 {
+			out = append(out, hub)
+		}
 	}
 	return out, err
 }

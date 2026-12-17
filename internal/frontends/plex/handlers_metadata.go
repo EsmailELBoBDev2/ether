@@ -490,7 +490,16 @@ func applyRelatedCountCap(md *model.Metadata, q url.Values) {
 	for i := range md.Related.Hub {
 		h := &md.Related.Hub[i]
 		if len(h.Metadata) > count {
-			h.Metadata, h.More = h.Metadata[:count], true
+			items := h.Metadata[:count]
+			if count > 0 && frontend.IsDetailCollectionRow(h.HubIdentifier) {
+				for _, item := range h.Metadata[count:] {
+					if item.RatingKey == md.RatingKey {
+						items = append(slices.Clone(items[:count-1]), item)
+						break
+					}
+				}
+			}
+			h.Metadata, h.More = items, true
 		}
 		if len(h.Directory) > count {
 			h.Directory, h.More = h.Directory[:count], true

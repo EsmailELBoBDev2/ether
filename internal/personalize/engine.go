@@ -556,7 +556,7 @@ func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKe
 		for i := range hubs {
 			items := make([]core.Title, 0, len(hubs[i].Items))
 			for _, item := range hubs[i].Items {
-				if !excluded.contains(&item) {
+				if !excluded.contains(&item) || core.IsDetailCollectionRow(hubs[i].ID) && item.Key == key {
 					items = append(items, item)
 				}
 			}
@@ -571,17 +571,12 @@ func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKe
 	}
 	out := make([]core.Hub, 0, len(hubs))
 	for _, h := range hubs {
-		items := make([]core.Title, 0, len(h.Items))
-		for _, item := range h.Items {
-			if !excluded.contains(&item) {
-				items = append(items, item)
-				if limit > 0 && len(items) >= limit {
-					break
-				}
-			}
+		if core.IsDetailCollectionRow(h.ID) {
+			h.Items = core.LimitDetailCollection(h.Items, key, limit)
+		} else if limit > 0 && len(h.Items) > limit {
+			h.Items = h.Items[:limit]
 		}
-		if len(items) > 0 {
-			h.Items = items
+		if len(h.Items) > 0 {
 			out = append(out, h)
 		}
 	}

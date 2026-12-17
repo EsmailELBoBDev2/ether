@@ -81,7 +81,7 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 					scopedTitles = append(scopedTitles, *e.Title)
 					continue
 				}
-				if e.Title == nil || e.Watchlist {
+				if e.Title == nil || e.Watchlist || e.DetailCollectionMember {
 					continue
 				}
 				key := e.Title.Key
@@ -235,6 +235,9 @@ func (p RowEntryPolicy) Entry(ctx context.Context, u *core.User, e frontend.RowE
 }
 
 func rowTitleAllowed(ctx context.Context, vis Visibility, u *core.User, e frontend.RowEntry) bool {
+	if e.DetailCollectionMember {
+		return vis.Playable(core.WithDetailCollectionPolicy(ctx), u, e.Title)
+	}
 	if !e.Watchlist {
 		if proof, ok := ctx.Value(rowEntryBatchKey{}).(rowEntryBatchProof); ok && proof.viewer == u {
 			if available, checked := proof.available[e.Title]; checked {

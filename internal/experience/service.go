@@ -2529,6 +2529,9 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		if entries != nil {
 			err = s.sortTitles(ctx, items, q)
 		} else {
+			if q.MediaBrowserTypes && key.Kind() == core.KindCollection && q.Sort == "" && !q.Desc {
+				q.Sort, q.Desc = core.SortReleased, true
+			}
 			err = s.sortCollectionTitles(ctx, v, items, q)
 		}
 		if err != nil {

@@ -1907,16 +1907,31 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	i.page(w, r, v, page, q.Offset)
 }
 
-// itemCollections answers /Items/{id}/Collections, which Jellyfin Web asks on
-// every detail page. Ether's collections are not offered here yet, so the
-// answer is the empty result real Jellyfin gives an item in no collection.
+// itemCollections exposes a film's native franchise BoxSet on its detail page.
 func (i *instance) itemCollections(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
-	i.replyItems(w, r, i.queryResult([]any{}, 0, queryInt(r, "StartIndex", 0)))
+	start := max(0, queryInt(r, "StartIndex", 0))
+	items := []any{}
+	total := 0
+	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
+	if err == nil && key.Kind() == frontend.KindMovie && i.host.Experience != nil {
+		ctx := i.host.Experience.NoProviderWait(r.Context())
+		req := frontend.ItemRequest{Viewer: v, Device: device(r), Key: key, IntroOnly: true}
+		if detail, err := i.host.Experience.Item(ctx, req); err == nil && detail.Title.CollectionID > 0 {
+			req.Key = frontend.CollectionKey(detail.Title.CollectionID)
+			if detail, err := i.host.Experience.Item(ctx, req); err == nil && detail.Collection != nil {
+				total = 1
+				if start == 0 && queryInt(r, "Limit", 50) != 0 {
+					items = append(items, i.boxSetDTO(*detail.Collection))
+				}
+			}
+		}
+	}
+	i.replyItems(w, r, i.queryResult(items, total, start))
 }
 
 // maxItemsByID bounds one /Items?Ids= lookup; apps send a screen's worth.

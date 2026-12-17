@@ -97,11 +97,20 @@ class _SetupStepRequired(TypedDict):
     key: str
 
 
-class SetupPairing(TypedDict):
+class PluginIssuedSetupPairing(TypedDict):
     """Two distinct plugin routes under /ether/v1/setup/<step>/."""
 
     start: str
     poll: str
+
+
+class AdapterSetupPairing(TypedDict):
+    """Key of this plugin's frontend adapter with pairingPaths."""
+
+    adapter: str
+
+
+SetupPairing = Union[PluginIssuedSetupPairing, AdapterSetupPairing]
 
 
 class SetupStep(_SetupStepRequired, total=False):

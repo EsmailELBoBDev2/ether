@@ -1188,11 +1188,10 @@ export interface SetupStep {
   linkLabel?: string;
 }
 
-/** Two distinct plugin routes under /ether/v1/setup/<step>/. */
-export interface SetupPairing {
-  start: string;
-  poll: string;
-}
+/** Ether adapter with pairingPaths, or two plugin routes under /ether/v1/setup/<step>/. */
+export type SetupPairing =
+  | { adapter: string; start?: never; poll?: never }
+  | { adapter?: never; start: string; poll: string };
 
 export interface SetupMeta {
   /** Markdown shown before the steps. Supports $t: strings. */

@@ -2179,8 +2179,16 @@
                     "properties": {
                       "pairing": {
                         "additionalProperties": false,
-                        "description": "Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.",
+                        "description": "Use Ether pairing for a frontend adapter with pairingPaths, or declare both plugin-issued routes.",
+                        "oneOf": [
+                          { "required": ["adapter"], "not": { "anyOf": [{ "required": ["start"] }, { "required": ["poll"] }] } },
+                          { "required": ["start", "poll"], "not": { "required": ["adapter"] } }
+                        ],
                         "properties": {
+                          "adapter": {
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          },
                           "poll": {
                             "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
                             "type": "string"
@@ -2190,10 +2198,6 @@
                             "type": "string"
                           }
                         },
-                        "required": [
-                          "start",
-                          "poll"
-                        ],
                         "type": "object"
                       }
                     },

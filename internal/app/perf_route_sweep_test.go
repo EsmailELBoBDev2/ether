@@ -428,10 +428,12 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 		},
 		Trace: func(tag string) (perfharness.TraceRecord, perfharness.SweepWork, error) {
 			current.perf.waitTraces()
+			current.perf.mu.Lock()
 			rec := recent[tag]
+			clear(recent)
+			current.perf.mu.Unlock()
 			staticClean = staticClean && rec.Tag != "" && !rec.Unsettled && rec.Status < 400 &&
 				rec.Reads == 0 && rec.Writes == 0 && rec.WriteTransactions == 0
-			clear(recent)
 			trace := perfharness.TraceRecord{
 				Registration: rec.Registration, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
 				Status: rec.Status, Queries: rec.Queries, Reads: rec.Reads, Writes: rec.Writes,
@@ -444,8 +446,8 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			return trace, work, err
 		},
 	}, func() {
-		server.Close()
 		closeApp()
+		server.Close()
 	}
 }
 

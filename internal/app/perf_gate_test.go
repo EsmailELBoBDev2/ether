@@ -622,7 +622,11 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			data []byte
 			ct   string
 		}{matrixAlbumCoverURL: {makeTestPNG(t, 10, 16), "image/png"}}}
-		options.fixturePerfTracePath = trace
+		// The sweep retains statement data through its in-memory collector.
+		// Only capture call sites and encode JSONL when retaining raw evidence.
+		if os.Getenv("ETHER_PERF_GATE_KEEP") != "" || os.Getenv(PerfTraceEnv) != "" {
+			options.fixturePerfTracePath = trace
+		}
 		options.fixtureDisablePluginScheduler = true
 	}
 	a, err := New(ctx, options)

@@ -216,35 +216,37 @@ type App struct {
 	availabilityLive atomic.Pointer[availability.Service]
 	// built is closed once build has constructed every service, releasing
 	// background builders (personalization) that read them.
-	built            chan struct{}
-	opts             Options
-	log              *slog.Logger
-	baseLog          *slog.Logger
-	lanRefusals      lanRefusalLogLimiter
-	logs             *admin.LogBuffer
-	playLogs         *stats.SessionLogSink
-	support          *diagnostics.Recorder
-	cfg              *config.Store
-	proxyMu          sync.Mutex
-	pluginLiveTVMu   sync.Mutex
-	iptvSyncMu       sync.Mutex
-	arrMu            sync.Mutex
-	arrDownloads     *arrdownload.Service
-	arrSweeps        map[string]*arrCataloguePass // guarded by arrMu
-	arrEvents        chan queuedArrEvent
-	catalogueWake    chan struct{}
+	built          chan struct{}
+	opts           Options
+	log            *slog.Logger
+	baseLog        *slog.Logger
+	lanRefusals    lanRefusalLogLimiter
+	logs           *admin.LogBuffer
+	playLogs       *stats.SessionLogSink
+	support        *diagnostics.Recorder
+	cfg            *config.Store
+	proxyMu        sync.Mutex
+	pluginLiveTVMu sync.Mutex
+	iptvSyncMu     sync.Mutex
+	arrMu          sync.Mutex
+	arrDownloads   *arrdownload.Service
+	arrSweeps      map[string]*arrCataloguePass // guarded by arrMu
+	arrEvents      chan queuedArrEvent
+	catalogueWake  chan struct{}
+	prowlarrMu     sync.Mutex
+	apiKeysMu      sync.Mutex
+	apiKeys        *identity.APIKeys
+	prowlarrHealth config.Prowlarr
+	prowlarrState  string
+	prowlarrKept   bool
+	proxyGen       uint64
+	proxyReady     bool
+	proxyPrefixes  []netip.Prefix
+	proxyEntries   []string
+	proxyNamed     bool
+
 	arrReportedRoots atomic.Pointer[arrReportedRoots]
-	prowlarrMu       sync.Mutex
-	apiKeysMu        sync.Mutex
-	apiKeys          *identity.APIKeys
-	prowlarrHealth   config.Prowlarr
-	prowlarrState    string
-	prowlarrKept     bool
-	proxyGen         uint64
-	proxyReady       bool
-	proxyPrefixes    []netip.Prefix
-	proxyEntries     []string
-	proxyNamed       bool
+
 	// seenFamilies records a client family policy once per process. Playback
 	// does not take a write lock to refresh last_seen.
 	seenFamilies       map[frontendFamilyKey]string

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -50,6 +51,10 @@ func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error
 		}
 		tmdbRoots[tmdbSource] = append(tmdbRoots[tmdbSource], arrRoots[source]...)
 	}
+	byID := make(map[core.LibraryID]core.Library, len(libs))
+	for _, lib := range libs {
+		byID[lib.ID] = lib
+	}
 	for _, lib := range libs {
 		for _, source := range lib.Sources {
 			out[lib.ID] = append(out[lib.ID], localSources[source]...)
@@ -57,6 +62,9 @@ func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error
 			if lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog {
 				out[lib.ID] = append(out[lib.ID], tmdbRoots[source]...)
 			}
+		}
+		for _, source := range arrLibraryRuleSources(lib, byID) {
+			out[lib.ID] = append(out[lib.ID], arrRoots[source]...)
 		}
 	}
 	for id, paths := range out {
@@ -76,6 +84,50 @@ func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error
 		slices.Sort(out[id])
 	}
 	return out, cacheErr
+}
+
+// A positive "In library" rule can admit titles from an Arr library
+// without naming that connection in the catalogue's declared sources.
+func arrLibraryRuleSources(lib core.Library, byID map[core.LibraryID]core.Library) []string {
+	if lib.Source != core.LibraryCatalog || lib.RulesBroken || lib.FolderOnly() {
+		return nil
+	}
+	var sources []string
+	var visit func([]core.CollectionRule, string)
+	visit = func(rules []core.CollectionRule, media string) {
+		for _, rule := range rules {
+			switch {
+			case rule.Field == "group" && (rule.Op == "is" || rule.Op == "in"):
+				var children []core.CollectionRule
+				if json.Unmarshal(rule.Value, &children) == nil {
+					visit(children, media)
+				}
+			case rule.Field == core.RuleFieldLibrary && rule.Op == "is":
+				var id core.LibraryID
+				if json.Unmarshal(rule.Value, &id) != nil {
+					continue
+				}
+				ref := byID[id]
+				if ref.Source == core.LibraryCatalog && ref.ArrBacked() &&
+					(media == "" || ref.MediaType == "" || media == string(ref.MediaType)) {
+					sources = append(sources, ref.Sources[0])
+				}
+			}
+		}
+	}
+	for _, group := range lib.Rules {
+		if group.Action != "show" || core.IsSeasonRule(group) {
+			continue
+		}
+		media := core.NormalizeRuleMediaType(group.MediaType)
+		if media == "" || media == "mixed" {
+			media = string(lib.MediaType)
+		}
+		if lib.MediaType == "" || media == string(lib.MediaType) {
+			visit(group.Rules, media)
+		}
+	}
+	return sources
 }
 
 // storedArrLibraryRoots combines the Arr's reported roots with the configured

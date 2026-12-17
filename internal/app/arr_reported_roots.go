@@ -57,8 +57,8 @@ func (a *App) runArrReportedRoots(ctx context.Context, cache *arrReportedRoots) 
 		next              time.Time
 	}
 	attempts := map[string]attempt{}
-	tick := time.NewTicker(arrRootsRetry)
-	defer tick.Stop()
+	timer := time.NewTimer(arrRootsRefresh)
+	defer timer.Stop()
 
 	for ctx.Err() == nil {
 		cache.mu.Lock()
@@ -94,17 +94,22 @@ func (a *App) runArrReportedRoots(ctx context.Context, cache *arrReportedRoots) 
 					paths = append(paths, folder.Path)
 				}
 				cache.mu.Lock()
-				cache.snapshots[source] = arrReportedRootSnapshot{url: row.URL, kind: row.Kind, paths: normalizeArrRoots(paths)}
+				cache.snapshots[source] = arrReportedRootSnapshot{url: row.URL, kind: row.Kind, paths: paths}
 				cache.mu.Unlock()
 				interval = arrRootsRefresh
 			}
 			attempts[source] = attempt{url: row.URL, kind: row.Kind, apiKey: row.APIKey, next: time.Now().Add(interval)}
 		}
 
+		wait := arrRootsRefresh
+		for _, last := range attempts {
+			wait = min(wait, time.Until(last.next))
+		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-timer.C:
 		case <-cache.wake:
 		}
 	}

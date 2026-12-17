@@ -18,7 +18,7 @@ import (
 	"errors"
 	"math/big"
 
-	"golang.org/x/crypto/blowfish"
+	"golang.org/x/crypto/blowfish" //nolint:staticcheck // bcrypt_pbkdf for OpenSSH private keys is defined on Blowfish.
 )
 
 var errCryptoInput = errors.New("invalid cryptographic input")

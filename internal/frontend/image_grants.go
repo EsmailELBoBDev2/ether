@@ -144,6 +144,12 @@ type PageArtwork interface {
 	ListPage(context.Context, *core.Viewer, core.Device, []core.Title) (map[core.RatingKey][]Image, error)
 }
 
+// ImageGrantCatalogPage signs primary artwork for a page selected by a
+// frontend handler. Its input comes from the server's catalogue page.
+type ImageGrantCatalogPage interface {
+	IssueCatalogPage(context.Context, ImageBatchRequest) ([]ImageBatchItem, error)
+}
+
 // ItemArtworkPage authorizes and lists artwork for one grid in a batch.
 // Present keys have authoritative listings (including empty listings); missing
 // keys must not be granted. SignPage and IssueBatch use it without falling back

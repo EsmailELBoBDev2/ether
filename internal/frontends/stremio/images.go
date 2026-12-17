@@ -80,16 +80,19 @@ func (i *instance) artwork(r *http.Request, credential string, viewer *frontend.
 		fallback(titles)
 		return result
 	}
-	for start := 0; start < len(titles); start += 50 {
-		end := start + 50
-		if end > len(titles) {
-			end = len(titles)
-		}
+	issue := batch.IssueBatch
+	windowSize := 50
+	if page, ok := i.host.ImageGrants.(frontend.ImageGrantCatalogPage); ok {
+		issue = page.IssueCatalogPage
+		windowSize = len(titles)
+	}
+	for start := 0; start < len(titles); start += windowSize {
+		end := min(start+windowSize, len(titles))
 		keys := make([]frontend.RatingKey, 0, end-start)
 		for _, title := range titles[start:end] {
 			keys = append(keys, title.Key)
 		}
-		items, err := batch.IssueBatch(frontend.WithoutArtworkMetadata(r.Context()), frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImagePoster}})
+		items, err := issue(frontend.WithoutArtworkMetadata(r.Context()), frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImagePoster}})
 		if err != nil {
 			fallback(titles[start:end])
 			continue

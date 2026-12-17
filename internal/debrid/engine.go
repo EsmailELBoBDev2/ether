@@ -2559,6 +2559,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 	mode, _ := ctx.Value(fetchModeKey{}).(fetchMode)
 	f.e.log.Debug("debrid source read", "release", f.id, "origin", origin.Component, "reason", origin.Reason, "mode", mode.String(), "offset", start, "end", end)
 
+	demandRead := func() bool { return urgent || (mode == fetchMetadata && gateUrgent(ctx)) }
 	background := core.IsUnattendedMedia(ctx)
 	if background {
 		select {
@@ -2746,8 +2747,14 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		if err != nil {
 			var hostThrottle *torBoxHostThrottle
 			if errors.As(err, &hostThrottle) {
-				if background {
-					return nil, tm, servedBy{}, fmt.Errorf("%w: %w", core.ErrDebridThrottled, err)
+				if background || core.IsSubtitleRead(ctx) {
+					return nil, tm, servedBy{}, err
+				}
+				// Demand reads need another provider even when TorBox can
+				// still mint links while this download host is cooling down.
+				if attempt == 0 && demandRead() && f.e.svc != nil && len(f.e.svc.active()) > 1 && f.moveFromHost(ctx, gen) {
+					lastErr, rerouted = err, true
+					continue
 				}
 				if gateUrgent(rctx) && providerPlayback(rctx) && f.reroute(ctx, hostThrottle.origin, gen, start) {
 					lastErr, rerouted = err, true
@@ -2907,8 +2914,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 							f.e.svc.analysisTotals.errors.Add(1)
 						}
 					}
-					demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
-					if !background && attempt == 0 && demand && ra > 0 && ra <= maxDemandMediaPause &&
+					if !background && attempt == 0 && demandRead() && ra > 0 && ra <= maxDemandMediaPause &&
 						(payload.IsDirect() || f.e.svc == nil || f.e.svc.entryByID(payload.Provider) == nil) {
 						f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 						jitter := time.Duration(uint64(start)%250) * time.Millisecond
@@ -2938,7 +2944,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				if resp.Request != nil && urlHost(resp.Request.URL.String()) != urlHost(u) {
 					f.e.pauseMedia(payload.Provider, resp.Request.URL.String(), resp.StatusCode, ra)
 				}
-				demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
+				demand := demandRead()
 				if demand {
 					f.e.mediaThrottleImpact(ctx, payload.Provider, pauseErr)
 				}

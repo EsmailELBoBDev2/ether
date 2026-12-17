@@ -288,6 +288,11 @@ func WithLocalResponse(ctx context.Context) context.Context {
 	return core.WithLocalResponse(ctx)
 }
 
+// LocalResponse reports whether ctx requests a local-only answer.
+func LocalResponse(ctx context.Context) bool {
+	return core.LocalResponse(ctx)
+}
+
 func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelFunc) {
 	return core.WithDetailEnrichment(ctx)
 }

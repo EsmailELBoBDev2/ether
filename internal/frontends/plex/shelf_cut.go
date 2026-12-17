@@ -529,6 +529,15 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 	var titles []frontend.Title
 	if detailSubset {
 		titles, ok = s.shelfTitles(r.Context(), pr, g, requested)
+	} else if strings.HasPrefix(g.path, "/library/collections/") {
+		offset, size := pr.pageOf(0)
+		var err error
+		titles, total, _, err = s.collectionGenerationPage(r.Context(), pr, generation, g, total, offset, size)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return true
+		}
+		start = min(offset, total)
 	} else {
 		titles, ok = s.shelfPageTitles(r.Context(), pr, generation, g, start, end)
 	}

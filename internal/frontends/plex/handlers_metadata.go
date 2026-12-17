@@ -2348,7 +2348,6 @@ func (s *Server) collectionMemberPage(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	offset = min(offset, total)
-	selected = s.openableTitles(withShelfMembers(ctx, selected), pr.User, selected, true)
 	mc := s.collectionItemsContainer(c, k)
 	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
 		mc.SetSyncProjection(true)
@@ -2376,19 +2375,44 @@ func (s *Server) collectionSnapshotPage(ctx context.Context, pr *Request, c *fro
 	}
 	address := shelfRevisionAddress(scope, h, hubCtx{}, revision, viewerRevision)
 	if g, total, ok := s.shelfPageSource(ctx, address); ok && g.scope == scope && g.expires >= s.now().Unix() {
-		start := min(offset, total)
-		if page, ok := s.shelfPageTitles(ctx, pr, address, g, start, start+min(size, total-start)); ok {
-			return page, total, address, nil
-		}
+		return s.collectionGenerationPage(ctx, pr, address, g, total, offset, size)
 	}
 
 	selected, generation, err := s.collectionSnapshot(ctx, pr, c, k, mediaType)
 	if err != nil {
 		return nil, 0, "", err
 	}
+	selected = s.openableTitles(withShelfMembers(ctx, selected), pr.User, selected, true)
 	total := len(selected)
 	start := min(offset, total)
 	return selected[start : start+min(size, total-start)], total, generation, nil
+}
+
+// The shared scope covers built-in policy revisions. A custom policy may
+// change without a revision, so it must authorize the complete retained cut.
+func (s *Server) collectionGenerationPage(ctx context.Context, pr *Request, generation string, g shelfGeneration, total, offset, size int) ([]frontend.Title, int, string, error) {
+	ctx = withStoredPolicy(ctx)
+	policy := s.policy()
+	_, known := policy.(frontend.ArtworkAccessPolicy)
+	if policy == nil || known {
+		start := min(offset, total)
+		end := start + min(size, total-start)
+		if page, ok := s.shelfPageTitles(ctx, pr, generation, g, start, end); ok {
+			allowed := s.openableTitles(withShelfMembers(ctx, page), pr.User, page, true)
+			if len(allowed) == len(page) {
+				return allowed, total, generation, nil
+			}
+		}
+	}
+
+	members, ok := s.shelfPageTitles(ctx, pr, generation, g, 0, total)
+	if !ok {
+		return nil, 0, "", frontend.ErrNotAvailable
+	}
+	members = s.openableTitles(withShelfMembers(ctx, members), pr.User, members, true)
+	total = len(members)
+	start := min(offset, total)
+	return members[start : start+min(size, total-start)], total, generation, nil
 }
 
 func collectionSnapshotIdentity(c *frontend.Collection, k frontend.RatingKey, mediaType frontend.MediaType) (frontend.Hub, string) {

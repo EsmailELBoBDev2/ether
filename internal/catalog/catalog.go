@@ -246,7 +246,8 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
-	tallySnapshot         tallySnapshot // guarded by cacheMu
+	dashboardTallies      dashboardTallies // guarded by cacheMu
+	tallySnapshot         tallySnapshot    // guarded by cacheMu
 	localMediaNodeID      string
 	ownerCollectionLabels bool
 	libraryMembership     libraryMembershipCache

@@ -34,16 +34,17 @@ type Continue struct {
 	NextEpisode   func(context.Context, core.RatingKey) (*core.Title, error)
 	// NextEpisodes, when set, is NextEpisode for several episodes at once
 	// (absent keys have none); it must agree with NextEpisode.
-	NextEpisodes       func(context.Context, []core.RatingKey) (map[core.RatingKey]*core.Title, error)
-	Visible            func(context.Context, *core.User, *core.Title) bool
-	PrepareVisibility  func(context.Context, *core.User, []core.Title) context.Context
-	Listed             func(context.Context, []core.Title) []core.Title
-	PreloadRatings     func(context.Context, *core.User, []core.Title) context.Context
-	SameDayUnavailable func(context.Context, *core.Title) bool
-	GetTitles          func(context.Context, []core.RatingKey) []core.Title
-	SectionAllowed     func(*core.User, core.MediaType) bool
-	OnError            func(error)
-	FavoriteShows      func(context.Context, *core.User) (map[core.RatingKey]bool, error)
+	NextEpisodes        func(context.Context, []core.RatingKey) (map[core.RatingKey]*core.Title, error)
+	Visible             func(context.Context, *core.User, *core.Title) bool
+	PrepareVisibility   func(context.Context, *core.User, []core.Title) context.Context
+	Listed              func(context.Context, []core.Title) []core.Title
+	PreloadRatings      func(context.Context, *core.User, []core.Title) context.Context
+	SameDayUnavailable  func(context.Context, *core.Title) bool
+	PrepareAvailability func(context.Context, []core.Title) func(*core.Title) bool
+	GetTitles           func(context.Context, []core.RatingKey) []core.Title
+	SectionAllowed      func(*core.User, core.MediaType) bool
+	OnError             func(error)
+	FavoriteShows       func(context.Context, *core.User) (map[core.RatingKey]bool, error)
 	// FavoriteShowsFor checks only the already-visible candidate series.
 	FavoriteShowsFor func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	// Unrestricted is a trusted policy capability; nil fails closed. It is
@@ -108,13 +109,8 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 	}
 	// Other State implementations still expose history. Check watch state
 	// before collapsing their history so an undone completion can fall back.
-	window := continueWindow
-	if c.PrepareShowOnDeck != nil {
-		// The deck loader already batches catalogue queries. Give it the
-		// bounded viewer window at once so a cold snapshot doesn't pay for
-		// separate show, episode and policy reads every 32 anchors.
-		window = historyLimit
-	}
+	// All successors come from the same bounded history window.
+	window := historyLimit
 	for offset := 0; offset < len(history) && ctx.Err() == nil; offset += window {
 		batch := history[offset:min(offset+window, len(history))]
 		var keys []core.RatingKey
@@ -177,9 +173,13 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		if c.PrepareVisibility != nil {
 			ctx = c.PrepareVisibility(ctx, viewer, episodes)
 		}
+		unavailable := func(t *core.Title) bool { return c.SameDayUnavailable(ctx, t) }
+		if c.PrepareAvailability != nil {
+			unavailable = c.PrepareAvailability(ctx, episodes)
+		}
 		for _, item := range deck {
 			ep, states := &item.episode, item.state
-			if !c.Visible(ctx, viewer, ep) || c.SameDayUnavailable(ctx, ep) {
+			if !c.Visible(ctx, viewer, ep) || unavailable(ep) {
 				continue
 			}
 			st := states[ep.Key]
@@ -244,14 +244,25 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		}
 	}
 	firstCtx := ctx
-	if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) {
-		titles := make([]core.Title, 0, len(firstNext))
-		for _, next := range firstNext {
-			if next != nil {
-				titles = append(titles, *next)
-			}
+	firstTitles := make([]core.Title, 0, len(firstNext))
+	for _, key := range walk {
+		if title := firstNext[key]; title != nil {
+			firstTitles = append(firstTitles, *title)
 		}
-		firstCtx = c.PrepareVisibility(ctx, viewer, titles)
+	}
+	if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) {
+		firstCtx = c.PrepareVisibility(ctx, viewer, firstTitles)
+	}
+	var firstListed map[core.RatingKey]bool
+	if c.Listed != nil {
+		firstListed = make(map[core.RatingKey]bool, len(firstTitles))
+		for _, title := range c.Listed(ctx, firstTitles) {
+			firstListed[title.Key] = true
+		}
+	}
+	var firstUnavailable func(*core.Title) bool
+	if c.PrepareAvailability != nil {
+		firstUnavailable = c.PrepareAvailability(ctx, firstTitles)
 	}
 	for _, h := range recent {
 		if ctx.Err() != nil {
@@ -298,13 +309,25 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 				}
 			}
 			current = next.Key
-			if next.Season == 0 || c.Listed != nil && len(c.Listed(core.WithCatalogViewer(ctx, viewer), []core.Title{*next})) == 0 {
+			if next.Season == 0 {
+				continue
+			}
+			batched := n == 0 && !grouped[show] && firstNext[h.Key] != nil
+			if c.Listed != nil && (batched && !firstListed[next.Key] ||
+				!batched && len(c.Listed(ctx, []core.Title{*next})) == 0) {
 				continue
 			}
 			if !next.Released.IsZero() && next.Released.After(c.Now()) {
 				break
 			}
-			if !c.Visible(visibleCtx, viewer, next) || c.SameDayUnavailable(ctx, next) {
+			if !c.Visible(visibleCtx, viewer, next) {
+				break
+			}
+			unavailable := firstUnavailable
+			if !batched || unavailable == nil {
+				unavailable = func(title *core.Title) bool { return c.SameDayUnavailable(ctx, title) }
+			}
+			if unavailable(next) {
 				break
 			}
 			st, ok := nextStates[next.Key]
@@ -328,8 +351,6 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 	}
 	return titles
 }
-
-const continueWindow = 32
 
 func (c Continue) InProgress(ctx context.Context, viewer *core.User, kind core.MediaType, limit int) ([]core.Title, map[core.RatingKey]core.WatchStatus) {
 	items, state, _ := c.read(ctx, viewer, kind, limit, false, false)
@@ -371,6 +392,11 @@ func (c Continue) readCandidates(ctx context.Context, viewer *core.User, kind co
 	}
 	request := max(wanted*2+10, 1)
 	budget := max(request, 1000)
+	if kind != core.TypeMovie {
+		// The TV selection already considers the full viewer window. Seek
+		// it once instead of rereading successively larger prefixes.
+		request = budget
+	}
 	var resumes []core.Title
 	var accepted []ContinueCandidate
 	state := map[core.RatingKey]core.WatchStatus{}
@@ -386,9 +412,7 @@ func (c Continue) readCandidates(ctx context.Context, viewer *core.User, kind co
 		if position > len(statuses) {
 			break
 		}
-		for offset := position; offset < len(statuses); offset += continueWindow {
-			resumes = append(resumes, c.resumeBatch(ctx, viewer, state, statuses[offset:min(offset+continueWindow, len(statuses))], unrestricted)...)
-		}
+		resumes = append(resumes, c.resumeBatch(ctx, viewer, state, statuses[position:], unrestricted)...)
 		position = len(statuses)
 
 		// After the resume window is filled, older movie positions cannot

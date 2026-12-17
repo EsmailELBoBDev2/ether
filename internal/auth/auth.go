@@ -1386,23 +1386,38 @@ func (s *Service) FlushSeen(ctx context.Context) error {
 	pending := s.seen
 	s.seen = map[int64]time.Time{}
 	s.seenMu.Unlock()
-	for id, at := range pending {
-		if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET last_seen_at=? WHERE id=? AND last_seen_at<?`, at.Unix(), id, at.Unix()); err != nil {
-			// Keep this and the remaining observations for the next flush.
-			// Authentication may have added newer values in the meantime.
+	ids := make([]int64, 0, len(pending))
+	for id := range pending {
+		ids = append(ids, id)
+	}
+	// Keep bind counts portable across SQLite and PostgreSQL. Each update
+	// joins only affected users and leaves newer timestamps untouched.
+	for chunk := range store.Chunks(ids, 200) {
+		args := make([]any, 0, 2*len(chunk))
+		for _, id := range chunk {
+			args = append(args, id, pending[id].Unix())
+		}
+		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT),CAST(? AS BIGINT)),", len(chunk)), ",")
+		if _, err := s.db.ExecContext(ctx, `WITH observed(id, seen_at) AS (VALUES `+values+`)
+UPDATE auth_users SET last_seen_at=observed.seen_at FROM observed
+WHERE auth_users.id=observed.id AND auth_users.last_seen_at<observed.seen_at`, args...); err != nil {
+			// Authentication may have added newer observations since the drain.
 			s.seenMu.Lock()
-			for userID, observed := range pending {
-				if observed.After(s.seen[userID]) {
-					s.seen[userID] = observed
+			for id, at := range pending {
+				if at.After(s.seen[id]) {
+					s.seen[id] = at
 				}
 			}
 			s.seenMu.Unlock()
 			return err
 		}
-		delete(pending, id)
 		s.mu.Lock()
-		if r := s.users[id]; r != nil && at.After(r.LastSeen) {
-			r.LastSeen = at
+		for _, id := range chunk {
+			at := pending[id]
+			delete(pending, id)
+			if r := s.users[id]; r != nil && at.After(r.LastSeen) {
+				r.LastSeen = at
+			}
 		}
 		s.mu.Unlock()
 	}

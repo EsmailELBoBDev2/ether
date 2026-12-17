@@ -29,6 +29,9 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 			return s.getTitles(withStoredPolicy(ctx), keys)
 		},
 		Unavailable: func(ctx context.Context, t *frontend.Title) bool { return s.sameDayUnavailable(ctx, pr, t) },
+		PrepareAvailability: func(ctx context.Context, titles []frontend.Title) func(*frontend.Title) bool {
+			return s.sameDayUnavailableFunc(ctx, pr, titles)
+		},
 		Fallback: func(ctx context.Context, show frontend.RatingKey, eps []frontend.Title, prepared bool) (*frontend.Title, map[frontend.RatingKey]frontend.WatchStatus) {
 			var memo showEpisodes
 			if prepared {
@@ -72,8 +75,11 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 			return s.withRatingBatch(s.withSeriesRows(ctx, viewer, items), viewer, items)
 		},
 		SameDayUnavailable: func(ctx context.Context, t *frontend.Title) bool { return s.sameDayUnavailable(ctx, pr, t) },
-		GetTitles:          s.getTitles,
-		OnError:            func(err error) { s.log.Warn("load in-progress", "err", err) }}
+		PrepareAvailability: func(ctx context.Context, titles []frontend.Title) func(*frontend.Title) bool {
+			return s.sameDayUnavailableFunc(ctx, pr, titles)
+		},
+		GetTitles: s.getTitles,
+		OnError:   func(err error) { s.log.Warn("load in-progress", "err", err) }}
 	if scope.ID != 0 {
 		vis := s.sectionVisibility(s.ctx, scope)
 		opts.Visible = func(ctx context.Context, u *frontend.User, t *frontend.Title) bool {

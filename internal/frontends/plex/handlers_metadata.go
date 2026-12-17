@@ -1741,17 +1741,7 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		AddedAt:   s.now().Unix(),
 		UpdatedAt: s.now().Unix(),
 	}
-	m.CollectionSort = "2"
-	switch c.Sort {
-	case frontend.SortReleased:
-		m.CollectionSort = "0"
-	case frontend.SortTitle:
-		m.CollectionSort = "1"
-	default:
-		if c.Kind == "franchise" && c.Sort == "" {
-			m.CollectionSort = "0"
-		}
-	}
+	m.CollectionSort = collectionSort(c)
 
 	// PMS omits childCount for an empty collection on detail and listing
 	// responses, while retaining the collection itself.
@@ -1772,18 +1762,11 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		// evaluated membership through the same authorized children route.
 		m.Extra = append(m.Extra, model.A("content", "server://"+s.identity().MachineIdentifier+"/com.plexapp.plugins.library"+m.Key))
 	}
-	sec, ok := s.sectionFor(c.Type)
-	if c.Key.IsHomeNetwork() && len(contexts) > 0 {
-		if pr := FromContext(contexts[0]); pr != nil && pr.User != nil {
-			// A shared viewer may only have a custom TV library.
-			for _, visible := range s.userSectionsCtx(contexts[0], pr.User) {
-				if visible.Type == frontend.TypeShow && !isKindSection(visible) {
-					sec, ok = visible, true
-					break
-				}
-			}
-		}
+	ctx := context.Background()
+	if len(contexts) > 0 {
+		ctx = contexts[0]
 	}
+	sec, ok := s.collectionSectionFor(ctx, c)
 	if ok {
 		m.LibrarySectionID = sec.ID
 		m.LibrarySectionKey = "/library/sections/" + strconv.Itoa(sec.ID)
@@ -1803,6 +1786,34 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		s.applyListWatch(contexts[0], &m, c.Key)
 	}
 	return m
+}
+
+func collectionSort(c *frontend.Collection) string {
+	switch c.Sort {
+	case frontend.SortReleased:
+		return "0"
+	case frontend.SortTitle:
+		return "1"
+	default:
+		if c.Kind == "franchise" && c.Sort == "" {
+			return "0"
+		}
+		return "2"
+	}
+}
+
+func (s *Server) collectionSectionFor(ctx context.Context, c *frontend.Collection) (Section, bool) {
+	if c.Key.IsHomeNetwork() {
+		if pr := FromContext(ctx); pr != nil && pr.User != nil {
+			// A shared viewer may only have a custom TV library.
+			for _, sec := range s.userSectionsCtx(ctx, pr.User) {
+				if sec.Type == frontend.TypeShow && !isKindSection(sec) {
+					return sec, true
+				}
+			}
+		}
+	}
+	return s.sectionForCtx(ctx, c.Type)
 }
 
 // collectionRows renders a listing's collections with their watch state

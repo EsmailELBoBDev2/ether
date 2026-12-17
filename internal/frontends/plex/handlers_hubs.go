@@ -1303,26 +1303,6 @@ func firstBrowseWarmKey(rows []model.Hub) (frontend.RatingKey, bool) {
 	return 0, false
 }
 
-// recordImpressions hands the rows actually written, in response order, to
-// the recommender's impression sink when it has one. Sinks record
-// asynchronously; this never delays the response, which is already sent.
-func (s *Server) recordImpressions(ctx context.Context, pr *Request, hc frontend.HubContext, written []model.Hub, served map[string]frontend.Hub) {
-	sink, ok := s.recommender().(frontend.ImpressionSink)
-	if !ok || pr.User == nil || len(written) == 0 {
-		return
-	}
-	out := make([]frontend.Hub, 0, len(written))
-	for _, mh := range written {
-		if h, ok := served[mh.HubIdentifier]; ok {
-			h.Items = s.filterAllowed(ctx, pr.User, h.Items)
-			out = append(out, h)
-		}
-	}
-	if len(out) > 0 {
-		sink.RecordImpressions(pr.User, hc, out)
-	}
-}
-
 func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count int) (model.Hub, frontend.Row, bool) {
 	type result struct {
 		hub model.Hub
@@ -1404,11 +1384,16 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 		memberKeys = append(memberKeys, pl.Items...)
 	}
 	known := s.playlistRuntimeRows(ctx, memberKeys)
+	tracks := s.playlistTrackKeys(ctx, memberKeys)
 	keys := make([]string, 0, len(pls))
 	for i := range pls {
 		pl := &pls[i]
 		st, hasState := states[pl.Key]
-		h.Metadata = append(h.Metadata, s.playlistListingMetadataWithState(ctx, pl, s.playlistType(ctx, pl), st, hasState, known))
+		playlistType := playlistMembershipType(pl.Items, tracks)
+		if smartAudioSection(pl.SmartURI) != 0 {
+			playlistType = "audio"
+		}
+		h.Metadata = append(h.Metadata, s.playlistListingMetadataWithState(ctx, pl, playlistType, st, hasState, known))
 		if pls[i].UserID == pr.User.ID {
 			p := pls[i]
 			p.Items = nil
@@ -3053,18 +3038,26 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 }
 
 func (s *Server) collectionDirectory(ctx context.Context, c *frontend.Collection) model.Directory {
-	m := s.collectionMetadata(c, ctx)
-	if c.Key.IsHomeNetwork() {
-		return model.Directory{Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",
-			Title: c.Title, Thumb: m.Thumb, Extra: []model.Attr{model.A("ratingKey", c.Key.String()),
-				model.A("subtype", string(c.Type)), model.A("librarySectionID", m.LibrarySectionID), model.A("collectionSort", m.CollectionSort)}}
+	rk := c.Key.String()
+	sec, _ := s.collectionSectionFor(ctx, c)
+	dir := model.Directory{
+		Key: "/library/collections/" + rk + "/children", Type: "collection", Title: c.Title,
+		Extra: []model.Attr{model.A("ratingKey", rk), model.A("subtype", string(c.Type))},
 	}
-	return model.Directory{
-		Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",
-		Title: c.Title, Thumb: m.Thumb, Art: m.Art,
-		LeafCount: model.Ptr(c.ChildCount),
-		Extra:     []model.Attr{model.A("ratingKey", c.Key.String()), model.A("subtype", string(c.Type)), model.A("childCount", c.ChildCount), model.A("librarySectionID", m.LibrarySectionID), model.A("collectionSort", m.CollectionSort)},
+	image := "/library/metadata/" + rk
+	stamp := collectionStamp(c)
+	if !c.Key.IsHomeNetwork() || c.GeneratedPoster || c.PosterPath != "" {
+		dir.Thumb = image + "/thumb/" + stamp
 	}
+	if !c.Key.IsHomeNetwork() {
+		if c.BackdropPath != "" {
+			dir.Art = image + "/art/" + stamp
+		}
+		dir.LeafCount = model.Ptr(c.ChildCount)
+		dir.Extra = append(dir.Extra, model.A("childCount", c.ChildCount))
+	}
+	dir.Extra = append(dir.Extra, model.A("librarySectionID", sec.ID), model.A("collectionSort", collectionSort(c)))
+	return dir
 }
 
 func (s *Server) searchCollections(ctx context.Context, pr *Request, query string, sectionID, limit int) ([]model.Directory, float64, bool) {

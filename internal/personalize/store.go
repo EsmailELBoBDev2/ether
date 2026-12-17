@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -174,9 +175,16 @@ func (s *sqlStore) writeImpressions(ctx context.Context, rows []rowAgg, items []
 	if len(rows) == 0 && len(items) == 0 {
 		return tx.Commit()
 	}
-	rowStmt, err := tx.PrepareContext(ctx, `INSERT INTO personalize_row_impressions
+	for batch := range store.Chunks(rows, 80) {
+		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?,?,?,?),", len(batch)), ",")
+		args := make([]any, 0, len(batch)*12)
+		for _, r := range batch {
+			args = append(args, r.userID, r.day, r.hubID, r.kind, r.title, r.serves, r.bestPosition,
+				r.first, r.last, r.hc.Device, r.hc.Daypart, store.BoolInt(r.hc.Weekend))
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO personalize_row_impressions
 		(user_id, day, hub_id, kind, title, serves, best_position, first_at, last_at, device, daypart, weekend)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES `+values+`
 		ON CONFLICT(user_id, day, hub_id) DO UPDATE SET
 		  serves = personalize_row_impressions.serves + excluded.serves,
 		  best_position = CASE WHEN excluded.best_position < personalize_row_impressions.best_position
@@ -186,20 +194,19 @@ func (s *sqlStore) writeImpressions(ctx context.Context, rows []rowAgg, items []
 		  last_at = CASE WHEN excluded.last_at > personalize_row_impressions.last_at
 		    THEN excluded.last_at ELSE personalize_row_impressions.last_at END,
 		  kind = excluded.kind, title = excluded.title,
-		  device = excluded.device, daypart = excluded.daypart, weekend = excluded.weekend`)
-	if err != nil {
-		return err
-	}
-	defer rowStmt.Close()
-	for _, r := range rows {
-		if _, err := rowStmt.ExecContext(ctx, r.userID, r.day, r.hubID, r.kind, r.title, r.serves, r.bestPosition,
-			r.first, r.last, r.hc.Device, r.hc.Daypart, store.BoolInt(r.hc.Weekend)); err != nil {
+		  device = excluded.device, daypart = excluded.daypart, weekend = excluded.weekend`, args...); err != nil {
 			return err
 		}
 	}
-	itemStmt, err := tx.PrepareContext(ctx, `INSERT INTO personalize_item_impressions
+	for batch := range store.Chunks(items, 100) {
+		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?),", len(batch)), ",")
+		args := make([]any, 0, len(batch)*9)
+		for _, it := range batch {
+			args = append(args, it.userID, it.day, int64(it.key), it.hubID, it.kind, it.shows, it.bestRank, it.first, it.last)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO personalize_item_impressions
 		(user_id, day, item_key, hub_id, kind, shows, best_rank, first_at, last_at)
-		VALUES (?,?,?,?,?,?,?,?,?)
+		VALUES `+values+`
 		ON CONFLICT(user_id, day, item_key, hub_id) DO UPDATE SET
 		  shows = personalize_item_impressions.shows + excluded.shows,
 		  best_rank = CASE WHEN excluded.best_rank < personalize_item_impressions.best_rank
@@ -207,13 +214,7 @@ func (s *sqlStore) writeImpressions(ctx context.Context, rows []rowAgg, items []
 		  first_at = CASE WHEN excluded.first_at < personalize_item_impressions.first_at
 		    THEN excluded.first_at ELSE personalize_item_impressions.first_at END,
 		  last_at = CASE WHEN excluded.last_at > personalize_item_impressions.last_at
-		    THEN excluded.last_at ELSE personalize_item_impressions.last_at END`)
-	if err != nil {
-		return err
-	}
-	defer itemStmt.Close()
-	for _, it := range items {
-		if _, err := itemStmt.ExecContext(ctx, it.userID, it.day, int64(it.key), it.hubID, it.kind, it.shows, it.bestRank, it.first, it.last); err != nil {
+		    THEN excluded.last_at ELSE personalize_item_impressions.last_at END`, args...); err != nil {
 			return err
 		}
 	}

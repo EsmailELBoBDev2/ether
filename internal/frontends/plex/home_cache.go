@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"reflect"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -248,6 +246,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	publishHomePartial(r, e.body)
 	if b.skipCache || b.outcome == homeFailed {
+		w.Header().Set("X-Ether-Home-Partial", "1")
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	s.collectHomeEntryFacts(r, b, e)
@@ -279,7 +278,7 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 }
 
 func (s *Server) collectHomeEntryFacts(r *http.Request, b homeBuild, e *homeEntry) {
-	e.impressions = s.impressionHubs(r.Context(), FromContext(r.Context()), b.mc.Hub, b.served)
+	e.impressions = s.impressionHubs(FromContext(r.Context()), b.mc.Hub, b.served)
 	e.warm, _ = firstBrowseWarmKey(b.mc.Hub)
 }
 
@@ -349,11 +348,14 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 		return
 	}
 	if b.skipCache || b.outcome == homeFailed {
+		w.Header().Set("X-Ether-Home-Partial", "1")
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	pr := FromContext(r.Context())
 	s.write(w, r, b.mc)
-	s.recordImpressions(r.Context(), pr, s.hubContext(pr, b.section), b.mc.Hub, b.served)
+	if pr.versionErr == nil {
+		s.recordCompactImpressions(pr, s.hubContext(pr, b.section), s.impressionHubs(pr, b.mc.Hub, b.served))
+	}
 	s.warmBrowseLink(r.Context(), pr, b.mc.Hub)
 }
 
@@ -731,64 +733,32 @@ func gzipBody(body []byte) []byte {
 	return buf.Bytes()
 }
 
-// homeImpression is one written row as recordImpressions reports it: the
+// homeImpression is one written row reported to the recommender: the
 // row's identity and its item keys (the recommender reads nothing else).
 type homeImpression struct {
 	id, title string
 	keys      []frontend.RatingKey
 }
 
-// impressionHubs is what recordImpressions reports for the written rows.
-func (s *Server) impressionHubs(ctx context.Context, pr *Request, written []model.Hub, served map[string]frontend.Hub) []homeImpression {
+// impressionHubs uses the rendered membership. The paint already applied
+// visibility and paging, so recording needs neither policy nor catalogue reads.
+func (s *Server) impressionHubs(pr *Request, written []model.Hub, served map[string]frontend.Hub) []homeImpression {
 	if _, ok := s.recommender().(frontend.ImpressionSink); !ok || pr.User == nil {
 		return nil
 	}
-	hubs := make([]frontend.Hub, 0, len(written))
-	byKey := make(map[frontend.RatingKey]frontend.Title)
-	conflicts := make(map[frontend.RatingKey]bool)
-	var candidates, projections []frontend.Title
-	for _, mh := range written {
-		h, ok := served[mh.HubIdentifier]
+	out := make([]homeImpression, 0, len(written))
+	for _, rendered := range written {
+		hub, ok := served[rendered.HubIdentifier]
 		if !ok {
 			continue
 		}
-		hubs = append(hubs, h)
-		for _, title := range h.Items {
-			if previous, seen := byKey[title.Key]; seen {
-				if !reflect.DeepEqual(previous, title) {
-					conflicts[title.Key] = true
-					projections = append(projections, title)
-				}
-				continue
-			}
-			byKey[title.Key] = title
-			candidates = append(candidates, title)
-		}
-	}
-	if len(projections) > 0 {
-		ctx = s.prepareHomeVisibility(ctx, pr, append(projections, candidates...))
-	}
-	allowed := make(map[frontend.RatingKey]bool, len(candidates))
-	for _, title := range s.filterAllowed(ctx, pr.User, candidates) {
-		allowed[title.Key] = true
-	}
-	out := make([]homeImpression, 0, len(hubs))
-	for _, h := range hubs {
-		items := h.Items
-		keys := make([]frontend.RatingKey, 0, len(items))
-		if slices.ContainsFunc(items, func(title frontend.Title) bool { return conflicts[title.Key] }) {
-			// Different projections of a title can have different policy facts.
-			for _, title := range s.filterAllowed(ctx, pr.User, items) {
-				keys = append(keys, title.Key)
-			}
-		} else {
-			for _, title := range items {
-				if allowed[title.Key] {
-					keys = append(keys, title.Key)
-				}
+		keys := make([]frontend.RatingKey, 0, len(rendered.Metadata))
+		for _, item := range rendered.Metadata {
+			if key, err := frontend.ParseRatingKey(item.RatingKey); err == nil {
+				keys = append(keys, key)
 			}
 		}
-		out = append(out, homeImpression{id: h.ID, title: h.Title, keys: keys})
+		out = append(out, homeImpression{id: hub.ID, title: hub.Title, keys: keys})
 	}
 	return out
 }

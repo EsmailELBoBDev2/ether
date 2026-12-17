@@ -34,6 +34,13 @@ func (l *Local) Links(ctx context.Context, viewerID int64) ([]LinkedIdentity, er
 	return result, rows.Err()
 }
 
+// HasLocalLink reports whether a viewer has a local sign-in.
+func (l *Local) HasLocalLink(ctx context.Context, viewerID int64) (bool, error) {
+	var exists bool
+	err := l.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_links WHERE viewer_id=? AND provider='local')`, viewerID).Scan(&exists)
+	return exists, err
+}
+
 // UpsertPassword updates the named local link, or creates a first local link
 // for the viewer. Lock the viewer while checking for an existing link so
 // concurrent resets cannot create extra sign-in names on different nodes.

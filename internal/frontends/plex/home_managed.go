@@ -248,7 +248,7 @@ func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBui
 	}
 	input.body, input.section, input.snapshot = body, b.section, &b
 	input.size = int64(2*len(body) + 2048)
-	input.impressions = s.impressionHubs(ctx, FromContext(ctx), b.mc.Hub, b.served)
+	input.impressions = s.impressionHubs(FromContext(ctx), b.mc.Hub, b.served)
 	// Until plugin participation is known, require the plugin stamp too.
 	input.pluginItems, input.flight = true, nil
 	c.mu.Lock()

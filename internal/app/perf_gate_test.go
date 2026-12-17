@@ -135,8 +135,8 @@ func hasNewPerfFailure(failures []gateFailure, debt map[string]bool) bool {
 	return false
 }
 
-// repeatedPerfFailures keeps the first run's failures whose row also failed
-// the re-measurement.
+// repeatedPerfFailures allows a rerun for the existing noisy measurements.
+// Cold Home requires a complete, zero-write measured response on each scale.
 func repeatedPerfFailures(first, rerun []gateFailure) []gateFailure {
 	again := map[string]bool{}
 	for _, f := range rerun {
@@ -144,7 +144,7 @@ func repeatedPerfFailures(first, rerun []gateFailure) []gateFailure {
 	}
 	var kept []gateFailure
 	for _, f := range first {
-		if again[f.key] {
+		if f.strict || again[f.key] {
 			kept = append(kept, f)
 		}
 	}
@@ -270,7 +270,10 @@ func readPerfDebt() (map[string]bool, error) {
 	return out, nil
 }
 
-type gateFailure struct{ key, why string }
+type gateFailure struct {
+	key, why string
+	strict   bool
+}
 
 // Gate thresholds between scales 10× apart. Each allows for noise and for
 // logarithmic growth, never for linear growth.
@@ -298,6 +301,9 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 	for _, l := range large {
 		s := bySmall[l.Client+" "+l.Step]
 		if s == nil || l.Class == "playback" {
+			if l.ColdHome {
+				failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: "missing small-catalogue Home sample", strict: true})
+			}
 			continue
 		}
 		verdict := "ok"
@@ -306,6 +312,20 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		phases := map[string]bool{}
 		smallSamples := s.StatementSamples
 		switch {
+		case l.ColdHome:
+			if len(l.Errors)+len(s.Errors) > 0 || l.ColdWork.Samples != 1 || s.ColdWork.Samples != 1 {
+				why = append(why, "missing successful cold Home sample on one or both scales")
+			} else if s.ColdWork.Queries != l.ColdWork.Queries {
+				why = append(why, fmt.Sprintf("cold Home statements differ between scales (%d → %d)", s.ColdWork.Queries, l.ColdWork.Queries))
+			}
+			for _, samples := range [][]perfharness.StatementSample{s.StatementSamples, l.StatementSamples} {
+				for _, sample := range samples {
+					if sample.Trace.Writes != 0 {
+						why = append(why, fmt.Sprintf("%s Home wrote %d statements", sample.Phase, sample.Trace.Writes))
+						break
+					}
+				}
+			}
 		case requiredHub && l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && l.Status != "SKIP" && l.Status != "ERROR" && l.Status != "INCOMPLETE":
 			// The small library's Movies hubs need not rank a Top-Rated genre
 			// row into their first page; the large library must.
@@ -380,7 +400,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		}
 		if len(why) > 0 {
 			verdict = "FAIL: " + strings.Join(why, "; ")
-			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; ")})
+			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; "), strict: l.ColdHome})
 			for _, scale := range []struct {
 				name    string
 				samples []perfharness.StatementSample

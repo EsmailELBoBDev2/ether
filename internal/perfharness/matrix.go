@@ -403,7 +403,14 @@ func (r *MatrixReport) Add(configuration string, results []Result, trace map[str
 			r.lineupHits = append(r.lineupHits, matrixBuild{configuration, rec})
 		}
 		budget := matrixBudget(step, rec, result.Route)
-		score := max(overBudget(rec.Queries, budget.Queries), overBudget(rec.Rows, budget.Rows), overBudget(rec.Writes-requiredDetailWrites(result.Route, rec), budget.Writes))
+		writes := rec.Writes
+		if step.WritesBound == nil {
+			writes -= requiredDetailWrites(result.Route, rec)
+		}
+		score := overBudget(writes, budget.Writes)
+		if !step.ColdHome {
+			score = max(score, overBudget(rec.Queries, budget.Queries), overBudget(rec.Rows, budget.Rows))
+		}
 		sample := matrixOffender{key, result.Client + " / " + result.Step, rec, budget, score}
 		if score > 1 && worseMatrixWork(sample, r.offenders[key]) {
 			r.offenders[key] = sample
@@ -471,6 +478,9 @@ func matrixBudget(step Step, rec TraceRecord, route string) matrixWork {
 	}
 	if rec.Method == http.MethodGet || rec.Method == http.MethodHead {
 		b.Writes = allowedReadWrites(route, rec)
+	}
+	if step.WritesBound != nil {
+		b.Writes = *step.WritesBound
 	}
 	return b
 }

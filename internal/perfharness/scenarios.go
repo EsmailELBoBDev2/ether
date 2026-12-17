@@ -44,6 +44,9 @@ type Step struct {
 	// window, so its rows grow with the matches only until the window
 	// fills. The gate checks the bound instead of comparing scales.
 	RowsBound int
+	// WritesBound overrides protocol allowances, including an explicit zero.
+	WritesBound *int64
+	ColdHome    bool
 	// Export marks a step whose response is the whole library by design
 	// (an IPTV app's VOD list): its work grows with what it renders, so
 	// the gate compares work per response byte instead of per request.
@@ -107,8 +110,57 @@ const infuseFields = "DateCreated%2CEtag%2CGenres%2CMediaSources%2CAlternateMedi
 
 // Clients is every replayed client, in report order.
 func Clients() []Client {
-	return []Client{plexClient("plex-appletv", "Plex for Apple TV", "tvOS", "Apple TV"), plexSecondDevice(), plexClient("plex-android", "Plex for Android (TV)", "Android", "BRAVIA 4K VH21"), plexClient("plex-web", "Plex Web", "Chrome", "Windows"), plexPlayback(),
+	clients := []Client{plexClient("plex-appletv", "Plex for Apple TV", "tvOS", "Apple TV"), plexSecondDevice(), plexClient("plex-android", "Plex for Android (TV)", "Android", "BRAVIA 4K VH21"), plexClient("plex-web", "Plex Web", "Chrome", "Windows"), plexPlayback(),
 		infuseJellyfin(), swiftfin(), embySDK(), infuseEmby(), moonfin(), siloAppleTV(), vela(), stremio(), console(), xtream(), mcpClient()}
+	for n := range clients {
+		addColdHomeSteps(&clients[n])
+	}
+	return clients
+}
+
+// Use the same request and discovery inputs as the reference clients.
+func addColdHomeSteps(client *Client) {
+	zeroWrites := int64(0)
+	var matches func(Step) bool
+	switch client.Name {
+	case "plex-appletv":
+		matches = func(step Step) bool {
+			switch step.Name {
+			case "/hubs/promoted", "/hubs", "/hubs/promoted bare":
+				return true
+			}
+			return false
+		}
+	case "console":
+		matches = func(step Step) bool { return step.Name == "dashboard" }
+	case "infuse-jellyfin", "emby-sdk":
+		matches = func(step Step) bool { return step.Class == classHome }
+	default:
+		return
+	}
+	steps := make([]Step, 0, len(client.Steps))
+	for _, step := range client.Steps {
+		if matches(step) {
+			cold := step
+			cold.Name += " cold Home"
+			cold.ColdHome = true
+			cold.WritesBound = &zeroWrites
+			cold.Discover = nil
+			if client.Surface == "plex" {
+				cold.Accept = func(body []byte) bool {
+					var response struct {
+						MediaContainer struct {
+							Hubs []json.RawMessage `json:"Hub"`
+						}
+					}
+					return json.Unmarshal(body, &response) == nil && len(response.MediaContainer.Hubs) > 0
+				}
+			}
+			steps = append(steps, cold)
+		}
+		steps = append(steps, step)
+	}
+	client.Steps = steps
 }
 
 func plexHeaders(product, platform, device string) func(*session) http.Header {

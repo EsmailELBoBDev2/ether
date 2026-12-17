@@ -47,6 +47,7 @@ type Service struct {
 	mu          sync.Mutex
 	cache       map[string]cachedLayout
 	groupsCache map[string]groupSnapshot
+	groupWrites *store.Outbox[string, groupWrite]
 	generation  uint64 // changes whenever preferences or groups invalidate in-flight layouts
 
 	invalMu sync.Mutex
@@ -431,6 +432,12 @@ func (s *Service) group(ctx context.Context, id string, cachedOnly bool) (groupS
 	}
 	next := groupSnapshot{body: string(encoded), mapping: mapping}
 	now := time.Now().Unix()
+	if s.groupWrites != nil && core.LocalResponse(ctx) {
+		// A browse can use the fetched mapping immediately. Its publication
+		// is independent of the request and checks the previously read body.
+		s.groupWrites.Enqueue(id, groupWrite{body: next.body, previous: body, at: now})
+		return next, nil
+	}
 	// A concurrent writer may have replaced the body while we were fetching.
 	// Keep its result rather than overwrite it with an older response.
 	result, err := s.db.ExecContext(ctx, `INSERT INTO episodeorder_groups(id,body,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,updated_at=excluded.updated_at WHERE episodeorder_groups.body=? AND episodeorder_groups.body<>excluded.body`, id, next.body, now, body)

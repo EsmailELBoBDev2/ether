@@ -11,16 +11,18 @@ import (
 // checking availability or returning a title to a caller's visibility policy.
 // It is used serially within one viewer request, never shared between viewers.
 type ContinueDeck struct {
-	Load        func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)
-	Order       func(context.Context, core.RatingKey, []core.Title) ([]core.Title, error)
-	Hydrate     func(context.Context, []core.RatingKey) []core.Title
-	Unavailable func(context.Context, *core.Title) bool
+	Load                func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)
+	Order               func(context.Context, core.RatingKey, []core.Title) ([]core.Title, error)
+	Hydrate             func(context.Context, []core.RatingKey) []core.Title
+	Unavailable         func(context.Context, *core.Title) bool
+	PrepareAvailability func(context.Context, []core.Title) func(*core.Title) bool
 	// Fallback receives an ordered batch when state loading failed; it must
 	// retain that snapshot while retrying state rather than reloading episodes.
-	Fallback func(context.Context, core.RatingKey, []core.Title, bool) (*core.Title, map[core.RatingKey]core.WatchStatus)
-	episodes map[core.RatingKey][]core.Title
-	states   map[core.RatingKey]core.WatchStatus
-	resolved map[core.RatingKey]*core.Title
+	Fallback    func(context.Context, core.RatingKey, []core.Title, bool) (*core.Title, map[core.RatingKey]core.WatchStatus)
+	episodes    map[core.RatingKey][]core.Title
+	states      map[core.RatingKey]core.WatchStatus
+	resolved    map[core.RatingKey]*core.Title
+	unavailable func(*core.Title) bool
 }
 
 func (d *ContinueDeck) full(ctx context.Context, t *core.Title) *core.Title {
@@ -39,9 +41,8 @@ func (d *ContinueDeck) full(ctx context.Context, t *core.Title) *core.Title {
 // Prepare applies presentation to the actual batch, so cache invalidation
 // between reads cannot restore hidden specials or discard episode ordering.
 func (d *ContinueDeck) Prepare(ctx context.Context, shows []core.RatingKey) {
-	if d.resolved == nil {
-		d.resolved = map[core.RatingKey]*core.Title{}
-	}
+	d.resolved = map[core.RatingKey]*core.Title{}
+	d.unavailable = nil
 	d.episodes, d.states = d.Load(ctx, shows)
 	if d.Order != nil {
 		for show, eps := range d.episodes {
@@ -59,8 +60,15 @@ func (d *ContinueDeck) Prepare(ctx context.Context, shows []core.RatingKey) {
 			keys = append(keys, t.Key)
 		}
 	}
-	for _, t := range d.Hydrate(ctx, keys) {
+	titles := d.Hydrate(ctx, keys)
+	for _, k := range keys {
+		d.resolved[k] = nil
+	}
+	for _, t := range titles {
 		d.resolved[t.Key] = &t
+	}
+	if d.PrepareAvailability != nil {
+		d.unavailable = d.PrepareAvailability(ctx, titles)
 	}
 }
 
@@ -75,7 +83,13 @@ func (d *ContinueDeck) Select(ctx context.Context, show core.RatingKey) (*core.T
 		}
 		selected := ShowOnDeck(eps, states, func(t *core.Title) bool {
 			full := d.full(ctx, t)
-			return full == nil || d.Unavailable(ctx, full)
+			if full == nil {
+				return true
+			}
+			if d.unavailable != nil {
+				return d.unavailable(full)
+			}
+			return d.Unavailable(ctx, full)
 		})
 		return d.full(ctx, selected), states
 	}

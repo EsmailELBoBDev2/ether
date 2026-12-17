@@ -2821,8 +2821,10 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	owner := decisionOwner(pr)
 	owner.Generation = p.sessionID
 	if s.decisionArms.Stopped(owner, p.key) {
-		s.finishLateHLSStart(w, r, pr, &p, "delivery_stopped")
-		return
+		if !s.rearmCompletedHLSDecision(pr, &p, owner) {
+			s.finishLateHLSStart(w, r, pr, &p, "delivery_stopped")
+			return
+		}
 	}
 	if !s.decisionArmed(pr, p.key) {
 		s.finishLateHLSStart(w, r, pr, &p, "decision_no_longer_armed")
@@ -3263,6 +3265,26 @@ func preferMeasuredCopyOpening(rungs []frontend.HLSRung, budgetKbps int) []front
 	copy(rungs[1:best+1], rungs[:best])
 	rungs[0] = opening
 	return rungs
+}
+
+// rearmCompletedHLSDecision handles a stop received during the source wait.
+// Only a decision that subsequently published a live, unused delivery for
+// this exact player and title can be re-armed. The caller holds the owner gate.
+func (s *Server) rearmCompletedHLSDecision(pr *Request, p *playRequest, owner frontend.DecisionOwner) bool {
+	entry, ok := s.transcodes.get(p.sessionID)
+	if !ok || entry.started || entry.playID == "" || entry.key != p.key ||
+		entry.userID != pr.User.ID || entry.clientID != pr.ClientID || entry.playbackID != pr.SessionID ||
+		s.playbackOwners.Stale(pr.User.ID, pr.ClientID, p.key, pr.SessionID) {
+		return false
+	}
+	ps, ok := s.playback().Session(entry.playID)
+	if !ok || ps == nil || ps.Liveness == frontend.SessionLivenessStopped {
+		return false
+	}
+	s.decisionArms.Arm(owner, p.key)
+	s.clearAttemptTermination(owner.ID)
+	s.log.Info("Plex HLS start re-armed", "key", p.key, "reason", "decision_completed_after_stop")
+	return true
 }
 
 func (s *Server) finishLateHLSStart(w http.ResponseWriter, r *http.Request, pr *Request, p *playRequest, reason string) {

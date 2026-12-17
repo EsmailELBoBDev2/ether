@@ -37,8 +37,8 @@ func (s *Server) clearOwnDecisionArms()             { s.decisionArms.ClearOwn() 
 // prepares through the same policy path a decision uses, and keeps its own
 // superseded (410) and session ownership (403) checks.
 //
-// The arm scopes a decision to one player and title. A start for a stopped
-// HLS delivery receives a finished playlist without reopening its source.
+// The arm scopes a decision to one player and title. The HLS handler checks stopped
+// deliveries again under the owner gate before opening an encoder.
 //
 // It returns nil once it has answered the request.
 func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Request {
@@ -88,10 +88,9 @@ func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Reques
 		owner.Generation = p.sessionID
 		if s.decisionArms.Stopped(owner, p.key) {
 			if strings.HasSuffix(r.URL.Path, "/start.m3u8") {
-				s.finishLateHLSStart(w, r, pr, &p, "delivery_stopped")
-			} else {
-				writePlaybackStatus(w, http.StatusBadRequest)
+				return r // use the completed decision, if any, under the owner gate
 			}
+			writePlaybackStatus(w, http.StatusBadRequest)
 			return nil
 		}
 		if tt := chi.URLParam(r, "ttype"); tt != "video" && tt != "music" && tt != "audio" {

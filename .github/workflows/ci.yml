@@ -175,7 +175,11 @@ jobs:
           - os: ubuntu-latest
             shard: app-migrations-personalize-viewer
           - os: ubuntu-latest
-            shard: app-3-qr-sh
+            shard: app-3-qr
+          - os: ubuntu-latest
+            shard: app-3-restore
+          - os: ubuntu-latest
+            shard: app-3-sa-sh
           - os: ubuntu-latest
             shard: app-3-si-sz
           - os: ubuntu-latest
@@ -438,10 +442,17 @@ jobs:
             app-migrations-personalize-viewer)
               run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
               ;;
-            # The old app-3 shard reached the 20-minute cap. Split the S
-            # tests across runners as well to leave room for slow race runs.
-            app-3-qr-sh)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test([QR]|S[A-Ha-h])'
+            # Q/R and S(a-h) together hit the 20-minute cap in run
+            # 50170515472. Restore tests boot the app repeatedly, so give
+            # them a separate runner from the rest of Q/R.
+            app-3-qr)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[QR]' -skip '^TestRestore'
+              ;;
+            app-3-restore)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestRestore'
+              ;;
+            app-3-sa-sh)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestS[A-Ha-h]'
               ;;
             app-3-si-sz)
               run_ci_check go test -race -timeout 20m ./internal/app -run '^TestS([^A-Ha-h]|$)'

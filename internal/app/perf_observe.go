@@ -112,34 +112,36 @@ func (p *perfObserver) close() {
 type PerfTraceRecord struct {
 	// Tag echoes the X-Ether-Perf-Tag request header, so the harness can
 	// join a trace line to the step that sent it.
-	Work        string                   `json:"work,omitempty"`
-	ParentTag   string                   `json:"parentTag,omitempty"`
-	MaxRows     int64                    `json:"maxRows,omitempty"`
-	Tag         string                   `json:"tag,omitempty"`
-	Surface     string                   `json:"surface"`
-	Method      string                   `json:"method"`
-	Path        string                   `json:"path"`
-	Route       string                   `json:"route,omitempty"`
-	RenditionID string                   `json:"renditionId,omitempty"`
-	Status      int                      `json:"status"`
-	Reason      string                   `json:"reason,omitempty"`
-	Phase       string                   `json:"cataloguePhase,omitempty"`
-	Phases      map[string]time.Duration `json:"cataloguePhases,omitempty"`
-	Bytes       int                      `json:"bytes"`
-	Start       time.Time                `json:"start"`
-	Duration    time.Duration            `json:"duration"`
-	Queries     int64                    `json:"queries"`
-	Writes      int64                    `json:"writes"`
-	Rows        int64                    `json:"rows"`
-	DBTime      time.Duration            `json:"dbTime"`
-	LockWait    time.Duration            `json:"lockWait"`
-	PoolAcquire time.Duration            `json:"poolAcquire,omitempty"`
-	WriterGate  time.Duration            `json:"writerGate,omitempty"`
-	Admission   time.Duration            `json:"admission,omitempty"`
-	Prepare     time.Duration            `json:"prepare,omitempty"`
-	AllocBytes  uint64                   `json:"allocBytes,omitempty"`
-	Allocs      uint64                   `json:"allocs,omitempty"`
-	Statements  []store.StatementStat    `json:"statements,omitempty"`
+	Work              string                   `json:"work,omitempty"`
+	ParentTag         string                   `json:"parentTag,omitempty"`
+	MaxRows           int64                    `json:"maxRows,omitempty"`
+	Tag               string                   `json:"tag,omitempty"`
+	Surface           string                   `json:"surface"`
+	Method            string                   `json:"method"`
+	Path              string                   `json:"path"`
+	Route             string                   `json:"route,omitempty"`
+	RenditionID       string                   `json:"renditionId,omitempty"`
+	Status            int                      `json:"status"`
+	Reason            string                   `json:"reason,omitempty"`
+	Phase             string                   `json:"cataloguePhase,omitempty"`
+	Phases            map[string]time.Duration `json:"cataloguePhases,omitempty"`
+	Bytes             int                      `json:"bytes"`
+	Start             time.Time                `json:"start"`
+	Duration          time.Duration            `json:"duration"`
+	Queries           int64                    `json:"queries"`
+	Writes            int64                    `json:"writes"`
+	Reads             int64                    `json:"reads"`
+	WriteTransactions int64                    `json:"writeTransactions"`
+	Rows              int64                    `json:"rows"`
+	DBTime            time.Duration            `json:"dbTime"`
+	LockWait          time.Duration            `json:"lockWait"`
+	PoolAcquire       time.Duration            `json:"poolAcquire,omitempty"`
+	WriterGate        time.Duration            `json:"writerGate,omitempty"`
+	Admission         time.Duration            `json:"admission,omitempty"`
+	Prepare           time.Duration            `json:"prepare,omitempty"`
+	AllocBytes        uint64                   `json:"allocBytes,omitempty"`
+	Allocs            uint64                   `json:"allocs,omitempty"`
+	Statements        []store.StatementStat    `json:"statements,omitempty"`
 }
 
 // perfTestRequest, set only by the performance gate's own test, runs inside
@@ -286,7 +288,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 				p.writeTrace(PerfTraceRecord{
 					Route: details.Route, RenditionID: details.RenditionID,
 					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: status, Reason: reason, Phase: phase, Phases: phases, Bytes: recorder.BytesWritten(),
-					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
+					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Reads: stats.Reads(), WriteTransactions: stats.WriteTransactions(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
 					PoolAcquire: waits.PoolAcquire, WriterGate: waits.WriterGate, Admission: waits.BackgroundAdmission, Prepare: waits.StatementPrepare,
 					Statements: stats.Statements(),
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
@@ -456,7 +458,7 @@ func (p *perfObserver) observeLineupBuild(ctx context.Context, build func(contex
 	p.writeTrace(PerfTraceRecord{
 		Work: "background build", ParentTag: parent, Surface: "xtream", Method: http.MethodGet, Path: "/xtream/get.php",
 		Status: status, Start: start, Duration: time.Since(start), Queries: stats.Queries(), Rows: stats.Rows(),
-		Writes: stats.Writes(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), Statements: stats.Statements(),
+		Writes: stats.Writes(), Reads: stats.Reads(), WriteTransactions: stats.WriteTransactions(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), Statements: stats.Statements(),
 	})
 	return err
 }

@@ -30,6 +30,7 @@ import (
 // whose statement or row count grows with the library is O(library).
 type QueryStats struct {
 	transactions atomic.Int64
+	reads        atomic.Int64
 	queries      atomic.Int64
 	writes       atomic.Int64
 	rows         atomic.Int64
@@ -160,7 +161,7 @@ func QueryStatsFrom(ctx context.Context) *QueryStats {
 // recorder is what a driver records into: a QueryStats, or a chain of nested measurements.
 type recorder interface {
 	record(query string, rows int64, d time.Duration)
-	wrote()
+	addSQLCounts(reads, writes, transactions int64)
 	waited(d time.Duration)
 	beganWrite()
 }
@@ -177,9 +178,9 @@ func (c *chainedStats) record(q string, rows int64, d time.Duration) {
 
 func (c *chainedStats) beganWrite() { c.inner.beganWrite(); c.outer.beganWrite() }
 
-func (c *chainedStats) wrote() {
-	c.inner.wrote()
-	c.outer.wrote()
+func (c *chainedStats) addSQLCounts(reads, writes, transactions int64) {
+	c.inner.addSQLCounts(reads, writes, transactions)
+	c.outer.addSQLCounts(reads, writes, transactions)
 }
 
 func (c *chainedStats) waited(d time.Duration) {
@@ -292,7 +293,14 @@ func (s *QueryStats) beganWrite() { s.transactions.Add(1) }
 // WriteTransactions counts admitted write transactions, independently of rows.
 func (s *QueryStats) WriteTransactions() int64 { return s.transactions.Load() }
 
-func (s *QueryStats) wrote() { s.writes.Add(1) }
+func (s *QueryStats) addSQLCounts(reads, writes, transactions int64) {
+	s.reads.Add(reads)
+	s.writes.Add(writes)
+	s.transactions.Add(transactions)
+}
+
+// Reads counts non-mutating SQL statements and SELECTs with modifying CTEs.
+func (s *QueryStats) Reads() int64 { return s.reads.Load() }
 
 // Writes counts executed statements classified as mutations, including
 // statements that return rows.

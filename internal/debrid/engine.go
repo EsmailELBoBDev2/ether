@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"path"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/lru"
@@ -230,8 +230,7 @@ func newStreamingTransport(limit *connCap) *http.Transport {
 }
 
 func configureStreamingTransport(tr *http.Transport, limit *connCap, wrap ...func(dialFunc) dialFunc) {
-	d := &net.Dialer{Timeout: mediaDialTimeout, KeepAlive: 30 * time.Second}
-	dial := d.DialContext
+	dial := egress.TCPDialer(mediaDialTimeout, 30*time.Second)
 	for _, apply := range wrap {
 		dial = apply(dial)
 	}

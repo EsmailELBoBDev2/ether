@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
@@ -96,7 +97,7 @@ type extraPlayStore struct {
 
 func newExtraPlayStore(client *http.Client) *extraPlayStore {
 	if client == nil {
-		client = &http.Client{Transport: http.DefaultTransport}
+		client = newDirectHTTPClient(nil)
 	}
 	return &extraPlayStore{
 		sessions: map[string]*extraSession{},
@@ -116,13 +117,13 @@ func (st *extraPlayStore) setClient(client *http.Client) {
 
 func (st *extraPlayStore) httpClient() *http.Client {
 	if st == nil {
-		return http.DefaultClient
+		return newDirectHTTPClient(nil)
 	}
 	st.mu.Lock()
 	c := st.client
 	st.mu.Unlock()
 	if c == nil {
-		return http.DefaultClient
+		return newDirectHTTPClient(nil)
 	}
 	return c
 }
@@ -530,14 +531,17 @@ func (s *Server) prepareExtra(ctx context.Context, pr *Request, p *playRequest, 
 }
 
 func (s *Server) extraRemoteProxy(rawURL string) (*url.URL, error) {
-	if s.host.DirectProxy == nil || rawURL == "" {
+	if rawURL == "" {
 		return nil, nil
 	}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	return s.host.DirectProxy(req)
+	if s.host.DirectProxy != nil {
+		return s.host.DirectProxy(req)
+	}
+	return egress.ProxyFunc(egress.CapExtras)(req)
 }
 
 func redactProxyError(err error, proxy *url.URL) string {

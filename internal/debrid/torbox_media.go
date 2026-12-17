@@ -160,13 +160,15 @@ func (b *torBoxMediaBudget) pauseUntil(host string) time.Time {
 	return time.Time{}
 }
 
+var defaultMediaTransport = newDebridClient(0).Transport
+
 func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time, atConnection bool, sent func(*http.Request)) *http.Client {
 	// Keep the existing transports and their pools. The wrapper sees each
 	// redirect hop before the guard rewrites addresses for safe dialing.
 	client := *hc
 	next := hc.Transport
 	if next == nil {
-		next = newDebridClient(0).Transport
+		next = defaultMediaTransport
 	}
 	client.Transport = torBoxMediaTransport{b, next, now, atConnection, sent}
 	return &client
@@ -276,7 +278,7 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 	client := *hc
 	next := hc.Transport
 	if next == nil {
-		next = newDebridClient(0).Transport
+		next = defaultMediaTransport
 	}
 	client.Transport = mediaRequestLogger{next, e}
 	return client.Do(req)

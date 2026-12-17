@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plexextra"
 )
 
@@ -71,7 +70,7 @@ func NewPlexDiscover(o PlexDiscoverOptions) *PlexDiscover {
 	if o.HTTP != nil {
 		hc = *o.HTTP
 	} else {
-		hc = *egress.Client(egress.CapDirect, 8*time.Second)
+		hc = *newExtrasClient(8 * time.Second)
 	}
 	// Never forward X-Plex-Token across redirects, and capture Part.key 302s
 	// server-side without following them with auth headers.

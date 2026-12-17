@@ -21,6 +21,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/language"
 
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/flight"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
@@ -287,7 +288,7 @@ func NewServer(d Deps) *Server {
 	}
 	httpClient := host.MetadataHTTP
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 20 * time.Second}
+		httpClient = egress.Client(egress.CapMetadata, 20*time.Second)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	rt, ok := host.Sessions.(frontend.SessionRuntime)
@@ -515,15 +516,11 @@ func (s *Server) homeCache() *homeCache {
 }
 
 func newDirectHTTPClient(proxy func(*http.Request) (*url.URL, error)) *http.Client {
-	if proxy == nil {
-		return nil
+	client := egress.Client(egress.CapExtras, 0)
+	if proxy != nil {
+		client.Transport.(*http.Transport).Proxy = proxy
 	}
-	if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
-		cloned := tr.Clone()
-		cloned.Proxy = proxy
-		return &http.Client{Transport: cloned}
-	}
-	return &http.Client{Transport: &http.Transport{Proxy: proxy}}
+	return client
 }
 
 // bindHost binds or updates the generic frontend host services on s.

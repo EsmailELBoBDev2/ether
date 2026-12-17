@@ -115,3 +115,89 @@ func TestMetadataPriority(t *testing.T) {
 		}
 	}
 }
+
+type hookTransport struct {
+	mode atomic.Int32 // 1 transport error, 2 HTTP 503
+	hits atomic.Int64
+	hook func(hit int64)
+}
+
+func (p *hookTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	hit := p.hits.Add(1)
+	if p.hook != nil {
+		p.hook(hit)
+	}
+	if p.mode.Load() == 1 {
+		return nil, errors.New("dial tcp: connection refused")
+	}
+	return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(`{}`)), Header: http.Header{}, Request: r}, nil
+}
+
+// When the viewer breaker opens during Keep's retry ladder, Keep stops
+// before its next sleep and before taking another rate-limit token. Play's
+// ladder does not look at Keep's breaker.
+func TestKeepStopsOnPlayBreakerMidRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     int32
+		play     bool          // run the request as Play, with Keep's breaker opening
+		own      bool          // Keep's own breaker opens (a concurrent Keep failure, or this one)
+		primed   int           // Keep failures recorded before the request
+		openAt   time.Duration // when the other breaker opens: 0 during the first attempt
+		hits     int64
+		slept    time.Duration
+		takeLeft float64 // tokens left of 40
+	}{
+		{name: "503", mode: 2, hits: 1, takeLeft: 39},
+		{name: "transport", mode: 1, hits: 1, takeLeft: 39},
+		{name: "during the sleep", mode: 2, openAt: 100 * time.Millisecond, hits: 1, slept: 500 * time.Millisecond, takeLeft: 39},
+		{name: "Play ignores Keep's breaker", mode: 2, play: true, hits: 4, slept: 3500 * time.Millisecond, takeLeft: 36},
+		{name: "Keep's breaker opens during the sleep", mode: 2, own: true, openAt: 100 * time.Millisecond, hits: 1, slept: 500 * time.Millisecond, takeLeft: 39},
+		{name: "Keep's own transport failure opens its breaker", mode: 1, own: true, primed: breakerThreshold - 1, hits: 1, takeLeft: 39},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rt := &hookTransport{}
+				rt.mode.Store(tc.mode)
+				c := New("k", nil, WithTestTransport(rt), WithRateLimit(0.0001, 40))
+				defer c.Close()
+				other := &c.brk
+				ctx := keepCtx(t.Context())
+				if tc.play {
+					other, ctx = &c.keepBrk, core.WithExplicitPlay(t.Context())
+				}
+				if tc.own {
+					other = &c.keepBrk
+				}
+				for range tc.primed {
+					c.keepBrk.failure(time.Now())
+				}
+				open := func() {
+					for range breakerThreshold {
+						other.failure(time.Now())
+					}
+				}
+				rt.hook = func(hit int64) {
+					if hit != 1 || tc.primed > 0 {
+						return
+					}
+					if tc.openAt == 0 {
+						open()
+					} else {
+						time.AfterFunc(tc.openAt, open)
+					}
+				}
+				start := time.Now()
+				if _, err := c.MovieDetails(ctx, 603); err == nil {
+					t.Fatal("expected failure")
+				}
+				c.lim.mu.Lock()
+				left := c.lim.tokens
+				c.lim.mu.Unlock()
+				if rt.hits.Load() != tc.hits || time.Since(start) != tc.slept || left < tc.takeLeft || left >= tc.takeLeft+1 {
+					t.Fatalf("hits %d slept %v tokens left %.4f", rt.hits.Load(), time.Since(start), left)
+				}
+			})
+		})
+	}
+}

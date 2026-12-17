@@ -4081,7 +4081,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		if reason != "" {
 			if strings.HasPrefix(reason, "title mismatch") && s.releaseTitleIDs != nil && t != nil && sreq.IDs != (core.IDs{}) && (sreq.Type == core.TypeEpisode || sreq.Type == core.TypeMovie) {
-				if s.titleMismatchIdentityOnly(rel, t, sreq, env.lang) {
+				if s.titleMismatchIdentityOnly(env.keep, rel, t, sreq, env.lang) {
 					titleRej.identity = append(titleRej.identity, rel)
 					if s.titleMismatchPolicyOK(rel, t, profile, rcfg, req, preferred) {
 						titleRej.playable = append(titleRej.playable, rel)

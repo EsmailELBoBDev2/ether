@@ -141,8 +141,9 @@ type Entry struct {
 }
 
 type index struct {
-	keepChecked atomic.Bool // This complete generation was checked by a Keep lookup.
-	asOf        time.Time   // oldest successful contribution, independent of retry backoff
+	keepChecked atomic.Bool  // This complete generation was checked by a Keep lookup.
+	usableState atomic.Int32 // keepUsable: 0 unknown, 1 dated with primary mappings, 2 not
+	asOf        time.Time    // oldest successful contribution, independent of retry backoff
 	generation  uint64
 	titles      map[animeTitleKey]animeTitle
 	shows       map[int64][]entry  // TMDB tv id
@@ -859,22 +860,37 @@ func normIMDB(s string) string {
 // episode's number inside that entry. ok is false when the request has no
 // unambiguous mapping. err is non-nil only when the dataset is unavailable.
 func (s *Service) Lookup(ctx context.Context, req core.SearchRequest, db string) (id int64, episode int, ok bool, err error) {
+	id, episode, _, ok, err = s.LookupWithGeneration(ctx, req, db)
+	return id, episode, ok, err
+}
+
+// LookupWithGeneration is Lookup plus the generation of the snapshot that
+// answered, hit or miss. The generation is zero unless that snapshot is
+// current and was checked by Keep, so it can be compared with KeepGeneration.
+func (s *Service) LookupWithGeneration(ctx context.Context, req core.SearchRequest, db string) (id int64, episode int, generation uint64, ok bool, err error) {
 	if req.Type == core.TypeEpisode && req.EffectiveEpisodeOrder().Kind != core.OrderAired {
-		return 0, 0, false, nil
+		return 0, 0, 0, false, nil
 	}
 	idx, err := s.load(ctx)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, 0, false, err
 	}
 	id, episode, ok = idx.lookup(req, db)
 	if !ok && core.KeepWork(ctx) && s.expired(idx) {
 		idx, err = s.refreshKeep(ctx, false)
+		if err == nil {
+			// The map expired after load: check the new one the same way.
+			idx, err = s.checkForKeep(ctx, idx)
+		}
 		if err != nil {
-			return 0, 0, false, err
+			return 0, 0, 0, false, err
 		}
 		id, episode, ok = idx.lookup(req, db)
 	}
-	return id, episode, ok, nil
+	if idx.keepChecked.Load() && !s.expired(idx) {
+		generation = idx.generation
+	}
+	return id, episode, generation, ok, nil
 }
 
 // LookupCached answers from the in-memory index or the durable local disk

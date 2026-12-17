@@ -243,12 +243,18 @@ func (s *Service) enqueueSeaDexMapping(keep bool, key string, req core.SearchReq
 	s.enqueueSeaDexJob(keep, seaDexJob{dedupKey: dedup, reqKey: key, sreq: req})
 }
 
+// keepAnimeIDs reports which map snapshot answered. Keep confirms a key
+// only from a snapshot it checked, so a mapper without it confirms none.
+type keepAnimeIDs interface {
+	LookupWithGeneration(ctx context.Context, req core.SearchRequest, db string) (id int64, episode int, generation uint64, ok bool, err error)
+	KeepGeneration() uint64
+}
+
 func (s *Service) keepMapGeneration() uint64 {
-	if m, ok := s.animeIDs.(interface{ KeepGeneration() uint64 }); ok {
+	if m, ok := s.animeIDs.(keepAnimeIDs); ok {
 		return m.KeepGeneration()
 	}
-	// Other mappers have no shared snapshot to invalidate.
-	return 1
+	return 0
 }
 
 func (s *Service) cachedSeaDexAniListID(ctx context.Context, reqKey string, sreq core.SearchRequest, now time.Time) (int64, bool) {
@@ -473,12 +479,24 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 		if keep && job.sreq.Type == core.TypeEpisode && job.sreq.EffectiveEpisodeOrder().Kind != core.OrderAired {
 			return
 		}
-		var coverage *core.SearchCoverage
+		var (
+			coverage *core.SearchCoverage
+			id       int64
+			ok       bool
+			err      error
+		)
 		if keep {
 			ctx, coverage = core.WithSearchCoverage(ctx)
-			job.generation = s.keepMapGeneration()
+			// The lookup may load or check the map itself. Its answer is
+			// tied to the snapshot it used, not the one current before it.
+			if m, mok := s.animeIDs.(keepAnimeIDs); mok {
+				id, _, job.generation, ok, err = m.LookupWithGeneration(ctx, job.sreq, animemap.AniList)
+			} else {
+				id, _, ok, err = s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
+			}
+		} else {
+			id, _, ok, err = s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
 		}
-		id, _, ok, err := s.animeIDs.Lookup(ctx, job.sreq, animemap.AniList)
 		if err != nil || keep && coverage.Incomplete() {
 			return
 		}
@@ -543,6 +561,7 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 	// The database stores whole seconds. Keep yields on ties too, since
 	// an ordinary response may have arrived in the same second.
 	written := false
+	own := entry
 	if keep && s.db != nil {
 		entry, written = s.storeSeaDex(ctx, entry, payload, now)
 		if entry == nil {
@@ -550,9 +569,17 @@ func (s *Service) runSeaDexJob(keep bool, job seaDexJob) {
 		}
 	}
 	s.mu.Lock()
-	if current := s.seaDexMem[alID]; keep && current != nil && !current.fetchedAt.Before(now) {
-		s.mu.Unlock()
-		return
+	// Keep's own result yields to anything published since it started. A
+	// stored row it adopted instead is newer than memory or changes nothing.
+	if current := s.seaDexMem[alID]; keep && current != nil {
+		newest := now
+		if entry != own {
+			newest = entry.fetchedAt
+		}
+		if !current.fetchedAt.Before(newest) {
+			s.mu.Unlock()
+			return
+		}
 	}
 	boundMap(s.seaDexMem, maxSeaDexMem, func(e *seaDexEntry) bool { return e == nil || !fetchedAt.Before(e.expiresAt) })
 	s.seaDexMem[alID] = entry
@@ -618,6 +645,12 @@ func (s *Service) saveSeaDexKey(ctx context.Context, job seaDexJob, alID int64, 
 		return
 	}
 	s.mu.Lock()
+	// Check again under the lock: a Play save that follows a map refresh
+	// must not be replaced by this result.
+	if core.KeepWork(ctx) && job.generation != s.keepMapGeneration() {
+		s.mu.Unlock()
+		return
+	}
 	boundMap(s.seaDexKeys, maxSeaDexKeys, func(v seaDexKeyCache) bool { return now.Sub(v.updatedAt) >= seaDexRetention })
 	kc := seaDexKeyCache{alID: alID, updatedAt: now}
 	if core.KeepWork(ctx) {
@@ -634,13 +667,19 @@ func (s *Service) saveSeaDexKey(ctx context.Context, job seaDexJob, alID int64, 
 	}
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_, _ = s.db.ExecContext(wctx,
-		`INSERT INTO resolver_seadex_keys(lookup_key, anilist_id, updated_at)
+	q := `INSERT INTO resolver_seadex_keys(lookup_key, anilist_id, updated_at)
 		 VALUES (?,?,?)
 		 ON CONFLICT(lookup_key) DO UPDATE SET
 		   anilist_id=excluded.anilist_id,
-		   updated_at=excluded.updated_at`,
-		reqKey, alID, now.Unix())
+		   updated_at=excluded.updated_at`
+	args := []any{reqKey, alID, now.Unix()}
+	if core.KeepWork(ctx) {
+		// A Play save may land between the unlock and this write. It was
+		// stamped after the map it used, so Keep yields to it, ties included.
+		q += " WHERE resolver_seadex_keys.updated_at < ?"
+		args = append(args, now.Unix())
+	}
+	_, _ = s.db.ExecContext(wctx, q, args...)
 }
 
 type seaDexRecordsResponse struct {

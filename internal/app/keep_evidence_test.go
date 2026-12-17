@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -176,7 +177,7 @@ func TestKeepStoredEvidence(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
 						keep := core.WithKeptBackground(t.Context())
 
-						opts := resolver.Options{AnimeIDs: matrixMapping{row == "SeaDex payload", complete}, SeaDexClient: &http.Client{Transport: keepTransport(func(*http.Request) (*http.Response, error) {
+						opts := resolver.Options{AnimeIDs: matrixMapping{row == "SeaDex payload", complete, new(atomic.Bool)}, SeaDexClient: &http.Client{Transport: keepTransport(func(*http.Request) (*http.Response, error) {
 							if !complete {
 								return nil, core.ErrSourceUnavailable
 							}
@@ -225,7 +226,27 @@ func TestKeepStoredEvidence(t *testing.T) {
 	}
 }
 
-type matrixMapping struct{ mapped, complete bool }
+// matrixMapping acts like the real map: a complete map gets a Keep
+// generation only once a Keep lookup has checked it.
+type matrixMapping struct {
+	mapped, complete bool
+	checked          *atomic.Bool
+}
+
+func (m matrixMapping) LookupWithGeneration(ctx context.Context, r core.SearchRequest, db string) (int64, int, uint64, bool, error) {
+	id, ep, ok, err := m.Lookup(ctx, r, db)
+	if err == nil && core.KeepWork(ctx) {
+		m.checked.Store(true)
+	}
+	return id, ep, m.KeepGeneration(), ok, err
+}
+
+func (m matrixMapping) KeepGeneration() uint64 {
+	if m.checked.Load() {
+		return 1
+	}
+	return 0
+}
 
 func (m matrixMapping) Lookup(_ context.Context, r core.SearchRequest, _ string) (int64, int, bool, error) {
 	if !m.complete {

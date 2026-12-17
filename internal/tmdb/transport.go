@@ -494,12 +494,29 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 		group += "/changes"
 	}
 	counter := requestCounter(group)
+	// Keep stops when either breaker opens during its ladder: before a
+	// retry sleep, before taking a token and after the wait.
+	keep := brk == &c.keepBrk
+	stopped := func() bool {
+		now := time.Now()
+		return brk.open(now) || keep && c.brk.open(now)
+	}
+	// A ladder cut short reports the failure that started it.
+	stop := func() error {
+		if lastErr != nil {
+			return lastErr
+		}
+		return ErrUnavailable
+	}
 	for attempt := 0; attempt <= c.opts.maxRetries; attempt++ {
+		if keep && stopped() {
+			return nil, "", false, stop()
+		}
 		if err := c.lim.wait(ctx); err != nil {
 			return nil, "", false, err
 		}
-		if brk == &c.keepBrk && c.brk.open(time.Now()) {
-			return nil, "", false, ErrUnavailable
+		if keep && stopped() {
+			return nil, "", false, stop()
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, full, nil)
 		if err != nil {
@@ -556,7 +573,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 					if ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), 0); ra > 0 {
 						wait = ra
 					}
-					if attempt < c.opts.maxRetries && !brk.open(time.Now()) {
+					if attempt < c.opts.maxRetries && !stopped() {
 						c.logAttempt(ctx, start, "tmdb: rate-limit backoff", path, attempt+1, resp.StatusCode, wait, he)
 						if err := sleepCtx(ctx, wait); err != nil {
 							return nil, "", false, err
@@ -571,7 +588,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 				return nil, "", false, he
 			}
 		}
-		if attempt < c.opts.maxRetries && !brk.open(time.Now()) {
+		if attempt < c.opts.maxRetries && !stopped() {
 			if err := sleepCtx(ctx, backoff); err != nil {
 				return nil, "", false, err
 			}

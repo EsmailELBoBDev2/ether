@@ -134,7 +134,7 @@ func (p *torBox) acquireFromZip(
 	hc := p.opts.MediaHTTPClient
 	budget, now := &p.mediaBudget, p.opts.Now
 	var sent func(*http.Request)
-	var atConnection bool
+	atConnection := p.defaultMediaClient
 	if req.mediaEngine != nil {
 		budget, now = &req.mediaEngine.torBoxMedia, req.mediaEngine.now
 		sent = req.mediaEngine.noteMediaRequest

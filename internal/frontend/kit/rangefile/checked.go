@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -42,20 +43,12 @@ func ServeChecked(w http.ResponseWriter, r *http.Request, name, identity string,
 				if length == 0 {
 					out.hasBody = false
 				}
+				reader.setDownloadEnd(start + length)
 				out.WriteHeader(status)
 				if r.Method == http.MethodHead || length == 0 {
 					return nil
 				}
-				bodyReader := reader
-				if core.DownloadRange(ctx) {
-					bodyReader = &checkedReader{src: src, ctx: core.WithDownloadEnd(ctx, start+length)}
-					out.reader = bodyReader
-				}
-				err := copyBody(out, io.NewSectionReader(bodyReader, start, length))
-				if bodyReader != reader && bodyReader.failure != nil {
-					reader.recordFailure(bodyReader.failure.offset, bodyReader.failure.err)
-				}
-				return err
+				return copyBody(out, io.NewSectionReader(reader, start, length))
 			},
 		})
 	} else {
@@ -155,6 +148,14 @@ func (r *checkedReader) ReadAt(p []byte, off int64) (n int, err error) {
 	return n, err
 }
 
+func (r *checkedReader) setDownloadEnd(end int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if end > 0 && core.DownloadRange(r.ctx) {
+		r.ctx = core.WithDownloadEnd(r.ctx, end)
+	}
+}
+
 // recordFailure must be called with r.mu held.
 func (r *checkedReader) recordFailure(offset int64, err error) {
 	if r.failure == nil {
@@ -174,6 +175,22 @@ type checkedResponse struct {
 
 func (w *checkedResponse) WriteHeader(status int) {
 	w.status = status
+	if w.hasBody && w.reader.reportOnDemand {
+		// ServeContent sets these before copying a full or single-range
+		// response. Multipart downloads have no single contiguous end.
+		var start, end, size int64
+		switch status {
+		case http.StatusOK:
+			if _, err := fmt.Sscan(w.Header().Get("Content-Length"), &size); err == nil {
+				w.reader.setDownloadEnd(size)
+			}
+		case http.StatusPartialContent:
+			if _, err := fmt.Sscanf(w.Header().Get("Content-Range"), "bytes %d-%d/%d", &start, &end, &size); err == nil &&
+				start >= 0 && end >= start && end < size {
+				w.reader.setDownloadEnd(end + 1)
+			}
+		}
+	}
 	if !w.hasBody || (status != http.StatusOK && status != http.StatusPartialContent) {
 		w.commit()
 	}

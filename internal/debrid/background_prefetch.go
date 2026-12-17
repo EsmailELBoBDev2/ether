@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -37,7 +38,7 @@ func (f *remoteFile) prefetchSerial(ctx context.Context, ranges [][2]int64, maxR
 // backgroundRun uses 128 MiB when the owner leaves the request size on
 // automatic. The caller still bounds the run to the bytes it needs.
 func (f *remoteFile) backgroundRun(maxRun int64) int64 {
-	if f.e.svc.Config().ChunkBytes == 0 {
+	if f.e.cache != nil && f.e.svc.Config().ChunkBytes <= 0 {
 		return max(maxRun, (128<<20)/f.e.block)
 	}
 	return maxRun
@@ -51,7 +52,14 @@ func (f *remoteFile) prefetchBlock(ctx context.Context, idx, blocks int64) ([]by
 	}
 	run := context.WithValue(ctx, spanFallbackKey{}, plain)
 	run = context.WithValue(run, refillBatchKey{}, int64(1))
-	return f.block(ctx, idx, fetchPrefetch, blocks, run, nil)
+	data, err := f.block(ctx, idx, fetchPrefetch, blocks, run, nil)
+	if errors.Is(err, core.ErrBudgetExhausted) && ctx.Err() == nil {
+		return f.block(ctx, idx, fetchPrefetch, plain, ctx, nil)
+	}
+	if clipped := f.limitLargeRun(blocks); errors.Is(err, errRunCancelled) && ctx.Err() == nil && clipped < blocks {
+		return f.block(ctx, idx, fetchPrefetch, clipped, ctx, nil)
+	}
+	return data, err
 }
 
 func (s *httpSource) downloadAhead(caller, epoch context.Context, from, end, maxRun int64) {
@@ -74,6 +82,7 @@ func (s *httpSource) downloadAhead(caller, epoch context.Context, from, end, max
 			return
 		}
 		ctx, cancel := context.WithCancel(inheritReadPriority(epoch, caller))
+		ctx = core.WithReadOrigin(ctx, "download.original", "sequential transfer")
 		stop := context.AfterFunc(caller, cancel)
 		release := context.CancelFunc(func() { stop(); cancel() })
 		ctx = context.WithValue(ctx, runDoneKey{}, release)

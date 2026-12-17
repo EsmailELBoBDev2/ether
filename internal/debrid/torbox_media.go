@@ -148,10 +148,16 @@ func (b *torBoxMediaBudget) paused(raw string, now time.Time) bool {
 	if err != nil {
 		return false
 	}
+	return now.Before(b.pauseUntil(torBoxMediaHostKey(u)))
+}
+
+func (b *torBoxMediaBudget) pauseUntil(host string) time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	h := b.hosts[torBoxMediaHostKey(u)]
-	return h != nil && now.Before(h.pausedUntil)
+	if h := b.hosts[host]; h != nil {
+		return h.pausedUntil
+	}
+	return time.Time{}
 }
 
 func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time, atConnection bool, sent func(*http.Request)) *http.Client {
@@ -178,6 +184,9 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	host := torBoxMediaHostKey(req.URL)
 	origin := (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
 	b := t.budget
+	if until := b.pauseUntil(host); t.now().Before(until) {
+		return nil, &torBoxHostThrottle{origin, until}
+	}
 	ctx, cancel := context.WithCancelCause(req.Context())
 	queued := req.WithContext(ctx)
 	var h *torBoxMediaHost
@@ -260,7 +269,7 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
 	if route, _ := req.Context().Value(providerMediaKey{}).(mediaRoute); route.key == config.DebridTorBox {
-		atConnection := e.ownedPrimary && (hc == e.hc || hc == e.hcReplay) ||
+		atConnection := e.ownedPrimary && (hc == e.hc || hc == e.hcReplay || req.Context().Value(speedDialKey{}) != nil) ||
 			e.ownedHedge && (hc == e.hedge || hc == e.hedgeReplay)
 		return e.torBoxMedia.client(hc, e.now, atConnection, e.noteMediaRequest).Do(req)
 	}

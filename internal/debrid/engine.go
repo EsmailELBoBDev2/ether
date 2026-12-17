@@ -118,7 +118,7 @@ type Engine struct {
 	hc                       *http.Client
 	hedge                    *http.Client
 	ownedPrimary, ownedHedge bool
-	rangeTraffic             [fetchEdgeProbe + 1]mediaRangeTraffic
+	rangeTraffic             [fetchSpeedProbe + 1]mediaRangeTraffic
 	log                      *slog.Logger
 	now                      func() time.Time
 	delay                    time.Duration
@@ -620,11 +620,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 		defer body.Close()
 		_, err = io.CopyN(io.Discard, body, min(f.size, 65536))
 		if err == nil && served.host != "" {
-			now := f.e.now()
-			// Probe approval uses an approximately 1 MiB/s delivery
-			// floor. Use the same floor for completed media blocks.
-			flowing := now.Sub(blockAt) <= time.Duration(len(buf))*time.Second/(1<<20)
-			f.e.recent.recordDelivery(served.provider, served.host, now, flowing) // a sample delivered whole counts
+			f.e.recent.record(served.provider, served.host, f.e.now()) // a sample delivered whole counts
 		}
 		return err == nil, err
 	}
@@ -893,6 +889,7 @@ const (
 	fetchDurable                    // urgent, but published only once on disk (health checks)
 	fetchMetadata                   // container index/metadata reads: single-conn, no hedge
 	fetchEdgeProbe
+	fetchSpeedProbe
 )
 
 func (m fetchMode) String() string {
@@ -909,6 +906,8 @@ func (m fetchMode) String() string {
 		return "metadata"
 	case fetchEdgeProbe:
 		return "edge-probe"
+	case fetchSpeedProbe:
+		return "speed-probe"
 	}
 	return "unknown"
 }
@@ -1737,6 +1736,11 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			// returns. Observe its result instead of starting a second run.
 			fl, initial = initial, nil
 		}
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch &&
+			fl.stopBatch != nil && fl.first < idx && callerUrgent(ctx) {
+			f.retireBatchLocked(fl)
+			fl = nil
+		}
 		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.stopBatch == nil && fl.first < idx && !fl.tailPrefetch {
 			// Playback read-ahead is joined even at a later block: stealing
 			// its tail duplicates bytes and strands its warm connection.
@@ -1953,6 +1957,16 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	return head, true
 }
 
+// retireBatchLocked cancels the producer and unclaims only its own blocks.
+func (f *remoteFile) retireBatchLocked(fl *blockFlight) {
+	fl.stopBatch()
+	for i := fl.first; i < fl.end; i++ {
+		if old := f.flights[i]; old != nil && old.demand == fl.demand {
+			delete(f.flights, i)
+		}
+	}
+}
+
 func (f *remoteFile) promoteDemand(fl *blockFlight) {
 	if fl.unattended {
 		return
@@ -1990,6 +2004,8 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	runCtx := ctx
 	batched := fls[0].stopBatch != nil
 	ctx = context.WithValue(ctx, capWaitKey{}, fls[0].capWait)
+	ctx = context.WithValue(ctx, fetchModeKey{}, mode)
+	ctx = context.WithValue(ctx, playheadDemandKey{}, fls[0].demand)
 	var stopCallerWatch func() bool
 	if caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context); caller != nil {
 		// The epoch owns the range, but the caller can abandon a cold
@@ -2040,8 +2056,12 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		defer close(finished)
 		go f.keepWarmOnYield(reqCtx, finished, &remaining, mode, cancelHTTP)
 	}
-	httpCtx = context.WithValue(httpCtx, fetchModeKey{}, mode)
-	httpCtx = context.WithValue(httpCtx, playheadDemandKey{}, fls[0].demand)
+	if batched && mode == fetchReadAhead {
+		var stop context.CancelFunc
+		reqCtx, stop = f.yieldCtx(ctx)
+		defer stop()
+		httpCtx = reqCtx
+	}
 	if preempt != nil {
 		httpCtx = context.WithValue(httpCtx, fetchPreemptKey{}, preempt)
 	}
@@ -2312,7 +2332,10 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		if served.host != "" {
 			// A block this edge delivered whole is evidence it can carry
 			// a replay (recentEdges); header-only answers never get here.
-			f.e.recent.record(served.provider, served.host, f.e.now())
+			now := f.e.now()
+			// Match the alternate-edge probe's delivery floor.
+			flowing := now.Sub(blockAt) <= time.Duration(len(buf))*time.Second/(1<<20)
+			f.e.recent.recordDelivery(served.provider, served.host, now, flowing)
 		}
 		f.hasMedia.Store(true)
 		got += int64(len(buf))
@@ -2887,6 +2910,11 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				}
 				if short, ok := err.(*shortRangeError); ok {
 					short.host = resp.Request.URL.Host
+					f.mu.Lock()
+					if f.gen == gen {
+						f.spanHost, f.spanGen = short.host, gen
+					}
+					f.mu.Unlock()
 				}
 				return nil, tm, servedBy{}, directMediaError(payload, err)
 			}
@@ -2925,7 +2953,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			f.mu.Unlock()
 			if !payload.IsDirect() {
 				served.provider = payload.Provider
-				if !payload.IsPluginProvider() {
+				if !payload.IsPluginProvider() && resp.Request != nil {
 					served.host = resp.Request.URL.Host
 				}
 			}
@@ -4254,12 +4282,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		f.bmu.Unlock()
 		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.first < first {
 			f.bmu.Lock()
-			fl.stopBatch()
-			for i := fl.first; i < fl.end; i++ {
-				if old := f.flights[i]; old != nil && old.demand == fl.demand {
-					delete(f.flights, i)
-				}
-			}
+			f.retireBatchLocked(fl)
 			present, fl = f.presentLocked(first), f.flights[first]
 			f.bmu.Unlock()
 		}
@@ -4439,7 +4462,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		return
 	}
 	if end := core.DownloadEnd(caller); end > 0 && fixed == 0 && sequentialBytes >= 4<<20 &&
-		f.e.cache != nil && s.aheadBudget() >= 128<<20 {
+		f.e.cache != nil && s.aheadBudget() >= 64<<20 {
 		s.downloadAhead(caller, epoch, from, end, maxRun)
 		return
 	}
@@ -4482,20 +4505,23 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		if fixed == 0 {
 			window = max(window, min(budget, 2*batch*f.e.block))
 		}
-		batch = min(batch, window/f.e.block)
+		reserve := int64(max(rate, float64(f.bitrateFloor.Load())) * 2.5)
+		batch = min(batch, max(1, (window-reserve)/f.e.block))
 	}
 	lastIdx := min(f.nblocks-1, from+window/f.e.block)
 	run := baseRun
 	if measured {
 		run = maxRun
-		if parallel == 1 && capRuns > 1 && s.readAheadDialUrgent(epoch) {
+		if parallel == 1 && capRuns > 1 && !healthy && s.readAheadDialUrgent(epoch) {
 			parallel = 2
 		}
 	}
 	if adaptive {
 		run = max(run, span)
 	}
-	run = max(run, batch)
+	if batch > 0 {
+		run = f.limitLargeRun(max(run, batch))
+	}
 	for idx := from + 1; idx <= lastIdx; {
 		f.bmu.Lock()
 		present := f.presentLocked(idx)
@@ -4556,6 +4582,11 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		}
 		if _, started := f.startRun(runCtx, idx, n, fetchReadAhead, true); !started {
 			<-slot
+			if runCtx.Err() != nil {
+				return
+			}
+			idx++
+			continue
 		}
 		idx += n
 		if !adaptive {

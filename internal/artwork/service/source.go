@@ -980,12 +980,17 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 	// An episode or season missing a wanted image falls back to its
 	// series' (ArtPath). Read those series in one batch rather than one
 	// title per series as each row is listed.
-	if len(catalogTitles) > 0 {
-		if pre, ok := a.Catalog.(interface {
-			PreloadStored(context.Context, []core.RatingKey)
+	if keys := fallbackParents(ctx, catalogTitles); len(keys) > 0 {
+		if batch, ok := a.Catalog.(interface {
+			StoredShowArtworkParents(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 		}); ok {
-			if parents := fallbackParents(ctx, catalogTitles); len(parents) > 0 {
-				pre.PreloadStored(ctx, parents)
+			if parents, err := batch.StoredShowArtworkParents(ctx, keys); err == nil {
+				for _, key := range keys {
+					if _, found := parents[key]; !found {
+						parents[key] = core.Title{}
+					}
+				}
+				ctx = context.WithValue(ctx, artworkParentPageKey{}, parents)
 			}
 		}
 	}
@@ -1227,7 +1232,7 @@ func fallbackParents(ctx context.Context, titles []core.Title) []core.RatingKey 
 				pk = pk.Parent()
 			}
 		}
-		if pk != 0 && pk.IsTitleKey() {
+		if pk.Kind() == core.KindShow {
 			out = append(out, pk)
 		}
 	}

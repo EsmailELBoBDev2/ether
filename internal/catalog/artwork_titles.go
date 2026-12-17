@@ -53,6 +53,55 @@ func (c *Catalog) summaryTitle(key core.RatingKey) (core.Title, bool) {
 	return t, ok
 }
 
+// StoredShowArtworkParents projects the fields ArtPath inherits from a show.
+// It includes held summaries, as StoredTitle does, and leaves absent keys
+// absent so an entire page can share one lookup, including misses.
+func (c *Catalog) StoredShowArtworkParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	keys = uniqueRatingKeys(keys)
+	out := make(map[core.RatingKey]core.Title, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	aliases, err := c.ResolveTitleAliases(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	resolved := make([]core.RatingKey, len(keys))
+	for n, key := range keys {
+		resolved[n] = key
+		if canonical := aliases[key]; canonical != 0 {
+			resolved[n] = canonical
+		}
+	}
+	filter, args := c.keyMembership("key", false, resolved)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT key,poster,backdrop,logo FROM catalog_titles WHERE "+filter, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	titles := make(map[core.RatingKey]core.Title, len(resolved))
+	for rows.Next() {
+		var title core.Title
+		if err := rows.Scan(&title.Key, &title.PosterPath, &title.BackdropPath, &title.LogoPath); err != nil {
+			return nil, err
+		}
+		titles[title.Key] = title
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for n, key := range resolved {
+		title, ok := titles[key]
+		if !ok {
+			title, ok = c.summaryTitle(key)
+		}
+		if ok {
+			out[keys[n]] = title
+		}
+	}
+	return out, nil
+}
+
 // UndatedSearchHit reports a long-tail search hit with no row whose release
 // date is not known yet. Search shows those, so artwork that requires a
 // released title admits them.

@@ -294,6 +294,16 @@ type pluginArtworkTitles struct {
 	app     *App
 }
 
+func (p pluginArtworkTitles) StoredShowArtworkParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	catalog, ok := p.catalog.(interface {
+		StoredShowArtworkParents(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+	})
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	return catalog.StoredShowArtworkParents(ctx, keys)
+}
+
 func (p pluginArtworkTitles) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	if key.IsPluginKey() {
 		if p.app == nil || p.app.pluginsRT == nil || p.app.pluginsRT.kindCatalog == nil {

@@ -1671,6 +1671,37 @@ func (v *library) Tracks(ctx context.Context, key Key, season, episode int) (cor
 	return info, ok, nil
 }
 
+func (v *library) TracksMany(ctx context.Context, targets []TrackTarget) (map[TrackTarget]core.MediaInfo, error) {
+	out := make(map[TrackTarget]core.MediaInfo)
+	for batch := range store.Chunks(targets, 300) {
+		args := make([]any, 0, 3*len(batch))
+		for _, target := range batch {
+			args = append(args, target.Key, target.Season, target.Episode)
+		}
+		values := strings.TrimSuffix(strings.Repeat("(?,?,?),", len(batch)), ",")
+		rows, err := v.DB.QueryContext(ctx, `SELECT key, season, episode, info_json FROM vault_tracks
+			WHERE (key, season, episode) IN (VALUES `+values+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var target TrackTarget
+			var raw string
+			if err = rows.Scan(&target.Key, &target.Season, &target.Episode, &raw); err != nil {
+				break
+			}
+			if info, ok := decodeVaultMedia(raw); ok {
+				out[target] = info
+			}
+		}
+		closeErr := rows.Close()
+		if err := errors.Join(err, rows.Err(), closeErr); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (v *library) SetTracks(ctx context.Context, key Key, season, episode int, info core.MediaInfo) error {
 	if key == "" || info.Estimated || info.Video() == nil {
 		return nil

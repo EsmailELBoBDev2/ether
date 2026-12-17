@@ -438,7 +438,8 @@ type Service struct {
 	videoTranscodingOff  bool
 	videoUnavailable     func() bool
 	remoteMaxBitrateKbps int
-	probedMedia          func(core.Release) (core.MediaInfo, bool)
+	probedMedia          func(context.Context, core.Release) (core.MediaInfo, bool)
+	probePage            func(context.Context, []core.Release) context.Context
 	localCacheHas        func(releaseID string) bool
 	localCacheStates     func(context.Context, []string) map[string]core.ReleaseCacheState
 	scorer               *FormatScorer
@@ -597,15 +598,23 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 	return s
 }
 
-// SetProbedMedia wires a zero-I/O lookup returning cached probed container
-// MediaInfo for a release so ranking and version lists use real tracks when
-// available.
+// SetProbedMedia supplies a cache lookup for callers without a batched reader.
 func (s *Service) SetProbedMedia(fn func(core.Release) (core.MediaInfo, bool)) {
+	if fn == nil {
+		s.SetProbedMediaPage(nil, nil)
+		return
+	}
+	s.SetProbedMediaPage(func(_ context.Context, rel core.Release) (core.MediaInfo, bool) {
+		return fn(rel)
+	}, nil)
+}
+
+func (s *Service) SetProbedMediaPage(fn func(context.Context, core.Release) (core.MediaInfo, bool), page func(context.Context, []core.Release) context.Context) {
 	if s == nil {
 		return
 	}
 	s.cfgMu.Lock()
-	s.probedMedia = fn
+	s.probedMedia, s.probePage = fn, page
 	s.cfgMu.Unlock()
 }
 
@@ -628,6 +637,10 @@ func (s *Service) ContentIDForRelease(releaseID string) string {
 }
 
 func (s *Service) probedMediaFor(rel core.Release) (core.MediaInfo, bool) {
+	return s.probedMediaIn(context.Background(), rel)
+}
+
+func (s *Service) probedMediaIn(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 	if s == nil {
 		return core.MediaInfo{}, false
 	}
@@ -637,16 +650,21 @@ func (s *Service) probedMediaFor(rel core.Release) (core.MediaInfo, bool) {
 	if fn == nil {
 		return core.MediaInfo{}, false
 	}
+
+	info, ok := fn(ctx, s.probeReleaseBinding(rel))
+	if !ok || info.Estimated || len(info.Streams) == 0 {
+		return core.MediaInfo{}, false
+	}
+	return info, true
+}
+
+func (s *Service) probeReleaseBinding(rel core.Release) core.Release {
 	if rel.ContentID == "" && rel.ID != "" {
 		if cid := s.ContentIDForRelease(rel.ID); strings.HasPrefix(cid, nzb.ContentIDPrefix) && !strings.Contains(cid, "|file:") {
 			rel.ContentID = cid
 		}
 	}
-	info, ok := fn(rel)
-	if !ok || info.Estimated || len(info.Streams) == 0 {
-		return core.MediaInfo{}, false
-	}
-	return info, true
+	return rel
 }
 
 func (s *Service) probedAudioLanguagesFor(rel core.Release) []string {
@@ -4046,6 +4064,19 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		inputs[i] = in
 		targeted[i] = rel
 	}
+	s.cfgMu.RLock()
+	page := s.probePage
+	s.cfgMu.RUnlock()
+	if page != nil {
+		pool := make([]core.Release, 0, len(targeted)+len(results))
+		for i, input := range inputs {
+			if input.identityReason == core.ReasonNotMediaFile || input.rel.ID == "" {
+				continue
+			}
+			pool = append(pool, s.probeReleaseBinding(input.rel), s.probeReleaseBinding(results[i]))
+		}
+		ctx = page(ctx, pool)
+	}
 	var playbackHistory slowPlaybackHistory
 	if !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
 		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
@@ -4069,7 +4100,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		matched = append(matched, rel)
 		raw := results[i]
 		if !anyProbedAudio && (env.skipPreference == "" || raw.ID != env.skipPreference) {
-			probe, ok := s.probedMediaFor(raw)
+			probe, ok := s.probedMediaIn(ctx, raw)
 			if prepared.releaseID != "" && raw.ID == prepared.releaseID {
 				probe, ok = prepared.info, true
 			}
@@ -4123,7 +4154,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				tr = len(trace.Candidates)
 				trace.Candidates = append(trace.Candidates, pinCandidateTrace(rel))
 			}
-			probe, probed := s.probedMediaFor(rel)
+			probe, probed := s.probedMediaIn(ctx, rel)
 			cands = append(cands, candidate{rel: rel, media: probe, videoProbed: probed && probe.Video() != nil, trace: tr, verified: verifiedIDs[rel.ID], langOK: true})
 			continue
 		}
@@ -4166,7 +4197,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		preferred := req.Prefer != "" && rel.ID == req.Prefer
 		preferLocal := rel.GrantedLocalFile()
-		probe, probed := s.probedMediaFor(rel)
+		probe, probed := s.probedMediaIn(ctx, rel)
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
 		}

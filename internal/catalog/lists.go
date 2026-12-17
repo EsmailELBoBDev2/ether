@@ -1502,19 +1502,7 @@ func (c *Catalog) similarCached(ctx context.Context, key core.RatingKey, limit i
 	cached, ok := c.similarCache[key]
 	c.listMu.Unlock()
 	if (!ok || !c.now().Before(cached.expires)) && !c.refreshMissed(cacheKey) {
-		items, err := c.hydrateValue(ctx, cacheKey, wait, func(bg context.Context) (any, error) {
-			items, err := c.fetchSimilar(core.WithoutCatalogViewer(bg), key)
-			if err != nil {
-				return nil, err
-			}
-			c.listMu.Lock()
-			if c.similarCache == nil || len(c.similarCache) >= listMirrorMax {
-				c.similarCache = make(map[core.RatingKey]listEntry)
-			}
-			c.similarCache[key] = listEntry{items: items, expires: c.now().Add(c.listTTL)}
-			c.listMu.Unlock()
-			return items, nil
-		})
+		items, err := c.refreshSimilar(ctx, key, wait)
 		if err == nil {
 			cached.items, _ = items.([]core.Title)
 		} else if wait > 0 && !ok {
@@ -1555,62 +1543,55 @@ func copySummaryTitles(items []core.Title) []core.Title {
 	return out
 }
 
-func (c *Catalog) fetchSimilar(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
-	id := key.TMDB()
-	var out []core.Title
-	seen := map[core.RatingKey]bool{key: true}
-	add := func(ts []core.Title) {
-		for _, t := range ts {
-			if !seen[t.Key] {
-				seen[t.Key] = true
-				out = append(out, t)
-			}
+func (c *Catalog) refreshSimilar(ctx context.Context, key core.RatingKey, wait time.Duration) (any, error) {
+	return c.hydrateValue(ctx, "similar:"+key.String(), wait, func(bg context.Context) (any, error) {
+		items, err := c.fetchSimilar(core.WithoutCatalogViewer(bg), key)
+		if err != nil {
+			return nil, err
 		}
-	}
+		c.listMu.Lock()
+		if c.similarCache == nil || len(c.similarCache) >= listMirrorMax {
+			c.similarCache = make(map[core.RatingKey]listEntry)
+		}
+		c.similarCache[key] = listEntry{items: items, expires: c.now().Add(c.listTTL)}
+		c.listMu.Unlock()
+		return items, nil
+	})
+}
+
+func (c *Catalog) fetchSimilar(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
+	recs, recErr := c.fetchCrowd(ctx, key, 1)
+	var similar []core.Title
+	var simErr error
 	switch key.Kind() {
 	case core.KindMovie:
-		if res, err := c.tmdb().MovieRecommendations(ctx, id, 1); err == nil {
-			for _, m := range res.Results {
-				add([]core.Title{c.movieToTitle(ctx, m)})
-			}
-		} else if res2, err2 := c.tmdb().MovieSimilar(ctx, id, 1); err2 != nil {
-			return nil, err
-		} else {
-			for _, m := range res2.Results {
-				add([]core.Title{c.movieToTitle(ctx, m)})
-			}
-			break
-		}
-		if res, err := c.tmdb().MovieSimilar(ctx, id, 1); err == nil {
-			for _, m := range res.Results {
-				add([]core.Title{c.movieToTitle(ctx, m)})
-			}
-		}
+		var result *tmdb.Paged[tmdb.Movie]
+		result, simErr = c.tmdb().MovieSimilar(ctx, key.TMDB(), 1)
+		similar = movieCrowdTitles(c, ctx, result)
 	case core.KindShow:
-		if res, err := c.tmdb().TVRecommendations(ctx, id, 1); err == nil {
-			for _, s := range res.Results {
-				add([]core.Title{c.tvToTitle(ctx, s)})
-			}
-		} else if res2, err2 := c.tmdb().TVSimilar(ctx, id, 1); err2 != nil {
-			return nil, err
-		} else {
-			for _, s := range res2.Results {
-				add([]core.Title{c.tvToTitle(ctx, s)})
-			}
-			break
-		}
-		if res, err := c.tmdb().TVSimilar(ctx, id, 1); err == nil {
-			for _, s := range res.Results {
-				add([]core.Title{c.tvToTitle(ctx, s)})
-			}
-		}
+		var result *tmdb.Paged[tmdb.TVShow]
+		result, simErr = c.tmdb().TVSimilar(ctx, key.TMDB(), 1)
+		similar = tvCrowdTitles(c, ctx, result)
 	default:
-		return nil, fmt.Errorf("%w: key %s", core.ErrNotFound, key)
+		return nil, core.ErrNotFound
 	}
-	if err := c.mirrorListSummaries(ctx, "similar:"+key.String(), out, false); err != nil {
-		return nil, err
+	similar = slices.DeleteFunc(similar, func(t core.Title) bool { return t.Key == key })
+	recs = slices.DeleteFunc(recs, func(t core.Title) bool { return t.Key == key })
+	if simErr == nil {
+		simErr = c.saveDetailList(ctx, "similar", int64(key), similar)
 	}
-	return c.reloadSummaries(ctx, out), nil
+	if recErr == nil {
+		recErr = c.saveDetailList(ctx, "recommendations", int64(key), recs)
+	}
+	if simErr != nil || recErr != nil {
+		c.noteRefreshMiss("similar:" + key.String())
+		if simErr != nil && recErr != nil {
+			return nil, errors.Join(simErr, recErr)
+		}
+	}
+	// Legacy candidate consumers retain the recommendations-first union.
+	items := append(recs, similar...)
+	return c.readDetailListTitles(ctx, keyList(items))
 }
 
 // Collection returns a TMDB franchise and its parts sorted by release date.

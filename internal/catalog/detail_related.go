@@ -48,7 +48,7 @@ func (c *Catalog) saveDetailList(ctx context.Context, source string, id int64, i
 	return err
 }
 
-func (c *Catalog) detailListTitles(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
+func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -62,9 +62,8 @@ func (c *Catalog) detailListTitles(ctx context.Context, keys []core.RatingKey) (
 		byKey[item.Key] = item
 	}
 	out := make([]core.Title, 0, len(items))
-	policy := c.visibilityFor(ctx)
 	for _, key := range keys {
-		if item, ok := byKey[key]; ok && c.visibleFor(ctx, policy, &item) {
+		if item, ok := byKey[key]; ok {
 			out = append(out, item)
 		}
 	}
@@ -73,7 +72,7 @@ func (c *Catalog) detailListTitles(ctx context.Context, keys []core.RatingKey) (
 
 // DetailCollection reads the last TMDB membership. Older mirrors can serve
 // their known members while the existing collection fill obtains the parts.
-func (c *Catalog) DetailCollection(ctx context.Context, id int64) (string, []core.Title, error) {
+func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
 	keys, at, err := c.loadDetailList(ctx, "collection", id)
 	if err != nil {
 		return "", nil, err
@@ -91,13 +90,18 @@ func (c *Catalog) DetailCollection(ctx context.Context, id int64) (string, []cor
 		return "", nil, err
 	}
 	if !at.IsZero() {
-		items, err := c.detailListTitles(ctx, keys)
-		return name, items, err
+		items, err := c.readDetailListTitles(ctx, keys)
+		return name, c.visibleDetailCollection(ctx, viewer, items), err
 	}
 	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
 	if err != nil {
 		return name, nil, err
 	}
+	return name, c.visibleDetailCollection(ctx, viewer, items), nil
+}
+
+func (c *Catalog) visibleDetailCollection(ctx context.Context, viewer *core.User, items []core.Title) []core.Title {
+	ctx = c.PrepareVisibilityEvidence(ctx, viewer, items)
 	policy := c.visibilityFor(ctx)
 	out := items[:0]
 	for _, item := range items {
@@ -105,5 +109,44 @@ func (c *Catalog) DetailCollection(ctx context.Context, id int64) (string, []cor
 			out = append(out, item)
 		}
 	}
-	return name, out, nil
+	return out
+}
+
+// DetailMatches reads the two sources separately. A cold or stale shelf
+// queues the existing asynchronous fill and returns the stored rows.
+func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core.RatingKey) (similar, recommendations []core.Title, err error) {
+	key, ok := crowdKey(key)
+	if !ok {
+		return nil, nil, core.ErrNotFound
+	}
+	similarKeys, similarAt, simErr := c.loadDetailList(ctx, "similar", int64(key))
+	recKeys, recAt, recErr := c.loadDetailList(ctx, "recommendations", int64(key))
+	if c.TMDBConfigured() && !c.refreshMissed("similar:"+key.String()) &&
+		(simErr == nil && c.now().Sub(similarAt) >= c.listTTL || recErr == nil && c.now().Sub(recAt) >= c.listTTL) {
+		_, _ = c.refreshSimilar(ctx, key, 0)
+	}
+	if recErr == nil && recAt.IsZero() {
+		// Movie/show hydration already persists this source. Use its order
+		// until the first separate detail snapshot has been filled.
+		recKeys, _, _, recErr = c.loadCrowd(ctx, key, 1)
+	}
+	items, err := c.readDetailListTitles(ctx, append(append([]core.RatingKey(nil), similarKeys...), recKeys...))
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = c.PrepareVisibilityEvidence(ctx, viewer, items)
+	byKey := make(map[core.RatingKey]core.Title, len(items))
+	for _, item := range c.releasedTitles(ctx, items) {
+		byKey[item.Key] = item
+	}
+	selectItems := func(keys []core.RatingKey) []core.Title {
+		var out []core.Title
+		for _, key := range keys {
+			if item, ok := byKey[key]; ok {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	return selectItems(similarKeys), selectItems(recKeys), errors.Join(simErr, recErr)
 }

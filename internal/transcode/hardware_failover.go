@@ -194,7 +194,13 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			spec.QSVMode = ""
 		}
 		prepare(&spec, st)
-		if !spec.usesHardwarePipeline() {
+		encoder, hardwareEncode := spec.videoEncoder()
+		// Apply the family setting to the encoder selected for this run.
+		// Software encodes can still use a device for decode or filters.
+		if family := root.configuredEncoderFamily; hardwareEncode && family != "" && !strings.HasSuffix(encoder, "_"+family) {
+			continue
+		}
+		if !hardwareEncode && !spec.startupAVCHybrid() {
 			reason := "no compatible hardware encoder"
 			if spec.Accel.Name == AccelVAAPI && spec.Decision.VideoCodec == "hevc" &&
 				planPicture(spec, spec.Info.Video(), "hevc").tenBit && vaapiMain10RC(spec.Accel, spec.Rate.Quality) == "" {
@@ -207,7 +213,6 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			noteReason(core.SoftwareEncodeFormat)
 			continue
 		}
-		encoder, _ := spec.videoEncoder()
 		if spec.VelaFloor && !m.opts.hardwareOnly && !spec.startupAVCHybrid() && !supportsVelaFloorRate(spec, encoder) {
 			// A quality-only mode ignores the floor's VBV. Prefer another
 			// accelerator or bounded software encoding when allowed.

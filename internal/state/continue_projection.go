@@ -61,12 +61,13 @@ CREATE INDEX %s_recency ON %s(user_id,stamp DESC,source_id DESC);
 				// Keep the dirty group discoverable until its replacement has been selected.
 				prefix := ""
 				if pg {
-					prefix = "PERFORM pg_advisory_xact_lock(hashtextextended('" + leaders + ":' || CAST(" + row + ".user_id AS TEXT),0));\n"
+					prefix = "PERFORM pg_advisory_xact_lock(hashtextextended('state_continue:' || CAST(" + row + ".user_id AS TEXT),0));\n"
 				}
 				if remove {
-					return prefix + "DELETE FROM " + leaders + " WHERE " + group + ";\n" +
+					return prefix + "DELETE FROM " + leaders + " WHERE " + group + " AND source_id=" + row + "." + src.id + ";\n" +
 						"INSERT INTO " + leaders + columns + " SELECT user_id,source_id,rating_key,series,stamp FROM " + candidates +
-						" WHERE " + group + " AND source_id<>" + row + "." + src.id + " ORDER BY stamp DESC,source_id DESC LIMIT 1;\n" +
+						" WHERE " + group + " AND source_id<>" + row + "." + src.id +
+						" ORDER BY stamp DESC,source_id DESC LIMIT 1 ON CONFLICT(user_id,series) DO NOTHING;\n" +
 						"DELETE FROM " + candidates + " WHERE " + match + ";\n"
 				}
 				return prefix + "INSERT INTO " + candidates + columns + " " + projection(row, "") + ";\n" +

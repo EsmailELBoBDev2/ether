@@ -72,9 +72,7 @@ func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 // mapping locally after checking durable and pending collisions.
 func newPlaybackVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 	r := NewVariantIDs(db, now)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	r.deferAdmission, _ = store.SQLiteWAL(ctx, db)
+	r.deferAdmission = db != nil && store.DialectOf(db) == store.SQLite
 	if r.deferAdmission {
 		r.pendingFresh = make(map[VariantRef]int64)
 	}
@@ -275,25 +273,14 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 				return nil, err
 			}
 			for _, ref := range batch {
+				id := missing[ref]
+				if _, pending := r.pending[id]; pending || occupied[id] {
+					// Resolve collisions in the next batched occupancy read.
+					missing[ref] = nextVariantID(id)
+					continue
+				}
 				if len(r.pending) >= maxVariantTouches {
 					return nil, core.ErrPreparing
-				}
-				id := missing[ref]
-				for {
-					if _, pending := r.pending[id]; !pending {
-						used, known := occupied[id]
-						if !known {
-							err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM variants_ids WHERE media_id=?)`, id).Scan(&used)
-							if err != nil {
-								return nil, err
-							}
-							occupied[id] = used
-						}
-						if !used {
-							break
-						}
-					}
-					id = nextVariantID(id)
 				}
 				r.pending[id] = ref
 				r.pendingFresh[ref] = id

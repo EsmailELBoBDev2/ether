@@ -323,12 +323,9 @@ func (s *Service) latestIndexed(ctx context.Context, v *core.User, filter core.F
 			return nil, ex.Err
 		}
 	}
-	filter, fits, none := viewerBrowseFilter(filter, v, ex, filter.Type)
+	filter, none := applyViewerBrowseFilter(filter, v, ex, filter.Type)
 	if none {
 		return nil, nil
-	}
-	if !fits {
-		return nil, core.ErrLibraryPageUnavailable
 	}
 	played, filterPlayed := frontend.LatestPlayedFilter(ctx)
 	episodes := filter.Type == core.TypeEpisode

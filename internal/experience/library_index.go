@@ -314,6 +314,13 @@ func viewerBrowseFilter(filter core.Filter, v *core.User, ex LibraryPageExclusio
 	if typ == "" && !reflect.DeepEqual(ex.Movie, ex.Television) {
 		return filter, false, false
 	}
+	out, none = applyViewerBrowseFilter(filter, v, ex, typ)
+	return out, true, none
+}
+
+// Typed counts and activity queries bind exclusions through the catalogue's
+// membership predicates, including when the viewer has a large exclusion set.
+func applyViewerBrowseFilter(filter core.Filter, v *core.User, ex LibraryPageExclusions, typ core.MediaType) (core.Filter, bool) {
 	filter.ExcludeKeys = append(append([]core.RatingKey{}, filter.ExcludeKeys...), ex.Keys...)
 	filter.StepAsideProtocol = ex.Availability.StepAsideProtocol
 	filter.StepAsideRevision = ex.Availability.StepAsideRevision
@@ -344,8 +351,7 @@ func viewerBrowseFilter(filter core.Filter, v *core.User, ex LibraryPageExclusio
 	if typ == core.TypeShow || typ == core.TypeSeason || typ == core.TypeEpisode {
 		share = ex.Television
 	}
-	filter, none = MergeShareFilter(filter, share)
-	return filter, true, none
+	return MergeShareFilter(filter, share)
 }
 
 // MergeShareFilter narrows filter by a plex.tv share predicate. Allow lists
@@ -607,10 +613,7 @@ func (s *Service) countLibraryType(ctx context.Context, v *core.User, filter cor
 	if ex.Err != nil {
 		return 0, ex.Err
 	}
-	filter, fits, none := viewerBrowseFilter(filter, v, ex, typ)
-	if !fits {
-		return 0, core.ErrLibraryPageUnavailable
-	}
+	filter, none := applyViewerBrowseFilter(filter, v, ex, typ)
 	if none {
 		return 0, nil
 	}

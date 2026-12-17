@@ -3887,6 +3887,8 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 			get = func(ctx context.Context, key vault.Key) (*vault.Record, error) {
 				return reader.GetIndexerNZB(ctx, key, pluginAlias)
 			}
+		} else if pluginAlias != "" {
+			return nil, vault.ErrPayloadMissing
 		}
 		record, err := get(ctx, key)
 		if err != nil {

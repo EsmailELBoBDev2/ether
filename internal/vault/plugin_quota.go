@@ -4,25 +4,28 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/braedonsaunders/ether/internal/config"
 )
 
 const pluginNZBCapBytes int64 = 2 << 30
 
-// Older plugin frames used an unscoped alias as their ownership marker.
+// Older plugin frames lack an owner alias. Require the plugin source prefix
+// as well as a legacy alias, since those aliases could also name collisions.
 const pluginOwnedCTE = `
 	plugin_owned AS (
 		SELECT r.key,r.len FROM vault_releases r
-		WHERE r.dead=0 AND (r.plugin_nzb_owner<>'' OR EXISTS (
+		WHERE r.dead=0 AND (r.plugin_nzb_owner<>'' OR (r.source LIKE '` + config.PluginIndexerPrefix + `%' AND EXISTS (
 			SELECT 1 FROM vault_aliases a WHERE a.key=r.key
 			AND a.indexer_id='plugin:nzb' AND a.release_id NOT LIKE 'v2:%' AND a.nzb_evicted=0
-		))
+		)))
 	)`
 
 const pluginQuotaCTEs = pluginOwnedCTE + `,
 	plugin_passwords AS (
 		SELECT a.key,a.release_id,a.nzb_release_id,LENGTH(a.nzb_password) AS bytes
-		FROM vault_aliases a JOIN vault_releases r ON r.key=a.key
-		WHERE a.indexer_id='plugin:nzb' AND a.nzb_evicted=0 AND a.nzb_password<>'' AND r.dead=0
+		FROM vault_aliases a
+		WHERE a.indexer_id='plugin:nzb' AND a.nzb_evicted=0 AND a.nzb_password<>''
 	),
 	quota_entries AS (
 		SELECT p.key,p.len + COALESCE(SUM(a.bytes),0) AS bytes
@@ -54,7 +57,7 @@ func (v *library) evictPluginQuota(ctx context.Context, tx *sql.Tx, alias string
 		pin_ids(id) AS (`+v.retainedIDRows()+`),
 		candidates AS (
 			SELECT a.release_id,
-			       SUM(a.bytes) OVER (ORDER BY r.last_used,a.release_id) - a.bytes AS prior
+			       SUM(a.bytes) OVER (ORDER BY CASE WHEN r.dead=0 THEN 1 ELSE 0 END,r.last_used,a.release_id) - a.bytes AS prior
 			FROM plugin_passwords a JOIN vault_releases r ON r.key=a.key
 			WHERE NOT EXISTS (SELECT 1 FROM plugin_owned p WHERE p.key=a.key)
 			  AND NOT EXISTS (SELECT 1 FROM pin_ids p WHERE p.id IN (a.release_id,NULLIF(a.nzb_release_id,'')))

@@ -150,6 +150,9 @@ func (s *clusteredStore) GetIndexerNZB(ctx context.Context, k Key, aliasID strin
 			return reader.GetIndexerNZB(ctx, k, aliasID)
 		})
 	}
+	if aliasID != "" {
+		return nil, ErrPayloadMissing
+	}
 	return s.Get(ctx, k)
 }
 

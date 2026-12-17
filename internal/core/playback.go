@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -655,6 +656,9 @@ func IsPlaybackDelivery(ctx context.Context) bool {
 
 // AppStoppedWaiting describes a Play that ended before the app got a picture.
 const AppStoppedWaiting = "The app stopped waiting"
+
+// ErrPlaybackAlreadyStopped records a stream request received after playback stopped.
+var ErrPlaybackAlreadyStopped = errors.New("Playback had already stopped when the app asked for the stream")
 
 // PlayExperience measures what the viewer saw (additive).
 type PlayExperience struct {

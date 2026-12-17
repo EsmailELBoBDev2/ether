@@ -247,6 +247,8 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
       return t("The stream would exceed the current quality limit");
     case "plugin_source_open_failed":
       return outcome.detail || reason;
+    case "playback_already_stopped":
+      return t("Playback had already stopped when the app asked for the stream");
     case "canceled":
       return t("The app stopped waiting");
     case "picture_stalled_at_start":

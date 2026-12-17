@@ -683,6 +683,8 @@ func sessionWithPreparedInfo(ps *frontend.PlaySession, info frontend.MediaInfo) 
 	return &cp
 }
 
+var errExpiredPlaybackHandle = errors.New("release handle expired")
+
 func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	pr := FromContext(r.Context())
 	if pr.ProfileName == "Raspberry PI" && resolvedPlayerProfile(pr) == "" {
@@ -742,7 +744,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	for _, id := range choiceIDs {
 		k, rel, found := s.partTitle(id)
 		if !found && id >= releaseHandlePartBase && id < 2*releaseHandlePartBase {
-			return playRequest{}, fmt.Errorf("release handle expired")
+			return playRequest{}, errExpiredPlaybackHandle
 		}
 		if !found {
 			continue
@@ -2757,15 +2759,25 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		writePlaybackStatus(w, http.StatusServiceUnavailable)
 		return
 	}
-	p, err := s.parsePlayRequest(r)
+	p, err := s.parsePlayRequest(admitted)
 	if err != nil {
-		writePlaybackStatus(w, http.StatusBadRequest)
+		s.log.Info("Plex HLS start refused", "reason", "invalid_playback_parameters")
+		status := http.StatusBadRequest
+		if errors.Is(err, errExpiredPlaybackHandle) {
+			status = http.StatusGone
+		}
+		writePlaybackStatus(w, status)
 		return
 	}
 	s.logPlaybackStart(r, p)
+	owner := decisionOwner(pr)
+	owner.Generation = p.sessionID
+	if s.decisionArms.Stopped(owner, p.key) {
+		s.finishLateHLSStart(w, r, pr, &p, "delivery_stopped")
+		return
+	}
 	if !s.decisionArmed(pr, p.key) {
-		// admitStart decided; a stop since then ended this delivery.
-		writePlaybackStatus(w, http.StatusBadRequest)
+		s.finishLateHLSStart(w, r, pr, &p, "decision_no_longer_armed")
 		return
 	}
 	unlockEncoder, lockErr := s.lockEncoder(ctx, p.sessionID)
@@ -3201,6 +3213,14 @@ func preferMeasuredCopyOpening(rungs []frontend.HLSRung, budgetKbps int) []front
 	copy(rungs[1:best+1], rungs[:best])
 	rungs[0] = opening
 	return rungs
+}
+
+func (s *Server) finishLateHLSStart(w http.ResponseWriter, r *http.Request, pr *Request, p *playRequest, reason string) {
+	s.log.Info("Plex HLS start refused", "key", p.key, "reason", reason)
+	if r.Method == http.MethodGet {
+		s.reportPlaybackFailure(r.Context(), pr, p, nil, frontend.ErrPlaybackAlreadyStopped)
+	}
+	writeMasterPlaylist(w, r, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-ENDLIST\n")
 }
 
 func writeMasterPlaylist(w http.ResponseWriter, r *http.Request, body string) {

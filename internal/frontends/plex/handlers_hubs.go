@@ -3032,18 +3032,26 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 }
 
 func (s *Server) collectionDirectory(ctx context.Context, c *frontend.Collection) model.Directory {
-	m := s.collectionMetadata(c, ctx)
-	if c.Key.IsHomeNetwork() {
-		return model.Directory{Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",
-			Title: c.Title, Thumb: m.Thumb, Extra: []model.Attr{model.A("ratingKey", c.Key.String()),
-				model.A("subtype", string(c.Type)), model.A("librarySectionID", m.LibrarySectionID), model.A("collectionSort", m.CollectionSort)}}
+	rk := c.Key.String()
+	sec, _ := s.collectionSectionFor(ctx, c)
+	dir := model.Directory{
+		Key: "/library/collections/" + rk + "/children", Type: "collection", Title: c.Title,
+		Extra: []model.Attr{model.A("ratingKey", rk), model.A("subtype", string(c.Type))},
 	}
-	return model.Directory{
-		Key: "/library/collections/" + c.Key.String() + "/children", Type: "collection",
-		Title: c.Title, Thumb: m.Thumb, Art: m.Art,
-		LeafCount: model.Ptr(c.ChildCount),
-		Extra:     []model.Attr{model.A("ratingKey", c.Key.String()), model.A("subtype", string(c.Type)), model.A("childCount", c.ChildCount), model.A("librarySectionID", m.LibrarySectionID), model.A("collectionSort", m.CollectionSort)},
+	image := "/library/metadata/" + rk
+	stamp := collectionStamp(c)
+	if !c.Key.IsHomeNetwork() || c.GeneratedPoster || c.PosterPath != "" {
+		dir.Thumb = image + "/thumb/" + stamp
 	}
+	if !c.Key.IsHomeNetwork() {
+		if c.BackdropPath != "" {
+			dir.Art = image + "/art/" + stamp
+		}
+		dir.LeafCount = model.Ptr(c.ChildCount)
+		dir.Extra = append(dir.Extra, model.A("childCount", c.ChildCount))
+	}
+	dir.Extra = append(dir.Extra, model.A("librarySectionID", sec.ID), model.A("collectionSort", collectionSort(c)))
+	return dir
 }
 
 func (s *Server) searchCollections(ctx context.Context, pr *Request, query string, sectionID, limit int) ([]model.Directory, float64, bool) {

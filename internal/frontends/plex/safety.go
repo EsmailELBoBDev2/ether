@@ -496,12 +496,14 @@ func (s *Server) withSeriesRows(ctx context.Context, u *frontend.User, ts []fron
 	if rows, ok := s.catalog().(frontend.VisibilityRowsCatalog); ok {
 		parents, err := rows.CachedVisibilityRows(ctx, shows, s.visibilityCtx(ctx).TitleFacts(u))
 		if err == nil {
-			merged := make(map[frontend.RatingKey]frontend.Title, len(have)+len(parents))
+			merged := make(map[frontend.RatingKey]frontend.Title, len(have)+len(shows))
 			for k, t := range have {
 				merged[k] = t
 			}
-			for k, t := range parents {
-				merged[k] = t
+			// An absent parent is a result of this batch too. A later card must
+			// not retry its lookup one at a time.
+			for _, k := range shows {
+				merged[k] = parents[k]
 			}
 			return context.WithValue(ctx, seriesRowsKey{}, merged)
 		}

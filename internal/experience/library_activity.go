@@ -775,9 +775,15 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		if titleScoped && s.d.ActivityScopeTitles != nil {
 			readTitles = s.d.ActivityScopeTitles
 		}
-		cached := prefetchActivity(ctx, states[processed:], readTitles)
+		cached, err := prefetchActivity(ctx, states[processed:], readTitles)
+		if err != nil {
+			return page, err
+		}
 		visibility.GetTitle = func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 			if t, ok := cached[key]; ok {
+				if t.Key == 0 {
+					return nil, core.ErrNotFound
+				}
 				return &t, nil
 			}
 			return s.d.CachedGet(ctx, key)
@@ -903,10 +909,10 @@ var _ frontend.LibraryActivity = (*Service)(nil)
 var _ frontend.LibraryActivityGrouping = (*Service)(nil)
 
 // prefetchActivity reads the titles of states, and the series of their
-// episodes, in batches; what it misses is read one at a time by the caller.
-func prefetchActivity(ctx context.Context, states []core.WatchStatus, read func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) map[core.RatingKey]core.Title {
+// episodes, in batches. Missing parents are cached as negative results too.
+func prefetchActivity(ctx context.Context, states []core.WatchStatus, read func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) (map[core.RatingKey]core.Title, error) {
 	if read == nil || len(states) == 0 {
-		return nil
+		return nil, nil
 	}
 	keys := make([]core.RatingKey, 0, len(states))
 	for _, st := range states {
@@ -914,7 +920,7 @@ func prefetchActivity(ctx context.Context, states []core.WatchStatus, read func(
 	}
 	titles, err := read(ctx, keys)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	if titles == nil {
 		titles = make(map[core.RatingKey]core.Title, len(keys))
@@ -937,13 +943,15 @@ func prefetchActivity(ctx context.Context, states []core.WatchStatus, read func(
 		}
 	}
 	if len(shows) > 0 {
-		if parents, err := read(ctx, shows); err == nil {
-			for k, t := range parents {
-				titles[k] = t
-			}
+		parents, err := read(ctx, shows)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range shows {
+			titles[key] = parents[key]
 		}
 	}
-	return titles
+	return titles, nil
 }
 
 // NextUp reads continuation episodes after checking Home or library visibility.

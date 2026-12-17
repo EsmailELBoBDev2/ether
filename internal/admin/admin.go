@@ -391,6 +391,7 @@ type Deps struct {
 	// PluginTitleDetail resolves plugin-library rating keys for
 	// GET /api/catalog/title/{key}. Optional; nil answers plugin keys 404.
 	PluginTitleDetail func(context.Context, core.RatingKey) (*core.Title, error)
+	PluginArtwork     func(context.Context, string, string) ([]byte, string, error)
 	// TitleSchedules backs the catalogue drawer's episode and release tabs;
 	// nil disables them.
 	TitleSchedules      TitleSchedules

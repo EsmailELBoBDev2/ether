@@ -574,12 +574,7 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t 
 		return
 	}
 	if strings.HasPrefix(rawURL, "https://") || strings.HasPrefix(rawURL, "http://") {
-		if s.channelLogos == nil {
-			w.Header().Set("Cache-Control", "private, no-store")
-			writeHTTPError(w, http.StatusBadGateway)
-			return
-		}
-		data, ct, err := s.channelLogos.GetUntrustedURL(r.Context(), rawURL)
+		data, ct, err := s.readPluginImageURL(r.Context(), t.ItemRef.Plugin(), rawURL)
 		if err != nil || len(data) == 0 {
 			w.Header().Set("Cache-Control", "private, no-store")
 			writeHTTPError(w, http.StatusBadGateway)
@@ -633,7 +628,7 @@ func pluginTitleElementPath(t *frontend.Title, element string) string {
 
 // servePluginPersonImage serves an http(s) cast member portrait for a plugin
 // item, resizing when /photo/:/transcode supplies width or height.
-func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, personID int64, imagePath string, width int) {
+func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, personID int64, pluginID, imagePath string, width int) {
 	pr := FromContext(r.Context())
 	wantSubject := ""
 	if personID > 0 {
@@ -659,16 +654,24 @@ func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 	}
-	if s.channelLogos == nil {
-		writeHTTPError(w, http.StatusBadGateway)
-		return
-	}
-	data, ct, err := s.channelLogos.GetUntrustedURL(r.Context(), imagePath)
+	data, ct, err := s.readPluginImageURL(r.Context(), pluginID, imagePath)
 	if err != nil || len(data) == 0 {
 		writeHTTPError(w, http.StatusBadGateway)
 		return
 	}
 	s.writePluginImageBytes(w, r, data, ct)
+}
+
+func (s *Server) readPluginImageURL(ctx context.Context, pluginID, path string) ([]byte, string, error) {
+	if scoped, ok := s.getHost().Artwork.(interface {
+		ReadProjectedPluginArtwork(context.Context, string, string) ([]byte, string, error)
+	}); ok && pluginID != "" {
+		return scoped.ReadProjectedPluginArtwork(ctx, pluginID, path)
+	}
+	if s.channelLogos == nil {
+		return nil, "", frontend.ErrNotAvailable
+	}
+	return s.channelLogos.GetUntrustedURL(ctx, path)
 }
 
 func (s *Server) writePluginImageBytes(w http.ResponseWriter, r *http.Request, data []byte, ct string) {

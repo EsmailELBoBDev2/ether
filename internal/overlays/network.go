@@ -111,7 +111,7 @@ func (e *PosterElements) loadNetwork(ctx context.Context, s *Service, t *core.Ti
 	}); ok {
 		raw, _, err = images.GetRaster(ctx, path, 500)
 	} else {
-		raw, _, err = s.metadataImage(ctx, path, 500)
+		raw, _, err = s.metadataImage(ctx, t, path, 500)
 	}
 	if err != nil {
 		kitimages.MarkNoStore(ctx)

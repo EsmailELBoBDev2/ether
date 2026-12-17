@@ -1885,7 +1885,7 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 	if m.Art != "" {
 		m.Image = append(m.Image, model.Image{Alt: c.Title, Type: "background", URL: m.Art})
 	}
-	m.UltraBlurColors = s.ultraBlurFor(c.Key, c.BackdropPath)
+	m.UltraBlurColors = s.ultraBlurFor(c.Key, c.BackdropPath, "")
 	if len(contexts) > 0 {
 		s.applyListWatch(contexts[0], &m, c.Key)
 	}

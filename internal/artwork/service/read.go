@@ -300,6 +300,15 @@ func artworkSourceWidth(transform frontend.ArtworkTransform) int {
 	return transform.Width
 }
 
+// ReadProjectedPluginArtwork is for protocol readers that have already
+// authorized access and selected an image from the projected item.
+func (a Source) ReadProjectedPluginArtwork(ctx context.Context, pluginID, path string) ([]byte, string, error) {
+	if a.PluginItemArtwork == nil {
+		return nil, "", core.ErrNotAvailable
+	}
+	return a.PluginItemArtwork(ctx, pluginID, path)
+}
+
 func (a Source) remote(ctx context.Context, path string, width int) ([]byte, string, error) {
 	// Plugin items (and any other source) can carry absolute artwork URLs;
 	// fetch those through the untrusted-URL client, like programme and
@@ -372,8 +381,13 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 		return []byte(fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" rx="24" fill="#182d45"/><text x="40" y="125" fill="#64dfc7" font-size="68" font-family="sans-serif">%s</text><text x="40" y="220" fill="white" font-size="30" font-family="sans-serif">%s</text></svg>`, html.EscapeString(c.Number), html.EscapeString(c.Name))), "image/svg+xml", nil
 	case entry.remotePath != "":
 		hasQuerySecret := core.HasPluginQuerySecret(entry.remotePath)
-		if (req.PluginNetwork || hasQuerySecret) && a.PluginArtworkURL != nil && (strings.HasPrefix(entry.remotePath, "https://") || strings.HasPrefix(entry.remotePath, "http://")) {
-			return a.PluginArtworkURL(ctx, entry.pluginLibrary, entry.remotePath)
+		if strings.HasPrefix(entry.remotePath, "https://") || strings.HasPrefix(entry.remotePath, "http://") {
+			if entry.pluginID != "" && a.PluginItemArtwork != nil {
+				return a.PluginItemArtwork(ctx, entry.pluginID, entry.remotePath)
+			}
+			if (req.PluginNetwork || hasQuerySecret) && a.PluginArtworkURL != nil {
+				return a.PluginArtworkURL(ctx, entry.pluginLibrary, entry.remotePath)
+			}
 		}
 		if hasQuerySecret {
 			return nil, "", core.ErrNotAvailable
@@ -510,7 +524,10 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 	var t *core.Title
 	var rawImages []frontend.Image
 	var err error
-	if req.PluginNetwork && a.PluginItem != nil {
+	if a.PluginItemArtwork != nil && a.PluginItem == nil {
+		return nil, "", core.ErrNotAvailable
+	}
+	if a.PluginItem != nil && (req.PluginNetwork || a.PluginItemArtwork != nil) {
 		t, rawImages, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
 	} else {
 		t, err = a.title(ctx, req.Item)
@@ -544,7 +561,7 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 	if !own {
 		return nil, "", core.ErrUnauthorized
 	}
-	path := frontendArtworkEntry{remotePath: img.Path, pluginLibrary: t.LibraryID}
+	path := frontendArtworkEntry{remotePath: img.Path, pluginLibrary: t.LibraryID, pluginID: t.ItemRef.Plugin()}
 	data, ct, err := a.readEntry(ctx, req, path, transform.Width)
 	if err != nil || len(data) == 0 || len(data) > MaxImageBytes {
 		return nil, "", core.ErrNotAvailable

@@ -128,7 +128,7 @@ export interface LibraryTabPreviewItem {
   year?: number;
   poster?: string;
   posterPath?: string;
-  art?: { role: string; url: string; width?: number; height?: number }[];
+  art?: { role: string; url: string; proxyUrl?: string; width?: number; height?: number }[];
 }
 
 export interface LibraryTabPreviewCollection {
@@ -431,7 +431,7 @@ export interface KindItem {
   playable?: boolean;
   childCount?: number;
   leafCount?: number;
-  art?: { role: string; url: string; width?: number; height?: number }[];
+  art?: { role: string; url: string; proxyUrl?: string; width?: number; height?: number }[];
   fields?: Record<string, unknown>;
   etag?: string;
 }
@@ -864,7 +864,7 @@ export function publishedTo(lib: Library): string[] {
 
 export function artUrl(item: KindItem, role = "poster"): string {
   const hit = item.art?.find((a) => a.role === role) ?? item.art?.[0];
-  return hit && /^https?:\/\//.test(hit.url) ? hit.url : "";
+  return hit?.proxyUrl ?? (hit && /^https?:\/\//.test(hit.url) ? hit.url : "");
 }
 
 /**

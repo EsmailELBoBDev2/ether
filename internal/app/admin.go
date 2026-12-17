@@ -395,6 +395,7 @@ func (a *App) buildAdmin() http.Handler {
 		TitleManagement:    a,
 		MetadataSources:    a.metadataSources,
 		PluginTitleDetail:  a.pluginTitleDetail,
+		PluginArtwork:      a.readPluginArtworkForPlugin,
 		ViewerCatalogRules: a.catalog,
 		TitleSchedules:     a.catalog,
 		WaitingReleaseKeys: func(ctx context.Context) []core.RatingKey {

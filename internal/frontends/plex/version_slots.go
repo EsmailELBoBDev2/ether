@@ -317,7 +317,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
-		mobileFacts := (mobileDetail || mobileSummary) && v.Release.ID != "" && !placeholderSlot(v)
+		// Keep release choices visible by label and Part ID. Publishing their
+		// filename-derived facts on Android makes Watch rank them alongside Auto.
+		mobileFacts := !listedChoice && (mobileDetail || mobileSummary) && v.Release.ID != "" && !placeholderSlot(v)
 		if mobileFacts {
 			v.Info = s.mobileReleaseFacts(t, v, pr)
 		}

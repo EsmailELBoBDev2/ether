@@ -87,6 +87,9 @@ type HLSRequest struct {
 
 	// PMSDASH selects the single-video PMS manifest and five-second grid for Plex TV apps.
 	PMSDASH bool
+	// JoinAudioFragments writes each DASH audio segment as a single fragment,
+	// for players that stop reading a segment partway through its fragments.
+	JoinAudioFragments bool `json:",omitempty"`
 	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
 	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.

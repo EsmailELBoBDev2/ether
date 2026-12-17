@@ -2266,6 +2266,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		s.dash = newDASHState(reps, m.opts.dashURLs, manifestID)
 		s.dash.pms = req.PMSDASH
+		s.dash.joinAudio = req.JoinAudioFragments
 	}
 	s.Touch()
 	s.log.Info("transcode session starting", "protocol", proto, "kind", d.Kind, "container", d.Container, "convertDolbyVision", d.ConvertDolbyVision,

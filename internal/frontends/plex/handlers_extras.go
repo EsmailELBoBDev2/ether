@@ -742,8 +742,9 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		},
 		InputHeaders: sess.resolved.Headers, NoVideoTranscode: sess.caps.NoVideoTranscode,
 		Info: sess.info, Decision: dec, StartOffset: p.offset, Protocol: proto,
-		QualityPinned: p.opts.QualityPinned,
-		PMSDASH:       dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
+		QualityPinned:      p.opts.QualityPinned,
+		PMSDASH:            dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
+		JoinAudioFragments: dash && joinsDASHAudio(pr),
 	})
 	if err != nil {
 		s.log.Warn("start extra session", "session", p.sessionID, "key", e.Key, "err", err)

@@ -369,6 +369,14 @@ func plexSmartTVClient(pr *Request) bool {
 	return strings.EqualFold(strings.TrimSpace(pr.ProfileName), "HTML TV App")
 }
 
+// joinsDASHAudio reports whether a client needs each DASH audio segment as one
+// fragment. A request log of Plex for Samsung above 1080p shows it reading three
+// of the five one-second audio fragments in each segment before moving on to the
+// next, which would run the sound ahead of the picture.
+func joinsDASHAudio(pr *Request) bool {
+	return pr != nil && strings.EqualFold(strings.TrimSpace(pr.Product), "Plex for Samsung")
+}
+
 // plexAndroidClient identifies the official Android phone and TV players.
 // Plezy, Web and Apple players retain their existing contracts.
 func plexAndroidClient(pr *Request) bool {

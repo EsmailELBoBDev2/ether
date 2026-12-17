@@ -524,7 +524,10 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 	var t *core.Title
 	var rawImages []frontend.Image
 	var err error
-	if req.PluginNetwork && a.PluginItem != nil {
+	if a.PluginItemArtwork != nil && a.PluginItem == nil {
+		return nil, "", core.ErrNotAvailable
+	}
+	if a.PluginItem != nil && (req.PluginNetwork || a.PluginItemArtwork != nil) {
 		t, rawImages, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
 	} else {
 		t, err = a.title(ctx, req.Item)

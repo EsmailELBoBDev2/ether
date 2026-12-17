@@ -1239,8 +1239,9 @@ func runSoakScenario(t *testing.T, sc soakScript) soakMetrics {
 	return m
 }
 
+// Keep the IPTV soak tests serial. Each has a virtual clock, but the reserve
+// samples still depend on when the relay and broadcast goroutines run.
 func TestIPTVSoakSuite(t *testing.T) {
-	t.Parallel()
 	cases := []struct {
 		sc    soakScript
 		check func(t *testing.T, m soakMetrics)
@@ -1431,7 +1432,6 @@ func TestIPTVSoakSuite(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.sc.name, func(t *testing.T) {
-			t.Parallel()
 			m := runSoakScenario(t, tc.sc)
 			t.Logf("METRICS %s: frames=%d (live=%d held=%d episodes=%d screen=%d black=%d dropped=%d fastTicks=%d) segs=%d maxGap=%v maxLag=%v late500=%d lateMargin=%d teardowns=%d inputLost=%d opens=%d maxConc=%d stallAfter=%v peakRes=%v minPostPeak=%v postDrainRes=%v endRes=%v endLag=%v playlistGaps=%d avDrift=%v",
 				tc.sc.name, m.framesTotal, m.liveFrames, m.heldFrames, m.holdEpisodes, m.screenFrames, m.blackFrames, m.droppedFrames, m.fastOutputTicks,
@@ -1657,9 +1657,7 @@ func TestSteadyParallelReplacementKeepsOldInputUntilPicture(t *testing.T) {
 }
 
 func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
-	t.Parallel()
 	t.Run("rock-solid-builds-30s-reserve", func(t *testing.T) {
-		t.Parallel()
 		m := runSoakScenario(t, soakScript{
 			name:            "rock-solid-builds-30s-reserve",
 			serverStability: stabilityRockSolid,
@@ -1676,7 +1674,6 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 	})
 
 	t.Run("channel-override-fastest-on-balanced-server", func(t *testing.T) {
-		t.Parallel()
 		m := runSoakScenario(t, soakScript{
 			name:             "channel-override-fastest-on-balanced-server",
 			serverStability:  stabilityBalanced,
@@ -1694,7 +1691,6 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 	})
 
 	t.Run("channel-override-balanced-on-fastest-server", func(t *testing.T) {
-		t.Parallel()
 		m := runSoakScenario(t, soakScript{
 			name:             "channel-override-balanced-on-fastest-server",
 			serverStability:  stabilityFastest,
@@ -1710,7 +1706,6 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 }
 
 func TestIPTVSoakParallelRaceRespectsLimitsAndTuneGap(t *testing.T) {
-	t.Parallel()
 	m := runSoakScenario(t, soakScript{
 		name:           "parallel-race-respects-tunegap",
 		stability:      stabilityFastest,

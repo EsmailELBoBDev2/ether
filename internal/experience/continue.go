@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	watchstate "github.com/braedonsaunders/ether/internal/state"
 )
 
@@ -201,16 +202,31 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		}
 		return titles
 	}
+	home := (frontend.FullHomeBuild(ctx) || frontend.HasHomeResponseBudget(ctx)) && c.NextEpisodes != nil
+	var homeOrder homeEpisodeOrder
+	if home {
+		homeOrder, _ = c.EpisodeOrder.(homeEpisodeOrder)
+		if homeOrder != nil {
+			if !reqmemo.Active(ctx) {
+				ctx = reqmemo.With(ctx)
+			}
+			ctx = reqmemo.WithPageSnapshot(ctx)
+		}
+	}
 	grouped := map[core.RatingKey]bool{}
 	if c.EpisodeOrder != nil {
 		var err error
-		grouped, err = c.EpisodeOrder.Grouped(ctx, viewer, shows)
+		if homeOrder != nil {
+			grouped, err = homeOrder.HomeGrouped(ctx, viewer, shows)
+		} else {
+			grouped, err = c.EpisodeOrder.Grouped(ctx, viewer, shows)
+		}
 		if err != nil {
 			return titles
 		}
 	}
-	if (frontend.FullHomeBuild(ctx) || frontend.HasHomeResponseBudget(ctx)) && c.NextEpisodes != nil {
-		return c.appendNextHome(ctx, viewer, titles, state, recent, showByEpisode, grouped)
+	if home {
+		return c.appendNextHome(ctx, viewer, titles, state, recent, showByEpisode, grouped, homeOrder)
 	}
 	// Each show's first next episode and its watch state are read up front
 	// in one batch; the walk below reads further only past a watched one.
@@ -357,14 +373,27 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 	return titles
 }
 
+type homeEpisodeOrder interface {
+	HomeGrouped(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
+	HomeGrandchildren(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
+}
+
 // appendNextHome walks one successor per unfinished show at each step, so a
 // watched episode or a title outside the library does not start point reads.
-func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles []core.Title, state map[core.RatingKey]core.WatchStatus, recent []core.HistoryEntry, showByEpisode map[core.RatingKey]core.RatingKey, grouped map[core.RatingKey]bool) []core.Title {
+func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles []core.Title, state map[core.RatingKey]core.WatchStatus, recent []core.HistoryEntry, showByEpisode map[core.RatingKey]core.RatingKey, grouped map[core.RatingKey]bool, homeOrder homeEpisodeOrder) []core.Title {
 	type walk struct {
 		key     core.RatingKey
 		ordered []core.Title
 		grouped bool
 		result  *core.Title
+	}
+	var groupedEpisodes map[core.RatingKey][]core.Title
+	if homeOrder != nil && len(grouped) > 0 {
+		shows := make([]core.RatingKey, 0, len(grouped))
+		for show := range grouped {
+			shows = append(shows, show)
+		}
+		groupedEpisodes, _ = homeOrder.HomeGrandchildren(ctx, viewer, shows)
 	}
 	walks := make([]walk, len(recent))
 	for i, h := range recent {
@@ -373,9 +402,13 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 		if !grouped[show] {
 			continue
 		}
-		ordered, err := c.Grandchildren(ctx, show)
-		if err != nil {
-			continue
+		ordered := groupedEpisodes[show]
+		if homeOrder == nil {
+			var err error
+			ordered, err = c.Grandchildren(ctx, show)
+			if err != nil {
+				continue
+			}
 		}
 		for j := range ordered {
 			if ordered[j].Key == h.Key {

@@ -315,3 +315,45 @@ func (c *Catalog) queryEpisodeCandidates(ctx context.Context, query string, args
 	}
 	return out, rows.Err()
 }
+
+// HomeGroupEpisodes reads the committed canonical tree for shows that support
+// viewer episode groups. Home can use a partial mirror without fetching seasons.
+func (c *Catalog) HomeGroupEpisodes(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	out := make(map[core.RatingKey][]core.Title, len(shows))
+	if len(shows) == 0 {
+		return out, nil
+	}
+	scope, args := c.keyMembership("show_key", false, shows)
+	rows, err := c.queryTitlesRows(ctx, true, false, `SELECT `+titleCols+` FROM catalog_titles
+ WHERE `+scope+` AND adult=0 AND ((type='season' AND key<3900000000000000) OR (type='episode' AND key<5000000000000000))
+ ORDER BY show_key, season, episode, key`, args...)
+	if err != nil {
+		return nil, err
+	}
+	type seasonKey struct {
+		show   core.RatingKey
+		number int
+	}
+	pinned := make(map[seasonKey]bool)
+	if c.playbackPins.Load() != nil {
+		for _, pair := range c.pinSnapshot().seasons {
+			pinned[seasonKey{core.RatingKey(pair[0]), int(pair[1])}] = true
+		}
+	}
+	now := c.now()
+	listable := make(map[seasonKey]bool)
+	hasSeasons := make(map[core.RatingKey]bool)
+	for _, row := range rows {
+		if row.Type == core.TypeSeason {
+			hasSeasons[row.ShowKey] = true
+			key := seasonKey{row.ShowKey, row.Season}
+			listable[key] = listableSeason(&row, now) || pinned[key]
+		}
+	}
+	for _, row := range rows {
+		if row.Type == core.TypeEpisode && (row.IsReleased(now) || c.HasPlaybackPin(row.Key)) && (listable[seasonKey{row.ShowKey, row.Season}] || !hasSeasons[row.ShowKey] && !c.TMDBConfigured()) {
+			out[row.ShowKey] = append(out[row.ShowKey], row)
+		}
+	}
+	return out, nil
+}

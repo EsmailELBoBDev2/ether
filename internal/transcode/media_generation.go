@@ -79,3 +79,6 @@ func (s *Session) checkMediaGeneration(w http.ResponseWriter, r *http.Request, p
 	}
 	return true
 }
+
+// HLSMediaGeneration identifies the presentation already given to the client.
+func (s *Session) HLSMediaGeneration() string { return s.mediaGeneration }

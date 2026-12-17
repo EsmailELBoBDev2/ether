@@ -49,6 +49,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	origin := frontend.WatchOrigin{
+		PlaybackProbe:           r.Method == http.MethodHead,
 		SuppressMetadataRefresh: true, TimelinePositionOmitted: !q.Has("time"),
 		Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID,
 		DeviceID: s.dashboard().SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform).ID,
@@ -308,6 +309,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	// session-intent signal reaches the broker for it.
 	if !foreign && stalled == "" && !s.reportBrokerTimeline(ctx, pr, key, offset, duration, state, sanitizeSessionID(q.Get("session"))) {
 		s.log.Warn("timeline report", "key", key, "state", state)
+	}
+	if ps == nil && len(tids) == 0 && state == "playing" && q.Has("time") && !foreign && !impossible && !suppressTimelineWatch(ctx) && r.Method != http.MethodHead {
+		s.queueRestartHLS(ctx, pr, key, owner.Generation, offset, "")
 	}
 	if nativeClient != "" {
 		// The app's timeline is the only viewer report its native player's

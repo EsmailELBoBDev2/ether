@@ -2091,6 +2091,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			startSeg = at
 		}
 	}
+	if proto == core.ProtocolHLS && plan != nil && total > 0 && !req.LiveInput {
+		if req.RestartPosition > 0 {
+			startSeg = min(total-1, plan.IndexAt(req.RestartPosition-base))
+		} else if req.RestartSegment != nil && *req.RestartSegment >= 0 && *req.RestartSegment < total {
+			startSeg = *req.RestartSegment
+		}
+	}
 	if err := m.admitStartEncoding(ctx, req, life, !req.AdaptiveHLS && d.EncodesVideo(req.Info)); err != nil {
 		return nil, err
 	}
@@ -2288,7 +2295,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	var err error
 	// A ladder has no selected rendition until the first media/init GET.
 	// Avoid encoding an expensive base only to discard it at that GET.
-	if !req.LazyStart && (len(rungs) <= 1 || len(warmAt) > 0) {
+	if !req.LazyStart && (len(rungs) <= 1 || len(warmAt) > 0 || req.RestartPosition > 0 || req.RestartSegment != nil) {
 		err = s.startRunForContextLocked(ctx, startSeg, false, "session start")
 	}
 	encodesVideo := s.decision.EncodesVideo(s.info)

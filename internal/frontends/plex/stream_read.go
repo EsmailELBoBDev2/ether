@@ -186,6 +186,7 @@ func (s *Server) revokeReadCapability(sessionID string) {
 }
 
 func (s *Server) dropTranscode(id string) {
+	s.deleteRestartHLS(id)
 	if storage, ok := s.currentPlexEncoder().(frontend.EncoderBindingDeleter); ok {
 		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
 		defer cancel()

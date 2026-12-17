@@ -267,6 +267,7 @@ type Server struct {
 	liveDiscovery liveDiscoveryCache
 	liveGuideDay  liveGuideDayCache
 
+	restartHLS              restartHLSWork
 	ctx                     context.Context
 	cancel                  context.CancelFunc
 	wg                      sync.WaitGroup
@@ -335,6 +336,7 @@ func NewServer(d Deps) *Server {
 	s.usePlaybackBroker(host.Sessions)
 	initHost := host
 	s.hostPtr.Store(&initHost)
+	s.restartHLS.started = s.now()
 	initSvc := s.svc()
 	s.svcPtr.Store(&initSvc)
 	s.shelfWriter = &shelfPersistence{pending: map[string]shelfWrite{}, active: map[string]bool{}, wake: make(chan struct{}, 1)}
@@ -940,6 +942,7 @@ func (s *Server) Close() error {
 		s.liveGuideDay.close()
 
 		s.notifier.close()
+		s.restartHLS.close()
 		s.wg.Wait()
 		s.drainShelves()
 		s.clearOwnDecisionArms()
@@ -1297,6 +1300,7 @@ func (s *Server) canSeeSectionCtx(ctx context.Context, u *frontend.User, id int)
 
 func (s *Server) expireTranscodes(now time.Time, ttl time.Duration) {
 	for _, id := range s.transcodes.expire(now, ttl) {
+		s.deleteRestartHLS(id)
 		s.revokeReadCapability(id)
 	}
 }

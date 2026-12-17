@@ -68,6 +68,19 @@ func (f Frontend) StopCompanion() {
 	}
 }
 
+// PreservePlaybackForShutdown keeps restart bindings when the process unmounts Plex.
+func (f Frontend) PreservePlaybackForShutdown() {
+	srv := f.Server
+	if srv == nil && f.state != nil {
+		f.state.mu.Lock()
+		srv = f.state.server
+		f.state.mu.Unlock()
+	}
+	if srv != nil {
+		srv.restartHLS.preserve.Store(true)
+	}
+}
+
 // Shutdown closes any retained server and prevents future mounts on this frontend.
 func (f Frontend) Shutdown(context.Context) error {
 	if f.state == nil {

@@ -785,6 +785,11 @@ func embeddedImageSubtitleFormat(codec string) string {
 }
 
 type ClientCaps struct {
+	// RestartSourceID carries an authenticated delivery binding's previous
+	// source ID into local playback accounting.
+	RestartSourceID string `json:"-"`
+	// RestartRangeStart is the requested byte position of a continuing part.
+	RestartRangeStart int64 `json:"-"`
 	// NoDeviceFit selects a source for storage or availability without a playback device.
 	NoDeviceFit                  bool       `json:"-"`
 	Screen                       ScreenSize `json:"screen,omitzero"`

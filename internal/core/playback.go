@@ -140,8 +140,12 @@ type HLSRequest struct {
 	// client seeks to first, such as a Jellyfin resume point. The encoder
 	// starts at that segment instead of at zero. Zero starts at the beginning.
 	FirstSegmentAt time.Duration `json:",omitempty"`
-	Ramp           HLSRamp       `json:",omitzero"`
-	Resume         *HLSResume    `json:",omitempty"`
+	// RestartPosition warms an already published HLS timeline at the viewer's
+	// source position without changing the segment grid or playlist origin.
+	RestartPosition time.Duration `json:"-"`
+	RestartSegment  *int          `json:"-"`
+	Ramp            HLSRamp       `json:",omitzero"`
+	Resume          *HLSResume    `json:",omitempty"`
 	// RecoveryStart is trusted composition only; nil preserves legacy behavior.
 	RecoveryStart *RecoveryStart `json:",omitempty"`
 

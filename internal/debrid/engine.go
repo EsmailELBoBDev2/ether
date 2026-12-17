@@ -157,6 +157,7 @@ type Engine struct {
 	openFiles             map[string]int
 	clearingDisk          map[string]chan struct{}
 	providerMedia         *providerMediaBudget
+	torBoxMedia           torBoxMediaBudget
 	mediaPauseMu          sync.Mutex
 	mediaPauses           map[string]mediaPause
 	backgroundMediaPauses map[string]mediaPause
@@ -2742,6 +2743,17 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			}
 		}
 		if err != nil {
+			var hostThrottle *torBoxHostThrottle
+			if errors.As(err, &hostThrottle) {
+				if background {
+					return nil, tm, servedBy{}, fmt.Errorf("%w: %w", core.ErrDebridThrottled, err)
+				}
+				if providerPlayback(rctx) && f.reroute(ctx, hostThrottle.origin, gen, start) {
+					lastErr, rerouted = err, true
+					continue
+				}
+				return nil, tm, servedBy{}, err
+			}
 			if errors.Is(err, core.ErrBudgetExhausted) || background &&
 				(errors.Is(err, ErrRateLimited) || errors.Is(err, core.ErrDebridThrottled)) {
 				return nil, tm, servedBy{}, err
@@ -3734,7 +3746,11 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 	if p, ok := ctx.Value(directKey{}).(Payload); ok {
 		resp, err = e.svc.directRequest(hc, req, p)
 	} else {
-		resp, err = hc.Do(req)
+		resp, err = e.doMediaRequest(hc, req)
+	}
+	var hostThrottle *torBoxHostThrottle
+	if errors.As(err, &hostThrottle) {
+		return nil, timing{}, hostThrottle
 	}
 	if errors.Is(err, errSpeedDialBusy) || errors.Is(err, ErrProviderMediaRefused) {
 		return nil, timing{}, err

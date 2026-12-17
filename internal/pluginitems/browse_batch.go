@@ -752,47 +752,13 @@ func (s *Service) resolveBrowseBatchTallies(ctx context.Context, libraryID core.
 }
 
 func (s *Service) fetchItemsByRefsWithArt(ctx context.Context, refs []core.ItemRef) (map[core.ItemRef]core.KindItem, error) {
-	if len(refs) == 0 {
-		return map[core.ItemRef]core.KindItem{}, nil
+	entries, err := s.GetByRefs(ctx, refs)
+	if err != nil {
+		return nil, err
 	}
-	items := make([]core.KindItem, 0, len(refs))
-	const chunkSize = 250
-	for start := 0; start < len(refs); start += chunkSize {
-		chunk := refs[start:min(start+chunkSize, len(refs))]
-		ph := make([]string, len(chunk))
-		args := make([]any, len(chunk))
-		for i, r := range chunk {
-			ph[i] = "?"
-			args[i] = string(r)
-		}
-		rows, err := s.db.QueryContext(ctx,
-			`SELECT `+itemCols+` FROM plugin_items WHERE item_ref IN (`+strings.Join(ph, ",")+`)`,
-			args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			it, _, _, err := scanItemRow(rows)
-			if err != nil {
-				rows.Close()
-				return nil, err
-			}
-			items = append(items, it)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
-	}
-	if len(items) > 0 {
-		if err := s.hydrateArtSlice(ctx, items); err != nil {
-			return nil, err
-		}
-	}
-	byRef := make(map[core.ItemRef]core.KindItem, len(items))
-	for _, it := range items {
-		byRef[it.Ref] = it
+	byRef := make(map[core.ItemRef]core.KindItem, len(entries))
+	for ref, entry := range entries {
+		byRef[ref] = entry.Item
 	}
 	return byRef, nil
 }

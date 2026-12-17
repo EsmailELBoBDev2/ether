@@ -2,9 +2,11 @@ package pluginitems
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // KeyedItem pairs a stored KindItem with its owning LibraryID.
@@ -29,7 +31,7 @@ func (p prefixScanner) Scan(dest ...any) error {
 // batches rather than issuing one query per key.
 func (s *Service) GetByKeys(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]KeyedItem, error) {
 	out := make(map[core.RatingKey]KeyedItem, len(keys))
-	seqs := make([]any, 0, len(keys))
+	seqs := make([]int64, 0, len(keys))
 	seen := make(map[int64]bool, len(keys))
 	for _, key := range keys {
 		if seq := key.PluginSeq(); seq > 0 && !seen[seq] {
@@ -37,7 +39,11 @@ func (s *Service) GetByKeys(ctx context.Context, keys []core.RatingKey) (map[cor
 			seqs = append(seqs, seq)
 		}
 	}
-	err := s.readItemsBatch(ctx, "seq", seqs, func(item KeyedItem) {
+	if s == nil || s.db == nil || len(seqs) == 0 {
+		return out, nil
+	}
+	set, arg := numberSet(store.DialectOf(s.db) == store.Postgres, seqs)
+	err := s.readItemsBatch(ctx, "seq", set, arg, func(item KeyedItem) {
 		out[item.Item.Key] = item
 	})
 	if err != nil {
@@ -49,15 +55,19 @@ func (s *Service) GetByKeys(ctx context.Context, keys []core.RatingKey) (map[cor
 // GetByRefs reads plugin items and artwork for a page of external references.
 func (s *Service) GetByRefs(ctx context.Context, refs []core.ItemRef) (map[core.ItemRef]KeyedItem, error) {
 	out := make(map[core.ItemRef]KeyedItem, len(refs))
-	values := make([]any, 0, len(refs))
+	values := make([]core.ItemRef, 0, len(refs))
 	seen := make(map[core.ItemRef]bool, len(refs))
 	for _, ref := range refs {
 		if ref != "" && !seen[ref] {
 			seen[ref] = true
-			values = append(values, string(ref))
+			values = append(values, ref)
 		}
 	}
-	err := s.readItemsBatch(ctx, "item_ref", values, func(item KeyedItem) {
+	if s == nil || s.db == nil || len(values) == 0 {
+		return out, nil
+	}
+	set, arg := memberRefSource(store.DialectOf(s.db) == store.Postgres, values)
+	err := s.readItemsBatch(ctx, "item_ref", set, arg, func(item KeyedItem) {
 		out[item.Item.Ref] = item
 	})
 	if err != nil {
@@ -66,50 +76,42 @@ func (s *Service) GetByRefs(ctx context.Context, refs []core.ItemRef) (map[core.
 	return out, nil
 }
 
-func (s *Service) readItemsBatch(ctx context.Context, column string, values []any, accept func(KeyedItem)) error {
+func numberSet(postgres bool, ids []int64) (string, string) {
+	encoded, _ := json.Marshal(ids)
+	if postgres {
+		return "SELECT CAST(value AS BIGINT) FROM jsonb_array_elements_text(CAST(? AS jsonb))", string(encoded)
+	}
+	return "SELECT value FROM json_each(?)", string(encoded)
+}
+
+func (s *Service) readItemsBatch(ctx context.Context, column, set, arg string, accept func(KeyedItem)) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	const chunkSize = 500
-	for start := 0; start < len(values); start += chunkSize {
-		chunk := values[start:min(start+chunkSize, len(values))]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, len(chunk))
-		for i, value := range chunk {
-			placeholders[i] = "?"
-			args[i] = value
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT `+itemCols+` FROM plugin_items WHERE `+column+` IN (`+set+`)`, arg)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var items []core.KindItem
+	var libs []core.LibraryID
+	for rows.Next() {
+		it, libID, _, scanErr := scanItemRow(rows)
+		if scanErr != nil {
+			return scanErr
 		}
-		rows, err := s.db.QueryContext(ctx,
-			`SELECT `+itemCols+` FROM plugin_items WHERE `+column+` IN (`+strings.Join(placeholders, ",")+`)`,
-			args...)
-		if err != nil {
-			return err
-		}
-		var items []core.KindItem
-		var libs []core.LibraryID
-		for rows.Next() {
-			it, libID, _, scanErr := scanItemRow(rows)
-			if scanErr != nil {
-				rows.Close()
-				return scanErr
-			}
-			items = append(items, it)
-			libs = append(libs, libID)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		if len(items) == 0 {
-			continue
-		}
-		if err := s.hydrateArtSlice(ctx, items); err != nil {
-			return err
-		}
-		for i, it := range items {
-			accept(KeyedItem{Item: it, LibraryID: libs[i]})
-		}
+		items = append(items, it)
+		libs = append(libs, libID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if err := s.hydrateArtSlice(ctx, items); err != nil {
+		return err
+	}
+	for i, it := range items {
+		accept(KeyedItem{Item: it, LibraryID: libs[i]})
 	}
 	return nil
 }

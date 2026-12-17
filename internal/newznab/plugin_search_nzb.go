@@ -2,6 +2,11 @@ package newznab
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -69,8 +74,8 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 		if err != nil || stored.Key == "" {
 			return core.Release{}, errPluginNZB
 		}
-		defer vault.Hold(m.opts.Vault, string(stored.Key))()
-		body, err = m.FetchNZB(ctx, core.Release{IndexerID: vault.IndexerID, GUID: "vault:" + string(stored.Key)})
+		defer vault.Hold(m.opts.Vault, string(stored.Key), stored.AliasID)()
+		body, err = m.readPluginNZBReference(ctx, stored.Key, stored.AliasID)
 		if err != nil {
 			return core.Release{}, err
 		}
@@ -80,10 +85,34 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 		return core.Release{}, err
 	}
 	rel.ContentID = string(vault.ContentKey(doc))
-	rel.GUID = pluginSearchNZBStoredPrefix + rel.ContentID
+	archivePassword := strings.TrimSpace(password)
+	if archivePassword == "" {
+		archivePassword = doc.Password()
+	}
+	// The content key ignores the archive password and release metadata.
+	// Use a keyed identity so distinct inline offers can share a frame
+	// without publishing a digest that can be used to guess the password.
+	label := fmt.Sprintf("plugin-search-inline/v1:%q:%q:%q:%q:%d:%d:%q",
+		indexer, rel.ContentID, ref, rel.Name, rel.Size, rel.Category, archivePassword)
+	var identity []byte
+	if keys, ok := m.opts.PluginReferences.(interface{ DerivedKey(string) []byte }); ok {
+		mac := hmac.New(sha256.New, keys.DerivedKey("plugin-search-inline/v1"))
+		_, _ = mac.Write([]byte(label))
+		identity = mac.Sum(nil)
+	} else if archivePassword != "" {
+		var random [sha256.Size]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return core.Release{}, err
+		}
+		identity = random[:]
+	} else {
+		hash := sha256.Sum256([]byte(label))
+		identity = hash[:]
+	}
+	rel.GUID = pluginSearchNZBStoredPrefix + rel.ContentID + ":" + hex.EncodeToString(identity)
 	rel.IndexerID = indexer
 	rel.ID = releaseID(indexer, rel.GUID, "")
-	rel.Password = rel.Password || doc.Password() != ""
+	rel.Password = rel.Password || archivePassword != ""
 	rel.ExecutablePayload = doc.HasExecutablePayload()
 	if rel.ExecutablePayload {
 		return rel, nil // preserve the rejected search row without storing a payload

@@ -95,6 +95,7 @@ func WithVaultedPluginNZB(ctx context.Context) context.Context {
 
 type pluginNZBReference struct {
 	Key           vault.Key
+	AliasID       string `json:",omitempty"`
 	ID            string
 	GUID          string
 	IndexerID     string
@@ -146,8 +147,11 @@ func (m *Manager) savePluginRefs(ctx context.Context, descriptors []pluginRefDes
 			if err != nil {
 				continue
 			}
-			ref := fmt.Sprintf("%s%x", pluginRefVersion, sha256.Sum256([]byte(
-				d.purpose+"\x00"+string(d.release.Key)+"\x00"+d.release.IndexerID+"\x00"+d.release.ID)))
+			identity := d.purpose + "\x00" + string(d.release.Key) + "\x00" + d.release.IndexerID + "\x00" + d.release.ID
+			if d.release.AliasID != "" {
+				identity += "\x00" + d.release.AliasID
+			}
+			ref := fmt.Sprintf("%s%x", pluginRefVersion, sha256.Sum256([]byte(identity)))
 			if !seen[ref] {
 				sealed, err := m.opts.PluginReferences.Seal(d.purpose+"/"+ref, data)
 				if err != nil {
@@ -336,6 +340,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	ref = strings.TrimPrefix(ref, core.PluginNZBRefPrefix)
 	vaultedOnly := ctx.Value(vaultedPluginNZBContextKey{}) != nil
 	var key vault.Key
+	var aliasID string
 	var data []byte
 	var storedAlready bool
 	var nativeIdentity bool
@@ -347,7 +352,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		if openErr != nil {
 			return nil, "", openErr
 		}
-		key = stored.Key
+		key, aliasID = stored.Key, stored.AliasID
 		storedAlready = key != ""
 		hint = stored.release()
 		if releaseparse.HasExecutableName(hint) {
@@ -371,8 +376,21 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 			}
 		}
 	}
+	var scopedAlias string
+	if err == nil && isPluginSearchNZB(hint) {
+		scopedAlias = vault.PluginNZBAliasID(hint.IndexerID, hint.GUID)
+	}
 	if err == nil {
-		defer vault.Hold(m.opts.Vault, string(key), hint.ID, nzbFlightKey(hint), hint.ContentID, linkAlias)()
+		defer vault.Hold(m.opts.Vault, string(key), hint.ID, nzbFlightKey(hint), hint.ContentID, linkAlias, aliasID, scopedAlias)()
+	}
+	if key == "" && err == nil && scopedAlias != "" {
+		for _, id := range []string{scopedAlias, hint.GUID} {
+			key, _, err = m.opts.Vault.ByAlias(ctx, vault.PluginNZBAliasIndexer, id)
+			if err != nil || key != "" {
+				aliasID = id
+				break
+			}
+		}
 	}
 	if key == "" && err == nil && hint.IndexerID != "" && hint.ID != "" {
 		key, _, err = m.opts.Vault.ByAlias(ctx, hint.IndexerID, hint.ID)
@@ -405,7 +423,11 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	}
 	if err == nil && key != "" {
 		defer vault.Hold(m.opts.Vault, string(key))()
-		data, err = m.FetchNZB(ctx, core.Release{IndexerID: vault.IndexerID, GUID: "vault:" + string(key)})
+		data, err = m.readPluginNZBReference(ctx, key, aliasID)
+		if err == nil && aliasID == "" && scopedAlias != "" && !vaultedOnly {
+			// Promote the legacy indexer alias before minting a permanent ref.
+			_, err = m.opts.Vault.Put(ctx, vault.PutRequest{Release: hint, Private: true, NZB: data, PluginNZBID: hint.GUID})
+		}
 	} else if err == nil {
 		grabCtx := context.WithValue(ctx, pluginNZBContextKey{}, true)
 		data, err = m.FetchNZB(grabCtx, hint)
@@ -460,8 +482,15 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	storeRef := ref
 	if !storedAlready {
 		descriptor := pluginNZBReference{Key: key}
-		if isPluginSearchNZB(hint) {
-			descriptor.IndexerID = hint.IndexerID
+		if scopedAlias != "" {
+			if aliasID == "" {
+				aliasKey, ok, lookupErr := m.opts.Vault.ByAlias(ctx, vault.PluginNZBAliasIndexer, scopedAlias)
+				if lookupErr != nil || !ok || aliasKey != key {
+					return nil, "", errPluginNZB
+				}
+				aliasID = scopedAlias
+			}
+			descriptor.IndexerID, descriptor.AliasID = hint.IndexerID, aliasID
 		}
 		storeRef = m.savePluginRef(ctx, pluginNZBSeal, descriptor)
 	}
@@ -469,6 +498,29 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		return nil, "", errPluginNZB
 	}
 	return data, storeRef, nil
+}
+
+// readPluginNZBReference keeps saved and inline opens on the same vault read path.
+func (m *Manager) readPluginNZBReference(ctx context.Context, key vault.Key, aliasID string) ([]byte, error) {
+	if aliasID == "" {
+		return m.FetchNZB(ctx, core.Release{IndexerID: vault.IndexerID, GUID: "vault:" + string(key)})
+	}
+	reader, ok := m.opts.Vault.(vault.IndexerNZBReader)
+	if !ok {
+		return nil, vault.ErrPayloadMissing
+	}
+	rec, err := reader.GetIndexerNZB(ctx, key, aliasID)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil || rec.Kind != vault.KindUsenet || len(rec.XML) == 0 {
+		return nil, vault.ErrPayloadMissing
+	}
+	if rec.NZB.HasExecutablePayload() {
+		return nil, core.ErrNotMediaFile
+	}
+	touchVaultForRead(ctx, m.opts.Vault, key)
+	return rec.XML, nil
 }
 
 func (m *Manager) legacyPluginDownload(hint core.Release) (core.Release, error) {

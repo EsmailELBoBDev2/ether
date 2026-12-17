@@ -113,27 +113,38 @@ func (v *library) getNZB(ctx context.Context, k Key, aliasID string, libraryPlay
 	}
 	var sealed string
 	err = v.DB.QueryRowContext(ctx, `SELECT nzb_password FROM vault_aliases WHERE indexer_id=? AND release_id=? AND key=?`, PluginNZBAliasIndexer, aliasID, k).Scan(&sealed)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && sealed == "") {
+	if errors.Is(err, sql.ErrNoRows) && libraryPlayback {
 		return r, nil
 	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
-	if v.Sealer == nil {
-		return nil, errors.New("vault: password requires credential sealer")
+	if sealed == "" && !strings.HasPrefix(aliasID, "v2:") {
+		return r, nil // legacy aliases used the password in the frame
 	}
-	password, err := v.Sealer.Unseal(pluginNZBPasswordLabel(aliasID, k), sealed)
-	if err != nil {
-		return nil, err
+	var password []byte
+	if sealed != "" {
+		if v.Sealer == nil {
+			return nil, errors.New("vault: password requires credential sealer")
+		}
+		password, err = v.Sealer.Unseal(pluginNZBPasswordLabel(aliasID, k), sealed)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, field := range passwordFields {
 		delete(r.NZB.Meta, field)
 	}
-	if r.NZB.Meta == nil {
-		r.NZB.Meta = make(map[string][]string)
-	}
 	r.Password = string(password)
-	r.NZB.Meta["password"] = []string{r.Password}
+	if r.Password != "" {
+		if r.NZB.Meta == nil {
+			r.NZB.Meta = make(map[string][]string)
+		}
+		r.NZB.Meta["password"] = []string{r.Password}
+	}
 	r.XML, _ = r.NZB.Subset(func(*nzb.File) bool { return true })
 	return r, nil
 }

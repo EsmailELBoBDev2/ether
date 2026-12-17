@@ -168,30 +168,32 @@ type Manager struct {
 	remoteHashMu       sync.Mutex
 	remoteHashes       map[string]*remoteHashWork
 	// relay holds the add-on settings pages open in the console.
-	relay          *addonRelay
-	relayOnce      sync.Once
-	iconRaster     *artwork.SVGRasterizer
-	store          *storage
-	deps           Deps
-	log            *slog.Logger
-	now            func() time.Time
-	client         *http.Client
-	fetchHosts     *fetchHostLimiter
-	mu             sync.Mutex
-	sidecarState   SidecarState
-	catalogue      Catalogue
-	fatories       map[string]RuntimeFactory
-	busOrigin      string
-	runtimes       map[string]Runtime
-	runtimeRecords map[string]runtimeRecord
-	installed      installedState
-	installHooks   []func(ctx context.Context, r Record)
-	removeHooks    []func(context.Context, string)
-	uninstallHooks []func(context.Context, string)
-	syncHooks      []func(ctx context.Context, r Record)
-	eventSubs      map[string]map[string]Record
-	feedLogs       sync.Map // feed key -> *faillog.Tracker
-	notifyLocks    sync.Map // plugin id -> *sync.Mutex
+	relay            *addonRelay
+	relayOnce        sync.Once
+	iconRaster       *artwork.SVGRasterizer
+	store            *storage
+	deps             Deps
+	log              *slog.Logger
+	now              func() time.Time
+	client           *http.Client
+	fetchHosts       *fetchHostLimiter
+	sourceNZBPlugins fetchHostLimiter
+	sourceNZBGlobal  chan struct{}
+	mu               sync.Mutex
+	sidecarState     SidecarState
+	catalogue        Catalogue
+	fatories         map[string]RuntimeFactory
+	busOrigin        string
+	runtimes         map[string]Runtime
+	runtimeRecords   map[string]runtimeRecord
+	installed        installedState
+	installHooks     []func(ctx context.Context, r Record)
+	removeHooks      []func(context.Context, string)
+	uninstallHooks   []func(context.Context, string)
+	syncHooks        []func(ctx context.Context, r Record)
+	eventSubs        map[string]map[string]Record
+	feedLogs         sync.Map // feed key -> *faillog.Tracker
+	notifyLocks      sync.Map // plugin id -> *sync.Mutex
 
 	connectionEndpoint func(Record) string
 
@@ -324,8 +326,10 @@ func New(deps Deps) (*Manager, error) {
 		iconRaster:   artwork.NewSVGRasterizer(),
 		store:        &storage{db: deps.DB, sealer: deps.Sealer, now: now}, deps: deps,
 		log: log, now: now, client: client,
-		fetchHosts: newFetchHostLimiter(DefaultMaxFetchPerHost),
-		fatories:   map[string]RuntimeFactory{}, runtimes: map[string]Runtime{}, runtimeRecords: map[string]runtimeRecord{}, warming: map[string]bool{}, shadow: map[string]bool{},
+		fetchHosts:       newFetchHostLimiter(DefaultMaxFetchPerHost),
+		sourceNZBPlugins: fetchHostLimiter{limit: maxSourceNZBsPerPlugin},
+		sourceNZBGlobal:  make(chan struct{}, maxSourceNZBsGlobal),
+		fatories:         map[string]RuntimeFactory{}, runtimes: map[string]Runtime{}, runtimeRecords: map[string]runtimeRecord{}, warming: map[string]bool{}, shadow: map[string]bool{},
 		eventSubs:         map[string]map[string]Record{},
 		nextRun:           map[string]time.Time{},
 		scheduleInFlight:  map[string]*scheduleFlight{},

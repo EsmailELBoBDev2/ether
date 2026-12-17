@@ -558,7 +558,7 @@ func hostPatternCoveredByNetwork(network []string, wildcardSuffix string) bool {
 // sourceNZBNetworkDeclared checks the literal URL and manifest before the
 // normal fetch grant check, which still requires owner approval for LAN hosts.
 func sourceNZBNetworkDeclared(man Manifest, u *url.URL) bool {
-	if man.Ether == nil || u.User != nil {
+	if man.Ether == nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
 	network := man.Ether.Permissions.Network

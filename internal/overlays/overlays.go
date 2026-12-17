@@ -39,40 +39,41 @@ func init() {
 }
 
 type Settings struct {
-	Enabled           bool          `json:"enabled"`
-	EpisodeBadges     *bool         `json:"episodeBadges"`
-	Status            bool          `json:"status"`
-	Quality           bool          `json:"quality"`
-	Ratings           bool          `json:"ratings"`
-	RatingSources     []string      `json:"ratingSources"`
-	RatingStyle       string        `json:"ratingStyle"`
-	Details           bool          `json:"details"`
-	Personalize       bool          `json:"personalize"`
-	Localize          bool          `json:"localize"`
-	Style             string        `json:"style"`
-	Position          string        `json:"position"`
-	Accent            string        `json:"accent"`
-	Size              string        `json:"size"`
-	HideDenominator   bool          `json:"hideDenominator"`
-	HideDot           bool          `json:"hideDot"`
-	DisabledBadgeSets []string      `json:"disabledBadgeSets,omitempty"`
-	ArtworkMode       string        `json:"artworkMode,omitempty"`
-	LogoSize          string        `json:"logoSize,omitempty"`
-	Vignette          string        `json:"vignette,omitempty"`
-	RatingLayout      string        `json:"ratingLayout,omitempty"`
-	RatingPalette     string        `json:"ratingPalette,omitempty"`
-	RibbonShape       string        `json:"ribbonShape,omitempty"`
-	RibbonFinish      string        `json:"ribbonFinish,omitempty"`
-	RibbonTrigger     string        `json:"ribbonTrigger,omitempty"`
-	RibbonText        string        `json:"ribbonText,omitempty"`
-	RibbonColor       string        `json:"ribbonColor,omitempty"`
-	QualityStyle      string        `json:"qualityStyle,omitempty"`
-	AgeStyle          string        `json:"ageStyle,omitempty"`
-	Landscape         bool          `json:"landscape,omitempty"`
-	AgeRating         *bool         `json:"ageRating,omitempty"`
-	Canvas            *CanvasDesign `json:"canvas,omitempty"`
-	Rules             []StyleRule   `json:"rules,omitempty"`
-	CustomPresets     []Preset      `json:"customPresets,omitempty"`
+	Enabled            bool          `json:"enabled"`
+	EpisodeBadges      *bool         `json:"episodeBadges"`
+	Status             bool          `json:"status"`
+	Quality            bool          `json:"quality"`
+	Ratings            bool          `json:"ratings"`
+	RatingSources      []string      `json:"ratingSources"`
+	RatingStyle        string        `json:"ratingStyle"`
+	Details            bool          `json:"details"`
+	Personalize        bool          `json:"personalize"`
+	Localize           bool          `json:"localize"`
+	Style              string        `json:"style"`
+	Position           string        `json:"position"`
+	Accent             string        `json:"accent"`
+	Size               string        `json:"size"`
+	HideDenominator    bool          `json:"hideDenominator"`
+	HideDot            bool          `json:"hideDot"`
+	DisabledBadgeSets  []string      `json:"disabledBadgeSets,omitempty"`
+	ArtworkMode        string        `json:"artworkMode,omitempty"`
+	LogoSize           string        `json:"logoSize,omitempty"`
+	Vignette           string        `json:"vignette,omitempty"`
+	RatingSourceFormat string        `json:"ratingSourceFormat,omitempty"`
+	RatingLayout       string        `json:"ratingLayout,omitempty"`
+	RatingPalette      string        `json:"ratingPalette,omitempty"`
+	RibbonShape        string        `json:"ribbonShape,omitempty"`
+	RibbonFinish       string        `json:"ribbonFinish,omitempty"`
+	RibbonTrigger      string        `json:"ribbonTrigger,omitempty"`
+	RibbonText         string        `json:"ribbonText,omitempty"`
+	RibbonColor        string        `json:"ribbonColor,omitempty"`
+	QualityStyle       string        `json:"qualityStyle,omitempty"`
+	AgeStyle           string        `json:"ageStyle,omitempty"`
+	Landscape          bool          `json:"landscape,omitempty"`
+	AgeRating          *bool         `json:"ageRating,omitempty"`
+	Canvas             *CanvasDesign `json:"canvas,omitempty"`
+	Rules              []StyleRule   `json:"rules,omitempty"`
+	CustomPresets      []Preset      `json:"customPresets,omitempty"`
 }
 
 func (v Settings) BadgesOnEpisodes() bool { return v.EpisodeBadges == nil || *v.EpisodeBadges }
@@ -185,6 +186,7 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 		return v, e
 	}
 	if row == nil {
+		v.RatingSourceFormat = RatingSourceIcon
 		return normalizeSettings(v), nil
 	}
 	raw := *row

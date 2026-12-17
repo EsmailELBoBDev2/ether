@@ -2173,7 +2173,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	tailEligible := early.live != nil && playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly
 	lateReplacementEligible := tailEligible && core.ExplicitPlay(ctx) && pin == nil && titleVC == nil && showVC == nil &&
 		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) &&
-		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx) && core.PlaybackAudioSearch(ctx) == nil
+		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx)
 	lateReplacementTried := false
 	tryLateReplacement := func(tried []candidate) *core.Resolution {
 		if !lateReplacementEligible || lateReplacementTried || ctx.Err() != nil {

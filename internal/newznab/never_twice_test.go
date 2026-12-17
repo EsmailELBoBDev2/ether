@@ -318,12 +318,27 @@ func TestPlayFetchCounts(t *testing.T) {
 // the download record, with the purpose of the work that downloaded it.
 func TestFetchRecordMarksDownloadsAfterEviction(t *testing.T) {
 	run := newNeverTwiceRun(t, playableNZB, "sqlite")
-	for _, op := range []string{"play:idx1:g1:a", "evict:idx1:g1", "later", "bg:idx1:g1:a", "play:idx1:g1:a"} {
+	for _, op := range []string{"play:idx1:g1:a", "evict:idx1:g1", "later"} {
 		run.do(op)
 	}
-	rows := fetchRows(t, run.clients["idx1"])
-	if len(rows) != 2 || !rows[0].AfterEviction || rows[0].Purpose != core.IndexerPurposeWarmup || rows[1].AfterEviction {
-		t.Fatalf("rows = %+v, want two, the newest (the warm-up) marked after eviction", rows)
+	client := run.clients["idx1"]
+	grabsBeforeWarmup := run.grabs.Load()
+	if got := run.do("bg:idx1:g1:a"); got.err != core.ErrForegroundOnly.Error() || got.body || got.grabs != grabsBeforeWarmup {
+		t.Fatalf("warm-up = %+v, want ErrForegroundOnly, no body, and no additional requests", got)
+	}
+	if rows := fetchRows(t, client); len(rows) != 1 || rows[0].Purpose != core.IndexerPurposePlayback || rows[0].AfterEviction {
+		t.Fatalf("rows after warm-up = %+v, want only the original Play download", rows)
+	}
+
+	if got := run.do("play:idx1:g1:a"); got.err != "" || !got.body || got.grabs != grabsBeforeWarmup+1 {
+		t.Fatalf("first Play after eviction = %+v, want a body from one new request", got)
+	}
+	if got := run.do("play:idx1:g1:a"); got.err != "" || !got.body || got.grabs != grabsBeforeWarmup+1 {
+		t.Fatalf("second Play after eviction = %+v, want a body with no new requests", got)
+	}
+	rows := fetchRows(t, client)
+	if len(rows) != 2 || !rows[0].AfterEviction || rows[0].Purpose != core.IndexerPurposePlayback || rows[1].AfterEviction {
+		t.Fatalf("rows = %+v, want two Play downloads with only the newest marked after eviction", rows)
 	}
 }
 

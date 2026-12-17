@@ -979,9 +979,7 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 
 func (s *Server) warmPageProbe(ctx context.Context, pr *Request, key frontend.RatingKey) (frontend.MediaInfo, bool) {
 	caps := s.clientCapsForKey(pr, key)
-	if source, ok := s.playback().(interface {
-		WarmProbeInfoForPage(context.Context, *frontend.User, frontend.ClientCaps, frontend.RatingKey) (frontend.MediaInfo, bool)
-	}); ok && reqmemo.PageSnapshot(ctx) {
+	if source, ok := s.playback().(frontend.PageWarmProber); ok && reqmemo.PageSnapshot(ctx) {
 		return source.WarmProbeInfoForPage(ctx, pr.User, caps, key)
 	}
 	if source, ok := s.playback().(frontend.WarmProber); ok {

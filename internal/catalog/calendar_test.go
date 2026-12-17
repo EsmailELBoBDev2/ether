@@ -275,10 +275,23 @@ func TestCalendarQueryPlansUseRangeIndexes(t *testing.T) {
 	epPlan := check("episodes",
 		`SELECT key FROM catalog_titles WHERE type='episode' AND release_known=1 AND season>0 AND adult=0 AND show_key IN (?) AND released_ts>=? AND released_ts<? ORDER BY released_ts, key LIMIT ?`,
 		int64(core.ShowKey(900)), day(1).Unix(), day(30).Unix(), 500)
-	episodeSeek := strings.Contains(epPlan, "catalog_titles_episode_aired")
+	// The parent airing index covers this query and orders the matching
+	// episode keys by release date within the selected show.
+	episodeSeek := false
 	if isPostgres {
-		episodeSeek = (episodeSeek || strings.Contains(epPlan, "catalog_titles_season_episode_aired")) &&
+		episodeSeek = (strings.Contains(epPlan, "catalog_titles_episode_aired") ||
+			strings.Contains(epPlan, "catalog_titles_season_episode_aired") ||
+			strings.Contains(epPlan, "catalog_episode_parent_airing")) &&
 			strings.Contains(epPlan, "Index Cond: ((show_key =") && strings.Contains(epPlan, "released_ts >=") && strings.Contains(epPlan, "released_ts <")
+	} else {
+		for _, step := range strings.Split(epPlan, "\n") {
+			if strings.HasPrefix(step, "SEARCH catalog_titles USING ") &&
+				(strings.Contains(step, "catalog_titles_episode_aired") || strings.Contains(step, "catalog_episode_parent_airing")) &&
+				strings.Contains(step, "(show_key=? AND released_ts>? AND released_ts<?)") {
+				episodeSeek = true
+				break
+			}
+		}
 	}
 	if !episodeSeek {
 		t.Fatalf("ScheduledShows did not seek episodes by show and date: %s", epPlan)

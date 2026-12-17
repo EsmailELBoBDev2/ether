@@ -13,7 +13,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -1188,7 +1187,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	var kids []frontend.Title
 	var indexedPage *frontend.Page
 	if parent.Type == frontend.TypeSeason && !s.cfg().Catalog.ShowUpcomingEpisodes &&
-		s.cfg().Availability.ModeFor("episode") == config.ModeImmediate {
+		s.cfg().Availability.ModeFor("episode") == frontend.ReleaseModeImmediate {
 		page, handled, pageErr := s.publishedLeafPage(ctx, r, pr, parent, watchlistParent)
 		if handled {
 			indexedPage = &page

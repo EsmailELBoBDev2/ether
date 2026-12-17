@@ -587,9 +587,27 @@ func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
 	return err
 }
 
-// scheduler keeps active viewers' models fresh and applies retention.
+// scheduler keeps viewer models and statistics fresh and applies retention.
 func (e *Engine) scheduler(ctx context.Context) {
 	defer e.wg.Done()
+	if e.opts.Ready != nil {
+		select {
+		case <-e.opts.Ready:
+		case <-ctx.Done():
+			return
+		}
+	}
+	refreshStats := func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
+			e.log.Warn("refresh viewer statistics", "err", err)
+		}
+	}
+	deadline := schedule.New(e.now(), e.opts.RefreshEvery)
+	refreshStats()
+
 	lastPurge := time.Time{}
 	tick := func() {
 		e.refreshActive(ctx)
@@ -601,9 +619,31 @@ func (e *Engine) scheduler(ctx context.Context) {
 				e.log.Info("personalize: retention removed old rows", "rows", n)
 			}
 		}
+		refreshStats()
 	}
-	for schedule.Wait(ctx, e.now, e.opts.RefreshEvery) {
-		tick()
+
+	wake := e.viewerStatsWake
+	timer := time.NewTimer(min(deadline.Remaining(e.now()), schedule.MaxWait))
+	defer timer.Stop()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+			wake = nil
+			e.viewerStatsMu.RLock()
+			cold := e.viewerStats == nil
+			e.viewerStatsMu.RUnlock()
+			if cold {
+				refreshStats()
+			}
+		case <-timer.C:
+			if ctx.Err() == nil && deadline.Remaining(e.now()) == 0 {
+				tick()
+				deadline = schedule.New(e.now(), e.opts.RefreshEvery)
+			}
+			timer.Reset(min(deadline.Remaining(e.now()), schedule.MaxWait))
+		}
 	}
 }
 

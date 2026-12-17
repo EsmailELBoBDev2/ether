@@ -1032,7 +1032,8 @@ func (e *Engine) Activity(ctx context.Context, days int) ([]core.ActivityDay, er
 }
 
 // ViewerStats returns a snapshot for the requested viewers. Refreshing the
-// aggregate never holds the request lock or queries history on this path.
+// aggregate never queries history on this path. A cold read signals the
+// scheduler and returns the usual empty totals while the snapshot is built.
 func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]core.ViewerStats, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1040,6 +1041,9 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 	e.viewerStatsMu.RLock()
 	snapshot := e.viewerStats
 	e.viewerStatsMu.RUnlock()
+	if snapshot == nil && e.viewerStatsWake != nil {
+		e.viewerStatsWakeOnce.Do(func() { close(e.viewerStatsWake) })
+	}
 	out := make(map[int64]core.ViewerStats, len(userIDs))
 	for _, id := range userIDs {
 		st := snapshot[id]
@@ -1047,29 +1051,6 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 		out[id] = st
 	}
 	return out, nil
-}
-
-func (e *Engine) runViewerStats(ctx context.Context) {
-	defer e.wg.Done()
-	if e.opts.Ready != nil {
-		select {
-		case <-e.opts.Ready:
-		case <-ctx.Done():
-			return
-		}
-	}
-	ticker := time.NewTicker(activityTTL)
-	defer ticker.Stop()
-	for {
-		if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
-			e.log.Warn("refresh viewer statistics", "err", err)
-		}
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-	}
 }
 
 func (e *Engine) refreshViewerStats(ctx context.Context) error {

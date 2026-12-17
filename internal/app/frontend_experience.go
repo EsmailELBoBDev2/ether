@@ -64,6 +64,7 @@ func (a *App) experienceSearch(vis experience.Visibility, stepAside *experience.
 	}
 	search := experience.SearchFor(a.searchSourcesFor(stepAside), vis, unrestricted)
 	search.PrefetchParents = a.catalog.PreloadStored
+	search.Vibe.PrefetchParents = a.catalog.PreloadStored
 	search.CandidateParents = func(ctx context.Context, viewer *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 		return a.catalog.CachedVisibilityRows(ctx, keys, vis.TitleFacts(viewer))
 	}
@@ -207,18 +208,20 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		return nil, errors.New("experience: dependencies unavailable")
 	}
 	liveLibraries := func() []experience.Library {
-		libs := a.configuredLibraries()
 		if a.libraries == nil || protocol == designerProtocol {
-			return libs
+			return a.configuredLibraries()
 		}
-		out := []experience.Library{}
-		for _, lib := range libs {
-			stored, err := a.libraries.Get(context.Background(), core.LibraryID(lib.ID))
-			if err != nil {
+		stored, err := a.libraries.List(context.Background())
+		if err != nil {
+			return nil
+		}
+		var out []experience.Library
+		for _, lib := range stored {
+			if lib.Hidden || lib.Source == core.LibraryPlugin {
 				continue
 			}
-			if _, _, published := presentLibraryForProtocol(stored.Present, protocol, stored.MediaType); published {
-				out = append(out, lib)
+			if _, _, published := presentLibraryForProtocol(lib.Present, protocol, lib.MediaType); published {
+				out = append(out, experience.Library{ID: int(lib.ID), Name: lib.Name, Type: lib.MediaType, Virtual: true})
 			}
 		}
 		return out
@@ -330,7 +333,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if protocol == "vela" {
 		interactions.GetMany = a.catalog.CachedGetMany
 	}
-	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {
+	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, VelaTokenKey: a.cfg.DerivedKey("vela-row-receipt-v1"), VelaRowKey: a.cfg.DerivedKey("vela-row-visit-v1"), PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {
 		_, _ = a.cachedOrLocalPersonalGetMany(ctx, keys)
 	}, PrepareBatch: interactions.PrepareBatch, Allowed: func(ctx context.Context, u *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject) bool {
 		return interactions.Allowed(ctx, u, subject)
@@ -416,7 +419,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			out = append(out, frontend.NotInterestedEntry{Key: entry.Key, AddedAt: entry.AddedAt})
 		}
 		return out, nil
-	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, BrowseGeneration: a.catalog.WriteGeneration, BrowseTitleUnion: a.browseTitleUnion, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
+	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, BrowseGeneration: a.catalog.WriteGeneration, BrowseTitleUnion: a.browseTitleUnion, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CountLibraryBrowse: a.catalog.CountLibraryBrowse, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
 		if a.availability == nil {
 			return time.Time{}
 		}
@@ -431,17 +434,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return false, nil
 		}
 		return a.episodeorder.Customized(ctx, u)
-	}}, AddedTimes: a.catalog.CachedAddedTimes, PlayedEpisodes: experience.PlayedEpisodeDeps{Page: a.catalog.PlayedEpisodesByLastViewed, Count: a.catalog.CountPlayedEpisodes}, FavoriteEpisodes: experience.FavoriteEpisodeDeps{Page: a.catalog.FavoriteEpisodesByKey, Count: a.catalog.CountFavoriteEpisodes}, RecentAir: func(ctx context.Context, typ core.MediaType, offset, limit int) ([]core.Title, bool, error) {
-		f := core.Filter{Type: typ}
-		if a.availability != nil {
-			var err error
-			f, err = a.availability.PagingFilter(ctx, f)
-			if err != nil {
-				return nil, false, err
-			}
-		}
-		return a.catalog.RecentAirFiltered(ctx, typ, f, offset, limit)
-	}, LatestAiredEpisodeWindow: a.catalog.LatestAiredEpisodeWindow, CountUnplayedAired: a.catalog.CountUnplayedAired, SimilarSource: a.catalog.Similar, FilterRecommendations: a.personalize.FilterRecommendations, Collections: a.collections, Franchises: a.catalog, CollectionMemberCounts: a.catalog.CollectionMemberCounts, Playlists: a.playlists, Scheduled: a.scheduledEpisodes, UpcomingEpisodesEnabled: func() bool { return a.cfg.Read().Catalog.ShowUpcomingEpisodes }, Grouped: a.groupedShows, Search: a.experienceSearch(vis, stepAside), CachedGet: a.catalog.CachedGet, CachedGetMany: a.catalog.CachedGetMany, ArtworkGet: a.catalog.ArtworkTitle, ArtworkGetMany: a.catalog.ArtworkTitles, ArtworkRows: a.catalog.ArtworkRows, VisibilityRows: a.catalog.CachedVisibilityRows, PlaylistVisibilityRows: a.catalog.CachedPlaylistVisibilityRows, ParentTitles: a.catalog.ResolveStoredShowParents, Get: func(ctx context.Context, u *core.User, k core.RatingKey) (*core.Title, error) {
+	}}, AddedTimes: a.catalog.CachedAddedTimes, PlayedEpisodes: experience.PlayedEpisodeDeps{Page: a.catalog.PlayedEpisodesByLastViewed, Count: a.catalog.CountPlayedEpisodes}, FavoriteEpisodes: experience.FavoriteEpisodeDeps{Page: a.catalog.FavoriteEpisodesByKey, Count: a.catalog.CountFavoriteEpisodes}, LatestGroupedBrowse: a.catalog.LatestGroupedBrowse, CountUnplayedAired: a.catalog.CountUnplayedAired, SimilarSource: a.catalog.Similar, FilterRecommendations: a.personalize.FilterRecommendations, Collections: a.collections, Franchises: a.catalog, CollectionMemberCounts: a.catalog.CollectionMemberCounts, Playlists: a.playlists, StoredPlaylistPage: a.catalog.StoredPlaylistPage, Scheduled: a.scheduledEpisodes, UpcomingEpisodesEnabled: func() bool { return a.cfg.Read().Catalog.ShowUpcomingEpisodes }, Grouped: a.groupedShows, Search: a.experienceSearch(vis, stepAside), CachedGet: a.catalog.CachedGet, CachedGetMany: a.catalog.CachedGetMany, ArtworkGet: a.catalog.ArtworkTitle, ArtworkGetMany: a.catalog.ArtworkTitles, ArtworkRows: a.catalog.ArtworkRows, VisibilityRows: a.catalog.CachedVisibilityRows, PlaylistVisibilityRows: a.catalog.CachedPlaylistVisibilityRows, ParentTitles: a.catalog.ResolveStoredShowParents, Get: func(ctx context.Context, u *core.User, k core.RatingKey) (*core.Title, error) {
 		if a.episodeorder != nil {
 			return a.episodeorder.Get(ctx, u, k)
 		}
@@ -962,6 +955,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				if protocol == "vela" {
 					revision.Ranking = ranking
 				} else {
+					revision.AvailabilityRows = rows
 					revision.Viewer += "." + ranking + "." + rows
 				}
 			}

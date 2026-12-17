@@ -124,6 +124,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	caps := s.clientCapsForKey(pr, t.Key)
 	mobileDetail := streams && !batchDetail && pr.catalogueDetailKey == t.Key && clientcaps.AndroidMobile(caps)
 	mobileSummary := searchSummary && clientcaps.AndroidMobile(caps)
+	mobileQueue := streams && pr.versionFlowKey == t.Key && clientcaps.AndroidMobile(caps)
 	var warmRelease string
 	if ps == nil && !resumed.ok && pr.User != nil {
 		if source, ok := s.playback().(frontend.WarmReleaseProber); ok {
@@ -239,9 +240,18 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	}
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
+	compactLabels := make(map[string]bool, len(versions))
+	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
+	configuredAuto := len(versions) > 0 && versions[0].ID == frontend.KindAutoVersionID
+	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
+		(configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
+	// A plain Watch uses Android's own Media ranking. Expose only Auto as
+	// a delivery candidate before admission. The picker still gets each
+	// issued ID, Part key, source resolution and known source bitrate.
+	mobileAutoOnly := (mobileDetail || mobileQueue) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
+		selected == int64(t.Key) && len(versions) > 1 && configuredAuto
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
-	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	htmlTV := plexSmartTVClient(pr)
 	_, hasReleaseChoices := s.svc().variants.(frontend.ReleaseChoiceSource)
 	stored := selection{}
@@ -320,12 +330,14 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
+		mobileManual := mobileAutoOnly && !v.Auto
+		manualOffer = manualOffer || mobileManual
 		// ReleaseChoiceSource appends the extra picker offers after the
 		// configured slots. Keep their labels and IDs, and reserve file facts
 		// for the chosen offer once it is admitted. Android ranks those facts
 		// for Watch even when a different Media is marked selected.
 		pickerOnly := hasReleaseChoices && listedChoice && id != selected
-		mobileFacts := !pickerOnly && (mobileDetail || mobileSummary) && v.Release.ID != "" && !placeholderSlot(v)
+		mobileFacts := !mobileManual && !pickerOnly && (mobileDetail || mobileSummary || mobileQueue) && v.Release.ID != "" && !placeholderSlot(v)
 		if mobileFacts {
 			v.Info = s.mobileReleaseFacts(t, v, pr)
 		}
@@ -336,9 +348,17 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		raw := v.Info
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
-		v.Info = v.DisplayMedia(t.Runtime)
+		if !streams && !mobileSummary && v.Info.Estimated {
+			// Older estimates may carry a planning rate without marking it
+			// synthetic. List rows need evidence from the file or release.
+			v.Info.SyntheticBitrate = true
+		}
+		v.Info = plexVersionDisplayMedia(v, t.Runtime)
 		if mobileDetail || mobileSummary {
-			if v.Info.BitrateKbps == 0 {
+			// Older providers convey the mapped file rate in their media
+			// facts, even when it is flagged as synthetic. Configured menus
+			// use only a source rate or a rate derived from source bytes.
+			if v.Info.BitrateKbps == 0 && mobileFacts && !configuredAuto {
 				v.Info.BitrateKbps = raw.BitrateKbps
 			}
 			if video := v.Info.Video(); video != nil && video.Codec == "" && raw.Video() != nil {
@@ -347,9 +367,15 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 		}
 		if manualOffer && !mobileFacts {
-			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
+			bitrate := v.Info.BitrateKbps
+			if coldWebOffer && placeholderSlot(v) {
+				// An empty search tier keeps its Part and selector without
+				// reporting a planning rate as a file bitrate.
+				bitrate = 0
+			}
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: bitrate}
 		} else if htmlTV {
-			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, !v.Auto)
+			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, v.Release.Info.Height, !v.Auto)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {
@@ -375,20 +401,18 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			bitrate := m.Bitrate
 			unprobedListMedia(&m, t, claim, htmlTV)
-			if !v.Auto && bitrate > 0 {
+			if m.Bitrate == 0 {
 				// The display rate can come from a selected file's size or
-				// from a cached offer behind a lightweight slot.
+				// a release name or cached offer behind a lightweight slot.
 				m.Bitrate = bitrate
 			}
 			m.Part[0].Bitrate = m.Bitrate
 		}
-		if listedChoice && !mobileFacts {
-			// Withhold the container to keep the row a manual offer.
+		if mobileManual || listedChoice && !mobileFacts {
+			// buildMedia supplies a default MKV container, even for an
+			// empty estimate. A manual offer must leave it unset.
 			m.Container = ""
 			m.Part[0].Container = ""
-		} else if manualOffer && coldWebOffer {
-			// Plex Web hides unverified offers when they carry no file facts.
-			m.Bitrate, m.Part[0].Bitrate = 0, 0
 		}
 		if !mobileDetail && len(versions) == 1 && streams && !batchDetail && pr.versionItemKey == t.Key {
 			m.Part[0].Bitrate = 0
@@ -438,6 +462,13 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, label, labelVariant.MenuEdition)
+		if compactMenu {
+			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
+				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
+			}
+			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels)
+		}
+		omitUnknownVersionStreamRates(&m)
 		out = append(out, m)
 	}
 	// A settings list is issued only by detail/queue. Hubs and batch lookups
@@ -446,6 +477,64 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		s.playIDs.issueConfiguredSlots(ik, versions, now)
 	}
 	return out
+}
+
+// These Plex pickers append their own resolution to the Media title.
+func compactPlexVersionMenu(pr *Request) bool {
+	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
+}
+
+func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
+	resolution := ""
+	if video := v.Info.Video(); !v.Info.Estimated && video != nil {
+		resolution = videoResolution(video.Width, video.Height)
+	}
+	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
+		v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
+	}
+	if resolution == "" {
+		resolution = videoResolution(0, v.Release.Info.Height)
+	}
+	if resolution == "" {
+		resolution = m.VideoResolution
+	}
+	if resolution == "" && !strings.EqualFold(pr.Product, "Plex Web") {
+		// The native pickers otherwise append an empty resolution suffix.
+		resolution = "unknown"
+	}
+	m.VideoResolution = resolution
+	if resolution == "4k" && strings.EqualFold(pr.Product, "Plex Web") && !v.Auto &&
+		placeholderSlot(v) && v.Info.Estimated && !v.Info.HasPlayableMedia() {
+		// This slot has a search tier but no file resolution for Web to use.
+		m.VideoResolution = ""
+	}
+	// Suppress the title's resolution even when Web has no suffix to show.
+	resolutionSuffix := resolution
+	if resolutionSuffix == "" {
+		resolutionSuffix = "unknown"
+	}
+	if v.Availability == "" && v.Release.GrantedLocalFile() {
+		v.Availability = frontend.VersionInstant
+	}
+	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
+	attr := "title"
+	// iOS queues carry full source titles alongside the picker label.
+	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == key && pr.catalogueDetailKey != key
+	if iosQueue {
+		attr = "displayTitle"
+	}
+	hasLabel := false
+	for i := range m.Extra {
+		if m.Extra[i].Name == attr {
+			hasLabel = true
+		}
+		if m.Extra[i].Name == attr || m.Extra[i].Name == "displayTitle" {
+			m.Extra[i].Value = label
+		}
+	}
+	if !hasLabel {
+		m.Extra = append(m.Extra, model.A(attr, label))
+	}
 }
 
 // The saved selector identifies a logical slot even if its current pick has

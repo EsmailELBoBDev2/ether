@@ -47,9 +47,11 @@ type searchCacheWriter struct {
 	hot      *lru.Cache[string, *searchCacheWrite]
 	nzbs     map[string]nzbCacheWrite
 	nzbBytes int
+	fetches  fetchLog
 	idle     chan struct{}
 	cancel   context.CancelFunc
 	closed   bool
+	keepers  *rejectedKeepers // the rejected keepers of the clients served
 }
 
 func (w *searchCacheWriter) put(job *searchCacheWrite) {
@@ -107,6 +109,7 @@ type nzbCacheWrite struct {
 	rel    core.Release
 	body   []byte
 	queued time.Time
+	record *fetchRecord
 }
 
 func (c *Client) nzbCacheKey(r core.Release) string {
@@ -114,6 +117,7 @@ func (c *Client) nzbCacheKey(r core.Release) string {
 }
 
 func (c *Client) keepPlaybackNZB(ctx context.Context, r core.Release, body []byte) error {
+	fetchRecordFrom(ctx).downloaded()
 	// Plugin references and PostgreSQL's cross-node grab lock require the
 	// descriptor to be durable before the flight releases it.
 	if c.cacheWriter == nil || !playbackAccounting(ctx) || isPluginSearchNZB(r) || store.DialectOf(c.db) == store.Postgres {
@@ -142,7 +146,7 @@ func (c *Client) keepPlaybackNZB(ctx context.Context, r core.Release, body []byt
 		if w.nzbs == nil {
 			w.nzbs = make(map[string]nzbCacheWrite)
 		}
-		w.nzbs[key] = nzbCacheWrite{client: c, rel: r, body: copyBody, queued: time.Now()}
+		w.nzbs[key] = nzbCacheWrite{client: c, rel: r, body: copyBody, queued: time.Now(), record: fetchRecordFrom(ctx)}
 		w.nzbBytes += len(body)
 		w.startLocked()
 	}
@@ -198,7 +202,24 @@ func (w *searchCacheWriter) recentSearches(now time.Time, indexer string, limit 
 	return jobs
 }
 
+// close shuts the writer down in producer order: queued searches and
+// playback payloads first (a payload may hand an unplayable document to the
+// rejected keepers), then the keepers, then what their writes settle into:
+// the fetch record and the budget writes.
 func (w *searchCacheWriter) close() {
+	w.drain()
+	if w.keepers != nil {
+		w.keepers.closeWithin(5 * time.Second)
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	w.fetches.close(deadline.C)
+	w.budget.close()
+}
+
+// drain stops taking writes and flushes the queued ones, cancelling them
+// after 5 seconds.
+func (w *searchCacheWriter) drain() {
 	w.mu.Lock()
 	w.closed = true
 	idle, stop := w.idle, w.cancel
@@ -214,7 +235,6 @@ func (w *searchCacheWriter) close() {
 		}
 		stop()
 	}
-	w.budget.close()
 }
 
 func (w *searchCacheWriter) run(ctx context.Context) {
@@ -253,7 +273,7 @@ func (w *searchCacheWriter) run(ctx context.Context) {
 			// Preserve the original indexer binding across reload.
 			if nzbKey == nzbWrite.client.nzbCacheKey(nzbWrite.rel) {
 				if err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
-					return nzbWrite.client.persistPlaybackNZB(attempt, nzbWrite.rel, nzbWrite.body)
+					return nzbWrite.client.persistPlaybackNZB(withFetchRecord(attempt, nzbWrite.record), nzbWrite.rel, nzbWrite.body)
 				}); err != nil {
 					nzbWrite.client.log.Warn("newznab playback payload write unfinished", "outcome", logredact.ErrorKind(err))
 				}

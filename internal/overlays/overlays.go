@@ -64,6 +64,7 @@ type Settings struct {
 	RibbonShape       string        `json:"ribbonShape,omitempty"`
 	RibbonFinish      string        `json:"ribbonFinish,omitempty"`
 	RibbonTrigger     string        `json:"ribbonTrigger,omitempty"`
+	RibbonContent     string        `json:"ribbonContent,omitempty"`
 	RibbonText        string        `json:"ribbonText,omitempty"`
 	RibbonColor       string        `json:"ribbonColor,omitempty"`
 	QualityStyle      string        `json:"qualityStyle,omitempty"`
@@ -750,9 +751,12 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	plan := s.presentation(ctx, u, t, cfg, lang)
 	labels := plan.Labels
 	// Viewer identity and unrelated catalogue updates do not change pixels.
-	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v5"}
+	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v6"}
 	if cfg.UsesStudioCompositor() {
-		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v5")
+		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v6")
+		if cfg.wantsNetworkArtwork(t, false) {
+			parts = append(parts, t.PosterBrand)
+		}
 		if len(plan.Elements.ratingIcons) > 0 {
 			parts = append(parts, plan.Elements.ratingIcons)
 		}
@@ -862,6 +866,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
 	if wantStudio {
+		plan.Elements.loadNetwork(ctx, s, t, cfg, preview != nil)
 		if preview == nil && !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
 			return data, ct, nil
 		}
@@ -922,7 +927,10 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		logoSum := sha256.Sum256(logoBytes)
 		_, _ = hash.Write(logoSum[:])
 	}
-	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v5", width}
+	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v6", width}
+	if elements.networkImage != nil {
+		parts = append(parts, elements.networkDigest)
+	}
 	if len(elements.ratingIcons) > 0 {
 		parts = append(parts, elements.ratingIcons)
 	}
@@ -953,6 +961,7 @@ func studioPixelStyle(v Settings) []any {
 		v.RibbonShape,
 		v.RibbonFinish,
 		v.RibbonTrigger,
+		v.RibbonContent,
 		v.RibbonText,
 		v.RibbonColor,
 		v.QualityStyle,
@@ -1100,6 +1109,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
 	if wantStudio {
+		plan.Elements.loadNetwork(ctx, s, t, cfg, preview != nil)
 		if preview == nil && !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
 			return data, ct, nil
 		}

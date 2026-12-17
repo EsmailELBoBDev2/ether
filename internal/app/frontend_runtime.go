@@ -2,9 +2,9 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,6 +24,7 @@ import (
 	experiencepkg "github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
@@ -63,6 +64,7 @@ type frontendRuntime struct {
 	pollLimiter    *identity.LoginLimiter
 	stateUnsub     func()
 	artworkWait    func()
+	authReader     *sql.DB
 	ctx            context.Context
 	cancel         context.CancelFunc
 	mu             sync.Mutex
@@ -132,6 +134,14 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.broker, err = a.newSessionBroker(r.events)
 	if err != nil {
 		return nil, err
+	}
+	if a.sqliteMonitor != nil {
+		reader, err := store.OpenSQLiteReader(filepath.Join(a.opts.DataDir, "ether.db"), 4)
+		if err != nil {
+			return nil, fmt.Errorf("open credential reader: %w", err)
+		}
+		r.authReader = reader
+		grants.SetAuthenticationReader(reader)
 	}
 	r.stateUnsub = subscribeSessionState(a.state, r.events, func(err error) { a.log.Warn("user data event publication failed", "err", err) })
 	compact, err := compactids.New(a.db)
@@ -890,6 +900,9 @@ func (r *frontendRuntime) close() {
 	if r.registry != nil {
 		_ = r.registry.Shutdown(context.Background())
 	}
+	if r.authReader != nil {
+		_ = r.authReader.Close()
+	}
 	if r.app != nil {
 		r.app.closePlexAccountServices()
 	}
@@ -1036,6 +1049,7 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 	}
 	if a.personalize != nil {
 		f.Layout = a.personalize.LayoutVersion()
+		f.LayoutSettings = a.personalize.HomeLayoutSettingsVersion()
 	}
 	if a.libraries != nil {
 		f.Libraries = a.libraries.Generation()

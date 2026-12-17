@@ -115,6 +115,7 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_titles_show_seasons":                true,
 		"catalog_titles_episode_aired":               true,
 		"catalog_titles_season_episode_aired":        true,
+		"catalog_titles_season_aired_count":          true,
 		"catalog_titles_episode_counts":              true,
 		"catalog_titles_episode_name_asc":            true,
 		"catalog_titles_episode_name_desc":           true,
@@ -139,6 +140,18 @@ var tierPinnedIndexes = func() map[string]bool {
 	for _, column := range []string{"popularity", "rating", "runtime_sec", "fetched_at"} {
 		for _, dir := range []string{"_asc", "_desc"} {
 			indexes["catalog_episode_seek_"+column+dir] = true
+		}
+	}
+	indexes["catalog_franchise_member_order"] = true
+	indexes["catalog_episode_release_asc"] = true
+	indexes["catalog_episode_release_desc"] = true
+	indexes["catalog_episode_count_keys"] = true
+	indexes["catalog_episode_parent_count"] = true
+	indexes["catalog_episode_parent_airing"] = true
+	indexes["catalog_episode_parent_admission"] = true
+	for _, order := range episodeScopedOrders {
+		for _, parent := range episodeParentIndexPrefixes {
+			indexes[order.index+parent.suffix] = true
 		}
 	}
 	for _, swap := range titleIndexSwaps {

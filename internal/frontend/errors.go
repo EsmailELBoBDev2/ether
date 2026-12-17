@@ -26,6 +26,8 @@ var ErrUnauthorized = core.ErrUnauthorized
 // It shares identity with the domain error for errors.Is checks.
 var ErrNotAvailable = core.ErrNotAvailable
 
+var ErrPlaybackAlreadyStopped = core.ErrPlaybackAlreadyStopped
+
 var ErrUnsupported = core.ErrUnsupported
 
 // ErrWatchlistTraktPending means the watchlist changed in Ether and Trakt

@@ -183,6 +183,36 @@ func (m *Manager) SessionForKind(userID int64, clientID string, key core.RatingK
 	return nil, false
 }
 
+func plexMusicKind(s *session) bool {
+	return s.caps.Protocol == "plex" && s.title != nil && s.title.ItemRef.Plugin() == "ether.music" &&
+		s.title.MediaClass == core.MediaClassMusic
+}
+
+// lockPlexMusicProbe lets concurrent opens consult the cache after the first
+// probe publishes its facts. Only media facts are shared, never an open source.
+func (m *Manager) lockPlexMusicProbe(ctx context.Context, key string, size int64) (func(), error) {
+	type probeKey struct {
+		source string
+		size   int64
+	}
+	id := probeKey{source: key, size: size}
+	for ctx.Err() == nil {
+		done := make(chan struct{})
+		inFlight, exists := m.plexMusicProbes.LoadOrStore(id, done)
+		if !exists {
+			return func() {
+				m.plexMusicProbes.Delete(id)
+				close(done)
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-inFlight.(chan struct{}):
+		}
+	}
+	return nil, ctx.Err()
+}
+
 // openKindCandidate opens the next non-excluded candidate of a plugin kind
 // session and probes it into a generation.
 func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []string, fallback func(int64) core.MediaInfo) (*generation, *core.Resolution, error) {
@@ -260,6 +290,14 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 	if m.titleReleaseRejected(ctx, s.ident.key, rel) {
 		_ = src.Close()
 		return nil, res, core.ErrReleaseRejected
+	}
+	if plexMusicKind(s) && !s.ident.discNavigation {
+		unlock, err := m.lockPlexMusicProbe(ctx, kindProbeKey(s.ident.key, rel), src.Size())
+		if err != nil {
+			_ = src.Close()
+			return nil, res, err
+		}
+		defer unlock()
 	}
 	var cached *probeCache
 	if local, ok := src.(interface{ StoredMedia() *core.MediaInfo }); ok {

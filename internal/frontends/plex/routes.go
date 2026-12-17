@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -94,9 +95,11 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get := func(pattern string, h http.HandlerFunc) {
 			memo := memoizePlexReadPattern(pattern)
 			handler := func(w http.ResponseWriter, r *http.Request) {
+				perftrace.Route(r, r.Method, pattern)
 				if memo && !reqmemo.Active(r.Context()) {
 					r = r.WithContext(reqmemo.With(r.Context()))
 				}
+				perftrace.CataloguePhase(r.Context(), "handler")
 				if !s.serveShelfGeneration(w, r) {
 					h(w, r)
 				}
@@ -110,7 +113,10 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 			if observe != nil {
 				observe(pattern)
 			}
-			r.HandleFunc(pattern, h)
+			r.HandleFunc(pattern, func(w http.ResponseWriter, req *http.Request) {
+				perftrace.Route(req, "*", pattern)
+				h(w, req)
+			})
 		}
 		return get, any
 	}

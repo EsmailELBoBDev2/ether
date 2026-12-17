@@ -106,11 +106,13 @@ type SourceStats struct {
 }
 
 type pluginUsage struct {
-	searchTimes []time.Time
-	grabTimes   []time.Time
-	searches    int64
-	grabs       int64
-	failures    int64
+	pendingSearches, pendingKeep int
+	searchTimes                  []time.Time
+	keepSearchTimes              []time.Time
+	grabTimes                    []time.Time
+	searches                     int64
+	grabs                        int64
+	failures                     int64
 }
 
 // StreamSources adapts enabled `stream_source` plugins into a core.Indexer
@@ -1031,25 +1033,60 @@ func (s *StreamSources) enabledPlugins(ctx context.Context) []plugins.Record {
 	return out
 }
 
-func (s *StreamSources) spendSearch(ctx context.Context, rec plugins.Record) error {
-	if err := core.SpendBackground(ctx, "search", rec.ID, 1); err != nil {
+// Hold allowance while reserving the indexer hit. No mutex is held
+// across budget I/O and neither refusal consumes the other budget.
+func (s *StreamSources) spendSearch(ctx context.Context, rec plugins.Record, reserve func(context.Context, string) error) error {
+	settle, err := core.ReserveBackground(ctx, "search", rec.ID, 1)
+	if err != nil {
 		return err
 	}
+	var sent int64
+	defer func() { settle(sent) }()
 	lim := parseLimits(rec.Manifest)
+	keep := core.KeepWork(ctx)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
 	u := s.usageForLocked(rec.ID)
+	full := func(times []time.Time, pending, share int) bool {
+		hourly := countSince(times, now.Add(-time.Hour)) + pending
+		return lim.SearchPerHour > 0 && hourly >= lim.SearchPerHour/share ||
+			lim.Searches > 0 && hourly >= lim.Searches/share ||
+			lim.DailySearches > 0 && len(times)+pending >= lim.DailySearches/share
+	}
 	u.searchTimes = pruneTimes(u.searchTimes, now.Add(-24*time.Hour))
-	hourly := countSince(u.searchTimes, now.Add(-time.Hour))
-	daily := len(u.searchTimes)
-	if (lim.SearchPerHour > 0 && hourly >= lim.SearchPerHour) ||
-		(lim.Searches > 0 && hourly >= lim.Searches) ||
-		(lim.DailySearches > 0 && daily >= lim.DailySearches) {
+	u.keepSearchTimes = pruneTimes(u.keepSearchTimes, now.Add(-24*time.Hour))
+	if full(u.searchTimes, u.pendingSearches, 1) {
+		s.mu.Unlock()
 		return core.ErrBudgetExhausted
+	}
+	if keep && full(u.keepSearchTimes, u.pendingKeep, 2) {
+		// Only Keep's half is spent; playback is still answered.
+		until := keepHalfFreeAt(u.keepSearchTimes, lim, now)
+		s.mu.Unlock()
+		return &core.KeepShareError{Kind: core.KeepCoverageSourceShare, Until: until, Err: core.ErrBudgetExhausted}
+	}
+	u.pendingSearches++
+	if keep {
+		u.pendingKeep++
+	}
+	s.mu.Unlock()
+	err = reserve(ctx, "hit")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u.pendingSearches--
+	if keep {
+		u.pendingKeep--
+	}
+	if err != nil {
+		return err
+	}
+	now = s.now()
+	if keep {
+		u.keepSearchTimes = append(u.keepSearchTimes, now)
 	}
 	u.searchTimes = append(u.searchTimes, now)
 	u.searches++
+	sent = 1
 	return nil
 }
 
@@ -1115,6 +1152,37 @@ func parseLimits(man plugins.Manifest) sourceLimits {
 	var lim sourceLimits
 	_ = json.Unmarshal(man.Ether.Contributes.Source.Limits, &lim)
 	return lim
+}
+
+// keepHalfFreeAt is when enough of Keep's searches leave their windows for
+// Keep's half of every declared limit to have room again; zero when that
+// cannot be told (searches still pending).
+func keepHalfFreeAt(times []time.Time, lim sourceLimits, now time.Time) time.Time {
+	var at time.Time
+	room := func(window time.Duration, limit int) {
+		half := limit / 2
+		if half <= 0 {
+			return
+		}
+		var in []time.Time
+		for _, t := range times {
+			if !t.Before(now.Add(-window)) {
+				in = append(in, t)
+			}
+		}
+		if len(in) < half {
+			return
+		}
+		slices.SortFunc(in, func(a, b time.Time) int { return a.Compare(b) })
+		// The window counts a search until strictly after it has aged out.
+		if free := in[len(in)-half].Add(window + time.Second); free.After(at) {
+			at = free
+		}
+	}
+	room(time.Hour, lim.SearchPerHour)
+	room(time.Hour, lim.Searches)
+	room(24*time.Hour, lim.DailySearches)
+	return at
 }
 
 func pruneTimes(ts []time.Time, cutoff time.Time) []time.Time {

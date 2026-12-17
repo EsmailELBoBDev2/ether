@@ -208,6 +208,12 @@ var tierUntouchedTables = []string{
 	"keep_reasons", "keep_holds", "keep_routes", "keep_account_reads", "keep_jobs",
 	// Per-viewer Home generations hold no title references.
 	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
+	// Continue Watching projects episode keys from history and watch state,
+	// which already keep the underlying titles.
+	"state_continue_history_candidates", "state_continue_history_leaders",
+	"state_continue_watch_candidates", "state_continue_watch_leaders",
+	// Shelf members are cached ordinals of a generated Plex response.
+	"plex_shelf_members",
 	// Per-viewer counters track changes to watchlist_items, which holds the title keys.
 	"watchlist_revisions",
 	"loudness_",        // Measured loudness, rebuilt on the next play-through.

@@ -101,16 +101,9 @@ func (a *App) buildAdmin() http.Handler {
 			if err != nil {
 				return false
 			}
-			links, err := local.Links(ctx, owner.ID)
-			if err != nil {
-				return true
-			} // fail closed if identity storage is unavailable
-			for _, link := range links {
-				if link.Provider == "local" {
-					return true
-				}
-			}
-			return false
+			configured, err := local.HasLocalLink(ctx, owner.ID)
+			// Preserve the last available setup behavior if identity storage is unavailable.
+			return err != nil || configured
 		},
 		AuthenticatePlex: a.users.Authenticate, LinkPlex: a.users.LinkPlex, LocalIdentity: local, IdentityGrants: grants, IdentityLimiter: limiter, OwnerCredentialChanged: a.syncOwnerRecovery, PollLimiter: pollLimiter, QuickConnect: quick, RefreshViewers: a.users.RefreshViewers, OwnerConfigured: func(ctx context.Context) bool { _, err := a.users.Owner(ctx); return err == nil },
 		Config:           a.cfg,
@@ -137,12 +130,7 @@ func (a *App) buildAdmin() http.Handler {
 			viewer := a.users.ActivePlexUserByPlexID(a.users.OwnerPlexID())
 			return viewer != nil && viewer.IsOwner
 		},
-		ResolveOwnerToken: func(ctx context.Context, token string) (*core.User, error) {
-			if auth.IsOwnerSession(token) {
-				return a.users.OwnerSession(ctx, token)
-			}
-			return a.users.Authenticate(ctx, token)
-		},
+		ResolveOwnerToken:        a.users.ReadOwner,
 		ResolveHistoryOwnerToken: a.users.ReadOwner,
 		Sessions:                 a.users,
 		TestProviderSpeed:        a.testProviderSpeed,
@@ -385,10 +373,11 @@ func (a *App) buildAdmin() http.Handler {
 			}
 			return a.resolver.ConsoleTraces(), nil
 		},
-		Users:           a.users,
-		ViewerDirectory: a.viewerDirectory,
-		Personalization: a.personalize,
-		Collections:     a.collections,
+		Users:            a.users,
+		ViewerDirectory:  a.viewerDirectory,
+		ViewerRecordByID: a.viewerRecordByID,
+		Personalization:  a.personalize,
+		Collections:      a.collections,
 		CollectionViewerCount: func(ctx context.Context, viewer *core.User, library core.LibraryID, sp core.CollectionSpec) (int, error) {
 			if a.frontends == nil || a.frontends.velaExperience == nil {
 				return 0, core.ErrNotAvailable
@@ -987,9 +976,22 @@ func (a *App) viewerDirectory(ctx context.Context) ([]admin.ViewerRecord, error)
 	}
 	out := make([]admin.ViewerRecord, 0, len(stored))
 	for _, u := range stored {
-		out = append(out, admin.ViewerRecord{User: u.User, Active: u.Active, Origin: u.Origin, Home: u.Home, OwnerEnabled: u.OwnerEnabled, PlexShared: u.PlexShared, HasPlex: u.HasPlex})
+		out = append(out, ownerViewerRecord(u))
 	}
 	return out, nil
+}
+
+func (a *App) viewerRecordByID(id int64) (admin.ViewerRecord, error) {
+	u, err := a.users.UserInfoByID(id)
+	if err != nil {
+		return admin.ViewerRecord{}, err
+	}
+	return ownerViewerRecord(u), nil
+}
+
+func ownerViewerRecord(u auth.UserInfo) admin.ViewerRecord {
+	return admin.ViewerRecord{User: u.User, Active: u.Active, Origin: u.Origin, Home: u.Home,
+		OwnerEnabled: u.OwnerEnabled, PlexShared: u.PlexShared, HasPlex: u.HasPlex}
 }
 
 // pluginTitleDetail resolves a plugin-library rating key for the console's

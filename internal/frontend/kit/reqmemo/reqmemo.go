@@ -25,6 +25,22 @@ type entry struct {
 }
 
 type memoKey struct{}
+type pageSnapshotKey struct{}
+
+// WithPageSnapshot retains memoized values through a bounded page render,
+// including deferred painters. Ordinary request memos still expire on streams.
+func WithPageSnapshot(ctx context.Context) context.Context {
+	if !Active(ctx) {
+		ctx = With(ctx)
+	}
+	return context.WithValue(ctx, pageSnapshotKey{}, true)
+}
+
+// PageSnapshot reports whether ctx is rendering a bounded page.
+func PageSnapshot(ctx context.Context) bool {
+	on, _ := ctx.Value(pageSnapshotKey{}).(bool)
+	return on
+}
 
 type memo struct {
 	mu sync.Mutex
@@ -62,7 +78,7 @@ func Lookup[T any](ctx context.Context, key string) (T, bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if e, ok := m.m[key]; ok && time.Since(e.at) < ttl {
+	if e, ok := m.m[key]; ok && (PageSnapshot(ctx) || time.Since(e.at) < ttl) {
 		return e.v.(T), true
 	}
 	return zero, false
@@ -77,7 +93,7 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 		return load()
 	}
 	m.mu.Lock()
-	if e, ok := m.m[key]; ok && time.Since(e.at) < ttl {
+	if e, ok := m.m[key]; ok && (PageSnapshot(ctx) || time.Since(e.at) < ttl) {
 		m.mu.Unlock()
 		return e.v.(T), nil
 	}

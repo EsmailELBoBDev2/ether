@@ -17,4 +17,8 @@ CREATE INDEX catalog_titles_episode_name_asc ON catalog_titles(sort_title, key) 
 CREATE INDEX catalog_titles_episode_name_desc ON catalog_titles(sort_title DESC, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_titles_episode_date_asc ON catalog_titles(released_ts, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_titles_episode_date_desc ON catalog_titles(released_ts DESC, key) WHERE type='episode' AND adult=0;`)
+	store.RegisterAfter("catalog_season_read_index", "catalog")
+	store.Register("catalog_season_read_index", 1, `
+CREATE INDEX catalog_titles_season_aired_count ON catalog_titles(show_key, season, released_ts)
+WHERE type='episode' AND adult=0 AND release_known=1 AND key<5000000000000000;`)
 }

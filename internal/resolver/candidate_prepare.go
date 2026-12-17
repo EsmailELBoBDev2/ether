@@ -73,10 +73,19 @@ func (s *Service) launchValidation(wg *sync.WaitGroup, workCtx context.Context, 
 	}()
 }
 
+type rankedCandidateDeadlineKey struct{}
+
 // runValidation starts after the caller has reserved a health check for the lead.
 func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, finalWave bool) validation {
 	runMemberCtx := func(parent context.Context, m candidate, final bool) validation {
 		budget := checkBudgetFor(parent, m.rel, final)
+		if end := obfuscatedPlayDeadline(parent, m.rel); !end.IsZero() {
+			now := time.Now()
+			if ordinaryEnd := now.Add(budget); end.After(ordinaryEnd) {
+				parent = context.WithValue(parent, rankedCandidateDeadlineKey{}, ordinaryEnd)
+				budget = end.Sub(now)
+			}
+		}
 		if end, ok := parent.Deadline(); ok && m.rel.OpensOnDemand() && m.keys.addonOrder > 0 && playbackSearch(parent) {
 			budget = time.Until(end)
 		}
@@ -497,7 +506,13 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				defer stop()
 			}
 		}
-		v = s.grabCandidate(ctx, rel).validation
+		if end, ok := ctx.Value(rankedCandidateDeadlineKey{}).(time.Time); ok {
+			grabCtx, stop := context.WithDeadline(ctx, end)
+			v = s.grabCandidate(grabCtx, rel).validation
+			stop()
+		} else {
+			v = s.grabCandidate(ctx, rel).validation
+		}
 	}
 	if v.err == nil && debrid.IsPayload(v.nzb) && core.ExplicitPlay(ctx) && ctx.Err() == nil {
 		if hook := core.PlanReady(ctx); hook != nil {
@@ -613,7 +628,15 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 					staged = s.newStagedCheck(healthCtx, rel, v.nzb, verifyKeys, extraKeys, slices.Concat(healthKeys, searchHealthKeys), evidence)
 					healthCtx = core.WithStagedHealth(healthCtx, staged.request)
 				}
-				if s.usenetBackingOff() && protocolOf(rel) == core.ProtocolUsenet {
+				observationCtx := healthCtx
+				backingOff := s.usenetBackingOff() && protocolOf(rel) == core.ProtocolUsenet
+				if end := obfuscatedPlayDeadline(ctx, rel); !end.IsZero() && !backingOff {
+					healthCtx = core.WithObfuscatedHealthBudget(healthCtx, ctx, end, func() {
+						noteObfuscatedPlayCheck(ctx, rel.ID)
+						observationCtx = ctx
+					})
+				}
+				if backingOff {
 					v.healthy, v.err = core.CheckReleaseHealth(healthCtx, s.health, rel.ID, v.nzb)
 					if v.healthy && v.err == nil && ctx.Value(speculativeHealthKey{}) == nil {
 						s.markVerifiedKeys(ctx, verifyKeys)
@@ -639,7 +662,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				// A staged check that passed its first stage reports once its
 				// background stage ends (stagedCheck.done).
 				if evidence != nil && !v.healthCached && v.stagedHealth == nil {
-					s.releaseHealth.Observe(healthCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
+					s.releaseHealth.Observe(observationCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
 				}
 				cancelHealth()
 				if !v.healthCached && v.stagedHealth == nil && !pinned && ctx.Value(speculativeHealthKey{}) == nil {

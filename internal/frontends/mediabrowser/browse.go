@@ -445,6 +445,7 @@ func (i *instance) queryResult(items []any, total, offset int) map[string]any {
 func (i *instance) browseRoutes() error {
 	add := func(method, path string, h http.HandlerFunc) error { return i.router.Handle(method, path, h) }
 	views := func(w http.ResponseWriter, r *http.Request) {
+		r = withBrowseMemo(r)
 		v, _, err := i.viewer(r)
 		if err != nil || v == nil {
 			http.Error(w, "Unauthorized", 401)
@@ -459,37 +460,63 @@ func (i *instance) browseRoutes() error {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		if frontend.SmallHostHomeRead(r.Context()) {
+		progressive := frontend.FullHomeBuild(r.Context())
+		folders := make([]map[string]any, len(vs))
+		if frontend.SmallHostHomeRead(r.Context()) || progressive {
 			// Publish navigation before artwork, counts and synthetic views.
-			items := make([]any, 0, len(vs))
-			for _, view := range vs {
-				if item, _, _, ok := i.baseCollectionFolder(r, view); ok {
-					items = append(items, item)
-				}
-			}
-			if body, err := json.Marshal(i.queryResult(items, len(items), 0)); err == nil {
-				frontend.PublishHomePartial(r.Context(), body)
+			for index, view := range vs {
+				folders[index], _, _, _ = i.baseCollectionFolder(r, view)
 			}
 		}
 		items := make([]any, 0, len(vs)+1)
-		for _, view := range vs {
-			item, ok := i.collectionFolder(r, v, view)
-			if !ok {
-				continue
+		publishFolders := func() {
+			if !progressive && !frontend.SmallHostHomeRead(r.Context()) {
+				return
 			}
-			items = append(items, item)
+			partial := make([]any, 0, len(vs))
+			for _, item := range folders {
+				if item != nil {
+					partial = append(partial, item)
+				}
+			}
+			if body, err := json.Marshal(i.queryResult(partial, len(partial), 0)); err == nil {
+				frontend.PublishHomePartial(r.Context(), body)
+			}
 		}
+		publishFolders()
+		for index, view := range vs {
+			item, completed := readMediaHomeRow(r, view.Name, func(row *http.Request) map[string]any {
+				item, _ := i.collectionFolder(row, v, view)
+				return item
+			})
+			if completed {
+				folders[index] = item
+			}
+			if folders[index] != nil {
+				items = append(items, folders[index])
+			}
+			if progressive {
+				publishFolders()
+			}
+		}
+		frontend.SetHomeBuildStage(r.Context(), "Live TV")
 		if i.liveTVEnabled(r.Context(), v) {
 			if item, ok := i.collectionFolder(r, v, frontend.View{ID: ids.Decimal(liveTVViewNumber), Name: "Live TV", Type: "livetv"}); ok {
 				items = append(items, item)
 			}
 		}
+		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
+		frontend.SetHomeBuildStage(r.Context(), "Catch Up")
 		if item, ok := i.catchUpView(r, v); ok {
 			items = append(items, item)
 		}
+		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
+		frontend.SetHomeBuildStage(r.Context(), "Collections")
 		if folder, ok := i.collectionsFolder(r, v); ok {
 			items = append(items, folder)
 		}
+		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
+		frontend.SetHomeBuildStage(r.Context(), "personal views")
 		items = i.prependPersonalViews(r, v, items)
 		i.replyItems(w, r, i.queryResult(items, len(items), 0))
 	}
@@ -540,7 +567,7 @@ func (i *instance) browseRoutes() error {
 				}
 				view, isView, viewErr := activityView(r)
 				if limit != 0 && viewErr == nil && isView {
-					ctx := r.Context()
+					ctx := i.host.Experience.NoProviderWait(r.Context())
 					if queryBool(r, "EnableResumable", false) {
 						ctx = frontend.WithNextUpResumable(ctx)
 					}
@@ -691,7 +718,7 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		wireID := r.PathValue("id")
-		if number, err := ids.ParseDecimal(wireID); i.protocol == "emby" && err == nil && number > 0 {
+		if i.protocol == "emby" && isEmbyFacetRef(wireID) {
 			i.writeFacetItem(w, r, v, wireID)
 			return
 		}
@@ -1307,6 +1334,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	}
 	r = i.primeTitleLibraries(r, v, titles)
 	i.prefetchGenreItems(r, v, titles)
+	r = r.WithContext(i.withEmbyFacetPage(r.Context(), titles))
 	// The default batch signs the page and parents together. Keep parent
 	// grants separate for filtered or ranked pages.
 	if listImageKinds(r) != nil || len(rankedRowRanks(r)) > 0 {

@@ -326,6 +326,8 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 			return nil, "", core.ErrNotAvailable
 		}
 		return a.PersonalPoster(ctx, req.Viewer, entry.personalFileID)
+	case req.CatchUp && entry.programme != nil:
+		return a.readCatchUpPoster(ctx, req, *entry.programme)
 	case entry.programmeTitle != "":
 		if a.Raster == nil {
 			return nil, "", core.ErrNotAvailable

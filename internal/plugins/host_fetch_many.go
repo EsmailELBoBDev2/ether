@@ -49,8 +49,10 @@ type fetchHostLimiter struct {
 }
 
 type fetchHostGate struct {
-	sem  chan struct{}
-	refs int
+	sem     chan struct{}
+	refs    int
+	viewers int
+	changed chan struct{}
 }
 
 func newFetchHostLimiter(limit int) *fetchHostLimiter {
@@ -87,30 +89,74 @@ func (l *fetchHostLimiter) acquireKey(ctx context.Context, key string) (func(), 
 		l.hosts[key] = g
 	}
 	g.refs++
+	keep := core.KeepWork(ctx)
+	if !keep {
+		g.viewers++
+	}
 	l.mu.Unlock()
 
+	notify := func() {
+		if g.changed != nil {
+			close(g.changed)
+			g.changed = nil
+		}
+	}
 	deref := func() {
-		l.mu.Lock()
 		g.refs--
-		if g.refs == 0 && l.hosts[key] == g {
+		if g.refs == 0 {
 			delete(l.hosts, key)
 		}
-		l.mu.Unlock()
 	}
-
-	select {
-	case g.sem <- struct{}{}:
-		var once sync.Once
-		return func() {
-			once.Do(func() {
-				<-g.sem
-				deref()
-			})
-		}, nil
-	case <-ctx.Done():
+	release := sync.OnceFunc(func() {
+		l.mu.Lock()
+		<-g.sem
 		deref()
-		return nil, ctx.Err()
+		notify()
+		l.mu.Unlock()
+	})
+	if !keep {
+		select {
+		case g.sem <- struct{}{}:
+		case <-ctx.Done():
+			l.mu.Lock()
+			g.viewers--
+			deref()
+			notify()
+			l.mu.Unlock()
+			return nil, ctx.Err()
+		}
+		l.mu.Lock()
+		g.viewers--
+		notify()
+		l.mu.Unlock()
+		return release, nil
 	}
+	// Never queue ahead of a viewer on the shared semaphore.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.limit <= 1 {
+		// The only slot is kept for a viewer, so Keep has none to wait for.
+		deref()
+		return nil, core.ErrWaitingForSlot
+	}
+	for g.viewers > 0 || len(g.sem) >= l.limit-1 {
+		if g.changed == nil {
+			g.changed = make(chan struct{})
+		}
+		changed := g.changed
+		l.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		}
+		l.mu.Lock()
+		if ctx.Err() != nil {
+			deref()
+			return nil, ctx.Err()
+		}
+	}
+	g.sem <- struct{}{}
+	return release, nil
 }
 
 func fetchHostKey(rawURL string) string {

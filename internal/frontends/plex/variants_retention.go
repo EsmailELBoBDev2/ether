@@ -74,8 +74,8 @@ func (p *playIdentities) liveVariantIDs() ([]int64, []variantRef) {
 	return ids, refs
 }
 
-// Prune removes Play Version ids unseen for 90 days and reports the rows
-// removed. Ids a live session or a pinned version list holds are kept.
+// Prune retires inactive Play Version IDs while preserving their bindings.
+// A live session or a pinned version list keeps its IDs active.
 func (s *Server) Prune(ctx context.Context) (int64, error) {
 	if s == nil || s.variantIDs == nil {
 		return 0, nil

@@ -411,6 +411,24 @@ func (m *Manager) HotReady(pluginID string) (HotRuntime, bool) {
 	return hot, ok
 }
 
+// HotShadow reports a plugin in shadow mode: HotReady never offers it, so
+// a resolve ranks without it until the owner changes the mode.
+func (m *Manager) HotShadow(pluginID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shadow[pluginID]
+}
+
+// HotTunnel reports a plugin whose runtime needs a tunnel. A record that
+// cannot be read returns the error: it is not proof of either.
+func (m *Manager) HotTunnel(ctx context.Context, pluginID string) (bool, error) {
+	r, err := m.Get(ctx, pluginID)
+	if err != nil {
+		return false, err
+	}
+	return m.UsesTunnel(r), nil
+}
+
 // prewarmHot loads, in the background, the runtime of an enabled plugin
 // that contributes ranking steps or rule conditions, so the first resolve
 // after start, install, update or enable finds it ready.

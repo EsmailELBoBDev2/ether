@@ -33,6 +33,7 @@ const sourceSearchRoute = "/ether/search"
 const maxCategoryStreams = 1000
 
 var _ newznab.CategoryBackend = (*addonBackend)(nil)
+var _ newznab.BackgroundCategoryBackend = (*addonBackend)(nil)
 
 // AnswersCategories implements newznab.CategoryBackend.
 func (b *addonBackend) AnswersCategories(ctx context.Context, cats []int) (bool, error) {
@@ -41,6 +42,15 @@ func (b *addonBackend) AnswersCategories(ctx context.Context, cats []int) (bool,
 		return false, err
 	}
 	return rec.Enabled && rec.Manifest.SourceSearch().AnswersCategories(cats), nil
+}
+
+func (b *addonBackend) AllowsBackgroundCategorySearch(ctx context.Context) bool {
+	_, rec, err := b.record(ctx)
+	if err != nil || !rec.Enabled {
+		return false
+	}
+	decl := rec.Manifest.SourceSearch()
+	return decl != nil && decl.Background
 }
 
 // categorySearch asks the plugin's search route once.
@@ -54,10 +64,15 @@ func (b *addonBackend) categorySearch(ctx context.Context, mgr *plugins.Manager,
 	if len(cats) == 0 {
 		return nil, fmt.Errorf("indexer %q: %w", rec.Name, newznab.ErrCategoryUnsupported)
 	}
-	if err := reserve(ctx, "hit"); err != nil {
-		return nil, err
+	if core.UnattendedIndexerSearch(ctx) {
+		if !decl.Background {
+			return nil, newznab.ErrBackgroundSourcePluginSearch
+		}
+		if core.IndexerPurpose(ctx) == core.IndexerPurposeOther {
+			ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup)
+		}
 	}
-	if err := b.s.spendSearch(ctx, rec); err != nil {
+	if err := b.s.spendSearch(ctx, rec, reserve); err != nil {
 		return nil, err
 	}
 	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: sourceSearchRoute, Query: sourceSearchQuery(ctx, req, cats, decl), SearchPurpose: hostedSearchPurpose(ctx, rec)})

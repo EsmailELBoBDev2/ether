@@ -142,7 +142,7 @@ func (s *Service) validateReady(ctx context.Context, cands []candidate, tr *Trac
 			return win(0)
 		}
 		if done[1] && checks[1].result.healthy && checks[1].result.err == nil &&
-			(done[0] || expired) {
+			(done[0] || expired && !holdForObfuscatedLead(ctx, cands[0], cands[peer])) {
 			tr.Candidates[cands[peer].trace].Route = "verified cached peer ready; preferred source not ready within quality budget"
 			keepFallback = true
 			return win(1)

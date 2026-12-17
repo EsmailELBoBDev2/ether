@@ -266,7 +266,7 @@ func (s *Server) stampedThumbURL(t *frontend.Title, stamp string) string {
 func (s *Server) stampedThumbURLCtx(ctx context.Context, t *frontend.Title, stamp string) string {
 	poster := t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow ||
 		(t.Type == "" && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindShow))
-	if version := s.ownerArtworkVersion(t, frontend.ImagePoster); version != "" {
+	if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImagePoster); version != "" {
 		if poster {
 			version = s.posterStamp(version)
 		}
@@ -301,7 +301,11 @@ func (s *Server) artURL(t *frontend.Title) string {
 }
 
 func (s *Server) stampedArtURL(t *frontend.Title, stamp string) string {
-	if version := s.ownerArtworkVersion(t, frontend.ImageBackdrop); version != "" {
+	return s.stampedArtURLCtx(context.Background(), t, stamp)
+}
+
+func (s *Server) stampedArtURLCtx(ctx context.Context, t *frontend.Title, stamp string) string {
+	if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImageBackdrop); version != "" {
 		return "/library/metadata/" + t.Key.String() + "/art/" + s.posterStamp(version)
 	}
 	if t.BackdropPath == "" {
@@ -368,7 +372,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		Year:          t.Year,
 		ContentRating: t.ContentRating,
 		Thumb:         s.stampedThumbURLCtx(ctx, t, thumbStamp),
-		Art:           s.stampedArtURL(t, artStamp),
+		Art:           s.stampedArtURLCtx(ctx, t, artStamp),
 		AddedAt:       unixOrZero(added),
 		UpdatedAt:     unixOrZero(t.UpdatedAt),
 	}
@@ -772,7 +776,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 		}
 		var media []model.Media
-		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, o.searchIdentity, deferSlots, &selectedChapterMedia)
+		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, o.searchIdentity, deferSlots, &selectedChapterMedia, o.state)
 		if !deferred {
 			finish(ctx, media)
 		}
@@ -802,7 +806,7 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 	}
 	var out []model.Image
 	if _, track := t.MusicTrack(); track {
-		if a := s.stampedArtURL(t, artStamp); a != "" {
+		if a := s.stampedArtURLCtx(ctx, t, artStamp); a != "" {
 			out = append(out, img("background", a))
 		}
 		if t.LogoPath != "" {
@@ -833,7 +837,7 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 				out = append(out, img("snapshot", th))
 			}
 		}
-		if a := s.stampedArtURL(t, artStamp); a != "" {
+		if a := s.stampedArtURLCtx(ctx, t, artStamp); a != "" {
 			out = append(out, img("background", a))
 		} else {
 			out = append(out, img("background", showPath+"/art/"+artStamp))
@@ -845,7 +849,7 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 		if th := s.stampedThumbURLCtx(ctx, t, thumbStamp); th != "" {
 			out = append(out, img("coverPoster", th))
 		}
-		if a := s.stampedArtURL(t, artStamp); a != "" {
+		if a := s.stampedArtURLCtx(ctx, t, artStamp); a != "" {
 			out = append(out, img("background", a))
 		}
 		if t.LogoPath != "" {
@@ -956,11 +960,8 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		if info, rel, sel, ok := s.resumedVersion(ctx, pr, t); ok {
 			return info, nil, resumedVersionResult{info: info, rel: rel, selector: sel, ok: true}, true
 		}
-		if wp, ok := s.playback().(frontend.WarmProber); ok {
-			caps := s.clientCapsForKey(pr, t.Key)
-			if info, warm := wp.WarmProbeInfo(pr.User, caps, t.Key); warm {
-				return info, nil, resumedVersionResult{}, true
-			}
+		if info, warm := s.warmPageProbe(ctx, pr, t.Key); warm {
+			return info, nil, resumedVersionResult{}, true
 		}
 	}
 	if t.Key.IsPluginKey() && pr.User != nil {
@@ -974,6 +975,17 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		return s.clientCapsForKey(pr, t.Key)
 	})
 	return info, ps, resumedVersionResult{}, false
+}
+
+func (s *Server) warmPageProbe(ctx context.Context, pr *Request, key frontend.RatingKey) (frontend.MediaInfo, bool) {
+	caps := s.clientCapsForKey(pr, key)
+	if source, ok := s.playback().(frontend.PageWarmProber); ok && reqmemo.PageSnapshot(ctx) {
+		return source.WarmProbeInfoForPage(ctx, pr.User, caps, key)
+	}
+	if source, ok := s.playback().(frontend.WarmProber); ok {
+		return source.WarmProbeInfo(pr.User, caps, key)
+	}
+	return frontend.MediaInfo{}, false
 }
 
 // A prepared session may still expose its estimate after playback has
@@ -1062,11 +1074,11 @@ func (s *Server) resumedVersion(ctx context.Context, pr *Request, t *frontend.Ti
 // the admitted source. withVariants permits cached labels on detail/queue.
 func (s *Server) mediaFor(ctx context.Context, pr *Request, t *frontend.Title, withStreams, withVariants, sessionMedia bool) ([]model.Media, string) {
 	sec, _ := s.sectionForTitle(ctx, t)
-	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, sec.Title, withStreams, withVariants, sessionMedia, false, false, nil, nil)
+	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, sec.Title, withStreams, withVariants, sessionMedia, false, false, nil, nil, nil)
 	return media, edition
 }
 
-func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail, searchSummary bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo) ([]model.Media, string, frontend.MediaInfo) {
+func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail, searchSummary bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo, pageState map[frontend.RatingKey]frontend.WatchStatus) ([]model.Media, string, frontend.MediaInfo) {
 	info, ps, resumed, probedSource := s.mediaInfoWithResumed(ctx, pr, t)
 	singleDetail := !batchDetail && withStreams && pr != nil && pr.versionItemKey == t.Key
 	identityKey := s.playIdentityFor(pr, t.Key)
@@ -1106,8 +1118,12 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			relCopy := resumed.rel
 			req.PlayedReleaseRecord = &relCopy
 			if withStreams && s.state() != nil {
-				status, err := s.state().Get(ctx, pr.User.ID, t.Key)
-				req.ResumePlayback = err == nil && status.ViewOffset > 0
+				if pageState != nil {
+					req.ResumePlayback = pageState[t.Key].ViewOffset > 0
+				} else {
+					status, err := s.state().Get(ctx, pr.User.ID, t.Key)
+					req.ResumePlayback = err == nil && status.ViewOffset > 0
+				}
 			}
 		}
 		if !frontend.IsExplicitVersionSlotSelector(req.PlayedSelector) {
@@ -1142,20 +1158,25 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			(stoppedMenu || keepMenu && (!req.ResumePlayback || pin.frozen))
 		if reuseMenu {
 			versions = pin.variants
-			if singleDetail && withVariants && !pin.frozen && !stoppedMenu && clientcaps.AndroidMobile(caps) &&
-				slices.ContainsFunc(versions, placeholderSlot) {
+			if singleDetail && withVariants && !pin.frozen && !stoppedMenu &&
+				(clientcaps.AndroidMobile(caps) || strings.EqualFold(pr.Product, "Plex Web")) &&
+				slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
+					return placeholderSlot(v) || v.Availability == ""
+				}) {
 				// File-check detail requests can hold earlier Media indices.
-				// Refresh the source behind each unfilled selector in place.
+				// Refresh unfilled selectors and readiness in place.
 				latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
 				if err == nil {
 					for i, prior := range versions {
-						if !placeholderSlot(prior) {
-							continue
-						}
 						if j := slices.IndexFunc(latest, func(v frontend.ReleaseVariant) bool {
-							return versionIdentity(v) == versionIdentity(prior) && !placeholderSlot(v)
+							return versionIdentity(v) == versionIdentity(prior)
 						}); j >= 0 {
-							versions[i] = latest[j]
+							next := latest[j]
+							if placeholderSlot(prior) && !placeholderSlot(next) {
+								versions[i] = next
+							} else if prior.Release.ID == next.Release.ID && prior.Release.SelectedFileScope() == next.Release.SelectedFileScope() {
+								versions[i].Availability = next.Availability
+							}
 						}
 					}
 				}
@@ -1291,7 +1312,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 	file := displayPartFile(t, library, version)
 	htmlTV := !sessionMedia && plexSmartTVClient(pr)
 	if htmlTV {
-		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info, !singleDetail)
+		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info, 0, !singleDetail)
 	}
 	catalogueDetail := singleDetail && !sessionMedia && pr.catalogueDetailKey == t.Key
 	firstPlaceholderIndex := -1
@@ -2333,9 +2354,12 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		s.sectionsForTitles(ctx, ts)
 	}
 	batch, batched := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
-	if !batched && !o.detail && shelfContainsAll(ctx, ts) {
-		// Generation URLs reach the shared renderer directly after slicing
-		// their membership, without going through paintHubPages.
+	if !batched && reqmemo.PageSnapshot(ctx) {
+		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, ts)
+	}
+	if !batched {
+		// The admitted page supplies release evidence and source exceptions
+		// for all rows, including section and search results.
 		ctx = s.host.WithReleaseSummaryPage(ctx, ts, s.now())
 		if o.media {
 			ctx = s.withHubVersionPage(ctx, pr, ts)
@@ -2395,6 +2419,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	}
 	o.spokenCounts = s.spokenAlbumCounts(ctx, pr, ts)
 	if !batched {
+		ctx = s.withOwnerArtworkPage(ctx, ts)
 		s.preloadUltraBlur(ctx, ts)
 		ctx = s.preloadPageStreams(ctx, pr, ts, o)
 	}
@@ -2994,9 +3019,6 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 	if s.state() == nil || pr.User == nil {
 		return
 	}
-	// Read all displayed containers' episode state once. This keeps the
-	// pending-write overlay (fresh progress may not be flushed yet), while
-	// avoiding a separate GetMany for each season.
 	if memo == nil {
 		memo = showEpisodes{}
 	}
@@ -3053,6 +3075,15 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		}
 	}
 	bySeason := map[frontend.RatingKey]map[int][]frontend.Title{}
+	type leafPage struct {
+		item           int
+		episodes       []frontend.Title
+		regularSeasons int
+		ownedShow      bool
+		useSharedState bool
+	}
+	var pages []leafPage
+	var missingState []frontend.Title
 	for sourceIndex := range ts {
 		i, ok := byKey[ts[sourceIndex].Key.String()]
 		if !ok {
@@ -3119,11 +3150,24 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		if title.Type == frontend.TypeSeason && bySeason[showKey] == nil {
 			showCovered = false
 		}
-		var st map[frontend.RatingKey]frontend.WatchStatus
-		if states != nil && (showCovered || func() bool { _, ok := states[eps[0].Key]; return ok }()) {
+		firstEpisodeLoaded := false
+		if len(eps) > 0 {
+			_, firstEpisodeLoaded = states[eps[0].Key]
+		}
+		shared := states != nil && (showCovered || firstEpisodeLoaded)
+		if !shared {
+			missingState = append(missingState, eps...)
+		}
+		pages = append(pages, leafPage{i, eps, regularSeasons, ownedShow, shared})
+	}
+	// Grouped shows and individually scoped seasons can miss the canonical
+	// prefetch. Read their episode state together after resolving membership.
+	fallback := s.stateFor(ctx, pr, missingState)
+	for _, page := range pages {
+		i, eps := page.item, page.episodes
+		st := fallback
+		if page.useSharedState {
 			st = states
-		} else {
-			st = s.stateFor(ctx, pr, eps)
 		}
 		viewed := 0
 		for _, e := range eps {
@@ -3138,8 +3182,8 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		// or season reads as watched.
 		items[i].ViewedLeafCount = model.Ptr(viewed)
 		items[i].LeafCount = model.Ptr(len(eps))
-		if ownedShow {
-			items[i].ChildCount = model.Ptr(regularSeasons)
+		if page.ownedShow {
+			items[i].ChildCount = model.Ptr(page.regularSeasons)
 		}
 
 	}

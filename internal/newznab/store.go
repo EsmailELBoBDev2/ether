@@ -15,6 +15,8 @@ import (
 )
 
 func init() {
+	store.Register("newznab", 17, `ALTER TABLE newznab_budget ADD COLUMN keep_hits INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE newznab_budget_leases ADD COLUMN keep_hit INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("newznab", 13, `ALTER TABLE newznab_budget ADD COLUMN pending_feed_hits INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("newznab", 12, `
 CREATE TABLE newznab_budget_leases (
@@ -133,9 +135,9 @@ func (c *Client) today() string {
 }
 
 type memBudget struct {
-	day                                        string
-	hits, grabs, feedHits                      int
-	pendingHits, pendingGrabs, pendingFeedHits int
+	day                                                         string
+	hits, grabs, feedHits, keepHits                             int
+	pendingHits, pendingGrabs, pendingFeedHits, pendingKeepHits int
 }
 
 type budgetSnapshot struct {
@@ -161,6 +163,7 @@ func (b budgetSnapshot) withPending() budgetSnapshot {
 	b.local.hits += b.local.pendingHits
 	b.local.grabs += b.local.pendingGrabs
 	b.local.feedHits += b.local.pendingFeedHits
+	b.local.keepHits += b.local.pendingKeepHits
 	b.serviceHits += b.local.pendingHits
 	b.serviceGrabs += b.local.pendingGrabs
 	return b
@@ -212,12 +215,12 @@ func readBudgetSnapshotForDay(ctx context.Context, db budgetQueryer, ep quotaEnd
 		active AS (
 			SELECT COALESCE(SUM(CASE WHEN p.kind='hit' THEN 1 ELSE 0 END), 0) AS hits,
 			       COALESCE(SUM(CASE WHEN p.kind='grab' THEN 1 ELSE 0 END), 0) AS grabs,
-			       COALESCE(SUM(p.feed), 0) AS feed_hits
+			       COALESCE(SUM(p.feed), 0) AS feed_hits, COALESCE(SUM(p.keep_hit),0) AS keep_hits
 			FROM newznab_budget_leases p JOIN account q ON p.indexer_id=q.id AND p.day=q.day
 			WHERE p.expires_at>?
 		)
 		SELECT COALESCE(b.hits-b.pending_hits, 0), COALESCE(b.grabs-b.pending_grabs, 0),
-		       COALESCE(b.feed_hits-b.pending_feed_hits, 0), p.hits, p.grabs, p.feed_hits,
+		       COALESCE(b.feed_hits-b.pending_feed_hits, 0), p.hits, p.grabs, p.feed_hits, COALESCE(b.keep_hits,0),p.keep_hits,
 		       COALESCE(b.hits-b.pending_hits, 0)+COALESCE(a.used-a.local_used, 0),
 		       COALESCE(b.grabs-b.pending_grabs, 0)+COALESCE(g.used-g.local_used, 0),
 		       COALESCE(l.api_max, 0), COALESCE(l.grab_max, 0)
@@ -226,7 +229,7 @@ func readBudgetSnapshotForDay(ctx context.Context, db budgetQueryer, ep quotaEnd
 		LEFT JOIN newznab_quota_usage a ON a.indexer_id=q.id AND a.endpoint=q.endpoint AND a.day=q.day AND a.kind='hit'
 		LEFT JOIN newznab_quota_usage g ON g.indexer_id=q.id AND g.endpoint=q.endpoint AND g.day=q.day AND g.kind='grab'
 		LEFT JOIN newznab_api_limits l ON l.indexer_id=q.id AND l.endpoint=q.endpoint`, ep.id, ep.fingerprint, day, now.UnixNano()).
-		Scan(&snap.local.hits, &snap.local.grabs, &snap.local.feedHits, &snap.local.pendingHits, &snap.local.pendingGrabs, &snap.local.pendingFeedHits,
+		Scan(&snap.local.hits, &snap.local.grabs, &snap.local.feedHits, &snap.local.pendingHits, &snap.local.pendingGrabs, &snap.local.pendingFeedHits, &snap.local.keepHits, &snap.local.pendingKeepHits,
 			&snap.serviceHits, &snap.serviceGrabs, &snap.apiMax, &snap.grabMax)
 	return snap, err
 }
@@ -313,7 +316,12 @@ func (c *Client) budgetLimits(ctx context.Context, kind string) (limit, totalLim
 		scaled := backgroundCap(totalLimit, pct, true)
 		kindCap := backgroundCap(limit, pct, false)
 		if (totalLimit > 0 && scaled <= 0) || (limit > 0 && kindCap <= 0) {
-			return 0, 0, background, fmt.Errorf("%w: %w: %w", errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted)
+			err := fmt.Errorf("%w: %w: %w", errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted)
+			if keepFlight(ctx) {
+				// The limit leaves background work nothing on any day.
+				err = &core.KeepPolicyError{Kind: core.KeepCoverageSourceLimit, Err: err}
+			}
+			return 0, 0, background, err
 		}
 		totalLimit, limit = scaled, kindCap
 	}
@@ -353,13 +361,65 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 		used >= backgroundCap(serviceLimit, 100-max(20, core.ForegroundReserve(ctx)), kind == "hit")
 	_, personalSpent := requestCeilings(kind, limit, totalLimit, 0).exhausted(snap.local)
 	if serviceSpent || personalSpent {
-		return fmt.Errorf("indexer %q %s budget: %w: %w: %w", c.Name(), kind, errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted)
+		return c.keepShareRefusal(ctx, kind, snap, fmt.Errorf("indexer %q %s budget: %w: %w: %w", c.Name(), kind, errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted))
 	}
 	return nil
 }
 
+// keepShareRefusal marks a budget refusal of a Keep request that playback
+// would not meet (only Keep's half, or the background allowance it is
+// counted in, is spent) as a spent Keep share, free again on the next
+// budget day. Other refusals are returned unchanged.
+func (c *Client) keepShareRefusal(ctx context.Context, kind string, snap budgetSnapshot, err error) error {
+	if !keepFlight(ctx) {
+		return err
+	}
+	cfg := c.Config()
+	limit, total := 0, cfg.DailyLimit
+	if kind == "grab" {
+		limit = cfg.DailyGrabs
+	}
+	if cfg.UnlimitedDailyLimit {
+		total = 0
+	}
+	if _, whole := requestCeilings(kind, limit, total, 0).exhausted(snap.local); whole {
+		return err
+	}
+	if used, cap := snap.serviceBudget(kind); !cfg.UnlimitedDailyLimit && cap > 0 && used >= cap {
+		return err
+	}
+	return &core.KeepShareError{Kind: core.KeepCoverageIndexerShare, Until: nextBudgetDay(c.now()), Err: err}
+}
+
+// PendingHit lets a backend with its own site delay release a provisional
+// charge if playback overtakes it and it never hands off the request.
+type PendingHit struct {
+	Sent   bool
+	finish func(bool) error
+}
+type pendingHitKey struct{}
+
+func (h *PendingHit) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pendingHitKey{}, h)
+}
+func (h *PendingHit) Settle() error {
+	if h.finish == nil {
+		return nil
+	}
+	finish := h.finish
+	h.finish = nil
+	return finish(h.Sent)
+}
+
 // reserve spends a request for a backend that owns its transport.
 func (c *Client) reserve(ctx context.Context, kind string) error {
+	if keepFlight(ctx) && kind == "hit" {
+		if h, _ := ctx.Value(pendingHitKey{}).(*PendingHit); h != nil {
+			finish, err := c.reserveRequest(ctx, kind, defaultBudgetLeaseTimeout)
+			h.finish = finish
+			return err
+		}
+	}
 	finish, err := reserveBudget(c, ctx, kind, 0)
 	if err != nil {
 		return err
@@ -380,6 +440,13 @@ var errBudgetLeaseHeld = fmt.Errorf("%w", core.ErrIndexerHostBusy)
 func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Duration) (func(sent bool) error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	caller := ctx
+	if capsCaller, _, caps := capsRequest(ctx); caps {
+		caller = capsCaller
+	}
+	if core.WarmingUsesKnownSources(caller) {
+		return nil, core.ErrForegroundOnly
 	}
 	manual := core.IndexerPurpose(ctx) == core.IndexerPurposeTest
 	if !manual {
@@ -438,6 +505,15 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 	var refusedUsed int
 	check := func(snap budgetSnapshot) error {
 		refused := func(b budgetSnapshot) (budgetCeiling, int, bool) {
+			if keepFlight(ctx) && kind == "hit" && !cfg.UnlimitedDailyLimit {
+				daily := lowerLimit(cfg.DailyLimit, b.apiMax)
+				if daily == 0 {
+					daily = config.AssumedDailyLimit
+				}
+				if b.local.keepHits >= daily/2 {
+					return budgetCeiling{metric: "hits", limit: daily / 2}, b.local.keepHits, true
+				}
+			}
 			if bound, exhausted := ceilings.exhausted(b.local); exhausted {
 				return bound, bound.used(b.local), true
 			}
@@ -454,7 +530,7 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		}
 		if bound, used, exhausted := refused(snap); exhausted {
 			refusedBound, refusedUsed = bound, used
-			return budgetError()
+			return c.keepShareRefusal(ctx, kind, snap, budgetError())
 		}
 		if _, _, held := refused(snap.withPending()); held {
 			// Another request holds the last slot. A cancellation or expired
@@ -472,7 +548,7 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 	}
 	for delay := 10 * time.Millisecond; ; delay = min(2*delay, 250*time.Millisecond) {
 		if c.db == nil {
-			finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
+			finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, keepFlight(ctx) && kind == "hit", check)
 		} else {
 			sqlitePlayback := playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite
 			dbCtx, cancel := claimCtx, func() {}
@@ -548,7 +624,7 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 	}, nil
 }
 
-func (c *Client) reserveMemoryBudget(ep quotaEndpoint, day, kind string, feed, pending bool, check func(budgetSnapshot) error) (func(bool) (bool, error), error) {
+func (c *Client) reserveMemoryBudget(ep quotaEndpoint, day, kind string, feed, pending, keep bool, check func(budgetSnapshot) error) (func(bool) (bool, error), error) {
 	apiMax, grabMax := c.reportedLimit("hit"), c.reportedLimit("grab")
 	c.budgetMu.Lock()
 	defer c.budgetMu.Unlock()
@@ -563,6 +639,13 @@ func (c *Client) reserveMemoryBudget(ep quotaEndpoint, day, kind string, feed, p
 		used, held = &c.mem.grabs, &c.mem.pendingGrabs
 	}
 	*used++
+	if keep {
+		if pending {
+			c.mem.pendingKeepHits++
+		} else {
+			c.mem.keepHits++
+		}
+	}
 	if feed {
 		c.mem.feedHits++
 	}
@@ -580,6 +663,12 @@ func (c *Client) reserveMemoryBudget(ep quotaEndpoint, day, kind string, feed, p
 			return false, nil
 		}
 		*held--
+		if keep {
+			c.mem.pendingKeepHits--
+			if sent {
+				c.mem.keepHits++
+			}
+		}
 		if !sent {
 			*used--
 		}
@@ -698,13 +787,17 @@ func (c *Client) cacheGet(ctx context.Context, key string) ([]core.Release, bool
 		c.cacheMu.RLock()
 		defer c.cacheMu.RUnlock()
 		e, ok := c.memCache[key]
-		if !ok || now.After(e.expires) {
+		if !ok || now.After(e.expires) || core.KeepWork(ctx) && len(e.results) == 0 {
 			return nil, false
 		}
 		core.NotePrivateHashes(ctx, e.private)
 		return c.bindReleases(e.results), true
 	}
 	if job := c.cacheWriter.lookup(key, now); job != nil {
+		// A pending empty playback answer also supersedes older rows on disk.
+		if core.KeepWork(ctx) && len(job.results) == 0 {
+			return nil, false
+		}
 		if rels, ok := c.readSearchWrite(ctx, job); ok {
 			return rels, true
 		}
@@ -716,6 +809,9 @@ func (c *Client) cacheGet(ctx context.Context, key string) ([]core.Release, bool
 		return nil, false
 	}
 	rels, private, ok := c.decodeCachedPrivate(raw)
+	if core.KeepWork(ctx) && len(rels) == 0 {
+		return nil, false
+	}
 	if ok {
 		core.NotePrivateHashes(ctx, private)
 	}
@@ -738,6 +834,12 @@ const emptySearchCacheTTL = 3 * time.Minute
 // cachePut stores results with the private hashes ctx's record holds
 // (core.PrivateHashes), which a de-duplication may have dropped from them.
 func (c *Client) cachePut(ctx context.Context, key string, results []core.Release) {
+	// A plugin can return a different answer for playback. Even an
+	// empty Keep result must not suppress a later foreground request.
+	if core.KeepWork(ctx) && (len(results) == 0 || ctx.Err() != nil || core.SearchCoverageFrom(ctx).Incomplete() ||
+		c.Config().UsesBackend() && c.backendDependsOnPurpose(ctx)) {
+		return
+	}
 	results = c.bindReleases(results)
 	private := core.PrivateHashesFrom(ctx).Hashes()
 	// The owner's "Remember searches for" is a hard cap: age may only shorten it.

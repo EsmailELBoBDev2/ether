@@ -252,13 +252,24 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 			if err != nil {
 				return err
 			}
-			result, err := tx.ExecContext(ctx, `INSERT INTO plex_shelf_generations(generation,scope,path,keys_json,expires_at) VALUES(?,?,?,?,?) ON CONFLICT(generation) DO NOTHING`, record.generation, record.scope, record.path, string(data), record.expires)
+			result, err := tx.ExecContext(ctx, `INSERT INTO plex_shelf_generations(generation,scope,path,keys_json,expires_at,member_count) VALUES(?,?,?,?,?,?) ON CONFLICT(generation) DO NOTHING`, record.generation, record.scope, record.path, string(data), record.expires, len(record.keys))
 			if err != nil {
 				return err
 			}
 			n, err = result.RowsAffected()
 			if err != nil {
 				return err
+			}
+			if n != 0 {
+				input := "SELECT ?,key,value FROM json_each(?)"
+				if frontend.PostgresDatabase(s.runtimeDB()) {
+					input = "SELECT ?,ordinal-1,CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON)) WITH ORDINALITY j(value,ordinal)"
+				}
+				if len(record.keys) > 0 {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO plex_shelf_members(generation,ordinal,rating_key) `+input, record.generation, string(data)); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		changed += uint64(n)

@@ -63,15 +63,16 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		NativeTrailer: func(ctx context.Context, src core.MediaSource, info *core.MediaInfo) bool {
 			return transcode.ProbeTrailer(ctx, src, src.Size(), info)
 		},
-		ReadMatroskaTracks:     transcode.ReadMatroskaTracks,
-		Resolver:               a.resolver,
-		Engine:                 playbackEngine(a),
-		Transcoder:             tc,
-		Catalog:                a.catalog,
-		Cache:                  a.cache,
-		State:                  a.state,
-		ResolveViewerLanguages: a.withEffectiveLanguages,
-		SelectTitleProfile:     a.playbackProfile,
+		ReadMatroskaTracks:        transcode.ReadMatroskaTracks,
+		Resolver:                  a.resolver,
+		Engine:                    playbackEngine(a),
+		Transcoder:                tc,
+		Catalog:                   a.catalog,
+		Cache:                     a.cache,
+		State:                     a.state,
+		ResolveViewerLanguages:    a.withEffectiveLanguages,
+		SelectTitleProfile:        a.playbackProfile,
+		SelectTitleProfileContext: a.playbackProfileContext,
 		SelectProfile: func(caps core.ClientCaps, u *core.User, media string) core.QualityProfile {
 			return resolver.SelectProfileForMedia(a.cfg.Read().Quality, caps, u, media)
 		},
@@ -163,14 +164,14 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	}
 	a.initMediaEventBridges()
 	if a.resolver != nil {
-		a.resolver.SetProbedMedia(func(rel core.Release) (core.MediaInfo, bool) {
+		a.resolver.SetProbedMediaPage(func(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 			if svc := a.localMediaService(); svc != nil {
-				if info, ok := svc.ReleaseMediaInfo(context.Background(), rel); ok {
+				if info, ok := svc.ReleaseMediaInfo(ctx, rel); ok {
 					return info, true
 				}
 			}
-			return a.playback.CachedReleaseProbe(rel)
-		})
+			return a.playback.CachedReleaseProbeIn(ctx, rel)
+		}, a.playback.WithReleaseProbePage)
 		if video, ok := tc.(interface{ VideoTranscodingOff() bool }); ok {
 			a.resolver.SetVideoUnavailable(video.VideoTranscodingOff)
 		}

@@ -321,7 +321,8 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	checkpoint := ""
 	seekOffset, after := offset, q.AfterKey
-	if pageCacheable && rank == nil && q.AfterKey == 0 && q.Sort != core.SortPopularity && core.ClientCatalogueCount(ctx) && seekableBrowse(q) {
+	sequential := core.ClientCatalogueCount(ctx) || core.BrowseScope(ctx) != ""
+	if pageCacheable && rank == nil && q.AfterKey == 0 && q.Sort != core.SortPopularity && sequential && seekableBrowse(q) {
 		checkpoint = fmt.Sprintf("client-page|%s|%s|%v|", ckey, q.Sort, q.Desc)
 		if offset > 0 && after == 0 {
 			c.cacheMu.Lock()
@@ -400,7 +401,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
 	if keysetHint == "" && q.Filter.IncludeKeys == nil && core.ClientCatalogueCount(ctx) {
-		if index := clientSortIndex(q); index != "" && !c.ClientSortPending() {
+		if index := plexClientCoverIndex(q); index != "" {
 			keysetHint = c.indexedBy(index)
 		}
 	}
@@ -430,6 +431,13 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		pageArgs = append(append([]any{}, args...), int64(0))
 	}
 	order := browseOrder(q)
+	indexedRelease := false
+	if core.ClientCatalogueCount(ctx) && keysetHint == "" {
+		if index, releaseOrder := plexReleasePageOrder(q); index != "" {
+			keysetHint, order = c.indexedBy(index), releaseOrder
+			indexedRelease = true
+		}
+	}
 	asOf := c.now()
 	computedAdded := q.Sort == core.SortAdded && q.Filter.Type != core.TypeMovie && q.Filter.Type != core.TypeShow
 	// A movie's date added is its release date, and browseWhere keeps only
@@ -437,6 +445,14 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// order from the (type, browsable, released_ts) index instead of a
 	// computed expression sorted over the whole library.
 	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + browseKeyOrder("t", q) + ` LIMIT ? OFFSET ?`
+	if core.ClientCatalogueCount(ctx) && !computedAdded && !ratingKeyOrder {
+		// A random numeric jump has no saved boundary. Read the ordered
+		// identities first and fetch title payloads only for the window.
+		fullOrder := order + browseKeyOrder("t", q)
+		query = `SELECT ` + prefixedCols("t") + ` FROM (SELECT t.key AS page_key FROM catalog_titles t` +
+			keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + fullOrder + ` LIMIT ? OFFSET ?) p` +
+			` JOIN catalog_titles t ON t.key=p.page_key ORDER BY ` + fullOrder
+	}
 	if ratingKeyOrder {
 		if keysetHint == "" {
 			keysetHint = c.ratingKeyPageHint()
@@ -497,7 +513,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		titleHint = c.indexedBy(titleBrowseIndex)
 	}
 	switch {
-	case q.Sort == core.SortReleased:
+	case q.Sort == core.SortReleased && !indexedRelease:
 		items, err = c.releasePage(ctx, q, "t", pageWhere, pageArgs, nil, offset, limit)
 		if err != nil {
 			return core.Page{}, err

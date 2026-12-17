@@ -145,13 +145,40 @@ func streamManifest(man plugins.Manifest) stremio.Manifest {
 	return m
 }
 
+// keepRefusal names the Keep policy that refuses rec, or "": Keep never
+// opens a tunnel, and half of a declared one search per window is none.
+func keepRefusal(mgr *plugins.Manager, rec plugins.Record) string {
+	if mgr.UsesTunnel(rec) {
+		return core.KeepCoverageTunnel
+	}
+	if lim := parseLimits(rec.Manifest); lim.SearchPerHour == 1 || lim.Searches == 1 || lim.DailySearches == 1 {
+		return core.KeepCoverageSourceLimit
+	}
+	return ""
+}
+
+// skipKeep reports a Keep policy refusal of rec and records its kind.
+func skipKeep(ctx context.Context, mgr *plugins.Manager, rec plugins.Record) bool {
+	kind := keepRefusal(mgr, rec)
+	if kind != "" {
+		core.NoteKeepPolicy(ctx, kind)
+	}
+	return kind != ""
+}
+
+// SkipKeep excludes policy refusals before any search accounting.
+func (b *addonBackend) SkipKeep(ctx context.Context) bool {
+	mgr, rec, err := b.record(ctx)
+	return err == nil && skipKeep(ctx, mgr, rec)
+}
+
 // Search implements newznab.Backend.
 func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reserve func(context.Context, string) error) ([]core.Release, error) {
 	mgr, rec, err := b.record(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) {
+	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && skipKeep(ctx, mgr, rec)) {
 		return nil, nil
 	}
 	if req.Category != "" {
@@ -179,18 +206,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 		if len(merged) >= maxAddonResults {
 			break
 		}
-		if err := reserve(ctx, "hit"); err != nil {
-			if succeeded > 0 {
-				incomplete = true
-				if firstErr == nil {
-					firstErr = err
-				}
-				slog.Default().Warn("add-on stream lookup skipped", "addon", b.plugin, "kind", look.Type, "id", look.ID, "err", err)
-				break
-			}
-			return nil, err
-		}
-		if err := b.s.spendSearch(ctx, rec); err != nil {
+		if err := b.s.spendSearch(ctx, rec, reserve); err != nil {
 			if succeeded > 0 {
 				incomplete = true
 				if firstErr == nil {
@@ -479,10 +495,7 @@ func seasonTitleMatches(info core.ReleaseInfo, req core.SearchRequest) bool {
 
 // seasonStreams asks the plugin for a season once.
 func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, req core.SearchRequest, look stremio.Lookup, reserve func(context.Context, string) error) (stremio.StreamAnswer, error) {
-	if err := reserve(ctx, "hit"); err != nil {
-		return stremio.StreamAnswer{}, err
-	}
-	if err := b.s.spendSearch(ctx, rec); err != nil {
+	if err := b.s.spendSearch(ctx, rec, reserve); err != nil {
 		return stremio.StreamAnswer{}, err
 	}
 	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: look.Route(), Query: searchHintsForLookup(req, look), SearchPurpose: hostedSearchPurpose(ctx, rec)})
@@ -665,7 +678,7 @@ func hostedSearchPurpose(ctx context.Context, rec plugins.Record) string {
 		return ""
 	}
 	switch purpose := core.IndexerPurpose(ctx); purpose {
-	case core.IndexerPurposePlayback, core.IndexerPurposeDetail, core.IndexerPurposeWarmup, core.IndexerPurposeAvailability:
+	case core.IndexerPurposePlayback, core.IndexerPurposeDetail, core.IndexerPurposeWarmup, core.IndexerPurposeAvailability, core.IndexerPurposeKeep:
 		return purpose
 	case core.IndexerPurposeOther:
 		return ""

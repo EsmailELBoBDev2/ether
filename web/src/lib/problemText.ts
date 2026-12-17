@@ -219,6 +219,12 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.server.error.headline": (p) => t("The same error keeps coming up in {name}", p),
   "problems.server.error.summary": (p) =>
     tn(count(p), "Ether logged this error {count} time: {message}", "Ether logged this error {count} times: {message}", p),
+  "problems.server.forced_stop.fix.logs": (p) => t("Open the server logs", p),
+  "problems.server.forced_stop.headline": (p) => t("Ether was stopped before it finished closing", p),
+  "problems.server.forced_stop.headline_host": (p) => t("The computer restarted before Ether finished closing", p),
+  "problems.server.forced_stop.headline_update": (p) => t("Ether was stopped before it finished closing for an update", p),
+  "problems.server.forced_stop.summary": (p) => t("Ether was asked to stop, then ended before it finished closing. It didn't crash. In Docker, a longer stop_grace_period gives it time to finish.", p),
+  "problems.server.forced_stop.summary_update": (p) => t("Ether was asked to stop and started again on a new version ({from} to {to}), but was ended before it finished closing. It didn't crash. In Docker, a longer stop_grace_period gives it time to finish.", p),
   "problems.server.heartbeat.done.retrying": (p) => t("Kept trying every minute", p),
   "problems.server.heartbeat.fix.address": (p) => t("Check the heartbeat address", p),
   "problems.server.heartbeat.headline": (p) => t("The uptime heartbeat isn't getting through", p),

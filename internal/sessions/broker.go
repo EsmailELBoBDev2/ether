@@ -35,6 +35,9 @@ import (
 
 // BrokerDeps are the explicit dependencies shared by all protocol surfaces.
 type BrokerDeps struct {
+	// PublishDeviceID records the compact device identity used by session lists.
+	PublishDeviceID   func(context.Context, string)
+	VersionIDKey      []byte
 	ResolveTitleAlias func(context.Context, core.RatingKey) (core.RatingKey, error)
 	PreviewAvailable  func() bool
 	ExtraLookup       func(core.RatingKey) (frontend.Extra, bool)
@@ -391,6 +394,8 @@ type Broker struct {
 	discPrewarms         map[int64]*discPrewarm
 	discPrewarmFailures  *lru.Cache[versionOfferScope, time.Time]
 	deliveryHops         directDeliveryHopStore
+
+	queueVersionMutations bool
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -452,6 +457,7 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 			return nil, err
 		}
 		if wal {
+			b.queueVersionMutations = true
 			b.sessionBarriers = store.NewOutbox(store.OutboxOptions[string, sessionBarrierWrite]{
 				SQLiteDB: d.DB,
 				Name:     "session admission", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
@@ -489,14 +495,19 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 				Name:     "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
 			})
-			b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
-				SQLiteDB: d.DB,
-				Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
-				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
-			})
-
 		}
 	}
+	// Version IDs are derived deterministically. Queue their reverse lookup
+	// records on every database so read handlers never take a write lock;
+	// the shared bookkeeping writer takes them when it is running.
+	if d.DB != nil && !store.HasBookkeeping(d.DB) {
+		b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
+			SQLiteDB: d.DB,
+			Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
+			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
+		})
+	}
+
 	return b, nil
 }
 func (b *Broker) isKindKey(key core.RatingKey) bool {
@@ -1006,7 +1017,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
-		item, release, err := h.lookupRow(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Version)
+		item, release, err := h.resolveItemVersion(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Item, req.Version, true)
 		if err != nil {
 			return frontend.PlayPlan{}, err
 		}
@@ -1023,11 +1034,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
-		lookup := h.resolveRecord
-		if allowListedLookup || discStart && b.deps.DiscVariants != nil {
-			lookup = h.lookupRow
-		}
-		item, release, err := lookup(ctx, scope, req.Version)
+		item, release, err := h.resolveItemVersion(ctx, scope, req.Item, req.Version, allowListedLookup || discStart && b.deps.DiscVariants != nil)
 		if err == nil && item == req.Item && discStart && b.deps.DiscVariants != nil {
 			if core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release) {
 				item, release, err = h.resolveRecord(ctx, scope, req.Version)
@@ -1835,6 +1842,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if err := b.enrichCapabilities(ctx, &session); err != nil {
 		return frontend.Session{}, err
 	}
+	b.publishSessionDeviceID(ctx, session.Device.ID)
 	deliverySession := p.request.Intent.ClientSessionID
 	if deliverySession == "" {
 		deliverySession = id
@@ -2070,6 +2078,12 @@ func (b *Broker) TranscodeFor(_ context.Context, id string) (core.HLSSession, bo
 	}
 	return nil, false
 }
+func (b *Broker) publishSessionDeviceID(ctx context.Context, deviceID string) {
+	if b.deps.PublishDeviceID != nil && deviceID != "" {
+		b.deps.PublishDeviceID(ctx, deviceID)
+	}
+}
+
 func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]frontend.Session, error) {
 	v, err := b.viewer(ctx, a.Viewer)
 	if err != nil {

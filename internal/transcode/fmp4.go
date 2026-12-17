@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
-	"os"
 	"strings"
 	"time"
 )
@@ -767,7 +766,7 @@ func writeJoinedSegment(w io.Writer, init, media []byte) error {
 }
 
 func copyChunk(w io.Writer, c fmp4Chunk) error {
-	f, err := os.Open(c.path)
+	f, err := openMuxOutput(c.path)
 	if err != nil {
 		return err
 	}
@@ -779,7 +778,7 @@ func copyChunk(w io.Writer, c fmp4Chunk) error {
 			}
 			continue
 		}
-		if _, err := io.Copy(w, io.NewSectionReader(f, p.off, p.n)); err != nil {
+		if _, err := io.CopyN(w, io.NewSectionReader(f, p.off, p.n), p.n); err != nil {
 			return err
 		}
 	}

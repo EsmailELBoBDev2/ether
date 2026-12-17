@@ -81,6 +81,9 @@ var (
 	// payload (pack lost, restored without packs, or held only by an
 	// unreachable peer). Callers re-grab as if the vault had nothing.
 	ErrPayloadMissing = errors.New("vault: payload missing")
+	// ErrDead: a kept background write found the release marked dead. Only
+	// an explicit playback write may restore a dead release.
+	ErrDead = errors.New("vault: release is dead")
 )
 
 // Health of a stored release's articles.
@@ -214,6 +217,62 @@ type PutRequest struct {
 	Year       int
 	Season     int
 	Episode    int
+	// KeepRejected retains an NZB that cannot be played because it lists
+	// an executable payload or only too-sparse files, as a rejected record
+	// no reader serves. Put still returns the parse error, as a
+	// *RejectedError when the record was kept.
+	KeepRejected bool
+}
+
+// Reasons a release was rejected (Outcome.Reason).
+const (
+	RejectExecutable = "executable"
+	RejectSparse     = "sparse"
+)
+
+// RejectedKeyPrefix namespaces rejected records, so they never share a row or
+// an alias with a playable record of the same articles.
+const RejectedKeyPrefix = "rejected:"
+
+// RejectedError is a Put error whose NZB was kept as rejected record Key.
+// It reads and matches exactly like the parse error it wraps.
+type RejectedError struct {
+	Key    Key
+	Reason string
+	Err    error
+}
+
+func (e *RejectedError) Error() string { return e.Err.Error() }
+func (e *RejectedError) Unwrap() error { return e.Err }
+
+// OutcomeState says whether a record's payload is kept.
+type OutcomeState int
+
+const (
+	OutcomeLive            OutcomeState = iota // playable payload kept
+	OutcomeRemoved                             // purged, or an older NZB tombstone
+	OutcomeEvicted                             // payload dropped by the size cap
+	OutcomeRejected                            // payload kept, never served
+	OutcomeRejectedEvicted                     // rejected; payload dropped by the rejected cap
+)
+
+// Outcome is what the vault knows about a record in any state. Rows and
+// aliases outlive eviction, so the outcome of an evicted record remains.
+type Outcome struct {
+	Key    Key
+	State  OutcomeState
+	Health Health
+	Reason string // why it was rejected; "" otherwise
+	Scope  string // the providers a failure was observed on; "" when intrinsic
+	Added  time.Time
+}
+
+// OutcomeReader reads outcomes and rejected payloads. Nothing on the
+// playback path uses it.
+type OutcomeReader interface {
+	Outcome(ctx context.Context, key Key) (Outcome, error)
+	OutcomeByAlias(ctx context.Context, indexerID, releaseID string) (Outcome, bool, error)
+	RejectedRecord(ctx context.Context, key Key) (*Record, error)
 }
 
 // NZBIdentityLookup finds an unambiguous exact release name and size.
@@ -383,6 +442,16 @@ type SearchCounter interface {
 type TrackStore interface {
 	Tracks(ctx context.Context, key Key, season, episode int) (core.MediaInfo, bool, error)
 	SetTracks(ctx context.Context, key Key, season, episode int, info core.MediaInfo) error
+}
+
+// TrackTarget identifies the same file or episode record as TrackStore.Tracks.
+type TrackTarget struct {
+	Key             Key
+	Season, Episode int
+}
+
+type BatchTrackStore interface {
+	TracksMany(context.Context, []TrackTarget) (map[TrackTarget]core.MediaInfo, error)
 }
 
 // AliasResolver maps candidate releases to their vault keys in one batched

@@ -761,10 +761,11 @@ type SetupStep struct {
 	LinkLabel     string            `json:"linkLabel,omitempty"`
 }
 
-// SetupPairing declares two distinct plugin routes under /ether/v1/setup/<step>/.
+// SetupPairing selects an Ether adapter or two distinct plugin-issued routes.
 type SetupPairing struct {
-	Start string `json:"start"`
-	Poll  string `json:"poll"`
+	Adapter string `json:"adapter,omitempty"` // Key of this plugin's frontend adapter with pairingPaths.
+	Start   string `json:"start,omitempty"`   // POST returns a SetupPairingChallenge.
+	Poll    string `json:"poll,omitempty"`    // POST returns a SetupPairingResult.
 }
 
 // SourceMeta describes a stream source contribution.
@@ -804,6 +805,8 @@ type FileCoverageResponse struct {
 type SourceSearchMeta struct {
 	Categories []int    `json:"categories"`
 	Lookups    []string `json:"lookups,omitempty"`
+	// Background lets Ether send scheduled and warm-up category searches.
+	Background bool `json:"background,omitempty"`
 }
 
 // ChannelsMeta describes a Live TV channel contribution.

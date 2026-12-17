@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -72,6 +73,8 @@ type Deps struct {
 	SelectProfile func(caps core.ClientCaps, user *core.User, media string) core.QualityProfile
 	// SelectTitleProfile shares library-aware policy with resolution and version lists.
 	SelectTitleProfile func(caps core.ClientCaps, user *core.User, key core.RatingKey) core.QualityProfile
+	// SelectTitleProfileContext can consume library facts already loaded for a page.
+	SelectTitleProfileContext func(context.Context, core.ClientCaps, *core.User, core.RatingKey) core.QualityProfile
 	// HLSLookup finds the HLS session fed by a playback session, for
 	// mid-stream failover. Defaults to Transcoder.Session(sessionID).
 	HLSLookup func(sessionID string) (core.HLSSession, bool)
@@ -395,6 +398,8 @@ type Manager struct {
 	// sessions keep their own ids and stop independently.
 	sharedMu sync.Mutex
 	shared   map[string]*sharedHold
+
+	plexMusicProbes sync.Map // keyed by track, selected source and byte size
 
 	releaseProbeMu   sync.RWMutex
 	releaseProbes    *lru.Cache[string, core.MediaInfo]
@@ -2662,7 +2667,52 @@ func (m *Manager) Sessions() []*core.PlaySession {
 
 // ActivitySessions includes pending admissions in the same snapshot as open sessions.
 func (m *Manager) ActivitySessions() []*core.PlaySession {
-	return m.snapshotSessions(true)
+	rows := m.snapshotSessions(true)
+	// Android can read the item URL before PlaybackInfo opens its player
+	// binding. The fallback file read then has its own source and may have
+	// no product metadata. Once the verified player delivers the same file,
+	// report that source once while allowing both media requests to finish.
+	type fileKey struct {
+		viewer        int64
+		client        string
+		item          core.RatingKey
+		release, path string
+	}
+	file := func(p *core.PlaySession) (fileKey, bool) {
+		if p.Client.Protocol != "jellyfin" || p.ClientID == "" || p.Key == 0 ||
+			p.Resolution == nil || p.Resolution.Release.ID == "" || p.Source == nil {
+			return fileKey{}, false
+		}
+		name := p.Source.Name()
+		return fileKey{p.UserID, p.ClientID, p.Key, p.Resolution.Release.ID, name}, name != ""
+	}
+	var players map[fileKey]struct{}
+	for _, p := range rows {
+		if p.IndependentRead || p.PreparedOnly || p.Client.Product == "" ||
+			(!core.SessionActiveStream(p) && !core.SessionPaused(p)) || !p.MediaDelivered() ||
+			!(strings.Contains(strings.ToLower(p.Client.Product), "android") || strings.EqualFold(p.Client.Platform, "Android")) {
+			continue
+		}
+		if key, ok := file(p); ok {
+			if players == nil {
+				players = make(map[fileKey]struct{})
+			}
+			players[key] = struct{}{}
+		}
+	}
+	if len(players) == 0 {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(p *core.PlaySession) bool {
+		// Item-only progress can also reach the fallback read, so its
+		// playhead alone does not establish a second player.
+		if !p.Client.StaticRead || p.Client.Product != "" {
+			return false
+		}
+		key, ok := file(p)
+		_, playing := players[key]
+		return ok && playing
+	})
 }
 
 func (m *Manager) snapshotSessions(includeReservations bool) []*core.PlaySession {
@@ -2784,6 +2834,7 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	s.mu.Lock()
 	neverDelivered := !s.mediaDeliveredLocked() && (s.viewerState != "playing" || s.caps.InferBuffering)
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
+		(!s.exp.pausedOpen || s.inputFailureReason != "") &&
 		(neverDelivered || (!s.redirect.confirmed && (s.exp.reported || s.caps.Protocol == "jellyfin"))) && !s.caps.NoPlaybackTelemetry &&
 		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
 		s.exp.failure = cmp.Or(s.inputFailureReason, AppStoppedWaiting)

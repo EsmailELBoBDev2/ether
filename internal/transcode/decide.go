@@ -1153,7 +1153,8 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	remuxAudio := planOutputAudio(copyVideo, false)
 	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
-	stripDV := hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7)))
+	keepDV81 := hdr10Base && hls && copyContainer == ContainerFMP4 && CanCopyDV81InFMP4HLS(v, caps)
+	stripDV := !keepDV81 && (hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7))))
 	if hls && !caps.Download && copyContainer == ContainerMatroska && inBandMP4HEVC(info.Container, v) && sub == nil {
 		copyContainer = inBandHEVCHLSContainer(caps, v, remuxAudio.codec, stripDV, convertDV)
 	}
@@ -1172,6 +1173,9 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		d.Container = copyContainer
 		d.ConvertDolbyVision = convertDV && d.Container == ContainerFMP4
 		d.StripDolbyVision = !d.ConvertDolbyVision && stripDV
+		if keepDV81 {
+			why = why[1:] // Drop the HDR10-base reason for this fMP4 copy.
+		}
 		if d.StripDolbyVision && !hdr10Base {
 			why = append([]string{fmt.Sprintf("client lacks Dolby Vision profile %d: delivering its HDR10 base layer", v.DolbyVisionProfile)}, why...)
 		}
@@ -1444,6 +1448,18 @@ func hdr10BaseReason(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideO
 		return fmt.Sprintf("Dolby Vision off for this client: profile %d uses its HDR10 base layer", v.DolbyVisionProfile)
 	}
 	return ""
+}
+
+// CanCopyDV81InFMP4HLS reports whether the client and source support
+// preserving Dolby Vision 8.1 when copying video into fMP4 HLS.
+func CanCopyDV81InFMP4HLS(v *core.StreamInfo, caps core.ClientCaps) bool {
+	return caps.DV81FMP4HLS && !caps.Download && !caps.DolbyVisionBaseOnly && !caps.ExplicitNoHDR && !caps.DV81Unsupported &&
+		!caps.OwnerPlayback.DV && !caps.OwnerPlayback.DVProfiles &&
+		hasHDR10Base(v, caps) &&
+		v.DolbyVisionProfile == 8 && v.DolbyVisionCompatibilityID == 1 &&
+		v.DolbyVisionLevel > 0 && v.DolbyVisionLevel <= 63 &&
+		(v.DolbyVisionRPUPresent == nil || *v.DolbyVisionRPUPresent) &&
+		supportsDVStream(caps, v, false)
 }
 
 // DirectPlayDolbyVisionRejection reports why a client cannot direct-play the

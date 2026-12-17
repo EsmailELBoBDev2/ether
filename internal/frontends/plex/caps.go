@@ -55,6 +55,7 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		Model:                      pr.Model,
 		ClientID:                   pr.ClientID,
 		Version:                    pr.Version,
+		DV81FMP4HLS:                frontend.HasQuirk(pr.Product, pr.Platform, pr.Device, pr.Model, pr.Version, "plex-appletv-dv81-fmp4"),
 		MaxHeight:                  b.maxHeight,
 		MaxHeightSource:            baseMaxHeightSource(pr, b),
 		HDR10:                      b.hdr10,
@@ -996,6 +997,7 @@ func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 		}
 		if strings.EqualFold(typ, "notMatch") {
 			if val == "8.1" || val == "8" || val == "*" || val == "" {
+				c.DV81Unsupported = true
 				c.DV81Declared = false
 			}
 			if val == "*" || val == "" {
@@ -1311,15 +1313,24 @@ func parseResolutionHeight(s string) int {
 	if s == "" {
 		return 0
 	}
-	if i := strings.IndexAny(s, "x:X"); i >= 0 {
-		w, err1 := strconv.Atoi(s[:i])
-		h, err2 := strconv.Atoi(s[i+1:])
-		if err1 != nil || err2 != nil {
-			return 0
-		}
-		// Portrait requests (e.g. 1080x1920) still mean 1080p.
-		return min(w, h)
+	if strings.ContainsAny(s, "x:X") {
+		_, h, _ := parseResolutionDimensions(s)
+		return h
 	}
 	n, _ := strconv.Atoi(strings.TrimSuffix(strings.ToLower(s), "p"))
 	return n
+}
+
+func parseResolutionDimensions(s string) (width, height int, ok bool) {
+	i := strings.IndexAny(s, "x:X")
+	if i < 0 {
+		return 0, 0, false
+	}
+	w, werr := strconv.Atoi(s[:i])
+	h, herr := strconv.Atoi(s[i+1:])
+	if werr != nil || herr != nil || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	// A portrait display declaration still describes a landscape quality tier.
+	return max(w, h), min(w, h), true
 }

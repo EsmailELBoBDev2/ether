@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -92,6 +93,9 @@ type HLSRequest struct {
 	JoinAudioFragments bool `json:",omitempty"`
 	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
+	// TryUnmeasuredSoftware allows an encode at the requested quality before
+	// there is a speed sample for its software route.
+	TryUnmeasuredSoftware bool `json:",omitempty"`
 	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.
 	DASHOriginalQuality bool
 
@@ -342,6 +346,9 @@ type DecideOptions struct {
 
 	DirectPlay   bool // client allows direct play
 	DirectStream bool // client allows remux
+	// PreferHLSCopyContainer selects an explicitly requested HLS container
+	// over direct play when both video and audio can be copied.
+	PreferHLSCopyContainer string `json:",omitempty"`
 	// ServerHLS records when Ether chooses HLS instead of the allowed original delivery.
 	ServerHLS       bool            `json:",omitempty"`
 	MaxBitrateKbps  int             // client-requested cap (maxVideoBitrate)
@@ -399,6 +406,9 @@ type PlaySession struct {
 	Screen         ScreenSize       `json:"screen,omitzero"`
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
+
+	// VersionPick identifies an explicitly selected version for play history.
+	VersionPick string `json:"-"`
 
 	PlaybackSource *PlaybackSourceDisplay `json:"playbackSource,omitempty"`
 	AudioFallback  *AudioFallbackTracks   `json:"-"`
@@ -650,6 +660,11 @@ func IsPlaybackDelivery(ctx context.Context) bool {
 // AppStoppedWaiting describes a Play that ended before the app got a picture.
 const AppStoppedWaiting = "The app stopped waiting"
 
+// ErrPlaybackAlreadyStopped records a stream request received after playback stopped.
+var ErrPlaybackAlreadyStopped = errors.New("Playback had already stopped when the app asked for the stream")
+
+const PlaybackAlreadyStoppedCode = "playback_already_stopped"
+
 // PlayExperience measures what the viewer saw (additive).
 type PlayExperience struct {
 	// AttemptMS records the elapsed request time for a failed pre-session attempt.
@@ -657,6 +672,9 @@ type PlayExperience struct {
 	// Requested is set once a play request (decision, start, part or
 	// stream open) or a client timeline reached the source.
 	Requested bool `json:"requested"`
+	// PausedOpen records a client opening at a paused position before its
+	// first picture. A later playing or buffering report resumes the attempt.
+	PausedOpen bool `json:"pausedOpen,omitempty"`
 	// Pictured is set once the client showed a picture; StartTime is the
 	// time from the play request to it, negative when unknown.
 	Pictured  bool          `json:"pictured"`

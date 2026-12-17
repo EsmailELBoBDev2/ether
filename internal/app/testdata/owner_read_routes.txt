@@ -300,6 +300,7 @@ app/specialist_server.go buildServerRole * /ether/ | mount
 app/updates.go updatesHandler GET /notes | read
 app/updates.go updatesHandler GET /{$} | read
 app/vault_admin.go registerVaultAdmin GET /vault | read
+app/vault_admin.go registerVaultAdmin GET /vault/fetches | read
 app/vault_admin.go registerVaultAdmin GET /vault/import/{id} | read
 app/vault_admin.go registerVaultAdmin GET /vault/releases | read
 app/vault_admin.go registerVaultAdmin pattern pattern | mount

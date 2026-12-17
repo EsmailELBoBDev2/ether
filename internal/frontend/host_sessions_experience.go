@@ -492,9 +492,14 @@ type HomeRevision struct {
 	MovieHubs, ShowHubs                      SectionHubRevision
 	ScopedSectionHubs, SectionUsesRules      bool
 	Viewer                                   string
-	Listing                                  string
-	Ranking                                  string
-	Policy                                   int64
+	// ViewerVisibility tracks viewer rules independently of watch state and
+	// personalization. Empty means the source only provides the Viewer stamp.
+	ViewerVisibility string
+	// AvailabilityRows tracks the evidence used by Newly Available Home rows.
+	AvailabilityRows string
+	Listing          string
+	Ranking          string
+	Policy           int64
 }
 
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display
@@ -1328,6 +1333,7 @@ type DownloadQueueStore interface {
 type VariantIDs interface {
 	IDFor(key core.RatingKey, releaseID string) int64
 	IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error)
+	ReadIDs(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error)
 	Lookup(id int64) (VariantRef, bool)
 	Start(ctx context.Context, wg *sync.WaitGroup)
 	Flush(ctx context.Context) error
@@ -1971,11 +1977,13 @@ type ContinueDeck interface {
 
 // ContinueDeckOptions configures a ContinueDeck.
 type ContinueDeckOptions struct {
-	Load        func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)
-	Order       func(context.Context, core.RatingKey, []core.Title) ([]core.Title, error)
-	Hydrate     func(context.Context, []core.RatingKey) []core.Title
-	Unavailable func(context.Context, *core.Title) bool
-	Fallback    func(context.Context, core.RatingKey, []core.Title, bool) (*core.Title, map[core.RatingKey]core.WatchStatus)
+	PrepareOrder        func(context.Context, []core.RatingKey) context.Context
+	Load                func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)
+	Order               func(context.Context, core.RatingKey, []core.Title) ([]core.Title, error)
+	Hydrate             func(context.Context, []core.RatingKey) []core.Title
+	Unavailable         func(context.Context, *core.Title) bool
+	PrepareAvailability func(context.Context, []core.Title) func(*core.Title) bool
+	Fallback            func(context.Context, core.RatingKey, []core.Title, bool) (*core.Title, map[core.RatingKey]core.WatchStatus)
 }
 
 // Continue loads continue-watching and on-deck rows.
@@ -1988,24 +1996,25 @@ type Continue interface {
 
 // ContinueOptions configures a Continue selector.
 type ContinueOptions struct {
-	PreloadRatings     func(context.Context, *core.User, []core.Title) context.Context
-	ShowOnDeck         func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
-	PrepareShowOnDeck  func(context.Context, []core.RatingKey)
-	PrefetchTitles     func(context.Context, []core.RatingKey)
-	Filter             func(context.Context, *core.User, []core.Title) []core.Title
-	State              core.State
-	EpisodeOrder       EpisodeOrderGrouped
-	Now                func() time.Time
-	Grandchildren      func(context.Context, core.RatingKey) ([]core.Title, error)
-	NextEpisode        func(context.Context, core.RatingKey) (*core.Title, error)
-	NextEpisodes       func(context.Context, []core.RatingKey) (map[core.RatingKey]*core.Title, error)
-	Visible            func(context.Context, *core.User, *core.Title) bool
-	SameDayUnavailable func(context.Context, *core.Title) bool
-	GetTitles          func(context.Context, []core.RatingKey) []core.Title
-	SectionAllowed     func(*core.User, core.MediaType) bool
-	OnError            func(error)
-	FavoriteShows      func(context.Context, *core.User) (map[core.RatingKey]bool, error)
-	Unrestricted       func(*core.User) bool
+	PreloadRatings      func(context.Context, *core.User, []core.Title) context.Context
+	ShowOnDeck          func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
+	PrepareShowOnDeck   func(context.Context, []core.RatingKey)
+	PrefetchTitles      func(context.Context, []core.RatingKey)
+	Filter              func(context.Context, *core.User, []core.Title) []core.Title
+	State               core.State
+	EpisodeOrder        EpisodeOrderGrouped
+	Now                 func() time.Time
+	Grandchildren       func(context.Context, core.RatingKey) ([]core.Title, error)
+	NextEpisode         func(context.Context, core.RatingKey) (*core.Title, error)
+	NextEpisodes        func(context.Context, []core.RatingKey) (map[core.RatingKey]*core.Title, error)
+	Visible             func(context.Context, *core.User, *core.Title) bool
+	SameDayUnavailable  func(context.Context, *core.Title) bool
+	PrepareAvailability func(context.Context, []core.Title) func(*core.Title) bool
+	GetTitles           func(context.Context, []core.RatingKey) []core.Title
+	SectionAllowed      func(*core.User, core.MediaType) bool
+	OnError             func(error)
+	FavoriteShows       func(context.Context, *core.User) (map[core.RatingKey]bool, error)
+	Unrestricted        func(*core.User) bool
 }
 
 // RowSelection filters one hub row's items for a viewer.

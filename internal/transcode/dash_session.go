@@ -18,7 +18,8 @@ import (
 // dashState is what a DASH session adds to Session: its representations
 // and their current init segments. Guarded by Session.mu.
 type dashState struct {
-	pms bool // Plex TV manifest shape and buffer requirements
+	pms    bool // Plex TV manifest shape and buffer requirements
+	played bool // client has reported playing at least once
 	// joinAudio writes each audio segment as one fragment. Set at creation.
 	joinAudio bool
 	reps      []dashRep
@@ -505,8 +506,10 @@ func (s *Session) collectDASH(r *run, exited bool) {
 		}
 		file := filepath.Join(dr.dir, fmt.Sprintf("seg-%d-%05d.m4s", sp.t, sp.out.n))
 		if err := s.writeDASHSegment(file, dr.tracks[sp.mt], sp.out.chunks); err != nil {
-			s.log.Warn("assemble DASH segment", "segment", sp.out.n, "rep", sp.t, "err", err)
-			continue
+			// The slotter already advanced. An assembly failure must enter
+			// run recovery instead of leaving a permanent hole in the MPD.
+			s.failDASHRun(r, fmt.Errorf("assemble DASH segment %d rep %d: %w", sp.out.n, sp.t, err))
+			return
 		}
 		sp.file = file
 		for _, c := range sp.out.chunks {

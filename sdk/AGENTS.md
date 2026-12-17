@@ -560,6 +560,13 @@ To serve Music or Books searches too, declare
 the host the opened URL lives on in `permissions.network`. See
 "Source plugins that answer category searches" in docs/plugin-kinds.md.
 
+If your source has no search quota or manages its own, add `background: true`
+inside `ether.contributes.source.search` to allow scheduled and warm-up
+category searches. Read the request's `purpose` (for example `warmup` from
+a scheduled job) if you want to limit the work for that search. The plugin's
+search limits and Ether's request spacing still apply. The field defaults to
+`false`, and `ether plugin check` points category search authors to it.
+
 For Usenet releases, a category search can supply `ether.nzbXml` (inline XML),
 `ether.nzb` (an ID served by `sourceNZB` / `SourceNZB` / `source_nzb`), or
 `ether.nzbRef` (a permanent reference from `nzb_request`). Give the result an
@@ -784,6 +791,19 @@ to request parallel ranges, sharing the host's limit of 6 per origin. The
 server must advertise byte ranges, a known length, and a strong validator.
 Ranges served from a different URL need the same strong ETag and total
 length as the probe. Use `resume: true` to continue each range's saved progress.
+
+A single explicit `headers.Range` such as `bytes=100000000-119999999`
+can also be split across connections and resumed. To fetch one file from
+a remote ZIP (including ZIP64), use
+`ether.http.fetchToCache({url,libraryKey,name,member:"path/in/archive.pdf",connections:4,resume:true})`
+in a job, schedule, or background call. Use the exact member path and omit
+`Range` and `If-Range`. The origin must support byte ranges and provide a
+strong ETag or Last-Modified validator. Ether downloads the directory,
+the selected file's local header, and its packed bytes, then verifies size
+and CRC-32 and returns the stored or deflated member as an ordinary cache
+blob with status `206`. Both the packed and decoded bytes use cache space
+during deflate extraction.
+
 Hosted code can catch `e.code === "timeout"`. Remote SDK fetches use their local
 request context/timeout.
 
@@ -1016,6 +1036,9 @@ action is one of `frontend.quickConnect.initiate(device)`,
 request. Use the existing Quick Connect form to approve the code shown by
 the client, or create a one-time code in Connect apps for the client to
 exchange. Both issue the same adapter-scoped credential as Connect apps.
+In guided setup, declare `"pairing": {"adapter": "<adapter key>"}` on a step
+to show the same controls inline. The step passes after the chosen viewer's
+device redeems a pairing code on that adapter.
 See [the example](examples/frontend-pairing/README.md) and
 [pairing sign-in](../docs/plugin-kinds.md#pairing-sign-in).
 

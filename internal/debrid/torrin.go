@@ -54,6 +54,12 @@ func (p *torrin) do(ctx context.Context, r apiRequest, out any) (_ int, retErr e
 		if status < 200 || status >= 300 {
 			message := torrinErrorMessage(body)
 			logProviderResponse(ctx, p.key, status, "", message)
+			if status == http.StatusConflict && message == "job not complete" && endpointClass(r) == "add" {
+				// Reads as a job for the torrent already existing: for Play
+				// still "not cached", but not proof for Keep that nothing was
+				// added.
+				keepAddMayHoldItem(ctx)
+			}
 			return status, torrinStatusError(status, message)
 		}
 		if out != nil {

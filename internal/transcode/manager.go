@@ -1609,6 +1609,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 
 	continuationSpec := runSpec{hardwareOwner: hardwareOwner{m, hardwareSession}, Info: req.Info, Decision: d, Start: offset, AdaptiveHLS: req.AdaptiveHLS, Protocol: proto}
+	continuationSpec.tryUnmeasuredSoftware = req.TryUnmeasuredSoftware
 	encodeVOD := !req.LiveInput && d.EncodesVideo(req.Info) && !enhancementSelected(d)
 	managedContinuation := encodeVOD && m.managesContinuation(hw, continuationSpec)
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
@@ -2228,6 +2229,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	s.copyRecovery, s.recoveryLadder = req.CopyRecovery, req.CopyRecovery != nil
 	s.autoEncodeQuality = autoQuality
 	s.allowUnmeasuredH264Opening = allowUnmeasuredH264Opening
+	s.tryUnmeasuredSoftware = req.TryUnmeasuredSoftware
 	s.encoderQualityReason = qualityReason
 	s.staticTSQuality = req.StableTSOpening && s.container == ContainerMPEGTS
 	s.managedContinuation = managedContinuation

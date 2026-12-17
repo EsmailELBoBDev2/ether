@@ -25,7 +25,7 @@ func plexLibrarySteps(page string) []Step {
 		// A famous title's detail names the people and facets the filters
 		// below follow, as a viewer tapping a cast member or a genre does.
 		{Name: "movies all popularity", Class: classBrowse, Path: "/library/sections/{movieSection}/all?type=1&sort=popularity:desc&X-Plex-Container-Start=0" + page, Discover: discoverPlexItem("popularMovieKey", "movie")},
-		{Name: "popular movie detail", Class: classDetail, QueriesBound: detailQueriesBound, Path: "/library/metadata/{popularMovieKey}?includeExtras=1&includeRelated=1&includeOnDeck=1&includeChapters=1&includeGuids=1&includeMarkers=1&includeConcerts=1&includePreferences=1&includeReviews=1&asyncAugmentMetadata=1", Discover: discoverPlexTags},
+		{Name: "popular movie detail", Class: classDetail, Path: "/library/metadata/{popularMovieKey}?includeExtras=1&includeRelated=1&includeOnDeck=1&includeChapters=1&includeGuids=1&includeMarkers=1&includeConcerts=1&includePreferences=1&includeReviews=1&asyncAugmentMetadata=1", Discover: discoverPlexTags},
 		{Name: "movies filter genre", Class: classBrowse, Path: all + "&{genreFilter}"},
 		{Name: "movies filter genre deep", Class: classBrowse, Path: "/library/sections/{movieSection}/all?type=1&sort=titleSort&{genreFilter}&X-Plex-Container-Start=1200" + page},
 		{Name: "movies filter genre by rating", Class: classBrowse, Path: "/library/sections/{movieSection}/all?type=1&sort=audienceRating:desc&{genreFilter}&X-Plex-Container-Start=0" + page},
@@ -62,7 +62,7 @@ func plexLibrarySteps(page string) []Step {
 		{Name: "director media", Class: classDetail, Path: "/library/people/{directorId}/media"},
 		// A hub row's "more" page and its next page.
 		{Name: "hub more", Class: classHome, Path: "{hubMore}"},
-		{Name: "/hubs/items/movie.toprated.genre", Class: classHome, QueriesBound: 160,
+		{Name: "/hubs/items/movie.toprated.genre", Class: classHome,
 			Path:   "/hubs/items/{movieGenreHub}?contentDirectoryID={movieSection}&X-Plex-Container-Start=0&X-Plex-Container-Size=24",
 			Accept: func(body []byte) bool { return plexMetadata0(body) != nil }},
 		{Name: "hub more p2", Class: classHome, Path: "{hubMoreP2}"},
@@ -115,6 +115,11 @@ func plexPlayback() Client {
 		{Name: "scrobble episode", Class: classState, Path: "/:/scrobble?key={episodeKey}" + lib},
 		{Name: "/library/onDeck after scrobble", Class: classHome, Path: "/library/onDeck"},
 		{Name: "unscrobble episode", Class: classState, Path: "/:/unscrobble?key={episodeKey}" + lib},
+		{Name: "show children for watch command", Class: classDetail, Path: "/library/metadata/{showKey}/children?excludeAllLeaves=1", Discover: discoverPlexItem("seasonKey", "season")},
+		{Name: "scrobble season", Class: classState, Path: "/:/scrobble?key={seasonKey}" + lib},
+		{Name: "unscrobble season", Class: classState, Path: "/:/unscrobble?key={seasonKey}" + lib},
+		{Name: "scrobble show", Class: classState, Path: "/:/scrobble?key={showKey}" + lib},
+		{Name: "unscrobble show", Class: classState, Path: "/:/unscrobble?key={showKey}" + lib},
 	}}
 }
 

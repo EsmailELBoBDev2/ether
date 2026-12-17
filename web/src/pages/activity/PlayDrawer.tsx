@@ -1,5 +1,5 @@
 import { configuredUploadBudgetLabel } from "./UploadBudget";
-import { Badge, Switch } from "@braedonsaunders/appkit-ui";
+import { Badge, Switch, cn } from "@braedonsaunders/appkit-ui";
 import {
   AlertCircle,
   AlertTriangle,
@@ -40,6 +40,7 @@ import { useAsync, useInterval } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
 import { releaseReasonLabel } from "../../lib/releases";
 import { useTitle } from "../../lib/titles";
+import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
@@ -440,6 +441,7 @@ function TimelinePanel({
               >
                 {visibleEntries.map((entry) => {
                   const isLog = entry.type === "log";
+                  const message = timelineMessage(entry);
                   const detail = timelineDetail(entry);
                   const why = conversionReason(entry.reasonKind, entry.reasonDetail);
                   return (
@@ -456,20 +458,27 @@ function TimelinePanel({
                               {formatTimelineOffset(entry.offsetMs)}
                             </span>
                             <span
-                              className={
+                              title={message}
+                              className={cn(
+                                "min-w-0 max-w-full [overflow-wrap:anywhere]",
                                 isLog
-                                  ? "break-words font-mono text-xs text-fg-muted"
+                                  ? "font-mono text-xs text-fg-muted"
                                   : entry.level === "error"
-                                    ? "break-words font-medium text-danger"
-                                    : "break-words font-medium text-fg"
-                              }
+                                    ? "font-medium text-danger"
+                                    : "font-medium text-fg",
+                              )}
                             >
-                              {timelineMessage(entry)}
+                              {message}
                             </span>
                           </div>
                           {why ? <p className="text-xs text-fg-muted">{why}</p> : null}
                           {detail ? (
-                            <p className="break-words font-mono text-xs text-fg-muted">{detail}</p>
+                            <p
+                              className="font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
+                              title={detail}
+                            >
+                              {detail}
+                            </p>
                           ) : null}
                         </div>
                       </div>
@@ -492,10 +501,12 @@ function TimelinePanel({
 export function PlayDrawer({
   id,
   session,
+  showReleaseAvailability = false,
   onClose,
 }: {
   id: string | null;
   session?: Stream | null;
+  showReleaseAvailability?: boolean;
   onClose: () => void;
 }) {
   const [messageOpen, setMessageOpen] = useState(false);
@@ -548,6 +559,14 @@ export function PlayDrawer({
         ? live.key
         : undefined;
   const media = useTitle(id ? titleKey : undefined);
+  const availabilityHref =
+    showReleaseAvailability &&
+    media &&
+    media.key === titleKey &&
+    !media.contentKind &&
+    (media.type === "movie" || media.type === "show" || media.type === "episode")
+      ? releaseTitleHref(media.key)
+      : null;
   const releaseId = live?.releaseId || p?.releaseId;
   const canBlockRelease = useCanBlockRelease();
 
@@ -644,7 +663,18 @@ export function PlayDrawer({
       size="md"
       title={displayTitle}
       documentTitle={displayTitle}
-      description={description}
+      description={
+        availabilityHref ? (
+          <span className="inline-flex flex-wrap items-baseline gap-x-3">
+            {description ? <span>{description}</span> : null}
+            <Link className="text-primary hover:underline" to={availabilityHref}>
+              {t("Release availability")}
+            </Link>
+          </span>
+        ) : (
+          description
+        )
+      }
       footer={
         hasTimelineActions || canReportRelease || canMessagePlayer ? (
           <div className="flex w-full flex-wrap items-center justify-end gap-3">
@@ -1012,7 +1042,12 @@ export function PlayDrawer({
               <Detail label={t("Source")}>
                 {playbackOriginLabel(origin) || DASH}
                 {release ? (
-                  <span className="block break-all font-mono text-xs text-fg-muted">{release}</span>
+                  <span
+                    className="block font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
+                    title={release}
+                  >
+                    {release}
+                  </span>
                 ) : null}
               </Detail>
             </dl>

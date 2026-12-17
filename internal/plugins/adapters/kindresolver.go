@@ -1731,6 +1731,9 @@ func (r *KindResolver) openPlayableItemByteSourceExcluding(ctx context.Context, 
 			return nil, 0, core.Release{}, err
 		}
 		duration := extractItemDuration(item, rec.Decl)
+		if winning.DurationSec > 0 && rec.PluginID == "ether.music" {
+			duration = time.Duration(winning.DurationSec * float64(time.Second))
+		}
 		if source, ok := unwrapKindMediaSource(bs).(*pluginAudiobookSource); ok && len(source.files) > 1 {
 			duration = 0 // The source is the first part. The item's duration describes the whole book.
 		}
@@ -4642,6 +4645,24 @@ func (r *KindResolver) stereoKindSource(pluginID string, src core.PlayableSource
 		}
 	}
 	return stereoKindSource(src, title)
+}
+
+func candidateParts(item core.KindItem, part *int, sources []core.PlayableSource) []pluginitems.CandidateParts {
+	releases := make([]string, 0, len(sources))
+	for _, src := range sources {
+		releases = append(releases, playableSourceRelease(src, item.Title).ID)
+	}
+	if part == nil {
+		return []pluginitems.CandidateParts{{Item: item.Key, Releases: releases}}
+	}
+	var result []pluginitems.CandidateParts
+	if index, playable := singlePartIndex(item); playable && index != nil && *index == *part {
+		result = append(result, pluginitems.CandidateParts{Item: item.Key, Releases: releases})
+	}
+	if key, ok := core.PluginPartKey(item.Key, *part); ok {
+		result = append(result, pluginitems.CandidateParts{Item: key, Releases: releases})
+	}
+	return result
 }
 
 func playableSourceRelease(src core.PlayableSource, defaultTitle string) core.Release {

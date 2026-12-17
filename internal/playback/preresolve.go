@@ -551,7 +551,7 @@ func (m *Manager) ProbeMetadata(ctx context.Context, user *core.User, key core.R
 			return core.ErrPrepareSlow
 		}
 		m.mu.Lock()
-		entry := m.findWarmEntryLocked(user, caps, key, m.now())
+		entry := m.findWarmEntryLocked(nil, user, caps, key, m.now())
 		ready := entry != nil && (entry.sourceReady || entry.res != nil)
 		m.mu.Unlock()
 		if !ready {
@@ -855,7 +855,7 @@ func (m *Manager) hasExactPlayMetadata(ctx context.Context, id identity, user *c
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e := m.findWarmEntryLocked(user, caps, key, m.now())
+	e := m.findWarmEntryLocked(nil, user, caps, key, m.now())
 	if e == nil || !e.hasExactProbe() {
 		return false
 	}
@@ -1286,9 +1286,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			ctx = core.WithPlaybackVersionOffer(ctx, id.variant, offer)
 		}
 		if e.nextEpisode {
-			if !playProbe || (!tap && !core.QueuePlayProbe(requestCtx)) {
-				ctx = core.WithUnattendedSearch(ctx)
-			}
+			// A queued successor can look ready to the client before
+			// anyone chooses to play it.
+			ctx = core.WithUnattendedSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup))
 			probeCtx := ctx
 			isSuccessor := sync.OnceValue(func() bool {
 				if !playProbe {
@@ -2296,7 +2296,7 @@ func (e *warmEntry) hasExactProbe() bool {
 	}
 }
 
-func (m *Manager) findWarmEntryLocked(user *core.User, caps core.ClientCaps, key core.RatingKey, now time.Time) *warmEntry {
+func (m *Manager) findWarmEntryLocked(ctx context.Context, user *core.User, caps core.ClientCaps, key core.RatingKey, now time.Time) *warmEntry {
 	if caps.ClientID != "" {
 		if surf := m.playbackSurface(string(caps.Protocol)); surf != "" {
 			if e := m.warm[identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: surf}]; e != nil && now.Before(e.expires) {
@@ -2310,9 +2310,17 @@ func (m *Manager) findWarmEntryLocked(user *core.User, caps core.ClientCaps, key
 	if m.deps.SelectProfile == nil {
 		return nil
 	}
-	pk := profileKey(m.selectProfile(caps, user, key))
+	var pk string
+	var selected bool
 	for ident, e := range m.warm {
-		if ident.userID == user.ID && ident.key == key && now.Before(e.expires) && e.profileKey == pk {
+		if ident.userID != user.ID || ident.key != key || !now.Before(e.expires) {
+			continue
+		}
+		if !selected {
+			pk = profileKey(m.selectReadProfile(ctx, caps, user, key))
+			selected = true
+		}
+		if e.profileKey == pk {
 			return e
 		}
 	}
@@ -2343,14 +2351,25 @@ func (m *Manager) WarmProbeInfo(user *core.User, caps core.ClientCaps, key core.
 	return info, ok
 }
 
+// WarmProbeInfoForPage uses preloaded title policy when checking another
+// device's warm probe against the current profile.
+func (m *Manager) WarmProbeInfoForPage(ctx context.Context, user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, bool) {
+	info, _, ok := m.warmProbeRelease(ctx, user, caps, key)
+	return info, ok
+}
+
 // WarmProbeRelease pairs the probe with the release it describes.
 func (m *Manager) WarmProbeRelease(user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, string, bool) {
+	return m.warmProbeRelease(nil, user, caps, key)
+}
+
+func (m *Manager) warmProbeRelease(ctx context.Context, user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, string, bool) {
 	if user == nil || caps.ClientID == "" {
 		return core.MediaInfo{}, "", false
 	}
 	now := m.now()
 	m.mu.Lock()
-	e := m.findWarmEntryLocked(user, caps, key, now)
+	e := m.findWarmEntryLocked(ctx, user, caps, key, now)
 	m.mu.Unlock()
 	if e == nil {
 		return core.MediaInfo{}, "", false
@@ -2412,7 +2431,7 @@ func (m *Manager) WaitWarmProbe(ctx context.Context, user *core.User, caps core.
 	}
 	now := m.now()
 	m.mu.Lock()
-	e := m.findWarmEntryLocked(user, caps, key, now)
+	e := m.findWarmEntryLocked(nil, user, caps, key, now)
 	m.mu.Unlock()
 	if e == nil {
 		return core.MediaInfo{}, false

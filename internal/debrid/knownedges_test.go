@@ -12,6 +12,12 @@ import (
 )
 
 func TestKnownEdgesSurviveRestartWithoutSuccessfulPlayback(t *testing.T) {
+	t.Run("viewer", func(t *testing.T) { checkKnownEdgeRecovery(t, false) })
+	t.Run("background", func(t *testing.T) { checkKnownEdgeRecovery(t, true) })
+}
+
+func checkKnownEdgeRecovery(t *testing.T, background bool) {
+	t.Helper()
 	h := newHarness(t, 4<<20, "torbox")
 	h.cacheEverywhere(testHash)
 	raw, err := h.svc.Acquire(context.Background(), torrentRelease("known-edge"))
@@ -41,7 +47,11 @@ func TestKnownEdgesSurviveRestartWithoutSuccessfulPlayback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	buf := make([]byte, 4096)
-	n, err := src.(readAtContexter).ReadAtContext(ctx, buf, 1<<20)
+	read := src.(readAtContexter).ReadAtContext
+	if background {
+		read = src.(*httpSource).ReadAtPrefetchContext
+	}
+	n, err := read(ctx, buf, 1<<20)
 	if err != nil || n != len(buf) || !bytes.Equal(buf, live.data[1<<20:(1<<20)+4096]) {
 		t.Fatalf("restart recovery n=%d err=%v", n, err)
 	}

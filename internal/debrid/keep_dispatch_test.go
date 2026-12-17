@@ -85,7 +85,7 @@ func TestKeepDispatchWindow(t *testing.T) {
 					if state == "private" {
 						a.active()[0].api.writeAnswer(t.Context(), answerKey{hash: testHash}, learnedAnswer{verdict: answerCached}, start)
 					}
-					if err := f.run(core.WithKeepAdd(t.Context()), a); err == nil || f.adds.Load() != 1 {
+					if err := f.run(keepAdmitted(t.Context()), a); err == nil || f.adds.Load() != 1 {
 						t.Fatalf("first add: %v, sent %d", err, f.adds.Load())
 					}
 					answer := lifecycleAnswer(a)
@@ -148,7 +148,7 @@ func TestKeepDispatchSettlement(t *testing.T) {
 				f := newLifecycle(t, kind, first)
 				a, b := f.nodes(state != "local adoption")
 				start := f.clock.now()
-				err := f.run(core.WithKeepAdd(t.Context()), a)
+				err := f.run(keepAdmitted(t.Context()), a)
 				if (err == nil) != (state == "ready") || f.adds.Load() != 1 {
 					t.Fatalf("first result %v, sent %d", err, f.adds.Load())
 				}
@@ -164,11 +164,21 @@ func TestKeepDispatchSettlement(t *testing.T) {
 						t.Fatalf("adoption %v, sent %d", err, f.adds.Load())
 					}
 				}
-				f.evidence(a, time.Time{})
+				// A Premiumize cache hit serves the Play but does not answer
+				// Keep's transfer: the send stays held until its window ends.
+				heldOn := kind == "premiumize" && adopt
+				if heldOn {
+					f.evidence(a, start)
+				} else {
+					f.evidence(a, time.Time{})
+				}
 				if state == "adopt" {
 					// The original node must also resume beta behavior after a
 					// different owner succeeds and the ID is subsequently lost.
 					f.clock.add(70 * time.Second)
+					if heldOn {
+						f.clock.add(keepSendWindow) // past the unanswered send's window
+					}
 					f.loseID(a)
 					f.listed.Store(false)
 					if kind == "premiumize" {
@@ -180,10 +190,25 @@ func TestKeepDispatchSettlement(t *testing.T) {
 					}
 				} else {
 					e := a.active()[0]
-					e.api.mu.Lock()
-					_, held := e.api.keepSends[testHash]
-					e.api.mu.Unlock()
-					if held {
+					marker := func() bool {
+						e.api.mu.Lock()
+						defer e.api.mu.Unlock()
+						_, held := e.api.keepSends[testHash]
+						return held
+					}
+					if heldOn {
+						// The marker lives to the window's end, then clears.
+						if !marker() {
+							t.Fatal("a cache hit cleared Keep's unanswered send")
+						}
+						f.clock.add(keepSendWindow)
+						f.loseID(a)
+						f.state.Store("pending")
+						if err := f.run(core.WithExplicitPlay(t.Context()), a); f.adds.Load() != 2 {
+							t.Fatal("still guarded after the window", err)
+						}
+					}
+					if marker() {
 						t.Fatal("local marker survived settlement")
 					}
 				}
@@ -200,7 +225,7 @@ func TestKeepDebridgeRelink(t *testing.T) {
 			a.setKnown(t.Context(), "account", testHash, testHash, true)
 			p := Payload{InfoHash: testHash, TorrentID: testHash, Path: "Film.mkv", Size: 2000000000, Kind: "debridge", Provider: "account"}
 			relink := func(ctx context.Context, s *Service) error { _, err := s.relink(ctx, s.active()[0], p); return err }
-			if err := relink(core.WithKeepAdd(t.Context()), a); err == nil {
+			if err := relink(keepAdmitted(t.Context()), a); err == nil {
 				t.Fatal("unexpected link")
 			}
 			play := core.WithExplicitPlay(t.Context())

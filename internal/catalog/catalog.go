@@ -198,6 +198,7 @@ CREATE INDEX catalog_credits_person_kind ON catalog_credits(person_tmdb, kind, k
 ALTER TABLE catalog_titles ADD COLUMN summary_language TEXT NOT NULL DEFAULT '';
 ALTER TABLE catalog_titles ADD COLUMN tagline_language TEXT NOT NULL DEFAULT '';
 `)
+	store.Register("catalog", 100, `ALTER TABLE catalog_titles ADD COLUMN poster_brand TEXT NOT NULL DEFAULT '';`)
 	store.Register("catalog", 95, `CREATE INDEX catalog_people_imdb ON catalog_people(imdb) WHERE imdb<>'';`)
 }
 
@@ -365,9 +366,6 @@ type Catalog struct {
 	exports ExportSource
 	fill    fillState // per-ID fill backlog (sync_fill.go)
 	tail    tailState // the long-tail search index (tail_index.go)
-	// posterPrefetch, when set, starts poster lookups for long-tail search
-	// hits while the search waits for TMDB (posters, L).
-	posterPrefetch func(context.Context, []core.Title)
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
 	writeGen            atomic.Uint64
@@ -497,9 +495,10 @@ type cachedCount struct {
 }
 
 type cachedBrowse struct {
-	page   core.Page
-	gen    uint64
-	minute int64
+	completeEpisodes bool // grandCache only: all eligible seasons have been loaded
+	page             core.Page
+	gen              uint64
+	minute           int64
 	// at is when a key-order page cursor was stored; zero for pages.
 	at time.Time
 	// partial lists a ranking page's partial titles (rankProjection).
@@ -697,7 +696,6 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		return nil, err
 	}
 	c.hasEpisodeLayouts.Store(hasLayouts)
-	c.posterPrefetch = c.prefetchTailPosters
 	for _, fn := range opts {
 		fn(c)
 	}

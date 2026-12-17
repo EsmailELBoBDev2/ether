@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { getLocale, t, tn, tx } from "../../i18n";
 import type { AttemptOutcome } from "./types";
 import { formatBitrate, fixed, formatPercent } from "../../lib/format";
-import { decisionErrorSummary } from "../../lib/quality-fallback";
+import { decisionErrorSummary, differentTitleReason } from "../../lib/quality-fallback";
 import type { ExperienceCause, ExperienceMetrics, ReasonKind } from "./types";
 
 /** Targets the owner approved: start ≤5 s good, ≤10 s fair; buffering <1/h good. */
@@ -247,6 +247,8 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
       return t("The stream would exceed the current quality limit");
     case "plugin_source_open_failed":
       return outcome.detail || reason;
+    case "playback_already_stopped":
+      return t("Playback had already stopped when the app asked for the stream");
     case "canceled":
       return t("The app stopped waiting");
     case "picture_stalled_at_start":
@@ -254,12 +256,15 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
     case "left_before_picture":
       return t("Left before the picture appeared");
     case "no_release":
-    case "no_matching_version":
+    case "no_matching_version": {
+      const differentTitle = differentTitleReason(outcome.detail || reason);
+      if (differentTitle) return differentTitle;
       if (outcome.candidates != null) {
         return `${t("No playable version found")}. ${t("Search results ({count})", { count: outcome.candidates })}`;
       }
       reason ||= outcome.detail || t("No playable version found");
       break;
+    }
     case "source_missing":
       return t("Part of the release is missing");
     case "timeout":

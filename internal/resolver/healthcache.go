@@ -224,7 +224,17 @@ func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload 
 		return check(ctx)
 	}
 	key := playbackHealthKey{releaseID, sha256.Sum256(payload), core.IsOwnerPinnedRelease(ctx, releaseID), generation}
-	return s.healthFlights.Do(ctx, key, check)
+	ran := false
+	ok, err := s.healthFlights.Do(ctx, key, func(ctx context.Context) (bool, error) {
+		ran = true
+		return check(ctx)
+	})
+	if !ran && core.HasObfuscatedHealthBudget(ctx) && err == context.DeadlineExceeded && ctx.Err() == err {
+		// An overlapping check may still be planning this payload. This
+		// waiter has no layout verdict to justify an unverified fallback.
+		err = errors.Join(core.ErrSourceLayoutUnknown, err)
+	}
+	return ok, err
 }
 
 // VerifyPlaybackResolution admits payloads acquired outside normal ranked

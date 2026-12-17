@@ -366,7 +366,7 @@ func matrixCaseRouteExceptions(inventory perfharness.MatrixRoutes, live, availab
 	return exceptions
 }
 
-func perfMatrixInventory(t *testing.T, a *App, surfaces map[string]bool, subsonic []string) perfharness.MatrixRoutes {
+func perfMatrixInventory(t *testing.T, a *App, surfaces map[string]bool, subsonic []string, implicitHEAD ...bool) perfharness.MatrixRoutes {
 	t.Helper()
 	inventory := perfharness.MatrixRoutes{}
 	if surfaces["plex"] {
@@ -399,7 +399,11 @@ func perfMatrixInventory(t *testing.T, a *App, surfaces map[string]bool, subsoni
 		if a.adminRoutes == nil {
 			t.Fatal("owner API route inventory unavailable")
 		}
-		for _, entry := range a.adminRoutes.Routes() {
+		routes := a.adminRoutes.Routes()
+		if len(implicitHEAD) > 0 && implicitHEAD[0] {
+			routes = a.adminRoutes.RoutesWithImplicitHEAD()
+		}
+		for _, entry := range routes {
 			if len(entry.Pattern) >= 5 && entry.Pattern[:5] == "/api/" {
 				entry.Pattern = "/ether" + entry.Pattern
 				inventory["console"] = append(inventory["console"], entry)

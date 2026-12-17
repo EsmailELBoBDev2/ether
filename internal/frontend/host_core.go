@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/partids"
 )
 
 // Core host ports and values stay owned by core. Protocol adapters reach
@@ -312,6 +313,13 @@ func ConfirmMediaRedirect(playback Playback, id string, position time.Duration, 
 func WithoutLocalResponse(ctx context.Context) context.Context {
 	return core.WithoutLocalResponse(ctx)
 }
+
+// IsStoredVersionPartID checks Plex's catalogue slot and stored release ranges.
+func IsStoredVersionPartID(id int64) bool {
+	return core.IsConfiguredVersionPartID(id) || partids.IsReleasePart(id)
+}
+
+const PlexReleaseChoicePrefix = partids.ReleaseChoicePrefix
 
 // IsAutoVersionSelector reports whether selector denotes the Auto slot (empty
 // or an encoded {"k":"auto"} configured selector).

@@ -137,8 +137,12 @@ func (s *Service) prepareTitleIDVerifications(ctx context.Context, t *core.Title
 		if _, ok := cache.cachedTitleIDVerdict(key, now); ok {
 			continue
 		}
-		if lookups >= maxTitleIDLookups || s.verifyTitleIDs == nil {
-			core.NoteKeepEvidenceGap(ctx)
+		if s.verifyTitleIDs == nil {
+			// Without the lookup every resolve keeps the ID rejection.
+			break
+		}
+		if lookups >= maxTitleIDLookups {
+			core.NoteKeepEvidenceGap(ctx) // later passes ask the rest
 			break
 		}
 		lookups++

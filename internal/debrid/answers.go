@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -341,6 +342,9 @@ type hashOwner struct {
 	sent       bool
 	addStatus  int
 	noItem     bool
+	// mayHoldItem: the add's answer may follow an item that exists
+	// (Torrin's "job not complete"); keepAddRejected keeps the record.
+	mayHoldItem bool
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -385,7 +389,7 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 	o.p.mu.Lock()
 	since, sent := o.p.keepSends[o.hash]
 	o.p.mu.Unlock()
-	if !sent && !clusterGuard(ctx).reconciling() {
+	if !sent && (!clusterGuard(ctx).reconciling() || o.handedBack(ctx)) {
 		return nil
 	}
 	// Debridge provisions on every stream request, even with a handle.
@@ -394,6 +398,7 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 	case *debridge:
 		return errKeepUnconfirmed
 	case *premiumize:
+		req.cachedOnlyBefore = req.CachedOnly
 		req.CachedOnly = true
 		req.reconcileTransfer = true
 		return nil
@@ -424,11 +429,30 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 			return err
 		}
 		if id == "" || err != nil {
+			if !sent && o.handedBack(ctx) {
+				return nil // the send was withdrawn while the list was read
+			}
 			return errKeepUnconfirmed
 		}
 		req.TorrentID = id
 	}
 	return nil
+}
+
+// handedBack reports that the send this request took over to reconcile was
+// withdrawn before it left: the other node handed the claim back as an
+// ordinary one (withdrawSend), and this node holds no send of its own on
+// the hash. The request then goes on as an ordinary acquisition. Only that
+// proof counts; a list that cannot answer is no permission to add.
+func (o *hashOwner) handedBack(ctx context.Context) bool {
+	g := clusterGuard(ctx)
+	if !g.reconciling() {
+		return false
+	}
+	o.p.mu.Lock()
+	_, sent := o.p.keepSends[o.hash]
+	o.p.mu.Unlock()
+	return !sent && g.unreconcile(ctx)
 }
 
 func (o *hashOwner) release() {
@@ -538,7 +562,9 @@ func (p *accountPacer) acquireUnderHash(ctx context.Context, req AcquireRequest,
 			return nil, core.ErrBudgetExhausted
 		}
 	}
-	if (err == nil || owner.noItem) && owner.confirmed() {
+	// Premiumize's reconciling cache hit serves this Play from the cache; it
+	// says nothing about Keep's unanswered transfer, which stays held.
+	if (err == nil || owner.noItem) && !req.reconcileTransfer && owner.confirmed() {
 		if g := clusterGuard(ctx); g != nil {
 			g.settled = true
 		}
@@ -555,8 +581,18 @@ func keepAddRejected(ctx context.Context, err error) {
 	}
 	// Some providers encode refusals in successful HTTP responses.
 	// Never trust a refusal-looking body from an ambiguous server error.
-	if (o.addStatus/100 != 2 && o.addStatus/100 != 4) || o.addStatus == 408 ||
-		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) {
+	if (o.addStatus/100 != 2 && o.addStatus/100 != 4) || o.addStatus == 408 || o.addStatus == http.StatusTooManyRequests ||
+		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) || o.mayHoldItem {
+		// Unanswered, throttled, or an answer that may follow an item that
+		// exists (a duplicate, Torrin's "job not complete"): the send stays
+		// unknown. Only Keep's sends carry this record; Play is unchanged.
+		return
+	}
+	if o.addStatus/100 == 4 {
+		// The provider answered and rejected the add: a refused Keep add
+		// cannot hold Play, so its send evidence clears at once, whatever
+		// the error's class (Debridge's unexpected codes included).
+		o.noItem = true
 		return
 	}
 	o.noItem = errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadLimit) ||
@@ -564,11 +600,35 @@ func keepAddRejected(ctx context.Context, err error) {
 		errors.Is(err, ErrAuth) || errors.Is(err, errRDAddPaused)
 }
 
+// keepAddMayHoldItem marks the send's answer in ctx as one that may follow
+// an item that exists, so it never clears the send's record.
+func keepAddMayHoldItem(ctx context.Context) {
+	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent {
+		o.mayHoldItem = true
+	}
+}
+
+// keepPluginAnswered is keepAddRejected for a plugin provider's add, which
+// carries no provider status: a refusal error from the provider (an add
+// refused, a torrent blocked or too large) is definitive and clears the
+// send's evidence, as an explicit "not added" answer already does
+// (ClaimAnswered). The HTTP plugin contract has no refusal answer (its 409
+// is "not cached" and does not say whether an upstream add was made), so
+// today only a provider registered in Go can return one; any other plugin
+// error stays unknown and holds the hash for the window.
+func keepPluginAnswered(ctx context.Context, err error) {
+	o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
+	if o != nil && o.sent && keepRefused(err) {
+		o.noItem = true
+	}
+}
+
 func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, now func() time.Time, acquire func(context.Context, AcquireRequest) (*Acquired, error)) (*Acquired, error) {
 	key := answerKey{hash: req.InfoHash}
 	a := p.answer(ctx, key, now())
 	if err := a.refusal(); err != nil && (a.verdict != answerCold || req.CachedOnly && req.TorrentID == "") {
 		p.noteRemembered()
+		keepNoteAnswer(ctx, err) // answered from memory: a Keep refusal from here on
 		return nil, err
 	}
 	if a.torrentID != "" && req.TorrentID == "" {
@@ -591,6 +651,7 @@ func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, no
 	}
 	req.selectedFiles = func(raw []File) { files = answerFiles(raw) }
 	got, err := acquire(ctx, req)
+	keepNoteAnswer(ctx, err) // as the provider answered, before the rewrites below
 	var untracked *untrackedPending
 	_, queued := pendingQueue(err)
 	switch {
@@ -601,6 +662,8 @@ func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, no
 		if a.verdict != answerCached || a.torrentID != got.TorrentID || !slices.Equal(a.files, files) || a.expires.Sub(at) <= time.Hour {
 			p.writeAnswer(ctx, key, learnedAnswer{verdict: answerCached, torrentID: got.TorrentID, files: files}, at)
 		}
+	case keepRefusedHere(ctx, err):
+		// A Keep refusal is remembered by Keep alone (keep_refusals.go).
 	case errors.Is(err, ErrBlockedFile) && chosen.ID != "":
 		file := fileAnswerKey(req.InfoHash, chosen.Path, chosen.Size, chosen.ID)
 		if p.answer(ctx, file, now()).verdict != answerBlockedFile {
@@ -688,14 +751,19 @@ func (p *accountPacer) linkRemembered(ctx context.Context, h Handle, now func() 
 	key := fileAnswerKey(h.InfoHash, h.Path, h.Size, h.FileID)
 	if p.answer(ctx, answerKey{hash: h.InfoHash}, now()).verdict == answerBlockedHash {
 		p.noteRemembered()
+		keepNoteAnswer(ctx, ErrBlockedHash)
 		return DirectLink{}, ErrBlockedHash
 	}
 	if p.answer(ctx, key, now()).verdict == answerBlockedFile {
 		p.noteRemembered()
+		keepNoteAnswer(ctx, ErrBlockedFile)
 		return DirectLink{}, ErrBlockedFile
 	}
 	result, err := link(ctx, h)
+	keepNoteAnswer(ctx, err)
 	switch {
+	case keepRefusedHere(ctx, err):
+		// Remembered by Keep alone.
 	case errors.Is(err, ErrBlockedHash):
 		p.writeAnswer(ctx, answerKey{hash: h.InfoHash}, learnedAnswer{verdict: answerBlockedHash}, now())
 	case errors.Is(err, ErrBlocked):

@@ -447,7 +447,9 @@ func (p *debridLink) Remove(ctx context.Context, torrentID string) error {
 }
 
 func (p *debridLink) Account(ctx context.Context) (Account, error) {
-	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeTest)
+	if !core.KeepWork(ctx) {
+		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeTest)
+	}
 	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/account/infos"})
 	if err != nil {
 		return Account{}, err

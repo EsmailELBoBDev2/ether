@@ -160,7 +160,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 					_ = r.items.SavePartCandidates(rctx, item.Ref, partIdx, fl.result.sources,
 						func(saved, cand core.PlayableSource) bool {
 							return playableSourceRelease(saved, item.Title).ID == playableSourceRelease(cand, item.Title).ID
-						})
+						}, candidateParts(item, partIdx, fl.result.sources)...)
 				}
 			}
 		}()

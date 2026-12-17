@@ -31,6 +31,7 @@ type quotaCap struct {
 
 type library struct {
 	Options
+	keepTables      bool
 	cap             atomic.Pointer[quotaCap] // nil = no limit
 	quotaWarned     atomic.Bool
 	mu              sync.Mutex // writer name and transaction ordering on standalone SQLite
@@ -115,6 +116,14 @@ func Open(ctx context.Context, o Options) (Store, error) {
 		return nil, err
 	}
 	lib := &library{Options: o}
+	// Standalone databases may not install the Keep migrations.
+	query := `SELECT count(*)=2 FROM sqlite_master WHERE type='table' AND name IN ('keep_holds','keep_bindings')`
+	if store.DialectOf(o.DB) == store.Postgres {
+		query = `SELECT to_regclass('keep_holds') IS NOT NULL AND to_regclass('keep_bindings') IS NOT NULL`
+	}
+	if err := o.DB.QueryRowContext(ctx, query).Scan(&lib.keepTables); err != nil {
+		return nil, err
+	}
 	lib.SetCapBytes(o.CapBytes)
 	return lib, nil
 }
@@ -289,9 +298,14 @@ type query interface {
 }
 
 func (v *library) loc(ctx context.Context, q query, k Key) (location, error) {
+	return v.locIn(ctx, q, k, 0)
+}
+
+// locIn locates k's payload when its dead column equals dead.
+func (v *library) locIn(ctx context.Context, q query, k Key, dead int) (location, error) {
 	var l location
 	var node string
-	e := q.QueryRowContext(ctx, `SELECT pack,off,len,crc,holders FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&l.pack, &l.off, &l.length, &l.crc, &node)
+	e := q.QueryRowContext(ctx, `SELECT pack,off,len,crc,holders FROM vault_releases WHERE key=? AND dead=?`, k, dead).Scan(&l.pack, &l.off, &l.length, &l.crc, &node)
 	if errors.Is(e, sql.ErrNoRows) {
 		return l, ErrNotFound
 	}

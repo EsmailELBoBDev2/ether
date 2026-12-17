@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -543,9 +544,9 @@ func (s *Service) ReleasesBlocked(ctx context.Context, ids []string) (map[string
 	if len(ids) == 0 {
 		return out, nil
 	}
-	var pending []any
+	var pending []string
 	contentToIDs := map[string][]string{}
-	var pendingContent []any
+	var pendingContent []string
 	addContent := func(id, key string) {
 		if key == "" {
 			return
@@ -571,11 +572,16 @@ func (s *Service) ReleasesBlocked(ctx context.Context, ids []string) (map[string
 		return out, nil
 	}
 	now := s.now()
-	const batch = 500
+	reader := store.CatalogueReader(ctx, s.db)
+	keys := `SELECT value FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		keys = `SELECT value FROM json_array_elements_text(CAST(? AS JSON))`
+	}
+	releaseIDs, _ := json.Marshal(pending)
 	// A link can exist only in storage, for example after restart or when
 	// another node learned it. Keep the same coverage as ReleaseBlocked.
-	for chunk := range store.Chunks(pending, batch) {
-		rows, err := s.db.QueryContext(ctx, `SELECT release_id, content_id, prefetch_id FROM resolver_content_links WHERE release_id IN (`+store.Placeholders(len(chunk))+`)`, chunk...)
+	{
+		rows, err := store.QueryRead(ctx, reader, `SELECT release_id, content_id, prefetch_id FROM resolver_content_links WHERE release_id IN (`+keys+`)`, string(releaseIDs))
 		if err != nil {
 			return nil, err
 		}
@@ -594,8 +600,8 @@ func (s *Service) ReleasesBlocked(ctx context.Context, ids []string) (map[string
 			return nil, err
 		}
 	}
-	for chunk := range store.Chunks(pending, batch) {
-		rows, err := s.db.QueryContext(ctx, `SELECT release_id, manual, created_at, updated_at FROM resolver_bad WHERE release_id IN (`+store.Placeholders(len(chunk))+`)`, chunk...)
+	{
+		rows, err := store.QueryRead(ctx, reader, `SELECT release_id, manual, created_at, updated_at FROM resolver_bad WHERE release_id IN (`+keys+`)`, string(releaseIDs))
 		if err != nil {
 			return nil, err
 		}
@@ -622,15 +628,15 @@ func (s *Service) ReleasesBlocked(ctx context.Context, ids []string) (map[string
 			return nil, err
 		}
 	}
-	for chunk := range store.Chunks(pendingContent, batch) {
+	if len(pendingContent) > 0 {
 		// Use the same top block per content key as the point lookup.
-		values := strings.TrimSuffix(strings.Repeat("(?),", len(chunk)), ",")
-		rows, err := s.db.QueryContext(ctx, `WITH requested(content_id) AS (VALUES `+values+`)
+		contentIDs, _ := json.Marshal(pendingContent)
+		rows, err := store.QueryRead(ctx, reader, `WITH requested(content_id) AS (`+keys+`)
 			SELECT b.content_id, b.manual, b.created_at, b.updated_at
 			FROM requested r JOIN resolver_bad b ON b.release_id = (
 				SELECT release_id FROM resolver_bad WHERE content_id=r.content_id
 				ORDER BY manual DESC, updated_at DESC LIMIT 1
-			)`, chunk...)
+			)`, string(contentIDs))
 		if err != nil {
 			return nil, err
 		}

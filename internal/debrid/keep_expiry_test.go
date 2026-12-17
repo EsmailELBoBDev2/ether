@@ -37,7 +37,7 @@ func TestKeepSendExpiry(t *testing.T) {
 		_, err := p.api.acquireRemembered(ctx, req, clock.now, p.Acquire)
 		return err
 	}
-	if err := run(core.WithKeepAdd(t.Context())); err == nil || posts.Load() != 1 {
+	if err := run(keepAdmitted(t.Context())); err == nil || posts.Load() != 1 {
 		t.Fatal("expected a failed send", posts.Load(), err)
 	}
 	play := core.WithExplicitPlay(t.Context())
@@ -57,7 +57,7 @@ func TestKeepDefinitiveAnswer(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			db := store.OpenTest(t)
 			s := clusterNodeSvc(t, db, clusterbus.NewHub().Node("one"), newFakeProvider("realdebrid", newMediaServer(t, 1024), movieFiles(1024)), time.Now)
-			keep := context.WithValue(core.WithKeepAdd(t.Context()), keepGuardKey{}, &keepGuard{db: db, provider: "rd", hash: testHash})
+			keep := context.WithValue(keepAdmitted(t.Context()), keepGuardKey{}, &keepGuard{db: db, provider: "rd", hash: testHash})
 			_, drop, err := s.claimAdd(keep, s.active()[0], testHash)
 			if err != nil {
 				t.Fatal(err)
@@ -111,7 +111,7 @@ func TestKeepClaimExpiry(t *testing.T) {
 		return ctx, release
 	}
 	for _, hash := range []string{testHash, "prune"} {
-		keep, drop := claim(core.WithKeepAdd(t.Context()), hash)
+		keep, drop := claim(keepAdmitted(t.Context()), hash)
 		if err := guardDispatch(keep); err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestKeepEvidenceLimit(t *testing.T) {
 	clock := newClock()
 	p := &accountPacer{kind: "debridge", now: clock.now}
 	send := func(hash string) error {
-		ctx, o, err := p.lockHash(core.WithKeepAdd(t.Context()), hash)
+		ctx, o, err := p.lockHash(keepAdmitted(t.Context()), hash)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +177,7 @@ func TestKeepEvidenceLimit(t *testing.T) {
 func TestKeepReconciliationAnswerExpires(t *testing.T) {
 	clock := newClock()
 	p := &accountPacer{kind: "realdebrid", now: clock.now}
-	ctx, o, err := p.lockHash(core.WithKeepAdd(t.Context()), testHash)
+	ctx, o, err := p.lockHash(keepAdmitted(t.Context()), testHash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestKeepUnlistableRetry(t *testing.T) {
 	clock := newClock()
 	p := &accountPacer{kind: "premiumize", now: clock.now}
 	req := AcquireRequest{InfoHash: testHash, provider: &premiumize{}}
-	keep := core.WithKeepAdd(t.Context())
+	keep := keepAdmitted(t.Context())
 	var sends int
 	run := func() {
 		_, _ = p.acquireUnderHash(keep, req, func(ctx context.Context, r AcquireRequest) (*Acquired, error) {

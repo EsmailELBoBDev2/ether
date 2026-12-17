@@ -438,7 +438,8 @@ type Service struct {
 	videoTranscodingOff  bool
 	videoUnavailable     func() bool
 	remoteMaxBitrateKbps int
-	probedMedia          func(core.Release) (core.MediaInfo, bool)
+	probedMedia          func(context.Context, core.Release) (core.MediaInfo, bool)
+	probePage            func(context.Context, []core.Release) context.Context
 	localCacheHas        func(releaseID string) bool
 	localCacheStates     func(context.Context, []string) map[string]core.ReleaseCacheState
 	scorer               *FormatScorer
@@ -556,7 +557,7 @@ var _ core.Resolver = (*Service)(nil)
 // (typically *newznab.Manager); health may be nil (health checks are
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
-	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
+	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing,
 		movieTitleConflict: opts.MovieTitleConflict, beginNZBOpening: opts.BeginNZBOpening,
 		indexer: indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
@@ -573,6 +574,7 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 		events:               opts.Events,
 		pinVisibilityChanged: opts.PinVisibilityChanged,
 	}
+	s.SetProbedMedia(opts.ProbedMedia)
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	s.bookkeepingCtx, s.bookkeepingCancel = context.WithCancel(context.Background())
 	if s.healthTTL == 0 {
@@ -597,15 +599,23 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 	return s
 }
 
-// SetProbedMedia wires a zero-I/O lookup returning cached probed container
-// MediaInfo for a release so ranking and version lists use real tracks when
-// available.
+// SetProbedMedia supplies a cache lookup for callers without a batched reader.
 func (s *Service) SetProbedMedia(fn func(core.Release) (core.MediaInfo, bool)) {
+	if fn == nil {
+		s.SetProbedMediaPage(nil, nil)
+		return
+	}
+	s.SetProbedMediaPage(func(_ context.Context, rel core.Release) (core.MediaInfo, bool) {
+		return fn(rel)
+	}, nil)
+}
+
+func (s *Service) SetProbedMediaPage(fn func(context.Context, core.Release) (core.MediaInfo, bool), page func(context.Context, []core.Release) context.Context) {
 	if s == nil {
 		return
 	}
 	s.cfgMu.Lock()
-	s.probedMedia = fn
+	s.probedMedia, s.probePage = fn, page
 	s.cfgMu.Unlock()
 }
 
@@ -628,6 +638,10 @@ func (s *Service) ContentIDForRelease(releaseID string) string {
 }
 
 func (s *Service) probedMediaFor(rel core.Release) (core.MediaInfo, bool) {
+	return s.probedMediaIn(context.Background(), rel)
+}
+
+func (s *Service) probedMediaIn(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 	if s == nil {
 		return core.MediaInfo{}, false
 	}
@@ -637,16 +651,35 @@ func (s *Service) probedMediaFor(rel core.Release) (core.MediaInfo, bool) {
 	if fn == nil {
 		return core.MediaInfo{}, false
 	}
+
+	info, ok := fn(ctx, s.probeReleaseBinding(rel))
+	if !ok || info.Estimated || len(info.Streams) == 0 {
+		return core.MediaInfo{}, false
+	}
+	return info, true
+}
+
+func (s *Service) probeReleaseBinding(rel core.Release) core.Release {
 	if rel.ContentID == "" && rel.ID != "" {
 		if cid := s.ContentIDForRelease(rel.ID); strings.HasPrefix(cid, nzb.ContentIDPrefix) && !strings.Contains(cid, "|file:") {
 			rel.ContentID = cid
 		}
 	}
-	info, ok := fn(rel)
-	if !ok || info.Estimated || len(info.Streams) == 0 {
-		return core.MediaInfo{}, false
+	return rel
+}
+
+func (s *Service) withProbePage(ctx context.Context, releases []core.Release) context.Context {
+	s.cfgMu.RLock()
+	page := s.probePage
+	s.cfgMu.RUnlock()
+	if page == nil || len(releases) == 0 {
+		return ctx
 	}
-	return info, true
+	pool := make([]core.Release, len(releases))
+	for i, release := range releases {
+		pool[i] = s.probeReleaseBinding(release)
+	}
+	return page(ctx, pool)
 }
 
 func (s *Service) probedAudioLanguagesFor(rel core.Release) []string {
@@ -1210,7 +1243,7 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 	// Continuations, concrete offers and negotiated decisions are request-specific.
 	selection, _ := core.PlaybackSourceDecision(ctx)
 	if previous, final := core.ValidationPass(ctx); previous != nil || final || core.PlaybackAudioSearch(ctx) != nil || preparedAutoSource(ctx) != nil || core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" || selection.Decide != nil || selection.DirectPlayCheck != nil {
-		return s.resolve(context.WithValue(ctx, observationTitleKey{}, req.Title), req, profile, q, dec)
+		return s.resolve(context.WithValue(core.WithFetchTitle(ctx, req.Title), observationTitleKey{}, req.Title), req, profile, q, dec)
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.pinFlightKey(req), s.viewerChoiceFlightKey(req), videoOff, req.ClientDeliveryBudgetKbps)
@@ -1277,7 +1310,7 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 				defer s.bgWG.Done()
 				defer stop()
 				defer cancel()
-				f.res, f.err = s.resolve(context.WithValue(work, observationTitleKey{}, req.Title), req, profile, q, dec)
+				f.res, f.err = s.resolve(context.WithValue(core.WithFetchTitle(work, req.Title), observationTitleKey{}, req.Title), req, profile, q, dec)
 				s.flightMu.Lock()
 				if s.flights[key] == f {
 					delete(s.flights, key)
@@ -1601,7 +1634,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// A stored pin already has the complete source. Do not search, rescue,
 		// race other releases or return alternates for automatic failover.
 		var pinRelease core.Release
-		reason := moviePublishRejection(pin.Release, moviePublishCutoff(t))
+		reason := releasepolicy.MoviePublicationFor(t, s.now()).Reject(pin.Release)
 		if reason == "" {
 			sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
 			sreq = s.withBroadcastEpisodes(ctx, sreq, []core.Release{pin.Release})
@@ -2173,7 +2206,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	tailEligible := early.live != nil && playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly
 	lateReplacementEligible := tailEligible && core.ExplicitPlay(ctx) && pin == nil && titleVC == nil && showVC == nil &&
 		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) &&
-		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx) && core.PlaybackAudioSearch(ctx) == nil
+		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx)
 	lateReplacementTried := false
 	tryLateReplacement := func(tried []candidate) *core.Resolution {
 		if !lateReplacementEligible || lateReplacementTried || ctx.Err() != nil {
@@ -2376,7 +2409,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if errors.Is(searchErr, core.ErrBudgetExhausted) {
 			return nil, searchErr
 		}
-		return nil, core.ErrNotAvailable
+		return nil, missingPreferredError(ctx, requestedPreference, &trace)
 	}
 	speculative := core.SpeculativeIndexerWork(ctx)
 	reqLang := profileRequiredLanguage(profile)
@@ -2392,8 +2425,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	} else if len(cands) == 0 && searchErr == nil && ctx.Err() == nil {
 		rescueTried = true
+		// An answer with only rejected releases leaves Play with no usable
+		// copy. Give broader discovery its own time under the caller deadline.
+		answer := s.discoverRescue(ctx, sreq, playbackSearch(ctx))
 		var rejected bool
-		cands, results, rejected, err = s.rescueCandidates(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates")
+		cands, results, rejected, err = s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates", answer)
 		clientRejected = clientRejected || rejected
 		if err != nil {
 			trace.Err = err.Error()
@@ -2740,7 +2776,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			select {
 			case <-rescueCtx.Done():
 			case <-timer.C:
-				found := s.discoverRescue(rescueCtx, search)
+				found := s.discoverRescue(rescueCtx, search, false)
 				if rescueCtx.Err() == nil && !pastPlayDeadlineWithUnverified(rescueCtx) {
 					// Discovery checks occupy the same slots as the initial slate.
 					// The rescue path will adopt checks for matching file targets.
@@ -2847,7 +2883,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueTried = true
 		var answer rescueAnswer
 		if rescueReady == nil {
-			answer = s.discoverRescue(ctx, sreq)
+			answer = s.discoverRescue(ctx, sreq, false)
 		} else {
 			select {
 			case answer = <-rescueReady:
@@ -3728,11 +3764,12 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 	env.allowReleaseTitleSync = env.allowReleaseTitleSync && !local
 	env.allowReleaseTitleWarm = env.allowReleaseTitleWarm && !local
 	if !local && usesPluginRanking(profile) {
+		// Without a plugin host every resolve ranks without plugins.
 		env.hot = s.rankingSession(ctx, req.Client)
 		if env.hot != nil {
 			defer env.hot.Close()
 		} else {
-			core.NoteKeepEvidenceGap(ctx)
+			notePluginRankingUnavailable(ctx)
 		}
 	}
 	env.exclude = map[string]bool{}
@@ -3872,23 +3909,6 @@ func (s *Service) rankRejection(env rankEnv, key core.RatingKey, rel core.Releas
 	return ""
 }
 
-const postedBeforeScreening = "Posted before the film was shown anywhere"
-
-func moviePublishCutoff(t *core.Title) time.Time {
-	if t.Type != core.TypeMovie || t.FirstPublicScreening.IsZero() {
-		return time.Time{}
-	}
-	return t.FirstPublicScreening.Add(-24 * time.Hour)
-}
-
-func moviePublishRejection(rel core.Release, cutoff time.Time) string {
-	// Native local releases use their modification time as PubDate.
-	if !cutoff.IsZero() && !rel.PubDate.IsZero() && !rel.GrantedLocalFile() && rel.PubDate.Before(cutoff) {
-		return postedBeforeScreening
-	}
-	return ""
-}
-
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
 	var titleRej releaseTitleRejections
 	t := req.Title
@@ -4006,9 +4026,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	inputs := make([]rankInput, len(results))
 	corroborated := false
-	publishCutoff := moviePublishCutoff(t)
+	publication := releasepolicy.MoviePublicationFor(t, now)
 	for i, rel := range results {
-		if reason := moviePublishRejection(rel, publishCutoff); reason != "" {
+		if reason := publication.Reject(rel); reason != "" {
 			inputs[i] = rankInput{identityReason: reason}
 			continue
 		}
@@ -4046,6 +4066,14 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		inputs[i] = in
 		targeted[i] = rel
 	}
+	pool := make([]core.Release, 0, len(targeted)+len(results))
+	for i, input := range inputs {
+		if input.identityReason == core.ReasonNotMediaFile {
+			continue
+		}
+		pool = append(pool, input.rel, results[i])
+	}
+	ctx = s.withProbePage(ctx, pool)
 	var playbackHistory slowPlaybackHistory
 	if !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
 		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
@@ -4069,7 +4097,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		matched = append(matched, rel)
 		raw := results[i]
 		if !anyProbedAudio && (env.skipPreference == "" || raw.ID != env.skipPreference) {
-			probe, ok := s.probedMediaFor(raw)
+			probe, ok := s.probedMediaIn(ctx, raw)
 			if prepared.releaseID != "" && raw.ID == prepared.releaseID {
 				probe, ok = prepared.info, true
 			}
@@ -4099,10 +4127,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		pinned := (pinID != "" && rel.ID == pinID) || (env.consolePin != nil && sameConsoleSource(rel, *env.consolePin))
-		if inputs[ri].identityReason == postedBeforeScreening {
+		if reason := inputs[ri].identityReason; reason == releasepolicy.PostedBeforeScreening || reason == releasepolicy.PostedBeforeHomeRelease {
 			if trace != nil {
 				ct := pinCandidateTrace(rel)
-				ct.Rejected, ct.Reason, ct.Pinned = true, postedBeforeScreening, pinned
+				ct.Rejected, ct.Reason, ct.Pinned = true, reason, pinned
 				trace.Candidates = append(trace.Candidates, ct)
 			}
 			continue
@@ -4123,7 +4151,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				tr = len(trace.Candidates)
 				trace.Candidates = append(trace.Candidates, pinCandidateTrace(rel))
 			}
-			probe, probed := s.probedMediaFor(rel)
+			probe, probed := s.probedMediaIn(ctx, rel)
 			cands = append(cands, candidate{rel: rel, media: probe, videoProbed: probed && probe.Video() != nil, trace: tr, verified: verifiedIDs[rel.ID], langOK: true})
 			continue
 		}
@@ -4166,7 +4194,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		preferred := req.Prefer != "" && rel.ID == req.Prefer
 		preferLocal := rel.GrantedLocalFile()
-		probe, probed := s.probedMediaFor(rel)
+		probe, probed := s.probedMediaIn(ctx, rel)
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
 		}

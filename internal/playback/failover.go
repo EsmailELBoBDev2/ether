@@ -2324,6 +2324,16 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		}
 	}
+	if info == nil && s.isKind() && plexMusicKind(s) &&
+		s.offlineOriginal == nil && !s.caps.Download && !s.caps.StaticRead && !knownDisc {
+		if audio, ok := src.(interface {
+			ProbePluginFLAC(context.Context) *core.MediaInfo
+		}); ok {
+			if candidate := audio.ProbePluginFLAC(core.WithReadOrigin(pctx, "playback.probe", "FLAC header")); candidate != nil {
+				info, prober = candidate, "plugin-flac-header"
+			}
+		}
+	}
 	fullKindProbe, _ := ctx.Value(fullKindProbeKey{}).(bool)
 	if info == nil && !fullKindProbe && s.isKind() && s.caps.Protocol == "vela" &&
 		s.offlineOriginal == nil && !s.caps.Download && !knownDisc {

@@ -170,6 +170,8 @@ GET /api/subtitle-sync/
 POST /api/subtitle-sync/
 POST /api/subtitle-sync/{id...}
 GET /api/users
+POST /api/users/local
+POST /api/users/invite
 DELETE /api/users/{id}
 GET /api/users/{id}
 PATCH /api/users/{id}
@@ -183,6 +185,8 @@ GET /api/viewers/{id}/catalog-rules
 PUT /api/viewers/{id}/catalog-rules
 GET /api/viewers/{id}/contact-info
 PUT /api/viewers/{id}/contact-info
+GET /api/viewers/{id}/default-vela-skin
+PUT /api/viewers/{id}/default-vela-skin
 GET /api/viewers/{id}/favorite-episode-alert
 GET /api/viewers/{id}/favorites-mirror
 POST /api/viewers/{id}/favorites-mirror

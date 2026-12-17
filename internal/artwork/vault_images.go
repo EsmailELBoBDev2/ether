@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const tmdbMasterPrefix = "tmdb-master/"
@@ -316,9 +318,25 @@ func (im *Images) rememberImageMetadata(ctx context.Context, data []byte, blurha
 		return
 	}
 	sum := sha256.Sum256(data)
-	_, err := im.vault.db.ExecContext(ctx, `UPDATE artwork_entries SET
+	digest := hex.EncodeToString(sum[:])
+	vault := im.vault
+	const update = `UPDATE artwork_entries SET
 blurhash=COALESCE(NULLIF(?,''),blurhash),thumbhash=COALESCE(NULLIF(?,''),thumbhash),palette=COALESCE(NULLIF(?,''),palette)
-WHERE node=? AND digest=?`, blurhash, thumbhash, palette, im.vault.node, hex.EncodeToString(sum[:]))
+WHERE node=? AND digest=?`
+	if store.HasBookkeeping(vault.db) {
+		kind := "artwork pack hashes"
+		if palette != "" {
+			kind = "artwork pack palette"
+		}
+		store.QueueBookkeeping(vault.db, store.BookkeepingKey{Kind: kind, ID: vault.node + "/" + digest}, store.BookkeepingWrite{
+			Apply: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, update, blurhash, thumbhash, palette, vault.node, digest)
+				return err
+			},
+		})
+		return
+	}
+	_, err := vault.db.ExecContext(ctx, update, blurhash, thumbhash, palette, vault.node, digest)
 	if err != nil && ctx.Err() == nil {
 		im.log.Debug("could not remember artwork metadata", "error", err)
 	}

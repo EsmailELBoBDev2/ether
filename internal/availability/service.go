@@ -78,6 +78,8 @@ type Service struct {
 	visibilityMu         sync.Mutex
 	visibilityRevision   uint64
 	visibilityCache      map[visibilityKey]visibilityEntry
+	discoveryPending     map[core.RatingKey]core.Title // guarded by visibilityMu
+	discoveryPublishing  bool                          // guarded by visibilityMu
 	bgCtx                context.Context
 	bgStop               context.CancelFunc
 	bg                   sync.WaitGroup
@@ -1083,13 +1085,35 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 // Candidates serves remembered descriptors locally; playback still applies its
 // exact viewer/device policy and validates the selected source.
 func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release {
-	args := []any{t.Key}
+	return s.candidates(ctx, t.Key, "", 24)
+}
+
+// Candidate finds a persisted copy for a replayed explicit release selection.
+func (s *Service) Candidate(ctx context.Context, key core.RatingKey, id string) (core.Release, bool) {
+	if id != "" {
+		for _, release := range s.candidates(ctx, key, id, 24) {
+			if release.ID == id {
+				return release, true
+			}
+		}
+	}
+	return core.Release{}, false
+}
+
+func (s *Service) candidates(ctx context.Context, key core.RatingKey, id string, limit int) []core.Release {
+	args := []any{key}
+	filter := "rating_key=?"
+	if id != "" {
+		filter += " AND id=?"
+		args = append(args, id)
+	}
 	allowed := []string{"(source_id='probe' AND generation='probe')"}
 	for _, feed := range s.d.Feeds.FeedSources() {
 		allowed = append(allowed, "(source_id=? AND generation=?)")
 		args = append(args, feed.ID, feed.Generation)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM availability_releases WHERE rating_key=? AND (`+strings.Join(allowed, " OR ")+`) ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, args...)
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM availability_releases WHERE `+filter+` AND (`+strings.Join(allowed, " OR ")+`) ORDER BY verified_at DESC,last_seen DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil
 	}

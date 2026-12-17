@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // DiscSourceBackend opens the selected catalogue release under ordinary
@@ -221,6 +222,11 @@ func (i *instance) discVersionTarget(ctx context.Context, viewer *frontend.Viewe
 		lookup = stored.LookupStoredVersion
 	}
 	target, err := lookup(ctx, scope, version)
+	if errors.Is(err, frontend.ErrVersionNotStored) {
+		if listed, ok := i.host.VersionHandles.(frontend.ListedVersionHandles); ok {
+			target, err = listed.ResolveListed(ctx, scope, item, version)
+		}
+	}
 	if err != nil || target.Item != item {
 		return ""
 	}
@@ -420,7 +426,7 @@ func (i *instance) discState(w http.ResponseWriter, r *http.Request) {
 		}
 		after = &n
 	}
-	s, err := i.discs.Poll(r.Context(), owner, r.PathValue("id"), after)
+	s, err := i.discs.Poll(perftrace.WithIntentionalWaits(r.Context()), owner, r.PathValue("id"), after)
 	if err != nil {
 		i.discProblem(w, r, v, err)
 		return

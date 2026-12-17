@@ -2,8 +2,6 @@ package resolver
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,31 +23,15 @@ import (
 
 // versionSlot names a configured choice, not a discovered release. Its encoded
 // selector is stable across cache fills and is revalidated at admission.
-type versionSlot struct {
-	Kind     string `json:"k"`
-	Height   int    `json:"h,omitempty"`
-	Source   string `json:"s,omitempty"`
-	Ordinal  int    `json:"n,omitempty"`
-	Language string `json:"l,omitempty"`
-}
-
-const versionSlotPrefix = core.VersionSelectorPrefix
+type versionSlot core.VersionSlotSelector
 
 func (v versionSlot) id() string {
-	b, _ := json.Marshal(v)
-	return versionSlotPrefix + base64.RawURLEncoding.EncodeToString(b)
+	return core.VersionSlotSelector(v).ID()
 }
+
 func parseVersionSlot(id string) (versionSlot, bool) {
-	var v versionSlot
-	if !strings.HasPrefix(id, versionSlotPrefix) || len(id) > 256 {
-		return v, false
-	}
-	b, e := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(id, versionSlotPrefix))
-	if e != nil {
-		return v, false
-	}
-	e = json.Unmarshal(b, &v)
-	return v, e == nil && v.id() == id
+	slot, ok := core.ParseVersionSlotSelector(id)
+	return versionSlot(slot), ok
 }
 
 func (v versionSlot) matchesResolution(info core.ReleaseInfo) bool {
@@ -126,15 +108,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				plexSlot := req.Client.Protocol == "plex" && !slots[j].Auto
 				if plexSlot {
 					version.Info = version.DisplayMedia(req.Title.Runtime)
+					// Carry the source rate separately from the slot's planning facts.
+					slots[j].CachedDisplayBitrateKbps = version.Info.BitrateKbps
+					slots[j].Label = version.Label
 				}
 				if version.Info.HasPlayableMedia() {
 					slots[j].Info = version.Info
-				}
-				if plexSlot {
-					// Carry the picked release's display rate without changing
-					// the lightweight slot's identity or advertised file facts.
-					slots[j].Label = version.Label
-					slots[j].Info.BitrateKbps = version.Info.BitrateKbps
 				}
 				break
 			}
@@ -1647,8 +1626,14 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		if releasepolicy.PrefersOriginalAudio(p.profile, p.req.User) && original != "" {
 			want = []string{original}
 		}
+		releases := make([]core.Release, 0, len(pool)+1)
+		releases = append(releases, shown)
+		for _, c := range pool {
+			releases = append(releases, c.rel)
+		}
+		probeCtx := s.withProbePage(ctx, releases)
 		if len(offer.Info.Streams) == 0 {
-			offer.Info, _ = s.probedMediaFor(shown)
+			offer.Info, _ = s.probedMediaIn(probeCtx, shown)
 		}
 		// Use the same language evidence as the menu for untagged files.
 		// A parsed language or a real probe takes priority over estimates.
@@ -1665,7 +1650,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			if (p.slot.Kind == "resolution" || (p.slot.Kind == "tier" && p.slot.Source != "")) && !matchesSlot(c) {
 				return false
 			}
-			probe, _ := s.probedMediaFor(c.rel)
+			probe, _ := s.probedMediaIn(probeCtx, c.rel)
 			return equivalent.Allows(withLanguageEstimate(c.rel), probe)
 		}
 	}

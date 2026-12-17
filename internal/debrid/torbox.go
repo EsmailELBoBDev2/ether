@@ -53,6 +53,7 @@ type torBox struct {
 	opts               ProviderOptions
 	mediaOrigin        string
 	defaultMediaClient bool
+	mediaBudget        torBoxMediaBudget
 	// edgeApproval, when set (tests), aliases fixture hosts as CDN edges of
 	// each other; production approval runs without it.
 	edgeApproval func(raw, candidate string) bool
@@ -237,6 +238,11 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retEr
 		}
 		return nil, err
 	}
+	if core.KeepWork(ctx) && r.path == "/queued/getqueued" && status/100 == 2 {
+		if raw := bytes.TrimSpace(body); len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte("[]")) {
+			return nil, nil
+		}
+	}
 	var env tbEnvelope
 	derr := decodeJSON("torbox", body, &env)
 	if status >= 200 && status < 300 && derr == nil && env.Success {
@@ -251,7 +257,7 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retEr
 	logProviderResponse(ctx, p.key, status, env.Error, env.Detail)
 	err = p.classify(status, env)
 	if errors.Is(err, ErrRateLimited) {
-		p.api.pauseRefusal(retryDelay)
+		p.api.pauseRead(ctx, retryDelay)
 	}
 	return nil, err
 }

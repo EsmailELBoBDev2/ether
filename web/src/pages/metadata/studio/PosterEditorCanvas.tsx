@@ -131,7 +131,12 @@ function stripGeometryForFetch(settings: Overlays): Overlays {
       for (const [id, placement] of Object.entries(srcCanvas.objects)) {
         if (!placement) continue;
         if (placement.hidden) hasHiddenLayer = true;
-        objects[id] = {};
+        // Auto color is sampled at the saved placement. Dragging still uses
+        // the current raster until the new placement is committed.
+        objects[id] =
+          id === "network" && srcCanvas.networkColor === "auto"
+            ? { x: placement.x, y: placement.y, scale: placement.scale }
+            : {};
       }
     }
 
@@ -158,6 +163,8 @@ function stripGeometryForFetch(settings: Overlays): Overlays {
     const out: CanvasDesign = {};
     if (Object.keys(objects).length > 0) out.objects = objects;
     if (elements.length > 0) out.elements = elements;
+    if (srcCanvas.networkColor !== undefined) out.networkColor = srcCanvas.networkColor;
+    if (srcCanvas.networkBackdrop !== undefined) out.networkBackdrop = srcCanvas.networkBackdrop;
     if (srcCanvas.text !== undefined) out.text = srcCanvas.text;
     if (srcCanvas.shape !== undefined) out.shape = srcCanvas.shape;
     if (Object.keys(out).length > 0) {

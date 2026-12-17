@@ -251,6 +251,17 @@ CREATE CONSTRAINT TRIGGER vault_releases_search_gen_update
 	)
 	store.RegisterLocalTable("vault_search_gen")
 	store.RegisterRestore("vault_search_gen", restoreVaultSearchGen, "vault_search_gen")
+	// Rejected records (records.go putRejected). Versions 19 and 20
+	// belong to the beta line.
+	store.Register("vault", 21, `
+ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
+`)
+	// When an alias was added: a rejected document keeps its newest aliases.
+	store.Register("vault", 22, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
+	// Rejected retention reads rejected rows only, oldest first; its
+	// statements repeat this predicate (rejectedRowsWhere).
+	store.Register("vault", 23, `CREATE INDEX vault_rejected_order ON vault_releases(added, key, dead, len) WHERE `+rejectedRowsWhere+`;`)
 }
 
 const (
@@ -1526,7 +1537,7 @@ func (v *library) ListPage(ctx context.Context, q ListQuery) (ListPageResult, er
 
 func (v *library) ByAlias(ctx context.Context, i, id string) (Key, bool, error) {
 	var k Key
-	e := v.DB.QueryRowContext(ctx, `SELECT a.key FROM vault_aliases a JOIN vault_releases r ON a.key=r.key WHERE a.indexer_id=? AND a.release_id=? AND (r.dead=0 OR (r.kind='usenet' AND r.dead<>?))`, i, id, quotaEvicted).Scan(&k)
+	e := v.DB.QueryRowContext(ctx, `SELECT a.key FROM vault_aliases a JOIN vault_releases r ON a.key=r.key WHERE a.indexer_id=? AND a.release_id=? AND (r.dead=0 OR (r.kind='usenet' AND r.dead NOT IN (?,?,?)))`, i, id, quotaEvicted, rejectedDead, rejectedEvicted).Scan(&k)
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -1538,8 +1549,36 @@ func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, 
 	var key Key
 	var matches int
 	err := v.DB.QueryRowContext(ctx, `SELECT COALESCE(min(key),''),count(*) FROM
-		(SELECT key FROM vault_releases r WHERE kind='usenet' AND dead<>? AND name=? AND size=? AND NOT (`+pluginNZBKeyPredicate+`) LIMIT 2) matches`, quotaEvicted, name, size).Scan(&key, &matches)
+		(SELECT key FROM vault_releases r WHERE kind='usenet' AND dead NOT IN (?,?,?) AND name=? AND size=? AND NOT (`+pluginNZBKeyPredicate+`) LIMIT 2) matches`, quotaEvicted, rejectedDead, rejectedEvicted, name, size).Scan(&key, &matches)
 	return key, err == nil && matches == 1, err
+}
+
+const outcomeColumns = `key,dead,health,outcome_reason,outcome_scope,added`
+
+func scanOutcome(row *sql.Row) (Outcome, error) {
+	var o Outcome
+	var dead int
+	var added int64
+	e := row.Scan(&o.Key, &dead, &o.Health, &o.Reason, &o.Scope, &added)
+	if errors.Is(e, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	// The states number like the dead column.
+	o.State, o.Added = OutcomeState(dead), time.Unix(added, 0)
+	return o, e
+}
+
+func (v *library) Outcome(ctx context.Context, k Key) (Outcome, error) {
+	return scanOutcome(v.DB.QueryRowContext(ctx, `SELECT `+outcomeColumns+` FROM vault_releases WHERE key=?`, k))
+}
+
+func (v *library) OutcomeByAlias(ctx context.Context, i, id string) (Outcome, bool, error) {
+	o, e := scanOutcome(v.DB.QueryRowContext(ctx, `SELECT `+outcomeColumns+` FROM vault_releases
+		WHERE key=(SELECT key FROM vault_aliases WHERE indexer_id=? AND release_id=?)`, i, id))
+	if errors.Is(e, ErrNotFound) {
+		return Outcome{}, false, nil
+	}
+	return o, e == nil, e
 }
 
 func (v *library) Kept(ctx context.Context, rels []core.Release) ([]bool, error) {
@@ -1669,6 +1708,37 @@ func (v *library) Tracks(ctx context.Context, key Key, season, episode int) (cor
 	}
 	info, ok := decodeVaultMedia(raw)
 	return info, ok, nil
+}
+
+func (v *library) TracksMany(ctx context.Context, targets []TrackTarget) (map[TrackTarget]core.MediaInfo, error) {
+	out := make(map[TrackTarget]core.MediaInfo)
+	for batch := range store.Chunks(targets, 300) {
+		args := make([]any, 0, 3*len(batch))
+		for _, target := range batch {
+			args = append(args, target.Key, target.Season, target.Episode)
+		}
+		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS TEXT),CAST(? AS INTEGER),CAST(? AS INTEGER)),", len(batch)), ",")
+		rows, err := v.DB.QueryContext(ctx, `SELECT key, season, episode, info_json FROM vault_tracks
+			WHERE (key, season, episode) IN (VALUES `+values+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var target TrackTarget
+			var raw string
+			if err = rows.Scan(&target.Key, &target.Season, &target.Episode, &raw); err != nil {
+				break
+			}
+			if info, ok := decodeVaultMedia(raw); ok {
+				out[target] = info
+			}
+		}
+		closeErr := rows.Close()
+		if err := errors.Join(err, rows.Err(), closeErr); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (v *library) SetTracks(ctx context.Context, key Key, season, episode int, info core.MediaInfo) error {

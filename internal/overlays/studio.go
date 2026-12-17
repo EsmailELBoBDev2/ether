@@ -52,6 +52,11 @@ const (
 	RibbonTriggerQuality    = "quality"
 	RibbonTriggerCollection = "collection"
 	RibbonTriggerCustom     = "custom"
+	RibbonTriggerStatus     = "status"
+
+	RibbonContentText          = "text"
+	RibbonContentNetwork       = "network"
+	RibbonContentNetworkStatus = "network_and_label"
 
 	RibbonFinishFrosted = "frosted"
 	RibbonFinishFilled  = "filled"
@@ -125,6 +130,7 @@ type StyleOverride struct {
 	RibbonShape     string        `json:"ribbonShape,omitempty"`
 	RibbonFinish    string        `json:"ribbonFinish,omitempty"`
 	RibbonTrigger   string        `json:"ribbonTrigger,omitempty"`
+	RibbonContent   string        `json:"ribbonContent,omitempty"`
 	RibbonText      string        `json:"ribbonText,omitempty"`
 	RibbonColor     string        `json:"ribbonColor,omitempty"`
 	QualityStyle    string        `json:"qualityStyle,omitempty"`
@@ -161,6 +167,19 @@ func boolPtr(v bool) *bool { return &v }
 // Presets returns the built-in curated Poster Studio presets.
 func Presets() []Preset {
 	presets := []Preset{
+		{
+			ID:          "network_sash",
+			Name:        "Network and show status",
+			Description: "Network logo and show status in the top-left corner",
+			Override: StyleOverride{
+				Enabled: boolPtr(true), Status: boolPtr(true), Quality: boolPtr(true),
+				Ratings: boolPtr(false), Details: boolPtr(false), AgeRating: boolPtr(false),
+				ArtworkMode: ArtworkModeOriginal, Vignette: VignetteNone,
+				RibbonShape: RibbonShapeSash, RibbonFinish: RibbonFinishFilled,
+				RibbonTrigger: RibbonTriggerStatus, RibbonContent: RibbonContentNetworkStatus,
+				RibbonColor: "auto", QualityStyle: QualityStyleEdgePill, Canvas: &CanvasDesign{},
+			},
+		},
 		{
 			ID:          "frosted_notch",
 			Name:        "Frosted Bar + Notch",
@@ -420,6 +439,9 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	if ov.RibbonFinish != "" {
 		out.RibbonFinish = ov.RibbonFinish
 	}
+	if ov.RibbonContent != "" {
+		out.RibbonContent = ov.RibbonContent
+	}
 	if ov.RibbonTrigger != "" {
 		out.RibbonTrigger = ov.RibbonTrigger
 	}
@@ -523,7 +545,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 // Studio visual feature beyond Ether's legacy unset-studio pill renderer.
 func (v Settings) UsesStudioCompositor() bool {
 	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
-		v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
+		v.networkRibbon() || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
 		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
 		return true
 	}
@@ -603,6 +625,7 @@ func normalizeStudioSettings(v Settings) Settings {
 	v.RatingPalette = strings.ToLower(strings.TrimSpace(v.RatingPalette))
 	v.RibbonShape = strings.ToLower(strings.TrimSpace(v.RibbonShape))
 	v.RibbonFinish = strings.ToLower(strings.TrimSpace(v.RibbonFinish))
+	v.RibbonContent = strings.ToLower(strings.TrimSpace(v.RibbonContent))
 	v.RibbonTrigger = strings.ToLower(strings.TrimSpace(v.RibbonTrigger))
 	v.RibbonText = sanitizeLabel(v.RibbonText)
 	v.RibbonColor = strings.ToLower(strings.TrimSpace(v.RibbonColor))
@@ -657,6 +680,7 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.RatingPalette = strings.ToLower(strings.TrimSpace(ov.RatingPalette))
 	ov.RibbonShape = strings.ToLower(strings.TrimSpace(ov.RibbonShape))
 	ov.RibbonFinish = strings.ToLower(strings.TrimSpace(ov.RibbonFinish))
+	ov.RibbonContent = strings.ToLower(strings.TrimSpace(ov.RibbonContent))
 	ov.RibbonTrigger = strings.ToLower(strings.TrimSpace(ov.RibbonTrigger))
 	ov.RibbonText = sanitizeLabel(ov.RibbonText)
 	ov.RibbonColor = strings.ToLower(strings.TrimSpace(ov.RibbonColor))
@@ -711,14 +735,19 @@ func validateStudioSettings(v Settings) error {
 		return errors.New("ribbonFinish must be frosted or filled")
 	}
 	switch v.RibbonTrigger {
-	case "", RibbonTriggerAutomatic, RibbonTriggerNew, RibbonTriggerLeaving, RibbonTriggerTopRated, RibbonTriggerQuality, RibbonTriggerCollection, RibbonTriggerCustom:
+	case "", RibbonTriggerAutomatic, RibbonTriggerNew, RibbonTriggerLeaving, RibbonTriggerTopRated, RibbonTriggerQuality, RibbonTriggerCollection, RibbonTriggerCustom, RibbonTriggerStatus:
 	default:
-		return errors.New("ribbonTrigger must be automatic, new, leaving, top_rated, quality, collection, or custom")
+		return errors.New("ribbonTrigger must be automatic, new, leaving, top_rated, quality, collection, custom, or status")
+	}
+	switch v.RibbonContent {
+	case "", RibbonContentText, RibbonContentNetwork, RibbonContentNetworkStatus:
+	default:
+		return errors.New("Choose text, the network logo, or both")
 	}
 	if utf8.RuneCountInString(v.RibbonText) > 40 {
 		return errors.New("ribbonText must be 40 characters or fewer")
 	}
-	if v.RibbonColor != "" && v.RibbonColor != "artwork" && !validHexColor(v.RibbonColor) {
+	if v.RibbonColor != "" && v.RibbonColor != "artwork" && v.RibbonColor != "auto" && !validHexColor(v.RibbonColor) {
 		return errors.New("ribbonColor must be artwork or a six-digit hex color")
 	}
 	switch v.QualityStyle {

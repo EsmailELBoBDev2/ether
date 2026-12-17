@@ -276,6 +276,11 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 
 		switch cfg.RibbonTrigger {
+		case RibbonTriggerStatus:
+			if label, _ := showRibbonStatus(t, lang); label != "" {
+				status = []string{label}
+				studioStatus = status
+			}
 		case "", RibbonTriggerAutomatic:
 			if newLabel != "" {
 				status = append(status, newLabel)
@@ -424,6 +429,9 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			NumericScore:  numericScore,
 			ContentRating: t.ContentRating,
 			Year:          t.Year,
+		}
+		if cfg.Status && cfg.RibbonTrigger == RibbonTriggerStatus {
+			out.Elements.statusFallback, out.Elements.StatusColor = showRibbonStatus(t, "en")
 		}
 		if cfg.Ratings {
 			out.Elements.ratingIcons = posterRatingIcons(scores, pluginSets, cfg)

@@ -1058,10 +1058,26 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	}()
 	flushFirst := !background
 	// Scoped background reads share the input's lifetime. Only primary input
-	// writes tell the encoder watchdog that FFmpeg is consuming its input.
+	// responses contribute to the encoder watchdog's view of source delivery.
 	trackInput := input != nil && meter
 	direct, _ := ctx.Value(directBitrateRestartKey{}).(bool)
-	for c := range ch {
+	for {
+		var c chunk
+		var ok bool
+		if trackInput {
+			select {
+			case c, ok = <-ch:
+			default:
+				input.waitingForData.Add(1)
+				c, ok = <-ch
+				input.waitingForData.Add(-1)
+			}
+		} else {
+			c, ok = <-ch
+		}
+		if !ok {
+			break
+		}
 		if direct && g.sess.directBitrateRestart.Load() {
 			cancel()
 			if c.buf != nil {

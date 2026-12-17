@@ -55,6 +55,11 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	fingerprints := map[vault.Key]string{}
 	for _, e := range entries {
 		if e.Health == vault.HealthDead {
+			// A dead private copy still marks its hash after a restart, so
+			// Keep cannot bind a public twin of it as public.
+			if e.Private && core.KeepWork(ctx) {
+				core.NotePrivate(ctx, []core.Release{vaultSearchRelease(e)})
+			}
 			continue
 		}
 		releases = append(releases, vaultSearchRelease(e))

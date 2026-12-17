@@ -159,7 +159,8 @@ type Options struct {
 	// pin it so a minute snapshot cannot expire while a background browse runs.
 	CatalogNow func() time.Time
 	// fixtureNow supplies a shared clock to time-sensitive fixture services.
-	fixtureNow func() time.Time
+	fixtureNow           func() time.Time
+	fixturePerfTracePath string
 	// fixtureDisableAvailability lets catalog-only fixtures ignore provider availability from startup.
 	fixtureDisableAvailability bool
 	// fixtureDisablePluginScheduler keeps periodic plugin work out of response fixtures.
@@ -244,13 +245,15 @@ type App struct {
 	proxyPrefixes  []netip.Prefix
 	proxyEntries   []string
 	proxyNamed     bool
+
+	arrReportedRoots atomic.Pointer[arrReportedRoots]
+
 	// seenFamilies records a client family policy once per process. Playback
 	// does not take a write lock to refresh last_seen.
 	seenFamilies       map[frontendFamilyKey]string
-	familyWrites       *store.Outbox[frontendFamilyKey, string]
+	familyWrites       *store.Outbox[frontendFamilyKey, frontendFamilyObservation]
 	familyMu           sync.Mutex
 	familyClosed       bool
-	homeArtworkWrites  *store.Outbox[core.RatingKey, struct{}]
 	personalHomeWrites *store.Outbox[personalHomeKey, personalHomeWrite]
 	db                 *sql.DB
 	sqliteMonitor      *store.SQLiteMonitor
@@ -336,6 +339,9 @@ type App struct {
 	indexers            *newznab.Manager
 	sites               *cardigann.Service // built-in indexer sites from owner-installed definitions
 	addons              *stremio.Service   // Stremio stream addons configured as indexers
+
+	cacheSnapshots cacheSnapshots
+
 	// Debrid: torrent releases stream through owner debrid accounts. The
 	// wrappers dispatch on the payload and delegate Usenet to engine and
 	// indexers, so every consumer uses media and sources.
@@ -522,7 +528,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		}
 		a.closers = append(a.closers, a.instanceLock.Release)
 	}
-	a.perf = newPerfObserver(a.log.With("component", "perf"))
+	a.perf = newPerfObserver(a.log.With("component", "perf"), opts.fixturePerfTracePath)
 	a.closers = append(a.closers, a.perf.close)
 	started := false
 	defer func() {
@@ -715,14 +721,13 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.log.Info("startup phase", "phase", name, "duration", time.Since(phaseStart))
 		phaseStart = time.Now()
 	}
-	a.closers = append(a.closers, func() { a.db.Close() })
+	a.closers = append(a.closers, func() { a.db.Close() }, store.TrackBookkeeping(a.db))
 	if dialect == store.Postgres {
 		if err := a.startDatabaseMonitor(ctx, dbCfg.URL); err != nil {
 			a.Close()
 			return nil, err
 		}
 	}
-	a.initHomeArtworkWriter()
 	a.initPersonalHomeWriter()
 	if dialect == store.SQLite {
 		monitor, stop := store.MonitorSQLite(filepath.Join(opts.DataDir, "ether.db"))
@@ -1269,6 +1274,7 @@ func (a *App) Run(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
+	background.start(func() { a.runUpdates(ctx) })
 	background.start(func() { a.runUpgradeWork(ctx) })
 	a.catalog.WarmSearch(ctx)
 	defer a.serving.Store(false)
@@ -1378,9 +1384,16 @@ func (a *App) Run(ctx context.Context) error {
 		background.start(func() { a.prerolls.Run(ctx) })
 	}
 	background.start(func() { a.discoveryFeatures.Run(ctx) })
-	background.start(func() { a.runUpdates(ctx) })
 	background.start(func() { a.runClusterSync(ctx) })
 	background.start(func() { a.runBudgets(ctx) })
+	arrRoots := &arrReportedRoots{
+		wake:      make(chan struct{}, 1),
+		requested: make(map[string]bool),
+		snapshots: make(map[string]arrReportedRootSnapshot),
+	}
+	a.arrReportedRoots.Store(arrRoots)
+	a.cfg.Subscribe(func(config.Config) { arrRoots.signal() })
+	background.start(func() { a.runArrReportedRoots(ctx, arrRoots) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "Library catalogue sync", a.runCatalogueSync) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "prowlarr indexer sync", a.runProwlarrSync) })
 	background.start(func() { a.runEgress(ctx) })
@@ -1448,6 +1461,9 @@ func (a *App) Run(ctx context.Context) error {
 	case runErr = <-watchdogErr:
 	case runErr = <-a.privateErrors():
 	case runErr = <-a.clusterFatal: // nil channel (never ready) when standalone
+	}
+	if runErr == nil {
+		a.problemsService().StopRequested()
 	}
 	a.frontends.plex.StopCompanion()
 	if a.deployment != nil {
@@ -1565,6 +1581,13 @@ func (a *App) housekeeping(ctx context.Context) {
 			}
 
 		case <-pins.C:
+			// Each node can reconcile its own backup directory, including
+			// followers that never run the scheduled backup job.
+			if a.backups != nil && a.clustered() {
+				if err := a.backups.ReconcileSnapshots(ctx); err != nil && ctx.Err() == nil {
+					a.log.Warn("reconcile backup files", "error", err)
+				}
+			}
 			if a.cluster.IsLeader() {
 				pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				_, err := capability.PruneExpired(pruneCtx, store.BackgroundDB(a.db), time.Now())

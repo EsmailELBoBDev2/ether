@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -572,7 +573,36 @@ func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64
 // CachedGetMany applies CachedGet's visibility gates to bounded local reads.
 // Missing or hidden titles are omitted. It never refreshes or admits fallbacks.
 func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	return c.cachedProjectedTitles(ctx, keys, c.cachedListVisible)
+	return c.cachedProjectedTitles(ctx, keys, nil)
+}
+
+// SessionTitles reads stored playback metadata, including locally owned
+// titles whose catalogue release gate would exclude them from list reads.
+func (c *Catalog) SessionTitles(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	titles, err := c.cachedProjectedTitles(ctx, keys, func(t *core.Title) bool { return t != nil && !t.Adult })
+	if err != nil {
+		return nil, err
+	}
+	var gated []core.RatingKey
+	for _, title := range titles {
+		if !c.visibleTitle(&title) {
+			gated = append(gated, title.Key)
+		}
+	}
+	if len(gated) == 0 {
+		return titles, nil
+	}
+	owned, err := c.ArrLibraryDownloadedMany(ctx, gated)
+	if err != nil {
+		return nil, err
+	}
+	for key, title := range titles {
+		if !c.visibleTitle(&title) && !owned[title.Key] {
+			// A container may still need its legacy pinned-child lookup.
+			delete(titles, key)
+		}
+	}
+	return titles, nil
 }
 
 func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingKey, visible func(*core.Title) bool) (map[core.RatingKey]core.Title, error) {
@@ -590,6 +620,23 @@ func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingK
 			}
 		}
 		keys = resolved
+	}
+	// A nil predicate selects the normal list gate. Fetch observed release
+	// evidence for the resolved movie keys before walking the title batch.
+	if visible == nil {
+		if c.config().ReleaseMode == config.ModeDigital {
+			var movies []core.RatingKey
+			for _, key := range keys {
+				if key.Kind() == core.KindMovie {
+					movies = append(movies, key)
+				}
+			}
+			ctx, err = c.readObservedHomeReleases(ctx, movies)
+			if err != nil {
+				return nil, err
+			}
+		}
+		visible = func(t *core.Title) bool { return c.visibleTitleAt(ctx, t) }
 	}
 	out, err := c.cachedGetMany(ctx, keys, true, visible)
 	if err != nil {

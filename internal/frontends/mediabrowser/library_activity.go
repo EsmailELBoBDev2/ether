@@ -76,6 +76,9 @@ func activityParentKey(r *http.Request) frontend.RatingKey {
 }
 
 func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, latest bool) {
+	if latest {
+		frontend.SetHomeBuildStage(r.Context(), "Latest added")
+	}
 	r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
 	viewer, _, err := i.viewer(r)
 	if err != nil || viewer == nil {
@@ -409,34 +412,43 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 	perftrace.CataloguePhase(r.Context(), "activity_render_items")
 	items := make([]any, 0, len(titles))
 	for _, title := range titles {
-		item := i.itemDTO(r, title, states[title.Key])
-		if at, ok := added[title.Key]; ok {
-			item["DateCreated"] = at
-		}
-		path := paths[title.Key]
-		if path != "" {
-			item["Path"] = path
-		}
-		if fieldSet(r)["mediasources"] {
-			editions := i.jellyfinEditions(r, viewer, title, path)
-			if len(editions) == 1 {
-				item["MediaSources"] = []any{editions[0].source}
-				applyJellyfinEditionFacts(item, editions[0].media)
+		item, completed := readMediaHomeRow(r, title.Title, func(r *http.Request) map[string]any {
+			item := i.itemDTO(r, title, states[title.Key])
+			if at, ok := added[title.Key]; ok {
+				item["DateCreated"] = at
 			}
+			path := paths[title.Key]
+			if path != "" {
+				item["Path"] = path
+			}
+			if fieldSet(r)["mediasources"] {
+				editions := i.jellyfinEditions(r, viewer, title, path)
+				if len(editions) == 1 {
+					item["MediaSources"] = []any{editions[0].source}
+					applyJellyfinEditionFacts(item, editions[0].media)
+				}
+			}
+			for key, value := range images[title.Key] {
+				item[key] = value
+			}
+			applyCardArtwork(r, item)
+			i.shapeJellyfinItem(r, viewer, item, title)
+			i.jellyfinListFacts(r, item, title)
+			i.jellyfinSeasonListFields(r, item, title)
+			if !latest {
+				i.jellyfinResumeFields(r, item, title)
+			}
+			i.applyListedRatings(item, ratingFacts, title.Key)
+			applyRowCounts(r, item, title)
+			return item
+		})
+		if !completed {
+			continue
 		}
-		for key, value := range images[title.Key] {
-			item[key] = value
-		}
-		applyCardArtwork(r, item)
-		i.shapeJellyfinItem(r, viewer, item, title)
-		i.jellyfinListFacts(r, item, title)
-		i.jellyfinSeasonListFields(r, item, title)
-		if !latest {
-			i.jellyfinResumeFields(r, item, title)
-		}
-		i.applyListedRatings(item, ratingFacts, title.Key)
-		applyRowCounts(r, item, title)
 		items = append(items, item)
+		if latest {
+			publishMediaHomeRow(r, items)
+		}
 	}
 	if latest {
 		i.replyItems(w, r, items)

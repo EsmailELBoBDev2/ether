@@ -86,6 +86,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.publicRoleHandler(), a.consoleHandler)
 	a.markPublicReady()
+	background.start(func() { a.runUpdates(ctx) })
 	background.start(func() { a.runUpgradeWork(ctx) })
 	background.start(func() { a.runDeferredPostgresIndexes(ctx) })
 	listenersOpened()
@@ -106,6 +107,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	var result error
 	select {
 	case <-ctx.Done():
+		a.problemsService().StopRequested()
 	case result = <-a.specialistPrivateErrors():
 	case result = <-a.clusterFatal:
 	case result = <-front.errc:

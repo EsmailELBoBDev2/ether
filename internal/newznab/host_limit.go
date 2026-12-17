@@ -126,6 +126,104 @@ func (l *HostLimiter) sweepPacersLocked(now time.Time) {
 	}
 }
 
+// Keep has no host slot, breaker ticket or budget lease while queued.
+// After the wait, claim budget before testing spare host capacity.
+func (c *Client) keepAdmission(ctx context.Context, rawURL, kind string) (context.Context, func(), error) {
+	ctx = c.withCooldownAccount(ctx)
+	key := c.paceKey(rawURL)
+	if key != "" {
+		started := time.Now()
+		err := c.hosts.pacer(key).waitTurn(ctx, paceClassFor(ctx), c.paceHeadroom(ctx), true)
+		noteLocalWait(ctx, time.Since(started))
+		if err != nil {
+			return ctx, nil, err
+		}
+	}
+	finish, err := c.reserveRequest(ctx, kind, defaultBudgetLeaseTimeout)
+	if err != nil {
+		return ctx, nil, err
+	}
+	hctx, release, err := c.acquireHostPaced(ctx, rawURL, key, true)
+	if err != nil {
+		if refund := finish(false); refund != nil {
+			return ctx, nil, refund
+		}
+		return ctx, nil, err
+	}
+	hit := &PendingHit{finish: finish}
+	return hit.Context(hctx), sync.OnceFunc(func() {
+		release()
+		if hit.finish != nil {
+			if err := hit.Settle(); err != nil {
+				c.logger().Warn("could not settle search reservation", "err", err)
+			}
+		}
+	}), nil
+}
+
+// Once admission succeeds the transport owns settlement.
+func (c *Client) keepDispatch(ctx context.Context, rawURL string) (func(bool) error, error) {
+	hit, _ := ctx.Value(pendingHitKey{}).(*PendingHit)
+	if hit == nil || hit.finish == nil {
+		return nil, core.ErrIndexerHostBusy
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.activeCooldown(); err != nil {
+		return nil, err
+	}
+	if key := c.paceKey(rawURL); key != "" {
+		if err := c.hosts.pacer(key).tryKeepDeparture(ctx); err != nil {
+			return nil, err
+		}
+	}
+	finish := hit.finish
+	hit.finish = nil
+	return finish, nil
+}
+
+func (c *Client) keepBackendDeparture(ctx context.Context, rawURL string) (func(error, bool) error, error) {
+	if err := c.searchPaused(ctx); err != nil {
+		return nil, err
+	}
+	ctx, release, err := c.keepAdmission(ctx, rawURL, "hit")
+	if err != nil {
+		return nil, err
+	}
+	br := c.searchBreaker(ctx)
+	tk, err := br.admit(c.now())
+	if err != nil {
+		release()
+		return nil, err
+	}
+	finish, err := c.keepDispatch(ctx, rawURL)
+	if err != nil {
+		release()
+		br.neutral(tk)
+		return nil, err
+	}
+	start := time.Now()
+	return func(err error, answered bool) error {
+		release()
+		if !answered || ctx.Err() != nil {
+			br.neutral(tk)
+		} else {
+			c.settleBreaker(ctx, br, tk, err, time.Since(start), false)
+		}
+		return finish(true)
+	}, nil
+}
+
+// Keep checks its budget before taking a departure. Its transport
+// or backend waits at the point of dispatch using a refundable charge.
+func (c *Client) paceBeforeHost(ctx context.Context, key string) error {
+	if keepFlight(ctx) {
+		return nil
+	}
+	return c.waitForPacer(ctx, key)
+}
+
 func (c *Client) waitForPacer(ctx context.Context, key string) error {
 	if err := c.activeCooldown(); err != nil && core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
 		c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
@@ -361,21 +459,24 @@ func (c *Client) acquireHost(ctx context.Context, rawURL string) (context.Contex
 	pKey := c.paceKey(rawURL)
 	if held, _ := ctx.Value(heldHostKey{}).(*heldHost); held != nil && key != "" && held.key == key {
 		if held.paceKey != pKey {
-			if err := c.waitForPacer(ctx, pKey); err != nil {
+			if err := c.paceBeforeHost(ctx, pKey); err != nil {
 				return ctx, nil, err
 			}
 			h := &heldHost{key: key, paceKey: pKey}
 			return context.WithValue(ctx, heldHostKey{}, h), func() {}, nil
 		}
 		if !held.turn.CompareAndSwap(true, false) {
-			if err := c.waitForPacer(ctx, pKey); err != nil {
+			if err := c.paceBeforeHost(ctx, pKey); err != nil {
 				return ctx, nil, err
 			}
 		}
 		return ctx, func() {}, nil
 	}
-	// Pace before taking a host slot so a waiting request never holds one.
-	if err := c.waitForPacer(ctx, pKey); err != nil {
+	// Standalone Keep HTTP lookups (including caps) admit per request.
+	if keepFlight(ctx) && paceClassFor(ctx) != paceGrab {
+		return c.keepAdmission(ctx, rawURL, "hit")
+	}
+	if err := c.paceBeforeHost(ctx, pKey); err != nil {
 		return ctx, nil, err
 	}
 	return c.acquireHostPaced(ctx, rawURL, pKey, true)

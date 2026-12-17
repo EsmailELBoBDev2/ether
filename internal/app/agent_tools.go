@@ -140,6 +140,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	built = append(built, a.directoryTools()...)
 	built = append(built, a.viewerContactTools()...)
 	built = append(built, a.startFreshTool())
+	built = append(built, a.viewerManagementTools()...)
 	if err := c.Register(built...); err != nil {
 		return err
 	}
@@ -159,6 +160,12 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Start fresh")
 	case "usenet_staged_health":
 		return extend.T("Start playback before the Usenet check finishes")
+	case "viewer_create":
+		return extend.T("Add viewer")
+	case "viewer_deactivate":
+		return extend.T("Pause access")
+	case "viewer_reactivate":
+		return extend.T("Resume access")
 	case "viewer_contact_get":
 		return extend.T("View viewer contact info")
 	case "viewer_contact_set":
@@ -1376,37 +1383,38 @@ func (vs *appViewerService) GetViewer(ctx context.Context, id int64) (*core.User
 	if vs.a.users == nil {
 		return nil, nil, core.ErrNotAvailable
 	}
-	users, err := vs.a.users.AllUsers(ctx)
+	info, err := vs.a.users.UserInfoByID(id)
 	if err != nil {
 		return nil, nil, err
 	}
-	for i := range users {
-		if users[i].ID != id {
-			continue
+	var st core.ViewerStats
+	if vs.a.personalize != nil {
+		if stats, err := vs.a.personalize.ViewerStats(ctx, []int64{id}); err == nil {
+			st = stats[id]
 		}
-		u := users[i].User
-		var st core.ViewerStats
-		if vs.a.personalize != nil {
-			if stats, err := vs.a.personalize.ViewerStats(ctx, []int64{id}); err == nil {
-				st = stats[id]
-			}
-		}
-		sum := builtin.ViewerSummary{
-			ID:               u.ID,
-			Username:         u.Username,
-			Title:            u.Title,
-			IsOwner:          u.IsOwner,
-			Active:           users[i].Active,
-			Origin:           users[i].Origin,
-			MaxContentRating: u.MaxContentRating,
-			AllowedLibraries: u.AllowedLibraries,
-			Plays30d:         st.Plays30d,
-			HoursWatched30d:  st.HoursWatched30d,
-			LastActive:       st.LastActive,
-		}
-		return &u, &sum, nil
 	}
-	return nil, nil, core.ErrNotFound
+	u := info.User
+	sum := builtin.ViewerSummary{
+		ID:               u.ID,
+		Username:         u.Username,
+		Title:            u.Title,
+		IsOwner:          u.IsOwner,
+		Active:           info.Active,
+		Origin:           info.Origin,
+		MaxContentRating: u.MaxContentRating,
+		AllowedLibraries: u.AllowedLibraries,
+		Plays30d:         st.Plays30d,
+		HoursWatched30d:  st.HoursWatched30d,
+		LastActive:       st.LastActive,
+	}
+	return &u, &sum, nil
+}
+
+func (vs *appViewerService) ViewerIdentities(ctx context.Context) ([]core.User, error) {
+	if vs.a.users == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return vs.a.users.KnownUsers(ctx)
 }
 
 func (vs *appViewerService) Taste(ctx context.Context, user *core.User) (*core.TasteProfile, error) {

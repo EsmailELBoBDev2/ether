@@ -399,6 +399,16 @@ func (r *Runner) fallbackAttempts(req core.SearchRequest, movieCats, tvCats []in
 // Search runs a request's attempts in order and returns the first
 // non-empty result set.
 func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, tvCats []int, reserve Reserver) ([]core.Release, error) {
+	if s := r.http; s != nil && lane.Of(ctx).Lane == lane.Play {
+		s.mu.Lock()
+		s.playing++
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.playing--
+			s.mu.Unlock()
+		}()
+	}
 	if _, err := core.SearchCategories(req.Category); err != nil {
 		return nil, err
 	}
@@ -444,7 +454,7 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 					if out.Err == nil {
 						out.Err = result.Err
 					}
-					stop = stop || stopsAttempts(result.Err)
+					stop = stop || stopsAttempts(result.Err) || core.KeepWork(ctx) && errors.Is(result.Err, ErrLogin)
 					r.log.Debug("cardigann search attempt failed", "indexer", r.id, "mode", batch[i].mode, "err", result.Err)
 				}
 				for _, rel := range result.Releases {
@@ -483,6 +493,11 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 		}
 		run(fallbacks, width, 1)
 	}
+	// Missing or rejected sessions exclude the site for this pass.
+	if core.KeepWork(ctx) && ctx.Err() == nil && errors.Is(out.Err, ErrLogin) {
+		core.NoteKeepPolicy(ctx, core.KeepCoverageSignedOut)
+		return nil, nil
+	}
 	out.Releases = stampMissing(out.Releases)
 	return out.Finish(ctx)
 }
@@ -505,7 +520,11 @@ func (r *Runner) Recent(ctx context.Context, movieCats, tvCats []int, reserve Re
 		tvCats = []int{5000}
 	}
 	wanted := append(append([]int{}, movieCats...), tvCats...)
-	return r.search(ctx, query{mode: "search", wanted: wanted}, reserve).Finish(ctx)
+	out := r.search(ctx, query{mode: "search", wanted: wanted}, reserve)
+	if core.KeepWork(ctx) && ctx.Err() == nil && errors.Is(out.Err, ErrLogin) {
+		return nil, nil
+	}
+	return out.Finish(ctx)
 }
 
 // found is one parsed row before conversion.
@@ -532,7 +551,8 @@ func (r *Runner) search(ctx context.Context, q query, reserve Reserver) newznab.
 			return newznab.AttemptResult{}
 		}
 	}
-	if err := r.ensureLogin(ctx); err != nil {
+	ctx, err := r.searchSession(ctx)
+	if err != nil {
 		return newznab.AttemptResult{Err: err}
 	}
 	v, err := r.searchVars(q, cats)
@@ -558,7 +578,7 @@ func (r *Runner) search(ctx context.Context, q query, reserve Reserver) newznab.
 				newznab.NoteBackendRateLimit(ctx, rateLimit)
 				break
 			}
-			if stopsAttempts(err) {
+			if stopsAttempts(err) || core.KeepWork(ctx) && errors.Is(err, ErrLogin) {
 				break
 			}
 		}
@@ -663,11 +683,20 @@ func (r *Runner) searchPath(ctx context.Context, p SearchPath, v vars, reserve R
 		return nil, fmt.Errorf("%s: search method %q is not supported", r.def.Name, m)
 	}
 	req := request{method: method, url: target.String(), form: form, raw: raw, headers: r.headers(r.def.Search.Headers, v), follow: r.def.FollowRedirect || p.FollowRedirect}
-	if err := reserve(ctx, "hit"); err != nil {
+	if core.KeepWork(ctx) {
+		// Charge only at departure, once across redirects and challenge retries.
+		req.hit = &newznab.PendingHit{}
+		req.chargeHit = sync.OnceValue(func() error { return reserve(req.hit.Context(ctx), "hit") })
+	} else if err := reserve(ctx, "hit"); err != nil {
 		return nil, err
 	}
 	_, version := r.session()
 	resp, err := r.http.do(ctx, req)
+	if req.hit != nil {
+		if settleErr := req.hit.Settle(); err == nil {
+			err = settleErr
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

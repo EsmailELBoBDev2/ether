@@ -173,7 +173,7 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 			if !ok {
 				return nil, core.ErrNotFound
 			}
-			if t.Type == core.TypeMovie && t.HomeReleaseChecked && t.HomeReleased.IsZero() && !t.HomeReleaseFallbackAdmitted {
+			if !frontend.QuietIdentity(ctx) && t.Type == core.TypeMovie && t.HomeReleaseChecked && t.HomeReleased.IsZero() && !t.HomeReleaseFallbackAdmitted {
 				return read(ctx, key)
 			}
 			return &t, nil
@@ -199,9 +199,9 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 			if !ok || t.Key != key {
 				return nil, core.ErrNotFound
 			}
-			// CachedGet may persist an eligible home-release admission. Preserve that
-			// existing behavior instead of exposing the batch's unpersisted decision.
-			if t.Type == core.TypeMovie && t.HomeReleaseChecked && t.HomeReleased.IsZero() && !t.HomeReleaseFallbackAdmitted {
+			// Read-only pages use the release facts the batch has already checked.
+			// Other callers can still ask their single-item adapter to admit a fallback.
+			if !frontend.QuietIdentity(ctx) && t.Type == core.TypeMovie && t.HomeReleaseChecked && t.HomeReleased.IsZero() && !t.HomeReleaseFallbackAdmitted {
 				resolved, e := read(ctx, key)
 				if e != nil || resolved == nil {
 					return nil, core.ErrNotFound

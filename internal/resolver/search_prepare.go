@@ -638,6 +638,9 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 				continue
 			}
 			capped := false
+			if lead >= 0 && holdForObfuscatedLead(p.ctx, p.ranked[lead], c) {
+				continue
+			}
 			if lead >= 0 && !p.svc.immediateCachedHedge(p.ranked[lead], c, margin) {
 				over := false
 				if equivalentHedge(p.ranked[lead], c, margin) {
@@ -647,9 +650,7 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 					continue
 				}
 			}
-			preference := p.svc.resolverCfg().SourcePreference
-			other := preference == PreferDebrid && protocolOf(c.rel) != core.ProtocolTorrent || preference == PreferUsenet && protocolOf(c.rel) != core.ProtocolUsenet
-			if other && time.Since(p.first) < rankedSourceGrace {
+			if p.waitForPreferredSource(c) {
 				continue
 			}
 			if !p.discoveryHandoffReady(round, c, elapsed, window) {
@@ -796,10 +797,17 @@ func (p *searchPreparation) foregroundLeadReady(c candidate, audio *core.AudioSe
 	if !p.foregroundLeadEligible(c, audio) {
 		return false
 	}
+	return !p.waitForPreferredSource(c)
+}
+
+func (p *searchPreparation) waitForPreferredSource(c candidate) bool {
+	if time.Since(p.first) >= rankedSourceGrace {
+		return false
+	}
 	preference := p.svc.resolverCfg().SourcePreference
-	other := preference == PreferDebrid && protocolOf(c.rel) != core.ProtocolTorrent ||
-		preference == PreferUsenet && protocolOf(c.rel) != core.ProtocolUsenet
-	return !other || time.Since(p.first) >= rankedSourceGrace
+	return preference == PreferDebrid && protocolOf(c.rel) != core.ProtocolTorrent ||
+		preference == PreferUsenet && protocolOf(c.rel) != core.ProtocolUsenet &&
+			!(p.svc.knownCached(c.rel) && p.atDiscoveryQualityCeiling(c))
 }
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
@@ -852,7 +860,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			return nil
 		}
 		if first == "" {
-			if c.verified {
+			if c.verified || p.svc.knownCached(c.rel) && p.atDiscoveryQualityCeiling(c) {
 				if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
 					return nil
 				}

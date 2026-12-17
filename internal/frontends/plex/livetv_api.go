@@ -234,6 +234,7 @@ func (s *Server) registerLiveTVRoutes(r chi.Router) {
 	get(liveProviderPath+"/watchnow/categories/{category}", s.handleLiveGuide)
 	get(liveProviderPath+"/sections/{section}/all", s.handleLiveGuide)
 	r.Get("/library/catchup/art/{key}/{kind}", s.catchUpArt)
+	r.Head("/library/catchup/art/{key}/{kind}", s.catchUpArt)
 	get("/livetv/guide.xml", func(w http.ResponseWriter, r *http.Request) {
 		s.svc().liveTV.ServeXMLTV(w, r, FromContext(r.Context()).User)
 	})
@@ -1092,7 +1093,7 @@ func (s *Server) liveCategoryHubs(r *http.Request) []model.Hub {
 		if b.id == "all" {
 			continue
 		}
-		items, channels, err := s.liveDiscoveryItems(r, b.id, 96)
+		items, channels, err := s.liveDiscoveryBucketItems(r, snapshot, b.id, 96)
 		if err != nil || len(items) == 0 {
 			continue
 		}

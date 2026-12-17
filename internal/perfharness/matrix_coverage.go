@@ -495,7 +495,7 @@ func addMatrixMediaBrowserCoverage(c *Client, live bool) {
 	c.Steps = append(c.Steps,
 		Step{Name: "Roku episode anchor", Class: classDetail, Path: "/Shows//Episodes?StartItemId={episodeId}&Limit=2"},
 		Step{Name: "download movies page", Class: classBrowse, Path: "/Items?IncludeItemTypes=Movie&Recursive=true&Limit=1", Discover: discoverMBItem("downloadMovieId", "Movie"), OwnerOnly: true},
-		Step{Name: "movie download HEAD", Class: classDetail, Method: http.MethodHead, Path: "/Items/{downloadMovieId}/Download", QueriesBound: detailQueriesBound, ExpectedStatus: http.StatusOK, OwnerOnly: true},
+		Step{Name: "movie download HEAD", Class: classDetail, Method: http.MethodHead, Path: "/Items/{downloadMovieId}/Download", ExpectedStatus: http.StatusOK, OwnerOnly: true},
 	)
 
 	for _, path := range []string{

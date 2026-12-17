@@ -176,6 +176,8 @@ var searchContracts = map[string]string{
 	"SearchNumbering":             "cached group cachedOnly",
 	"LookupCached":                "cached canonical lookup !fetch",
 	"ReleaseEpisodeLayout":        "cached readEpisodeLayout canonicalReleaseEpisodeLayout",
+	"libraryCandidates":           "cached Search bypass NotePrivate",
+	"rankingSession":              "lane NewResolve",
 	"verifiedReleases":            "shared verifiedAmong",
 	"verifiedAmongAt":             "shared verificationEpoch NoteKeepEvidenceGap",
 	"subtitleVerdicts":            "shared subMiss NoteKeepEvidenceGap",
@@ -184,10 +186,16 @@ var searchContracts = map[string]string{
 	"hydrateSlice":                "outside hydrateTitleFacts",
 	"FillPosters":                 "outside TMDBConfigured",
 	"SeriesNamesake":              "cached QueryContext !SearchAll",
+	"movieTitleCheck":             "cached movieTitleConflict KeepWork NoteKeepEvidenceGap",
 	"prepareTitleIDVerifications": "lane verifyTitleIDs NoteKeepEvidenceGap",
 	"LookupCour":                  "lane load lookupCour",
 	"seaDexForRank":               "lane KeepWork enqueueSeaDexJob NoteKeepEvidenceGap",
 	"LookupSpecial":               "cached KeepWork NoteSearchIncomplete",
+	"RankBatch":                   "lane KeepWork hotFor",
+	"CondMatch":                   "lane KeepWork hotFor",
+	"CallDetailed":                "lane KeepWork keepSvc",
+	"callOnce":                    "lane KeepWork recordFailure",
+	"Call":                        "outside KeepWork ErrSourceUnavailable",
 }
 
 func checkSearchContract(t *testing.T, fn *ast.FuncDecl, treatment string) {

@@ -453,14 +453,6 @@ func (s *Service) latestItemsWithAdded(ctx context.Context, items []core.Title) 
 	return out, nil
 }
 
-// Prepare the stored policy facts once for each bounded candidate window.
-func (s *Service) latestVisibility(ctx context.Context, v *core.User, titles []core.Title) context.Context {
-	if policy, ok := s.d.Visibility.Policy.(frontend.VisibilityEvidencePreparer); ok && len(titles) > 0 {
-		return policy.PrepareVisibilityEvidence(ctx, v, titles)
-	}
-	return ctx
-}
-
 func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter core.Filter, limit int, skipSectionCheck, useAiredEpisodes bool) ([]frontend.LatestItem, error) {
 	if skipSectionCheck {
 		ctx = core.WithLibraryVisibilityScope(ctx, filter)
@@ -503,7 +495,7 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 			}
 			candidates = kept
 		}
-		candidateCtx := s.latestVisibility(ctx, v, candidates)
+		candidateCtx := s.preparePageVisibility(ctx, v, candidates)
 		vis := s.d.Visibility
 		if skipSectionCheck {
 			vis = withoutSectionCheck(vis)
@@ -684,7 +676,7 @@ func (s *Service) latestFromRecent(ctx context.Context, v *core.User, library Li
 		if len(titles) == 0 {
 			break
 		}
-		visible, err := s.allowTitles(s.latestVisibility(ctx, v, titles), v, titles)
+		visible, err := s.allowTitles(s.preparePageVisibility(ctx, v, titles), v, titles)
 		if err != nil {
 			return nil, err
 		}

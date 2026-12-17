@@ -1845,6 +1845,14 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 // without running playback or track enrichment for a grid of images.
 // allowTitles applies library, policy, availability and parent visibility to a
 // page. Availability is one batch, not one query per title.
+// Prepare the stored policy facts once for the candidate page.
+func (s *Service) preparePageVisibility(ctx context.Context, v *core.User, titles []core.Title) context.Context {
+	if policy, ok := s.d.Visibility.Policy.(frontend.VisibilityEvidencePreparer); ok && len(titles) > 0 {
+		return policy.PrepareVisibilityEvidence(ctx, v, titles)
+	}
+	return ctx
+}
+
 func (s *Service) allowTitles(ctx context.Context, v *core.User, titles []core.Title) ([]core.Title, error) {
 	return s.allowTitlesWithParents(ctx, v, titles, s.d.ParentTitles)
 }
@@ -2144,7 +2152,7 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 			}
 			allowedList = slices.DeleteFunc(loaded, func(title core.Title) bool { return !allowed[title.Key] })
 		} else {
-			allowedList, err = s.allowTitlesWithParents(ctx, v, loaded, readParents)
+			allowedList, err = s.allowTitlesWithParents(s.preparePageVisibility(ctx, v, loaded), v, loaded, readParents)
 		}
 		if err != nil {
 			return nil, err
@@ -3295,7 +3303,7 @@ func (s *Service) userDataAllowedKeys(ctx context.Context, v *core.User, keys []
 					}
 				}
 			}
-			permitted, err := s.allowTitlesWithParents(ctx, v, loaded, readParents)
+			permitted, err := s.allowTitlesWithParents(s.preparePageVisibility(ctx, v, loaded), v, loaded, readParents)
 			if err != nil {
 				return nil, err
 			}

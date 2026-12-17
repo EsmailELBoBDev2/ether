@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -345,13 +344,25 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 }
 
 func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans) (perfharness.SweepWorker, func()) {
-	var active atomic.Pointer[App]
-	var current *App
+	var serving sync.RWMutex
+	var active, current *App
+	var stopApp context.CancelFunc
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		active.Load().Handler().ServeHTTP(w, r)
+		serving.RLock()
+		defer serving.RUnlock()
+		if active == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		active.Handler().ServeHTTP(w, r)
 	}))
 	closeApp := func() {
 		if current != nil {
+			stopApp()
+			server.CloseClientConnections()
+			serving.Lock()
+			active = nil
+			serving.Unlock()
 			current.perf.waitTraces()
 			current.Close()
 			current = nil
@@ -365,22 +376,24 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			if current != nil && staticClean && reuseStatic {
 				return nil
 			}
-			staticClean = reuseStatic
+			staticClean = false
 			closeApp()
 			if err := restore(); err != nil {
 				return err
 			}
-			a, err := New(ctx, opts)
+			appCtx, stop := context.WithCancel(ctx)
+			a, err := New(appCtx, opts)
 			if err != nil {
-				return err
+				stop()
+				return fmt.Errorf("starting cold fixture: %w", err)
 			}
-			current = a
+			current, stopApp = a, stop
 			a.catalog.FreezeCacheMinute()
-			a.frontends.start(ctx, server.Listener.Addr())
+			a.frontends.start(appCtx, server.Listener.Addr())
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true
-			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(ctx, routeSweepHangTimeout) }
+			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(appCtx, routeSweepHangTimeout) }
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = rec
 			}
@@ -390,7 +403,10 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			if err := a.waitForIdle(settleCtx); err != nil {
 				return fmt.Errorf("waiting for cold fixture startup: %w", err)
 			}
-			active.Store(a)
+			serving.Lock()
+			active = a
+			serving.Unlock()
+			staticClean = reuseStatic
 			return nil
 		},
 		Trace: func(tag string) (perfharness.TraceRecord, perfharness.SweepWork, error) {
@@ -482,14 +498,10 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 		admin.Close()
 		return nil, err
 	}
-	drop := func(ctx context.Context, database string) error {
-		_, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+database)
-		return err
-	}
 	cleanup := func(database string) {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := drop(cleanup, database); err != nil {
+		if err := dropRouteSweepDatabase(cleanup, admin, database); err != nil {
 			t.Error(err)
 		}
 	}
@@ -503,13 +515,57 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 		cloneURL.Path, cloneURL.RawPath = "/"+clone, ""
 		t.Cleanup(func() { cleanup(clone) })
 		return cloneURL.String(), func() error {
-			if err := drop(ctx, clone); err != nil {
+			reset, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
+			defer cancel()
+			if err := dropRouteSweepDatabase(reset, admin, clone); err != nil {
 				return err
 			}
-			_, err := admin.ExecContext(ctx, "CREATE DATABASE "+clone+" TEMPLATE "+template)
-			return err
+			if _, err := admin.ExecContext(reset, "CREATE DATABASE "+clone+" TEMPLATE "+template); err != nil {
+				return fmt.Errorf("cloning sweep database: %w", err)
+			}
+			return nil
 		}, nil
 	}, nil
+}
+
+// The replica's App and its pools have already closed. Block reconnects and
+// wait for any remaining backends to exit before PostgreSQL invalidates pages.
+func dropRouteSweepDatabase(ctx context.Context, admin *sql.DB, name string) error {
+	var exists bool
+	if err := admin.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists); err != nil {
+		return fmt.Errorf("finding sweep database: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	ident := sweepQuoteIdentifier(name)
+	if _, err := admin.ExecContext(ctx, "ALTER DATABASE "+ident+" ALLOW_CONNECTIONS false"); err != nil {
+		return fmt.Errorf("blocking sweep database connections: %w", err)
+	}
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var remaining int
+		if err := admin.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM (
+				SELECT pg_terminate_backend(pid)
+				FROM pg_stat_activity WHERE datname = $1
+			) AS backends`, name).Scan(&remaining); err != nil {
+			return fmt.Errorf("terminating sweep database backends: %w", err)
+		}
+		if remaining == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for sweep database backends: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if _, err := admin.ExecContext(ctx, "DROP DATABASE "+ident+" WITH (FORCE)"); err != nil {
+		return fmt.Errorf("dropping sweep database: %w", err)
+	}
+	return nil
 }
 
 func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer, fixtureURL string) (map[string]json.RawMessage, error) {

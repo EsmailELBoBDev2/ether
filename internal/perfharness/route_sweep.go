@@ -245,11 +245,13 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
 				quick := strings.HasPrefix(request.step.Path, "/QuickConnect/Connect?") && strings.Contains(request.step.Path, "{sweepQuickSecret}")
 				_, missing, pathOK := expand(request.step.Path, s.vars)
+				var coldErr error
 				if request.skip == "" && (pathOK || queue || row || quick) {
 					if err := worker.Cold(staticSweepRank(request.key) == 0); err != nil {
-						errs[workerID] = fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
-						return
+						coldErr = err
 					}
+				}
+				if coldErr == nil && request.skip == "" && (pathOK || queue || row || quick) {
 					// These handles refer to memory that is lost on restart.
 					switch {
 					case queue:
@@ -281,7 +283,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					if request.skip == "" && !pathOK {
 						sample.Issue = "missing fixture parameter {" + missing + "}"
 					}
-					if predecessorUnsettled {
+					if coldErr != nil {
+						sample.Issue = "cold setup: " + coldErr.Error()
+					} else if predecessorUnsettled {
 						sample.Issue = "cold request did not settle"
 					} else if request.skip == "" && pathOK {
 						step := request.step

@@ -4,10 +4,17 @@ package sessions
 import (
 	"strconv"
 
+	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func init() {
+	const embyDevices = "emby_session_device_ids"
+	store.RegisterAfter(embyDevices, "sessions", "frontend_compact_ids")
+	store.Register(embyDevices, 1, compactids.SeedSQL("emby", "device", `
+SELECT device_id AS ref FROM plex_sessions WHERE device_id IS NOT NULL
+UNION ALL SELECT device_id AS ref FROM sessions_devices`))
+
 	store.RegisterAfter("sessions", "plex") // Historical migration identity.
 	store.RegisterAfter("plex_playqueue_client", "plex")
 	store.Register("plex_playqueue_client", 1, `CREATE INDEX plex_playqueues_client ON plex_playqueues(user_id, (`+sqliteQueueClient+`));`)

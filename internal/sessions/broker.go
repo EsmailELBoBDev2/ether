@@ -35,6 +35,8 @@ import (
 
 // BrokerDeps are the explicit dependencies shared by all protocol surfaces.
 type BrokerDeps struct {
+	// PublishDeviceID records the compact device identity used by session lists.
+	PublishDeviceID   func(context.Context, string)
 	ResolveTitleAlias func(context.Context, core.RatingKey) (core.RatingKey, error)
 	PreviewAvailable  func() bool
 	ExtraLookup       func(core.RatingKey) (frontend.Extra, bool)
@@ -1843,6 +1845,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if err := b.enrichCapabilities(ctx, &session); err != nil {
 		return frontend.Session{}, err
 	}
+	b.publishSessionDeviceID(ctx, session.Device.ID)
 	deliverySession := p.request.Intent.ClientSessionID
 	if deliverySession == "" {
 		deliverySession = id
@@ -2078,6 +2081,12 @@ func (b *Broker) TranscodeFor(_ context.Context, id string) (core.HLSSession, bo
 	}
 	return nil, false
 }
+func (b *Broker) publishSessionDeviceID(ctx context.Context, deviceID string) {
+	if b.deps.PublishDeviceID != nil && deviceID != "" {
+		b.deps.PublishDeviceID(ctx, deviceID)
+	}
+}
+
 func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]frontend.Session, error) {
 	v, err := b.viewer(ctx, a.Viewer)
 	if err != nil {

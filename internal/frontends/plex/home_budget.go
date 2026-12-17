@@ -143,14 +143,20 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 		return s.paintHubPages(ctx, pr, pages)
 	}
 	if budget.full {
+		// Read the cards' common facts once for the screen. Keep each
+		// painter and its variant finalization independent so completed
+		// shelves can still be published as the screen fills in.
+		ctx, batch := s.prepareHubPages(ctx, pr, pages)
 		rows := make([]model.Hub, len(pages))
-		// Resolve each row's projection independently. Successful rows can be
-		// published while a later row is still reading or assigning variants.
 		for i := range pages {
 			frontend.SetHomeBuildStage(ctx, pages[i].homeID)
 			rows[i] = readPaintedHomeHub(ctx, pr, func(rowCtx context.Context) model.Hub {
-				render := s.paintHubPages(rowCtx, pr, pages[i:i+1])
-				return render[0]
+				rowBatch := batch
+				rowBatch.slots = &slotMediaPage{}
+				rowCtx = context.WithValue(rowCtx, hubTitlePageKey{}, rowBatch)
+				row := pages[i].paint(rowCtx)
+				s.finishSlotPage(rowCtx, pr, rowBatch.slots)
+				return row
 			})
 			if rows[i].HubIdentifier != "" && len(progress) != 0 {
 				progress[0](rows)

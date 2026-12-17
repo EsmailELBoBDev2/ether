@@ -17,6 +17,7 @@ const (
 	originPositive
 	originFresh
 	originStale
+	originSignedDelegation
 )
 
 // validation is the singleflight result shared by every waiter of one token.
@@ -75,7 +76,7 @@ func (s *Service) ReceiptCurrent(ctx context.Context, a Acceptance) error {
 		s.mu.RUnlock()
 		return core.ErrUnauthorized
 	}
-	if rec.origin != originDelegation {
+	if rec.origin != originDelegation && rec.origin != originSignedDelegation {
 		s.mu.RUnlock()
 		if err := s.syncPlexCredential(ctx, rec.hash); err != nil {
 			return err
@@ -111,6 +112,19 @@ func (s *Service) ReceiptCurrent(ctx context.Context, a Acceptance) error {
 		deadline := e.expires.Add(s.o.StaleTTL)
 		s.mu.RUnlock()
 		if !present || e.seq != rec.seq || u == nil || u.ID != rec.viewer || !now.Before(deadline) || !rec.deadline.Equal(deadline) {
+			return core.ErrUnauthorized
+		}
+		return nil
+	case originSignedDelegation:
+		s.mu.RUnlock()
+		if !now.Before(rec.deadline) {
+			return core.ErrUnauthorized
+		}
+		_, current, err := s.delegationSigningState(ctx, rec.viewer)
+		if err != nil {
+			return err
+		}
+		if current != rec.seq {
 			return core.ErrUnauthorized
 		}
 		return nil
@@ -208,7 +222,7 @@ func (s *Service) retireCacheLocked(hash string) {
 	kept := ids[:0]
 	for _, id := range ids {
 		rec := s.receipts[id]
-		if rec.origin == originDurable || rec.origin == originDelegation {
+		if rec.origin == originDurable || rec.origin == originDelegation || rec.origin == originSignedDelegation {
 			kept = append(kept, id)
 			continue
 		}

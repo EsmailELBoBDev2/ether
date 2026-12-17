@@ -1602,8 +1602,6 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	}
 	end := start + min(count, total-start)
 	ctx = reqmemo.WithPageSnapshot(ctx)
-	ctx = s.withHubVersionPage(ctx, pr, items[start:end])
-	ctx = s.host.WithReleaseSummaryPage(ctx, items[start:end], s.now())
 	mc.Metadata = s.renderTitles(ctx, pr, items[start:end], opts)
 	if hs.included {
 		stampIncluded(mc.Metadata)
@@ -2107,7 +2105,8 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, &model.MediaContainer{})
 		return
 	}
-	if err == nil && !s.relatedSourceVisible(ctx, pr, k) && strings.HasPrefix(r.URL.Path, "/hubs/") {
+	sourceVisible := err == nil && s.relatedSourceVisible(ctx, pr, k)
+	if err == nil && !sourceVisible && strings.HasPrefix(r.URL.Path, "/hubs/") {
 		// Only genuinely absent catalogue identities receive the legacy empty
 		// response; authorization failures retain a refusal.
 		if _, lookupErr := s.metadataTitle(ctx, pr, k); errors.Is(lookupErr, frontend.ErrNotFound) {
@@ -2115,7 +2114,7 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err != nil || !s.relatedSourceVisible(ctx, pr, k) {
+	if !sourceVisible {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}

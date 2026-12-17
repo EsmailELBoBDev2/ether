@@ -80,12 +80,12 @@ func TestDelegationWorksAcrossNodesWithoutUpstreamValidation(t *testing.T) {
 	if v.calls.Load() != before {
 		t.Fatal("server-local token sent to plex.tv")
 	}
-	var stored string
-	if err := s.db.QueryRow(`SELECT token_hash FROM auth_delegations WHERE user_id=?`, alice.ID).Scan(&stored); err != nil {
+	var stored int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM auth_delegations WHERE user_id=?`, alice.ID).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored == token || stored != HashToken(token) {
-		t.Fatal("casting credential not stored as hash")
+	if stored != 0 {
+		t.Fatal("casting credential has a durable row")
 	}
 	if err := s.SyncFriends(ctx, nil); err != nil {
 		t.Fatal(err)

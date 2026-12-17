@@ -22,6 +22,9 @@ func (a *App) buildAdoption() {
 		// directory): scheduled backups run on whichever node leads.
 		self := a.cluster.Self()
 		a.backups.SetCluster(backup.Node{ID: self.ID, Name: self.Name})
+		if err := a.backups.ReconcileSnapshots(context.Background()); err != nil {
+			a.log.Warn("reconcile backup files", "error", err)
+		}
 	}
 	a.backups.SetRestart(a.scheduleRestart)
 	a.backups.SetStartFresh(a.requestStartFresh)

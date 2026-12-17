@@ -45,7 +45,7 @@ func (s *Service) NewEpisodeBatch(o frontend.EpisodeBatchOptions) frontend.Episo
 	return b
 }
 func (*Service) NewContinueDeck(o frontend.ContinueDeckOptions) frontend.ContinueDeck {
-	return &ContinueDeck{Load: o.Load, Order: o.Order, Hydrate: o.Hydrate, Unavailable: o.Unavailable, PrepareAvailability: o.PrepareAvailability, Fallback: o.Fallback}
+	return &ContinueDeck{Load: o.Load, PrepareOrder: o.PrepareOrder, Order: o.Order, Hydrate: o.Hydrate, Unavailable: o.Unavailable, PrepareAvailability: o.PrepareAvailability, Fallback: o.Fallback}
 }
 func (*Service) NewContinue(o frontend.ContinueOptions) frontend.Continue {
 	c := Continue{

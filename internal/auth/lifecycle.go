@@ -81,20 +81,31 @@ func (s *Service) ResumeViewer(ctx context.Context, viewerID int64) error {
 // and app passwords live in identity and are revoked there; together
 // they make "sign out everywhere".
 func (s *Service) RevokeViewerSessions(ctx context.Context, viewerID int64) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET cast_generation=cast_generation+1 WHERE id=?`, viewerID); err != nil {
+		return 0, err
+	}
 	var total int64
 	for _, q := range []string{
 		`DELETE FROM auth_sessions WHERE user_id=?`,
 		`DELETE FROM auth_delegations WHERE user_id=?`,
 	} {
-		res, err := s.db.ExecContext(ctx, q, viewerID)
+		res, err := tx.ExecContext(ctx, q, viewerID)
 		if err != nil {
-			return int(total), err
+			return 0, err
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return int(total), err
+			return 0, err
 		}
 		total += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	if total > 0 {
 		s.emitViewerEvent(ViewerEvent{

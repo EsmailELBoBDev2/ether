@@ -962,13 +962,17 @@ func (s *Service) accept(ctx context.Context, token string, ownerRead bool) (*co
 		return nil, Acceptance{}, core.ErrUnauthorized
 	}
 	if strings.HasPrefix(token, delegationPrefix) {
-		u, expires, err := s.authenticateDelegation(ctx, token)
+		u, expires, generation, err := s.authenticateDelegation(ctx, token)
 		if err != nil {
 			return nil, Acceptance{}, err
 		}
 		h := HashToken(token)
 		s.mu.Lock()
-		acc := s.mintLocked(h, originDelegation, u.ID, uint64(expires.Unix()), expires)
+		origin := originDelegation
+		if strings.HasPrefix(token, signedDelegationPrefix) {
+			origin = originSignedDelegation
+		}
+		acc := s.mintLocked(h, origin, u.ID, generation, expires)
 		s.mu.Unlock()
 		return u, acc, nil
 	}

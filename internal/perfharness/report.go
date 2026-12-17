@@ -138,6 +138,7 @@ type Row struct {
 	Client, Step, Class     string
 	RowsBound, QueriesBound int
 	WritesBound             *int64
+	ColdHome                bool
 	// Export and Bytes (the median response size): an export step's work
 	// is compared per response byte (Step.Export).
 	Export bool
@@ -243,7 +244,7 @@ func Summarize(results []Result, trace map[string]TraceRecord, order []Client) [
 		for _, st := range steps {
 			k := c.Name + "\x00" + st.Name
 			if rows[k] == nil {
-				rows[k] = &Row{Client: c.Name, Step: st.Name, Class: st.Class, RowsBound: st.RowsBound, QueriesBound: st.QueriesBound, WritesBound: st.WritesBound, Export: st.Export, samples: map[string][]time.Duration{}}
+				rows[k] = &Row{Client: c.Name, Step: st.Name, Class: st.Class, RowsBound: st.RowsBound, QueriesBound: st.QueriesBound, WritesBound: st.WritesBound, ColdHome: st.ColdHome, Export: st.Export, samples: map[string][]time.Duration{}}
 				keys = append(keys, k)
 			}
 		}
@@ -313,11 +314,11 @@ func Summarize(results []Result, trace map[string]TraceRecord, order []Client) [
 			}
 		}
 		if r.WritesBound != nil {
-			if r.QueriesMax > int64(r.QueriesBound) {
-				r.Fails = append(r.Fails, fmt.Sprintf("queries %d>%d", r.QueriesMax, r.QueriesBound))
-			}
-			if r.WritesMax > *r.WritesBound {
-				r.Fails = append(r.Fails, fmt.Sprintf("writes %d>%d", r.WritesMax, *r.WritesBound))
+			for _, sample := range r.StatementSamples {
+				if sample.Trace.Writes > *r.WritesBound {
+					r.Fails = append(r.Fails, fmt.Sprintf("%s writes %d>%d", sample.Phase, sample.Trace.Writes, *r.WritesBound))
+					break
+				}
 			}
 		}
 		check("cold", r.Cold, b.Cold, len(r.samples["cold"]))

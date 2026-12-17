@@ -407,7 +407,10 @@ func (r *MatrixReport) Add(configuration string, results []Result, trace map[str
 		if step.WritesBound == nil {
 			writes -= requiredDetailWrites(result.Route, rec)
 		}
-		score := max(overBudget(rec.Queries, budget.Queries), overBudget(rec.Rows, budget.Rows), overBudget(writes, budget.Writes))
+		score := overBudget(writes, budget.Writes)
+		if !step.ColdHome {
+			score = max(score, overBudget(rec.Queries, budget.Queries), overBudget(rec.Rows, budget.Rows))
+		}
 		sample := matrixOffender{key, result.Client + " / " + result.Step, rec, budget, score}
 		if score > 1 && worseMatrixWork(sample, r.offenders[key]) {
 			r.offenders[key] = sample

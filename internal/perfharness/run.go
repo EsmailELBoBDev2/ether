@@ -394,7 +394,9 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 		}
 	}
 	res.Bytes = len(buf)
-	if st.Accept != nil && !st.Accept(buf) {
+	if st.ColdHome && strings.Contains(resp.Header.Get("Cache-Control"), "no-store") {
+		res.Err = "cold Home did not complete"
+	} else if st.Accept != nil && !st.Accept(buf) {
 		res.Err = "protocol rejected the request"
 	}
 	if bodyComplete {

@@ -157,6 +157,10 @@ func addColdHomeSteps(client *Client) {
 				}
 				return json.Unmarshal(body, &response) == nil && len(response.MediaContainer.Hubs) > 0
 			}
+		case "console":
+			if step.Name != "dashboard" {
+				continue
+			}
 		case "infuse-jellyfin", "emby-sdk":
 			if step.Class != classHome {
 				continue
@@ -166,7 +170,7 @@ func addColdHomeSteps(client *Client) {
 		}
 		step.Name += " cold Home"
 		step.ColdHome = true
-		step.QueriesBound = 150
+		step.QueriesBound = 0
 		step.WritesBound = &zeroWrites
 		step.Discover = nil
 		client.Steps = append(client.Steps, step)

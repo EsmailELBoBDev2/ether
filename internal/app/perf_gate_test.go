@@ -308,6 +308,20 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		phases := map[string]bool{}
 		smallSamples := s.StatementSamples
 		switch {
+		case l.ColdHome:
+			if len(l.Errors)+len(s.Errors) > 0 || l.ColdWork.Samples != 1 || s.ColdWork.Samples != 1 {
+				why = append(why, "missing successful cold Home sample on one or both scales")
+			} else if s.ColdWork.Queries != l.ColdWork.Queries {
+				why = append(why, fmt.Sprintf("cold Home statements differ between scales (%d → %d)", s.ColdWork.Queries, l.ColdWork.Queries))
+			}
+			for _, samples := range [][]perfharness.StatementSample{s.StatementSamples, l.StatementSamples} {
+				for _, sample := range samples {
+					if sample.Trace.Writes != 0 {
+						why = append(why, fmt.Sprintf("%s Home wrote %d statements", sample.Phase, sample.Trace.Writes))
+						break
+					}
+				}
+			}
 		case hubCeiling && l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && l.Status != "SKIP" && l.Status != "ERROR" && l.Status != "INCOMPLETE":
 			// The small library's Movies hubs need not rank a Top-Rated genre
 			// row into their first page; the large library must, and its

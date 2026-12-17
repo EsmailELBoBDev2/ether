@@ -83,23 +83,30 @@ type ratingRun struct {
 
 type ratingLine []ratingRun
 
-// ratingRuns keeps the original label whenever its mark cannot be rendered.
-func (e PosterElements) ratingRuns(ctx context.Context) ratingLine {
-	runs := make(ratingLine, len(e.RatingLabels))
-	for i, label := range e.RatingLabels {
-		runs[i].text = label
-		if i >= len(e.ratingIcons) || e.ratingIcons[i].SVG == "" {
-			continue
-		}
-		icon := e.ratingIcons[i]
+// ratingRunForLabel keeps the original label whenever its mark cannot be rendered.
+func ratingRunForLabel(ctx context.Context, label string, icon ratingIcon) ratingRun {
+	if icon.SVG != "" {
 		data, _, err := ratingIconRasterizer.Rasterize(ctx, "", []byte(icon.SVG), artwork.RasterOptions{Height: 96, Format: "png"})
 		if err == nil {
 			if img, err := png.Decode(bytes.NewReader(data)); err == nil {
-				runs[i] = ratingRun{text: icon.Score, icon: img}
+				return ratingRun{text: icon.Score, icon: img}
 			}
 		}
 	}
+	return ratingRun{text: label}
+}
+
+func (e PosterElements) ratingRuns(ctx context.Context) ratingLine {
+	runs := make(ratingLine, len(e.RatingLabels))
+	for i, label := range e.RatingLabels {
+		runs[i] = ratingRunForLabel(ctx, label, e.ratingIcons[i])
+	}
 	return runs
+}
+
+type legacyRatingMarks struct {
+	Start int
+	Icons []ratingIcon
 }
 
 func primaryRatingLine(e PosterElements, cfg Settings) ratingLine {

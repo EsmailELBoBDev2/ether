@@ -104,35 +104,36 @@ func ScopeFromContext(ctx context.Context) Scope {
 // StyleOverride holds optional field-level overrides applied by a Preset or
 // StyleRule on top of the server's base Settings.
 type StyleOverride struct {
-	Enabled            *bool         `json:"enabled,omitempty"`
-	Status             *bool         `json:"status,omitempty"`
-	Quality            *bool         `json:"quality,omitempty"`
-	Ratings            *bool         `json:"ratings,omitempty"`
-	Details            *bool         `json:"details,omitempty"`
-	EpisodeBadges      *bool         `json:"episodeBadges,omitempty"`
-	Landscape          *bool         `json:"landscape,omitempty"`
-	AgeRating          *bool         `json:"ageRating,omitempty"`
-	Style              string        `json:"style,omitempty"`
-	Position           string        `json:"position,omitempty"`
-	Size               string        `json:"size,omitempty"`
-	Accent             string        `json:"accent,omitempty"`
-	RatingStyle        string        `json:"ratingStyle,omitempty"`
-	ArtworkMode        string        `json:"artworkMode,omitempty"`
-	LogoSize           string        `json:"logoSize,omitempty"`
-	Vignette           string        `json:"vignette,omitempty"`
-	RatingSourceFormat string        `json:"ratingSourceFormat,omitempty"`
-	RatingLayout       string        `json:"ratingLayout,omitempty"`
-	RatingPalette      string        `json:"ratingPalette,omitempty"`
-	RibbonShape        string        `json:"ribbonShape,omitempty"`
-	RibbonFinish       string        `json:"ribbonFinish,omitempty"`
-	RibbonTrigger      string        `json:"ribbonTrigger,omitempty"`
-	RibbonText         string        `json:"ribbonText,omitempty"`
-	RibbonColor        string        `json:"ribbonColor,omitempty"`
-	QualityStyle       string        `json:"qualityStyle,omitempty"`
-	AgeStyle           string        `json:"ageStyle,omitempty"`
-	Canvas             *CanvasDesign `json:"canvas,omitempty"`
-	HideDenominator    *bool         `json:"hideDenominator,omitempty"`
-	HideDot            *bool         `json:"hideDot,omitempty"`
+	Enabled         *bool         `json:"enabled,omitempty"`
+	Status          *bool         `json:"status,omitempty"`
+	Quality         *bool         `json:"quality,omitempty"`
+	Ratings         *bool         `json:"ratings,omitempty"`
+	Details         *bool         `json:"details,omitempty"`
+	EpisodeBadges   *bool         `json:"episodeBadges,omitempty"`
+	Landscape       *bool         `json:"landscape,omitempty"`
+	AgeRating       *bool         `json:"ageRating,omitempty"`
+	Style           string        `json:"style,omitempty"`
+	Position        string        `json:"position,omitempty"`
+	Size            string        `json:"size,omitempty"`
+	Accent          string        `json:"accent,omitempty"`
+	RatingStyle     string        `json:"ratingStyle,omitempty"`
+	ArtworkMode     string        `json:"artworkMode,omitempty"`
+	LogoSize        string        `json:"logoSize,omitempty"`
+	Vignette        string        `json:"vignette,omitempty"`
+	RatingLayout    string        `json:"ratingLayout,omitempty"`
+	RatingPalette   string        `json:"ratingPalette,omitempty"`
+	RibbonShape     string        `json:"ribbonShape,omitempty"`
+	RibbonFinish    string        `json:"ribbonFinish,omitempty"`
+	RibbonTrigger   string        `json:"ribbonTrigger,omitempty"`
+	RibbonText      string        `json:"ribbonText,omitempty"`
+	RibbonColor     string        `json:"ribbonColor,omitempty"`
+	QualityStyle    string        `json:"qualityStyle,omitempty"`
+	AgeStyle        string        `json:"ageStyle,omitempty"`
+	Canvas          *CanvasDesign `json:"canvas,omitempty"`
+	HideDenominator *bool         `json:"hideDenominator,omitempty"`
+	HideDot         *bool         `json:"hideDot,omitempty"`
+
+	RatingSourceFormat string `json:"ratingSourceFormat,omitempty"`
 }
 
 // StyleRule scopes a poster style override to a specific library, client
@@ -159,28 +160,27 @@ func boolPtr(v bool) *bool { return &v }
 
 // Presets returns the built-in curated Poster Studio presets.
 func Presets() []Preset {
-	return []Preset{
+	presets := []Preset{
 		{
 			ID:          "frosted_notch",
 			Name:        "Frosted Bar + Notch",
 			Description: "Textless poster with clearlogo, frosted bottom rating bar, top status notch, and corner quality mark",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(true),
-				Quality:            boolPtr(true),
-				Ratings:            boolPtr(true),
-				Details:            boolPtr(true),
-				HideDenominator:    boolPtr(true),
-				ArtworkMode:        ArtworkModeTextless,
-				LogoSize:           "medium",
-				Vignette:           VignetteTinted,
-				RatingStyle:        "combined",
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutFrostedBar,
-				RatingPalette:      RatingPaletteTiered,
-				RibbonShape:        RibbonShapeNotch,
-				RibbonFinish:       RibbonFinishFrosted,
-				QualityStyle:       QualityStyleBookmark,
+				Enabled:         boolPtr(true),
+				Status:          boolPtr(true),
+				Quality:         boolPtr(true),
+				Ratings:         boolPtr(true),
+				Details:         boolPtr(true),
+				HideDenominator: boolPtr(true),
+				ArtworkMode:     ArtworkModeTextless,
+				LogoSize:        "medium",
+				Vignette:        VignetteTinted,
+				RatingStyle:     "combined",
+				RatingLayout:    RatingLayoutFrostedBar,
+				RatingPalette:   RatingPaletteTiered,
+				RibbonShape:     RibbonShapeNotch,
+				RibbonFinish:    RibbonFinishFrosted,
+				QualityStyle:    QualityStyleBookmark,
 			},
 		},
 		{
@@ -188,22 +188,21 @@ func Presets() []Preset {
 			Name:        "Tinted Mini + Sash",
 			Description: "Poster-tinted bottom vignette, minimalist year and score line, and diagonal corner sash",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(true),
-				Quality:            boolPtr(true),
-				Ratings:            boolPtr(true),
-				Details:            boolPtr(true),
-				HideDenominator:    boolPtr(true),
-				ArtworkMode:        ArtworkModeTextless,
-				LogoSize:           "medium",
-				Vignette:           VignetteTinted,
-				RatingStyle:        "combined",
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutMinimalist,
-				RatingPalette:      RatingPaletteTiered,
-				RibbonShape:        RibbonShapeSash,
-				RibbonFinish:       RibbonFinishFilled,
-				QualityStyle:       QualityStyleEdgePill,
+				Enabled:         boolPtr(true),
+				Status:          boolPtr(true),
+				Quality:         boolPtr(true),
+				Ratings:         boolPtr(true),
+				Details:         boolPtr(true),
+				HideDenominator: boolPtr(true),
+				ArtworkMode:     ArtworkModeTextless,
+				LogoSize:        "medium",
+				Vignette:        VignetteTinted,
+				RatingStyle:     "combined",
+				RatingLayout:    RatingLayoutMinimalist,
+				RatingPalette:   RatingPaletteTiered,
+				RibbonShape:     RibbonShapeSash,
+				RibbonFinish:    RibbonFinishFilled,
+				QualityStyle:    QualityStyleEdgePill,
 			},
 		},
 		{
@@ -211,22 +210,21 @@ func Presets() []Preset {
 			Name:        "Score Bar + Notch",
 			Description: "Color-coded score bar along the bottom edge with clearlogo and top status notch",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(true),
-				Quality:            boolPtr(true),
-				Ratings:            boolPtr(true),
-				Details:            boolPtr(true),
-				HideDenominator:    boolPtr(true),
-				ArtworkMode:        ArtworkModeTextless,
-				LogoSize:           "medium",
-				Vignette:           VignetteDark,
-				RatingStyle:        "combined",
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutScoreBar,
-				RatingPalette:      RatingPaletteTiered,
-				RibbonShape:        RibbonShapeNotch,
-				RibbonFinish:       RibbonFinishFilled,
-				QualityStyle:       QualityStyleQualityAge,
+				Enabled:         boolPtr(true),
+				Status:          boolPtr(true),
+				Quality:         boolPtr(true),
+				Ratings:         boolPtr(true),
+				Details:         boolPtr(true),
+				HideDenominator: boolPtr(true),
+				ArtworkMode:     ArtworkModeTextless,
+				LogoSize:        "medium",
+				Vignette:        VignetteDark,
+				RatingStyle:     "combined",
+				RatingLayout:    RatingLayoutScoreBar,
+				RatingPalette:   RatingPaletteTiered,
+				RibbonShape:     RibbonShapeNotch,
+				RibbonFinish:    RibbonFinishFilled,
+				QualityStyle:    QualityStyleQualityAge,
 			},
 		},
 		{
@@ -234,22 +232,21 @@ func Presets() []Preset {
 			Name:        "Clean Text + Sash",
 			Description: "Crisp numeric score and details on a soft dark scrim with frosted diagonal sash and quality pill",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(true),
-				Quality:            boolPtr(true),
-				Ratings:            boolPtr(true),
-				Details:            boolPtr(true),
-				HideDenominator:    boolPtr(true),
-				ArtworkMode:        ArtworkModeTextless,
-				LogoSize:           "medium",
-				Vignette:           VignetteDark,
-				RatingStyle:        "combined",
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutClean,
-				RatingPalette:      RatingPaletteTiered,
-				RibbonShape:        RibbonShapeSash,
-				RibbonFinish:       RibbonFinishFrosted,
-				QualityStyle:       QualityStyleEdgePill,
+				Enabled:         boolPtr(true),
+				Status:          boolPtr(true),
+				Quality:         boolPtr(true),
+				Ratings:         boolPtr(true),
+				Details:         boolPtr(true),
+				HideDenominator: boolPtr(true),
+				ArtworkMode:     ArtworkModeTextless,
+				LogoSize:        "medium",
+				Vignette:        VignetteDark,
+				RatingStyle:     "combined",
+				RatingLayout:    RatingLayoutClean,
+				RatingPalette:   RatingPaletteTiered,
+				RibbonShape:     RibbonShapeSash,
+				RibbonFinish:    RibbonFinishFrosted,
+				QualityStyle:    QualityStyleEdgePill,
 			},
 		},
 		{
@@ -257,21 +254,20 @@ func Presets() []Preset {
 			Name:        "Original Art Minimal",
 			Description: "Keeps original poster typography intact with compact top notch and minimalist footer",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(true),
-				Quality:            boolPtr(true),
-				Ratings:            boolPtr(true),
-				Details:            boolPtr(false),
-				HideDenominator:    boolPtr(true),
-				ArtworkMode:        ArtworkModeOriginal,
-				Vignette:           VignetteNone,
-				RatingStyle:        "combined",
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutMinimalist,
-				RatingPalette:      RatingPaletteTiered,
-				RibbonShape:        RibbonShapeNotch,
-				RibbonFinish:       RibbonFinishFrosted,
-				QualityStyle:       QualityStyleBookmark,
+				Enabled:         boolPtr(true),
+				Status:          boolPtr(true),
+				Quality:         boolPtr(true),
+				Ratings:         boolPtr(true),
+				Details:         boolPtr(false),
+				HideDenominator: boolPtr(true),
+				ArtworkMode:     ArtworkModeOriginal,
+				Vignette:        VignetteNone,
+				RatingStyle:     "combined",
+				RatingLayout:    RatingLayoutMinimalist,
+				RatingPalette:   RatingPaletteTiered,
+				RibbonShape:     RibbonShapeNotch,
+				RibbonFinish:    RibbonFinishFrosted,
+				QualityStyle:    QualityStyleBookmark,
 			},
 		},
 		{
@@ -279,23 +275,22 @@ func Presets() []Preset {
 			Name:        "Cinema Glass",
 			Description: "Translucent glass pills anchored cleanly along one compact bottom row",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(true),
-				Quality:            boolPtr(true),
-				Ratings:            boolPtr(true),
-				Details:            boolPtr(false),
-				HideDenominator:    boolPtr(true),
-				Style:              "glass",
-				Position:           "bottom",
-				RatingStyle:        "sources",
-				ArtworkMode:        ArtworkModeOriginal,
-				Vignette:           VignetteDark,
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutPills,
-				RatingPalette:      RatingPaletteAccent,
-				RibbonShape:        RibbonShapePill,
-				RibbonFinish:       RibbonFinishFrosted,
-				QualityStyle:       QualityStyleEdgePill,
+				Enabled:         boolPtr(true),
+				Status:          boolPtr(true),
+				Quality:         boolPtr(true),
+				Ratings:         boolPtr(true),
+				Details:         boolPtr(false),
+				HideDenominator: boolPtr(true),
+				Style:           "glass",
+				Position:        "bottom",
+				RatingStyle:     "sources",
+				ArtworkMode:     ArtworkModeOriginal,
+				Vignette:        VignetteDark,
+				RatingLayout:    RatingLayoutPills,
+				RatingPalette:   RatingPaletteAccent,
+				RibbonShape:     RibbonShapePill,
+				RibbonFinish:    RibbonFinishFrosted,
+				QualityStyle:    QualityStyleEdgePill,
 			},
 		},
 		{
@@ -303,24 +298,23 @@ func Presets() []Preset {
 			Name:        "Spotlight Solid",
 			Description: "High-contrast solid accent pills sized for TV distance in a single compact row",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(true),
-				Quality:            boolPtr(true),
-				Ratings:            boolPtr(true),
-				Details:            boolPtr(false),
-				HideDenominator:    boolPtr(true),
-				Style:              "solid",
-				Position:           "bottom",
-				Size:               "large",
-				RatingStyle:        "sources",
-				ArtworkMode:        ArtworkModeOriginal,
-				Vignette:           VignetteDark,
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutPills,
-				RatingPalette:      RatingPaletteAccent,
-				RibbonShape:        RibbonShapePill,
-				RibbonFinish:       RibbonFinishFilled,
-				QualityStyle:       QualityStyleEdgePill,
+				Enabled:         boolPtr(true),
+				Status:          boolPtr(true),
+				Quality:         boolPtr(true),
+				Ratings:         boolPtr(true),
+				Details:         boolPtr(false),
+				HideDenominator: boolPtr(true),
+				Style:           "solid",
+				Position:        "bottom",
+				Size:            "large",
+				RatingStyle:     "sources",
+				ArtworkMode:     ArtworkModeOriginal,
+				Vignette:        VignetteDark,
+				RatingLayout:    RatingLayoutPills,
+				RatingPalette:   RatingPaletteAccent,
+				RibbonShape:     RibbonShapePill,
+				RibbonFinish:    RibbonFinishFilled,
+				QualityStyle:    QualityStyleEdgePill,
 			},
 		},
 		{
@@ -328,20 +322,23 @@ func Presets() []Preset {
 			Name:        "Clean Posters",
 			Description: "No visual overlays while preserving pinned artwork and language localization",
 			Override: StyleOverride{
-				Enabled:            boolPtr(true),
-				Status:             boolPtr(false),
-				Quality:            boolPtr(false),
-				Ratings:            boolPtr(false),
-				Details:            boolPtr(false),
-				ArtworkMode:        ArtworkModeOriginal,
-				Vignette:           VignetteNone,
-				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutOff,
-				RibbonShape:        RibbonShapeOff,
-				QualityStyle:       QualityStyleOff,
+				Enabled:      boolPtr(true),
+				Status:       boolPtr(false),
+				Quality:      boolPtr(false),
+				Ratings:      boolPtr(false),
+				Details:      boolPtr(false),
+				ArtworkMode:  ArtworkModeOriginal,
+				Vignette:     VignetteNone,
+				RatingLayout: RatingLayoutOff,
+				RibbonShape:  RibbonShapeOff,
+				QualityStyle: QualityStyleOff,
 			},
 		},
 	}
+	for i := range presets {
+		presets[i].Override.RatingSourceFormat = RatingSourceIcon
+	}
+	return presets
 }
 
 func presetByID(id string) (Preset, bool) {
@@ -525,8 +522,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 // UsesStudioCompositor reports whether settings enable any clean-room Poster
 // Studio visual feature beyond Ether's legacy unset-studio pill renderer.
 func (v Settings) UsesStudioCompositor() bool {
-	if (v.Ratings && v.RatingStyle != "combined" && v.RatingSourceFormat == RatingSourceIcon) ||
-		v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
+	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
 		v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
 		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
 		return true

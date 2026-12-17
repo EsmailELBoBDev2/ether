@@ -398,7 +398,8 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 	offered := 0
 	usedFiles := versionDisplayFiles(title, auto)
 	usedLabels := map[string]bool{autoVersionName: true}
-	for n, v := range variants {
+	for _, n := range quality.VersionMenuOrder(variants) {
+		v := variants[n]
 		if v.Auto {
 			continue
 		}

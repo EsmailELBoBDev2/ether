@@ -237,6 +237,24 @@ func IsExplicitVersionSlotSelector(selector string) bool {
 	return strings.HasPrefix(selector, VersionSelectorPrefix) && !IsAutoVersionSelector(selector)
 }
 
+// IsAlternativeVersionSlot reads the picker role of a configured slot.
+// Only the resolver authorizes a selector for playback.
+func IsAlternativeVersionSlot(selector string) bool {
+	if !strings.HasPrefix(selector, VersionSelectorPrefix) || len(selector) > 256 {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(selector, VersionSelectorPrefix))
+	if err != nil {
+		return false
+	}
+	var slot struct {
+		Kind    string `json:"k"`
+		Ordinal int    `json:"n"`
+	}
+	return json.Unmarshal(raw, &slot) == nil &&
+		(slot.Kind == "alternative" || slot.Kind == "distinct" || slot.Kind == "tier" && slot.Ordinal > 0)
+}
+
 // VersionSlotLanguage returns the audio language a per-language version
 // slot was offered for, as encoded in its selector, or "" for Auto,
 // other slots and concrete release IDs. Reading it never authorizes

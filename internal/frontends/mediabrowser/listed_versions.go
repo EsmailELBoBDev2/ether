@@ -94,7 +94,7 @@ func (i *instance) listedVersionSlots(r *http.Request, viewer *frontend.Viewer, 
 	if err != nil || len(versions) == 0 {
 		return frontend.VersionScope{}, nil
 	}
-	return scope, versions
+	return scope, quality.OrderedVersionMenu(versions)
 }
 
 func listedVersionSelector(v frontend.ReleaseVariant) string {

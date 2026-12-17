@@ -91,7 +91,7 @@ func TestCacheSnapshotExplainsReleasesAndOwnerPin(t *testing.T) {
 		for _, c := range r.Reason.Causes {
 			codes[c.Code] = true
 		}
-		if !codes[core.CacheCausePlaying] || !codes[core.CacheCauseOwnerPin] {
+		if !codes[core.CacheCausePlayed] || !codes[core.CacheCauseOwnerPin] || codes[core.CacheCausePlaying] || codes[core.CacheCausePaused] {
 			t.Fatalf("causes = %+v", r.Reason.Causes)
 		}
 		if r.Reason.Retention.Kind != "pinned" || len(r.Reason.Retention.Pins) == 0 {

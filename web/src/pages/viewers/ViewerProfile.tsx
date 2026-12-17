@@ -455,6 +455,7 @@ export default function ViewerProfile() {
           isOwner={v.isOwner}
           photo={v.thumb}
           rating={v.ageLimit ?? ""}
+          defaultVelaSkinId={v.defaultVelaSkinId}
           onChanged={async () => {
             await viewer.reload();
             setSettingsRev((n) => n + 1);

@@ -5106,6 +5106,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     },
   ];
   const profilePINs = new Set([3]);
+  const defaultVelaSkins = new Map<number, string>();
 
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
@@ -10396,6 +10397,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         return err(409, "directory_link_conflict", "Could not change the directory account.");
       }
+      if (seg[2] === "default-vela-skin" && (method === "GET" || method === "PUT")) {
+        if (v.lifecycle?.source === "dlnaGuest")
+          return err(404, "not_found", "This is no longer available.");
+        if (method === "PUT")
+          defaultVelaSkins.set(id, (body as { defaultVelaSkinId: string }).defaultVelaSkinId);
+        return json({ defaultVelaSkinId: defaultVelaSkins.get(id) ?? "" });
+      }
       if (seg[2] === "recommendation-languages") {
         if (method === "PUT") {
           viewerRecommendationLanguages.set(id, (body as { languages: string[] }).languages);
@@ -10466,7 +10474,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
           lifecycle,
           ...(v.lifecycle?.source === "dlnaGuest"
             ? {}
-            : { profilePinRequired: profilePINs.has(id) }),
+            : {
+                profilePinRequired: profilePINs.has(id),
+                defaultVelaSkinId: defaultVelaSkins.get(id) ?? "",
+              }),
           recent: clearedProfileHistory.has(id) ? [] : recent,
         });
       }

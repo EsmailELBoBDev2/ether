@@ -322,8 +322,43 @@ func (s Search) visibleCandidates(ctx context.Context, viewer *core.User, raw []
 func (s Search) Find(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
 	ctx, cancel := frontend.SearchBudget(ctx)
 	defer cancel()
+	items, err := s.findTitles(ctx, viewer, query, types, limit)
+	if err != nil || s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
+		catalog.IsExternalTitleSearch(query) || catalog.IsPersonIDSearch(query) || HasPersonOrTitleMatch(items) || namesTitle(query, items) {
+		return items, err
+	}
+	natural := frontend.StartSearchRead(ctx, func(ctx context.Context) []core.Title {
+		return s.naturalTitles(ctx, viewer, query, types, limit)
+	})
+	found := frontend.ReadSearchResult(ctx, natural)
+	items, _ = frontend.MergeSearchTitleIdentities(found, items)
+	if limit > 0 {
+		items = items[:min(len(items), limit)]
+	}
+	return items, nil
+}
+
+func (s Search) naturalTitles(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) []core.Title {
+	ctx = s.withViewer(core.WithExplicitSearch(core.WithCatalogViewer(fullSearch(ctx), viewer)), viewer)
+	items, ok := s.Natural(ctx, viewer, query, limit)
+	if !ok {
+		return nil
+	}
+	allowed := make(map[core.MediaType]bool, len(types))
+	for _, typ := range types {
+		allowed[typ] = true
+	}
+	if s.Unrestricted != nil && s.Unrestricted(viewer) {
+		return s.filterCandidates(ctx, viewer, items, allowed, len(allowed) > 0)
+	}
+	return s.visibleCandidates(ctx, viewer, items, allowed)
+}
+
+func (s Search) findTitles(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
+	ctx, cancel := frontend.SearchBudget(ctx)
+	defer cancel()
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	if strings.TrimSpace(query) == "" || len(types) == 0 {
+	if strings.TrimSpace(query) == "" || len(types) == 0 || s.Catalog == nil {
 		return nil, nil
 	}
 	ctx = s.withViewer(core.WithExplicitSearch(ctx), viewer)
@@ -456,12 +491,12 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if catalog.IsExternalTitleSearch(query) {
 		s.flightGate().supersede(ctx, viewer, query)
-		items, err := s.Find(ctx, viewer, query, types, limit)
+		items, err := s.findTitles(ctx, viewer, query, types, limit)
 		return SearchResults{Items: items}, err
 	}
 	ds, hasDescriptive := s.Vibe.Source.(core.DescriptiveSearcher)
 	if hasDescriptive || s.Natural != nil {
-		keyword, err := s.Find(ctx, viewer, query, types, limit)
+		keyword, err := s.findTitles(ctx, viewer, query, types, limit)
 		if err != nil {
 			return SearchResults{}, err
 		}
@@ -473,18 +508,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		var natural <-chan []core.Title
 		if s.Natural != nil {
 			natural = frontend.StartSearchRead(ctx, func(ctx context.Context) []core.Title {
-				items, ok := s.Natural(fullSearch(ctx), viewer, query, limit)
-				if !ok {
-					return nil
-				}
-				allowed := make(map[core.MediaType]bool, len(types))
-				for _, typ := range types {
-					allowed[typ] = true
-				}
-				if s.Unrestricted != nil && s.Unrestricted(viewer) {
-					return s.filterCandidates(ctx, viewer, items, allowed, len(allowed) > 0)
-				}
-				return s.visibleCandidates(ctx, viewer, items, allowed)
+				return s.naturalTitles(ctx, viewer, query, types, limit)
 			})
 		}
 		if hasDescriptive {
@@ -511,34 +535,41 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		return out, nil
 	}
 
-	// A static collection source can resolve beside the title index.
+	// Static collection sources retain their existing precedence.
 	type vibeRead struct {
 		collection *core.Collection
 		items      []core.Title
 		handled    bool
 		err        error
 	}
-	readVibe := func(ctx context.Context) vibeRead {
-		collection, items, handled, err := s.Vibe.Find(ctx, viewer, query)
-		return vibeRead{collection, items, handled, err}
+	readVibe := func() vibeRead {
+		ch := frontend.StartSearchRead(ctx, func(ctx context.Context) vibeRead {
+			collection, items, handled, err := s.Vibe.Find(ctx, viewer, query)
+			return vibeRead{collection, items, handled, err}
+		})
+		return frontend.ReadSearchResult(ctx, ch)
 	}
-	var vibes <-chan vibeRead
 	if collections && s.Vibe.Source != nil {
-		vibes = frontend.StartSearchRead(ctx, readVibe)
-	}
-	items, err := s.Find(ctx, viewer, query, types, limit)
-	if vibes == nil && err == nil && len(items) == 0 && !collections && s.Vibe.Source != nil {
-		vibes = frontend.StartSearchRead(ctx, readVibe)
-	}
-	if vibes != nil {
-		vibe := frontend.ReadSearchResult(ctx, vibes)
-		if vibe.err != nil && ctx.Err() == nil {
+		vibe := readVibe()
+		if vibe.err != nil {
 			return SearchResults{}, vibe.err
 		}
 		if vibe.handled {
+			items, err := s.findTitles(ctx, viewer, query, types, limit)
 			if err == nil && namesExactTitle(query, items) {
 				vibe.items = items
 			}
+			vibe.items, _ = frontend.MergeSearchTitleIdentities(nil, vibe.items)
+			return SearchResults{Collection: vibe.collection, Items: vibe.items, CollectionSearch: true}, nil
+		}
+	}
+	items, err := s.findTitles(ctx, viewer, query, types, limit)
+	if err == nil && len(items) == 0 && !collections && s.Vibe.Source != nil {
+		vibe := readVibe()
+		if vibe.err != nil {
+			return SearchResults{}, vibe.err
+		}
+		if vibe.handled {
 			vibe.items, _ = frontend.MergeSearchTitleIdentities(nil, vibe.items)
 			return SearchResults{Collection: vibe.collection, Items: vibe.items, CollectionSearch: true}, nil
 		}
@@ -559,7 +590,7 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 	if len(types) == 0 {
 		types = []core.MediaType{core.TypeMovie, core.TypeShow}
 	}
-	keyword, err := s.Find(ctx, viewer, query, types, limit)
+	keyword, err := s.findTitles(ctx, viewer, query, types, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -641,8 +672,10 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 		}
 		// Subscribe before waiting so a timed-out HTTP request leaves
 		// the shared job alive for the next request for this query.
-		result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
-		if describePending(result.State) {
+		if ctrl != nil {
+			result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
+		}
+		if ctrl == nil || describePending(result.State) {
 			core.SearchPendingFrom(ctx).Mark()
 			waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
 			stop := context.AfterFunc(slotCtx, cancelWait)

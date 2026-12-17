@@ -560,6 +560,13 @@ To serve Music or Books searches too, declare
 the host the opened URL lives on in `permissions.network`. See
 "Source plugins that answer category searches" in docs/plugin-kinds.md.
 
+If your source has no search quota or manages its own, add `background: true`
+inside `ether.contributes.source.search` to allow scheduled and warm-up
+category searches. Read the request's `purpose` (for example `warmup` from
+a scheduled job) if you want to limit the work for that search. The plugin's
+search limits and Ether's request spacing still apply. The field defaults to
+`false`, and `ether plugin check` points category search authors to it.
+
 For Usenet releases, a category search can supply `ether.nzbXml` (inline XML),
 `ether.nzb` (an ID served by `sourceNZB` / `SourceNZB` / `source_nzb`), or
 `ether.nzbRef` (a permanent reference from `nzb_request`). Give the result an

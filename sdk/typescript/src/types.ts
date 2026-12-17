@@ -354,6 +354,8 @@ export interface FileCoverageResponse {
 export interface SourceSearchMeta {
   categories: number[];
   lookups?: string[];
+  /** Lets Ether send scheduled and warm-up category searches. Defaults to false. */
+  background?: boolean;
 }
 
 export interface ChannelsMeta {

@@ -804,6 +804,8 @@ type FileCoverageResponse struct {
 type SourceSearchMeta struct {
 	Categories []int    `json:"categories"`
 	Lookups    []string `json:"lookups,omitempty"`
+	// Background lets Ether send scheduled and warm-up category searches.
+	Background bool `json:"background,omitempty"`
 }
 
 // ChannelsMeta describes a Live TV channel contribution.

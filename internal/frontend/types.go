@@ -274,3 +274,8 @@ type VersionIneligibleError = core.VersionIneligibleError
 func OutputGeometry(video *StreamInfo, maxHeight int) (int, int) {
 	return core.VideoOutputGeometry(video, maxHeight)
 }
+
+// WithMovieResumeCutoff applies the client's movie recency window to watch reads.
+func WithMovieResumeCutoff(ctx context.Context, since time.Time) context.Context {
+	return core.WithMovieResumeCutoff(ctx, since)
+}

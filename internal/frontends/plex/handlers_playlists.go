@@ -830,17 +830,15 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query, status := parsePlaylistQuery(q, true)
-	if status != 0 && s.playlists() != nil && pr.User != nil {
-		if key, err := keyParam(r); err == nil && key.Kind() == frontend.KindPlaylist {
-			writeHTTPError(w, status)
-			return
-		}
-	}
 	if status == 0 && s.writeStaticMoviePlaylistPage(w, r, pr, query) {
 		return
 	}
 	pl, ok := s.playlistFromParam(w, r)
 	if !ok {
+		return
+	}
+	if status != 0 {
+		writeHTTPError(w, status)
 		return
 	}
 	// The SQL path applies projections, predicates and pagination in the catalogue.

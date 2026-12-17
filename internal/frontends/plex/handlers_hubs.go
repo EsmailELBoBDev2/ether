@@ -822,7 +822,7 @@ func (s *Server) readContinueHub(ctx context.Context, pr *Request, v cwVariant, 
 		if unfiltered {
 			selector = selector.WithoutFilter()
 		}
-		items, state, more := selector.Shelf(ctx, pr.User, t, fetch)
+		items, state, more := selector.Shelf(frontend.WithMovieResumeCutoff(ctx, s.onDeckSince()), pr.User, t, fetch)
 		return selection{items, state, more}, ctx.Err()
 	})
 	items, state, more := append([]frontend.Title(nil), picked.items...), maps.Clone(picked.state), picked.more

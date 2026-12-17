@@ -2398,24 +2398,21 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		check := q
 		check.FilterByProviderIDs = false
 		check.ProviderIDs = nil
-		filtered := make([]core.Title, 0, len(items))
+		candidates := make([]core.Title, 0, len(items))
 		entryIndexes := make(map[core.RatingKey][]int)
 		for idx, title := range items {
 			if q.FilterByProviderIDs && !providerKeySet[title.Key] && !titleMatchesProviderIDs(title, q.ProviderIDs) {
 				continue
 			}
-			ok, e := s.matchesUserQuery(ctx, v, title, check)
-			if e != nil {
-				return core.Page{}, e
-			}
-			if ok {
-				filtered = append(filtered, title)
-				if entries != nil {
-					entryIndexes[title.Key] = append(entryIndexes[title.Key], idx)
-				}
+			candidates = append(candidates, title)
+			if entries != nil {
+				entryIndexes[title.Key] = append(entryIndexes[title.Key], idx)
 			}
 		}
-		items = filtered
+		items, err = s.filterTitleCandidates(ctx, v, candidates, check)
+		if err != nil {
+			return core.Page{}, err
+		}
 		if entries != nil {
 			err = s.sortTitles(ctx, items, q)
 		} else {

@@ -337,7 +337,7 @@ func (v *versionHandles) ListedHandle(scope frontend.VersionScope, item core.Rat
 
 // ResolveListed resolves an id ListedHandle derived for item: it matches the
 // id against the projected choice first, then against current offers for
-// this item. Only a matched handle is recorded.
+// this item. A matched handle is recorded only outside quiet reads.
 func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string) (frontend.VersionTarget, error) {
 	handle = normalizeVersionHandle(handle)
 	if handle == "" {
@@ -392,8 +392,10 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 }
 
 func (v *versionHandles) admitListedVersion(ctx context.Context, item core.RatingKey, handle, release string) (frontend.VersionTarget, error) {
-	if err := v.remember(ctx, item, map[string]string{release: handle}); err != nil {
-		return frontend.VersionTarget{}, err
+	if !frontend.QuietIdentity(ctx) {
+		if err := v.remember(ctx, item, map[string]string{release: handle}); err != nil {
+			return frontend.VersionTarget{}, err
+		}
 	}
 	return frontend.VersionTarget{Item: item, Release: release}, nil
 }

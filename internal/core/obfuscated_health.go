@@ -21,16 +21,19 @@ func WithObfuscatedHealthBudget(ctx, parent context.Context, end time.Time, onUs
 }
 
 // ObfuscatedHealthContext retains the check's values and uses the lifetime of
-// the candidate rather than the ordinary health timer. The caller owns cancel.
+// the candidate rather than the ordinary health timer. A nil cancel means
+// the original context still applies.
 func ObfuscatedHealthContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	budget, ok := ctx.Value(obfuscatedHealthKey{}).(obfuscatedHealthBudget)
 	if !ok || ctx.Err() != nil {
-		return ctx, func() {}
+		return ctx, nil
 	}
 	if end, ok := budget.parent.Deadline(); ok && end.Before(budget.end) {
 		budget.end = end
 	}
-	budget.onUse()
+	if budget.onUse != nil {
+		budget.onUse()
+	}
 	work, cancel := context.WithDeadline(context.WithoutCancel(ctx), budget.end)
 	stop := context.AfterFunc(budget.parent, cancel)
 	if budget.parent.Err() != nil {

@@ -140,10 +140,14 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	}
 
 	needsIdentification := b.shouldProbe(cands)
-	if needsIdentification && len(b.unknownFilesExcept(nil, 2)) == 2 {
+	extendedPlan := false
+	if needsIdentification && len(b.unknownFilesExcept(nil, 2)) == 2 && !rel.hasReusablePlan() {
 		var cancel context.CancelFunc
 		ctx, cancel = core.ObfuscatedHealthContext(ctx)
-		defer cancel()
+		if cancel != nil {
+			extendedPlan = true
+			defer cancel()
+		}
 	}
 	if !repairDeadline.IsZero() {
 		var cancel context.CancelFunc
@@ -312,6 +316,38 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			}
 			if needsIdentification && ready.p == nil {
 				return false, fmt.Errorf("%w: %w", core.ErrSourceLayoutUnknown, ctx.Err())
+			}
+			if extendedPlan && ready.p != nil {
+				// Preserve a conclusive negative if it arrived alongside the
+				// deadline. Only evidence for the selected layout applies.
+				if !gotStats {
+					res = <-statCh
+					gotStats = true
+					record(res)
+				}
+				if sameFiles(res.files, ready.p.vols) {
+					if res.out.missing > 0 {
+						core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
+						return false, fmt.Errorf("stream: sampled BODY or STAT unavailable: %w", core.ErrArticleMissing)
+					}
+					if errors.Is(res.out.err, core.ErrSourceUnavailable) ||
+						(res.out.err != nil && !errors.Is(res.out.err, context.Canceled) && !errors.Is(res.out.err, context.DeadlineExceeded)) {
+						return false, res.out.err
+					}
+				}
+				_, par2Err := ready.p.par2Verdict()
+				if par2VerifyStarted && !gotPar2 {
+					pr := <-par2VerifyCh
+					gotPar2 = true
+					trace.Par2 = pr.elapsed
+					if pr.err != nil {
+						par2Err = pr.err
+					}
+				}
+				if IsRejection(par2Err) {
+					par2Fail(par2Err)
+					return false, par2Err
+				}
 			}
 			return false, ctx.Err()
 		case res = <-statCh:

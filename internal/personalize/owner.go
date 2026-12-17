@@ -1032,7 +1032,8 @@ func (e *Engine) Activity(ctx context.Context, days int) ([]core.ActivityDay, er
 }
 
 // ViewerStats returns a snapshot for the requested viewers. Refreshing the
-// aggregate never holds the request lock or queries history on this path.
+// aggregate never queries history on this path. A cold read signals the
+// scheduler and returns the usual empty totals while the snapshot is built.
 func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]core.ViewerStats, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1040,6 +1041,9 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 	e.viewerStatsMu.RLock()
 	snapshot := e.viewerStats
 	e.viewerStatsMu.RUnlock()
+	if snapshot == nil && e.viewerStatsWake != nil {
+		e.viewerStatsWakeOnce.Do(func() { close(e.viewerStatsWake) })
+	}
 	out := make(map[int64]core.ViewerStats, len(userIDs))
 	for _, id := range userIDs {
 		st := snapshot[id]

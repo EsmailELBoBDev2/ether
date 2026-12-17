@@ -327,6 +327,9 @@ type Engine struct {
 	actRes        *activityResult
 	viewerStatsMu sync.RWMutex
 	viewerStats   map[int64]core.ViewerStats
+	// The first cold owner read can wake the scheduler for one retry.
+	viewerStatsWake     chan struct{}
+	viewerStatsWakeOnce sync.Once
 
 	rk *rankerState // learned ranker (ranker.go); nil when disabled
 
@@ -376,6 +379,9 @@ func New(opts Options) (*Engine, error) {
 		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
 		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, closedPlays: map[playKey]closedPlay{}, memo: map[memoKey]*memoEntry{},
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),
+	}
+	if opts.RefreshEvery > 0 {
+		e.viewerStatsWake = make(chan struct{})
 	}
 	e.rec = newRecorder(st, e.log, opts.ImpressionBuffer, opts.FlushEvery)
 	var err error

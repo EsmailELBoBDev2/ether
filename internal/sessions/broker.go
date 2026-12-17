@@ -391,6 +391,8 @@ type Broker struct {
 	discPrewarms         map[int64]*discPrewarm
 	discPrewarmFailures  *lru.Cache[versionOfferScope, time.Time]
 	deliveryHops         directDeliveryHopStore
+
+	queueVersionMutations bool
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -452,6 +454,7 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 			return nil, err
 		}
 		if wal {
+			b.queueVersionMutations = true
 			b.sessionBarriers = store.NewOutbox(store.OutboxOptions[string, sessionBarrierWrite]{
 				SQLiteDB: d.DB,
 				Name:     "session admission", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
@@ -489,7 +492,6 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 				Name:     "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
 			})
-
 		}
 	}
 	// Version IDs are derived deterministically. Queue their reverse lookup

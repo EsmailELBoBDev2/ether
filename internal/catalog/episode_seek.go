@@ -18,6 +18,8 @@ func episodeSeekSpecs(q core.BrowseQuery) []core.SortSpec {
 	switch q.Sort {
 	case core.SortEpisodeSequence:
 		return []core.SortSpec{{}, {}}
+	case core.SortContentRating:
+		return []core.SortSpec{{}, {Desc: q.Desc}}
 	case core.SortTitle, core.SortAdded, core.SortReleased, core.SortUpdated, core.SortRating, core.SortDuration, core.SortPopularity, core.SortYear:
 		return []core.SortSpec{{Sort: q.Sort, Desc: q.Desc}}
 	}
@@ -27,8 +29,11 @@ func episodeSeekSpecs(q core.BrowseQuery) []core.SortSpec {
 func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs []core.SortSpec, after core.RatingKey, limit int) ([]core.Title, error) {
 	column := browseSortColumn("e", core.TypeEpisode, specs[0].Sort)
 	columns := []string{column}
-	if q.Sort == core.SortEpisodeSequence {
+	switch q.Sort {
+	case core.SortEpisodeSequence:
 		columns = []string{"e.season", "e.episode"}
+	case core.SortContentRating:
+		columns = []string{"(e.content_rating_rank = 0)", "e.content_rating_rank"}
 	}
 	return c.seekEpisodeOrder(ctx, q, specs, columns, c.episodeOrderIndexName(q), storedChildOrder("e", q)+browseKeyOrder("e", q), after, limit)
 }
@@ -73,6 +78,10 @@ func (c *Catalog) seekEpisodeOrder(ctx context.Context, q core.BrowseQuery, spec
 
 // Read each disjoint range in index order and hydrate only the returned page.
 func (c *Catalog) readEpisodeSeekRanges(ctx context.Context, from, where string, args []any, order string, ranges []consoleSeekRange, limit int, history bool) ([]core.Title, error) {
+	return c.readEpisodeRanges(ctx, from, where, args, order, ranges, 0, limit, history)
+}
+
+func (c *Catalog) readEpisodeRanges(ctx context.Context, from, where string, args []any, order string, ranges []consoleSeekRange, offset, limit int, history bool) ([]core.Title, error) {
 	query := c.db.QueryContext
 	var tx *sql.Tx
 	if store.DialectOf(c.db) == store.Postgres {
@@ -96,7 +105,15 @@ func (c *Catalog) readEpisodeSeekRanges(ctx context.Context, from, where string,
 	}
 	for _, span := range ranges {
 		a := append(append([]any{}, args...), span.args...)
-		rows, err := query(ctx, "SELECT "+columns+" FROM "+from+" WHERE "+where+span.predicate+" ORDER BY "+order+" LIMIT ?", append(a, limit-len(keys))...)
+		statement := "SELECT " + columns + " FROM " + from + " WHERE " + where + span.predicate + " ORDER BY " + order + " LIMIT ?"
+		a = append(a, limit-len(keys))
+		if offset != 0 {
+			// Absolute offsets use a single ordered range. Contiguous
+			// pages pass zero and seek inside the individual spans.
+			statement += " OFFSET ?"
+			a = append(a, offset)
+		}
+		rows, err := query(ctx, statement, a...)
 		if err != nil {
 			return nil, err
 		}

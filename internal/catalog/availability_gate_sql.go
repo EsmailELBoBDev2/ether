@@ -135,7 +135,7 @@ func movieGateSQL(alias string, f core.Filter, nowTS int64) (string, []any) {
 }
 
 func (c *Catalog) airedShowEpisodesSQL(alias string) string {
-	return "SELECT 1 FROM catalog_titles ce" + c.indexedBy("catalog_titles_show") + " WHERE ce.show_key=" + alias + ".key AND ce.type='episode' AND ce.season>0 AND ce.release_known=1 AND ce.adult=0 AND ce.released_ts<=?"
+	return "SELECT 1 FROM catalog_titles ce" + c.indexedBy("catalog_episode_parent_airing") + " WHERE ce.show_key=" + alias + ".key AND ce.type='episode' AND ce.season>0 AND ce.release_known=1 AND ce.adult=0 AND ce.released_ts<=?"
 }
 
 // Sync can know a series has aired before any individual episode is mirrored.

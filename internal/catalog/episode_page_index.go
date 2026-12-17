@@ -22,16 +22,16 @@ func episodeParentOrderIndex(f core.Filter, index string) string {
 
 func (c *Catalog) indexedEpisodeWindow(ctx context.Context, index, where string, args []any, order string, offset, limit int) ([]core.Title, error) {
 	// Keep the offset walk on keys and hydrate only the selected window.
-	fromPage := " FROM keys CROSS JOIN catalog_titles e WHERE e.key=keys.key"
 	if store.DialectOf(c.db) == store.Postgres {
-		fromPage = " FROM keys CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=keys.key LIMIT 1) e"
+		return c.readEpisodeRanges(ctx, "catalog_titles e", where, args, order, []consoleSeekRange{{}}, offset, limit, false)
 	}
 	query := "WITH keys AS MATERIALIZED (SELECT e.key FROM catalog_titles e" + c.indexedBy(index) +
-		" WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?) SELECT " + prefixedCols("e") + fromPage + " ORDER BY " + order
+		" WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?) SELECT " + prefixedCols("e") +
+		" FROM keys CROSS JOIN catalog_titles e WHERE e.key=keys.key ORDER BY " + order
 	return c.queryPagedTitles(ctx, query, append(append([]any(nil), args...), limit, offset)...)
 }
 
-func (c *Catalog) scopedEpisodeReleaseWindow(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int) ([]core.Title, error) {
+func (c *Catalog) indexedEpisodeReleaseWindow(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int) ([]core.Title, error) {
 	index, order := "catalog_episode_release_asc", "(e.released_ts=0), e.released_ts ASC, e.key DESC"
 	if q.Desc {
 		index, order = "catalog_episode_release_desc", "(e.released_ts=0), e.released_ts DESC, e.key ASC"
@@ -86,10 +86,17 @@ func init() {
 		}
 	}
 	schema.WriteString(`
+CREATE INDEX catalog_episode_release_asc ON catalog_titles((released_ts=0),released_ts,key DESC)
+ WHERE type='episode' AND adult=0;
+CREATE INDEX catalog_episode_release_desc ON catalog_titles((released_ts=0),released_ts DESC,key)
+ WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_count_keys ON catalog_titles(key, show_key, season, released_ts)
  WHERE type='episode' AND adult=0 AND show_key<>0;
 CREATE INDEX catalog_episode_parent_count ON catalog_titles(show_key, season, key, released_ts)
  WHERE type='episode' AND adult=0 AND show_key<>0;
+CREATE INDEX catalog_episode_parent_admission ON catalog_titles(type,key) WHERE type='show';
+CREATE INDEX catalog_episode_parent_airing ON catalog_titles(show_key, released_ts, key)
+ WHERE type='episode' AND adult=0 AND season>0 AND release_known=1;
 `)
 	store.Register(component, 1, schema.String())
 }

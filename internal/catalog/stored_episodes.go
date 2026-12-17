@@ -761,6 +761,28 @@ func (c *Catalog) boundedEpisodeCount(ctx context.Context, show core.Filter) (in
 		}
 		return countItemMatches(ctx, c.metadataReader(ctx), from+where, append(bindings, args...))
 	}
+	if show.EpisodeShowKey == 0 && show.IncludeKeys == nil && !ownedLibrarySource(show) && !hasIndexedChildFilter(show) &&
+		(show.ShowGateCutoff != 0 || storedShowScoped(show)) {
+		// Admit each series before looking at its episodes. In particular,
+		// a premiere gate must not make one rejected series' whole
+		// season history repeat the same evidence check for each episode.
+		where, args, err := c.storedEpisodesWhere(show)
+		if err != nil {
+			return 0, err
+		}
+		lo, hi := episodeKeyStart, c.storedEpisodeKeyEnd()
+		from := " FROM catalog_titles t" + c.indexedBy("catalog_episode_parent_admission") +
+			" CROSS JOIN catalog_titles e" + c.indexedBy("catalog_episode_parent_count") +
+			" WHERE t.type='show' AND e.show_key=t.key AND e.show_key<>0 AND e.key>? AND e.key<? AND "
+		if store.DialectOf(c.db) == store.Postgres {
+			// Keep each child range tied to its parent rather than letting
+			// a hash join read the entire episode relation before LIMIT.
+			from = " FROM catalog_titles t CROSS JOIN LATERAL (SELECT * FROM catalog_titles" +
+				" WHERE show_key=t.key AND show_key<>0 AND type='episode' AND adult=0 AND key>? AND key<? OFFSET 0) e" +
+				" WHERE t.type='show' AND "
+		}
+		return countItemMatches(ctx, c.metadataReader(ctx), from+where, append([]any{lo, hi}, args...))
+	}
 	where, args, err := c.storedEpisodesProbeWhere(show)
 	if err != nil {
 		return 0, err
@@ -852,13 +874,14 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	group := q.Filter.Group
 	played := group != nil && watchedOnly(*group)
 	unplayed := group != nil && unwatchedOnly(*group)
-	historySeek := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && (group == nil || unplayed && group.UserID == q.SortViewerID)
+	playedHistory := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && played && group.UserID == q.SortViewerID
+	historySeek := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && (group == nil || (unplayed || played) && group.UserID == q.SortViewerID)
 	// Legacy episode IndexNumber falls back to stored key order.
 	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	seriesOrder := len(q.SortTerms) != 0 && strings.HasPrefix(indexedBrowseSort(q, "e").index, "catalog_episode_show_title")
 	cursorable := !uncacheable || seriesOrder && !c.storedBrowseUncacheable(q.Filter)
-	if (unplayed || played && (keyOrder || ratingKeyOrder)) && len(q.SortTerms) == 0 && !hasCollectionMembers(q.Filter) && !c.hasLiveCollectionLabels(q.Filter) {
+	if (unplayed || played && (keyOrder || ratingKeyOrder || playedHistory)) && len(q.SortTerms) == 0 && !hasCollectionMembers(q.Filter) && !c.hasLiveCollectionLabels(q.Filter) {
 		// Watch-filtered results stay uncached. Their boundary can be reused
 		// as long as the viewer's committed watch rows have not changed.
 		var revision int64
@@ -994,10 +1017,15 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, err
 	}
-	if g := q.Filter.Group; q.SortLastViewed && len(q.SecondarySorts) == 0 && g != nil && g.UserID == q.SortViewerID && watchedOnly(*g) {
+	if playedHistory {
 		plain := q.Filter
 		plain.Group = nil
-		items, err := c.PlayedEpisodesByLastViewed(ctx, plain, q.SortViewerID, 0, q.Desc, offset, limit)
+		items, err := c.playedEpisodesByLastViewed(ctx, plain, q.SortViewerID, 0, q.Desc, offset, limit, afterHistory)
+		if cursorable && err == nil {
+			c.cacheMu.Lock()
+			rememberEnd(items)
+			c.cacheMu.Unlock()
+		}
 		if q.NoTotal {
 			total = offset + len(items)
 		}
@@ -1122,8 +1150,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		release := q
 		release.Filter.Type = core.TypeEpisode
-		if len(q.SecondarySorts) == 0 && q.Filter.EpisodeShowKey != 0 {
-			items, err = c.scopedEpisodeReleaseWindow(ctx, release, where, args, offset, limit)
+		if len(q.SecondarySorts) == 0 {
+			items, err = c.indexedEpisodeReleaseWindow(ctx, release, where, args, offset, limit)
 		} else {
 			items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
 		}

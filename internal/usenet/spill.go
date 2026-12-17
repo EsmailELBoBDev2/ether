@@ -149,7 +149,11 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 	}
 	if !req.health && prio != core.PriorityPrefetch && !core.IsBackgroundCheck(ctx) {
 		assist := core.UsenetThroughputRouteFrom(ctx)
-		if assist.PreferBackup {
+		if assist.PrimaryOnly != nil && assist.PrimaryOnly() {
+			// Keep the fallback chain for missing articles and provider errors.
+			return promotePool(pools, head), nil
+		}
+		if assist.PreferBackup && (assist.Valid == nil || assist.Valid()) {
 			// Try extra capacity before the ordinary busy-primary spill. A
 			// lower tier can contribute while the primary still has slots.
 			// Only the playback lane's normal spare slots are eligible.

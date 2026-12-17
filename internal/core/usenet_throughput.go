@@ -11,6 +11,9 @@ type UsenetThroughputRoute struct {
 	PreferBackup bool
 	AllowBlock   bool
 	UseBackup    func(primary, backup string)
+	// Consult on dispatch, including hedges started after the original route.
+	PrimaryOnly func() bool
+	Valid       func() bool // whether the original assist decision still applies
 }
 
 type usenetThroughputRouteKey struct{}
@@ -26,9 +29,11 @@ func UsenetThroughputRouteFrom(ctx context.Context) UsenetThroughputRoute {
 
 // UsenetThroughputEvent is a change in backup usage for the current play.
 type UsenetThroughputEvent struct {
-	Recovered bool
-	Delivered float64 // bytes per second
-	Needed    float64 // bytes per second
+	Recovered       bool
+	Ineffective     bool
+	DeliveredBefore float64 // bytes per second
+	Delivered       float64 // bytes per second
+	Needed          float64 // bytes per second
 }
 
 // UsenetPlaybackDemand is attached to playback reads. EncoderSpeed is the

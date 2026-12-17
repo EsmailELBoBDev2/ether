@@ -327,12 +327,17 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 // startHedge sends the one duplicate a stalled live fetch may have. It
 // returns nil when the bounds or spare capacity do not allow one now.
 func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace, blocksWindow bool) (chan hedgeResult, context.CancelCauseFunc) {
+	assist := core.UsenetThroughputRouteFrom(ctx)
+	if assist.PrimaryOnly != nil && assist.PrimaryOnly() {
+		return nil, nil
+	}
 	h := f.live
 	if !h.admit(id, f.hedgeLimit()) {
 		return nil, nil
 	}
 	hint := core.ProviderMissHintFrom(ctx)
-	target := f.hedgeTarget(id, primary, hint, blocksWindow, core.UsenetThroughputRouteFrom(ctx).AllowBlock)
+	allowBlock := assist.AllowBlock && (assist.Valid == nil || assist.Valid())
+	target := f.hedgeTarget(id, primary, hint, blocksWindow, allowBlock)
 	if target == nil {
 		h.release(id)
 		return nil, nil

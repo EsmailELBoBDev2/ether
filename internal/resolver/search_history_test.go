@@ -1179,7 +1179,11 @@ func TestHistoryReasonUTF8(t *testing.T) {
 // An oversized search shrinks to a proportional prefix, computed without
 // overflow on 32-bit builds too (64 rows times 32 MiB passes 2^31).
 func TestSearchSizeReduction(t *testing.T) {
-	for _, tc := range []struct{ rows, size, want int }{
+	for _, tc := range []struct {
+		rows int
+		size int64
+		want int
+	}{
 		{1, historySearchBytes + 1, 0},
 		{64, historySearchBytes + 1, 56},
 		{65, historySearchBytes + 1, 57},

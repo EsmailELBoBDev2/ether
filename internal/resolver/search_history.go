@@ -282,7 +282,7 @@ func encodeSearch(rows []SearchCandidate) ([]byte, int, error) {
 	rows = rows[:min(len(rows), historySearchLimit)]
 	raw, err := json.Marshal(searchWithOrigins(rows))
 	for err == nil && len(raw) > historySearchBytes && len(rows) > 0 {
-		rows = rows[:searchPrefix(len(rows), len(raw))]
+		rows = rows[:searchPrefix(len(rows), int64(len(raw)))]
 		raw, err = json.Marshal(searchWithOrigins(rows))
 	}
 	if err != nil {
@@ -299,8 +299,8 @@ func encodeSearch(rows []SearchCandidate) ([]byte, int, error) {
 // over historySearchBytes: a tenth under the proportional share. 64-bit
 // arithmetic, so 32-bit builds do not overflow (64 rows at 32 MiB already
 // pass 2^31).
-func searchPrefix(rows, size int) int {
-	return int(int64(rows) * historySearchBytes / int64(size) * 9 / 10)
+func searchPrefix(rows int, size int64) int {
+	return int(int64(rows) * historySearchBytes / size * 9 / 10)
 }
 
 var errSearchBlob = errors.New("resolver: unreadable stored search")

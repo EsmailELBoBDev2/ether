@@ -291,8 +291,10 @@ func (g *Grants) ListOwnerAPI(ctx context.Context, ownerID int64) ([]OwnerAPIGra
 		if r.Expires == ownerAPINoExpiry {
 			r.Expires = 0
 		}
-		if touch, ok := pending[grantTouchKey{hash: r.ID, surface: SurfaceOwnerAPI}]; ok && touch.now > r.LastUsed {
-			r.LastUsed = touch.now
+		key := grantTouchKey{hash: r.ID, surface: SurfaceOwnerAPI}
+		r.LastUsed = max(r.LastUsed, pending[key].now)
+		if touch, ok := g.pendingTouch(key); ok {
+			r.LastUsed = max(r.LastUsed, touch.now)
 		}
 		out = append(out, r)
 	}

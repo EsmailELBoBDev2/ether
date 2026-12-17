@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 )
@@ -128,6 +129,13 @@ func (w *bookkeepingWriter) flush(ctx context.Context) {
 		snapshot = append(snapshot, bookkeepingEntry{key: key, write: write})
 	}
 	w.mu.Unlock()
+	sort.Slice(snapshot, func(i, j int) bool {
+		a, b := snapshot[i].key, snapshot[j].key
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		return a.ID < b.ID
+	})
 	const batchSize = 128
 	for start := 0; start < len(snapshot) && ctx.Err() == nil; start += batchSize {
 		batch := snapshot[start:min(start+batchSize, len(snapshot))]

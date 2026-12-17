@@ -83,11 +83,11 @@ func (s *Service) judgeWithRejections(ctx context.Context, pairs []feedPair, any
 	policy := ev.Key()
 	digests := make([]string, len(pairs))
 	titles := map[core.RatingKey]string{}
-	now := s.now()
+	judgedAt := s.now()
 	for i, p := range pairs {
 		td, seen := titles[p.t.Key]
 		if !seen {
-			td = titleDigest(p.t, now)
+			td = titleDigest(p.t, judgedAt)
 			titles[p.t.Key] = td
 		}
 		digests[i] = verdictDigest(td, p.r)

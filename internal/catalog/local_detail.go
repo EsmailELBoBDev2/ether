@@ -209,9 +209,20 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 			}
 		}
 	}
+	if showFill != nil || seasonFill != nil {
+		items, err = c.readSeasonsOfShow(ctx, show.Key.TMDB())
+		if err != nil || len(items) > 0 {
+			return items, err
+		}
+	}
 	c.log.WarnContext(ctx, "show has no season children after cold read", "show", show.Key, "err", waitErr)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if waitErr != nil || show.ChildCount > 0 {
-		return nil, core.ErrNotAvailable
+		// The parent was already admitted. A missing child snapshot during
+		// publication is a partial page, so clients can retry the listing.
+		core.ReportDetailPending(ctx, show.Key, "seasons", "episodes")
 	}
 	return items, nil
 }

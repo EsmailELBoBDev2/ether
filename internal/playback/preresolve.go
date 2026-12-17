@@ -482,14 +482,24 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 	}
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, maxPlayProbeMetadataWait)
-	defer cancel()
+	// Queue creation already supplies the client's play deadline. Keep
+	// that allowance when waiting for its accepted source.
+	if _, bounded := ctx.Deadline(); !schedule || !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, maxPlayProbeMetadataWait)
+		defer cancel()
+	}
 	if entry != nil {
-		wait := entry.headers.wait
 		if entry.tapHeaders != nil {
-			wait = entry.tapHeaders.wait
-		}
-		if err := wait(ctx, entry.done); err == nil {
+			// The lead's early header read is useful inside preparation.
+			// A queue row must describe the accepted source, which can
+			// change after validation or when the first source fails.
+			select {
+			case <-entry.done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		} else if err := entry.headers.wait(ctx, entry.done); err == nil {
 			return nil
 		}
 		m.mu.Lock()
@@ -2345,17 +2355,14 @@ func (m *Manager) WarmProbeRelease(user *core.User, caps core.ClientCaps, key co
 	if e == nil {
 		return core.MediaInfo{}, "", false
 	}
-	var probe *probeCache
 	select {
 	case <-e.done:
-		m.mu.Lock()
-		probe = e.probe
-		m.mu.Unlock()
 	default:
-		if e.tapHeaders != nil {
-			probe, _, _ = e.tapHeaders.snapshot()
-		}
+		return core.MediaInfo{}, "", false
 	}
+	m.mu.Lock()
+	probe := e.probe
+	m.mu.Unlock()
 	if probe == nil || probe.info.Estimated || len(probe.info.Streams) == 0 {
 		return core.MediaInfo{}, "", false
 	}

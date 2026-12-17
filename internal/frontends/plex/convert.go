@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -1113,8 +1114,18 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			req.PresentedAudioLanguages = language.ProbedAudioLanguages(info)
 		}
 		vctx := ctx
-		if pr != nil && pr.playIntentVersionKey == t.Key {
-			vctx = frontend.WithoutLocalResponse(vctx)
+		if !s.isExpKindKey(t.Key) {
+			// Play publishes candidates and probe facts before rendering. Read
+			// those snapshots without starting discovery from the version list.
+			vctx = frontend.WithLocalResponse(vctx)
+			if pr.playIntentVersionKey == t.Key {
+				vctx = frontend.WithColdDetail(vctx, t.Key)
+			}
+			if singleDetail && !pr.metadataRenderUntil.IsZero() {
+				var cancel context.CancelFunc
+				vctx, cancel = context.WithDeadline(vctx, pr.metadataRenderUntil)
+				defer cancel()
+			}
 		}
 		pin := s.playIDs.pinned(identityKey, ps != nil || s.trackRestarts.pending(identityKey, s.now()), s.now())
 		var versions []frontend.ReleaseVariant
@@ -1149,13 +1160,6 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 					}
 				}
 			}
-			// Providers with the release-choice API can have permission-gated
-			// picks in the pinned menu. Revocation removes only those rows.
-			if _, ok := source.(frontend.ReleaseChoiceSource); ok && !s.canChooseRelease(pr.User) {
-				versions = slices.DeleteFunc(versions, func(v frontend.ReleaseVariant) bool {
-					return isReleaseChoice(v.ID)
-				})
-			}
 		} else {
 			versions, err = source.VersionSlots(vctx, req, frontend.MaxVariants, withVariants && withStreams)
 			if err == nil && len(versions) > 0 && singleDetail && withVariants {
@@ -1170,15 +1174,39 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 						s.watchVariantMenu(pr, req, placeholders...)
 					}
 				}
-				versions = s.appendReleaseChoices(ctx, pr, t, req, versions)
+				versions = s.appendReleaseChoices(vctx, pr, t, req, versions)
 			}
 		}
 		if err != nil {
-			pr.versionErr = err
-			return nil, "", info
+			if ctx.Err() == nil && !pr.metadataRenderUntil.IsZero() && errors.Is(err, context.DeadlineExceeded) {
+				versions = pin.variants
+			} else {
+				pr.versionErr = err
+				return nil, "", info
+			}
+		}
+		// Pinned menus, including a menu reused after a read timeout,
+		// still require the viewer's current permission for release choices.
+		if _, ok := source.(frontend.ReleaseChoiceSource); ok && !s.canChooseRelease(pr.User) {
+			versions = slices.DeleteFunc(versions, func(v frontend.ReleaseVariant) bool {
+				return isReleaseChoice(v.ID)
+			})
 		}
 		if len(versions) > 0 {
 			pr.configuredSlots = true
+			if reuseMenu && versions[0].Auto && pr.playIntentVersionKey == t.Key && ps == nil && !resumed.ok {
+				// The tap can resolve past the cached lead. Update Auto's
+				// release in place so the queue can render the tap's tracks
+				// without moving any of the issued version choices.
+				if warm, ok := s.playback().(frontend.WarmReleaseProber); ok {
+					if _, release, ready := warm.WarmProbeRelease(pr.User, caps, t.Key); ready && release != versions[0].Release.ID {
+						latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
+						if err == nil && len(latest) > 0 && latest[0].Auto && latest[0].Release.ID == release {
+							versions[0] = latest[0]
+						}
+					}
+				}
+			}
 			if singleDetail && reuseMenu && !stoppedMenu && versions[0].Auto && versions[0].Info.Estimated {
 				// The pinned menu preserves Media IDs and order. Its Auto
 				// source can gain probe facts while the menu is still pinned.

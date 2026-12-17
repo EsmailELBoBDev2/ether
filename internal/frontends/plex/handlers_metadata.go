@@ -386,6 +386,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				playProbed := s.playIntentFirstPlay(ctx, reqCtx, pr, t, q)
+				pr.playbackMetadata = playProbed
 				if reqCtx.Err() != nil {
 					return
 				}
@@ -423,6 +424,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			if metadataOptionOn(q.Get("checkFiles")) || metadataOptionOn(q.Get("asyncCheckFiles")) || metadataOptionOn(q.Get("checkFileAvailability")) {
 				pr.versionFlowKey = t.Key
 			}
+			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
 			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), metadataOptionOn(q.Get("includeRelated")), metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && !pr.detailTracksKnown {
@@ -455,8 +457,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if pending {
 		markDetailPending(w, mc)
 	}
-	// The catalogue's local-read policy must not suppress an explicit
-	// file check on a single title.
+	// Handle explicit checkFiles flags after the Media and Part IDs are issued.
+	// The file-check projection decides when only cached verdicts apply.
 	s.projectFileAvailability(r.WithContext(reqCtx), mc)
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"
@@ -708,7 +710,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 	if pending {
 		markDetailPending(w, mc)
 	}
-	optionalCtx, cancel := frontend.WithDetailEnrichment(ctx)
+	optionalCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
 	defer cancel()
 	for _, slot := range slots {
 		if !slot.isTitle {
@@ -749,7 +751,13 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 
 	// Per-viewer decision header (#31); detail pages only, never lists.
 	s.decorateDetail(ctx, pr, t, &md)
-	s.projectDetailBlocks(ctx, ctx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
+	optionalCtx := ctx
+	if !pr.metadataRenderUntil.IsZero() {
+		var cancel context.CancelFunc
+		optionalCtx, cancel = context.WithDeadline(ctx, pr.metadataRenderUntil)
+		defer cancel()
+	}
+	s.projectDetailBlocks(ctx, optionalCtx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
 	if extras || related {
 		s.refreshDetailGUID(ctx, t, &md, extras)
 	}
@@ -861,7 +869,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 		}
 	}
 	if related {
-		hubs := s.renderDetailRelated(ctx, pr, t.Key, t, 12)
+		hubs := s.renderDetailRelated(optionalCtx, pr, t.Key, t, 12)
 		if s.recommender() != nil || len(hubs) > 0 {
 			md.Related = &model.Related{Hub: hubs}
 		}

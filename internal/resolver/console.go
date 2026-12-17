@@ -409,7 +409,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	for i, c := range cands {
 		rank[c.trace] = i + 1
 	}
-	noteTraceRanks(&trace, cands)
+	trace.ranked = cands
 	if len(cands) > 0 {
 		out.Winner = cands[0].rel.ID
 		// New candidates revoke an old negative verdict; they are not yet

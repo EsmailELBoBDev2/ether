@@ -59,7 +59,10 @@ type bookkeepingJob struct {
 func (j bookkeepingJob) units() int {
 	n := 0
 	for _, h := range j.history {
-		n += 1 + len(h.all)/historySearchUnit
+		n++
+		if !h.skipSearch {
+			n += len(h.trace.Candidates) / historySearchUnit
+		}
 	}
 	return max(1, n)
 }
@@ -67,7 +70,7 @@ func (j bookkeepingJob) units() int {
 func (j bookkeepingJob) withoutSearch() bookkeepingJob {
 	j.history = slices.Clone(j.history)
 	for i := range j.history {
-		j.history[i].all = nil
+		j.history[i].skipSearch = true
 	}
 	return j
 }

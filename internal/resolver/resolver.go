@@ -202,9 +202,8 @@ type CandidateTrace struct {
 	localFile      bool
 	animeDeferred  bool
 	stagedHealth   *core.StagedHealth
-	// src and rank feed the stored search (search_history.go).
-	src  candidateSource
-	rank int
+	// src feeds the stored search (search_history.go).
+	src candidateSource
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.
@@ -269,6 +268,9 @@ type Trace struct {
 	ClientID    string `json:"clientId,omitempty"`
 	UserID      int64  `json:"userId,omitempty"`
 	Speculative bool   `json:"speculative,omitempty"`
+	// ranked is the order validation was offered candidates in, handed to
+	// the history worker as is (search_history.go traceRanks).
+	ranked []candidate
 }
 
 // DiscoveryTrace records only the origin and number of returned releases.
@@ -960,6 +962,7 @@ func (s *Service) Traces() []Trace {
 func (s *Service) addTrace(tr Trace) {
 	s.tracesMu.Lock()
 	defer s.tracesMu.Unlock()
+	tr.ranked = nil // the in-memory ring keeps no candidate slices alive
 	s.traces = append(s.traces, tr)
 	if len(s.traces) > s.maxTraces {
 		s.traces = append([]Trace(nil), s.traces[len(s.traces)-s.maxTraces:]...)
@@ -2545,7 +2548,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 	cands = groupRepostCandidates(cands, pinID, req.Prefer)
-	noteTraceRanks(&trace, cands)
+	trace.ranked = cands // read by the history worker, not copied here
 	trace.SourcePreparationDuration = time.Since(prepareStart)
 	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" &&
 		!s.stagedHealthFor(ctx, cands[0].rel, core.IsOwnerPinnedRelease(ctx, cands[0].rel.ID)) {

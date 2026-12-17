@@ -195,8 +195,8 @@ type HistoryRecord struct {
 	StoredCandidates int               `json:"storedCandidates,omitempty"`
 	Search           []SearchCandidate `json:"search,omitempty"`
 	// UnrecordedBefore counts history writes lost just before this one.
-	UnrecordedBefore int              `json:"unrecordedBefore,omitempty"`
-	all              []CandidateTrace // memory-only mode
+	UnrecordedBefore int    `json:"unrecordedBefore,omitempty"`
+	full             *Trace // memory-only mode: rows are built on request
 }
 
 // HistoryFilter narrows History. Zero values match everything.
@@ -213,6 +213,7 @@ type HistoryFilter struct {
 // and attempted candidates are kept first, followed by local files so a
 // remote search cannot hide why a local file was skipped.
 func compactTrace(tr Trace) Trace {
+	tr.ranked = nil
 	if len(tr.Candidates) <= maxTraceCandidates {
 		tr.Candidates = slices.Clone(tr.Candidates)
 		return tr
@@ -283,10 +284,12 @@ func (s *Service) RecordDeliveredRelease(key core.RatingKey, title, profile, dev
 	}, nil)
 }
 
+// historyWork holds the caller's whole trace by reference; the history
+// worker compacts it and builds the stored search, so Play copies nothing.
 type historyWork struct {
-	trace  Trace
-	all    []CandidateTrace // every candidate, for the stored search
-	redact func(context.Context, string) string
+	trace      Trace
+	redact     func(context.Context, string) string
+	skipSearch bool // the queue had no room for the search: compact row only
 }
 
 // History is optional diagnostics. The resolver owns its writes independently
@@ -300,10 +303,12 @@ func (s *Service) queueHistory(tr Trace, redact func(context.Context, string) st
 		tr.Outcome = resolveAttemptOutcome(stage, nil, tr, nil)
 		recordCandidateOutcomes(&tr)
 	}
-	if tr.Speculative && s.db == nil {
+	// A background row is replaced only by a later search: a resolve that
+	// searched nothing (a cool-off answer) leaves the stored one alone.
+	if tr.Speculative && (s.db == nil || len(tr.Discovery) == 0 && len(tr.Candidates) == 0) {
 		return
 	}
-	work := []historyWork{{trace: compactTrace(tr), all: slices.Clone(tr.Candidates), redact: redact}}
+	work := []historyWork{{trace: tr, redact: redact}}
 	if s.db == nil {
 		s.writeHistory(s.bgCtx, work)
 		return
@@ -316,11 +321,11 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 	defer cancel()
 	var rows []historyRow
 	for _, item := range work {
-		tr := item.trace
+		full := item.trace
+		tr := compactTrace(full)
 		if s.db == nil && item.redact == nil {
 			h := historyFromTrace(tr)
-			h.all, h.StoredCandidates = item.all, len(item.all)
-			h.SearchStored = h.StoredCandidates >= h.Candidates
+			h.full, h.StoredCandidates, h.SearchStored = &full, len(full.Candidates), true
 			s.recordMemoryHistory(tr, h)
 			continue
 		}
@@ -345,17 +350,16 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 			historyField(h.ReleaseID), historyField(h.ReleaseName), historyField(h.Indexer), h.Size,
 			historyField(h.Error), store.BoolInt(h.Failover), store.BoolInt(h.Pinned), h.Candidates, packHistoryTrace(raw, tr),
 			int64(h.ShowKey), store.BoolInt(h.Background)}}
-		search := s.searchCandidates(item.trace, item.all)
+		if item.skipSearch {
+			rows = append(rows, row)
+			continue
+		}
+		search := searchCandidates(full)
 		if item.redact != nil {
 			search = redactSearch(ctx, search, item.redact)
 		}
 		if blob, stored, err := encodeSearch(search); err == nil {
-			row.search = blob
-			for _, c := range search[:stored] {
-				if c.DuplicateOf == 0 {
-					row.stored++
-				}
-			}
+			row.search, row.stored, row.complete = blob, stored, stored == len(search)
 		}
 		rows = append(rows, row)
 	}
@@ -395,6 +399,7 @@ type historyRow struct {
 	key        int64
 	search     []byte
 	stored     int
+	complete   bool // every row, duplicates included, is in search
 }
 
 // insertHistory writes rows with their stored searches in one transaction.
@@ -417,8 +422,8 @@ func (s *Service) insertHistory(ctx context.Context, rows []historyRow, dropped 
 			return err
 		}
 		if row.search != nil {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO resolver_history_candidates(history_id, stored, dropped, data) VALUES (?,?,?,?)`,
-				id, row.stored, dropped, row.search); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO resolver_history_candidates(history_id, stored, complete, dropped, data) VALUES (?,?,?,?,?)`,
+				id, row.stored, store.BoolInt(row.complete), dropped, row.search); err != nil {
 				return err
 			}
 		}
@@ -450,16 +455,16 @@ func (s *Service) recordMemoryHistory(tr Trace, h HistoryRecord) {
 // The stored search's counts come from its own row; its data is read only
 // for one entry, on request.
 const historyColumns = `h.id, h.resolved_at, h.rating_key, h.title_name, h.profile, h.release_id, h.release_name, h.indexer, h.size, h.error, h.failover, h.pinned, h.candidates,
-	h.show_key, h.background, COALESCE(c.stored, -1), COALESCE(c.dropped, 0)`
+	h.show_key, h.background, COALESCE(c.stored, 0), COALESCE(c.complete, 0), COALESCE(c.dropped, 0)`
 
 const historyFrom = ` FROM resolver_history h LEFT JOIN resolver_history_candidates c ON c.history_id=h.id`
 
 func scanHistory(r rowScanner, withTrace bool) (HistoryRecord, error) {
 	var h HistoryRecord
 	var at, key, show int64
-	var failover, pinned, background int
+	var failover, pinned, background, complete int
 	dest := []any{&h.ID, &at, &key, &h.TitleName, &h.Profile, &h.ReleaseID, &h.ReleaseName, &h.Indexer, &h.Size, &h.Error, &failover, &pinned, &h.Candidates,
-		&show, &background, &h.StoredCandidates, &h.UnrecordedBefore}
+		&show, &background, &h.StoredCandidates, &complete, &h.UnrecordedBefore}
 	var raw string
 	if withTrace {
 		dest = append(dest, &raw)
@@ -471,8 +476,7 @@ func scanHistory(r rowScanner, withTrace bool) (HistoryRecord, error) {
 	h.TitleKey = core.RatingKey(key)
 	h.Failover, h.Pinned = failover == 1, pinned == 1
 	h.ShowKey, h.Background = core.RatingKey(show), background == 1
-	h.SearchStored = h.StoredCandidates >= h.Candidates
-	h.StoredCandidates = max(h.StoredCandidates, 0)
+	h.SearchStored = complete == 1
 	if withTrace && raw != "" {
 		var tr Trace
 		if err := DecodeHistoryTrace(raw, &tr); err == nil {
@@ -516,7 +520,7 @@ func (s *Service) History(ctx context.Context, f HistoryFilter) ([]HistoryRecord
 			if f.TitleKey != 0 && h.TitleKey != f.TitleKey || f.ShowKey != 0 && h.ShowKey != f.ShowKey {
 				continue
 			}
-			h.Trace, h.all = nil, nil
+			h.Trace, h.full = nil, nil
 			all = append(all, h)
 		}
 		s.con.mu.Unlock()
@@ -578,7 +582,7 @@ func (s *Service) HistoryEntry(ctx context.Context, id int64) (HistoryRecord, er
 		for _, h := range s.con.history {
 			if h.ID == id {
 				s.con.mu.Unlock()
-				h.all = nil
+				h.full = nil
 				page := []HistoryRecord{h}
 				s.markKept(ctx, page)
 				return page[0], nil
@@ -609,8 +613,8 @@ func (s *Service) HistorySearch(ctx context.Context, id int64) ([]SearchCandidat
 	s.con.mu.Lock()
 	defer s.con.mu.Unlock()
 	for _, h := range s.con.history {
-		if h.ID == id && h.all != nil && h.Trace != nil {
-			return s.searchCandidates(*h.Trace, h.all), nil
+		if h.ID == id && h.full != nil {
+			return searchCandidates(*h.full), nil
 		}
 	}
 	return nil, nil

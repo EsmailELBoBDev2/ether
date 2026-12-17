@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,19 +20,24 @@ import (
 )
 
 // searchTrace is a decision over n candidates: the first is the winner and
-// every seventh carries a copy another source returned.
+// every seventh has a copy from another source, its own candidate grouped
+// under it as the same release.
 func searchTrace(key core.RatingKey, n int) Trace {
 	tr := Trace{At: time.Unix(1_800_000_000, 0), TitleKey: key, TitleName: "The Signal"}
 	if key.Kind() == core.KindEpisode {
 		tr.ShowKey = key.Parent().Parent()
 	}
 	for i := range n {
-		c := CandidateTrace{ReleaseID: fmt.Sprintf("r%04d", i), Name: fmt.Sprintf("The.Signal.S01E01.1080p.WEB-DL.x264-G%04d", i),
-			Indexer: "geek", IndexerID: "geek", Size: int64(1+i) << 20, Height: 1080, Score: float64(n - i), rank: i + 1}
+		name := fmt.Sprintf("The.Signal.S01E01.1080p.WEB-DL.x264-G%04d", i)
+		tr.Candidates = append(tr.Candidates, CandidateTrace{ReleaseID: fmt.Sprintf("r%04d", i), Name: name,
+			Indexer: "geek", IndexerID: "geek", Size: int64(1+i) << 20, Height: 1080, Score: float64(n - i)})
+		lead := candidate{trace: len(tr.Candidates) - 1}
 		if i%7 == 3 {
-			c.src.fallbacks = []core.Release{{ID: fmt.Sprintf("d%04d", i), Name: c.Name, Indexer: "slug", IndexerID: "slug", Size: c.Size}}
+			tr.Candidates = append(tr.Candidates, CandidateTrace{ReleaseID: fmt.Sprintf("d%04d", i), Name: name,
+				Indexer: "slug", IndexerID: "slug", Size: int64(1+i) << 20, Height: 1080})
+			lead.fallbacks = []candidate{{trace: len(tr.Candidates) - 1}}
 		}
-		tr.Candidates = append(tr.Candidates, c)
+		tr.ranked = append(tr.ranked, lead)
 	}
 	if n > 0 {
 		tr.Winner = tr.Candidates[0].ReleaseID
@@ -65,21 +72,21 @@ func TestStoredSearchRoundTrip(t *testing.T) {
 			if err != nil || total != 1 || len(items) != 1 {
 				t.Fatalf("show listing %+v total=%d err=%v", items, total, err)
 			}
-			h := items[0]
-			if !h.SearchStored || h.StoredCandidates != n || h.Candidates != n || h.ShowKey != key.Parent().Parent() || h.Background {
-				t.Fatalf("listed record %+v", h)
-			}
-			entry, err := svc.HistoryEntry(ctx, h.ID)
-			if err != nil || entry.Trace == nil || len(entry.Trace.Candidates) != min(n, maxTraceCandidates) {
-				t.Fatalf("trace column changed: %+v %v", entry.Trace, err)
-			}
-			rows := storedSearch(t, svc, h.ID)
 			dups := 0
 			for i := range n {
 				if i%7 == 3 {
 					dups++
 				}
 			}
+			h := items[0]
+			if !h.SearchStored || h.StoredCandidates != n+dups || h.Candidates != n+dups || h.ShowKey != key.Parent().Parent() || h.Background {
+				t.Fatalf("listed record %+v", h)
+			}
+			entry, err := svc.HistoryEntry(ctx, h.ID)
+			if err != nil || entry.Trace == nil || len(entry.Trace.Candidates) != min(n+dups, maxTraceCandidates) {
+				t.Fatalf("trace column changed: %+v %v", entry.Trace, err)
+			}
+			rows := storedSearch(t, svc, h.ID)
 			if len(rows) != n+dups {
 				t.Fatalf("stored %d rows, want %d", len(rows), n+dups)
 			}
@@ -150,7 +157,7 @@ func TestBackgroundSearchKeepsOneRowPerTitle(t *testing.T) {
 	a, b := core.MovieKey(603), core.MovieKey(604)
 	queue := func(key core.RatingKey, background bool, winner int) {
 		tr := searchTrace(key, 5)
-		tr.Speculative, tr.Winner = background, tr.Candidates[winner].ReleaseID
+		tr.Speculative, tr.Winner = background, fmt.Sprintf("r%04d", winner)
 		svc.queueHistory(tr, nil)
 		if err := svc.flushBookkeeping(ctx); err != nil {
 			t.Fatal(err)
@@ -220,31 +227,41 @@ func TestSearchDispositions(t *testing.T) {
 		name  string
 		trace Trace
 		c     CandidateTrace
+		rank  int
 		want  string
 	}{
-		{"winner", Trace{Winner: "w"}, CandidateTrace{ReleaseID: "w", rank: 2}, DispositionPicked},
-		{"failover exclusion", Trace{Winner: "w"}, CandidateTrace{Rejected: true, Reason: "excluded (already tried)"}, DispositionExcludedFailover},
-		{"validation budget", Trace{}, CandidateTrace{Attempted: true, err: errHealthBudget}, DispositionSkippedBudget},
-		{"grab failed", Trace{}, CandidateTrace{Attempted: true, Rejected: true, FetchDuration: time.Second, err: grabErr, Reason: grabErr.Error()}, DispositionFailedGrab},
-		{"health failed", Trace{}, CandidateTrace{Attempted: true, Rejected: true, HealthChecked: true, Reason: "health: unhealthy"}, DispositionFailedHealth},
-		{"marked bad", Trace{}, CandidateTrace{Rejected: true, Reason: "marked bad: missing articles"}, DispositionKnownBad},
-		{"owner block", Trace{}, CandidateTrace{Rejected: true, Reason: "Blocked for this title by the owner"}, DispositionKnownBad},
-		{"recent failure", Trace{}, CandidateTrace{Rejected: true, Reason: "source recently failed health check; retrying later"}, DispositionKnownBad},
-		{"policy", Trace{}, CandidateTrace{Rejected: true, Reason: "cam not allowed"}, DispositionRejectedPolicy},
-		{"ranked below the winner", Trace{Winner: "w"}, CandidateTrace{rank: 3}, DispositionLowerRanked},
-		{"rank not recorded", Trace{Winner: "w"}, CandidateTrace{}, DispositionNotPicked},
-		{"checked, another picked", Trace{Winner: "w"}, CandidateTrace{Attempted: true, HealthChecked: true, Healthy: true}, DispositionNotPicked},
-		{"limit reached, no winner", Trace{Outcome: core.AttemptOutcome{Code: "more_candidates"}}, CandidateTrace{}, DispositionSkippedBudget},
-		{"deadline, no winner", Trace{Outcome: core.AttemptOutcome{Code: "timeout"}}, CandidateTrace{}, DispositionSkippedBudget},
-		{"nothing recorded", Trace{}, CandidateTrace{}, DispositionNotTried},
+		{"winner", Trace{Winner: "w"}, CandidateTrace{ReleaseID: "w"}, 2, DispositionPicked},
+		{"failover exclusion", Trace{Winner: "w"}, CandidateTrace{Rejected: true, Reason: "excluded (already tried)"}, 0, DispositionExcludedFailover},
+		{"validation budget", Trace{}, CandidateTrace{Attempted: true, err: errHealthBudget}, 0, DispositionSkippedBudget},
+		{"grab failed", Trace{}, CandidateTrace{Attempted: true, Rejected: true, FetchDuration: time.Second, err: grabErr, Reason: grabErr.Error()}, 0, DispositionFailedGrab},
+		{"health failed", Trace{}, CandidateTrace{Attempted: true, Rejected: true, HealthChecked: true, Reason: "health: unhealthy"}, 0, DispositionFailedHealth},
+		{"marked bad", Trace{}, CandidateTrace{Rejected: true, Reason: "marked bad: missing articles"}, 0, DispositionKnownBad},
+		{"owner block", Trace{}, CandidateTrace{Rejected: true, Reason: "Blocked for this title by the owner"}, 0, DispositionKnownBad},
+		{"recent failure", Trace{}, CandidateTrace{Rejected: true, Reason: "source recently failed health check; retrying later"}, 0, DispositionKnownBad},
+		{"policy", Trace{}, CandidateTrace{Rejected: true, Reason: "cam not allowed"}, 0, DispositionRejectedPolicy},
+		{"ranked below the winner", Trace{Winner: "w"}, CandidateTrace{}, 3, DispositionLowerRanked},
+		{"rank not recorded", Trace{Winner: "w"}, CandidateTrace{}, 0, DispositionNotPicked},
+		{"checked, another picked", Trace{Winner: "w"}, CandidateTrace{Attempted: true, HealthChecked: true, Healthy: true}, 0, DispositionNotPicked},
+		{"limit reached, no winner", Trace{Outcome: core.AttemptOutcome{Code: "more_candidates"}}, CandidateTrace{}, 0, DispositionSkippedBudget},
+		{"deadline, no winner", Trace{Outcome: core.AttemptOutcome{Code: "timeout"}}, CandidateTrace{}, 0, DispositionSkippedBudget},
+		{"cancelled when another won", Trace{Winner: "w"}, CandidateTrace{Attempted: true, Rejected: true, FetchDuration: time.Second, err: fmt.Errorf("health: %w", context.Canceled)}, 2, DispositionSuperseded},
+		{"cancelled, nothing won", Trace{}, CandidateTrace{Attempted: true, Rejected: true, HealthChecked: true, err: context.Canceled}, 0, DispositionNotPicked},
+		{"nothing recorded", Trace{}, CandidateTrace{}, 0, DispositionNotTried},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := tc.trace
-			winner := CandidateTrace{ReleaseID: "w", rank: 1}
-			tr.Candidates = []CandidateTrace{tc.c, winner}
+			tr.Candidates = []CandidateTrace{tc.c, {ReleaseID: "w"}}
+			tr.ranked = make([]candidate, max(1, tc.rank))
+			for i := range tr.ranked {
+				tr.ranked[i].trace = -1
+			}
+			tr.ranked[0].trace = 1 // the winner was offered first
+			if tc.rank > 1 {
+				tr.ranked[tc.rank-1].trace = 0
+			}
 			recordCandidateOutcomes(&tr)
-			got := (&Service{}).searchCandidates(tr, tr.Candidates)
+			got := searchCandidates(tr)
 			if got[0].Disposition != tc.want {
 				t.Fatalf("disposition %q, want %q (outcome %+v)", got[0].Disposition, tc.want, tr.Candidates[0].Outcome)
 			}
@@ -252,8 +269,9 @@ func TestSearchDispositions(t *testing.T) {
 	}
 }
 
-// linkStripper is an indexer that strips its own credentials from links of
-// releases it issued, as the indexer manager does, and leaves others alone.
+// linkStripper is an enabled indexer ("geek") that strips its own query key
+// from links it issued, as the indexer manager does, and leaves anything it
+// does not recognise alone.
 type linkStripper struct{ fakeIndexer }
 
 func (l *linkStripper) EnabledIndexers() []core.IndexerSearchStatus {
@@ -265,42 +283,50 @@ func (l *linkStripper) EnabledIndexerStatuses(string) []core.IndexerSearchStatus
 }
 
 func (l *linkStripper) StripLinkAuth(r core.Release) core.Release {
-	if r.IndexerID != "geek" {
-		return r
+	if u, err := url.Parse(r.NZBURL); err == nil && r.IndexerID == "geek" && u.Host == "geek.example" {
+		q := u.Query()
+		q.Del("apikey")
+		u.RawQuery = q.Encode()
+		r.NZBURL = u.String()
 	}
-	u, _ := url.Parse(r.NZBURL)
-	q := u.Query()
-	q.Del("apikey")
-	u.RawQuery = q.Encode()
-	r.NZBURL = u.String()
 	return r
 }
 
-// No credential, signed link, token or response body reaches a stored search.
+// No download link, credential, signed link, token or response body reaches a
+// stored search, even from a known, enabled indexer; a plain GUID does.
 func TestStoredSearchKeepsNoSecrets(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	svc := New(&linkStripper{}, fakeHealth{}, db, testCfg(), Options{})
 	defer svc.Close()
-	secrets := []string{"GEEKAPIKEY123", "SLUGAPIKEY456", "PASSKEY789", "HEADERTOKEN", "SIGNEDSIG", "BODYKEY", "BEARERTOKEN99"}
-	usenet := core.Release{ID: "u1", Name: "A.1080p-G", IndexerID: "geek", Indexer: "geek", NZBURL: "https://geek.example/api?t=get&id=u1&apikey=GEEKAPIKEY123"}
-	unknown := core.Release{ID: "u2", Name: "B.1080p-G", IndexerID: "slug", Indexer: "slug", NZBURL: "https://slug.example/getnzb/u2?apikey=SLUGAPIKEY456"}
-	pathKey := core.Release{ID: "u3", Name: "C.1080p-G", IndexerID: "slug", Indexer: "slug", NZBURL: "https://slug.example/dl/SLUGAPIKEY456/u3.nzb"}
-	torrent := core.Release{ID: "t1", Name: "D.1080p-G", IndexerID: "geek", Protocol: core.ProtocolTorrent, InfoHash: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
-		MagnetURL: "magnet:?xt=urn:btih:abcdef&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3DPASSKEY789",
-		NZBURL:    "https://tracker.example/download/1?passkey=PASSKEY789"}
-	stream := core.Release{ID: "s1", Name: "E.1080p-G", IndexerID: "geek", Protocol: core.ProtocolHTTP,
-		StreamURL: "https://cdn.example/v.mkv?sig=SIGNEDSIG", StreamHeaders: map[string]string{"Authorization": "Bearer HEADERTOKEN"}}
-	usenet.Fallbacks = []core.Release{unknown}
-	tr := Trace{At: time.Now(), TitleKey: core.MovieKey(603), Winner: "u1"}
-	for i, rel := range []core.Release{usenet, pathKey, torrent, stream} {
-		c := CandidateTrace{ReleaseID: rel.ID, Name: rel.Name, IndexerID: rel.IndexerID, Indexer: rel.Indexer, src: sourceOf(rel), rank: i + 1}
-		if rel.ID == "u3" {
+	usenet := func(id, link, guid string) core.Release {
+		return core.Release{ID: id, GUID: guid, Name: id + ".1080p-G", IndexerID: "geek", Indexer: "geek", Protocol: core.ProtocolUsenet, NZBURL: link}
+	}
+	releases := []core.Release{
+		usenet("query-key", "https://geek.example/api?t=get&id=1&apikey=QUERYKEY1", "plainguid1"),
+		usenet("path-key", "https://geek.example/getnzb/PATHKEY2/2.nzb", "https://geek.example/details/2?apikey=GUIDKEY2"),
+		usenet("signed", "https://bucket.files.example/3.nzb?X-Amz-Credential=CRED3&X-Amz-Signature=SIGNED3", "https://geek.example/GUIDPATH3/3"),
+		usenet("userinfo", "https://user:USERPASS4@geek.example/api?t=get&id=4", "user:GUIDPASS4@4"),
+		{ID: "torrent", Name: "T.1080p-G", IndexerID: "geek", Protocol: core.ProtocolTorrent, InfoHash: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+			MagnetURL: "magnet:?xt=urn:btih:abcdef&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3DPASSKEY5",
+			NZBURL:    "https://tracker.example/download/5?passkey=PASSKEY5"},
+		{ID: "stream", Name: "S.1080p-G", IndexerID: "geek", Protocol: core.ProtocolHTTP,
+			StreamURL: "https://cdn.example/v.mkv?sig=SIGNEDSIG6", StreamHeaders: map[string]string{"Authorization": "Bearer HEADERTOKEN6"}},
+	}
+	releases = slices.Insert(releases, 1, core.Release{ID: "copy", GUID: "plainguid7", Name: "query-key.1080p-G", IndexerID: "slug", Indexer: "slug",
+		Protocol: core.ProtocolUsenet, NZBURL: "https://slug.example/api?t=get&id=7&apikey=SLUGKEY7"})
+	secrets := []string{"QUERYKEY1", "PATHKEY2", "GUIDKEY2", "CRED3", "SIGNED3", "GUIDPATH3", "USERPASS4", "GUIDPASS4", "PASSKEY5",
+		"SIGNEDSIG6", "HEADERTOKEN6", "SLUGKEY7", "BODYKEY", "BEARERTOKEN8"}
+	tr := Trace{At: time.Now(), TitleKey: core.MovieKey(603), Winner: "query-key"}
+	for _, rel := range releases {
+		c := CandidateTrace{ReleaseID: rel.ID, Name: rel.Name, IndexerID: rel.IndexerID, Indexer: rel.Indexer, src: sourceOf(rel)}
+		if rel.ID == "path-key" {
 			c.Attempted, c.Rejected, c.FetchDuration = true, true, time.Second
-			c.Reason = "nzb fetch: 403 Authorization: Bearer BEARERTOKEN99 <html><body>apikey=BODYKEY</body></html>"
+			c.Reason = "nzb fetch: 403 Authorization: Bearer BEARERTOKEN8 <html><body>apikey=BODYKEY</body></html>"
 		}
 		tr.Candidates = append(tr.Candidates, c)
 	}
+	tr.ranked = []candidate{{trace: 0, fallbacks: []candidate{{trace: 1}}}}
 	svc.queueHistory(tr, nil)
 	if err := svc.flushBookkeeping(ctx); err != nil {
 		t.Fatal(err)
@@ -319,21 +345,23 @@ func TestStoredSearchKeepsNoSecrets(t *testing.T) {
 			t.Fatalf("stored search holds %s: %s", secret, raw)
 		}
 	}
-	if strings.Contains(string(raw), "<html") || strings.Contains(string(raw), "magnet:") || strings.Contains(string(raw), "cdn.example") {
-		t.Fatalf("stored search holds a body or a non-NZB link: %s", raw)
+	for _, link := range []string{"://", "magnet:", "<html", ".example"} {
+		if strings.Contains(string(raw), link) {
+			t.Fatalf("stored search holds %q: %s", link, raw)
+		}
 	}
 	rows, err := decodeSearch(blob)
-	if err != nil || len(rows) != 5 {
+	if err != nil || len(rows) != len(releases) {
 		t.Fatalf("rows %+v err=%v", rows, err)
 	}
-	links := map[string]string{}
+	guids := map[string]string{}
 	for _, r := range rows {
-		links[r.ReleaseID] = r.Link
+		guids[r.ReleaseID] = r.GUID
 	}
-	if links["u1"] != "https://geek.example/api?id=u1&t=get" || links["u2"] != "" || links["u3"] != "" || links["t1"] != "" || links["s1"] != "" {
-		t.Fatalf("links %v", links)
+	if fmt.Sprint(guids) != "map[copy:plainguid7 path-key: query-key:plainguid1 signed: stream: torrent: userinfo:]" {
+		t.Fatalf("guids %v", guids)
 	}
-	if rows[0].Disposition != DispositionPicked || rows[1].DuplicateOf != 1 || rows[3].InfoHash != strings.ToLower(torrent.InfoHash) {
+	if rows[0].Disposition != DispositionPicked || rows[1].DuplicateOf != 1 || rows[5].InfoHash != strings.ToLower(releases[5].InfoHash) {
 		t.Fatalf("rows %+v", rows)
 	}
 }
@@ -404,10 +432,35 @@ func (c *countingIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte,
 	return c.fakeIndexer.FetchNZB(ctx, r)
 }
 
-// Storing the full search never makes Play wait or read: a Play resolve over
-// 50 or 1,000 candidates returns while the history worker is stuck, runs no
-// history statement on its own context, makes one search, one NZB fetch and
-// one health check, and the search is stored once the worker runs.
+// playBefore is what the same Play resolve did on the commit before full
+// search history: its reads (the verification, hard-subtitle and slow-
+// playback reads batch by candidate count) and the tables they read, sorted
+// (some run concurrently). It
+// wrote nothing and made one search, one NZB fetch and one health check.
+var playBefore = map[int]struct {
+	queries int64
+	tables  string
+}{
+	50:   {5, playBeforeTables},
+	1000: {8, playBeforeTables},
+}
+
+const playBeforeTables = "[resolver_availability resolver_availability resolver_hardsub resolver_slow_playback resolver_verification_generation+resolver_verified]"
+
+func statementTables(sql string) string {
+	var tables []string
+	for _, f := range strings.FieldsFunc(sql, func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z') }) {
+		if strings.HasPrefix(f, "resolver_") && !slices.Contains(tables, f) {
+			tables = append(tables, f)
+		}
+	}
+	return strings.Join(tables, "+")
+}
+
+// Storing the full search never makes Play wait, read or write: a Play
+// resolve over 50 or 1,000 candidates returns while the history worker is
+// stuck, makes the same reads, writes, searches, fetches and checks as before
+// the change, and the search is stored once the worker runs.
 func TestPlayResolveUnchangedBySearchHistory(t *testing.T) {
 	for _, n := range []int{50, 1000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
@@ -432,13 +485,16 @@ func TestPlayResolveUnchangedBySearchHistory(t *testing.T) {
 			if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM resolver_history`).Scan(&rows); err != nil || rows != 0 {
 				t.Fatalf("history written before the worker ran: %d %v", rows, err)
 			}
-			if idx.searches.Load() != 1 || idx.fetches.Load() != 1 || checks.Load() != 1 || stats.Writes() != 0 {
+			if idx.searches.Load() != 1 || idx.fetches.Load() != 1 || checks.Load() != 1 || stats.Writes() != 0 || stats.WriteTransactions() != 0 {
 				t.Fatalf("Play made %d searches, %d fetches, %d checks, %d writes", idx.searches.Load(), idx.fetches.Load(), checks.Load(), stats.Writes())
 			}
+			var tables []string
 			for _, st := range stats.Statements() {
-				if strings.Contains(st.SQL, "resolver_history") {
-					t.Fatalf("Play ran a history statement: %s", st.SQL)
-				}
+				tables = append(tables, statementTables(st.SQL))
+			}
+			slices.Sort(tables)
+			if want := playBefore[n]; stats.Queries() != want.queries || fmt.Sprint(tables) != want.tables {
+				t.Fatalf("Play read %d times %v, before the change %d times %s", stats.Queries(), tables, want.queries, want.tables)
 			}
 			release()
 			if err := svc.flushBookkeeping(t.Context()); err != nil {
@@ -449,5 +505,167 @@ func TestPlayResolveUnchangedBySearchHistory(t *testing.T) {
 				t.Fatalf("stored search after release %+v %v", items, err)
 			}
 		})
+	}
+}
+
+// Play hands its trace to the history worker by reference: queueing the
+// history of a 5,000-candidate search allocates no more than of a
+// 50-candidate one. (Before, the caller compacted the trace and copied the
+// candidates here.)
+func TestHistoryHandOffCopiesNothing(t *testing.T) {
+	measure := func(n int) (allocs float64, bytes uint64) {
+		db := store.OpenTest(t)
+		svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+		defer svc.Close()
+		release := holdBookkeeping(t, svc)
+		defer release()
+		tr := searchTrace(core.MovieKey(5), n)
+		tr.Outcome = core.AttemptOutcome{State: core.AttemptSucceeded}
+		allocs = testing.AllocsPerRun(4, func() { svc.queueHistory(tr, nil) })
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range 4 {
+			svc.queueHistory(tr, nil)
+		}
+		runtime.ReadMemStats(&after)
+		return allocs, (after.TotalAlloc - before.TotalAlloc) / 4
+	}
+	smallAllocs, smallBytes := measure(50)
+	largeAllocs, largeBytes := measure(5000)
+	t.Logf("hand-off per call: 50 candidates %.0f allocations, %d bytes; 5,000 candidates %.0f, %d", smallAllocs, smallBytes, largeAllocs, largeBytes)
+	if largeAllocs > smallAllocs || largeBytes > smallBytes+16<<10 {
+		t.Fatalf("hand-off of 5,000 candidates: %.0f allocations, %d bytes; of 50: %.0f, %d", largeAllocs, largeBytes, smallAllocs, smallBytes)
+	}
+}
+
+// A search cut at the row limit is not reported as stored in full, even when
+// only a copy from another source past the last candidate was left out.
+func TestTruncatedSearchIsNotComplete(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	tr := searchTrace(core.MovieKey(11), 0)
+	for i := range historySearchLimit {
+		tr.Candidates = append(tr.Candidates, CandidateTrace{ReleaseID: fmt.Sprintf("r%05d", i), Name: "The.Signal.1999.1080p-G", IndexerID: "geek"})
+		tr.ranked = append(tr.ranked, candidate{trace: i})
+	}
+	tr.Winner = "r00000"
+	tr.Candidates = append(tr.Candidates, CandidateTrace{ReleaseID: "copy", Name: "The.Signal.1999.1080p-G", IndexerID: "slug"})
+	tr.ranked[historySearchLimit-1].fallbacks = []candidate{{trace: historySearchLimit}}
+	svc.queueHistory(tr, nil)
+	if err := svc.flushBookkeeping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := svc.History(ctx, HistoryFilter{})
+	if err != nil || len(items) != 1 || items[0].SearchStored || items[0].StoredCandidates != historySearchLimit {
+		t.Fatalf("truncated search %+v %v", items, err)
+	}
+}
+
+// A real Play resolve of an episode stores its search with the show key, the
+// order validation was offered candidates in, each source's protocol and GUID,
+// and the copies another indexer returned.
+func TestEpisodeResolveStoresItsSearch(t *testing.T) {
+	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+	db := store.OpenTest(t)
+	usenet := func(id, name string) core.Release {
+		r := rel(id, name, 4000)
+		r.IndexerID, r.Indexer, r.Protocol = "geek", "geek", core.ProtocolUsenet
+		return r
+	}
+	first := usenet("ep-a", "Boundary.Bay.S01E03.1080p.WEB-DL.DDP5.1.H.264-GRPA")
+	first.Fallbacks = []core.Release{{ID: "ep-a-slug", GUID: "slugguid", Name: first.Name, IndexerID: "slug", Indexer: "slug", Protocol: core.ProtocolUsenet,
+		Size: first.Size, PubDate: first.PubDate, Grabs: first.Grabs}}
+	releases := []core.Release{first, usenet("ep-b", "Boundary.Bay.S01E03.720p.WEB-DL.DDP5.1.H.264-GRPB"),
+		usenet("ep-c", "Boundary.Bay.S01E03.480p.WEB-DL.AAC2.0.H.264-GRPC")}
+	svc := New(&fakeIndexer{releases: releases}, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	title := episodeTitle()
+	if _, err := svc.Resolve(ctx, core.ResolveRequest{Title: title, Client: webCaps()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.flushBookkeeping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	show := title.EpisodeShowKey()
+	items, _, err := svc.History(t.Context(), HistoryFilter{ShowKey: show})
+	if show == 0 || err != nil || len(items) != 1 || items[0].ShowKey != show || !items[0].SearchStored {
+		t.Fatalf("show %v listing %+v %v", show, items, err)
+	}
+	rows := storedSearch(t, svc, items[0].ID)
+	byID := map[string]SearchCandidate{}
+	for _, r := range rows {
+		byID[r.ReleaseID] = r
+	}
+	picked, copyRow := byID[items[0].ReleaseID], byID["ep-a-slug"]
+	if picked.Disposition != DispositionPicked || picked.Rank != 1 || picked.Protocol != core.ProtocolUsenet || picked.GUID != picked.ReleaseID {
+		t.Fatalf("picked row %+v of %+v", picked, rows)
+	}
+	ranked := 0
+	for _, r := range rows {
+		if r.Rank > 1 {
+			ranked++
+		}
+	}
+	if ranked == 0 || copyRow.Disposition != DispositionDuplicate || copyRow.GUID != "slugguid" || rows[copyRow.DuplicateOf-1].ReleaseID != "ep-a" {
+		t.Fatalf("ranks or copies not stored: %+v", rows)
+	}
+}
+
+// A background (availability) resolve keeps one row per title, replaced only
+// when a later background resolve searched again: a resolve answered from the
+// unavailable cool-off leaves the stored search alone. Play appends.
+func TestBackgroundResolveKeepsOneRowPerTitle(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	clock := &fakeClock{t: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}
+	idx := &fakeIndexer{releases: []core.Release{rel("x", "Other.Movie.2020.1080p.BluRay.x264-GRP", 8000)}}
+	svc := New(idx, fakeHealth{}, db, testCfg(), Options{Now: clock.now})
+	defer svc.Close()
+	title := matrixTitle()
+	var lastErr error
+	resolve := func(ctx context.Context) {
+		_, lastErr = svc.Resolve(ctx, core.ResolveRequest{Title: title, Client: webCaps()})
+		if err := svc.flushBookkeeping(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backgroundRow := func() HistoryRecord {
+		items, _, err := svc.History(ctx, HistoryFilter{TitleKey: title.Key, Background: true})
+		var rows []HistoryRecord
+		for _, h := range items {
+			if h.Background {
+				rows = append(rows, h)
+			}
+		}
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("background rows %+v %v", rows, err)
+		}
+		return rows[0]
+	}
+	background := core.WithIndexerPurpose(ctx, core.IndexerPurposeAvailability)
+	resolve(background)
+	first := backgroundRow()
+	if !first.SearchStored || first.StoredCandidates != 1 {
+		t.Fatalf("first background search %+v", first)
+	}
+	resolve(ctx) // finds nothing: the title is unavailable for the cool-off
+	searches := idx.searches.Load()
+	resolve(background) // answered from the cool-off: no search
+	if idx.searches.Load() != searches || !errors.Is(lastErr, core.ErrNotAvailable) {
+		t.Fatalf("not a cool-off answer: %d searches, %v", idx.searches.Load()-searches, lastErr)
+	}
+	if got := backgroundRow(); got.ID != first.ID || !got.SearchStored || got.StoredCandidates != 1 {
+		t.Fatalf("cool-off answer replaced the stored search: %+v", got)
+	}
+	clock.add(2 * time.Hour)
+	resolve(background)
+	if got := backgroundRow(); got.ID == first.ID || !got.SearchStored {
+		t.Fatalf("later background search did not replace the row: %+v", got)
+	}
+	items, total, err := svc.History(ctx, HistoryFilter{})
+	if err != nil || total != 1 || items[0].Background {
+		t.Fatalf("default listing %+v total=%d %v", items, total, err)
 	}
 }

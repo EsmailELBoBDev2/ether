@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -26,6 +27,7 @@ CREATE INDEX resolver_history_kind ON resolver_history(background, id);
 CREATE TABLE resolver_history_candidates (
   history_id INTEGER PRIMARY KEY REFERENCES resolver_history(id) ON DELETE CASCADE,
   stored INTEGER NOT NULL,
+  complete INTEGER NOT NULL DEFAULT 0,
   dropped INTEGER NOT NULL DEFAULT 0,
   data BLOB NOT NULL
 );`)
@@ -57,12 +59,13 @@ const (
 	DispositionDuplicate        = "duplicate"
 	DispositionSkippedBudget    = "skipped_budget"
 	DispositionExcludedFailover = "excluded_failover"
+	DispositionSuperseded       = "superseded" // its check was cancelled when another won
 	DispositionNotPicked        = "not_picked"
 	DispositionNotTried         = "not_tried"
 )
 
-// SearchCandidate is one stored row of a search. Link is a Usenet NZB link
-// with the indexer's credentials removed; other links are never stored.
+// SearchCandidate is one stored row of a search. No download link is kept:
+// a release is fetched again through its indexer by GUID, or by info hash.
 type SearchCandidate struct {
 	ReleaseID     string        `json:"releaseId"`
 	Name          string        `json:"name"`
@@ -71,7 +74,7 @@ type SearchCandidate struct {
 	PackID        string        `json:"packId,omitempty"`
 	Protocol      string        `json:"protocol,omitempty"`
 	InfoHash      string        `json:"infoHash,omitempty"`
-	Link          string        `json:"link,omitempty"`
+	GUID          string        `json:"guid,omitempty"`
 	Size          int64         `json:"size,omitempty"`
 	Height        int           `json:"height,omitempty"`
 	Score         float64       `json:"score,omitempty"`
@@ -80,7 +83,8 @@ type SearchCandidate struct {
 	Disposition   string        `json:"disposition"`
 	Code          string        `json:"code,omitempty"`
 	Reason        string        `json:"reason,omitempty"`
-	// DuplicateOf is the 1-based row this source's copy was merged into.
+	// DuplicateOf is the 1-based row this one was grouped under as the same
+	// release (another indexer's copy, or a repost).
 	DuplicateOf   int   `json:"duplicateOf,omitempty"`
 	Pinned        bool  `json:"pinned,omitempty"`
 	Attempted     bool  `json:"attempted,omitempty"`
@@ -93,24 +97,35 @@ type SearchCandidate struct {
 // candidateSource keeps the source facts a stored search needs. It copies
 // headers only; the stored row is built later on the history worker.
 type candidateSource struct {
-	protocol, infoHash, link string
-	fallbacks                []core.Release
+	protocol, infoHash, guid string
 }
 
 func sourceOf(rel core.Release) candidateSource {
-	return candidateSource{protocol: rel.Protocol, infoHash: rel.InfoHash, link: rel.NZBURL, fallbacks: rel.Fallbacks}
+	return candidateSource{protocol: rel.Protocol, infoHash: rel.InfoHash, guid: rel.GUID}
 }
 
-// noteTraceRanks records the order validation is offered candidates in.
-func noteTraceRanks(tr *Trace, cands []candidate) {
-	if tr == nil {
-		return
-	}
-	for i, c := range cands {
-		if c.trace >= 0 && c.trace < len(tr.Candidates) {
-			tr.Candidates[c.trace].rank = i + 1
+// traceRanks gives each candidate the 1-based place validation was offered
+// it in (0 when it was not in the ranked order) and, for a copy grouped under
+// another candidate as the same release (another indexer's copy or a
+// repost), that candidate's 1-based row. Play hands over its ranked slice as
+// is; this runs on the history worker.
+func traceRanks(tr Trace) (ranks, sameAs []int) {
+	ranks, sameAs = make([]int, len(tr.Candidates)), make([]int, len(tr.Candidates))
+	valid := func(i int) bool { return i >= 0 && i < len(ranks) }
+	for i, c := range tr.ranked {
+		if !valid(c.trace) {
+			continue
+		}
+		if ranks[c.trace] == 0 {
+			ranks[c.trace] = i + 1
+		}
+		for _, m := range c.fallbacks {
+			if valid(m.trace) && m.trace != c.trace && sameAs[m.trace] == 0 {
+				sameAs[m.trace] = c.trace + 1
+			}
 		}
 	}
+	return ranks, sameAs
 }
 
 func knownBadReason(reason string) bool {
@@ -120,7 +135,7 @@ func knownBadReason(reason string) bool {
 		reason == "source cannot serve this title"
 }
 
-func disposition(tr Trace, c CandidateTrace, winnerRank int) string {
+func disposition(tr Trace, c CandidateTrace, rank, winnerRank int, duplicate bool) string {
 	failed := c.Rejected || c.HealthChecked && !c.Healthy || c.Outcome.State == core.AttemptFailed
 	switch {
 	case tr.Winner != "" && c.ReleaseID == tr.Winner:
@@ -129,6 +144,10 @@ func disposition(tr Trace, c CandidateTrace, winnerRank int) string {
 		return DispositionExcludedFailover
 	case c.Outcome.Code == "more_candidates":
 		return DispositionSkippedBudget
+	case errors.Is(c.err, context.Canceled) && tr.Winner != "":
+		return DispositionSuperseded
+	case errors.Is(c.err, context.Canceled):
+		return DispositionNotPicked
 	case c.Attempted && failed && c.Outcome.Stage == "grab":
 		return DispositionFailedGrab
 	case c.Attempted && failed:
@@ -137,7 +156,9 @@ func disposition(tr Trace, c CandidateTrace, winnerRank int) string {
 		return DispositionKnownBad
 	case c.Rejected:
 		return DispositionRejectedPolicy
-	case tr.Winner != "" && winnerRank > 0 && c.rank > winnerRank:
+	case duplicate:
+		return DispositionDuplicate
+	case tr.Winner != "" && winnerRank > 0 && rank > winnerRank:
 		return DispositionLowerRanked
 	case tr.Winner != "" || c.Attempted:
 		return DispositionNotPicked
@@ -163,76 +184,48 @@ func historyReason(s string) string {
 	return s
 }
 
-// searchCandidates builds the stored rows on the history worker. Copies the
-// fleet merge folded into a row follow it, marked as its duplicates.
-func (s *Service) searchCandidates(tr Trace, all []CandidateTrace) []SearchCandidate {
+// searchCandidates builds the stored rows on the history worker, one per
+// candidate in trace order. A copy grouped under another candidate as the
+// same release keeps its own row, marked as a duplicate of that row.
+func searchCandidates(tr Trace) []SearchCandidate {
+	ranks, sameAs := traceRanks(tr)
 	winnerRank := 0
-	for _, c := range all {
+	for i, c := range tr.Candidates {
 		if tr.Winner != "" && c.ReleaseID == tr.Winner {
-			winnerRank = c.rank
+			winnerRank = ranks[i]
 			break
 		}
 	}
-	out := make([]SearchCandidate, 0, len(all))
-	links := linkIssuers{s: s}
-	for _, c := range all {
+	out := make([]SearchCandidate, 0, len(tr.Candidates))
+	for i, c := range tr.Candidates {
 		row := SearchCandidate{
 			ReleaseID: historyField(c.ReleaseID), Name: historyField(c.Name), Indexer: historyField(c.Indexer),
-			IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Size: c.Size, Height: c.Height,
-			Score: c.Score, CustomFormats: c.CustomFormats, Rank: c.rank, Disposition: disposition(tr, c, winnerRank),
-			Code: c.Outcome.Code, Reason: historyReason(c.Reason), Pinned: c.Pinned, Attempted: c.Attempted,
+			IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Protocol: historyField(cmp.Or(c.src.protocol, core.ProtocolUsenet)),
+			InfoHash: strings.ToLower(historyField(c.src.infoHash)), GUID: historyGUID(c.src.guid), Size: c.Size, Height: c.Height,
+			Score: c.Score, CustomFormats: c.CustomFormats, Rank: ranks[i], DuplicateOf: sameAs[i],
+			Disposition: disposition(tr, c, ranks[i], winnerRank, sameAs[i] > 0),
+			Code:        c.Outcome.Code, Reason: historyReason(c.Reason), Pinned: c.Pinned, Attempted: c.Attempted,
 			HealthChecked: c.HealthChecked, Healthy: c.Healthy,
 			FetchMillis: c.FetchDuration.Milliseconds(), HealthMillis: c.HealthDuration.Milliseconds(),
 		}
-		links.facts(&row, c.src.protocol, c.src.infoHash, core.Release{IndexerID: c.IndexerID, Indexer: c.Indexer, NZBURL: c.src.link})
-		out = append(out, row)
-		parent := len(out)
-		for _, dup := range c.src.fallbacks {
-			row := SearchCandidate{ReleaseID: historyField(dup.ID), Name: historyField(dup.Name), Indexer: historyField(dup.Indexer),
-				IndexerID: historyField(dup.IndexerID), Size: dup.Size, Height: dup.Info.Height,
-				Disposition: DispositionDuplicate, DuplicateOf: parent, Reason: "same release from another source"}
-			if dup.Target != nil {
-				row.PackID = historyField(dup.Target.PackID)
-			}
-			links.facts(&row, dup.Protocol, dup.InfoHash, dup)
-			out = append(out, row)
+		if row.Disposition == DispositionDuplicate && row.Reason == "" {
+			row.Reason = "same release as another row"
 		}
+		out = append(out, row)
 	}
 	return out
 }
 
-// linkIssuers knows which configured indexers can strip their own links.
-type linkIssuers struct {
-	s     *Service
-	known map[string]bool
-}
-
-// facts stores a Usenet link only as a configured indexer that issued it
-// strips it for caching, and only when no credential-shaped value remains.
-// Links of unknown indexers, torrent, magnet and stream links and request
-// headers are never stored.
-func (l *linkIssuers) facts(row *SearchCandidate, protocol, infoHash string, rel core.Release) {
-	row.Protocol, row.InfoHash = protocol, strings.ToLower(historyField(infoHash))
-	rel.NZBURL = strings.TrimSpace(rel.NZBURL)
-	stripper, ok := l.s.indexer.(interface {
-		core.IndexerDirectory
-		StripLinkAuth(core.Release) core.Release
-	})
-	if protocol != core.ProtocolUsenet || rel.NZBURL == "" || rel.IndexerID == "" || !ok {
-		return
+// historyGUID keeps an indexer's plain release GUID, the identity a later
+// fetch asks the indexer for (t=get&id=). A GUID that is a link or path (it
+// may carry a key, as the search cache assumes) or anything credential-shaped
+// is not kept.
+func historyGUID(guid string) string {
+	guid = strings.TrimSpace(guid)
+	if guid == "" || len(guid) > historyFieldLimit || strings.ContainsAny(guid, "?#@/:") || logredact.String(guid) != guid {
+		return ""
 	}
-	if l.known == nil {
-		l.known = map[string]bool{}
-		for _, ix := range stripper.EnabledIndexers() {
-			l.known[ix.IndexerID] = ix.IndexerID != ""
-		}
-	}
-	if !l.known[rel.IndexerID] {
-		return
-	}
-	if link := strings.TrimSpace(stripper.StripLinkAuth(rel).NZBURL); logredact.String(link) == link && len(link) <= historyFieldLimit {
-		row.Link = link
-	}
+	return guid
 }
 
 var (

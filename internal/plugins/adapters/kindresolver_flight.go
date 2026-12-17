@@ -164,7 +164,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 						r.storeCandidates(fk, fl.result.sources)
 					}
 				} else {
-					r.storeBoundCandidates(rctx, item, partIdx, fl.result.sources)
+					r.storeBoundCandidates(rctx, item, partIdx, fk, fl.result.sources)
 				}
 			}
 		}()

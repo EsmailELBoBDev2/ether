@@ -865,9 +865,9 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 	}
 	man := r.Manifest
 	man.Ether = man.EffectiveEther()
-	if !man.HasCapability(CapKindResolver) {
-		h.noteDenied(ctx, string(CapKindResolver))
-		return core.SourceResolveResult{}, fmt.Errorf("%w: %s", ErrPermissionDenied, CapKindResolver)
+	if !man.HasCapability(CapKindResolver) && !man.HasCapability(CapStreamSource) {
+		h.noteDenied(ctx, "sources")
+		return core.SourceResolveResult{}, fmt.Errorf("%w: sources", ErrPermissionDenied)
 	}
 	if q.TimeoutMS < 0 && (q.Kind == "indexer_search" || q.Kind == "release_files" || q.Kind == "usenet_check") {
 		return core.SourceResolveResult{}, &ValidationError{Fields: []FieldError{{
@@ -884,7 +884,7 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 		}
 		// A remote package that provides and consumes sources must attach
 		// its active call token, so its source callback cannot re-enter search.
-		if man.RuntimeKind() == "remote" && man.SourceSearch() != nil && path == "" {
+		if man.RuntimeKind() == "remote" && man.HasCapability(CapStreamSource) && path == "" {
 			return core.SourceResolveResult{}, ErrPermissionDenied
 		}
 		if q.MediaKind != "" {

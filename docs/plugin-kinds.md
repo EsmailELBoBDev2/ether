@@ -1102,8 +1102,10 @@ when present and the title for shared queries. If an audio file exists, return
 one lazy stream with `ether: {lazy: true, id, releaseName}`. Have
 `releaseFiles` list its audio file and `openStream` return its Range URL.
 Keep these GET handlers read-only. The resolver consumes search, while the
-source handler answers it. Ether rejects a search started from a source
-callback. Ask for NZBs only through the vault-backed host operations.
+source handler answers it. A source can also request `permissions.sources`
+for its other handlers, such as a scheduled job. Ether rejects a search
+started from a source callback. Ask for NZBs only through the vault-backed
+host operations.
 
 In Go, set `MediaKindMeta.SearchCategories`, `SourceMeta.Scope` and
 `SourceMeta.Search` on the manifest. Set `SourceQuery.MediaKind` and

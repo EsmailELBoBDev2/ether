@@ -1435,6 +1435,8 @@ type Request struct {
 	Query    map[string]string `json:"query,omitempty"`
 	// SearchPurpose is Ether-owned metadata for hosted source searches.
 	SearchPurpose string `json:"-"`
+	// SourceConsumer marks a remote call that needs an authenticated source callback.
+	SourceConsumer bool `json:"-"`
 	// RepeatedQuery holds every value of query keys that appeared more than
 	// once on a frontend adapter request (Subsonic sends id=1&id=2). Hosted
 	// runtimes deliver those keys as arrays; the remote wire keeps Query's

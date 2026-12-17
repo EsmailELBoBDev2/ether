@@ -354,8 +354,8 @@ func (m Manifest) Validate() error {
 		}
 	}
 	validatePermissions(e.Permissions, add)
-	if normLevel(e.Permissions.Sources) != "none" && !m.HasCapability(CapKindResolver) {
-		add("ether.permissions.sources", "needs the kind_resolver capability")
+	if normLevel(e.Permissions.Sources) != "none" && !m.HasCapability(CapKindResolver) && !m.HasCapability(CapStreamSource) {
+		add("ether.permissions.sources", "needs kind_resolver or stream_source")
 	}
 	validateSettings(e.Settings, add)
 	if search := e.Search; search != nil {

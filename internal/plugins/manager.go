@@ -1142,7 +1142,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	defer cancel()
 	releaseClient := m.trackRemoteClientCall(r.Manifest, req.Path)
 	defer releaseClient()
-	if r.Manifest.SourceSearch() != nil && (SourceCallbackPath(path) || isPendingResolverRoute(path)) {
+	req.SourceConsumer = r.Manifest.Ether != nil && r.Manifest.HasCapability(CapStreamSource) &&
+		normLevel(r.Manifest.Ether.Permissions.Sources) != "none"
+	if req.SourceConsumer {
 		attach := ResolveCallback(cctx)
 		cctx = WithResolveCallback(cctx, func(callbackCtx context.Context) context.Context {
 			if attach != nil {

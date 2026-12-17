@@ -183,7 +183,7 @@ func (s *Service) analyzeUpcomingBreaks(retry map[core.RatingKey]time.Time, view
 		}
 		admitted++
 		retry[p.Item.Key] = s.o.Now().Add(15 * time.Minute)
-		ctx, cancel := context.WithTimeout(s.serviceContext(), min(10*time.Minute, p.Start.Sub(s.o.Now())-time.Minute))
+		ctx, cancel := context.WithTimeout(core.WithUnattendedMedia(s.serviceContext()), min(10*time.Minute, p.Start.Sub(s.o.Now())-time.Minute))
 		in, e := s.o.BreakInput(ctx, p.Item.Key, task.ownerID)
 		if e != nil {
 			cancel()

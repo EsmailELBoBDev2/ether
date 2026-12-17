@@ -806,6 +806,7 @@ func maxTime(a, b time.Time) time.Time {
 // warmResume only resolves after a stored source proves permanently broken.
 // An unstarted title or missing source never spends an indexer request.
 func (p *Prefetcher) warmResume(ctx context.Context, userID int64, key core.RatingKey, offset, duration time.Duration) error {
+	ctx = core.WithUnattendedMedia(ctx)
 	if out := outcomeFromContext(ctx); out != nil {
 		out.suppress = true // Retain the normal resume throttle even when no read is needed.
 	}

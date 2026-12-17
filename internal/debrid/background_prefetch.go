@@ -6,13 +6,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// A warm window belongs to playback only when the caller has Play demand.
-// Detail-page warmups can have a window without a Play.
-func paceBackgroundRange(ctx context.Context) bool {
-	return !openTailPrefetchAllowed(ctx) && core.PlaybackReadFrom(ctx).PlayID == "" &&
-		core.SourceReadOrigin(ctx).Component != "playback.reserve"
-}
-
 // Finish a run before starting the next one. A rejected run ends the job
 // without sending any of its remaining ranges into the cooldown.
 func (f *remoteFile) prefetchSerial(ctx context.Context, ranges [][2]int64, maxRun int64) error {

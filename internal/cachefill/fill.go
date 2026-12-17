@@ -994,6 +994,7 @@ func (m *Manager) recordSelection(cfg config.Cache, c candidate) {
 }
 
 func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title, limit int64, maxTitles int, ranks map[core.RatingKey]int, shelf core.CacheShelfDetail) error {
+	ctx = core.WithUnattendedMedia(ctx)
 	m.mu.Lock()
 	previous := m.items[title.Key]
 	m.status.Title = displayTitle(*title)

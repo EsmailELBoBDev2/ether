@@ -239,30 +239,20 @@ const deleteDownloadBooking = `DELETE FROM safety_download_bookings WHERE user_i
 // RecordDownloadBytes settles only the originating attempt. Previously
 // completed sizes and offline grants remain charged if this copy is smaller.
 func (s *Service) RecordDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking, bytes int64) {
-	s.finishDownloadBooking(ctx, u, key, booking, bytes, true)
-}
-
-func (s *Service) ReleaseDownloadReservation(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking) {
-	s.finishDownloadBooking(ctx, u, key, booking, 0, false)
-}
-
-func (s *Service) finishDownloadBooking(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking, bytes int64, completed bool) {
 	if u == nil || s.db == nil || booking.ID == "" {
 		return
 	}
 	viewer := u.ID
 	apply := func(ctx context.Context, tx *sql.Tx) error {
-		if completed {
-			// Unknown final size retains the admitted estimate. Keep the
-			// booking charged until the durable usage replaces it atomically.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO safety_download_usage(user_id,day,item_key,bytes)
-				SELECT user_id,day,item_key,CASE WHEN ?>0 THEN ? ELSE bytes END
-				FROM safety_download_bookings WHERE user_id=? AND day=? AND item_key=? AND attempt=?
-				ON CONFLICT(user_id,day,item_key) DO UPDATE SET bytes=CASE
-				WHEN safety_download_usage.bytes>excluded.bytes THEN safety_download_usage.bytes ELSE excluded.bytes END`,
-				bytes, bytes, viewer, booking.Day, int64(key), booking.ID); err != nil {
-				return err
-			}
+		// Unknown final size retains the admitted estimate. Keep the
+		// booking charged until the durable usage replaces it atomically.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO safety_download_usage(user_id,day,item_key,bytes)
+			SELECT user_id,day,item_key,CASE WHEN ?>0 THEN ? ELSE bytes END
+			FROM safety_download_bookings WHERE user_id=? AND day=? AND item_key=? AND attempt=?
+			ON CONFLICT(user_id,day,item_key) DO UPDATE SET bytes=CASE
+			WHEN safety_download_usage.bytes>excluded.bytes THEN safety_download_usage.bytes ELSE excluded.bytes END`,
+			bytes, bytes, viewer, booking.Day, int64(key), booking.ID); err != nil {
+			return err
 		}
 		_, err := tx.ExecContext(ctx, deleteDownloadBooking, viewer, booking.Day, int64(key), booking.ID)
 		return err
@@ -287,6 +277,24 @@ func (s *Service) finishDownloadBooking(ctx context.Context, u *core.User, key c
 	}
 	defer tx.Rollback()
 	if err := apply(ctx, tx); err == nil {
+		_ = tx.Commit()
+	}
+}
+
+func (s *Service) ReleaseDownloadReservation(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking) {
+	if u == nil || s.db == nil || booking.ID == "" {
+		return
+	}
+	s.downloadMu.Lock()
+	defer s.downloadMu.Unlock()
+	tx, err := s.beginDownload(ctx, u.ID)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	// Free the reserved quota with one delete before returning. A retry
+	// can reach another node immediately and must see the freed capacity.
+	if _, err := tx.ExecContext(ctx, deleteDownloadBooking, u.ID, booking.Day, int64(key), booking.ID); err == nil {
 		_ = tx.Commit()
 	}
 }

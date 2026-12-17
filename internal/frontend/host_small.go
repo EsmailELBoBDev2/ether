@@ -20,6 +20,9 @@ import (
 type HostConfig = config.Config
 type HostQualityConfig = config.Quality
 
+// ReleaseModeImmediate is the host's release mode without an availability gate.
+const ReleaseModeImmediate = config.ModeImmediate
+
 // Operator capabilities checked at frontend request boundaries.
 const (
 	OperatorDownloads = operatorpolicy.Downloads

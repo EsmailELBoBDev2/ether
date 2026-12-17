@@ -2928,14 +2928,13 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	if core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) {
 		window = 100 // The local typeahead generation reserves a few extra candidates.
 		if core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
-			window = 5 * frontend.TypeAheadMaxCards
+			// Reserve one card page beyond the retained generation for filtering.
+			window = q.Limit + frontend.TypeAheadMaxCards
 		}
 	}
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
 	ctx, pending := core.WithSearchPending(ctx)
-	readCtx, cancelRead := frontend.SearchBudget(ctx)
-	defer cancelRead()
 
 	externalID := catalog.IsExternalTitleSearch(query)
 	personID := catalog.IsPersonIDSearch(query)
@@ -2943,9 +2942,11 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		window = catalog.PersonSearchCandidateLimit
 		ctx = catalog.WithPersonSearchCandidates(ctx)
 	}
+	readCtx, cancelRead := frontend.SearchBudget(ctx)
+	defer cancelRead()
 	findCtx, cand := readCtx, s.searchCandidates(ctx, v, q)
 	if cand != nil {
-		findCtx = core.WithSearchCandidates(ctx, cand)
+		findCtx = core.WithSearchCandidates(findCtx, cand)
 	}
 	// Silo's catalogue requests carry no submitted-search signal. Give a
 	// longer query a small provider allowance on a cold miss.

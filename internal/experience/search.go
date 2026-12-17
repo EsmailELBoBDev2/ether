@@ -23,8 +23,7 @@ const (
 	DescriptiveSearchSettleDelay = 200 * time.Millisecond
 )
 
-// Search resolves discovery-first keyword searches for the viewer's libraries.
-// Natural is optional; false falls back to the catalogue.
+// Search resolves title, people and optional discovery searches for the viewer's libraries.
 type Search struct {
 	Visibility   Visibility
 	Vibe         VibeSearch
@@ -321,7 +320,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 	ctx, cancel := frontend.SearchBudget(ctx)
 	defer cancel()
 	items, err := s.findTitles(ctx, viewer, query, types, limit)
-	if err != nil || s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
+	if s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
 		catalog.IsExternalTitleSearch(query) || catalog.IsPersonIDSearch(query) || HasPersonOrTitleMatch(items) || namesTitle(query, items) {
 		return items, err
 	}
@@ -329,6 +328,9 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 		return s.naturalTitles(ctx, viewer, query, types, limit)
 	})
 	found := frontend.ReadSearchResult(ctx, natural)
+	if len(found) == 0 && err != nil {
+		return items, err
+	}
 	items, _ = frontend.MergeSearchTitleIdentities(found, items)
 	if limit > 0 {
 		items = items[:min(len(items), limit)]
@@ -381,26 +383,38 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		return filtered[:min(want, len(filtered))], nil
 	}
 	unrestricted := s.Unrestricted != nil && s.Unrestricted(viewer)
+	localCards := core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx)
+	shortOwnerCards := localCards && viewer != nil && viewer.IsOwner && core.IsShortSearch(query)
 	type titleRead struct {
 		items []core.Title
 		err   error
 	}
+	var partial atomic.Pointer[[]core.Title]
 	catalogue := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
 		fetch := want
-		if !unrestricted && !externalID {
-			// Reserve a bounded policy margin without rerunning the index
-			// when blocked children or unavailable titles occupy the top.
-			fetch = max(want, min(want*3, searchWindowLimit))
+		if !unrestricted && !externalID && !shortOwnerCards && want < searchWindowLimit {
+			// Most pages can fill after policy in the first ranking window.
+			fetch = min(want*3, searchWindowLimit)
 		}
-		items, err := s.Catalog(ctx, query, types, fetch)
-		if err == nil {
-			if unrestricted {
-				items = s.filterCandidates(ctx, viewer, items, allowed, false)
-			} else {
-				items = s.visibleCandidates(ctx, viewer, items, allowed)
+		var visible []core.Title
+		for {
+			raw, err := s.Catalog(ctx, query, types, fetch)
+			if err != nil {
+				return titleRead{visible, err}
 			}
+			if unrestricted {
+				return titleRead{items: s.filterCandidates(ctx, viewer, raw, allowed, false)}
+			}
+			visible = s.visibleCandidates(ctx, viewer, raw, allowed)
+			if externalID || localCards || len(visible) >= want || len(raw) < fetch ||
+				fetch >= searchWindowLimit || ctx.Err() != nil {
+				return titleRead{items: visible}
+			}
+			// A slower retry must not discard the results already admitted.
+			page := visible
+			partial.Store(&page)
+			fetch = min(fetch*2, searchWindowLimit)
 		}
-		return titleRead{items, err}
 	})
 	var people <-chan titleRead
 	if !externalID && s.PeopleTitles != nil {
@@ -410,6 +424,11 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		})
 	}
 	local := frontend.ReadSearchResult(ctx, catalogue)
+	if len(local.items) == 0 && ctx.Err() != nil {
+		if page := partial.Load(); page != nil {
+			local.items = *page
+		}
+	}
 	var credited titleRead
 	if people != nil {
 		credited = frontend.ReadSearchResult(ctx, people)

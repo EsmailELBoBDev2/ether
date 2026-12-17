@@ -20,7 +20,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/lru"
@@ -225,7 +224,7 @@ const (
 )
 
 func newStreamingTransport(limit *connCap) *http.Transport {
-	tr := egress.Transport(egress.CapDebrid)
+	tr := newDebridClient(0).Transport.(*http.Transport)
 	configureStreamingTransport(tr, limit)
 	return tr
 }

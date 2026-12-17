@@ -166,7 +166,7 @@ func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time, atConn
 	client := *hc
 	next := hc.Transport
 	if next == nil {
-		next = http.DefaultTransport
+		next = newDebridClient(0).Transport
 	}
 	client.Transport = torBoxMediaTransport{b, next, now, atConnection, sent}
 	return &client
@@ -276,7 +276,7 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 	client := *hc
 	next := hc.Transport
 	if next == nil {
-		next = http.DefaultTransport
+		next = newDebridClient(0).Transport
 	}
 	client.Transport = mediaRequestLogger{next, e}
 	return client.Do(req)

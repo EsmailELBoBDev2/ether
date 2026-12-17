@@ -383,7 +383,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 	changed := true // the first pass always runs; later ones only once the link moved under us
 	for round := 0; round < rerouteLinks && changed; round++ {
 		changed = false
-		fallback := "" // first candidate whose probe earned old main's evidence, kept for last resort
+		var fallback Payload // first candidate whose probe earned old main's evidence, kept for last resort
 		approver, ok := cdnReplayApproval(f.e.providerImpl(p.Provider))
 		if p.URL == "" || p.IsDirect() || p.IsPluginProvider() || !ok {
 			return false, false
@@ -462,7 +462,10 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 			f.mu.Unlock()
 			pctx, cancel := context.WithTimeout(ctx, edgeProbeBudget)
 			wireOff, _, wireSize := p.wireRange(off, off)
-			verdict := f.e.probeLink(f.e.providerMediaContext(pctx, p.Provider, u), u, wireOff, wireSize)
+			candidate := f.e.svc.replayProviderLink(p, u)
+			pctx = f.e.providerMediaContext(pctx, p.Provider, u)
+			pctx = f.e.svc.withProviderLinkDNS(pctx, candidate, u)
+			verdict := f.e.probeLink(pctx, u, wireOff, wireSize)
 			timedOut := pctx.Err() != nil && ctx.Err() == nil
 			cancel()
 			f.mu.Lock()
@@ -500,8 +503,8 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 					// Old main's evidence: remembered as the wave's last
 					// resort, and cooled down like a timeout so the next
 					// wave advances instead of re-kissing the dribbler.
-					if !background && fallback == "" {
-						fallback = u
+					if !background && fallback.URL == "" {
+						fallback = candidate
 					}
 					if len(f.edgeProbeAfter) < knownEdgeLimit {
 						f.edgeProbeAfter[key] = f.e.now().Add(edgeProbeCooldown)
@@ -517,9 +520,8 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 				return false, false // a hunt does not move a closed file: drop the verdict
 			}
 			f.e.recent.recordDelivery(p.Provider, host, f.e.now(), true)
-			f.pl.URL = u
-			f.pl.OnReplayEdge = true // the read that follows must not hop off this edge
-			f.routeDegraded = false  // a flowed route outvotes any degraded one, from a replay or a hunt
+			f.pl.URL, f.pl.ProviderLinkProof, f.pl.OnReplayEdge = candidate.URL, candidate.ProviderLinkProof, candidate.OnReplayEdge
+			f.routeDegraded = false // a flowed route outvotes any degraded one, from a replay or a hunt
 			f.gen++
 			f.mu.Unlock()
 			return true, true
@@ -529,12 +531,11 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 		// only while this wave is still valid to hand it to. An expired
 		// parent adopts nothing, exactly as a strict verdict would not,
 		// and a snapshot that moved under the wave owns the file now.
-		if visit == nil && fallback != "" && ctx.Err() == nil {
+		if visit == nil && fallback.URL != "" && ctx.Err() == nil {
 			f.mu.Lock()
 			adopt := f.gen == gen
 			if adopt {
-				f.pl.URL = fallback
-				f.pl.OnReplayEdge = true
+				f.pl.URL, f.pl.ProviderLinkProof, f.pl.OnReplayEdge = fallback.URL, fallback.ProviderLinkProof, fallback.OnReplayEdge
 				f.routeDegraded = true // flow unproven: block deliveries will drive a bounded hunt
 				f.discoverLeft = routeDiscoveryWaves
 				f.discovered = make(map[string]bool)

@@ -17,7 +17,7 @@ const (
 
 func appleTVDV81Remux(info frontend.MediaInfo, d frontend.Decision, caps frontend.ClientCaps) bool {
 	return d.Kind == frontend.DecisionRemux && d.VideoCopy && d.Container == frontend.ContainerFMP4 &&
-		!d.StripDolbyVision && frontend.PlexAppleTVDV81Copy(info.Video(), caps)
+		!d.StripDolbyVision && frontend.CanCopyDV81InFMP4HLS(info.Video(), caps)
 }
 
 // A failed opening request may produce no Plex timeline at all. Track startup

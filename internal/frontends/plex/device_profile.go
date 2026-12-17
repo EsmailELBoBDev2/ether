@@ -564,7 +564,7 @@ func nativeAppleTVRule(rule devicePlaybackRule, p *playRequest, video *frontend.
 		})
 		if video != nil && video.Codec == "hevc" && len(p.caps.HLSContainers) == 0 {
 			container := frontend.ContainerMatroska
-			if frontend.PlexAppleTVDV81Copy(video, c) {
+			if frontend.CanCopyDV81InFMP4HLS(video, c) {
 				container = frontend.ContainerFMP4
 			}
 			p.caps.HLSContainers = []string{container}

@@ -55,6 +55,7 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		Model:                      pr.Model,
 		ClientID:                   pr.ClientID,
 		Version:                    pr.Version,
+		DV81FMP4HLS:                frontend.HasQuirk(pr.Product, pr.Platform, pr.Device, pr.Model, pr.Version, "plex-appletv-dv81-fmp4"),
 		MaxHeight:                  b.maxHeight,
 		MaxHeightSource:            baseMaxHeightSource(pr, b),
 		HDR10:                      b.hdr10,

@@ -70,8 +70,8 @@ func TestRouteScalingSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer partial.Close()
-		fmt.Fprintln(partial, "| Scale | Surface | Registration | Cache | Reads | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
-		fmt.Fprintln(partial, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	}
 	var reportMu sync.Mutex
 	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
@@ -84,9 +84,9 @@ func TestRouteScalingSweep(t *testing.T) {
 			defer reportMu.Unlock()
 			rec := sample.Trace
 			note := strings.ReplaceAll(strings.TrimSpace(sample.Issue+" "+sample.Skip), "|", "\\|")
-			if _, err := fmt.Fprintf(partial, "| %s | %s | %s %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
-				name, key.Surface, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"), key.Phase,
-				rec.Reads, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
+				name, key.Surface, key.Client, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"), key.Phase,
+				rec.Queries, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
 				t.Error(err)
 			}
 		}
@@ -107,16 +107,34 @@ func TestRouteScalingSweep(t *testing.T) {
 		})
 	})
 	var report bytes.Buffer
-	n := perfharness.CompareRouteSweep(&report, s, l, routeSweepAllowList())
+	n := perfharness.CompareRouteSweep(&report, s, l)
 	t.Log("\n" + report.String())
 	if path != "" {
-		if err := os.WriteFile(path, report.Bytes(), 0o644); err != nil {
+		if err := finishRouteSweepReport(path, report.Bytes()); err != nil {
 			t.Error(err)
 		}
 	}
 	if n != 0 {
 		t.Errorf("%d route/cache pairs failed the scaling sweep", n)
 	}
+}
+
+// Leave the streamed samples intact until the final report is fully written.
+func finishRouteSweepReport(path string, report []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".route-sweep-*.txt")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(report)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) error {
@@ -346,7 +364,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			clear(recent)
 			trace := perfharness.TraceRecord{
 				Registration: rec.Registration, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
-				Status: rec.Status, Reads: rec.Reads, Writes: rec.Writes,
+				Status: rec.Status, Queries: rec.Queries, Reads: rec.Reads, Writes: rec.Writes,
 				WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
 			}
 			if rec.Unsettled || !isMeasuredSweepTag(rec.Tag) {

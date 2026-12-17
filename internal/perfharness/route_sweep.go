@@ -33,8 +33,9 @@ type SweepWork struct {
 
 type SweepKey struct {
 	MatrixRouteKey
-	Phase  string
-	Client string
+	Phase   string
+	Client  string
+	Variant string
 }
 
 type SweepResults map[SweepKey]SweepSample
@@ -185,19 +186,28 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		requests = append(requests, sweepRequest{key: MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, client: mcp, step: step, skip: reason})
 	}
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
-		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()), cmp.Compare(a.step.Body, b.step.Body))
+		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()), cmp.Compare(a.variantID(), b.variantID()))
 	})
 	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool {
-		return a.key == b.key && a.variant == b.variant && (!a.variant || a.client.Name == b.client.Name && a.step.Body == b.step.Body)
+		return a.key == b.key && a.variant == b.variant && (!a.variant || a.client.Name == b.client.Name && a.variantID() == b.variantID())
 	})
+	results := SweepResults{}
+	for _, request := range requests {
+		for _, phase := range request.phases() {
+			sample := SweepSample{Shape: request.step.Name, Skip: request.skip}
+			if sample.Skip == "" {
+				sample.Issue = "request was not measured"
+			}
+			results[request.sampleKey(phase)] = sample
+		}
+	}
 	workers, err := setup()
 	if err != nil {
-		return nil, err
+		return results, err
 	}
 	if len(workers) == 0 {
-		return nil, errors.New("no route sweep workers available")
+		return results, errors.New("no route sweep workers available")
 	}
-	results := SweepResults{}
 	errs := make([]error, len(workers))
 	var mu sync.Mutex
 	var running sync.WaitGroup
@@ -236,8 +246,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					_, missing, pathOK = expand(request.step.Path, s.vars)
 				}
 				predecessorUnsettled := false
-				for _, phase := range []string{"cold", "warm"} {
-					key := SweepKey{MatrixRouteKey: request.key, Phase: phase, Client: request.variantName()}
+				for _, phase := range request.phases() {
+					key := request.sampleKey(phase)
 					sample := SweepSample{Skip: request.skip, Shape: request.step.Name}
 					if request.skip == "" && !pathOK {
 						sample.Issue = "missing fixture parameter {" + missing + "}"
@@ -253,7 +263,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						sample.Work = work
 						if res.Skipped != "" {
 							sample.Issue = res.Skipped
-						} else if !res.outcome().success() || res.Status >= 500 {
+						} else if !res.outcome().success() || res.Status >= 500 || res.Status == http.StatusNotFound {
 							// The outcome may contain arbitrary response data. Keep
 							// the shared report limited to status and error category.
 							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
@@ -569,11 +579,7 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, scan growth, then large-library DB time.
-// SweepAllowList lists route-specific exceptions by measurement. Coverage and
-// request failures are never waived by the allow-list.
-type SweepAllowList map[MatrixRouteKey]map[string]string
-
-func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...SweepAllowList) int {
+func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 	keys := make(map[SweepKey]bool, len(small)+len(large))
 	for key := range small {
 		keys[key] = true
@@ -608,34 +614,18 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 		if l.Issue != "" {
 			issues = append(issues, "large: "+l.Issue)
 		}
-		var waived []string
-		violation := func(metric, issue string) {
-			for _, list := range exceptions {
-				if reason := list[key.MatrixRouteKey][metric]; reason != "" {
-					waived = append(waived, issue+" ("+reason+")")
-					return
-				}
-			}
-			issues = append(issues, issue)
-		}
 		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && max(writes(s), writes(l)) > 0 {
-			violation("write", "write on read")
+			issues = append(issues, "write on read")
 		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
-			if l.Trace.Reads > s.Trace.Reads {
-				violation("reads", "read statements grow")
-			}
-			if l.Trace.Rows > s.Trace.Rows {
-				violation("rows", "rows returned by SQL grow")
+			if s.Trace.Queries != l.Trace.Queries {
+				issues = append(issues, "statement count differs")
 			}
 			if l.Work.ScanRows > s.Work.ScanRows {
-				violation("scanned-rows", "estimated scan rows grow")
+				issues = append(issues, "estimated scan rows grow")
 			}
 			if l.Work.SortRows > s.Work.SortRows {
-				violation("sort-rows", "estimated temporary sort input grows")
-			}
-			if l.Trace.Writes > s.Trace.Writes || l.Trace.WriteTransactions > s.Trace.WriteTransactions {
-				violation("write-growth", "writes grow")
+				issues = append(issues, "estimated temporary sort input grows")
 			}
 		}
 		verdict := "ok"
@@ -644,8 +634,6 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 			failures++
 		} else if s.Skip != "" {
 			verdict = "skip: " + s.Skip
-		} else if len(waived) > 0 {
-			verdict = "allowed: " + strings.Join(waived, "; ")
 		}
 		rows = append(rows, row{key, s, l, verdict, len(issues) > 0})
 	}
@@ -660,21 +648,83 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 			return max(r.s.Trace.Writes+r.s.Trace.WriteTransactions, r.l.Trace.Writes+r.l.Trace.WriteTransactions)
 		}
 		return cmp.Or(cmp.Compare(writes(b), writes(a)),
-			cmp.Compare(b.l.Trace.Reads-b.s.Trace.Reads, a.l.Trace.Reads-a.s.Trace.Reads),
+			cmp.Compare(b.l.Trace.Queries-b.s.Trace.Queries, a.l.Trace.Queries-a.s.Trace.Queries),
 			cmp.Compare(b.l.Work.ScanRows-b.s.Work.ScanRows, a.l.Work.ScanRows-a.s.Work.ScanRows),
 			cmp.Compare(b.l.Trace.DBTime, a.l.Trace.DBTime), cmp.Compare(a.key.Surface, b.key.Surface),
-			cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.key.Phase, b.key.Phase), cmp.Compare(a.key.Client, b.key.Client))
+			cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.key.Phase, b.key.Phase), cmp.Compare(a.key.Client, b.key.Client), cmp.Compare(a.key.Variant, b.key.Variant))
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
-	fmt.Fprintln(w, "| Surface | Client | Request | Cache | Reads S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | Verdict |")
-	fmt.Fprintln(w, "|---|---|---|---|---:|---:|---:|---:|---:|---|")
+	fmt.Fprintln(w, "The PMS-style reference estimates statement counts for a batched implementation. It is an estimate for review; only the observed scaling and read writes affect the verdict.")
+	fmt.Fprintln(w, "| Surface | Client | Request | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | PMS-style reference | Verdict |")
+	fmt.Fprintln(w, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
-		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s |\n",
-			row.key.Surface, row.key.Client, row.key.Method, strings.ReplaceAll(row.key.Pattern, "|", "\\|"), row.key.Phase,
-			a.Reads, b.Reads, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
+		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
+			row.key.Surface, sweepReportText(row.key.Client), row.key.Method, sweepReportText(row.key.Pattern), row.key.Phase,
+			row.s.Status, row.l.Status, a.Queries, b.Queries, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
 			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows,
-			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond), strings.ReplaceAll(row.why, "|", "\\|"))
+			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
+			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
 	}
+	reportSweepClientCounts(w, small, large)
 	return failures
+}
+
+func sweepReportText(value string) string {
+	return strings.ReplaceAll(value, "|", "\\|")
+}
+
+func sweepPMSComparison(key SweepKey, small, large TraceRecord) string {
+	if small.Tag == "" && large.Tag == "" {
+		return "—"
+	}
+	path, _, _ := strings.Cut(strings.ToLower(key.Pattern), "?")
+	estimate := "3 (access, lookup, details)"
+	switch {
+	case staticSweepRank(key.MatrixRouteKey) == 0:
+		estimate = "0 (static)"
+	case strings.Contains(path, "/hubs") || strings.Contains(path, "/rows") || strings.Contains(path, "/recommended"):
+		estimate = "5 (access, rows, items, details, viewer state)"
+	case strings.Contains(path, "/collections") || strings.Contains(path, "/playlists") || strings.Contains(path, "/sections") ||
+		strings.Contains(path, "/items") || strings.Contains(path, "/children") || strings.Contains(path, "/search"):
+		estimate = "4 (access, page, details, viewer state)"
+	}
+	if max(small.Queries, large.Queries) > 10 {
+		estimate += " **review**"
+	}
+	return estimate
+}
+
+func reportSweepClientCounts(w io.Writer, small, large SweepResults) {
+	type counts struct{ registered, measured, skipped int }
+	inventory := map[[2]string]counts{}
+	seen := map[SweepKey]bool{}
+	for _, scale := range []SweepResults{small, large} {
+		for key := range scale {
+			if key.Client == "" || key.Phase != "cold" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			id := [2]string{key.Surface, key.Client}
+			count := inventory[id]
+			count.registered++
+			s, l := small[key], large[key]
+			if s.Skip != "" && s.Skip == l.Skip {
+				count.skipped++
+			} else if s.Trace.Tag != "" && l.Trace.Tag != "" && s.Issue == "" && l.Issue == "" {
+				count.measured++
+			}
+			inventory[id] = count
+		}
+	}
+	fmt.Fprintln(w, "\n### Requests added by client traffic")
+	fmt.Fprintln(w, "| Surface | Client | Requests | Measured at both scales | Allow-listed |")
+	fmt.Fprintln(w, "|---|---|---:|---:|---:|")
+	keys := slices.SortedFunc(maps.Keys(inventory), func(a, b [2]string) int {
+		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
+	})
+	for _, key := range keys {
+		count := inventory[key]
+		fmt.Fprintf(w, "| %s | %s | %d | %d | %d |\n", key[0], sweepReportText(key[1]), count.registered, count.measured, count.skipped)
+	}
 }

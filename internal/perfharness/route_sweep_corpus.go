@@ -75,6 +75,7 @@ func sweepCorpusClient(base Client, name, format string, corpus []conform.Reques
 		}
 		if request.RangeKind != "" {
 			step.Name += " (" + request.RangeKind + " range)"
+			step.sweepVariant = request.RangeKind
 			if request.RangeKind == "captured" {
 				step.sweepSkip = "captured byte range requires the exact source file"
 			} else if strings.HasPrefix(step.Path, "/Videos/") || strings.HasPrefix(step.Path, "/Audio/") {

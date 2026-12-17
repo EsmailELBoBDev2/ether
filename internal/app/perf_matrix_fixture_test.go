@@ -152,6 +152,9 @@ func seedPerfMatrixCollections(ctx context.Context, tx *sql.Tx, now time.Time, s
 			Sort: "source", Refresh: "weekly", BrowseInApps: true,
 			Sources: []core.CollectionSource{{Kind: "titles"}},
 		}
+		if len(sweep) != 0 && i == 1 {
+			spec.Artwork = core.CollectionArtwork{Mode: "custom", URL: "/p.jpg"}
+		}
 		if i%3 != 0 {
 			spec.Folder = fmt.Sprintf("Fixture folder %02d", i/12)
 			spec.SortOrder = 1 + i%12
@@ -164,7 +167,9 @@ func seedPerfMatrixCollections(ctx context.Context, tx *sql.Tx, now time.Time, s
 		}
 		keys := make([]core.RatingKey, 48)
 		for j := range keys {
-			id := int64(first + (i*19+j)%movies)
+			// Sweep reserved the first 100 movie IDs for upcoming titles.
+			movieStart := max(first, 101)
+			id := int64(movieStart + (i*19+j)%max(1, movies-(movieStart-first)))
 			key := core.MovieKey(id)
 			if media == core.TypeShow {
 				key = core.ShowKey(int64(first + (i*19+j)%shows))

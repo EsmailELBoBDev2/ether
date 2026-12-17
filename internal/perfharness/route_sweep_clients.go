@@ -9,13 +9,29 @@ import (
 
 func (request sweepRequest) variantName() string {
 	if request.variant {
-		if request.step.Body != "" || request.step.sweepSkip != "" {
-			hash := sha256.Sum256([]byte(request.step.Body + "\n" + request.step.sweepSkip))
-			return fmt.Sprintf("%s (%x)", request.client.Name, hash[:6])
-		}
 		return request.client.Name
 	}
 	return ""
+}
+
+func (request sweepRequest) variantID() string {
+	if !request.variant || (request.step.Body == "" && request.step.sweepSkip == "" && request.step.sweepVariant == "") {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(request.step.Body+"\n"+request.step.sweepSkip+"\n"+request.step.sweepVariant)))
+}
+
+func (request sweepRequest) sampleKey(phase string) SweepKey {
+	return SweepKey{MatrixRouteKey: request.key, Phase: phase, Client: request.variantName(), Variant: request.variantID()}
+}
+
+func (request sweepRequest) phases() []string {
+	// A second destructive command would see a library changed by the
+	// first. Measure commands once against the original worker clone.
+	if request.variant && request.key.Method != http.MethodGet && request.key.Method != http.MethodHead {
+		return []string{"cold"}
+	}
+	return []string{"cold", "warm"}
 }
 
 func (request sweepRequest) registration(result Result) MatrixRouteKey {

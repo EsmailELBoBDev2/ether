@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -378,8 +377,8 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		if i.protocol == "jellyfin" {
 			r = i.noteUnplayedCounts(r, viewer, titles)
 		}
-		r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), titles, time.Now()))
 	}
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), titles, i.host.BrowseClock()))
 	keys := make([]frontend.RatingKey, 0, len(titles))
 	for _, title := range titles {
 		keys = append(keys, title.Key)

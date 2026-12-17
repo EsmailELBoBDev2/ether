@@ -1601,7 +1601,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		titles []frontend.Title
 	}
 	selected := make([]category, 0, min(max(categoryLimit, 0), len(shelves)))
-	var allTitles, unranked []frontend.Title
+	var allTitles, plain, wide []frontend.Title
 	var keys, genreKeys []frontend.RatingKey
 	seen := map[frontend.RatingKey]bool{}
 	for _, shelf := range shelves {
@@ -1622,8 +1622,11 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		}
 		selected = append(selected, category{shelf, titles})
 		isWide := shelf.row.Layout.Present.Layout == frontend.RowStyleWide && !shelf.row.Layout.Present.CleanBackdrop && !shelf.row.RankedTop10 && supportsCardArtwork(r)
-		if !shelf.row.RankedTop10 && !isWide {
-			unranked = append(unranked, titles...)
+		switch {
+		case isWide:
+			wide = append(wide, titles...)
+		case !shelf.row.RankedTop10 || isInfuseRequest(r):
+			plain = append(plain, titles...)
 		}
 		for _, title := range titles {
 			if seen[title.Key] {
@@ -1641,7 +1644,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		jsonReply(w, []any{})
 		return
 	}
-	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), allTitles, time.Now()))
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), allTitles, i.host.BrowseClock()))
 	states, err := i.host.Experience.UserData(r.Context(), v, keys)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -1659,7 +1662,13 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	i.prefetchParentArtwork(r, allTitles)
 	ratingFacts := i.pageRatingFacts(r, v, allTitles)
 	r = i.primeTitleLibraries(r, v, allTitles)
-	unrankedImages := i.gridImagesFor(r, unranked)
+	plainImages := i.gridImagesFor(r, plain)
+	var wideImages map[frontend.RatingKey]map[string]any
+	if len(wide) > 0 {
+		wideImages = i.gridImagesFor(withRowCardArtwork(r, frontend.Row{
+			Layout: frontend.RowLayout{Present: frontend.RowPresentation{Layout: frontend.RowStyleWide}},
+		}), wide)
+	}
 	r = i.withLibraryCardArtwork(r, v, viewID)
 	categories := make([]any, 0, len(selected))
 	for _, category := range selected {
@@ -1667,11 +1676,11 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		i.notePersonalDelivery(r, v, shelf, titles)
 		items := make([]any, 0, len(titles))
 		cardRequest := withRowCardArtwork(r, shelf.row)
-		images := unrankedImages
-		if shelf.row.RankedTop10 {
+		images := plainImages
+		if shelf.row.RankedTop10 && !isInfuseRequest(r) {
 			images = i.gridImagesFor(withRankedRow(r, true, titles, 0), titles)
 		} else if wideCardRow(cardRequest) {
-			images = i.gridImagesFor(cardRequest, titles)
+			images = wideImages
 		}
 		rowRequest := withRowCounts(r, shelf.row)
 		for _, title := range titles {

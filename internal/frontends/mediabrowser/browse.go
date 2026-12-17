@@ -643,29 +643,14 @@ func (i *instance) browseRoutes() error {
 				r = i.withPageEditions(r, v, keys)
 			}
 			if purpose == frontend.RowNextUp && i.host.Experience != nil && !ordered {
-				for n, title := range page {
-					if title.Type != "episode" {
-						continue
-					}
-					if stored, ok := i.storedListTitle(r, v, title.Key); ok && stored.Type == "episode" {
-						if series != 0 {
-							// The series lookup uses the viewer's episode order. The
-							// stored title can carry a different season and number;
-							// Android TV uses both to fetch the rest of this row.
-							stored.ShowKey = title.ShowKey
-							stored.ParentKey = title.ParentKey
-							stored.Season = title.Season
-							stored.SeasonTitle = title.SeasonTitle
-							stored.Episode = title.Episode
-						}
-						if stored.ShowTitle == "" {
-							stored.ShowTitle = title.ShowTitle
-						}
-						page[n] = stored
-					}
-				}
+				i.refreshNextUpEpisodes(r, v, page, series != 0)
 			}
 			i.fillSeriesTitles(r, v, page)
+			if i.protocol == "jellyfin" {
+				i.prefetchSeriesFacts(r, v, page)
+				i.prefetchGenreItems(r, v, page)
+			}
+			r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), page, i.host.BrowseClock()))
 			i.prefetchParentArtwork(r, page)
 			r = i.primeTitleLibraries(r, v, page)
 			r = i.withListedVersionPage(r, v, page)
@@ -1326,7 +1311,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	paths := i.virtualPaths(r, v, keys)
 	r = i.pageEditions(r, v, keys)
 	r = i.withListedVersionPage(r, v, titles)
-	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), titles, time.Now()))
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), titles, i.host.BrowseClock()))
 	r = i.noteLocalUnplayedCounts(r, v, titles)
 	i.fillSeriesTitles(r, v, titles)
 	if i.protocol == "jellyfin" {

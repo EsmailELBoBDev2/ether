@@ -235,6 +235,7 @@ type Client struct {
 	nzbFlights       map[string]*nzbFlight
 	nzbRefusals      map[string]time.Time
 	nzbStoreFailures map[string]time.Time
+	rejected         rejectedKeeper
 
 	cfgMu            sync.RWMutex
 	quotaGeneration  uint64 // guarded by cfgMu
@@ -4024,11 +4025,7 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 			c.nzbStoreFailures[id] = until
 		}
 		c.nzbFlightMu.Unlock()
-		if rejected := (*vault.RejectedError)(nil); errors.As(err, &rejected) {
-			c.log.Info("kept unplayable indexer release in vault", "reason", rejected.Reason)
-		} else {
-			c.log.Warn("could not store indexer release in vault", "outcome", "failed")
-		}
+		c.log.Warn("could not store indexer release in vault", "outcome", "failed")
 		return err
 	}
 	return nil
@@ -4042,7 +4039,11 @@ func (c *Client) putNZB(ctx context.Context, r core.Release, body []byte, aliase
 	r.IndexerID = c.indexerID()
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
 	plugin := c.pluginSearchNZBIdentity(r)
-	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: plugin, KeepRejected: plugin == ""})
+	req := vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: plugin}
+	_, err := c.vault.Put(ctx, req)
+	if plugin == "" && unplayable(err) {
+		c.keepRejected(ctx, req)
+	}
 	return err
 }
 

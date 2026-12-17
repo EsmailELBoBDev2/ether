@@ -98,6 +98,7 @@ func runUnplayableFetches(t *testing.T, body, path string) ([3]fetchResult, vaul
 		if c.cacheWriter != nil {
 			waitPayloadWrites(t, c.cacheWriter)
 		}
+		waitRejectedKeeps(t, c)
 	}
 	return out, lib
 }
@@ -127,6 +128,25 @@ func waitPayloadWrites(t *testing.T, w *searchCacheWriter) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("payload writer did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitRejectedKeeps waits until the client has kept every queued rejected
+// document.
+func waitRejectedKeeps(t *testing.T, c *Client) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c.rejected.mu.Lock()
+		idle := c.rejected.idle == nil && len(c.rejected.queue) == 0
+		c.rejected.mu.Unlock()
+		if idle {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("rejected documents were not kept")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

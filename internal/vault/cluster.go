@@ -351,3 +351,15 @@ func (s *clusteredStore) Hold(ids ...string) func() {
 	}
 	return func() {}
 }
+
+func (s *clusteredStore) ForgetRejected(ctx context.Context, releaseID string) ([]ForgottenRecord, error) {
+	f, ok := s.ReplicaStore.(RejectedForget)
+	if !ok {
+		return nil, nil
+	}
+	out, err := f.ForgetRejected(ctx, releaseID)
+	for _, r := range out {
+		s.iv.Notify(string(r.Key))
+	}
+	return out, err
+}

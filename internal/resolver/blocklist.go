@@ -218,8 +218,24 @@ func (s *Service) blockEntry(ctx context.Context, id string) (BlockEntry, error)
 // forgets its verified health, so the next resolution checks it afresh;
 // the title's availability cool-off is cleared too. It returns the
 // removed entry, or core.ErrNotFound.
+//
+// Unblock is the owner's action (pinning shares the rest but not this):
+// the vault also forgets a rejected verdict on the content the release id
+// names, so that content may be downloaded again, even without a blocklist
+// entry.
 func (s *Service) Unblock(ctx context.Context, releaseID string) (BlockEntry, error) {
-	return s.unblock(ctx, releaseID, nil, 0)
+	e, err := s.unblock(ctx, releaseID, nil, 0)
+	if s.forgetRejected == nil || err != nil && !errors.Is(err, core.ErrNotFound) {
+		return e, err
+	}
+	n, ferr := s.forgetRejected(ctx, releaseID)
+	if ferr != nil {
+		return e, ferr
+	}
+	if n > 0 && errors.Is(err, core.ErrNotFound) {
+		return BlockEntry{ReleaseID: releaseID, Source: BlockAuto}, nil
+	}
+	return e, err
 }
 
 func (s *Service) unblock(ctx context.Context, releaseID string, contentKeys []string, titleKey core.RatingKey) (BlockEntry, error) {

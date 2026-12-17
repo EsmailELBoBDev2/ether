@@ -67,7 +67,7 @@ type SweepWorker struct {
 
 // SweepRoutes measures registered reads and every client request variant.
 // The route matcher checks which handler actually served each request.
-func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, include func(SweepKey) bool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	// The console forwards a slashless extension mount to its exact root.
 	// Keep the slashful registration intact so it never matches a subtree.
 	inventory = addSweepConsoleRootAliases(inventory)
@@ -211,7 +211,15 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool {
 		return a.key == b.key && a.variant == b.variant && (!a.variant || a.client.Name == b.client.Name && a.variantID() == b.variantID())
 	})
+	if include != nil {
+		requests = slices.DeleteFunc(requests, func(request sweepRequest) bool {
+			return !include(request.sampleKey("cold"))
+		})
+	}
 	results := SweepResults{}
+	if len(requests) == 0 {
+		return results, errors.New("no requests assigned to route sweep")
+	}
 	for _, request := range requests {
 		for _, phase := range request.phases() {
 			sample := SweepSample{Shape: request.step.Name, Skip: request.skip}
@@ -245,32 +253,43 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
 				quick := strings.HasPrefix(request.step.Path, "/QuickConnect/Connect?") && strings.Contains(request.step.Path, "{sweepQuickSecret}")
 				_, missing, pathOK := expand(request.step.Path, s.vars)
-				if request.skip == "" && (pathOK || queue || row || quick) {
-					if err := worker.Cold(staticSweepRank(request.key) == 0); err != nil {
-						errs[workerID] = fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
-						return
-					}
+				var coldErr error
+				needsCold := request.skip == "" && (pathOK || queue || row || quick)
+				if needsCold {
+					coldErr = worker.Cold(staticSweepRank(request.key) == 0)
+				}
+				if needsCold && coldErr == nil {
 					// These handles refer to memory that is lost on restart.
+					var handle Step
 					switch {
 					case queue:
-						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars), worker.Port)
-						worker.Trace(setupResult.Tag)
+						delete(s.vars, "playQueueID")
+						handle = sweepPlexQueue(s.vars)
 					case quick:
 						// Poll secrets expire against the real clock. Start the
 						// flow on the clone immediately before measuring it.
 						delete(s.vars, "sweepQuickSecret")
-						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepQuickConnect(), worker.Port)
-						worker.Trace(setupResult.Tag)
+						handle = sweepQuickConnect()
 					case row:
-						step := Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}
+						handle = Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}
 						delete(s.vars, "velaHomeRow")
 						if strings.Contains(request.step.Path, "{matrixVelaRow}") {
 							delete(s.vars, "matrixVelaRow")
 							delete(s.vars, "matrixVelaRowCursor")
-							step = Step{Name: "sweep bootstrap handle", Path: "/bootstrap", Discover: discoverMatrixVelaRow}
+							handle = Step{Name: "sweep bootstrap handle", Path: "/bootstrap", Discover: discoverMatrixVelaRow}
 						}
-						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, step, worker.Port)
-						worker.Trace(setupResult.Tag)
+					}
+					if handle.Path != "" {
+						res := r.doAt(ctx, "sweep-setup", request.client, s, handle, worker.Port)
+						trace, _, err := worker.Trace(res.Tag)
+						switch {
+						case !res.outcome().success() || res.Status >= 400:
+							coldErr = fmt.Errorf("%s failed (HTTP %d)", handle.Name, res.Status)
+						case err != nil:
+							coldErr = fmt.Errorf("%s: %w", handle.Name, err)
+						case trace.Tag == "":
+							coldErr = fmt.Errorf("%s has no database trace", handle.Name)
+						}
 					}
 					_, missing, pathOK = expand(request.step.Path, s.vars)
 				}
@@ -281,7 +300,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					if request.skip == "" && !pathOK {
 						sample.Issue = "missing fixture parameter {" + missing + "}"
 					}
-					if predecessorUnsettled {
+					if coldErr != nil {
+						sample.Issue = "cold setup: " + coldErr.Error()
+					} else if predecessorUnsettled {
 						sample.Issue = "cold request did not settle"
 					} else if request.skip == "" && pathOK {
 						step := request.step
@@ -783,8 +804,10 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 	return failures
 }
 
+var sweepReportEscaper = strings.NewReplacer("|", "\\|", "\r", " ", "\n", " ")
+
 func sweepReportText(value string) string {
-	return strings.ReplaceAll(value, "|", "\\|")
+	return sweepReportEscaper.Replace(value)
 }
 
 func sweepPMSComparison(key SweepKey, small, large TraceRecord) string {

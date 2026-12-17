@@ -622,7 +622,11 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			data []byte
 			ct   string
 		}{matrixAlbumCoverURL: {makeTestPNG(t, 10, 16), "image/png"}}}
-		options.fixturePerfTracePath = trace
+		// The sweep retains statement data through its in-memory collector.
+		// Only capture call sites and encode JSONL when retaining raw evidence.
+		if os.Getenv("ETHER_PERF_GATE_KEEP") != "" || os.Getenv(PerfTraceEnv) != "" {
+			options.fixturePerfTracePath = trace
+		}
 		options.fixtureDisablePluginScheduler = true
 	}
 	a, err := New(ctx, options)
@@ -894,26 +898,26 @@ func perfGatePostgres(t *testing.T, ctx context.Context, dir, name, rawURL strin
 		admin.Close()
 		t.Fatal(err)
 	}
-	var dropSQL string
-	if len(dedicatedDB) > 0 && dedicatedDB[0] {
+	dedicated := len(dedicatedDB) > 0 && dedicatedDB[0]
+	if dedicated {
 		if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+schema); err != nil {
 			admin.Close()
 			t.Fatal(err)
 		}
-		dropSQL = "DROP DATABASE IF EXISTS " + schema
 		u.Path, u.RawPath = "/"+schema, ""
-	} else {
-		if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-			admin.Close()
-			t.Fatal(err)
-		}
-		dropSQL = "DROP SCHEMA IF EXISTS " + schema + " CASCADE"
+	} else if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		admin.Close()
+		t.Fatal(err)
 	}
 	drop := func() {
 		defer admin.Close()
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := admin.ExecContext(cleanup, dropSQL); err != nil {
+		if dedicated {
+			if err := dropRouteSweepDatabase(cleanup, admin, schema); err != nil {
+				t.Error(err)
+			}
+		} else if _, err := admin.ExecContext(cleanup, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
 			t.Error(err)
 		}
 	}
@@ -924,7 +928,7 @@ func perfGatePostgres(t *testing.T, ctx context.Context, dir, name, rawURL strin
 		}
 	}()
 	q := u.Query()
-	if len(dedicatedDB) > 0 && dedicatedDB[0] {
+	if dedicated {
 		q.Set("search_path", "public")
 	} else {
 		q.Set("search_path", schema)

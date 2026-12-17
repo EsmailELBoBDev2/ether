@@ -9,11 +9,14 @@ import (
 	"image/draw"
 	"image/png"
 	"strings"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/ratings"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/opentype"
 )
 
 //go:embed rating_icons/*.svg
@@ -21,9 +24,14 @@ var ratingIconAssets embed.FS
 
 var ratingIconRasterizer = artwork.NewSVGRasterizer()
 
+var ratingTagFont = sync.OnceValues(func() (*opentype.Font, error) {
+	return opentype.Parse(gobold.TTF)
+})
+
 type ratingIcon struct {
-	Score string
-	SVG   string
+	Score   string
+	SVG     string
+	TagText string
 }
 
 func posterRatingIcons(scores []ratings.Badge, sets []PluginBadgeSet, cfg Settings) []ratingIcon {
@@ -33,6 +41,7 @@ func posterRatingIcons(scores []ratings.Badge, sets []PluginBadgeSet, cfg Settin
 	var icons []ratingIcon
 	for i, score := range scores {
 		var svg string
+		var tagText string
 		for _, set := range sets {
 			if set.LayerKey == score.Source {
 				svg = set.RatingIconSVG
@@ -41,12 +50,15 @@ func posterRatingIcons(scores []ratings.Badge, sets []PluginBadgeSet, cfg Settin
 		}
 		if svg == "" {
 			svg = builtinRatingIcon(score)
+			if score.Source == "imdb" {
+				tagText = "IMDb"
+			}
 		}
 		if svg != "" {
 			if icons == nil {
 				icons = make([]ratingIcon, len(scores))
 			}
-			icons[i] = ratingIcon{Score: formatStudioRatingValue(score, cfg.HideDenominator), SVG: svg}
+			icons[i] = ratingIcon{Score: formatStudioRatingValue(score, cfg.HideDenominator), SVG: svg, TagText: tagText}
 		}
 	}
 	return icons
@@ -89,11 +101,38 @@ func ratingRunForLabel(ctx context.Context, label string, icon ratingIcon) ratin
 		data, _, err := ratingIconRasterizer.Rasterize(ctx, "", []byte(icon.SVG), artwork.RasterOptions{Height: 96, Format: "png"})
 		if err == nil {
 			if img, err := png.Decode(bytes.NewReader(data)); err == nil {
-				return ratingRun{text: icon.Score, icon: img}
+				if icon.TagText != "" {
+					img = paintRatingTagText(img, icon.TagText)
+				}
+				if img != nil {
+					return ratingRun{text: icon.Score, icon: img}
+				}
 			}
 		}
 	}
 	return ratingRun{text: label}
+}
+
+// The SVG renderer handles the tag backing. Ether's poster font supplies its text.
+func paintRatingTagText(backing image.Image, text string) image.Image {
+	parsed, err := ratingTagFont()
+	if err != nil {
+		return nil
+	}
+	bounds := backing.Bounds()
+	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{
+		Size: float64(bounds.Dy()) * 0.55,
+		DPI:  72,
+	})
+	if err != nil {
+		return nil
+	}
+	defer face.Close()
+
+	tag := image.NewRGBA(bounds)
+	draw.Draw(tag, bounds, backing, bounds.Min, draw.Src)
+	drawCenteredText(tag, face, text, bounds, color.NRGBA{R: 0x30, G: 0x27, B: 0x1b, A: 255})
+	return tag
 }
 
 func (e PosterElements) ratingRuns(ctx context.Context) ratingLine {

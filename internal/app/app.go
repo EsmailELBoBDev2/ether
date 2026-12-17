@@ -601,6 +601,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if a.cfg, err = openConfig(opts.DataDir); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("config: %w", err))
 	}
+	a.applyOutbound(a.cfg.Read())
 	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
 	a.startTelemetry(ctx)
 	// Subscribe independently of playback/source wiring: specialist roles also

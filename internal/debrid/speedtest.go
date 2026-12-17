@@ -82,6 +82,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 			return r
 		}
 		p.URL, p.OnReplayEdge, p.Redirectable = dl.URL, false, dl.redirectable
+		e.svc.attestProviderLink(account.p, &p)
 	}
 
 	start := time.Now()
@@ -169,6 +170,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 		return nil
 	}
 	test = e.providerMediaContext(test, id, p.URL)
+	test = e.svc.withProviderLinkDNS(test, p, p.URL)
 	test = context.WithValue(test, speedDialKey{}, true)
 	test = context.WithValue(test, fetchModeKey{}, fetchSpeedProbe)
 

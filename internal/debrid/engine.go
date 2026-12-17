@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"path"
@@ -225,14 +224,13 @@ const (
 )
 
 func newStreamingTransport(limit *connCap) *http.Transport {
-	tr := egress.Transport(egress.CapDebrid)
+	tr := newDebridClient(0).Transport.(*http.Transport)
 	configureStreamingTransport(tr, limit)
 	return tr
 }
 
 func configureStreamingTransport(tr *http.Transport, limit *connCap, wrap ...func(dialFunc) dialFunc) {
-	d := &net.Dialer{Timeout: mediaDialTimeout, KeepAlive: 30 * time.Second}
-	dial := d.DialContext
+	dial := egress.TCPDialer(mediaDialTimeout, 30*time.Second)
 	for _, apply := range wrap {
 		dial = apply(dial)
 	}

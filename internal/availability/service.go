@@ -705,8 +705,8 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		}
 		gateOpen := s.isGateOpenFor(parent, gp, q.key, cfg.Verify)
 		titleChecked := gateOpen || (fresh[q.key] && !s.hasGateTable)
-		recovery := f.Generation != q.generation || q.invalidated
-		if titleChecked && !recovery {
+		olderGeneration := f.Generation != q.generation
+		if titleChecked && !olderGeneration && !q.invalidated {
 			if err := s.deferObservation(parent, q, policy, now+int64(positiveCheckAge.Seconds())); err != nil {
 				return false, err
 			}
@@ -730,7 +730,20 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 			}
 			continue
 		}
-		accepted, reason, e := s.d.Validator.FeedCandidate(parent, t, r)
+		// Only content-addressed torrents can be checked across generations.
+		// An old grab or stream link still needs a current descriptor.
+		canCheck := !titleChecked && (cfg.Verify || s.needsPlayableGate(*t, nowTime, cfg)) &&
+			(t.IsReleased(nowTime) || t.Type == core.TypeEpisode && (!r.Info.FullSeason || protocol != core.ProtocolTorrent)) &&
+			s.usable(protocol) && !unverifiableHTTPStream(r, protocol) &&
+			(protocol != core.ProtocolTorrent || r.InfoHash != "" && s.hasTorrentCacheCheck()) &&
+			(!olderGeneration || protocol == core.ProtocolTorrent)
+		metered := protocol != core.ProtocolHTTP && protocol != core.ProtocolTorrent
+		judgeCtx := parent
+		if olderGeneration || !canCheck || budgetFull && metered {
+			// Recovery has no allowance for new title metadata lookups.
+			judgeCtx = core.WithLocalResponse(parent)
+		}
+		accepted, reason, e := s.d.Validator.FeedCandidate(judgeCtx, t, r)
 		if e != nil {
 			return false, e
 		}
@@ -742,19 +755,13 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 			retryWithoutGate = true
 			continue
 		}
-		// A saved descriptor can be judged without contacting its source.
-		// Only content-addressed torrents can be checked across generations.
-		// An old grab or stream link still needs a current descriptor.
-		if titleChecked || (!t.IsReleased(nowTime) && (t.Type != core.TypeEpisode || r.Info.FullSeason && protocol == core.ProtocolTorrent)) ||
-			(!cfg.Verify && !s.needsPlayableGate(*t, nowTime, cfg)) || !s.usable(protocol) ||
-			unverifiableHTTPStream(r, protocol) || (protocol == core.ProtocolTorrent && (r.InfoHash == "" || !s.hasTorrentCacheCheck())) ||
-			(f.Generation != q.generation && protocol != core.ProtocolTorrent) {
+		if !canCheck {
 			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
 				return false, err
 			}
 			continue
 		}
-		if f.Generation == q.generation && q.policy != policy && q.checkScope == input.checkScopes.forProtocol(protocol) {
+		if !olderGeneration && q.policy != policy && q.checkScope == input.checkScopes.forProtocol(protocol) {
 			reused, err := s.reuseCheck(parent, q, r, input)
 			if err != nil {
 				return false, err
@@ -766,7 +773,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				continue
 			}
 		}
-		if budgetFull && protocol != core.ProtocolHTTP && protocol != core.ProtocolTorrent {
+		if budgetFull && metered {
 			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
 				return false, err
 			}

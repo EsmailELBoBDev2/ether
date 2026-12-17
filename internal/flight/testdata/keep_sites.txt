@@ -107,6 +107,7 @@ livetv.virtualGuideFlight.done outside No live stream, guide or VOD work in torr
 newznab.Client.identityDone quota Account identity usage writer lifecycle.
 newznab.nzbFlight.done outside NZB grabs are outside Keep search.
 newznab.paceWaiter.ready quota Required site spacing and rate limits.
+newznab.rejectedKeeper.idle outside Unplayable NZB retention is written after the grab, outside Keep search.
 newznab.searchCacheWriter.idle shared Only equivalent complete answers may be published.
 newznab.searchFlight.done lane Independent Keep search and recent-answer keys.
 newznab.sqliteBudgetWrites.idle quota Shared daily request accounting.

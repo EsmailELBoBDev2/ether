@@ -386,17 +386,21 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 
 // SweepTool mirrors the registered HTTP-visible MCP tool's input schema.
 type SweepTool struct {
-	Name   string
-	Schema map[string]any
+	Name        string
+	Schema      map[string]any
+	FixtureArgs json.RawMessage
 }
 
 func (tool SweepTool) arguments(vars map[string]string, owner Viewer) ([]byte, string) {
 	// These tools require outside services or resources absent from the fixture.
 	switch tool.Name {
-	case "web_search", "web_fetch", "look_draft", "collection_draft":
+	case "web_search", "web_fetch", "collection_draft":
 		return nil, "requires an external network or generation provider"
 	case "approval_status", "flow_get", "flow_runs", "release_health":
 		return nil, "requires a staged approval, flow or provider release"
+	}
+	if tool.FixtureArgs != nil {
+		return tool.FixtureArgs, ""
 	}
 	fixture := map[string]any{
 		"query": "star", "titleKey": vars["movieKey"], "viewerId": owner.ID,
@@ -426,10 +430,17 @@ func (tool SweepTool) arguments(vars map[string]string, owner Viewer) ([]byte, s
 
 func acceptSweepTool(body []byte) bool {
 	var response struct {
-		Result *struct{ IsError bool }
-		Error  json.RawMessage
+		Result *struct {
+			IsError           bool
+			StructuredContent struct{ OK *bool }
+		}
+		Error json.RawMessage
 	}
-	return json.Unmarshal(body, &response) == nil && response.Result != nil && !response.Result.IsError && len(response.Error) == 0
+	if json.Unmarshal(body, &response) != nil || response.Result == nil || response.Result.IsError || len(response.Error) != 0 {
+		return false
+	}
+	ok := response.Result.StructuredContent.OK
+	return ok == nil || *ok
 }
 
 func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
@@ -499,7 +510,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 			issues = append(issues, issue)
 		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
-			if (key.Method == http.MethodGet || key.Method == http.MethodHead) && max(writes(s), writes(l)) > 0 {
+			if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && max(writes(s), writes(l)) > 0 {
 				violation("write", "write on read")
 			}
 			if l.Trace.Reads > s.Trace.Reads {

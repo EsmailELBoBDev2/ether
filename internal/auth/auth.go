@@ -1373,6 +1373,7 @@ func (s *Service) Invalidate(token string) {
 func (s *Service) touch(id int64, at time.Time) {
 	if store.HasBookkeeping(s.db) {
 		store.QueueBookkeeping(s.db, store.BookkeepingKey{Kind: "plex viewer activity", ID: strconv.FormatInt(id, 10)}, store.BookkeepingWrite{
+			ObservedAt: at.UnixNano(),
 			Apply: func(ctx context.Context, tx *sql.Tx) error {
 				_, err := tx.ExecContext(ctx, `UPDATE auth_users SET last_seen_at=? WHERE id=? AND last_seen_at<?`, at.Unix(), id, at.Unix())
 				return err

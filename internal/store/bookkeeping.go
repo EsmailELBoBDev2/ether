@@ -16,6 +16,8 @@ type BookkeepingKey struct {
 }
 
 type BookkeepingWrite struct {
+	Value      any
+	ObservedAt int64
 	// Apply must be idempotent and use only the supplied transaction.
 	Apply     func(context.Context, *sql.Tx) error
 	Committed func()
@@ -70,8 +72,25 @@ func QueueBookkeeping(db *sql.DB, key BookkeepingKey, write BookkeepingWrite) bo
 	if w.closed || (len(w.pending) >= DefaultOutboxCap && w.pending[key] == nil) {
 		return false
 	}
-	w.pending[key] = &write
+	if prior := w.pending[key]; prior == nil || write.ObservedAt >= prior.ObservedAt {
+		w.pending[key] = &write
+	}
 	return true
+}
+
+// PendingBookkeeping exposes an observation before it reaches durable storage.
+func PendingBookkeeping(db *sql.DB, key BookkeepingKey) (any, bool) {
+	entry, ok := bookkeepingWriters.Load(db)
+	if !ok {
+		return nil, false
+	}
+	w := entry.(*bookkeepingWriter)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if pending := w.pending[key]; pending != nil {
+		return pending.Value, true
+	}
+	return nil, false
 }
 
 func (w *bookkeepingWriter) run() {

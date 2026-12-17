@@ -389,8 +389,10 @@ func NewMetadataQueue(ctx context.Context, db *sql.DB, active func(context.Conte
 		q.workers.Add(1)
 		go q.run(ready, writes)
 	}
-	q.workers.Add(1)
-	go q.runTouches()
+	if !store.HasBookkeeping(db) {
+		q.workers.Add(1)
+		go q.runTouches()
+	}
 	return q
 }
 

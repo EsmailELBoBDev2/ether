@@ -21,6 +21,7 @@ type packWrite struct {
 	used            time.Time
 	kept, discarded atomic.Bool
 	indexedKept     bool
+	remove          bool
 }
 
 type packQueue struct {

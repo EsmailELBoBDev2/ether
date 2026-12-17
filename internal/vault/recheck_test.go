@@ -610,32 +610,48 @@ func TestRecheckLockoutListsNothing(t *testing.T) {
 }
 
 // A record removed between the listing and its check is settled; a missing
-// payload is not, since a peer may still hold it.
+// payload is not, since a peer may still hold it, and a later walk that can
+// read the payload settles it.
 func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
 	for _, tc := range []struct {
-		name, prep string
-		want       string
+		name, prep, undo string
+		getErr           error
+		settled          bool
 	}{
-		{"removed", `UPDATE vault_releases SET dead=1 WHERE key=?`, "idle"},
-		{"payload missing", `UPDATE vault_releases SET len=len+1000000 WHERE key=?`, "wait 1h0m0s"},
+		{name: "removed", prep: `UPDATE vault_releases SET dead=1 WHERE key=?`, getErr: ErrNotFound, settled: true},
+		{name: "payload missing", prep: `UPDATE vault_releases SET len=len+1000000 WHERE key=?`, undo: `UPDATE vault_releases SET len=len-1000000 WHERE key=?`, getErr: ErrPayloadMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := newRecheckRun(t)
 			run.add("a", "S1", 10)
+			k := run.keys["a"]
 			list, err := run.lib.StaleDead(t.Context(), "", 1)
 			if err != nil || len(list) != 1 {
 				t.Fatalf("listing %v %v", list, err)
 			}
-			if _, err := run.db.ExecContext(t.Context(), tc.prep, run.keys["a"]); err != nil {
+			if _, err := run.db.ExecContext(t.Context(), tc.prep, k); err != nil {
 				t.Fatal(err)
 			}
 			run.lib.DropCache()
-			run.r.pass, run.r.started = run.scope, run.now
-			got := "wait 1h0m0s"
-			if run.r.check(t.Context(), list[0], run.scope) {
-				got = "idle"
+			if _, err := run.lib.Get(t.Context(), k); !errors.Is(err, tc.getErr) {
+				t.Fatalf("read: %v, want %v", err, tc.getErr)
 			}
-			run.expect("after", got, tc.want)
+			if got := run.r.check(t.Context(), list[0], run.scope); got != tc.settled {
+				t.Fatalf("settled %v, want %v", got, tc.settled)
+			}
+			run.expect("checks", run.v.seen(), "")
+			if tc.undo == "" {
+				return
+			}
+			run.expect("after the missing read", run.state("a"), deadOn("S1"))
+			if _, err := run.db.ExecContext(t.Context(), tc.undo, k); err != nil {
+				t.Fatal(err)
+			}
+			run.lib.DropCache()
+			if !run.r.check(t.Context(), list[0], run.scope) {
+				t.Fatal("not settled once the payload reads")
+			}
+			run.expect("after a later read", run.state("a"), "1/")
 		})
 	}
 }

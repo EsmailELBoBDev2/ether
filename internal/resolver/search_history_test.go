@@ -1216,3 +1216,178 @@ func TestHistoryCandidateSourceByWriter(t *testing.T) {
 		}
 	})
 }
+
+// Listing filters: foreground only by default, every row when background is
+// asked for, crossed with title and show; newest first with ties broken by
+// id, the same rows paged as listed whole, and totals that match. The
+// foreground listing and age pruning have an index led by (background,
+// resolved_at, id).
+func TestHistoryFiltersAndIndexes(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	var def string
+	if store.DialectOf(db) == store.Postgres {
+		_ = db.QueryRowContext(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname='resolver_history_kind_at'`).Scan(&def)
+	} else {
+		_ = db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='index' AND name='resolver_history_kind_at'`).Scan(&def)
+	}
+	if !strings.Contains(strings.ReplaceAll(def, " ", ""), "(background,resolved_at,id)") {
+		t.Errorf("no (background, resolved_at, id) index: %q", def)
+	}
+	show := core.ShowKey(88)
+	e1, e2, movie := core.EpisodeKey(88, 1, 1), core.EpisodeKey(88, 1, 2), core.MovieKey(880)
+	base := time.Unix(1_800_000_000, 0)
+	type seed struct {
+		key        core.RatingKey
+		at         int
+		background bool
+	}
+	seeds := []seed{{e1, 0, false}, {e2, 0, false}, {movie, 0, false}, {e1, 1, true}, {movie, 2, true}, {e1, 3, false}, {e2, 3, true}, {movie, 3, false}}
+	type row struct {
+		id         int64
+		key        core.RatingKey
+		at         int
+		background bool
+	}
+	var all []row
+	for _, sd := range seeds {
+		tr := searchTrace(sd.key, 1)
+		tr.At, tr.Speculative = base.Add(time.Duration(sd.at)*time.Hour), sd.background
+		if err := svc.writeHistory(ctx, []historyWork{{trace: tr}}); err != nil {
+			t.Fatal(err)
+		}
+		var id int64
+		if err := db.QueryRowContext(ctx, `SELECT MAX(id) FROM resolver_history`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, row{id, sd.key, sd.at, sd.background})
+	}
+	slices.SortFunc(all, func(a, b row) int {
+		if a.at != b.at {
+			return b.at - a.at
+		}
+		return int(b.id - a.id)
+	})
+	for _, background := range []bool{false, true} {
+		for _, f := range []struct {
+			name       string
+			title, shw core.RatingKey
+		}{{"all", 0, 0}, {"title", e1, 0}, {"show", 0, show}, {"title and show", e2, show}, {"movie", movie, 0}} {
+			t.Run(fmt.Sprintf("background=%v %s", background, f.name), func(t *testing.T) {
+				var want []int64
+				for _, r := range all {
+					if (!r.background || background) && (f.title == 0 || r.key == f.title) && (f.shw == 0 || r.key.Kind() == core.KindEpisode && r.key.Parent().Parent() == f.shw) {
+						want = append(want, r.id)
+					}
+				}
+				filter := HistoryFilter{TitleKey: f.title, ShowKey: f.shw, Background: background, Limit: 100}
+				items, total, err := svc.History(ctx, filter)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []int64
+				for _, h := range items {
+					got = append(got, h.ID)
+				}
+				var paged []int64
+				for off := 0; ; off += 2 {
+					filter.Limit, filter.Offset = 2, off
+					page, ptotal, err := svc.History(ctx, filter)
+					if err != nil || ptotal != total {
+						t.Fatalf("page at %d: total %d, want %d, err %v", off, ptotal, total, err)
+					}
+					if len(page) == 0 {
+						break
+					}
+					for _, h := range page {
+						paged = append(paged, h.ID)
+					}
+				}
+				if total != len(want) || !slices.Equal(got, want) || !slices.Equal(paged, want) {
+					t.Fatalf("listed %v (paged %v) total %d, want %v", got, paged, total, want)
+				}
+			})
+		}
+	}
+}
+
+// Each write prunes the foreground by age, and by count only the kinds the
+// batch inserted: a background-only batch still expires old foreground rows
+// (their stored searches with them) but does not walk the foreground count.
+func TestHistoryPruningByBatchKind(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{HistoryMax: 3})
+	defer svc.Close()
+	now := svc.now()
+	old := searchTrace(core.MovieKey(901), 2)
+	old.At = now.Add(-svc.con.historyAge - time.Hour)
+	if _, err := db.ExecContext(ctx, `INSERT INTO resolver_history(resolved_at, rating_key, title_name, profile, release_id, release_name, indexer, size, error, failover, pinned, candidates, trace)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, old.At.Unix(), int64(old.TitleKey), "old", "", "", "", "", 0, "", 0, 0, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO resolver_history_candidates(history_id, stored, complete, dropped, data)
+		SELECT id, 0, 1, 0, ? FROM resolver_history WHERE rating_key=?`, []byte{searchBlobVersion}, int64(old.TitleKey)); err != nil {
+		t.Fatal(err)
+	}
+	trace := func(key int64, background bool) historyWork {
+		tr := searchTrace(core.MovieKey(key), 2)
+		tr.At, tr.Speculative = now, background
+		return historyWork{trace: tr}
+	}
+	prunes := func(t *testing.T, batch ...historyWork) string {
+		t.Helper()
+		sctx, stats := store.WithQueryStats(ctx)
+		stats.TrackAllStatements()
+		if err := svc.writeHistory(sctx, batch); err != nil {
+			t.Fatal(err)
+		}
+		var kinds []string
+		for _, st := range stats.Statements() {
+			sql := strings.Join(strings.Fields(st.SQL), " ")
+			if !strings.HasPrefix(sql, "DELETE FROM resolver_history WHERE id IN") {
+				continue
+			}
+			switch {
+			case strings.Contains(sql, "resolved_at<"):
+				kinds = append(kinds, "age")
+			case strings.Contains(sql, "background=1"):
+				kinds = append(kinds, "background count")
+			default:
+				kinds = append(kinds, "foreground count")
+			}
+		}
+		slices.Sort(kinds)
+		return strings.Join(kinds, ", ")
+	}
+	count := func(t *testing.T, q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := prunes(t, trace(902, true)); got != "age, background count" {
+		t.Errorf("background-only batch prunes %q", got)
+	}
+	if n := count(t, `SELECT COUNT(*) FROM resolver_history WHERE rating_key=?`, int64(old.TitleKey)); n != 0 {
+		t.Errorf("old foreground row kept through background-only activity")
+	}
+	if n := count(t, `SELECT COUNT(*) FROM resolver_history_candidates c LEFT JOIN resolver_history h ON h.id=c.history_id WHERE h.id IS NULL`); n != 0 {
+		t.Errorf("%d stored searches outlived their rows", n)
+	}
+	for i := range 5 {
+		if got := prunes(t, trace(int64(910+i), false)); got != "age, foreground count" {
+			t.Errorf("foreground-only batch prunes %q", got)
+		}
+	}
+	if got := prunes(t, trace(920, false), trace(921, true)); got != "age, background count, foreground count" {
+		t.Errorf("mixed batch prunes %q", got)
+	}
+	if fg, bg := count(t, `SELECT COUNT(*) FROM resolver_history WHERE background=0`), count(t, `SELECT COUNT(*) FROM resolver_history WHERE background=1`); fg != 3 || bg != 2 {
+		t.Errorf("kept %d foreground and %d background rows, want 3 and 2", fg, bg)
+	}
+}

@@ -24,6 +24,7 @@ ALTER TABLE resolver_history ADD COLUMN show_key INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE resolver_history ADD COLUMN background INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX resolver_history_show ON resolver_history(show_key, resolved_at);
 CREATE INDEX resolver_history_kind ON resolver_history(background, id);
+CREATE INDEX resolver_history_kind_at ON resolver_history(background, resolved_at, id);
 CREATE TABLE resolver_history_candidates (
   history_id INTEGER PRIMARY KEY REFERENCES resolver_history(id) ON DELETE CASCADE,
   stored INTEGER NOT NULL,

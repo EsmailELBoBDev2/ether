@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -444,15 +445,25 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 		s.historyDropped.Add(dropped)
 		return err
 	}
-	// Retention bounds use indexes. Prune once per inserted batch.
+	// Retention bounds use indexes. Prune once per inserted batch: the
+	// foreground by age every time (background activity alone still expires
+	// old rows), and each count bound only when the batch added that kind.
+	var foreground, background bool
+	for _, row := range rows {
+		foreground, background = foreground || !row.background, background || row.background
+	}
 	for _, q := range []struct {
 		where string
 		args  []any
+		run   bool
 	}{
-		{`background=0 AND resolved_at<?`, []any{s.now().Add(-s.con.historyAge).Unix()}},
-		{`background=0 AND id<=(SELECT id FROM resolver_history WHERE background=0 ORDER BY id DESC LIMIT 1 OFFSET ?)`, []any{s.con.historyMax}},
-		{`background=1 AND id<=(SELECT id FROM resolver_history WHERE background=1 ORDER BY id DESC LIMIT 1 OFFSET ?)`, []any{backgroundHistoryMax}},
+		{`background=0 AND resolved_at<?`, []any{s.now().Add(-s.con.historyAge).Unix()}, true},
+		{`background=0 AND id<=(SELECT id FROM resolver_history WHERE background=0 ORDER BY id DESC LIMIT 1 OFFSET ?)`, []any{s.con.historyMax}, foreground},
+		{`background=1 AND id<=(SELECT id FROM resolver_history WHERE background=1 ORDER BY id DESC LIMIT 1 OFFSET ?)`, []any{backgroundHistoryMax}, background},
 	} {
+		if !q.run {
+			continue
+		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_history WHERE id IN (
 			SELECT id FROM resolver_history WHERE `+q.where+` LIMIT 32)`, q.args...); err != nil {
 			s.log.Debug("resolver history not pruned", "err", err)
@@ -608,15 +619,22 @@ func (s *Service) History(ctx context.Context, f HistoryFilter) ([]HistoryRecord
 		s.markKept(ctx, all)
 		return all, total, nil
 	}
-	cond, args := " WHERE h.background=0", []any{}
-	if f.Background {
-		cond = " WHERE h.background IN (0,1)"
+	// Background rows are left out unless asked for; asked for, no
+	// predicate on the column at all. Count and page share the filters.
+	var where []string
+	var args []any
+	if !f.Background {
+		where = append(where, "h.background=0")
 	}
 	if f.TitleKey != 0 {
-		cond, args = cond+" AND h.rating_key=?", append(args, int64(f.TitleKey))
+		where, args = append(where, "h.rating_key=?"), append(args, int64(f.TitleKey))
 	}
 	if f.ShowKey != 0 {
-		cond, args = cond+" AND h.show_key=?", append(args, int64(f.ShowKey))
+		where, args = append(where, "h.show_key=?"), append(args, int64(f.ShowKey))
+	}
+	cond := ""
+	if len(where) > 0 {
+		cond = " WHERE " + strings.Join(where, " AND ")
 	}
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM resolver_history h`+cond, args...).Scan(&total); err != nil {

@@ -159,6 +159,7 @@ type scanRunState struct {
 	verifiedNetwork  bool
 	deferMediaProbe  bool
 	arrManagesRoot   bool
+	explicitIdentify bool
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
@@ -623,6 +624,11 @@ type scanSinkAdapter struct{ r *Runner }
 func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error {
 	byRoot := map[int64][]Change{}
 	var order []int64
+	run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+	var arrDirs map[string]bool
+	if run != nil && run.arrManagesRoot && run.arrIndex != nil && !run.explicitIdentify {
+		arrDirs = make(map[string]bool)
+	}
 	for _, c := range batch {
 		id, err := parseRootID(c.Entry.RootID)
 		if err != nil {
@@ -632,7 +638,7 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 			order = append(order, id)
 		}
 		entry := scanEntryToLocal(c.Entry)
-		if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil && entry.indexed.IndexRevision != "" && c.Op != scan.Missing {
+		if run != nil && entry.indexed.IndexRevision != "" && c.Op != scan.Missing {
 			arr := run.arr[entry.RelPath]
 			if run.arrIndex != nil && !c.VolumeOnly {
 				var err error
@@ -659,7 +665,14 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 			volumeOnly: c.VolumeOnly,
 		})
 		if !c.VolumeOnly {
-			a.r.noteChange(id, c)
+			if arrDirs == nil {
+				a.r.noteChange(id, c)
+			} else {
+				arrDirs[dirOf(entry.RelPath)] = true
+				if c.FromRelPath != "" {
+					arrDirs[dirOf(c.FromRelPath)] = true
+				}
+			}
 		}
 	}
 	for _, id := range order {
@@ -672,6 +685,9 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		if err := a.r.flushDirs(ctx, id); err != nil {
 			return err
 		}
+	}
+	if len(arrDirs) > 0 {
+		return run.arrIndex.queueMatching(ctx, arrDirs)
 	}
 	return nil
 }
@@ -967,6 +983,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		return ScanSummary{}, err
 	}
 
+	rs.explicitIdentify = retryFailed
 	recoverWatch := observer != nil && !observer.Status(rootID).Watching
 	if recoverWatch {
 		mode, dirRel = modeFull, ""
@@ -997,13 +1014,11 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		if mode == modePoll && unchanged && !cleanupDue && arrRevision == life.arrRevision {
 			return ScanSummary{Status: RootStatus{RootID: rootID, Online: true, Device: root.DeviceID, Network: root.Network, Polling: true}}, nil
 		}
-		if root.SkippedLinks.Count == 0 {
-			previousIndex = life.arrCheckpoint
-			checkPaths = !unchanged
-			if mode != modeTargeted {
-				life.arrCheckpoint = nil
-				defer previousIndex.close()
-			}
+		previousIndex = life.arrCheckpoint
+		checkPaths = !unchanged
+		if mode != modeTargeted {
+			life.arrCheckpoint = nil
+			defer previousIndex.close()
 		}
 	}
 	if mode != modeTargeted || previousIndex == nil {
@@ -1034,12 +1049,17 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 					rs.arrIndex.close()
 				}
 			}()
-			var report func(string, string, error)
-			if rs.arrManagesRoot {
-				report = skip
-			}
 			err = rs.arrIndex.fill(ctx, previousIndex, checkPaths, func(writer ArrScanWriter) error {
-				return r.opts.ArrScanIndex(ctx, root, report, writer)
+				var rejectErr error
+				var report func(string, string, error)
+				if rs.arrManagesRoot {
+					report = func(rel, target string, cause error) {
+						if rejectErr == nil {
+							rejectErr = writer.Reject(rel, target, cause)
+						}
+					}
+				}
+				return errors.Join(r.opts.ArrScanIndex(ctx, root, report, writer), rejectErr)
 			})
 		} else if rs.arrManagesRoot && r.opts.ArrForScan != nil {
 			rs.arr, err = r.opts.ArrForScan(ctx, root, skip)
@@ -1090,9 +1110,6 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	sum.SkippedLinks = append(sum.SkippedLinks, arrSkipped.SkippedLinks...)
 	sum.RejectedLinkTargets = append(sum.RejectedLinkTargets, arrSkipped.RejectedLinkTargets...)
 	sum.BrokenLinkCount += arrSkipped.BrokenLinkCount
-	if count := len(sum.SkippedLinks); count > 0 {
-		r.log.WarnContext(ctx, "local folders scan skipped links", "root", rootID, "folder", root.Path, "count", count)
-	}
 	out := ScanSummary{Status: scanStatusToLocal(sum.Status), FilesSeen: sum.FilesSeen, Changes: sum.Changes}
 	if err != nil {
 		return out, err
@@ -1108,7 +1125,17 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 
 	// A subtree scan cannot replace the counts for the entire folder.
 	if dirRel == "" {
-		if err := r.svc.saveSkippedLinks(ctx, root, sum); err != nil {
+		skipped := r.svc.summarizeSkippedLinks(sum)
+		if rs.arrManagesRoot && rs.arrIndex != nil {
+			skipped, err = r.svc.summarizeArrSkippedLinks(ctx, rs.arrIndex)
+			if err != nil {
+				return out, err
+			}
+		}
+		if skipped.Count > 0 {
+			r.log.WarnContext(ctx, "local folders scan skipped links", "root", rootID, "folder", root.Path, "count", skipped.Count)
+		}
+		if err := r.svc.saveSkippedLinkSummary(ctx, root, skipped); err != nil {
 			return out, err
 		}
 	}
@@ -1117,7 +1144,19 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	ierr := r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryFailed && mode == modeFull, retryDir, rs)
+	var ierr error
+	if rs.arrManagesRoot && rs.arrIndex != nil && !rs.explicitIdentify {
+		if mode == modeFull {
+			ierr = r.svc.selectIdentifyDirs(ctx, root.ID, false, func(dir string) error {
+				return rs.arrIndex.selectMatchingDir(ctx, dir)
+			})
+		}
+		if ierr == nil {
+			ierr = r.identifyQueuedArrDirs(ctx, root, rs)
+		}
+	} else {
+		ierr = r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryFailed && mode == modeFull, retryDir, rs)
+	}
 	if ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
@@ -1231,6 +1270,23 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 // hundred: directories accumulate until the window fills, then the
 // batch is identified and stored before the next window starts.
 const identifyWindow = 2000
+
+func (r *Runner) identifyQueuedArrDirs(ctx context.Context, root Root, run *scanRunState) error {
+	for after, first := "", true; ; first = false {
+		dirs, err := run.arrIndex.matchDirectoryPage(ctx, after, first)
+		if err != nil || len(dirs) == 0 {
+			return err
+		}
+		selected := make(map[string]bool, len(dirs))
+		for _, dir := range dirs {
+			selected[dir] = true
+		}
+		if err := r.identifyChanged(ctx, root, selected, nil, modePoll, false, "", run); err != nil {
+			return err
+		}
+		after = dirs[len(dirs)-1]
+	}
+}
 
 // identifyChanged matches unresolved files in the given directories
 // and their two nearest ancestors, where title-level NFOs may live.

@@ -170,34 +170,49 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 const missingEpisodeCoordinates = `match_state='matched' AND match_kind='episode'
 	AND NOT EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=local_files.id AND e.season>=0 AND e.episode>=0)`
 
-// dirsNeedingIdentify finds files that need another pass even if the scanner
-// skipped their directory because its contents have not changed.
-func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full, refreshLegacy bool, subtree string) error {
-	const eligible = ` FROM local_files
+const identifyEligible = ` FROM local_files
 		WHERE root_id=? AND missing_since=0 AND unreadable=0 AND kind IN (?,?,?)`
+
+func (s *Service) selectIdentifyDirs(ctx context.Context, rootID int64, refreshLegacy bool, selectDir func(string) error) error {
 	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindStrm)}
-	if full {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+` AND match_state<>'ignored'
+	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+identifyEligible+` AND match_state<>'ignored'
 			AND ((?=1 AND match_evidence='') OR (manual=0 AND match_source<>'arr'
 			AND (match_state='unmatched' OR (match_state='needs_look' AND match_evidence NOT LIKE 'review:%')
 			OR (match_state='matched' AND match_source='nfo' AND title_key=0)
 			OR (`+missingEpisodeCoordinates+`) OR match_evidence LIKE 'moved:%' OR match_evidence LIKE 'retry:%')))`, append(args, b2i(refreshLegacy))...)
-		if err != nil {
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var dir string
+		if err := rows.Scan(&dir); err != nil {
+			_ = rows.Close()
 			return err
 		}
-		for rows.Next() {
-			var dir string
-			if err := rows.Scan(&dir); err != nil {
-				_ = rows.Close()
-				return err
-			}
+		if err := selectDir(dir); err != nil {
+			_ = rows.Close()
+			return err
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := s.selectSplitStackDirs(ctx, rootID, selectDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+// dirsNeedingIdentify finds files that need another pass even if the scanner
+// skipped their directory because its contents have not changed.
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full, refreshLegacy bool, subtree string) error {
+	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindStrm)}
+	if full {
+		if err := s.selectIdentifyDirs(ctx, rootID, refreshLegacy, func(dir string) error {
 			selected[dir] = true
-		}
-		_ = rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := s.selectSplitStackDirs(ctx, rootID, selected); err != nil {
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -210,7 +225,7 @@ func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map
 		if len(values) == 0 {
 			return nil
 		}
-		query := "SELECT relpath,dir,match_state,match_source,title_key,arr_evidence" + eligible +
+		query := "SELECT relpath,dir,match_state,match_source,title_key,arr_evidence" + identifyEligible +
 			` AND manual=0 AND relpath IN (` + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
 		rows, err := s.db.QueryContext(ctx, query, append(args, values...)...)
 		if err != nil {

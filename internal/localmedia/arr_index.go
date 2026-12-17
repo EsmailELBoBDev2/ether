@@ -61,6 +61,12 @@ func newArrScanIndex(ctx context.Context) (*arrScanIndex, error) {
 		);
 		CREATE INDEX title_contributions ON contributions(source,id);
 		CREATE TABLE aliases (target TEXT NOT NULL, rel TEXT NOT NULL, PRIMARY KEY(target,rel));
+		CREATE TABLE title_rejections (
+			source TEXT NOT NULL,id INTEGER NOT NULL,rel TEXT NOT NULL,target TEXT NOT NULL,broken INTEGER NOT NULL
+		);
+		CREATE INDEX title_rejections_title ON title_rejections(source,id);
+		CREATE TABLE rejections (rel TEXT PRIMARY KEY,target TEXT NOT NULL,broken INTEGER NOT NULL);
+ CREATE TABLE changed_dirs (dir TEXT PRIMARY KEY);
 	`)
 	if err != nil {
 		idx.close()
@@ -166,6 +172,10 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, check
 				JOIN previous.folders p ON p.path=f.path WHERE f.source=? AND f.id=? ON CONFLICT DO NOTHING`, source, id); err != nil {
 				return false, err
 			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO title_rejections
+				SELECT * FROM previous.title_rejections WHERE source=? AND id=? ORDER BY rowid`, source, id); err != nil {
+				return false, err
+			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO contributions
 				SELECT source,id,rel,dir,key,size,previous,disk,revision,payload,1
 				FROM previous.contributions WHERE source=? AND id=? ORDER BY rowid`, source, id)
@@ -173,6 +183,13 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, check
 		},
 		Add: func(rel string, row ArrScanRow) error {
 			_, err := stmt.ExecContext(ctx, currentSource, currentID, rel, dirOf(rel), row.IndexKey, row.IndexedSize, row.PreviousPath, row.DiskRelPath, row.IndexRevision, row.Payload)
+			return err
+		},
+		Reject: func(rel, target string, cause error) error {
+			if !errors.Is(cause, scan.ErrLinkOutside) {
+				target = ""
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO title_rejections VALUES(?,?,?,?,?)`, currentSource, currentID, rel, target, b2i(errors.Is(cause, fs.ErrNotExist)))
 			return err
 		},
 		AddAlias: func(target, rel string) error {
@@ -222,7 +239,46 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, check
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO files SELECT rel,dir,key,size,previous,disk,revision,payload,reused FROM contributions ORDER BY rowid`); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO rejections SELECT rel,target,broken FROM title_rejections ORDER BY rowid`); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func (idx *arrScanIndex) queueMatching(ctx context.Context, dirs map[string]bool) error {
+	tx, err := idx.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for dir := range dirs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO changed_dirs VALUES(?) ON CONFLICT DO NOTHING`, dir); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (idx *arrScanIndex) selectMatchingDir(ctx context.Context, dir string) error {
+	_, err := idx.db.ExecContext(ctx, `INSERT INTO changed_dirs VALUES(?) ON CONFLICT DO NOTHING`, dir)
+	return err
+}
+
+func (idx *arrScanIndex) matchDirectoryPage(ctx context.Context, after string, first bool) ([]string, error) {
+	rows, err := idx.db.QueryContext(ctx, `SELECT dir FROM changed_dirs WHERE dir>? OR ?=1 ORDER BY dir LIMIT 64`, after, b2i(first))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	dirs := make([]string, 0, 64)
+	for rows.Next() {
+		var dir string
+		if err := rows.Scan(&dir); err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs, rows.Err()
 }
 
 func (idx *arrScanIndex) Directory(ctx context.Context, dir string) (map[string]scan.IndexedFile, error) {
@@ -307,6 +363,7 @@ type ArrScanWriter struct {
 	ObserveDir    func(string) error
 	ObserveShared func(string) error
 	AddAlias      func(string, string) error
+	Reject        func(string, string, error) error
 	Aliases       func(string) ([]string, error)
 }
 

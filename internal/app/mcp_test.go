@@ -62,8 +62,8 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	// and the descriptor registry (extend.KindTool). web_search and web_fetch
 	// are among them but stay invisible to MCP principals.
 	toolDescs := a.extendRT.registry.List(extend.KindTool)
-	if len(toolDescs) != 90 {
-		t.Fatalf("expected 90 extend.KindTool descriptors, got %d", len(toolDescs))
+	if len(toolDescs) != 92 {
+		t.Fatalf("expected 92 extend.KindTool descriptors, got %d", len(toolDescs))
 	}
 
 	owner := tools.Principal{IsOwner: true, Surface: "mcp", Scopes: []string{"full"}}

@@ -74,6 +74,11 @@ type HLSPlaylistToucher = core.HLSPlaylistToucher
 type HLSRequest = core.HLSRequest
 type HLSSession = core.HLSSession
 
+// HLSMediaGenerationSource identifies the presentation already sent to a client.
+type HLSMediaGenerationSource interface {
+	HLSMediaGeneration() string
+}
+
 // TranscodeActivityToucher renews a transcode session's idle deadline.
 type TranscodeActivityToucher interface {
 	Touch()

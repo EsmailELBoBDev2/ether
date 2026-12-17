@@ -61,7 +61,7 @@ type restartHLSBinding struct {
 
 func (s *Server) saveRestartHLS(ctx context.Context, e *transcodeEntry, hs frontend.HLSSession, req frontend.HLSRequest) {
 	db := s.runtimeDB()
-	generation, ok := hs.(interface{ HLSMediaGeneration() string })
+	generation, ok := hs.(frontend.HLSMediaGenerationSource)
 	if db == nil || s.clusterNode() != nil || e.localOnly || !ok || e.clientID == "" || req.ReleaseID == "" || req.LiveInput {
 		return
 	}

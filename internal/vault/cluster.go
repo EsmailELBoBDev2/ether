@@ -126,6 +126,36 @@ func (s *clusteredStore) SetCapBytes(n int64) {
 	}
 }
 
+func (s *clusteredStore) SetProviderScope(scope string) {
+	if h, ok := s.ReplicaStore.(HealthScope); ok {
+		h.SetProviderScope(scope)
+	}
+}
+
+func (s *clusteredStore) MarkCheckedHealth(ctx context.Context, k Key, h Health, scope string) (bool, error) {
+	hs, ok := s.ReplicaStore.(HealthScope)
+	if !ok {
+		return true, s.MarkHealth(ctx, k, h)
+	}
+	stored, err := hs.MarkCheckedHealth(ctx, k, h, scope)
+	if err == nil && stored {
+		s.iv.Notify(string(k))
+	}
+	return stored, err
+}
+
+func (s *clusteredStore) MarkCheckedHealthIfUnchanged(ctx context.Context, observed Entry, h Health, scope string) (bool, error) {
+	hs, ok := s.ReplicaStore.(HealthScope)
+	if !ok {
+		return s.MarkHealthIfUnchanged(ctx, observed, h)
+	}
+	stored, err := hs.MarkCheckedHealthIfUnchanged(ctx, observed, h, scope)
+	if err == nil && stored {
+		s.iv.Notify(string(observed.Key))
+	}
+	return stored, err
+}
+
 func (s *clusteredStore) SearchAvoided(ctx context.Context, k Key) error {
 	if c, ok := s.ReplicaStore.(SearchCounter); ok {
 		return c.SearchAvoided(ctx, k)

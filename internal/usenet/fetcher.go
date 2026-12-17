@@ -200,6 +200,7 @@ type Fetcher struct {
 
 	mu      sync.RWMutex
 	pools   []*pool // every enabled provider, in config order
+	scope   string  // ProviderScope of pools
 	sockets socketBudget
 	retired []*pool   // removed pools with article windows still finishing
 	tiers   [][]*pool // try order
@@ -375,6 +376,11 @@ func (f *Fetcher) replacePoolsLocked(providers []config.UsenetProvider) []*pool 
 		p.startJanitor()
 	}
 	f.pools = next
+	stores := make([]config.UsenetProvider, len(next))
+	for i, p := range next { // the live backbone: a reused pool keeps its old cfg
+		stores[i] = config.UsenetProvider{Enabled: true, Host: p.cfg.Host, Backbone: p.backbone()}
+	}
+	f.scope = ProviderScope(stores)
 	f.tiers = buildTiers(next, f.balanced)
 	if f.changed != nil {
 		close(f.changed)

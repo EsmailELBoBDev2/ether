@@ -113,6 +113,8 @@ func fetchErrName(err error) string {
 		return "payload missing"
 	case errors.Is(err, core.ErrNotMediaFile):
 		return "not media"
+	case errors.Is(err, core.ErrReleaseRejected):
+		return "rejected"
 	}
 	return err.Error()
 }

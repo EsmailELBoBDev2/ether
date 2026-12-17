@@ -32,6 +32,7 @@ type quotaCap struct {
 type library struct {
 	Options
 	cap             atomic.Pointer[quotaCap] // nil = no limit
+	scope           atomic.Pointer[string]   // the Usenet provider set's scope (HealthScope)
 	quotaWarned     atomic.Bool
 	mu              sync.Mutex // writer name and transaction ordering on standalone SQLite
 	writer          string

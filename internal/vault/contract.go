@@ -253,6 +253,9 @@ type Known struct {
 	State   OutcomeState
 	Reason  string  // why it was rejected
 	Matched []Alias // the asked aliases that name Key
+	// DeadHere: an article check proved Key dead on the current Usenet
+	// providers (not a missing article seen mid-play).
+	DeadHere bool
 }
 
 // AliasOutcomes finds, in one statement, the record any of a release's

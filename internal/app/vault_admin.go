@@ -446,6 +446,7 @@ func (a *App) checkVaultRecord(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Verifier unavailable", 503)
 			return
 		}
+		before, lockedBefore := a.fetcher.Scope()
 		alive, err := vault.VerifyRecord(ctx, rec, v)
 		if err != nil {
 			vaultError(w, err)
@@ -455,6 +456,19 @@ func (a *App) checkVaultRecord(w http.ResponseWriter, r *http.Request) {
 		if alive {
 			h = vault.HealthOK
 		}
+		// The result speaks for the providers it ran on; a lockout proves
+		// nothing about the set, a provider change discards it.
+		if after, lockedAfter := a.fetcher.Scope(); after == before {
+			if lockedBefore || lockedAfter {
+				after = ""
+			}
+			if err := vault.MarkChecked(ctx, a.vault, k, h, after); err != nil {
+				vaultError(w, err)
+				return
+			}
+		}
+		vaultJSON(w, 200, map[string]string{"health": vaultHealthNames[h]})
+		return
 	}
 	if h == vault.HealthUnknown {
 		entry, err := a.vault.Entry(ctx, k)
@@ -473,6 +487,15 @@ func (a *App) checkVaultRecord(w http.ResponseWriter, r *http.Request) {
 // vaultVerifier is the verified article check library-first relies on:
 // the Usenet fetcher once it distrusts lying STAT per provider (W119).
 // Without it, library-first only replays releases verified within the hour.
+// syncProviderScope tells the vault which Usenet providers its Dead
+// health now speaks for.
+func (a *App) syncProviderScope() {
+	if hs, ok := a.vault.(vault.HealthScope); ok && a.fetcher != nil {
+		scope, _ := a.fetcher.Scope()
+		hs.SetProviderScope(scope)
+	}
+}
+
 func (a *App) vaultVerifier() vault.Verifier {
 	if v, ok := any(a.fetcher).(vault.Verifier); ok {
 		return v

@@ -70,6 +70,7 @@ func newNeverTwiceRun(t *testing.T, body, path string) *neverTwiceRun {
 		t.Fatal(err)
 	}
 	run.lib = lib
+	lib.(vault.HealthScope).SetProviderScope("S1")
 	for _, id := range []string{"idx1", "idx2"} {
 		cfg := config.Indexer{ID: id, Name: id, URL: run.server.URL, APIKey: "secret", Enabled: true}
 		c := New(cfg, run.db, Options{Vault: lib, Now: func() time.Time { return run.now }})
@@ -90,14 +91,16 @@ func (run *neverTwiceRun) release(indexer, guid, link string) core.Release {
 //	evict:<idx>:<guid>        the size cap drops the stored record
 //	purge:<idx>:<guid>        the owner removes the stored record
 //	drop:<idx>:<guid>         the rejected cap drops the kept document
+//	dead:<scope>:<idx>:<guid> health Dead seen on scope (the current one is S1;
+//	                          "p.S1" mid-play on S1)
 //	later                     six minutes pass
-//	serve:<good|executable|sparse>  the indexers serve that document from now on
+//	serve:<good|good2|executable|sparse>  the indexers serve that document from now on
 func (run *neverTwiceRun) do(op string) fetchStep {
 	t := run.t
 	parts := strings.Split(op, ":")
 	switch parts[0] {
 	case "serve":
-		body := map[string]string{"good": playableNZB, "executable": unplayableExecutableNZB, "sparse": unplayableSparseNZB}[parts[1]]
+		body := map[string]string{"good": playableNZB, "good2": strings.ReplaceAll(playableNZB, "@x<", "@y<"), "executable": unplayableExecutableNZB, "sparse": unplayableSparseNZB}[parts[1]]
 		run.body.Store(&body)
 		return fetchStep{}
 	case "later":
@@ -109,6 +112,16 @@ func (run *neverTwiceRun) do(op string) fetchStep {
 			t.Fatalf("%s: no rejected record (%v)", op, err)
 		}
 		if _, err := run.db.ExecContext(t.Context(), `UPDATE vault_releases SET dead=4 WHERE dead=3`); err != nil {
+			t.Fatal(err)
+		}
+		return fetchStep{}
+	case "dead":
+		key, found, err := run.lib.ByAlias(t.Context(), parts[2], releaseID(parts[2], parts[3], ""))
+		if err != nil || !found {
+			t.Fatalf("%s: no stored record (%v)", op, err)
+		}
+		scope := strings.ReplaceAll(parts[1], "p.", vault.PlaybackScopePrefix)
+		if _, err := run.db.ExecContext(t.Context(), `UPDATE vault_releases SET health=?,outcome_scope=? WHERE key=?`, vault.HealthDead, scope, key); err != nil {
 			t.Fatal(err)
 		}
 		return fetchStep{}
@@ -213,6 +226,22 @@ func TestPlayFetchCounts(t *testing.T) {
 		// rejected one, the good one wins and is downloaded again.
 		{"good evicted, its guid on a rejected link", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "serve:executable", "play:idx1:g2:b", "serve:good", "play:idx1:g1:b"},
 			[]fetchStep{ok(1, 8), ok(2, 8), ok(3, 8)}, []fetchStep{ok(1, 21), fail("not media", 2, 13), ok(3, 21)}},
+		// New: a Dead an article check proved on the current providers is
+		// refused without a download, and its link does not name it under
+		// the new GUID: the last fetch downloads (before: served, ok(1, 2)).
+		{"dead on these providers", playableNZB, []string{"play:idx1:g1:a", "dead:S1:idx1:g1", "play:idx1:g1:a", "play:idx1:g2:a", "play:idx1:g2:b"},
+			[]fetchStep{ok(1, 8), fail("rejected", 1, 1), fail("rejected", 1, 1), ok(2, 8)}, []fetchStep{ok(1, 21), fail("rejected", 1, 1), fail("rejected", 1, 1), ok(2, 20)}},
+		// As before: a Dead seen mid-play, without a scope, or on other
+		// providers is served from the stored copy.
+		{"dead mid-play", playableNZB, []string{"play:idx1:g1:a", "dead:p.S1:idx1:g1", "play:idx1:g1:a"},
+			[]fetchStep{ok(1, 8), ok(1, 2)}, []fetchStep{ok(1, 21), ok(1, 2)}},
+		{"dead without a scope", playableNZB, []string{"play:idx1:g1:a", "dead::idx1:g1", "play:idx1:g1:a"},
+			[]fetchStep{ok(1, 8), ok(1, 2)}, []fetchStep{ok(1, 21), ok(1, 2)}},
+		{"dead on other providers", playableNZB, []string{"play:idx1:g1:a", "dead:S0:idx1:g1", "play:idx1:g1:a"},
+			[]fetchStep{ok(1, 8), ok(1, 2)}, []fetchStep{ok(1, 21), ok(1, 2)}},
+		// A good record another identity names wins over a proved Dead.
+		{"dead here, good under its other link", playableNZB, []string{"play:idx1:g1:a", "dead:S1:idx1:g1", "serve:good2", "play:idx1:g2:b", "play:idx1:g1:b"},
+			[]fetchStep{ok(1, 8), ok(2, 8), ok(2, 2)}, []fetchStep{ok(1, 21), ok(2, 21), ok(2, 2)}},
 		{"good on two indexers", playableNZB, []string{"play:idx1:g1:a", "play:idx2:g1:a"},
 			[]fetchStep{ok(1, 8), ok(2, 8)}, []fetchStep{ok(1, 21), ok(2, 20)}},
 		{"good evicted", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "play:idx1:g1:a", "bg:idx1:g1:a"},

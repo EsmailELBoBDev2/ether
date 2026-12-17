@@ -207,6 +207,7 @@ func (s *Service) verifyVault(ctx context.Context, key vault.Key) error {
 	if s.verifier == nil {
 		return core.ErrNotAvailable
 	}
+	before, locked := s.checkScope() // the provider set this check speaks for
 	ctx, cancel := context.WithTimeout(ctx, playStartDeadline)
 	defer cancel()
 	r, err := s.vault.Get(ctx, key)
@@ -221,9 +222,17 @@ func (s *Service) verifyVault(ctx context.Context, key vault.Key) error {
 	if !healthy {
 		health = vault.HealthDead
 	}
+	scope, current := s.landedScope(before, locked)
 	// Playback can queue this write. Keep an older result from replacing a
 	// verdict stored while verification or bookkeeping was in flight.
 	s.persistWrite(ctx, func(ctx context.Context) error {
+		if writer, ok := s.vault.(vault.HealthScope); ok {
+			if !current {
+				return nil // the providers changed during the check
+			}
+			_, err := writer.MarkCheckedHealthIfUnchanged(ctx, e, health, scope)
+			return err
+		}
 		if writer, ok := s.vault.(vault.ObservedHealthWriter); ok {
 			_, err := writer.MarkHealthIfUnchanged(ctx, e, health)
 			return err
@@ -318,4 +327,26 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 	for i, pos := range positions {
 		page[pos].Kept = kept[i]
 	}
+}
+
+// checkScope snapshots the provider set before an article check.
+func (s *Service) checkScope() (string, bool) {
+	if s.providerScope == nil {
+		return "", false
+	}
+	return s.providerScope()
+}
+
+// landedScope is the scope a check's result is stored with: "" when a
+// provider was locked out before or after it (the check proves nothing about
+// the set); current is false when the set changed meanwhile.
+func (s *Service) landedScope(before string, lockedBefore bool) (scope string, current bool) {
+	after, lockedAfter := s.checkScope()
+	if after != before {
+		return "", false
+	}
+	if lockedBefore || lockedAfter {
+		return "", true
+	}
+	return before, true
 }

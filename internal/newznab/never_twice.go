@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,6 +67,9 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 		}
 		switch k.State {
 		case vault.OutcomeLive:
+			if k.DeadHere {
+				return nil, fmt.Errorf("newznab: release failed its article check on the current providers: %w", core.ErrReleaseRejected)
+			}
 			body, err := read(k.Key)
 			if errors.Is(err, vault.ErrNotFound) {
 				continue // evicted or removed since the lookup: look again

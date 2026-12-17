@@ -1,0 +1,110 @@
+package vault
+
+import (
+	"context"
+	"strings"
+)
+
+// PlaybackScopePrefix marks a Dead health seen mid-play (a missing article)
+// rather than by a definitive check.
+const PlaybackScopePrefix = "p:"
+
+// HealthScope ties a Dead health to the Usenet provider set it was seen on:
+// outcome_scope holds that set's scope (ProviderScope). A Dead seen on the
+// current set stays Dead when the same content is stored again; one seen on
+// another set, or with no scope, is cleared by the next store as before.
+type HealthScope interface {
+	SetProviderScope(scope string)
+	// MarkCheckedHealth stores a definitive article check's result made
+	// under scope ("" when the check proves nothing about the set). A result
+	// whose scope is no longer the current one is discarded (false).
+	MarkCheckedHealth(ctx context.Context, k Key, h Health, scope string) (bool, error)
+	MarkCheckedHealthIfUnchanged(ctx context.Context, observed Entry, h Health, scope string) (bool, error)
+}
+
+// MarkChecked stores a check's result through HealthScope when the store
+// has it, else as plain health.
+func MarkChecked(ctx context.Context, s Store, k Key, h Health, scope string) error {
+	if hs, ok := s.(HealthScope); ok {
+		_, err := hs.MarkCheckedHealth(ctx, k, h, scope)
+		return err
+	}
+	return s.MarkHealth(ctx, k, h)
+}
+
+func (v *library) SetProviderScope(scope string) { v.scope.Store(&scope) }
+
+func (v *library) providerScope() string {
+	if s := v.scope.Load(); s != nil {
+		return *s
+	}
+	return ""
+}
+
+// scopeCurrent reports whether a result made under scope may be stored.
+func (v *library) scopeCurrent(scope string) bool {
+	scope = strings.TrimPrefix(scope, PlaybackScopePrefix)
+	return scope == "" || scope == v.providerScope()
+}
+
+// stickyDead matches a Dead seen on the current provider set, by a check
+// or mid-play; stickyArgs are its arguments.
+const stickyDead = `(health=? AND ?<>'' AND outcome_scope IN (?,?))`
+
+func (v *library) stickyArgs() []any {
+	cur := v.providerScope()
+	return []any{HealthDead, cur, cur, PlaybackScopePrefix + cur}
+}
+
+// markScoped writes h with scope unless the row's state matches guard.
+func (v *library) markScoped(ctx context.Context, k Key, h Health, scope, guard string, args ...any) (bool, error) {
+	if h != HealthDead {
+		scope = ""
+	}
+	r, err := v.DB.ExecContext(ctx, `UPDATE vault_releases SET health=?,health_at=?,outcome_scope=? WHERE key=? AND dead=0 AND NOT `+guard,
+		append([]any{h, v.Now().Unix(), scope, k}, args...)...)
+	if err != nil {
+		return false, err
+	}
+	if n, err := r.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	v.healthChanged(ctx, k, h)
+	return true, nil
+}
+
+func (v *library) MarkCheckedHealth(ctx context.Context, k Key, h Health, scope string) (bool, error) {
+	if !v.scopeCurrent(scope) {
+		return false, nil
+	}
+	if strings.HasPrefix(scope, PlaybackScopePrefix) || scope == "" && h == HealthDead {
+		// Unproven evidence does not replace a Dead a check proved.
+		cur := v.providerScope()
+		return v.markScoped(ctx, k, h, scope, `(health=? AND ?<>'' AND outcome_scope=?)`, HealthDead, cur, cur)
+	}
+	return v.markScoped(ctx, k, h, scope, `(1=0)`)
+}
+
+func (v *library) MarkCheckedHealthIfUnchanged(ctx context.Context, observed Entry, h Health, scope string) (bool, error) {
+	if !v.scopeCurrent(scope) {
+		return false, nil
+	}
+	var healthAt int64
+	if !observed.HealthAt.IsZero() {
+		healthAt = observed.HealthAt.Unix()
+	}
+	return v.markScoped(ctx, observed.Key, h, scope, `(health<>? OR health_at<>?)`, observed.Health, healthAt)
+}
+
+// MarkPlaybackMissing records a missing article seen mid-play: Dead with
+// the playback prefix on the current scope, or no scope while a provider is
+// locked out. It is excluded as before and not refused by the lookup; the
+// same set's article sample does not clear it.
+func MarkPlaybackMissing(ctx context.Context, s Store, k Key, scope string, locked bool) error {
+	if locked {
+		scope = ""
+	} else {
+		scope = PlaybackScopePrefix + scope
+	}
+	return MarkChecked(ctx, s, k, HealthDead, scope)
+}

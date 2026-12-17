@@ -1038,6 +1038,7 @@ func (a *App) applyConfig(c config.Config) {
 	a.llmHealth.SetConfig(c.LLM)
 	a.llm.UpdateConfig(c.LLM)
 	a.fetcher.UpdateConfig(c.Usenet)
+	a.syncProviderScope()
 	a.sites.ApplyConfig(c)
 	// Plugin sources join the search manager and the resolver in the one
 	// search order, so fan-out and ranking ties follow the same priorities.

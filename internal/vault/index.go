@@ -1558,23 +1558,28 @@ func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, 
 		match[i] = "(a.indexer_id=? AND a.release_id=?)"
 		args = append(args, a.Indexer, a.ID)
 	}
-	rows, e := v.DB.QueryContext(ctx, `SELECT r.key,r.dead,r.outcome_reason,a.indexer_id,a.release_id FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
+	// A Dead a check proved on the current providers ranks below a good
+	// record, evicted or not, and above a rejection.
+	cur := v.providerScope()
+	sticky := `(r.health=` + strconv.Itoa(int(HealthDead)) + ` AND r.outcome_scope<>'' AND r.outcome_scope=?)`
+	rows, e := v.DB.QueryContext(ctx, `SELECT r.key,r.dead,r.outcome_reason,CASE WHEN `+sticky+` THEN 1 ELSE 0 END,a.indexer_id,a.release_id FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
 		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind IN ('usenet','`+kindRejected+`'))
-		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 3 ELSE 4 END, r.key`, args...)
+		ORDER BY CASE WHEN r.dead=0 AND `+sticky+` THEN 2 WHEN r.dead=0 THEN 0 WHEN r.dead=2 THEN 1 WHEN r.dead=3 THEN 3 WHEN r.dead=4 THEN 4 ELSE 5 END, r.key`,
+		append(append([]any{cur}, args...), cur)...)
 	if e != nil {
 		return Known{}, false, e
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key Key
-		var dead int
+		var dead, sticky int
 		var reason string
 		var a Alias
-		if e = rows.Scan(&key, &dead, &reason, &a.Indexer, &a.ID); e != nil {
+		if e = rows.Scan(&key, &dead, &reason, &sticky, &a.Indexer, &a.ID); e != nil {
 			return Known{}, false, e
 		}
 		if k.Key == "" {
-			k.Key, k.State, k.Reason = key, OutcomeState(dead), reason
+			k.Key, k.State, k.Reason, k.DeadHere = key, OutcomeState(dead), reason, sticky == 1
 		}
 		if key == k.Key {
 			k.Matched = append(k.Matched, a)
@@ -1783,12 +1788,19 @@ func (v *library) update(ctx context.Context, k Key, set string, a ...any) error
 	}
 	return e
 }
+
+// MarkHealth stores health a check did not scope (playback outcomes, debrid
+// checks). It leaves a Dead seen on the current providers alone.
 func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
-	if err := v.update(ctx, k, "health=?,health_at=?", h, v.Now().Unix()); err != nil {
+	changed, err := v.markScoped(ctx, k, h, "", stickyDead, v.stickyArgs()...)
+	if err != nil || changed {
 		return err
 	}
-	v.healthChanged(ctx, k, h)
-	return nil
+	var one int
+	if err = v.DB.QueryRowContext(ctx, `SELECT 1 FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (v *library) MarkHealthIfUnchanged(ctx context.Context, observed Entry, h Health) (bool, error) {

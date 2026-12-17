@@ -82,7 +82,14 @@ func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 			_ = a.vault.MarkHealth(ctx, vault.Key(k), health)
 		}
 	}
-	o.OnMissing = func(id string) { mark(id, vault.HealthDead) }
+	o.OnMissing = func(id string) {
+		if k, ok := strings.CutPrefix(id, vaultStreamPrefix); ok && a.vault != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			scope, locked := a.fetcher.Scope()
+			_ = vault.MarkPlaybackMissing(ctx, a.vault, vault.Key(k), scope, locked)
+		}
+	}
 	o.OnHealthy = func(id string) { mark(id, vault.HealthOK) }
 	return o
 }

@@ -1035,6 +1035,8 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	}
 	res := HealthResult{ReleaseID: releaseID, Source: "check"}
 	definitive := false
+	var checked, lockedBefore bool // checked: the verdict came from an article check
+	var scope string
 	var nzb []byte
 	var vaultRec *vault.Record
 	var err error
@@ -1062,7 +1064,11 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		res.Reason = "nzb fetch: " + err.Error()
 		definitive = permanentGrabFailure(err)
 	case s.health == nil && vkey != "" && vaultRec != nil && s.verifier != nil:
+		before, locked := s.checkScope()
 		healthy, verr := vault.VerifyRecord(ctx, vaultRec, s.verifier)
+		if verr == nil {
+			checked, scope, lockedBefore = true, before, locked
+		}
 		switch {
 		case errors.Is(verr, core.ErrNotMediaFile):
 			return rejectExecutable()
@@ -1078,7 +1084,11 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		res.Healthy = true
 		res.Reason = "no health checker configured"
 	default:
+		before, locked := s.checkScope()
 		healthy, herr := core.CheckReleaseHealth(ctx, s.health, releaseID, nzb)
+		if herr == nil && rel.Protocol != core.ProtocolTorrent {
+			checked, scope, lockedBefore = true, before, locked
+		}
 		switch {
 		case errors.Is(herr, core.ErrNotMediaFile):
 			return rejectExecutable()
@@ -1111,7 +1121,15 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		if definitive {
 			health = vault.HealthDead
 		}
-		if err := s.vault.MarkHealth(ctx, vkey, health); err != nil {
+		var err error
+		if checked { // an article check: tied to the providers it ran on
+			if scope, current := s.landedScope(scope, lockedBefore); current {
+				err = vault.MarkChecked(ctx, s.vault, vkey, health, scope)
+			}
+		} else {
+			err = s.vault.MarkHealth(ctx, vkey, health)
+		}
+		if err != nil {
 			return HealthResult{}, err
 		}
 	}

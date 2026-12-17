@@ -99,8 +99,8 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 		order = core.CollectionOrderRequest{Mode: core.CollectionOrderExisting}
 	}
 	ctx = core.WithCollectionOrder(ctx, order)
-	if q.MatchTitle != nil || q.CountOnly {
-		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly})
+	if q.MatchTitle != nil || q.CountOnly || q.ExistsOnly {
+		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly || q.ExistsOnly})
 	}
 	pageRevision := collectionPageRevision(order, revision)
 	if q.Revision != "" && q.Revision != pageRevision {

@@ -139,7 +139,7 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		}
 		var release string
 		queued := false
-		if q := s.broker.versionWrites; q != nil {
+		if q := s.broker.versionWrites; q != nil && s.broker.queueVersionMutations {
 			if pending, ok := q.Pending(reference); ok && pending.surface == s.protocol {
 				item, release, queued = int64(pending.item), pending.release, true
 			}

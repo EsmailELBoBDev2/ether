@@ -296,7 +296,7 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 	if len(releases) == 0 {
 		return nil
 	}
-	if v.broker.versionWrites != nil {
+	if v.broker.versionWrites != nil && (v.broker.queueVersionMutations || frontend.QuietIdentity(ctx)) {
 		for _, release := range releases {
 			if !v.broker.versionWrites.Enqueue(ids[release], versionWrite{v.protocol, item, release, now.Unix()}) {
 				return core.ErrNotAvailable
@@ -554,7 +554,7 @@ func (v *versionHandles) lookupStoredRow(ctx context.Context, scope frontend.Ver
 	if err == nil && !frontend.QuietIdentity(ctx) && v.broker.deps.Now().Sub(time.Unix(seen, 0)) >= versionIDSeen {
 		// A client resolving a cached id keeps it alive without a listing.
 		now := v.broker.deps.Now()
-		if q := v.broker.versionWrites; q != nil {
+		if q := v.broker.versionWrites; q != nil && v.broker.queueVersionMutations {
 			q.Enqueue(handle, versionWrite{v.protocol, core.RatingKey(item), release, now.Unix()})
 		} else {
 			_, _ = v.db.ExecContext(ctx, `UPDATE sessions_version_ids SET seen_at=? WHERE handle=? AND seen_at<?`, now.Unix(), handle, now.Add(-versionIDSeen).Unix())

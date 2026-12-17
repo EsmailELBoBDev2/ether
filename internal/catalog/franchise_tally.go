@@ -915,5 +915,13 @@ func (c *Catalog) franchiseItemPredicate(id int64, filters []core.Filter) (strin
 		clauses = append(clauses, "("+where+")")
 		args = append(args, binds...)
 	}
-	return " FROM catalog_titles t WHERE t.collection_id=? AND (" + strings.Join(clauses, " OR ") + ")", args, nil
+	return " FROM catalog_titles t" + c.indexedBy("catalog_franchise_member_order") +
+		" WHERE t.collection_id>0 AND t.collection_id=? AND (" + strings.Join(clauses, " OR ") + ")", args, nil
+}
+
+func init() {
+	store.RegisterAfter("catalog_franchise_member_page", "catalog")
+	store.Register("catalog_franchise_member_page", 1, `
+CREATE INDEX catalog_franchise_member_order ON catalog_titles(collection_id,released_ts,key) WHERE collection_id>0;
+`)
 }

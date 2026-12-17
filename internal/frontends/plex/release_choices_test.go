@@ -101,6 +101,28 @@ func TestReleaseChoiceEndpointAndPlayback(t *testing.T) {
 	}
 }
 
+func TestPlexReleaseChoiceMergeKeepsReadyCopyAndSeparateFiles(t *testing.T) {
+	const slot = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
+	first, second := 0, 1
+	pack := core.Release{ID: "original", InfoHash: strings.Repeat("a", 40), Target: &core.ReleaseTarget{FileIndex: &first}}
+	alt := core.ReleaseVariant{ID: slot, Release: pack, Availability: core.VersionFetch}
+	cached := core.ReleaseVariant{Release: pack, Availability: core.VersionCached}
+	cached.Release.ID = "cached-copy"
+	otherFile := cached
+	otherFile.Release.ID = "other-file"
+	otherFile.Release.Target = &core.ReleaseTarget{FileIndex: &second}
+	otherRelease := cached
+	otherRelease.Release.ID, otherRelease.Release.InfoHash = "other-release", strings.Repeat("b", 40)
+	versions := []core.ReleaseVariant{{Auto: true}, alt}
+
+	out := mergePlexReleaseChoices(versions, []core.ReleaseVariant{cached, otherFile, otherRelease}, &Request{})
+	if len(out) != 4 || !out[0].Auto || out[1].ID != slot || out[1].Release.ID != cached.Release.ID ||
+		out[1].Availability != core.VersionCached || out[2].Release.ID != otherFile.Release.ID ||
+		out[3].Release.ID != otherRelease.Release.ID || versions[1].Release.ID != pack.ID {
+		t.Fatalf("unexpected picker projection: %+v", out)
+	}
+}
+
 func TestReleaseChoiceHandleAllowsOneAdmission(t *testing.T) {
 	var store releaseChoices
 	now := time.Unix(1, 0)

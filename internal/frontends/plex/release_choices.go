@@ -300,7 +300,9 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 	out := append([]frontend.ReleaseVariant(nil), versions...)
 	files := map[string]int{}
 	for i, v := range out {
-		if !v.Auto && v.Release.ID != "" && !placeholderSlot(v) {
+		if !v.Auto && v.Release.ID != "" && !placeholderSlot(v) &&
+			v.ID != frontend.MoreVersionsSelector &&
+			frontend.VersionSlotLanguage(v.ID) == "" {
 			for _, key := range plexReleaseFileKeys(v.Release) {
 				files[key] = i
 			}
@@ -325,7 +327,14 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 			if isReleaseChoice(out[i].ID) {
 				out[i] = v
 			} else {
-				out[i].Release, out[i].Info = v.Release, v.Info
+				// Keep a configured selector and any probe for this file.
+				if out[i].ID == out[i].Release.ID {
+					out[i].ID = v.Release.ID
+				}
+				if out[i].Info.Estimated {
+					out[i].Info = v.Info
+				}
+				out[i].Release = v.Release
 				out[i].Availability, out[i].AvailabilityNote = v.Availability, v.AvailabilityNote
 			}
 		}

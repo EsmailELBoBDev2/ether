@@ -1146,7 +1146,8 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			(stoppedMenu || keepMenu && (!req.ResumePlayback || pin.frozen))
 		if reuseMenu {
 			versions = pin.variants
-			if singleDetail && withVariants && !pin.frozen && !stoppedMenu && clientcaps.AndroidMobile(caps) &&
+			if singleDetail && withVariants && !pin.frozen && !stoppedMenu &&
+				(clientcaps.AndroidMobile(caps) || strings.EqualFold(pr.Product, "Plex Web")) &&
 				slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
 					return placeholderSlot(v) || v.Availability == ""
 				}) {

@@ -243,7 +243,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	compactLabels := make(map[string]bool, len(versions))
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	configuredAuto := len(versions) > 0 && versions[0].ID == frontend.KindAutoVersionID
-	compactMenu := len(versions) > 1 && (streams || plexWeb) && compactPlexVersionMenu(pr) &&
+	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
 		(configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
 	// A plain Watch uses Android's own Media ranking. Expose only Auto as
 	// a delivery candidate before admission. The picker still gets each

@@ -141,7 +141,8 @@ func (s Source) ArtPath(ctx context.Context, req frontend.ArtworkRequest, elemen
 	if err != nil {
 		return "", 0, err
 	}
-	if (!frontend.CalendarArtwork(ctx) && t.IsFutureRelease(s.now())) || !s.visible(ctx, req.Viewer, t) {
+	future := t.IsFutureRelease(s.now()) && !frontend.CalendarArtwork(ctx) && !frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, key)
+	if future || !s.visible(ctx, req.Viewer, t) {
 		return "", 0, core.ErrNotFound
 	}
 	parent := func() *core.Title {

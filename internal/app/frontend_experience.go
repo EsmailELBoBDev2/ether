@@ -777,6 +777,11 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.Collections = personal.ReviewCollections(a.collections)
 	}
 	deps.Recommender = a.personalize
+	if protocol == "vela" {
+		deps.LocalMovieTitles = a.admittedLocalMovies
+		deps.LocalMovieSearchMemberships = a.catalog.LocalMovieSearchMemberships
+	}
+
 	deps.ActivityScopeTitles = libraryDeps.CachedGetMany
 	deps.ContinueCandidates = func(ctx context.Context, viewer *core.User) ([]experience.ContinueCandidate, error) {
 		return a.experienceContinueCandidates(ctx, viewer, liveLibraries(), rowVis)

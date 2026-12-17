@@ -301,7 +301,7 @@ func (a Source) OwnerArtwork(ctx context.Context, req frontend.ArtworkRequest, k
 			return nil, "", core.ErrNotFound
 		}
 	}
-	if err != nil || t == nil || t.Key != req.Item || (!personal && !t.IsReleased(a.now())) {
+	if err != nil || t == nil || t.Key != req.Item || (!personal && !t.IsReleased(a.now()) && !frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, req.Item)) {
 		return nil, "", core.ErrNotFound
 	}
 	return a.ReadTitleOwnerArtwork(ctx, t, kind)

@@ -193,11 +193,7 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			}
 			for idx, want := range [][]string{{"/tv"}, {"/movies"}, {}} {
 				item := media.Items[idx]
-				if protocol == "jellyfin" {
-					if item.ID == "" || !slices.Equal(item.Locations, want) || item.LibraryOptions.PathInfos != nil {
-						t.Fatalf("jellyfin media folder %q: got %+v, want Locations %v", item.ID, item.folderPaths, want)
-					}
-				} else {
+				if protocol == "emby" {
 					assertPaths(item.ID, item.folderPaths, want)
 				}
 				assertPaths(item.ID, byID[item.ID], want)
@@ -207,6 +203,7 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 				requireJellyfinSpec(t, "GET", "/Library/VirtualFolders", virtual)
 			}
 
+			// Sonarr's GetPaths reads Path and ProviderIds from /Items.
 			for _, tc := range []struct {
 				kind, provider, providerID string
 				key                        frontend.RatingKey

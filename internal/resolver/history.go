@@ -404,12 +404,17 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 			rows = append(rows, row)
 			continue
 		}
-		search := searchCandidates(full)
+		search, ok := searchCandidates(full), true
 		if item.redact != nil {
-			search = redactSearch(ctx, search, item.redact)
+			search, ok = redactSearch(ctx, search, item.redact)
+		}
+		if !ok {
+			// The redacted history row is kept without its search.
+			rows = append(rows, row)
+			continue
 		}
 		if blob, stored, err := encodeSearch(search); err == nil {
-			row.search, row.stored, row.complete = blob, stored, stored == len(search)
+			row.search, row.stored, row.complete = blob, stored, stored == len(full.Candidates)
 		}
 		rows = append(rows, row)
 	}

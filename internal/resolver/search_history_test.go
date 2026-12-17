@@ -710,7 +710,7 @@ func TestStoredSearchKeepsTheAggregatorOrigin(t *testing.T) {
 				}
 			}
 			// A caller's diagnostic redaction keeps it.
-			if clean := redactSearch(ctx, stored, func(_ context.Context, s string) string { return s }); len(clean) != 2 ||
+			if clean, ok := redactSearch(ctx, stored, func(_ context.Context, s string) string { return s }); !ok || len(clean) != 2 ||
 				!slices.ContainsFunc(clean, func(r SearchCandidate) bool { return r.origin != nil && *r.origin == *aggregated.Origin }) {
 				t.Fatalf("redaction lost the origin: %+v", clean)
 			}
@@ -882,3 +882,92 @@ func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
 		})
 	}
 }
+
+// A search is stored only after the caller's redaction of the whole candidate
+// array succeeded. A redactor that fails on it (bad JSON, a mask in place of
+// the array, null, a shortened array) leaves the redacted history row without
+// a stored search; an empty search that redacts cleanly is stored.
+func TestHistorySearchRedaction(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	// onArray rewrites only the candidate array; the compact trace (an
+	// object) passes through, as a real plugin redactor would mask it.
+	onArray := func(f func(string) string) func(context.Context, string) string {
+		return func(_ context.Context, s string) string {
+			if strings.HasPrefix(s, "[") {
+				return f(s)
+			}
+			return s
+		}
+	}
+	for i, tc := range []struct {
+		name       string
+		candidates int
+		redact     func(context.Context, string) string
+		stored     bool
+		check      func(t *testing.T, rows []SearchCandidate)
+	}{
+		{"no redactor", 3, nil, true, nil},
+		{"identity", 3, onArray(func(s string) string { return s }), true, nil},
+		{"masks origin and name", 3, onArray(func(s string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(s, "NZBgeek", logredactMask), "G0001", "G----")
+		}), true, func(t *testing.T, rows []SearchCandidate) {
+			if rows[0].origin == nil || rows[0].origin.Label != logredactMask || !strings.HasSuffix(rows[1].Name, "G----") {
+				t.Fatalf("masking not kept: %+v %+v", rows[0], rows[1])
+			}
+		}},
+		{"malformed", 3, onArray(func(string) string { return "{not json" }), false, nil},
+		{"masked whole", 3, onArray(func(string) string { return logredactMask }), false, nil},
+		{"null", 3, onArray(func(string) string { return "null" }), false, nil},
+		{"shortened", 3, onArray(func(s string) string {
+			var rows []json.RawMessage
+			_ = json.Unmarshal([]byte(s), &rows)
+			raw, _ := json.Marshal(rows[:len(rows)-1])
+			return string(raw)
+		}), false, nil},
+		{"empty search", 0, onArray(func(s string) string { return s }), true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := core.MovieKey(int64(5000 + i))
+			tr := searchTrace(key, tc.candidates)
+			tr.PluginKind = true
+			if tc.candidates > 0 {
+				tr.Candidates[0].origin = &core.ReleaseOrigin{ID: "6f1c2a", Label: "NZBgeek"}
+			}
+			svc.RecordKindDecision(ctx, tr, tc.redact)
+			if err := svc.flushBookkeeping(ctx); err != nil {
+				t.Fatal(err)
+			}
+			items, total, err := svc.History(ctx, HistoryFilter{TitleKey: key})
+			if err != nil || total != 1 {
+				t.Fatalf("history row %+v total=%d err=%v", items, total, err)
+			}
+			h := items[0]
+			rows := storedSearch(t, svc, h.ID)
+			var children int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM resolver_history_candidates WHERE history_id=?`, h.ID).Scan(&children); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			svc.ConsoleHandler(ConsoleDeps{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/history/%d?candidates=all", h.ID), nil))
+			apiSearch := strings.Contains(rec.Body.String(), `"search":`)
+			if !tc.stored {
+				if h.SearchStored || h.StoredCandidates != 0 || rows != nil || children != 0 || apiSearch || rec.Code != http.StatusOK {
+					t.Fatalf("failed redaction stored a search: %+v rows=%+v children=%d api %d %s", h, rows, children, rec.Code, rec.Body.String())
+				}
+				return
+			}
+			want := len(tr.Candidates)
+			if !h.SearchStored || h.StoredCandidates != want || len(rows) != want || rows == nil || children != 1 || apiSearch != (want > 0) {
+				t.Fatalf("search not stored: %+v rows=%+v children=%d api %s", h, rows, children, rec.Body.String())
+			}
+			if tc.check != nil {
+				tc.check(t, rows)
+			}
+		})
+	}
+}
+
+const logredactMask = "[redacted]"

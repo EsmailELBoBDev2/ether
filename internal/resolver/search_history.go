@@ -323,17 +323,19 @@ func decodeSearch(blob []byte) ([]SearchCandidate, error) {
 	return searchFromStored(rows), nil
 }
 
-// redactSearch applies a caller's diagnostic redaction to stored rows.
-func redactSearch(ctx context.Context, rows []SearchCandidate, redact func(context.Context, string) string) []SearchCandidate {
+// redactSearch applies a caller's diagnostic redaction to stored rows. ok is
+// false unless the redacted text is an array of exactly as many rows: a
+// search is never stored half redacted, shortened or as null.
+func redactSearch(ctx context.Context, rows []SearchCandidate, redact func(context.Context, string) string) ([]SearchCandidate, bool) {
 	raw, err := json.Marshal(searchWithOrigins(rows))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var clean []searchCandidateWithOrigin
-	if json.Unmarshal([]byte(redact(ctx, string(raw))), &clean) != nil {
-		return nil
+	if json.Unmarshal([]byte(redact(ctx, string(raw))), &clean) != nil || clean == nil || len(clean) != len(rows) {
+		return nil, false
 	}
-	return searchFromStored(clean)
+	return searchFromStored(clean), true
 }
 
 // loadSearch reads one stored search, or nil when the row has none (rows

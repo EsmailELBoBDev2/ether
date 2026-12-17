@@ -223,9 +223,11 @@ func (s *StreamSources) Stats(ctx context.Context) []SourceStats {
 	return out
 }
 
-// HasEnabledPlugins reports whether at least one stream_source plugin is enabled.
+// HasEnabledPlugins reports whether an enabled plugin can serve shared searches.
 func (s *StreamSources) HasEnabledPlugins(ctx context.Context) bool {
-	return len(s.enabledPlugins(ctx)) > 0
+	return slices.ContainsFunc(s.enabledPlugins(ctx), func(r plugins.Record) bool {
+		return r.Manifest.SourceScope() == "shared"
+	})
 }
 
 // MissingSources implements the debrid/resolver sourceInventory contract.
@@ -1023,7 +1025,7 @@ func (s *StreamSources) enabledPlugins(ctx context.Context) []plugins.Record {
 		if !r.Enabled {
 			continue
 		}
-		if !r.Manifest.HasCapability(plugins.CapStreamSource) || r.Manifest.SourceScope() == "own" {
+		if !r.Manifest.HasCapability(plugins.CapStreamSource) {
 			continue
 		}
 		out = append(out, r)

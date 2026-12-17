@@ -46,6 +46,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	// closed until buildPlexWatch installs per-viewer consent checks, so a
 	// server without Plex never accumulates undeliverable journal rows.
 	a.state = state.New(a.db, state.Options{
+		Bus:                 a.clusterNode(),
 		Now:                 a.fixtureClock(),
 		Logger:              log.With("component", "state"),
 		Availability:        a.dbAvail,

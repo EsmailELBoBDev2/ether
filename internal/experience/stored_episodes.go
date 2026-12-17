@@ -285,5 +285,19 @@ func (s *Service) visibleEpisodeRows(ctx context.Context, v *core.User, batch []
 		}
 		out = append(out, title)
 	}
+	// An unscoped canonical page has already proved the same section,
+	// inherited policy and availability used for its card watch data.
+	if memo := frontend.RequestMemoFrom(ctx); memo != nil && !scoped && !skipSectionCheck && !ViewerRestricted(s.d.Visibility.Policy, v) {
+		memo.Mu.Lock()
+		if memo.Viewer != nil && memo.Viewer.ID == v.ID {
+			if memo.Visible == nil {
+				memo.Visible = make(map[core.RatingKey]bool, len(out))
+			}
+			for _, episode := range out {
+				memo.Visible[episode.Key] = true
+			}
+		}
+		memo.Mu.Unlock()
+	}
 	return s.filterTitleCandidates(ctx, v, out, q)
 }

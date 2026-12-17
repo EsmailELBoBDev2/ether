@@ -382,7 +382,7 @@ type releasePage struct {
 }
 
 func (s *Service) hasOnlineReleaseRoots(ctx context.Context) (bool, error) {
-	return reqmemo.Do(ctx, fmt.Sprintf("localmedia:online-roots:%p:%s", s.db, s.nodeID), func() (bool, error) {
+	return s.onlineRoots.Read(ctx, func() (bool, error) {
 		var found bool
 		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_roots r`+
 			RootNodeJoinSQL+` WHERE `+RootOnlineSQL+`<>0)`, s.nodeID).Scan(&found)

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
@@ -24,6 +25,8 @@ import (
 )
 
 func init() {
+	store.Register("plugins", 17, "")
+	store.RegisterDialect("plugins", 17, store.Postgres, store.PostgresCacheInvalidationSQL("plugins_installed", pluginHostAccessInvalidation))
 	store.Register("plugins", 16, `ALTER TABLE plugins_installed ADD COLUMN marketplace_id TEXT NOT NULL DEFAULT '';
  ALTER TABLE plugins_installed ADD COLUMN update_marketplace_id TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 15, `ALTER TABLE plugins_installed ADD COLUMN package_revision TEXT NOT NULL DEFAULT '';`)
@@ -290,6 +293,7 @@ type CallRecord struct {
 }
 
 type storage struct {
+	installed             *clusterbus.Snapshot[[]rawPluginRow]
 	db                    *sql.DB
 	sealer                config.FieldSealer
 	now                   func() time.Time
@@ -366,6 +370,18 @@ func (s *storage) finalizeRecord(ctx context.Context, row rawPluginRow) (Record,
 	return r, nil
 }
 
+func (s *storage) cachedRecord(ctx context.Context, id string) (Record, error) {
+	if rows, ok := s.installed.Current(); ok {
+		for _, row := range rows {
+			if row.r.ID == id {
+				return s.finalizeRecord(ctx, row)
+			}
+		}
+		return Record{}, ErrNotFound
+	}
+	return s.record(ctx, id)
+}
+
 func (s *storage) record(ctx context.Context, id string) (Record, error) {
 	row, err := scanRawPluginRow(s.db.QueryRowContext(ctx, `SELECT `+pluginRecordCols+` FROM plugins_installed WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -434,6 +450,22 @@ func (m *Manager) MarketplaceRecords(ctx context.Context) (map[string]Record, er
 }
 
 func (s *storage) list(ctx context.Context) ([]Record, error) {
+	raws, err := s.installed.Read(ctx, func() ([]rawPluginRow, error) { return s.listRaw(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Record, 0, len(raws))
+	for _, row := range raws {
+		r, err := s.finalizeRecord(ctx, row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (s *storage) listRaw(ctx context.Context) ([]rawPluginRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+pluginRecordCols+` FROM plugins_installed ORDER BY name,id`)
 	if err != nil {
 		return nil, err
@@ -454,15 +486,7 @@ func (s *storage) list(ctx context.Context) ([]Record, error) {
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	out := make([]Record, 0, len(raws))
-	for _, row := range raws {
-		r, err := s.finalizeRecord(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, nil
+	return raws, nil
 }
 
 type sqlExecutor interface {

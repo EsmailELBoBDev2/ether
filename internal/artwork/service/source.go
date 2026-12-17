@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -988,18 +989,26 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 	// series' (ArtPath). Read those series in one batch rather than one
 	// title per series as each row is listed.
 	if keys := a.fallbackParents(ctx, catalogTitles); len(keys) > 0 {
-		if batch, ok := a.Catalog.(interface {
-			StoredShowArtworkParents(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
-		}); ok {
-			if parents, err := batch.StoredShowArtworkParents(ctx, keys); err == nil {
-				for _, key := range keys {
-					if _, found := parents[key]; !found {
-						parents[key] = core.Title{}
-					}
-				}
-				ctx = context.WithValue(ctx, artworkParentPageKey{}, parents)
+		parents := make(map[core.RatingKey]core.Title, len(keys))
+		for _, title := range catalogTitles {
+			if title.Type == core.TypeShow {
+				parents[title.Key] = title
 			}
 		}
+		missing := slices.DeleteFunc(keys, func(key core.RatingKey) bool {
+			_, loaded := parents[key]
+			return loaded
+		})
+		if batch, ok := a.Catalog.(interface {
+			StoredShowArtworkParents(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+		}); ok && len(missing) > 0 {
+			if rows, err := batch.StoredShowArtworkParents(ctx, missing); err == nil {
+				for _, key := range missing {
+					parents[key] = rows[key]
+				}
+			}
+		}
+		ctx = context.WithValue(ctx, artworkParentPageKey{}, parents)
 	}
 	ctx = a.WithOwnerArtworkPage(ctx, catalogTitles)
 	type listedTitle struct {

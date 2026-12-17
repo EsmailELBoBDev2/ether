@@ -23,8 +23,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -193,6 +195,7 @@ type Ancestry struct {
 
 // Options tune a State. Now is injectable for tests.
 type Options struct {
+	Bus    clusterbus.Bus
 	Logger *slog.Logger
 	Now    func() time.Time
 	// Availability, when set (a clustered node on a shared PostgreSQL
@@ -221,13 +224,21 @@ type Options struct {
 }
 
 // InvalidateViewerState invalidates cached watch projections after a viewer change.
-func (s *State) InvalidateViewerState() { s.gen.Add(1) }
+func (s *State) InvalidateViewerState() {
+	s.gen.Add(1)
+	s.hiddenGeneration.Add(1)
+}
 
 // State implements core.State and core.Playlists.
 type State struct {
-	db  *sql.DB
-	log *slog.Logger
-	now func() time.Time
+	hiddenMu          sync.Mutex
+	hiddenGeneration  atomic.Uint64
+	hiddenCache       *lru.Cache[int64, hiddenRecordings]
+	hiddenInvalidator *clusterbus.Invalidator
+	hiddenTTL         time.Duration
+	db                *sql.DB
+	log               *slog.Logger
+	now               func() time.Time
 
 	// wmu serialises this process's read-modify-write updates of watch rows
 	// so they do not retry against each other. Correctness across processes
@@ -313,6 +324,18 @@ func New(db *sql.DB, opts Options) *State {
 		opts.Now = time.Now
 	}
 	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer, resolveTitleAlias: opts.ResolveTitleAlias, resolveTitleAliases: opts.ResolveTitleAliases}
+	s.hiddenCache = lru.New(lru.Options[int64, hiddenRecordings]{
+		MaxEntries: 256,
+		MaxCost:    262144,
+		Cost:       func(_ int64, row hiddenRecordings) int64 { return int64(len(row.keys)) },
+	})
+	if store.DialectOf(db) == store.Postgres {
+		s.hiddenTTL = 5 * time.Second
+	}
+	s.hiddenInvalidator = clusterbus.NewInvalidator(opts.Bus, hiddenRecordingInvalidation, opts.Logger, func(context.Context, []string, bool) {
+		s.hiddenGeneration.Add(1)
+		s.gen.Add(1)
+	})
 	s.SetResumeAfter(opts.ResumeAfterSeconds)
 	if opts.PendingSQLite {
 		s.pending = newPendingWrites(s)
@@ -335,6 +358,7 @@ func New(db *sql.DB, opts Options) *State {
 // Close writes progress still held from a database outage (bounded by
 // ctx) and drains queued subscriber notifications.
 func (s *State) Close(ctx context.Context) error {
+	s.hiddenInvalidator.Close()
 	var closeErr error
 	if s.pending != nil {
 		if err := s.pending.close(ctx); err != nil {

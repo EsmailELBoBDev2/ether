@@ -351,6 +351,7 @@ func New(deps Deps) (*Manager, error) {
 		m.store.settingsCacheTTL = 5 * time.Second
 		m.store.hostAccessCacheTTL = m.store.settingsCacheTTL
 	}
+	m.store.installed = clusterbus.NewSnapshot[[]rawPluginRow](nil, "", m.store.hostAccessCacheTTL)
 	if deps.Bus != nil {
 		m.store.publishHostAccessChange = func(ctx context.Context) {
 			if err := publishHostAccessChange(ctx, deps.Bus, m.busOrigin); err != nil {
@@ -462,7 +463,7 @@ func (m *Manager) List(ctx context.Context) ([]Record, error) {
 // Get returns one installed plugin.
 func (m *Manager) Get(ctx context.Context, id string) (Record, error) {
 	r, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:record:%p:%s", m, id), func() (Record, error) {
-		return m.store.record(ctx, id)
+		return m.store.cachedRecord(ctx, id)
 	})
 	return m.effectiveRecord(r), err
 }

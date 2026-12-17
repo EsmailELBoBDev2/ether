@@ -146,6 +146,7 @@ type ServiceDeps struct {
 	HasNamedFacet   func(context.Context, string, string) (bool, error)
 	PersonByFacetID func(context.Context, string) (int64, bool, error)
 	// CountBrowsable is the indexed library size. The view list uses it instead
+	CountLibraryBrowse func(context.Context, core.Filter) (int, error)
 	// of browsing titles.
 	CountBrowsable func(context.Context, core.MediaType) (int, error)
 	// CreditItems enumerates cached credit-title keys without browsing or hydration.
@@ -209,8 +210,8 @@ type ServiceDeps struct {
 	FavoriteEpisodes FavoriteEpisodeDeps
 	AddedTimes       func(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
 	// RecentAir is the indexed date-added window. Nil keeps the catalogue scan.
-	RecentAir                func(context.Context, core.MediaType, int, int) ([]core.Title, bool, error)
-	LatestAiredEpisodeWindow func(context.Context, int, int) (core.Page, error)
+	RecentAir           func(context.Context, core.MediaType, int, int) ([]core.Title, bool, error)
+	LatestGroupedBrowse func(context.Context, core.Filter, int) ([]core.Title, error)
 	// CountUnplayedAired counts aired episodes with no play. Nil keeps the episode list.
 	CountUnplayedAired func(context.Context, int64, []core.RatingKey, string) (map[core.RatingKey]int, error)
 	SimilarSource      func(context.Context, core.RatingKey, int) ([]core.Title, error)

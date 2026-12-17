@@ -37,7 +37,8 @@ const (
 	// variantRetention is how long an id nobody lists or resolves is kept.
 	variantRetention = 90 * 24 * time.Hour
 	// variantTouchFlush is how often queued touches are written.
-	variantTouchFlush = time.Minute
+	variantTouchFlush   = time.Minute
+	variantWriteTimeout = time.Second
 	// maxVariantTouches bounds queued touches; past it a touch is dropped
 	// unstamped and the next use retries.
 	maxVariantTouches = 8192
@@ -77,7 +78,7 @@ func (r *VariantIDs) Start(ctx context.Context, wg *sync.WaitGroup) {
 	go func() {
 		defer wg.Done()
 		interval := variantTouchFlush
-		if r.deferAdmission {
+		if r.deferAdmission || r.admissions != nil {
 			interval = 500 * time.Millisecond
 		}
 		t := time.NewTicker(interval)
@@ -86,16 +87,36 @@ func (r *VariantIDs) Start(ctx context.Context, wg *sync.WaitGroup) {
 			select {
 			case <-ctx.Done():
 				fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = store.RetryWrite(fctx, time.Second, r.flushAdmissions)
 				_ = store.RetryWrite(fctx, time.Second, r.Flush)
 				cancel()
 				return
 			case <-t.C:
-				fctx, cancel := context.WithTimeout(ctx, time.Second)
+				fctx, cancel := context.WithTimeout(ctx, variantWriteTimeout)
+				_ = r.flushAdmissions(fctx)
 				_ = r.Flush(fctx)
 				cancel()
 			}
 		}
 	}()
+}
+
+func (r *VariantIDs) flushAdmissions(ctx context.Context) error {
+	r.mu.Lock()
+	refs := make([]VariantRef, 0, len(r.admissions))
+	for ref := range r.admissions {
+		refs = append(refs, ref)
+	}
+	r.mu.Unlock()
+	if len(refs) == 0 {
+		return nil
+	}
+	_, err := r.idsFor(ctx, refs, true)
+	r.mu.Lock()
+	close(r.admissionReady)
+	r.admissionReady = make(chan struct{})
+	r.mu.Unlock()
+	return err
 }
 
 type variantRow struct {

@@ -2225,22 +2225,19 @@ func (s *Server) writeOrderedCollectionPage(w http.ResponseWriter, r *http.Reque
 func (s *Server) collectionMemberPage(w http.ResponseWriter, r *http.Request, c *frontend.Collection, k frontend.RatingKey) {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
-	selected, _, err := s.collectionSnapshot(ctx, pr, c, k, "")
+	offset, size := pr.pageOf(0)
+	selected, total, _, err := s.collectionSnapshotPage(ctx, pr, c, k, "", offset, size)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	// Retain the discovery cut, but recheck current authorization before paging.
-	selected = s.openableTitles(withShelfMembers(ctx, selected), pr.User, selected, true)
-	offset, size := pr.pageOf(0)
-	total := len(selected)
 	offset = min(offset, total)
-	end := offset + min(size, total-offset)
+	selected = s.openableTitles(withShelfMembers(ctx, selected), pr.User, selected, true)
 	mc := s.collectionItemsContainer(c, k)
 	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
 		mc.SetSyncProjection(true)
 	}
-	page, err := s.collectionSelectionDetails(ctx, k, selected[offset:end])
+	page, err := s.collectionSelectionDetails(ctx, k, selected)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -2254,10 +2251,31 @@ func (s *Server) collectionMemberPage(w http.ResponseWriter, r *http.Request, c 
 	s.write(w, r, mc)
 }
 
-// Collection grids and previews read the same source order and admission cut.
-// The source build hash changes on edits or ordered membership changes, not
-// when show facts (air dates/availability) change while a viewer is browsing.
-func (s *Server) collectionSnapshot(ctx context.Context, pr *Request, c *frontend.Collection, k frontend.RatingKey, mediaType frontend.MediaType) ([]frontend.Title, string, error) {
+// Collection grids and shelf previews share the same immutable admission cut.
+func (s *Server) collectionSnapshotPage(ctx context.Context, pr *Request, c *frontend.Collection, k frontend.RatingKey, mediaType frontend.MediaType, offset, size int) ([]frontend.Title, int, string, error) {
+	h, revision := collectionSnapshotIdentity(c, k, mediaType)
+	scope, viewerRevision, ok := s.shelfScope(ctx, pr)
+	if !ok {
+		return nil, 0, "", frontend.ErrNotAvailable
+	}
+	address := shelfRevisionAddress(scope, h, hubCtx{}, revision, viewerRevision)
+	if g, total, ok := s.shelfPageSource(ctx, address); ok && g.scope == scope && g.expires >= s.now().Unix() {
+		start := min(offset, total)
+		if page, ok := s.shelfPageTitles(ctx, pr, address, g, start, start+min(size, total-start)); ok {
+			return page, total, address, nil
+		}
+	}
+
+	selected, generation, err := s.collectionSnapshot(ctx, pr, c, k, mediaType)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	total := len(selected)
+	start := min(offset, total)
+	return selected[start : start+min(size, total-start)], total, generation, nil
+}
+
+func collectionSnapshotIdentity(c *frontend.Collection, k frontend.RatingKey, mediaType frontend.MediaType) (frontend.Hub, string) {
 	h := frontend.Hub{ID: "collection.grid." + k.String(), Key: k}
 	if mediaType != "" {
 		h.ID += "." + string(mediaType)
@@ -2266,6 +2284,14 @@ func (s *Server) collectionSnapshot(ctx context.Context, pr *Request, c *fronten
 	if revision == "" {
 		revision = c.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	}
+	return h, revision
+}
+
+// Collection grids and previews read the same source order and admission cut.
+// The source build hash changes on edits or ordered membership changes, not
+// when show facts (air dates/availability) change while a viewer is browsing.
+func (s *Server) collectionSnapshot(ctx context.Context, pr *Request, c *frontend.Collection, k frontend.RatingKey, mediaType frontend.MediaType) ([]frontend.Title, string, error) {
+	h, revision := collectionSnapshotIdentity(c, k, mediaType)
 	return s.shelfSnapshotRevision(ctx, pr, h, hubCtx{}, revision, func(ctx context.Context) ([]frontend.Title, []model.Metadata, error) {
 		var members []frontend.Title
 		if mediaType != "" {

@@ -560,20 +560,27 @@ func (s *Service) IndexedLibraryCount(ctx context.Context, viewer *core.Viewer, 
 		if !v.AllowsLibrary(lib.ID) {
 			return 0, nil
 		}
-		target := &Library{ID: int(lib.ID), Name: lib.Name, Type: mt, Virtual: true}
-		switch {
-		case lib.Source == core.LibraryPlugin:
+		switch lib.Source {
+		case core.LibraryPlugin:
 			return s.d.PluginLibraries.Count(ctx, lib)
-		case lib.FolderOnly():
-			total := 0
-			q := frontend.ItemQuery{Filter: s.libraryBrowseFilter(ctx, v, lib, core.Filter{}), Limit: 1}
-			catCtx := core.WithLibraryVisibilityScope(ctx, q.Filter)
-			if page, ok, err := s.indexedLibraryPage(catCtx, v, target, q); err != nil {
-				return 0, err
-			} else if ok {
-				total += page.Total
+		case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection:
+			filter := s.libraryBrowseFilter(ctx, v, lib, core.Filter{})
+			if lib.FolderOnly() {
+				ctx = core.WithLibraryVisibilityScope(ctx, filter)
 			}
-			if s.d.LocalPersonal != nil {
+			var total int
+			types := []core.MediaType{mt}
+			if mt == "" {
+				types = []core.MediaType{core.TypeMovie, core.TypeShow}
+			}
+			for _, typ := range types {
+				count, err := s.countLibraryType(ctx, v, filter, typ)
+				if err != nil {
+					return 0, err
+				}
+				total += count
+			}
+			if lib.FolderOnly() && s.d.LocalPersonal != nil {
 				personalTotal, err := s.d.LocalPersonal.Count(ctx, v, lib)
 				if err != nil {
 					return 0, err
@@ -581,32 +588,6 @@ func (s *Service) IndexedLibraryCount(ctx context.Context, viewer *core.Viewer, 
 				total += personalTotal
 			}
 			return total, nil
-		case lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog:
-			q := frontend.ItemQuery{Filter: s.libraryBrowseFilter(ctx, v, lib, core.Filter{}), Limit: 1}
-			if page, ok, err := s.indexedLibraryPage(ctx, v, target, q); err != nil {
-				return 0, err
-			} else if ok {
-				return page.Total, nil
-			}
-			if len(q.Filter.CatalogueSources) == 0 && len(q.Filter.ExtraRules) == 0 && v.MaxContentRating == "" && s.d.CountBrowsable != nil {
-				return s.d.CountBrowsable(ctx, mt)
-			}
-			return 0, errors.New("experience: indexed library count unavailable")
-		case lib.Source == core.LibraryCollection:
-			q := frontend.ItemQuery{Filter: s.libraryBrowseFilter(ctx, v, lib, core.Filter{}), Limit: 1}
-			if page, ok, err := s.indexedLibraryPage(ctx, v, target, q); err != nil {
-				return 0, err
-			} else if ok {
-				return page.Total, nil
-			}
-			if s.d.Browse == nil {
-				return 0, errors.New("experience: library count unavailable")
-			}
-			page, err := s.collectionLibraryScan(ctx, v, target, q, lib.CollectionID)
-			if err != nil {
-				return 0, err
-			}
-			return page.Total, nil
 		default:
 			if s.d.CountBrowsable == nil {
 				return 0, errors.New("experience: library count unavailable")
@@ -615,4 +596,23 @@ func (s *Service) IndexedLibraryCount(ctx context.Context, viewer *core.Viewer, 
 		}
 	}
 	return s.LibraryCount(ctx, viewer, viewID)
+}
+
+func (s *Service) countLibraryType(ctx context.Context, v *core.User, filter core.Filter, typ core.MediaType) (int, error) {
+	filter.Type = typ
+	if s.d.PageExclusions == nil || s.d.CountLibraryBrowse == nil {
+		return 0, errors.New("experience: indexed library count unavailable")
+	}
+	ex := s.d.PageExclusions(ctx, v, typ)
+	if ex.Err != nil {
+		return 0, ex.Err
+	}
+	filter, fits, none := viewerBrowseFilter(filter, v, ex, typ)
+	if !fits {
+		return 0, core.ErrLibraryPageUnavailable
+	}
+	if none {
+		return 0, nil
+	}
+	return s.d.CountLibraryBrowse(ctx, filter)
 }

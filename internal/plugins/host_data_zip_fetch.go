@@ -150,6 +150,9 @@ func (h *host) fetchCacheZIPMember(ctx context.Context, req FetchCacheRequest, l
 		return FetchCacheResult{}, errDataExceedsSizeLimit
 	}
 	if packed == 0 {
+		if member.Method == zip.Deflate {
+			return FetchCacheResult{}, io.ErrUnexpectedEOF
+		}
 		return h.storeZIPMember(ctx, req, member, strings.NewReader(""))
 	}
 	return h.withStagedCacheRange(ctx, req, cacheByteSpan{offset, offset + int64(packed)}, remote.meta, connections, func(partial *blobcache.Partial) (FetchCacheResult, error) {
@@ -159,8 +162,12 @@ func (h *host) fetchCacheZIPMember(ctx context.Context, req FetchCacheRequest, l
 		}
 		if member.Method == zip.Store {
 			crc := crc32.NewIEEE()
-			if _, err := io.Copy(crc, &boundedDataReader{ctx: ctx, r: src, left: int64(expanded)}); err != nil {
+			n, err := io.Copy(crc, &boundedDataReader{ctx: ctx, r: src, left: int64(expanded)})
+			if err != nil {
 				return FetchCacheResult{}, err
+			}
+			if n != int64(expanded) {
+				return FetchCacheResult{}, io.ErrUnexpectedEOF
 			}
 			if crc.Sum32() != member.CRC32 {
 				return FetchCacheResult{}, zip.ErrChecksum

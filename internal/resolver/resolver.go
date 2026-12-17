@@ -2071,7 +2071,25 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		searchCtx = withSeasonSplit(ctx, wantedAudio(profile, req.User, s.catalogLanguage()), t)
 	}
 	cachedIncomplete := false
-	if !cached {
+	var handoff *usenetSearchHandoff
+	var newlyArrived []core.Release
+	if !cached && route != nil && route.fallback && route.search != nil {
+		handoff = route.search
+		sreq = handoff.request
+		results = slices.Clone(handoff.results)
+		early.live, early.first = handoff.live, handoff.first
+		if early.live != nil {
+			newlyArrived = early.nextResults(ctx, results, false)
+			results = append(results, newlyArrived...)
+			early.partial.Store(true)
+		}
+		core.NotePrivateHashes(ctx, handoff.private)
+		if until, gap := handoff.coverage.GapOnly(); gap {
+			core.NoteSearchGap(ctx, until)
+		} else if handoff.coverage.Incomplete() {
+			core.NoteSearchIncomplete(ctx)
+		}
+	} else if !cached {
 		searchCtx, hitCoverage := core.WithSearchCoverage(searchCtx)
 		if profileChanged {
 			if entry, ok := s.searchEntryFor(sreq); !ok || entry.incomplete {
@@ -2106,6 +2124,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	path := "live-complete"
 	if cached {
 		path = "cache"
+	} else if handoff != nil {
+		path = "reused-search"
 	} else if early.partial.Load() {
 		path = "live-early"
 	}
@@ -2132,8 +2152,25 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// the indexers are failing; the search error stands otherwise.
 		results = nil
 	}
-	s.rememberReleases(t, results)
-	s.observeSearchResults(ctx, t, results)
+	var searchedRows []core.Release
+	shareDiscovery := route != nil && !route.only && !route.fallback && searchErr == nil
+	if shareDiscovery {
+		searchedRows = slices.Clone(results)
+		defer func() {
+			route.search = &usenetSearchHandoff{
+				request: sreq, results: searchedRows, live: early.live, first: early.firstArrival(),
+				coverage: coverage, private: core.PrivateHashesFrom(ctx).Hashes(),
+			}
+		}()
+	}
+	if handoff == nil {
+		s.rememberReleases(t, results)
+		s.observeSearchResults(ctx, t, results)
+	} else {
+		core.NotePrivate(ctx, results)
+		s.rememberReleases(t, newlyArrived)
+		s.observeReleaseSearch(ctx, t, newlyArrived)
+	}
 	results = append(results, novelReleases(results, previousResults)...)
 	if offer.ID != "" {
 		core.NotePrivate(ctx, []core.Release{offer})
@@ -2179,6 +2216,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// has candidates for Auto. Refresh before evaluating availability.
 		freshResults, _, freshErr := s.searchWithNumbering(searchCtx, &sreq, true)
 		if freshErr == nil && len(freshResults) > 0 {
+			if shareDiscovery {
+				searchedRows = append(slices.Clone(freshResults), novelReleases(freshResults, searchedRows)...)
+			}
 			s.rememberReleases(t, freshResults)
 			s.observeReleaseSearch(ctx, t, freshResults)
 			results = append(freshResults, novelReleases(freshResults, results)...)
@@ -2232,12 +2272,15 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.NoteSearchIncomplete(ctx)
 		for {
 			start := time.Now()
-			extra := early.nextResults(tailCtx, results)
+			extra := early.nextResults(tailCtx, results, handoff == nil)
 			trace.SearchDuration += time.Since(start)
 			if len(extra) == 0 || ctx.Err() != nil {
 				return nil, nil
 			}
 			results = append(results, extra...)
+			if shareDiscovery {
+				searchedRows = append(searchedRows, extra...)
+			}
 			core.NotePrivate(ctx, extra)
 			s.rememberReleases(t, extra)
 			s.observeReleaseSearch(ctx, t, extra)
@@ -2419,6 +2462,18 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	reqLang := profileRequiredLanguage(profile)
 	requiredLangRejected := reqLang != "" && traceHasRequiredProfileLanguageRejection(&trace)
 	rescueTried, rescueSkipped := false, false
+	discoverRescue := func(rescueCtx context.Context, freshBudget bool) rescueAnswer {
+		if route != nil && route.fallback && route.rescue != nil {
+			answer := *route.rescue
+			answer.elapsed = 0
+			return answer
+		}
+		answer := s.discoverRescue(rescueCtx, sreq, freshBudget)
+		if shareDiscovery {
+			route.rescue = &answer
+		}
+		return answer
+	}
 	// When no candidate matched a Required profile audio language (and releases
 	// for this title were already found and rejected for that language), fail
 	// fast instead of running rescue searches for a language that cannot match.
@@ -2431,7 +2486,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueTried = true
 		// An answer with only rejected releases leaves Play with no usable
 		// copy. Give broader discovery its own time under the caller deadline.
-		answer := s.discoverRescue(ctx, sreq, playbackSearch(ctx))
+		answer := discoverRescue(ctx, playbackSearch(ctx))
 		var rejected bool
 		cands, results, rejected, err = s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates", answer)
 		clientRejected = clientRejected || rejected
@@ -2768,7 +2823,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueReady = answer
 		defer func() {
 			cancel()
-			<-answer
+			if found, ok := <-answer; ok && shareDiscovery && len(found.releases) != 0 {
+				route.rescue = &found
+			}
 		}()
 		go func(search core.SearchRequest, seen []core.Release) {
 			defer close(answer)
@@ -2887,10 +2944,13 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueTried = true
 		var answer rescueAnswer
 		if rescueReady == nil {
-			answer = s.discoverRescue(ctx, sreq, false)
+			answer = discoverRescue(ctx, false)
 		} else {
 			select {
 			case answer = <-rescueReady:
+				if shareDiscovery {
+					route.rescue = &answer
+				}
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}

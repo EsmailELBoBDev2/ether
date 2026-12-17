@@ -2,9 +2,15 @@ package newznab
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -73,5 +79,53 @@ func TestDeadHereKeyNamesTheStoredRecord(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A release exactly as an indexer search returns it (no protocol set: the
+// zero value is Usenet) passes the indexer-release gate, and once its stored
+// copy is proved dead here the lookup names that copy.
+func TestDeadHereKeyFindsASearchResult(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("t") != "" {
+			fmt.Fprintf(w, `<rss version="2.0"><channel><item><title>Movie.2020.1080p.WEB-DL</title><guid>g1</guid>`+
+				`<enclosure url="%s/nzb?id=1" length="1000" type="application/x-nzb"/></item></channel></rss>`, srv.URL)
+			return
+		}
+		fmt.Fprint(w, playableNZB)
+	}))
+	defer srv.Close()
+	db := store.OpenTest(t)
+	lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib.(vault.HealthScope).SetProviderScope("S1")
+	m := NewManager(db, []config.Indexer{testConfig(srv.URL)}, Options{Vault: lib})
+	defer m.Close()
+	results, err := m.Search(t.Context(), core.SearchRequest{Title: "Movie", Year: 2020})
+	if err != nil || len(results) != 1 {
+		t.Fatalf("search: %d results (%v)", len(results), err)
+	}
+	rel := results[0]
+	if rel.Protocol != core.ProtocolUsenet || !IndexerUsenetRelease(rel) {
+		t.Fatalf("a search result fails the indexer-release gate: protocol %q", rel.Protocol)
+	}
+	if _, err := m.FetchNZB(t.Context(), rel); err != nil {
+		t.Fatal(err)
+	}
+	k, found, err := lib.ByAlias(t.Context(), rel.IndexerID, rel.ID)
+	for deadline := time.Now().Add(10 * time.Second); !found && err == nil && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		k, found, err = lib.ByAlias(t.Context(), rel.IndexerID, rel.ID)
+	}
+	if err != nil || !found {
+		t.Fatalf("not stored: %v", err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE vault_releases SET health=?,outcome_scope='S1' WHERE key=?`, vault.HealthDead, k); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.DeadHereKey(t.Context(), rel); err != nil || got != k {
+		t.Fatalf("lookup of the search result: %q (%v), want %q", got, err, k)
 	}
 }

@@ -592,6 +592,14 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	}
 	if nativeAppleTV {
 		rule = nativeAppleTVRule(rule, p, ps.Info.Video())
+		if p.mde && p.opts.DirectPlay && p.opts.DirectStream && slices.ContainsFunc(ParseProfileExtra(pr.ProfileExtra), func(d Directive) bool {
+			a := d.Args
+			target := deviceMediaRule{protocol: a["protocol"], context: a["context"]}
+			return d.Verb == "add-transcode-target" && (a["type"] == "" || a["type"] == "videoProfile") &&
+				target.streamsOver(frontend.ProtocolHLS) && slices.Contains(splitList(a["container"]), frontend.ContainerMatroska)
+		}) {
+			p.opts.PreferHLSCopyContainer = frontend.ContainerMatroska
+		}
 		if len(p.caps.TranscodeVideoCodecs) == 0 {
 			if target := profileTarget(rule, pr, p.protocol); target != nil {
 				p.caps.TranscodeVideoCodecs = splitList(target.video)

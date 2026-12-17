@@ -131,13 +131,19 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 		(r.Caps.OwnerPlayback.SupportsAudio(dec.AudioCodec) || dec.AudioCodec == "truehd" || dec.AudioCodec == "mlp") {
 		preferRemux = false
 	}
-	if !preferRemux || !r.Options.DirectStream || dec.Kind != core.DecisionDirectPlay || transcoder == nil {
+	preferHLSCopy := r.Options.Protocol == core.ProtocolHLS && r.Options.PreferHLSCopyContainer != ""
+	if (!preferRemux && !preferHLSCopy) || !r.Options.DirectStream || dec.Kind != core.DecisionDirectPlay || transcoder == nil {
 		return dec, nil
 	}
 	opts := r.Options
 	opts.DirectPlay = false
 	output := transcoder.Decide(ps.Info, r.Caps, opts)
-	if output.Kind != core.DecisionRemux && output.Kind != core.DecisionTranscode {
+	if preferHLSCopy && output.Kind == core.DecisionRemux && output.Container == opts.PreferHLSCopyContainer &&
+		output.VideoCopy && output.AudioCopy && !output.EncodesVideo(ps.Info) &&
+		!output.StripDolbyVision && !output.ConvertDolbyVision {
+		return output, nil
+	}
+	if !preferRemux || (output.Kind != core.DecisionRemux && output.Kind != core.DecisionTranscode) {
 		return dec, nil
 	}
 	if r.Caps.NoVideoTranscode && output.EncodesVideo(ps.Info) {

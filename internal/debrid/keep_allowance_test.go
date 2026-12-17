@@ -393,10 +393,11 @@ func TestKeepRealDebridLedgers(t *testing.T) {
 func TestKeepShareOfSharedWindows(t *testing.T) {
 	for _, kind := range []string{config.DebridRealDebrid, config.DebridAllDebrid, config.DebridDebridLink, config.DebridTorrin} {
 		t.Run(kind, func(t *testing.T) {
-			p := &accountPacer{kind: kind, now: time.Now}
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			p := &accountPacer{kind: kind, now: func() time.Time { return now }}
+			const spacing = time.Second
 			if kind == config.DebridRealDebrid {
-				// No spacing, so only the minute window limits Keep.
-				p.configureRDAddPace(time.Nanosecond, time.Nanosecond, nil)
+				p.configureRDAddPace(spacing, spacing, nil)
 			}
 			keep := 0
 			for {
@@ -409,6 +410,8 @@ func TestKeepShareOfSharedWindows(t *testing.T) {
 				}
 				release()
 				keep++
+				// Clear per-add spacing without expiring the minute window.
+				now = now.Add(spacing)
 			}
 			if keep != 12/3 {
 				t.Fatalf("Keep took %d of the 12", keep)
@@ -416,7 +419,7 @@ func TestKeepShareOfSharedWindows(t *testing.T) {
 			// Play's burst of six is granted at once: a deadline already
 			// passed turns any wait for a slot into an error.
 			for i := range 12 / 2 {
-				ctx := core.WithDebridPlaybackDeadline(core.WithExplicitPlay(t.Context()), time.Now())
+				ctx := core.WithDebridPlaybackDeadline(core.WithExplicitPlay(t.Context()), now)
 				_, release, err := p.reserve(ctx, true)
 				if err != nil {
 					t.Fatalf("Play's add %d of 6 after Keep's share had to wait: %v", i+1, err)

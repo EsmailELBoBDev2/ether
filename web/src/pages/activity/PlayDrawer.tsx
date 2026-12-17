@@ -126,11 +126,6 @@ function timelineMessage(entry: TimelineEntry) {
       });
     }
   }
-  if (entry.kind === "usenet_check_missing") {
-    return t("Usenet source was missing parts. The check took {seconds} s.", {
-      seconds: fixed(Number(entry.detail ?? 0) / 1000, 2),
-    });
-  }
   if (entry.kind === "usenet_backup_added") {
     return t("Primary provider was too slow. Added backup providers.");
   }
@@ -208,9 +203,6 @@ function timelineMessage(entry: TimelineEntry) {
 }
 
 function timelineDetail(entry: TimelineEntry) {
-  if (entry.kind === "usenet_check_missing") {
-    return "";
-  }
   if (
     entry.kind === "source_selection" &&
     entry.detail === "Prefers Dolby Vision with HDR10 fallback"

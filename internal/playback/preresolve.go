@@ -57,7 +57,6 @@ type warmEntry struct {
 	plexTap             bool // guarded by Manager.mu
 	headers             plexHeaderProbe
 	tapHeaders          *plexTapHeaders
-	missingUsenet       *missingUsenetChecks
 
 	nextEpisode    bool
 	offset         time.Duration
@@ -782,8 +781,8 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 	return core.ErrPrepareSlow
 }
 
-// HasActivePrepare reports whether this viewer, client, title and surface
-// already have a foreground flight or a retained Plex tap preparation.
+// HasActivePrepare reports whether a foreground Prepare flight is currently
+// running for this viewer, client, title, and surface.
 func (m *Manager) HasActivePrepare(user *core.User, key core.RatingKey, caps core.ClientCaps) bool {
 	if user == nil || caps.ClientID == "" {
 		return false
@@ -791,19 +790,7 @@ func (m *Manager) HasActivePrepare(user *core.User, key core.RatingKey, caps cor
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
-		return false
-	}
-	if m.activeFlightLocked(id) != nil {
-		return true
-	}
-	for owner, e := range m.warm {
-		if e.plexTap && owner.userID == id.userID && owner.clientID == id.clientID &&
-			owner.key == id.key && owner.surface == id.surface && m.now().Before(e.expires) {
-			return true
-		}
-	}
-	return false
+	return !m.closed && m.activeFlightLocked(id) != nil
 }
 
 // waitActivePrepare joins a foreground Prepare until it publishes the probed
@@ -1022,11 +1009,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 		}
 		for owner, e := range m.warm {
-			if e.plexTap && owner.userID == id.userID && owner.clientID == id.clientID &&
-				owner.key == id.key && owner.surface == id.surface && now.Before(e.expires) {
-				m.mu.Unlock()
-				return core.PrewarmDeferred
-			}
 			if (e.playProbe || e.isPromoted()) && owner.userID == id.userID && owner.clientID == id.clientID &&
 				owner.key != id.key && !opts.DuringPlayback {
 				select {
@@ -1213,7 +1195,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
 	if tap {
-		e.missingUsenet = &missingUsenetChecks{}
 		e.tapHeaders = &plexTapHeaders{payloads: make(map[string]tapHeaderPayload), changed: make(chan struct{})}
 	}
 	e.detailPreparation = reason == core.PrewarmDetail && !playProbe && !opts.DuringPlayback
@@ -1451,7 +1432,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			defer e.tapHeaders.stop()
 			tapHooks = e.tapHeaders.hooks(core.WithCatalogViewer(ctx, &u), m, key)
 			resolveCtx = core.WithPlexTapCandidateHooks(resolveCtx, tapHooks)
-			resolveCtx = core.WithMissingUsenetCheck(resolveCtx, e.missingUsenet.note)
 		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if attempt > 0 {
@@ -1488,13 +1468,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					// Keep lastErr paired with lastRel so replacement can reject
 					// the failed source when no cached alternate is available.
 					break
-				}
-				if tap {
-					for _, id := range res.FailedReleases {
-						if !slices.Contains(tried, id) {
-							tried = append(tried, id)
-						}
-					}
 				}
 				if id := res.PreferenceFailed; id != "" && !slices.Contains(tried, id) {
 					tried = append(tried, id) // the warm-up does not return to a failed preference
@@ -2318,9 +2291,7 @@ func (m *Manager) DiscardWarm(user *core.User, caps core.ClientCaps, key core.Ra
 	}
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	m.mu.Lock()
-	if e := m.warm[id]; e != nil && !e.plexTap {
-		m.removeWarmLocked(id)
-	}
+	m.removeWarmLocked(id)
 	m.mu.Unlock()
 }
 
@@ -2514,7 +2485,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	case <-e.done:
 	default:
 		joining = true
-		if !e.plexTap && (ctx.Value(localSourceRecheckKey{}) != nil || !sameSelection) || (!isAutoVersionSelector(prefer) && !warmID.exact) || core.CachedIndexerSearch(ctx) ||
+		if ctx.Value(localSourceRecheckKey{}) != nil || !sameSelection || (!isAutoVersionSelector(prefer) && !warmID.exact) || core.CachedIndexerSearch(ctx) ||
 			core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
 			m.mu.Unlock()
 			return nil
@@ -2634,10 +2605,9 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		release = nil
 	}
 	return &warmEntry{
-		res: &res, probe: probe, resolvedAt: e.resolvedAt, resolveViewer: e.resolveViewer, missingUsenet: e.missingUsenet,
+		res: &res, probe: probe, resolvedAt: e.resolvedAt, resolveViewer: e.resolveViewer,
 		detailPreparation: sameSelection && e.detailPreparation && caps.Protocol == "jellyfin",
-		plexTap:           e.plexTap && e.profileKey == profileKey(profile),
-		playProbe:         sameSelection && e.playProbe && !e.nextEpisode,
+		playProbe:         sameSelection && (e.plexTap || (e.playProbe && !e.nextEpisode)),
 	}
 }
 

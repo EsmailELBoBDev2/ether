@@ -574,19 +574,6 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 		keepAudioFallbacksLast(p.ranked)
 	}
 	screenHeight := screenCeiling(p.req)
-	if hooks := core.PlexTapCandidateFrom(p.ctx); hooks.Choose != nil && p.preferredID == "" &&
-		core.IsAutoVersionSelector(p.req.Prefer) && !p.req.PreferredOnly {
-		for _, c := range p.ranked {
-			if p.foregroundLeadReady(c, core.PlaybackAudioSearch(p.ctx)) && (screenHeight == 0 || fitsScreen(c, screenHeight)) &&
-				!c.rel.OpensOnDemand() && !p.svc.isBadRelease(c.rel) && !p.svc.recentlyFailedRelease(c.rel) {
-				// Discovery can still be waiting on health or a preferred
-				// source. Its ranked lead already has a header job if the
-				// descriptor arrives. Final ranking can replace this lead.
-				hooks.Choose(c.rel)
-				break
-			}
-		}
-	}
 	// Audio selection, optimistic start, and on-demand links need the normal
 	// foreground admission. Hand that path an eligible slate as soon as its
 	// lead is available, without spending a speculative grab or opening a

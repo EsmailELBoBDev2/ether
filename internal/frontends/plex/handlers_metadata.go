@@ -861,7 +861,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 		}
 	}
 	if related {
-		hubs := s.renderDetailRelated(ctx, pr, t.Key, t, 12)
+		hubs := s.renderDetailRelated(optionalCtx, pr, t.Key, t, 12)
 		if s.recommender() != nil || len(hubs) > 0 {
 			md.Related = &model.Related{Hub: hubs}
 		}

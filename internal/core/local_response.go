@@ -35,13 +35,8 @@ func LocalResponse(ctx context.Context) bool {
 // WithDetailEnrichment limits optional shelves and clips to a short local read.
 // A detail's cold provider allowance belongs to the title itself.
 func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelFunc) {
-	return WithDetailEnrichmentBudget(ctx, 40*time.Millisecond)
-}
-
-// WithDetailEnrichmentBudget allows a bounded local render after lookup.
-func WithDetailEnrichmentBudget(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
 	ctx = context.WithValue(WithColdDetail(WithLocalResponse(ctx), 0), detailEnrichmentKey{}, true)
-	return context.WithTimeout(ctx, budget)
+	return context.WithTimeout(ctx, 40*time.Millisecond)
 }
 
 // DetailEnrichment reports a best-effort read of optional detail blocks.

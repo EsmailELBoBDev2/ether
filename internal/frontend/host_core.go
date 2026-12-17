@@ -292,10 +292,6 @@ func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelF
 	return core.WithDetailEnrichment(ctx)
 }
 
-func WithDetailEnrichmentBudget(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
-	return core.WithDetailEnrichmentBudget(ctx, budget)
-}
-
 // WithoutLocalResponse clears LocalResponse on ctx while preserving deadlines,
 // cancellation and other request values.
 func WithoutLocalResponse(ctx context.Context) context.Context {

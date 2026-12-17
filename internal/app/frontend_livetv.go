@@ -1271,10 +1271,19 @@ func (s surfaceLiveTV) catchUpArtwork(viewer *core.Viewer, item *frontend.CatchU
 			Item: livetv.Item{Thumb: p.Item.Thumb, Art: p.Item.Art},
 		})
 	}
-	if s.artwork != nil {
-		item.Artwork = append(item.Artwork, artworkservice.CatchUpPosterImage(viewer, p.ChannelID, p.ID))
+	if poster, ok := s.CatchUpPoster(viewer, p.ChannelID, p.ID); ok {
+		item.Artwork = append(item.Artwork, poster)
 	}
 	p.Item.Thumb, p.Item.Art = "", ""
+}
+
+// CatchUpPoster describes the same on-demand portrait for an authorized guide
+// airing as for the Catch-up library. Image delivery rechecks archive access.
+func (s surfaceLiveTV) CatchUpPoster(viewer *frontend.Viewer, channel, programme string) (frontend.Image, bool) {
+	if s.artwork == nil || viewer == nil || channel == "" || programme == "" {
+		return frontend.Image{}, false
+	}
+	return artworkservice.CatchUpPosterImage(viewer, channel, programme), true
 }
 
 func (s surfaceLiveTV) CatchUpArtwork(ctx context.Context, v *frontend.Viewer, id, kind string) ([]byte, string, error) {

@@ -281,7 +281,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// app's own choice stays on Auto while a viewer can still pick them.
 		variant.Info = variant.DisplayMedia(t.Runtime)
 		if htmlTV {
-			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info, !v.Auto)
+			variant.Info = s.tvVersionInfo(ctx, t, caps, variant)
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.Info.BitrateKbps}
 		}
@@ -1114,10 +1114,10 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 
 // tvVersionInfo fills the video fields HTML TV apps need to build
 // MediaVersion. A cold slot or a local filename can lack even a video
-// height. Use the low end of the usual playback estimate for missing
-// fields so an unknown source doesn't advertise a higher quality tier.
-// Keep the result local to the response.
-func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, info frontend.MediaInfo, allowCodecFallback bool) frontend.MediaInfo {
+// height in its streams. Keep the advertised resolution when available
+// and use the low playback estimate for unknown fields.
+func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, v frontend.ReleaseVariant) frontend.MediaInfo {
+	info := v.Info
 	if !info.Estimated || (t.Type != frontend.TypeMovie && t.Type != frontend.TypeEpisode) || s.playback() == nil {
 		return info
 	}
@@ -1131,18 +1131,23 @@ func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps fron
 	if fallback == nil {
 		return info
 	}
+	width, height := fallback.Width, fallback.Height
+	if v.Release.Info.Height > 0 {
+		height = v.Release.Info.Height
+		width = height * 16 / 9
+	}
 	info.Streams = slices.Clone(info.Streams)
 	if video = info.Video(); video != nil {
 		if video.Height <= 0 {
-			video.Height, video.Width = fallback.Height, fallback.Width
+			video.Height, video.Width = height, width
 		}
-		if video.Codec == "" && allowCodecFallback {
+		if video.Codec == "" && !v.Auto {
 			video.Codec = fallback.Codec
 		}
 		return info
 	}
-	videoOnly := frontend.StreamInfo{Type: "video", Width: fallback.Width, Height: fallback.Height}
-	if allowCodecFallback {
+	videoOnly := frontend.StreamInfo{Type: "video", Width: width, Height: height}
+	if !v.Auto {
 		videoOnly.Codec = fallback.Codec
 	}
 	for _, stream := range info.Streams {

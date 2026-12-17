@@ -2670,6 +2670,32 @@ func bytesForDuration(info core.MediaInfo, d time.Duration) int64 {
 	return int64(float64(info.Size) * float64(d) / float64(info.Duration))
 }
 
+// PlayingCopies reads current sources for one title from local sessions.
+func (m *Manager) PlayingCopies(key core.RatingKey) []core.PlayingCopy {
+	m.mu.Lock()
+	var sessions []*session
+	for _, session := range m.sessions {
+		if session.ident.key == key {
+			sessions = append(sessions, session)
+		}
+	}
+	m.mu.Unlock()
+
+	now := m.now()
+	var copies []core.PlayingCopy
+	for _, session := range sessions {
+		play := m.snapshotWithEncoder(session, now)
+		if play.PreparedOnly || play.InputFailure != "" || play.Resolution == nil ||
+			!play.MediaDelivered() || !core.SessionActiveStream(play) {
+			continue
+		}
+		copies = append(copies, core.PlayingCopy{
+			Resolution: *play.Resolution, Media: play.Info, LastPlayed: play.LastActive,
+		})
+	}
+	return copies
+}
+
 // Sessions returns snapshots of every live session, oldest first.
 func (m *Manager) Sessions() []*core.PlaySession {
 	return m.snapshotSessions(false)

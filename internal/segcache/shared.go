@@ -815,11 +815,12 @@ func (s *sharedCache) releaseCacheStates(ctx context.Context, ids []string) map[
 }
 
 func (s *sharedCache) readReleaseCacheStates(ctx context.Context, ids []string, out map[string]core.ReleaseCacheState) error {
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT release_id,bytes,size,played FROM segcache_releases WHERE release_id IN (`+strings.Repeat("?,", len(ids)-1)+"?)", args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT release_id,bytes,size,played FROM segcache_releases
+		WHERE release_id IN (SELECT value FROM json_each(?))`, string(encoded))
 	if err != nil {
 		return err
 	}

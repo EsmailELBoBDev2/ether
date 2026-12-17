@@ -129,6 +129,14 @@ type Service struct {
 	keepBeforeSend func()
 	// keepMemory is Keep's own refusal state without a database.
 	keepMemory keepMemory
+	// cleanups tracks the removal work running off any caller: the startup
+	// runs of finishClaimCleanup and the deferred removal decisions. Close
+	// cancels them (life) and waits for them; none starts once it began.
+	cleanups   sync.WaitGroup
+	lifeMu     sync.Mutex
+	life       context.Context
+	lifeEnd    context.CancelFunc
+	lifeClosed bool
 
 	cdnEdges knownCDNEdges
 
@@ -138,6 +146,10 @@ type Service struct {
 	playTrialsMu  sync.Mutex
 	playTrials    map[leaseKey]*playTrial
 	removedTrials *lru.Cache[leaseKey, struct{}]
+	// pendingRemovals are deletes not sent yet, one entry per item while
+	// any of them is pending; a take-up meanwhile marks it, and no delete
+	// of the item is sent.
+	pendingRemovals map[removalKey]*pendingRemoval
 
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata
@@ -393,6 +405,7 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 	s.claims.markStale(opts.InstallID, "", s.claimsStart)
 	s.UpdateConfig(cfg)
 	s.preloadPayloadMeta()
+	s.startClaimCleanup("")
 	return s
 }
 
@@ -2797,6 +2810,10 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		defer release()
 	}
 	claimDuration = time.Since(claimStarted)
+	// An existing item this acquisition adopts (found, remembered, held or
+	// named by another node's add) is taken up: a delete of it still
+	// pending here is not sent.
+	s.takeUp(e.accountFP(), torrentID)
 	readyStarted := time.Now()
 	acquire := func() (*Acquired, error) {
 		if req.Private && !req.privateChecked {
@@ -2864,6 +2881,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) && !keepRefusedHere(ctx, err) {
+			// A pending item the provider named is taken up before a
+			// private miss hides its id.
+			s.takeUp(e.accountFP(), pendingTorrent(err))
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
 		}
 		switch {
@@ -2900,12 +2920,17 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		if cerr == nil {
 			defer release()
 			req.TorrentID = id
+			s.takeUp(e.accountFP(), id)
 			acq, err = acquire()
 		} else {
 			err = cerr
 		}
 	}
 	readyDuration = time.Since(readyStarted)
+	// A pending item the provider named (found, reconciled or answered for
+	// an add of a hash it already held) is taken up as well; a trial whose
+	// own item's delete is pending names none.
+	s.takeUp(e.accountFP(), pendingTorrent(err))
 	if errors.Is(err, errAddsPaused) {
 		// Skipped without a provider call: says nothing about the torrent.
 		return Payload{}, err

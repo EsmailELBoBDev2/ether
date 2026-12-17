@@ -95,7 +95,8 @@ type accountPacer struct {
 	identity, kind                                  string
 	label                                           atomic.Pointer[string]
 	now                                             func() time.Time
-	rdNow                                           func() time.Time // Real-Debrid add waits and marks; tests set it
+	rdNow                                           func() time.Time                           // Real-Debrid add waits and marks; tests set it
+	wait                                            func(context.Context, time.Duration) error // the wait for a slot (slotWait); tests set it
 	answers                                         *answerStore
 	learned                                         *lru.Cache[answerKey, learnedAnswer]
 	acquiring                                       map[string]*hashOwner
@@ -154,6 +155,14 @@ func trialAdd(ctx context.Context) (allowed, live, asked bool) {
 	return live, live, true
 }
 
+// slotWait waits d for a slot to free: sleep, or the wait a test injects.
+func (p *accountPacer) slotWait(ctx context.Context, d time.Duration) error {
+	if p.wait != nil {
+		return p.wait(ctx, d)
+	}
+	return sleep(ctx, d)
+}
+
 func (p *accountPacer) clock() time.Time {
 	if p.now == nil {
 		return time.Now()
@@ -206,7 +215,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func()
 			return admission{}, nil, core.ErrBudgetExhausted
 		}
 		p.background++
-		next, err := p.reserveSlot(ctx, time.Now(), add, true, &slot)
+		next, err := p.reserveSlot(ctx, p.clock(), add, true, &slot)
 		p.background--
 		if err != nil {
 			return admission{}, nil, err
@@ -261,7 +270,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func()
 		if add && p.pacesRDAdds() {
 			deferred = core.ErrDebridAddPaced
 		}
-		next, err := p.reserveSlot(ctx, time.Now(), add, false, &slot)
+		next, err := p.reserveSlot(ctx, p.clock(), add, false, &slot)
 		if err != nil {
 			return admission{}, nil, err
 		}
@@ -291,7 +300,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func()
 			p.spacingWaiters++
 		}
 		p.mu.Unlock()
-		err = sleep(ctx, time.Until(next))
+		err = p.slotWait(ctx, next.Sub(p.clock()))
 		p.mu.Lock()
 		if spacingWait {
 			p.spacingWaiters--

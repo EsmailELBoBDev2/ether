@@ -10,7 +10,7 @@ mkdir -p "$report_dir"
 
 sqlite_status=0
 postgres_status=0
-ETHER_PERF_GATE_PG= ETHER_ROUTE_SWEEP_REPORT="$report_dir/route-sweep-042-sqlite.txt" \
+ETHER_PERF_GATE_PG='' ETHER_ROUTE_SWEEP_REPORT="$report_dir/route-sweep-042-sqlite.txt" \
 	go test ./internal/app -run '^TestRouteScalingSweep$' -count=1 -v -timeout "$timeout" -args -perf-gate="$mode" || sqlite_status=$?
 ETHER_ROUTE_SWEEP_REPORT="$report_dir/route-sweep-042-postgres.txt" \
 	go test ./internal/app -run '^TestRouteScalingSweep$' -count=1 -v -timeout "$timeout" -args -perf-gate="$mode" || postgres_status=$?

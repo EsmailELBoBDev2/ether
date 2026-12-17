@@ -209,11 +209,12 @@ func (s *Service) RejectRuntimeRelease(ctx context.Context, t *core.Title, rel c
 	}
 	candidate := CandidateTrace{
 		origin:    rel.Origin,
+		src:       sourceOf(rel),
 		ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID,
 		Size: rel.Size, Attempted: true, Rejected: true, Reason: rel.RuntimeRejection,
 	}
 	trace := Trace{
-		At: s.now(), TitleKey: t.Key, TitleName: consoleTitleName(t),
+		At: s.now(), TitleKey: t.Key, ShowKey: t.EpisodeShowKey(), TitleName: consoleTitleName(t),
 		Candidates: []CandidateTrace{candidate},
 	}
 	trace.Outcome = resolveAttemptOutcome("playback", t, trace, core.ErrReleaseRejected)

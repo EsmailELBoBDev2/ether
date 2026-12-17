@@ -76,7 +76,7 @@ const (
 	maxSeasonPinReleases  = 32768
 	maxHealthResults      = 1024
 	defaultHistoryMax     = 5000
-	defaultHistoryMaxAge  = 60 * 24 * time.Hour
+	defaultHistoryMaxAge  = 90 * 24 * time.Hour
 	maxTraceCandidates    = 50
 )
 
@@ -355,7 +355,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	}
 	started := time.Now()
 	ctx, queries := core.WithSearchLog(ctx)
-	trace := Trace{At: s.now(), TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: opts.Profile}
+	trace := Trace{At: s.now(), TitleKey: t.Key, ShowKey: t.EpisodeShowKey(), TitleName: consoleTitleName(t), Profile: opts.Profile}
 	defer func() {
 		trace.TotalDuration = time.Since(started)
 		trace.Queries, trace.QueriesDropped = queries.Queries()
@@ -424,6 +424,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	for i, c := range cands {
 		rank[c.trace] = i + 1
 	}
+	trace.ranked = cands
 	if len(cands) > 0 {
 		out.Winner = cands[0].rel.ID
 		// New candidates revoke an old negative verdict; they are not yet
@@ -1307,7 +1308,7 @@ func (s *Service) ForgetPlayback(ctx context.Context, t *core.Title) error {
 		rows, err := s.db.QueryContext(ctx, `
 SELECT DISTINCT h.release_id, COALESCE(l.content_id, ''), COALESCE(l.prefetch_id, '')
 FROM resolver_history h LEFT JOIN resolver_content_links l ON l.release_id=h.release_id
-WHERE h.rating_key=? AND h.release_id<>'' AND h.resolved_at>=?`, int64(t.Key), cutoff)
+WHERE h.rating_key=? AND h.release_id<>'' AND h.resolved_at>=? AND h.background=0`, int64(t.Key), cutoff)
 		if err != nil {
 			return err
 		}

@@ -31,6 +31,7 @@ type searchCacheWrite struct {
 	key               string
 	results           []core.Release
 	private           []string
+	keys              []namedSecret
 	expires           time.Time
 	elapsedExpiry     time.Time
 	indexer, identity string
@@ -304,7 +305,7 @@ func (w *searchCacheWriter) flush(ctx context.Context, batch []*searchCacheWrite
 		if ctx.Err() != nil || !job.elapsedExpiry.IsZero() && !time.Now().Before(job.elapsedExpiry) {
 			continue
 		}
-		raw, ok := encodeCached(job.cfg, job.results, job.private)
+		raw, ok := encodeCached(job.cfg, job.results, job.private, job.keys...)
 		if !ok {
 			continue
 		}

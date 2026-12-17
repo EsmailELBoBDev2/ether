@@ -126,6 +126,7 @@ var tierTouchSources = []touchSource{
 	{table: "prerolls_seen_titles", column: "rating_key"},
 	{table: "preroll_attempts", column: "feature_key"},
 	{table: "resolver_history", column: "rating_key"},
+	{table: "resolver_history", column: "show_key"},
 	{table: "state_sync_journal", column: "rating_key"},
 	{table: "state_sync_lock", column: "rating_key"},
 	{table: "plexwatch_remote", column: "rating_key"},
@@ -224,6 +225,8 @@ var tierUntouchedTables = []string{
 	// Release identity memory (blocklist links, failed grabs) names releases, not titles.
 	"resolver_content_links",
 	"resolver_failed_grabs",
+	// A stored search's candidates; its history row holds the title keys.
+	"resolver_history_candidates",
 	// The NZB vault keeps release payloads and aliases; a removed title's
 	// releases are re-found by search, so the vault never pins a title.
 	"vault_",

@@ -130,6 +130,21 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 	}
 }
 
+func torBoxMediaHostKey(u *url.URL) string {
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+}
+
+func (b *torBoxMediaBudget) paused(raw string, now time.Time) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	h := b.hosts[torBoxMediaHostKey(u)]
+	return h != nil && now.Before(h.pausedUntil)
+}
+
 func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time) *http.Client {
 	// Keep the existing transports and their pools. The wrapper sees each
 	// redirect hop before the guard rewrites addresses for safe dialing.
@@ -149,7 +164,7 @@ type torBoxMediaTransport struct {
 }
 
 func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	host := strings.ToLower(strings.TrimSuffix(req.URL.Hostname(), "."))
+	host := torBoxMediaHostKey(req.URL)
 	origin := (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
 	b := t.budget
 	h, err := b.admit(req, host, origin, t.now)
@@ -190,4 +205,8 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 		return e.torBoxMedia.client(hc, e.now).Do(req)
 	}
 	return hc.Do(req)
+}
+
+func (e *Engine) torBoxHostPaused(provider, raw string) bool {
+	return e.mediaRoute(provider).key == config.DebridTorBox && e.torBoxMedia.paused(raw, e.now())
 }

@@ -2438,7 +2438,8 @@ func (f *remoteFile) keepWarmOnYield(abandoned context.Context, finished <-chan 
 
 func (f *remoteFile) isRateLimited() bool {
 	p, _ := f.payload()
-	return errors.Is(f.checkMediaPause(p.Provider, p.URL), ErrRateLimited)
+	return errors.Is(f.checkMediaPause(p.Provider, p.URL), ErrRateLimited) ||
+		f.e.torBoxHostPaused(p.Provider, p.URL)
 }
 
 // prefetch warms byte ranges into the cache with bounded concurrency.

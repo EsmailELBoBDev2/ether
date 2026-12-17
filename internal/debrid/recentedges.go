@@ -360,7 +360,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 				continue // never hand the token to a host outside this provider's CDN
 			}
 			u := withHost(p.URL, host)
-			if u == "" || u == p.URL {
+			if u == "" || u == p.URL || f.e.torBoxHostPaused(p.Provider, u) {
 				continue
 			}
 			key := p.Provider + "|" + u

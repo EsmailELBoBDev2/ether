@@ -115,6 +115,11 @@ func plexPlayback() Client {
 		{Name: "scrobble episode", Class: classState, Path: "/:/scrobble?key={episodeKey}" + lib},
 		{Name: "/library/onDeck after scrobble", Class: classHome, Path: "/library/onDeck"},
 		{Name: "unscrobble episode", Class: classState, Path: "/:/unscrobble?key={episodeKey}" + lib},
+		{Name: "show children for watch command", Class: classDetail, Path: "/library/metadata/{showKey}/children?excludeAllLeaves=1", Discover: discoverPlexItem("seasonKey", "season")},
+		{Name: "scrobble season", Class: classState, Path: "/:/scrobble?key={seasonKey}" + lib},
+		{Name: "unscrobble season", Class: classState, Path: "/:/unscrobble?key={seasonKey}" + lib},
+		{Name: "scrobble show", Class: classState, Path: "/:/scrobble?key={showKey}" + lib},
+		{Name: "unscrobble show", Class: classState, Path: "/:/unscrobble?key={showKey}" + lib},
 	}}
 }
 

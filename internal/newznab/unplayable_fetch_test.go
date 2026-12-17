@@ -26,21 +26,23 @@ type fetchResult struct {
 	grabs int64 // indexer downloads so far
 }
 
-// Fetching an NZB that cannot be played spends the same grabs and returns the
-// same answers whether or not the vault keeps the refused document. The
-// expected values are upstream's (they pass unchanged on the base commit).
-func TestUnplayableNZBFetchesAreUnchanged(t *testing.T) {
+// Fetching an NZB that cannot be played downloads it once; later fetches get
+// the first answer from the kept document. Before the vault answered known
+// releases, every fetch here downloaded again and the answers varied by path
+// (sparse: bytes, "payload missing", bytes; executable queued: bytes each
+// time).
+func TestUnplayableNZBIsDownloadedOnce(t *testing.T) {
 	cases := []struct {
 		name, body string
 		path       string // direct: no database; sync: SQLite, not playback; queued: SQLite playback
 		want       [3]fetchResult
 	}{
-		{"sparse direct", unplayableSparseNZB, "direct", [3]fetchResult{{"", true, 1}, {"payload missing", false, 1}, {"", true, 2}}},
-		{"sparse sync", unplayableSparseNZB, "sync", [3]fetchResult{{"", true, 1}, {"payload missing", false, 1}, {"", true, 2}}},
-		{"sparse queued", unplayableSparseNZB, "queued", [3]fetchResult{{"", true, 1}, {"", true, 2}, {"", true, 3}}},
-		{"executable direct", unplayableExecutableNZB, "direct", [3]fetchResult{{"not media", false, 1}, {"not media", false, 2}, {"not media", false, 3}}},
-		{"executable sync", unplayableExecutableNZB, "sync", [3]fetchResult{{"not media", false, 1}, {"not media", false, 2}, {"not media", false, 3}}},
-		{"executable queued", unplayableExecutableNZB, "queued", [3]fetchResult{{"", true, 1}, {"", true, 2}, {"", true, 3}}},
+		{"sparse direct", unplayableSparseNZB, "direct", [3]fetchResult{{"", true, 1}, {"", true, 1}, {"", true, 1}}},
+		{"sparse sync", unplayableSparseNZB, "sync", [3]fetchResult{{"", true, 1}, {"", true, 1}, {"", true, 1}}},
+		{"sparse queued", unplayableSparseNZB, "queued", [3]fetchResult{{"", true, 1}, {"", true, 1}, {"", true, 1}}},
+		{"executable direct", unplayableExecutableNZB, "direct", [3]fetchResult{{"not media", false, 1}, {"not media", false, 1}, {"not media", false, 1}}},
+		{"executable sync", unplayableExecutableNZB, "sync", [3]fetchResult{{"not media", false, 1}, {"not media", false, 1}, {"not media", false, 1}}},
+		{"executable queued", unplayableExecutableNZB, "queued", [3]fetchResult{{"", true, 1}, {"not media", false, 1}, {"not media", false, 1}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

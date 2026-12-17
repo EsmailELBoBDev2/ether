@@ -1769,7 +1769,22 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 }
 func (v *library) Stats(ctx context.Context) (Stats, error) {
 	s := Stats{CapBytes: v.capBytes()}
-	e := v.DB.QueryRowContext(ctx, `SELECT releases,bytes,grabs,searches,titles FROM vault_library_stats WHERE id=1`).
+	// The overview tracks the main vault quota. A title shared with an
+	// indexer record still belongs in these totals.
+	e := v.DB.QueryRowContext(ctx, `WITH plugin_groups AS (
+		SELECT `+libraryTitleKey+` AS title_group,
+		 count(CASE WHEN dead=0 THEN 1 END) AS releases,
+		 sum(CASE WHEN dead=0 THEN len ELSE 0 END) AS bytes,
+		 sum(avoided) AS grabs, sum(searches_avoided) AS searches
+		FROM vault_releases WHERE `+pluginNZBKeyFilter+` GROUP BY 1
+	), plugin_totals AS (
+		SELECT COALESCE(sum(p.releases),0) AS releases, COALESCE(sum(p.bytes),0) AS bytes,
+		 COALESCE(sum(p.grabs),0) AS grabs, COALESCE(sum(p.searches),0) AS searches,
+		 count(CASE WHEN p.releases=c.releases THEN 1 END) AS titles
+		FROM plugin_groups p LEFT JOIN vault_library_counts c ON c.title_key=p.title_group
+	)
+	SELECT s.releases-p.releases,s.bytes-p.bytes,s.grabs-p.grabs,s.searches-p.searches,s.titles-p.titles
+	FROM vault_library_stats s CROSS JOIN plugin_totals p WHERE s.id=1`).
 		Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided, &s.Titles)
 	return s, e
 }

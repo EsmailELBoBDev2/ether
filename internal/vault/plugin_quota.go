@@ -7,7 +7,8 @@ import (
 )
 
 const pluginNZBCapBytes int64 = 2 << 30
-const pluginNZBKeyPredicate = `r.key LIKE '` + pluginNZBKeyPrefix + `%'`
+const pluginNZBKeyFilter = `key LIKE '` + pluginNZBKeyPrefix + `%'`
+const pluginNZBKeyPredicate = `r.` + pluginNZBKeyFilter
 const pluginQuotaCTEs = `quota_entries AS (
 	SELECT r.key,r.len AS bytes FROM vault_releases r
 	WHERE r.dead=0 AND ` + pluginNZBKeyPredicate + `

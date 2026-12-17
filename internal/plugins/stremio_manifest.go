@@ -149,8 +149,15 @@ func (m Manifest) AddonSource() *SourceMeta {
 // AllowsOwnSource reports whether the package can serve a source to its own library.
 func (m Manifest) AllowsOwnSource() bool {
 	e := m.derivedEther()
-	return e.Kind == KindContent && len(e.Contributes.MediaKinds) > 0 &&
-		e.Contributes.Source != nil && e.Contributes.Source.Search != nil
+	if e.Kind != KindContent || e.Contributes.Source == nil || e.Contributes.Source.Search == nil {
+		return false
+	}
+	for _, kind := range e.Contributes.MediaKinds {
+		if kind.HasLibrary() && len(kind.SearchCategories) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // SourceScope returns the effective scope, preserving shared search for older manifests.

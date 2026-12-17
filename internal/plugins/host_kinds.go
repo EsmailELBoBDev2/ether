@@ -878,6 +878,15 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 	need := "search"
 	switch q.Kind {
 	case "indexer_search":
+		path, _, _ := strings.Cut(callPathFromContext(ctx), "?")
+		if SourceCallbackPath(path) {
+			return core.SourceResolveResult{}, ErrPermissionDenied
+		}
+		// A remote package that provides and consumes sources must attach
+		// its active call token, so its source callback cannot re-enter search.
+		if man.RuntimeKind() == "remote" && man.SourceSearch() != nil && path == "" {
+			return core.SourceResolveResult{}, ErrPermissionDenied
+		}
 		if q.MediaKind != "" {
 			i := slices.IndexFunc(man.Ether.Contributes.MediaKinds, func(k MediaKindMeta) bool { return k.Key == q.MediaKind })
 			if i < 0 || len(man.Ether.Contributes.MediaKinds[i].SearchCategories) == 0 || q.Category != "" {

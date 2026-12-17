@@ -1132,6 +1132,15 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	defer cancel()
 	releaseClient := m.trackRemoteClientCall(r.Manifest, req.Path)
 	defer releaseClient()
+	if r.Manifest.SourceSearch() != nil && (SourceCallbackPath(path) || isPendingResolverRoute(path)) {
+		attach := ResolveCallback(cctx)
+		cctx = WithResolveCallback(cctx, func(callbackCtx context.Context) context.Context {
+			if attach != nil {
+				callbackCtx = attach(callbackCtx)
+			}
+			return WithCallContext(callbackCtx, path, "")
+		})
+	}
 	resp, err := rt.Call(cctx, req)
 	if sensitiveCallErr != nil {
 		// Plugins may echo input in a diagnostic. Keep only status and timing.

@@ -181,6 +181,9 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && skipKeep(ctx, mgr, rec)) {
 		return nil, nil
 	}
+	if rec.Manifest.SourceScope() == "own" && (req.Category == "" || !strings.HasPrefix(req.CategoryKey, rec.ID+":")) {
+		return nil, nil
+	}
 	if req.Category != "" {
 		return b.categorySearch(ctx, mgr, rec, req, reserve)
 	}
@@ -830,7 +833,7 @@ func PluginSourceRows(recs []plugins.Record, placed []config.PluginIndexer, with
 		}
 		out = append(out, config.Indexer{
 			ID: config.PluginIndexerID(r.ID), Name: r.Name, Kind: config.IndexerKindAddon, Plugin: r.ID,
-			URL: r.SourceURL, Protocol: "torrent", Enabled: on, Priority: p,
+			URL: r.SourceURL, Protocol: "torrent", Enabled: on, Priority: p, OwnLibrary: r.Manifest.SourceScope() == "own",
 		})
 	}
 	return out

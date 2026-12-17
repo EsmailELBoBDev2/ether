@@ -500,6 +500,8 @@ func skipIndexerForRequest(ctx context.Context, req core.SearchRequest, cfg conf
 
 func indexerRequestSkipReason(ctx context.Context, req core.SearchRequest, cfg config.Indexer, id string) string {
 	switch {
+	case cfg.OwnLibrary && (req.Category == "" || !strings.HasPrefix(req.CategoryKey, cfg.Plugin+":")):
+		return core.IndexerSkipReasonFiltered
 	case core.IndexerSkipped(ctx, id):
 		return core.IndexerSkipReasonFiltered
 	case core.TorrentOnlySearch(ctx) && !cfg.IsTorrent():

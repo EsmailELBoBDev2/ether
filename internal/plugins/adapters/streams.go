@@ -298,7 +298,7 @@ func (s *StreamSources) folderPluginIDs(ctx context.Context) ([]string, bool) {
 	complete := true
 	var ids []string
 	for _, rec := range records {
-		if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) ||
+		if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || rec.Manifest.SourceScope() == "own" ||
 			rec.Manifest.Ether == nil || !strings.EqualFold(rec.Manifest.Ether.Permissions.Folders, "read") {
 			continue
 		}
@@ -1023,7 +1023,7 @@ func (s *StreamSources) enabledPlugins(ctx context.Context) []plugins.Record {
 		if !r.Enabled {
 			continue
 		}
-		if r.Manifest.EffectiveEther().Kind != plugins.KindSource || !r.Manifest.HasCapability(plugins.CapStreamSource) {
+		if !r.Manifest.HasCapability(plugins.CapStreamSource) || r.Manifest.SourceScope() == "own" {
 			continue
 		}
 		out = append(out, r)

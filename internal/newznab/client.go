@@ -1192,6 +1192,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	if mode := c.currentSearchCatMode(); mode != searchCatDefault {
 		fmt.Fprintf(h, "catmode:%d|", mode)
 	}
+	if cfg := c.Config(); cfg.OwnLibrary {
+		fmt.Fprintf(h, "own-library:%s|", req.CategoryKey)
+	}
 	if req.Category != "" {
 		fmt.Fprintf(h, "category:%s|", req.Category)
 		if req.Lookup != nil && c.Config().IsAddon() {
@@ -2128,6 +2131,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	ctx, cancelBudget := c.withSearchBudget(ctx)
 	defer cancelBudget()
 	cfg := c.Config()
+	if cfg.OwnLibrary && indexerRequestSkipReason(ctx, req, cfg, c.indexerID()) != "" {
+		return nil, nil
+	}
 	if keepFlight(ctx) && cfg.UsesBackend() {
 		if b, err := c.backend(); err == nil {
 			if policy, ok := b.(interface{ SkipKeep(context.Context) bool }); ok && policy.SkipKeep(ctx) {

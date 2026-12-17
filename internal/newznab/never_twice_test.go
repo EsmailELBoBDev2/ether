@@ -1,6 +1,7 @@
 package newznab
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -72,11 +73,37 @@ func newNeverTwiceRun(t *testing.T, body, path string) *neverTwiceRun {
 	run.lib = lib
 	for _, id := range []string{"idx1", "idx2"} {
 		cfg := config.Indexer{ID: id, Name: id, URL: run.server.URL, APIKey: "secret", Enabled: true}
-		c := New(cfg, run.db, Options{Vault: lib, Now: func() time.Time { return run.now }})
+		c := New(cfg, run.db, Options{Vault: patientVault{lib}, Now: func() time.Time { return run.now }})
 		t.Cleanup(c.cacheWriter.close)
 		run.clients[id] = c
 	}
 	return run
+}
+
+// patientVault lets every store finish however slow the machine is. The
+// queued payload writer gives each attempt one second and drops a write
+// that overruns it; on a loaded machine that would change what the table
+// counts, so the statement counts would depend on load.
+type patientVault struct{ vault.Store }
+
+func (v patientVault) Put(ctx context.Context, req vault.PutRequest) (vault.Key, error) {
+	return v.Store.Put(context.WithoutCancel(ctx), req)
+}
+
+func (v patientVault) ByAliases(ctx context.Context, aliases []vault.Alias) (vault.Known, bool, error) {
+	return v.Store.(vault.AliasOutcomes).ByAliases(ctx, aliases)
+}
+
+func (v patientVault) RejectedRecord(ctx context.Context, key vault.Key) (*vault.Record, error) {
+	return v.Store.(vault.AliasOutcomes).RejectedRecord(ctx, key)
+}
+
+func (v patientVault) AddAliases(ctx context.Context, key vault.Key, aliases []vault.Alias) error {
+	return v.Store.(vault.AliasOutcomes).AddAliases(ctx, key, aliases)
+}
+
+func (v patientVault) ByNZBName(ctx context.Context, name string, size int64) (vault.Key, bool, error) {
+	return v.Store.(vault.NZBIdentityLookup).ByNZBName(ctx, name, size)
 }
 
 func (run *neverTwiceRun) release(indexer, guid, link string) core.Release {

@@ -111,6 +111,8 @@ func fetchErrName(err error) string {
 		return ""
 	case errors.Is(err, vault.ErrPayloadMissing):
 		return "payload missing"
+	case errors.Is(err, ErrEvictedForPlay):
+		return "play only"
 	case errors.Is(err, core.ErrNotMediaFile):
 		return "not media"
 	}

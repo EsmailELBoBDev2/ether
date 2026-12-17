@@ -181,7 +181,7 @@ func TestPlayFetchCounts(t *testing.T) {
 		// Changed: a warm-up does not download an evicted release again; Play
 		// does (before: sqlite ok(1, 9), ok(2, 22), ok(2, 2); pg ok(1, 23), ok(2, 26), ok(2, 2)).
 		{"good evicted, warm-up first", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "bg:idx1:g1:a", "play:idx1:g1:a"},
-			[]fetchStep{ok(1, 8), fail("payload missing", 1, 1), ok(2, 8)}, []fetchStep{ok(1, 21), fail("payload missing", 1, 1), ok(2, 21)}},
+			[]fetchStep{ok(1, 8), fail("play only", 1, 1), ok(2, 8)}, []fetchStep{ok(1, 21), fail("play only", 1, 1), ok(2, 21)}},
 		{"good purged", playableNZB, []string{"play:idx1:g1:a", "purge:idx1:g1", "play:idx1:g1:a"},
 			[]fetchStep{ok(1, 8), fail("vault: not found", 1, 1)}, []fetchStep{ok(1, 21), fail("vault: not found", 1, 1)}},
 		// Changed: one download, then the kept document (before: sqlite one
@@ -356,4 +356,23 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 			t.Fatalf("two nodes downloaded %d times, want exactly once", n)
 		}
 	})
+}
+
+// A Play arriving while a warm-up is refused for an evicted release replaces
+// that fetch (nothing was sent) and downloads the release.
+func TestPlayJoiningARefusedWarmUpDownloadsTheEvictedRelease(t *testing.T) {
+	run := newNeverTwiceRun(t, playableNZB, "sqlite")
+	run.do("play:idx1:g1:a")
+	run.do("evict:idx1:g1")
+	c := run.clients["idx1"]
+	r := run.release("idx1", "g1", "a")
+	f := &nzbFlight{key: nzbFlightKey(r), done: make(chan struct{}), background: true, err: ErrEvictedForPlay, waiters: 1, readers: 1, cancel: func() {}}
+	close(f.done)
+	c.nzbFlightMu.Lock()
+	c.nzbFlights[f.key] = f
+	c.nzbFlightMu.Unlock()
+	body, err := c.FetchNZB(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), r)
+	if err != nil || len(body) == 0 || run.grabs.Load() != 2 {
+		t.Fatalf("Play after a refused warm-up: %v, %d bytes, %d downloads", err, len(body), run.grabs.Load())
+	}
 }

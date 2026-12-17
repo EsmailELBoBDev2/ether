@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,6 +16,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
+
+// ErrEvictedForPlay refuses background work a release the vault's size cap
+// evicted: only Play and kept titles download it again. Like every
+// foreground-only answer it is never evidence that the release is bad, so
+// callers defer instead of counting a failure, and a Play joining the
+// refused fetch downloads it.
+var ErrEvictedForPlay = fmt.Errorf("newznab: evicted release is downloaded again only for Play: %w", core.ErrForegroundOnly)
 
 // knownRejectedLimit bounds the in-memory answers for releases the vault
 // holds as rejected. Those answers never change (a rejected release is never
@@ -113,7 +121,7 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 			return c.rejectedAnswer(ctx, known, k)
 		default: // evicted by the size cap
 			if backgroundSearch(ctx) && !core.KeptBackground(ctx) {
-				return nil, vault.ErrPayloadMissing
+				return nil, ErrEvictedForPlay
 			}
 			if note, _ := ctx.Value(evictedRefetchKey{}).(*atomic.Bool); note != nil {
 				note.Store(true)

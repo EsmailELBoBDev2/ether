@@ -11,8 +11,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const localPartCandidates = `f.match_state='matched' AND f.extra_type=''
-	AND f.match_kind IN ('movie','episode') AND f.kind IN (?, ?, ?)`
+const localPartCandidates = `(f.match_state='personal' OR
+	(f.match_state='matched' AND f.extra_type='' AND f.match_kind IN ('movie','episode')))
+	AND f.kind IN (?, ?, ?)`
 
 func init() {
 	const component = "localmedia_plex_parts"
@@ -30,28 +31,40 @@ func init() {
 			if err := installCataloguePartPublication(ctx, tx, dialect); err != nil {
 				return err
 			}
-			var after int64
-			for {
-				rows, err := tx.QueryContext(ctx, `SELECT f.id FROM local_files f WHERE f.id>? AND `+localPartCandidates+`
-					ORDER BY f.id LIMIT 200`, after, KindVideo, KindDisc, KindStrm)
-				if err != nil {
-					return err
-				}
-				ids, err := collectFileIDs(rows)
-				if err != nil || len(ids) == 0 {
-					return err
-				}
-				if err := publishLocalParts(ctx, tx, dialect, ids); err != nil {
-					return err
-				}
-				after = ids[len(ids)-1]
-			}
+			return backfillLocalParts(ctx, tx, dialect)
 		}
 		if dialect == store.Postgres {
 			store.RegisterPostgresApply(component, 1, apply)
 		} else {
 			store.RegisterSQLiteApply(component, 1, apply)
 		}
+	}
+	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, component) > 0 {
+			return nil, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			return backfillLocalParts(ctx, tx, store.RestoreDialect(ctx))
+		}, nil
+	})
+}
+
+func backfillLocalParts(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	var after int64
+	for {
+		rows, err := tx.QueryContext(ctx, `SELECT f.id FROM local_files f WHERE f.id>? AND `+localPartCandidates+`
+			ORDER BY f.id LIMIT 200`, after, KindVideo, KindDisc, KindStrm)
+		if err != nil {
+			return err
+		}
+		ids, err := collectFileIDs(rows)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		if err := publishLocalParts(ctx, tx, dialect, ids); err != nil {
+			return err
+		}
+		after = ids[len(ids)-1]
 	}
 }
 
@@ -121,7 +134,14 @@ func publishLocalPartBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialec
 	if err != nil {
 		return err
 	}
-	stacks, err := readStackManifests(ctx, tx, dialect, ids, "", false)
+	if len(hits[0]) == 0 {
+		return nil
+	}
+	owners := make([]int64, 0, len(hits[0]))
+	for _, hit := range hits[0] {
+		owners = append(owners, hit.ID)
+	}
+	stacks, err := readStackManifests(ctx, tx, dialect, owners, "", false)
 	if err != nil {
 		return err
 	}
@@ -130,14 +150,24 @@ func publishLocalPartBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialec
 		if errors.Is(stack.err, core.ErrNotAvailable) {
 			continue
 		}
-		if hit.MatchKind == "movie" {
+		if hit.MatchKind == "movie" || hit.MatchState == StatePersonal {
 			hit.Episodes = nil
 		}
 		release := []string{ReleaseIDFor(stack.manifest.releaseGUID(hit.File))}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO local_file_plex_releases(file_id,release_id) VALUES(?,?)
+		changed, err := tx.ExecContext(ctx, `INSERT INTO local_file_plex_releases(file_id,release_id) VALUES(?,?)
 			ON CONFLICT(file_id) DO UPDATE SET release_id=excluded.release_id
-			WHERE local_file_plex_releases.release_id<>excluded.release_id`, hit.ID, release[0]); err != nil {
+			WHERE local_file_plex_releases.release_id<>excluded.release_id`, hit.ID, release[0])
+		if err != nil {
 			return err
+		}
+		if n, err := changed.RowsAffected(); err == nil && n == 0 {
+			continue
+		}
+		if hit.MatchState == StatePersonal {
+			if err := partids.Publish(ctx, tx, core.LocalKey(hit.ID), release); err != nil {
+				return err
+			}
+			continue
 		}
 		if hit.MatchKind == "movie" {
 			if err := partids.Publish(ctx, tx, hit.TitleKey, release); err != nil {

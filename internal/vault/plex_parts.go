@@ -15,27 +15,35 @@ func init() {
 	const component = "vault_plex_parts"
 	store.RegisterAfter(component, "vault", "plex_release_parts")
 	store.Register(component, 1, "SELECT 1;")
-	store.RegisterApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
-		var after Key
-		for {
-			rows, err := tx.QueryContext(ctx, `SELECT key FROM vault_releases
+	store.RegisterApply(component, 1, backfillVaultParts)
+	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, component) == 0 {
+			return backfillVaultParts, nil
+		}
+		return nil, nil
+	})
+}
+
+func backfillVaultParts(ctx context.Context, tx *sql.Tx) error {
+	var after Key
+	for {
+		rows, err := tx.QueryContext(ctx, `SELECT key FROM vault_releases
 				WHERE key>? AND dead=0 AND kind='usenet' AND NOT (`+pluginNZBKeyFilter+`)
 				ORDER BY key LIMIT 200`, after)
-			if err != nil {
-				return err
-			}
-			keys, err := readVaultPartKeys(rows)
-			if err != nil || len(keys) == 0 {
-				return err
-			}
-			for _, key := range keys {
-				if err := publishVaultParts(ctx, tx, key); err != nil {
-					return err
-				}
-			}
-			after = keys[len(keys)-1]
+		if err != nil {
+			return err
 		}
-	})
+		keys, err := readVaultPartKeys(rows)
+		if err != nil || len(keys) == 0 {
+			return err
+		}
+		for _, key := range keys {
+			if err := publishVaultParts(ctx, tx, key); err != nil {
+				return err
+			}
+		}
+		after = keys[len(keys)-1]
+	}
 }
 
 func readVaultPartKeys(rows *sql.Rows) ([]Key, error) {

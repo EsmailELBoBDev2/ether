@@ -78,6 +78,7 @@ type fetchRecord struct {
 	duration                              time.Duration
 	indexerID, releaseID, linkAlias, name string
 	size                                  int64
+	withheld                              bool // the name was not recorded
 	title, show                           core.RatingKey
 	purpose                               string
 	requests                              int
@@ -134,15 +135,14 @@ func (c *Client) startFetchRecord(ctx context.Context, r core.Release) *fetchRec
 	var id [12]byte
 	_, _ = rand.Read(id[:])
 	title, show := core.FetchTitle(ctx)
-	name := r.Name
-	if credentialLike.MatchString(name) {
+	name, withheld := r.Name, credentialLike.MatchString(r.Name)
+	if withheld {
 		name = ""
-		c.cacheWriter.fetches.withheld.Add(1)
 	}
 	return &fetchRecord{
 		id: hex.EncodeToString(id[:]), at: c.now(), started: time.Now(), indexerID: c.indexerID(), releaseID: recordedReleaseID(c.indexerID(), r),
 		linkAlias: c.nzbLinkAlias(r.NZBURL), name: name, size: r.Size, title: title, show: show,
-		purpose: usagePurpose(ctx), outcome: FetchDownloaded,
+		purpose: usagePurpose(ctx), outcome: FetchDownloaded, withheld: withheld,
 	}
 }
 
@@ -165,6 +165,9 @@ func recordedReleaseID(indexer string, r core.Release) string {
 func (c *Client) finishFetchRecord(rec *fetchRecord, err error) {
 	if rec == nil || rec.requests == 0 {
 		return
+	}
+	if rec.withheld {
+		c.cacheWriter.fetches.withheld.Add(1)
 	}
 	rec.downloaded()
 	var apiErr *APIError

@@ -474,6 +474,14 @@ func TestFetchRecordWithholdsCredentialsInNamesAndIDs(t *testing.T) {
 		if rec.name != tc.wantName || rec.releaseID != tc.wantID {
 			t.Errorf("%q/%q: stored name %q id %q, want %q %q", tc.name, tc.id, rec.name, rec.releaseID, tc.wantName, tc.wantID)
 		}
+		before := c.cacheWriter.fetches.withheld.Load()
+		c.finishFetchRecord(rec, nil) // no request sent: nothing recorded or counted
+		if got := c.cacheWriter.fetches.withheld.Load(); got != before {
+			t.Fatalf("%q: withheld counted for a download never sent", tc.name)
+		}
+		rec = c.startFetchRecord(t.Context(), core.Release{ID: tc.id, GUID: tc.guid, Name: tc.name})
+		rec.sent()
+		c.finishFetchRecord(rec, nil)
 	}
 	if got := c.cacheWriter.fetches.withheld.Load(); got != 3 {
 		t.Fatalf("withheld names counted %d, want 3", got)

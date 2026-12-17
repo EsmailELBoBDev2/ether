@@ -24,9 +24,7 @@ func (s *Server) ultraBlurFor(key frontend.RatingKey, backdrop string, pluginID 
 		return nil
 	}
 	var p *frontend.ArtworkPalette
-	if scoped, ok := s.svc().ultra.(interface {
-		LookupPluginArtwork(frontend.RatingKey, string, string) *frontend.ArtworkPalette
-	}); ok && pluginID != "" {
+	if scoped, ok := s.svc().ultra.(frontend.PluginArtworkPaletteReader); ok && pluginID != "" {
 		p = scoped.LookupPluginArtwork(key, backdrop, pluginID)
 	} else {
 		p = s.svc().ultra.Lookup(key, backdrop)

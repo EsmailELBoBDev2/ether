@@ -10,18 +10,14 @@ import (
 type homeLeafOrderKey struct{}
 
 func (s *Server) homeOwnedEpisodes(ctx context.Context, pr *Request, shows []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, error) {
-	if reader, ok := s.exp().(interface {
-		OwnedEpisodesPage(context.Context, *frontend.Viewer, []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, error)
-	}); ok {
+	if reader, ok := s.exp().(frontend.OwnedEpisodePageReader); ok {
 		return reader.OwnedEpisodesPage(ctx, pr.User, shows)
 	}
 	return nil, nil
 }
 
 func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []model.Metadata, titles []frontend.Title) bool {
-	reader, ok := s.catalog().(interface {
-		HomeGroupEpisodes(context.Context, []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, error)
-	})
+	reader, ok := s.catalog().(frontend.HomeGroupEpisodeCatalog)
 	if !ok {
 		return false
 	}

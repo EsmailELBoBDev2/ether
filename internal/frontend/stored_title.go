@@ -62,6 +62,17 @@ type ContinueEpisodesCatalog interface {
 	ContinueEpisodes(context.Context, []RatingKey) (map[RatingKey]*Title, error)
 }
 
+// HomeGroupEpisodeCatalog reads the episodes used to group shows on home pages.
+type HomeGroupEpisodeCatalog interface {
+	HomeGroupEpisodes(context.Context, []RatingKey) (map[RatingKey][]Title, error)
+}
+
+// HomeContinueEpisodeCatalog also reads the stored episode pages used for next-up selection.
+type HomeContinueEpisodeCatalog interface {
+	HomeGroupEpisodeCatalog
+	StoredGrandchildren(context.Context, []RatingKey) (map[RatingKey][]Title, error)
+}
+
 // ArtworkPersistenceCatalog reports whether computed artwork palettes may be persisted for a key.
 type ArtworkPersistenceCatalog interface {
 	PersistsArtwork(context.Context, RatingKey) bool

@@ -15,13 +15,12 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
-	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/language"
 )
 
 const (
-	releaseChoicePrefix   = partids.ReleaseChoicePrefix
+	releaseChoicePrefix   = frontend.ReleaseChoicePrefix
 	releaseHandlePrefix   = "release-handle:"
 	releaseSearchInterval = 30 * time.Second
 	releaseHandleTTL      = 5 * time.Minute
@@ -274,7 +273,7 @@ func isReleaseChoice(selector string) bool {
 
 func isVaultPackChoice(selector string) bool {
 	id, stock := strings.CutPrefix(selector, releaseChoicePrefix)
-	return stock && partids.IsVaultPack(id)
+	return stock && frontend.IsVaultPack(id)
 }
 
 func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *frontend.Title, req frontend.ResolveRequest, versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
@@ -321,7 +320,7 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 		}
 		// The first choice from an episode's vault pack carries the pack's ID.
 		id := v.Release.ID
-		if pack := partids.VaultPack(v.Release); episode && pack != "" && !packChoices[pack] {
+		if pack := frontend.VaultPack(v.Release); episode && pack != "" && !packChoices[pack] {
 			if packChoices == nil {
 				packChoices = make(map[string]bool)
 			}
@@ -421,9 +420,9 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 	var release frontend.Release
 	var playID string
 	if id, stock := strings.CutPrefix(selector, releaseChoicePrefix); stock {
-		if offer, found := s.issuedVersion(s.playIdentityFor(pr, key), selector); partids.IsVaultPack(id) && found && partids.VaultPack(offer.Release) == id {
+		if offer, found := s.issuedVersion(s.playIdentityFor(pr, key), selector); frontend.IsVaultPack(id) && found && frontend.VaultPack(offer.Release) == id {
 			release = offer.Release
-		} else if partids.IsVaultPack(id) {
+		} else if frontend.IsVaultPack(id) {
 			// Reapply the current episode numbering to the stored descriptor.
 			// A Part binding identifies the pack, while the release still
 			// carries the file target and the evidence needed to open it.
@@ -433,7 +432,7 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 				return nil, err
 			}
 			i := slices.IndexFunc(choices, func(v frontend.ReleaseVariant) bool {
-				return v.Availability != frontend.VersionUnavailable && partids.VaultPack(v.Release) == id
+				return v.Availability != frontend.VersionUnavailable && frontend.VaultPack(v.Release) == id
 			})
 			if i < 0 {
 				return nil, frontend.ErrVersionUnavailable

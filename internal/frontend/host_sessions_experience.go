@@ -1954,6 +1954,11 @@ type EpisodeOrderGrouped interface {
 	Grouped(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 }
 
+// OwnedEpisodePageReader loads viewer-visible owned episodes for a batch of shows.
+type OwnedEpisodePageReader interface {
+	OwnedEpisodesPage(context.Context, *Viewer, []RatingKey) (map[RatingKey][]Title, error)
+}
+
 // EpisodeBatch loads episode batches with watch state.
 type EpisodeBatch interface {
 	Load(ctx context.Context, viewer *core.User, ts []core.Title, selectionOnly bool) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)

@@ -22,3 +22,6 @@ var SortCollectionHeaders = core.SortCollectionHeaders
 
 // WithPublishedAvailability makes browse reads use published availability.
 var WithPublishedAvailability = core.WithPublishedAvailability
+
+// WithPublishedCollectionReads limits collection reads to published data.
+var WithPublishedCollectionReads = core.WithPublishedCollectionReads

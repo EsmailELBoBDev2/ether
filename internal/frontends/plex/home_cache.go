@@ -800,9 +800,7 @@ func (s *Server) recordCompactImpressions(pr *Request, hc frontend.HubContext, r
 		}
 		hubs[i] = frontend.Hub{ID: r.id, Title: r.title, Items: items}
 	}
-	if home, ok := sink.(interface {
-		RecordHomeImpressions(*frontend.Viewer, frontend.HubContext, []frontend.Hub)
-	}); ok {
+	if home, ok := sink.(frontend.HomeImpressionSink); ok {
 		home.RecordHomeImpressions(pr.User, hc, hubs)
 		return
 	}

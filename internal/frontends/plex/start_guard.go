@@ -29,7 +29,7 @@ type dv81Opening struct {
 }
 
 func (s *Server) watchDV81Opening(w http.ResponseWriter, r *http.Request, e *transcodeEntry, playlist bool) (http.ResponseWriter, func()) {
-	opening := e.dv81Opening
+	opening := e.requested.dv81Opening
 	if opening == nil || r.Method != http.MethodGet {
 		return w, func() {}
 	}
@@ -54,7 +54,7 @@ func (s *Server) watchDV81Opening(w http.ResponseWriter, r *http.Request, e *tra
 			if r.Context().Err() != nil {
 				return
 			}
-			if current, ok := s.transcodes.get(e.id); ok && current.dv81Opening == opening {
+			if current, ok := s.transcodes.get(e.id); ok && current.requested.dv81Opening == opening {
 				s.starts.Remember(frontend.StartHintKey{UserID: e.userID, ClientID: e.clientID, Key: e.key}, s.now())
 			}
 		}

@@ -252,6 +252,7 @@ func requestClientFrom(pr *Request) requestClient {
 
 // playRequest is a parsed decision/start request.
 type playRequest struct {
+	dv81Opening     *dv81Opening // local state copied with the active encoder binding
 	client          requestClient
 	manualSubtitle  bool
 	key             frontend.RatingKey
@@ -439,6 +440,7 @@ func browserClient(pr *Request) bool {
 }
 
 func (p playRequest) normalizedSettings() playRequest {
+	p.dv81Opening = nil
 	p.client = requestClient{}
 	p.profileResult = nil
 	p.offset = 0
@@ -483,9 +485,11 @@ func (p playRequest) sameSettings(other playRequest) bool {
 // admitted decision already requires segmented delivery. All other controls still
 // have to match, including the right to direct-stream and the chosen tracks.
 func (p playRequest) sameHLSStartSettings(expected playRequest, entry *transcodeEntry, pr *Request, rebound bool) bool {
-	if entry != nil && (p.caps.DolbyVisionBaseOnly || p.caps.DV81Unsupported || !p.caps.DolbyVision) &&
-		appleTVDV81Remux(entry.info, entry.decision, entry.caps) {
-		return false
+	if entry != nil && appleTVDV81Remux(entry.info, entry.decision, entry.caps) {
+		if !frontend.PlexAppleTVDV81Copy(entry.info.Video(), p.caps) ||
+			!slices.Equal(p.caps.HLSContainers, expected.caps.HLSContainers) {
+			return false
+		}
 	}
 	if entry != nil && (entry.decision.Kind == frontend.DecisionRemux || entry.decision.Kind == frontend.DecisionTranscode) &&
 		p.protocol == "hls" && !p.opts.DirectPlay && expected.opts.DirectPlay && p.opts.DirectStream &&
@@ -1726,6 +1730,12 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		next.started, next.offset, next.playbackID = true, old.offset, old.playbackID
 		next.requested.restartEncoder = old.requested.restartEncoder || old.playID != next.playID ||
 			!next.requested.sameSettings(entryExpectedStart(old)) || !reflect.DeepEqual(next.opts, old.opts) || next.decision.StartupAVC != old.decision.StartupAVC
+		if appleTVDV81Remux(old.info, old.decision, old.caps) != appleTVDV81Remux(next.info, next.decision, next.caps) {
+			next.requested.restartEncoder = true
+		}
+		if !next.requested.restartEncoder {
+			next.requested.dv81Opening = old.requested.dv81Opening
+		}
 	}
 	s.transcodes.put(next)
 	s.log.Info("plex prepare timing",

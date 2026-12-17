@@ -67,7 +67,6 @@ type transcodeEntry struct {
 	opts        frontend.DecideOptions
 	offset      time.Duration
 	started     bool // StartHLS ran
-	dv81Opening *dv81Opening
 	updatedAt   time.Time
 	// manifestIP/manifestAt: the client address and time an authenticated
 	// start.mpd last received this session's manifest (see

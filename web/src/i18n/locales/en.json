@@ -5859,6 +5859,7 @@
   "m_0c7a3810288c4a": "App",
   "m_0c7a8de4632bfb": "No libraries yet.",
   "m_0c7b1e1e27315c": "Slowed down further sign-in attempts",
+  "m_0c7bd2fcbceada": "Change what a plugin does",
   "m_0c7bdf531d4e4b": "Aa 012",
   "m_0c7c18de8ecb39": "The PostgreSQL user cannot create tables in the selected schema. Give the database user permission to use and create in that schema.",
   "m_0c7c87403e5cd2": "Uses memory and CPU, within the 128 MiB of repair state allowed across the engine.",

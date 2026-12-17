@@ -1006,6 +1006,10 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	if !r.Manifest.roleAllowsCall(req.Path) {
 		return Response{}, ErrDisabled
 	}
+	if r.Manifest.Ether != nil && r.Manifest.Ether.Kind == KindContent &&
+		SourceCallbackPath(req.Path) && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
+		ctx = WithDeferredCallRecords(ctx)
+	}
 	if privateSignIn && (r.Shadow || !r.Manifest.HasCapability(CapSignIn)) {
 		return Response{}, ErrPermissionDenied
 	}

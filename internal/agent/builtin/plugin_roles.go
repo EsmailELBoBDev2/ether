@@ -41,7 +41,7 @@ func pluginRolesTool(d Deps) tools.Tool {
 }
 
 func pluginSourceScopeTool(d Deps) tools.Tool {
-	const title = "Choose where a plugin looks for copies"
+	const title = "Where to look for copies"
 	return tool(tools.Tool{
 		Name: "plugin_source_scope_set", Title: title,
 		Description: "Propose limiting a source to its own library, sharing it with all searches, or restoring the plugin default.",

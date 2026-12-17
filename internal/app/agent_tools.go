@@ -268,6 +268,10 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Turn a frontend on or off")
 	case "plugin_enable":
 		return extend.T("Turn a plugin on or off")
+	case "plugin_roles_set":
+		return extend.T("Change what a plugin does")
+	case "plugin_source_scope_set":
+		return extend.T("Where to look for copies")
 	case "server_restart":
 		return extend.T("Restart the server")
 	case "flows_list":

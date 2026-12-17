@@ -5855,6 +5855,7 @@
   "m_0c7a3810288c4a": "App",
   "m_0c7a8de4632bfb": "Ingen biblioteker endnu.",
   "m_0c7b1e1e27315c": "Sænkede tempoet for flere loginforsøg",
+  "m_0c7bd2fcbceada": "Skift, hvad et plugin gør",
   "m_0c7bdf531d4e4b": "Aa 012",
   "m_0c7c18de8ecb39": "PostgreSQL-brugeren kan ikke oprette tabeller i det valgte skema. Giv brugeren lov til at bruge skemaet og oprette tabeller i det.",
   "m_0c7c87403e5cd2": "Bruger hukommelse og CPU inden for de 128 MiB reparationsdata, som er tilladt for hele motoren.",

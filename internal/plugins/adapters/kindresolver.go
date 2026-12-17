@@ -2661,7 +2661,7 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 			}
 			cand.FileIndex = nil
 			cand.Files = nil
-			return r.pluginReleaseFiles(ctx, cand)
+			return r.pluginReleaseFiles(withPluginReleaseConsumer(ctx, pluginID), cand)
 		}
 		// The listing answers for the whole release; any file choice the
 		// candidate already carries does not narrow it.
@@ -3156,10 +3156,10 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		HTTP:  r.http,
 		Cache: ns,
 		OpenRelease: func(octx context.Context, hint core.ReleaseHint) (core.MediaSource, error) {
-			return r.openReleaseWithCategory(octx, hint, defaultCategory)
+			return r.openReleaseWithCategory(withPluginReleaseConsumer(octx, rec.PluginID), hint, defaultCategory)
 		},
 		OpenReleaseSource: func(octx context.Context, src core.PlayableSource) (core.MediaSource, error) {
-			return r.openReleaseForSourcePart(octx, src, defaultMIME, defaultCategory, partIdx, secretFn)
+			return r.openReleaseForSourcePart(withPluginReleaseConsumer(octx, rec.PluginID), src, defaultMIME, defaultCategory, partIdx, secretFn)
 		},
 		DefaultReleaseMIME:   defaultMIME,
 		CandidateOpenTimeout: r.candidateOpenTimeout,

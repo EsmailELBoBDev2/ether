@@ -5973,6 +5973,7 @@
   "m_0c7a3810288c4a": "Application",
   "m_0c7a8de4632bfb": "Aucune bibliothèque pour l’instant.",
   "m_0c7b1e1e27315c": "Ralenti les tentatives de connexion suivantes",
+  "m_0c7bd2fcbceada": "Modifier ce que fait une extension",
   "m_0c7bdf531d4e4b": "Aa 012",
   "m_0c7c18de8ecb39": "L’utilisateur PostgreSQL ne peut pas créer de tables dans le schéma choisi. Donnez-lui les droits d’utilisation et de création sur ce schéma.",
   "m_0c7c87403e5cd2": "Utilise de la mémoire et du processeur, dans la limite de 128 MiB d’informations de réparation pour l’ensemble du moteur.",

@@ -142,6 +142,13 @@ var tierPinnedIndexes = func() map[string]bool {
 			indexes["catalog_episode_seek_"+column+dir] = true
 		}
 	}
+	indexes["catalog_episode_count_keys"] = true
+	indexes["catalog_episode_parent_count"] = true
+	for _, order := range episodeScopedOrders {
+		for _, parent := range episodeParentIndexPrefixes {
+			indexes[order.index+parent.suffix] = true
+		}
+	}
 	for _, swap := range titleIndexSwaps {
 		indexes[swap.old] = true
 		if swap.replacement != "" {

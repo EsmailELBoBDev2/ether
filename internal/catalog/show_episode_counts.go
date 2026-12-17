@@ -104,11 +104,11 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	}
 	// Evaluate the histogram and its corrections in one statement. Each
 	// term sees the same committed catalogue and availability snapshot.
-	known := `SELECT COALESCE(SUM(a.known),0) FROM catalog_titles t JOIN catalog_show_episodes a ON a.show_key=t.key WHERE ` + where
+	known := `SELECT COALESCE(SUM(a.known),0) FROM catalog_show_episodes a` + c.episodeCountShowJoin("a") + ` WHERE ` + where
 	bind := append([]any(nil), args...)
 	if len(vis) > 0 {
 		hist, histArgs := c.childVisibilityCondsOn(f.ChildVisibility, childCols{rating: "h.content_rating", rank: "h.rating_rank", collection: "h.collection_name"})
-		known = `SELECT COALESCE(SUM(h.known),0) FROM catalog_titles t JOIN catalog_show_episode_ratings h ON h.show_key=t.key WHERE ` + strings.Join(hist, " AND ") + ` AND ` + where
+		known = `SELECT COALESCE(SUM(h.known),0) FROM catalog_show_episode_ratings h` + c.episodeCountShowJoin("h") + ` WHERE ` + strings.Join(hist, " AND ") + ` AND ` + where
 		bind = append(histArgs, args...)
 	}
 	query := "SELECT (" + known + ")"
@@ -201,4 +201,11 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		return 0, false, err
 	}
 	return max(total, 0), true, nil
+}
+
+func (c *Catalog) episodeCountShowJoin(tally string) string {
+	if store.DialectOf(c.db) == store.Postgres {
+		return " CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=" + tally + ".show_key LIMIT 1) t"
+	}
+	return " CROSS JOIN catalog_titles t NOT INDEXED ON t.key=" + tally + ".show_key"
 }

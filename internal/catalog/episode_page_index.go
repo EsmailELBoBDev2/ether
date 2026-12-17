@@ -39,39 +39,44 @@ func (c *Catalog) scopedEpisodeReleaseWindow(ctx context.Context, q core.BrowseQ
 	return c.indexedEpisodeWindow(ctx, episodeParentOrderIndex(q.Filter, index), where, args, order, offset, limit)
 }
 
+var episodeScopedOrders = []struct{ index, columns string }{
+	{"catalog_episode_key", "key"},
+	{"catalog_titles_episode_name_asc", "sort_title,key"},
+	{"catalog_titles_episode_name_desc", "sort_title DESC,key"},
+	{"catalog_titles_episode_date_asc", "released_ts,key"},
+	{"catalog_titles_episode_date_desc", "released_ts DESC,key"},
+	{"catalog_episode_release_asc", "(released_ts=0),released_ts,key DESC"},
+	{"catalog_episode_release_desc", "(released_ts=0),released_ts DESC,key"},
+	{"catalog_episode_seek_sequence", "season,episode,key"},
+	{"catalog_episode_seek_popularity_asc", "popularity,key"},
+	{"catalog_episode_seek_popularity_desc", "popularity DESC,key"},
+	{"catalog_episode_seek_rating_asc", "rating,key"},
+	{"catalog_episode_seek_rating_desc", "rating DESC,key"},
+	{"catalog_episode_seek_runtime_sec_asc", "runtime_sec,key"},
+	{"catalog_episode_seek_runtime_sec_desc", "runtime_sec DESC,key"},
+	{"catalog_episode_seek_year_asc", "year,key"},
+	{"catalog_episode_seek_year_desc", "year DESC,key"},
+	{"catalog_episode_seek_fetched_at_asc", "fetched_at,key"},
+	{"catalog_episode_seek_fetched_at_desc", "fetched_at DESC,key"},
+	{"catalog_titles_rating_order_asc", "(content_rating_rank = 0),content_rating_rank,key"},
+	{"catalog_titles_rating_order_desc", "(content_rating_rank = 0),content_rating_rank DESC,key"},
+	{"catalog_episode_show_title_asc", "episode_show_sort_title,key"},
+	{"catalog_episode_show_title_desc", "episode_show_sort_title DESC,key"},
+	{"catalog_episode_show_title_tie_asc", "episode_show_sort_title,sort_title,key"},
+	{"catalog_episode_show_title_tie_desc", "episode_show_sort_title DESC,sort_title DESC,key"},
+}
+
+var episodeParentIndexPrefixes = []struct{ suffix, columns string }{
+	{"_by_show", "show_key,"},
+	{"_by_season", "show_key,season,"},
+}
+
 func init() {
 	const component = "catalog_episode_parent_order"
 	store.RegisterAfter(component, "catalog_episode_show_sort")
 	var schema strings.Builder
-	for _, order := range []struct{ index, columns string }{
-		{"catalog_titles_episode_name_asc", "sort_title,key"},
-		{"catalog_titles_episode_name_desc", "sort_title DESC,key"},
-		{"catalog_titles_episode_date_asc", "released_ts,key"},
-		{"catalog_titles_episode_date_desc", "released_ts DESC,key"},
-		{"catalog_episode_release_asc", "(released_ts=0),released_ts,key DESC"},
-		{"catalog_episode_release_desc", "(released_ts=0),released_ts DESC,key"},
-		{"catalog_episode_seek_sequence", "season,episode,key"},
-		{"catalog_episode_seek_popularity_asc", "popularity,key"},
-		{"catalog_episode_seek_popularity_desc", "popularity DESC,key"},
-		{"catalog_episode_seek_rating_asc", "rating,key"},
-		{"catalog_episode_seek_rating_desc", "rating DESC,key"},
-		{"catalog_episode_seek_runtime_sec_asc", "runtime_sec,key"},
-		{"catalog_episode_seek_runtime_sec_desc", "runtime_sec DESC,key"},
-		{"catalog_episode_seek_year_asc", "year,key"},
-		{"catalog_episode_seek_year_desc", "year DESC,key"},
-		{"catalog_episode_seek_fetched_at_asc", "fetched_at,key"},
-		{"catalog_episode_seek_fetched_at_desc", "fetched_at DESC,key"},
-		{"catalog_titles_rating_order_asc", "(content_rating_rank = 0),content_rating_rank,key"},
-		{"catalog_titles_rating_order_desc", "(content_rating_rank = 0),content_rating_rank DESC,key"},
-		{"catalog_episode_show_title_asc", "episode_show_sort_title,key"},
-		{"catalog_episode_show_title_desc", "episode_show_sort_title DESC,key"},
-		{"catalog_episode_show_title_tie_asc", "episode_show_sort_title,sort_title,key"},
-		{"catalog_episode_show_title_tie_desc", "episode_show_sort_title DESC,sort_title DESC,key"},
-	} {
-		for _, parent := range []struct{ suffix, columns string }{
-			{"_by_show", "show_key,"},
-			{"_by_season", "show_key,season,"},
-		} {
+	for _, order := range episodeScopedOrders {
+		for _, parent := range episodeParentIndexPrefixes {
 			columns := order.columns
 			if parent.suffix == "_by_season" {
 				columns = strings.TrimPrefix(columns, "season,")

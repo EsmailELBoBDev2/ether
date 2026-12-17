@@ -560,45 +560,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	}
 	show = c.viewerPaging(ctx, show)
 	if core.BoundedItemTotals(ctx) {
-		if total, ok, err := c.countStoredEpisodesBySeries(ctx, show); ok || err != nil {
-			return min(total, core.ItemTotalMatchLimit), err
-		}
-		if g := show.Group; g != nil {
-			if uid, ok := episodeResumeViewer(g); ok {
-				where, args, err := c.storedEpisodesWhere(show)
-				if err != nil {
-					return 0, err
-				}
-				return countItemMatches(ctx, c.metadataReader(ctx), resumableEpisodesFrom+where, append([]any{uid}, args...))
-			}
-			if watchedOnly(*g) {
-				show.Group = nil
-				return c.CountPlayedEpisodes(ctx, show, g.UserID, 0)
-			}
-		}
-		if hasCollectionMembers(show) && show.IncludeKeys == nil {
-			from, filter, bindings := c.storedEpisodePageScope(show)
-			where, args, err := c.storedEpisodesWhere(filter)
-			if err != nil {
-				return 0, err
-			}
-			return countItemMatches(ctx, c.metadataReader(ctx), from+where, append(bindings, args...))
-		}
-		where, args, err := c.storedEpisodesProbeWhere(show)
-		if err != nil {
-			return 0, err
-		}
-		hint := c.arrIndexHint(show)
-		if hint == "" && show.IncludeKeys == nil {
-			index := "catalog_episode_count_keys"
-			if show.EpisodeShowKey != 0 {
-				index = "catalog_episode_parent_count"
-			}
-			hint = c.indexedBy(index)
-		}
-		from := " FROM catalog_titles e" + hint + " WHERE e.key>? AND e.key<? AND " + where
-		return countItemMatches(ctx, c.metadataReader(ctx), from,
-			append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...))
+		return c.cachedBoundedEpisodeCount(ctx, show)
 	}
 	if g := show.Group; g != nil {
 		if uid, ok := episodeResumeViewer(g); ok {
@@ -745,6 +707,75 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		return c.bulkCountReads.Do(ctx, browseCountRead{ckey, gen, minute}, count)
 	}
 	return count(ctx)
+}
+
+// Keep bounded response totals separate from the exact export count cache.
+func (c *Catalog) cachedBoundedEpisodeCount(ctx context.Context, show core.Filter) (int, error) {
+	if c.storedBrowseUncacheable(show) || directBrowseEvidence(show) || otherBrowseEvidence(show) {
+		return c.boundedEpisodeCount(ctx, show)
+	}
+	key := "bounded-episodes:" + c.browseCountKey(show) + responseexpiry.Partition(ctx)
+	gen, minute := c.writeGen.Load(), c.minuteBucket()
+	c.cacheMu.RLock()
+	count, ok := c.countCache[key]
+	c.cacheMu.RUnlock()
+	if ok && count.gen == gen && count.minute == minute {
+		return count.total, nil
+	}
+	return c.bulkCountReads.Do(ctx, browseCountRead{key, gen, minute}, func(ctx context.Context) (int, error) {
+		total, err := c.boundedEpisodeCount(ctx, show)
+		if err == nil {
+			c.cacheMu.Lock()
+			if len(c.countCache) >= 1024 {
+				c.countCache = map[string]cachedCount{}
+			}
+			c.countCache[key] = cachedCount{total: total, gen: gen, minute: minute}
+			c.cacheMu.Unlock()
+		}
+		return total, err
+	})
+}
+
+func (c *Catalog) boundedEpisodeCount(ctx context.Context, show core.Filter) (int, error) {
+	if total, ok, err := c.countStoredEpisodesBySeries(ctx, show); ok || err != nil {
+		return min(total, core.ItemTotalMatchLimit), err
+	}
+	if g := show.Group; g != nil {
+		if uid, ok := episodeResumeViewer(g); ok {
+			where, args, err := c.storedEpisodesWhere(show)
+			if err != nil {
+				return 0, err
+			}
+			return countItemMatches(ctx, c.metadataReader(ctx), resumableEpisodesFrom+where, append([]any{uid}, args...))
+		}
+		if watchedOnly(*g) {
+			show.Group = nil
+			return c.CountPlayedEpisodes(ctx, show, g.UserID, 0)
+		}
+	}
+	if hasCollectionMembers(show) && show.IncludeKeys == nil {
+		from, filter, bindings := c.storedEpisodePageScope(show)
+		where, args, err := c.storedEpisodesWhere(filter)
+		if err != nil {
+			return 0, err
+		}
+		return countItemMatches(ctx, c.metadataReader(ctx), from+where, append(bindings, args...))
+	}
+	where, args, err := c.storedEpisodesProbeWhere(show)
+	if err != nil {
+		return 0, err
+	}
+	hint := c.arrIndexHint(show)
+	if hint == "" && show.IncludeKeys == nil {
+		index := "catalog_episode_count_keys"
+		if show.EpisodeShowKey != 0 {
+			index = "catalog_episode_parent_count"
+		}
+		hint = c.indexedBy(index)
+	}
+	from := " FROM catalog_titles e" + hint + " WHERE e.key>? AND e.key<? AND " + where
+	return countItemMatches(ctx, c.metadataReader(ctx), from,
+		append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...))
 }
 
 // EpisodesUnranked reports that no stored episode has a popularity, so a
@@ -1016,6 +1047,23 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		// The cursor already supplied this page.
 	case played:
 		items, err = c.playedEpisodeOrderPage(ctx, q, afterKey, offset, limit, keyOrder || ratingKeyOrder)
+	case (keyOrder || ratingKeyOrder) && q.Filter.EpisodeShowKey != 0 && q.Filter.IncludeKeys == nil:
+		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
+		if werr != nil {
+			return core.Page{}, werr
+		}
+		order, op := "e.key ASC", ">"
+		if ratingKeyOrder && q.Desc {
+			order, op = "e.key DESC", "<"
+		}
+		skip := offset
+		if afterKey != 0 {
+			where += " AND e.key" + op + "?"
+			args = append(args, afterKey)
+			skip = 0
+		}
+		items, err = c.indexedEpisodeWindow(ctx, episodeParentOrderIndex(q.Filter, "catalog_episode_key"),
+			where, args, order, skip, limit)
 	case ratingKeyOrder:
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {

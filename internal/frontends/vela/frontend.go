@@ -856,6 +856,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	// or 405 instead of 400/401.
 	_, r.Pattern = i.mux.Handler(r)
 	switch r.Pattern {
+	case "GET /vela/v0/bootstrap", "GET /vela/v0/rows", "GET /vela/v0/rows/{id}", "GET /vela/v0/libraries/{id}/rows", "GET /vela/v0/titles/{id}/versions":
+		r = r.WithContext(frontend.WithQuietIdentity(r.Context()))
 	case "GET /vela/v0/live/guide", "POST /vela/v0/live/guide/window":
 		w, r = timeLiveGuide(w, r)
 	}
@@ -890,7 +892,12 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	optionalMultiviewIdem := (r.Method == http.MethodPost && r.URL.Path == "/vela/v0/multiview") ||
 		(r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/vela/v0/multiview/"))
 	var raw json.RawMessage
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	maxBody := int64(1 << 20)
+	if r.Pattern == "POST /vela/v0/interactions" {
+		// This route accepts up to 100 self-contained impression receipts.
+		maxBody = 100*(128<<10) + (1 << 20)
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	if err := dec.Decode(&raw); err != nil {
 		// DELETE /vela/v0/multiview/{groupId} is naturally idempotent and may
 		// be called with an empty body.

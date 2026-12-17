@@ -124,8 +124,13 @@ func (c *Catalog) upcomingMovie(t *core.Title) bool {
 }
 
 func (c *Catalog) visibleTitle(t *core.Title) bool {
+	return c.visibleTitleAt(context.Background(), t)
+}
+
+func (c *Catalog) visibleTitleAt(ctx context.Context, t *core.Title) bool {
+	now, cfg := c.now(), c.config()
 	return c.visibleLocalTitle(t) && (c.HasPlaybackPin(t.Key) || c.upcomingMovie(t) ||
-		(selectedEpisodeReleased(t, c.now()) && (c.config().ReleaseMode != config.ModeDigital || c.homeVisible(t))))
+		(selectedEpisodeReleased(t, now) && (cfg.ReleaseMode != config.ModeDigital || c.homeVisibleAt(ctx, t, now, cfg.HomeReleaseOffsetDays))))
 }
 
 func (c *Catalog) visibleLocalTitle(t *core.Title) bool {
@@ -146,10 +151,12 @@ func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Titl
 	if err := c.projectSingle(ctx, &stored.t); err != nil {
 		return nil, err
 	}
-	if !c.visibleTitle(&stored.t) && !c.hasPinnedChild(ctx, &stored.t) && !c.ArrLibraryDownloaded(ctx, stored.t.Key) {
+	if !c.visibleTitleAt(ctx, &stored.t) && !c.hasPinnedChild(ctx, &stored.t) && !c.ArrLibraryDownloaded(ctx, stored.t.Key) {
 		return nil, core.ErrNotFound
 	}
-	c.kickMovieYears([]core.Title{stored.t})
+	if !noReadWait(ctx) {
+		c.kickMovieYears([]core.Title{stored.t})
+	}
 	return &stored.t, nil
 }
 

@@ -259,7 +259,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 func (b *Broker) precheckVersion(ctx context.Context, pre core.VersionPrechecker, v *core.Viewer, title *core.Title, req frontend.PlanRequest, caps core.ClientCaps) bool {
 	h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 	scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
-	item, release, err := h.lookupRow(frontend.WithQuietIdentity(ctx), scope, req.Version)
+	item, release, err := h.resolveItemVersion(frontend.WithQuietIdentity(ctx), scope, req.Item, req.Version, true)
 	if err != nil || item != req.Item || release == "" || (req.ResolvedRelease != "" && release != req.ResolvedRelease) || core.IsAutoVersionSelector(release) {
 		return false
 	}

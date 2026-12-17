@@ -37,6 +37,7 @@ import (
 type BrokerDeps struct {
 	// PublishDeviceID records the compact device identity used by session lists.
 	PublishDeviceID   func(context.Context, string)
+	VersionIDKey      []byte
 	ResolveTitleAlias func(context.Context, core.RatingKey) (core.RatingKey, error)
 	PreviewAvailable  func() bool
 	ExtraLookup       func(core.RatingKey) (frontend.Extra, bool)
@@ -1016,7 +1017,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
-		item, release, err := h.lookupRow(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Version)
+		item, release, err := h.resolveItemVersion(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Item, req.Version, true)
 		if err != nil {
 			return frontend.PlayPlan{}, err
 		}
@@ -1033,11 +1034,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
-		lookup := h.resolveRecord
-		if allowListedLookup || discStart && b.deps.DiscVariants != nil {
-			lookup = h.lookupRow
-		}
-		item, release, err := lookup(ctx, scope, req.Version)
+		item, release, err := h.resolveItemVersion(ctx, scope, req.Item, req.Version, allowListedLookup || discStart && b.deps.DiscVariants != nil)
 		if err == nil && item == req.Item && discStart && b.deps.DiscVariants != nil {
 			if core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release) {
 				item, release, err = h.resolveRecord(ctx, scope, req.Version)

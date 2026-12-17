@@ -896,22 +896,43 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	return out, outerMore, nil
 }
 
-func (i *instance) rowLibraryView(r *http.Request, v *frontend.Viewer, id, tab string) (*frontend.View, error) {
+type rowLibraryViewKey struct{}
+
+func (i *instance) loadRowLibrary(r *http.Request, v *frontend.Viewer, id string) (frontend.View, error) {
+	if view, ok := r.Context().Value(rowLibraryViewKey{}).(frontend.View); ok && view.ID == id {
+		return view, nil
+	}
+	if source, ok := i.host.Experience.(interface {
+		View(context.Context, *frontend.Viewer, string) (frontend.View, error)
+	}); ok {
+		return source.View(r.Context(), v, id)
+	}
 	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
-		return nil, err
+		return frontend.View{}, err
 	}
 	for _, view := range views {
 		if view.ID == id {
-			activeTab, err := libraryRowsTab(view, tab)
-			if err != nil {
-				return nil, err
-			}
-			effective := rowsTabView(view, activeTab)
-			return &effective, nil
+			return view, nil
 		}
 	}
-	return nil, nil
+	return frontend.View{}, frontend.ErrNotFound
+}
+
+func (i *instance) rowLibraryView(r *http.Request, v *frontend.Viewer, id, tab string) (*frontend.View, error) {
+	view, err := i.loadRowLibrary(r, v, id)
+	if errors.Is(err, frontend.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	activeTab, err := libraryRowsTab(view, tab)
+	if err != nil {
+		return nil, err
+	}
+	effective := rowsTabView(view, activeTab)
+	return &effective, nil
 }
 
 func earlierRowExpiry(a, b time.Time) time.Time {
@@ -930,37 +951,11 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 	if _, ok := r.Context().Value(showNamesKey{}).(map[frontend.RatingKey]string); !ok {
 		r = r.WithContext(context.WithValue(r.Context(), showNamesKey{}, map[frontend.RatingKey]string{}))
 	}
-	// Share card state, ratings and artwork across all shelves in this page.
-	var pageTitles []frontend.Title
-	seenTitles := map[frontend.RatingKey]bool{}
-	for _, row := range rows {
-		ts := row.Items
-		if len(row.Entries) > 0 {
-			ts = nil
-			for _, entry := range row.Entries {
-				if entry.Title != nil {
-					ts = append(ts, *entry.Title)
-				}
-			}
-		}
-		for _, title := range ts {
-			if !seenTitles[title.Key] {
-				seenTitles[title.Key] = true
-				pageTitles = append(pageTitles, title)
-			}
-		}
-	}
-	converted, err := i.titles(r, v, token, pageTitles)
+	batchRequest, err := i.prepareRowCards(r, v, token, rows)
 	if err != nil && (retryBootstrap(err) || r.PathValue("id") != "" || r.Context().Err() != nil) {
 		return nil, err
 	}
-	if err == nil {
-		cardCache := make(map[frontend.RatingKey]object, len(converted))
-		for n, title := range pageTitles {
-			cardCache[title.Key] = converted[n]
-		}
-		r = r.WithContext(context.WithValue(r.Context(), homeTitlesKey{}, cardCache))
-	}
+	r = batchRequest
 	out := []object{}
 	var surfaces map[string]bool
 	wireSources := make([]frontend.Row, 0, len(rows))
@@ -1020,6 +1015,86 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 	return kept, nil
 }
 
+type rowCardsKey struct{}
+
+type rowCards struct {
+	wide        map[frontend.RatingKey][]object
+	collections map[frontend.RatingKey]object
+	withLogo    map[frontend.RatingKey]object
+	playlists   map[frontend.RatingKey][]object
+}
+
+// prepareRowCards shares the same bounded title and artwork passes across a
+// first page or a backfill round. Preserve each row's collection logo rules.
+func (i *instance) prepareRowCards(r *http.Request, v *frontend.Viewer, token string, rows []frontend.Row) (*http.Request, error) {
+	var pageTitles, wideTitles []frontend.Title
+	var collections, withLogo []frontend.Collection
+	var playlists []frontend.Playlist
+	seenTitles := map[frontend.RatingKey]bool{}
+	for _, row := range rows {
+		if row.Layout.Present.Surface != nil {
+			continue
+		}
+		var cols []frontend.Collection
+		addTitle := func(title frontend.Title) {
+			if !seenTitles[title.Key] {
+				seenTitles[title.Key] = true
+				pageTitles = append(pageTitles, title)
+			}
+			if isWideCardRow(row) {
+				wideTitles = append(wideTitles, title)
+			}
+		}
+		if len(row.Entries) == 0 {
+			for _, title := range row.Items {
+				addTitle(title)
+			}
+		}
+		for _, entry := range row.Entries {
+			switch {
+			case entry.Kind == frontend.RowEntryTitle && entry.Title != nil:
+				addTitle(*entry.Title)
+			case entry.Kind == frontend.RowEntryCollection && entry.Collection != nil:
+				cols = append(cols, *entry.Collection)
+			case entry.Kind == frontend.RowEntryPlaylist && entry.Playlist != nil:
+				playlists = append(playlists, *entry.Playlist)
+			}
+		}
+		if slices.ContainsFunc(cols, collectionNeedsLogo) {
+			withLogo = append(withLogo, cols...)
+		} else {
+			collections = append(collections, cols...)
+		}
+	}
+	converted, err := i.titles(r, v, token, pageTitles)
+	if err == nil {
+		cards := make(map[frontend.RatingKey]object, len(converted))
+		for n, title := range pageTitles {
+			cards[title.Key] = converted[n]
+		}
+		r = r.WithContext(context.WithValue(r.Context(), homeTitlesKey{}, cards))
+	}
+	var art rowCards
+	if _, canBatch := i.host.ImageGrants.(frontend.ImagePageSigner); canBatch {
+		art.wide, _ = i.titleArtworkBatch(withWideCardArtwork(r, true), v, token, wideTitles)
+		art.playlists, _ = i.playlistArtwork(r.WithContext(frontend.WithoutArtworkMetadata(r.Context())), v, token, playlists)
+		batchCollections := func(cols []frontend.Collection) map[frontend.RatingKey]object {
+			cards, err := i.collectionsWire(r.WithContext(frontend.WithCollectionCardArtwork(r.Context())), v, token, cols)
+			if err != nil {
+				return nil
+			}
+			out := make(map[frontend.RatingKey]object, len(cols))
+			for n, col := range cols {
+				out[col.Key] = cards[n]
+			}
+			return out
+		}
+		art.collections = batchCollections(collections)
+		art.withLogo = batchCollections(withLogo)
+	}
+	return r.WithContext(context.WithValue(r.Context(), rowCardsKey{}, art)), err
+}
+
 // rowWire retains source entry receipts while converting one authorized page.
 func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, row frontend.Row, sourceOffset int, excludedHeroes []string, hasViews bool) (object, error) {
 	row.RankedTop10 = sourceOffset < frontend.RankedRowSize && (row.RankedTop10 || row.Layout.Present.Numbered)
@@ -1057,24 +1132,39 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			byID[t["id"].(string)] = t
 		}
 	}
+	cards, _ := r.Context().Value(rowCardsKey{}).(rowCards)
 	var wideArt map[frontend.RatingKey][]object
 	if isWideCardRow(row) && len(ts) > 0 && i.host.ImageGrants != nil {
-		if art, err := i.titleArtworkBatch(withWideCardArtwork(r, true), v, token, ts); err == nil {
-			wideArt = art
+		wideArt = cards.wide
+		if wideArt == nil {
+			wideArt, _ = i.titleArtworkBatch(withWideCardArtwork(r, true), v, token, ts)
 		}
 	}
 	colByID := map[string]object{}
 	if len(cols) > 0 {
-		convertedCols, err := i.collectionsWire(r.WithContext(frontend.WithCollectionCardArtwork(r.Context())), v, token, cols)
-		if err != nil {
-			return nil, err
+		cache := cards.collections
+		if slices.ContainsFunc(cols, collectionNeedsLogo) {
+			cache = cards.withLogo
 		}
-		for _, c := range convertedCols {
-			colByID[c["id"].(string)] = c
+		if cache != nil {
+			for _, col := range cols {
+				if card, ok := cache[col.Key]; ok {
+					colByID[ids.RatingKeyGUID(col.Key)] = card
+				}
+			}
+		}
+		if len(colByID) == 0 {
+			convertedCols, err := i.collectionsWire(r.WithContext(frontend.WithCollectionCardArtwork(r.Context())), v, token, cols)
+			if err != nil {
+				return nil, err
+			}
+			for _, c := range convertedCols {
+				colByID[c["id"].(string)] = c
+			}
 		}
 	}
-	var playlistArt map[frontend.RatingKey][]object
-	if len(playlists) > 0 {
+	playlistArt := cards.playlists
+	if len(playlists) > 0 && playlistArt == nil {
 		// Sign the covers without loading per-image metadata on Home.
 		artRequest := r.WithContext(frontend.WithoutArtworkMetadata(r.Context()))
 		var err error

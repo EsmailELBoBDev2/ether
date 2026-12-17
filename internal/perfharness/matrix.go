@@ -512,12 +512,17 @@ func allowedReadWrites(route string, rec TraceRecord) int64 {
 		lastSeen   = "UPDATE auth_users SET last_seen_at=? WHERE id=? AND last_seen_at<?"
 		epochFence = "UPDATE viewer_policy_epoch SET generation=generation WHERE id=1"
 	)
-	var writes, seenWrites, receiptInserts, headerInserts, offerInserts int64
-	velaRows := route == "GET /vela/v0/bootstrap" || route == "GET /vela/v0/libraries/{id}/rows" ||
-		route == "GET /vela/v0/rows" || route == "GET /vela/v0/rows/{id}"
+	switch route {
+	case "GET /vela/v0/bootstrap", "HEAD /vela/v0/bootstrap",
+		"GET /vela/v0/rows", "HEAD /vela/v0/rows",
+		"GET /vela/v0/libraries/{id}/rows", "HEAD /vela/v0/libraries/{id}/rows",
+		"GET /vela/v0/rows/{id}", "HEAD /vela/v0/rows/{id}",
+		"GET /vela/v0/titles/{id}/versions", "HEAD /vela/v0/titles/{id}/versions":
+		return 0
+	}
+	var writes, seenWrites, headerInserts, offerInserts int64
 	siloOffers := route == "GET /silo/api/v2/catalog/items/{id}" || route == "GET /silo/api/v2/catalog/items/{id}/versions" ||
 		route == "GET /silo/api/v2/watch/{id}"
-	velaVersions := route == "GET /vela/v0/titles/{id}/versions"
 	for _, statement := range rec.Statements {
 		sql := strings.Join(strings.Fields(statement.SQL), " ")
 		switch {
@@ -532,19 +537,9 @@ func allowedReadWrites(route string, rec TraceRecord) int64 {
 			writes += statement.Count
 		case rec.Surface == "plex" && rec.Method == http.MethodGet && plexWatchMutation(rec.Path, sql):
 			writes += statement.Count
-		case velaRows && strings.HasPrefix(sql, "INSERT INTO experience_row_views(id,scope_hash,viewer_id,device_id,protocol,snapshot,expires,payload) "):
-			writes += min(2, statement.Count)
-		case velaRows && strings.HasPrefix(sql, "INSERT INTO experience_row_view_manifests(scope_hash,viewer_id,device_id,protocol,generation,expires,payload) "):
-			writes += min(2, statement.Count)
-		case velaRows && strings.HasPrefix(sql, "UPDATE experience_row_views SET expires=? WHERE viewer_id=? AND device_id=? AND protocol=? AND expires>? AND ("):
-			writes += min(2, statement.Count)
-		case velaRows && sql == "DELETE FROM experience_row_view_manifests WHERE scope_hash=?":
-			writes += min(2, statement.Count)
-		case velaRows && strings.HasPrefix(sql, "INSERT INTO experience_receipts(hash,viewer_id,device_id,protocol,expires,kind,subject,purpose,rank,impression,generation) "):
-			receiptInserts += min(3, statement.Count)
-		case (velaRows || siloOffers) && strings.HasPrefix(sql, "INSERT INTO capability_headers(namespace,digest,shard,viewer_id,surface,device_id,expires) "):
+		case siloOffers && strings.HasPrefix(sql, "INSERT INTO capability_headers(namespace,digest,shard,viewer_id,surface,device_id,expires) "):
 			headerInserts += statement.Count
-		case (siloOffers || velaVersions) && strings.HasPrefix(sql, "INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES "):
+		case siloOffers && strings.HasPrefix(sql, "INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES "):
 			writes += min(1, statement.Count)
 		case siloOffers && strings.HasPrefix(sql, "INSERT INTO sessions_source_offers(namespace,digest,item_id,kind,reference,revision) "):
 			offerInserts += min(128, statement.Count)
@@ -552,11 +547,11 @@ func allowedReadWrites(route string, rec TraceRecord) int64 {
 			writes += min(128, statement.Count)
 		case siloOffers && strings.HasPrefix(sql, "UPDATE capability_headers SET expires=? WHERE namespace=? AND digest=?"):
 			writes += min(128, statement.Count)
-		case (siloOffers || velaVersions) && sql == epochFence:
+		case siloOffers && sql == epochFence:
 			writes += min(2, statement.Count)
 		}
 	}
-	return writes + seenWrites + receiptInserts + offerInserts + min(headerInserts, receiptInserts+offerInserts)
+	return writes + seenWrites + offerInserts + min(headerInserts, offerInserts)
 }
 
 func plexWatchMutation(path, query string) bool {

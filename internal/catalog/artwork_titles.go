@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -212,6 +213,19 @@ func (c *Catalog) PersistsArtworkMany(ctx context.Context, keys []core.RatingKey
 // keys are read as ArtworkTitles reads them.
 func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts core.TitleFacts) (map[core.RatingKey]core.Title, error) {
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
+	if c.config().ReleaseMode == config.ModeDigital {
+		var movies []core.RatingKey
+		for _, key := range keys {
+			if key.Kind() == core.KindMovie {
+				movies = append(movies, key)
+			}
+		}
+		var err error
+		ctx, err = c.readObservedHomeReleases(ctx, movies)
+		if err != nil {
+			return nil, err
+		}
+	}
 	out := make(map[core.RatingKey]core.Title, len(keys))
 	var rows, other []core.RatingKey
 	for _, key := range keys {
@@ -220,13 +234,13 @@ func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts 
 			continue
 		}
 		if t, ok := c.snapshotTitle(ctx, key, gen, minute); ok {
-			if c.cachedListVisible(&t) {
+			if c.visibleTitleAt(ctx, &t) {
 				out[key] = t
 			}
 			continue
 		}
 		if t, ok := c.exportTitle(ctx, key, gen, minute); ok {
-			if c.cachedListVisible(&t) {
+			if c.visibleTitleAt(ctx, &t) {
 				out[key] = t
 			}
 			continue
@@ -234,7 +248,8 @@ func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts 
 		rows = append(rows, key)
 	}
 	facts |= c.viewerPolicyFacts(ctx) | c.policyFacts(c.visibilityFor(ctx))
-	for part := range store.Chunks(rows, 200) {
+	if len(rows) > 0 {
+		part := rows
 		args := make([]any, len(part))
 		for i, k := range part {
 			args[i] = int64(k)
@@ -247,7 +262,7 @@ func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts 
 		visible := items[:0:0]
 		for i := range items {
 			stored[items[i].Key] = true
-			if c.cachedListVisible(&items[i]) {
+			if c.visibleTitleAt(ctx, &items[i]) {
 				out[items[i].Key] = items[i]
 				visible = append(visible, items[i])
 			}
@@ -259,7 +274,7 @@ func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts 
 			if stored[key] {
 				continue
 			}
-			if t, dateUnknown, ok := c.heldTitle(key); ok && (c.cachedListVisible(&t) || (dateUnknown && !t.Adult)) {
+			if t, dateUnknown, ok := c.heldTitle(key); ok && (c.visibleTitleAt(ctx, &t) || (dateUnknown && !t.Adult)) {
 				out[key] = t
 			}
 		}

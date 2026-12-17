@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -147,6 +148,8 @@ type RowViewService struct {
 	o             RowViewOptions
 	visitMu       sync.Mutex
 	visitSequence uint64
+	velaRows      *lru.Cache[string, storedVisit]
+	velaManifests *lru.Cache[string, velaVisitManifest]
 	receiptMu     sync.Mutex
 	pageReceipts  map[[32]byte]rowPageReceipts
 }
@@ -178,6 +181,9 @@ func rowViewToken() (string, error) {
 }
 
 func normalizeRowViewID(id string) string {
+	if strings.HasPrefix(id, velaRowPrefix) {
+		return id
+	}
 	if len(id) == 36 {
 		if id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
 			return ""
@@ -228,7 +234,13 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	}
 	scopeHash := sha256.Sum256(scopeBytes)
 	manifestScope := hex.EncodeToString(scopeHash[:])
-	if !req.Refresh {
+	tokenVisit := s.useVelaRowTokens(req.Protocol)
+	if tokenVisit && !req.Refresh {
+		if views := s.cachedVelaVisit(manifestScope); views != nil {
+			return views, nil
+		}
+	}
+	if !tokenVisit && !req.Refresh {
 		views, found, err := s.loadManifest(ctx, req, manifestScope)
 		if err != nil && !errors.Is(err, ErrRowViewStale) {
 			return nil, err
@@ -330,12 +342,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			valid = kept
 		}
 	}
-	type candidate struct {
-		scope, payload string
-		rankedAt       time.Time
-		rowRankedAt    time.Time
-	}
-	candidates := make([]candidate, 0, len(valid))
+	candidates := make([]rowViewCandidate, 0, len(valid))
 	for _, snap := range valid {
 		snap.Locale = rowtext.Locale(req.Device.Language)
 		snap.Row.Entries, snap.Row.Items = nil, nil
@@ -351,9 +358,12 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		}
 		hash := sha256.Sum256(scope)
 		scopeID := hex.EncodeToString(hash[:])
-		candidates = append(candidates, candidate{
+		candidates = append(candidates, rowViewCandidate{
 			scope: scopeID, payload: string(payload), rankedAt: snap.Situation.Now, rowRankedAt: snap.Row.Situation.Now,
 		})
+	}
+	if tokenVisit {
+		return s.newVelaVisit(req, manifestScope, candidates)
 	}
 	// UUIDs have no embedded visit data. Clustered clients can use a new
 	// UUID on another node immediately, so publish shared visits before reply.
@@ -770,6 +780,13 @@ func (s *RowViewService) ResolveRowView(ctx context.Context, req frontend.RowVie
 	u, err := s.viewer(ctx, req.Viewer, req.Device, req.Protocol)
 	if err != nil {
 		return page, err
+	}
+	if strings.HasPrefix(req.ID, velaRowPrefix) {
+		pages, err := s.ResolveRowViews(ctx, []frontend.RowViewPageRequest{req})
+		if err != nil {
+			return page, err
+		}
+		return pages[0], nil
 	}
 	if req.ID == "" || req.Offset < 0 || req.Limit <= 0 || req.Limit > 100 {
 		return page, ErrRowViewNotFound

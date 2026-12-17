@@ -78,6 +78,8 @@ type Service struct {
 	visibilityMu         sync.Mutex
 	visibilityRevision   uint64
 	visibilityCache      map[visibilityKey]visibilityEntry
+	discoveryPending     map[core.RatingKey]core.Title // guarded by visibilityMu
+	discoveryPublishing  bool                          // guarded by visibilityMu
 	bgCtx                context.Context
 	bgStop               context.CancelFunc
 	bg                   sync.WaitGroup

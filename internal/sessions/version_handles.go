@@ -207,6 +207,9 @@ func (v *versionHandles) IssueProjectedVersions(ctx context.Context, scope front
 		}
 		out[release] = versionID(v.key, v.protocol, item, release)
 	}
+	if v.protocol == "vela" && frontend.QuietIdentity(ctx) {
+		return out, nil
+	}
 	if err := v.remember(ctx, item, out); err != nil {
 		return nil, err
 	}
@@ -403,10 +406,15 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 				return frontend.VersionTarget{}, err
 			}
 			caps := scope.Caps
-			caps.MaxBitrateKbps, caps.DefaultRemoteBitrate = 0, false
-			if versions, err := project(ctx, core.ResolveRequest{Title: title, Client: caps, User: viewer}, core.MaxVariants, false); err == nil {
+			projectCtx := ctx
+			if v.protocol == "vela" {
+				projectCtx = core.WithLocalResponse(core.WithColdDetail(ctx, item))
+			} else {
+				caps.MaxBitrateKbps, caps.DefaultRemoteBitrate = 0, false
+			}
+			if versions, err := project(projectCtx, core.ResolveRequest{Title: title, Client: caps, User: viewer}, core.MaxVariants, v.protocol == "vela"); err == nil {
 				for _, slot := range versions {
-					if slot.Auto {
+					if slot.Auto && v.protocol != "vela" {
 						continue
 					}
 					for _, selector := range []string{core.ExactVersionRelease(slot.ID, slot), slot.ID} {
@@ -430,6 +438,23 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 		return v.admitListedVersion(ctx, item, handle, release)
 	}
 	return frontend.VersionTarget{}, core.ErrNotFound
+}
+
+// resolveItemVersion preserves previously issued IDs and reconstructs read-only
+// Vela menu IDs using the title supplied by the playback request.
+func (v *versionHandles) resolveItemVersion(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string, storedOnly bool) (core.RatingKey, string, error) {
+	lookup := v.resolveRecord
+	if storedOnly {
+		lookup = v.lookupRow
+	}
+	parent, release, err := lookup(ctx, scope, handle)
+	if v.protocol != "vela" || !errors.Is(err, core.ErrNotFound) || len(v.broker.deps.VersionIDKey) == 0 {
+		return parent, release, err
+	}
+	derived := *v
+	derived.key = v.broker.deps.VersionIDKey
+	target, err := derived.ResolveListed(ctx, scope, item, handle)
+	return target.Item, target.Release, err
 }
 
 func (v *versionHandles) admitListedVersion(ctx context.Context, item core.RatingKey, handle, release string) (frontend.VersionTarget, error) {
@@ -528,7 +553,11 @@ func (v *versionHandles) authorizeVersionParent(ctx context.Context, scope front
 		return nil, nil, err
 	}
 	caps := v.broker.playCaps(viewer, v.protocol, scope.Device, scope.Caps)
-	viewer, err = v.broker.confirm(ctx, viewer, caps)
+	if v.protocol == "vela" && frontend.QuietIdentity(ctx) {
+		viewer, err = v.broker.confirmPreview(ctx, viewer, caps, true)
+	} else {
+		viewer, err = v.broker.confirm(ctx, viewer, caps)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -618,18 +647,24 @@ func (v *versionHandles) lookupStoredRow(ctx context.Context, scope frontend.Ver
 
 func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.VersionScope, handle, sessionID string) error {
 	handle = normalizeVersionHandle(handle)
-	item, _, err := v.lookupRow(ctx, scope, handle)
+	if handle == "" {
+		return core.ErrNotFound
+	}
+	s, _, err := v.broker.access(ctx, frontend.SessionAccess{Viewer: scope.Viewer, Device: scope.Device, Protocol: scope.Protocol}, sessionID)
 	if err != nil {
 		return err
+	}
+	item := s.public.Item
+	if v.protocol != "vela" || v.broker.isKindKey(item) {
+		item, _, err = v.lookupRow(ctx, scope, handle)
+		if err != nil {
+			return err
+		}
 	}
 	if v.broker.isKindKey(item) {
 		if _, _, err := v.resolveRecord(ctx, scope, handle); err != nil {
 			return err
 		}
-	}
-	s, _, err := v.broker.access(ctx, frontend.SessionAccess{Viewer: scope.Viewer, Device: scope.Device, Protocol: scope.Protocol}, sessionID)
-	if err != nil {
-		return err
 	}
 	// The plan already authorized this handle and bound the concrete source
 	// that opened. The release originally named by the handle can be stale.

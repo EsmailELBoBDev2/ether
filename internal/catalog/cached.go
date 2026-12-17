@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -572,7 +573,7 @@ func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64
 // CachedGetMany applies CachedGet's visibility gates to bounded local reads.
 // Missing or hidden titles are omitted. It never refreshes or admits fallbacks.
 func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	return c.cachedProjectedTitles(ctx, keys, c.cachedListVisible)
+	return c.cachedProjectedTitles(ctx, keys, nil)
 }
 
 // SessionTitles reads stored playback metadata, including locally owned
@@ -619,6 +620,23 @@ func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingK
 			}
 		}
 		keys = resolved
+	}
+	// A nil predicate selects the normal list gate. Fetch observed release
+	// evidence for the resolved movie keys before walking the title batch.
+	if visible == nil {
+		if c.config().ReleaseMode == config.ModeDigital {
+			var movies []core.RatingKey
+			for _, key := range keys {
+				if key.Kind() == core.KindMovie {
+					movies = append(movies, key)
+				}
+			}
+			ctx, err = c.readObservedHomeReleases(ctx, movies)
+			if err != nil {
+				return nil, err
+			}
+		}
+		visible = func(t *core.Title) bool { return c.visibleTitleAt(ctx, t) }
 	}
 	out, err := c.cachedGetMany(ctx, keys, true, visible)
 	if err != nil {

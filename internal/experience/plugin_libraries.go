@@ -455,93 +455,138 @@ func (s *Service) loadStoredViews(ctx context.Context, v *core.User) ([]frontend
 	}
 	out := make([]frontend.View, 0, len(libs))
 	for _, lib := range libs {
-		if v != nil && !v.AllowsLibrary(lib.ID) {
-			continue
+		view, err := s.storedLibraryView(ctx, v, lib)
+		if err != nil {
+			return nil, err
 		}
-		mt, native, ok := s.publishedLibrary(ctx, lib)
-		if !ok {
-			continue
+		if view.ID != "" {
+			out = append(out, view)
 		}
-		if v != nil && v.MaxContentRating != "" {
-			present, err := s.libraryHasRatedItems(ctx, v, lib, mt)
-			if err != nil {
-				return nil, err
-			}
-			if !present {
-				continue
-			}
-		}
-		revision := ""
-		if !lib.UpdatedAt.IsZero() {
-			revision = lib.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
-		}
-		view := frontend.View{
-			Revision:           revision,
-			ID:                 strconv.FormatInt(int64(lib.ID), 10),
-			LibraryID:          lib.ID,
-			GeneratedCatalogue: libraries.IsGeneratedCatalogue(lib),
-			Name:               lib.Name,
-			Type:               mt,
-			Virtual:            true,
-			KindKey:            lib.KindKey,
-			PluginID:           lib.PluginID,
-			Native:             native,
-			Subset:             libraryIsRuleSubset(lib),
-			TabsCustomized:     lib.TabsCustomized,
-		}
-		if lib.IsPluginBacked() {
-			if pres, hasPres := s.d.PluginLibraries.(PluginPresentationLibraries); hasPres {
-				if p, ok := pres.Presentation(ctx, lib); ok {
-					view.Media = p.Media
-					view.Card = lib.EffectiveCardShape(p.Card)
-					view.DateDisplay = p.DateDisplay
-					view.Experience = core.EffectiveLibraryExperience(p.Experience, p.Media)
-					view.Tabs = p.Tabs
-					view.Sorts = p.Sorts
-					view.SortLabels = p.SortLabels
-					view.Facets = p.Facets
-					if len(p.HiddenFacets) > 0 {
-						view.Facets = slices.DeleteFunc(slices.Clone(p.Facets), func(f frontend.ViewFacet) bool {
-							return p.HiddenFacets[f.ID]
-						})
-					}
-					view.ListLevels = p.ListLevels
-					view.KindLevels = p.KindLevels
-				}
-			}
-			if view.Card == "" && lib.CardShape != "" {
-				view.Card = lib.EffectiveCardShape("")
-			}
-			if lib.TabsCustomized && len(view.Tabs) == 0 && len(lib.Tabs) > 0 {
-				view.Tabs = libraryTabsToViewTabs(lib.Tabs, view.Sorts, false)
-			}
-		} else {
-			view.Card = lib.EffectiveCardShape("")
-			srcTabs := lib.Tabs
-			if !lib.TabsCustomized {
-				if lib.FolderOnly() {
-					srcTabs = core.DefaultLocalFoldersTabs()
-				} else {
-					srcTabs = core.DefaultCatalogueTabs()
-				}
-			}
-			view.Tabs = libraryTabsToViewTabs(srcTabs, defaultCatalogueSortIDs, true)
-			if lib.HasFolderSources() {
-				view.ListLevels = []string{"folder"}
-				view.KindLevels = []core.KindLevelView{
-					{Key: "folder", Label: "Folders", Media: core.MediaClassVideo, Role: string(core.MediaRoleCollection)},
-					{Key: "video", Label: "Videos", Parent: "folder", Media: core.MediaClassVideo, Role: string(core.MediaRoleItem)},
-				}
-			}
-		}
-		for _, tab := range lib.Tabs {
-			if tab.Hidden && tab.Kind == core.TabLibrary {
-				view.HiddenBrowseTabs = append(view.HiddenBrowseTabs, libraryTabToView(tab))
-			}
-		}
-		out = append(out, view)
 	}
 	return out, nil
+}
+
+// View loads just the requested library, using the same publication, rating
+// and presentation rules as the full library list.
+func (s *Service) View(ctx context.Context, viewer *core.Viewer, id string) (frontend.View, error) {
+	if s.d.PluginLibraries == nil {
+		views, err := s.Views(ctx, viewer)
+		if err != nil {
+			return frontend.View{}, err
+		}
+		for _, view := range views {
+			if view.ID == id {
+				return view, nil
+			}
+		}
+		return frontend.View{}, core.ErrNotFound
+	}
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return frontend.View{}, err
+	}
+	key, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || key <= 0 || strconv.FormatInt(key, 10) != id || !v.AllowsLibrary(core.LibraryID(key)) {
+		return frontend.View{}, core.ErrNotFound
+	}
+	lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(key))
+	if err != nil {
+		return frontend.View{}, err
+	}
+	view, err := s.storedLibraryView(ctx, v, lib)
+	if err == nil && view.ID == "" {
+		err = core.ErrNotFound
+	}
+	return view, err
+}
+
+func (s *Service) storedLibraryView(ctx context.Context, v *core.User, lib core.Library) (frontend.View, error) {
+	if v != nil && !v.AllowsLibrary(lib.ID) {
+		return frontend.View{}, nil
+	}
+	mt, native, ok := s.publishedLibrary(ctx, lib)
+	if !ok {
+		return frontend.View{}, nil
+	}
+	if v != nil && v.MaxContentRating != "" {
+		present, err := s.libraryHasRatedItems(ctx, v, lib, mt)
+		if err != nil {
+			return frontend.View{}, err
+		}
+		if !present {
+			return frontend.View{}, nil
+		}
+	}
+	revision := ""
+	if !lib.UpdatedAt.IsZero() {
+		revision = lib.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
+	}
+	view := frontend.View{
+		Revision:           revision,
+		ID:                 strconv.FormatInt(int64(lib.ID), 10),
+		LibraryID:          lib.ID,
+		GeneratedCatalogue: libraries.IsGeneratedCatalogue(lib),
+		Name:               lib.Name,
+		Type:               mt,
+		Virtual:            true,
+		KindKey:            lib.KindKey,
+		PluginID:           lib.PluginID,
+		Native:             native,
+		Subset:             libraryIsRuleSubset(lib),
+		TabsCustomized:     lib.TabsCustomized,
+	}
+	if lib.IsPluginBacked() {
+		if pres, hasPres := s.d.PluginLibraries.(PluginPresentationLibraries); hasPres {
+			if p, ok := pres.Presentation(ctx, lib); ok {
+				view.Media = p.Media
+				view.Card = lib.EffectiveCardShape(p.Card)
+				view.DateDisplay = p.DateDisplay
+				view.Experience = core.EffectiveLibraryExperience(p.Experience, p.Media)
+				view.Tabs = p.Tabs
+				view.Sorts = p.Sorts
+				view.SortLabels = p.SortLabels
+				view.Facets = p.Facets
+				if len(p.HiddenFacets) > 0 {
+					view.Facets = slices.DeleteFunc(slices.Clone(p.Facets), func(f frontend.ViewFacet) bool {
+						return p.HiddenFacets[f.ID]
+					})
+				}
+				view.ListLevels = p.ListLevels
+				view.KindLevels = p.KindLevels
+			}
+		}
+		if view.Card == "" && lib.CardShape != "" {
+			view.Card = lib.EffectiveCardShape("")
+		}
+		if lib.TabsCustomized && len(view.Tabs) == 0 && len(lib.Tabs) > 0 {
+			view.Tabs = libraryTabsToViewTabs(lib.Tabs, view.Sorts, false)
+		}
+	} else {
+		view.Card = lib.EffectiveCardShape("")
+		srcTabs := lib.Tabs
+		if !lib.TabsCustomized {
+			if lib.FolderOnly() {
+				srcTabs = core.DefaultLocalFoldersTabs()
+			} else {
+				srcTabs = core.DefaultCatalogueTabs()
+			}
+		}
+		view.Tabs = libraryTabsToViewTabs(srcTabs, defaultCatalogueSortIDs, true)
+		if lib.HasFolderSources() {
+			view.ListLevels = []string{"folder"}
+			view.KindLevels = []core.KindLevelView{
+				{Key: "folder", Label: "Folders", Media: core.MediaClassVideo, Role: string(core.MediaRoleCollection)},
+				{Key: "video", Label: "Videos", Parent: "folder", Media: core.MediaClassVideo, Role: string(core.MediaRoleItem)},
+			}
+		}
+	}
+	for _, tab := range lib.Tabs {
+		if tab.Hidden && tab.Kind == core.TabLibrary {
+			view.HiddenBrowseTabs = append(view.HiddenBrowseTabs, libraryTabToView(tab))
+		}
+	}
+	return view, nil
 }
 
 func (s *Service) libraryHasRatedItems(ctx context.Context, v *core.User, lib core.Library, mt core.MediaType) (bool, error) {

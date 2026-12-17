@@ -208,18 +208,20 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		return nil, errors.New("experience: dependencies unavailable")
 	}
 	liveLibraries := func() []experience.Library {
-		libs := a.configuredLibraries()
 		if a.libraries == nil || protocol == designerProtocol {
-			return libs
+			return a.configuredLibraries()
 		}
-		out := []experience.Library{}
-		for _, lib := range libs {
-			stored, err := a.libraries.Get(context.Background(), core.LibraryID(lib.ID))
-			if err != nil {
+		stored, err := a.libraries.List(context.Background())
+		if err != nil {
+			return nil
+		}
+		var out []experience.Library
+		for _, lib := range stored {
+			if lib.Hidden || lib.Source == core.LibraryPlugin {
 				continue
 			}
-			if _, _, published := presentLibraryForProtocol(stored.Present, protocol, stored.MediaType); published {
-				out = append(out, lib)
+			if _, _, published := presentLibraryForProtocol(lib.Present, protocol, lib.MediaType); published {
+				out = append(out, experience.Library{ID: int(lib.ID), Name: lib.Name, Type: lib.MediaType, Virtual: true})
 			}
 		}
 		return out
@@ -331,7 +333,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if protocol == "vela" {
 		interactions.GetMany = a.catalog.CachedGetMany
 	}
-	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {
+	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, VelaTokenKey: a.cfg.DerivedKey("vela-row-receipt-v1"), VelaRowKey: a.cfg.DerivedKey("vela-row-visit-v1"), PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {
 		_, _ = a.cachedOrLocalPersonalGetMany(ctx, keys)
 	}, PrepareBatch: interactions.PrepareBatch, Allowed: func(ctx context.Context, u *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject) bool {
 		return interactions.Allowed(ctx, u, subject)

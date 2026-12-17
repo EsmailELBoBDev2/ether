@@ -68,7 +68,13 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	if withTitles {
 		cols = qualifiedTitleCols("t") + ", "
 	}
-	for part := range store.Chunks(persons, peopleBatch) {
+	batch := peopleBatch
+	if core.SearchMemoFrom(ctx) != nil {
+		// One UNION arm per person. SQLite permits 500 compound terms;
+		// this is a statement boundary, so it never drops candidates.
+		batch = 500
+	}
+	for part := range store.Chunks(persons, batch) {
 		// One statement: each person's most popular credited titles with
 		// that person's credit rows on them, a row per credit.
 		var parts []string

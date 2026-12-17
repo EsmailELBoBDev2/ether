@@ -641,7 +641,7 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 	// instance configured. Play can still open its own runtime concurrently.
 	if core.KeepWork(ctx) {
 		initCtx, cancel := context.WithTimeout(context.Background(), DeadlineFor("/ether/configure"))
-		m.deliverSettings(initCtx, r.ID, rt)
+		m.deliverSettings(withSourceEgress(initCtx, r.Manifest), r.ID, rt)
 		cancel()
 	}
 	m.mu.Lock()
@@ -663,7 +663,7 @@ func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, u
 	m.runtimeManifests[r.ID] = r.Manifest
 	m.mu.Unlock()
 	if !core.KeepWork(ctx) {
-		m.deliverSettings(ctx, r.ID, rt)
+		m.deliverSettings(withSourceEgress(ctx, r.Manifest), r.ID, rt)
 	}
 	return rt, epoch, nil
 }
@@ -1083,10 +1083,14 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		callTimeout = 2 * deadline
 	}
 	path, _, _ := strings.Cut(req.Path, "?")
-	if strings.HasPrefix(path, "/ether/debrid/") {
+	switch {
+	case strings.HasPrefix(path, "/ether/debrid/"):
 		vctx = egress.WithPluginSourceRoute(vctx, egress.CapDebrid)
-	} else if strings.HasPrefix(path, "/stream/") || strings.HasPrefix(path, "/ether/open/") ||
-		strings.HasPrefix(path, "/ether/nzb/") || wasm.IsSourceSearchPath(path) {
+	case strings.HasPrefix(path, "/ether/metadata/"), strings.HasPrefix(path, "/ether/subtitles/"), strings.HasPrefix(path, "/ether/markers/"):
+		vctx = egress.WithPluginSourceRoute(vctx, egress.CapMetadata)
+	default:
+		// Source plugins may contact their providers from health and
+		// scheduled maintenance handlers as well as from playback routes.
 		vctx = withSourceEgress(vctx, r.Manifest)
 	}
 	cctx, cancel := context.WithTimeout(withCallSearchQuery(withCallPath(vctx, req.Path), searchQuery), callTimeout)

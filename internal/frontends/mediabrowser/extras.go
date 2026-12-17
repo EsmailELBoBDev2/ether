@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -504,20 +503,23 @@ func publicExtraURL(raw string) bool {
 }
 
 func newExtraHTTPClient(proxy func(*http.Request) (*url.URL, error)) *http.Client {
-	client := egress.Client(egress.CapExtras, 0)
-	transport := client.Transport.(*http.Transport)
-	if proxy != nil {
-		transport.Proxy = proxy
+	if proxy == nil {
+		proxy = http.ProxyFromEnvironment
 	}
-	transport.ResponseHeaderTimeout = 20 * time.Second
-	transport.IdleConnTimeout = 30 * time.Second
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 || !publicExtraURL(req.URL.String()) {
-			return errors.New("refused trailer redirect")
-		}
-		return nil
+	return &http.Client{
+		Timeout: 0,
+		Transport: &http.Transport{
+			Proxy:                 proxy,
+			ResponseHeaderTimeout: 20 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || !publicExtraURL(req.URL.String()) {
+				return errors.New("refused trailer redirect")
+			}
+			return nil
+		},
 	}
-	return client
 }
 
 // away reports whether the client is outside the local network.

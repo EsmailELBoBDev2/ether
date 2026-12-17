@@ -259,6 +259,9 @@ func withHealthDeadline(ctx context.Context, minimum time.Duration) (context.Con
 	if floor := time.Now().Add(minimum); cutoff.Before(floor) {
 		cutoff = floor
 	}
+	if ordinary, ok := ctx.Value(rankedCandidateDeadlineKey{}).(time.Time); ok && ordinary.Before(cutoff) {
+		cutoff = ordinary
+	}
 	if parent, ok := ctx.Deadline(); ok && !parent.After(cutoff) {
 		return ctx, func() {}
 	}

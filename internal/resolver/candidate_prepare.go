@@ -73,7 +73,7 @@ func (s *Service) launchValidation(wg *sync.WaitGroup, workCtx context.Context, 
 	}()
 }
 
-type rankedGrabDeadlineKey struct{}
+type rankedCandidateDeadlineKey struct{}
 
 // runValidation starts after the caller has reserved a health check for the lead.
 func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, finalWave bool) validation {
@@ -81,8 +81,8 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		budget := checkBudgetFor(parent, m.rel, final)
 		if end := obfuscatedPlayDeadline(parent, m.rel); !end.IsZero() {
 			now := time.Now()
-			if grabEnd := now.Add(budget); end.After(grabEnd) {
-				parent = context.WithValue(parent, rankedGrabDeadlineKey{}, grabEnd)
+			if ordinaryEnd := now.Add(budget); end.After(ordinaryEnd) {
+				parent = context.WithValue(parent, rankedCandidateDeadlineKey{}, ordinaryEnd)
 				budget = end.Sub(now)
 			}
 		}
@@ -506,7 +506,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				defer stop()
 			}
 		}
-		if end, ok := ctx.Value(rankedGrabDeadlineKey{}).(time.Time); ok {
+		if end, ok := ctx.Value(rankedCandidateDeadlineKey{}).(time.Time); ok {
 			grabCtx, stop := context.WithDeadline(ctx, end)
 			v = s.grabCandidate(grabCtx, rel).validation
 			stop()

@@ -87,8 +87,17 @@ func TestSearchFiltersBeforeLimitAndBackfills(t *testing.T) {
 		},
 	}
 	got, err := s.Find(ctx, &core.User{}, "query", []core.MediaType{core.TypeMovie, core.TypeEpisode}, 1)
-	if err != nil || len(got) != 1 || got[0].Key != 13 || calls != 3 {
+	if err != nil || len(got) != 1 || got[0].Key != 13 || calls != 1 {
 		t.Fatalf("backfill: %+v, %v, calls %d", got, err, calls)
+	}
+
+	// The first candidate window can be full of filtered hits. A submitted
+	// search must still fill the page from the next window.
+	items = []core.Title{episode, {Key: 12, Type: core.TypeMovie}, {Key: 14, Type: core.TypeMovie, Adult: true}, {Key: 13, Type: core.TypeMovie}}
+	calls = 0
+	got, err = s.Find(ctx, &core.User{}, "query", []core.MediaType{core.TypeMovie, core.TypeEpisode}, 1)
+	if err != nil || len(got) != 1 || got[0].Key != 13 || calls != 2 {
+		t.Fatalf("backfill past first window: %+v, %v, calls %d", got, err, calls)
 	}
 }
 

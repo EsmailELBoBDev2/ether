@@ -734,7 +734,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	planBase := frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Item: key, Channel: channel, Version: version, ResolvedRelease: resolvedRelease, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: intent}
 	planCtx := r.Context()
 	if playback && channel == "" {
-		planCtx = frontend.WithPlaybackDelivery(planCtx)
+		planCtx = frontend.WithPlaybackRequestTime(frontend.WithPlaybackDelivery(planCtx), requested)
 	}
 	var menu <-chan []frontend.ReleaseVariant
 	if i.host.Editions != nil && (!versionRequested || keepVersionMenu) && channel == "" && !key.IsPluginKey() && !key.IsLocalPersonalKey() && playbackItem.Title != "" {
@@ -897,6 +897,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				i.host.Log.Warn("jellyfin static PlaybackInfo open", "err", err)
 			}
 		} else {
+			i.noteRenegotiatedFeature(frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, key, session.ID, requested)
 			i.introStarts.supersede(v.ID, dev.ID, session.ID)
 			timings.session = session.ID
 			i.rememberAnonymousSession(r, v, session.ID, key, channel, dev, version, detailSource, sourceID, planBase)
@@ -963,7 +964,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					i.host.Log.Warn("jellyfin static PlaybackInfo stream", "err", err)
 				}
 			} else {
-				i.rememberIntroStart(planBase, streamRequest, session.ID, url)
+				i.rememberIntroStart(planBase, streamRequest, session.ID, url, requested)
 				scopedURL := url
 				if format == frontend.StreamDirect {
 					if prefix, ok := r.Context().Value(prefixKey{}).(string); ok {
@@ -1831,7 +1832,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if i.protocol == "jellyfin" && body.LiveStreamId == "" && !timelineLiveItem(body) {
 		body.PlaySessionId = canonicalPlaySessionID(body.PlaySessionId)
 	}
-	i.introFeatureTimeline(r, v, &body, stopped)
+	i.introFeatureTimeline(r, v, &body, stopped, started)
 	// One out-of-range tick field must not drop the whole report (#1315).
 	// Clients send -1 for "position unknown" while live, paused or before a
 	// seek. An unknown runtime is treated like an omitted one. An unknown

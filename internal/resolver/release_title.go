@@ -55,12 +55,11 @@ type releaseTitleVerdict struct {
 }
 
 type releaseTitleCache struct {
-	mu          sync.Mutex
-	seen        map[releaseTitleKey]releaseTitleVerdict
-	warmErr     map[releaseTitleKey]time.Time
-	lastWarm    time.Time
-	flights     flight.Group[releaseTitleKey, core.IDs]
-	keepFlights flight.Group[releaseTitleKey, core.IDs]
+	mu       sync.Mutex
+	seen     map[releaseTitleKey]releaseTitleVerdict
+	warmErr  map[releaseTitleKey]time.Time
+	lastWarm time.Time
+	flights  flight.Group[releaseTitleKey, core.IDs]
 }
 
 type releaseTitleWarmJob struct {
@@ -174,14 +173,14 @@ func canLookupReleaseTitle(parsed string, t *core.Title, sreq core.SearchRequest
 	return !releaseparse.IsObfuscated(parsed) && titleMismatchRecoverable(parsed, t, sreq)
 }
 
-func (s *Service) titleMismatchIdentityOnly(rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string) bool {
+func (s *Service) titleMismatchIdentityOnly(keep bool, rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string) bool {
 	if sreq.AnimeEpisode() && sreq.AnimeNames() != nil {
 		return false
 	}
 	if !canLookupReleaseTitle(rel.Info.Title, t, sreq) {
 		return false
 	}
-	acceptYear := func(y int) bool { return t != nil && s.seriesYearAccepted(t.ShowKey, y) }
+	acceptYear := func(y int) bool { return t != nil && s.seriesYearAcceptedFor(keep, t.ShowKey, y) }
 	return rejectIdentityMetadata(rel, t, sreq, catalogLang, acceptYear, true) == ""
 }
 
@@ -262,11 +261,7 @@ func (s *Service) fetchReleaseTitle(ctx context.Context, key releaseTitleKey, ra
 	if releaseparse.IsObfuscated(rawTitle) || releaseparse.TitleTooGeneric(rawTitle) || releaseparse.TitleTooGeneric(key.title) {
 		return core.IDs{}, nil
 	}
-	flights := &s.releaseTitles.flights
-	if core.KeepWork(ctx) {
-		flights = &s.releaseTitles.keepFlights
-	}
-	ids, err := flights.Do(ctx, key, func(ctx context.Context) (core.IDs, error) {
+	ids, err := s.releaseTitles.flights.Do(ctx, key, func(ctx context.Context) (core.IDs, error) {
 		if ids, ok := s.cachedReleaseTitle(key); ok {
 			return ids, nil
 		}
@@ -552,7 +547,8 @@ func (s *Service) warmReleaseTitlesForSearch(t *core.Title, req core.SearchReque
 		if !strings.HasPrefix(rejectIdentity(rel, t, req, lang), "title mismatch") {
 			continue
 		}
-		if s.titleMismatchIdentityOnly(rel, t, req, lang) {
+		// Refill searches run on the service context, never under Keep.
+		if s.titleMismatchIdentityOnly(false, rel, t, req, lang) {
 			unmatched = append(unmatched, rel)
 		}
 	}

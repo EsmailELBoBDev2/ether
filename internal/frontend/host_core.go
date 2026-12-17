@@ -288,8 +288,23 @@ func WithLocalResponse(ctx context.Context) context.Context {
 	return core.WithLocalResponse(ctx)
 }
 
+// LocalResponse reports whether ctx requests a local-only answer.
+func LocalResponse(ctx context.Context) bool {
+	return core.LocalResponse(ctx)
+}
+
 func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelFunc) {
 	return core.WithDetailEnrichment(ctx)
+}
+
+func WithDetailEnrichmentBudget(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	return core.WithDetailEnrichmentBudget(ctx, budget)
+}
+
+// ConfirmMediaRedirect asks the bound source to confirm an advancing
+// report from a player that reads a redirected source directly.
+func ConfirmMediaRedirect(playback Playback, id string, position time.Duration, state string) bool {
+	return core.ConfirmMediaRedirect(playback, id, position, state)
 }
 
 // WithoutLocalResponse clears LocalResponse on ctx while preserving deadlines,
@@ -465,3 +480,8 @@ func ClientCatalogueCount(ctx context.Context) bool { return core.ClientCatalogu
 
 // DescriptiveSearchBudget bounds a descriptive search job, agent fallback included.
 const DescriptiveSearchBudget = core.DescriptiveSearchBudget
+
+// WithPlaybackRequestTime records when the frontend received the play request.
+func WithPlaybackRequestTime(ctx context.Context, at time.Time) context.Context {
+	return core.WithPlaybackRequestTime(ctx, at)
+}

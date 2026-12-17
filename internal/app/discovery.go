@@ -591,13 +591,14 @@ func (a *App) overlayPluginBadgeSets(ctx context.Context) []overlays.PluginBadge
 	out := make([]overlays.PluginBadgeSet, len(active))
 	for i, ps := range active {
 		out[i] = overlays.PluginBadgeSet{
-			RatingMark:  ps.RatingMark,
-			PluginID:    ps.PluginID,
-			PluginName:  ps.PluginName,
-			Key:         ps.Key,
-			LayerKey:    ps.LayerKey,
-			Label:       ps.Label,
-			Description: ps.Description,
+			RatingMark:    ps.RatingMark,
+			RatingIconSVG: ps.RatingIconSVG,
+			PluginID:      ps.PluginID,
+			PluginName:    ps.PluginName,
+			Key:           ps.Key,
+			LayerKey:      ps.LayerKey,
+			Label:         ps.Label,
+			Description:   ps.Description,
 		}
 	}
 	return out

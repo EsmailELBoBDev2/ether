@@ -104,7 +104,7 @@ func (b *Broker) retireAbandonedSources(current *brokerSession, opened time.Time
 		if s == nil || s.ID == current.playID || s.UserID != current.public.ViewerID ||
 			s.ClientID != current.clientID || s.Key != current.public.Item || s.Client.Protocol != current.public.Protocol ||
 			s.IndependentRead || s.Client.StaticRead || s.PlaybackGroup != "" || s.LiveChannel != nil ||
-			(s.PreparedOnly && s.BytesServed == 0 && s.ViewerState == "") ||
+			(s.PreparedOnly && !s.MediaDelivered() && s.ViewerState == "") ||
 			s.StartedAt.After(opened) || s.Watched > 0 || s.ViewerState == "playing" {
 			continue
 		}

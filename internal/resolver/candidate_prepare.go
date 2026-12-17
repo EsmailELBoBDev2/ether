@@ -621,6 +621,15 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				} else {
 					v.healthy, v.healthCached, v.err = s.checkHealthCachedKeys(healthCtx, rel.ID, verifyKeys, v.nzb)
 				}
+				if protocolOf(rel) == core.ProtocolUsenet && !v.healthCached && errors.Is(v.err, core.ErrArticleMissing) {
+					core.ReportMissingUsenetCheck(ctx, rel.ID, time.Since(at))
+					if !pinned {
+						// A conclusive negative applies to the same NZB even
+						// when discovery ran ahead of the ranked check.
+						s.recordUsenetVerdict(rel, v.nzb, false, core.ErrArticleMissing.Error())
+						s.noteFailedHealth(rel.ID)
+					}
+				}
 				if staged.started() {
 					v.stagedHealth = staged.request
 					if playChecks != nil {
@@ -636,7 +645,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				if !v.healthCached && v.stagedHealth == nil && !pinned && ctx.Value(speculativeHealthKey{}) == nil {
 					if v.healthy && v.err == nil {
 						s.recordUsenetVerdict(rel, v.nzb, true, "")
-					} else if (!v.healthy && v.err == nil) || permanentFailure(v.err) {
+					} else if (!v.healthy && v.err == nil) || permanentFailure(v.err) && !errors.Is(v.err, core.ErrArticleMissing) {
 						reason := "health_unhealthy"
 						if v.err != nil {
 							reason = v.err.Error()

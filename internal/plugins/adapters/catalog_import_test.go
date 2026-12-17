@@ -23,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
@@ -74,6 +75,18 @@ func (f *fakeCatalogAddonServer) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, body)
 	})
+}
+
+// waitCollectionsIdle waits for every detached collection build to finish.
+func waitCollectionsIdle(t *testing.T, cols *collections.Service) {
+	t.Helper()
+	for idle := cols.BackgroundIdle(); idle != nil; idle = cols.BackgroundIdle() {
+		select {
+		case <-idle:
+		case <-t.Context().Done():
+			t.Fatal("collection builds did not finish")
+		}
+	}
 }
 
 func (f *fakeCatalogAddonServer) countPath(substr string) int {
@@ -155,9 +168,13 @@ func newImportTestHarness(t *testing.T, colOpts ...collections.Option) *importTe
 		}
 	}
 
+	// Track detached builds so steps can wait for them and none outlive the test.
+	background := &lifecycle.Group{}
+	t.Cleanup(background.Close)
 	opts := append([]collections.Option{
 		collections.WithIndexTTL(time.Hour),
 		collections.WithLiveTTL(time.Hour),
+		collections.WithBackground(background),
 	}, colOpts...)
 	cols, err := collections.New(db, cat, log, opts...)
 	if err != nil {
@@ -535,6 +552,8 @@ func TestStremioAddonImportPagingIDMappingAndManifestSync(t *testing.T) {
 	}
 
 	// 6. Rate-limit backoff: HTTP 429 pauses subsequent background builds for that add-on.
+	// Builds started by the manifest sync above must finish before counting.
+	waitCollectionsIdle(t, h.cols)
 	h.fake.mu.Lock()
 	h.fake.rateLimitOn = true
 	h.fake.retryAfter = "120"

@@ -51,6 +51,7 @@ type searchCacheWriter struct {
 	idle     chan struct{}
 	cancel   context.CancelFunc
 	closed   bool
+	keepers  *rejectedKeepers // the rejected keepers of the clients served
 }
 
 func (w *searchCacheWriter) put(job *searchCacheWrite) {
@@ -201,7 +202,24 @@ func (w *searchCacheWriter) recentSearches(now time.Time, indexer string, limit 
 	return jobs
 }
 
+// close shuts the writer down in producer order: queued searches and
+// playback payloads first (a payload may hand an unplayable document to the
+// rejected keepers), then the keepers, then what their writes settle into:
+// the fetch record and the budget writes.
 func (w *searchCacheWriter) close() {
+	w.drain()
+	if w.keepers != nil {
+		w.keepers.closeWithin(5 * time.Second)
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	w.fetches.close(deadline.C)
+	w.budget.close()
+}
+
+// drain stops taking writes and flushes the queued ones, cancelling them
+// after 5 seconds.
+func (w *searchCacheWriter) drain() {
 	w.mu.Lock()
 	w.closed = true
 	idle, stop := w.idle, w.cancel
@@ -217,10 +235,6 @@ func (w *searchCacheWriter) close() {
 		}
 		stop()
 	}
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	w.fetches.close(deadline.C)
-	w.budget.close()
 }
 
 func (w *searchCacheWriter) run(ctx context.Context) {

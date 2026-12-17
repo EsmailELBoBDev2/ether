@@ -126,10 +126,7 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 			s.reloadViewerChoice(ctx, arg)
 		case "seadex":
 			if k, err := strconv.ParseInt(arg, 10, 64); err == nil {
-				s.mu.Lock()
-				delete(s.seaDexMem, k)
-				delete(s.seaDexDBMiss, k)
-				s.mu.Unlock()
+				s.invalidateSeaDex(ctx, k)
 			}
 		case "reltitle":
 			s.loadReleaseTitles(ctx)

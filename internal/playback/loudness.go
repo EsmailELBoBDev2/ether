@@ -12,8 +12,9 @@ func (m *Manager) queueVideoLoudness(s *session, before, at time.Duration) {
 	}
 	s.mu.Lock()
 	g, decision := s.cur, s.deliveryDecision
+	delivered := s.mediaDeliveredLocked()
 	s.mu.Unlock()
-	if g == nil || g.src == nil || (decision == nil && s.mediaBytes.Load() == 0) {
+	if g == nil || g.src == nil || (decision == nil && !delivered) {
 		return
 	}
 	g.mu.Lock()

@@ -86,6 +86,7 @@ func (s *Service) loadDiskLocked() {
 		for i := range s.feeds {
 			s.feeds[i].retryAt = time.Unix(snap.SavedAt, 0).Add(s.opts.TTL)
 		}
+		// Legacy snapshots cannot prove coverage of the configured feeds.
 		idx.buildTitleIDs()
 		s.idx.Store(idx)
 		s.legacy = true
@@ -122,6 +123,7 @@ func (s *Service) loadDiskLocked() {
 			s.feeds[i] = state
 		}
 		idx := indexFromFeeds(s.feeds)
+		idx.asOf = snapshotDate(configs, s.feeds)
 		if hasMappings(idx) {
 			idx.generation = 1
 			s.idx.Store(idx)

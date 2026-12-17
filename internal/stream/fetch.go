@@ -52,6 +52,7 @@ type flightKey struct {
 
 // flight is one in-progress segment fetch that same-priority requests join.
 type flight struct {
+	transfer  core.SourceTransfer
 	decoded   chan struct{}    // validated bytes ready; independent of cache persistence
 	stored    chan struct{}    // completed any cache persistence, for durable prefetch waiters
 	cacheID   string           // cache namespace owned by this flight
@@ -111,21 +112,23 @@ type windowRead struct {
 
 // fetchOpts says where a fetched segment may be stored.
 type fetchOpts struct {
-	allowance      *repairAllowance // charged only for transfers this work starts
-	repairProgress func(*postedFile, int, core.RepairEvent) core.RepairWindow
-	burstUntil     time.Time
-	parallel       int                   // independent bulk-reader window concurrency
-	repairValid    func() bool           // readahead cursor still needs this work
-	onMissing      func() bool           // speculative caller found a gap, before repair
-	cacheID        string                // release ID for the disk cache; "" = don't use it
-	meter          *deliveryMeter        // the source this fetch delivers for; nil = none
-	afterJump      bool                  // let a forward jump bypass the stream wait on a raised flight
-	prefix         *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
-	progress       *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
-	prefixFailure  *prefixFailure        // the provisional read already tried the first slot
-	windowRead     windowRead            // foreground read eligible for the full-window hedge
-	windowHead     func() bool           // predicate owned by an actual flight
-	views          *viewSink             // readFile lends segment bytes here instead of copying (ReadViewsAtContext)
+	allowance        *repairAllowance // charged only for transfers this work starts
+	repairProgress   func(*postedFile, int, core.RepairEvent) core.RepairWindow
+	burstUntil       time.Time
+	parallel         int                   // independent bulk-reader window concurrency
+	repairValid      func() bool           // readahead cursor still needs this work
+	onMissing        func() bool           // speculative caller found a gap, before repair
+	cacheID          string                // release ID for the disk cache; "" = don't use it
+	meter            *deliveryMeter        // the source this fetch delivers for; nil = none
+	afterJump        bool                  // let a forward jump bypass the stream wait on a raised flight
+	opening          *openingArticle       // bounded descriptor-prefix read of this exact article
+	prefix           *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
+	progress         *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
+	prefixFailure    *prefixFailure        // the provisional read already tried the first slot
+	throughputCursor *cursor               // playback read or its near read-ahead
+	windowRead       windowRead            // foreground read eligible for the full-window hedge
+	windowHead       func() bool           // predicate owned by an actual flight
+	views            *viewSink             // readFile lends segment bytes here instead of copying (ReadViewsAtContext)
 
 	// Keep the flags together so fetch options retain their ordinary size.
 	layoutProbe  bool // optional sibling discovery does not establish playback health
@@ -269,6 +272,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		// The owner's stream key lets the fetcher tell this stream's stalls
 		// from other viewers' variance.
 		parent := core.WithStreamKey(core.InheritBackground(e.ctx, ctx), core.StreamKey(ctx))
+		if core.IsUsenetCacheFill(ctx) {
+			parent = core.WithUsenetCacheFill(parent)
+		}
 		if prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx) {
 			parent = core.WithInterruptiblePrefetch(parent)
 		}
@@ -279,6 +285,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			if read := core.PlaybackReadFrom(ctx); read.PlayID != "" {
 				parent = core.WithPlaybackRead(parent, read)
 			}
+		}
+		if head := openingArticleFor(ctx, id); head != nil {
+			fo.opening = head
 		}
 		fctx, cancel := context.WithCancelCause(parent)
 		liveCtx, liveCancel := context.WithCancel(fctx)
@@ -320,9 +329,12 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		e.flights[fkey] = fl
 		rel.refs++ // the flight can publish after its caller leaves
 		e.wg.Add(1)
+		fctx = core.WithSourceProgress(fctx, &core.SourceProgress{Received: fl.transfer.Receive})
 		go e.run(fctx, fl, fkey, rel, pf, i, id, prio, fo)
 	}
+	stopWatching := fl.transfer.Watch(ctx)
 	e.mu.Unlock()
+	defer stopWatching()
 
 	detach := func() bool {
 		e.mu.Lock()
@@ -850,6 +862,19 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 			return nil, false, err
 		}
 	}
+	if head := fo.opening; head != nil && head.id == id && fo.progress == nil {
+		select {
+		case <-head.done:
+			if len(head.data) > 0 && pf.validateArticleIdentity(i, head.data, head.part) == nil {
+				if seg, err := e.normalize(pf, i, head.data, head.part); err == nil {
+					e.noteBodyOutcome(id, nil, ctx)
+					return seg, false, nil
+				}
+			}
+		default:
+			// Keep the regular provider path available if the hint is slow.
+		}
+	}
 	var lastErr error
 	retries := e.opts.Retries
 	// A fetcher that owns per-provider retries must not be retried as a whole:
@@ -906,12 +931,14 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 		if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errRepairAllowance) {
 			return nil, false, err
 		}
-		if errors.Is(err, core.ErrArticleMissing) {
+		if errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrUnmeteredArticleUnavailable) {
 			// A repost of the part is tried before PAR2 repair or failover.
 			if seg, aerr := e.loadAlternate(ctx, pf, i, prio, fo); seg != nil || aerr != nil {
 				return seg, false, aerr
 			}
-			e.noteMissing(pf, fo)
+			if errors.Is(err, core.ErrArticleMissing) {
+				e.noteMissing(pf, fo)
+			}
 			return nil, false, fmt.Errorf("stream: %s part %d <%s>: %w", pf.Name(), i+1, id, err)
 		}
 		if ctx.Err() != nil {
@@ -950,6 +977,10 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 			return nil, core.ArticlePart{}, err
 		}
 		defer func() { fo.allowance.settle(reserved, len(data)) }()
+	}
+	if fo.throughputCursor != nil && fo.meter != nil && fo.meter.owner != nil &&
+		prio != core.PriorityPrefetch && fo.allowance == nil && !core.IsBackgroundCheck(ctx) {
+		ctx = core.WithUsenetThroughputRoute(ctx, fo.meter.owner.throughputRoute(fo.throughputCursor, prio))
 	}
 	started := fo.meter.begin()
 	ctx = core.WithProviderMissHint(ctx, &pf.misses)

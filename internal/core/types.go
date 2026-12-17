@@ -65,6 +65,7 @@ type Person struct {
 // [series]). Real hierarchy parents carry Key; synthetic facet-backed parents
 // (such as a 1-level book's series facet) carry FacetID (e.g. "facet:series:Dune").
 type TitleParent struct {
+	BackdropPath string    `json:"-"`
 	UpdatedAt    time.Time `json:"-"`
 	Key          RatingKey `json:"-"`
 	FacetID      string    `json:"facetId,omitempty"`
@@ -206,6 +207,12 @@ type Title struct {
 	// one exists). Empty when the year came from a premiere or the release
 	// itself. Not serialized.
 	PrimaryReleased time.Time `json:"-"`
+	// FirstPublicScreening is the earliest dated premiere, theatrical or digital release.
+	FirstPublicScreening time.Time `json:"-"`
+	// HomeVideoReleased is the earliest digital or physical release, excluding TV airings.
+	HomeVideoReleased time.Time `json:"-"`
+	// TheatricalReleaseKnown records cinema evidence, including undated screenings.
+	TheatricalReleaseKnown bool `json:"-"`
 	// YearSource records which date produced Year: primary, premiere,
 	// released, none, or missing. Empty means a row stored before that
 	// date was kept. Not serialized.
@@ -752,6 +759,8 @@ func embeddedImageSubtitleFormat(codec string) string {
 }
 
 type ClientCaps struct {
+	// NoDeviceFit selects a source for storage or availability without a playback device.
+	NoDeviceFit                  bool       `json:"-"`
 	Screen                       ScreenSize `json:"screen,omitzero"`
 	ImageSubtitleWindowsExplicit bool       `json:"imageSubtitleWindowsExplicit,omitempty"`
 	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.

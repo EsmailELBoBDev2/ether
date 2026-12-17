@@ -113,9 +113,9 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 		switch term.Sort {
 		case core.SortPlaylistMediaCount:
 			value = target + ".leaf_count"
-		case core.SortPlaylistViewCount:
+		case core.SortPlaylistViewCount, core.SortPlayCount:
 			value = fmt.Sprintf("COALESCE((SELECT w.view_count FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key), 0)", viewer, target)
-		case core.SortLastViewed:
+		case core.SortLastViewed, core.SortPlayed:
 			value = fmt.Sprintf("(SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=%d AND w.rating_key=%s.key AND w.last_viewed_at>0)", viewer, target)
 		case core.SortIndex:
 			if typ == core.TypeSeason {
@@ -155,6 +155,12 @@ func (c *Catalog) compileBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 				value = "COALESCE(" + c.seasonDates(target, now).added + ",0)"
 			case core.TypeShow:
 				value = target + ".show_added_ts"
+			case "":
+				if alias == "t" && q.Filter.CollectionMembers != 0 {
+					value = "CASE WHEN " + target + ".type='show' THEN " + target + ".show_added_ts ELSE " + target + ".released_ts END"
+					break
+				}
+				fallthrough
 			default:
 				value = fmt.Sprintf("CASE WHEN %[1]s.release_known=1 AND %[1]s.released_ts<=%[2]d THEN %[1]s.released_ts ELSE 0 END", target, now)
 			}
@@ -229,8 +235,17 @@ func indexedBrowseSort(q core.BrowseQuery, alias string) indexedSortPage {
 	if first.Desc {
 		dir, suffix = " DESC", "_desc"
 	}
-	if len(q.SortTerms) == 1 && alias == "e" && first.Scope == core.TypeShow && first.Sort == core.SortTitle {
-		return indexedSortPage{"catalog_episode_show_title" + suffix, "e.episode_show_sort_title" + dir + ", e.key ASC"}
+	if alias == "e" && first.Scope == core.TypeShow && first.Sort == core.SortTitle {
+		order := "e.episode_show_sort_title" + dir
+		if len(q.SortTerms) == 1 {
+			return indexedSortPage{"catalog_episode_show_title" + suffix, order + ", e.key ASC"}
+		}
+		if len(q.SortTerms) == 2 {
+			second := q.SortTerms[1]
+			if second.Scope == "" && second.Sort == core.SortTitle && second.Desc == first.Desc {
+				return indexedSortPage{"catalog_episode_show_title_tie" + suffix, order + ", e.sort_title" + dir + ", e.key ASC"}
+			}
+		}
 	}
 	if first.Scope != "" {
 		return indexedSortPage{}

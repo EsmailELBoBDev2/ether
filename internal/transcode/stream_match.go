@@ -88,3 +88,32 @@ func matchReplacementStream(info core.MediaInfo, prev *core.StreamInfo, typ stri
 	}
 	return firstMain
 }
+
+// CheckStalledInputTracks requires a real match for each selected track before
+// recovering a stalled revision-pinned encoder. Normal automatic replacement
+// can fall back to a different main audio track; a pinned selection cannot.
+func (s *Session) CheckStalledInputTracks(info core.MediaInfo) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type selectedTrack struct {
+		index int
+		kind  string
+	}
+	tracks := []selectedTrack{
+		{s.audioMatchBaseDecision().AudioStream, "audio"},
+		{s.decision.SubtitleStream, "subtitle"},
+	}
+	if s.softSubtitleStream != nil {
+		tracks = append(tracks, selectedTrack{s.softSubtitleInputIndex, "subtitle"})
+	}
+	for _, track := range tracks {
+		if track.index < 0 {
+			continue
+		}
+		prev := findStream(s.info, track.index, track.kind)
+		if info.Estimated || prev == nil || trackmatch.Best(info.Streams, *prev, trackmatch.Options{Position: -1, EmbeddedOnly: true}).Position < 0 {
+			return core.ErrNotAvailable
+		}
+	}
+	return nil
+}

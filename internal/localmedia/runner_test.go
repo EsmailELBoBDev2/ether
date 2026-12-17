@@ -471,11 +471,16 @@ func TestManualMatchProbeStartsOnPlay(t *testing.T) {
 	writeRel(t, root.Path, "m/film.mkv", "film")
 	add(t, svc, root.ID, "m/film.mkv", 1)
 	file := onlyFile(t, svc, root.ID, "m")
+	played := make(chan struct{})
 	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
 		ProbeFile: func(context.Context, string) (localmedia.Probe, error) {
 			return localmedia.NewProbe(core.MediaInfo{Duration: time.Hour}), nil
 		},
+		OnPlayed: func(context.Context, localmedia.File, core.EpisodeNumber) {
+			close(played)
+		},
 	})
+	t.Cleanup(runner.Close)
 	match := localmedia.ManualMatch{Kind: "movie", Candidate: &localmedia.Candidate{TMDB: 603}}
 	if err := svc.ResolveNeedsLook(ctx, file.ID, match); err != nil {
 		t.Fatal(err)
@@ -485,7 +490,11 @@ func TestManualMatchProbeStartsOnPlay(t *testing.T) {
 		t.Fatalf("manual match did not save independently of the probe: %+v, %v", saved, err)
 	}
 	runner.NotifyPlayed(file.ID)
-	runner.Close()
+	select {
+	case <-played:
+	case <-time.After(10 * time.Second):
+		t.Fatal("playback analysis did not finish the played file")
+	}
 	if probe, ok, err := svc.FileProbe(ctx, file.ID); err != nil || !ok || probe.Info.Duration != time.Hour {
 		t.Fatalf("played file probe: %+v, %v, %v", probe, ok, err)
 	}

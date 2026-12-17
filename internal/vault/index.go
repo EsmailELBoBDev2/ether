@@ -198,12 +198,12 @@ CREATE INDEX vault_tvdb ON vault_releases(tvdb);
 CREATE INDEX vault_imdb ON vault_releases(imdb);
 `)
 	store.Register("vault", 9, `SELECT 1;`)
-	store.Register("vault", 18, `
+	store.Register("vault", 19, `
 ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
 `)
 	// When an alias was added: a rejected document keeps its newest aliases.
-	store.Register("vault", 19, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
+	store.Register("vault", 20, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
 	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
 	store.RegisterPostgresApply("vault", 9, migrateVaultListPostgres)
 	store.Register("vault", 10, `
@@ -741,8 +741,8 @@ func scanPageRow(row interface{ Scan(...any) error }) (pageRow, error) {
 // SpeedSampleKeys returns a bounded window of recent NZBs, largest first.
 func (v *library) SpeedSampleKeys(ctx context.Context) ([]Key, error) {
 	rows, err := v.DB.QueryContext(ctx, `SELECT key FROM (
-        SELECT key,size,added FROM vault_releases
-        WHERE kind='usenet' AND dead=0 AND segments>0
+        SELECT key,size,added FROM vault_releases r
+        WHERE kind='usenet' AND dead=0 AND segments>0 AND NOT (`+pluginNZBKeyPredicate+`)
         ORDER BY added DESC,key LIMIT 32
     ) recent ORDER BY size DESC,added DESC,key LIMIT 4`)
 	if err != nil {
@@ -1544,7 +1544,7 @@ func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, 
 	var key Key
 	var matches int
 	err := v.DB.QueryRowContext(ctx, `SELECT COALESCE(min(key),''),count(*) FROM
-		(SELECT key FROM vault_releases WHERE kind='usenet' AND dead NOT IN (?,?,?) AND name=? AND size=? LIMIT 2) matches`, quotaEvicted, rejectedDead, rejectedEvicted, name, size).Scan(&key, &matches)
+		(SELECT key FROM vault_releases r WHERE kind='usenet' AND dead NOT IN (?,?,?) AND name=? AND size=? AND NOT (`+pluginNZBKeyPredicate+`) LIMIT 2) matches`, quotaEvicted, rejectedDead, rejectedEvicted, name, size).Scan(&key, &matches)
 	return key, err == nil && matches == 1, err
 }
 
@@ -1690,7 +1690,12 @@ func (v *library) keysByPosition(ctx context.Context, rels []core.Release) ([]Ke
 		vals = append(vals, "(CAST(? AS INTEGER),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT))")
 		a = append(a, pos, r.ID, i, k, base)
 	}
-	rows, e := v.DB.QueryContext(ctx, "WITH candidates(pos,id,idx,k,base) AS (VALUES "+strings.Join(vals, ",")+`) SELECT c.pos, r.key FROM candidates c LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base)) JOIN vault_releases r ON r.key=CASE WHEN c.k<>'' THEN c.k ELSE a.key END OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base) WHERE r.dead=0`, a...)
+	rows, e := v.DB.QueryContext(ctx, "WITH candidates(pos,id,idx,k,base) AS (VALUES "+strings.Join(vals, ",")+`)
+		SELECT c.pos, r.key FROM candidates c
+		LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base))
+		JOIN vault_releases r ON r.key=CASE WHEN a.key LIKE '`+pluginNZBKeyPrefix+`%' THEN a.key ELSE COALESCE(NULLIF(c.k,''),a.key) END
+			OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base AND NOT (`+pluginNZBKeyPredicate+`))
+		WHERE r.dead=0`, a...)
 	if e != nil {
 		return nil, e
 	}
@@ -1870,7 +1875,22 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 }
 func (v *library) Stats(ctx context.Context) (Stats, error) {
 	s := Stats{CapBytes: v.capBytes()}
-	e := v.DB.QueryRowContext(ctx, `SELECT releases,bytes,grabs,searches,titles FROM vault_library_stats WHERE id=1`).
+	// The overview tracks the main vault quota. A title shared with an
+	// indexer record still belongs in these totals.
+	e := v.DB.QueryRowContext(ctx, `WITH plugin_groups AS (
+		SELECT `+libraryTitleKey+` AS title_group,
+		 count(CASE WHEN dead=0 THEN 1 END) AS releases,
+		 sum(CASE WHEN dead=0 THEN len ELSE 0 END) AS bytes,
+		 sum(avoided) AS grabs, sum(searches_avoided) AS searches
+		FROM vault_releases WHERE `+pluginNZBKeyFilter+` GROUP BY 1
+	), plugin_totals AS (
+		SELECT COALESCE(sum(p.releases),0) AS releases, COALESCE(sum(p.bytes),0) AS bytes,
+		 COALESCE(sum(p.grabs),0) AS grabs, COALESCE(sum(p.searches),0) AS searches,
+		 count(CASE WHEN p.releases=c.releases THEN 1 END) AS titles
+		FROM plugin_groups p LEFT JOIN vault_library_counts c ON c.title_key=p.title_group
+	)
+	SELECT s.releases-p.releases,s.bytes-p.bytes,s.grabs-p.grabs,s.searches-p.searches,s.titles-p.titles
+	FROM vault_library_stats s CROSS JOIN plugin_totals p WHERE s.id=1`).
 		Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided, &s.Titles)
 	return s, e
 }

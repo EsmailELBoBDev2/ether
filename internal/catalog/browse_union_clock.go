@@ -21,9 +21,10 @@ type titleUnionClock struct {
 }
 
 type titleUnionBoundaries struct {
-	parts []string
-	args  []any
-	binds [][]any
+	releaseIndex string
+	parts        []string
+	args         []any
+	binds        [][]any
 }
 
 func (b *titleUnionBoundaries) add(query string, args ...any) {
@@ -73,9 +74,9 @@ func (c *Catalog) titleUnionFilterKey(f core.Filter, now int64) string {
 
 // Track the next stored date that could change membership or ordering.
 // Release check deadlines are tracked separately by the evidence dependency.
-func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) titleUnionClock {
+func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) titleUnionClock {
 	ts := now.Unix()
-	clock := titleUnionClock{at: ts}
+	clock := titleUnionClock{at: ts, membership: c.homeBoundarySeeks(ctx)}
 	var hasMovies, hasShows bool
 	for _, f := range filters {
 		movie, show := f.Type != core.TypeShow, f.Type != core.TypeMovie
@@ -87,8 +88,12 @@ func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now
 			c.addAvailabilityBoundaries(&clock.membership, f, movie, show, ts)
 			if movie && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
 				cutoff := homeReleaseCutoff(now)
-				clock.membership.add("SELECT MIN(t.released_ts)+? AS boundary FROM catalog_titles t WHERE t.type='movie' AND t.release_known=1 AND t.adult=0 AND t.released_ts>=? AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 LIMIT 1 OFFSET 0)",
-					ts-cutoff+1, cutoff)
+				if clock.membership.releaseIndex != "" {
+					clock.membership.releases("movie", ts, ts-cutoff+1)
+				} else {
+					clock.membership.add("SELECT MIN(t.released_ts)+? AS boundary FROM catalog_titles t WHERE t.type='movie' AND t.release_known=1 AND t.adult=0 AND t.released_ts>=? AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 LIMIT 1 OFFSET 0)",
+						ts-cutoff+1, cutoff)
+				}
 				clock.membership.homeReleases(ts, cfg.HomeReleaseOffsetDays)
 			}
 			if movie && f.DigitalDiscovery && f.DigitalDateEvidence && f.HiddenMovieSeq == 0 {
@@ -183,7 +188,25 @@ func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Fi
 	return nil
 }
 
+func (c *Catalog) homeBoundarySeeks(ctx context.Context) titleUnionBoundaries {
+	var b titleUnionBoundaries
+	if core.SmallHostHomeRead(ctx) {
+		b.releaseIndex = c.indexedBy("catalog_titles_type_browse_count")
+	}
+	return b
+}
+
 func (b *titleUnionBoundaries) releases(typ string, now, lag int64) {
+	if b.releaseIndex != "" {
+		// The index needs the entire equality prefix to seek to the first
+		// release. Include both catalogue browsability states.
+		for _, browsable := range []int{0, 1} {
+			b.add("SELECT (SELECT released_ts FROM catalog_titles"+b.releaseIndex+
+				"WHERE type=? AND browsable=? AND adult=0 AND release_known=1 AND released_ts>? ORDER BY released_ts LIMIT 1)+? AS boundary",
+				typ, browsable, now-lag, lag)
+		}
+		return
+	}
 	b.add("SELECT MIN(released_ts)+? AS boundary FROM catalog_titles WHERE type=? AND release_known=1 AND adult=0 AND released_ts>?", lag, typ, now-lag)
 }
 
@@ -259,6 +282,13 @@ func (c *Catalog) titleUnionBoundary(ctx context.Context, key titleUnionCountKey
 
 func (c *Catalog) readBrowseBoundaries(ctx context.Context, b titleUnionBoundaries) (int64, error) {
 	var next sql.NullInt64
-	err := c.db.QueryRowContext(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates", b.args...).Scan(&next)
+	err := c.scanBrowseBoundary(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") gates", b.args, &next)
 	return next.Int64, err
+}
+
+func (c *Catalog) scanBrowseBoundary(ctx context.Context, query string, args []any, dest any) error {
+	if core.SmallHostHomeRead(ctx) {
+		return store.ScanRead(ctx, c.metadataReader(ctx), query, args, dest)
+	}
+	return c.db.QueryRowContext(ctx, query, args...).Scan(dest)
 }

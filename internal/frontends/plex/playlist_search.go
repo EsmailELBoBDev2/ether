@@ -162,6 +162,14 @@ func playlistSearchScore(title, query string) float64 {
 }
 
 func (s *Server) sectionPlaylistsHub(ctx context.Context, pr *Request, section, count int) (model.Hub, bool) {
+	h := readHomeRow(ctx, func(ctx context.Context) model.Hub {
+		h, _ := s.readSectionPlaylistsHub(ctx, pr, section, count)
+		return h
+	})
+	return h, h.Size > 0
+}
+
+func (s *Server) readSectionPlaylistsHub(ctx context.Context, pr *Request, section, count int) (model.Hub, bool) {
 	h := model.Hub{Title: rowtext.Label("Recent Playlists").Render(pr.RowLocale, "Recent Playlists"), Type: "playlist", HubIdentifier: "recent.library.playlists." + strconv.Itoa(section), Style: "shelf"}
 	h.Key = "/playlists/all?type=15&playlistType=video&sort=lastViewedAt:desc&sectionID=" + strconv.Itoa(section)
 	if pr.User == nil || s.playlists() == nil {

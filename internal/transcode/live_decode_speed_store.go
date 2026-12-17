@@ -34,11 +34,17 @@ func liveSpeedKey(st *hardwareState, r DecoderRequest) liveDecodeSpeedKey {
 		return liveDecodeSpeedKey{}
 	}
 	scan := liveScan(v)
-	if scan == "" {
-		return liveDecodeSpeedKey{}
-	}
 	source := sourceDecodeKey(st.hw, v)
-	format, _ := json.Marshal([]any{source.codec, source.profile, source.pixel, source.depth, v.Width, v.Height, scan, r.Format})
+	facts := []any{source.codec, source.profile, source.pixel, source.depth, v.Width, v.Height, scan, r.Format}
+	if scan == "" {
+		if r.LiveInputKey == "" {
+			return liveDecodeSpeedKey{}
+		}
+		// A short live probe can identify the format without knowing its scan
+		// type. Reuse this decision on the same input with the same facts.
+		facts = append(facts, r.LiveInputKey)
+	}
+	format, _ := json.Marshal(facts)
 	if st.liveSpeedIdentity != nil {
 		st = st.liveSpeedIdentity
 	}

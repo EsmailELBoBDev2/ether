@@ -66,8 +66,16 @@ func (s *Service) startSearchRefill(title *core.Title, req core.SearchRequest, p
 	if done := s.refills[key]; done != nil {
 		return done
 	}
-	if s.now().Before(s.refillRetryAfter[key]) || len(s.refills) >= maxSearchRefills || s.activeLiveSearch(queryKey) != nil {
+	if s.now().Before(s.refillRetryAfter[key]) || len(s.refills) >= maxSearchRefills {
 		return nil
+	}
+	if ls := s.activeLiveSearch(queryKey); ls != nil {
+		ls.mu.Lock()
+		running := !ls.done
+		ls.mu.Unlock()
+		if running {
+			return nil
+		}
 	}
 	entry, cached := s.searchEntryFor(req)
 	if cached && (play && !entry.incomplete || !play && !entry.emptyFromSharedSearch()) {

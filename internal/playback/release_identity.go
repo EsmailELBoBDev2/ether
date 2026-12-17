@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -140,6 +142,94 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 			p.Target != nil && slices.ContainsFunc(p.Target.Aliases, func(n core.EpisodeNumber) bool { return slices.Contains(baseInfo.Seasons, n.Season) })
 	}
 	return true
+}
+
+const playbackIdentityFailureTTL = 5 * time.Minute
+
+type playbackIdentityKey struct {
+	title   core.RatingKey
+	order   core.EpisodeOrder
+	release string
+	name    string
+	target  [sha256.Size]byte
+}
+
+type playbackIdentityFailure struct {
+	until time.Time
+	err   error
+}
+
+type playbackIdentityFailures struct {
+	mu    sync.Mutex
+	cache *lru.Cache[playbackIdentityKey, playbackIdentityFailure]
+}
+
+func identityFailureKey(title *core.Title, rel core.Release) playbackIdentityKey {
+	// The same pack or release ID can be resolved to a different file target.
+	target, _ := json.Marshal(rel.Target)
+	return playbackIdentityKey{title.Key, title.EpisodeOrder.Normalized(), rel.ID, rel.Name, sha256.Sum256(target)}
+}
+
+func (m *Manager) rememberPlaybackIdentityFailure(key playbackIdentityKey, err error) {
+	if !key.title.Valid() || key.release == "" {
+		return
+	}
+	failures := &m.identityFailures
+	failures.mu.Lock()
+	defer failures.mu.Unlock()
+	if failures.cache == nil {
+		failures.cache = lru.New(lru.Options[playbackIdentityKey, playbackIdentityFailure]{MaxEntries: 4096})
+	}
+	failures.cache.Add(key, playbackIdentityFailure{m.now().Add(playbackIdentityFailureTTL), err})
+}
+
+func (m *Manager) checkCandidateIdentity(ctx context.Context, title *core.Title, rel core.Release, payload []byte) error {
+	key := identityFailureKey(title, rel)
+	failures := &m.identityFailures
+	failures.mu.Lock()
+	var previous playbackIdentityFailure
+	if failures.cache != nil {
+		previous, _ = failures.cache.Get(key)
+	}
+	failures.mu.Unlock()
+	if m.now().Before(previous.until) {
+		return previous.err
+	}
+
+	var reason string
+	if len(payload) == 0 {
+		// The shared open boundary still runs the catalogue-backed subtitle
+		// and movie checks. Fresh descriptors may also supply a missing target.
+		if title.Type == core.TypeEpisode {
+			if _, dated := releaseparse.ReleaseBroadcastDate(rel, broadcastSearchRequest(title)); dated {
+				return nil // open has the catalogue numbering and schedule check
+			}
+			reason = m.releaseMatchRejection(withSkipSubtitleTitleScan(ctx), rel, title)
+			if reason == "torrent_target_identity" {
+				return nil
+			}
+		}
+	} else if !payloadMatchesTitle(payload, title) {
+		reason = "episode_file"
+	}
+	err := playbackIdentityError(title, reason)
+	if err != nil && ctx.Err() == nil {
+		m.rememberPlaybackIdentityFailure(key, err)
+	}
+	return err
+}
+
+func playbackIdentityError(title *core.Title, reason string) error {
+	switch {
+	case reason == "":
+		return nil
+	case reason == releaseparse.ReasonAirDateMismatch:
+		return fmt.Errorf("%w: %s", core.ErrReleaseIdentity, reason)
+	case title != nil && title.Type == core.TypeMovie:
+		return core.ErrReleaseIdentity
+	default:
+		return fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
+	}
 }
 
 type identityRejectionLogs struct {

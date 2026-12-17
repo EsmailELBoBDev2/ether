@@ -76,7 +76,7 @@ func (a *App) searchSourcesFor(stepAside *experience.StepAside) experience.Searc
 		PeopleTitles: a.catalog.PeopleTitles,
 		Details:      a.catalog.SearchDetails,
 	}
-	if a.availability != nil && !a.cfg.Read().Spike.Enabled {
+	if a.availability != nil && a.spikeLibrary == nil {
 		availCat := &availabilityCatalog{Catalog: a.catalog, availability: a.availability}
 		src.Catalog = availCat.Search
 		src.PeopleTitles = availCat.PeopleTitles
@@ -242,7 +242,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}
 	// Home, library rows, and card user-data read the mirror. Refreshing a
 	// show from a provider stays on the single-title detail and playback path.
-	vis := experienceVisibility(surfaceViewerPolicy{app: a}, a.catalog.CachedGet, filter, sessions, libs)
+	vis := experienceVisibility(surfaceViewerPolicy{app: a, stepAside: stepAside}, a.catalog.CachedGet, filter, sessions, libs)
 	vis.SectionFor = func(kind core.MediaType) (int, bool) {
 		return experience.LibrarySection(liveLibraries(), kind)
 	}
@@ -470,7 +470,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return a.withoutHiddenSeasons(ctx, items), err
 	}, SeasonEpisodes: func(ctx context.Context, u *core.User, show core.RatingKey, season, offset, limit int) (core.Page, bool, error) {
-		if stepAside != nil && stepAside.HidesShow(core.WithCatalogViewer(ctx, u), show) {
+		// The raw season page cannot count and page only the episodes protected
+		// by live sessions. Let the filtered child paths handle held shows.
+		if stepAside.HoldsTitle(&core.Title{Key: show}) {
 			return core.Page{}, false, nil
 		}
 		if a.episodeorder != nil {
@@ -586,6 +588,13 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			versions, err := scorecardVariants(ctx, a, u, title, caps)
 			if err != nil {
 				return frontend.ItemDetail{}, err
+			}
+			if len(versions) > 0 && u != nil && !req.IntroOnly && !hasResumed &&
+				!core.UnattendedIndexerSearch(ctx) && versions[0].Release.GrantedLocalFile() &&
+				(versions[0].Info.Estimated || len(versions[0].Info.Streams) == 0) {
+				if runner := a.localRunner(); runner != nil {
+					runner.ScheduleDetailProbe(u, versions[0].Release, a.resolver.RefreshDetailVariants)
+				}
 			}
 			for _, version := range versions {
 				if hasResumed {
@@ -756,8 +765,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	cat := core.Catalog(a.catalog)
 	// The surface's availability filter and search sources carry step aside:
 	// Plex paths read FilterAvailableFunc and SearchSources directly, so the
-	// same filtering applies on both paths, including the explicit-search
-	// exception for held titles.
+	// same filtering applies on both paths.
 	if a.availability != nil {
 		availableCatalog := &availabilityCatalog{Catalog: a.catalog, availability: a.availability, stepAside: stepAside, app: a, protocol: protocol}
 		cat = availableCatalog
@@ -1008,7 +1016,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}, recommendationGen: a.recommendationRevision, now: a.fixtureClock(), rowConfigGen: a.cfg.Generation, liveHomeRevision: func(ctx context.Context, viewer *core.User) string {
 		rev := a.availabilityHomeRowsRevision(ctx, viewer)
 		if a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
-			rev += "." + a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, string(protocol)), viewer)
+			liveCtx := core.WithLiveApp(ctx, string(protocol))
+			rev += "." + a.livetv.HomeOnNowRevision(liveCtx, viewer) + "." + a.livetv.LiveHomeRevision(liveCtx, viewer)
 		}
 		return rev
 	}, rowGen: func() uint64 {
@@ -1657,7 +1666,7 @@ func (s *surfaceExperience) RelatedArtwork(ctx context.Context, viewer *core.Vie
 
 func (s *surfaceExperience) Item(ctx context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
 	detail, err := s.Service.Item(ctx, req)
-	if err != nil {
+	if err != nil || req.IntroOnly {
 		return detail, err
 	}
 	if req.Key.Allocated() && detail.Title.Key != 0 && detail.Title.Key != req.Key {
@@ -2207,6 +2216,18 @@ func (v stepAsideVibe) DescribeSearch(ctx context.Context, user *core.User, quer
 		return core.DescriptiveResult{State: "unavailable"}, nil
 	}
 	result, err := source.DescribeSearch(ctx, user, query, wait)
+	if err == nil {
+		result.Items = v.stepAside.FilterAvailable(core.WithDiscoverabilityRules(core.WithCatalogViewer(ctx, user)), result.Items)
+	}
+	return result, err
+}
+
+func (v stepAsideVibe) DescribeScopedSearch(ctx context.Context, user *core.User, query string, wait bool, mediaType, scope string) (core.DescriptiveResult, error) {
+	source, ok := v.VibeSearcher.(core.ScopedDescriptiveSearcher)
+	if !ok {
+		return v.DescribeSearch(ctx, user, query, wait)
+	}
+	result, err := source.DescribeScopedSearch(ctx, user, query, wait, mediaType, scope)
 	if err == nil {
 		result.Items = v.stepAside.FilterAvailable(core.WithDiscoverabilityRules(core.WithCatalogViewer(ctx, user)), result.Items)
 	}

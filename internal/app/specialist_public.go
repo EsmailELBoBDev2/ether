@@ -45,8 +45,11 @@ func (a *App) runPublicRole(ctx context.Context) error {
 		background.start(func() { a.certs.RunSharedSync(ctx, plextv.DefaultCertSyncInterval) })
 	}
 	cfg := a.cfg.Read()
-	if cfg.Plex.SecureConnections == "required" && a.certs != nil {
-		info := a.certs.Info()
+	if cfg.Plex.SecureConnections == "required" {
+		var info plextv.CertInfo
+		if a.certs != nil {
+			info = a.certs.Info()
+		}
 		now := time.Now()
 		if !info.Present || now.Before(info.NotBefore) || !now.Before(info.NotAfter) {
 			return errors.New("public delivery certificate is not ready")
@@ -69,6 +72,8 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	}
 	if a.certs != nil {
 		front.setTLS(a.certs.TLSConfig)
+	} else {
+		front.setTLS(nil)
 	}
 	front.setProxies(a.cfg.TrustedProxyCIDRs)
 	front.setRemote(a.cfg.AllowRemoteConsole)
@@ -81,6 +86,8 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.publicRoleHandler(), a.consoleHandler)
 	a.markPublicReady()
+	background.start(func() { a.runUpgradeWork(ctx) })
+	background.start(func() { a.runDeferredPostgresIndexes(ctx) })
 	listenersOpened()
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleServer) {
 		a.catalog.WarmSearch(ctx)
@@ -179,8 +186,10 @@ func (a *App) startServerWorkers(ctx context.Context, g *backgroundGroup) {
 
 func (a *App) connectServerHooks() {
 	a.cfg.SetNotifier(a.cluster)
-	a.certs.SetEventBus(a.cluster)
-	a.certs.SetRenewalAllowed(a.cluster.IsLeader)
+	if a.certs != nil {
+		a.certs.SetEventBus(a.cluster)
+		a.certs.SetRenewalAllowed(a.cluster.IsLeader)
+	}
 	bus := a.clusterNode()
 	a.users.SetBus(bus)
 	a.safety.SetBus(bus)

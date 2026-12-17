@@ -43,14 +43,15 @@ const (
 
 // Pin is an owner's release pin for a title.
 type Pin struct {
-	TitleKey      core.RatingKey `json:"titleKey,string"`
-	TitleName     string         `json:"titleName"`
-	Release       core.Release   `json:"release"`
-	Note          string         `json:"note,omitempty"`
-	PinnedAt      time.Time      `json:"pinnedAt"`
-	LastStatus    PinStatus      `json:"lastStatus,omitempty"`
-	LastReason    string         `json:"lastReason,omitempty"`
-	LastCheckedAt time.Time      `json:"lastCheckedAt"`
+	Origin        *core.ReleaseOrigin `json:"origin,omitempty"`
+	TitleKey      core.RatingKey      `json:"titleKey,string"`
+	TitleName     string              `json:"titleName"`
+	Release       core.Release        `json:"release"`
+	Note          string              `json:"note,omitempty"`
+	PinnedAt      time.Time           `json:"pinnedAt"`
+	LastStatus    PinStatus           `json:"lastStatus,omitempty"`
+	LastReason    string              `json:"lastReason,omitempty"`
+	LastCheckedAt time.Time           `json:"lastCheckedAt"`
 	// Fallback makes the pin a preference: normal ranking takes over when the
 	// release cannot be used. False (strict) for every older pin.
 	Fallback         bool `json:"fallback"`
@@ -179,7 +180,7 @@ func (s *Service) learnPinnedReleaseFile(ctx context.Context, key core.RatingKey
 	s.con.mu.Unlock()
 	if changed && s.db != nil && ctx.Value(speculativeHealthKey{}) == nil {
 		s.persistWrite(ctx, func(ctx context.Context) error {
-			raw, err := json.Marshal(pin.Release)
+			raw, err := marshalPinRelease(pin.Release)
 			if err != nil {
 				return err
 			}
@@ -232,7 +233,7 @@ func (s *Service) PinWithFallback(ctx context.Context, key core.RatingKey, title
 	note = strings.TrimSpace(note)
 	p := Pin{TitleKey: key, TitleName: titleName, Release: rel, Note: note, PinnedAt: s.now(), Fallback: fallback, BlocklistRemoved: block.Source == BlockOwner}
 	if s.db != nil {
-		raw, err := json.Marshal(rel)
+		raw, err := marshalPinRelease(rel)
 		if err != nil {
 			return Pin{}, err
 		}
@@ -319,6 +320,15 @@ func (s *Service) PinFor(key core.RatingKey) (Pin, bool) {
 }
 
 // pinColumns are the resolver_pins columns scanPin reads.
+type storedPinRelease struct {
+	*core.Release
+	Origin *core.ReleaseOrigin `json:"origin,omitempty"`
+}
+
+func marshalPinRelease(rel core.Release) ([]byte, error) {
+	return json.Marshal(storedPinRelease{Release: &rel, Origin: rel.Origin})
+}
+
 const pinColumns = `rating_key, release_json, title_name, note, pinned_at, last_status, last_reason, last_checked_at, fallback`
 
 // scanPin reads one resolver_pins row (pinColumns).
@@ -331,9 +341,11 @@ func scanPin(row interface{ Scan(...any) error }) (Pin, error) {
 	}
 	p.TitleKey = core.RatingKey(key)
 	p.Fallback = fallback != 0
-	if err := json.Unmarshal([]byte(raw), &p.Release); err != nil || p.Release.ID == "" {
+	stored := storedPinRelease{Release: &p.Release}
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil || p.Release.ID == "" {
 		return p, fmt.Errorf("resolver pin %d unreadable: %v", key, err)
 	}
+	p.Release.Origin = stored.Origin
 	p.PinnedAt = time.Unix(pinnedAt, 0)
 	p.LastStatus = PinStatus(status)
 	if checkedAt > 0 {
@@ -595,7 +607,7 @@ func (s *Service) localFilesFor(ctx context.Context, req core.SearchRequest) []c
 }
 
 func pinCandidateTrace(rel core.Release) CandidateTrace {
-	return CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name,
+	return CandidateTrace{origin: rel.Origin, IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name,
 		Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, Pinned: true}
 }
 
@@ -747,7 +759,7 @@ func rekeyPins(ctx context.Context, tx *sql.Tx, r core.TitleKeyRange, name strin
 	keys := make([]core.RatingKey, 0, len(pins)*2)
 	for _, p := range pins {
 		dest := p.TitleKey + core.RatingKey(r.Delta)
-		data, err := json.Marshal(p.Release)
+		data, err := marshalPinRelease(p.Release)
 		if err != nil {
 			return nil, err
 		}

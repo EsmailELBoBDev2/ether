@@ -103,16 +103,17 @@ func authEntryFromSource(src Source, now time.Time) authEntry {
 		return authEntry{at: now, disabled: true}
 	}
 	e := authEntry{
-		playbackMode:  src.PlaybackMode,
-		name:          src.Name,
-		playlistHost:  providerHost(src.PlaylistURL),
-		origin:        sourceOrigin(src),
-		guideOrigin:   urlOrigin(src.GuideURL),
-		auth:          src.Auth,
-		at:            now,
-		perHour:       max(src.TunesPerHour, 0),
-		unratedRating: src.UnratedRating,
-		adultGroups:   map[string]bool{},
+		playbackMode:    src.PlaybackMode,
+		name:            src.Name,
+		playlistHost:    providerHost(src.PlaylistURL),
+		origin:          sourceOrigin(src),
+		guideOrigin:     urlOrigin(src.GuideURL),
+		auth:            src.Auth,
+		at:              now,
+		archiveTimezone: src.ArchiveTimezone,
+		perHour:         max(src.TunesPerHour, 0),
+		unratedRating:   src.UnratedRating,
+		adultGroups:     map[string]bool{},
 	}
 	for _, g := range src.Groups {
 		if g.Adult {
@@ -603,11 +604,13 @@ func (s *Service) GuideWindowForChannels(ctx context.Context, u *core.User, from
 				marks := make([]string, 0, end-start)
 				args := make([]any, 0, (end-start)*2+2)
 				for _, k := range readyKeys[start:end] {
-					marks = append(marks, "(?,?)")
+					marks = append(marks, "(CAST(? AS TEXT),CAST(? AS TEXT))")
 					args = append(args, k.source, k.guide)
 				}
 				args = append(args, fromMS, untilMS)
-				rows, err := s.o.DB.QueryContext(ctx, `SELECT source_id, channel_id, data FROM livetv_programmes WHERE (source_id,channel_id) IN (`+strings.Join(marks, ",")+`) AND end_ms>? AND start_ms<?`, args...)
+				rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (VALUES `+strings.Join(marks, ",")+`)
+					SELECT ch.source_id, ch.channel_id, p.data FROM ch CROSS JOIN livetv_programmes p
+					WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id AND p.end_ms>? AND p.start_ms<?`, args...)
 				if err != nil {
 					return GuideWindow{}, err
 				}
@@ -784,7 +787,7 @@ requested AS (
 	FROM src CROSS JOIN viewer_policy_epoch e WHERE e.id=1
 )
 SELECT q.id, q.generation, q.hit, s.data, r.updated_ms,
-	EXISTS(SELECT 1 FROM livetv_guide_channels g WHERE g.source_id=q.id)
+	EXISTS(SELECT 1 FROM livetv_guide_channels g WHERE g.source_id=`+guideStorageFor("q.id")+`)
 FROM requested q
 LEFT JOIN livetv_sources s ON s.id=q.id AND NOT q.hit
 LEFT JOIN livetv_source_refresh r ON r.id=q.id`, args...)
@@ -853,8 +856,8 @@ func (s *Service) loadGuideWindowChannelMeta(ctx context.Context, keys []guideKe
 		}
 		rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (VALUES `+strings.Join(values, ",")+`)
 SELECT ch.source_id, ch.channel_id,
-	EXISTS(SELECT 1 FROM livetv_guide_channels g WHERE g.source_id=ch.source_id AND g.guide_id=ch.channel_id),
-	(SELECT MAX(p.end_ms) FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id)
+	EXISTS(SELECT 1 FROM livetv_guide_channels g WHERE g.source_id=`+guideStorageFor("ch.source_id")+` AND g.guide_id=ch.channel_id),
+	(SELECT MAX(p.end_ms) FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id)
 FROM ch`, args...)
 		if err != nil {
 			return nil, err

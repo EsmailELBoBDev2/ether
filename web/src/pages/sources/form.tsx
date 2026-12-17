@@ -348,6 +348,7 @@ export function RecordDrawer({
   onSave,
   saving = false,
   saveLabel,
+  saveButtonClassName,
   saveDisabled,
   onRemove,
   removeLabel = t("Remove"),
@@ -370,6 +371,7 @@ export function RecordDrawer({
   onSave: () => void;
   saving?: boolean;
   saveLabel: string;
+  saveButtonClassName?: string;
   /** Holds the save back until the record is ready, e.g. a preview has loaded. */
   saveDisabled?: boolean;
   /** Shown for existing records only. */
@@ -405,12 +407,17 @@ export function RecordDrawer({
             </Button>
           ) : null}
           <span className="hidden sm:block sm:flex-1" />
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 sm:ml-0">
+          <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2 sm:ml-0">
             <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
               {fileLocked ? t("Close") : t("Cancel")}
             </Button>
             {fileLocked ? null : (
-              <Button size="sm" onClick={onSave} disabled={saving || saveDisabled}>
+              <Button
+                size="sm"
+                className={saveButtonClassName}
+                onClick={onSave}
+                disabled={saving || saveDisabled}
+              >
                 {saving ? t("Saving…") : saveLabel}
               </Button>
             )}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/trackmatch"
@@ -57,6 +58,8 @@ type Options struct {
 	// viewer's rules, with empty lists when the rules are deleted. User 0 is
 	// the shared default and is not an account row.
 	SyncLanguages func(ctx context.Context, user int64, audio, subtitles []string) error
+	// SharedRulesCommitted refreshes account readers after a user-zero write.
+	SharedRulesCommitted func(context.Context) error
 	// ServerLanguage is the catalog metadata language (config catalog.language,
 	// for example en-US). It is not the console locale.
 	ServerLanguage func() string
@@ -94,6 +97,10 @@ type Service struct {
 	rulesCache       map[rulesCacheKey]cachedRules
 	rulesGeneration  uint64
 	viewerGeneration uint64
+
+	choiceMu         sync.Mutex
+	choiceGeneration uint64
+	choices          *lru.Cache[string, storedValue]
 }
 
 type cachedRules struct {
@@ -132,7 +139,7 @@ func cloneRules(r Rules) Rules {
 }
 
 func New(db *sql.DB, opts ...Options) *Service {
-	s := &Service{db: db}
+	s := &Service{db: db, choices: lru.New(lru.Options[string, storedValue]{MaxEntries: 8192})}
 	if len(opts) > 0 {
 		s.options = opts[0]
 	}
@@ -214,7 +221,7 @@ func (s *Service) HasViewerRules(ctx context.Context, user int64) (bool, error) 
 		return false, nil
 	}
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM trackprefs_rules WHERE user_id=?`, user).Scan(&n)
+	err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT COUNT(*) FROM trackprefs_rules WHERE user_id=?`, []any{user}, &n)
 	return n > 0, err
 }
 
@@ -227,7 +234,7 @@ type storedValue struct {
 func (s *Service) storedRules(ctx context.Context, generation uint64, user int64) (Rules, bool, error) {
 	row, err := reqmemo.Do(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
 		var v storedValue
-		err := s.db.QueryRowContext(ctx, `SELECT rules FROM trackprefs_rules WHERE user_id=?`, user).Scan(&v.raw)
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rules FROM trackprefs_rules WHERE user_id=?`, []any{user}, &v.raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return v, nil
 		}
@@ -367,6 +374,9 @@ func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, 
 	}
 	b, _ := json.Marshal(c)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO trackprefs_memory VALUES(?,?,?,?,?) ON CONFLICT(user_id,show_id,kind) DO UPDATE SET choice=excluded.choice,updated_at=excluded.updated_at`, user, target, kind, string(b), time.Now().Unix())
+	if err == nil {
+		s.invalidateChoices(ctx, user, target, kind)
+	}
 	return err
 }
 
@@ -381,6 +391,9 @@ func (s *Service) ForgetChoice(ctx context.Context, user int64, key core.RatingK
 		return errors.New("invalid stream memory")
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, user, target, kind)
+	if err == nil {
+		s.invalidateChoices(ctx, user, target, kind)
+	}
 	return err
 }
 
@@ -393,6 +406,9 @@ func (s *Service) SubtitleOff(ctx context.Context, user int64, key core.RatingKe
 
 func (s *Service) Forget(ctx context.Context, user, show int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=?`, user, show)
+	if err == nil {
+		s.invalidateChoices(ctx, user, show, "audio", "subtitle")
+	}
 	return err
 }
 
@@ -411,45 +427,84 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 			targets = append(targets, target)
 		}
 	}
-	for len(targets) > 0 {
-		n := min(len(targets), 500)
-		batch := targets[:n]
-		targets = targets[n:]
-		args := []any{user}
-		for _, target := range batch {
-			args = append(args, target)
-		}
-		rows, err := s.db.QueryContext(ctx, `SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
-		if err != nil {
-			return err
-		}
-		values := map[string]storedValue{}
+	if len(targets) == 0 {
+		return nil
+	}
+	gen := s.choiceSnapshotGeneration()
+	encoded, _ := json.Marshal(targets)
+	ids := "SELECT value FROM json_each(?)"
+	if store.DialectOf(s.db) == store.Postgres {
+		ids = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+	}
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db),
+		`SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (`+ids+`)`, user, string(encoded))
+	values := map[string]storedValue{}
+	if err == nil {
+		defer rows.Close()
 		for rows.Next() {
 			var target int64
 			var kind, raw string
 			if err = rows.Scan(&target, &kind, &raw); err != nil {
-				rows.Close()
-				return err
+				break
 			}
 			values[memoryMemoKey(user, target, kind)] = storedValue{raw: raw, found: true}
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		for _, target := range batch {
-			for _, kind := range []string{"audio", "subtitle"} {
-				key := memoryMemoKey(user, target, kind)
-				_, _ = reqmemo.Do(ctx, key, func() (storedValue, error) { return values[key], nil })
-			}
+		if err == nil {
+			err = rows.Err()
 		}
 	}
-	return nil
+	for _, target := range targets {
+		for _, kind := range []string{"audio", "subtitle"} {
+			key := memoryMemoKey(user, target, kind)
+			value := values[key]
+			choiceErr := err
+			if err == nil {
+				s.cacheChoice(gen, key, value)
+			} else if cached, ok := s.choices.Get(key); ok {
+				value, choiceErr = cached, nil
+			}
+			// Keep the batch outcome for the render, even on failure. A
+			// failed batch must not turn into two DB retries per title.
+			_, _ = reqmemo.Do(ctx, key, func() (choiceRead, error) {
+				return choiceRead{value: value, err: choiceErr}, nil
+			})
+		}
+	}
+	return err
 }
 
 func memoryMemoKey(user, target int64, kind string) string {
 	return fmt.Sprintf("trackprefs:memory:%d:%v:%s", user, target, kind)
+}
+
+type choiceRead struct {
+	value storedValue
+	err   error
+}
+
+func (s *Service) choiceSnapshotGeneration() uint64 {
+	s.choiceMu.Lock()
+	defer s.choiceMu.Unlock()
+	return s.choiceGeneration
+}
+
+func (s *Service) cacheChoice(gen uint64, key string, value storedValue) {
+	s.choiceMu.Lock()
+	defer s.choiceMu.Unlock()
+	if gen == s.choiceGeneration {
+		s.choices.Add(key, value)
+	}
+}
+
+func (s *Service) invalidateChoices(ctx context.Context, user, target int64, kinds ...string) {
+	s.choiceMu.Lock()
+	defer s.choiceMu.Unlock()
+	s.choiceGeneration++
+	for _, kind := range kinds {
+		key := memoryMemoKey(user, target, kind)
+		s.choices.Remove(key)
+		reqmemo.Forget(ctx, key)
+	}
 }
 
 func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, kind string) (Choice, bool, error) {
@@ -458,22 +513,25 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	if !ok {
 		return c, false, nil
 	}
-	row, err := reqmemo.Do(ctx, memoryMemoKey(user, target, kind), func() (storedValue, error) {
+	memoKey := memoryMemoKey(user, target, kind)
+	read, err := reqmemo.Do(ctx, memoKey, func() (choiceRead, error) {
+		gen := s.choiceSnapshotGeneration()
 		var v storedValue
-		err := s.db.QueryRowContext(ctx, `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, user, target, kind).Scan(&v.raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return v, nil
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, []any{user, target, kind}, &v.raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return choiceRead{}, err
 		}
 		v.found = err == nil
-		return v, err
+		s.cacheChoice(gen, memoKey, v)
+		return choiceRead{value: v}, nil
 	})
 	if err != nil {
 		return c, false, err
 	}
-	if !row.found {
-		return c, false, nil
+	if read.err != nil || !read.value.found {
+		return c, false, read.err
 	}
-	err = json.Unmarshal([]byte(row.raw), &c)
+	err = json.Unmarshal([]byte(read.value.raw), &c)
 	return c, err == nil, err
 }
 
@@ -674,13 +732,14 @@ func (s *Service) Select(ctx context.Context, user int64, key core.RatingKey, in
 	return s.selectRules(ctx, user, key, info, original, r)
 }
 
-// SelectScoped falls back to Select unchanged when no scoped preference applies.
+// SelectScoped can use the merged profile from the catalogue's rules cache
+// even when none of the requested scopes override it.
 func (s *Service) SelectScoped(ctx context.Context, user int64, key core.RatingKey, info core.MediaInfo, original string, scope Scope) (Selection, bool, error) {
 	rules, changed, err := s.ScopedRules(ctx, user, scope)
 	if err != nil {
 		return Selection{-1, -1}, false, err
 	}
-	if !changed {
+	if !changed && !store.CatalogueRead(ctx) {
 		return Selection{}, false, nil
 	}
 	selection, err := s.selectRules(ctx, user, key, info, original, rules)
@@ -1160,6 +1219,9 @@ func updateViewerRules(ctx context.Context, db viewerRulesWriter, user int64, de
 }
 
 func (s *Service) syncLanguages(ctx context.Context, user int64, r Rules) error {
+	if user == 0 && s.options.SharedRulesCommitted != nil {
+		return s.options.SharedRulesCommitted(context.WithoutCancel(ctx))
+	}
 	if user <= 0 || s.options.SyncLanguages == nil {
 		return nil
 	}

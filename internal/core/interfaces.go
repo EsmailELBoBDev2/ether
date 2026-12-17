@@ -205,10 +205,10 @@ type Filter struct {
 	TabFallback             string             `json:"-"`
 	KnownAddedDate          bool               `json:"-"` // only released/aired titles, before pagination
 	// ExcludeKeys applies local visibility policy before counting and pagination.
-	ExcludeKeys       []RatingKey `json:"-"`
-	StepAsideProtocol Protocol    `json:"-"`
-	StepAsideRevision uint64      `json:"-"`
-	StepAsideKeepKeys []RatingKey `json:"-"`
+	ExcludeKeys          []RatingKey `json:"-"`
+	StepAsideProtocol    Protocol    `json:"-"`
+	StepAsideRevision    uint64      `json:"-"`
+	StepAsideSessionKeys []RatingKey `json:"-"`
 	// IncludeKeys, when set, restricts the page to these keys before
 	// counting and pagination. An empty list matches nothing.
 	IncludeKeys []RatingKey `json:"-"`
@@ -315,7 +315,7 @@ func BrowseSeekable(q BrowseQuery) bool {
 		return false
 	}
 	switch q.Sort {
-	case SortTitle, SortPopularity, SortRating, SortYear, SortReleased, SortDuration, SortAdded:
+	case SortTitle, SortPopularity, SortRating, SortYear, SortReleased, SortDuration, SortAdded, SortUpdated:
 		return true
 	}
 	return false
@@ -523,6 +523,13 @@ type Hub struct {
 	CollectionEdited bool `json:"-"`
 }
 
+type NetworkCardArtwork struct {
+	LogoPath       string `json:"logoPath,omitempty"`
+	LogoURL        string `json:"logoUrl,omitempty"`
+	BrandColor     string `json:"brandColor,omitempty"`
+	LogoIsWordmark bool   `json:"logoIsWordmark,omitempty"`
+}
+
 type Collection struct {
 	Folder         string    `json:"-"` // Existing collection folder used for client grouping.
 	RankedTop10    bool      `json:"rankedTop10,omitempty"`
@@ -540,6 +547,8 @@ type Collection struct {
 	BackdropPath   string    `json:"backdropPath,omitempty"`
 	ChildCount     int       `json:"childCount"`
 	LogoPath       string    `json:"logoPath,omitempty"`
+	BrandColor     string    `json:"brandColor,omitempty"`
+	LogoIsWordmark bool      `json:"logoIsWordmark,omitempty"`
 	Upcoming       bool      `json:"upcoming,omitempty"` // admits scoped future placeholders
 	// UpdatedAt changes when the collection's members or artwork change, so
 	// Plex clients refetch artwork (additive).
@@ -548,8 +557,10 @@ type Collection struct {
 	MemberLimit int `json:"-"`
 	// MembershipRevision identifies ordered source membership, including changes
 	// within one timestamp tick. Internal only; wire protocols choose their token.
-	MembershipRevision string    `json:"-"`
-	CreatedAt          time.Time `json:"-"`
+	MembershipRevision  string    `json:"-"`
+	CreatedAt           time.Time `json:"-"`
+	GeneratedPoster     bool      `json:"-"`
+	NetworkFallbackLogo string    `json:"-"`
 }
 
 // OwnedCollectionLister lists the collections the owner made or can browse,
@@ -1369,6 +1380,8 @@ type MediaInfo struct {
 	Size                   int64          `json:"size"`
 	FileSize               int64          `json:"fileSize,omitempty"` // measured or known file bytes, even when stream facts are estimated
 	BitrateKbps            int            `json:"bitrateKbps"`
+	SyntheticBitrate       bool           `json:"syntheticBitrate,omitempty"`    // a planning rate, superseded by known bytes and runtime
+	SyntheticVideoCodec    bool           `json:"syntheticVideoCodec,omitempty"` // a planning codec, without release or probe evidence
 	Streams                []StreamInfo   `json:"streams"`
 	Estimated              bool           `json:"estimated"`                      // derived from release name, not probed
 	StreamListIncomplete   bool           `json:"streamListIncomplete,omitempty"` // best-effort probe, unsafe for rejecting missing tracks
@@ -1494,6 +1507,10 @@ type Decision struct {
 	// ToneMap converts HDR (HDR10, HLG, Dolby Vision) video to SDR while
 	// transcoding, for clients without HDR support.
 	ToneMap bool `json:"toneMap,omitempty"`
+
+	// VAAPISDRFallback prefers a qualified GPU tone mapper when VAAPI
+	// cannot encode the original HDR output.
+	VAAPISDRFallback bool `json:"vaapiSDRFallback,omitempty"`
 
 	// ToneMapCalibrationMaxHeight preserves the negotiated height ceiling
 	// when an unmeasured route temporarily forces a smaller opening.

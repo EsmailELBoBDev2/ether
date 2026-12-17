@@ -303,7 +303,7 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 		if err != nil {
 			return nil, err
 		}
-		covered := libraryBrowsePolicy(f, policy).ForDialect(dialect).NetworkFacetSeeks()
+		covered := c.libraryBrowsePolicy(f, policy).ForDialect(dialect).NetworkFacetSeeks()
 		switch {
 		case covered == nil || len(covered) > 64:
 			continue
@@ -436,70 +436,132 @@ func (p networkReadPlan) bucketWitness(alias, name string) (string, []any) {
 }
 
 func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name string, limit int) ([]core.Title, error) {
-	p, err := c.networkPlan(ctx, filter, c.now().Unix())
-	if err != nil {
-		return nil, err
+	return c.HomeNetworkWindow(ctx, []core.Filter{filter}, []string{name}, limit)
+}
+
+type networkWindowBucket struct {
+	scope, studio        string
+	eligible, rank, plan int
+}
+
+// HomeNetworkWindow merges bounded popularity seeks across library filters
+// and aliases. A bucket contains each title at most once, so its first limit
+// distinct titles suffice for the final deduplicated top limit.
+func (c *Catalog) HomeNetworkWindow(ctx context.Context, filters []core.Filter, names []string, limit int) ([]core.Title, error) {
+	if len(filters) == 0 || len(names) == 0 || limit <= 0 {
+		return nil, nil
 	}
-	name = strings.ToLower(name)
-	const order = " ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?"
-	if p.where != "" {
-		query, args := p.visibleNetworkMembers("?", name)
-		return c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM ("+query+") m"+order, append(args, limit))
-	}
-	dims, args := p.dims("b", "?", name)
-	query := "SELECT b.scope,b.studio,b.eligible,b.rating_rank FROM network_index_counts b WHERE " + dims + " AND b.titles>0"
-	if !p.owned {
-		query += " AND b.eligible=1"
-	}
-	buckets, err := c.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	type bucket struct {
-		scope, studio  string
-		eligible, rank int
-	}
-	var existing []bucket
-	for buckets.Next() {
-		var b bucket
-		if err := buckets.Scan(&b.scope, &b.studio, &b.eligible, &b.rank); err != nil {
-			buckets.Close()
-			return nil, err
-		}
-		existing = append(existing, b)
-	}
-	buckets.Close()
-	if err := buckets.Err(); err != nil {
-		return nil, err
-	}
-	var items []core.Title
-	seen := map[core.RatingKey]bool{}
-	for _, b := range existing {
-		q := "SELECT m.key,m.popularity,m.released_ts FROM network_index_members m WHERE m.scope=? AND m.studio=? AND m.eligible=? AND m.rating_rank=?"
-		params := []any{b.scope, b.studio, b.eligible, b.rank}
-		if !p.owned {
-			q += " AND m.released_ts<=?"
-			params = append(params, p.now)
-		}
-		if clause, values := p.recordingPredicate("m.key"); clause != "" {
-			q += " AND " + clause
-			params = append(params, values...)
-		}
-		group, err := c.networkTitles(ctx, q+order, append(params, limit))
+	now := c.now().Unix()
+	var plans []networkReadPlan
+	var bucketQueries []string
+	var bucketArgs [][]any
+	for i, filter := range filters {
+		p, err := c.networkPlan(ctx, filter, now)
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range group {
-			if !seen[item.Key] {
-				items = append(items, item)
-				seen[item.Key] = true
+		plans = append(plans, p)
+		for _, name := range names {
+			dims, args := p.dims("b", "?", strings.ToLower(name))
+			if p.where == "" && !p.owned {
+				dims += " AND b.eligible=1"
+			}
+			bucketQueries = append(bucketQueries, "SELECT b.scope,b.studio,b.eligible,b.rating_rank,"+
+				strconv.Itoa(i)+" FROM network_index_counts b WHERE b.titles>0 AND "+dims)
+			bucketArgs = append(bucketArgs, args)
+		}
+	}
+	var items []core.Title
+	seen := map[core.RatingKey]bool{}
+	var queries []string
+	var args []any
+	flush := func() error {
+		if len(queries) == 0 {
+			return nil
+		}
+		window, err := c.networkTitles(ctx, strings.Join(queries, " UNION ALL "), args)
+		if err != nil {
+			return err
+		}
+		for _, title := range window {
+			if !seen[title.Key] {
+				seen[title.Key] = true
+				items = append(items, title)
 			}
 		}
+		queries = queries[:0]
+		args = args[:0]
+		return nil
+	}
+	for start := 0; start < len(bucketQueries); start += 64 {
+		end := min(start+64, len(bucketQueries))
+		buckets, err := c.networkWindowBuckets(ctx, bucketQueries[start:end], bucketArgs[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range buckets {
+			p := plans[b.plan]
+			query := "SELECT m.key,m.popularity,m.released_ts FROM network_index_members m" +
+				c.indexedBy("network_index_rank") +
+				" WHERE m.scope=? AND m.studio=? AND m.eligible=? AND m.rating_rank=?"
+			params := []any{b.scope, b.studio, b.eligible, b.rank}
+			if p.where != "" {
+				// Evaluate the whole viewer policy by title key while walking
+				// the popularity index. Rejected titles do not consume the limit.
+				query += " AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=m.key AND (" + p.where + ")"
+				if p.dialect == store.Postgres {
+					// Keep policy checks as key lookups inside the ordered seek.
+					query += " OFFSET 0"
+				}
+				query += ")"
+				params = append(params, p.params...)
+			} else {
+				if !p.owned {
+					query += " AND m.released_ts<=?"
+					params = append(params, p.now)
+				}
+				if clause, values := p.recordingPredicate("m.key"); clause != "" {
+					query += " AND " + clause
+					params = append(params, values...)
+				}
+			}
+			if len(queries) == 64 || len(args)+len(params)+1 > 32000 {
+				if err := flush(); err != nil {
+					return nil, err
+				}
+			}
+			queries = append(queries, "SELECT * FROM ("+query+" ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?) ranked")
+			args = append(append(args, params...), limit)
+		}
+	}
+	if err := flush(); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(items, func(a, b core.Title) int {
 		return cmp.Or(cmp.Compare(b.Popularity, a.Popularity), b.Released.Compare(a.Released), cmp.Compare(a.Key, b.Key))
 	})
 	return items[:min(len(items), limit)], nil
+}
+
+func (c *Catalog) networkWindowBuckets(ctx context.Context, queries []string, params [][]any) ([]networkWindowBucket, error) {
+	var args []any
+	for _, values := range params {
+		args = append(args, values...)
+	}
+	rows, err := c.db.QueryContext(ctx, strings.Join(queries, " UNION ALL "), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var buckets []networkWindowBucket
+	for rows.Next() {
+		var b networkWindowBucket
+		if err := rows.Scan(&b.scope, &b.studio, &b.eligible, &b.rank, &b.plan); err != nil {
+			return nil, err
+		}
+		buckets = append(buckets, b)
+	}
+	return buckets, rows.Err()
 }
 
 func (c *Catalog) networkTitles(ctx context.Context, query string, args []any) ([]core.Title, error) {

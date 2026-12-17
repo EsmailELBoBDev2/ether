@@ -45,7 +45,7 @@ func (c *Client) ImageURL(path, size string) string {
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
 		return path
 	}
-	if size == "" {
+	if size == "" || strings.HasSuffix(path, ".svg") {
 		size = "original"
 	}
 	base := defaultImageBase

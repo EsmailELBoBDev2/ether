@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -72,7 +73,7 @@ func (m *Manager) resumedVersion(ctx context.Context, user *core.User, key core.
 			rp, err = m.resumeForProfile(ctx, user, key, known, rcaps, point, remote)
 		}
 	}
-	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" {
+	if err != nil || rp == nil || rp.Release.ID == "" || rp.payloadHash() == "" || m.releaseNeedsStallVerification(key, rp.Release.ID) {
 		return core.MediaInfo{}, core.Release{}, "", false
 	}
 	facts := m.persistedProbeInfoHash(ctx, user.ID, key, rp.Release.ID, rp.payloadHash())
@@ -171,7 +172,7 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 			for _, k := range chunk {
 				args = append(args, int64(k))
 			}
-			rows, err := m.resume.db.QueryContext(ctx, `SELECT `+resumeColumns+` FROM playback_resume WHERE user_id=? AND rating_key IN (`+store.Placeholders(len(chunk))+`)`, args...)
+			rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, m.resume.db), `SELECT `+resumeColumns+` FROM playback_resume WHERE user_id=? AND rating_key IN (`+store.Placeholders(len(chunk))+`)`, args...)
 			if err != nil {
 				queryOK = false
 				break
@@ -257,31 +258,34 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 	}
 
 	if m.resume.db != nil {
-		var probeKeys []core.RatingKey
-		seenProbeKey := map[core.RatingKey]bool{}
+		// candidates already contains at most one selection per rating key.
+		// Drive exact primary-key lookups from that page. A user/key IN list
+		// can walk the viewer's history and read JSON for unrelated releases.
+		var wanted []resumeCandidate
 		for _, c := range candidates {
-			if c.releaseID == "" || c.hash == "" {
-				continue
-			}
-			if m.resume.liveProbeHash(user.ID, c.key, c.releaseID, c.hash) != nil {
-				continue
-			}
-			if !seenProbeKey[c.key] {
-				seenProbeKey[c.key] = true
-				probeKeys = append(probeKeys, c.key)
+			if c.releaseID != "" && c.hash != "" && m.resume.liveProbeHash(user.ID, c.key, c.releaseID, c.hash) == nil {
+				wanted = append(wanted, c)
 			}
 		}
-		if len(probeKeys) > 0 {
+		if len(wanted) > 0 {
 			probes := map[string]*probeCache{}
 			probeOK := true
 			const batch = 500
-			for chunk := range store.Chunks(probeKeys, batch) {
-				args := make([]any, 0, 1+len(chunk))
-				args = append(args, user.ID)
-				for _, k := range chunk {
-					args = append(args, int64(k))
+			tuple := "(?,?,?)"
+			if store.DialectOf(m.resume.db) == store.Postgres {
+				tuple = "(CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT))"
+			}
+			for chunk := range store.Chunks(wanted, batch) {
+				args := make([]any, 0, 3*len(chunk)+1)
+				for _, c := range chunk {
+					args = append(args, int64(c.key), c.releaseID, c.hash)
 				}
-				rows, err := m.resume.db.QueryContext(ctx, `SELECT rating_key, release_id, nzb_hash, size, info_json FROM playback_probe WHERE user_id=? AND rating_key IN (`+store.Placeholders(len(chunk))+`)`, args...)
+				args = append(args, user.ID)
+				values := strings.Repeat(tuple+",", len(chunk)-1) + tuple
+				rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, m.resume.db), `WITH wanted(k,rel,h) AS (VALUES `+values+`)
+					SELECT p.rating_key, p.release_id, p.nzb_hash, p.size, p.info_json
+					FROM wanted w CROSS JOIN playback_probe p
+					WHERE p.user_id=? AND p.rating_key=w.k AND p.release_id=w.rel AND p.nzb_hash=w.h`, args...)
 				if err != nil {
 					probeOK = false
 					break

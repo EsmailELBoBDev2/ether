@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,7 +117,7 @@ func TestPlexMobileSearchReturnsOneMoviePerGUID(t *testing.T) {
 	}
 }
 
-func TestHubSearchKeepsCanonicalMovieWithMediaAndDirectoryRows(t *testing.T) {
+func TestHubSearchKeepsHighestScoringMovieAndDirectoryRows(t *testing.T) {
 	const guid = "plex://movie/fixture-ultron"
 	alias, _ := core.AllocatedKey(core.KindMovie, 1)
 	canonical := core.MovieKey(99861).String()
@@ -133,13 +134,13 @@ func TestHubSearchKeepsCanonicalMovieWithMediaAndDirectoryRows(t *testing.T) {
 			{Type: "movie", GUID: guid, RatingKey: canonical, Key: "/library/metadata/" + canonical, Score: "0.60000"},
 		}},
 	}
-	uniqueHubSearchMovies(hubs)
+	uniqueHubSearchTitles(hubs)
 	if hubs[0].Size != 1 || *hubs[0].TotalSize != 1 || len(hubs[0].Metadata) != 0 || len(hubs[0].Directory) != 1 || hubs[1].Size != 1 || len(hubs[1].Directory) != 1 {
 		t.Fatalf("collection or actor directory changed: %+v", hubs[:2])
 	}
 	movies := hubs[2].Metadata
-	if hubs[2].Size != 2 || len(movies) != 2 || movies[0].Key != "/library/metadata/"+canonical || len(movies[0].Media) != 1 || movies[0].Media[0].ID != 2 || movies[1].RatingKey != other {
-		t.Fatalf("wanted the canonical copy with media at the original position, got %+v", movies)
+	if hubs[2].Size != 2 || len(movies) != 2 || movies[0].Key != "/library/metadata/"+alias.String() || len(movies[0].Media) != 1 || movies[0].Media[0].ID != 1 || movies[1].RatingKey != other {
+		t.Fatalf("wanted the highest-scoring movie at its original position, got %+v", movies)
 	}
 	if movies[0].Score != "1.00000" {
 		t.Fatalf("original rank score changed: %s", movies[0].Score)
@@ -174,7 +175,7 @@ func TestSearchMovieAiringsKeepTheirOwnKeys(t *testing.T) {
 	key := core.MovieKey(99861).String()
 	movie := model.Metadata{Type: "movie", GUID: guid, Key: "/library/metadata/" + key, RatingKey: key}
 	hubs = append(hubs, model.Hub{HubIdentifier: "movie", Size: 1, Metadata: []model.Metadata{movie}})
-	uniqueHubSearchMovies(hubs)
+	uniqueHubSearchTitles(hubs)
 	if hubs[0].Size != 2 || hubs[1].Size != 1 || hubs[1].Metadata[0].Key != movie.Key {
 		t.Fatalf("expected both airings and the library movie, got %+v", hubs)
 	}
@@ -188,11 +189,33 @@ func TestSearchMovieAiringsKeepTheirOwnKeys(t *testing.T) {
 		{{Score: 0.82, Metadata: &movie}, {Score: 0.81, Metadata: &airing}},
 	} {
 		firstKey, secondKey := rows[0].Metadata.Key, rows[1].Metadata.Key
-		got := uniqueSearchMovies(rows, make(map[string]*model.Metadata), func(row *model.SearchResult) *model.Metadata {
-			return row.Metadata
+		got := uniqueSearchRows(rows, func(_ int, row *model.SearchResult) wireSearchTitle {
+			return wireSearchTitle{metadata: row.Metadata, score: row.Score}
 		})
 		if len(got) != 2 || got[0].Metadata.Key != firstKey || got[1].Metadata.Key != secondKey {
 			t.Fatalf("expected both keys in rank order, got %+v", got)
 		}
+	}
+}
+
+func TestPlexSearchPublishesOneMediaAndDetailKeepsVersions(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	f.srv.setVariants(&listSlotVariants{byKey: map[core.RatingKey][]core.ReleaseVariant{
+		fightClub.Key: {
+			mkVariant("auto-release", "Auto", "", true, 1080, "h264", "aac", false, 7000),
+			mkVariant("alternate-release", "720p", "", false, 720, "h264", "aac", false, 4000),
+		},
+	}})
+	headers := []string{"X-Plex-Product", "Plex for Android (Mobile)", "X-Plex-Platform", "Android"}
+	for _, path := range []string{"/library/search", "/hubs/search", "/hubs/search/voice", "/search"} {
+		rec := f.get(t, path+"?query=fjord", headers...)
+		if n := strings.Count(rec.Body.String(), "<Media "); rec.Code != http.StatusOK || n != 1 {
+			t.Errorf("%s: status %d, Media count %d, want 1\n%s", path, rec.Code, n, rec.Body)
+		}
+	}
+	rec := f.get(t, "/library/metadata/"+fightClub.Key.String(), headers...)
+	if n := strings.Count(rec.Body.String(), "<Media "); rec.Code != http.StatusOK || n != 2 {
+		t.Fatalf("detail: status %d, Media count %d, want 2\n%s", rec.Code, n, rec.Body)
 	}
 }

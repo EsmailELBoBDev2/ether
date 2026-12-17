@@ -159,6 +159,9 @@ func (a Source) visible(ctx context.Context, v *core.User, t *core.Title) bool {
 func (a Source) judgeVisible(ctx context.Context, v *core.User, t *core.Title) bool {
 	vis := a.Visibility
 	vis.GetTitle = a.title
+	if frontend.CalendarArtwork(ctx) {
+		return vis.Playable(ctx, v, t)
+	}
 	return vis.Visible(ctx, v, t)
 }
 func ultraBlurType(t core.MediaType) bool { return t == core.TypeMovie || t == core.TypeShow }
@@ -270,7 +273,7 @@ func (a Source) ChannelImage(viewer *core.Viewer, channel livetv.Channel) fronte
 }
 
 func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]frontendArtworkEntry, bool, error) {
-	if frontend.CollectionCardArtwork(ctx) && req.Item.Kind() == core.KindSmart && req.Viewer != nil {
+	if req.Viewer != nil && (req.Item.IsHomeNetwork() || frontend.CollectionCardArtwork(ctx) && req.Item.Kind() == core.KindSmart) {
 		return a.collectionCardEntries(ctx, req)
 	}
 	if a.LandscapeThumb {
@@ -362,7 +365,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 				ctx = context.WithValue(ctx, artworkVirtualSeasonKey{}, title)
 			}
 		}
-		if err != nil || title == nil || title.Key != req.Item || (virtualSeason == nil && !title.IsReleased(s.now()) && !s.undatedSearchHit(ctx, title.Key)) || !s.visible(ctx, req.Viewer, title) {
+		if err != nil || title == nil || title.Key != req.Item || (virtualSeason == nil && !frontend.CalendarArtwork(ctx) && !title.IsReleased(s.now()) && !s.undatedSearchHit(ctx, title.Key)) || !s.visible(ctx, req.Viewer, title) {
 			return nil, false, core.ErrNotFound
 		}
 	}
@@ -523,7 +526,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 			add(item.kind, discoveryIdentity(req.Item, version, kind, req.Device.Language), frontendArtworkEntry{discovery: true, discoveryKind: kind})
 			continue
 		}
-		if (err != nil || path == "") && !generated {
+		if (err != nil || path == "" || frontend.CalendarArtwork(ctx) && !validRemoteArtwork(path)) && !generated {
 			if p, ok := a.generatedPoster(ctx, title, virtualSeason, item.kind); ok {
 				add(item.kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
 			}
@@ -1048,7 +1051,7 @@ func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, dev
 			withPoster := *c
 			withPoster.PosterPath = poster
 			listCtx = frontend.WithArtworkCollection(ctx, &withPoster)
-		} else if frontend.CollectionCardArtwork(ctx) || c.Key.Kind() == core.KindCollection || (!c.Upcoming && c.PosterPath != "") {
+		} else if c.Key.IsHomeNetwork() || frontend.CollectionCardArtwork(ctx) || c.Key.Kind() == core.KindCollection || (!c.Upcoming && c.PosterPath != "") {
 			listCtx = frontend.WithArtworkCollection(ctx, c)
 		}
 		entries, _, err := a.entries(listCtx, req)
@@ -1059,7 +1062,7 @@ func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, dev
 			return nil, err
 		}
 		listed = append(listed, listedCollection{req: req, ctx: listCtx, entries: entries})
-		if withMetadata && a.meta != nil {
+		if withMetadata && a.meta != nil && !c.Key.IsHomeNetwork() {
 			for _, e := range entries {
 				lookups = append(lookups, artworkMetadataLookup{request: req, image: e.image})
 			}
@@ -1073,7 +1076,7 @@ func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, dev
 		images := make([]frontend.Image, 0, len(item.entries))
 		for _, e := range item.entries {
 			img := e.image
-			if withMetadata {
+			if withMetadata && !item.req.Item.IsHomeNetwork() {
 				metadataCtx := ctx
 				if col, ok := frontend.ArtworkCollection(item.ctx, item.req.Item); ok {
 					metadataCtx = frontend.WithArtworkCollection(ctx, col)
@@ -1098,7 +1101,7 @@ func (a Source) collectionPagePosters(ctx context.Context, viewer *core.Viewer, 
 	}
 	var keys []core.RatingKey
 	for _, c := range cols {
-		if c.Key.Kind() == core.KindSmart && !c.Upcoming && c.PosterPath == "" {
+		if c.Key.Kind() == core.KindSmart && !c.Key.IsHomeNetwork() && !c.Upcoming && c.PosterPath == "" {
 			keys = append(keys, c.Key)
 		}
 	}
@@ -1153,7 +1156,7 @@ func (a Source) List(ctx context.Context, req frontend.ArtworkRequest) ([]fronte
 	if err != nil {
 		return nil, false, err
 	}
-	withMetadata := !frontend.CollectionCardArtwork(ctx) && a.Metadata != nil && frontend.ArtworkMetadataWanted(ctx)
+	withMetadata := !req.Item.IsHomeNetwork() && !frontend.CollectionCardArtwork(ctx) && a.Metadata != nil && frontend.ArtworkMetadataWanted(ctx)
 	if withMetadata && a.meta != nil && len(entries) > 1 {
 		lookups := make([]artworkMetadataLookup, len(entries))
 		for i, e := range entries {
@@ -1177,6 +1180,11 @@ var _ frontend.Artwork = Source{}
 func (a Source) generatedPoster(ctx context.Context, t, virtualSeason *core.Title, kind string) (artwork.TitlePoster, bool) {
 	if a.Generated == nil || frontend.GeneratedArtworkSuppressed(ctx) || virtualSeason != nil || (kind != frontend.ImagePoster && kind != frontend.ImageThumb) {
 		return artwork.TitlePoster{}, false
+	}
+	if frontend.CalendarArtwork(ctx) && t != nil && !validRemoteArtwork(t.PosterPath) {
+		title := *t
+		title.PosterPath = ""
+		t = &title
 	}
 	return artwork.ForTitle(t)
 }

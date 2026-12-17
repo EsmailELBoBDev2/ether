@@ -293,7 +293,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 
 // The queue can carry a stable Part/Media ID or the position from the
 // viewer's issued version list. With no selection the feature prepares as Auto.
-func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature frontend.RatingKey, uri string) func() bool {
+func queueFeatureQuery(r *http.Request, feature frontend.RatingKey, uri string) url.Values {
 	q := r.URL.Query()
 	path, _ := uriPath(uri)
 	if target, err := url.Parse(path); err == nil && (keyFromPath(target.Path) == feature || strings.HasPrefix(target.Path, "/library/parts/")) {
@@ -313,8 +313,13 @@ func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature front
 	if !q.Has("directPlay") {
 		q.Set("directPlay", "1")
 	}
+	return q
+}
+
+func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature frontend.RatingKey, uri string) func() bool {
+	q := queueFeatureQuery(r, feature, uri)
 	request := *pr
-	return frontend.PreparePreroll(r.Context(), func(ctx context.Context) error {
+	return frontend.PreparePrerollAsync(s.ctx, func(ctx context.Context) error {
 		play := r.Clone(withRequest(ctx, &request))
 		play.URL.RawQuery = q.Encode()
 		p, err := s.parsePlayRequest(play)
@@ -851,7 +856,6 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 		}
 		byKey[t.Key] = t
 	}
-	state := s.stateFor(ctx, pr, titles)
 
 	var selItem pqItem
 	if pq.Selected >= 0 && pq.Selected < len(pq.Items) {
@@ -868,22 +872,47 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			}
 		}
 	}
+	// Only the selected song can open its album for artwork. Reading queue
+	// rows in bulk stays a stored-only operation.
+	if selected := byKey[selItem.Key]; selected != nil && selected.ItemRef.Plugin() == "ether.music" && selected.BackdropPath == "" {
+		if track, ok := selected.MusicTrack(); ok && track.Album.Key != 0 && track.Album.BackdropPath == "" && track.Artist.BackdropPath == "" {
+			albumCtx := frontend.WithColdDetail(ctx, track.Album.Key)
+			if album, err := s.kindItem(albumCtx, pr, track.Album.Key); err == nil && album.BackdropPath != "" {
+				updated := *selected
+				updated.MediaParents = append([]frontend.TitleParent(nil), selected.MediaParents...)
+				for i := range updated.MediaParents {
+					if updated.MediaParents[i].Key == album.Key {
+						updated.MediaParents[i].BackdropPath = album.BackdropPath
+						updated.MediaParents[i].UpdatedAt = album.UpdatedAt
+					}
+				}
+				byKey[selItem.Key] = &updated
+			}
+		}
+	}
 	targetItem := selItem
 	if center >= 0 && center < len(pq.Items) {
 		targetItem = pq.Items[center]
 	}
 	// A plugin item is prepared by its own resolver when the client asks for
 	// the playback decision; the catalogue warm-up below does not apply to it.
+	var probeTitle *frontend.Title
 	if targetTitle, ok := byKey[targetItem.Key]; ok && !s.isExpKindKey(targetItem.Key) && !pr.queueSourceFailed {
+		probeTitle = targetTitle
 		probeCtx := ctx
 		if r.Method == http.MethodPost || q.Get("own") == "1" {
 			probeCtx = frontend.WithExplicitPlay(ctx)
 		}
-		if !(playIntent && s.probePlayIntent(probeCtx, pr, targetTitle, targetItem.ID)) {
-			if pr != nil && pr.detailWaitUntil.IsZero() {
-				startDetailPageWait(pr)
+		var play *playRequest
+		if playIntent {
+			queuePlay := r.Clone(probeCtx)
+			queuePlay.URL.RawQuery = queueFeatureQuery(r, targetItem.Key, pq.SourceURI).Encode()
+			if p, err := s.parsePlayRequest(queuePlay); err == nil && p.key == targetItem.Key {
+				play = &p
 			}
-			s.warmDetail(ctx, pr, targetTitle)
+		}
+		if !(playIntent && s.probePlayIntent(probeCtx, pr, targetTitle, targetItem.ID, play)) {
+			s.scheduleSingleDetailWarm(ctx, pr, targetTitle)
 		}
 		if ctx.Err() != nil {
 			return
@@ -956,6 +985,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			page = append(page, *row.t)
 		}
 	}
+	state := s.stateFor(ctx, pr, page)
 	ctx = s.withCachedPlexMeta(ctx, page)
 	if len(rows) > 1 {
 		o := renderOpts{detail: true, media: true}
@@ -974,7 +1004,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	if len(rows) > 0 {
 		mc.Metadata = make([]model.Metadata, len(rows))
 	}
-	catalogCtx := s.exp().NoProviderWait(ctx)
+	catalogCtx := frontend.WithLocalResponse(s.exp().NoProviderWait(ctx))
 	for i, row := range rows {
 		md := &mc.Metadata[i]
 		if row.extra != nil {
@@ -992,6 +1022,9 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	applyExcludedElements(mc.Metadata, excludedElements(q))
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
+	if probeTitle != nil && ctx.Err() == nil {
+		s.watchDetailProbe(pr, probeTitle)
+	}
 }
 
 func dedupeKeys(ks []frontend.RatingKey) []frontend.RatingKey {

@@ -47,7 +47,7 @@ func (*extraCatalog) PrewarmBytes() int64 { return 0 }
 
 type cinemaCatalog struct{ clips []frontend.Extra }
 
-func (c cinemaCatalog) Trailers(context.Context, *core.Viewer, core.Device, core.RatingKey, int) ([]frontend.Extra, error) {
+func (c cinemaCatalog) Trailers(context.Context, *core.Viewer, core.Device, core.Title, int) ([]frontend.Extra, error) {
 	return c.clips, nil
 }
 

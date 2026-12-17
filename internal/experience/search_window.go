@@ -3,6 +3,7 @@ package experience
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -83,4 +84,50 @@ func (s *Service) searchScopeItems(ctx context.Context, v *core.User, lib core.L
 		}
 	}
 	return slices.DeleteFunc(items, func(t core.Title) bool { return !members[t.Key] }), nil
+}
+
+// exactEpisodeShows adds parent shows to a Shows-only query. Both the
+// matching episode and its parent must pass the viewer's own visibility rules.
+func (s *Service) exactEpisodeShows(ctx context.Context, v *core.User, query string) ([]core.Title, error) {
+	const episodeWindow = 24
+	ctx = core.WithSearchLocalOnly(ctx)
+	episodes, err := s.d.Search.Catalog(ctx, query, []core.MediaType{core.TypeEpisode}, episodeWindow)
+	if err != nil {
+		return nil, err
+	}
+	match := catalog.ExactTitleMatcher(query)
+	episodes = slices.DeleteFunc(episodes, func(t core.Title) bool { return t.ShowKey == 0 || !match(t) })
+	episodes, err = s.visibleCandidates(ctx, v, episodes)
+	if err != nil || len(episodes) == 0 {
+		return nil, err
+	}
+	keys := make([]core.RatingKey, 0, len(episodes))
+	for _, episode := range episodes {
+		if !slices.Contains(keys, episode.ShowKey) {
+			keys = append(keys, episode.ShowKey)
+		}
+	}
+	if s.d.CachedGetMany == nil {
+		return nil, nil
+	}
+	rows, err := s.d.CachedGetMany(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	parents := make([]core.Title, 0, len(keys))
+	for _, key := range keys {
+		if parent, ok := rows[key]; ok && parent.Type == core.TypeShow {
+			parents = append(parents, parent)
+		}
+	}
+	parents, err = s.visibleCandidates(ctx, v, parents)
+	if err != nil {
+		return nil, err
+	}
+	name := strings.Join(core.FoldSearchWords(query), " ")
+	for i := range parents {
+		parents[i].SearchExactName = name
+		parents[i].SearchScore = 1
+	}
+	return parents, nil
 }

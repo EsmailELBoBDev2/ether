@@ -383,7 +383,7 @@ func (a *App) buildAdmin() http.Handler {
 			if a.resolver == nil {
 				return nil, nil
 			}
-			return a.resolver.Traces(), nil
+			return a.resolver.ConsoleTraces(), nil
 		},
 		Users:           a.users,
 		ViewerDirectory: a.viewerDirectory,

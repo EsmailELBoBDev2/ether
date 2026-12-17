@@ -505,6 +505,7 @@ type Host struct {
 	// Support is an owner-initiated, bounded capture; nil disables recording.
 	Support    *diagnostics.Recorder
 	Experience Experience
+	TitleNames *TitleNameSearch
 	// TitleDetails supplies optional plugin-owned detail sections on item pages.
 	TitleDetails       TitleDetailSource
 	ReleaseCalendar    ReleaseCalendar

@@ -287,3 +287,31 @@ func TestTrackerBackupCheckAndRestoreFailed(t *testing.T) {
 		t.Fatalf("restoreFailed = %v, want false", s.RestoreFailed)
 	}
 }
+
+func TestFailedHealthBypassesConsoleAuthentication(t *testing.T) {
+	g, now := newGate(t)
+	g.Console = func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		})
+	}
+	g.Tracker.Fail(Failure{Code: FailConfig, Detail: "owner only", Setting: "server.nodeRoles"}, 1, 5*time.Second)
+	*now = now.Add(1500 * time.Millisecond)
+	w := get(g, http.MethodGet, "/ether/api/health")
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "4" {
+		t.Fatalf("failed health returned %d %v", w.Code, w.Header())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 3 || body["status"] != "failed" || body["phase"] != "failed" || body["retryInSeconds"] != float64(4) {
+		t.Fatalf("unexpected public health body: %v", body)
+	}
+	if w := get(g, http.MethodHead, "/ether/api/health"); w.Code != http.StatusServiceUnavailable || w.Body.Len() != 0 {
+		t.Fatalf("HEAD health returned %d %q", w.Code, w.Body.String())
+	}
+	if w := get(g, http.MethodGet, RecoveryPrefix+"details"); w.Code != http.StatusForbidden {
+		t.Fatalf("recovery bypassed console authentication: %d", w.Code)
+	}
+}

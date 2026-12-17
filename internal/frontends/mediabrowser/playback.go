@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	wirelanguage "github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
@@ -415,10 +416,15 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		// even when the profile still contains the previous preset bitrate.
 		body.DeviceProfile.MaxStreamingBitrate = body.RequestedMaxBitrate
 	}
-	infuseQuality := infusePlayback && body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate
+	requestMaxWidth, requestMaxHeight := caps.VideoMaxDimensions(r.URL.Query())
+	requestMaxWidth = caps.TighterVideoSize(requestMaxWidth, body.MaxWidth)
+	requestMaxHeight = caps.TighterVideoSize(requestMaxHeight, body.MaxHeight)
+	bitrate := body.DeviceProfile.MaxStreamingBitrate
+	infuseBitrateCapped := bitrate > 0 && bitrate < infuseOriginalBitrate
+	infuseQuality := infusePlayback && (infuseBitrateCapped || requestMaxWidth > 0 || requestMaxHeight > 0)
 	var presetWidth, presetHeight int
-	if infuseQuality && width == 0 && height == 0 {
-		presetWidth, presetHeight = infusePresetSize(body.DeviceProfile.MaxStreamingBitrate)
+	if infuseQuality && infuseBitrateCapped {
+		presetWidth, presetHeight = infusePresetSize(bitrate)
 	}
 	width = caps.TighterVideoSize(width, body.DeviceProfile.MaxWidth)
 	height = caps.TighterVideoSize(height, body.DeviceProfile.MaxHeight)
@@ -581,9 +587,20 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		opts.EncodeMaxWidth, opts.EncodeMaxHeight = width, height
 	}
 	if infuseCapped {
-		opts.MaxWidth, opts.MaxHeight = caps.TighterVideoSize(width, presetWidth), caps.TighterVideoSize(height, presetHeight)
+		// A per-play maximum overrides the preset on its own axis. Generic
+		// Width/Height and device dimensions may tighten it, but cannot replace it.
+		if requestMaxWidth == 0 {
+			requestMaxWidth = presetWidth
+		}
+		if requestMaxHeight == 0 {
+			requestMaxHeight = presetHeight
+		}
+		opts.MaxWidth = caps.TighterVideoSize(width, requestMaxWidth)
+		opts.MaxHeight = caps.TighterVideoSize(height, requestMaxHeight)
 		opts.AllowStreamSizeLimit = true
-		opts.MaxBitrateKbps = max(1, body.DeviceProfile.MaxStreamingBitrate/1000)
+		if infuseBitrateCapped {
+			opts.MaxBitrateKbps = max(1, bitrate/1000)
+		}
 		// Request a segmented delivery path. DirectStream here permits video
 		// copy inside HLS, independently of the response's direct-stream flag.
 		opts.DirectPlay, opts.DirectStream, opts.Protocol = false, true, "hls"
@@ -694,9 +711,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	versionRequested := version != "" || detailSource != ""
-	// The ranked release variants are listed (and Auto may switch to one) only
-	// when the client did not pick a version and this is a single playable
-	// item, never a live channel or a plugin kind.
+	// Web keeps the menu alongside the explicit release's plan. Native
+	// clients can use a targeted PlaybackInfo response as a single offer.
+	keepVersionMenu := i.protocol == "jellyfin" && version != "" && isJellyfinWebClient(product)
+	// Only Auto can switch releases when the planned source is incompatible.
 	titleLanguage, titleName := playbackItem.Language, playbackItem.Title
 	// Jellyfin Web posts its hidden subtitle menu's "-1" (a quoted body
 	// value) when the detail page it showed had no subtitle list (the release
@@ -719,7 +737,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		planCtx = frontend.WithPlaybackDelivery(planCtx)
 	}
 	var menu <-chan []frontend.ReleaseVariant
-	if i.host.Editions != nil && !versionRequested && channel == "" && !key.IsPluginKey() && !key.IsLocalPersonalKey() && playbackItem.Title != "" {
+	if i.host.Editions != nil && (!versionRequested || keepVersionMenu) && channel == "" && !key.IsPluginKey() && !key.IsLocalPersonalKey() && playbackItem.Title != "" {
 		result := make(chan []frontend.ReleaseVariant, 1)
 		menu = result
 		go func() { result <- i.releaseVariants(r, scope, playbackItem) }()
@@ -803,8 +821,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)
-	if len(variants) == 1 && variants[0].Auto {
-		i.applyVersionMediaFacts(source, wireID, variants[0].Info)
+	if !versionRequested && len(variants) == 1 && variants[0].Auto && variants[0].Info.Estimated {
+		i.applyVersionMediaFacts(source, wireID, variants[0].DisplayMedia(0))
 	}
 	if versionRequested || autoSwitchedRelease != "" {
 		source["Name"] = plannedMediaSourceName(plan)
@@ -1160,12 +1178,27 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if !media.Estimated && channel == "" {
 		applyPlannedStreamIndexes(source, media, plan.Decision, plan.SubtitleStream())
 	}
+	// A version chosen by ID describes that copy, not Auto's stored tracks.
+	if !versionRequested && len(variants) == 1 && variants[0].Auto {
+		i.applyProbedAutoSource(r, v, playbackItem, source, variants[0])
+	}
 	sources := []any{source}
 	if listVersions && !versionRequested && autoSwitchedRelease == "" {
 		if alternatives := i.releaseVersionSourcesWith(r, scope, key, playbackItem, variants, source, menuPrefetch); alternatives != nil {
 			sources = alternatives
 		}
 		timings.addMenu(menuPrefetch)
+	} else if keepVersionMenu && len(variants) > 0 {
+		alternatives := i.unselectedVersionSources(r, scope, key, playbackItem, variants, resolvedRelease)
+		for _, raw := range alternatives {
+			// Web's player can prefer another direct-play source over the
+			// selected copy. Only that copy has this request's delivery plan.
+			alternative := raw.(map[string]any)
+			alternative["SupportsDirectPlay"] = false
+			alternative["SupportsDirectStream"] = false
+			alternative["SupportsTranscoding"] = false
+		}
+		sources = versionFirstSources(source, alternatives)
 	}
 	if channel == "" {
 		playbackItem.Key = key
@@ -1444,13 +1477,16 @@ func (i *instance) mediaSourceDialect(source map[string]any) {
 // upstream URL. Compatibility is filled in only from the broker's plan.
 func mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {
 	source := map[string]any{
-		"Id": id, "Container": media.Container, "RunTimeTicks": media.Duration.Nanoseconds() / 100, "Bitrate": media.BitrateKbps * 1000,
+		"Id": id, "Container": media.Container, "RunTimeTicks": media.Duration.Nanoseconds() / 100,
 		"Protocol": "Http", "Type": "Default", "IsRemote": true, "ReadAtNativeFramerate": false, "IgnoreDts": false, "IgnoreIndex": false, "GenPtsInput": false,
 		"SupportsDirectPlay": false, "SupportsDirectStream": false, "SupportsTranscoding": false, "IsInfiniteStream": false,
 		// Jellyfin's strict SDK requires a boolean. Until the broker exposes
 		// version-scoped marker status, use the conservative false fallback.
 		"RequiresOpening": false, "RequiresClosing": false, "RequiresLooping": false, "SupportsProbing": !media.Estimated && len(media.Streams) > 0, "TranscodingSubProtocol": "http", "HasSegments": false,
 		"Formats": []string{}, "MediaAttachments": []any{}, "RequiredHttpHeaders": map[string]string{}, "MediaStreams": mediaStreams(publishedMediaStreams(media)),
+	}
+	if rate := (frontend.ReleaseVariant{Info: media}).DisplayBitrateKbps(0); rate > 0 {
+		source["Bitrate"] = rate * 1000
 	}
 	if size := mediaSourceSize(media); size > 0 {
 		source["Size"] = size
@@ -1462,13 +1498,7 @@ func mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {
 }
 
 func mediaSourceSize(media frontend.MediaInfo) int64 {
-	if media.FileSize > 0 {
-		return media.FileSize
-	}
-	if !media.Estimated {
-		return media.Size
-	}
-	return 0
+	return quality.VersionPayloadSize(0, media)
 }
 
 func (i *instance) mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {
@@ -1478,6 +1508,9 @@ func (i *instance) mediaSourceDTO(id string, media frontend.MediaInfo) map[strin
 }
 
 func publishedMediaStreams(media frontend.MediaInfo) []frontend.StreamInfo {
+	if media.SyntheticBitrate || media.SyntheticVideoCodec {
+		media = (frontend.ReleaseVariant{Info: media}).DisplayMedia(0)
+	}
 	if !frontend.HideEstimatedAudioTracks(media) {
 		return media.Streams
 	}
@@ -1525,7 +1558,10 @@ func mediaStreams(streams []frontend.StreamInfo) []any {
 			// Data/attachment streams have no MediaBrowser kind.
 			continue
 		}
-		m := map[string]any{"Index": s.Index, "Type": kind, "Codec": s.Codec, "Language": s.Language, "IsDefault": s.Default, "IsForced": s.Forced, "IsExternal": s.External, "Width": s.Width, "Height": s.Height, "Channels": s.Channels, "IsInterlaced": s.Interlaced, "IsHearingImpaired": false, "IsOriginal": false, "IsTextSubtitleStream": false, "SupportsExternalStream": false}
+		m := map[string]any{"Index": s.Index, "Type": kind, "Language": s.Language, "IsDefault": s.Default, "IsForced": s.Forced, "IsExternal": s.External, "Width": s.Width, "Height": s.Height, "Channels": s.Channels, "IsInterlaced": s.Interlaced, "IsHearingImpaired": false, "IsOriginal": false, "IsTextSubtitleStream": false, "SupportsExternalStream": false}
+		if s.Codec != "" {
+			m["Codec"] = s.Codec
+		}
 		if s.DefaultDisposition != nil {
 			m["IsDefault"] = *s.DefaultDisposition
 		}

@@ -76,8 +76,14 @@ export default function Startup({ onReady }: { onReady: () => void }) {
   const [granted, setGranted] = useState(false);
   // Why the start failed: only the signed-in owner can read it.
   const [detail, setDetail] = useState("");
-  const attempt = status?.attempt;
+  const [setting, setSetting] = useState("");
+  const [settingBusy, setSettingBusy] = useState(false);
+  const [settingError, setSettingError] = useState<unknown>(null);
+  const attempt = status?.started;
   useEffect(() => {
+    setSetting("");
+    setSettingError(null);
+    setSettingBusy(false);
     if (!recoverable || (!token && !granted)) {
       setDetail("");
       return;
@@ -85,7 +91,10 @@ export default function Startup({ onReady }: { onReady: () => void }) {
     let live = true;
     recoveryApi.details(token).then(
       (d) => {
-        if (live) setDetail(d.detail);
+        if (live) {
+          setDetail(d.detail);
+          setSetting(d.setting ?? "");
+        }
       },
       (e) => {
         if (!live) return;
@@ -101,6 +110,23 @@ export default function Startup({ onReady }: { onReady: () => void }) {
       live = false;
     };
   }, [recoverable, token, granted, attempt]);
+  const settingName =
+    setting === "server.nodeRoles"
+      ? t("Node roles")
+      : setting === "server.internalAddress"
+        ? t("Internal address")
+        : "";
+  const resetSetting = async () => {
+    if (!attempt || settingBusy) return;
+    setSettingBusy(true);
+    setSettingError(null);
+    try {
+      await recoveryApi.resetSetting(setting, attempt, token);
+    } catch {
+      setSettingError(new Error(t("Ether couldn't save the setting and retry.")));
+      setSettingBusy(false);
+    }
+  };
   const waitingForDatabase =
     status?.phase === "waiting_database" && !status.databaseMove && !restoring;
   usePageTitle([failed ? t("Couldn't start") : t("Starting")]);
@@ -167,6 +193,17 @@ export default function Startup({ onReady }: { onReady: () => void }) {
             )}
           </Card>
         )}
+        {!restoring && recoverable && settingName ? (
+          <Card className="mt-4 space-y-3 p-5">
+            <p className="text-sm text-fg">
+              {t("Setting that stopped Ether: {name}", { name: settingName })}
+            </p>
+            <MutationError error={settingError} />
+            <Button disabled={settingBusy} onClick={() => void resetSetting()}>
+              {settingBusy ? t("Starting Ether…") : t("Turn this off and retry")}
+            </Button>
+          </Card>
+        ) : null}
         {restoring || recoverable ? (
           <Recovery
             token={token}

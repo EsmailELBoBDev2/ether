@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/recommend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/schedule"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // ---- model cache and background builds ------------------------------------------
@@ -153,7 +154,7 @@ func (e *Engine) worker(ctx context.Context) {
 // meanwhile.
 func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, error) {
 	start := time.Now()
-	bctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	bctx, cancel := context.WithTimeout(store.WithBackgroundDB(ctx), e.opts.BuildTimeout)
 	defer cancel()
 	e.mu.Lock()
 	u, ok := e.users[userID]
@@ -200,6 +201,12 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	e.mu.Unlock()
 	e.log.Debug("personalize: model built", "user", userID, "rows", len(m.rows), "took", m.took,
 		"confidence", fmt.Sprintf("%.2f", m.taste.Confidence))
+	// Warm the shared ranking statistics before the build finishes. Publish
+	// the model first so startup reads can already use its rows while the
+	// statistics load.
+	if bctx.Err() == nil {
+		e.statsFor(bctx)
+	}
 	if e.opts.OnBuilt != nil && userID != genericID {
 		e.mu.Lock()
 		if !e.closed {
@@ -936,10 +943,28 @@ const statsWindow = 90 * 24 * time.Hour
 // statsFor returns cached row statistics, refreshing them every few
 // minutes. They are small aggregate queries over local tables.
 func (e *Engine) statsFor(ctx context.Context) *statsSnapshot {
-	e.statsMu.Lock()
+	empty := func() *statsSnapshot {
+		return &statsSnapshot{at: e.now(), global: map[string]arm{}, users: map[int64]map[string]arm{}}
+	}
+	readyOnly := core.HomePrefersReadyRows(ctx)
+	if readyOnly {
+		if !e.statsMu.TryLock() {
+			core.ReportHomeWorkPending(ctx)
+			return empty()
+		}
+	} else {
+		e.statsMu.Lock()
+	}
 	defer e.statsMu.Unlock()
 	if e.stats != nil && e.now().Sub(e.stats.at) < 10*time.Minute {
 		return e.stats
+	}
+	if readyOnly {
+		core.ReportHomeWorkPending(ctx)
+		if e.stats != nil {
+			return e.stats
+		}
+		return empty()
 	}
 	s, err := e.computeStats(ctx)
 	if err != nil {
@@ -947,7 +972,7 @@ func (e *Engine) statsFor(ctx context.Context) *statsSnapshot {
 		if e.stats != nil {
 			return e.stats
 		}
-		return &statsSnapshot{at: e.now(), global: map[string]arm{}, users: map[int64]map[string]arm{}}
+		return empty()
 	}
 	e.stats = s
 	return s

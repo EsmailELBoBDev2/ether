@@ -349,9 +349,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	if a.opts.fixtureNow != nil {
 		personalizeOptions.Location = a.opts.fixtureNow().Location()
 	}
-	if err := personalizeOptions.UpgradeRecommendationHistory(ctx); err != nil {
-		return fmt.Errorf("personalization history: %w", err)
-	}
+	a.optionalStartup(ctx, "recommendation-history", "Recommendation history upgrade", personalizeOptions.UpgradeRecommendationHistory(ctx))
 	if a.personalize, err = personalize.New(personalizeOptions); err != nil {
 		return fmt.Errorf("personalization: %w", err)
 	}
@@ -363,17 +361,9 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	}
 	// One-time: the Home layout and collection rows become Recommendations
 	// pages (rows-pages-v1).
-	if err := a.migrateRowsPages(ctx); err != nil {
-		a.log.Warn("recommendations: could not move the Home layout onto Recommendations pages; retrying next start", "err", err)
-	}
-	if err := a.migrateFeaturedBannerSetting(ctx); err != nil {
-		a.personalize.Close()
-		return fmt.Errorf("featured banner setting: %w", err)
-	}
-	if err := a.personalize.InitializeEtherCollections(ctx); err != nil {
-		a.personalize.Close()
-		return fmt.Errorf("built-in row collections: %w", err)
-	}
+	a.optionalStartup(ctx, "recommendation-pages", "Recommendation pages upgrade", a.migrateRowsPages(ctx))
+	a.optionalStartup(ctx, "featured-banner", "Featured banner upgrade", a.migrateFeaturedBannerSetting(ctx))
+	a.optionalStartup(ctx, "built-in-rows", "Built-in home screen rows", a.personalize.InitializeEtherCollections(ctx))
 	a.closers = append(a.closers, a.personalize.Close)
 	a.subtitles = subtitles.New(subtitles.Options{
 		Config:    cfg.OpenSubtitles,

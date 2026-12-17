@@ -127,7 +127,10 @@ func applyCardArtwork(r *http.Request, item map[string]any) {
 // the Jellyfin Web interface (in a browser, the desktop shells or the Android
 // app's web view) treat the substituted Primary as card artwork.
 func supportsCardArtwork(r *http.Request) bool {
-	product := device(r).Product
+	return isJellyfinWebClient(device(r).Product)
+}
+
+func isJellyfinWebClient(product string) bool {
 	return strings.EqualFold(product, "Jellyfin Web") || strings.EqualFold(product, "Jellyfin Android") ||
 		isDesktopMediaBrowserClient(product)
 }

@@ -59,7 +59,7 @@ func (a *App) sharedCerts() plextv.SharedCertStore {
 
 // runClusterSync follows certificate renewals made by other nodes.
 func (a *App) runClusterSync(ctx context.Context) {
-	if a.clustered() {
+	if a.clustered() && a.certs != nil {
 		a.certs.RunSharedSync(ctx, plextv.DefaultCertSyncInterval)
 	}
 }
@@ -69,8 +69,10 @@ func (a *App) connectClusterHooks() {
 		return
 	}
 	a.cfg.SetNotifier(a.cluster)
-	a.certs.SetEventBus(a.cluster)
-	a.certs.SetRenewalAllowed(a.cluster.IsLeader)
+	if a.certs != nil {
+		a.certs.SetEventBus(a.cluster)
+		a.certs.SetRenewalAllowed(a.cluster.IsLeader)
+	}
 	if pg, ok := a.cluster.(*cluster.Postgres); ok {
 		notify := func() {
 			pg.Beat()

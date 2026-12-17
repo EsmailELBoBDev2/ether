@@ -38,7 +38,15 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		}
 		key := alias + ".key"
 		watchFrom := "state_watch w"
-		if alias == "e" && store.DialectOf(c.db) == store.SQLite {
+		if alias == "t" {
+			if store.DialectOf(c.db) == store.Postgres {
+				historyJoin = " CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=w.rating_key LIMIT 1) t"
+				historyLink = "1=1"
+			} else {
+				watchFrom += c.indexedBy(index)
+				historyJoin = " CROSS JOIN catalog_titles t NOT INDEXED"
+			}
+		} else if alias == "e" && store.DialectOf(c.db) == store.SQLite {
 			// A cold jump past the watched run uses this join twice: once
 			// to read the page and once to locate the start of unplayed
 			// episodes. Keep both reads on episode and parent rowids.
@@ -56,12 +64,12 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		order += ", " + key + " ASC"
 		fromHistory := " FROM " + watchFrom + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where
 		a := append([]any{q.SortViewerID}, args...)
-		if alias != "e" {
+		if alias == "s" {
 			if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), "SELECT COUNT(*)"+fromHistory, a, &count); err != nil {
 				return nil, err
 			}
 		}
-		if alias == "e" || offset < count {
+		if alias != "s" || offset < count {
 			rows, err := c.queryHistoryTitles(ctx, alias == "e", "SELECT "+prefixedCols(alias)+", w.last_viewed_at"+fromHistory+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(a, limit, offset)...)
 			if err != nil {
 				return nil, err
@@ -70,7 +78,10 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			if len(items) == limit {
 				return items, nil
 			}
-			if alias == "e" {
+			if alias != "s" {
+				// A short page locates the end of the dated run. Only an
+				// empty deep page needs its exact length to translate the
+				// offset into the never-viewed run.
 				count = offset + len(items)
 				if offset > 0 && len(items) == 0 {
 					if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), "SELECT COUNT(*)"+fromHistory, a, &count); err != nil {

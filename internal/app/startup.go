@@ -18,8 +18,9 @@ import (
 
 // startError tags a failed start with what failed, for the status page.
 type startError struct {
-	code string
-	err  error
+	code    string
+	err     error
+	setting string
 }
 
 func (e *startError) Error() string { return e.err.Error() }
@@ -38,6 +39,9 @@ func failureOf(err error, standalone bool) startup.Failure {
 		f.Code = se.code
 	}
 	f.Recoverable = standalone && f.Code != startup.FailRestore
+	if f.Recoverable && se != nil {
+		f.Setting = se.setting
+	}
 	return f
 }
 

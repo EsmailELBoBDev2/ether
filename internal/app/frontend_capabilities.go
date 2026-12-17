@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -126,6 +127,34 @@ func (a *App) recordFrontendFamily(surface frontend.Protocol, caps core.ClientCa
 	if a.familyClosed {
 		return
 	}
+	if store.HasBookkeeping(a.db) {
+		qkey := store.BookkeepingKey{Kind: "frontend client family " + string(surface), ID: key.family}
+		if pending, ok := store.PendingBookkeeping(a.db, qkey); ok {
+			if pending == string(data) {
+				return
+			}
+		} else if a.seenFamilies[key] == string(data) {
+			return
+		}
+		policy := string(data)
+		store.QueueBookkeeping(a.db, qkey, store.BookkeepingWrite{
+			Value: policy,
+			Apply: func(ctx context.Context, tx *sql.Tx) error {
+				return saveFrontendFamily(ctx, tx, surface, key.family, policy)
+			},
+			Committed: func() {
+				a.familyMu.Lock()
+				defer a.familyMu.Unlock()
+				if a.seenFamilies == nil {
+					a.seenFamilies = make(map[frontendFamilyKey]string)
+				}
+				if len(a.seenFamilies) < 4096 {
+					a.seenFamilies[key] = policy
+				}
+			},
+		})
+		return
+	}
 	if a.familyWrites == nil {
 		a.seenFamilies = make(map[frontendFamilyKey]string)
 		a.familyWrites = store.NewOutbox(store.OutboxOptions[frontendFamilyKey, string]{
@@ -133,7 +162,7 @@ func (a *App) recordFrontendFamily(surface frontend.Protocol, caps core.ClientCa
 			Name:     "frontend client families", Logger: a.log, Cap: 4096, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Apply: func(ctx context.Context, key frontendFamilyKey, policy string) error {
-				if err := a.saveFrontendFamily(ctx, key.surface, key.family, policy); err != nil {
+				if err := saveFrontendFamily(ctx, a.db, key.surface, key.family, policy); err != nil {
 					return err
 				}
 				a.familyMu.Lock()
@@ -171,17 +200,20 @@ func (a *App) closeFrontendFamilies(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) saveFrontendFamily(ctx context.Context, surface frontend.Protocol, family string, data string) error {
+func saveFrontendFamily(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, surface frontend.Protocol, family string, data string) error {
 	// Bound the number of client-provided family names stored per surface.
 	var count int
-	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM frontend_client_families WHERE surface=?`, string(surface)).Scan(&count); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM frontend_client_families WHERE surface=?`, string(surface)).Scan(&count); err != nil {
 		return err
 	}
 	if count >= 256 {
-		_, err := a.db.ExecContext(ctx, `UPDATE frontend_client_families SET policy=?,last_seen=? WHERE surface=? AND family=?`, data, time.Now().Unix(), string(surface), family)
+		_, err := db.ExecContext(ctx, `UPDATE frontend_client_families SET policy=?,last_seen=? WHERE surface=? AND family=?`, data, time.Now().Unix(), string(surface), family)
 		return err
 	}
-	_, err := a.db.ExecContext(ctx, `INSERT INTO frontend_client_families(surface,family,policy,last_seen) VALUES(?,?,?,?) ON CONFLICT(surface,family) DO UPDATE SET policy=excluded.policy,last_seen=excluded.last_seen`, string(surface), family, data, time.Now().Unix())
+	_, err := db.ExecContext(ctx, `INSERT INTO frontend_client_families(surface,family,policy,last_seen) VALUES(?,?,?,?) ON CONFLICT(surface,family) DO UPDATE SET policy=excluded.policy,last_seen=excluded.last_seen`, string(surface), family, data, time.Now().Unix())
 	return err
 }
 

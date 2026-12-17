@@ -133,6 +133,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		Downloads:            a.downloadRemuxer,
 		DecisionTraces:       a.resolver,
 		LookupVersionRelease: (surfaceEditions{app: a}).LookupReleaseChoice,
+		VersionIDKey:         a.cfg.DerivedKey("ether-version-id-v1"),
 		ProjectVersionSlots:  (surfaceEditions{app: a}).VersionSlots,
 		VersionDiscoveryOnPlay: func(ctx context.Context, protocol frontend.Protocol, viewer *core.Viewer, title *core.Title) bool {
 			return (surfaceEditions{app: a, surface: string(protocol)}).VersionDiscoveryOnPlay(ctx, viewer, title)

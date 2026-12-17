@@ -856,6 +856,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	// or 405 instead of 400/401.
 	_, r.Pattern = i.mux.Handler(r)
 	switch r.Pattern {
+	case "GET /vela/v0/bootstrap", "GET /vela/v0/rows", "GET /vela/v0/libraries/{id}/rows", "GET /vela/v0/titles/{id}/versions":
+		r = r.WithContext(frontend.WithQuietIdentity(r.Context()))
 	case "GET /vela/v0/live/guide", "POST /vela/v0/live/guide/window":
 		w, r = timeLiveGuide(w, r)
 	}

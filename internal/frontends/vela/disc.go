@@ -222,6 +222,11 @@ func (i *instance) discVersionTarget(ctx context.Context, viewer *frontend.Viewe
 		lookup = stored.LookupStoredVersion
 	}
 	target, err := lookup(ctx, scope, version)
+	if errors.Is(err, frontend.ErrVersionNotStored) {
+		if listed, ok := i.host.VersionHandles.(frontend.ListedVersionHandles); ok {
+			target, err = listed.ResolveListed(ctx, scope, item, version)
+		}
+	}
 	if err != nil || target.Item != item {
 		return ""
 	}

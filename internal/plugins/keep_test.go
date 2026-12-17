@@ -312,6 +312,18 @@ func TestKeepSettingsCleared(t *testing.T) {
 						t.Errorf("keep=%t sees %s, want %s", core.KeepWork(ctx), got, tc.want)
 					}
 				}
+				if tc.set == nil {
+					return
+				}
+				// Settings saved again after the clear reach both.
+				if fields, err := e.m.Configure(t.Context(), r.ID, map[string]any{"greeting": "again"}); err != nil || len(fields) > 0 {
+					t.Fatal(fields, err)
+				}
+				for _, ctx := range order {
+					if got := read(ctx); got != `{"greeting":"again"}` {
+						t.Errorf("after the clear keep=%t sees %s", core.KeepWork(ctx), got)
+					}
+				}
 			})
 		}
 	}

@@ -491,6 +491,70 @@ func (s *Server) storedPlaylistTitles(ctx context.Context, pr *Request, keys []f
 	return s.visibleTitlesWithCtx(ctx, vis, pr.User, titles), nil
 }
 
+// writeStaticMoviePlaylistPage avoids loading membership on the ordinary
+// ordered movie grid. A playlist with a plugin, unmatched, or unprobed entry
+// still needs the full membership rules used by playlistItemRows.
+func (s *Server) writeStaticMoviePlaylistPage(w http.ResponseWriter, r *http.Request, pr *Request, query playlistQuery) bool {
+	reader, ok := s.catalog().(interface {
+		PlexStaticMoviePlaylistPage(context.Context, int64, frontend.RatingKey, frontend.Filter, int, int) (frontend.Page, bool, error)
+	})
+	headers, hasHeaders := s.playlists().(interface {
+		GetHeader(context.Context, int64, frontend.RatingKey) (*frontend.Playlist, error)
+	})
+	q := r.URL.Query()
+	if !ok || !hasHeaders || pr.User == nil || !pr.User.IsOwner || s.viewerRestricted(pr.User) || s.plexMetaOn() ||
+		!pr.HasPage || pr.Size < 0 || len(query.sorts) != 0 || query.limit != 0 || playlistHasItemFilters(q) ||
+		(q.Get("type") != "" && q.Get("type") != "-1" && typeFromParam(q.Get("type")) != frontend.TypeMovie) {
+		return false
+	}
+	key, err := keyParam(r)
+	if err != nil || key.Kind() != frontend.KindPlaylist {
+		return false
+	}
+	ctx := frontend.WithCatalogViewer(r.Context(), pr.User)
+	header, err := headers.GetHeader(ctx, pr.User.ID, key)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return true
+	}
+	if header.SmartURI != "" {
+		return false
+	}
+	offset, limit := pr.pageOf(0)
+	filter := frontend.Filter{Type: frontend.TypeMovie, MaxContentRating: pr.User.MaxContentRating}
+	page, handled, err := reader.PlexStaticMoviePlaylistPage(ctx, pr.User.ID, key, filter, offset, limit)
+	if !handled {
+		return false
+	}
+	if err != nil {
+		s.writeErr(w, r, err)
+		return true
+	}
+	rows := s.renderTitles(ctx, pr, page.Items, renderOpts{media: true})
+	if len(rows) != len(page.Items) {
+		return false
+	}
+	if page.Total > 0 && rows == nil {
+		rows = []model.Metadata{}
+	}
+	duration := page.PlaylistDurationSec
+	for i := range rows {
+		rows[i].PlaylistItemID = page.PlaylistItemIDs[i]
+		if rows[i].Duration > 0 {
+			duration += rows[i].Duration/1000 - page.Items[i].Runtime.Milliseconds()/1000
+		}
+	}
+	types := map[frontend.MediaType]bool{}
+	if page.Total > 0 {
+		types[frontend.TypeMovie] = true
+	}
+	s.writePlaylistItemRows(w, r, pr, header, playlistRows{
+		rows: rows, total: page.Total, lo: min(offset, page.Total),
+		durationSec: duration, types: types, playlistType: "video",
+	})
+	return true
+}
+
 // playlistItemRows lists a playlist's items and renders only the page the
 // client asked for: a 3000-item playlist read 50 at a time renders 50 rows,
 // not every item for each page.

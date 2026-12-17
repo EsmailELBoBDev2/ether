@@ -151,7 +151,11 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 			return false
 		}
 	}
-	s.runPlayIntentProbes(probeCtx, pr, t, autoProbe, playIntentProbeWait, playIntentVersionWait)
+	versionTail := playIntentVersionWait
+	if plexAndroidClient(pr) {
+		versionTail = optionalPlexReadBudget
+	}
+	s.runPlayIntentProbes(probeCtx, pr, t, autoProbe, playIntentProbeWait, versionTail)
 	return true
 }
 
@@ -183,15 +187,16 @@ func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend
 	if !obs.HasActivePrepare(pr.User, t.Key, caps) {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, playIntentProbeWait)
+	probeCtx, cancel := context.WithTimeout(ctx, optionalPlexReadBudget)
 	defer cancel()
 	switch prober := s.playback().(type) {
 	case plexPlayHeaderProber:
 		_ = prober.ProbePlexPlayHeaders(probeCtx, pr.User, t.Key, caps, "", false)
-	case frontend.PlayMetadataProber:
-		_ = prober.ProbePlayMetadata(probeCtx, pr.User, t.Key, caps)
 	default:
-		return false
+		// Only a join-only interface is safe after the observation. The
+		// flight can finish before this call and a scheduling probe could
+		// then create another preparation.
+		return true
 	}
 	return true
 }
@@ -226,22 +231,23 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	role, previous, itemID := s.queues.ActiveQueueRole(pr.User.ID, pr.ClientID, t.Key, maxAge)
 	switch role {
 	case 1:
-		// Queue creation (or ownership) already admitted the tap. An exact
-		// response here must not fall through to browse-time version checks.
-		if exact {
+		// Queue creation (or ownership) admits the selected source. Metadata
+		// can join it above, or render the currently available facts while
+		// the queue request is still reaching the playback manager.
+		if _, ok := s.playback().(plexPlayHeaderProber); ok || exact {
 			return true
 		}
 		reqCtx = frontend.WithExplicitPlay(reqCtx)
 	case 2:
 		if exact {
-			return false
+			return true
 		}
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
 			return s.joinActivePrepare(reqCtx, pr, t)
 		}
 		reqCtx = frontend.WithNextEpisodePreparation(reqCtx, previous)
 	default:
-		return s.joinActivePrepare(reqCtx, pr, t)
+		return false
 	}
 	return s.probePlayIntent(reqCtx, pr, t, itemID, nil)
 }

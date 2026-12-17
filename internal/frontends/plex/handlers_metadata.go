@@ -386,6 +386,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				playProbed := s.playIntentFirstPlay(ctx, reqCtx, pr, t, q)
+				pr.playbackMetadata = playProbed
 				if reqCtx.Err() != nil {
 					return
 				}
@@ -455,8 +456,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if pending {
 		markDetailPending(w, mc)
 	}
-	// The catalogue's local-read policy must not suppress an explicit
-	// file check on a single title.
+	// Handle explicit checkFiles flags after the Media and Part IDs are issued.
+	// The file-check projection decides when only cached verdicts apply.
 	s.projectFileAvailability(r.WithContext(reqCtx), mc)
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"

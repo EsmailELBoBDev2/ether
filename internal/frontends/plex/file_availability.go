@@ -63,18 +63,14 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 		return
 	}
 	requestCtx := r.Context()
-	ctx, cancel := context.WithTimeout(requestCtx, s.cfg().Plex.FileCheckTimeoutOrDefault())
+	ctx, cancel := context.WithTimeout(requestCtx, min(optionalPlexReadBudget, s.cfg().Plex.FileCheckTimeoutOrDefault()))
 	defer cancel()
 	pr := FromContext(requestCtx)
-	if len(mc.Metadata) > 1 || libraryToolClient(pr) || (pr != nil && pr.versionDiscoveryOnPlay) {
-		// Plex apps ask checkFiles for the one detail page a viewer opened.
-		// A batched lookup (/library/metadata/1,2,…?checkFiles=1), or any
-		// lookup from a monitoring or library tool, reconciles a catalogue
-		// instead (Tracearr, for instance, checks 100 rating keys per request
-		// across the whole library). A warm-up search per title would spend
-		// each indexer's background share in minutes, so these get local
-		// verdicts only: a blocked release or remembered source still
-		// answers, anything else is no verdict and the Part stays available.
+	if len(mc.Metadata) > 1 || len(order) > 1 || libraryToolClient(pr) || plexMobileOrTVBedrockClient(pr) ||
+		(pr != nil && (pr.versionDiscoveryOnPlay || pr.playbackMetadata)) {
+		// A version menu and Play refresh use stored verdicts. Running a
+		// speculative Resolve for every Part competes with the selected
+		// source. Keep the explicit single-Part check for other clients.
 		ctx = frontend.WithLocalResponse(ctx)
 	}
 	caps := s.clientCaps(pr)

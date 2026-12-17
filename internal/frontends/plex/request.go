@@ -68,6 +68,7 @@ type Request struct {
 	detailWaitUntil       time.Time // shared Android TV detail probe/version wait budget
 
 	versionDiscoveryOnPlay bool
+	playbackMetadata       bool // metadata refresh during an admitted Play or queue
 	// Set on play-intent metadata/playQueue reads (Plezy and Bedrock) so
 	// VersionSlots for that title reads concrete search/probe state instead of
 	// falling back to cold placeholders.

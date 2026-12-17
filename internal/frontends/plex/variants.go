@@ -1060,7 +1060,7 @@ func (s *Server) watchVariantMenu(pr *Request, req frontend.ResolveRequest, plac
 					return v.Availability != frontend.VersionUnavailable
 				})
 			} else {
-				vs, err := s.svc().variants.Variants(vctx, req, frontend.MaxVariants)
+				vs, err := s.svc().variants.Variants(frontend.WithLocalResponse(vctx), req, frontend.MaxVariants)
 				updated = err == nil && len(vs) >= 2
 			}
 			cancel()
@@ -1088,7 +1088,7 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 	if pr != nil && !pr.detailWaitUntil.IsZero() {
 		budget = min(budget, time.Until(pr.detailWaitUntil))
 	}
-	return context.WithTimeout(ctx, budget)
+	return context.WithTimeout(frontend.WithLocalResponse(ctx), min(budget, optionalPlexReadBudget))
 }
 
 // tvVersionInfo fills the video fields HTML TV apps need to build

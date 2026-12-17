@@ -2025,6 +2025,8 @@ func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key front
 	}
 	// The opened title's direct lookup must not waive browsing rules for its rows.
 	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
+	ctx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+	defer cancel()
 	lookupCtx, pr, cancelLookup := optionalDetailRequest(ctx, pr)
 	var hubs []frontend.Hub
 	if s.recommender() != nil {
@@ -2035,11 +2037,8 @@ func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key front
 		}
 	}
 	cancelLookup()
-	// Membership lookup has its own short wait. Viewer state, stream
-	// preferences and episode orders need a fresh local render budget
-	// derived from the metadata request, even if lookup used its whole wait.
-	ctx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
-	defer cancel()
+	// The shorter membership lookup leaves time to render the available
+	// rows with viewer state and episode ordering in the same budget.
 	ctx = withRequest(ctx, pr)
 	var out []model.Hub
 	if len(hubs) > 0 && ctx.Err() == nil {

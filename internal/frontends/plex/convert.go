@@ -1113,8 +1113,13 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			req.PresentedAudioLanguages = language.ProbedAudioLanguages(info)
 		}
 		vctx := ctx
-		if pr != nil && pr.playIntentVersionKey == t.Key {
-			vctx = frontend.WithoutLocalResponse(vctx)
+		if !s.isExpKindKey(t.Key) {
+			// Play publishes candidates and probe facts before rendering. Read
+			// those snapshots without starting discovery from the version list.
+			vctx = frontend.WithLocalResponse(vctx)
+			if pr.playIntentVersionKey == t.Key {
+				vctx = frontend.WithColdDetail(vctx, t.Key)
+			}
 		}
 		pin := s.playIDs.pinned(identityKey, ps != nil || s.trackRestarts.pending(identityKey, s.now()), s.now())
 		var versions []frontend.ReleaseVariant

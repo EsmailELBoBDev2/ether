@@ -28,7 +28,11 @@ import (
 // the same strict probe before adoption.
 type recentEdges struct {
 	mu sync.Mutex
-	at map[string]map[string]time.Time // provider account -> edge host -> block completion
+	at map[string]map[string]edgeDelivery // provider account -> edge host -> delivery evidence
+}
+
+type edgeDelivery struct {
+	received, flowing time.Time
 }
 
 const (
@@ -51,20 +55,36 @@ const (
 // never delivered a block — a 403 turning the token away, headers nobody
 // read — must not earn a replay of the token in turn.
 func (r *recentEdges) record(provider, host string, now time.Time) {
+	r.recordDelivery(provider, host, now, false)
+}
+
+func (r *recentEdges) recordDelivery(provider, host string, now time.Time, flowing bool) {
 	if provider == "" || host == "" {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.at == nil {
-		r.at = map[string]map[string]time.Time{}
+		r.at = map[string]map[string]edgeDelivery{}
 	}
 	edges := r.at[provider]
 	if edges == nil {
-		edges = map[string]time.Time{}
+		edges = map[string]edgeDelivery{}
 		r.at[provider] = edges
 	}
-	edges[host] = now // pruning waits for freshest, which walks the map anyway
+	sample := edges[host]
+	sample.received = now
+	if flowing {
+		sample.flowing = now
+	}
+	edges[host] = sample // pruning waits for freshest, which walks the map anyway
+}
+
+func (r *recentEdges) flows(provider, host string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at := r.at[provider][host].flowing
+	return !at.IsZero() && now.Sub(at) <= recentEdgeTTL
 }
 
 // freshest lists the hosts recorded for provider, freshest first, dropping
@@ -78,7 +98,8 @@ func (r *recentEdges) freshest(provider, exclude string, down func(string) bool,
 		at   time.Time
 	}
 	fresh := make([]seen, 0, len(r.at[provider]))
-	for k, t := range r.at[provider] {
+	for k, sample := range r.at[provider] {
+		t := sample.received
 		if now.Sub(t) > recentEdgeTTL {
 			delete(r.at[provider], k) // this walk is the ledger's one prune
 			continue
@@ -219,6 +240,7 @@ func (e *Engine) probeLink(ctx context.Context, raw string, off, size int64) pro
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, end))
 	req.Header.Set("User-Agent", httpclient.UserAgent())
+	req = req.WithContext(context.WithValue(req.Context(), fetchModeKey{}, fetchEdgeProbe))
 	resp, err := e.doMediaRequest(e.hcReplay, req) // the probe, like the read, answers no redirects
 	if err != nil {
 		return probeRejected
@@ -230,6 +252,8 @@ func (e *Engine) probeLink(ctx context.Context, raw string, off, size int64) pro
 	}
 	want := end - off + 1
 	n, err := io.CopyN(io.Discard, resp.Body, want)
+	e.rangeTraffic[fetchEdgeProbe].discarded.Add(n)
+	e.logRangeTraffic(ctx, fetchEdgeProbe)
 	switch {
 	case err == nil && n == want:
 		return probeApproved
@@ -322,7 +346,10 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 			return false, false
 		}
 		hosts := f.e.recent.freshest(p.Provider, urlHost(failed), f.e.backoff.down, f.e.now())
-		hosts = append(hosts, f.e.svc.knownCDNHosts(ctx, p.Provider)...)
+		background := f.e.torBoxBackground(ctx, p.Provider)
+		if !background {
+			hosts = append(hosts, f.e.svc.knownCDNHosts(ctx, p.Provider)...)
+		}
 		seen := make(map[string]bool)
 		unique := make([]string, 0, len(hosts))
 		for _, host := range hosts {
@@ -353,7 +380,8 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 			if ctx.Err() != nil || f.e.accountMediaRefusal(p.Provider) != nil {
 				return false, false
 			}
-			if host == urlHost(failed) || f.e.backoff.down(host) {
+			if host == urlHost(failed) || f.e.backoff.down(host) ||
+				background && !f.e.recent.flows(p.Provider, host, f.e.now()) {
 				continue
 			}
 			if !approver.approvesCDNEdge(p.URL, host) {
@@ -403,7 +431,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 				}
 				p, gen = f.pl, f.gen
 				f.mu.Unlock()
-				if usable(p.URL) { // whoever moved the file took it to a live route: they won
+				if usable(p.URL) && (!background || f.e.recent.flows(p.Provider, urlHost(p.URL), f.e.now())) { // a concurrent recovery won
 					return true, false
 				}
 				// The next request must be vetted and minted by the NEW
@@ -426,7 +454,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 					// Old main's evidence: remembered as the wave's last
 					// resort, and cooled down like a timeout so the next
 					// wave advances instead of re-kissing the dribbler.
-					if fallback == "" {
+					if !background && fallback == "" {
 						fallback = u
 					}
 					if len(f.edgeProbeAfter) < knownEdgeLimit {
@@ -442,6 +470,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 				f.mu.Unlock()
 				return false, false // a hunt does not move a closed file: drop the verdict
 			}
+			f.e.recent.recordDelivery(p.Provider, host, f.e.now(), true)
 			f.pl.URL = u
 			f.pl.OnReplayEdge = true // the read that follows must not hop off this edge
 			f.routeDegraded = false  // a flowed route outvotes any degraded one, from a replay or a hunt

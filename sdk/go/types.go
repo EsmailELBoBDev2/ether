@@ -771,6 +771,8 @@ type SetupPairing struct {
 
 // SourceMeta describes a stream source contribution.
 type SourceMeta struct {
+	// Scope controls where Ether offers this source. Empty means shared.
+	Scope     string         `json:"scope,omitempty"`
 	Class     string         `json:"class"`
 	Abilities []string       `json:"abilities,omitempty"`
 	Limits    map[string]any `json:"limits,omitempty"`

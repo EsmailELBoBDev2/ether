@@ -146,6 +146,21 @@ func (m Manifest) AddonSource() *SourceMeta {
 	return m.derivedEther().Contributes.Source
 }
 
+// AllowsOwnSource reports whether the package can serve a source to its own library.
+func (m Manifest) AllowsOwnSource() bool {
+	e := m.derivedEther()
+	return e.Kind == KindContent && len(e.Contributes.MediaKinds) > 0 &&
+		e.Contributes.Source != nil && e.Contributes.Source.Search != nil
+}
+
+// SourceScope returns the effective scope, preserving shared search for older manifests.
+func (m Manifest) SourceScope() string {
+	if src := m.AddonSource(); src != nil && src.Scope == "own" {
+		return "own"
+	}
+	return "shared"
+}
+
 func (m Manifest) derivedEther() *EtherBlock {
 	if m.Ether != nil {
 		return m.Ether

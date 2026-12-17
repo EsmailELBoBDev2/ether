@@ -127,7 +127,7 @@ func LintCopy(s string, max int) string {
 
 // capabilityKinds is the SPEC §5.1.3 table. A nil set means any kind.
 var capabilityKinds = map[Capability]map[Kind]bool{
-	CapStreamSource:    {KindSource: true},
+	CapStreamSource:    {KindSource: true, KindContent: true},
 	CapOnAirContent:    {KindExtension: true},
 	CapLiveTVPack:      {KindExtension: true},
 	CapDebridProvider:  {KindSource: true},
@@ -799,6 +799,13 @@ func validateContributes(m Manifest, add func(string, string)) {
 			add("ether.contributes.source", "is required for stream_source")
 		} else if !map[string]bool{"debrid": true, "usenet": true, "indexer": true, "direct": true}[c.Source.Class] {
 			add("ether.contributes.source.class", "must be debrid, usenet, indexer or direct")
+		}
+	}
+	if c.Source != nil && c.Source.Scope != "" {
+		if !m.HasCapability(CapStreamSource) {
+			add("ether.contributes.source.scope", "needs the stream_source capability")
+		} else if c.Source.Scope != "shared" && (c.Source.Scope != "own" || !m.AllowsOwnSource()) {
+			add("ether.contributes.source.scope", "use shared, or own for a content plugin with a library and source search")
 		}
 	}
 	if c.Source != nil && c.Source.Search != nil {

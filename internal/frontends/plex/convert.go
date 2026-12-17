@@ -2526,6 +2526,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		guidSrc.Schedule(missingGUIDs...)
 	}
 	if !o.detail && !o.skipLeafCounts {
+		if order.homeGroups != nil {
+			ctx = context.WithValue(ctx, homeLeafOrderKey{}, order)
+		}
 		s.applyListLeafCountsOpts(ctx, pr, out, ts, o.storedOnly)
 	}
 	// Pick up any proofs the background identity worker has already
@@ -2683,7 +2686,7 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 	if len(subset) == 0 {
 		return
 	}
-	if !storedOnly {
+	if !storedOnly && !(buildingHomeScreen(ctx) && s.applyHomeLeafCounts(ctx, pr, items, subset)) {
 		var memo showEpisodes
 		var states map[frontend.RatingKey]frontend.WatchStatus
 		if batch != nil {
@@ -2764,7 +2767,7 @@ func (s *Server) prefetchHubLeafCounts(ctx context.Context, pr *Request, titles 
 		}
 	}
 	batch := &hubLeafCounts{watched: watched}
-	if len(subset) > 0 {
+	if len(subset) > 0 && !buildingHomeScreen(ctx) {
 		var keys map[frontend.RatingKey]bool
 		if pending, ok := s.state().(frontend.PendingWatchKeys); ok {
 			keys = make(map[frontend.RatingKey]bool)

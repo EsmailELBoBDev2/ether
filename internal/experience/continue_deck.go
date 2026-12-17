@@ -11,6 +11,7 @@ import (
 // checking availability or returning a title to a caller's visibility policy.
 // It is used serially within one viewer request, never shared between viewers.
 type ContinueDeck struct {
+	LoadStoredHome      func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus, bool)
 	PrepareOrder        func(context.Context, []core.RatingKey) context.Context
 	Load                func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)
 	Order               func(context.Context, core.RatingKey, []core.Title) ([]core.Title, error)
@@ -24,6 +25,7 @@ type ContinueDeck struct {
 	states      map[core.RatingKey]core.WatchStatus
 	resolved    map[core.RatingKey]*core.Title
 	unavailable func(*core.Title) bool
+	storedHome  bool
 }
 
 func (d *ContinueDeck) full(ctx context.Context, t *core.Title) *core.Title {
@@ -44,6 +46,19 @@ func (d *ContinueDeck) full(ctx context.Context, t *core.Title) *core.Title {
 func (d *ContinueDeck) Prepare(ctx context.Context, shows []core.RatingKey) {
 	d.resolved = map[core.RatingKey]*core.Title{}
 	d.unavailable = nil
+	d.storedHome = false
+	if d.LoadStoredHome != nil {
+		d.episodes, d.states, d.storedHome = d.LoadStoredHome(ctx, shows)
+		if d.storedHome {
+			for _, episodes := range d.episodes {
+				for i := range episodes {
+					d.resolved[episodes[i].Key] = &episodes[i]
+				}
+			}
+			d.prepareStoredAvailability(ctx)
+			return
+		}
+	}
 	d.episodes, d.states = d.Load(ctx, shows)
 	if d.Order != nil {
 		if d.PrepareOrder != nil && len(d.episodes) > 0 {
@@ -80,6 +95,43 @@ func (d *ContinueDeck) Prepare(ctx context.Context, shows []core.RatingKey) {
 	}
 }
 
+// Check the first successor across all shows, then batch the alternatives
+// only for shows whose first successor is held by availability.
+func (d *ContinueDeck) prepareStoredAvailability(ctx context.Context) {
+	if d.PrepareAvailability == nil || d.states == nil {
+		return
+	}
+	first := make(map[core.RatingKey]*core.Title)
+	var titles []core.Title
+	for show, eps := range d.episodes {
+		if ep := ShowOnDeck(eps, d.states, nil); ep != nil && !d.states[ep.Key].CurrentResume() {
+			first[show] = ep
+			titles = append(titles, *ep)
+		}
+	}
+	if len(titles) == 0 {
+		return
+	}
+	available := make(map[core.RatingKey]bool, len(titles))
+	unavailable := d.PrepareAvailability(ctx, titles)
+	var alternatives []core.Title
+	for show, ep := range first {
+		if unavailable(ep) {
+			alternatives = append(alternatives, d.episodes[show]...)
+		} else {
+			available[ep.Key] = true
+		}
+	}
+	if len(alternatives) > 0 {
+		unavailable = d.PrepareAvailability(ctx, alternatives)
+		for i := range alternatives {
+			ep := &alternatives[i]
+			available[ep.Key] = !unavailable(ep)
+		}
+	}
+	d.unavailable = func(t *core.Title) bool { return !available[t.Key] }
+}
+
 func (d *ContinueDeck) Select(ctx context.Context, show core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus) {
 	if eps, ok := d.episodes[show]; ok && d.states != nil {
 		// Recency must come only from this show's state, not its batch neighbors.
@@ -97,9 +149,12 @@ func (d *ContinueDeck) Select(ctx context.Context, show core.RatingKey) (*core.T
 			if d.unavailable != nil {
 				return d.unavailable(full)
 			}
-			return d.Unavailable(ctx, full)
+			return !d.storedHome && d.Unavailable(ctx, full)
 		})
 		return d.full(ctx, selected), states
+	}
+	if d.storedHome {
+		return nil, nil
 	}
 	eps, prepared := d.episodes[show]
 	return d.Fallback(ctx, show, eps, prepared)

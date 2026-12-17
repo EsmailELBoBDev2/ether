@@ -311,15 +311,38 @@ func (s *Server) writeHomeHead(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+type homeBuildRevisionKey struct{}
+
+type homeBuildRevision struct {
+	viewer  int64
+	library frontend.LibraryID
+	value   frontend.HomeRevision
+}
+
+// The publisher uses the same revision that admitted the screen. Shelf cuts
+// for another library still load the counters for their own scope.
+func withHomeBuildRevision(ctx context.Context, pr *Request, rev frontend.HomeRevision) context.Context {
+	if pr.User == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, homeBuildRevisionKey{}, homeBuildRevision{
+		viewer: pr.User.ID, library: frontend.SectionHubScopeFrom(ctx).Library, value: rev,
+	})
+}
+
 func (s *Server) homeRevision(ctx context.Context, viewer *frontend.User) (frontend.HomeRevision, bool, error) {
 	if viewer == nil {
 		return s.exp().HomeRevision(ctx, nil)
+	}
+	library := frontend.SectionHubScopeFrom(ctx).Library
+	if admitted, ok := ctx.Value(homeBuildRevisionKey{}).(homeBuildRevision); ok && admitted.viewer == viewer.ID && admitted.library == library {
+		return admitted.value, true, nil
 	}
 	type snapshot struct {
 		revision  frontend.HomeRevision
 		supported bool
 	}
-	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d:%d", s, viewer.ID, frontend.SectionHubScopeFrom(ctx).Library), func() (snapshot, error) {
+	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d:%d", s, viewer.ID, library), func() (snapshot, error) {
 		revision, supported, err := s.exp().HomeRevision(ctx, viewer)
 		return snapshot{revision, supported}, err
 	})
@@ -342,7 +365,8 @@ func markHomePluginRead(ctx context.Context) {
 
 func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild {
 	var read atomic.Bool
-	ctx := context.WithValue(s.exp().NoProviderWait(r.Context()), homePluginReadKey{}, &read)
+	ctx := frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context()))
+	ctx = context.WithValue(ctx, homePluginReadKey{}, &read)
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	b := build(ctx, r.WithContext(ctx))
 	b.pluginItems = read.Load()

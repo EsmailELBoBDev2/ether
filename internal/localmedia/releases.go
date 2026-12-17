@@ -552,8 +552,12 @@ func (s *Service) HasLocalFile(ctx context.Context, id TitleIdentity, season, ep
 	if rows.Err() != nil {
 		return false
 	}
+	stacks, err := s.stackManifests(ctx, ids)
+	if err != nil {
+		return false
+	}
 	for _, id := range ids {
-		if _, err := s.stackManifest(ctx, id); err == nil {
+		if stacks[id].err == nil {
 			return true
 		}
 	}

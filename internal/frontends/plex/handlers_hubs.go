@@ -763,7 +763,6 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
-	loader, loadFacts := s.catalog().(frontend.RowFactsLoader)
 	if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok && len(hubs) > 1 {
 		var keys []frontend.RatingKey
 		for _, h := range hubs {
@@ -777,14 +776,13 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			pre.PreloadStored(ctx, keys)
 		}
 	}
-	if hc.related != 0 && len(hubs) > 1 && loadFacts {
+	if hc.related != 0 {
 		var titles []frontend.Title
 		for _, hub := range hubs {
 			titles = append(titles, hub.Items...)
 		}
-		// Prime the request memo across related rows. The individual
-		// rows still apply their own visibility and wire shaping.
-		loader.LoadRowFacts(ctx, titles)
+		ctx = s.preloadHomeRowFacts(ctx, pr, titles)
+		ctx = s.withRatingBatch(ctx, pr.User, titles)
 	}
 	pages := make([]hubRender, 0, len(hubs))
 	for _, h := range hubs {

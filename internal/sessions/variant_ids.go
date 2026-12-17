@@ -128,21 +128,75 @@ func (r *VariantIDs) ReadIDs(ctx context.Context, refs []VariantRef) (map[Varian
 	if r.db == nil {
 		return r.idsFor(ctx, refs, false)
 	}
-	out, err := r.configuredParts(ctx, refs)
+	type lookup struct {
+		Key      int64   `json:"k"`
+		Selector string  `json:"s"`
+		Release  *string `json:"r"`
+		Ordinal  int64   `json:"o"`
+	}
+	wanted := make([]lookup, len(refs))
+	anchors := false
+	for i, ref := range refs {
+		item := lookup{Key: int64(ref.Key), Selector: ref.ReleaseID}
+		if ref.Key.Kind() == core.KindMovie || ref.Key.Kind() == core.KindEpisode {
+			item.Ordinal = fixedSlotOrdinal(ref.ReleaseID)
+			anchors = anchors || item.Ordinal != 0
+		}
+		if !core.IsExplicitVersionSlotSelector(ref.ReleaseID) {
+			raw := strings.TrimPrefix(ref.ReleaseID, partids.ReleaseChoicePrefix)
+			item.Release = &raw
+		}
+		wanted[i] = item
+	}
+	data, err := json.Marshal(wanted)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.readStoredReleases(ctx, refs, out); err != nil {
-		return nil, err
+	source := `SELECT json_extract(value,'$.k'),json_extract(value,'$.s'),
+		json_extract(value,'$.r'),json_extract(value,'$.o') FROM json_each(?)`
+	if store.DialectOf(r.db) == store.Postgres {
+		source = `SELECT k,s,r,o FROM jsonb_to_recordset(CAST(? AS JSONB)) AS item(k BIGINT,s TEXT,r TEXT,o BIGINT)`
 	}
-	// Prefer already-issued IDs, including retired bindings, so a client
-	// that keeps a Media ID can still match the row in a fresh menu.
-	if err := r.readPairs(ctx, refs, func(id int64, entry variantEntry) {
-		out[entry.ref] = id
-	}); err != nil {
-		return nil, err
+	// Registries used without a catalogue can still read issued IDs.
+	anchorColumn, anchorJoin, hasAnchor := "CAST(NULL AS BIGINT)", "", ""
+	if anchors {
+		anchorColumn = "a.id"
+		anchorJoin = " LEFT JOIN catalog_plex_part_anchors a ON v.media_id IS NULL AND w.ordinal<>0 AND a.rating_key=w.key"
+		hasAnchor = " OR a.id IS NOT NULL"
 	}
-	return out, nil
+	rows, err := r.db.QueryContext(ctx, `WITH wanted(key,selector,raw_id,ordinal) AS (`+source+`)
+		SELECT w.key,w.selector,w.raw_id,w.ordinal,v.media_id,p.id,`+anchorColumn+` FROM wanted w
+		LEFT JOIN variants_ids v ON v.rating_key=w.key AND v.release_id=w.selector
+		LEFT JOIN plex_release_parts p ON v.media_id IS NULL AND p.rating_key=w.key AND p.release_id=w.raw_id`+anchorJoin+`
+		WHERE v.media_id IS NOT NULL OR p.id IS NOT NULL`+hasAnchor, string(data))
+	if err != nil {
+		return nil, fmt.Errorf("read Plex Parts: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[VariantRef]int64, len(refs))
+	for rows.Next() {
+		var ref VariantRef
+		var release sql.NullString
+		var ordinal int64
+		var issued, stored, anchor sql.NullInt64
+		if err := rows.Scan(&ref.Key, &ref.ReleaseID, &release, &ordinal, &issued, &stored, &anchor); err != nil {
+			return nil, err
+		}
+		if issued.Valid {
+			out[ref] = issued.Int64
+			continue
+		}
+		if stored.Valid {
+			if id := partids.EncodeRelease(stored.Int64, release.String != ref.ReleaseID); id != 0 {
+				out[ref] = id
+				continue
+			}
+		}
+		if anchor.Valid && anchor.Int64 < core.ConfiguredVersionPartEnd/core.ConfiguredVersionPartStride {
+			out[ref] = anchor.Int64*core.ConfiguredVersionPartStride + ordinal
+		}
+	}
+	return out, rows.Err()
 }
 
 func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
@@ -295,43 +349,6 @@ func (r *VariantIDs) readPairs(ctx context.Context, refs []VariantRef, visit fun
 			return err
 		}
 		visit(id, e)
-	}
-	return rows.Err()
-}
-
-func (r *VariantIDs) readStoredReleases(ctx context.Context, refs []VariantRef, out map[VariantRef]int64) error {
-	raw := make([]VariantRef, 0, len(refs))
-	aliases := make(map[VariantRef][]VariantRef)
-	for _, ref := range refs {
-		if core.IsExplicitVersionSlotSelector(ref.ReleaseID) {
-			continue
-		}
-		key := VariantRef{Key: ref.Key, ReleaseID: strings.TrimPrefix(ref.ReleaseID, partids.ReleaseChoicePrefix)}
-		if _, ok := aliases[key]; !ok {
-			raw = append(raw, key)
-		}
-		aliases[key] = append(aliases[key], ref)
-	}
-	if len(raw) == 0 {
-		return nil
-	}
-	rows, err := r.queryPairs(ctx, raw, `SELECT v.id,v.rating_key,v.release_id FROM wanted w
-		JOIN plex_release_parts v ON v.rating_key=w.rating_key AND v.release_id=w.release_id`)
-	if err != nil {
-		return fmt.Errorf("read stored release Parts: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var key VariantRef
-		if err := rows.Scan(&id, &key.Key, &key.ReleaseID); err != nil {
-			return err
-		}
-		for _, ref := range aliases[key] {
-			if part := partids.EncodeRelease(id, ref.ReleaseID != key.ReleaseID); part != 0 {
-				out[ref] = part
-			}
-		}
 	}
 	return rows.Err()
 }

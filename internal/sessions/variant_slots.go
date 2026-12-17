@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func fixedSlotOrdinal(selector string) int64 {
@@ -181,49 +180,4 @@ func configuredPartRef(db *sql.DB, id int64) (VariantRef, bool) {
 	defer cancel()
 	err := db.QueryRowContext(ctx, `SELECT rating_key FROM catalog_plex_part_anchors WHERE id=?`, id/core.ConfiguredVersionPartStride).Scan(&key)
 	return VariantRef{Key: key, ReleaseID: selector}, err == nil
-}
-
-func (r *VariantIDs) configuredParts(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
-	found := make(map[VariantRef]int64)
-	byKey := make(map[core.RatingKey][]VariantRef)
-	var keys []core.RatingKey
-	for _, ref := range refs {
-		if fixedSlotOrdinal(ref.ReleaseID) == 0 || (ref.Key.Kind() != core.KindMovie && ref.Key.Kind() != core.KindEpisode) {
-			continue
-		}
-		if _, exists := byKey[ref.Key]; !exists {
-			keys = append(keys, ref.Key)
-		}
-		byKey[ref.Key] = append(byKey[ref.Key], ref)
-	}
-	for chunk := range store.Chunks(keys, variantTouchChunk) {
-		args := make([]any, len(chunk))
-		for i, key := range chunk {
-			args[i] = key
-		}
-		rows, err := r.db.QueryContext(ctx, `SELECT rating_key,id FROM catalog_plex_part_anchors WHERE rating_key IN (`+store.Placeholders(len(args))+`)`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var key core.RatingKey
-			var anchor int64
-			if err := rows.Scan(&key, &anchor); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if anchor >= core.ConfiguredVersionPartEnd/core.ConfiguredVersionPartStride {
-				continue
-			}
-			for _, ref := range byKey[key] {
-				found[ref] = anchor*core.ConfiguredVersionPartStride + fixedSlotOrdinal(ref.ReleaseID)
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return found, nil
 }

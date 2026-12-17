@@ -420,18 +420,29 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			}
 		}
 	}
-	// Mixed discovery rows (watchlist, Rediscover) keep only this section's titles.
+	// Mixed discovery rows (watchlist, Rediscover) share one membership
+	// lookup before they keep only this section's titles.
+	var discoverySpecs []hubSpec
+	var discoveryTitles []frontend.Title
 	for _, hs := range s.discoveryHubsFor(ctx, pr, visibleCount, true, vis) {
 		if h, ok := frontend.SectionView(hs.Hub, sec.Type); ok {
-			h.Items = s.filterSectionMembers(ctx, sec, h.Items)
-			if len(h.Items) == 0 {
-				continue
-			}
 			if promotedOnly {
 				h.Promoted = true
 			}
 			hs.Hub = h
-			specs = append(specs, hs)
+			discoverySpecs = append(discoverySpecs, hs)
+			discoveryTitles = append(discoveryTitles, h.Items...)
+		}
+	}
+	keep := s.sectionMemberFilter(ctx, sec, discoveryTitles)
+	for _, spec := range discoverySpecs {
+		if keep != nil {
+			spec.Items = slices.DeleteFunc(slices.Clone(spec.Items), func(title frontend.Title) bool {
+				return !keep(title)
+			})
+		}
+		if len(spec.Items) > 0 {
+			specs = append(specs, spec)
 		}
 	}
 	perftrace.CataloguePhase(ctx, "render")

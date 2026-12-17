@@ -109,21 +109,14 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				defer c.activity.Done()
 				s.buildManagedHome(parent, input, rev)
 			}()
-			// Only the request that admitted a cold build computes the short
-			// fallback. Other requests read the latest published state.
 			if needFallback {
-				select {
-				case homeFallbackWorkers <- struct{}{}:
-					c.work.Add(1)
-					c.activity.Add()
-					go func() {
-						defer c.work.Done()
-						defer c.activity.Done()
-						defer func() { <-homeFallbackWorkers }()
-						s.buildManagedFallback(r, input, rev)
-					}()
-				default:
-				}
+				c.work.Add(1)
+				c.activity.Add()
+				go func() {
+					defer c.work.Done()
+					defer c.activity.Done()
+					s.buildManagedFallback(ctx, input, rev)
+				}()
 			}
 			c.mu.Unlock()
 			continue
@@ -210,21 +203,59 @@ func (s *Server) writeManagedHomePartial(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-func (s *Server) buildManagedFallback(r *http.Request, input homeEntry, rev frontend.HomeRevision) {
-	// The flight owns its Request copy. The foreground takes another copy so
-	// optional variant failures cannot modify the background request state.
+func (s *Server) buildManagedFallback(request context.Context, input homeEntry, rev frontend.HomeRevision) {
+	// Like the full publisher, the fallback owns its read snapshot and
+	// request copy. Its lifetime ends when the waiting request goes away.
 	defer func() {
 		if err := recover(); err != nil {
 			s.log.Error("Home fallback failed", "route", input.route, "error", err)
 		}
 	}()
+	// Give the full publisher one row's budget to publish the first
+	// snapshot. Start a second build only while no published rows exist.
+	timer := time.NewTimer(optionalPlexReadBudget)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-request.Done():
+		return
+	case <-s.ctx.Done():
+		return
+	}
+	c := s.homeCache()
+	c.mu.Lock()
+	e := c.entries[input.key]
+	needed := e != nil && e.flight == input.flight && e.pending && e.progress == nil
+	c.mu.Unlock()
+	if !needed {
+		return
+	}
+	select {
+	case homeFallbackWorkers <- struct{}{}:
+		defer func() { <-homeFallbackWorkers }()
+	default:
+		return
+	}
 	pr := input.pr
-	parent, cancel := context.WithCancel(r.Context())
+	parent, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	stop := context.AfterFunc(s.ctx, cancel)
+	stop := context.AfterFunc(request, cancel)
 	defer stop()
-	ctx, expiry, _ := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(withRequest(parent, &pr), rev))
-	r = r.WithContext(ctx)
+	if deadline, ok := request.Deadline(); ok {
+		var stopDeadline context.CancelFunc
+		parent, stopDeadline = context.WithDeadline(parent, deadline)
+		defer stopDeadline()
+	}
+	ctx := reqmemo.With(frontend.WithSectionHubScope(withRequest(parent, &pr), input.scope))
+	if input.smallHost {
+		ctx = frontend.WithSmallHostHomeRead(ctx)
+	}
+	if s.plexMetaOn() {
+		ctx = frontend.WithPlexSaferRating(ctx)
+	}
+	ctx = withHomeBuildRevision(withHomeRowBudget(ctx), &pr, rev)
+	ctx, expiry, _ := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
+	r := input.tmpl.WithContext(ctx)
 	b := s.buildHomeScreen(r, input.build)
 	input.until, input.checks = expiry.Until(), expiry.Checks()
 	s.saveManagedProgress(r, input, b, true)
@@ -367,7 +398,7 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 	if s.plexMetaOn() {
 		ctx = frontend.WithPlexSaferRating(ctx)
 	}
-	ctx = withFullHomeRowBudget(ctx)
+	ctx = withHomeBuildRevision(withFullHomeRowBudget(ctx), &pr, rev)
 	ctx = context.WithValue(ctx, homePluginLoadingKey{}, func(loading bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()

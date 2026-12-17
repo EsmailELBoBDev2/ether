@@ -89,6 +89,10 @@ CREATE TRIGGER catalog_episode_show_sort_parent AFTER INSERT OR UPDATE OF sort_t
 	// one show cannot deadlock while upgrading their shared parent locks.
 	store.Register(component, 2, "SELECT 1;")
 	store.RegisterDialect(component, 2, store.Postgres, "CREATE OR REPLACE "+strings.Replace(pgChildFunction, "FOR SHARE", "FOR UPDATE", 1))
+	store.Register(component, 3, `
+CREATE INDEX catalog_episode_show_title_tie_asc ON catalog_titles(episode_show_sort_title,sort_title,key) WHERE type='episode' AND adult=0;
+CREATE INDEX catalog_episode_show_title_tie_desc ON catalog_titles(episode_show_sort_title DESC,sort_title DESC,key) WHERE type='episode' AND adult=0;
+`)
 }
 
 func sqliteEpisodeShowSortChildren(guard string) string {

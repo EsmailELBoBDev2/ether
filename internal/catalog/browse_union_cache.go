@@ -143,6 +143,9 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 		noteTitleUnionExpiry(ctx, gate)
 	}
 	responseexpiry.ReportScope(ctx)
+	if core.BoundedItemTotals(ctx) {
+		return c.cachedBoundedTitleUnionPage(ctx, q, plan, countKey)
+	}
 	c.cacheMu.Lock()
 	if c.titleUnionCounts == nil {
 		c.titleUnionCounts = lru.New(lru.Options[titleUnionCountKey, int]{MaxEntries: 512})
@@ -178,16 +181,9 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 
 	start := q.Offset / titleUnionWindowSize * titleUnionWindowSize
 	take := min(q.Limit, total-q.Offset)
-	windowKey := titleUnionWindowKey{count: countKey, sort: q.Sort, desc: q.Desc, viewed: q.SortLastViewed, user: q.SortViewerID, start: start}
-	if len(plan.clock.order.parts) != 0 {
-		orderScope := countKey
-		orderScope.scope += ":added"
-		gate, err := c.titleUnionBoundary(ctx, orderScope, plan.clock.at, plan.clock.order, nil)
-		if err != nil {
-			return core.Page{}, err
-		}
-		windowKey.gate = gate
-		noteTitleUnionExpiry(ctx, gate)
+	windowKey, err := c.titleUnionPageWindowKey(ctx, q, plan, countKey, start)
+	if err != nil {
+		return core.Page{}, err
 	}
 	pageKey := fmt.Sprintf("title-union:%+v:%d:%d", windowKey, q.Offset, q.Limit)
 	c.cacheMu.Lock()
@@ -233,6 +229,44 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 	return page, nil
 }
 
+func (c *Catalog) cachedBoundedTitleUnionPage(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan, countKey titleUnionCountKey) (core.Page, error) {
+	key, err := c.titleUnionPageWindowKey(ctx, q, plan, countKey, 0)
+	if err != nil {
+		return core.Page{}, err
+	}
+	// The bounded total and its exactness depend on the page's lookahead.
+	// Infuse's first page can also use a maintained upper bound.
+	pageKey := fmt.Sprintf("title-union-bounded:%+v:%d:%d:%t", key, q.Offset, q.Limit, q.Offset == 0 && core.FirstPageItemTotal(ctx))
+	c.cacheMu.Lock()
+	entry, hit := c.browseCache.Get(pageKey)
+	c.cacheMu.Unlock()
+	if hit {
+		return cloneTitleUnionPage(entry.page), nil
+	}
+	page, err := c.readTitleUnionPage(ctx, q, plan)
+	if err == nil && c.titleUnionCacheCurrent(ctx, plan, countKey, key.gate) {
+		c.cacheMu.Lock()
+		c.browseCache.Add(pageKey, cachedBrowse{page: cloneTitleUnionPage(page), gen: countKey.stamp.catalogue})
+		c.cacheMu.Unlock()
+	}
+	return page, err
+}
+
+func (c *Catalog) titleUnionPageWindowKey(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan, countKey titleUnionCountKey, start int) (titleUnionWindowKey, error) {
+	key := titleUnionWindowKey{count: countKey, sort: q.Sort, desc: q.Desc, viewed: q.SortLastViewed, user: q.SortViewerID, start: start}
+	if len(plan.clock.order.parts) != 0 {
+		orderScope := countKey
+		orderScope.scope += ":added"
+		gate, err := c.titleUnionBoundary(ctx, orderScope, plan.clock.at, plan.clock.order, nil)
+		if err != nil {
+			return titleUnionWindowKey{}, err
+		}
+		key.gate = gate
+		noteTitleUnionExpiry(ctx, gate)
+	}
+	return key, nil
+}
+
 func noteTitleUnionExpiry(ctx context.Context, boundary int64) {
 	if boundary != 0 {
 		responseexpiry.Note(ctx, time.Unix(boundary, 0))
@@ -251,15 +285,23 @@ func (c *Catalog) recoverTitleUnionPage(ctx context.Context, q core.BrowseQuery,
 	return c.readTitleUnionPage(ctx, q, plan)
 }
 
-func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, countKey titleUnionCountKey, total int, windowKey *titleUnionWindowKey, window []titleUnionRow, pageKey string, page core.Page) {
+func (c *Catalog) titleUnionCacheCurrent(ctx context.Context, plan titleUnionPlan, countKey titleUnionCountKey, orderGate int64) bool {
 	// Rank and count queries are separate statements. Publish only when
 	// the generations still describe the rows we started reading.
 	if current, ok := c.titleUnionRevision(ctx, plan); !ok || current != countKey.stamp {
-		return
+		return false
 	}
 	now := c.now().Unix()
-	if (countKey.stamp.release != 0 && now >= countKey.stamp.release) ||
-		(countKey.gate != 0 && now >= countKey.gate) || (windowKey != nil && windowKey.gate != 0 && now >= windowKey.gate) {
+	return (countKey.stamp.release == 0 || now < countKey.stamp.release) &&
+		(countKey.gate == 0 || now < countKey.gate) && (orderGate == 0 || now < orderGate)
+}
+
+func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, countKey titleUnionCountKey, total int, windowKey *titleUnionWindowKey, window []titleUnionRow, pageKey string, page core.Page) {
+	var orderGate int64
+	if windowKey != nil {
+		orderGate = windowKey.gate
+	}
+	if !c.titleUnionCacheCurrent(ctx, plan, countKey, orderGate) {
 		return
 	}
 	c.cacheMu.Lock()

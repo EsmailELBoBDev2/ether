@@ -193,6 +193,8 @@ function emptyPreloadSelection(source: string | undefined, preload?: PreloadStat
 
 function preloadFailureReasons(summary: PreloadStatus["failureSummary"]) {
   return [
+    { count: summary?.quality, label: t("No release met the quality rules") },
+    { count: summary?.source, label: t("The source failed") },
     { count: summary?.unavailable, label: t("No matching source was available") },
     { count: summary?.unplayable, label: t("The source contained no playable file") },
     { count: summary?.service, label: t("Could not find or open a source") },

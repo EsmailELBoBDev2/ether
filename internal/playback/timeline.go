@@ -268,9 +268,6 @@ func timelineStartDetail(ctx context.Context, caps core.ClientCaps, prefer strin
 
 func timelineCandidateDetail(r core.Release, alternates int) string {
 	var parts []string
-	if r.Indexer != "" {
-		parts = append(parts, r.Indexer)
-	}
 	if r.Protocol != "" {
 		parts = append(parts, r.Protocol)
 	}
@@ -308,9 +305,6 @@ func timelineOpenedDetail(info core.MediaInfo, r core.Release, size int64) strin
 	}
 	if size > 0 {
 		parts = append(parts, formatTimelineBytes(size))
-	}
-	if r.Indexer != "" {
-		parts = append(parts, r.Indexer)
 	}
 	return strings.Join(parts, " · ")
 }
@@ -359,6 +353,20 @@ func timelineDecisionWhy(d core.Decision) string {
 	default:
 		return ""
 	}
+}
+
+// NoteVelaOpening records the admitted first representation in the play timeline.
+func (m *Manager) NoteVelaOpening(id string, r core.HLSRung, reason string) {
+	s := m.lookup(id)
+	if s == nil || !s.timelineEnabled {
+		return
+	}
+	kind := "opening_transcode"
+	if r.VideoCopy {
+		kind = "opening_copy"
+	}
+	detail := fmt.Sprintf("%dp · %.1f Mbps", r.Height, float64(r.Bandwidth)/1_000_000)
+	m.recordTimeline(s, TimelineEvent{Kind: kind, Level: "info", Message: reason, Detail: detail})
 }
 
 func (m *Manager) noteDecisionTimeline(s *session, d core.Decision) {
@@ -515,14 +523,26 @@ func formatTimelineBytes(n int64) string {
 	}
 }
 
+const readyWhileCheckingReason = "This release was ready while other checks were still running."
+
+func timelineReleaseName(r core.Release) string {
+	name := strings.TrimSpace(r.Name)
+	if strings.EqualFold(name, strings.TrimSpace(r.Indexer)) {
+		return ""
+	}
+	return logredact.String(name)
+}
+
 func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.QualityProfile, tried []string) {
-	info := g.infoSnapshot()
-	v := info.Video()
-	if v == nil {
+	if g.res == nil {
 		return
 	}
+	info := g.infoSnapshot()
+	v := info.Video()
 	videoRange := "SDR"
 	switch {
+	case v == nil:
+		videoRange = ""
 	case v.DolbyVision:
 		videoRange = "Dolby Vision"
 	case v.ColorTransfer == "smpte2084":
@@ -530,7 +550,7 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 	case v.ColorTransfer == "arib-std-b67":
 		videoRange = "HLG"
 	}
-	if info.Estimated {
+	if v != nil && info.Estimated {
 		videoRange = "unknown range"
 		switch {
 		case g.res.Release.Info.DolbyVision:
@@ -542,6 +562,9 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 		}
 	}
 	reason := g.res.SelectionDetail
+	if reason == "" {
+		reason = g.res.QualityFallback
+	}
 	if reason == "" {
 		switch {
 		case !isAutoVersionSelector(s.prefer) && g.res.MatchesVersion(s.prefer):
@@ -560,8 +583,36 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 			reason = "an available source matched Auto's playback requirements"
 		}
 	}
+	if name := timelineReleaseName(g.res.Release); name != "" {
+		m.recordTimeline(s, TimelineEvent{
+			Kind: "picked_release", Level: "info", Message: "Release picked", Detail: name,
+		})
+	}
+	if videoRange == "" {
+		return
+	}
 	m.recordTimeline(s, TimelineEvent{
 		Kind: "source_selection", Level: "info",
 		Message: "Selected " + videoRange + " source", Detail: reason,
+	})
+}
+
+func (m *Manager) noteUsenetThroughput(s *session, ev core.UsenetThroughputEvent) {
+	if ev.Ineffective {
+		before, after := ev.DeliveredBefore/1e6, ev.Delivered/1e6
+		m.recordTimeline(s, TimelineEvent{
+			Kind: "usenet_backup_ineffective", Level: "info",
+			Message: fmt.Sprintf("Backup providers didn't help (shared bottleneck): %.1f MB/s before, %.1f MB/s after", before, after),
+			Detail:  fmt.Sprintf("%.1f|%.1f", before, after),
+		})
+		return
+	}
+	kind, message := "usenet_backup_added", "Primary provider was too slow. Added backup providers."
+	if ev.Recovered {
+		kind, message = "usenet_primary_recovered", "Returned to the primary provider."
+	}
+	m.recordTimeline(s, TimelineEvent{
+		Kind: kind, Level: "info", Message: message,
+		Detail: fmt.Sprintf("%.1f|%.1f", ev.Delivered/1e6, ev.Needed/1e6),
 	})
 }

@@ -50,6 +50,36 @@ type unverifiedPool struct {
 }
 
 type autoPlayChecksKey struct{}
+
+type autoPlayChecks struct {
+	slots  chan struct{}
+	mu     sync.Mutex
+	staged []*core.StagedHealth
+	closed bool
+}
+
+func (c *autoPlayChecks) noteStaged(stage *core.StagedHealth) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		stage.Cancel()
+		return
+	}
+	c.staged = append(c.staged, stage)
+}
+
+func (c *autoPlayChecks) cancelLosingStages(winner *core.StagedHealth) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	for _, stage := range c.staged {
+		if stage != winner {
+			stage.Cancel()
+		}
+	}
+	c.staged = nil
+}
+
 type unverifiedPoolKey struct{}
 type manualHealthFallbackKey struct{}
 
@@ -214,6 +244,16 @@ func withHealthDeadline(ctx context.Context, minimum time.Duration) (context.Con
 	if p == nil || p.playDeadline.IsZero() {
 		return ctx, func() {}
 	}
+	if core.PlexTapPreparation(ctx) {
+		// A tap-time health check is an early signal. An inconclusive result
+		// follows the normal opening/failover path without the foreground floor.
+		const tapHealthBudget = 1250 * time.Millisecond
+		cutoff := time.Now().Add(tapHealthBudget)
+		if time.Now().Before(p.playDeadline) && p.playDeadline.Before(cutoff) {
+			cutoff = p.playDeadline
+		}
+		return context.WithDeadline(ctx, cutoff)
+	}
 	cutoff := p.playDeadline
 	if floor := time.Now().Add(minimum); cutoff.Before(floor) {
 		cutoff = floor
@@ -245,7 +285,7 @@ func hasUnverified(ctx context.Context) bool {
 // so launching further validation waves would push cold start toward the
 // 25 s validationBudget instead of handing off to lastResort.
 func pastPlayDeadlineWithUnverified(ctx context.Context) bool {
-	return pastPlayDeadline(ctx) && hasUnverified(ctx)
+	return (core.PlexTapPreparation(ctx) || pastPlayDeadline(ctx)) && hasUnverified(ctx)
 }
 
 // noteValidation keeps a timed-out candidate's NZB for the last resort.

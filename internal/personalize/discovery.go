@@ -257,6 +257,18 @@ func (d *Discovery) yearInReview(ctx context.Context, u *core.User, year, limit 
 	if !ok {
 		return hub, nil
 	}
+	if recommendation && core.HomePrefersReadyRows(ctx) {
+		const homeReviewEvents = 512
+		if reader, ok := d.state.(interface {
+			CompletedHomeWindow(context.Context, int64, time.Time, time.Time, int) (bool, error)
+		}); ok {
+			withinBudget, err := reader.CompletedHomeWindow(ctx, u.ID, start, end, homeReviewEvents)
+			if err != nil || !withinBudget {
+				core.ReportHomeWorkPending(ctx)
+				return hub, err
+			}
+		}
+	}
 	seen := map[core.RatingKey]bool{}
 	// Read the year a page at a time and hydrate a window at a time. The
 	// build stops at limit, so the rest of a long year is neither read nor

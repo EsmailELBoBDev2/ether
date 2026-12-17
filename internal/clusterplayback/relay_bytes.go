@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"slices"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 var representationHeaders = []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"}
@@ -37,6 +39,12 @@ func copyRelayHeaders(w http.ResponseWriter, response *http.Response, unavailabl
 		if values := response.Header.Values(h); len(values) > 0 {
 			w.Header()[h] = values
 		}
+	}
+	// Pacing describes this transfer, so it is forwarded here without adding
+	// it to the representation headers retained for immutable segment replay.
+	if response.Header.Get(core.EncoderPacedHeader) == "1" &&
+		(response.StatusCode == http.StatusOK || response.StatusCode == http.StatusPartialContent) {
+		w.Header().Set(core.EncoderPacedHeader, "1")
 	}
 	return true
 }

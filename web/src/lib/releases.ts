@@ -1,13 +1,39 @@
 import type { ScreenSize } from "./screen";
 import { localized, t } from "../i18n";
 import { apiFetch } from "./api";
-import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./types";
+import type {
+  QualityProfile,
+  ResolverTrace,
+  ReleasePreferenceResult,
+  ReleaseOrigin,
+} from "./types";
 
 /** Release console API (/ether/api/releases): search, pins, blocklist, history. */
+
+export function releaseIndexerLabel(indexer: string, origin?: ReleaseOrigin): string {
+  return origin ? t("{origin} via {indexer}", { origin: origin.label, indexer }) : indexer;
+}
 
 export const NOT_MEDIA_FILE_REASON = "Not a media file";
 
 export function releaseReasonLabel(reason: string): string {
+  if (reason === "Posted before the film was shown anywhere") {
+    return t("Posted before the film was shown anywhere");
+  }
+  if (reason === "Could not check which files are in this copy") {
+    return t("Could not check which files are in this copy");
+  }
+  if (reason === "This copy has no matching video file") {
+    return t("This copy has no matching video file");
+  }
+  if (
+    reason ===
+    "A ready copy arrived while the first copy was being checked. Ether switched when the first copy could not be confirmed."
+  ) {
+    return t(
+      "A ready copy arrived while the first copy was being checked. Ether switched when the first copy could not be confirmed.",
+    );
+  }
   const runtime = /^Runtime (\d+) min doesn’t match the expected (\d+) min$/.exec(reason);
   if (runtime) {
     return t("Runtime {actual} min doesn’t match the expected {expected} min", {
@@ -101,6 +127,7 @@ export interface HealthResult {
 }
 
 export interface ConsoleRelease {
+  origin?: ReleaseOrigin;
   runtimeRejectionId?: string;
   titleBlocked?: boolean;
   preferences?: ReleasePreferenceResult;
@@ -128,6 +155,7 @@ type PinStatus = "" | "healthy" | "unhealthy" | "rejected" | "unavailable";
 export type PinUpkeep = "ready" | "missing" | "unknown";
 
 export interface Pin {
+  origin?: ReleaseOrigin;
   titleKey: string;
   titleName: string;
   release: Release;
@@ -164,6 +192,7 @@ export interface ConsoleSearch {
 }
 
 export interface ConsoleSeasonPack {
+  origin?: ReleaseOrigin;
   id: string;
   name: string;
   indexer: string;
@@ -186,6 +215,7 @@ export interface ConsoleSeasonEpisode {
 }
 
 export interface ConsoleSeasonSearch {
+  pinSearch?: string;
   seasonKey: string;
   showKey?: string;
   titleName: string;
@@ -213,6 +243,7 @@ export interface BlockEntry {
 }
 
 export interface HistoryRecord {
+  origin?: ReleaseOrigin;
   screen?: ScreenSize;
   played?: boolean;
   playbackDevice?: string;
@@ -492,8 +523,9 @@ export const releaseConsole = {
       note: opts.note ?? "",
       fallback: opts.fallback ?? false,
     }),
-  pinBatch: async (pins: PinBatchItem[], note: string, fallback = false) =>
-    (await post<{ pins: Pin[] | null }>("/pins/batch", { pins, note, fallback })).pins ?? [],
+  pinBatch: async (pins: PinBatchItem[], note: string, fallback = false, pinSearch?: string) =>
+    (await post<{ pins: Pin[] | null }>("/pins/batch", { pins, note, fallback, pinSearch })).pins ??
+    [],
   unpin: (key: string) => del(`/pins/${encodeURIComponent(key)}`),
   blocklist: async (
     params: { key?: string; source?: string; q?: string; limit?: number; offset?: number },

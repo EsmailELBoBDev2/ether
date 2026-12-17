@@ -140,9 +140,8 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 	// interval.
 	slow := s.m.opts.pollInterval
 	fast := min(slow, openingPollInterval)
-	// Anchor the window to watch start rather than r.started: pre-start work
-	// (archive range open, remote keyframe probe, process start) happens before
-	// ffmpeg runs and must not consume the watcher's opening poll budget.
+	// Give the watcher a full opening poll window even if publishing the
+	// launched run took time to regain the session lock.
 	boostEnd := time.Now().Add(openingPollWindow)
 	s.mu.Lock()
 	interval := s.openingPollLocked(r, boostEnd, fast, slow)
@@ -238,6 +237,9 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 			s.mu.Lock()
 			s.advanceHandoffLocked(r)
 			s.observeEncodeSpeedLocked(r)
+			if warm := s.adjacentWarm; warm != nil && warm.run == r && r.maxDone >= warm.through && !r.paused && r.proc.Pause() == nil {
+				r.paused = true
+			}
 			if s.cur == r && !s.retireIdleAdaptiveRunLocked(s.m.now()) {
 				s.throttleLocked()
 			}
@@ -271,7 +273,7 @@ const openingPollWindow = 2 * time.Second
 // session's current, running run has not published a segment and the window
 // has not ended, else slow.
 func (s *Session) openingPollLocked(r *run, end time.Time, fast, slow time.Duration) time.Duration {
-	if r.produced == 0 && !r.paused && s.cur == r && time.Now().Before(end) {
+	if r.produced == 0 && !r.paused && (s.cur == r || s.adjacentWarm != nil && s.adjacentWarm.run == r) && time.Now().Before(end) {
 		return fast
 	}
 	return slow
@@ -491,6 +493,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		r.maxDone = n
 		r.pollNext = n + 1
 		s.done[t][n] = true
+		delete(s.velaAliases, [2]int{t, n})
 		if s.measuredArchive {
 			if n > 0 {
 				archiveDuration += s.archiveEnds[n-1]
@@ -599,6 +602,13 @@ func (s *Session) noteSegSizeLocked(n int, path string) {
 func (s *Session) progressedLocked(r *run) {
 	s.advanceHandoffLocked(r)
 	if s.cur != r {
+		if warm := s.adjacentWarm; warm != nil && warm.run == r && r.produced > 0 && !r.started.IsZero() {
+			// Sample on publication so time spent parked at the warm limit
+			// does not dilute the rate while the encoder is idle.
+			if elapsed := time.Since(r.started).Seconds(); elapsed > 0 {
+				warm.segmentsPerSecond = float64(r.produced) / elapsed
+			}
+		}
 		s.broadcastLocked()
 		return
 	}
@@ -617,7 +627,7 @@ func (s *Session) progressedLocked(r *run) {
 	s.maybeGovernLocked()
 	s.chainOrHoldLocked(r)
 	s.throttleLocked()
-	if s.adaptiveHLS && s.cur == r && s.deliveredCount > 0 && s.deliveredTrack == r.track {
+	if !s.velaRungSwitch && s.adaptiveHLS && s.cur == r && s.deliveredCount > 0 && s.deliveredTrack == r.track {
 		s.warmAdaptiveOpeningLocked(r.track, s.deliveredSeg)
 	}
 
@@ -734,6 +744,7 @@ func (s *Session) publishBoundaryAliasLocked(n int) bool {
 		return false
 	}
 	s.done[t][n] = true
+	s.noteVelaAliasLocked(t, n)
 	return true
 }
 
@@ -754,16 +765,15 @@ func (s *Session) clientNearLocked(seg int) bool {
 // removeFailedRungLocked keeps serving the other advertised variants. A
 // session with only one viable variant still uses normal source recovery.
 func (s *Session) removeFailedRungLocked(track int) bool {
-	rungs, _ := s.adaptiveRungsLocked()
-	for _, candidate := range rungs {
-		if candidate.ID != s.rungs[track].id {
-			if s.failedRungs == nil {
-				s.failedRungs = make(map[int]bool)
-			}
-			s.failedRungs[track] = true
-			return true
-		}
+	if s.failedRungs == nil {
+		s.failedRungs = make(map[int]bool)
 	}
+	s.failedRungs[track] = true
+	rungs, _ := s.adaptiveRungsLocked()
+	if len(rungs) > 0 {
+		return true
+	}
+	delete(s.failedRungs, track)
 	return false
 }
 
@@ -808,7 +818,8 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 	enc, hw := r.spec.videoEncoder()
 	var targetErr *liveTargetError
 	if r.decodeFallback != "" || errors.As(err, &targetErr) || outputWriteFailure(stderr) || r.rtx ||
-		looksLikeCorruptInput(stderr, err) || decodeInitFailure(stderr, r.spec) || deterministicHeaderFailure(stderr) {
+		looksLikeCorruptInput(stderr, err) || decodeInitFailure(stderr, r.spec) || deterministicHeaderFailure(stderr) ||
+		r.hardwareInit.vaapiMapFailed(stderr) {
 		return false // Let the existing specialized recovery handle the failure.
 	}
 	ownsDemand := s.cur == r && s.wantTrack == r.track && !s.clientGoneLocked(time.Now())
@@ -868,7 +879,7 @@ func (s *Session) finish(r *run) {
 		argumentError = s.recordRelayExitLocked(r, err)
 	}
 	defer s.broadcastLocked()
-	if s.closed || r.stopped {
+	if s.closed || r.stopped || s.adjacentWarm != nil && s.adjacentWarm.run == r {
 		return
 	}
 	if err != nil && s.cur == r && s.handoff == nil {
@@ -931,7 +942,11 @@ func (s *Session) finish(r *run) {
 		}
 		if r.spec.usesHardwarePipeline() {
 			if !s.deferVAAPIRungLocked(r, "VAAPI device failed", err) {
-				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+				if r.hardwareInit.failed(stderr) {
+					s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+				} else {
+					s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup timed out")
+				}
 				s.gpuFailover.softwareToneOnly = true
 			}
 		} else {
@@ -959,6 +974,26 @@ func (s *Session) finish(r *run) {
 			} else {
 				s.failErr = retryErr
 			}
+		}
+		return
+	}
+	if err != nil && !r.stalled && r.decodeCorruption != nil && unsupportedHardwareDecode(stderr) {
+		r.spec.Features.rememberUnsupportedDecode(r.spec.Accel, r.spec.Info.Video())
+		if !s.measuredArchive || r.produced == 0 {
+			s.softwareDecode = true
+			s.releaseContinuationLocked()
+			s.emitTranscodeFallback(r.spec.Accel.Name, "software_decode", unsupportedDecodeReason)
+			if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, "unsupported hardware decode fallback"); retryErr != nil {
+				s.failErr = retryErr
+			}
+			return
+		}
+	}
+	if err != nil && r.produced == 0 && !s.softwareDecode && r.hardwareInit.vaapiMapFailed(stderr) {
+		s.softwareDecode = true
+		s.releaseContinuationLocked()
+		if retryErr := s.retryRunHardwareLocked(r.startSeg, r.spec.BigProbe, "VAAPI Vulkan frame mapping fallback"); retryErr != nil {
+			s.failErr = retryErr
 		}
 		return
 	}

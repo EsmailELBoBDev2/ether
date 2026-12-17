@@ -97,7 +97,10 @@ type LiveGuidePageQuery struct {
 	CountOnly bool
 	// StopAtLimit allows a single page to return an observed count without a snapshot.
 	StopAtLimit bool
-	Filter      LiveGuideFilter
+	// CountLimit stops after this many authorized matches for a standalone
+	// page. The caller must leave room for its requested offset and items.
+	CountLimit int
+	Filter     LiveGuideFilter
 }
 
 // LiveGuideFilter uses inclusive date bounds. EndsAfter is exclusive, for
@@ -521,4 +524,36 @@ type LiveDVR interface {
 	CreateLiveSubscription(context.Context, *Viewer, string, bool, LiveRecordingOptions) (LiveRecording, LiveRecordingRule, bool, error)
 	UpdateLiveSubscription(context.Context, *Viewer, string, bool, LiveRecordingOptions) error
 	ReplanLiveSubscriptions(context.Context, *Viewer) error
+}
+
+// LiveChannelFavorites stores the signed-in viewer's guide stars.
+type LiveChannelFavorites interface {
+	SetChannelFavorite(context.Context, *Viewer, string, bool) error
+}
+
+// ChannelFavorites reads local guide stars and applies a snapshot from the mounted client service.
+type ChannelFavorites interface {
+	SyncChannelFavorites(context.Context, *Viewer, []string) error
+	ChannelFavorites(context.Context, *Viewer) (map[string]bool, error)
+}
+
+const (
+	LiveHomeFavourites = core.LiveHomeFavourites
+	LiveHomeForYou     = core.LiveHomeForYou
+	LiveHomeTrending   = core.LiveHomeTrending
+)
+
+// IsLiveHomeSource reports whether kind identifies a themed Live now row.
+func IsLiveHomeSource(kind string) bool { return core.IsLiveHomeSource(kind) }
+
+// LiveHomeShelves supplies ranked current airings to protocol-specific Home renderers.
+type LiveHomeShelves interface {
+	LiveHomeShelves(context.Context, *Viewer, time.Time, int, ...string) (map[string]LiveHomeShelf, error)
+	LiveHomeRevision(context.Context, *Viewer) string
+}
+
+type LiveHomeShelf struct {
+	Channels         []LiveTVChannel
+	Programmes       []LiveTVProgramme
+	TrendingFallback bool
 }

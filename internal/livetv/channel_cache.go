@@ -76,14 +76,15 @@ func (s *Service) channelSnapshot(ctx context.Context) ([]Channel, *channelSnaps
 	prevGroupRev, prevGroupIdx := s.getOwnerGroupCacheState()
 	var gen int64
 	var rawGroups string
-	if err := s.o.DB.QueryRowContext(ctx,
+	reader := store.CatalogueReader(ctx, s.o.DB)
+	if err := store.ScanRead(ctx, reader,
 		`SELECT generation, CASE WHEN generation=? THEN '' ELSE COALESCE((SELECT data FROM livetv_owner_groups WHERE id=1),'[]') END FROM livetv_channel_epoch WHERE id=1`,
-		prevGroupRev,
-	).Scan(&gen, &rawGroups); err != nil {
+		[]any{prevGroupRev}, &gen, &rawGroups,
+	); err != nil {
 		return nil, nil, err
 	}
 	c := &s.chanSnap
-	list, err := c.read(ctx, s.o.DB, gen)
+	list, err := c.read(ctx, reader, gen)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,7 +107,7 @@ func (c *channelSnapshot) atGeneration(gen int64) []Channel {
 	return nil
 }
 
-func (c *channelSnapshot) read(ctx context.Context, db queryer, gen int64) ([]Channel, error) {
+func (c *channelSnapshot) read(ctx context.Context, db store.Querier, gen int64) ([]Channel, error) {
 	if list := c.atGeneration(gen); list != nil {
 		return list, nil
 	}
@@ -197,7 +198,12 @@ func sortChannels(cs []Channel) {
 	copy(cs, sorted)
 }
 
-func decodeChannelRows(rows *sql.Rows) ([]Channel, error) {
+func decodeChannelRows(rows interface {
+	Close() error
+	Next() bool
+	Scan(...any) error
+	Err() error
+}) ([]Channel, error) {
 	defer rows.Close()
 	out := []Channel{}
 	for rows.Next() {

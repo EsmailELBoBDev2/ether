@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/schedule"
 )
 
@@ -136,11 +137,15 @@ type searchIndexState struct {
 	building   chan struct{}
 }
 
-// WarmSearch schedules both search snapshots after the listener is ready.
+// WarmSearch opens the saved, file-backed tail after the listener is ready.
+// On small hosts leave the full catalogue read and heap-backed title build
+// to the first search, which already shares the build and has a SQL fallback.
 func (c *Catalog) WarmSearch(ctx context.Context) {
 	if ctx.Err() == nil {
 		c.startTailLoad()
-		c.requestSearchIndex()
+		if !hoststat.SmallMemoryHost() {
+			c.requestSearchIndex()
+		}
 	}
 }
 
@@ -357,7 +362,7 @@ func (c *Catalog) loadTitleIndex(ctx context.Context) (*titleIndex, error) {
 			return nil, ctx.Err()
 		}
 	}
-	ix := buildTitleIndex(titles)
+	ix := buildTitleSnapshot(titles, true)
 	ix.byKey = slices.Clone(ix.keys)
 	slices.Sort(ix.byKey)
 	childShort, err := c.loadShortChildIndex(ctx)
@@ -475,36 +480,45 @@ func (b *titleIndexBuilder) finish(ix *titleIndex) {
 		ix.franchiseOf, ix.franchises = b.franchiseOf, b.franchises
 	}
 	ix.lx = b.lex.build()
+	b.lex = nil
 	ix.nameAt = append(b.nameAt, uint32(len(b.nameOff)))
 	ix.nameOff = append(b.nameOff, uint32(b.nameBlob.Len()))
 	ix.nameBlob = b.nameBlob.String()
 	// Postings, counted then filled, each list in title order.
 	counts := make([]uint32, ix.lx.size()+1)
-	ids := make([][]int32, len(b.words))
+	// A title ordinal plus one doubles as a generation stamp. This
+	// deduplicates words without a separate map and slice per title.
+	seen := make([]uint32, ix.lx.size())
+	var ids []uint32
+	ends := make([]int, len(b.words))
 	for t, keys := range b.words {
-		seen := make(map[int32]bool, len(keys))
 		for _, k := range keys {
-			w := int32(ix.lx.find(k))
-			if w < 0 || seen[w] {
+			w := ix.lx.find(k)
+			if w < 0 || seen[w] == uint32(t+1) {
 				continue
 			}
-			seen[w] = true
-			ids[t] = append(ids[t], w)
+			seen[w] = uint32(t + 1)
+			ids = append(ids, uint32(w))
 			counts[w+1]++
 		}
+		ends[t] = len(ids)
+		b.words[t] = nil
 	}
+	b.words = nil
 	for i := 1; i < len(counts); i++ {
 		counts[i] += counts[i-1]
 	}
 	ix.postAt = counts
 	ix.posts = make([]uint32, counts[len(counts)-1])
-	fill := make([]uint32, len(counts))
+	fill := seen
 	copy(fill, counts)
-	for t, ws := range ids {
-		for _, w := range ws {
+	start := 0
+	for t, end := range ends {
+		for _, w := range ids[start:end] {
 			ix.posts[fill[w]] = uint32(t)
 			fill[w]++
 		}
+		start = end
 	}
 	sort.Slice(b.joins, func(i, j int) bool {
 		if b.joins[i].s != b.joins[j].s {
@@ -513,6 +527,11 @@ func (b *titleIndexBuilder) finish(ix *titleIndex) {
 		return b.joins[i].title < b.joins[j].title
 	})
 	var jb strings.Builder
+	size := 0
+	for _, e := range b.joins {
+		size += len(e.s)
+	}
+	jb.Grow(size)
 	ix.joinOff = make([]uint32, 0, len(b.joins)+1)
 	ix.joinTitle = make([]uint32, 0, len(b.joins))
 	for _, e := range b.joins {
@@ -1099,6 +1118,84 @@ func MultiTermTitleMatch(query string) func(core.Title) bool {
 		}
 		return false
 	}
+}
+
+type TitleNameRank = core.TitleNameRank
+
+const (
+	UnmatchedTitleName = core.UnmatchedTitleName
+	NearTitleName      = core.NearTitleName
+	ExactTitleName     = core.ExactTitleName
+)
+
+// TitleNameMatcher applies the catalogue's spelling and article rules to
+// the title itself, independently of popularity and source score discounts.
+func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
+	q := parseSearchQuery(query)
+	correct := spellDistance(q.join) > 0
+	var scratch []int
+	return func(title core.Title) TitleNameRank {
+		if q.join == "" {
+			return UnmatchedTitleName
+		}
+		if title.SearchExactName != "" && exactSearchName(q, strings.Fields(title.SearchExactName)) {
+			return ExactTitleName
+		}
+		best := UnmatchedTitleName
+		for _, name := range searchNames(title.Title, title.OriginalTitle, title.EnglishTitle, title.AlternativeTitles) {
+			words := searchWords(name)
+			if exactSearchName(q, words) {
+				return ExactTitleName
+			}
+			if best != UnmatchedTitleName || len(words) == 0 {
+				continue
+			}
+			join := strings.Join(words, "")
+			noArticle := ""
+			if len(words) > 1 && isSearchArticle(words[0]) {
+				noArticle = strings.Join(words[1:], "")
+			}
+			last := q.words[len(q.words)-1]
+			whole := len(q.words) == 1 || len(last) >= 3
+			if (whole && (q.join == noArticle || (q.noArticle != "" && (q.noArticle == join || q.noArticle == noArticle)))) ||
+				(q.yearless != nil && title.Year == q.year && exactSearchName(*q.yearless, words)) ||
+				(correct && editDistance(q.runes, []rune(join), 1, &scratch) == 1) {
+				best = NearTitleName
+			}
+		}
+		return best
+	}
+}
+
+// RankTitleNames preserves the existing order within each group and returns
+// the strongest title evidence in the candidate window.
+func RankTitleNames(query string, items []core.Title) TitleNameRank {
+	if len(items) == 0 {
+		return UnmatchedTitleName
+	}
+	match := TitleNameMatcher(query)
+	ranks := make([]TitleNameRank, len(items))
+	best := UnmatchedTitleName
+	ordered := true
+	for i, item := range items {
+		ranks[i] = match(item)
+		best = max(best, ranks[i])
+		if i > 0 && ranks[i] > ranks[i-1] {
+			ordered = false
+		}
+	}
+	if !ordered {
+		ranked := make([]core.Title, 0, len(items))
+		for _, rank := range [...]TitleNameRank{ExactTitleName, NearTitleName, UnmatchedTitleName} {
+			for i, item := range items {
+				if ranks[i] == rank {
+					ranked = append(ranked, item)
+				}
+			}
+		}
+		copy(items, ranked)
+	}
+	return best
 }
 
 // ExactTitleMatcher shares the index's exact-name rule with search windows.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -319,8 +320,8 @@ func (s *Server) showSeasonLeafCounts(ctx context.Context, pr *Request, show fro
 }
 
 // episodeOrderView is a list's episode-order presentation, resolved before
-// its items render. If preferences cannot be read, grouped is nil and each
-// title consults the service itself. Detail pages still resolve show counts.
+// its items render. A failed preference batch can supply known grouped shows.
+// Detail pages still resolve show counts after a successful batch.
 type episodeOrderView struct {
 	detailedShows bool                        // detail pages still resolve canonical visible season counts
 	grouped       map[frontend.RatingKey]bool // shows with an alternate episode group
@@ -349,13 +350,23 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 			shows = append(shows, k)
 		}
 	}
+	start := time.Now()
 	grouped, err := s.episodeOrder().Grouped(ctx, pr.User, shows)
 	if err != nil {
-		s.log.Warn("load episode orders", "err", err)
-		return v
+		s.warnEnrichment(ctx, pr, "load episode orders", start, err)
+		if grouped == nil {
+			grouped = map[frontend.RatingKey]bool{}
+		}
+		for i := range ts {
+			t := &ts[i]
+			if (t.Type == frontend.TypeShow || t.Type == frontend.TypeEpisode) && viewerEpisodeOrder(t) &&
+				titleShow(t) != 0 && !grouped[titleShow(t)] {
+				pr.requireEnrichment(t.Key)
+			}
+		}
 	}
 	v.grouped, v.children = grouped, map[frontend.RatingKey]int{}
-	if detail {
+	if detail && err == nil {
 		v.detailedShows = true
 		return v
 	}

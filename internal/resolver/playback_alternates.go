@@ -205,6 +205,14 @@ func (s *Service) RecheckPreparedAuto(ctx context.Context, req core.ResolveReque
 	return s.Resolve(context.WithValue(ctx, preparedAutoKey{}, primary), req)
 }
 
+type playProbeRecheckKey struct{}
+
+// RecheckPlayProbeAuto keeps delivery-time ranking and source admission,
+// using the probe's candidates and the cache for discovery.
+func (s *Service) RecheckPlayProbeAuto(ctx context.Context, req core.ResolveRequest, primary *core.Resolution) (*core.Resolution, error) {
+	return s.RecheckPreparedAuto(context.WithValue(ctx, playProbeRecheckKey{}, true), req, primary)
+}
+
 // preparedHDRRefresh keeps lower-range replay sources from relying on a
 // successful but incomplete-in-practice search for its full cache lifetime.
 // Preserve the previous results as candidates if the refresh is incomplete.
@@ -224,7 +232,8 @@ func (s *Service) preparedHDRRefresh(ctx context.Context, req core.ResolveReques
 	}
 	probe, probed := s.probedMediaFor(prepared.Release)
 	caps, _ := devicePlaybackCaps(req.Client, 0, false)
-	if velaRangeFit(prepared.Release, req.Title, caps, probe, probed, profile) >= want {
+	hybrid := hasHybridDolbyVision(prepared.Release.Name, probe, probed)
+	if deviceRangeFit(prepared.Release, req.Title, caps, probe, probed, profile, hybrid) >= want {
 		return nil, false
 	}
 	core.NotePrivateHashes(ctx, cached.private)

@@ -633,7 +633,15 @@ const (
 const (
 	// IndexerSkipReasonPaused reports an indexer skipped because its circuit
 	// breaker paused it in backoff after repeated failures or timeouts.
-	IndexerSkipReasonPaused = "paused_backoff"
+	IndexerSkipReasonPaused           = "paused_backoff"
+	IndexerSkipReasonBackgroundPlugin = "Background searches don't call source plugins."
+	IndexerSkipReasonCacheOnly        = "This search only uses saved results."
+	IndexerSkipReasonFiltered         = "The search filters left out this source."
+	IndexerSkipReasonTorrentOnly      = "This search only includes torrent sources."
+	IndexerSkipReasonUsenetOnly       = "This search only includes Usenet sources."
+	IndexerSkipReasonDisabled         = "This source was turned off."
+	IndexerSkipReasonCategory         = "This source doesn't support the requested category."
+	IndexerSkipReasonBudget           = "Background searches have reached their request limit."
 )
 
 // IndexerRef identifies one configured indexer by ID and display name,
@@ -660,6 +668,9 @@ type IndexerSearchStatus struct {
 	// SourcePartial is set on an answered entry whose source said its answer
 	// is partial ("incomplete": true). Host-side only, never sent to plugins.
 	SourcePartial bool `json:"-"`
+	// TorrentSource marks a source capable of returning torrent or debrid releases.
+	// Host-side only, populated in the enabled source directory.
+	TorrentSource bool `json:"-"`
 	// Kind, MedianMS, LastMS and LastError are populated on kind:"indexers"
 	// responses (never carrying API keys, URLs with secrets, or cookies).
 	Kind      string `json:"kind,omitempty"` // newznab|torznab|builtin|stremio|zilean|addon
@@ -987,11 +998,13 @@ func libraryKeySlug(s string) string {
 	return b.String()
 }
 
-// HTTPBasicAuth references current plugin settings for an HTTPS range source.
+// HTTPBasicAuth references current plugin settings for an authenticated share.
 type HTTPBasicAuth struct {
-	AddressSetting  string `json:"addressSetting"`
-	UsernameSetting string `json:"usernameSetting"`
-	PasswordSecret  string `json:"passwordSecret"`
+	AddressSetting   string `json:"addressSetting"`
+	UsernameSetting  string `json:"usernameSetting"`
+	PasswordSecret   string `json:"passwordSecret"`
+	UsernameSecret   string `json:"usernameSecret,omitempty"`
+	AllowPrivateHTTP bool   `json:"allowPrivateHttp,omitempty"`
 }
 
 // PlayableAudioFacts supplies optional facts about the audio file selected
@@ -1009,7 +1022,9 @@ type PlayableAudioFacts struct {
 // PlayableSource is one candidate way to acquire bytes for a KindItem or one of
 // its parts (spec §4.1). Multiple sources are tried in order.
 type PlayableSource struct {
-	HTTPBasicAuth *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	ByteSourceRef  string         `json:"byteSourceRef,omitempty"`
+	ByteSourceName string         `json:"byteSourceName,omitempty"`
+	HTTPBasicAuth  *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
 	// Connections requests up to six parallel reads. Zero uses one for ordinary
 	// range sources. Authenticated shares default to two.
 	Connections int    `json:"connections,omitempty"`

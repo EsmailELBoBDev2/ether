@@ -62,6 +62,33 @@ func OpenSQLiteReader(path string, connections int) (*sql.DB, error) {
 	return openSQLitePool(dsn, connections, "busy_timeout(250)", "query_only(1)"), nil
 }
 
+// PrimeSQLiteReaders loads the schema and planner statistics before the
+// listener starts. Hold each checkout until all are prepared so the pool
+// opens distinct connections. No catalogue rows are read.
+func PrimeSQLiteReaders(ctx context.Context, db *sql.DB, count int) error {
+	readers := make([]*sql.Conn, 0, count)
+	defer func() {
+		for _, conn := range readers {
+			_ = conn.Close()
+		}
+	}()
+	for range count {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		readers = append(readers, conn)
+		stmt, err := conn.PrepareContext(ctx, "SELECT name FROM main.sqlite_schema LIMIT 1")
+		if err != nil {
+			return err
+		}
+		if err := stmt.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *SQLiteMonitor) run(ctx context.Context, path string) {
 	db, err := OpenSQLiteReader(path, 1)
 	if err != nil {

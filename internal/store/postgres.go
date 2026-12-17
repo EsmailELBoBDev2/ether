@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,11 +26,62 @@ const PostgresCatalogueCapacity = 4
 
 var postgresCatalogueReaders sync.Map // primary *sql.DB -> catalogue *sql.DB
 
+type postgresWorkPools struct {
+	background *sql.DB
+	locks      *sql.DB
+}
+
+var postgresWorkers sync.Map // primary *sql.DB -> postgresWorkPools
+
+type backgroundDBKey struct{}
+
+// WithBackgroundDB marks work that can queue independently of requests.
+func WithBackgroundDB(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundDBKey{}, true)
+}
+
+func WorkDB(ctx context.Context, db *sql.DB) *sql.DB {
+	if marked, _ := ctx.Value(backgroundDBKey{}).(bool); marked {
+		return BackgroundDB(db)
+	}
+	return db
+}
+
+// BackgroundDB isolates jobs that may scan large relations or wait for locks.
+func BackgroundDB(db *sql.DB) *sql.DB {
+	if pools, ok := postgresWorkers.Load(db); ok {
+		return pools.(postgresWorkPools).background
+	}
+	return db
+}
+
+func postgresAuxPool(cfg *pgx.ConnConfig, name string, capacity int) *sql.DB {
+	cfg = cfg.Copy()
+	cfg.RuntimeParams["application_name"] += "-" + name
+	db := sql.OpenDB(newPGConnector(cfg, nil))
+	db.SetMaxOpenConns(capacity)
+	db.SetMaxIdleConns(capacity)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	return db
+}
+
 type catalogueReadKey struct{}
+type catalogueReaderPoolKey struct{}
+
+// WithCatalogueReaderPool routes independent reads to the interactive pool
+// without applying catalogue browse policies to the request.
+func WithCatalogueReaderPool(ctx context.Context) context.Context {
+	return context.WithValue(ctx, catalogueReaderPoolKey{}, true)
+}
 
 // WithCatalogueRead puts eligible independent reads on the bounded catalogue pool.
 func WithCatalogueRead(ctx context.Context) context.Context {
 	return context.WithValue(ctx, catalogueReadKey{}, true)
+}
+
+// WithoutCatalogueRead returns detached work to the ordinary database pools.
+func WithoutCatalogueRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, catalogueReadKey{}, false)
 }
 
 // CatalogueRead reports whether a read is serving an interactive catalogue page.
@@ -39,7 +91,8 @@ func CatalogueRead(ctx context.Context) bool {
 }
 
 func CatalogueReader(ctx context.Context, db *sql.DB) *sql.DB {
-	if CatalogueRead(ctx) {
+	poolOnly, _ := ctx.Value(catalogueReaderPoolKey{}).(bool)
+	if poolOnly || CatalogueRead(ctx) {
 		if gate, ok := ctx.Value(sqliteCatalogueReaderKey{}).(*CatalogueReadGate); ok && gate.primary == db {
 			return gate.db
 		}
@@ -47,7 +100,7 @@ func CatalogueReader(ctx context.Context, db *sql.DB) *sql.DB {
 			return reader.(*sql.DB)
 		}
 	}
-	return db
+	return WorkDB(ctx, db)
 }
 
 // migrationLockKey is the first half of the two-key transaction advisory
@@ -128,14 +181,16 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	if cfg.RuntimeParams["application_name"] == "" {
 		cfg.RuntimeParams["application_name"] = "ether"
 	}
-	reader := sql.OpenDB(newPGConnector(cfg, nil))
-	reader.SetMaxOpenConns(PostgresCatalogueCapacity)
-	reader.SetMaxIdleConns(PostgresCatalogueCapacity)
-	reader.SetConnMaxIdleTime(5 * time.Minute)
+	reader := postgresAuxPool(cfg, "catalogue", PostgresCatalogueCapacity)
+	workers := postgresWorkPools{
+		background: postgresAuxPool(cfg, "background", 4),
+		locks:      postgresAuxPool(cfg, "session-lock", 4),
+	}
 	var db *sql.DB
 	db = sql.OpenDB(newPGConnector(cfg, func() error {
 		postgresCatalogueReaders.Delete(db)
-		return reader.Close()
+		postgresWorkers.Delete(db)
+		return errors.Join(reader.Close(), workers.background.Close(), workers.locks.Close())
 	}))
 	db.SetMaxOpenConns(16 - PostgresCatalogueCapacity)
 	db.SetMaxIdleConns(8)
@@ -145,6 +200,7 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 		return nil, err
 	}
 	postgresCatalogueReaders.Store(db, reader)
+	postgresWorkers.Store(db, workers)
 	return db, nil
 }
 
@@ -249,9 +305,14 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			}
 		}
 	}
+	steps := pendingFor(ctx)
+	if deferIndexes, _ := ctx.Value(deferPostgresIndexesKey{}).(bool); deferIndexes && len(applied) != 0 {
+		// Fresh schemas have no populated tables to index.
+		steps = slices.DeleteFunc(steps, func(m migration) bool { return len(deferredPostgresIndexes(m)) != 0 })
+	}
 	seeded := map[string]bool{}
 	total, done := 0, 0
-	for _, m := range pendingFor(ctx) {
+	for _, m := range steps {
 		if !applied[m.component+"/"+strconv.Itoa(m.version)] {
 			total++
 		}
@@ -261,7 +322,7 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			return err
 		}
 	}
-	for _, m := range pendingFor(ctx) {
+	for _, m := range steps {
 		key := m.component + "/" + strconv.Itoa(m.version)
 		if applied[key] {
 			continue

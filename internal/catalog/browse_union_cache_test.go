@@ -260,7 +260,9 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 			t.Fatalf("at %s: total %d items %d, want %d, err %v", now, page.Total, len(page.Items), want, err)
 		}
 		for _, stmt := range stats.Statements() {
-			if strings.Contains(stmt.SQL, " AS title_union_total") {
+			// Maintained tallies can answer the whole count without the
+			// combined total statement.
+			if strings.Contains(stmt.SQL, " AS title_union_total") || strings.Contains(stmt.SQL, "FROM catalog_browse_tally") {
 				if !cold {
 					t.Fatal("stable scope was recounted")
 				}

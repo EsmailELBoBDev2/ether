@@ -88,6 +88,8 @@ type Options struct {
 	// InstallID names this installation on the add claims it writes
 	// (LoadInstallID); "" writes claims that name none.
 	InstallID string
+	// ProviderLinkKey authenticates provider-issued URLs across payload storage.
+	ProviderLinkKey []byte
 }
 
 // Service holds the configured debrid providers and applies priority,
@@ -1350,6 +1352,18 @@ func (s *Service) checkCachedDetail(ctx context.Context, hashes []string, refres
 }
 
 func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, refresh bool, entries []*entry) (map[string]bool, map[string][]core.DebridServiceRef, bool) {
+	return s.checkCachedProvidersWithFiles(ctx, hashes, refresh, entries, nil)
+}
+
+// CheckCachedFiles uses the same bulk check and provider budgets as CheckCached.
+// Providers that can return files are queried for their lists in that batch.
+func (s *Service) CheckCachedFiles(ctx context.Context, hashes []string) (map[string]bool, map[string][][]File, bool) {
+	files := map[string][][]File{}
+	hits, _, definitive := s.checkCachedProvidersWithFiles(ctx, hashes, false, s.active(), files)
+	return hits, files, definitive
+}
+
+func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []string, refresh bool, entries []*entry, files map[string][][]File) (map[string]bool, map[string][]core.DebridServiceRef, bool) {
 	out := map[string]bool{}
 	by := map[string][]core.DebridServiceRef{}
 	if len(hashes) == 0 || len(entries) == 0 || ctx.Err() != nil {
@@ -1375,8 +1389,11 @@ func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, ref
 		if !refresh {
 			known = s.knownAvailability(ctx, e, hashes)
 		}
+		fc, hasFileCheck := e.p.(fileCacheChecker)
+		vc, hasVerdicts := e.p.(verdictCacheChecker)
+		wantFiles := files != nil && (hasFileCheck || hasVerdicts)
 		for _, h := range hashes {
-			if c, ok := known[strings.ToLower(h)]; ok {
+			if c, ok := known[strings.ToLower(h)]; ok && (!c || !wantFiles) {
 				out[h] = out[h] || c
 				if c {
 					addService(h, ref)
@@ -1398,7 +1415,9 @@ func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, ref
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var verdicts map[string]CacheVerdict
 		var err error
-		if vc, ok := e.p.(verdictCacheChecker); ok {
+		if wantFiles && hasFileCheck {
+			verdicts, err = fc.checkCachedFiles(cctx, ask)
+		} else if hasVerdicts {
 			verdicts, err = vc.checkCachedVerdicts(cctx, ask)
 		} else {
 			var res map[string]bool
@@ -1445,6 +1464,10 @@ func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, ref
 			out[h] = out[h] || c
 			if c {
 				addService(h, ref)
+				if files != nil && v.Files != nil {
+					key := strings.ToLower(h)
+					files[key] = append(files[key], v.Files)
+				}
 			}
 			if v.TTL == 0 {
 				// No caching guarantee: usable now, never remembered.
@@ -2927,6 +2950,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		l.Samples++
 	})
 	p.URL, p.Expires, p.RefreshAt, p.noCache, p.Redirectable = dl.URL, dl.Expires, dl.refreshAt, dl.noCache, dl.redirectable
+	s.attestProviderLink(e.p, &p)
 	if dl.Size > 0 && p.Size <= 0 {
 		p.Size = dl.Size
 	}
@@ -3221,6 +3245,7 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 		// right here — and ends before the save, because a stored link is
 		// reused verbatim and must not come back wearing the old marker.
 		p.URL, p.Expires, p.RefreshAt, p.noCache, p.OnReplayEdge, p.Redirectable = dl.URL, dl.Expires, dl.refreshAt, dl.noCache, false, dl.redirectable
+		s.attestProviderLink(e.p, &p)
 		e.count(func(st *ProviderStats) { st.LinksRefreshed++ })
 		s.savePayload(ctx, p)
 		return p, nil
@@ -3243,18 +3268,14 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID string, remove bool, mayRemove func(context.Context, string) bool) {
 	s.rememberBlocked(e, hash)
 	if remove && torrentID != "" {
-		removed, veto := false, ""
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		if mayRemove == nil || mayRemove(rctx, torrentID) {
-			if err := e.p.Remove(rctx, torrentID); err == nil {
-				removed = true
-				s.forgetTorrent(rctx, e.config().ID, hash)
-			}
-		} else {
-			veto = vetoInUse
+		snap, err := removeProviderItem(rctx, nil, reasonBlockedLink, torrentID, true, mayRemove, e.p.Remove)
+		removed := snap.key.Veto == "" && err == nil
+		if removed {
+			s.forgetTorrent(rctx, e.config().ID, hash)
 		}
 		cancel()
-		s.claimRemoval(e, torrentID, reasonBlockedLink, veto, removed)
+		s.claimRemoval(e, torrentID, snap, removed)
 	}
 	s.log.Info("debrid provider blocks file", "provider", displayName(e.config()), "hash", hash)
 }

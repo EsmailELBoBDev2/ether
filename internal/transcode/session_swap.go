@@ -205,6 +205,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	if s.input != inputURL {
+		s.stalledInput = stalledEncoderInput{}
 		s.replacementInput = true
 		s.resetClientPullLocked()
 		clear(s.capacityDecisions)
@@ -231,6 +232,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	s.replayKey, s.replaySegments = [32]byte{}, nil
 	s.openingSource = ""
 	s.input = inputURL
+	clear(s.ladderSpeeds)
 	s.info = info
 	s.decision = next
 	s.swapBoundary = seg
@@ -627,6 +629,7 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 			s.openingSource = ""
 			s.releaseID = core.ReplacementRelease(ctx)
 			s.input = inputURL
+			clear(s.ladderSpeeds)
 			s.info = info
 			s.decision = nextDecision
 			if s.pictureSamples != nil {
@@ -793,7 +796,7 @@ func (s *Session) CheckSwap(info core.MediaInfo) error {
 			return errCopyRecoveryHardware
 		}
 	}
-	return s.m.admitReplacementDecisionFor(hw, info, next, s.id)
+	return s.m.admitReplacementDecisionFor(hw, info, next, s.hardwareSessionID())
 }
 
 func copyRecoveryNeedsHardware(spec runSpec) bool {

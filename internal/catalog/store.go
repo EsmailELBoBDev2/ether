@@ -478,12 +478,16 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	ph, args := c.hydrationKeys(args)
 	// The first part names the columns the outer select reads.
 	var parts []string
-	part := func(key, tag, a, b, c, d, e, f, g, extra, from string) {
+	part := func(key, tag, a, b, c, d, e, f, g, extra, from string, theatrical ...string) {
+		cinema := "''"
+		if len(theatrical) != 0 {
+			cinema = theatrical[0]
+		}
 		if len(parts) == 0 {
-			parts = append(parts, `SELECT `+key+`, `+tag+` AS tag, `+a+` AS a, `+b+` AS b, `+c+` AS c, `+d+` AS d, `+e+` AS e, `+f+` AS f, `+g+` AS g, `+extra+` AS extra FROM `+from)
+			parts = append(parts, `SELECT `+key+`, `+tag+` AS tag, `+a+` AS a, `+b+` AS b, `+c+` AS c, `+d+` AS d, `+e+` AS e, `+f+` AS f, `+g+` AS g, `+extra+` AS extra, `+cinema+` AS cinema FROM `+from)
 			return
 		}
-		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+` FROM `+from)
+		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+`, `+cinema+` FROM `+from)
 	}
 	pg := store.DialectOf(c.db) == store.Postgres
 	keyedParts := make(map[int][]any, 2)
@@ -554,7 +558,10 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		group("'countries'", "country", "catalog_countries")
 	}
 	if set&factSet(core.FactHomeRelease) != 0 {
-		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "''", "''", "''", `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (`+ph+`)`)
+		// Older rows may have an aggregate home date without a breakdown by release type.
+		homeVideo := `COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind IN (4,5)),
+ CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=h.key) THEN h.earliest_ts ELSE 0 END)`
+		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST("+homeVideo+" AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (`+ph+`)`, "CAST(h.theatrical AS TEXT)")
 	}
 	if set&factSet(core.FactKeywords) != 0 {
 		group("'keywords'", "keyword", "catalog_keywords")
@@ -584,7 +591,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	if len(parts) == 0 {
 		return nil
 	}
-	q := "SELECT key, tag, a, b, c, d, e, f, g, extra FROM (\n" + strings.Join(parts, "\nUNION ALL\n") + "\n) AS facts"
+	q := "SELECT key, tag, a, b, c, d, e, f, g, extra, cinema FROM (\n" + strings.Join(parts, "\nUNION ALL\n") + "\n) AS facts"
 	bound := make([]any, 0, len(args)*len(parts))
 	for i := range parts {
 		partArgs, keyed := keyedParts[i]
@@ -612,8 +619,8 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 	for rows.Next() {
 		var key int64
-		var tag, a, b, ccol, d, e, f, g, extra string
-		if err := rows.Scan(&key, &tag, &a, &b, &ccol, &d, &e, &f, &g, &extra); err != nil {
+		var tag, a, b, ccol, d, e, f, g, extra, cinema string
+		if err := rows.Scan(&key, &tag, &a, &b, &ccol, &d, &e, &f, &g, &extra, &cinema); err != nil {
 			return err
 		}
 		k := core.RatingKey(key)
@@ -676,7 +683,21 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			admitted, _ := strconv.Atoi(ccol)
 			released, _ := strconv.ParseInt(d, 10, 64)
 			year, _ := strconv.Atoi(e)
+			screening, _ := strconv.ParseInt(f, 10, 64)
+			homeVideo, _ := strconv.ParseInt(g, 10, 64)
+			primary, _ := strconv.ParseInt(extra, 10, 64)
 			for _, i := range idx[k] {
+				if primary != 0 {
+					items[i].PrimaryReleased = time.Unix(primary, 0).UTC()
+				}
+				items[i].HomeVideoReleased = time.Time{}
+				items[i].TheatricalReleaseKnown = cinema == "1"
+				if homeVideo != 0 {
+					items[i].HomeVideoReleased = time.Unix(homeVideo, 0).UTC()
+				}
+				if screening != 0 {
+					items[i].FirstPublicScreening = time.Unix(screening, 0).UTC()
+				}
 				items[i].Released = time.Time{}
 				if released != 0 {
 					items[i].Released = time.Unix(released, 0).UTC()
@@ -1185,6 +1206,18 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	cuts := c.ratingCuts()
 	dialect := store.DialectOf(c.db)
 	postgres := dialect == store.Postgres
+	var writeOrder []int
+	if postgres && len(items) > 1 {
+		// Keep duplicate writes and post-commit callbacks in caller order.
+		// Only the transaction's acquisition of distinct title keys changes.
+		writeOrder = make([]int, len(items))
+		for i := range writeOrder {
+			writeOrder[i] = i
+		}
+		sort.SliceStable(writeOrder, func(i, j int) bool {
+			return items[writeOrder[i]].t.Key < items[writeOrder[j]].t.Key
+		})
+	}
 	titles := make([]core.Title, len(items))
 	for i := range items {
 		titles[i] = items[i].t
@@ -1286,7 +1319,11 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			}
 		}
 		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
-		for i, it := range items {
+		for i := range items {
+			if writeOrder != nil {
+				i = writeOrder[i]
+			}
+			it := items[i]
 			o := it.o
 			o.joins = joins
 			if !collection {
@@ -1326,9 +1363,6 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			}
 		}
 		if reserveXtream {
-			if err := xtreamItems.publish(ctx, tx); err != nil {
-				return err
-			}
 			if _, err := tx.ExecContext(ctx, `SET LOCAL ether.defer_xtream_items = 'off'`); err != nil {
 				return err
 			}
@@ -1350,6 +1384,13 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
 		if err != nil {
 			return err
+		}
+		if reserveXtream {
+			// Callbacks may write titles and use the trigger allocator.
+			// Finish any counter writes before taking reserved mapping locks.
+			if err := xtreamItems.publish(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if batchPresence {
 			return networkindex.EndSQLitePresenceBatch(ctx, tx)
@@ -1658,6 +1699,11 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	result, err := tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...)
 	if err != nil {
 		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
+	}
+	if !o.postgres {
+		if err := shortLiteralTitle.indexKeys(ctx, tx, int64(t.Key)); err != nil {
+			return fmt.Errorf("catalog: index literal title %d: %w", t.Key, err)
+		}
 	}
 	if o.replaceMetadata {
 		// Ordinary summary writes preserve blank fields. An explicit provider
@@ -2227,7 +2273,7 @@ func rankProjectionFrom(ctx context.Context) *rankProjection {
 
 func (c *Catalog) getMeta(ctx context.Context, k string) string {
 	var v string
-	_ = c.db.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, k).Scan(&v)
+	_ = store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, k).Scan(&v)
 	return v
 }
 
@@ -2235,7 +2281,7 @@ func (c *Catalog) getMeta(ctx context.Context, k string) string {
 // so it leaves the write generation, which every title, page and count
 // cache is stamped with, alone.
 func (c *Catalog) setMeta(ctx context.Context, k, v string) error {
-	_, err := c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+	_, err := store.WorkDB(ctx, c.db).ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	return err
 }
 

@@ -254,7 +254,7 @@ func (s *Service) labelCompiledPasses(t *core.Title, f compiledFilter) bool {
 	return err == nil && matches
 }
 
-func (s *Service) taggedLabelPasses(t *core.Title, f compiledFilter) bool {
+func (s *Service) taggedLabelPredicate(f compiledFilter) (string, []any) {
 	var predicates []string
 	var args []any
 	keySQL := ""
@@ -272,11 +272,16 @@ func (s *Service) taggedLabelPasses(t *core.Title, f compiledFilter) bool {
 		predicates = append(predicates, pred)
 		args = append(args, bind...)
 	}
+	return strings.Join(predicates, " AND "), args
+}
+
+func (s *Service) taggedLabelPasses(t *core.Title, f compiledFilter) bool {
+	predicate, args := s.taggedLabelPredicate(f)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	args = append(args, t.CollectionName, int64(t.Key), int64(t.ShowKey))
 	var matches bool
-	err := s.db.QueryRowContext(ctx, "SELECT "+strings.Join(predicates, " AND ")+
+	err := s.db.QueryRowContext(ctx, "SELECT "+predicate+
 		" FROM (SELECT CAST(? AS TEXT) AS name, CAST(? AS BIGINT) AS title_key, CAST(? AS BIGINT) AS show_key) facts", args...).Scan(&matches)
 	return err == nil && matches
 }

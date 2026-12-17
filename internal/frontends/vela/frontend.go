@@ -633,6 +633,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		} else if delay == 0 {
 			delay = 5 * time.Second
 		}
+		w.Header().Set("X-Ether-Media-Error", "playback_capacity")
 		if delay > 0 && delay <= 5*time.Minute {
 			seconds := min(300, int(delay/time.Second))
 			if delay%time.Second != 0 && seconds < 300 {
@@ -902,7 +903,9 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
+	if r.Pattern == "POST /vela/v0/sessions/{id}/observations" ||
+		r.Pattern == "POST /vela/v0/sessions/{id}/warm" ||
+		r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
 		r.Pattern == "POST /vela/v0/downloads/{job}/grant" ||
 		(r.Method == "POST" && (r.URL.Path == "/vela/v0/live/guide/window" || r.URL.Path == "/vela/v0/search")) {
 		// Bulk guide window is a pure read with optional idempotencyKey and
@@ -910,6 +913,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		// search, sent per keystroke: persisting a replay would make every
 		// keystroke queue for the database writer behind background writes.
 		// A download POST deduplicates quota usage, but issues a fresh ticket.
+		// A warm hint is transient and the encoder applies its own cooldown.
+		// A playback observation is deduplicated by generation and sequence.
 		var trailing any
 		if dec.Decode(&trailing) != io.EOF {
 			problem(w, 400, "request", "invalid_json")
@@ -1305,7 +1310,9 @@ func (i *instance) routes() {
 	i.route("HEAD", "/sessions/{id}/trickplay/{width}/{sheet}", i.trickplaySheet)
 	i.route("POST", "/sessions/{id}/commands", i.command)
 	i.route("POST", "/sessions/{id}/observations", i.observe)
+	i.route("POST", "/sessions/{id}/warm", i.warmRung)
 	i.route("GET", "/live/channels", i.channels)
+	i.route("PUT", "/live/channels/{id}/favorite", i.setLiveChannelFavorite)
 	i.route("GET", "/live/guide", i.guide)
 	i.route("POST", "/live/guide/window", i.guideWindow)
 	i.route("GET", "/live/stream", i.liveEventsStream)
@@ -1423,7 +1430,9 @@ func (i *instance) capabilitiesForLive(live bool) object {
 	}
 	settings, revision := i.velaSettings()
 	// The wire revision includes changes to the built-in capability set.
-	revision = min(revision+1, 9007199254740991)
+	const builtInRevision = 2
+	const maxWireRevision = 9007199254740991
+	revision = min(revision, maxWireRevision-builtInRevision) + builtInRevision
 	_, playlists := i.offeredViewerPlaylists(settings)
 	_, favoritesList := i.favoriteTitlesSource(settings)
 	methods := SignInMethodsFromSettings(settings)
@@ -1434,6 +1443,7 @@ func (i *instance) capabilitiesForLive(live bool) object {
 	trailerEmbed := object{"available": trailerMode == trailerPlaybackClient, "mode": trailerMode}
 	caps := object{"protocolVersion": 0, "revision": revision, "compatibleClientBuilds": object{"minInclusive": "0.1.0", "maxExclusive": "0.4.0"}, "server": object{"id": s.MachineID, "name": s.FriendlyName, "version": cmp.Or(s.EtherVersion, s.Version)}, "features": object{"versions": f(i.versionsAvailable()), "passwordSignIn": f(passwordAvail), "deviceGrant": f(quickAvail && i.host.ViewerPortalURL != nil), "quickConnect": f(quickAvail), "descriptiveSearch": f(descriptive), "unifiedSearch": f(unified), "aiSearch": f(i.aiSearchAvailable()), "proactiveFallback": f(i.proactiveFallbackAvailable()), "liveTV": f(live), "liveEvents": f(i.liveEventsAvailable()), "multiview": object{"available": live && i.multiviewAvailable(), "maxTiles": frontend.MaxMultiviewTiles}, "livePreview": object{"available": live, "mode": i.livePreviewMode()}, "libraryLive": f(i.host.LibraryLive != nil && i.host.Sessions != nil), "extras": f(i.extrasAvailable()), "initialTrackSelection": f(true), "audioFallback": f(i.audioFallbackAvailable()), "sessionTrackChanges": f(trackChanges), "extraPlayback": f(i.extraPlaybackAvailable()), "trailerPreview": f(i.previewAvailable()), "trailerEmbed": trailerEmbed, "themeMusic": f(i.themeAvailable()), "playlists": object{"available": playlists, "maxEntries": frontend.MaxPlaylistEntries}, "removeFromContinue": f(true), "libraryJump": f(true), "favorites": ownerOfferFeature(offersFavorites(settings)), "calendar": ownerOfferFeature(offersCalendar(settings)), "featuredBanner": ownerOfferFeature(offersFeaturedBanner(settings)), "favoritesList": f(favoritesList), "lyrics": object{"available": i.lyricsAvailable(), "words": i.lyricsAvailable(), "romanization": i.lyricsAvailable(), "translation": false}, "playContexts": f(i.playContextsAvailable()), "queuedPlayback": object{"available": true, "handoverSeconds": int(frontend.QueuedHandover.Seconds())}, "continuation": f(i.continuationAvailable()), "libraryExperiences": object{"available": true, "experiences": frontend.LibraryExperiences}, "loudness": object{"available": i.host.Loudness != nil, "album": i.host.Loudness != nil, "fades": i.host.Loudness != nil}, "audioQuality": f(true), "historyRecap": object{"available": i.recapAvailable(), "periods": frontend.RecapPeriods}, "duplicates": f(i.duplicatesAvailable()), "mediaClasses": object{"available": true, "classes": []string{string(frontend.MediaClassVideo), string(frontend.MediaClassMusic), string(frontend.MediaClassAudiobook), string(frontend.MediaClassBook), string(frontend.MediaClassPodcast), string(frontend.MediaClassPhoto)}}, "audioPlayback": f(true), "reading": object{"available": i.readingAvailable(), "formats": readingFormats}, "pluginLevels": object{"available": true, "tabRows": true, "childRoles": true, "expandOnOpen": true}}, "searchSorts": []object{{"id": "relevance", "directions": []string{"asc"}}, {"id": "title", "directions": []string{"asc", "desc"}}, {"id": "released", "directions": []string{"asc", "desc"}}, {"id": "added", "directions": []string{"asc", "desc"}}, {"id": "rating", "directions": []string{"asc", "desc"}}, {"id": "popularity", "directions": []string{"asc", "desc"}}}, "searchKinds": []object{{"id": "movie", "label": "Movies"}, {"id": "show", "label": "Shows"}}, "searchLibraries": true, "skins": []object{{"id": "cinematic", "name": "Cinematic"}}}
 	caps["features"].(object)["audioShaping"] = f(true)
+	caps["features"].(object)["sdrViewport"] = f(true)
 	if _, ok := i.host.Experience.(frontend.TypeAheadSearcher); ok {
 		caps["features"].(object)["typeAheadSearch"] = object{"available": true, "version": 1, "maxCards": frontend.TypeAheadMaxCards}
 	}

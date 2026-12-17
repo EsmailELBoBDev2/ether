@@ -127,7 +127,9 @@ func legacyLiveSDRIdentity(node, version, device, build string, hardware capabil
 func (c *vaapiSpeedCache) probeLiveSDRVulkan(ctx context.Context) (vaapiToneMethod, error) {
 	st := c.state()
 	candidates := vaapiToneCandidates(st.feat, st.hw, liveSDRKey.vaapiToneKey)
-	candidates = slices.DeleteFunc(candidates, func(method vaapiToneMethod) bool { return !method.usesVulkan() })
+	candidates = slices.DeleteFunc(candidates, func(method vaapiToneMethod) bool {
+		return !method.usesVulkan() || method == vaapiToneVulkanDirect
+	})
 	if len(candidates) == 0 || st.feat.vaapiVulkan.unavailable() {
 		return "", nil
 	}

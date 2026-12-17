@@ -1197,7 +1197,7 @@ describe("Settings", () => {
     expect(
       await screen.findByRole("heading", { name: "Test playback with a local file" }, WAIT),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Serve test files")).toBeInTheDocument();
+    expect(screen.getByLabelText("Test files")).toBeInTheDocument();
   });
 
   it("configures the dedicated owner console port via the drawer on Server › General", async () => {

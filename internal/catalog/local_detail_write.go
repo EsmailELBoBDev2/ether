@@ -137,6 +137,15 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 			if err := writeLocalTitleBatch(ctx, tx, template[:begin], template[end:], bulkSeason, columns, part, g.tail); err != nil {
 				return err
 			}
+			if !postgres {
+				keys := make([]any, 0, len(part))
+				for _, row := range part {
+					keys = append(keys, int64(row.t.Key))
+				}
+				if err := shortLiteralTitle.indexKeys(ctx, tx, keys...); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := writeProviderEpisodeAir(ctx, tx, items); err != nil {

@@ -122,6 +122,15 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 			}
 			return meta.Path, meta.Size, true
 		},
+		ArrPlaybackFacts: func(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
+			if svc := a.localMediaService(); svc != nil {
+				return svc.ArrPlaybackFacts(ctx, rel)
+			}
+			return core.MediaInfo{}, false
+		},
+		ProbeDeferredLocal: func(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
+			return a.probeDeferredLocal(ctx, rel, true)
+		},
 		ExternalMediaInfo: func() func(*core.Title, core.Release, string) (core.MediaInfo, bool) {
 			remuxLookup := a.newRemuxDB().Lookup
 			return func(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool) {
@@ -202,22 +211,19 @@ func (a *App) buildPlaybackPresentation() {
 			}
 			return ""
 		},
-		SyncLanguages: a.syncLanguages,
+		SyncLanguages:        a.syncLanguages,
+		SharedRulesCommitted: a.users.TrackLanguagesCommitted,
 		ServerLanguage: func() string {
 			if a.cfg == nil {
 				return ""
 			}
 			return a.cfg.Read().Catalog.Language
 		},
-		ViewerAudioLanguages: func(ctx context.Context, user int64) []string {
+		ViewerAudioLanguages: func(_ context.Context, user int64) []string {
 			if a.users == nil {
 				return nil
 			}
-			u, err := a.users.ActiveUser(ctx, user)
-			if err != nil {
-				return nil
-			}
-			return u.AudioLanguages
+			return a.users.PersonalAudioLanguages(user)
 		},
 		ProfileLanguages: func(ctx context.Context, user int64, _ core.RatingKey) []string {
 			if a.resolver == nil || a.users == nil {
@@ -343,8 +349,8 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 				log.Warn("encoder recovery exhausted", "session", id, "err", recoverErr)
 			}
 		}))
+		a.optionalStartup(ctx, "transcoder", "Video conversion", err)
 		if err != nil {
-			log.Warn("transcoder unavailable; only direct play will work", "err", err)
 			a.transcoder = nil
 		} else {
 			tcPtr.Store(tc)

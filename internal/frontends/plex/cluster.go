@@ -33,8 +33,9 @@ import (
 
 // Cluster topics.
 const (
-	topicNotify    = "plex:notify"
-	topicTerminate = "session:terminate"
+	topicNotify       = "plex:notify"
+	topicViewerNotify = "plex:notify-viewer"
+	topicTerminate    = "session:terminate"
 )
 
 const (
@@ -88,6 +89,7 @@ func (c *clusterState) start() {
 	cancel()
 	c.unsubs = []func(){
 		c.node.Subscribe(topicNotify, c.onNotify),
+		c.node.Subscribe(topicViewerNotify, c.onViewerNotify),
 		c.node.Subscribe(topicTerminate, c.onTerminate),
 		c.node.Subscribe("invalidate:playqueue", c.onQueueChanged),
 		c.node.Subscribe(frontend.ClusterTopicResync, func([]byte) { c.s.queues.DropCache() }),
@@ -567,6 +569,16 @@ func (c *clusterState) onNotify(msg []byte) {
 		}
 	}
 	c.s.notifier.deliver(newNotification(ev.Type, []byte(ev.Data)), ev.UserID)
+}
+
+// A separate topic keeps viewer-only frames away from peers that still
+// interpret the general notification topic as also visible to the owner.
+func (c *clusterState) onViewerNotify(msg []byte) {
+	var ev notifyEvent
+	if !c.remote(msg, &ev) || ev.Type != "timeline" || ev.UserID == 0 {
+		return
+	}
+	c.s.notifier.deliverScoped(newNotification(ev.Type, []byte(ev.Data)), ev.UserID, true)
 }
 
 // ---------------------------------------------------------------------------

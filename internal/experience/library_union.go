@@ -141,11 +141,11 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 					if rank.SQL == "" {
 						continue
 					}
-					probe, err := s.d.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortKey, Limit: 0}, nil, rank)
+					probe, err := s.d.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortKey, Limit: 1, NoTotal: true}, nil, rank)
 					if err != nil {
 						return core.Page{}, true, err
 					}
-					if probe.Total == 0 {
+					if len(probe.Items) == 0 {
 						continue
 					}
 				}
@@ -186,7 +186,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 			}
 		}
 	}
-	bq := core.BrowseQuery{Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit}
+	bq := core.BrowseQuery{Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit, NoTotal: q.NoTotal && !q.CountOnly && !q.CheapTotal}
 	if q.Sort.IsLastViewed() {
 		bq.SortLastViewed, bq.SortViewerID = true, v.ID
 	}
@@ -215,7 +215,11 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		}
 		start, end := paging.Bounds(len(items), q.Offset, q.Limit)
 		page.Items = items[start:end]
-		page.Total += len(pluginKeys)
+		if bq.NoTotal {
+			page.Total = q.Offset + len(page.Items)
+		} else {
+			page.Total += len(pluginKeys)
+		}
 	}
 	if availableInSQL && len(fallbackPlugins) == 0 {
 		responseexpiry.ReportAvailabilityScope(ctx)
@@ -267,7 +271,7 @@ func (s *Service) loadRootTitlePage(ctx context.Context, q core.BrowseQuery, fil
 				}
 			}
 		}
-		if len(page.Items) == min(q.Limit, page.Total-q.Offset) {
+		if !page.TotalExact || len(page.Items) == min(q.Limit, page.Total-q.Offset) {
 			return page, native, nil
 		}
 		q.DirectTitleUnion = true

@@ -1456,7 +1456,10 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	if !needsPostPolicy {
 		q := br.q
 		q.Offset, q.Limit = offset, size
-		if size == 0 {
+		if frontend.ClientCatalogueCount(ctx) {
+			q.NoTotal, q.CheapTotal = true, true
+			q.Limit++ // Keep advertising another page while a lookahead row exists.
+		} else if size == 0 {
 			q.Limit = 1 // learn the total without rendering items
 		}
 		page, err := s.catalog().Browse(ctx, q)
@@ -1466,8 +1469,21 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		items := page.Items
 		if size == 0 {
 			items = nil
+		} else {
+			items = items[:min(len(items), size)]
 		}
 		total := page.Total
+		if frontend.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
+			// The catalogue can clamp a large requested window, including
+			// its lookahead. Check the following row before ending the list.
+			next := q
+			next.Offset, next.Limit, next.CheapTotal = offset+len(items), 1, false
+			lookahead, err := s.catalog().Browse(ctx, next)
+			if err != nil {
+				return nil, 0, offset, err
+			}
+			total = max(total, next.Offset+len(lookahead.Items))
+		}
 		if br.limit > 0 && total > br.limit {
 			total = br.limit
 		}
@@ -1480,6 +1496,9 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	for scanned < maxScan {
 		q := br.q
 		q.Offset, q.Limit = scanned, chunk
+		if frontend.ClientCatalogueCount(ctx) {
+			q.NoTotal, q.CheapTotal = true, true
+		}
 		page, err := s.catalog().Browse(ctx, q)
 		if err != nil {
 			return nil, 0, offset, err
@@ -1501,7 +1520,7 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			matched++
 		}
 		scanned += len(page.Items)
-		if scanned >= page.Total {
+		if page.TotalExact && scanned >= page.Total || len(page.Items) < chunk {
 			break
 		}
 	}
@@ -1779,6 +1798,13 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 	if scoped {
 		ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
 	}
+	if sub == "all" && (t == frontend.TypeSeason || t == frontend.TypeEpisode) {
+		// Stored child listings can return an exact total below the count
+		// cap and use a lookahead when the bounded count saturates.
+		ctx = frontend.WithBoundedItemTotals(ctx)
+	} else if sub == "all" || sub == "unwatched" {
+		ctx = frontend.WithClientCatalogueCount(ctx)
+	}
 	items, total, offset, err := s.browse(ctx, pr, br)
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1902,9 +1928,13 @@ func (s *Server) sectionHasLibraryScope(ctx context.Context, sec Section, u *fro
 	return scoped
 }
 
-func (s *Server) withSectionVisibilityScope(ctx context.Context, sec Section, u *frontend.User) context.Context {
+func (s *Server) sectionVisibilityFilter(ctx context.Context, sec Section, u *frontend.User) (frontend.Filter, bool) {
 	scope, scoped := s.sectionBrowseScope(ctx, sec, u, frontend.Filter{Type: sec.Type})
-	if scoped && len(scope.CatalogueSources) == 1 && (frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) || frontend.IsLocalCatalogueSource(scope.CatalogueSources[0])) {
+	return scope, scoped && len(scope.CatalogueSources) == 1 && (frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) || frontend.IsLocalCatalogueSource(scope.CatalogueSources[0]))
+}
+
+func (s *Server) withSectionVisibilityScope(ctx context.Context, sec Section, u *frontend.User) context.Context {
+	if scope, scoped := s.sectionVisibilityFilter(ctx, sec, u); scoped {
 		return frontend.WithLibraryVisibilityScope(ctx, scope)
 	}
 	return ctx
@@ -1937,43 +1967,49 @@ func (s *Server) filterSectionMembers(ctx context.Context, sec Section, items []
 // scopedSectionMembers reports whether its result must replace the input.
 // A failed lookup returns an empty result to suppress unverified candidates.
 func (s *Server) scopedSectionMembers(ctx context.Context, sec Section, items []frontend.Title) ([]frontend.Title, bool) {
-	if len(items) == 0 || sec.PluginID != "" || s.exp() == nil {
+	keep := s.sectionMemberFilter(ctx, sec, items)
+	if keep == nil {
 		return nil, false
+	}
+	return slices.DeleteFunc(slices.Clone(items), func(title frontend.Title) bool {
+		return !keep(title)
+	}), true
+}
+
+func (s *Server) sectionMemberFilter(ctx context.Context, sec Section, items []frontend.Title) func(frontend.Title) bool {
+	if len(items) == 0 || sec.PluginID != "" {
+		return nil
 	}
 	sr, ok := s.exp().(frontend.LibraryScopeReader)
-	if !ok {
-		return nil, false
-	}
 	libID := sectionLibraryID(sec)
-	if libID == 0 {
-		return nil, false
+	if !ok || libID == 0 {
+		return nil
 	}
-	keys := make([]frontend.RatingKey, len(items))
-	for i := range items {
-		k := items[i].Key
-		if (items[i].Type == frontend.TypeSeason || items[i].Type == frontend.TypeEpisode) && items[i].ShowKey != 0 {
-			k = items[i].ShowKey
+	target := func(title frontend.Title) frontend.RatingKey {
+		if (title.Type == frontend.TypeSeason || title.Type == frontend.TypeEpisode) && title.ShowKey != 0 {
+			return title.ShowKey
 		}
-		keys[i] = k
+		return title.Key
+	}
+	keys := make([]frontend.RatingKey, 0, len(items))
+	seen := make(map[frontend.RatingKey]bool, len(items))
+	for _, item := range items {
+		key := target(item)
+		if !seen[key] {
+			keys = append(keys, key)
+			seen[key] = true
+		}
 	}
 	members, scoped, err := sr.LibraryMembers(ctx, libID, keys)
 	if err != nil {
-		return nil, true
+		return func(frontend.Title) bool { return false }
 	}
 	if !scoped {
-		return nil, false
+		return nil
 	}
-	out := make([]frontend.Title, 0, len(items))
-	for i := range items {
-		k := items[i].Key
-		if (items[i].Type == frontend.TypeSeason || items[i].Type == frontend.TypeEpisode) && items[i].ShowKey != 0 {
-			k = items[i].ShowKey
-		}
-		if members[k] || (items[i].Key.IsLocalPersonalKey() && items[i].LibraryID == libID) {
-			out = append(out, items[i])
-		}
+	return func(title frontend.Title) bool {
+		return members[target(title)] || title.Key.IsLocalPersonalKey() && title.LibraryID == libID
 	}
-	return out, true
 }
 
 func (s *Server) sectionSearch(w http.ResponseWriter, r *http.Request, sec Section, t frontend.MediaType, query string, mc *model.MediaContainer) {
@@ -1990,6 +2026,10 @@ func (s *Server) sectionSearch(w http.ResponseWriter, r *http.Request, sec Secti
 		fetch := limit
 		scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: t})
 		if scoped {
+			scope.SaferPlexRating = s.plexMetaOn()
+			if pr.User != nil {
+				scope.MaxContentRating = pr.User.MaxContentRating
+			}
 			ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 			fetch = min(max(limit*4, 50), 200)
 		}

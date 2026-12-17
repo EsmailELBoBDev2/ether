@@ -35,6 +35,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/disc/bdj"
 	"github.com/braedonsaunders/ether/internal/discovery"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -116,6 +117,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,8 +271,8 @@ type App struct {
 	// membership (a duplicate node identity); nil on a standalone server.
 	clusterFatal chan error
 	// dbAvail is this node's view of shared-database reachability: the
-	// heartbeat and the outboxes that hold progress, resume and play
-	// records through an outage report to it. Nil on a standalone server.
+	// dedicated monitor updates it for the outboxes and owner status.
+	// Nil for SQLite.
 	dbAvail  *store.Availability
 	dbOutage *startup.DatabaseOutage
 	// draining is set while this node drains before installing an update
@@ -287,7 +289,9 @@ type App struct {
 	tvmaze               tvmazeVerification
 	libraries            *libraries.Service
 	localMedia           *localmedia.Service
+	localRunnerMu        sync.Mutex
 	localFilesRunner     *localmedia.Runner
+	localRunnerClosed    bool
 	localRootMu          sync.Mutex
 	arrFileMigrationDone atomic.Bool
 	manualFileBrowser    manualFileBrowser
@@ -591,18 +595,6 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if a.cfg, err = openConfig(opts.DataDir); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("config: %w", err))
 	}
-	if declarations := a.cfg.DeclaredSources(); len(declarations.Usenet.Providers)+len(declarations.Debrid.Providers)+len(declarations.Indexers) > 0 {
-		if problems := admin.ValidateConfigSections(declarations, []string{"usenet", "debrid", "indexers"}); len(problems) > 0 {
-			p := problems[0]
-			return nil, startFail(startup.FailConfig, fmt.Errorf("declared sources: %s %s", p.Field, p.Message))
-		}
-		for i, p := range declarations.Debrid.Providers {
-			if !a.cfg.OperatorPolicy().AllowsDebridKind(p.Kind) {
-				err := &config.DebridKindPolicyError{Index: i, Kind: p.Kind}
-				return nil, startFail(startup.FailConfig, fmt.Errorf("declared sources: %w", err))
-			}
-		}
-	}
 	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
 	a.startTelemetry(ctx)
 	// Subscribe independently of playback/source wiring: specialist roles also
@@ -647,12 +639,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.dbConfig = dbCfg
 	a.prepareAutoSpecialistRuntime(cfg, dbCfg)
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
-		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
-	}
-	if dir := cfg.Transcode.TempDir; dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
+		return nil, a.runtimeSettingsError(cfg.Server, dbCfg, err)
 	}
 	a.tracker.SetDatabase(trackedDatabase(dbCfg))
 	var dialect store.Dialect
@@ -679,11 +666,17 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if opts.clusterSetup != nil && opts.clusterSetup.move.opening() {
 		dbCtx, dbCancel = context.WithTimeout(ctx, 45*time.Second)
 	}
+	backgroundUpgrade := !a.restoreApplied() && (opts.clusterSetup == nil || !opts.clusterSetup.move.opening())
+	deferredIndex := ""
+	if backgroundUpgrade {
+		deferredIndex = catalog.ClientSortMigration
+	}
 	databaseOpened := a.startupStep("open database and apply schema updates")
-	a.db, dialect, err = store.OpenWithRetry(dbCtx, store.Options{
+	a.db, dialect, err = store.OpenWithRetry(auth.WithAccountLanguage(dbCtx, cfg.Catalog.Language), store.Options{
 		DataDir: opts.DataDir, Driver: dbCfg.Driver, URL: dbCfg.URL,
 		Logger: a.log.With("component", "store"), MigrationGate: gate,
-		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true,
+		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true, DeferPostgresIndexes: true,
+		DeferMigrationScan: backgroundUpgrade, DeferredSQLiteIndex: deferredIndex,
 	}, store.RetryOptions{
 		MinBackoff: a.opts.DBRetryMin, MaxBackoff: a.opts.DBRetryMax,
 		OnRetry: func(attempt int, wait time.Duration, err error) {
@@ -725,6 +718,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.closers = append(a.closers, func() { a.db.Close() })
 	if dialect == store.Postgres {
 		if err := a.startDatabaseMonitor(ctx, dbCfg.URL); err != nil {
+			a.Close()
 			return nil, err
 		}
 	}
@@ -842,10 +836,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// Recheck after the shared settings overlay and override migration, before
 	// constructing services. Role/address settings remain node-local.
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
-		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
+		return nil, a.runtimeSettingsError(cfg.Server, dbCfg, err)
 	}
 	phase("database setup and credential blobs")
 	a.tracker.Set(startup.PhaseStartingServices)
+	a.reportSourceStartupIssues(ctx, cfg)
 	for _, problem := range append(admin.ValidateConfig(cfg), validatePlaybackConfig(cfg)...) {
 		a.log.Warn("saved configuration needs attention", "field", problem.Field, "reason", problem.Message)
 	}
@@ -959,7 +954,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	a.guides = resolver.NewTrashGuides(resolver.TrashOptions{UserAgent: ua})
 	a.dictionarry = resolver.NewDictionarry(resolver.DictionarryOptions{
 		UserAgent: ua,
-		Client:    (&safefetch.Guard{}).Client(&http.Client{Timeout: 30 * time.Second}),
+		Client:    (&safefetch.Guard{}).Client(egress.Client(egress.CapMetadata, 30*time.Second)),
 	})
 	a.qualitySync = resolver.NewQualitySyncer(resolver.QualitySyncDeps{
 		Guides:      a.guides,
@@ -987,7 +982,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	names := []string{"catalogue", "policy", "identity", "session events", "personalization", "sources", "playback", "cluster playback", "prefetch", "integrations"}
 	for phase, build := range []func(context.Context, config.Config) error{
 		a.buildCatalogue, func(context.Context, config.Config) error {
-			a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
+			a.safety.SetContextCatalogPolicy(a.catalog.VisibleForViewerContext, a.catalog.DiscoveryVisibleForViewerContext)
 			a.safety.SetOwnerTags(a.catalog)
 			return a.rebuildPolicyInputs(ctx)
 		}, a.buildIdentity, a.buildSessionEvents, a.buildPersonalization,
@@ -997,7 +992,10 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 			}
 			cfg.Cache = a.runningCacheConfig()
 			return nil
-		}, a.buildPlayback, a.buildClusterPlayback, a.buildPrefetch, a.buildIntegrations,
+		}, a.buildPlayback, a.buildClusterPlayback, func(ctx context.Context, cfg config.Config) error {
+			a.optionalStartup(ctx, "prefetch", "Playback warming", a.buildPrefetch(ctx, cfg))
+			return nil
+		}, a.buildIntegrations,
 	} {
 		done := a.startupStep(names[phase])
 		err := build(ctx, cfg)
@@ -1050,14 +1048,17 @@ func (a *App) applyConfig(c config.Config) {
 	a.debrid.UpdateConfig(c.Debrid)
 	a.resolver.UpdateConfig(sources)
 	a.catalog.UpdateConfig(c.Catalog)
+	previousCache := a.runningCacheConfig()
 	a.configureCache(c.Cache)
 	c.Cache = a.runningCacheConfig()
 	a.engine.UpdatePlaybackReadAhead(c.Cache.PlaybackReadAhead())
-	if a.cachefill != nil {
+	if a.cachefill != nil && !reflect.DeepEqual(previousCache, c.Cache) {
 		a.cachefill.Wake()
 	}
 	a.playback.SetConfig(c)
-	a.prefetch.SetConfig(c.Cache)
+	if a.prefetch != nil {
+		a.prefetch.SetConfig(c.Cache)
+	}
 	if a.transcoder != nil {
 		a.transcoder.UpdateConfig(c.Transcode)
 		a.transcoder.SetPauseRetention(c.Server.PausedStreamRetention())
@@ -1207,7 +1208,11 @@ func (a *App) Run(ctx context.Context) error {
 	a.frontends.start(ctx, addr)
 	defer a.frontends.stop()
 	cfg = a.cfg.Read() // the port may have moved off a busy default
-	front.setTLS(a.certs.TLSConfig)
+	if a.certs != nil {
+		front.setTLS(a.certs.TLSConfig)
+	} else {
+		front.setTLS(nil)
+	}
 	front.setProxies(a.cfg.TrustedProxyCIDRs)
 	front.setRemote(a.cfg.AllowRemoteConsole)
 	var consoleLiveMu sync.Mutex
@@ -1264,14 +1269,12 @@ func (a *App) Run(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
+	background.start(func() { a.runUpgradeWork(ctx) })
 	a.catalog.WarmSearch(ctx)
 	defer a.serving.Store(false)
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,
-		"version", a.opts.Version, "spike", cfg.Spike.Enabled)
-	if a.dbAvail != nil && !a.clustered() {
-		background.start(func() { a.monitorStandalonePostgres(ctx) })
-	}
+		"version", a.opts.Version, "spike", a.spikeLibrary != nil)
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
@@ -1298,6 +1301,7 @@ func (a *App) Run(ctx context.Context) error {
 	// Every node that serves search keeps its own long-tail index.
 	background.start(func() { a.catalog.RunTail(ctx) })
 	background.start(func() { a.catalog.RunPostgresSearchIndexes(ctx) })
+	background.start(func() { a.runDeferredPostgresIndexes(ctx) })
 	background.start(func() { vault.RunPostgresSearchIndexes(ctx, a.db, a.log) })
 	if parityRunCatalogueWorkers() {
 		background.start(func() { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })
@@ -1311,7 +1315,11 @@ func (a *App) Run(ctx context.Context) error {
 		background.start(func() { a.cluster.RunAsLeader(ctx, "plex watch imports", a.plexWatch.RunImports) })
 	}
 	if a.mediaServers != nil {
-		background.start(func() { a.mediaServers.Poll(ctx) })
+		var refreshPlex func(context.Context)
+		if a.plexServers != nil {
+			refreshPlex = a.plexServers.RefreshHeldReachability
+		}
+		background.start(func() { a.mediaServers.Poll(ctx, refreshPlex) })
 		background.start(func() { a.cluster.RunAsLeader(ctx, "media server sync", a.mediaServers.Run) })
 		background.start(func() {
 			a.cluster.RunAsLeader(ctx, "media server index", func(ctx context.Context) { a.mediaServers.RunIndex(ctx, a.plexStepAsideHeld) })
@@ -1337,7 +1345,7 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	background.start(func() { a.load.Run(ctx) })
 	background.start(func() { a.cache.RunAccounting(ctx) })
-	if a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+	if a.cachefill != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
 		background.start(func() { a.cachefill.Run(ctx) })
 	}
 
@@ -1549,7 +1557,7 @@ func (a *App) housekeeping(ctx context.Context) {
 				a.pluginsRT.librarySchedules.check()
 			}
 			err := receiptSweep.pass(ctx, a.cluster.IsLeader(), time.Now, func(ctx context.Context, now time.Time, shard int64) error {
-				_, err := experience.PruneReceiptShard(ctx, a.db, now, shard)
+				_, err := experience.PruneReceiptShard(ctx, store.BackgroundDB(a.db), now, shard)
 				return err
 			})
 			if err != nil && ctx.Err() == nil {
@@ -1559,7 +1567,7 @@ func (a *App) housekeeping(ctx context.Context) {
 		case <-pins.C:
 			if a.cluster.IsLeader() {
 				pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				_, err := capability.PruneExpired(pruneCtx, a.db, time.Now())
+				_, err := capability.PruneExpired(pruneCtx, store.BackgroundDB(a.db), time.Now())
 				cancel()
 				if err != nil && ctx.Err() == nil {
 					a.log.Warn("ticket maintenance failed", "err", err)
@@ -1584,6 +1592,7 @@ func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		backgroundIdle := a.background.Stop()
 		workersIdle := a.workers.Stop()
+		a.closeLocalRunner()
 		if backgroundIdle != nil {
 			<-backgroundIdle
 		}

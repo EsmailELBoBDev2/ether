@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -150,7 +151,8 @@ func (p *debridProvider) Link(ctx context.Context, h debrid.Handle) (debrid.Dire
 	if err != nil {
 		return debrid.DirectLink{}, err
 	}
-	if err = safefetch.ValidatePublicURL(ctx, out.URL); err != nil {
+	ctx = egress.WithPluginSourceRoute(ctx, egress.CapDebrid)
+	if err = safefetch.ValidatePublicURLForProxy(ctx, out.URL, egress.CapStremio); err != nil {
 		return debrid.DirectLink{}, fmt.Errorf("plugin debrid returned an unsafe media URL")
 	}
 	return debrid.DirectLink{URL: out.URL, Size: out.Size, Expires: out.Expires}, nil

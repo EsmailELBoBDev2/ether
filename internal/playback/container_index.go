@@ -4,6 +4,7 @@ package playback
 // media payloads are skipped by offset and malformed/unsupported files retain
 // the duration-based TimeMap fallback.
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -980,67 +981,156 @@ func (r *indexReader) matroska() ([]IndexPoint, error) {
 		}
 		return nil
 	}
-	// Walk segment-level elements, skipping Clusters by offset (their
-	// payloads are never read), so Cues written at the end of the file
-	// are found even without a SeekHead pointing at them. When SeekHead
-	// already locates Cues, stop at the first Cluster instead of reading
-	// cluster headers across a remote file; without SeekHead, bound cluster
-	// skips so a large unindexed file does not trigger hundreds of range GETs.
-	clusters := 0
-	for off, n := seg.start, 0; off < seg.end && n < 8192; n++ {
+	// Read the opening metadata before taking any remote jumps. Leave the
+	// first Cluster for the compatibility walk if the index cannot be
+	// reached through SeekHead or the bounded EOF read.
+	off := seg.start
+	for n := 0; off < seg.end && n < 8192; n++ {
 		e, err := r.element(off, seg.end)
 		if err != nil {
 			return nil, err
 		}
-		visited[off] = true
 		if e.id == 0x1f43b675 {
-			clusters++
-			if targets[0x1c53bb6b] > 0 || cues != nil || clusters > 64 {
-				break
-			}
+			break
 		}
-		if err = inspect(e); err != nil {
+		visited[off] = true
+		if err := inspect(e); err != nil {
 			return nil, err
 		}
+		off = e.end
 		if cues != nil && seenInfo && seenTracks {
 			break
 		}
-		if e.end <= off {
-			return nil, errIndex
-		}
-		off = e.end
 	}
-	// SeekHead points directly to tail Cues, avoiding a media-cluster scan.
+
+	// A leading SeekHead can point to a second SeekHead near EOF. Follow
+	// it before reading the final metadata targets. Bound jumps and cycles.
+	for n := 0; n < 4; n++ {
+		const seekHead = 0x114d9b74
+		at, ok := targets[seekHead]
+		if !ok || visited[at] || targets[0x1c53bb6b] > 0 || cues != nil {
+			break
+		}
+		visited[at] = true
+		e, err := r.element(at, seg.end)
+		if err != nil || e.id != seekHead {
+			break
+		}
+		if err := inspect(e); err != nil {
+			break
+		}
+	}
 	for _, id := range []uint64{0x1549a966, 0x1654ae6b, 0x1c53bb6b} {
-		off, ok := targets[id]
-		if !ok || visited[off] {
+		at, ok := targets[id]
+		if !ok || visited[at] {
 			continue
 		}
-		// A SeekHead usually points within a few MiB of EOF. Read that
-		// small tail in one batch so a Cues header at a block boundary
-		// doesn't make the body wait on a second source request.
-		if id == 0x1c53bb6b && cues == nil && seg.end-off <= min(4<<20, int64(r.left)) {
-			left := r.left
-			if tail, err := r.read(off, int(seg.end-off)); err == nil {
-				if e, err := parseEBMLElement(tail, off, seg.end); err == nil && e.id == id {
-					cues = tail[e.start-off : e.end-off]
+		// Read a referenced Cues table and its header in one batch when
+		// the pointer is close to EOF.
+		if id == 0x1c53bb6b && cues == nil && seg.end-at <= min(4<<20, int64(r.left)) {
+			if tail, err := r.read(at, int(seg.end-at)); err == nil {
+				if e, err := parseEBMLElement(tail, at, seg.end); err == nil && e.id == id {
+					cues = tail[e.start-at : e.end-at]
 					continue
 				}
 			}
-			// The Cues may be readable when trailing metadata isn't.
-			r.left = left
 		}
-		e, err := r.element(off, seg.end)
+		e, err := r.element(at, seg.end)
 		if err != nil || e.id != id {
-			return nil, errIndex
+			continue
 		}
-		if err = inspect(e); err != nil {
+		if err := inspect(e); err != nil {
+			continue
+		}
+		visited[at] = true
+	}
+	if cues == nil && seenInfo && video != 0 && scale != 0 {
+		if points := r.matroskaTailCues(seg, off, scale, video); len(points) > 0 {
+			return points, nil
+		}
+	}
+
+	// Keep the bounded header walk for layouts whose Cues are outside
+	// the tail window and lack a usable SeekHead.
+	clusters := 0
+	for n := 0; cues == nil && off < seg.end && n < 8192; n++ {
+		e, err := r.element(off, seg.end)
+		if err != nil {
 			return nil, err
 		}
+		if e.id == 0x1f43b675 {
+			clusters++
+			if clusters > 64 {
+				break
+			}
+		}
+		if !visited[off] {
+			if err := inspect(e); err != nil {
+				return nil, err
+			}
+		}
+		off = e.end
 	}
 	if cues == nil || scale == 0 {
 		return nil, errIndex
 	}
+	return matroskaCuePoints(cues, seg, scale, video)
+}
+
+// Read a single bounded range before scanning cluster headers across the
+// remote file. Only accept a Cues candidate followed by a complete sequence
+// of top-level metadata elements, with video positions pointing into media
+// before the Cues. A signature alone could occur in compressed video.
+func (r *indexReader) matroskaTailCues(seg ebmlElement, firstCluster int64, scale, video uint64) []IndexPoint {
+	const tailBytes = 2 << 20
+	at := seg.end - tailBytes
+	if at <= firstCluster {
+		return nil // the bounded element walk handles compact files
+	}
+	tail, err := r.read(at, tailBytes)
+	if err != nil {
+		return nil
+	}
+	signature := []byte{0x1c, 0x53, 0xbb, 0x6b}
+	search := tail
+	for candidates := 0; candidates < 32; candidates++ {
+		i := bytes.LastIndex(search, signature)
+		if i < 0 || r.ctx.Err() != nil {
+			break
+		}
+		// Keep the full range available to validate earlier candidates.
+		e, err := parseEBMLElement(tail[i:], at+int64(i), seg.end)
+		if err == nil && e.id == 0x1c53bb6b && matroskaMetadataSuffix(tail, at, e.end, seg.end) {
+			media := ebmlElement{start: seg.start, end: at + int64(i)}
+			points, err := matroskaCuePoints(tail[e.start-at:e.end-at], media, scale, video)
+			if err == nil && len(points) > 0 && points[0].Offset >= firstCluster {
+				return points
+			}
+		}
+		// Restrict the next search, while leaving element parsing bounded
+		// by the original segment end.
+		search = tail[:i]
+	}
+	return nil
+}
+
+func matroskaMetadataSuffix(tail []byte, base, off, end int64) bool {
+	for n := 0; off < end && n < 128; n++ {
+		e, err := parseEBMLElement(tail[off-base:], off, end)
+		if err != nil {
+			return false
+		}
+		switch e.id {
+		case 0x114d9b74, 0x1254c367, 0x1941a469, 0x1043a770, 0xec, 0xbf:
+			off = e.end
+		default:
+			return false
+		}
+	}
+	return off == end
+}
+
+func matroskaCuePoints(cues []byte, seg ebmlElement, scale, video uint64) ([]IndexPoint, error) {
 	cs, err := ebmlChildren(cues)
 	if err != nil {
 		return nil, err

@@ -445,7 +445,7 @@ func (s *Service) visibleCandidates(ctx context.Context, v *core.User, titles []
 			return s.d.VisibilityRows(ctx, keys, s.d.Visibility.TitleFacts(v))
 		}
 	}
-	if memo == nil {
+	if _, scoped := core.LibraryVisibilityScope(ctx); memo == nil || scoped {
 		return s.allowTitlesWithParents(ctx, v, titles, readParents)
 	}
 	decisions := make(map[core.RatingKey]bool, len(titles))
@@ -715,7 +715,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if page, handled, err := s.rootTitlePage(ctx, v, q); handled || err != nil {
 				return page, err
 			}
-			if !q.SeekOnly {
+			if !q.SeekOnly || q.MediaBrowserTypes && indexedEpisodeQuery(q) {
 				return s.rootWindow(ctx, v, device, q)
 			}
 		}
@@ -776,6 +776,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if err != nil {
 		return core.Page{}, core.ErrNotFound
 	}
+	collectionQuery := q
 	var library *Library
 	var stored *core.Library
 	if s.d.PluginLibraries != nil {
@@ -788,7 +789,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if q.MediaBrowserTypes && s.d.PluginBrowseExpiry != nil && !isCrossLibraryBrowse(ctx) {
 				responseexpiry.ReportScope(ctx)
 			}
-			if q.IndexedOnly && q.CatalogueOnly {
+			if q.CatalogueOnly && (q.IndexedOnly || q.CandidateScanLimit > 0) {
 				return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 			}
 			if q.IndexedOnly && q.Filter.Group != nil {
@@ -800,6 +801,11 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			// a plugin movie library into their filmography.
 			if wantsCataloguePerson(q.Filter) {
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+			}
+			if !isCrossLibraryBrowse(ctx) && strings.TrimSpace(q.Filter.Query) == "" && q.Filter.Person == 0 &&
+				q.Offset == 0 && q.After == 0 && q.StartAt == 0 && q.AdjacentTo == 0 &&
+				!q.CountOnly && !q.SeekOnly && !q.SuppressExpand && (q.Favorite == nil || !*q.Favorite) {
+				s.queueOwnerLibraryOpen(ctx, v, lib)
 			}
 			if lib.Source == core.LibraryCollection && q.MediaBrowserTypes {
 				return s.pluginLibraryItems(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, q))
@@ -832,6 +838,16 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if q.CollectionKey != 0 {
 		if q.SeekOnly {
 			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
+		if len(collectionQuery.Types) == 0 && library.Type != "" {
+			collectionQuery.Types = []core.MediaType{library.Type}
+		}
+		var scope core.Filter
+		if stored != nil {
+			scope = s.libraryBrowseFilter(ctx, v, *stored, core.Filter{})
+		}
+		if _, page, handled, err := s.indexedCollectionSort(ctx, v, q.CollectionKey, collectionQuery, scope); handled {
+			return page, err
 		}
 		return s.libraryCollectionItems(ctx, v, library, stored, q)
 	}
@@ -1040,6 +1056,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if expand && wantShowChildren && s.d.Children == nil {
 		return core.Page{}, errors.New("experience: recursive library unavailable")
 	}
+	scanLimit := 0
+	if bounded && q.NoTotal {
+		scanLimit = q.CandidateScanLimit
+	}
 	for offset := 0; ; {
 		filter := q.Filter
 		if expand {
@@ -1049,7 +1069,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		if v.MaxContentRating != "" && (filter.MaxContentRating == "" || int(contentrating.EnforceLevelOf(v.MaxContentRating)) < int(contentrating.EnforceLevelOf(filter.MaxContentRating))) {
 			filter.MaxContentRating = v.MaxContentRating
 		}
-		bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: 500}
+		bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: 500,
+			NoTotal: q.NoTotal || core.BoundedItemTotals(ctx)}
+		if scanLimit > 0 {
+			bq.Limit = min(bq.Limit, scanLimit-offset)
+			bq.NoTotal = true
+		}
 		if q.Sort.IsLastViewed() {
 			bq.Sort = core.SortTitle
 			bq.SortLastViewed = true
@@ -1212,7 +1237,18 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{Items: permitted[:q.Limit], Total: page.Total, TotalExact: page.TotalExact}, nil
 		}
 		offset += len(page.Items)
-		if offset >= page.Total {
+		if scanLimit > 0 {
+			if offset >= scanLimit || len(page.Items) < bq.Limit || len(permitted) >= q.Limit {
+				return core.Page{Items: permitted, Total: q.Offset + len(permitted)}, nil
+			}
+		} else if bq.NoTotal {
+			if len(page.Items) < bq.Limit {
+				break
+			}
+			if bounded && totalMatched > q.Offset+q.Limit {
+				return core.Page{Items: permitted, Total: totalMatched}, nil
+			}
+		} else if offset >= page.Total {
 			break
 		}
 		if len(page.Items) == 0 {
@@ -1310,7 +1346,11 @@ func (s *Service) withArrLibraryScope(ctx context.Context, viewer *core.User, vi
 	if err != nil || lib.Hidden || (!lib.ArrBacked() && !lib.FolderOnly()) {
 		return ctx
 	}
-	return core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, viewer, lib, core.Filter{}))
+	var filter core.Filter
+	if viewer != nil {
+		filter.MaxContentRating = viewer.MaxContentRating
+	}
+	return core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, viewer, lib, filter))
 }
 
 func (s *Service) Rows(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
@@ -1464,12 +1504,18 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
+		if req.IntroOnly {
+			return s.localPersonalStoredDetail(ctx, v, req.Key)
+		}
 		return s.localPersonalDetail(ctx, v, req.Key)
 	}
 	if req.Key.IsPluginKey() {
 		piv, err := s.pluginItem(ctx, v, req.Key)
 		if err != nil {
 			return frontend.ItemDetail{}, err
+		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Title: piv.Title}, nil
 		}
 		canPlay, canRead := pluginPlayRead(piv)
 		d := frontend.ItemDetail{
@@ -1524,6 +1570,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Collection: c}, nil
+		}
 		items, err := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
 		if err != nil {
 			return frontend.ItemDetail{}, err
@@ -1546,6 +1595,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		p, err := s.ownedPlaylist(ctx, v, req.Key)
 		if err != nil {
 			return frontend.ItemDetail{}, err
+		}
+		if req.IntroOnly {
+			return frontend.ItemDetail{Playlist: p}, nil
 		}
 		contents, err := s.playlistContents(ctx, v, p)
 		if err != nil {
@@ -1585,6 +1637,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		}
 	}
 	d := frontend.ItemDetail{Title: *title}
+	if req.IntroOnly {
+		return d, nil
+	}
 	if s.d.Enrich != nil {
 		d, err = s.d.Enrich(ctx, v, req, title)
 		if err != nil {
@@ -1849,7 +1904,7 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 		if title.Key.IsPluginKey() || s.IsLocalPersonalKey(title.Key) {
 			continue
 		}
-		if !sectionAllowed[title.Key] || !TitleAllowed(s.d.Visibility.Policy, v, &title) {
+		if !sectionAllowed[title.Key] || !frontend.TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &title) {
 			continue
 		}
 		candidates = append(candidates, title)
@@ -1896,7 +1951,7 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 			continue
 		}
 		show, ok := shows[title.ShowKey]
-		if ok && TitleAllowed(s.d.Visibility.Policy, v, &show) {
+		if ok && frontend.TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &show) {
 			tmdbOut[title.Key] = title
 		}
 	}
@@ -2081,7 +2136,16 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 		if frontend.ExportTitlesOnly(ctx) && s.d.CachedGetMany != nil {
 			readParents = s.d.CachedGetMany
 		}
-		allowedList, err := s.allowTitlesWithParents(ctx, v, loaded, readParents)
+		var allowedList []core.Title
+		if frontend.CalendarArtwork(ctx) {
+			allowed, err := s.ScheduledVisibility(ctx, v, "", loaded)
+			if err != nil {
+				return nil, err
+			}
+			allowedList = slices.DeleteFunc(loaded, func(title core.Title) bool { return !allowed[title.Key] })
+		} else {
+			allowedList, err = s.allowTitlesWithParents(ctx, v, loaded, readParents)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2164,7 +2228,7 @@ func (s *Service) authorizeArtwork(ctx context.Context, v *core.Viewer, device c
 		}
 		return nil
 	}
-	if key.Kind() == core.KindSmart && frontend.CollectionCardArtwork(ctx) {
+	if key.IsHomeNetwork() || key.Kind() == core.KindSmart && frontend.CollectionCardArtwork(ctx) {
 		checker, ok := s.d.Collections.(collectionCardHeaders)
 		if !ok {
 			return core.ErrNotFound
@@ -2227,7 +2291,15 @@ func (s *Service) authorizeArtwork(ctx context.Context, v *core.Viewer, device c
 		if title == nil || title.Key != key || visibility.SectionFor == nil {
 			return core.ErrNotFound
 		}
-		if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
+		if frontend.CalendarArtwork(ctx) {
+			allowed, err := s.ScheduledVisibility(ctx, v, "", []core.Title{*title})
+			if err != nil {
+				return err
+			}
+			if !allowed[key] {
+				return core.ErrNotFound
+			}
+		} else if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
 			return core.ErrNotFound
 		}
 		// The image read that follows lists the same title (ArtworkTitle).
@@ -2274,6 +2346,11 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		return s.localPersonalChildren(ctx, v, key, q)
 	}
 	if key.Kind() == core.KindCollection || key.Kind() == core.KindSmart || key.Kind() == core.KindPlaylist {
+		if key.Kind() != core.KindPlaylist {
+			if _, page, handled, err := s.indexedCollectionSort(ctx, v, key, q, core.Filter{}); handled {
+				return page, err
+			}
+		}
 		var items []core.Title
 		var entries []frontend.PlaylistEntry
 		if key.Kind() == core.KindPlaylist {
@@ -2333,7 +2410,12 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			}
 		}
 		items = filtered
-		if err = s.sortTitles(ctx, items, q); err != nil {
+		if entries != nil {
+			err = s.sortTitles(ctx, items, q)
+		} else {
+			err = s.sortCollectionTitles(ctx, v, items, q)
+		}
+		if err != nil {
 			return core.Page{}, err
 		}
 		start, end, total, err := titlePageBounds(items, q)
@@ -2640,13 +2722,16 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	directOrder := byTime || q.Sort == core.SortKey || q.Sort == core.SortTitle ||
 		q.Sort == core.SortEpisodeSequence || q.Sort == core.SortReleased || q.Sort == core.SortPopularity && q.Desc
 	if !scanUnique && len(sources) == 1 && sources[0].catalogue && directOrder && q.MediaBrowserTypes &&
-		q.Recursive && q.Watched != nil && len(q.Types) == 1 && q.Types[0] == core.TypeEpisode &&
+		q.Recursive && len(q.Types) == 1 && q.Types[0] == core.TypeEpisode &&
 		indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil {
 		source := sources[0]
 		source.query.Offset, source.query.Limit = q.Offset, q.Limit
 		page, err := s.LibraryItems(ctx, v, device, source.id, source.query)
 		page.TotalExact = q.IndexedOnly && page.TotalExact
 		return page, err
+	}
+	if q.SeekOnly {
+		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
 	for _, source := range sources {
 		if err := collect(source.id, source.typ, source.query, source.plugin); err != nil {
@@ -2737,7 +2822,15 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
 			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
-		ctx = core.WithScopedSearch(s.withArrLibraryScope(ctx, v, q.SearchView))
+		filter := s.libraryBrowseFilter(ctx, v, scope, core.Filter{})
+		if scope.Source == core.LibraryCollection && scope.CollectionID <= 0 {
+			filter.IncludeKeys = []core.RatingKey{}
+		}
+		if scope.ArrBacked() || scope.FolderOnly() {
+			filter.MaxContentRating = v.MaxContentRating
+			ctx = core.WithLibraryVisibilityScope(ctx, filter)
+		}
+		ctx = core.WithSearchLibraryFilter(core.WithScopedSearch(ctx), filter)
 	}
 	var types []core.MediaType
 	show := false
@@ -2868,6 +2961,15 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			<-pluginDone
 			return frontend.SearchPage{}, false, err
 		}
+		if s.d.Protocol == "vela" && show && q.CatalogueOnly && slices.Equal(q.Types, []core.MediaType{core.TypeShow}) &&
+			containsMediaType(types, core.TypeShow) && !externalID {
+			parents, err := s.exactEpisodeShows(findCtx, v, query)
+			if err != nil {
+				<-pluginDone
+				return frontend.SearchPage{}, false, err
+			}
+			candidates = mergeRankedSearchTitles(parents, candidates)
+		}
 		items = make([]core.Title, 0, len(candidates))
 		for _, title := range candidates {
 			ok, e := s.matchesUserQuery(ctx, v, title, q)
@@ -2890,6 +2992,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return frontend.SearchPage{}, false, err
 		}
 	}
+	items = mergeKeywordSearch(query, items, pluginHits)
 	confident := pluginBest >= pluginNamedScore || namesTitle(query, items)
 	var aiItems []core.Title
 	if externalID {
@@ -2922,7 +3025,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 				}
 			}
 		}
-	} else if !unified && s.d.Protocol != "vela" && len(items) == 0 && len(pluginHits) == 0 && len(types) > 0 && !core.IsShortSearch(query) {
+	} else if !unified && s.d.Protocol != "vela" && len(items) == 0 && len(types) > 0 && !core.IsShortSearch(query) {
 		// Vela asks for description matches itself (mode "descriptive", or
 		// one list with mode "auto"): its title search never returns them.
 		items, err = s.vibeMembers(ctx, v, query, q)
@@ -2944,27 +3047,19 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return frontend.SearchPage{}, false, err
 		}
 	}
-	items = mergeKeywordSearch(query, items, pluginHits)
-	aiItems = s.GlobalSearchTitles(ctx, aiItems)
-	items = mergeAIAndKeyword(aiItems, items)
 	if err = s.sortTitles(ctx, items, q); err != nil {
 		return frontend.SearchPage{}, false, err
 	}
-	if q.Sort != "" && len(aiItems) > 0 {
-		// Keep titles in the requested order within each source, with AI
-		// matches leading even when the client supplies a sort.
-		aiKeys := make(map[core.RatingKey]bool, len(aiItems))
-		for _, title := range aiItems {
-			aiKeys[title.Key] = true
-		}
-		aiItems = aiItems[:0]
-		for _, title := range items {
-			if aiKeys[title.Key] {
-				aiItems = append(aiItems, title)
-			}
-		}
-		items = mergeAIAndKeyword(aiItems, items)
+	if !externalID {
+		catalog.RankTitleNames(query, items)
 	}
+	aiItems = s.GlobalSearchTitles(ctx, aiItems)
+	if len(aiItems) > 0 {
+		if err = s.sortTitles(ctx, aiItems, q); err != nil {
+			return frontend.SearchPage{}, false, err
+		}
+	}
+	items = mergeAIAndKeyword(aiItems, items)
 	if personID {
 		window = min(window, catalog.PersonSearchLimit)
 	}

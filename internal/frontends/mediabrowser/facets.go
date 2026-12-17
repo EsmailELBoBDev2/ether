@@ -96,12 +96,18 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 		}
 		items := make([]any, 0, len(page))
 		typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio", "person": "Person", "tag": "Tag"}[kind]
+		var numbers map[string]int32
+		if kind != "person" && i.protocol == "emby" {
+			keys := make([]string, len(page))
+			for n, facet := range page {
+				keys[n] = facet.Key
+			}
+			numbers = i.embyFacetNumbers(r.Context(), kind, keys)
+		}
 		for _, facet := range page {
 			id := facet.ID
-			if kind != "person" && i.protocol == "emby" {
-				if compact, err := i.embyFacetNumber(r.Context(), kind, facet.Key); err == nil && compact > 0 {
-					id = ids.Decimal(int64(compact))
-				}
+			if compact := numbers[facet.Key]; compact > 0 {
+				id = ids.Decimal(int64(compact))
 			}
 			items = append(items, map[string]any{"Id": id, "Name": facet.Title, "Type": typeName, "ServerId": i.info.ID})
 		}

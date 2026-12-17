@@ -859,13 +859,15 @@ func (c *Catalog) episodesOfSeason(ctx context.Context, showID int64, season int
 	return c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND show_key=? AND season=? ORDER BY episode ASC`, int64(core.ShowKey(showID)), season)
 }
 
-// airedSeasonEpisodeWhere matches the rows queryTitles keeps for a season:
-// not adult, and an air date that is already known and not in the future.
-const airedSeasonEpisodeWhere = `type='episode' AND key<5000000000000000 AND show_key=? AND season=? AND adult=0 AND ` + knownReleaseSQL + ` AND released_ts<=?`
+const (
+	seasonEpisodeScope      = `type='episode' AND key<5000000000000000 AND show_key=? AND season=? AND adult=0`
+	seasonEpisodeAired      = knownReleaseSQL + ` AND released_ts<=?`
+	airedSeasonEpisodeWhere = seasonEpisodeScope + " AND " + seasonEpisodeAired
+)
 
 // SeasonEpisodePage returns one window of a single catalogue season. The
-// count and the page both use catalog_titles_show (show_key, season, episode),
-// so a season of thousands of episodes does not load the rest of the show.
+// count uses the covering aired-season index; the page uses episode order
+// within the requested season.
 // A zero limit returns the whole season. Page limits are 1..1000.
 // The first page checks season freshness, serving stored
 // episodes while stale metadata refreshes. Later pages do not fetch.
@@ -929,16 +931,23 @@ func (c *Catalog) seasonEpisodeQuery(ctx context.Context, showID int64, season, 
 	var total int
 	from := `catalog_titles` + c.indexedBy("catalog_titles_show")
 	where := airedSeasonEpisodeWhere
+	countSQL := `SELECT COUNT(*) FROM catalog_titles` + c.indexedBy("catalog_titles_season_aired_count") + ` WHERE ` + airedSeasonEpisodeWhere
+	countArgs := []any{showKey, season, now}
 	if c.playbackPins.Load() != nil {
-		where = `type='episode' AND key<5000000000000000 AND show_key=? AND season=? AND adult=0 AND ` +
-			c.orPlaybackPin("catalog_titles", "("+knownReleaseSQL+" AND released_ts<=?)")
+		const pinned = `EXISTS (SELECT 1 FROM resolver_pins p WHERE p.rating_key=catalog_titles.key)`
+		where = seasonEpisodeScope + " AND ((" + seasonEpisodeAired + ") OR " + pinned + ")"
+		// Air-date and pin branches are disjoint. A pin outside this
+		// season never enters the query or its inputs.
+		countSQL = "SELECT (" + countSQL + ") + (SELECT COUNT(*) FROM " + from +
+			" WHERE " + seasonEpisodeScope + " AND NOT (" + seasonEpisodeAired + ") AND " + pinned + ")"
+		countArgs = append(countArgs, showKey, season, now)
 	}
 	if limit == 0 {
 		items, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM `+from+` WHERE `+where+` ORDER BY episode ASC`, showKey, season, now)
 		return core.Page{Items: items, Total: len(items)}, err
 	}
 
-	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+where, showKey, season, now).Scan(&total); err != nil {
+	if err := c.db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
 		return core.Page{}, err
 	}
 	if offset >= total {

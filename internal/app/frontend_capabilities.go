@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -122,25 +124,26 @@ func (a *App) recordFrontendFamily(surface frontend.Protocol, caps core.ClientCa
 		return
 	}
 	key := frontendFamilyKey{surface: surface, family: policy.Family}
+	observation := frontendFamilyObservation{key: key, policy: string(data), seen: time.Now().UTC().Truncate(time.Second)}
 	a.familyMu.Lock()
 	defer a.familyMu.Unlock()
 	if a.familyClosed {
 		return
 	}
 	if store.HasBookkeeping(a.db) {
-		qkey := store.BookkeepingKey{Kind: "frontend client family " + string(surface), ID: key.family}
+		qkey := store.BookkeepingKey{Kind: frontendFamilyBookkeeping, ID: string(surface) + "\x00" + key.family}
 		if pending, ok := store.PendingBookkeeping(a.db, qkey); ok {
-			if pending == string(data) {
+			if pending.(frontendFamilyObservation).policy == observation.policy {
 				return
 			}
-		} else if a.seenFamilies[key] == string(data) {
+		} else if a.seenFamilies[key] == observation.policy {
 			return
 		}
-		policy := string(data)
 		store.QueueBookkeeping(a.db, qkey, store.BookkeepingWrite{
-			Value: policy,
+			Value:      observation,
+			ObservedAt: observation.seen.Unix(),
 			Apply: func(ctx context.Context, tx *sql.Tx) error {
-				return saveFrontendFamily(ctx, tx, surface, key.family, policy)
+				return saveFrontendFamily(ctx, tx, surface, key.family, observation.policy)
 			},
 			Committed: func() {
 				a.familyMu.Lock()
@@ -149,7 +152,7 @@ func (a *App) recordFrontendFamily(surface frontend.Protocol, caps core.ClientCa
 					a.seenFamilies = make(map[frontendFamilyKey]string)
 				}
 				if len(a.seenFamilies) < 4096 {
-					a.seenFamilies[key] = policy
+					a.seenFamilies[key] = observation.policy
 				}
 			},
 		})
@@ -157,17 +160,17 @@ func (a *App) recordFrontendFamily(surface frontend.Protocol, caps core.ClientCa
 	}
 	if a.familyWrites == nil {
 		a.seenFamilies = make(map[frontendFamilyKey]string)
-		a.familyWrites = store.NewOutbox(store.OutboxOptions[frontendFamilyKey, string]{
+		a.familyWrites = store.NewOutbox(store.OutboxOptions[frontendFamilyKey, frontendFamilyObservation]{
 			SQLiteDB: a.db,
 			Name:     "frontend client families", Logger: a.log, Cap: 4096, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
-			Apply: func(ctx context.Context, key frontendFamilyKey, policy string) error {
-				if err := saveFrontendFamily(ctx, a.db, key.surface, key.family, policy); err != nil {
+			Apply: func(ctx context.Context, key frontendFamilyKey, observation frontendFamilyObservation) error {
+				if err := saveFrontendFamily(ctx, a.db, key.surface, key.family, observation.policy); err != nil {
 					return err
 				}
 				a.familyMu.Lock()
 				if len(a.seenFamilies) < 4096 {
-					a.seenFamilies[key] = policy
+					a.seenFamilies[key] = observation.policy
 				}
 				a.familyMu.Unlock()
 				return nil
@@ -175,18 +178,52 @@ func (a *App) recordFrontendFamily(surface frontend.Protocol, caps core.ClientCa
 		})
 	}
 	if pending, ok := a.familyWrites.Pending(key); ok {
-		if pending == string(data) {
+		if pending.policy == observation.policy {
 			return
 		}
-	} else if a.seenFamilies[key] == string(data) {
+	} else if a.seenFamilies[key] == observation.policy {
 		return
 	}
-	a.familyWrites.Enqueue(key, string(data))
+	a.familyWrites.Enqueue(key, observation)
 }
 
 type frontendFamilyKey struct {
 	surface frontend.Protocol
 	family  string
+}
+
+const frontendFamilyBookkeeping = "frontend client family"
+const maxFrontendFamiliesPerSurface = 256
+
+type frontendFamilyObservation struct {
+	key    frontendFamilyKey
+	policy string
+	seen   time.Time
+}
+
+func (a *App) pendingFrontendFamilies() []frontendFamilyObservation {
+	if store.HasBookkeeping(a.db) {
+		values := store.PendingBookkeepingValues(a.db, frontendFamilyBookkeeping)
+		pending := make([]frontendFamilyObservation, 0, len(values))
+		for _, value := range values {
+			pending = append(pending, value.(frontendFamilyObservation))
+		}
+		// The shared writer applies these keys in surface and family order.
+		slices.SortFunc(pending, func(a, b frontendFamilyObservation) int {
+			if n := cmp.Compare(a.key.surface, b.key.surface); n != 0 {
+				return n
+			}
+			return cmp.Compare(a.key.family, b.key.family)
+		})
+		return pending
+	}
+	a.familyMu.Lock()
+	writes := a.familyWrites
+	a.familyMu.Unlock()
+	if writes != nil {
+		return writes.PendingValues()
+	}
+	return nil
 }
 
 func (a *App) closeFrontendFamilies(ctx context.Context) error {
@@ -209,7 +246,7 @@ func saveFrontendFamily(ctx context.Context, db interface {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM frontend_client_families WHERE surface=?`, string(surface)).Scan(&count); err != nil {
 		return err
 	}
-	if count >= 256 {
+	if count >= maxFrontendFamiliesPerSurface {
 		_, err := db.ExecContext(ctx, `UPDATE frontend_client_families SET policy=?,last_seen=? WHERE surface=? AND family=?`, data, time.Now().Unix(), string(surface), family)
 		return err
 	}

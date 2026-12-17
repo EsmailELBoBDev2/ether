@@ -159,9 +159,6 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			s.log.Debug("variants unavailable", "key", t.Key, "err", err)
 			resolved = nil
 		}
-		if slices.ContainsFunc(resolved, hasVersionAvailability) {
-			resolved = quality.OrderedVersionMenu(resolved)
-		}
 		if s.versionFlows != nil && pr.versionItemKey == t.Key {
 			mode := versionOffer
 			if pr.versionFlowKey == t.Key {
@@ -284,7 +281,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// app's own choice stays on Auto while a viewer can still pick them.
 		variant.Info = variant.DisplayMedia(t.Runtime)
 		if htmlTV {
-			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info, !v.Auto)
+			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info, variant.Release.Info.Height, !v.Auto)
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.Info.BitrateKbps}
 		}
@@ -713,8 +710,9 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 				_, issued := s.playIDs.releases(ik, s.now())
 				// Plugin sources can publish a cold menu at play intent.
 				// Catalogue positions need a list the client already saw.
+				// Keep any issued menu so a later lookup cannot remap its indices.
 				if !issued && (s.isExpKindKey(p.key) || p.requestedPart != 0 || p.mediaIndex == 0) {
-					s.playIDs.issueConfiguredSlots(ik, quality.OrderedVersionMenu(plan), s.now())
+					s.playIDs.issueConfiguredSlots(ik, plan, s.now())
 				}
 			}
 		}
@@ -1116,10 +1114,9 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 
 // tvVersionInfo fills the video fields HTML TV apps need to build
 // MediaVersion. A cold slot or a local filename can lack even a video
-// height. Use the low end of the usual playback estimate for missing
-// fields so an unknown source doesn't advertise a higher quality tier.
-// Keep the result local to the response.
-func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, info frontend.MediaInfo, allowCodecFallback bool) frontend.MediaInfo {
+// height in its streams. Keep the advertised resolution when available
+// and use the low playback estimate for unknown fields.
+func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, info frontend.MediaInfo, advertisedHeight int, allowCodecFallback bool) frontend.MediaInfo {
 	if !info.Estimated || (t.Type != frontend.TypeMovie && t.Type != frontend.TypeEpisode) || s.playback() == nil {
 		return info
 	}
@@ -1133,17 +1130,22 @@ func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps fron
 	if fallback == nil {
 		return info
 	}
+	width, height := fallback.Width, fallback.Height
+	if advertisedHeight > 0 {
+		height = advertisedHeight
+		width = height * 16 / 9
+	}
 	info.Streams = slices.Clone(info.Streams)
 	if video = info.Video(); video != nil {
 		if video.Height <= 0 {
-			video.Height, video.Width = fallback.Height, fallback.Width
+			video.Height, video.Width = height, width
 		}
 		if video.Codec == "" && allowCodecFallback {
 			video.Codec = fallback.Codec
 		}
 		return info
 	}
-	videoOnly := frontend.StreamInfo{Type: "video", Width: fallback.Width, Height: fallback.Height}
+	videoOnly := frontend.StreamInfo{Type: "video", Width: width, Height: height}
 	if allowCodecFallback {
 		videoOnly.Codec = fallback.Codec
 	}

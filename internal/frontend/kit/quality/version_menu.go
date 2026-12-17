@@ -1,8 +1,6 @@
 package quality
 
 import (
-	"cmp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -12,59 +10,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
-
-// OrderedVersionMenu returns the display order without changing the resolver's
-// candidate priority. Callers with positional playback must issue this order.
-func OrderedVersionMenu(versions []core.ReleaseVariant) []core.ReleaseVariant {
-	if len(versions) < 2 {
-		return versions
-	}
-	order := VersionMenuOrder(versions)
-	out := make([]core.ReleaseVariant, len(versions))
-	for n, at := range order {
-		out[n] = versions[at]
-	}
-	return out
-}
-
-// VersionMenuOrder keeps the original indices available for prefetched facts.
-func VersionMenuOrder(versions []core.ReleaseVariant) []int {
-	type entry struct {
-		index, height, priority int
-	}
-	entries := make([]entry, len(versions))
-	for n, v := range versions {
-		priority := 3
-		primary, _, _ := core.VersionSlotPickerFacts(v.ID)
-		if versionReady(v) {
-			priority = 1
-		} else if primary {
-			priority = 2
-		}
-		height := versionMenuHeight(v)
-		switch {
-		case v.Auto:
-			height, priority = 0, 0
-		case v.ID == core.MoreVersionsSelector:
-			height = -1
-		}
-		entries[n] = entry{n, height, priority}
-	}
-	slices.SortStableFunc(entries, func(a, b entry) int {
-		if a.priority == 0 || b.priority == 0 {
-			return cmp.Compare(a.priority, b.priority)
-		}
-		if a.height != b.height {
-			return cmp.Compare(b.height, a.height)
-		}
-		return cmp.Compare(a.priority, b.priority)
-	})
-	order := make([]int, len(entries))
-	for n, entry := range entries {
-		order[n] = entry.index
-	}
-	return order
-}
 
 func versionReady(v core.ReleaseVariant) bool {
 	return v.Availability == core.VersionInstant || v.Availability == core.VersionCached
@@ -127,7 +72,7 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 			separator, parts = "·", candidate
 		}
 	}
-	_, alt, slotSource := core.VersionSlotPickerFacts(v.ID)
+	alt, slotSource := core.VersionSlotPickerFacts(v.ID)
 	source := core.SourceLabel(info.Source)
 	if placeholder {
 		switch slotSource {

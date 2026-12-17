@@ -691,7 +691,13 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 	configured := false
 	source, hasSlots := s.svc().variants.(frontend.VersionSlots)
 	if hasSlots {
-		if titles := s.getTitles(withRequest(ctx, pr), []frontend.RatingKey{p.key}); len(titles) == 1 {
+		title := preparedMusicTitle(ctx, p.key)
+		if title == nil {
+			if titles := s.getTitles(withRequest(ctx, pr), []frontend.RatingKey{p.key}); len(titles) == 1 {
+				title = &titles[0]
+			}
+		}
+		if title != nil {
 			// Plugin items populate their version menu on detail/play intent
 			// (labels=true), never on cold list renders. Tag explicit Play so
 			// playback resolves are never gated by discovery shares or LocalResponse.
@@ -699,7 +705,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			if s.isExpKindKey(p.key) {
 				vctx = frontend.WithoutLocalResponse(frontend.WithIndexerPurpose(vctx, frontend.IndexerPurposePlayback))
 			}
-			plan, err := source.VersionSlots(vctx, frontend.ResolveRequest{Title: &titles[0], Client: s.clientCapsForKey(pr, p.key), User: pr.User}, frontend.MaxVariants, s.isExpKindKey(p.key))
+			plan, err := source.VersionSlots(vctx, frontend.ResolveRequest{Title: title, Client: s.clientCapsForKey(pr, p.key), User: pr.User}, frontend.MaxVariants, s.isExpKindKey(p.key))
 			if err != nil {
 				return nil, err
 			}
@@ -812,6 +818,11 @@ func withPluginMusicFallback(ctx context.Context, allow bool) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, partPluginMusicFallbackCtxKey{}, true)
+}
+
+func etherMusicTrack(t *frontend.Title) bool {
+	return t != nil && t.ItemRef.Plugin() == "ether.music" && isPlayable(t.Type) &&
+		t.MediaClass != frontend.MediaClassVideo
 }
 
 // isPluginMusicTitle reports whether key/t is a plugin music track rather than

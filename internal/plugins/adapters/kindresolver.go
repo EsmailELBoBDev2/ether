@@ -1731,6 +1731,9 @@ func (r *KindResolver) openPlayableItemByteSourceExcluding(ctx context.Context, 
 			return nil, 0, core.Release{}, err
 		}
 		duration := extractItemDuration(item, rec.Decl)
+		if winning.DurationSec > 0 && rec.PluginID == "ether.music" {
+			duration = time.Duration(winning.DurationSec * float64(time.Second))
+		}
 		if source, ok := unwrapKindMediaSource(bs).(*pluginAudiobookSource); ok && len(source.files) > 1 {
 			duration = 0 // The source is the first part. The item's duration describes the whole book.
 		}

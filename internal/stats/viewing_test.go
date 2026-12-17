@@ -839,6 +839,38 @@ func TestHistoryRecoversCancellationOnlyAfterPromptPlayback(t *testing.T) {
 	}
 }
 
+func TestHistoryLatePlexStartRefusalReplacesCancellation(t *testing.T) {
+	for _, refusalFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refusal-first-%t", refusalFirst), func(t *testing.T) {
+			viewings := newViewings()
+			now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+			device := core.ClientCaps{ClientID: "plex-player", Protocol: "plex", ClientAttemptID: "delivery"}
+			canceled := core.PlaySession{
+				ID: "refusal-canceled", UserID: 1, Key: core.MovieKey(61), Client: device, StartedAt: now,
+				Experience:     &core.PlayExperience{StartFailure: core.AppStoppedWaiting, AttemptMS: new(int64)},
+				AttemptOutcome: core.AttemptOutcome{State: core.AttemptCanceled, Code: "canceled"},
+			}
+			reason := core.ErrPlaybackAlreadyStopped.Error()
+			refused := canceled
+			refused.ID = "refusal-late-start"
+			refused.Experience = &core.PlayExperience{StartFailure: reason, AttemptMS: new(int64)}
+			refused.AttemptOutcome = core.AttemptOutcome{State: core.AttemptRejected, Code: core.PlaybackAlreadyStoppedCode}
+			if refusalFirst {
+				viewings.observe(refused, now.Add(time.Second), true, reason, true)
+				if _, _, _, ok := viewings.observe(canceled, now, true, core.AppStoppedWaiting, true); ok {
+					t.Fatal("cancellation wrote a second row after the refusal")
+				}
+				return
+			}
+			viewings.observe(canceled, now, true, core.AppStoppedWaiting, true)
+			snapshot, row, _, ok := viewings.observe(refused, now.Add(time.Second), true, reason, true)
+			if !ok || row != canceled.ID || snapshot.problem != reason || snapshot.p.AttemptOutcome.Code != core.PlaybackAlreadyStoppedCode {
+				t.Fatalf("late start did not update the canceled row: %q, %q, %+v", row, snapshot.problem, snapshot.p.AttemptOutcome)
+			}
+		})
+	}
+}
+
 func TestStaticOpenReportsKeepSpecificAdmissionReason(t *testing.T) {
 	for _, refusalFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refusal-first-%t", refusalFirst), func(t *testing.T) {

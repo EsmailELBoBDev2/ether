@@ -399,6 +399,8 @@ type Manager struct {
 	sharedMu sync.Mutex
 	shared   map[string]*sharedHold
 
+	plexMusicProbes sync.Map // keyed by track, selected source and byte size
+
 	releaseProbeMu   sync.RWMutex
 	releaseProbes    *lru.Cache[string, core.MediaInfo]
 	releaseProbeKeys *lru.Cache[string, string]

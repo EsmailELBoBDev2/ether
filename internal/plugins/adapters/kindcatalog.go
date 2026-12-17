@@ -1968,8 +1968,12 @@ func kindBrowseSort(rec pluginitems.KindRecord, lib core.Library, sort core.Sort
 }
 
 func (c *KindCatalog) projectChildPage(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, page pluginitems.BrowsePage) experience.PluginBrowsePage {
+	titles := c.projectItems(ctx, rec, lib, page.Items)
+	if rec.PluginID == "ether.music" {
+		c.rememberBrowseViews(ctx, rec, lib, page.Items, titles)
+	}
 	return experience.PluginBrowsePage{
-		Items: c.projectItems(ctx, rec, lib, page.Items), Total: page.Total,
+		Items: titles, Total: page.Total,
 		TotalExact: page.TotalExact, NextCursor: page.NextCursor,
 	}
 }

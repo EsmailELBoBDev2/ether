@@ -38,8 +38,9 @@ import (
 // build at a time. The key includes the viewer and the client's rendering
 // and shelf scope so each device receives links it can open.
 const (
-	homeCacheMaxEntries = 256
-	homeCacheMaxBytes   = 48 << 20
+	homeCacheMaxEntries  = 256
+	homeCacheMaxBytes    = 48 << 20
+	homeProgressMaxBytes = 16 << 20
 	// homeRefreshAfter: a screen this old is served and rebuilt behind it.
 	homeRefreshAfter = time.Minute
 	// homeProvisionalRefresh: after this long the next use of a provisional
@@ -118,13 +119,14 @@ type homeFlight struct {
 }
 
 type homeCache struct {
-	mu         sync.Mutex
-	entries    map[string]*homeEntry
-	closing    bool
-	work       sync.WaitGroup
-	bytes      int64
-	generation uint64
-	queue      chan string
+	mu            sync.Mutex
+	entries       map[string]*homeEntry
+	closing       bool
+	work          sync.WaitGroup
+	bytes         int64
+	progressBytes int64
+	generation    uint64
+	queue         chan string
 }
 
 func newHomeCache() *homeCache {
@@ -550,6 +552,7 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 			}
 		}
 		c.bytes -= old.size
+		c.dropProgress(old)
 		if e.flight != nil || old.hard.matches(e.hard, old.pluginItems) {
 			e.queued, e.flight = old.queued, old.flight
 		}
@@ -567,6 +570,7 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 			break
 		}
 		c.bytes -= victim.size
+		c.dropProgress(victim)
 		delete(c.entries, victim.key)
 	}
 	c.entries[e.key] = e

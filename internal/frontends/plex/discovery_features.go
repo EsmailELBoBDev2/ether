@@ -96,12 +96,17 @@ func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, s
 	}
 	var out []hubSpec
 	add := func(purpose frontend.RowPurpose, load func(context.Context, *frontend.User, int) ([]frontend.Hub, error)) {
+		frontend.SetHomeBuildStage(ctx, string(purpose))
 		out = append(out, readHomeRow(ctx, func(ctx context.Context) []hubSpec {
 			var specs []hubSpec
 			var hubs []frontend.Hub
 			selector := s.exp().NewDiscoverySelection(frontend.DiscoverySelectionOptions{Visibility: vis, Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
 			rows := selector.Load(ctx, pr.User, limit, func(ctx context.Context, fetch int) []frontend.DiscoveryCandidate {
-				hubs, _ = load(ctx, pr.User, fetch)
+				var err error
+				hubs, err = load(ctx, pr.User, fetch)
+				if err != nil && frontend.FullHomeBuild(ctx) {
+					frontend.ReportHomeWorkPending(ctx)
+				}
 				candidates := make([]frontend.DiscoveryCandidate, len(hubs))
 				for i, hub := range hubs {
 					candidates[i] = frontend.DiscoveryCandidate{Index: i, Purpose: purpose, Items: hub.Items}

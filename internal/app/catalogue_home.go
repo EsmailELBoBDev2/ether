@@ -58,10 +58,9 @@ func plexHubOverview(surface string, r *http.Request) bool {
 
 var plexHubWorkers = make(chan struct{}, 32)
 
-// Give an exact response a short chance to complete. A single admitted
-// request can continue long enough to publish to the protocol's existing
-// caches, even if its client has already received a partial page. Slots
-// follow actual handler exit, including any uninterruptible SQLite call.
+// The timeout bounds the HTTP response. Home builders in each protocol own
+// their full refresh lifetime. Other small-host Plex reads keep their
+// existing allowance to finish filling their caches.
 func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool) http.Handler {
 	responseBudget, refreshBudget := 3*time.Second, 30*time.Second
 	workers := smallHostHomeWorkers

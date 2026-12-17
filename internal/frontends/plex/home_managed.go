@@ -76,10 +76,14 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 						return
 					}
 					c.bytes -= victim.size
+					c.dropProgress(victim)
 					delete(c.entries, victim.key)
 				}
 				if e != nil {
 					c.bytes -= e.size
+					if progress == nil {
+						c.dropProgress(e)
+					}
 				}
 				e = &homeEntry{key: key, route: route, hard: hard, soft: soft, pending: true, usedAt: now, progress: progress}
 				c.entries[key] = e
@@ -134,6 +138,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		var progress *homeEntry
 		var updated <-chan struct{}
 		if e != nil {
+			e.usedAt = now
 			if e.flight != nil {
 				observed, updated = e.flight, e.flight.updated
 				joined = joined || started == nil && observed.hard == hard
@@ -241,13 +246,15 @@ func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBui
 		return
 	}
 	input.body, input.section, input.snapshot = body, b.section, &b
+	input.size = int64(2*len(body) + 2048)
 	input.impressions = s.impressionHubs(ctx, FromContext(ctx), b.mc.Hub, b.served)
 	// Until plugin participation is known, require the plugin stamp too.
 	input.pluginItems, input.flight = true, nil
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	current := c.entries[input.key]
-	if current == nil || current.flight != flight || ctx.Err() != nil {
+	if current == nil || current.flight != flight || ctx.Err() != nil ||
+		current.generation == input.generation && !current.pending {
 		return
 	}
 	if fallback {
@@ -256,8 +263,33 @@ func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBui
 			return
 		}
 	}
+	replaced := int64(0)
+	if current.progress != nil {
+		replaced = current.progress.size
+	}
+	for c.progressBytes-replaced+input.size > homeProgressMaxBytes {
+		var victim *homeEntry
+		for _, e := range c.entries {
+			if e != current && e.flight == nil && e.progress != nil && (victim == nil || e.usedAt.Before(victim.usedAt)) {
+				victim = e
+			}
+		}
+		if victim == nil {
+			return
+		}
+		c.dropProgress(victim)
+	}
+	c.progressBytes += input.size - replaced
 	current.progress = &input
 	notifyHomeFlight(flight)
+}
+
+// dropProgress runs under the home cache lock.
+func (c *homeCache) dropProgress(e *homeEntry) {
+	if e.progress != nil {
+		c.progressBytes -= e.progress.size
+		e.progress = nil
+	}
 }
 
 func mergeHomeProgress(pr *Request, current, baseline homeBuild) homeBuild {
@@ -342,8 +374,9 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 		c.mu.Lock()
 		f.err = b.err
 		c.mu.Unlock()
+		return
 	}
-	if b.err != nil || b.skipCache || b.outcome == homeFailed || (isSectionHome(input.route) && b.outcome == homeProvisional) || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
+	if b.skipCache || b.outcome == homeFailed || (isSectionHome(input.route) && b.outcome == homeProvisional) || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
 		s.saveManagedProgress(r, input, b, false)
 		return
 	}

@@ -3182,7 +3182,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 	flightKey := nzbFlightKey(r)
 	if flightKey == "" {
 		started := time.Now()
-		body, reserved, err := c.fetchNZB(ctx, r)
+		body, reserved, err := c.recordedFetchNZB(ctx, r)
 		c.emitGrab(ctx, started, reserved, err, true)
 		return body, true, err
 	}
@@ -3353,7 +3353,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 			return
 		}
 		sentCtx := httptrace.WithClientTrace(fctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { f.sent.Store(true) }})
-		f.body, reserved, f.err = c.fetchNZB(sentCtx, r)
+		f.body, reserved, f.err = c.recordedFetchNZB(sentCtx, r)
 		c.emitGrab(fctx, started, reserved, f.err, true)
 		now := c.now()
 		var refusal *GrabRefusal
@@ -3374,6 +3374,15 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		}
 	}()
 	return f, true
+}
+
+// recordedFetchNZB is fetchNZB with its download record: a download that
+// reached the indexer is recorded after the bytes are in hand.
+func (c *Client) recordedFetchNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
+	rec := c.startFetchRecord(ctx, r)
+	body, reserved, err := c.fetchNZB(withFetchRecord(ctx, rec), r)
+	c.finishFetchRecord(rec, err)
+	return body, reserved, err
 }
 
 // fetchNZB downloads r's NZB from the indexer, spending one grab, and
@@ -3416,6 +3425,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 				return err
 			}
 			reserved = true
+			fetchRecordFrom(ctx).sent()
 			return nil
 		})
 		if err != nil {
@@ -3481,6 +3491,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	hc.Timeout = c.nzbTimeout
 	gctx := withIdentityRequestType(hctx, RequestTypeNZBGrab)
 	body, sent, err := c.get(gctx, &hc, rawURL, c.maxNZB, id, "grab")
+	if sent {
+		fetchRecordFrom(ctx).sent()
+	}
 	if err != nil && guidParams != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 		alt, aerr := c.apiURLForPath(guidParams, id, true)
 		if aerr != nil {
@@ -3488,6 +3501,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		}
 		var fallbackSent bool
 		body, fallbackSent, err = c.get(gctx, &hc, alt, c.maxNZB, id, "grab")
+		if fallbackSent {
+			fetchRecordFrom(ctx).sent()
+		}
 		sent = sent || fallbackSent
 		if err == nil {
 			c.rememberNewznabPath(ctx)
@@ -3501,6 +3517,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		return nil, true, err
 	}
 	if !ok {
+		fetchRecordFrom(ctx).setOutcome(FetchNotNZB)
 		// A Newznab error document (bad API key, grab limit) says why.
 		if _, perr := parseFeed(body, c.Name()); perr != nil {
 			return nil, true, perr
@@ -4187,7 +4204,8 @@ func (c *Client) putNZB(ctx context.Context, r core.Release, body []byte, aliase
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
 	plugin := c.pluginSearchNZBIdentity(r)
 	req := vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: plugin}
-	_, err := c.vault.Put(ctx, req)
+	key, err := c.vault.Put(ctx, req)
+	c.settleFetchRecord(ctx, key, err)
 	if plugin == "" && unplayable(err) {
 		c.keepRejected(ctx, req)
 	}

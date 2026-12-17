@@ -1243,7 +1243,7 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 	// Continuations, concrete offers and negotiated decisions are request-specific.
 	selection, _ := core.PlaybackSourceDecision(ctx)
 	if previous, final := core.ValidationPass(ctx); previous != nil || final || core.PlaybackAudioSearch(ctx) != nil || preparedAutoSource(ctx) != nil || core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" || selection.Decide != nil || selection.DirectPlayCheck != nil {
-		return s.resolve(context.WithValue(ctx, observationTitleKey{}, req.Title), req, profile, q, dec)
+		return s.resolve(context.WithValue(core.WithFetchTitle(ctx, req.Title), observationTitleKey{}, req.Title), req, profile, q, dec)
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.pinFlightKey(req), s.viewerChoiceFlightKey(req), videoOff, req.ClientDeliveryBudgetKbps)
@@ -1310,7 +1310,7 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 				defer s.bgWG.Done()
 				defer stop()
 				defer cancel()
-				f.res, f.err = s.resolve(context.WithValue(work, observationTitleKey{}, req.Title), req, profile, q, dec)
+				f.res, f.err = s.resolve(context.WithValue(core.WithFetchTitle(work, req.Title), observationTitleKey{}, req.Title), req, profile, q, dec)
 				s.flightMu.Lock()
 				if s.flights[key] == f {
 					delete(s.flights, key)

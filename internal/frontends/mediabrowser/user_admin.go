@@ -578,19 +578,17 @@ func (i *instance) mediaFolders(w http.ResponseWriter, r *http.Request) {
 		mediaBrowserProblem(w, r, http.StatusServiceUnavailable, "Libraries are unavailable.")
 		return
 	}
-	// Jellyfin returns BaseItemDto entries here and exposes library roots and
-	// options through /Library/VirtualFolders. Sonarr resolves series paths
-	// through /Items with Fields=Path,ProviderIds (see writeMediaPathItems).
-	var locations map[frontend.LibraryID][]string
-	if i.protocol == "emby" {
-		locations = i.libraryLocations(r)
-	}
+	// Jellyfin keeps library options on VirtualFolders. Include known
+	// locations here for clients that discover roots through MediaFolders.
+	locations := i.libraryLocations(r)
 	items := make([]any, 0, len(views))
 	for _, view := range views {
 		if folder, ok := i.collectionFolder(r, viewer, view); ok {
-			if i.protocol == "emby" {
-				paths := viewLocations(locations, view)
+			paths := viewLocations(locations, view)
+			if i.protocol == "emby" || len(paths) > 0 {
 				folder["Locations"] = paths
+			}
+			if i.protocol == "emby" {
 				folder["LibraryOptions"] = i.libraryPathOptions(paths)
 			}
 			items = append(items, folder)

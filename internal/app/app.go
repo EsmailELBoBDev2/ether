@@ -244,6 +244,9 @@ type App struct {
 	proxyPrefixes  []netip.Prefix
 	proxyEntries   []string
 	proxyNamed     bool
+
+	arrReportedRoots atomic.Pointer[arrReportedRoots]
+
 	// seenFamilies records a client family policy once per process. Playback
 	// does not take a write lock to refresh last_seen.
 	seenFamilies       map[frontendFamilyKey]string
@@ -1382,6 +1385,14 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.runUpdates(ctx) })
 	background.start(func() { a.runClusterSync(ctx) })
 	background.start(func() { a.runBudgets(ctx) })
+	arrRoots := &arrReportedRoots{
+		wake:      make(chan struct{}, 1),
+		requested: make(map[string]bool),
+		snapshots: make(map[string]arrReportedRootSnapshot),
+	}
+	a.arrReportedRoots.Store(arrRoots)
+	a.cfg.Subscribe(func(config.Config) { arrRoots.signal() })
+	background.start(func() { a.runArrReportedRoots(ctx, arrRoots) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "Library catalogue sync", a.runCatalogueSync) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "prowlarr indexer sync", a.runProwlarrSync) })
 	background.start(func() { a.runEgress(ctx) })

@@ -2426,7 +2426,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	} else if len(cands) == 0 && searchErr == nil && ctx.Err() == nil {
 		rescueTried = true
 		var rejected bool
-		cands, results, rejected, err = s.rescueCandidates(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates")
+		cands, results, rejected, err = s.rescueUnranked(ctx, req, sreq, profile, results, &trace, pinID)
 		clientRejected = clientRejected || rejected
 		if err != nil {
 			trace.Err = err.Error()
@@ -2773,7 +2773,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			select {
 			case <-rescueCtx.Done():
 			case <-timer.C:
-				found := s.discoverRescue(rescueCtx, search)
+				found := s.discoverRescue(rescueCtx, search, false)
 				if rescueCtx.Err() == nil && !pastPlayDeadlineWithUnverified(rescueCtx) {
 					// Discovery checks occupy the same slots as the initial slate.
 					// The rescue path will adopt checks for matching file targets.
@@ -2880,7 +2880,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueTried = true
 		var answer rescueAnswer
 		if rescueReady == nil {
-			answer = s.discoverRescue(ctx, sreq)
+			answer = s.discoverRescue(ctx, sreq, false)
 		} else {
 			select {
 			case answer = <-rescueReady:

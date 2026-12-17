@@ -97,10 +97,11 @@ func (s *Service) validateAutoSlate(ctx context.Context, candidates []candidate,
 	return -1, nil, errors.Join(retryErr, err)
 }
 
-// rescueCandidates is the single discovery/ranking path for both empty-search
-// and failed-health rescues. It never reconsiders already observed releases.
-func (s *Service) rescueCandidates(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, seen []core.Release, trace *Trace, pinID, trigger string) ([]candidate, []core.Release, bool, error) {
-	return s.rankRescue(ctx, req, search, profile, seen, trace, pinID, trigger, s.discoverRescue(ctx, search))
+// rescueUnranked runs after the primary search produced no usable candidates.
+// Give Play's broader search its own time, bounded by the caller's context.
+func (s *Service) rescueUnranked(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, seen []core.Release, trace *Trace, pinID string) ([]candidate, []core.Release, bool, error) {
+	answer := s.discoverRescue(ctx, search, playbackSearch(ctx))
+	return s.rankRescue(ctx, req, search, profile, seen, trace, pinID, "no-ranked-candidates", answer)
 }
 
 type rescueAnswer struct {
@@ -109,9 +110,13 @@ type rescueAnswer struct {
 	elapsed  time.Duration
 }
 
-func (s *Service) discoverRescue(ctx context.Context, search core.SearchRequest) rescueAnswer {
+func (s *Service) discoverRescue(ctx context.Context, search core.SearchRequest, freshBudget bool) rescueAnswer {
 	started := time.Now()
-	if pool, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool); pool != nil && !pool.playDeadline.IsZero() {
+	if freshBudget {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, playStartDeadline)
+		defer cancel()
+	} else if pool, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool); pool != nil && !pool.playDeadline.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, pool.playDeadline)
 		defer cancel()

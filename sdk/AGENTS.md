@@ -24,6 +24,17 @@ For a service declared in `ether.contributes.integrations`, choose
 playable media. Playback source cards appear under Integrations → Library
 sources. Use the plugin's normal playback handlers to provide the media.
 
+An audiobook library can also provide playable copies in the same package.
+Keep `catalog_provider` and `kind_resolver`, add `stream_source`, and declare
+`contributes.source.search` with the library's `searchCategories`. Set
+`contributes.source.scope` to `own` for that library, or `shared` to offer it
+to matching searches across Ether. In the resolver, call `indexer_search`
+with `mediaKind` set to the library's kind key and `firstResults: true`.
+In `sourceSearch`, read the archive and return a lazy release. Let
+`releaseFiles` list the file and `openStream` serve it. Keep the source
+handlers read-only and use the vault for NZBs. See the
+[worked audiobook example](../docs/plugin-kinds.md#a-library-that-offers-its-own-copies).
+
 ## Files
 
 ```text

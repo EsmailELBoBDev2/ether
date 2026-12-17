@@ -1043,6 +1043,83 @@ If the field is omitted or set to `false`, Ether skips the plugin on a
 background cache miss and reports “Background searches don't call source
 plugins.” Explicit cache-only searches still use cached answers.
 
+#### A library that offers its own copies
+
+An audiobook plugin can keep its catalogue, resolver and archive source in
+one package. Add `stream_source` to the capabilities you already declare
+and keep the catalogue and resolver. Give the audiobook kind the same search
+category as the source. These are the relevant manifest fields to merge with
+your existing library, levels, runtime and network permissions:
+
+```json
+{
+  "ether": {
+    "kind": "content",
+    "capabilities": ["catalog_provider", "kind_resolver", "stream_source"],
+    "permissions": { "sources": "search" },
+    "contributes": {
+      "mediaKinds": [{ "key": "audiobooks", "searchCategories": [7000] }],
+      "source": {
+        "class": "direct",
+        "scope": "own",
+        "search": { "categories": [7000], "lookups": ["audiobook"] }
+      }
+    }
+  }
+}
+```
+
+From the kind's resolver, ask Ether to find copies for that item. Pass
+`mediaKind` in place of `category` so Ether can include the library's own
+source. Keep the result's candidate intact when returning it for playback.
+
+```ts
+plugin.onResolve("audiobooks", {
+  async resolve({ item }, ctx) {
+    const candidates = await ctx.ether?.kinds.resolveSources({
+      kind: "indexer_search",
+      mediaKind: "audiobooks",
+      query: item.title,
+      lookup: { type: "audiobook", fields: { id: item.id } },
+      firstResults: true,
+    });
+    const copy = candidates?.find((candidate) => candidate.pluginRelease);
+    if (!copy?.pluginRelease) return { sources: [] };
+    return {
+      sources: [{
+        id: copy.pluginRelease.id,
+        pattern: "release",
+        mime: "audio/mp4",
+        release: { candidate: copy, fileIndex: 0 },
+      }],
+    };
+  },
+});
+```
+
+Implement `sourceSearch` to read the archive directly. Match the supplied ID
+when present and the title for shared queries. If an audio file exists, return
+one lazy stream with `ether: {lazy: true, id, releaseName}`. Have
+`releaseFiles` list its audio file and `openStream` return its Range URL.
+Keep these GET handlers read-only. The resolver consumes search, while the
+source handler answers it. Ether rejects a search started from a source
+callback. Ask for NZBs only through the vault-backed host operations.
+
+In Go, set `MediaKindMeta.SearchCategories`, `SourceMeta.Scope` and
+`SourceMeta.Search` on the manifest. Set `SourceQuery.MediaKind` and
+`FirstResults` on the resolver's `ResolveSourcesWithResult` call.
+
+`own` keeps this source within searches for its own library. `shared` also
+offers the source to other matching searches and is the default for existing
+packages. The owner can change scope and turn roles on or off in the installed
+plugin drawer. Deployments can set
+`ETHER_PLUGIN_COMMUNITY_DOT_EXAMPLE_DOT_AUDIOBOOKS_SOURCE_SCOPE=own` or
+`ETHER_PLUGIN_COMMUNITY_DOT_EXAMPLE_DOT_AUDIOBOOKS_ROLES_OFF=stream_source,library_search`.
+Use a comma-separated list of role IDs. An empty list keeps every role on.
+Environment settings take precedence over saved settings. The MCP
+`plugins_list` result includes the current settings, and `plugin_roles_set`
+and `plugin_source_scope_set` propose changes for owner approval.
+
 #### Supply an NZB from a category search
 
 Give the result a name in `ether.releaseName` and choose one way to supply its NZB:

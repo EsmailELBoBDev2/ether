@@ -762,7 +762,7 @@ func (m *Manager) CallStream(ctx context.Context, pluginID string, req Request) 
 	if err != nil {
 		return Response{}, nil, err
 	}
-	if !m.effectiveRecord(r).Enabled {
+	if !m.effectiveRecord(r).Enabled || !r.Manifest.roleAllowsCall(req.Path) {
 		return Response{}, nil, ErrDisabled
 	}
 	rt, err := m.runtimeFor(ctx, r)
@@ -944,10 +944,11 @@ func (m *Manager) RedactDiagnostic(ctx context.Context, pluginID, text string) s
 }
 
 func withSourceEgress(ctx context.Context, man Manifest) context.Context {
-	if man.Ether == nil || man.Ether.Contributes.Source == nil {
+	e := man.EffectiveEther()
+	if man.Ether == nil || e.Contributes.Source == nil {
 		return ctx
 	}
-	switch man.Ether.Contributes.Source.Class {
+	switch e.Contributes.Source.Class {
 	case "debrid":
 		return egress.WithPluginSourceRoute(ctx, egress.CapDebrid)
 	case "usenet":
@@ -1126,6 +1127,8 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		vctx = egress.WithPluginSourceRoute(vctx, egress.CapDebrid)
 	case strings.HasPrefix(path, "/ether/metadata/"), strings.HasPrefix(path, "/ether/subtitles/"), strings.HasPrefix(path, "/ether/markers/"):
 		vctx = egress.WithPluginSourceRoute(vctx, egress.CapMetadata)
+	case r.Manifest.Ether != nil && r.Manifest.Ether.Kind == KindContent && !SourceCallbackPath(path) && path != "/ether/source/file-coverage":
+		// The source role does not change the catalogue's network policy.
 	default:
 		// Source plugins may contact their providers from health and
 		// scheduled maintenance handlers as well as from playback routes.
@@ -1905,7 +1908,7 @@ func (m *Manager) SetRoles(ctx context.Context, id string, off []Capability) (Re
 	if err != nil {
 		return Record{}, err
 	}
-	m.broadcast(ctx)
+	m.broadcast(ctx, id)
 	return m.effectiveRecord(saved), nil
 }
 

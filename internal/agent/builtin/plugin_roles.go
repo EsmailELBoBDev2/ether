@@ -34,7 +34,7 @@ func pluginRolesTool(d Deps) tools.Tool {
 				[]tools.ProposalDetail{{Label: "Plugin", Value: id}}, in,
 				func(ctx context.Context) (tools.Result, error) {
 					state, err := service.SetPluginRoles(ctx, id, off)
-					return tools.Result{Data: state}, err
+					return tools.Result{Data: map[string]any{"roleSettings": state}}, err
 				}), nil
 		},
 	})
@@ -74,7 +74,7 @@ func pluginSourceScopeTool(d Deps) tools.Tool {
 						scope = ""
 					}
 					state, err := service.SetPluginSourceScope(ctx, id, scope)
-					return tools.Result{Data: state}, err
+					return tools.Result{Data: map[string]any{"roleSettings": state}}, err
 				}), nil
 		},
 	})

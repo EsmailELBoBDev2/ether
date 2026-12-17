@@ -899,6 +899,9 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 			}
 			q.Category = strings.Join(categories, ",")
 			q.CategoryKey = r.ID + ":" + q.MediaKind
+			if man.Ether.Contributes.MediaKinds[i].HasLibrary() {
+				q.SourceLibrary = r.ID
+			}
 		}
 		if strings.TrimSpace(q.Query) == "" && strings.TrimSpace(q.Category) == "" {
 			return core.SourceResolveResult{}, &ValidationError{Fields: []FieldError{{

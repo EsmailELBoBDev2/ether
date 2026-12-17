@@ -181,7 +181,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && skipKeep(ctx, mgr, rec)) {
 		return nil, nil
 	}
-	if rec.Manifest.SourceScope() == "own" && (req.Category == "" || !strings.HasPrefix(req.CategoryKey, rec.ID+":")) {
+	if rec.Manifest.SourceScope() == "own" && (req.Category == "" || req.SourceLibrary != rec.ID) {
 		return nil, nil
 	}
 	if req.Category != "" {

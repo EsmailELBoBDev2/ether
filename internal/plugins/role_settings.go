@@ -72,7 +72,7 @@ func (m *Manager) SetSourceScope(ctx context.Context, id, scope string) (Record,
 		return Record{}, ErrNotFound
 	}
 	m.store.hostAccessChanged(ctx)
-	m.broadcast(ctx)
+	m.broadcast(ctx, id)
 	return m.Get(ctx, id)
 }
 
@@ -98,16 +98,27 @@ func (m Manifest) roleAllowsCall(path string) bool {
 		role = CapLiveEvents
 	case path == "/ether/event":
 		role = CapEvents
+	case strings.HasPrefix(path, "/ether/markers/"):
+		role = CapMarkers
+	case strings.HasPrefix(path, "/ether/metadata/"):
+		role = CapMetadata
+	case strings.HasPrefix(path, "/ether/subtitles/"), strings.HasPrefix(path, "/subtitles/"):
+		role = CapSubtitles
+	case path == "/ether/channels.json", strings.HasPrefix(path, "/ether/guide/"):
+		role = CapLiveTV
 	case strings.HasPrefix(path, "/ether/action/"):
 		// Setup and flow actions also use this route.
 		return true
 	case strings.HasPrefix(path, "/ether/v1/kinds/"):
 		switch {
-		case strings.HasSuffix(path, "/resolve"):
+		case strings.HasSuffix(path, "/resolve") && !strings.HasSuffix(path, "/live/resolve"):
 			role = CapKindResolver
 		case strings.HasSuffix(path, "/match"):
 			role = CapMatcher
-		case strings.HasSuffix(path, "/browse"), strings.HasSuffix(path, "/changes"), strings.HasSuffix(path, "/expand"):
+		case strings.HasSuffix(path, "/browse"), strings.HasSuffix(path, "/changes"),
+			strings.HasSuffix(path, "/expand"), strings.HasSuffix(path, "/search"),
+			strings.HasSuffix(path, "/identify"), strings.HasSuffix(path, "/import"),
+			strings.HasSuffix(path, "/related"), strings.HasSuffix(path, "/lyrics"):
 			role = CapCatalogProvider
 		}
 	}

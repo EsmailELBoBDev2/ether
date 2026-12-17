@@ -820,6 +820,8 @@ type SearchRequest struct {
 	Category string
 	// CategoryKey selects an owner override for the calling plugin kind.
 	CategoryKey string
+	// SourceLibrary is the plugin owning the library being searched. It is set by the host.
+	SourceLibrary string
 	// Lookup is an optional typed lookup on a category search; only plugin
 	// sources that declared its type read it (additive).
 	Lookup        *SourceLookup

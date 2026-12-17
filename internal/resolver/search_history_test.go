@@ -1201,6 +1201,56 @@ func TestHistoryCandidateSourceByWriter(t *testing.T) {
 			})
 		}
 	}
+	// The ranked writers (Resolve, console search, a pinned resolve) build
+	// their rows from releases too, rejected rows included.
+	ranked := func(t *testing.T, svc *Service, wantRows map[string]string) {
+		t.Helper()
+		if err := svc.flushBookkeeping(ctx); err != nil {
+			t.Fatal(err)
+		}
+		items, _, err := svc.History(ctx, HistoryFilter{TitleKey: matrixTitle().Key})
+		if err != nil || len(items) == 0 {
+			t.Fatalf("history %+v %v", items, err)
+		}
+		got := map[string]string{}
+		for _, r := range storedSearch(t, svc, items[0].ID) {
+			got[r.ReleaseID] = r.Protocol + " " + r.InfoHash
+		}
+		for id, want := range wantRows {
+			if got[id] != want {
+				t.Errorf("row %s stored %q, want %q (rows %v)", id, got[id], want, got)
+			}
+		}
+	}
+	torrent := core.Release{ID: "tor", Name: "The.Signal.1999.1080p.BluRay.x264-TGRP", Indexer: "tz", IndexerID: "tz", Protocol: core.ProtocolTorrent,
+		InfoHash: "ABCDEF0123456789ABCDEF0123456789ABCDEF01", Size: 8000 << 20, PubDate: time.Now().Add(-24 * time.Hour), Seeders: 10}
+	releases := append(movieReleases(), torrent)
+	wantRanked := map[string]string{"hd": "usenet ", "sd720": "usenet ", "tor": "torrent abcdef0123456789abcdef0123456789abcdef01"}
+	t.Run("resolve", func(t *testing.T) {
+		svc := New(&fakeIndexer{releases: releases}, fakeHealth{}, store.OpenTest(t), testCfg(), Options{})
+		defer svc.Close()
+		if _, err := svc.Resolve(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}); err != nil {
+			t.Fatal(err)
+		}
+		ranked(t, svc, wantRanked)
+	})
+	t.Run("console search", func(t *testing.T) {
+		svc := New(&fakeIndexer{releases: releases}, fakeHealth{}, store.OpenTest(t), testCfg(), Options{})
+		defer svc.Close()
+		if _, err := svc.SearchReleases(ctx, matrixTitle(), SearchOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		ranked(t, svc, wantRanked)
+	})
+	t.Run("pinned resolve", func(t *testing.T) {
+		svc := New(&fakeIndexer{releases: releases}, fakeHealth{}, store.OpenTest(t), testCfg(), Options{})
+		defer svc.Close()
+		preferRelease(t, svc, "sd720", false)
+		if _, err := svc.Resolve(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}); err != nil {
+			t.Fatal(err)
+		}
+		ranked(t, svc, map[string]string{"sd720": "usenet "})
+	})
 	t.Run("no release facts", func(t *testing.T) {
 		key := core.MovieKey(7999)
 		svc.queueHistory(Trace{At: time.Now(), TitleKey: key, Winner: "opaque", Candidates: []CandidateTrace{{ReleaseID: "opaque", Name: "opaque"}}}, nil)

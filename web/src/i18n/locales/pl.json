@@ -428,6 +428,7 @@
   },
   "m_00ea2ad531db34": "Synchronizowanie… Dodano {count} z {total}",
   "m_00eab1013d53c4": "llm ollama openai recaps search model językowy podsumowania wyszukiwanie",
+  "m_00eb3d47e1b6eb": "Nie udało się sprawdzić, jakie pliki zawiera ta kopia",
   "m_00ebab4b069ffa": "Holika Dahan i Holi",
   "m_00ebd01c1dafa4": "Ekrany główne pokazują, co widzi widz po zastosowaniu reguł strony i usunięciu powtarzających się tytułów.",
   "m_00ece539f246da": "Dodaj format",
@@ -8162,6 +8163,7 @@
     "one": "Dokończ lub usuń niekompletną regułę.",
     "other": "Dokończ lub usuń niekompletne reguły ({count})."
   },
+  "m_10b53ade6fa686": "Ta kopia nie zawiera pasującego pliku wideo",
   "m_10b68bf6bc6714": "Wszystkie filmy w TMDB",
   "m_10b6ee3109d35a": "Jak Ether wybiera wiersze i ich tytuły.",
   "m_10b701e9bbcf51": "Możesz dodać maksymalnie {max} opublikowanych adresów.",
@@ -8618,6 +8620,7 @@
   "m_11797a6621d386": "Włącza lub wyłącza osobisty kanał telewizji na żywo dla widza. Gdy opcja jest wyłączona lub serwer nie może przygotować osobistej ramówki, Ether ukrywa kanał przed widzem.",
   "m_117a97fe9e6e62": "Watchtower może automatycznie pobierać nowe obrazy za Ciebie.",
   "m_117b0c7300e87d": "Wyszukiwania w {name} ciągle zawodzą",
+  "m_117b2b8d2ba08e": "Opublikowano przed pierwszym pokazem filmu",
   "m_117b7516dcae62": "Może używać certyfikatu podanego w ustawieniu {setting}",
   "m_117bc5bd0b52f7": "Odznacz wszystko",
   "m_117c4d2a75c3d8": "Menu niektórych płyt Blu-ray wymaga Java. Włączenie pobiera około 41 MB i pozwala Ether je uruchamiać. Jeśli ta funkcja jest wyłączona, płyta wymagająca Java odtwarza główny materiał.",

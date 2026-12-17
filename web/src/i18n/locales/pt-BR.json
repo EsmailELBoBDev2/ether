@@ -421,6 +421,7 @@
   },
   "m_00ea2ad531db34": "Sincronizando… {count} de {total} adicionados",
   "m_00eab1013d53c4": "llm ollama openai resumos pesquisa",
+  "m_00eb3d47e1b6eb": "Não foi possível verificar quais arquivos estão nesta cópia",
   "m_00ebab4b069ffa": "Holika Dahan e Holi",
   "m_00ebd01c1dafa4": "Telas iniciais mostra o que cada pessoa vê depois de aplicar as regras da página e remover os títulos repetidos.",
   "m_00ece539f246da": "Adicionar formato",
@@ -8000,6 +8001,7 @@
     "one": "Conclua ou remova a regra incompleta.",
     "other": "Conclua ou remova {count} regras incompletas."
   },
+  "m_10b53ade6fa686": "Esta cópia não contém um arquivo de vídeo correspondente",
   "m_10b68bf6bc6714": "Todos os filmes do TMDB",
   "m_10b6ee3109d35a": "Como o Ether escolhe as fileiras e os títulos nelas.",
   "m_10b701e9bbcf51": "Você pode adicionar até {max} endereços publicados.",
@@ -8444,6 +8446,7 @@
   "m_11797a6621d386": "Ativa ou desativa o canal pessoal de TV ao vivo do espectador. O Ether esconde o canal se estiver desativado ou se o servidor não conseguir montar uma programação pessoal.",
   "m_117a97fe9e6e62": "O Watchtower pode baixar novas imagens para você automaticamente.",
   "m_117b0c7300e87d": "As buscas em {name} continuam falhando",
+  "m_117b2b8d2ba08e": "Publicado antes da primeira exibição do filme",
   "m_117b7516dcae62": "Pode usar um certificado que você fornece em {setting}",
   "m_117bc5bd0b52f7": "Desmarcar tudo",
   "m_117c4d2a75c3d8": "Alguns discos Blu-ray precisam de Java para abrir os menus. Ativar baixa cerca de 41 MB e permite abrir esses menus no Ether. Se estiver desativado, esses discos reproduzem diretamente o filme principal.",

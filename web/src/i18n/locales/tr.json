@@ -414,6 +414,7 @@
   },
   "m_00ea2ad531db34": "Eşitleniyor… {total} öğeden {count} tanesi eklendi",
   "m_00eab1013d53c4": "llm ollama openai özetler arama",
+  "m_00eb3d47e1b6eb": "Bu kopyada hangi dosyaların olduğu kontrol edilemedi",
   "m_00ebab4b069ffa": "Holika Dahan ve Holi",
   "m_00ebd01c1dafa4": "Ana Ekranlar, sayfa kuralları uygulandıktan ve yinelenen içerikler kaldırıldıktan sonra izleyicinin ne göreceğini gösterir.",
   "m_00ece539f246da": "Biçim ekle",
@@ -7831,6 +7832,7 @@
     "one": "Tamamlanmamış kuralı bitirin veya kaldırın.",
     "other": "Tamamlanmamış {count} kuralı bitirin veya kaldırın."
   },
+  "m_10b53ade6fa686": "Bu kopyada eşleşen bir video dosyası yok",
   "m_10b68bf6bc6714": "TMDB’deki tüm filmler",
   "m_10b6ee3109d35a": "Ether’in satırları ve içlerindeki içerikleri nasıl seçtiği.",
   "m_10b701e9bbcf51": "En fazla {max} yayınlanan adres ekleyebilirsiniz.",
@@ -8263,6 +8265,7 @@
   "m_11797a6621d386": "Bu izleyicinin kişisel Canlı TV kanalını açar veya kapatır. Ayar kapalıysa ya da sunucu kişisel yayın akışı hazırlayamıyorsa Ether kanalı gizler.",
   "m_117a97fe9e6e62": "Watchtower yeni imajları sizin için otomatik olarak çekebilir.",
   "m_117b0c7300e87d": "{name} aramaları sürekli başarısız oluyor",
+  "m_117b2b8d2ba08e": "Film ilk kez gösterilmeden önce yayımlandı",
   "m_117b7516dcae62": "{setting} ayarında sağladığınız sertifikayı kullanabilir",
   "m_117bc5bd0b52f7": "Tüm seçimleri kaldır",
   "m_117c4d2a75c3d8": "Bazı Blu-ray disklerin menüleri Java gerektirir. Açıldığında yaklaşık 41 MB indirilir ve Ether bu menüleri çalıştırabilir. Kapalıyken Java isteyen disk ana içeriğini oynatır.",

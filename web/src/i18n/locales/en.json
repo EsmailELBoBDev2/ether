@@ -414,6 +414,7 @@
   },
   "m_00ea2ad531db34": "Syncing… Added {count} of {total}",
   "m_00eab1013d53c4": "llm ollama openai recaps search",
+  "m_00eb3d47e1b6eb": "Could not check which files are in this copy",
   "m_00ebab4b069ffa": "Holika Dahan and Holi",
   "m_00ebd01c1dafa4": "Home Screens shows what each viewer sees after applying page rules and removing repeated titles.",
   "m_00ece539f246da": "Add format",
@@ -7847,6 +7848,7 @@
     "one": "Finish or remove the incomplete rule.",
     "other": "Finish or remove {count} incomplete rules."
   },
+  "m_10b53ade6fa686": "This copy has no matching video file",
   "m_10b68bf6bc6714": "Every movie on TMDB",
   "m_10b6ee3109d35a": "How Ether chooses rows and the titles in them.",
   "m_10b701e9bbcf51": "You can add up to {max} published addresses.",
@@ -8279,6 +8281,7 @@
   "m_11797a6621d386": "Turns this viewer's personal Live TV channel on or off. Ether hides a personal channel from a viewer whose switch is off, or when the server cannot build personal programming.",
   "m_117a97fe9e6e62": "Watchtower can pull new images for you automatically.",
   "m_117b0c7300e87d": "Searches to {name} keep failing",
+  "m_117b2b8d2ba08e": "Posted before the film was shown anywhere",
   "m_117b7516dcae62": "Can use a certificate you provide in {setting}",
   "m_117bc5bd0b52f7": "Deselect all",
   "m_117c4d2a75c3d8": "Some Blu-ray discs need Java to run their menus. Turning this on downloads about 41 MB and lets Ether run them. Without it, a disc that needs Java plays its main feature instead.",

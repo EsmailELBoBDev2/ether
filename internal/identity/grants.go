@@ -58,6 +58,7 @@ type Grants struct {
 	external       *SignInProviders
 	sealer         config.FieldSealer
 	db             *sql.DB
+	authReader     *sql.DB
 	viewers        ActiveViewer
 	times          *ViewerTimes
 	ttl            time.Duration
@@ -72,6 +73,17 @@ type Grants struct {
 	background     *backgroundWrites
 	onRevoked      atomic.Pointer[func(viewerID int64, grantKind, reason string)]
 	onDeviceIssued atomic.Pointer[func(viewerID int64, surface string, device core.Device, isFirstSeen bool)]
+}
+
+// SetAuthenticationReader installs a separate read pool before serving requests.
+// Writes and revocation continue to use the primary pool.
+func (g *Grants) SetAuthenticationReader(db *sql.DB) { g.authReader = db }
+
+func (g *Grants) authenticationReader() *sql.DB {
+	if g.authReader != nil {
+		return g.authReader
+	}
+	return g.db
 }
 
 // SetOnRevoked installs an optional non-blocking observer for grant revocations.
@@ -357,7 +369,7 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string) (*core
 	// the queue before the row: the drainer drops a touch only after its
 	// write commits, so a touch missing from the queue is in the row.
 	touch, pending := g.pendingTouch(grantTouchKey{hash: hash, surface: surface})
-	err := g.db.QueryRowContext(ctx, `SELECT g.hash,g.viewer_id,u.is_owner,g.last_used,g.expires FROM identity_grants g JOIN auth_users u ON u.id=g.viewer_id WHERE g.hash=? AND g.surface=? AND g.revoked=0 AND u.active=1 AND (u.origin<>'dlna_guest' OR g.surface='dlna')`, hash, surface).Scan(&stored, &id, &owner, &lastUsed, &expires)
+	err := g.authenticationReader().QueryRowContext(ctx, `SELECT g.hash,g.viewer_id,u.is_owner,g.last_used,g.expires FROM identity_grants g JOIN auth_users u ON u.id=g.viewer_id WHERE g.hash=? AND g.surface=? AND g.revoked=0 AND u.active=1 AND (u.origin<>'dlna_guest' OR g.surface='dlna')`, hash, surface).Scan(&stored, &id, &owner, &lastUsed, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrUnauthorized
 	}

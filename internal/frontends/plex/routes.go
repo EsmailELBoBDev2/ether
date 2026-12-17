@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -97,6 +98,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 				if memo && !reqmemo.Active(r.Context()) {
 					r = r.WithContext(reqmemo.With(r.Context()))
 				}
+				perftrace.CataloguePhase(r.Context(), "handler")
 				if !s.serveShelfGeneration(w, r) {
 					h(w, r)
 				}

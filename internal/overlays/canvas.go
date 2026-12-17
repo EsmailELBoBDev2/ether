@@ -79,7 +79,10 @@ type CanvasDesign struct {
 	Shape           string                     `json:"shape,omitempty"`    // legacy shorthand shape
 }
 
-const maxCanvasElements = 12
+const (
+	maxCanvasElements    = 12
+	builtinCanvasObjects = 9
+)
 
 func canvasObjectID(id string) bool {
 	switch id {
@@ -214,7 +217,7 @@ func validateCanvas(d *CanvasDesign) error {
 	if d == nil {
 		return nil
 	}
-	if len(d.Objects) > 9 || len(d.Elements) > maxCanvasElements || utf8.RuneCountInString(d.Text) > 80 {
+	if len(d.Objects) > builtinCanvasObjects || len(d.Elements) > maxCanvasElements || utf8.RuneCountInString(d.Text) > 80 {
 		return errors.New("invalid poster design")
 	}
 	switch d.NetworkColor {
@@ -300,7 +303,7 @@ func validateCanvas(d *CanvasDesign) error {
 			return errors.New("invalid poster object opacity")
 		}
 	}
-	if len(d.Order) > 8+len(d.Elements) {
+	if len(d.Order) > builtinCanvasObjects+len(d.Elements) {
 		return errors.New("invalid poster layer order")
 	}
 	seen := make(map[string]bool, len(d.Order))
@@ -707,8 +710,7 @@ func (s *Service) paintCanvasTextElement(dst *image.RGBA, el CanvasElement, tint
 			border.A = 220
 		}
 		fill := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 214}
-		rounded(dst, rect, radius, border)
-		rounded(dst, rect.Inset(1), max(1, radius-1), fill)
+		paintCanvasPlate(dst, rect, radius, fill, border, 1)
 		drawAlignedText(dst, face, fitted, rect, padX, el.Align, ink, false)
 	case "filled":
 		radius := max(8, min(boxH/2, sc(12)))
@@ -722,16 +724,24 @@ func (s *Service) paintCanvasTextElement(dst *image.RGBA, el CanvasElement, tint
 		if validHexColor(el.StrokeColor) && el.StrokeWidth > 0 {
 			sw := max(1, int(math.Round(el.StrokeWidth*scale)))
 			stroke := parseHexAccent(el.StrokeColor)
-			rounded(dst, rect, radius, stroke)
-			rounded(dst, rect.Inset(sw), max(1, radius-sw), fill)
+			paintCanvasPlate(dst, rect, radius, fill, stroke, sw)
 		} else {
-			rounded(dst, rect, radius, fill)
+			paintCanvasPlate(dst, rect, radius, fill, color.NRGBA{}, 0)
 		}
 		drawAlignedText(dst, face, fitted, rect, padX, el.Align, textInk, false)
 	default:
 		drawAlignedText(dst, face, fitted, rect, 0, el.Align, ink, true)
 	}
 	return nil
+}
+
+func paintCanvasPlate(dst *image.RGBA, rect image.Rectangle, radius int, fill, border color.NRGBA, stroke int) {
+	if stroke > 0 {
+		rounded(dst, rect, radius, border)
+		rect = rect.Inset(stroke)
+		radius = max(1, radius-stroke)
+	}
+	rounded(dst, rect, radius, fill)
 }
 
 func drawAlignedText(dst *image.RGBA, face font.Face, text string, rect image.Rectangle, padX int, align string, ink color.NRGBA, shadow bool) {

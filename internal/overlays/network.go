@@ -10,11 +10,46 @@ import (
 	"math"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
+	"github.com/braedonsaunders/ether/internal/onair/fonts"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
 )
+
+var showStatusFont, _ = fonts.Parse("notosans")
+
+func supportsLabel(face font.Face, label string) bool {
+	for _, glyph := range label {
+		if _, ok := face.GlyphAdvance(glyph); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) ribbonFace(size float64, label, fallback string) (font.Face, string, error) {
+	face, err := s.renderFace(size)
+	if err != nil || fallback == "" || supportsLabel(face, label) {
+		return face, label, err
+	}
+	if showStatusFont != nil {
+		extra, err := opentype.NewFace(showStatusFont, &opentype.FaceOptions{
+			Size: size, DPI: 72, Hinting: font.HintingFull,
+		})
+		if err == nil {
+			if supportsLabel(extra, label) {
+				face.Close()
+				return extra, label, nil
+			}
+			extra.Close()
+		}
+	}
+	return face, fallback, nil
+}
 
 func showRibbonStatus(t *core.Title, lang string) (label, swatch string) {
 	if t.Type != core.TypeShow {
@@ -67,6 +102,7 @@ func (e *PosterElements) loadNetwork(ctx context.Context, s *Service, t *core.Ti
 	if !cfg.wantsNetworkArtwork(t, preview) {
 		return
 	}
+	ctx = artwork.WithArtworkRole(ctx, "logo")
 	path := t.PosterBrand.LogoPath
 	var raw []byte
 	var err error
@@ -77,7 +113,11 @@ func (e *PosterElements) loadNetwork(ctx context.Context, s *Service, t *core.Ti
 	} else {
 		raw, _, err = s.metadataImage(ctx, path, 500)
 	}
-	if err != nil || !validClearlogo(raw) {
+	if err != nil {
+		kitimages.MarkNoStore(ctx)
+		return
+	}
+	if !validClearlogo(raw) {
 		return
 	}
 	logo, _, err := image.Decode(bytes.NewReader(raw))
@@ -187,10 +227,9 @@ func networkLayer(base *image.RGBA, img image.Image, canvas *CanvasDesign, tint,
 		if fill.A > 0 {
 			radius := max(8, min(rect.Dy()/2, sc(12)))
 			if canvas.NetworkBackdrop == "frosted" {
-				rounded(dst, rect, radius, color.NRGBA{R: 255, G: 255, B: 255, A: 86})
-				rounded(dst, rect.Inset(1), max(1, radius-1), fill)
+				paintCanvasPlate(dst, rect, radius, fill, color.NRGBA{R: 255, G: 255, B: 255, A: 86}, 1)
 			} else {
-				rounded(dst, rect, radius, fill)
+				paintCanvasPlate(dst, rect, radius, fill, color.NRGBA{}, 0)
 			}
 		}
 		drawNetworkLogo(dst, img, logo, ink)
@@ -201,6 +240,10 @@ func networkLayer(base *image.RGBA, img image.Image, canvas *CanvasDesign, tint,
 func drawRibbonContent(dst *image.RGBA, face font.Face, label string, logo image.Image, rect image.Rectangle, ink color.NRGBA, scale float64) {
 	if logo != nil {
 		box := rect.Inset(max(2, int(math.Round(4*scale))))
+		if width := max(24, int(math.Round(88*scale))); box.Dx() > width {
+			box.Min.X += (box.Dx() - width) / 2
+			box.Max.X = box.Min.X + width
+		}
 		if label != "" {
 			labelHeight := face.Metrics().Height.Ceil()
 			box.Max.Y -= labelHeight

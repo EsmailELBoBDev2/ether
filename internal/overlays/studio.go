@@ -545,7 +545,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 // Studio visual feature beyond Ether's legacy unset-studio pill renderer.
 func (v Settings) UsesStudioCompositor() bool {
 	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
-		v.RibbonContent != "" || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
+		v.networkRibbon() || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
 		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
 		return true
 	}

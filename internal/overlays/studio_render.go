@@ -254,15 +254,16 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 	}
 	if cfg.Status && ribbonShape != RibbonShapeOff {
 		ribbonText := ""
+		automatic := cfg.RibbonTrigger == "" || cfg.RibbonTrigger == RibbonTriggerAutomatic
 		if len(elements.StatusLabels) > 0 {
 			ribbonText = sanitizeLabel(elements.StatusLabels[0])
 		} else if cfg.RibbonTrigger == RibbonTriggerCustom && sanitizeLabel(cfg.RibbonText) != "" {
 			ribbonText = sanitizeLabel(cfg.RibbonText)
-		} else if (cfg.RibbonTrigger == "" || cfg.RibbonTrigger == RibbonTriggerAutomatic) && len(elements.PluginLabels) > 0 {
+		} else if automatic && len(elements.PluginLabels) > 0 {
 			ribbonText = sanitizeLabel(elements.PluginLabels[0])
 		}
 		var ribbonLogo image.Image
-		if cfg.networkRibbon() && (cfg.RibbonTrigger != RibbonTriggerStatus || ribbonText != "") {
+		if cfg.networkRibbon() && (automatic || ribbonText != "") {
 			ribbonLogo = elements.networkImage
 		}
 		if cfg.RibbonContent == RibbonContentNetwork {
@@ -1113,19 +1114,12 @@ func (s *Service) paintPlannedRibbon(dst *image.RGBA, plan topZonePlan, cfg Sett
 		border = color.NRGBA{R: 255, G: 255, B: 255, A: 90}
 	}
 
-	face, err := s.renderFace(plan.ribbonFontSize)
+	face, label, err := s.ribbonFace(plan.ribbonFontSize, plan.ribbonText, plan.ribbonFallback)
 	if err != nil {
 		return err
 	}
 	defer face.Close()
-	if plan.ribbonText != "" && plan.ribbonFallback != "" {
-		for _, glyph := range plan.ribbonText {
-			if _, ok := face.GlyphAdvance(glyph); !ok {
-				plan.ribbonText = plan.ribbonFallback
-				break
-			}
-		}
-	}
+	plan.ribbonText = label
 
 	content := func(rect image.Rectangle, pad int) {
 		rect.Min.X += pad
@@ -1288,9 +1282,13 @@ func paintDiagonalSash(dst *image.RGBA, face font.Face, label string, logo image
 	cx := float64(max(44, int(math.Round(60*scale))))
 	cy := cx
 	maxTextW := max(48, int(cx*1.414*1.55))
-	contentW := min(stripW, maxTextW)
-	contentRect := image.Rect((stripW-contentW)/2, 0, (stripW+contentW)/2, bandH)
-	drawRibbonContent(strip, face, label, logo, contentRect, ink, scale)
+	if logo == nil {
+		drawCenteredText(strip, face, fitStudioLabel(face, label, maxTextW), bandRect, ink)
+	} else {
+		contentW := min(stripW, maxTextW)
+		contentRect := image.Rect((stripW-contentW)/2, 0, (stripW+contentW)/2, bandH)
+		drawRibbonContent(strip, face, label, logo, contentRect, ink, scale)
+	}
 
 	const invSqrt2 = 0.7071067811865476
 	halfW := float64(stripW) / 2.0

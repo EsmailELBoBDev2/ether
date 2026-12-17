@@ -865,7 +865,8 @@ func TestOptimisticRepostKeepsTheOfferedRanking(t *testing.T) {
 // history never reads GUID, which may be a link or the raw attribute. End to
 // end from a real feed: an attribute holding the indexer's key, whole or as
 // the only guid, reaches neither the stored search nor the browser payload,
-// fresh or answered from the indexer's cache.
+// fresh or answered from the cache. Embedded keys, passkeys and add-on
+// credentials are covered at the client (newznab tests).
 func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -882,11 +883,13 @@ func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
 	}
 
 	const apiKey = "APIKEY0123456789abcdef"
+	var feeds atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("t") == "caps" {
 			fmt.Fprint(w, `<caps><searching><search available="yes" supportedParams="q"/><movie-search available="yes" supportedParams="q,imdbid,tmdbid"/></searching><categories><category id="2000" name="Movies"/></categories></caps>`)
 			return
 		}
+		feeds.Add(1)
 		fmt.Fprint(w, `<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>`)
 		for _, it := range []struct{ name, guid, attr string }{
 			{"The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-KEYA", "<guid>https://ix.example/details/a</guid>", apiKey},
@@ -910,7 +913,9 @@ func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
 	svc := New(indexers, fakeHealth{}, db, testCfg(), Options{})
 	defer svc.Close()
 	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole)
+	var lastRow int64
 	for _, pass := range []string{"fresh", "cached"} {
+		asked := feeds.Load()
 		res, err := svc.SearchReleases(ctx, matrixTitle(), SearchOptions{Fresh: pass == "fresh"})
 		if err != nil || len(res.Releases) != 4 {
 			t.Fatalf("%s search: %d releases, err %v", pass, len(res.Releases), err)
@@ -922,10 +927,14 @@ func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
 		if err := svc.flushBookkeeping(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		items, _, err := svc.History(t.Context(), HistoryFilter{Limit: 1})
-		if err != nil || len(items) != 1 {
-			t.Fatalf("%s history %+v %v", pass, items, err)
+		if fed := feeds.Load() > asked; fed != (pass == "fresh") {
+			t.Fatalf("%s search asked the feed: %v", pass, fed)
 		}
+		items, _, err := svc.History(t.Context(), HistoryFilter{Limit: 1})
+		if err != nil || len(items) != 1 || items[0].ID == lastRow {
+			t.Fatalf("%s history wrote no new row: %+v %v", pass, items, err)
+		}
+		lastRow = items[0].ID
 		var blob []byte
 		if err := db.QueryRowContext(t.Context(), `SELECT data FROM resolver_history_candidates WHERE history_id=?`, items[0].ID).Scan(&blob); err != nil {
 			t.Fatal(err)

@@ -58,6 +58,16 @@ func (a Source) readCatchUpPoster(ctx context.Context, req frontend.ArtworkReque
 	if data, ct, err := portrait(p.Item.Thumb); err == nil {
 		return data, ct, nil
 	}
+	for _, key := range []core.RatingKey{p.Item.ShowKey, p.Item.Key} {
+		if key == 0 {
+			continue
+		}
+		if t, err := a.title(ctx, key); err == nil && a.visible(ctx, req.Viewer, t) && t.PosterPath != "" {
+			if data, ct, err := portrait(livetv.ArtworkRef(key, t.PosterPath, "poster")); err == nil {
+				return data, ct, nil
+			}
+		}
+	}
 	if a.GuideArtwork != nil && ctx.Err() == nil {
 		title, kind := p.Item.Title, core.MediaType("")
 		switch p.Item.MediaType {
@@ -89,7 +99,7 @@ func (a Source) generatedCatchUpPoster(ctx context.Context, req frontend.Artwork
 		return nil, "", core.ErrNotAvailable
 	}
 	channel, _ := a.oneChannel(ctx, req.Viewer, p.ChannelID)
-	title := artwork.TitlePoster{Key: p.ChannelID, Title: p.Item.Title, Kind: channel.Name, Width: 500}
+	title := artwork.TitlePoster{Key: p.ChannelID, Title: p.Item.Title, Subtitle: channel.Name, Width: 500}
 	poster, ct, err := a.Generated.Title(ctx, title)
 	if err != nil {
 		return nil, "", err

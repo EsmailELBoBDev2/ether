@@ -96,9 +96,11 @@ func catchUpMetadata(sec Section, item frontend.CatchUpItem) model.Metadata {
 		LibrarySectionID: sec.ID, LibrarySectionTitle: sec.Title, LibrarySectionUUID: sec.UUID,
 		LibrarySectionKey: "/library/sections/" + strconv.Itoa(sec.ID),
 	}
+	hasPoster := false
 	for _, img := range item.Artwork {
 		switch img.Kind {
 		case frontend.ImagePoster:
+			hasPoster = true
 			md.Thumb = "/library/catchup/art/" + item.ID + "/" + img.Kind
 		case frontend.ImageStill:
 			if md.Thumb != "" {
@@ -107,6 +109,15 @@ func catchUpMetadata(sec Section, item frontend.CatchUpItem) model.Metadata {
 			md.Thumb = "/library/catchup/art/" + item.ID + "/" + img.Kind
 		case frontend.ImageBackdrop:
 			md.Art = "/library/catchup/art/" + item.ID + "/" + img.Kind
+		}
+	}
+	if hasPoster {
+		if item.Type != frontend.TypeShow {
+			md.ParentThumb = "/library/catchup/art/" + item.ShowID + "/" + frontend.ImagePoster
+		}
+		if item.Type == frontend.TypeEpisode {
+			md.ParentThumb = "/library/catchup/art/" + item.SeasonID + "/" + frontend.ImagePoster
+			md.GrandparentThumb = "/library/catchup/art/" + item.ShowID + "/" + frontend.ImagePoster
 		}
 	}
 	if item.Type != frontend.TypeEpisode && item.Watch.Episodes > 0 {

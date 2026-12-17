@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -17,6 +18,25 @@ type usenetRouting struct {
 	failedPreference, pinStatus          string
 	first                                Trace
 	completedAnimePool                   *[]core.Release
+	discoveryDeadline                    time.Time
+	search                               *usenetSearchHandoff
+	rescue                               *rescueAnswer
+}
+
+type usenetSearchHandoff struct {
+	request  core.SearchRequest
+	results  []core.Release
+	live     *liveSearch
+	first    time.Time
+	coverage *core.SearchCoverage
+	private  []string
+}
+
+func usenetDiscoveryDeadline(ctx context.Context) time.Time {
+	if route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting); route != nil {
+		return route.discoveryDeadline
+	}
+	return time.Time{}
 }
 
 func usenetFirstConfigured(cfg config.Resolver) bool {
@@ -72,9 +92,12 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 		return s.resolvePass(ctx, req, profile, q, dec, nil)
 	}
 	// A complete Usenet pass can reuse the usual discovery, early validation
-	// and optimistic play paths. The fallback pass can reuse the same search
-	// cache, but only admits sources the first pass did not consider.
+	// and optimistic play paths. The fallback ranks the same discovery
+	// answers under the opposite source filter.
 	route := &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: core.IsAutoVersionSelector(req.Prefer)}
+	if !route.only && playbackSearch(ctx) && !core.IsBackgroundCheck(ctx) {
+		route.discoveryDeadline = time.Now().Add(playStartDeadline)
+	}
 	res, err := s.resolvePass(ctx, req, profile, q, dec, route)
 	if res != nil || !route.retry(ctx, err) {
 		return res, err

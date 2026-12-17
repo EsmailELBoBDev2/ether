@@ -1143,6 +1143,9 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 	if started := ls.startedAt(); !started.IsZero() && p.svc != nil {
 		remaining = max(0, playStartDeadline-p.svc.now().Sub(started))
 	}
+	if shared := usenetDiscoveryDeadline(p.ctx); !shared.IsZero() {
+		remaining = min(remaining, max(0, time.Until(shared)))
+	}
 	deadline := time.NewTimer(remaining)
 	defer deadline.Stop()
 	ticker := time.NewTicker(25 * time.Millisecond)
@@ -1214,6 +1217,18 @@ func (p *searchPreparation) canUsePartial(ctx context.Context, rows []core.Relea
 		return true
 	}
 	ranked, _, err := p.svc.rankCandidatesLocal(core.WithLocalResponse(ctx), p.req, p.search, p.profile, rows, nil, "", false)
+	if err == nil && len(ranked) > 0 {
+		return true
+	}
+	route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting)
+	if route == nil || route.discoveryDeadline.IsZero() || route.fallback || time.Now().Before(route.discoveryDeadline) {
+		return false
+	}
+	// The preferred pass may have no anime match while a numbered episode
+	// is already in hand for fallback. Keep waiting when neither slate fits.
+	fallback := &usenetRouting{fallback: true, preferLocal: route.preferLocal}
+	fallbackCtx := context.WithValue(core.WithLocalResponse(ctx), usenetRoutingKey{}, fallback)
+	ranked, _, err = p.svc.rankCandidatesLocal(fallbackCtx, p.req, p.search, p.profile, rows, nil, "", false)
 	return err == nil && len(ranked) > 0
 }
 
@@ -1225,7 +1240,7 @@ func (p *searchPreparation) followPlaySearch(ls *liveSearch, results []core.Rele
 }
 
 // nextResults follows the same search after its initial snapshot failed.
-func (p *searchPreparation) nextResults(ctx context.Context, seen []core.Release) []core.Release {
+func (p *searchPreparation) nextResults(ctx context.Context, seen []core.Release, wait bool) []core.Release {
 	ids := make(map[string]bool, len(seen))
 	for _, r := range seen {
 		ids[r.ID] = true
@@ -1233,7 +1248,7 @@ func (p *searchPreparation) nextResults(ctx context.Context, seen []core.Release
 	for {
 		results, _, done, changed := p.live.snapshot()
 		extra := slices.DeleteFunc(results, func(r core.Release) bool { return ids[r.ID] })
-		if len(extra) > 0 || done || ctx.Err() != nil {
+		if len(extra) > 0 || done || !wait || ctx.Err() != nil {
 			return extra
 		}
 		select {
@@ -1260,7 +1275,11 @@ func (p *searchPreparation) overdueResults(ctx context.Context) []core.Release {
 	if p.refreshingProfile {
 		start = p.started
 	}
-	if start.IsZero() || time.Since(start) < playStartDeadline {
+	deadline := usenetDiscoveryDeadline(p.ctx)
+	if deadline.IsZero() && !start.IsZero() {
+		deadline = start.Add(playStartDeadline)
+	}
+	if deadline.IsZero() || time.Now().Before(deadline) {
 		return nil
 	}
 	if core.IsExplicitVersionSlotSelector(p.req.Prefer) {
@@ -1268,7 +1287,8 @@ func (p *searchPreparation) overdueResults(ctx context.Context) []core.Release {
 		// The healthy-offer fast path is handled by readyResults.
 		return nil
 	}
-	if p.search.AnimeEpisode() && p.search.AnimeNames() != nil && len(p.ranked) == 0 {
+	if p.search.AnimeEpisode() && p.search.AnimeNames() != nil && len(p.ranked) == 0 &&
+		(usenetDiscoveryDeadline(p.ctx).IsZero() || !p.canUsePartial(p.ctx, p.all)) {
 		return nil
 	}
 	if p.preferredID != "" && !p.seen[p.preferredID] {

@@ -3009,6 +3009,38 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 				coveredShows[show] = true
 			}
 		}
+	} else {
+		seen := map[frontend.RatingKey]bool{}
+		var all []frontend.Title
+		complete := true
+		for _, title := range ts {
+			if s.isExpKindKey(title.Key) || (title.Type != frontend.TypeShow && title.Type != frontend.TypeSeason) {
+				continue
+			}
+			show := titleShow(&title)
+			if seen[show] {
+				continue
+			}
+			seen[show] = true
+			episodes, err := s.episodesOfShow(ctx, pr, memo, show)
+			if err != nil {
+				complete = false
+				break
+			}
+			all = append(all, episodes...)
+		}
+		if complete {
+			if len(all) > 0 {
+				states = s.stateFor(ctx, pr, all)
+			} else {
+				states = map[frontend.RatingKey]frontend.WatchStatus{}
+			}
+			if states != nil {
+				for show := range seen {
+					coveredShows[show] = true
+				}
+			}
+		}
 	}
 	byKey := map[string]int{}
 	for i := range items {

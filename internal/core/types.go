@@ -488,13 +488,28 @@ type PlaybackRejectionReason uint8
 
 const PlaybackRejectionSceneDateMismatch PlaybackRejectionReason = 1
 
-// ErrNoCopyFound reports that a search returned no releases.
+// ErrNoCopyFound reports that a search found no copies of the requested title.
 var ErrNoCopyFound error = noCopyFoundError{}
 
 type noCopyFoundError struct{}
 
 func (noCopyFoundError) Error() string { return "No copy was found" }
 func (noCopyFoundError) Unwrap() error { return ErrNotAvailable }
+
+// OnlyDifferentTitlesError carries the owner's reason for a no-copy outcome.
+type OnlyDifferentTitlesError struct {
+	// Title is the parsed name of the search's sole candidate, when known.
+	Title string
+}
+
+func (e *OnlyDifferentTitlesError) Error() string {
+	if e.Title != "" {
+		return fmt.Sprintf("The only copy found was for a different title (%s).", e.Title)
+	}
+	return "The search only found copies for other titles."
+}
+
+func (*OnlyDifferentTitlesError) Unwrap() error { return ErrNoCopyFound }
 
 // NoProfileReleaseError carries the quality profile used for a search with no match.
 type NoProfileReleaseError struct {

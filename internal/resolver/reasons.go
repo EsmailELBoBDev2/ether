@@ -40,7 +40,11 @@ func emptyCandidateError(profile string, results []core.Release, candidates []Ca
 		}
 	}
 	if allWrongTitle {
-		return core.ErrReleaseIdentity
+		failure := &core.OnlyDifferentTitlesError{}
+		if len(results) == 1 && len(candidates) == 1 && strings.HasPrefix(candidates[0].Reason, "title mismatch (parsed ") {
+			failure.Title = strings.TrimSpace(results[0].Info.Title)
+		}
+		return failure
 	}
 	return core.ErrNotAvailable
 }

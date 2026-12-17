@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -40,6 +41,21 @@ func isWarmPlay(ctx context.Context) bool {
 // Once a candidate is known, Play can open it while the warm open is pending.
 // Other warm races continue to give Play its own selection immediately.
 func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
+	defer func() {
+		if err == nil || !(isAutoVersionSelector(s.prefer) || s.ident.automaticVersion || s.binding == core.SourceBindingAuto || s.binding == core.SourceBindingRemembered) {
+			return
+		}
+		cause := err
+		var picked *core.PickedVersionError
+		if errors.As(err, &picked) && picked.Cause != nil {
+			cause = picked.Cause
+		}
+		if errors.Is(cause, core.ErrNoCopyFound) {
+			err = cause
+		} else if errors.Is(cause, core.ErrWrongContent) && !errors.Is(cause, core.ErrTrackNotInRelease) {
+			err = core.ErrNoCopyFound
+		}
+	}()
 	if s.trials != nil {
 		ctx = s.trials.Context(ctx)
 		defer func() {

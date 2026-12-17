@@ -109,13 +109,8 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 	}
 	// Other State implementations still expose history. Check watch state
 	// before collapsing their history so an undone completion can fall back.
-	window := continueWindow
-	if c.PrepareShowOnDeck != nil {
-		// The deck loader already batches catalogue queries. Give it the
-		// bounded viewer window at once so a cold snapshot doesn't pay for
-		// separate show, episode and policy reads every 32 anchors.
-		window = historyLimit
-	}
+	// All successors come from the same bounded history window.
+	window := historyLimit
 	for offset := 0; offset < len(history) && ctx.Err() == nil; offset += window {
 		batch := history[offset:min(offset+window, len(history))]
 		var keys []core.RatingKey
@@ -357,8 +352,6 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 	return titles
 }
 
-const continueWindow = 32
-
 func (c Continue) InProgress(ctx context.Context, viewer *core.User, kind core.MediaType, limit int) ([]core.Title, map[core.RatingKey]core.WatchStatus) {
 	items, state, _ := c.read(ctx, viewer, kind, limit, false, false)
 	return items, state
@@ -399,6 +392,11 @@ func (c Continue) readCandidates(ctx context.Context, viewer *core.User, kind co
 	}
 	request := max(wanted*2+10, 1)
 	budget := max(request, 1000)
+	if kind != core.TypeMovie {
+		// The TV selection already considers the full viewer window. Seek
+		// it once instead of rereading successively larger prefixes.
+		request = budget
+	}
 	var resumes []core.Title
 	var accepted []ContinueCandidate
 	state := map[core.RatingKey]core.WatchStatus{}
@@ -414,9 +412,7 @@ func (c Continue) readCandidates(ctx context.Context, viewer *core.User, kind co
 		if position > len(statuses) {
 			break
 		}
-		for offset := position; offset < len(statuses); offset += continueWindow {
-			resumes = append(resumes, c.resumeBatch(ctx, viewer, state, statuses[offset:min(offset+continueWindow, len(statuses))], unrestricted)...)
-		}
+		resumes = append(resumes, c.resumeBatch(ctx, viewer, state, statuses[position:], unrestricted)...)
 		position = len(statuses)
 
 		// After the resume window is filled, older movie positions cannot

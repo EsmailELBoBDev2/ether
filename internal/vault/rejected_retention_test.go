@@ -56,7 +56,7 @@ func viewRejected(ctx context.Context, t *testing.T, db *sql.DB) rejectedView {
 // Rejected storage is bounded on every server: payload bytes by a tenth of
 // the vault cap, or by a fixed allowance when no cap is set (a cap too small
 // for any payload keeps none), and rows in both rejected states together by
-// a count. The oldest go first; the newest record is never the one removed;
+// a count. The oldest go first; the newest record's row is never removed;
 // no alias outlives its row; playable records are not touched.
 func TestRejectedRetentionBoundsBytesAndRows(t *testing.T) {
 	one := rejectedPayloadLen(t)
@@ -140,6 +140,40 @@ func TestRejectedReofferEnforcesAndRestores(t *testing.T) {
 		put(ctx, lib, 4) // already stored: nothing new to write
 		if got := viewRejected(ctx, t, db); got.payloads != 2 || got.rows != 5 || got.orphans != 0 {
 			t.Fatalf("after the repeat: %+v, want 2 payloads of 5 rows", got)
+		}
+	})
+	t.Run("duplicate under a cap below its own size", func(t *testing.T) {
+		ctx := t.Context()
+		setRejectedLimits(t, 1<<40, 1000)
+		lib, db := openRejectedTest(t)
+		k := put(ctx, lib, 0)
+		lib.SetCapBytes(5) // a tenth of it holds no payload
+		if again := put(ctx, lib, 0); again != k {
+			t.Fatalf("repeat answered %q, want %q", again, k)
+		}
+		if got := viewRejected(ctx, t, db); got.payloads != 0 || got.rows != 1 || got.bytes != 0 || got.orphans != 0 {
+			t.Fatalf("after the repeat: %+v, want its row kept without its payload", got)
+		}
+		if o, found, err := lib.OutcomeByAlias(ctx, "ix", "r0"); err != nil || !found || o.State != OutcomeRejectedEvicted {
+			t.Fatalf("repeated record %+v %v %v", o, found, err)
+		}
+	})
+	t.Run("record from before names were omitted", func(t *testing.T) {
+		ctx := t.Context()
+		setRejectedLimits(t, 1<<40, 1000)
+		lib, db := openRejectedTest(t)
+		k := put(ctx, lib, 0)
+		if _, err := db.ExecContext(ctx, `UPDATE vault_releases SET name='Old.Name.2020',name_sort='old name 2020',title_key='old name',year=2020,info='{"title":"Old Name"}',dead=4 WHERE key=?`, k); err != nil {
+			t.Fatal(err)
+		}
+		put(ctx, lib, 0) // stored again
+		var name, sortName, titleKey, info string
+		var year int
+		if err := db.QueryRowContext(ctx, `SELECT name,name_sort,title_key,year,info FROM vault_releases WHERE key=?`, k).Scan(&name, &sortName, &titleKey, &year, &info); err != nil {
+			t.Fatal(err)
+		}
+		if name != "" || sortName != "" || titleKey != "" || year != 0 || info != "{}" {
+			t.Fatalf("stored again with %q %q %q %d %q, want no name or metadata", name, sortName, titleKey, year, info)
 		}
 	})
 	t.Run("restored payload is the newest", func(t *testing.T) {
@@ -266,7 +300,7 @@ func TestRejectedRetentionPlans(t *testing.T) {
 		args []any
 	}{
 		"payload bytes":   {rejectedBytesSQL, nil},
-		"evict oldest":    {rejectedEvictSQL, []any{"", int64(1)}},
+		"evict oldest":    {rejectedEvictSQL, []any{int64(1)}},
 		"row count":       {rejectedRowsSQL, nil},
 		"oldest rows":     {rejectedOldestSQL, []any{"", 2}},
 		"delete aliases":  {`DELETE FROM vault_aliases WHERE key IN (` + rejectedOldestSQL + `)`, []any{"", 2}},

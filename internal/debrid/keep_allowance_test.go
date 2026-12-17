@@ -393,40 +393,35 @@ func TestKeepRealDebridLedgers(t *testing.T) {
 func TestKeepShareOfSharedWindows(t *testing.T) {
 	for _, kind := range []string{config.DebridRealDebrid, config.DebridAllDebrid, config.DebridDebridLink, config.DebridTorrin} {
 		t.Run(kind, func(t *testing.T) {
-			burst := func(keepFirst bool) (keep int, waited time.Duration) {
-				p := &accountPacer{kind: kind, now: time.Now}
-				if kind == config.DebridRealDebrid {
-					// No spacing, so only the minute window limits Keep.
-					p.configureRDAddPace(time.Nanosecond, time.Nanosecond, nil)
-				}
-				for keepFirst {
-					_, release, err := p.reserve(keepAdmitted(t.Context()), true)
-					if err != nil {
-						if !errors.Is(err, core.ErrWaitingForSlot) && !errors.Is(err, core.ErrBudgetExhausted) {
-							t.Fatal(err)
-						}
-						break
-					}
-					release()
-					keep++
-				}
-				start := time.Now()
-				for range 12 / 2 {
-					ctx, cancel := context.WithTimeout(core.WithExplicitPlay(t.Context()), 5*time.Second)
-					_, release, err := p.reserve(ctx, true)
-					cancel()
-					if err != nil {
+			p := &accountPacer{kind: kind, now: time.Now}
+			if kind == config.DebridRealDebrid {
+				// No spacing, so only the minute window limits Keep.
+				p.configureRDAddPace(time.Nanosecond, time.Nanosecond, nil)
+			}
+			keep := 0
+			for {
+				_, release, err := p.reserve(keepAdmitted(t.Context()), true)
+				if err != nil {
+					if !errors.Is(err, core.ErrWaitingForSlot) && !errors.Is(err, core.ErrBudgetExhausted) {
 						t.Fatal(err)
 					}
-					release()
+					break
 				}
-				return keep, time.Since(start)
+				release()
+				keep++
 			}
-			keep, with := burst(true)
-			t.Logf("Keep took %d of the 12", keep)
-			_, alone := burst(false)
-			if keep != 12/3 || with > alone+time.Second {
-				t.Fatalf("Keep took %d of 12; Play's burst of 6 took %v after it, %v alone", keep, with, alone)
+			if keep != 12/3 {
+				t.Fatalf("Keep took %d of the 12", keep)
+			}
+			// Play's burst of six is granted at once: a deadline already
+			// passed turns any wait for a slot into an error.
+			for i := range 12 / 2 {
+				ctx := core.WithDebridPlaybackDeadline(core.WithExplicitPlay(t.Context()), time.Now())
+				_, release, err := p.reserve(ctx, true)
+				if err != nil {
+					t.Fatalf("Play's add %d of 6 after Keep's share had to wait: %v", i+1, err)
+				}
+				release()
 			}
 		})
 	}

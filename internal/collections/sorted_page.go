@@ -40,7 +40,7 @@ func (s *Service) catalogueCollectionPage(ctx context.Context, user *core.User, 
 		return core.Collection{}, core.Page{}, false, nil
 	}
 	facet, value, local := cardFacet(row.spec)
-	if authored && (local || includesFuture(row.spec) || row.spec.WatchOrder || rotatingCollection(row.spec) || row.spec.Sort == "personal" || !row.hasCardCandidates()) {
+	if authored && (local || (section == "" && row.spec.MediaType == MediaMixed) || includesFuture(row.spec) || row.spec.WatchOrder || rotatingCollection(row.spec) || row.spec.Sort == "personal" || !row.hasCardCandidates()) {
 		return core.Collection{}, core.Page{}, false, nil
 	}
 	if !local && !row.hasCardCandidates() {
@@ -87,6 +87,9 @@ func (s *Service) catalogueCollectionPage(ctx context.Context, user *core.User, 
 			return core.Collection{}, core.Page{}, true, err
 		}
 		if !fits {
+			if authored {
+				return core.Collection{}, core.Page{}, false, nil
+			}
 			continue
 		}
 		filter.Group = required

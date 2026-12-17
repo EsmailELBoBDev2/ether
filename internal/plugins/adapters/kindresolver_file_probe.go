@@ -227,7 +227,7 @@ func (r *KindResolver) StoredFileMediaPage(ctx context.Context, viewer *core.Vie
 			parents = append(parents, key)
 		}
 	}
-	items, err := r.items.GetByKeys(ctx, parents)
+	items, err := r.items.GetByKeysWithoutArt(ctx, parents)
 	if err != nil {
 		return nil
 	}
@@ -244,7 +244,7 @@ func (r *KindResolver) StoredFileMediaPage(ctx context.Context, viewer *core.Vie
 	for _, part := range parts {
 		refs = append(refs, part.ItemRef)
 	}
-	partParents, err := r.items.GetByRefs(ctx, refs)
+	partParents, err := r.items.GetByRefsWithoutArt(ctx, refs)
 	if err != nil {
 		return nil
 	}
@@ -268,19 +268,23 @@ func (r *KindResolver) StoredFileMediaPage(ctx context.Context, viewer *core.Vie
 		if entry.Item.Key != 0 && viewer.AllowsLibrary(entry.LibraryID) {
 			requests[key] = pluginitems.MetadataSourceKey{Ref: entry.Item.Ref, Part: part}
 			parentKeys[key] = entry.Item.Key
-			parents = append(parents, entry.Item.Key)
-		}
-	}
-	allowed := authorize(ctx, parents)
-	for key, parent := range parentKeys {
-		if !allowed[parent] {
-			delete(requests, key)
 		}
 	}
 	sources, err := r.items.MetadataSources(ctx, requests)
 	if err != nil {
 		return nil
 	}
+	for key, source := range sources {
+		if inferSourcePattern(source) != kindstream.PatternFile {
+			delete(sources, key)
+			continue
+		}
+		parents = append(parents, parentKeys[key])
+	}
+	if len(parents) == 0 {
+		return nil
+	}
+	allowed := authorize(ctx, parents)
 	folders := make(map[string][]string)
 	validate := func(ctx context.Context, plugin, path string) (string, os.FileInfo, error) {
 		roots, checked := folders[plugin]
@@ -293,6 +297,9 @@ func (r *KindResolver) StoredFileMediaPage(ctx context.Context, viewer *core.Vie
 	var probeKeys []string
 	byKey := make(map[core.RatingKey]string)
 	for key, source := range sources {
+		if !allowed[parentKeys[key]] {
+			continue
+		}
 		ref := requests[key].Ref
 		if probe := r.itemFileProbeKey(ctx, ref, ref.Plugin(), ref.Kind(), source, validate); probe != "" {
 			probeKeys = append(probeKeys, probe)

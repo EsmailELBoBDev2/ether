@@ -30,6 +30,15 @@ func (p prefixScanner) Scan(dest ...any) error {
 // GetByKeys fetches stored KindItems and their hydrated artwork in bounded SQL
 // batches rather than issuing one query per key.
 func (s *Service) GetByKeys(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]KeyedItem, error) {
+	return s.getByKeys(ctx, keys, true)
+}
+
+// GetByKeysWithoutArt supplies structural facts for source selection.
+func (s *Service) GetByKeysWithoutArt(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]KeyedItem, error) {
+	return s.getByKeys(ctx, keys, false)
+}
+
+func (s *Service) getByKeys(ctx context.Context, keys []core.RatingKey, artwork bool) (map[core.RatingKey]KeyedItem, error) {
 	out := make(map[core.RatingKey]KeyedItem, len(keys))
 	seqs := make([]int64, 0, len(keys))
 	seen := make(map[int64]bool, len(keys))
@@ -43,7 +52,7 @@ func (s *Service) GetByKeys(ctx context.Context, keys []core.RatingKey) (map[cor
 		return out, nil
 	}
 	set, arg := numberSet(store.DialectOf(s.db) == store.Postgres, seqs)
-	err := s.readItemsBatch(ctx, "seq", set, arg, func(item KeyedItem) {
+	err := s.readItemsBatch(ctx, "seq", set, arg, artwork, func(item KeyedItem) {
 		out[item.Item.Key] = item
 	})
 	if err != nil {
@@ -54,6 +63,15 @@ func (s *Service) GetByKeys(ctx context.Context, keys []core.RatingKey) (map[cor
 
 // GetByRefs reads plugin items and artwork for a page of external references.
 func (s *Service) GetByRefs(ctx context.Context, refs []core.ItemRef) (map[core.ItemRef]KeyedItem, error) {
+	return s.getByRefs(ctx, refs, true)
+}
+
+// GetByRefsWithoutArt supplies structural facts for source selection.
+func (s *Service) GetByRefsWithoutArt(ctx context.Context, refs []core.ItemRef) (map[core.ItemRef]KeyedItem, error) {
+	return s.getByRefs(ctx, refs, false)
+}
+
+func (s *Service) getByRefs(ctx context.Context, refs []core.ItemRef, artwork bool) (map[core.ItemRef]KeyedItem, error) {
 	out := make(map[core.ItemRef]KeyedItem, len(refs))
 	values := make([]core.ItemRef, 0, len(refs))
 	seen := make(map[core.ItemRef]bool, len(refs))
@@ -67,7 +85,7 @@ func (s *Service) GetByRefs(ctx context.Context, refs []core.ItemRef) (map[core.
 		return out, nil
 	}
 	set, arg := memberRefSource(store.DialectOf(s.db) == store.Postgres, values)
-	err := s.readItemsBatch(ctx, "item_ref", set, arg, func(item KeyedItem) {
+	err := s.readItemsBatch(ctx, "item_ref", set, arg, artwork, func(item KeyedItem) {
 		out[item.Item.Ref] = item
 	})
 	if err != nil {
@@ -84,7 +102,7 @@ func numberSet(postgres bool, ids []int64) (string, string) {
 	return "SELECT value FROM json_each(?)", string(encoded)
 }
 
-func (s *Service) readItemsBatch(ctx context.Context, column, set, arg string, accept func(KeyedItem)) error {
+func (s *Service) readItemsBatch(ctx context.Context, column, set, arg string, artwork bool, accept func(KeyedItem)) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
@@ -107,8 +125,10 @@ func (s *Service) readItemsBatch(ctx context.Context, column, set, arg string, a
 		return err
 	}
 	rows.Close()
-	if err := s.hydrateArtSlice(ctx, items); err != nil {
-		return err
+	if artwork {
+		if err := s.hydrateArtSlice(ctx, items); err != nil {
+			return err
+		}
 	}
 	for i, it := range items {
 		accept(KeyedItem{Item: it, LibraryID: libs[i]})

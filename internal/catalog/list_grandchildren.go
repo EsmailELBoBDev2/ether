@@ -2,9 +2,11 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // StoredGrandchildren returns, for each of shows it can answer from the
@@ -323,13 +325,15 @@ func (c *Catalog) HomeGroupEpisodes(ctx context.Context, shows []core.RatingKey)
 	if len(shows) == 0 {
 		return out, nil
 	}
-	scope, args := c.keyMembership("show_key", false, shows)
-	rows, err := c.queryTitlesRows(ctx, true, false, `SELECT `+titleCols+` FROM catalog_titles
- WHERE `+scope+` AND adult=0 AND ((type='season' AND key<3900000000000000) OR (type='episode' AND key<5000000000000000))
- ORDER BY show_key, season, episode, key`, args...)
-	if err != nil {
-		return nil, err
-	}
+	now := c.now()
+	scope, args := c.keyMembership("t.show_key", false, shows)
+	dates := c.seasonDates("t", now.Unix())
+	query := `SELECT ` + prefixedCols("t") + `,
+ CASE WHEN t.type='season' THEN ` + dates.premiere + ` END,
+ CASE WHEN t.type='season' THEN ` + dates.eligible + ` END
+ FROM catalog_titles t WHERE ` + scope + ` AND
+ ((t.type='season' AND t.key<3900000000000000) OR (t.type='episode' AND t.key<5000000000000000 AND t.adult=0))
+ ORDER BY t.show_key, t.season, t.episode, t.key`
 	type seasonKey struct {
 		show   core.RatingKey
 		number int
@@ -340,20 +344,48 @@ func (c *Catalog) HomeGroupEpisodes(ctx context.Context, shows []core.RatingKey)
 			pinned[seasonKey{core.RatingKey(pair[0]), int(pair[1])}] = true
 		}
 	}
-	now := c.now()
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	listable := make(map[seasonKey]bool)
 	hasSeasons := make(map[core.RatingKey]bool)
-	for _, row := range rows {
+	var episodes []core.Title
+	for rows.Next() {
+		var premiere, count sql.NullInt64
+		record, err := scanTitle(rows, &premiere, &count)
+		if err != nil {
+			return nil, err
+		}
+		row := record.t
 		if row.Type == core.TypeSeason {
 			hasSeasons[row.ShowKey] = true
 			key := seasonKey{row.ShowKey, row.Season}
-			listable[key] = listableSeason(&row, now) || pinned[key]
+			row.ChildCount = int(count.Int64)
+			if premiere.Valid {
+				row.Released = time.Unix(premiere.Int64, 0).UTC()
+			}
+			listable[key] = !row.Adult && (listableSeason(&row, now) || pinned[key])
+		} else if row.IsReleased(now) || c.HasPlaybackPin(row.Key) {
+			episodes = append(episodes, row)
 		}
 	}
-	for _, row := range rows {
-		if row.Type == core.TypeEpisode && (row.IsReleased(now) || c.HasPlaybackPin(row.Key)) && (listable[seasonKey{row.ShowKey, row.Season}] || !hasSeasons[row.ShowKey] && !c.TMDBConfigured()) {
-			out[row.ShowKey] = append(out[row.ShowKey], row)
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	kept := episodes[:0]
+	for _, row := range episodes {
+		if listable[seasonKey{row.ShowKey, row.Season}] || !hasSeasons[row.ShowKey] && !c.TMDBConfigured() {
+			kept = append(kept, row)
 		}
+	}
+	if err := c.hydrateTitleFacts(ctx, kept, factsFull); err != nil {
+		return nil, err
+	}
+	for _, row := range kept {
+		out[row.ShowKey] = append(out[row.ShowKey], row)
 	}
 	return out, nil
 }

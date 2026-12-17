@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -678,7 +679,7 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 	// A browse may have built a group from a partial episode mirror. An
 	// explicit show page must load the episodes before reusing that layout.
 	local := core.LocalResponse(ctx)
-	if ok && time.Now().Before(cached.expires) && (!cached.local || local || !core.ColdDetail(ctx, show)) {
+	if ctx.Value(homeOrderReadKey{}) == nil && ok && time.Now().Before(cached.expires) && (!cached.local || local || !core.ColdDetail(ctx, show)) {
 		st, err := s.overlayShow(ctx, show)
 		if err != nil && store.CatalogueRead(ctx) &&
 			(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
@@ -705,7 +706,7 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 	if errors.Is(e, tmdb.ErrNoKey) {
 		return nil, p, nil
 	}
-	if e != nil {
+	if e != nil || g.mapping == nil {
 		return nil, p, e
 	}
 	if loadEpisodes == nil {
@@ -912,22 +913,37 @@ func (s *Service) canonicalChildren(ctx context.Context, k core.RatingKey, p Pre
 	return items, nil
 }
 
-// HomeGrandchildren presents the stored episode groups for one candidate set.
-func (s *Service) HomeGrandchildren(ctx context.Context, u *core.User, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+// HomeGroups presents the stored episode groups for one candidate set.
+func (s *Service) HomeGroups(ctx context.Context, u *core.User, shows []core.RatingKey) (map[core.RatingKey]frontend.HomeEpisodeGroup, error) {
 	catalog, ok := s.catalog.(interface {
 		HomeGroupEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
 	})
 	if !ok {
 		return nil, core.ErrUnsupported
 	}
-	episodes, err := catalog.HomeGroupEpisodes(ctx, shows)
+	out := make(map[core.RatingKey]frontend.HomeEpisodeGroup, len(shows))
+	memoKey := func(show core.RatingKey) string {
+		return fmt.Sprintf("episodeorder:home-group:%p:%d:%d", s, userID(u), show)
+	}
+	var missing []core.RatingKey
+	for _, show := range shows {
+		if group, ok := reqmemo.Lookup[frontend.HomeEpisodeGroup](ctx, memoKey(show)); ok {
+			out[show] = group
+		} else {
+			missing = append(missing, show)
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	episodes, err := catalog.HomeGroupEpisodes(ctx, missing)
 	if err != nil {
 		return nil, err
 	}
 	ctx = context.WithValue(ctx, homeOrderReadKey{}, true)
 	prefix := s.preferenceMemoPrefix(userID(u))
 	var groups []string
-	for _, show := range shows {
+	for _, show := range missing {
 		if p, ok := reqmemo.Lookup[Preference](ctx, prefix+show.String()); ok && p.GroupID != "" {
 			groups = append(groups, p.GroupID)
 		}
@@ -935,16 +951,23 @@ func (s *Service) HomeGrandchildren(ctx context.Context, u *core.User, shows []c
 	if err := s.preloadGroupBodies(ctx, groups); err != nil {
 		return nil, err
 	}
-	for _, show := range shows {
+	for _, show := range missing {
 		items := episodes[show]
 		l, pref, err := s.layoutWithPref(ctx, u, show, func() ([]core.Title, error) { return items, nil })
-		if err == nil {
-			episodes[show] = orderTitles(pref, items, l.episodePositions())
-		} else {
-			delete(episodes, show)
+		if err != nil {
+			continue
 		}
+		group := frontend.HomeEpisodeGroup{Episodes: orderTitles(pref, items, l.episodePositions())}
+		if l != nil {
+			group.Seasons = slices.Clone(l.seasons)
+			group.Positions = make(map[core.RatingKey]frontend.HomeEpisodePosition, len(l.positions))
+			for key, pos := range l.positions {
+				group.Positions[key] = frontend.HomeEpisodePosition{Season: pos.season, Episode: pos.episode, Name: pos.name}
+			}
+		}
+		out[show], _ = reqmemo.Do(ctx, memoKey(show), func() (frontend.HomeEpisodeGroup, error) { return group, nil })
 	}
-	return episodes, nil
+	return out, nil
 }
 
 func (s *Service) Grandchildren(ctx context.Context, u *core.User, k core.RatingKey) ([]core.Title, error) {

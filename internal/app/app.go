@@ -250,7 +250,7 @@ type App struct {
 	// seenFamilies records a client family policy once per process. Playback
 	// does not take a write lock to refresh last_seen.
 	seenFamilies       map[frontendFamilyKey]string
-	familyWrites       *store.Outbox[frontendFamilyKey, string]
+	familyWrites       *store.Outbox[frontendFamilyKey, frontendFamilyObservation]
 	familyMu           sync.Mutex
 	familyClosed       bool
 	personalHomeWrites *store.Outbox[personalHomeKey, personalHomeWrite]

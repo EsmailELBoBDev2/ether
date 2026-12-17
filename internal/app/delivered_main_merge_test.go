@@ -9,15 +9,16 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// TestDeliveredMainMigrationBoundary records bounded handle adoption on b69.
-// That candidate includes experience_receipts v5, frontend_tickets v2,
-// frontend_image_grants v8, and capability_headers v3. Account sync is
-// plexwatch v7, state_plexwatch v6, and watchsend v2. rules and watchsync stay
-// unregistered. auth_sessions still applies after auth.
+// currentUpgradeAuthVersion pins the destination schema independently of the
+// registry. The frozen 9503 source schema still has auth v3.
+const currentUpgradeAuthVersion = 15
+
+// TestDeliveredMainMigrationBoundary checks the current migration heads and
+// dependency order for the delivered upgrade path.
 func TestDeliveredMainMigrationBoundary(t *testing.T) {
 	known := store.KnownMigrations()
 	want := map[string]int{
-		"auth":                   14,
+		"auth":                   currentUpgradeAuthVersion,
 		"auth_sessions":          1,
 		"experience_receipts":    5,
 		"experience_row_views":   3,

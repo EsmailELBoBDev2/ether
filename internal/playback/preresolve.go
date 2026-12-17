@@ -1575,7 +1575,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if cached == nil && e.tapHeaders != nil {
 				// probeGeneration checks release, payload, file scope and
 				// size again against the actual playback open.
-				cached, _, _ = e.tapHeaders.snapshot()
+				cached = e.tapHeaders.probeFor(probeCtx, res.Release.ID)
 			}
 			generation, err := m.probeGeneration(probeCtx, session, res, src, finish, fallbackInfo, cached)
 			if err != nil {
@@ -2607,7 +2607,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	return &warmEntry{
 		res: &res, probe: probe, resolvedAt: e.resolvedAt, resolveViewer: e.resolveViewer,
 		detailPreparation: sameSelection && e.detailPreparation && caps.Protocol == "jellyfin",
-		playProbe:         sameSelection && (e.playProbe || e.plexTap) && !e.nextEpisode,
+		playProbe:         sameSelection && (e.plexTap || (e.playProbe && !e.nextEpisode)),
 	}
 }
 

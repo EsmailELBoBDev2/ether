@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -901,11 +902,16 @@ func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *fr
 	}
 	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
 	defer cancel()
-	for _, e := range s.extrasFor(ctx, pr, title, extraTypes) {
+	clips := s.extrasFor(ctx, pr, title, extraTypes)
+	var section Section
+	if len(clips) > 0 {
+		section, _ = s.sectionForTitle(ctx, title)
+	}
+	for _, e := range clips {
 		if ctx.Err() != nil {
 			break
 		}
-		result.Metadata = append(result.Metadata, s.extraMetadata(ctx, e, title, true))
+		result.Metadata = append(result.Metadata, s.extraMetadataInSection(e, title, true, section))
 	}
 	if ctx.Err() == nil && s.isExpKindKey(title.Key) {
 		page := s.artistMusicVideos(ctx, pr, title, 0, 200, requestedExtraTypes(extraTypes))
@@ -980,6 +986,15 @@ func (s *Server) showOnDeck(ctx context.Context, pr *Request, show frontend.Rati
 	vis := frontend.Visibility{Policy: s.policy()}
 	eps = vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps)
 	st := s.stateFor(ctx, pr, eps)
+	next := s.exp().ShowOnDeck(eps, st, nil)
+	if next == nil || st[next.Key].CurrentResume() {
+		return next, st
+	}
+	if !s.sameDayUnavailableFunc(ctx, pr, []frontend.Title{*next})(next) {
+		return next, st
+	}
+	// The next ordered episode is gated. Check its alternatives in one
+	// batch so a series with many held episodes never opens them one by one.
 	return s.exp().ShowOnDeck(eps, st, s.sameDayUnavailableFunc(ctx, pr, eps)), st
 }
 
@@ -1170,7 +1185,19 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		showEpisodes, fillErr = s.metadataGrandchildren(fillCtx, pr, k)
 		cancelFill()
 	}
-	kids, err := s.childrenForDisplay(ctx, pr, k)
+	var kids []frontend.Title
+	var indexedPage *frontend.Page
+	if parent.Type == frontend.TypeSeason && !s.cfg().Catalog.ShowUpcomingEpisodes &&
+		s.cfg().Availability.ModeFor("episode") == config.ModeImmediate {
+		page, handled, pageErr := s.publishedLeafPage(ctx, r, pr, parent, watchlistParent)
+		if handled {
+			indexedPage = &page
+			kids, err = page.Items, pageErr
+		}
+	}
+	if indexedPage == nil {
+		kids, err = s.childrenForDisplay(ctx, pr, k)
+	}
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		if parent.Type == frontend.TypeShow {
 			w.Header().Set("Cache-Control", "no-store")
@@ -1242,54 +1269,65 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	default:
 		mc.ViewMode = viewModeList
 	}
-	var usedWatchlistKids bool
-	kids, usedWatchlistKids = s.visibleOrWatchlistTitles(ctx, pr, kids)
-	if watchlistParent || usedWatchlistKids {
-		ctx = withShelfMembers(ctx, kids)
-	}
-	if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
-		if r.URL.Query().Get("unwatched") != "1" {
-			kids = nil
-		} else if fillErr == nil {
-			states := s.stateFor(ctx, pr, showEpisodes)
-			hasUnplayed := map[int]bool{}
-			for _, ep := range showEpisodes {
-				if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
-					hasUnplayed[ep.Season] = true
-				}
-			}
-			filtered := kids[:0]
-			for _, season := range kids {
-				if season.Season != 0 && hasUnplayed[season.Season] {
-					filtered = append(filtered, season)
-				}
-			}
-			kids = filtered
-		}
-	}
-
-	childQ := r.URL.Query()
-	if parent.Type == frontend.TypeShow {
-		for name := range childQ {
-			if strings.TrimRight(name, "!<>=") == "unwatched" {
-				childQ.Del(name)
-			}
-		}
-	}
-	kids, err = s.childQuery(ctx, pr, kids, childQ)
-	if err != nil {
-		s.writeErr(w, r, err)
-		return
-	}
-	// Establish the visible collection before computing offsets and totals.
-	// Rendering must use that same set even if availability changes.
-	ctx = withStoredPolicy(ctx)
-	waiting := s.gatedSeasonEpisodes(ctx, pr, parent, kids)
-	openable := s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
 	opts := renderOpts{media: true, inSection: true, membershipChecked: true, skipLeafCounts: parent.Type == frontend.TypeShow}
-	kids, placeholders := appendEpisodePlaceholders(kids, openable, waiting, s.scheduledEpisodes(ctx, pr, k))
-	lo, hi := pr.window(len(kids))
-	page := kids[lo:hi]
+	var lo, total int
+	var page []frontend.Title
+	var placeholders map[frontend.RatingKey]bool
+	if indexedPage != nil {
+		total, page = indexedPage.Total, indexedPage.Items
+		lo = min(pr.Start, total)
+		opts.membershipChecked = false
+		opts.availabilityInSQL = true
+	} else {
+		var usedWatchlistKids bool
+		kids, usedWatchlistKids = s.visibleOrWatchlistTitles(ctx, pr, kids)
+		if watchlistParent || usedWatchlistKids {
+			ctx = withShelfMembers(ctx, kids)
+		}
+		if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
+			if r.URL.Query().Get("unwatched") != "1" {
+				kids = nil
+			} else if fillErr == nil {
+				states := s.stateFor(ctx, pr, showEpisodes)
+				hasUnplayed := map[int]bool{}
+				for _, ep := range showEpisodes {
+					if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
+						hasUnplayed[ep.Season] = true
+					}
+				}
+				filtered := kids[:0]
+				for _, season := range kids {
+					if season.Season != 0 && hasUnplayed[season.Season] {
+						filtered = append(filtered, season)
+					}
+				}
+				kids = filtered
+			}
+		}
+
+		childQ := r.URL.Query()
+		if parent.Type == frontend.TypeShow {
+			for name := range childQ {
+				if strings.TrimRight(name, "!<>=") == "unwatched" {
+					childQ.Del(name)
+				}
+			}
+		}
+		kids, err = s.childQuery(ctx, pr, kids, childQ)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		// Establish the visible collection before computing offsets and totals.
+		// Rendering must use that same set even if availability changes.
+		ctx = withStoredPolicy(ctx)
+		waiting := s.gatedSeasonEpisodes(ctx, pr, parent, kids)
+		openable := s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
+		kids, placeholders = appendEpisodePlaceholders(kids, openable, waiting, s.scheduledEpisodes(ctx, pr, k))
+		var hi int
+		lo, hi = pr.window(len(kids))
+		total, page = len(kids), kids[lo:hi]
+	}
 	playable := page
 	if len(placeholders) > 0 {
 		playable = make([]frontend.Title, 0, len(page))
@@ -1371,7 +1409,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	mc.Size = len(mc.Metadata) + len(mc.Directory)
 	if pr.HasPage {
-		mc.SetPage(lo, len(kids))
+		mc.SetPage(lo, total)
 	}
 	s.write(w, r, mc)
 }
@@ -1421,19 +1459,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		s.writeKindChildren(w, r, pr, parent, kids)
 		return
 	}
-	var eps []frontend.Title
-	switch parent.Type {
-	case frontend.TypeShow:
-		eps, err = s.metadataGrandchildrenOf(ctx, pr, parent)
-	case frontend.TypeSeason:
-		eps, err = s.metadataChildren(ctx, pr, k)
-	default:
-		eps = []frontend.Title{*parent}
-	}
-	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
-		s.writeErr(w, r, err)
-		return
-	}
+
 	mc := s.titleContainer(ctx, parent)
 	mc.Key = parent.Key.String()
 	mc.Title1 = parent.Title
@@ -1455,6 +1481,34 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	}
 	mc.ViewMode = viewModeList
 	mc.Mixed = model.Ptr(true)
+	if page, handled, err := s.publishedLeafPage(ctx, r, pr, parent, watchlistParent); handled {
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		now := s.now()
+		for _, ep := range page.Items[:min(50, len(page.Items))] {
+			s.recentClients.recordTitle(r, pr, ep.Key, now)
+		}
+		mc.Metadata = s.renderTitles(ctx, pr, page.Items, renderOpts{media: true, inSection: true, availabilityInSQL: true})
+		mc.Size = len(mc.Metadata)
+		mc.SetPage(min(pr.Start, page.Total), page.Total)
+		s.write(w, r, mc)
+		return
+	}
+	var eps []frontend.Title
+	switch parent.Type {
+	case frontend.TypeShow:
+		eps, err = s.metadataGrandchildrenOf(ctx, pr, parent)
+	case frontend.TypeSeason:
+		eps, err = s.metadataChildren(ctx, pr, k)
+	default:
+		eps = []frontend.Title{*parent}
+	}
+	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+		s.writeErr(w, r, err)
+		return
+	}
 	// Filter before paging, as handleChildren does, so the window and
 	// totalSize count only episodes the viewer may see.
 	var usedWatchlistEps bool
@@ -1520,6 +1574,49 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		mc.SetPage(lo, len(eps))
 	}
 	s.write(w, r, mc)
+}
+
+// publishedLeafPage handles the canonical library's ordinary numbered page.
+// Provider layouts, owned-media scopes and explicit child queries use their
+// existing ancestry and presentation rules.
+func (s *Server) publishedLeafPage(ctx context.Context, r *http.Request, pr *Request, parent *frontend.Title, watchlist bool) (frontend.Page, bool, error) {
+	reader, ok := s.catalog().(interface {
+		PlexLeafPage(context.Context, frontend.Title, frontend.Filter, int, int) (frontend.Page, bool, error)
+	})
+	if !ok || !pr.HasPage || pr.Size < 0 || pr.User == nil || watchlist ||
+		(parent.Type != frontend.TypeShow && parent.Type != frontend.TypeSeason) || s.isExpKindKey(parent.Key) {
+		return frontend.Page{}, false, nil
+	}
+	for name := range r.URL.Query() {
+		if name != "type" && !childQueryParamIgnored(name) {
+			return frontend.Page{}, false, nil
+		}
+	}
+	section, ok := s.sectionForTitle(ctx, parent)
+	if !ok || section.Subset || !section.GeneratedCatalogue || section.PluginID != "" {
+		return frontend.Page{}, false, nil
+	}
+	if s.episodeOrder() != nil {
+		custom, err := s.episodeOrder().Customized(ctx, pr.User)
+		if err != nil || custom {
+			return frontend.Page{}, false, nil
+		}
+	}
+	filter := frontend.Filter{Type: frontend.TypeEpisode, MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
+	if blocks, ok := s.policy().(frontend.BrowseBlocksPolicy); ok {
+		filter.ExcludeGenres, filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
+	}
+	if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok {
+		var none bool
+		filter, none = s.exp().MergeShareFilter(filter, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
+		if none {
+			return frontend.Page{}, false, nil
+		}
+	}
+	child := filter
+	filter.ChildVisibility = &child
+	offset, limit := pr.pageOf(0)
+	return reader.PlexLeafPage(frontend.WithCatalogViewer(ctx, pr.User), *parent, filter, offset, limit)
 }
 
 func (s *Server) handleParent(w http.ResponseWriter, r *http.Request) {
@@ -2107,6 +2204,26 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 		}
 	}
 
+	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
+	if reader, ok := s.collections().(interface {
+		AuthoredCollectionPage(context.Context, *frontend.User, frontend.RatingKey, int, int) (frontend.Collection, frontend.Page, bool, error)
+	}); ok && sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL() &&
+		!s.viewerRestricted(pr.User) && !s.plexMetaOn() && shelfToken(r.URL.RawQuery) == "" {
+		offset, limit := pr.pageOf(0)
+		pageCtx := frontend.WithCatalogViewer(withStoredPolicy(ctx), pr.User)
+		c, page, handled, err := reader.AuthoredCollectionPage(pageCtx, pr.User, k, offset, limit)
+		if handled {
+			if err == nil && !s.visibilityCtx(pageCtx).CollectionAllowed(pr.User, &c) {
+				err = frontend.ErrNotFound
+			}
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			s.writeOrderedCollectionPage(w, r.WithContext(pageCtx), &c, k, page, offset)
+			return
+		}
+	}
 	c, err := s.collectionRaw(ctx, pr.User, k)
 	if err != nil {
 		s.writeErr(w, r, err)

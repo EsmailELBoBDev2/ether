@@ -12,6 +12,12 @@ import (
 )
 
 func init() {
+	const component = "catalog_plex_deck_window"
+	store.RegisterAfter(component, "catalog")
+	store.Register(component, 1, `
+CREATE INDEX plex_deck_premieres ON catalog_titles(released_ts,key)
+ WHERE type='episode' AND release_known=1 AND key%10000=1 AND (key/10000)%1000>1;
+`)
 	store.Register("catalog_plex_shelf_order", 1, `CREATE INDEX catalog_plex_shelf_order ON catalog_titles(type,released_ts DESC,key ASC); CREATE INDEX catalog_plex_show_order ON catalog_titles(show_key,key);`)
 }
 
@@ -118,7 +124,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 	}
 	// The viewer's watch rows are partitioned by entity: a movie is its own
 	// key, an episode belongs to its show.
-	const entityOf = `CASE WHEN w.rating_key>=4000000000000000 AND w.rating_key<5000000000000000 THEN 2000000000000000+(w.rating_key-4000000000000000)/10000000 ELSE w.rating_key END`
+	entityOf := store.LegacyWatchEntitySQL("w.rating_key")
 	const watchable = `((w.rating_key>=1000000000000000 AND w.rating_key<2000000000000000) OR (w.rating_key>=4000000000000000 AND w.rating_key<5000000000000000)) AND (w.view_offset_ns>0 OR w.view_count>0)`
 	// An OFFSET keeps each EXISTS a per-row key probe on PostgreSQL, which
 	// otherwise may hash it: read every browsable movie and every episode
@@ -149,7 +155,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
  UNION SELECT ` + entityOf + ` FROM state_watch w WHERE w.user_id=? AND w.last_viewed_at<=0 AND ` + watchable + `
  UNION SELECT 2000000000000000+(p.key-4000000000000000)/10000000 FROM catalog_titles p WHERE p.type='episode' AND p.release_known=1 AND p.released_ts>=? AND p.key%10000=1 AND (p.key/10000)%1000>1
 ), mine AS MATERIALIZED (
- SELECT w.*,` + entityOf + ` AS entity FROM state_watch w WHERE w.user_id=? AND ` + watchable + ` AND ` + entityOf + ` IN (SELECT entity FROM candidates)
+ SELECT w.*, candidates.entity FROM candidates CROSS JOIN state_watch w WHERE w.user_id=? AND (` + entityOf + `)=candidates.entity AND ` + watchable + `
 ), active AS (
  SELECT w.* FROM mine w WHERE ` + visible + `
 )`

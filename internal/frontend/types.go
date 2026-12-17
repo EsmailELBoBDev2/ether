@@ -1,6 +1,11 @@
 package frontend
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"context"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // Protocol adapters use these aliases to exchange host values without importing
 // domain packages directly. Their implementations remain owned by core.
@@ -273,4 +278,9 @@ type VersionIneligibleError = core.VersionIneligibleError
 // OutputGeometry returns the encoded square-pixel size at the height cap.
 func OutputGeometry(video *StreamInfo, maxHeight int) (int, int) {
 	return core.VideoOutputGeometry(video, maxHeight)
+}
+
+// WithMovieResumeCutoff applies the client's movie recency window to watch reads.
+func WithMovieResumeCutoff(ctx context.Context, since time.Time) context.Context {
+	return core.WithMovieResumeCutoff(ctx, since)
 }

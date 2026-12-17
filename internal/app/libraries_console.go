@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -316,6 +317,7 @@ func kindLibraryCounts(decl plugins.MediaKindMeta, tally map[string]int, stored 
 type consolePluginTallies struct {
 	levels  map[core.LibraryID]map[string]int
 	plugins map[string]int
+	sync    map[core.LibraryID]pluginitems.SyncState
 }
 
 func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Library, locale string, page *consolePluginTallies) libraryDTO {
@@ -390,7 +392,11 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 						}
 					}
 				}
-				if st, err := items.SyncStateOf(ctx, lib.PluginID, lib.KindKey); err == nil {
+				if page != nil && page.sync != nil {
+					if st, found := page.sync[lib.ID]; found {
+						dto.Sync = &st
+					}
+				} else if st, err := items.SyncStateOf(ctx, lib.PluginID, lib.KindKey); err == nil {
 					dto.Sync = &st
 				}
 			}
@@ -642,7 +648,7 @@ func (c *librariesConsole) browseTitles(ctx context.Context, lib core.Library, r
 	if q.Filter.Query != "" && (lib.Source != core.LibraryBuiltin || core.HasLibraryScopedRules(lib.Rules)) {
 		return c.app.catalog.BrowseLibrarySearch(store.WithCatalogueRead(ctx), q)
 	}
-	return c.app.collections.BrowseTitles(store.WithCatalogueRead(ctx), q)
+	return c.app.collections.BrowseTitles(catalog.WithConsoleEvidenceRevision(store.WithCatalogueRead(ctx)), q)
 }
 
 func (c *librariesConsole) library(w http.ResponseWriter, r *http.Request) (core.Library, bool) {
@@ -762,8 +768,14 @@ func (c *librariesConsole) handler() http.Handler {
 		if slices.ContainsFunc(libs, func(lib core.Library) bool { return lib.Source == core.LibraryPlugin }) {
 			if items, _, err := c.services(); err == nil && items != nil {
 				if levels, plugins, err := items.ConsoleTallies(ctx, libs); err == nil {
-					page = &consolePluginTallies{levels: levels, plugins: plugins}
+					states, _ := items.ConsoleSyncStates(ctx, libs)
+					page = &consolePluginTallies{levels: levels, plugins: plugins, sync: states}
 				}
+			}
+		}
+		if items := c.app.pluginItemsStore(); items != nil {
+			if decorated, err := items.WithConsoleKinds(ctx, libs); err == nil {
+				ctx = decorated
 			}
 		}
 		out := make([]libraryDTO, len(libs))

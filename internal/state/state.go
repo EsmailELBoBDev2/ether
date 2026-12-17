@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,8 @@ CREATE UNIQUE INDEX state_history_imported ON state_history(user_id, rating_key,
 	// Views without a date (imports) for the On Deck window, which keeps
 	// them; state_watch_last_viewed serves the dated ones.
 	store.Register("state_watch_undated", 1, `CREATE INDEX state_watch_undated ON state_watch(user_id, rating_key) WHERE last_viewed_at<=0;`)
+	store.RegisterAfter("state_plex_deck", "state")
+	store.Register("state_plex_deck", 1, `CREATE INDEX plex_deck_watch_entity ON state_watch(user_id,(`+store.LegacyWatchEntitySQL("rating_key")+`));`)
 	store.Register("state", 6, `ALTER TABLE state_playlists ADD COLUMN smart_uri TEXT NOT NULL DEFAULT '';`)
 
 }
@@ -1485,6 +1488,14 @@ func resumableStatus(ws core.WatchStatus, resumeAfter time.Duration) bool {
 	return core.ResumeEligible(ws.ViewOffset, ws.Duration, 0, true) || (ws.Duration > 0 && core.ResumeEligible(ws.ViewOffset, ws.Duration, 0, false))
 }
 
+const nonMovieResumeKey = "(rating_key<1000000000000000 OR rating_key>=2000000000000000)"
+
+func init() {
+	store.RegisterAfter("state_resume_series_window", "state")
+	store.Register("state_resume_series_window", 1, `CREATE INDEX state_resume_series_recency ON state_watch(user_id,last_viewed_at DESC,updated_at DESC,rating_key)
+		WHERE last_viewed_at>0 AND `+nonMovieResumeKey+`;`)
+}
+
 // InProgress returns items with a resume point, most recently viewed first.
 func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core.WatchStatus, error) {
 	return s.inProgress(ctx, userID, limit, time.Time{}, time.Time{})
@@ -1524,13 +1535,29 @@ func (s *State) inProgress(ctx context.Context, userID int64, limit int, since, 
 		bounds = " AND last_viewed_at>0 AND last_viewed_at>=? AND last_viewed_at<=?"
 		args = append(args, since.UnixNano(), at.UnixNano())
 	}
-	args = append(args, limit+len(pending))
-	rows, err := store.WorkDB(ctx, s.db).QueryContext(ctx, `SELECT rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at,
+	window := limit + len(pending)
+	const ordering = " ORDER BY last_viewed_at DESC, updated_at DESC, rating_key ASC LIMIT ?"
+	base := `SELECT rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at,
 		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at
 		FROM state_watch
-		WHERE user_id=? AND `+resumeIndexPredicate+` AND ((view_offset_ns>0 AND (`+resumable+` OR (reading_locator<>'' AND reading_fraction>0)))
-			OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))`+bounds+`
-		ORDER BY last_viewed_at DESC, updated_at DESC, rating_key ASC LIMIT ?`, args...)
+		WHERE user_id=? AND ` + resumeIndexPredicate + ` AND ((view_offset_ns>0 AND (` + resumable + ` OR (reading_locator<>'' AND reading_fraction>0)))
+			OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))`
+	movieSince := core.MovieResumeCutoff(ctx)
+	query, bind := base+bounds+ordering, append(slices.Clone(args), window)
+	if at.IsZero() && !movieSince.IsZero() {
+		// Each disjoint run can stop after the requested prefix. Older
+		// series use their own partial index and do not walk old movies.
+		query = "SELECT * FROM (" +
+			"SELECT * FROM (" + base + " AND last_viewed_at>0 AND last_viewed_at>=?" + ordering + ") recent UNION ALL " +
+			"SELECT * FROM (" + base + " AND last_viewed_at<1000000000" + ordering + ") undated UNION ALL " +
+			"SELECT * FROM (" + base + " AND last_viewed_at>0 AND last_viewed_at>=1000000000 AND last_viewed_at<? AND " + nonMovieResumeKey + ordering + ") series" +
+			") candidates" + ordering
+		stamp := max(movieSince.UnixNano(), int64(time.Second))
+		bind = append(slices.Clone(args), stamp, window)
+		bind = append(append(bind, args...), window)
+		bind = append(append(bind, args...), stamp, window, window)
+	}
+	rows, err := store.WorkDB(ctx, s.db).QueryContext(ctx, query, bind...)
 	if err != nil {
 		return nil, err
 	}
@@ -1574,6 +1601,9 @@ func (s *State) inProgress(ctx context.Context, userID int64, limit int, since, 
 	for k := range pending {
 		ws := current[k]
 		inWindow := at.IsZero() || (!ws.LastViewedAt.Before(since) && !ws.LastViewedAt.After(at))
+		if at.IsZero() && !movieSince.IsZero() && k.Kind() == core.KindMovie && ws.LastViewedAt.Unix() > 0 && ws.LastViewedAt.Before(movieSince) {
+			inWindow = false
+		}
 		if inWindow && resumableStatus(ws, s.ResumeAfter()) {
 			byKey[k] = ws
 		} else {

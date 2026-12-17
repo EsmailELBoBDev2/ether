@@ -209,14 +209,15 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	if pr == nil || pr.User == nil || t == nil || libraryToolClient(pr) || s.isExpKindKey(t.Key) {
 		return false
 	}
-	if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
-		return false
-	}
 	if reqCtx == nil {
 		reqCtx = ctx
 	}
+	if s.joinActivePrepare(reqCtx, pr, t) {
+		return true
+	}
+	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
 	if plezyClient(pr) || s.queues == nil {
-		return s.joinActivePrepare(reqCtx, pr, t)
+		return false
 	}
 	detailPage := metadataOptionOn(q.Get("includeRelated")) || metadataOptionOn(q.Get("includeExtras"))
 	maxAge := playIntentActiveQueueWindow
@@ -226,8 +227,16 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	role, previous, itemID := s.queues.ActiveQueueRole(pr.User.ID, pr.ClientID, t.Key, maxAge)
 	switch role {
 	case 1:
+		// Queue creation (or ownership) already admitted the tap. An exact
+		// response here must not fall through to browse-time version checks.
+		if exact {
+			return true
+		}
 		reqCtx = frontend.WithExplicitPlay(reqCtx)
 	case 2:
+		if exact {
+			return false
+		}
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
 			return s.joinActivePrepare(reqCtx, pr, t)
 		}

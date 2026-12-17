@@ -790,7 +790,19 @@ func (m *Manager) HasActivePrepare(user *core.User, key core.RatingKey, caps cor
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return !m.closed && m.activeFlightLocked(id) != nil
+	if m.closed {
+		return false
+	}
+	if m.activeFlightLocked(id) != nil {
+		return true
+	}
+	for owner, e := range m.warm {
+		if e.plexTap && owner.userID == id.userID && owner.clientID == id.clientID &&
+			owner.key == id.key && owner.surface == id.surface && m.now().Before(e.expires) {
+			return true
+		}
+	}
+	return false
 }
 
 // waitActivePrepare joins a foreground Prepare until it publishes the probed
@@ -1009,6 +1021,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 		}
 		for owner, e := range m.warm {
+			if e.plexTap && owner.userID == id.userID && owner.clientID == id.clientID &&
+				owner.key == id.key && owner.surface == id.surface && now.Before(e.expires) {
+				m.mu.Unlock()
+				return core.PrewarmDeferred
+			}
 			if (e.playProbe || e.isPromoted()) && owner.userID == id.userID && owner.clientID == id.clientID &&
 				owner.key != id.key && !opts.DuringPlayback {
 				select {
@@ -2485,7 +2502,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	case <-e.done:
 	default:
 		joining = true
-		if ctx.Value(localSourceRecheckKey{}) != nil || !sameSelection || (!isAutoVersionSelector(prefer) && !warmID.exact) || core.CachedIndexerSearch(ctx) ||
+		if !e.plexTap && (ctx.Value(localSourceRecheckKey{}) != nil || !sameSelection) || (!isAutoVersionSelector(prefer) && !warmID.exact) || core.CachedIndexerSearch(ctx) ||
 			core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
 			m.mu.Unlock()
 			return nil
@@ -2607,7 +2624,8 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	return &warmEntry{
 		res: &res, probe: probe, resolvedAt: e.resolvedAt, resolveViewer: e.resolveViewer,
 		detailPreparation: sameSelection && e.detailPreparation && caps.Protocol == "jellyfin",
-		playProbe:         sameSelection && (e.plexTap || (e.playProbe && !e.nextEpisode)),
+		plexTap:           e.plexTap && e.profileKey == profileKey(profile),
+		playProbe:         sameSelection && e.playProbe && !e.nextEpisode,
 	}
 }
 

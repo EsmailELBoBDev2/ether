@@ -213,7 +213,7 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 			} else if !vis.Playable(ctx, viewer, &t) {
 				return nil, core.ErrNotFound
 			}
-			if !ref.Watchlist {
+			if !ref.Watchlist && !ref.DetailCollectionMember {
 				discoveryTitles = append(discoveryTitles, t)
 			}
 			copy := t

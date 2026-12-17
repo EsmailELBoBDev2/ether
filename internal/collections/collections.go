@@ -1519,6 +1519,20 @@ func (s *Service) CheckMembers(ctx context.Context, user *core.User, key core.Ra
 			wantList = append(wantList, k)
 		}
 	}
+	if key.Kind() == core.KindCollection && core.DetailCollectionPolicy(ctx) {
+		if stored, ok := s.cat.(interface {
+			DetailCollection(context.Context, *core.User, int64) (string, []core.Title, error)
+		}); ok {
+			name, items, err := stored.DetailCollection(ctx, user, key.TMDB())
+			if err != nil {
+				return nil, false, err
+			}
+			for _, title := range filterTitlesByRating(items, user) {
+				delete(wantSet, title.Key)
+			}
+			return &core.Collection{Key: key, Title: name, Kind: "franchise", Type: core.TypeMovie}, len(wantSet) == 0, nil
+		}
+	}
 	if key.IsHomeNetwork() {
 		card, titles, err := s.networkWindow(ctx, user, key)
 		if err != nil {

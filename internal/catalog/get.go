@@ -129,7 +129,7 @@ func (c *Catalog) visibleTitle(t *core.Title) bool {
 
 func (c *Catalog) visibleTitleAt(ctx context.Context, t *core.Title) bool {
 	now, cfg := c.now(), c.config()
-	return c.visibleLocalTitle(t) && (c.HasPlaybackPin(t.Key) || c.upcomingMovie(t) ||
+	return c.visibleLocalTitle(t) && (core.DetailCollectionPolicy(ctx) && t.Type == core.TypeMovie || c.HasPlaybackPin(t.Key) || c.upcomingMovie(t) ||
 		(selectedEpisodeReleased(t, now) && (cfg.ReleaseMode != config.ModeDigital || c.homeVisibleAt(ctx, t, now, cfg.HomeReleaseOffsetDays))))
 }
 

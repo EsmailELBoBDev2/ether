@@ -2,9 +2,13 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // StoredGrandchildren returns, for each of shows it can answer from the
@@ -314,4 +318,98 @@ func (c *Catalog) queryEpisodeCandidates(ctx context.Context, query string, args
 		}
 	}
 	return out, rows.Err()
+}
+
+// HomeGroupEpisodes reads the committed canonical tree for shows that support
+// viewer episode groups. Home can use a partial mirror without fetching seasons.
+func (c *Catalog) HomeGroupEpisodes(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	out := make(map[core.RatingKey][]core.Title, len(shows))
+	memoKey := func(show core.RatingKey) string {
+		return fmt.Sprintf("catalog:home-group-episodes:%p:%d", c, show)
+	}
+	var missing []core.RatingKey
+	for _, show := range uniqueRatingKeys(shows) {
+		if episodes, ok := reqmemo.Lookup[[]core.Title](ctx, memoKey(show)); ok {
+			out[show] = episodes
+		} else {
+			missing = append(missing, show)
+		}
+	}
+	if len(missing) > 0 {
+		episodes, err := c.readHomeGroupEpisodes(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, show := range missing {
+			out[show], _ = reqmemo.Do(ctx, memoKey(show), func() ([]core.Title, error) { return episodes[show], nil })
+		}
+	}
+	return out, nil
+}
+
+func (c *Catalog) readHomeGroupEpisodes(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	out := make(map[core.RatingKey][]core.Title, len(shows))
+	now := c.now()
+	scope, args := c.keyMembership("t.show_key", false, shows)
+	dates := c.seasonDates("t", now.Unix())
+	query := `SELECT ` + prefixedCols("t") + `,
+ CASE WHEN t.type='season' THEN ` + dates.premiere + ` END,
+ CASE WHEN t.type='season' THEN ` + dates.eligible + ` END
+ FROM catalog_titles t WHERE ` + scope + ` AND
+ ((t.type='season' AND t.key<3900000000000000) OR (t.type='episode' AND t.key<5000000000000000 AND t.adult=0))
+ ORDER BY t.show_key, t.season, t.episode, t.key`
+	type seasonKey struct {
+		show   core.RatingKey
+		number int
+	}
+	pinned := make(map[seasonKey]bool)
+	if c.playbackPins.Load() != nil {
+		for _, pair := range c.pinSnapshot().seasons {
+			pinned[seasonKey{core.RatingKey(pair[0]), int(pair[1])}] = true
+		}
+	}
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	listable := make(map[seasonKey]bool)
+	hasSeasons := make(map[core.RatingKey]bool)
+	var episodes []core.Title
+	for rows.Next() {
+		var premiere, count sql.NullInt64
+		record, err := scanTitle(rows, &premiere, &count)
+		if err != nil {
+			return nil, err
+		}
+		row := record.t
+		if row.Type == core.TypeSeason {
+			hasSeasons[row.ShowKey] = true
+			key := seasonKey{row.ShowKey, row.Season}
+			row.ChildCount = int(count.Int64)
+			if premiere.Valid {
+				row.Released = time.Unix(premiere.Int64, 0).UTC()
+			}
+			listable[key] = !row.Adult && (listableSeason(&row, now) || pinned[key])
+		} else if row.IsReleased(now) || c.HasPlaybackPin(row.Key) {
+			episodes = append(episodes, row)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	kept := episodes[:0]
+	for _, row := range episodes {
+		if listable[seasonKey{row.ShowKey, row.Season}] || !hasSeasons[row.ShowKey] && !c.TMDBConfigured() {
+			kept = append(kept, row)
+		}
+	}
+	if err := c.hydrateTitleFacts(ctx, kept, factsFull); err != nil {
+		return nil, err
+	}
+	for _, row := range kept {
+		out[row.ShowKey] = append(out[row.ShowKey], row)
+	}
+	return out, nil
 }

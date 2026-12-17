@@ -84,6 +84,7 @@ type ServiceDeps struct {
 	PluginProbedMedia func(ctx context.Context, v *core.User, title core.Title) (core.MediaInfo, bool)
 	Visibility        Visibility
 	ArrChildren       func(context.Context, core.Title, bool, []string) ([]core.Title, error)
+	OwnedEpisodesPage func(context.Context, map[string][]core.RatingKey) (map[core.RatingKey][]core.Title, error)
 	StepAside         *StepAside
 	Get               func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
 	// CachedGet applies catalogue visibility without a network refresh.

@@ -159,46 +159,22 @@ func (s *Service) FilterVisibleRefs(ctx context.Context, lib core.Library, refs 
 	if err != nil {
 		return nil, err
 	}
-	uniq := make([]core.ItemRef, 0, len(refs))
-	seen := make(map[core.ItemRef]bool, len(refs))
-	for _, r := range refs {
-		if r != "" && !seen[r] {
-			seen[r] = true
-			uniq = append(uniq, r)
-		}
+	set, bound := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
+	args := append([]any{lib.ID, bound}, pArgs...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx,
+		`SELECT i.item_ref FROM plugin_items i WHERE i.library_id=? AND i.item_ref IN (`+set+`) AND NOT (`+q+`)`, args...)
+	if err != nil {
+		return nil, err
 	}
-	const chunkSize = 500
-	for start := 0; start < len(uniq); start += chunkSize {
-		chunk := uniq[start:min(start+chunkSize, len(uniq))]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, 0, 1+len(chunk)+len(pArgs))
-		args = append(args, int64(lib.ID))
-		for i, r := range chunk {
-			placeholders[i] = "?"
-			args = append(args, string(r))
-		}
-		args = append(args, pArgs...)
-		rows, err := s.db.QueryContext(ctx,
-			`SELECT i.item_ref FROM plugin_items i WHERE i.library_id = ? AND i.item_ref IN (`+strings.Join(placeholders, ",")+`) AND NOT (`+q+`)`,
-			args...)
-		if err != nil {
+	defer rows.Close()
+	for rows.Next() {
+		var ref core.ItemRef
+		if err := rows.Scan(&ref); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var refStr string
-			if err := rows.Scan(&refStr); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			visible[core.ItemRef(refStr)] = true
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
+		visible[ref] = true
 	}
-	return visible, nil
+	return visible, rows.Err()
 }
 
 // FilterVisibleIDs evaluates lib's visibility policy for externalIDs belonging

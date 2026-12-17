@@ -323,6 +323,7 @@ func (s *Server) showSeasonLeafCounts(ctx context.Context, pr *Request, show fro
 // its items render. A failed preference batch can supply known grouped shows.
 // Detail pages still resolve show counts after a successful batch.
 type episodeOrderView struct {
+	homeGroups    map[frontend.RatingKey]frontend.HomeEpisodeGroup
 	detailedShows bool                        // detail pages still resolve canonical visible season counts
 	grouped       map[frontend.RatingKey]bool // shows with an alternate episode group
 	children      map[frontend.RatingKey]int  // visible children of those shows
@@ -343,7 +344,8 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 	seen := map[frontend.RatingKey]bool{}
 	for i := range ts {
 		t := &ts[i]
-		if (t.Type != frontend.TypeShow && t.Type != frontend.TypeEpisode) || !viewerEpisodeOrder(t) {
+		episodeCard := t.Type == frontend.TypeEpisode || buildingHomeScreen(ctx) && t.Type == frontend.TypeSeason
+		if (t.Type != frontend.TypeShow && !episodeCard) || !viewerEpisodeOrder(t) {
 			continue
 		}
 		if t.Type == frontend.TypeShow {
@@ -353,6 +355,38 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 			seen[k] = true
 			shows = append(shows, k)
 		}
+	}
+	if reader, ok := s.episodeOrder().(frontend.HomeEpisodeOrder); ok && buildingHomeScreen(ctx) {
+		ctx = reqmemo.WithPageSnapshot(ctx)
+		start := time.Now()
+		grouped, err := reader.HomeGrouped(ctx, pr.User, shows)
+		if err != nil {
+			s.warnEnrichment(ctx, pr, "load episode orders", start, err)
+		}
+		v.grouped = grouped
+		if v.grouped == nil {
+			v.grouped = map[frontend.RatingKey]bool{}
+		}
+		v.homeGroups = map[frontend.RatingKey]frontend.HomeEpisodeGroup{}
+		if len(grouped) == 0 {
+			return v
+		}
+		var keys []frontend.RatingKey
+		for key := range grouped {
+			keys = append(keys, key)
+		}
+		if groups, err := reader.HomeGroups(ctx, pr.User, keys); err == nil {
+			v.homeGroups = groups
+		}
+		v.children = make(map[frontend.RatingKey]int, len(showCards))
+		var seasons []frontend.Title
+		for key := range showCards {
+			seasons = append(seasons, v.homeGroups[key].Seasons...)
+		}
+		for _, season := range s.visibleTitles(ctx, pr.User, seasons) {
+			v.children[titleShow(&season)]++
+		}
+		return v
 	}
 	start := time.Now()
 	grouped, err := s.episodeOrder().Grouped(ctx, pr.User, shows)
@@ -439,7 +473,16 @@ func (s *Server) applyEpisodeOrder(ctx context.Context, pr *Request, t *frontend
 	if t.Type != frontend.TypeEpisode || v.grouped != nil && !v.grouped[titleShow(t)] {
 		return
 	}
-	season, index, name, ok := s.episodeOrder().Position(ctx, pr.User, t.Key)
+	var season, index int
+	var name string
+	var ok bool
+	if v.homeGroups != nil {
+		var pos frontend.HomeEpisodePosition
+		pos, ok = v.homeGroups[titleShow(t)].Positions[t.Key]
+		season, index, name = pos.Season, pos.Episode, pos.Name
+	} else {
+		season, index, name, ok = s.episodeOrder().Position(ctx, pr.User, t.Key)
+	}
 	if !ok {
 		return
 	}

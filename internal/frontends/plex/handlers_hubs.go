@@ -554,6 +554,8 @@ func stampIncluded(md []model.Metadata) {
 type hubTitlePageKey struct{}
 
 type hubTitlePage struct {
+	spokenCounts    map[frontend.RatingKey]spokenLeafCounts
+	spokenPrepared  bool
 	guids           map[frontend.RatingKey]string
 	plexMeta        plexMetaBatch
 	state           map[frontend.RatingKey]frontend.WatchStatus
@@ -628,6 +630,11 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		ctx = s.withOwnerArtworkPage(ctx, all)
 		s.preloadUltraBlur(ctx, all)
+		if buildingHomeScreen(ctx) {
+			ctx = s.withSpokenBookPage(ctx, pr, all)
+			batch.spokenCounts = s.spokenAlbumCounts(ctx, pr, all)
+			batch.spokenPrepared = true
+		}
 		batch.state = s.stateFor(ctx, pr, watch)
 		if pr.User != nil {
 			if pre, ok := s.playback().(resumePagePreloader); ok {

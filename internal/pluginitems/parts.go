@@ -356,39 +356,22 @@ func (s *Service) CountPartsMany(ctx context.Context, refs []core.ItemRef) (map[
 		}
 		s.partsState.CompareAndSwap(0, 2)
 	}
-	const chunkSize = 250
-	for start := 0; start < len(refs); start += chunkSize {
-		chunk := refs[start:min(start+chunkSize, len(refs))]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, len(chunk))
-		for i, ref := range chunk {
-			placeholders[i] = "?"
-			args[i] = string(ref)
-		}
-		rows, err := s.db.QueryContext(ctx, `
-			SELECT item_ref, COUNT(*)
-			FROM plugin_item_parts
-			WHERE item_ref IN (`+strings.Join(placeholders, ",")+`)
-			GROUP BY item_ref`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var refStr string
-			var n int
-			if err := rows.Scan(&refStr, &n); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[core.ItemRef(refStr)] = n
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
+	set, arg := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT item_ref, COUNT(*) FROM plugin_item_parts
+ WHERE item_ref IN (`+set+`) GROUP BY item_ref`, arg)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	for rows.Next() {
+		var ref core.ItemRef
+		var n int
+		if err := rows.Scan(&ref, &n); err != nil {
+			return nil, err
+		}
+		out[ref] = n
+	}
+	return out, rows.Err()
 }
 
 func scanStoredPart(scanner interface{ Scan(...any) error }) (StoredPart, error) {

@@ -2197,3 +2197,9 @@ type MusicParentGroup struct {
 type MusicParentReader interface {
 	MusicParentItems(context.Context, *Viewer, Device, string, []MusicParentGroup, ItemQuery) (Page, bool, error)
 }
+
+// StoredSpokenBook contains the stored album identity and its viewer-visible tracks.
+type StoredSpokenBook struct {
+	Title  Title
+	Tracks []Title
+}

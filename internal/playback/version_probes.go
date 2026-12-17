@@ -557,6 +557,49 @@ func (m *Manager) CachedItemProbe(key core.RatingKey) (core.MediaInfo, bool) {
 	if m == nil || !key.IsPluginKey() {
 		return core.MediaInfo{}, false
 	}
+	liveInfo, liveFound := m.liveItemProbe(key)
+	if liveFound && len(liveInfo.Chapters) > 0 {
+		return core.CloneMediaInfo(liveInfo), true
+	}
+
+	if info, ok := m.CachedProbeByKeys([]string{itemProbeContentKey(key)}); ok &&
+		(!liveFound || len(info.Chapters) > len(liveInfo.Chapters)) {
+		return info, true
+	}
+	if liveFound {
+		return core.CloneMediaInfo(liveInfo), true
+	}
+	return core.MediaInfo{}, false
+}
+
+// CachedItemProbes reads durable facts for a set of plugin containers.
+func (m *Manager) CachedItemProbes(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]core.MediaInfo {
+	out := make(map[core.RatingKey]core.MediaInfo)
+	if m == nil {
+		return out
+	}
+	var pending []core.RatingKey
+	var contentKeys []string
+	for _, key := range keys {
+		if info, ok := m.liveItemProbe(key); ok {
+			out[key] = info
+			if len(info.Chapters) > 0 {
+				continue
+			}
+		}
+		pending = append(pending, key)
+		contentKeys = append(contentKeys, itemProbeContentKey(key))
+	}
+	durable := m.CachedProbesByKeys(ctx, contentKeys)
+	for i, key := range pending {
+		if info, ok := durable[contentKeys[i]]; ok && len(info.Chapters) > len(out[key].Chapters) {
+			out[key] = info
+		}
+	}
+	return out
+}
+
+func (m *Manager) liveItemProbe(key core.RatingKey) (core.MediaInfo, bool) {
 	var liveInfo core.MediaInfo
 	var liveFound bool
 	var liveAt time.Time
@@ -583,18 +626,7 @@ func (m *Manager) CachedItemProbe(key core.RatingKey) (core.MediaInfo, bool) {
 			}
 		}
 	}
-	if liveFound && len(liveInfo.Chapters) > 0 {
-		return core.CloneMediaInfo(liveInfo), true
-	}
-
-	if info, ok := m.CachedProbeByKeys([]string{itemProbeContentKey(key)}); ok &&
-		(!liveFound || len(info.Chapters) > len(liveInfo.Chapters)) {
-		return info, true
-	}
-	if liveFound {
-		return core.CloneMediaInfo(liveInfo), true
-	}
-	return core.MediaInfo{}, false
+	return core.CloneMediaInfo(liveInfo), liveFound
 }
 
 // CachedReleaseProbe returns known facts from the local release and vault caches.

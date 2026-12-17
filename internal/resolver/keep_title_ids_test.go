@@ -93,10 +93,9 @@ func TestKeepRankingEntryPoints(t *testing.T) {
 	}
 }
 
-// With plugin ranking configured but no ranking session, every Keep entry
-// point records an evidence gap on the context it judges with, including a
-// reusable evaluation prepared under another context. The same release
-// without plugin ranking leaves no gap, and Play records none.
+// Without a plugin host, plugin ranking does not apply: every Keep entry
+// point ranks without it as Play does and records no evidence gap, also for
+// a reusable evaluation prepared under another context.
 func TestKeepPluginRankingGap(t *testing.T) {
 	for _, plugin := range []bool{true, false} {
 		for _, entry := range []string{"FeedCandidate", "FeedEvaluation", "SearchEvidenceCandidate", "VerifyFeedCandidate", "rankCandidates", "Play"} {
@@ -134,8 +133,8 @@ func TestKeepPluginRankingGap(t *testing.T) {
 					ctx, cov = core.WithSearchCoverage(core.WithExplicitPlay(t.Context()))
 					_, _, _ = s.FeedCandidate(ctx, title, r)
 				}
-				if want := plugin && entry != "Play"; cov.MissingEvidence() != want {
-					t.Fatalf("evidence gap %v, want %v", cov.MissingEvidence(), want)
+				if cov.MissingEvidence() {
+					t.Fatal("evidence gap without a plugin host")
 				}
 			})
 		}

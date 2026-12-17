@@ -85,16 +85,8 @@ func TestKeepExpiredAnimeMap(t *testing.T) {
 				if err := s.flushSeaDex(keep); err != nil {
 					t.Fatal(err)
 				}
-				if mode == "current miss" {
-					// The first lookup ran on a map Keep had not checked yet and
-					// stores nothing; the next pass confirms the miss.
-					if rows, err := s.SearchForKeep(keep, title, "1080p"); len(rows) != 0 || !errors.Is(err, core.ErrSourceUnavailable) {
-						t.Fatal(rows, err)
-					}
-					if err := s.flushSeaDex(keep); err != nil {
-						t.Fatal(err)
-					}
-				}
+				// The first lookup checks the current map itself, so a
+				// current miss is confirmed on the first pass.
 				var absent bool
 				if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resolver_seadex_keys WHERE anilist_id=0)").Scan(&absent); err != nil {
 					t.Fatal(err)

@@ -432,12 +432,12 @@ func TestKeepShareOfSharedWindows(t *testing.T) {
 	}
 }
 
-// Keep's count of an account's recent uncached adds reads only that
-// account's last hour of claims, whatever the account's history: the
-// query searches an index by account and send time. Checked on the
-// production query's plan with years of old claims, the hour's claims and
-// another account's, on a fresh database and on one migrated from the
-// previous debrid version.
+// Keep's count of an account's recent uncached adds uses the index on
+// account and send time, with the send time as a condition of the plan,
+// whatever the account's history. Checked on the production query's plan
+// with old claims, the hour's claims and another account's, on a fresh
+// database and on one migrated from the previous debrid version with the
+// claims already written.
 func TestKeepPlayUncachedAddsUsesIndex(t *testing.T) {
 	for _, from := range []string{"fresh", "upgrade"} {
 		t.Run(from, func(t *testing.T) {
@@ -451,9 +451,6 @@ func TestKeepPlayUncachedAddsUsesIndex(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component='debrid' AND version=11`); err != nil {
-					t.Fatal(err)
-				}
-				if err := store.Migrate(ctx, db); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -470,6 +467,13 @@ func TestKeepPlayUncachedAddsUsesIndex(t *testing.T) {
 					if _, err := db.ExecContext(ctx, insert, fmt.Sprintf("c%d", n), acct, fmt.Sprintf("%040x", n), at.UnixMilli(), "acked", 0, "", "play"); err != nil {
 						t.Fatal(err)
 					}
+				}
+			}
+			if from == "upgrade" {
+				// The claims were written before the version: the migration
+				// indexes the rows already there.
+				if err := store.Migrate(ctx, db); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if _, err := db.ExecContext(ctx, `ANALYZE`); err != nil {
@@ -513,7 +517,7 @@ func TestKeepPlayUncachedAddsUsesIndex(t *testing.T) {
 			}
 			joined := strings.Join(plan, "\n")
 			t.Logf("plan:\n%s", joined)
-			// Both the account and the send time are search terms of the index.
+			// The named index is used and the send time is a condition.
 			byTime := strings.Contains(joined, "sent_at>?") || strings.Contains(joined, "sent_at >=")
 			if !strings.Contains(joined, "debrid_claims_account_sent") || !byTime {
 				t.Fatalf("plan %q, want a search of debrid_claims_account_sent by account and send time", joined)

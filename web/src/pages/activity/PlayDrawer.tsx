@@ -40,6 +40,7 @@ import { useAsync, useInterval } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
 import { releaseReasonLabel } from "../../lib/releases";
 import { useTitle } from "../../lib/titles";
+import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
@@ -500,10 +501,12 @@ function TimelinePanel({
 export function PlayDrawer({
   id,
   session,
+  showReleaseAvailability = false,
   onClose,
 }: {
   id: string | null;
   session?: Stream | null;
+  showReleaseAvailability?: boolean;
   onClose: () => void;
 }) {
   const [messageOpen, setMessageOpen] = useState(false);
@@ -556,6 +559,14 @@ export function PlayDrawer({
         ? live.key
         : undefined;
   const media = useTitle(id ? titleKey : undefined);
+  const availabilityHref =
+    showReleaseAvailability &&
+    media &&
+    media.key === titleKey &&
+    !media.contentKind &&
+    (media.type === "movie" || media.type === "show" || media.type === "episode")
+      ? releaseTitleHref(media.key)
+      : null;
   const releaseId = live?.releaseId || p?.releaseId;
   const canBlockRelease = useCanBlockRelease();
 
@@ -652,7 +663,18 @@ export function PlayDrawer({
       size="md"
       title={displayTitle}
       documentTitle={displayTitle}
-      description={description}
+      description={
+        availabilityHref ? (
+          <span className="inline-flex flex-wrap items-baseline gap-x-3">
+            {description ? <span>{description}</span> : null}
+            <Link className="text-primary hover:underline" to={availabilityHref}>
+              {t("Release availability")}
+            </Link>
+          </span>
+        ) : (
+          description
+        )
+      }
       footer={
         hasTimelineActions || canReportRelease || canMessagePlayer ? (
           <div className="flex w-full flex-wrap items-center justify-end gap-3">

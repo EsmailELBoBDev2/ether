@@ -1521,6 +1521,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if route.fallback {
 				trace.Candidates = append(route.first.Candidates, trace.Candidates...)
 				trace.Discovery = append(route.first.Discovery, trace.Discovery...)
+				trace.SearchDuration += route.first.SearchDuration
 				trace.TotalDuration += route.first.TotalDuration
 			}
 		}
@@ -2485,7 +2486,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	} else if len(cands) == 0 && searchErr == nil && ctx.Err() == nil {
 		rescueTried = true
 		// An answer with only rejected releases leaves Play with no usable
-		// copy. Give broader discovery its own time under the caller deadline.
+		// copy. Try broader discovery within the remaining discovery budget.
 		answer := discoverRescue(ctx, playbackSearch(ctx))
 		var rejected bool
 		cands, results, rejected, err = s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates", answer)

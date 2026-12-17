@@ -1221,7 +1221,7 @@ func (p *searchPreparation) canUsePartial(ctx context.Context, rows []core.Relea
 		return true
 	}
 	route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting)
-	if route == nil || route.discoveryDeadline.IsZero() || route.fallback {
+	if route == nil || route.discoveryDeadline.IsZero() || route.fallback || time.Now().Before(route.discoveryDeadline) {
 		return false
 	}
 	// The preferred pass may have no anime match while a numbered episode

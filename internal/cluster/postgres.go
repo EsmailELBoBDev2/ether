@@ -130,6 +130,8 @@ func duplicateNodeError(nodeID, path string) error {
 // sent while it was down are lost; it is also delivered after the first
 // LISTEN, covering events sent before this node joined the bus.
 type Postgres struct {
+	busSchema string // selected before the listener starts
+
 	o     Options
 	db    *sql.DB
 	local Local
@@ -447,13 +449,12 @@ func (p *Postgres) Start(ctx context.Context) error {
 		}
 	}
 	p.connCfg = cfg
+	if err := p.db.QueryRowContext(joinCtx, `SELECT current_schema()`).Scan(&p.busSchema); err != nil {
+		return fmt.Errorf("cluster: read schema: %w", err)
+	}
 	ch := p.o.Channel
 	if ch == "" {
-		var schema string
-		if err := p.db.QueryRowContext(joinCtx, `SELECT current_schema()`).Scan(&schema); err != nil {
-			return fmt.Errorf("cluster: read schema: %w", err)
-		}
-		ch = channelFor(schema)
+		ch = channelFor(p.busSchema)
 	}
 	p.channel.Store(&ch)
 	// Do not start listeners or background work until this incarnation owns
@@ -1336,7 +1337,11 @@ func (p *Postgres) listenLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		conn, err := p.connect(ctx, "bus", nil)
 		if err == nil {
-			if _, err = conn.Exec(ctx, `LISTEN `+pgx.Identifier{p.Channel()}.Sanitize()); err != nil {
+			_, err = conn.Exec(ctx, `LISTEN `+pgx.Identifier{p.Channel()}.Sanitize())
+			if err == nil {
+				_, err = conn.Exec(ctx, `LISTEN ether_catalog_tallies`)
+			}
+			if err != nil {
 				conn.Close(context.Background())
 			}
 		}
@@ -1402,9 +1407,16 @@ func (p *Postgres) receive(ctx context.Context, conn *pgx.Conn) error {
 			}
 			continue
 		}
-		if n != nil {
-			p.dispatch(n.Payload)
+		if n == nil {
+			continue
 		}
+		if n.Channel == "ether_catalog_tallies" {
+			if n.Payload == p.busSchema {
+				p.bus.deliver("catalog-tallies", nil)
+			}
+			continue
+		}
+		p.dispatch(n.Payload)
 	}
 }
 

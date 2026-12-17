@@ -108,6 +108,7 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("catalog: %w", err)
 	}
 
+	a.closers = append(a.closers, a.catalog.FollowTallyChanges(a.clusterNode()))
 	var stopJobs context.CancelFunc
 	a.catalogJobs, stopJobs = context.WithCancel(context.WithoutCancel(ctx))
 	a.closers = append(a.closers, func() {

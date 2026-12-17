@@ -303,6 +303,7 @@ func TestKeepInventoryReadErrors(t *testing.T) {
 		{"auth", http.StatusUnauthorized, "", ErrAuth},
 		{"cooldown", http.StatusTooManyRequests, "120", nil},
 		{"outage", http.StatusServiceUnavailable, "", nil},
+		{"transport", 0, "", nil},
 	}
 	for _, pv := range providers {
 		for _, f := range failures {
@@ -321,6 +322,9 @@ func TestKeepInventoryReadErrors(t *testing.T) {
 							body = `{"success":true,"data":[{"id":7,"hash":"bad","download_state":"queued"}]}`
 						case listed == at:
 							failed = true
+							if f.status == 0 {
+								return nil, errors.New("connection reset")
+							}
 							status, body = f.status, `{"success":false,"status":"error","error":"failure"}`
 							if f.retryAfter != "" {
 								h.Set("Retry-After", f.retryAfter)

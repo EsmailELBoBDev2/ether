@@ -159,10 +159,10 @@ func TestCompactPlexPickerSourceFactsAndMobileManualOffers(t *testing.T) {
 				t.Fatalf("unexpected picker facts: %+v", body.Media)
 			}
 			if client.nativeSuffix {
-				if pick.Resolution != "4k" || strings.Contains(pick.Title, "4K") || strings.Contains(pick.Title, "1080p") {
-					t.Fatalf("native picker should put the source resolution in its suffix: %+v", pick)
+				if pick.Resolution != "4k" || !strings.Contains(pick.Title, "2160p") || strings.Contains(pick.Title, "1080p") {
+					t.Fatalf("native picker should keep the PMS resolution and show 2160p in the title: %+v", pick)
 				}
-			} else if !strings.Contains(pick.Title, "4K") {
+			} else if pick.Resolution != "4k" || !strings.Contains(pick.Title, "2160p") {
 				t.Fatalf("Web title should include the source resolution: %+v", pick)
 			}
 			if client.product == "Plex for Android (Mobile)" {

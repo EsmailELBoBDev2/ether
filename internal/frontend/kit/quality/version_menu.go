@@ -56,13 +56,19 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 	if v.Auto {
 		parts = append(parts, word(extend.T("Auto").Source))
 	}
-	if resolutionSuffix == "" {
+	if resolutionSuffix == "4k" && showReadiness {
+		parts = append(parts, "2160p")
+	} else if resolutionSuffix == "" {
 		height := versionMenuHeight(v)
 		if showReadiness && v.Info.Estimated && info.Height > 0 {
 			height = info.ResolutionTier()
 		}
 		if height > 0 {
-			parts = append(parts, core.ResolutionLabel(0, height))
+			if height == 2160 && showReadiness {
+				parts = append(parts, "2160p")
+			} else {
+				parts = append(parts, core.ResolutionLabel(0, height))
+			}
 		}
 	}
 	if v.MenuEdition != "" {
@@ -95,7 +101,7 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 			return
 		}
 		candidate := append(parts, part)
-		if utf8.RuneCountInString(join(candidate, separator)) <= budget || len(parts) == 0 {
+		if showReadiness || utf8.RuneCountInString(join(candidate, separator)) <= budget || len(parts) == 0 {
 			parts = candidate
 		} else if utf8.RuneCountInString(join(candidate, "·")) <= budget {
 			separator, parts = "·", candidate
@@ -124,7 +130,7 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 	add(source)
 	if !placeholder {
 		add(VersionAudioLabel(info))
-		if size := VersionPayloadSize(v.Release.Size, v.Info); size > 0 && !v.Auto {
+		if size := VersionPayloadSize(v.Release.Size, v.Info); size > 0 && (showReadiness || !v.Auto) {
 			gb := strconv.FormatFloat(float64(size)/(1<<30), 'f', 1, 64)
 			format := extend.T("{size} GB").Source
 			add(rowtext.Template(format, "size", gb).Render(locale, strings.ReplaceAll(format, "{size}", gb)))
@@ -146,7 +152,7 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 	key := func(label string) string { return resolutionSuffix + "\x00" + label }
 	for n := 2; used[key(label)]; n++ {
 		suffix := " · " + strconv.Itoa(n)
-		for len(parts) > max(1, required) && utf8.RuneCountInString(join(parts, separator)+suffix) > budget {
+		for !showReadiness && len(parts) > max(1, required) && utf8.RuneCountInString(join(parts, separator)+suffix) > budget {
 			parts = parts[:len(parts)-1]
 		}
 		label = join(parts, separator) + suffix

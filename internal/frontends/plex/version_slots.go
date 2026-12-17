@@ -241,8 +241,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
 	compactLabels := make(map[string]bool, len(versions))
+	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	configuredAuto := len(versions) > 0 && versions[0].ID == frontend.KindAutoVersionID
-	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
+	compactMenu := len(versions) > 1 && (streams || plexWeb) && compactPlexVersionMenu(pr) &&
 		(configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
 	// A plain Watch uses Android's own Media ranking. Expose only Auto as
 	// a delivery candidate before admission. The picker still gets each
@@ -251,7 +252,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		selected == int64(t.Key) && len(versions) > 1 && configuredAuto
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
-	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	htmlTV := plexSmartTVClient(pr)
 	_, hasReleaseChoices := s.svc().variants.(frontend.ReleaseChoiceSource)
 	stored := selection{}
@@ -474,35 +474,36 @@ func compactPlexVersionMenu(pr *Request) bool {
 }
 
 func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
-	resolutionSuffix := ""
+	resolution := ""
+	if video := v.Info.Video(); !v.Info.Estimated && video != nil {
+		resolution = videoResolution(video.Width, video.Height)
+	}
 	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
 		v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
 	}
-	if plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") {
-		if video := v.Info.Video(); !v.Info.Estimated && video != nil {
-			resolutionSuffix = videoResolution(video.Width, video.Height)
+	if resolution == "" {
+		resolution = videoResolution(0, v.Release.Info.Height)
+	}
+	if resolution == "" {
+		resolution = m.VideoResolution
+	}
+	m.VideoResolution = resolution
+	resolutionSuffix := ""
+	if !strings.EqualFold(pr.Product, "Plex Web") {
+		if resolution == "" {
+			// The native pickers otherwise append an empty resolution suffix.
+			m.VideoResolution = "unknown"
 		}
-		if resolutionSuffix == "" {
-			resolutionSuffix = videoResolution(0, v.Release.Info.Height)
-		}
-		if resolutionSuffix == "" {
-			resolutionSuffix = m.VideoResolution
-		}
-		if resolutionSuffix == "" {
-			resolutionSuffix = "unknown"
-		}
-		m.VideoResolution = resolutionSuffix
+		resolutionSuffix = m.VideoResolution
 	}
 	if v.Availability == "" && v.Release.GrantedLocalFile() {
 		v.Availability = frontend.VersionInstant
 	}
 	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
 	attr := "title"
-	// iOS queues carry full source titles, and empty Web choices carry
-	// their configured search labels. Put readiness in their display text.
+	// iOS queues carry full source titles alongside the picker label.
 	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == key && pr.catalogueDetailKey != key
-	emptyWebChoice := strings.EqualFold(pr.Product, "Plex Web") && !v.Auto && placeholderSlot(v)
-	if iosQueue || emptyWebChoice {
+	if iosQueue {
 		attr = "displayTitle"
 	}
 	hasLabel := false

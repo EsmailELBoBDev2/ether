@@ -118,7 +118,7 @@ type homeWindow struct {
 }
 
 func (r *recorder) recordHome(imp impression) {
-	key := homeWindowKey{imp.userID, time.Now().UnixNano() / int64(homeImpressionWindow)}
+	key := homeWindowKey{imp.userID, r.now().UnixNano() / int64(homeImpressionWindow)}
 	at := imp.observationTime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -137,8 +137,10 @@ func (r *recorder) recordHome(imp impression) {
 	// start. Carry any newly changed shelves into the next timer batch.
 	next := window
 	if window.sealed {
-		key.window++
-		next = r.home[key]
+		for next != nil && next.sealed {
+			key.window++
+			next = r.home[key]
+		}
 		if next == nil {
 			if len(r.home) >= cap(r.ch) {
 				return
@@ -180,7 +182,7 @@ func (r *recorder) recordHome(imp impression) {
 // flushHome seals each selected window once and writes one packed row per
 // viewer and window. The same prepared payload survives a transient failure.
 func (r *recorder) flushHome(ctx context.Context, viewer int64) {
-	current := time.Now().UnixNano() / int64(homeImpressionWindow)
+	current := r.now().UnixNano() / int64(homeImpressionWindow)
 	r.mu.Lock()
 	batch := map[homeWindowKey]*homeWindow{}
 	for key, window := range r.home {

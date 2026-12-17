@@ -51,6 +51,7 @@ type recorder struct {
 	flushReq         chan impressionFlush
 	every            time.Duration
 	maxBatch         int
+	now              func() time.Time
 	mu               sync.Mutex
 	closed           bool
 	home             map[homeWindowKey]*homeWindow
@@ -61,7 +62,7 @@ type recorder struct {
 
 func newRecorder(st *sqlStore, log *slog.Logger, buffer int, every time.Duration) *recorder {
 	return &recorder{store: st, log: log, ch: make(chan impression, buffer), flushReq: make(chan impressionFlush),
-		every: every, maxBatch: 256, home: make(map[homeWindowKey]*homeWindow)}
+		every: every, maxBatch: 256, now: time.Now, home: make(map[homeWindowKey]*homeWindow)}
 }
 
 // record keeps the newest impressions when the buffer fills. The writer

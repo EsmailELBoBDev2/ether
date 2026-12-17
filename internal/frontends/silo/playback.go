@@ -589,17 +589,43 @@ func (i *instance) resolveLiveFile(r *http.Request, v *frontend.Viewer, fileID s
 }
 
 func (i *instance) resolveLiveChannelFileID(ctx context.Context, _ *frontend.Viewer, fileID string) (string, string) {
-	n, err := ids.ParseDecimal(fileID)
-	if err != nil || !isLiveChannelFileID(fileID) {
+	if !isLiveChannelFileID(fileID) {
 		return "", ""
 	}
-	guid, err := i.host.IDs.Resolve(ctx, "silo", "live-channel", int32(n-liveChannelFileBit))
+	n, _ := ids.ParseDecimal(fileID)
+	guid, err := i.host.IDs.Resolve(ctx, "silo", "live-channel", int32(n-compactSplit))
+	if err == nil {
+		if _, err := ids.ParseGUID(ids.Channel, guid); err == nil {
+			return "", guid
+		}
+		return "", ""
+	}
+	if n < derivedStart || i.host.LiveTV == nil || (!errors.Is(err, frontend.ErrNotFound) && !errors.Is(err, ids.ErrInvalid)) {
+		return "", ""
+	}
+	channels, err := i.host.LiveTV.AllChannels(ctx)
 	if err != nil {
 		return "", ""
 	}
-	if _, err = ids.ParseGUID(ids.Channel, guid); err != nil {
-		return "", ""
+	guid = ""
+	for _, channel := range channels {
+		candidate, err := ids.StringGUID(ids.Channel, channel.ID)
+		if err != nil || derivedWireID("live-channel", candidate) != n {
+			continue
+		}
+		wire, err := i.liveChannelFileID(ctx, candidate)
+		if err != nil {
+			return "", ""
+		}
+		if wire != fileID {
+			continue
+		}
+		if guid != "" && guid != candidate {
+			return "", ""
+		}
+		guid = candidate
 	}
+	// The caller still checks the selected channel against this viewer.
 	return "", guid
 }
 

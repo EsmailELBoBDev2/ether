@@ -70,8 +70,6 @@ func (i *instance) titleDTO(r *http.Request, t frontend.Title, state frontend.Wa
 	return out
 }
 
-const liveChannelFileBit int64 = 1 << 30
-
 const liveCardCap = 4096
 
 type liveChannelCardMeta struct {
@@ -82,21 +80,14 @@ type liveChannelCardMeta struct {
 
 func isLiveChannelFileID(fileID string) bool {
 	n, err := ids.ParseDecimal(fileID)
-	return err == nil && n > liveChannelFileBit && n <= 1<<31-1
+	return err == nil && n > compactSplit && n <= 1<<31-1
 }
 
 func (i *instance) liveChannelFileID(ctx context.Context, channelGUID string) (string, error) {
 	if _, err := ids.ParseGUID(ids.Channel, channelGUID); err != nil {
 		return "", err
 	}
-	n, err := i.host.IDs.Compact(ctx, "silo", "live-channel", channelGUID)
-	if err != nil {
-		return "", err
-	}
-	if n <= 0 || int64(n) >= liveChannelFileBit {
-		return "", errors.New("silo: live channel ID capacity exhausted")
-	}
-	return strconv.FormatInt(liveChannelFileBit+int64(n), 10), nil
+	return i.wireID(ctx, "live-channel", channelGUID)
 }
 
 func (i *instance) rememberLiveCard(channelGUID string, meta liveChannelCardMeta) {
@@ -297,7 +288,11 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 		if view.Type == "show" {
 			kind = "series"
 		}
-		wire, err := i.wireID(r.Context(), "library", view.ID)
+		wire := nowAvailableLibraryID
+		var err error
+		if view.ID != nowAvailableLibraryID {
+			wire, err = i.wireID(r.Context(), "library", view.ID)
+		}
 		if err != nil {
 			http.Error(w, "Unavailable", 503)
 			return

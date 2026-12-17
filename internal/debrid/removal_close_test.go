@@ -111,28 +111,37 @@ func removeStates(t *testing.T, e *adoptEnv) map[string]string {
 // reached stay due for the next one.
 func TestRemovalServiceClose(t *testing.T) {
 	for _, kind := range deletingKinds {
-		t.Run(kind+"/a start, during the item's read", func(t *testing.T) {
-			e := newAdoptEnv(t, kind, 0)
-			e.crashed()
-			// A second due row, another trial's item, after the first.
-			if _, err := e.db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, acked_at, item_id, item_kind, origin, proof, outcome, cached_only, remove_state, cleanup_due)
+		for _, taken := range []bool{false, true} {
+			name := kind + "/a start, during the item's read"
+			if taken {
+				name += ", the next item taken up"
+			}
+			t.Run(name, func(t *testing.T) {
+				e := newAdoptEnv(t, kind, 0)
+				e.crashed()
+				// A second due row, another trial's item, after the first.
+				if _, err := e.db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, acked_at, item_id, item_kind, origin, proof, outcome, cached_only, remove_state, cleanup_due)
 SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id, purpose, state, sent_at+1, acked_at, '78', item_kind, origin, proof, outcome, cached_only, remove_state, cleanup_due FROM debrid_claims`, strings.Repeat("cd", 20)); err != nil {
-				t.Fatal(err)
-			}
-			b, hook := block(t)
-			e.f.onItem.Store(hook)
-			s := e.f.service(e.db, nil)
-			b.wait(t)
-			closeWithin(t, s, 10*time.Second)
-			b.ended(t, s)
-			if got := e.f.removes.Load(); got != 0 {
-				t.Fatalf("deletes %d, want 0", got)
-			}
-			states := removeStates(t, e)
-			if states["second"] != removeDue {
-				t.Fatalf("rows %v: the row the start had not reached is no longer due", states)
-			}
-		})
+					t.Fatal(err)
+				}
+				b, hook := block(t)
+				e.f.onItem.Store(hook)
+				s := e.f.service(e.db, nil)
+				b.wait(t)
+				if taken {
+					s.takeUp(s.active()[0].accountFP(), "78")
+				}
+				closeWithin(t, s, 10*time.Second)
+				b.ended(t, s)
+				if got := e.f.removes.Load(); got != 0 {
+					t.Fatalf("deletes %d, want 0", got)
+				}
+				states := removeStates(t, e)
+				if want := map[bool]string{false: removeDue, true: removeKept}[taken]; states["second"] != want {
+					t.Fatalf("rows %v: the row the start had not reached is %q, want %q", states, states["second"], want)
+				}
+			})
+		}
 		t.Run(kind+"/a deferred decision, in the provider's delete", func(t *testing.T) {
 			e := newAdoptEnv(t, kind, 1) // a cluster node defers every delete
 			b, hook := block(t)

@@ -197,25 +197,19 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 			})
 		}
 		f.mu.Unlock()
-		var removing atomic.Int32
-		setBeforeWrite(svc.claims, func(ctx context.Context) bool {
-			if ctx.Value(claimOpKindKey{}) == "removing" {
-				removing.Add(1)
-			}
-			return true
-		})
 		c, _ := svc.claimCleanup("")
 		svc.finishClaimCleanup(t.Context(), c)
 		flushClaims(t, svc.claims)
 		svc.Close()
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if len(f.deleted) != 1 || f.deleted[0] != "T1" || t2Reads.Load() != 0 || removing.Load() != 1 {
-			t.Fatalf("deleted %v, T2 reads %d, removing records %d: want T1 only, no T2 read, one record", f.deleted, t2Reads.Load(), removing.Load())
+		if len(f.deleted) != 1 || f.deleted[0] != "T1" || t2Reads.Load() != 0 {
+			t.Fatalf("deleted %v, T2 reads %d: want T1 only, no T2 read", f.deleted, t2Reads.Load())
 		}
 		var state string
-		if err := db.QueryRow(`SELECT remove_state FROM debrid_claims WHERE claim_id='second'`).Scan(&state); err != nil || state != removeKept {
-			t.Fatalf("second row %q (%v), want %q", state, err, removeKept)
+		var started int64
+		if err := db.QueryRow(`SELECT remove_state, remove_started_at FROM debrid_claims WHERE claim_id='second'`).Scan(&state, &started); err != nil || state != removeKept || started != 0 {
+			t.Fatalf("second row %q started %d (%v), want %q and never recorded as removing", state, started, err, removeKept)
 		}
 	})
 }

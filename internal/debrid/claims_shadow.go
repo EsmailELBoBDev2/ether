@@ -226,7 +226,7 @@ type ClaimShadowKey struct {
 	Why       string // the policy's reason
 	Committed bool   // the claim's ack row had committed at the decision
 	Late      bool   // it committed only after the decision
-	Veto      string // what kept it today before any delete: "config", "in-use" or ""
+	Veto      string // what kept it today before any delete: "config", "in-use", "rule" or ""
 	Today     string // what today's code did: removed, remove-failed or kept
 }
 

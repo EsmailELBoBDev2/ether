@@ -226,12 +226,13 @@ func (s *Service) Close() {
 	s.endLife()
 	s.hintJobs.close()
 	s.verdictWriter.close()
+	// The removal work was cancelled first and never waits on a write once
+	// cancelled: it ends, then what it wrote last (a taken item settled
+	// kept) drains with the rest, before the database closes.
+	s.cleanups.Wait()
 	ctx, cancel := context.WithTimeout(context.Background(), claimDrainWait)
 	defer cancel()
 	s.claims.close(ctx)
-	// The removal work was cancelled first; what it still writes is
-	// abandoned by the closed writer, so it ends before the database does.
-	s.cleanups.Wait()
 }
 
 // WaitSearchCacheHints blocks until no search-time ask is queued or

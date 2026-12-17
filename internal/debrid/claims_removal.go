@@ -566,8 +566,10 @@ func (s *Service) closing() bool {
 // ("removing") is never sent again.
 func (s *Service) finishClaimCleanup(ctx context.Context, c claimCleanup) {
 	now := c.now()
+	// Oldest first, so the order rows are worked in is fixed.
 	rows, err := c.db.QueryContext(ctx, `SELECT claim_id, provider_id, provider_kind, account_fp, info_hash, item_id, item_kind, origin, proof, acked_at FROM debrid_claims
-WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND purpose=? AND cached_only=1 AND install_id=? AND node_id=? AND sent_at<? AND cleanup_due>=?`,
+WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND purpose=? AND cached_only=1 AND install_id=? AND node_id=? AND sent_at<? AND cleanup_due>=?
+ORDER BY sent_at, claim_id`,
 		removeDue, claimAcked, purposeTrial, c.install, c.nodeID, c.start.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		s.log.Debug("debrid: read unfinished claim cleanup", "err", err)
@@ -610,6 +612,9 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 	for _, j := range jobs {
 		d, e, a := j.d, j.e, j.a
 		if ctx.Err() != nil { // closing: the rest stay due for the next start
+			if a.isTaken() { // but a taken item is kept
+				a.settleKept()
+			}
 			j.done()
 			continue
 		}

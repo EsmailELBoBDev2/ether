@@ -362,6 +362,17 @@ func guardRemove(ctx context.Context) error {
 	return nil
 }
 
+// offCaller reports a decision made off any caller's path: a deferred
+// decision on its own goroutine, or a start's.
+func (a *claimAttempt) offCaller() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deferred
+}
+
 // closing reports whether the attempt's Service is closing.
 func (a *claimAttempt) closing() bool {
 	return a != nil && a.scope != nil && a.scope.svc.closing()

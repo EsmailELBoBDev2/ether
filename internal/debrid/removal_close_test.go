@@ -340,3 +340,51 @@ func TestRemovalClosingVetoes(t *testing.T) {
 		})
 	}
 }
+
+// The sharing sample never waits on a caller's path: a busy lock there
+// counts as shared at once. Off it (a deferred or start decision) a lock
+// the finishing acquisition still holds for a moment is tried again for
+// about a second, and only a lock busy all that time counts as shared.
+func TestRemovalSharingSampleWaitsOnlyOffCaller(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		patient bool
+		holdFor time.Duration // how long the pacer's lock stays held (0: all along)
+		cancel  bool
+		shared  bool
+		within  time.Duration
+	}{
+		{"caller, busy", false, 0, false, true, 50 * time.Millisecond},
+		{"off the caller, busy a moment", true, 60 * time.Millisecond, false, false, time.Second},
+		{"off the caller, busy all along", true, 0, false, true, 2 * time.Second},
+		{"off the caller, closing", true, 0, true, true, 50 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			scope := claimTestScope(nil, "realdebrid", true)
+			p := &accountPacer{acquiring: map[string]*hashOwner{}}
+			o := &hashOwner{p: p, hash: testHash, parallel: 1}
+			p.acquiring[testHash] = o
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), hashOwnerKey{}, o))
+			defer cancel()
+			if row.cancel {
+				cancel()
+			}
+			p.mu.Lock()
+			released := make(chan struct{})
+			if row.holdFor > 0 {
+				go func() { time.Sleep(row.holdFor); p.mu.Unlock(); close(released) }()
+			}
+			start := time.Now()
+			got := scope.sharingPossible(ctx, "T1", row.patient)
+			took := time.Since(start)
+			if row.holdFor > 0 {
+				<-released
+			} else {
+				p.mu.Unlock()
+			}
+			if got != row.shared || took > row.within {
+				t.Fatalf("shared %v after %v, want %v within %v", got, took, row.shared, row.within)
+			}
+		})
+	}
+}

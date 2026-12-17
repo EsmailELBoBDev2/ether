@@ -195,6 +195,9 @@ func TestClaimHooksNeverWait(t *testing.T) {
 		"(*claimAttempt).recheck":          true,
 		"(*claimAttempt).othersCommitted":  true,
 		"(*claimAttempt).adoptionRecorded": true,
+		// Patient only off a caller's path (a deferred or start decision);
+		// on it, one TryLock (TestRemovalSharingSampleWaitsOnlyOffCaller).
+		"lockSoon": true,
 	}
 	blocking := []string{"Wait", "Sleep", "Exec", "ExecContext", "Query", "QueryContext", "QueryRow", "QueryRowContext", "Begin", "BeginTx", "Prepare", "PrepareContext"}
 	fset := token.NewFileSet()

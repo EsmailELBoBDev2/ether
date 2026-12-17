@@ -103,7 +103,7 @@ type removalSnapshot struct {
 func snapshotRemoval(ctx context.Context, att *claimAttempt, reason claimReason, id string) removalSnapshot {
 	facts, known, committed, pending := att.snapshotFacts(id)
 	if reason == reasonUncachedTrial && facts.claimed && facts.ownInstall && !facts.queued && facts.origin == originCreated && !facts.mismatch {
-		facts.shared = att.scope.sharingPossible(ctx, id)
+		facts.shared = att.scope.sharingPossible(ctx, id, att.offCaller())
 	}
 	policy, why := gateWouldRemove(reason, facts)
 	return removalSnapshot{att: att, known: known, pending: pending, facts: facts, reason: reason, key: ClaimShadowKey{
@@ -125,10 +125,13 @@ func (snap removalSnapshot) mayDefer() bool {
 
 // The existing MayRemove checks cover cluster leases and Play protection.
 // Also look for parallel or superseded acquisitions and items another Play
-// has already taken. A busy lock means unknown. Never wait for this sample.
-func (s *claimScope) sharingPossible(ctx context.Context, id string) bool {
+// has already taken. A busy lock means unknown. Never wait for this sample
+// on a caller's path; off it (patient: a deferred or start decision, which
+// runs right behind the acquisition that still holds the pacer's lock for
+// a moment) a busy lock is tried again for a short while.
+func (s *claimScope) sharingPossible(ctx context.Context, id string, patient bool) bool {
 	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil {
-		if !o.p.mu.TryLock() {
+		if !lockSoon(ctx, &o.p.mu, patient) {
 			return true
 		}
 		// The owner may have finished by the time a deferred removal is
@@ -140,7 +143,7 @@ func (s *claimScope) sharingPossible(ctx context.Context, id string) bool {
 			return true
 		}
 	} else if p := s.pacer; p != nil {
-		if !p.mu.TryLock() {
+		if !lockSoon(ctx, &p.mu, patient) {
 			return true
 		}
 		running := p.acquiring[strings.ToLower(s.hash)] != nil
@@ -152,12 +155,40 @@ func (s *claimScope) sharingPossible(ctx context.Context, id string) bool {
 	if s.svc == nil {
 		return false
 	}
-	if !s.svc.playTrialsMu.TryLock() {
+	if !lockSoon(ctx, &s.svc.playTrialsMu, patient) {
 		return true
 	}
 	tracked := s.svc.playTrials[leaseKey{s.providerID, id}] != nil
 	s.svc.playTrialsMu.Unlock()
 	return tracked
+}
+
+// lockRetries are the pauses before each further try of a busy lock off a
+// caller's path: about a second in all.
+var lockRetries = []time.Duration{5 * time.Millisecond, 20 * time.Millisecond, 75 * time.Millisecond, 200 * time.Millisecond, 600 * time.Millisecond}
+
+// lockSoon takes mu if it is free; if patient, it tries again after each
+// of lockRetries before giving up. It never blocks on mu itself.
+func lockSoon(ctx context.Context, mu *sync.Mutex, patient bool) bool {
+	if mu.TryLock() {
+		return true
+	}
+	if !patient {
+		return false
+	}
+	for _, d := range lockRetries {
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return false
+		case <-t.C:
+		}
+		if mu.TryLock() {
+			return true
+		}
+	}
+	return false
 }
 
 // report counts the removal with today's outcome. An ack still queued at

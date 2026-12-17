@@ -237,10 +237,10 @@ func supersedesTimeout(c CandidateTrace) bool {
 // candidate still gets a fair chance to verify after slow discovery).
 // Never extends an earlier parent deadline.
 func withForegroundHealthDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
-	return withHealthDeadline(ctx, minForegroundHealthCheck)
+	return withHealthDeadline(ctx, minForegroundHealthCheck, false)
 }
 
-func withHealthDeadline(ctx context.Context, minimum time.Duration) (context.Context, context.CancelFunc) {
+func withHealthDeadline(ctx context.Context, minimum time.Duration, local bool) (context.Context, context.CancelFunc) {
 	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
 	if p == nil || p.playDeadline.IsZero() {
 		return ctx, func() {}
@@ -264,6 +264,9 @@ func withHealthDeadline(ctx context.Context, minimum time.Duration) (context.Con
 	}
 	if parent, ok := ctx.Deadline(); ok && !parent.After(cutoff) {
 		return ctx, func() {}
+	}
+	if local {
+		return core.WithLocalStartupTimeout(ctx, time.Until(cutoff), nil)
 	}
 	return context.WithDeadline(ctx, cutoff)
 }

@@ -209,7 +209,29 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	if f.Kind == KindStrm || f.Unreadable || f.MatchState == StateIgnored {
 		return nil, core.ErrNotAvailable
 	}
-	hook := s.failHook(root, fileID)
+	return core.RunLocalStartupIO(ctx, func() error {
+		current, err := s.GetRoot(ctx, root.ID)
+		if errors.Is(err, ErrNotFound) || err == nil && (!current.Online || current.generation != root.generation) {
+			return ErrRootOffline
+		}
+		return nil
+	}, func(src core.MediaSource) {
+		_ = src.Close()
+	}, func() (core.MediaSource, error) {
+		src, err := s.openPlaybackFiles(ctx, full, root, f, stack, releaseID)
+		if err != nil {
+			return nil, err
+		}
+		if err := core.ReadLocalStartupByte(ctx, src); err != nil {
+			_ = src.Close()
+			return nil, err
+		}
+		return src, nil
+	})
+}
+
+func (s *Service) openPlaybackFiles(ctx context.Context, full string, root Root, f File, stack stackManifest, releaseID string) (core.MediaSource, error) {
+	hook := s.failHook(root, f.ID)
 	open := s.fileOpener(ctx, root)
 	if len(stack.members) > 0 {
 		return stack.open(root.Path, path.Base(f.RelPath), releaseID, hook, open)

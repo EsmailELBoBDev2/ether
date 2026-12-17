@@ -20,7 +20,7 @@ func (m *Manager) startupContext(ctx context.Context, caps core.ClientCaps, fore
 	if !foreground || !boundedStartup(ctx, caps) {
 		return context.WithTimeout(ctx, m.opts.PrepareTimeout)
 	}
-	return context.WithTimeoutCause(ctx, min(m.opts.PrepareTimeout, startupSelectionTimeout), core.ErrPlaybackSourceTimeout)
+	return core.WithLocalStartupTimeout(core.WithLocalStartupWait(ctx), min(m.opts.PrepareTimeout, startupSelectionTimeout), core.ErrPlaybackSourceTimeout)
 }
 
 func boundedStartup(ctx context.Context, caps core.ClientCaps) bool {
@@ -38,6 +38,7 @@ type startupProbeOnlyKey struct{}
 type startupAttempt struct {
 	mu       sync.Mutex
 	last     time.Time
+	diskWait time.Duration
 	phase    string
 	received int64
 	read     int64
@@ -62,6 +63,7 @@ func (a *startupAttempt) advance(ctx context.Context, received, read int) {
 	defer a.mu.Unlock()
 	if ctx.Err() == nil {
 		a.last = time.Now()
+		a.diskWait, _ = core.LocalStartupWaitTime(ctx)
 		a.received += int64(received)
 		a.read += int64(read)
 	}
@@ -69,7 +71,8 @@ func (a *startupAttempt) advance(ctx context.Context, received, read int) {
 
 func startupAttemptContext(parent context.Context) (context.Context, *startupAttempt, context.CancelFunc) {
 	a := &startupAttempt{last: time.Now(), phase: "open"}
-	hard, cancelHard := context.WithTimeoutCause(parent, startupCandidateLimit, errStartupCeiling)
+	a.diskWait, _ = core.LocalStartupWaitTime(parent)
+	hard, cancelHard := core.WithLocalStartupTimeout(parent, startupCandidateLimit, errStartupCeiling)
 	attempt, cancelIdle := context.WithCancelCause(hard)
 	var timer *time.Timer
 	a.mu.Lock()
@@ -79,7 +82,12 @@ func startupAttemptContext(parent context.Context) (context.Context, *startupAtt
 		if attempt.Err() != nil {
 			return
 		}
-		if remaining := time.Until(a.last.Add(startupCandidateIdle)); remaining > 0 {
+		waited, pending := core.LocalStartupWaitTime(parent)
+		if pending {
+			timer.Reset(250 * time.Millisecond)
+			return
+		}
+		if remaining := time.Until(a.last.Add(startupCandidateIdle + waited - a.diskWait)); remaining > 0 {
 			timer.Reset(remaining)
 			return
 		}
@@ -110,10 +118,10 @@ type startupTimeout struct {
 
 func (a *startupAttempt) timeout(ctx context.Context) (startupTimeout, bool) {
 	var rule string
-	switch context.Cause(ctx) {
-	case errStartupStalled:
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errStartupStalled):
 		rule = "stalled"
-	case errStartupCeiling:
+	case errors.Is(cause, errStartupCeiling):
 		rule = "ceiling"
 	default:
 		return startupTimeout{}, false

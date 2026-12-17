@@ -854,7 +854,7 @@ func validateGrantedFile(ctx context.Context, pluginID, rawPath string, folders 
 		path string
 		info os.FileInfo
 	}
-	res, err := runFSWithContext(ctx, nil, func() (validated, error) {
+	res, err := runGrantedFileIO(ctx, nil, func() (validated, error) {
 		for _, root := range folders {
 			root = strings.TrimSpace(root)
 			if root == "" {
@@ -914,6 +914,13 @@ func validateGrantedFile(ctx context.Context, pluginID, rawPath string, folders 
 	return res.path, res.info, nil
 }
 
+func runGrantedFileIO[T any](ctx context.Context, cleanup func(T), fn func() (T, error)) (T, error) {
+	if core.LocalStartupIOAllowed(ctx) {
+		return core.RunLocalStartupIO(ctx, nil, cleanup, fn)
+	}
+	return runFSWithContext(ctx, cleanup, fn)
+}
+
 func runFSWithContext[T any](ctx context.Context, cleanup func(T), fn func() (T, error)) (T, error) {
 	var zero T
 	if ctx == nil || ctx.Done() == nil {
@@ -971,7 +978,7 @@ func (s *StreamSources) openGrantedLocalFile(ctx context.Context, pluginID, reso
 			return nil, plugins.ErrPermissionDenied
 		}
 	}
-	return runFSWithContext(ctx, func(f *os.File) {
+	return runGrantedFileIO(ctx, func(f *os.File) {
 		if f != nil {
 			_ = f.Close()
 		}
@@ -1356,14 +1363,26 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		if name == "" {
 			name = filepath.Base(resolved)
 		}
-		return &localFileSource{
+		src := &localFileSource{
 			file:      f,
 			path:      resolved,
 			size:      fi.Size(),
 			name:      name,
 			releaseID: relID,
 			origin:    lp.Origin,
-		}, nil
+		}
+		_, err = core.RunLocalStartupIO(ctx, nil, func(core.MediaSource) { _ = src.Close() }, func() (core.MediaSource, error) {
+			if err := core.ReadLocalStartupByte(ctx, src); err != nil {
+				_ = src.Close()
+				return nil, err
+			}
+			return src, nil
+		})
+		if err != nil {
+			_ = src.Close()
+			return nil, err
+		}
+		return src, nil
 	}
 	if e.inner == nil {
 		return nil, errors.New("plugins: no inner stream engine")

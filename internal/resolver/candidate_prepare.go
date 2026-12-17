@@ -89,7 +89,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		if end, ok := parent.Deadline(); ok && m.rel.OpensOnDemand() && m.keys.addonOrder > 0 && playbackSearch(parent) {
 			budget = time.Until(end)
 		}
-		checkCtx, cancel := context.WithTimeout(parent, budget)
+		checkCtx, cancel := core.WithLocalStartupTimeout(parent, budget, nil)
 		defer cancel()
 		var checked validation
 		if m.prepared != nil {
@@ -617,7 +617,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				if playChecks != nil && !pinned && s.canStartUsenetBeforeFullHealth(ctx, rel) {
 					minimum = max(minUsenetHealthAfterGrab, minimum-v.fetchDuration)
 				}
-				healthCtx, cancelHealth := withHealthDeadline(ctx, minimum)
+				healthCtx, cancelHealth := withHealthDeadline(ctx, minimum, rel.GrantedLocalFile())
 				var evidence *core.ReleaseEvidence
 				healthKeys := s.releaseHealth.KeysForObservation(rel)
 				if s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) && s.releaseHealth.Observing() {

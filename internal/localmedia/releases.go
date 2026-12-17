@@ -160,7 +160,10 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		allowed, _ := core.CatalogViewerAllowedLibraries(ctx)
 		if slices.Equal(allowed, page.allowed) {
 			if result, found := page.releases[key]; found {
-				return slices.Clone(result), nil
+				if page.err != nil {
+					return nil, page.err
+				}
+				return slices.Clone(result), page.failures[key]
 			}
 		}
 	}
@@ -361,11 +364,21 @@ func buildLocalReleases(identity releaseIdentity, hits []releaseHit, stacks map[
 }
 
 type releasePageKey struct{}
+type releaseMediaFacts struct {
+	info  core.MediaInfo
+	found bool
+}
+
 type releasePage struct {
-	service  *Service
-	viewer   int64
-	allowed  []core.LibraryID
-	releases map[releaseIdentity][]core.Release
+	service    *Service
+	viewer     int64
+	allowed    []core.LibraryID
+	releases   map[releaseIdentity][]core.Release
+	failures   map[releaseIdentity]error
+	sidecars   map[int64][]core.StreamInfo
+	sidecarErr error
+	media      map[int64]releaseMediaFacts
+	err        error
 }
 
 func (s *Service) hasOnlineReleaseRoots(ctx context.Context) (bool, error) {
@@ -385,10 +398,10 @@ func (s *Service) WithReleasePage(ctx context.Context, viewer *core.Viewer, requ
 	}
 	readCtx := core.WithCatalogViewer(ctx, viewer)
 	allowed, _ := core.CatalogViewerAllowedLibraries(readCtx)
-	page := releasePage{s, core.CatalogViewerID(readCtx), allowed, map[releaseIdentity][]core.Release{}}
-	online, err := s.hasOnlineReleaseRoots(readCtx)
-	if err != nil {
-		return ctx
+	page := releasePage{
+		service: s, viewer: core.CatalogViewerID(readCtx), allowed: allowed,
+		releases: map[releaseIdentity][]core.Release{}, failures: map[releaseIdentity]error{},
+		media: map[int64]releaseMediaFacts{},
 	}
 	var identities []releaseIdentity
 	for _, req := range requests {
@@ -400,47 +413,117 @@ func (s *Service) WithReleasePage(ctx context.Context, viewer *core.Viewer, requ
 			}
 		}
 	}
-	if !online {
-		return context.WithValue(ctx, releasePageKey{}, page)
+	online, err := s.hasOnlineReleaseRoots(readCtx)
+	if err != nil {
+		page.err = err
+	} else if online && len(identities) > 0 {
+		page.err = s.loadReleasePage(readCtx, identities, page)
 	}
-	for chunk := range store.Chunks(identities, 64) {
-		var branches []string
-		var args []any
-		for slot, key := range chunk {
-			cte, params, ok := s.eligibleReleaseIDs(readCtx, key.id, key.season, key.episode, true)
-			if ok {
-				branches = append(branches, fmt.Sprintf("SELECT matched.*, %d AS page_slot FROM (%s%s) matched", slot, cte, releaseFilesSQL(key.season >= 0)))
-				args = append(args, params...)
+	if page.err == nil && reqmemo.PageSnapshot(ctx) {
+		page.sidecars = make(map[int64][]core.StreamInfo)
+		var files []int64
+		for _, releases := range page.releases {
+			for _, release := range releases {
+				id, ok := ParseGUID(release.GUID)
+				if _, seen := page.sidecars[id]; ok && !seen {
+					files = append(files, id)
+					page.sidecars[id] = nil
+				}
 			}
 		}
-		if len(branches) == 0 {
-			continue
-		}
-		query := "SELECT * FROM (" + strings.Join(branches, " UNION ALL ") +
-			") page ORDER BY page_slot, size DESC, id, episode_season, episode_number"
-		rows, err := s.db.QueryContext(readCtx, query, args...)
-		if err != nil {
-			return ctx
-		}
-		hits, err := scanReleaseHits(rows, true)
-		rows.Close()
-		if err != nil {
-			return ctx
-		}
-		stacks, err := s.releaseStacks(readCtx, hits)
-		if err != nil {
-			return ctx
-		}
-		for slot, key := range chunk {
-			releases, err := buildLocalReleases(key, hits[slot], stacks)
-			if err != nil {
-				delete(page.releases, key)
-				continue
-			}
-			page.releases[key] = releases
-		}
+		page.sidecarErr = s.readSidecarStreams(ctx, files, page.sidecars)
 	}
 	return context.WithValue(ctx, releasePageKey{}, page)
+}
+
+// loadReleasePage drives the existing identity indexes from the requested
+// keys. The SQL text stays fixed as the mix and number of title IDs change.
+func (s *Service) loadReleasePage(ctx context.Context, identities []releaseIdentity, page releasePage) error {
+	type target struct {
+		Slot    int    `json:"slot"`
+		Key     int64  `json:"title_key"`
+		TMDB    int64  `json:"tmdb"`
+		IMDB    string `json:"imdb"`
+		TVDB    int64  `json:"tvdb"`
+		AniDB   int64  `json:"anidb"`
+		Season  int    `json:"season"`
+		Episode int    `json:"episode"`
+	}
+	targets := make([]target, len(identities))
+	for i, key := range identities {
+		id := key.id
+		targets[i] = target{i, int64(id.Key), id.TMDB, id.IMDB, id.TVDB, id.AniDB, key.season, key.episode}
+	}
+	encoded, _ := json.Marshal(targets)
+	requested := `SELECT json_extract(value,'$.slot'), json_extract(value,'$.title_key'), json_extract(value,'$.tmdb'),
+		json_extract(value,'$.imdb'), json_extract(value,'$.tvdb'), json_extract(value,'$.anidb'),
+		json_extract(value,'$.season'), json_extract(value,'$.episode') FROM json_each(?)`
+	libraries := `SELECT value FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		requested = `SELECT * FROM json_to_recordset(CAST(? AS JSON)) AS target(slot INTEGER,title_key BIGINT,tmdb BIGINT,
+			imdb TEXT,tvdb BIGINT,anidb BIGINT,season INTEGER,episode INTEGER)`
+		libraries = `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
+	}
+	movies, restricted := s.effectiveAllowedLibraries(ctx, "movie")
+	episodes, _ := s.effectiveAllowedLibraries(ctx, "episode")
+	movieLibraries, _ := json.Marshal(append([]core.LibraryID{}, movies...))
+	episodeLibraries, _ := json.Marshal(append([]core.LibraryID{}, episodes...))
+	q := `WITH requested(slot,title_key,tmdb,imdb,tvdb,anidb,season,episode) AS (` + requested + `),
+		matches(slot,id) AS (
+			SELECT w.slot,f.id FROM requested w CROSS JOIN local_files f WHERE f.match_state='matched' AND f.title_key<>0 AND f.title_key=w.title_key
+			UNION SELECT w.slot,f.id FROM requested w CROSS JOIN local_files f WHERE f.match_state='matched' AND f.tmdb<>0 AND f.tmdb=w.tmdb
+			UNION SELECT w.slot,f.id FROM requested w CROSS JOIN local_files f WHERE f.match_state='matched' AND f.imdb<>'' AND f.imdb=w.imdb
+			UNION SELECT w.slot,f.id FROM requested w CROSS JOIN local_files f WHERE f.match_state='matched' AND f.tvdb<>0 AND f.tvdb=w.tvdb
+			UNION SELECT w.slot,f.id FROM requested w CROSS JOIN local_files f WHERE f.match_state='matched' AND f.anidb<>0 AND f.anidb=w.anidb
+		)
+		SELECT f.*, r.library_id,r.path,r.device_id,
+			COALESCE(ep.season,-1),COALESCE(ep.episode,0),COALESCE(ep.absolute,0),w.slot
+		FROM matches m JOIN requested w ON w.slot=m.slot
+		JOIN (SELECT ` + fileCols + ` FROM local_files) f ON f.id=m.id
+		JOIN local_roots r ON r.id=f.root_id` + RootNodeJoinSQL + `
+		LEFT JOIN local_file_episodes ep ON w.season>=0 AND ep.file_id=f.id
+		WHERE ` + RootOnlineSQL + `<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
+		AND f.kind IN (?,?,?) AND f.extra_type=''
+		AND ((w.season<0 AND f.match_kind='movie' AND (NOT ? OR r.library_id IN (` + libraries + `)))
+			OR (w.season>=0 AND f.match_kind='episode' AND (NOT ? OR r.library_id IN (` + libraries + `))
+				AND EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=f.id AND e.season=w.season AND e.episode=w.episode)))
+		ORDER BY w.slot,f.size DESC,f.id,ep.season,ep.episode`
+	rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, q, string(encoded), s.nodeID, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm),
+		restricted, string(movieLibraries), restricted, string(episodeLibraries))
+	if err != nil {
+		return err
+	}
+	hits, err := scanReleaseHits(rows, true)
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	stacks, err := s.releaseStacks(ctx, hits)
+	if err != nil {
+		return err
+	}
+	seen := make(map[int64]bool)
+	for slot, key := range identities {
+		for _, hit := range hits[slot] {
+			if seen[hit.ID] {
+				continue
+			}
+			seen[hit.ID] = true
+			var facts releaseMediaFacts
+			result := stacks[hit.ID]
+			if result.err == nil {
+				facts.info, facts.found = localFileMediaInfo(hit.File, result.manifest)
+			}
+			page.media[hit.ID] = facts
+		}
+		releases, err := buildLocalReleases(key, hits[slot], stacks)
+		if err != nil {
+			page.failures[key] = err
+			continue
+		}
+		page.releases[key] = releases
+	}
+	return nil
 }
 
 // HasLocalFile checks whether the title has a ready indexed release.

@@ -278,6 +278,9 @@ func (s *Service) Grouped(ctx context.Context, u *core.User, shows []core.Rating
 	if err != nil {
 		return s.cachedGrouped(user, shows), err
 	}
+	if reqmemo.PageSnapshot(ctx) {
+		s.preloadGroupLayouts(ctx, user, effective)
+	}
 	return effective, nil
 }
 
@@ -317,6 +320,11 @@ func (s *Service) effectiveViewerGroups(ctx context.Context, grouped map[core.Ra
 		return nil, err
 	}
 	for key, title := range shows {
+		if reqmemo.PageSnapshot(ctx) {
+			_, _ = reqmemo.Do(ctx, s.overlayShowMemoKey(key), func() (*core.Title, error) {
+				return &title, nil
+			})
+		}
 		if !allowsViewerOrder(title) {
 			delete(grouped, key)
 		}
@@ -398,15 +406,100 @@ type groupSnapshot struct {
 	mapping *tmdb.GroupMapping
 }
 
+type groupBody struct {
+	body string
+	at   int64
+}
+
+func (s *Service) groupBodyMemoKey(id string) string {
+	return fmt.Sprintf("episodeorder:group-body:%p:%s", s, id)
+}
+
+func (s *Service) groupEpisodesMemoKey(show core.RatingKey) string {
+	return fmt.Sprintf("episodeorder:group-episodes:%p:%d", s, show)
+}
+
+func (s *Service) preloadGroupLayouts(ctx context.Context, user int64, grouped map[core.RatingKey]bool) {
+	var shows []core.RatingKey
+	s.mu.Lock()
+	for show := range grouped {
+		cached, ok := s.cache[fmt.Sprintf("%d:%d", user, show)]
+		if !ok || !time.Now().Before(cached.expires) {
+			shows = append(shows, show)
+		}
+	}
+	s.mu.Unlock()
+	if len(shows) == 0 {
+		return
+	}
+	prefix := s.preferenceMemoPrefix(user)
+	var groups []string
+	seen := make(map[string]bool)
+	for _, show := range shows {
+		if pref, ok := reqmemo.Lookup[Preference](ctx, prefix+show.String()); ok && pref.GroupID != "" && !seen[pref.GroupID] {
+			groups = append(groups, pref.GroupID)
+			seen[pref.GroupID] = true
+		}
+	}
+	s.preloadGroupBodies(ctx, groups)
+	if catalog, ok := s.catalog.(interface {
+		StoredGrandchildren(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
+	}); ok {
+		if stored, err := catalog.StoredGrandchildren(ctx, shows); err == nil {
+			for show, episodes := range stored {
+				_, _ = reqmemo.Do(ctx, s.groupEpisodesMemoKey(show), func() ([]core.Title, error) {
+					return episodes, nil
+				})
+			}
+		}
+	}
+}
+
+func (s *Service) preloadGroupBodies(ctx context.Context, groups []string) {
+	if len(groups) == 0 {
+		return
+	}
+	encoded, _ := json.Marshal(groups)
+	keys := `SELECT value FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		keys = `SELECT value FROM json_array_elements_text(CAST(? AS JSON))`
+	}
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db),
+		`SELECT id,body,updated_at FROM episodeorder_groups WHERE id IN (`+keys+`)`, string(encoded))
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	found := make(map[string]groupBody)
+	for rows.Next() {
+		var id string
+		var body groupBody
+		if err := rows.Scan(&id, &body.body, &body.at); err != nil {
+			return
+		}
+		found[id] = body
+	}
+	if rows.Err() != nil {
+		return
+	}
+	for _, id := range groups {
+		_, _ = reqmemo.Do(ctx, s.groupBodyMemoKey(id), func() (groupBody, error) {
+			return found[id], nil
+		})
+	}
+}
+
 // group reads the database before using the parsed cache, so a node always
 // validates the body currently committed by any writer.
 func (s *Service) group(ctx context.Context, id string, cachedOnly bool) (groupSnapshot, error) {
-	var body string
-	var at int64
-	err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT body,updated_at FROM episodeorder_groups WHERE id=?`, []any{id}, &body, &at)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return groupSnapshot{}, err
+	row, preloaded := reqmemo.Lookup[groupBody](ctx, s.groupBodyMemoKey(id))
+	if !preloaded {
+		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT body,updated_at FROM episodeorder_groups WHERE id=?`, []any{id}, &row.body, &row.at)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return groupSnapshot{}, err
+		}
 	}
+	body, at := row.body, row.at
 	cached := s.decodeGroup(id, body)
 	force := core.MetadataRefreshRequested(ctx)
 	if cachedOnly || (cached.mapping != nil && !force && time.Since(time.Unix(at, 0)) < 24*time.Hour) {
@@ -537,8 +630,12 @@ func allowsViewerOrder(t core.Title) bool {
 		t.EpisodeOrder.Source == core.MetadataTMDB && t.EpisodeOrder.Kind == core.OrderAired)
 }
 
+func (s *Service) overlayShowMemoKey(key core.RatingKey) string {
+	return fmt.Sprintf("episodeorder:overlay-show:%p:%d", s, key)
+}
+
 func (s *Service) overlayShow(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	return reqmemo.Do(ctx, fmt.Sprintf("episodeorder:overlay-show:%p:%d", s, key), func() (*core.Title, error) {
+	return reqmemo.Do(ctx, s.overlayShowMemoKey(key), func() (*core.Title, error) {
 		if local, ok := s.catalog.(interface {
 			CachedGet(context.Context, core.RatingKey) (*core.Title, error)
 		}); ok {
@@ -744,6 +841,9 @@ func (s *Service) CachedVirtualSeason(ctx context.Context, u *core.User, k core.
 // supplies coordinates and season summaries, never cached episode titles.
 func (s *Service) episodeLoader(ctx context.Context, show core.RatingKey) func() ([]core.Title, error) {
 	return sync.OnceValues(func() ([]core.Title, error) {
+		if titles, found := reqmemo.Lookup[[]core.Title](ctx, s.groupEpisodesMemoKey(show)); found {
+			return slices.Clone(titles), nil
+		}
 		return s.catalog.Grandchildren(ctx, show)
 	})
 }

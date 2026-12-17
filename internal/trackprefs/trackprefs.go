@@ -268,6 +268,23 @@ func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
 // getRules layers the viewer's own rules over the inherited ones, reading
 // every stored layer at one rules generation.
 func (s *Service) getRules(ctx context.Context, generation uint64, user int64) (Rules, error) {
+	if reqmemo.PageSnapshot(ctx) {
+		type ruleRead struct {
+			rules Rules
+			err   error
+		}
+		read, _ := reqmemo.Do(ctx, s.rulesMemoKey("merged", generation, user), func() (ruleRead, error) {
+			rules, err := s.loadRules(ctx, generation, user)
+			// A deadline belongs to the page read. Retain it so subsequent
+			// items and the unscoped fallback do not repeat the lookup.
+			return ruleRead{rules, err}, nil
+		})
+		return cloneRules(read.rules), read.err
+	}
+	return s.loadRules(ctx, generation, user)
+}
+
+func (s *Service) loadRules(ctx context.Context, generation uint64, user int64) (Rules, error) {
 	r, err := s.inheritedRulesAt(ctx, generation, user)
 	if err != nil {
 		return r, err

@@ -249,6 +249,7 @@ type hubRender struct {
 	admit            func(context.Context) hubAdmission
 	attributeSection bool
 	sharedOrder      bool
+	hasState         bool
 }
 
 type hubAdmission struct {
@@ -529,7 +530,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		return mh
 	}
 	return hubRender{titles: page, total: total, admit: admit, paint: paint,
-		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder}
+		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder, hasState: opts.state != nil}
 }
 
 // stampIncluded sets includedAt (when an item joined Continue Watching) to
@@ -578,9 +579,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 // prepareHubPages loads read-only rendering facts for all the cards together.
 // Home can still give each painter its own deadline and variant error state.
 func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRender) (context.Context, hubTitlePage) {
-	if !reqmemo.Active(ctx) {
-		ctx = reqmemo.With(ctx)
-	}
+	ctx = reqmemo.WithPageSnapshot(ctx)
 	var possible []frontend.Title
 	for _, page := range pages {
 		if page.admit != nil {
@@ -592,9 +591,12 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	// Resolve admission before loading wire facts, so hidden cards spend no
 	// playback, artwork, or watch-state work.
 	s.admitHubPages(ctx, pr, pages)
-	var all, attribution, ordered []frontend.Title
+	var all, attribution, ordered, watch []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)
+		if !page.hasState {
+			watch = append(watch, page.titles...)
+		}
 		if page.attributeSection {
 			attribution = append(attribution, page.titles...)
 		}
@@ -605,6 +607,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	batch := hubTitlePage{slots: &slotMediaPage{}}
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
+		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, all)
 		s.sectionsForTitles(ctx, attribution)
 		if len(ordered) > 0 {
 			order := s.episodeOrderList(withStoredPolicy(ctx), pr, ordered, false)
@@ -616,7 +619,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		ctx = s.withOwnerArtworkPage(ctx, all)
 		s.preloadUltraBlur(ctx, all)
-		batch.state = s.stateFor(ctx, pr, all)
+		batch.state = s.stateFor(ctx, pr, watch)
 		if pr.User != nil {
 			if pre, ok := s.playback().(resumePagePreloader); ok {
 				var playable []frontend.RatingKey
@@ -656,7 +659,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	if len(all) > 0 {
 		// Shelf pages share track memory and show-language lookups. Preload
 		// the rendered cards together, including any that request streams.
-		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true, detailEpisodes: true})
+		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true})
 	}
 	return ctx, batch
 }
@@ -1488,7 +1491,9 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	} else {
 		spec = s.continueHub(ctx, pr, cwGlobal, sec, count)
 	}
-	hub := s.renderHub(ctx, pr, spec, hubCtx{})
+	hc, vis := s.hubVisibility(ctx, spec, hubCtx{})
+	page := s.prepareHub(ctx, pr, spec, hc, vis)
+	hub := s.paintHubPages(ctx, pr, []hubRender{page})[0]
 	mc.Hub = []model.Hub{hub}
 	mc.Size = 1
 	s.write(w, r, mc)
@@ -1587,6 +1592,9 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 		count = min(pr.Size, 200)
 	}
 	end := start + min(count, total-start)
+	ctx = reqmemo.WithPageSnapshot(ctx)
+	ctx = s.withHubVersionPage(ctx, pr, items[start:end])
+	ctx = s.host.WithReleaseSummaryPage(ctx, items[start:end], s.now())
 	mc.Metadata = s.renderTitles(ctx, pr, items[start:end], opts)
 	if hs.included {
 		stampIncluded(mc.Metadata)

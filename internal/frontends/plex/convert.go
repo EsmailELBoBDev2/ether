@@ -776,7 +776,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 		}
 		var media []model.Media
-		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, o.searchIdentity, deferSlots, &selectedChapterMedia)
+		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, o.searchIdentity, deferSlots, &selectedChapterMedia, o.state)
 		if !deferred {
 			finish(ctx, media)
 		}
@@ -960,11 +960,8 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		if info, rel, sel, ok := s.resumedVersion(ctx, pr, t); ok {
 			return info, nil, resumedVersionResult{info: info, rel: rel, selector: sel, ok: true}, true
 		}
-		if wp, ok := s.playback().(frontend.WarmProber); ok {
-			caps := s.clientCapsForKey(pr, t.Key)
-			if info, warm := wp.WarmProbeInfo(pr.User, caps, t.Key); warm {
-				return info, nil, resumedVersionResult{}, true
-			}
+		if info, warm := s.warmPageProbe(ctx, pr, t.Key); warm {
+			return info, nil, resumedVersionResult{}, true
 		}
 	}
 	if t.Key.IsPluginKey() && pr.User != nil {
@@ -978,6 +975,19 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		return s.clientCapsForKey(pr, t.Key)
 	})
 	return info, ps, resumedVersionResult{}, false
+}
+
+func (s *Server) warmPageProbe(ctx context.Context, pr *Request, key frontend.RatingKey) (frontend.MediaInfo, bool) {
+	caps := s.clientCapsForKey(pr, key)
+	if source, ok := s.playback().(interface {
+		WarmProbeInfoForPage(context.Context, *frontend.User, frontend.ClientCaps, frontend.RatingKey) (frontend.MediaInfo, bool)
+	}); ok && reqmemo.PageSnapshot(ctx) {
+		return source.WarmProbeInfoForPage(ctx, pr.User, caps, key)
+	}
+	if source, ok := s.playback().(frontend.WarmProber); ok {
+		return source.WarmProbeInfo(pr.User, caps, key)
+	}
+	return frontend.MediaInfo{}, false
 }
 
 // A prepared session may still expose its estimate after playback has
@@ -1066,11 +1076,11 @@ func (s *Server) resumedVersion(ctx context.Context, pr *Request, t *frontend.Ti
 // the admitted source. withVariants permits cached labels on detail/queue.
 func (s *Server) mediaFor(ctx context.Context, pr *Request, t *frontend.Title, withStreams, withVariants, sessionMedia bool) ([]model.Media, string) {
 	sec, _ := s.sectionForTitle(ctx, t)
-	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, sec.Title, withStreams, withVariants, sessionMedia, false, false, nil, nil)
+	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, sec.Title, withStreams, withVariants, sessionMedia, false, false, nil, nil, nil)
 	return media, edition
 }
 
-func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail, searchSummary bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo) ([]model.Media, string, frontend.MediaInfo) {
+func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail, searchSummary bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo, pageState map[frontend.RatingKey]frontend.WatchStatus) ([]model.Media, string, frontend.MediaInfo) {
 	info, ps, resumed, probedSource := s.mediaInfoWithResumed(ctx, pr, t)
 	singleDetail := !batchDetail && withStreams && pr != nil && pr.versionItemKey == t.Key
 	identityKey := s.playIdentityFor(pr, t.Key)
@@ -1110,8 +1120,12 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			relCopy := resumed.rel
 			req.PlayedReleaseRecord = &relCopy
 			if withStreams && s.state() != nil {
-				status, err := s.state().Get(ctx, pr.User.ID, t.Key)
-				req.ResumePlayback = err == nil && status.ViewOffset > 0
+				if pageState != nil {
+					req.ResumePlayback = pageState[t.Key].ViewOffset > 0
+				} else {
+					status, err := s.state().Get(ctx, pr.User.ID, t.Key)
+					req.ResumePlayback = err == nil && status.ViewOffset > 0
+				}
 			}
 		}
 		if !frontend.IsExplicitVersionSlotSelector(req.PlayedSelector) {
@@ -2337,6 +2351,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		s.sectionsForTitles(ctx, ts)
 	}
 	batch, batched := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
+	if !batched && reqmemo.PageSnapshot(ctx) {
+		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, ts)
+	}
 	if !batched && !o.detail && shelfContainsAll(ctx, ts) {
 		// Generation URLs reach the shared renderer directly after slicing
 		// their membership, without going through paintHubPages.

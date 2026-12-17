@@ -339,11 +339,15 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 		return v
 	}
 	var shows []frontend.RatingKey
+	showCards := make(map[frontend.RatingKey]bool)
 	seen := map[frontend.RatingKey]bool{}
 	for i := range ts {
 		t := &ts[i]
 		if (t.Type != frontend.TypeShow && t.Type != frontend.TypeEpisode) || !viewerEpisodeOrder(t) {
 			continue
+		}
+		if t.Type == frontend.TypeShow {
+			showCards[t.Key] = true
 		}
 		if k := titleShow(t); k != 0 && !seen[k] {
 			seen[k] = true
@@ -373,7 +377,10 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
-	for k := range grouped {
+	for k := range showCards {
+		if !grouped[k] {
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

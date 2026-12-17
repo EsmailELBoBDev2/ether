@@ -210,6 +210,7 @@ type AcquireRequest struct {
 	mediaAccount      string
 	provider          Provider
 	reconcileTransfer bool // an unconfirmed transfer permits only a cache hit
+	cachedOnlyBefore  bool // CachedOnly before reconciliation forced it (handedBack restores it)
 	InfoHash          string
 	Magnet            string
 	torrentData       []byte

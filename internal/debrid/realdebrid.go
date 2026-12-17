@@ -108,7 +108,7 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 		return err
 	}
 	if status >= 200 && status < 300 {
-		if endpointClass(r) == "add" {
+		if endpointClass(r) == "add" && !keepSent(ctx) {
 			if err := p.pace.noteRDAddSuccess(ctx, r.slot.waitUntil); err != nil {
 				if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok {
 					d.log.Warn("reset Real-Debrid add decline history", "provider", cleanDiagnostic(d.provider, p.key), "err", err)
@@ -125,6 +125,10 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 	var e rdError
 	_ = decodeJSON("real-debrid", body, &e)
 	if endpointClass(r) == "add" && (status == http.StatusUnavailableForLegalReasons || e.ErrorCode == 35) {
+		if keepSent(ctx) {
+			// Keep's own wait and mark; Play's add pacing row is untouched.
+			return errKeepRDDeclined
+		}
 		marked, started, until, err := p.pace.noteRDAddDecline(ctx, p.pace.rdClock(), r.hash, r.slot)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrTransient, err)

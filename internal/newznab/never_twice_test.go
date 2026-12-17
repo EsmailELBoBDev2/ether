@@ -247,9 +247,9 @@ func runNeverTwice(t *testing.T, cases []neverTwiceCase) {
 // Play's fetch answers, indexer downloads and database statements. A release
 // the vault knows is answered from what it knows: a rejected one gives the
 // answer its download gave without downloading it again, a removed one stays
-// refused, and an evicted good one is downloaded again by any caller, as
-// before. Rows whose answers differ from the code before this change say so;
-// no step runs more statements than before.
+// refused, and Play can download an evicted good one again. A warm-up can
+// only use a kept document or an existing rejection. Rows whose answers
+// differ from the code before this change say so.
 func TestPlayFetchCounts(t *testing.T) {
 	ok := func(grabs, queries int64) fetchStep { return fetchStep{"", true, grabs, queries} }
 	fail := func(err string, grabs, queries int64) fetchStep { return fetchStep{err, false, grabs, queries} }
@@ -276,8 +276,9 @@ func TestPlayFetchCounts(t *testing.T) {
 			[]fetchStep{ok(1, 8), ok(2, 8)}, []fetchStep{ok(1, 21), ok(2, 20)}},
 		{"good evicted", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "play:idx1:g1:a", "bg:idx1:g1:a"},
 			[]fetchStep{ok(1, 8), ok(2, 8), ok(2, 3)}, []fetchStep{ok(1, 21), ok(2, 21), ok(2, 3)}},
-		{"good evicted, warm-up first", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "bg:idx1:g1:a", "play:idx1:g1:a"},
-			[]fetchStep{ok(1, 8), ok(2, 21), ok(2, 2)}, []fetchStep{ok(1, 21), ok(2, 24), ok(2, 2)}},
+		{"good evicted, warm-up first", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "bg:idx1:g1:a", "play:idx1:g1:a", "play:idx1:g1:a"},
+			[]fetchStep{ok(1, 8), fail(core.ErrForegroundOnly.Error(), 1, 1), ok(2, 8), ok(2, 2)},
+			[]fetchStep{ok(1, 21), fail(core.ErrForegroundOnly.Error(), 1, 1), ok(2, 21), ok(2, 2)}},
 		{"good purged", playableNZB, []string{"play:idx1:g1:a", "purge:idx1:g1", "play:idx1:g1:a"},
 			[]fetchStep{ok(1, 8), fail("vault: not found", 1, 1)}, []fetchStep{ok(1, 21), fail("vault: not found", 1, 1)}},
 		// Changed: one download, then the kept document (before: sqlite one
@@ -317,12 +318,27 @@ func TestPlayFetchCounts(t *testing.T) {
 // the download record, with the purpose of the work that downloaded it.
 func TestFetchRecordMarksDownloadsAfterEviction(t *testing.T) {
 	run := newNeverTwiceRun(t, playableNZB, "sqlite")
-	for _, op := range []string{"play:idx1:g1:a", "evict:idx1:g1", "later", "bg:idx1:g1:a", "play:idx1:g1:a"} {
+	for _, op := range []string{"play:idx1:g1:a", "evict:idx1:g1", "later"} {
 		run.do(op)
 	}
-	rows := fetchRows(t, run.clients["idx1"])
-	if len(rows) != 2 || !rows[0].AfterEviction || rows[0].Purpose != core.IndexerPurposeWarmup || rows[1].AfterEviction {
-		t.Fatalf("rows = %+v, want two, the newest (the warm-up) marked after eviction", rows)
+	client := run.clients["idx1"]
+	grabsBeforeWarmup := run.grabs.Load()
+	if got := run.do("bg:idx1:g1:a"); got.err != core.ErrForegroundOnly.Error() || got.body || got.grabs != grabsBeforeWarmup {
+		t.Fatalf("warm-up = %+v, want ErrForegroundOnly, no body, and no additional requests", got)
+	}
+	if rows := fetchRows(t, client); len(rows) != 1 || rows[0].Purpose != core.IndexerPurposePlayback || rows[0].AfterEviction {
+		t.Fatalf("rows after warm-up = %+v, want only the original Play download", rows)
+	}
+
+	if got := run.do("play:idx1:g1:a"); got.err != "" || !got.body || got.grabs != grabsBeforeWarmup+1 {
+		t.Fatalf("first Play after eviction = %+v, want a body from one new request", got)
+	}
+	if got := run.do("play:idx1:g1:a"); got.err != "" || !got.body || got.grabs != grabsBeforeWarmup+1 {
+		t.Fatalf("second Play after eviction = %+v, want a body with no new requests", got)
+	}
+	rows := fetchRows(t, client)
+	if len(rows) != 2 || !rows[0].AfterEviction || rows[0].Purpose != core.IndexerPurposePlayback || rows[1].AfterEviction {
+		t.Fatalf("rows = %+v, want two Play downloads with only the newest marked after eviction", rows)
 	}
 }
 

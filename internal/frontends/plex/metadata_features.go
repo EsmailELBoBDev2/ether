@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -367,26 +368,32 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 		if v.grouped == nil {
 			v.grouped = map[frontend.RatingKey]bool{}
 		}
-		v.homeGroups = map[frontend.RatingKey]frontend.HomeEpisodeGroup{}
 		if len(grouped) == 0 {
+			v.homeGroups = map[frontend.RatingKey]frontend.HomeEpisodeGroup{}
 			return v
 		}
 		var keys []frontend.RatingKey
 		for key := range grouped {
 			keys = append(keys, key)
 		}
-		if groups, err := reader.HomeGroups(ctx, pr.User, keys); err == nil {
+		groups, err := reader.HomeGroups(ctx, pr.User, keys)
+		if !errors.Is(err, frontend.ErrUnsupported) {
 			v.homeGroups = groups
+			if v.homeGroups == nil {
+				v.homeGroups = map[frontend.RatingKey]frontend.HomeEpisodeGroup{}
+			}
+			v.children = make(map[frontend.RatingKey]int, len(showCards))
+			var seasons []frontend.Title
+			for key := range showCards {
+				seasons = append(seasons, v.homeGroups[key].Seasons...)
+			}
+			for _, season := range s.visibleTitles(ctx, pr.User, seasons) {
+				v.children[titleShow(&season)]++
+			}
+			return v
 		}
-		v.children = make(map[frontend.RatingKey]int, len(showCards))
-		var seasons []frontend.Title
-		for key := range showCards {
-			seasons = append(seasons, v.homeGroups[key].Seasons...)
-		}
-		for _, season := range s.visibleTitles(ctx, pr.User, seasons) {
-			v.children[titleShow(&season)]++
-		}
-		return v
+		// A catalogue without the batch interface can still present grouped
+		// episodes through the ordinary children and position readers.
 	}
 	start := time.Now()
 	grouped, err := s.episodeOrder().Grouped(ctx, pr.User, shows)

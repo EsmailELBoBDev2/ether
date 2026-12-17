@@ -153,15 +153,28 @@ CREATE TRIGGER catalog_stats_tally_collection AFTER INSERT OR DELETE ON catalog_
 	// does catalog_browse_tally.
 	store.RegisterLocalTable("catalog_stats_tally")
 	store.RegisterLocalTable("catalog_stats_tally_delta")
-	store.RegisterRestore("catalog_stats_tally", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	store.RegisterRestore("catalog_stats_tally", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		var revision int64
+		if store.RestoreDialect(ctx) == store.SQLite {
+			if err := tx.QueryRowContext(ctx, "SELECT revision FROM catalog_stats_revision WHERE id=1").Scan(&revision); err != nil {
+				return nil, err
+			}
+		}
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {
+				// The tally statement triggers publish one coalesced notification on commit.
 				_, err := tx.ExecContext(ctx, "TRUNCATE catalog_stats_tally, catalog_stats_tally_delta;"+statsBackfill(store.Postgres))
 				return err
 			}
-			return rebuildStatsTally(ctx, tx)
+			if err := rebuildStatsTally(ctx, tx); err != nil {
+				return err
+			}
+			// The rebuild runs with triggers enabled. Publish one revision
+			// advance from the pre-restore value when the transaction commits.
+			_, err := tx.ExecContext(ctx, "UPDATE catalog_stats_revision SET revision=? WHERE id=1", revision+1)
+			return err
 		}, nil
-	}, "catalog_stats_tally", "catalog_stats_tally_delta")
+	}, "catalog_stats_tally", "catalog_stats_tally_delta", "catalog_stats_revision")
 }
 
 func rebuildStatsTally(ctx context.Context, db execer) error {

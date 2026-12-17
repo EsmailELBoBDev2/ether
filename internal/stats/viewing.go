@@ -80,7 +80,7 @@ func refusalKey(k viewingKey) viewingKey {
 }
 
 func liveWatchedMS(p core.PlaySession, end time.Time) int64 {
-	if p.LiveChannel == nil || (p.ViewerState != "playing" && p.BytesServed <= 0) {
+	if p.LiveChannel == nil || (p.ViewerState != "playing" && !p.MediaDelivered()) {
 		return 0
 	}
 	start := p.StartedAt
@@ -116,11 +116,12 @@ func vodCompleted(p core.PlaySession) bool {
 }
 
 type viewingPart struct {
-	bytes         int64
-	watchedMS     int64
-	completed     bool
-	failovers     int
-	downFailovers int
+	redirectConfirmed bool
+	bytes             int64
+	watchedMS         int64
+	completed         bool
+	failovers         int
+	downFailovers     int
 	// Mid-play buffering of the session (its counters only grow).
 	bufferEvents int
 	buffering    time.Duration
@@ -128,6 +129,7 @@ type viewingPart struct {
 
 func (p viewingPart) add(o viewingPart) viewingPart {
 	p.bytes += o.bytes
+	p.redirectConfirmed = p.redirectConfirmed || o.redirectConfirmed
 	p.watchedMS += o.watchedMS
 	p.completed = p.completed || o.completed
 	p.failovers += o.failovers
@@ -275,7 +277,7 @@ func startFailureReason(p core.PlaySession, problem string) string {
 func failedBeforePlayback(p core.PlaySession, ended bool, problem string) bool {
 	return !sessionAdvancedPlayback(p) &&
 		(startFailureReason(p, problem) != "" || hasOutcomeCause(p.AttemptOutcome) || p.AttemptOutcome.State == core.AttemptFailed ||
-			(ended && p.PlaybackInfoRead && p.BytesServed == 0))
+			(ended && p.PlaybackInfoRead && !p.MediaDelivered()))
 }
 
 func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, ended bool, problem string) bool {
@@ -405,6 +407,7 @@ func (vs *viewings) lookup(id string, live *core.PlaySession, now time.Time) (li
 		if live != nil && sid == live.ID {
 			seen = true
 			part.bytes = max(part.bytes, live.BytesServed)
+			part.redirectConfirmed = part.redirectConfirmed || live.RedirectConfirmed()
 			part.watchedMS = max(part.watchedMS, liveWatchedMS(*live, now), vodWatchedMS(*live))
 			part.completed = part.completed || vodCompleted(*live)
 			part.failovers = max(part.failovers, live.Failovers)
@@ -418,11 +421,12 @@ func (vs *viewings) lookup(id string, live *core.PlaySession, now time.Time) (li
 	}
 	if live != nil && !seen {
 		part := viewingPart{
-			bytes:         live.BytesServed,
-			watchedMS:     max(liveWatchedMS(*live, now), vodWatchedMS(*live)),
-			completed:     vodCompleted(*live),
-			failovers:     live.Failovers,
-			downFailovers: live.DownFailovers,
+			bytes:             live.BytesServed,
+			redirectConfirmed: live.RedirectConfirmed(),
+			watchedMS:         max(liveWatchedMS(*live, now), vodWatchedMS(*live)),
+			completed:         vodCompleted(*live),
+			failovers:         live.Failovers,
+			downFailovers:     live.DownFailovers,
 		}
 		if e := live.Experience; e != nil {
 			part.bufferEvents = e.BufferEvents
@@ -545,7 +549,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		if matchingRefusal == nil && continuesViewing(cur, boundary, p, begin, ended, problem) {
 			if !ended && !failedBeforePlayback(p, ended, problem) &&
 				((cur.start.hasFailureCause() && !cur.advancedPlayback()) ||
-					(!sessionStartedPlayback(p) && (cur.advancedPlayback() || p.BytesServed == 0))) {
+					(!sessionStartedPlayback(p) && (cur.advancedPlayback() || !p.MediaDelivered()))) {
 				// Wait to alias a new open until it delivers or stops. A
 				// startup error on that open needs its own row and timeline.
 				return playSnapshot{}, "", nil, false
@@ -588,6 +592,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	}
 	part := v.live[p.ID]
 	part.bytes = max(part.bytes, p.BytesServed)
+	part.redirectConfirmed = part.redirectConfirmed || p.RedirectConfirmed()
 	if isLive {
 		if problem == "" || p.Experience != nil && p.Experience.Pictured {
 			part.watchedMS = max(part.watchedMS, liveWatchedMS(p, at))
@@ -639,8 +644,8 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		v.problem = true
 	}
 	t := v.totals()
-	adapterDelivered := t.bytes > 0 && strings.HasPrefix(string(p.Client.Protocol), "plugin:")
-	if !adapterDelivered && !v.written && !v.problem && !v.start.hasFailureCause() && !v.watched && !v.start.pictured && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
+	adapterDelivered := core.MediaDelivered(t.bytes, t.redirectConfirmed) && strings.HasPrefix(string(p.Client.Protocol), "plugin:")
+	if !adapterDelivered && !v.written && !v.problem && !v.start.hasFailureCause() && !v.watched && !v.start.pictured && !t.redirectConfirmed && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
 		// A probe or an unread preparation: no history yet. The viewing is
 		// kept for the window so the open that plays continues it.
 		return playSnapshot{}, v.row, nil, false
@@ -648,6 +653,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	v.written = true
 
 	row := p
+	row.SourceRedirected, row.SourceRedirectPending = t.redirectConfirmed, false
 	if row.DeliveredOutput == nil {
 		row.DeliveredOutput = v.latest.p.DeliveredOutput
 	}
@@ -685,7 +691,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 	}
 	if r.measure.pictured == 0 && (v.start.hasFailureCause() || failedBeforePlayback(p, ended, problem) ||
-		(p.PlaybackInfoRead && r.ended && row.BytesServed == 0)) {
+		(p.PlaybackInfoRead && r.ended && !row.MediaDelivered())) {
 		r.measure.startFailed = 1
 	}
 	r.problem = clampTimelineText(r.measure.startFailure)
@@ -734,9 +740,10 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		AttemptOutcome:  row.AttemptOutcome,
 		DeliveredOutput: row.DeliveredOutput,
 		Screen:          row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
-		AudioEffects:    row.AudioEffects | row.ObservedAudioEffects | v.latest.p.AudioEffects,
-		TranscodeNodeID: cmp.Or(row.TranscodeNodeID, v.latest.p.TranscodeNodeID),
-		BytesServed:     row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
+		AudioEffects:     row.AudioEffects | row.ObservedAudioEffects | v.latest.p.AudioEffects,
+		TranscodeNodeID:  cmp.Or(row.TranscodeNodeID, v.latest.p.TranscodeNodeID),
+		SourceRedirected: row.SourceRedirected,
+		BytesServed:      row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
 		Info: core.MediaInfo{Duration: row.Info.Duration}, Origin: row.Origin, SourceIndexer: row.SourceIndexer,
 		Client: core.ClientCaps{
 			ClientID: row.Client.ClientID, Device: row.Client.Device, DeviceName: row.Client.DeviceName,

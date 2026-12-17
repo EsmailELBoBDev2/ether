@@ -512,7 +512,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	s.mu.Lock()
 	decision, downs, misses, viewerState := s.decision, s.downFailovers, s.downMisses, s.viewerState
 	realPlay := !s.caps.Download && (viewerState == "playing" || !s.exp.pictureAt.IsZero() ||
-		s.caps.NoPlaybackTelemetry && s.mediaBytes.Load() > 0)
+		s.caps.NoPlaybackTelemetry && s.mediaDeliveredLocked())
 	s.mu.Unlock()
 	if viewerState == "paused" || viewerState == "stopped" {
 		s.mu.Lock()

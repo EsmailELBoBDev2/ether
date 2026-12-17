@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -13,9 +14,8 @@ type fileAvailabilityChecker interface {
 	CheckFileAvailability(context.Context, *frontend.Viewer, frontend.RatingKey, frontend.ClientCaps, string) (bool, error)
 }
 
-// fileCheckParallel bounds how many checks run at once. The configured
-// plex.fileCheckTimeout bounds the whole response. The playback manager caps file
-// checks process-wide (its fileCheckSlots) and answers a busy slot as
+// fileCheckParallel bounds how many checks run at once. The playback manager
+// caps file checks process-wide (its fileCheckSlots) and answers a busy slot as
 // unchecked, so a burst of requests cannot fan out further.
 const fileCheckParallel = 4
 
@@ -63,20 +63,24 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 		return
 	}
 	requestCtx := r.Context()
-	ctx, cancel := context.WithTimeout(requestCtx, s.cfg().Plex.FileCheckTimeoutOrDefault())
-	defer cancel()
 	pr := FromContext(requestCtx)
-	if len(mc.Metadata) > 1 || libraryToolClient(pr) || (pr != nil && pr.versionDiscoveryOnPlay) {
-		// Plex apps ask checkFiles for the one detail page a viewer opened.
-		// A batched lookup (/library/metadata/1,2,…?checkFiles=1), or any
-		// lookup from a monitoring or library tool, reconciles a catalogue
-		// instead (Tracearr, for instance, checks 100 rating keys per request
-		// across the whole library). A warm-up search per title would spend
-		// each indexer's background share in minutes, so these get local
-		// verdicts only: a blocked release or remembered source still
-		// answers, anything else is no verdict and the Part stays available.
-		ctx = frontend.WithLocalResponse(ctx)
+	checkCtx := requestCtx
+	if len(mc.Metadata) > 1 || len(order) > 1 || libraryToolClient(pr) || plexMobileOrTVBedrockClient(pr) ||
+		(pr != nil && (pr.versionDiscoveryOnPlay || pr.playbackMetadata)) {
+		// A version menu and Play refresh use stored verdicts. Running a
+		// speculative Resolve for every Part competes with the selected
+		// source. Keep the explicit single-Part check for other clients.
+		checkCtx = frontend.WithLocalResponse(checkCtx)
 	}
+	budget := s.cfg().Plex.FileCheckTimeoutOrDefault()
+	if frontend.LocalResponse(checkCtx) {
+		budget = min(budget, optionalPlexReadBudget)
+		if pr != nil && !pr.metadataRenderUntil.IsZero() {
+			budget = min(budget, time.Until(pr.metadataRenderUntil))
+		}
+	}
+	ctx, cancel := context.WithTimeout(checkCtx, budget)
+	defer cancel()
 	caps := s.clientCaps(pr)
 	verdicts := make([]*bool, len(order)) // nil: no verdict
 	slots := make(chan struct{}, fileCheckParallel)

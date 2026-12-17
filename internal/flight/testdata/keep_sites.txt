@@ -115,7 +115,7 @@ resolver.Service.bookkeepingIdle outside No acquisition, health race, refill or 
 resolver.Service.refills outside No acquisition, health race, refill or background discovery.
 resolver.Service.releaseTitleIdle outside No acquisition, health race, refill or background discovery.
 resolver.seaDexWork.idle lane Independent bounded workers and failure state.
-resolver.autoPlayChecks.slots outside No acquisition, health race, refill or background discovery.
+resolver.autoPlayChecks.slots outside Explicit Auto Play health checks only; Keep never plays.
 resolver.candidateCheck.done outside No acquisition, health race, refill or background discovery.
 resolver.candidateCheck.startNow outside No acquisition, health race, refill or background discovery.
 resolver.inflight.done outside No acquisition, health race, refill or background discovery.

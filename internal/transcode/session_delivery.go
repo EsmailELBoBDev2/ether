@@ -1702,7 +1702,8 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		run := s.cur
 		if run != nil && run.seq != s.deliveredEncoderRun && run.seq == d.revision && run.track == t &&
 			run.produced > 0 && n >= run.startSeg && n <= run.maxDone {
-			s.deliveredEncoder = deliveredEncoderStatus(run.spec.Decision, run.spec.Info, run.hw)
+			_, hardware := run.spec.videoEncoder()
+			s.deliveredEncoder = run.spec.deliveredEncoderStatus(hardware || run.rtx)
 			s.deliveredEncoderRun = run.seq
 		}
 	}

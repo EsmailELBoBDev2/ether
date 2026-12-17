@@ -420,6 +420,12 @@ type LiveSearchResults struct {
 	ProgrammeChannels []LiveTVChannel
 }
 
+// LiveTVOnNowSampler supplies a bounded current-airing shelf while discovery
+// prepares its full category index.
+type LiveTVOnNowSampler interface {
+	SampleOnNow(context.Context, *User, time.Time, int) ([]LiveTVChannel, []LiveTVProgramme, error)
+}
+
 // LiveTVDiscoveryPolicy rechecks a bounded cached shelf against current viewer,
 // channel, group visibility and programme safety policy.
 type LiveTVDiscoveryPolicy interface {

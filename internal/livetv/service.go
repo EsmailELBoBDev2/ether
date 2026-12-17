@@ -2554,7 +2554,16 @@ func (s *Service) OnNow(ctx context.Context, u *core.User, now, until time.Time)
 // OnNowN stops after limit allowed channels. Home uses it so a large guide
 // does not query a programme window for every channel on the request.
 func (s *Service) OnNowN(ctx context.Context, u *core.User, now, until time.Time, limit int) ([]Channel, []Programme, error) {
-	return s.onNow(ctx, u, now, until, limit, nil)
+	return s.onNow(ctx, u, now, until, limit, 0, nil)
+}
+
+// OnNowSample bounds current-guide work even when viewer policy or a sparse
+// guide leaves the shelf short. The full discovery index can fill it later.
+func (s *Service) OnNowSample(ctx context.Context, u *core.User, now time.Time, limit int) ([]Channel, []Programme, error) {
+	if limit <= 0 {
+		return nil, nil, nil
+	}
+	return s.onNow(ctx, u, now, now.Add(time.Millisecond), limit, 256, nil)
 }
 
 // OnNowForIDs rehydrates only the channels in a persisted live shelf.
@@ -2562,10 +2571,10 @@ func (s *Service) OnNowForIDs(ctx context.Context, u *core.User, now, until time
 	if len(ids) == 0 {
 		return nil, nil, nil
 	}
-	return s.onNow(ctx, u, now, until, 0, ids)
+	return s.onNow(ctx, u, now, until, 0, 0, ids)
 }
 
-func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time, limit int, ids []string) ([]Channel, []Programme, error) {
+func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time, limit, maxCandidates int, ids []string) ([]Channel, []Programme, error) {
 	if u == nil || !until.After(now) {
 		return nil, nil, fmt.Errorf("invalid on-now window")
 	}
@@ -2599,6 +2608,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 	// Channels are read a batch at a time (one guide query per batch, never
 	// one per channel) and the walk stops once the row is full.
 	const guideChunk = 128
+	candidates := 0
 	size := guideChunk
 	if limit > 0 {
 		size = min(guideChunk, max(limit, 16))
@@ -2609,7 +2619,11 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		size = min(guideChunk, 2*size)
 		chunk := make([]Channel, 0, end-start)
 		for _, c := range cs[start:end] {
+			if maxCandidates > 0 && candidates == maxCandidates {
+				break
+			}
 			if s.audienceAllowed(ctx, u, c) {
+				candidates++
 				chunk = append(chunk, c)
 			}
 		}
@@ -2664,6 +2678,9 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 			if limit > 0 && len(channels) >= limit {
 				return channels, programmes, nil
 			}
+		}
+		if maxCandidates > 0 && candidates == maxCandidates {
+			break
 		}
 	}
 	return channels, programmes, nil

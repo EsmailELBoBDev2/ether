@@ -1013,6 +1013,17 @@ var (
 	_ frontend.LiveGuideWindowReader    = surfaceLiveTV{}
 )
 
+func (s surfaceLiveTV) SampleOnNow(ctx context.Context, u *frontend.User, now time.Time, limit int) ([]frontend.LiveTVChannel, []frontend.LiveTVProgramme, error) {
+	viewer, err := s.viewer(ctx, u)
+	if err != nil {
+		return nil, nil, err
+	}
+	if h, ok := s.host().(frontend.LiveTVOnNowSampler); ok {
+		return h.SampleOnNow(s.withApp(ctx), viewer, now, limit)
+	}
+	return nil, nil, frontend.ErrNotAvailable
+}
+
 func (s surfaceLiveTV) FilterDiscovery(ctx context.Context, u *frontend.User, ps []frontend.LiveTVProgramme) ([]frontend.LiveTVProgramme, []frontend.LiveTVChannel, error) {
 	viewer, err := s.viewer(ctx, u)
 	if err != nil {

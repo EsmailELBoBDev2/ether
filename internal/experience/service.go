@@ -91,7 +91,8 @@ type ServiceDeps struct {
 	// CachedGetMany reads current cached rows in bounded batches without refresh.
 	CachedGetMany func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// LocalMovieTitles reads stored movies admitted by a Local folders library.
-	LocalMovieTitles func(context.Context, *core.User, core.Filter, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+	LocalMovieTitles            func(context.Context, *core.User, core.Filter, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+	LocalMovieSearchMemberships func(context.Context, string, []string, int) (map[string]map[core.RatingKey]float64, error)
 	// ArtworkGet and ArtworkGetMany are CachedGet and CachedGetMany for
 	// image grants: they also admit search and list hits held in memory
 	// without a row, so those hits keep their poster. Nil uses the cached
@@ -3029,6 +3030,13 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return pluginRead{items, best, err}
 		})
 	}
+	var localMovies <-chan pluginRead
+	if q.SearchView == "" && containsMediaType(types, core.TypeMovie) && s.d.LocalMovieSearchMemberships != nil {
+		localMovies = frontend.StartSearchRead(readCtx, func(ctx context.Context) pluginRead {
+			items, err := s.searchLocalMovies(ctx, v, query, q, window)
+			return pluginRead{items: items, err: err}
+		})
+	}
 	var items []core.Title
 	if len(types) > 0 && s.d.Search.Catalog != nil {
 		search := s.d.Search
@@ -3056,6 +3064,21 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		items, err = s.filterTitleCandidates(ctx, v, candidates, q)
 		if err != nil {
 			return frontend.SearchPage{}, false, err
+		}
+	}
+	if localMovies != nil {
+		local := frontend.ReadSearchResult(readCtx, localMovies)
+		if local.err != nil && len(items) == 0 && readCtx.Err() == nil {
+			return frontend.SearchPage{}, false, local.err
+		}
+		seen := make(map[core.RatingKey]bool, len(items))
+		for _, item := range items {
+			seen[item.Key] = true
+		}
+		for _, title := range local.items {
+			if !seen[title.Key] {
+				items = append(items, title)
+			}
 		}
 	}
 	var plugin pluginRead

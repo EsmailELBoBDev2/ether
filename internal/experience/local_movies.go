@@ -86,3 +86,38 @@ func (s *Service) localMovieTitle(ctx context.Context, v *core.User, key core.Ra
 	}
 	return nil, err
 }
+
+// searchLocalMovies contributes only indexed title hits from local libraries
+// the viewer can open. The ordinary catalogue search still owns remote hits.
+func (s *Service) searchLocalMovies(ctx context.Context, v *core.User, query string, q frontend.ItemQuery, window int) ([]core.Title, error) {
+	libs, err := s.localMovieLibraries(ctx, v)
+	if err != nil || len(libs) == 0 {
+		return nil, err
+	}
+	sources := make([]string, len(libs))
+	for i, lib := range libs {
+		sources[i] = lib.BrowseSources()[0]
+	}
+	hits, err := s.d.LocalMovieSearchMemberships(ctx, query, sources, window)
+	if err != nil {
+		return nil, err
+	}
+	var items []core.Title
+	seen := make(map[core.RatingKey]bool)
+	for i, lib := range libs {
+		scores := hits[sources[i]]
+		keys := slices.Collect(maps.Keys(scores))
+		titles, err := s.readLocalMovies(ctx, v, lib, keys)
+		if err != nil {
+			return nil, err
+		}
+		for key, title := range titles {
+			if !seen[key] {
+				seen[key] = true
+				title.SearchScore = scores[key]
+				items = append(items, title)
+			}
+		}
+	}
+	return s.filterTitleCandidates(ctx, v, items, q)
+}

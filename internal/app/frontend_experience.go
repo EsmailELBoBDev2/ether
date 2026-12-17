@@ -779,6 +779,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	deps.Recommender = a.personalize
 	if protocol == "vela" {
 		deps.LocalMovieTitles = a.admittedLocalMovies
+		deps.LocalMovieSearchMemberships = a.catalog.LocalMovieSearchMemberships
 	}
 
 	deps.ActivityScopeTitles = libraryDeps.CachedGetMany

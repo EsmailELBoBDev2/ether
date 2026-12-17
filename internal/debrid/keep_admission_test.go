@@ -62,7 +62,7 @@ func playState(t *testing.T, s *Service, now time.Time, hashes ...string) string
 	e := s.active()[0]
 	var b strings.Builder
 	e.mu.Lock()
-	fmt.Fprintf(&b, "pause=%v refusals=%d failures=%d breaker=%q;", e.addsUntil.After(now), e.addRefusals, e.failures, e.state)
+	fmt.Fprintf(&b, "pause=%v refusals=%d;", e.addsUntil.After(now), e.addRefusals)
 	e.mu.Unlock()
 	for _, h := range hashes {
 		if s.refusedFor(e.config().ID, h) {
@@ -100,7 +100,13 @@ func keepHash(i int) string { return strings.Repeat(fmt.Sprintf("%02x", 0x10+i),
 
 // R1: ten Keep refusals in a row on any provider leave Play's next add,
 // on the same hash and on another one, neither delayed nor blocked, and
-// leave Ether's own Play state exactly as it was.
+// leave Ether's own Play state and provider health exactly as they were.
+// Play is checked right after the tenth refusal, before any of Play's
+// short pauses (a refused add's 5-minute skip, the 3-minute unresolved
+// send) could have run out, and again 16 minutes later. Between Keep's
+// adds the clock steps past Keep's own waits; the shared per-minute
+// windows are emptied throughout (allowlisted: they model the provider's
+// rate), so no wait in this test is a permitted one.
 func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 	for _, kind := range lifecycleKinds {
 		for _, side := range []string{"memory", "database"} {
@@ -113,40 +119,57 @@ func TestKeepRefusalsLeavePlayAlone(t *testing.T) {
 					s = f.service(nil, nil)
 				}
 				keepAll(s)
-				if p := s.active()[0].api; p != nil {
+				e := s.active()[0]
+				if p := e.api; p != nil {
 					p.rdNow = f.clock.now
 				}
-				other := strings.Repeat("cd", 20)
+				seedFailures(e, 2)
+				others := []string{strings.Repeat("cd", 20), strings.Repeat("ce", 20)}
 				var hashes []string
 				for i := range 10 {
 					hashes = append(hashes, keepHash(i))
 				}
-				before := playState(t, s, f.clock.now(), append(hashes, other)...)
+				all := append(slices.Clone(hashes), others...)
+				before := playState(t, s, f.clock.now(), all...) + " " + health(e)
 				sent := int32(0)
 				for i, h := range hashes {
 					f.hash.Store(h)
 					adds := f.adds.Load()
-					_, err := s.AcquireForKeep(t.Context(), s.active()[0].config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: true})
-					if err == nil {
-						t.Fatalf("Keep add %d was not refused", i)
+					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: true})
+					if err == nil || !keepRefused(err) && !slices.Contains(keepNoRefusalKinds, kind) {
+						t.Fatalf("Keep add %d was not refused: %v", i, err)
 					}
 					sent += f.adds.Load() - adds
-					f.clock.add(16 * time.Minute)
+					if i < len(hashes)-1 {
+						f.clock.add(16 * time.Minute)
+					}
 					clearWallWindows(t, s)
 				}
 				if sent != 10 {
 					t.Fatalf("%d of ten Keep refusals reached the provider", sent)
 				}
-				if after := playState(t, s, f.clock.now(), append(hashes, other)...); after != before {
+				if after := playState(t, s, f.clock.now(), all...) + " " + health(e); after != before {
 					t.Errorf("Keep refusals changed Play's state:\n before %s\n after  %s", before, after)
 				}
-				f.state.Store("ready")
-				for _, h := range []string{hashes[len(hashes)-1], other} {
-					f.hash.Store(h)
-					adds := f.adds.Load()
-					err := f.run(core.WithExplicitPlay(t.Context()), s)
-					if err != nil || f.adds.Load() == adds && kind != "premiumize" {
-						t.Errorf("Play on %s after Keep refusals: %v, sent %d", h[:6], err, f.adds.Load()-adds)
+				f.state.Store("pending") // a Play add that must reach the provider
+				for round, play := range [][]string{{hashes[9], others[0]}, {hashes[0], others[1]}} {
+					if round == 1 {
+						f.clock.add(16 * time.Minute)
+					}
+					for _, h := range play {
+						if h == hashes[9] && slices.Contains(keepAmbiguousRefusalKinds, kind) {
+							continue // the same hash within the unresolved-send window lists first (shared)
+						}
+						clearWallWindows(t, s)
+						f.hash.Store(h)
+						adds := f.adds.Load()
+						ctx, cancel := context.WithTimeout(core.WithExplicitPlay(t.Context()), 5*time.Second)
+						start := time.Now()
+						err := f.run(ctx, s)
+						cancel()
+						if f.adds.Load() == adds || time.Since(start) > 2*time.Second {
+							t.Errorf("round %d: Play on %s after Keep refusals: %v, sent %d, took %v", round, h[:6], err, f.adds.Load()-adds, time.Since(start))
+						}
 					}
 				}
 			})
@@ -304,58 +327,92 @@ func TestKeepRefusalLadders(t *testing.T) {
 	}
 }
 
-// R9: generated sequences of Play adds on hashes Keep does not keep, run
-// once alone and once with Keep adds (refused and accepted) on other
-// hashes in between: Play's results and Play's state are identical.
+// R9: generated sequences of Play adds, run once alone and once with Keep
+// adds in between: Play's results and Play's state are identical, less
+// the allowlist (keepAllowed). Keep's adds are refused at the add or at
+// the file link, accepted, or fail; some are hinted; some are on a hash
+// Play also adds (only refusals there: a refusal leaves nothing on the
+// account, and only on a hash Play has not added yet). Every Keep step
+// must reach the provider and get the answer its state gives, unless
+// Play's own add pause on the account holds it (Keep reads Play's pause,
+// never writes it), so a Keep add that silently sent nothing fails.
 //
-// Shared with Play on purpose, and so left out of playState:
-//   - pacer windows: the account's per-minute request and add windows
-//     (Keep's sends count in them, Play's never wait on Keep's), and a
-//     provider's own throttle answer (429 or Retry-After), which holds
+// Shared with Play on purpose, and so left out of the comparison:
+//   - pacer windows: emptied before every step in both runs; the account's
+//     per-minute windows model the provider's rate, and Keep takes at
+//     most its background share of them (main's ruling);
+//   - a provider's own throttle answer (429 or Retry-After), which holds
 //     every caller because the provider holds every caller;
-//   - the provider answer cache: cached, pending and cold answers about a
-//     hash are facts about the provider's cache, whoever asked;
-//   - the TorBox uncached-add counter and the cache-hint answers and
-//     indexer solver results (later steps).
+//   - provider health in the success direction: a Keep success may reset
+//     Play's failure count, never raise it (compared as "never more");
+//   - the rows keepAllowed lists.
 func TestKeepDifferentialPlay(t *testing.T) {
-	playStates := []string{"ready", "refuse", "pending", "terminal"}
-	keepStates := []string{"refuse", "refuse", "ready", "broken"}
+	playStates := []string{"ready", "refuse", "pending", "terminal", "blockfile"}
+	keepStates := []string{"refuse", "refuse", "ready", "broken", "blockfile"}
 	for _, kind := range lifecycleKinds {
 		for _, side := range []string{"memory", "database"} {
+			// The generated steps must cover each kind of Keep step.
+			covered := map[string]int{}
 			for seed := range uint64(6) {
 				t.Run(fmt.Sprintf("%s/%s/%d", kind, side, seed), func(t *testing.T) {
 					rng := rand.New(rand.NewPCG(seed, 0x6b656570))
 					type step struct {
-						keep  bool
-						hash  string
-						state string
-						after time.Duration
+						keep   bool
+						hash   string
+						state  string
+						hinted bool
+						after  time.Duration
 					}
+					playHash := func() string { return strings.Repeat(fmt.Sprintf("%02x", 0xa0+rng.IntN(3)), 20) }
 					var steps []step
+					usedByPlay := map[string]bool{}
 					plays, keeps := 0, 0
 					for plays < 6 {
+						after := time.Duration(rng.IntN(300)) * time.Second
 						if keeps < 4 && rng.IntN(2) == 0 {
-							steps = append(steps, step{true, keepHash(keeps), keepStates[rng.IntN(len(keepStates))], time.Duration(rng.IntN(300)) * time.Second})
+							st := step{keep: true, hash: keepHash(keeps), state: keepStates[rng.IntN(len(keepStates))], hinted: rng.IntN(2) == 0, after: after}
+							if h := playHash(); rng.IntN(3) == 0 && !usedByPlay[h] && !slices.Contains(keepAmbiguousRefusalKinds, kind) {
+								// A hash Play adds later: only a refusal at the add,
+								// which leaves nothing on the account. (A refusal at
+								// the file link leaves the added item, and an
+								// ambiguous refusal the unresolved-send window,
+								// which a Play on that hash then lists first.)
+								st.hash, st.state = h, "refuse"
+							}
+							steps = append(steps, st)
 							keeps++
 							continue
 						}
-						h := strings.Repeat(fmt.Sprintf("%02x", 0xa0+rng.IntN(3)), 20)
-						steps = append(steps, step{false, h, playStates[rng.IntN(len(playStates))], time.Duration(rng.IntN(300)) * time.Second})
+						st := step{hash: playHash(), state: playStates[rng.IntN(len(playStates))], after: after}
+						usedByPlay[st.hash] = true
+						steps = append(steps, st)
 						plays++
 					}
 					var hashes []string
+					keepOnly, played := map[string]bool{}, map[string]bool{}
 					for _, st := range steps {
 						if !slices.Contains(hashes, st.hash) {
 							hashes = append(hashes, st.hash)
 						}
-					}
-					kept := map[string]bool{}
-					for _, st := range steps {
-						if st.keep {
-							kept[st.hash] = true
+						if !st.keep {
+							played[st.hash] = true
 						}
 					}
-					run := func(withKeep bool) []string {
+					for _, st := range steps {
+						if st.keep && !played[st.hash] {
+							keepOnly[st.hash] = true
+						}
+						if st.keep {
+							covered[st.state]++
+							if played[st.hash] {
+								covered["same hash as Play"]++
+							}
+							if st.hinted {
+								covered["hinted"]++
+							}
+						}
+					}
+					run := func(withKeep bool) (out, healths []string) {
 						f := newLifecycle(t, kind, "ready")
 						f.clock.t = time.Unix(1_800_000_000, 0)
 						var s *Service
@@ -365,27 +422,36 @@ func TestKeepDifferentialPlay(t *testing.T) {
 							s = f.service(nil, nil)
 						}
 						keepAll(s)
-						if p := s.active()[0].api; p != nil {
+						e := s.active()[0]
+						if p := e.api; p != nil {
 							p.rdNow = f.clock.now
 						}
-						var out []string
-						for _, st := range steps {
+						seedFailures(e, 2)
+						for i, st := range steps {
 							f.state.Store(st.state)
 							f.hash.Store(st.hash)
+							clearWallWindows(t, s)
 							if st.keep {
 								if withKeep {
-									_, _ = s.AcquireForKeep(t.Context(), s.active()[0].config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: st.hash, Name: "Film"}, Download: true})
+									forgetKeepState(t, s)
+									adds := f.adds.Load()
+									_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: st.hash, Name: "Film"}, Download: true, Hinted: st.hinted})
+									if msg := keepStepWrong(kind, st.state, err, f.adds.Load()-adds); msg != "" {
+										t.Fatalf("Keep step %d (%s on %s): %s", i, st.state, st.hash[:4], msg)
+									}
 								}
 							} else {
 								adds := f.adds.Load()
 								err := f.run(core.WithExplicitPlay(t.Context()), s)
-								out = append(out, fmt.Sprintf("play %s %s: err=%v sent=%d | %s | %s", st.hash[:4], st.state, err, f.adds.Load()-adds, playState(t, s, f.clock.now(), hashes...), sharedRows(t, s, kept)))
+								out = append(out, fmt.Sprintf("play %s %s: err=%v sent=%d | %s | %s", st.hash[:4], st.state, err, f.adds.Load()-adds, playState(t, s, f.clock.now(), hashes...), sharedRows(t, s, keepOnly)))
+								healths = append(healths, health(e))
 							}
 							f.clock.add(st.after)
 						}
-						return out
+						return out, healths
 					}
-					alone, with := run(false), run(true)
+					alone, aloneHealth := run(false)
+					with, withHealth := run(true)
 					for i := range alone {
 						if alone[i] != with[i] {
 							a, w := strings.Split(alone[i], "; "), strings.Split(with[i], "; ")
@@ -393,11 +459,79 @@ func TestKeepDifferentialPlay(t *testing.T) {
 								slices.DeleteFunc(slices.Clone(a), func(x string) bool { return slices.Contains(w, x) }),
 								slices.DeleteFunc(slices.Clone(w), func(x string) bool { return slices.Contains(a, x) }))
 						}
+						if !healthNoWorse(aloneHealth[i], withHealth[i]) {
+							t.Fatalf("Play step %d: Keep made Play's provider health worse: alone %s, with %s", i, aloneHealth[i], withHealth[i])
+						}
 					}
 				})
 			}
+			want := []string{"refuse", "ready", "broken", "blockfile", "hinted"}
+			if !slices.Contains(keepAmbiguousRefusalKinds, kind) {
+				want = append(want, "same hash as Play")
+			}
+			for _, w := range want {
+				if covered[w] == 0 {
+					t.Errorf("%s/%s: no generated Keep step is %q", kind, side, w)
+				}
+			}
 		}
 	}
+}
+
+// keepStepWrong checks that a Keep step reached the provider and got the
+// answer its state gives.
+func keepStepWrong(kind, state string, err error, sent int32) string {
+	if sent == 0 && (errors.Is(err, errRDAddPaused) || errors.Is(err, errAddsPaused)) {
+		return "" // held by Play's own pause on the account
+	}
+	if sent == 0 && !(kind == "premiumize" && (state == "ready" || state == "blockfile")) {
+		return fmt.Sprintf("sent nothing (%v)", err)
+	}
+	switch {
+	case state == "ready", state == "blockfile" && !slices.Contains(keepLinkRefusalKinds, kind):
+		if err != nil {
+			return fmt.Sprintf("want success, got %v", err)
+		}
+	case slices.Contains(keepNoRefusalKinds, kind) || state == "broken":
+		if err == nil || keepRefused(err) {
+			return fmt.Sprintf("want a failure, got %v", err)
+		}
+	default:
+		if !keepRefused(err) {
+			return fmt.Sprintf("want a refusal, got %v", err)
+		}
+	}
+	return ""
+}
+
+// forgetKeepState clears Keep's own waits and marks, so the next Keep
+// step is sent: Keep's state is not Play's, and is not compared.
+func forgetKeepState(t *testing.T, s *Service) {
+	t.Helper()
+	if err := s.updateKeepState(t.Context(), s.active()[0], func(st *keepAdmissionState) bool {
+		*st = keepAdmissionState{}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// healthNoWorse: with Keep running, Play's failure count may only be
+// lower (a Keep success reset it) and the breaker never in a state the
+// run without Keep did not reach.
+func healthNoWorse(alone, with string) bool {
+	if alone == with {
+		return true
+	}
+	var af, wf int
+	var as, ws string
+	if _, err := fmt.Sscanf(alone, "failures=%d breaker=%q", &af, &as); err != nil {
+		return false
+	}
+	if _, err := fmt.Sscanf(with, "failures=%d breaker=%q", &wf, &ws); err != nil {
+		return false
+	}
+	return wf <= af && (ws == "" || ws == as)
 }
 
 // keepAdmitted marks ctx as a Keep add that came through the admission
@@ -438,13 +572,15 @@ func TestKeepPrivatePayload(t *testing.T) {
 func TestKeepSwitchReadAtGate(t *testing.T) {
 	for _, kind := range lifecycleKinds {
 		t.Run(kind, func(t *testing.T) {
-			f := newLifecycle(t, kind, "ready")
+			// Pending: an add that must reach the provider (a Premiumize
+			// cache hit would be served without one).
+			f := newLifecycle(t, kind, "pending")
 			s := keepAll(f.service(nil, nil))
 			id := s.active()[0].config().ID
 			rechecks := 0
-			_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"},
+			_, err := s.AcquireForKeep(t.Context(), id, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Film"}, Download: true,
 				Recheck: func(context.Context) error { rechecks++; s.keepAdds.set(false, keepClass(kind)); return nil }})
-			if err == nil && kind != "premiumize" || f.adds.Load() != 0 || rechecks > 1 {
+			if err == nil || f.adds.Load() != 0 || rechecks != 1 {
 				t.Fatalf("add after the class was switched off: %v, sent %d, re-checks %d", err, f.adds.Load(), rechecks)
 			}
 		})
@@ -509,7 +645,7 @@ func keepAllowed(table string, row map[string]string, keeps map[string]bool) (st
 			}
 		}
 	case "debrid_claims", "debrid_torrents":
-		if keeps[hash] {
+		if keeps[hash] || row["lane"] == "keep-add" || row["lane"] == "kept-put-back" {
 			return "", false
 		}
 		// Random ids and the wall-clock evidence date are not state.
@@ -615,46 +751,42 @@ func TestKeepAdmissionPrune(t *testing.T) {
 	}
 }
 
-// Provider health: a provider answering a Keep add is a fact about the
-// provider and resets the failure count Play's breaker reads; a Keep add
-// that fails never counts against the provider for Play.
+// Provider health: only a provider's real success on a Keep add may reset
+// the failure count Play's breaker reads. A Keep add that fails (a server
+// error, a transport error, a refused key) or is refused never moves it.
+// Each row starts at two failures, so a reset shows as well as a count.
 func TestKeepAddsAndProviderHealth(t *testing.T) {
-	health := func(e *entry) (int, string) {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return e.failures, e.state
-	}
 	for _, kind := range lifecycleKinds {
-		t.Run(kind, func(t *testing.T) {
-			f := newLifecycle(t, kind, "broken")
-			s := keepAll(f.service(nil, nil))
-			e := s.active()[0]
-			add := func(h string) error {
-				f.hash.Store(h)
-				_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: kind != "torbox"})
-				f.clock.add(16 * time.Minute)
-				clearWallWindows(t, s)
-				return err
-			}
-			for i := range 4 {
-				if err := add(keepHash(i)); err == nil {
-					t.Fatal("broken provider answered")
+		for _, state := range []string{"broken", "reject", "refuse"} {
+			t.Run(kind+"/"+state, func(t *testing.T) {
+				f := newLifecycle(t, kind, state)
+				s := keepAll(f.service(nil, nil))
+				e := s.active()[0]
+				seedFailures(e, 2)
+				add := func(h string) error {
+					f.hash.Store(h)
+					_, err := s.AcquireForKeep(t.Context(), e.config().ID, KeepAdd{Purpose: KeepPurposeNew, Release: core.Release{Protocol: core.ProtocolTorrent, InfoHash: h, Name: "Film"}, Download: kind != "torbox"})
+					f.clock.add(16 * time.Minute)
+					clearWallWindows(t, s)
+					return err
 				}
-			}
-			if failures, state := health(e); failures != 0 || state != "" || f.adds.Load() == 0 {
-				t.Fatalf("Keep failures counted for Play: failures=%d state=%q (sent %d)", failures, state, f.adds.Load())
-			}
-			// The success direction is shared.
-			e.mu.Lock()
-			e.failures = 2
-			e.mu.Unlock()
-			f.state.Store("ready")
-			if err := add(keepHash(9)); err != nil {
-				t.Fatal(err)
-			}
-			if failures, _ := health(e); failures != 0 {
-				t.Fatalf("a Keep success left Play's failure count at %d", failures)
-			}
-		})
+				for i := range 4 {
+					if err := add(keepHash(i)); err == nil {
+						t.Fatal("the provider answered")
+					}
+				}
+				if got := health(e); got != `failures=2 breaker=""` || f.adds.Load() == 0 {
+					t.Fatalf("Keep's failed adds moved Play's health: %s (sent %d)", got, f.adds.Load())
+				}
+				// The success direction is shared.
+				f.state.Store("ready")
+				if err := add(keepHash(9)); err != nil {
+					t.Fatal(err)
+				}
+				if got := health(e); got != `failures=0 breaker=""` {
+					t.Fatalf("a Keep success left Play's health at %s", got)
+				}
+			})
+		}
 	}
 }

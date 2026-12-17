@@ -26,12 +26,20 @@ import (
 //     account, never marks a release for Play and never moves Play's
 //     Real-Debrid refusal ladder; Keep keeps its own marks and its own
 //     waits (keepRefusals).
+//   - A Keep refusal is classified where the provider answered, before
+//     any conversion on the way back (keepNoteAnswer), and a Keep add's
+//     failure never counts toward Play's provider health; only a real
+//     success may reset it.
 //   - A Keep add waits while anyone plays on the account: it makes no
 //     request while a Play waits there.
 //   - The add gate itself refuses a Keep add that did not come through
 //     here, or whose provider class is switched off.
-//   - A Keep caller may re-check its job right before the add request
-//     goes out; a refusal there sends nothing.
+//   - A Keep caller may re-check its job once, at the first gate, before
+//     any add request; a refusal there sends nothing.
+//   - The last check (the class still on, no Play waiting) runs right
+//     before the add request leaves, after all the blocking work of the
+//     send, on every kind (keepLastCheck). A Play that arrives after the
+//     request has left cannot be helped.
 
 // Keep add purposes.
 const (
@@ -68,9 +76,8 @@ type KeepAdd struct {
 	Backup bool
 	// Sends is how many adds the job already sent, backups included.
 	Sends int
-	// Recheck runs right before the add request goes out (and again
-	// before each request of a multi-step add). An error sends nothing
-	// and is returned.
+	// Recheck runs once, at the first add gate the add reaches, before
+	// any add request. An error sends nothing and is returned.
 	Recheck func(context.Context) error
 }
 
@@ -125,7 +132,68 @@ type keepTicket struct {
 	recheck func(context.Context) error
 	mu      sync.Mutex
 	vetoed  error
-	granted bool // the gate let a request of this add go out
+	granted bool  // an add request of this add left (keepLastCheck)
+	refused error // the provider's refusal, as it answered (keepNoteAnswer)
+	// waiting reports a Play waiting at the account; beforeSend is a
+	// test seam run at the last check.
+	waiting    func() bool
+	beforeSend func()
+}
+
+// errKeepPlayWaiting is a Keep add held back at its last check because a
+// Play waits on the account. Nothing was sent.
+var errKeepPlayWaiting = fmt.Errorf("debrid: a Play waits on the account: %w", core.ErrWaitingForSlot)
+
+// keepLastCheck is the last check before a Keep add request leaves, run
+// after all the blocking work of the send (the claim writes): the class
+// is still switched on and no Play waits on the account. It does not run
+// the job's re-check again.
+func keepLastCheck(ctx context.Context) error {
+	t := keepTicketOf(ctx)
+	if t == nil || !core.KeepWork(ctx) {
+		return nil
+	}
+	if t.beforeSend != nil {
+		t.beforeSend()
+	}
+	if !t.sw.enabled(t.class) {
+		return ErrKeepAddsOff
+	}
+	if t.waiting != nil && t.waiting() {
+		return errKeepPlayWaiting
+	}
+	t.mu.Lock()
+	t.granted = true
+	t.mu.Unlock()
+	return nil
+}
+
+// keepNoteAnswer records a provider's refusal of an admitted Keep add
+// where the provider answered, before any conversion of the error on the
+// way back (a private release's not-cached conversion, the answer
+// cache's rewrites).
+func keepNoteAnswer(ctx context.Context, err error) {
+	if err == nil || !keepRefused(err) || !keepSent(ctx) {
+		return
+	}
+	t := keepTicketOf(ctx)
+	t.mu.Lock()
+	if t.refused == nil {
+		t.refused = err
+	}
+	t.mu.Unlock()
+}
+
+// keepRefusal reports the provider's refusal of the admitted Keep add in
+// ctx, as the provider answered it; nil when there was none.
+func keepRefusal(ctx context.Context) error {
+	if !keepSent(ctx) {
+		return nil
+	}
+	t := keepTicketOf(ctx)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.refused
 }
 
 type keepTicketKey struct{}
@@ -146,8 +214,8 @@ func keepSent(ctx context.Context) bool {
 // granted only to an admitted add whose job still wants it and whose class
 // is switched on. The job's re-check runs once, at the first gate the add
 // reaches, before any add request; the switch is read at every gate, after
-// the re-check. A Keep add that did not come through AcquireForKeep is in
-// the ask lane and refused.
+// the re-check, and again at the last check (keepLastCheck). A Keep add
+// that did not come through AcquireForKeep is in the ask lane and refused.
 func keepAddGate(ctx context.Context, r *lane.Read, c lane.Class) lane.Cell {
 	t := keepTicketOf(ctx)
 	if t == nil {
@@ -168,13 +236,7 @@ func keepAddGate(ctx context.Context, r *lane.Read, c lane.Class) lane.Cell {
 	vetoed := t.vetoed != nil
 	t.mu.Unlock()
 	r.Granted = !vetoed && t.sw.enabled(t.class)
-	cell := lane.Decide(*r, lane.Add, c)
-	if cell == lane.Yes {
-		t.mu.Lock()
-		t.granted = true
-		t.mu.Unlock()
-	}
-	return cell
+	return lane.Decide(*r, lane.Add, c)
 }
 
 // AcquireForKeep admits one Keep add on the provider account providerID
@@ -217,16 +279,19 @@ func (s *Service) AcquireForKeep(ctx context.Context, providerID string, req Kee
 	if err := s.keepRefusalWait(ctx, e, hash, now); err != nil {
 		return nil, err
 	}
-	t := &keepTicket{class: class, purpose: req.Purpose, sw: &s.keepAdds, recheck: req.Recheck}
+	t := &keepTicket{class: class, purpose: req.Purpose, sw: &s.keepAdds, recheck: req.Recheck, waiting: e.playWaiting, beforeSend: s.keepBeforeSend}
 	ctx = context.WithValue(core.WithKeepAdd(ctx), keepTicketKey{}, t)
 	base, download := keepPayload(rel, hash, req.Download)
 	choose := func(files []File) (File, error) { return chooseReleaseFile(files, rel) }
 	p, err := s.acquireOn(hintedAdd(ctx, req.Hinted), e, base, choose, download, false)
 	t.mu.Lock()
-	vetoed, granted := t.vetoed, t.granted
+	vetoed, granted, refused := t.vetoed, t.granted, t.refused
 	t.mu.Unlock()
 	if vetoed != nil {
 		return nil, fmt.Errorf("%w: %w", errKeepVetoed, vetoed)
+	}
+	if err != nil && refused != nil {
+		err = refused // as the provider answered
 	}
 	if err == nil || granted {
 		if rerr := s.noteKeepOutcome(ctx, e, hash, err); rerr != nil {
@@ -304,12 +369,11 @@ func keepRefused(err error) bool {
 }
 
 // keepCountsForPlay is a Keep add's outcome that the provider health Play
-// reads may see: the provider answered (a success or a release-level
-// answer, which only resets failure counts), or the provider throttled
-// (a limit on the account whoever sent). A failure is Keep's alone.
+// reads may see: a real success (which may reset the failure count), or
+// the provider's throttle (a limit on the account whoever sent; accepted
+// as shared). Every other outcome of a Keep add, a refusal, a release-level
+// answer or a failure, is Keep's alone and never moves Play's health.
 func keepCountsForPlay(err error) bool {
 	var rl *rateLimitError
-	return err == nil || errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrWrongContent) || errors.Is(err, ErrGone) ||
-		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrSourceUnavailable) ||
-		errors.As(err, &rl) || errors.Is(err, ErrRateLimited)
+	return err == nil || errors.As(err, &rl) || errors.Is(err, ErrRateLimited)
 }

@@ -124,6 +124,9 @@ type Service struct {
 	claimsStart time.Time
 	// keepAdds switches Keep adds per provider class (keep_admission.go).
 	keepAdds keepSwitch
+	// keepBeforeSend, when set by a test, runs at the last check before a
+	// Keep add request leaves.
+	keepBeforeSend func()
 	// keepMemory is Keep's own refusal state without a database.
 	keepMemory keepMemory
 
@@ -2815,6 +2818,16 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 				return e.p.Acquire(ctx, r)
 			}
 		}
+		if keepSent(ctx) {
+			// A Keep refusal is classified as the provider answered it,
+			// before any conversion below.
+			provider := acquireProvider
+			acquireProvider = func(ctx context.Context, r AcquireRequest) (*Acquired, error) {
+				acq, err := provider(ctx, r)
+				keepNoteAnswer(ctx, err)
+				return acq, err
+			}
+		}
 		var acq *Acquired
 		var err error
 		_, isTorrin := e.p.(*torrin)
@@ -2840,7 +2853,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			return nil, core.ErrBudgetExhausted
 		}
 		var slate *debridgeSlateError
-		if !errors.As(err, &slate) {
+		if !errors.As(err, &slate) && keepRefusal(ctx) == nil {
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
 		}
 		switch {
@@ -2885,7 +2898,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		return Payload{}, fmt.Errorf("%s: %w", displayName(e.config()), err)
 	}
 	observe(err)
-	if keepSent(ctx) && keepRefused(err) {
+	if err != nil && keepRefusal(ctx) != nil {
 		// Remembered by Keep alone: Play's marks stay as they were.
 		return Payload{}, err
 	}
@@ -2944,7 +2957,11 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		dl, err = e.link(ctx, p.handle())
 	}
 	linkDuration = time.Since(linkWallStarted)
+	keepNoteAnswer(ctx, err)
 	observe(err)
+	if err != nil && keepRefusal(ctx) != nil {
+		return Payload{}, err // the file's refusal is Keep's alone
+	}
 	if err != nil {
 		if errors.Is(err, ErrBlockedFile) {
 			e.count(func(st *ProviderStats) { st.Blocked++ })

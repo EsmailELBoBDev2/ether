@@ -865,6 +865,10 @@ func guardDispatch(ctx context.Context) error {
 	if err := guardClaim(ctx, g); err != nil {
 		return err
 	}
+	if err := keepLastCheck(ctx); err != nil {
+		g.withdrawSend(ctx)
+		return err
+	}
 	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil {
 		if err := o.beginDispatch(); err != nil {
 			g.withdrawSend(ctx)

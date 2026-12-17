@@ -29,7 +29,7 @@ CREATE INDEX debrid_rd_add_pacing_expiry ON debrid_rd_add_pacing(expires_at);`)
 
 // Each account has one row with at most a minute of admissions, the add
 // wait after refusals and a bounded history of the releases it marked.
-// Admissions use the wall clock; waits and marks use rdClock.
+// Admissions use the pacer's clock; waits and marks use rdClock.
 //
 // Until identifies the wait seen by an in-flight add.
 // Older rows have no AllowPlay flag, so their holds still apply to all.
@@ -213,7 +213,7 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 	var waitErr error
 	err := p.updateRDAdds(writeCtx, spacing, func(_ context.Context, _ *sql.Tx, state *rdAddState) (bool, error) {
 		// Recheck the clock after acquiring the shared lock.
-		now := time.Now()
+		now := p.clock()
 		corrected := state.boundWait(p.rdClock())
 		if corrected {
 			state.trimFuture(now, spacing)
@@ -265,7 +265,7 @@ func (p *accountPacer) reservePendingAdd(ctx context.Context, pace rdPace, spaci
 	if err != nil {
 		return time.Time{}, err
 	}
-	now := time.Now()
+	now := p.clock()
 	state.boundWait(p.rdClock())
 	if err := p.checkRDWait(ctx, &state, slot); err != nil {
 		return time.Time{}, err

@@ -211,7 +211,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func()
 			return admission{}, nil, core.ErrBudgetExhausted
 		}
 		p.background++
-		next, err := p.reserveSlot(ctx, time.Now(), add, true, &slot)
+		next, err := p.reserveSlot(ctx, p.clock(), add, true, &slot)
 		p.background--
 		if err != nil {
 			return admission{}, nil, err

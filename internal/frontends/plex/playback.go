@@ -3080,7 +3080,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		ladderCodecs = []string{"h264"}
 	}
 	startHLSStarted := time.Now()
-	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
+	hlsRequest := frontend.HLSRequest{
 		SoftSubtitleStream:  sessionSoftSubtitle(entry, startPR, dec),
 		TextSubtitleStreams: s.plexTextTracks(startPR, ps.Info, dec),
 		LadderVideoCodecs:   ladderCodecs,
@@ -3100,7 +3100,8 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			!frontend.IsAutoVersionSelector(entry.requested.variantRelease),
 		SegmentDuration: segmentDuration,
 		Continuous:      segmentDuration > 0 || rokuCopyNeedsContinuousHLS(startPR, dec),
-	})
+	}
+	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, hlsRequest)
 	if err != nil && playbackAdmissionInterrupted(w, r, ctx) {
 		s.log.Warn("HLS start interrupted", "key", p.key, "session", p.sessionID, "phase", "encoder start", "err", ctx.Err())
 		return
@@ -3112,6 +3113,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	dec = liveSessionDecision(hs, dec)
 	s.bindTranscodeStarted(entry, dec, p.offset)
+	s.saveRestartHLS(ctx, entry, hs, hlsRequest)
 	s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)
 	body := s.masterPlaylist(r, entry, hs, ps.Info, dec)
 	unlockEncoder()
@@ -3371,6 +3373,11 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 	}
 	hs, entry := s.plexMediaSession(r, id)
 	if hs == nil {
+		if r.Method == http.MethodGet && s.queueRestartHLS(r.Context(), FromContext(r.Context()), 0, id, 0, chi.URLParam(r, "*")) {
+			w.Header().Set("Retry-After", "1")
+			writeHTTPError(w, http.StatusServiceUnavailable)
+			return
+		}
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}

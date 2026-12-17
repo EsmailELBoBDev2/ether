@@ -309,6 +309,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	if !foreign && stalled == "" && !s.reportBrokerTimeline(ctx, pr, key, offset, duration, state, sanitizeSessionID(q.Get("session"))) {
 		s.log.Warn("timeline report", "key", key, "state", state)
 	}
+	if ps == nil && len(tids) == 0 && state == "playing" && q.Has("time") && !foreign && !impossible && !suppressTimelineWatch(ctx) && r.Method != http.MethodHead {
+		s.queueRestartHLS(ctx, pr, key, owner.Generation, offset, "")
+	}
 	if nativeClient != "" {
 		// The app's timeline is the only viewer report its native player's
 		// session gets: its liveness, stop and viewing time follow it.

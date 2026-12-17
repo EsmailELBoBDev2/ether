@@ -267,6 +267,7 @@ type Server struct {
 	liveDiscovery liveDiscoveryCache
 	liveGuideDay  liveGuideDayCache
 
+	restartHLS              restartHLSWork
 	ctx                     context.Context
 	cancel                  context.CancelFunc
 	wg                      sync.WaitGroup
@@ -332,6 +333,7 @@ func NewServer(d Deps) *Server {
 		ctx:               ctx,
 		cancel:            cancel,
 	}
+	s.restartHLS.started = s.now()
 	s.usePlaybackBroker(host.Sessions)
 	initHost := host
 	s.hostPtr.Store(&initHost)
@@ -940,6 +942,7 @@ func (s *Server) Close() error {
 		s.liveGuideDay.close()
 
 		s.notifier.close()
+		s.restartHLS.close()
 		s.wg.Wait()
 		s.drainShelves()
 		s.clearOwnDecisionArms()

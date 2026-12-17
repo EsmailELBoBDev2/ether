@@ -127,7 +127,7 @@ For a frontend adapter that uses Ether-issued codes, add this step to
 ```json
 {
   "key": "connect-device",
-  "label": "Connect a device",
+  "title": "Connect a device",
   "required": true,
   "pairing": { "adapter": "reader" }
 }

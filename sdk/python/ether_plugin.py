@@ -97,7 +97,7 @@ class _SetupStepRequired(TypedDict):
     key: str
 
 
-class PluginIssuedSetupPairing(TypedDict):
+class SetupPairing(TypedDict):
     """Two distinct plugin routes under /ether/v1/setup/<step>/."""
 
     start: str
@@ -108,9 +108,6 @@ class AdapterSetupPairing(TypedDict):
     """Key of this plugin's frontend adapter with pairingPaths."""
 
     adapter: str
-
-
-SetupPairing = Union[PluginIssuedSetupPairing, AdapterSetupPairing]
 
 
 class SetupStep(_SetupStepRequired, total=False):
@@ -131,7 +128,7 @@ class SetupStep(_SetupStepRequired, total=False):
     optional: bool
     grant: Literal["folders"]
     appToken: str
-    pairing: SetupPairing
+    pairing: Union[SetupPairing, AdapterSetupPairing]
     link: str
     linkLabel: str
 

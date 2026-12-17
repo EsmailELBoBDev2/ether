@@ -706,7 +706,7 @@ func (s *Service) loadClearlogo(ctx context.Context, t *core.Title) []byte {
 	if t == nil || t.LogoPath == "" || t.Type == core.TypeEpisode {
 		return nil
 	}
-	raw, _, err := s.metadataImage(ctx, t.LogoPath, 500)
+	raw, _, err := s.metadataImage(ctx, t, t.LogoPath, 500)
 	if err != nil || !validClearlogo(raw) {
 		return nil
 	}
@@ -776,8 +776,15 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	return hex.EncodeToString(hash[:8])
 }
 
-func (s *Service) metadataImage(ctx context.Context, path string, width int) ([]byte, string, error) {
+func (s *Service) metadataImage(ctx context.Context, t *core.Title, path string, width int) ([]byte, string, error) {
 	if strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://") {
+		if t.Key.IsPluginKey() {
+			if images, ok := s.o.Images.(interface {
+				ReadPluginItemArtwork(context.Context, string, string) ([]byte, string, error)
+			}); ok && t.ItemRef.Plugin() != "" {
+				return images.ReadPluginItemArtwork(ctx, t.ItemRef.Plugin(), path)
+			}
+		}
 		if images, ok := s.o.Images.(interface {
 			GetUntrustedURL(context.Context, string) ([]byte, string, error)
 		}); ok {
@@ -804,7 +811,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	}
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	if preview == nil && episodeBadgesOff(t, cfg) {
-		return s.metadataImage(ctx, t.StillPath, width)
+		return s.metadataImage(ctx, t, t.StillPath, width)
 	}
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	evalCfg := cfg
@@ -843,14 +850,14 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	var data []byte
 	var ct string
 	if posterIsTextless && len(logoBytes) > 0 {
-		data, ct, err = s.metadataImage(ctx, path, width)
+		data, ct, err = s.metadataImage(ctx, t, path, width)
 		if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
 			logoBytes = nil
 			path = art.FallbackPoster
 			if p, ok := s.o.Images.(posterSource); ok {
 				data, ct, err = p.GetPoster(ctx, t, path, width)
 			} else {
-				data, ct, err = s.metadataImage(ctx, path, width)
+				data, ct, err = s.metadataImage(ctx, t, path, width)
 			}
 		}
 	} else {
@@ -858,7 +865,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		if p, ok := s.o.Images.(posterSource); ok {
 			data, ct, err = p.GetPoster(ctx, t, path, width)
 		} else {
-			data, ct, err = s.metadataImage(ctx, path, width)
+			data, ct, err = s.metadataImage(ctx, t, path, width)
 		}
 	}
 	if err != nil {
@@ -1095,11 +1102,11 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		}
 	}
 
-	data, ct, err := s.metadataImage(ctx, path, width)
+	data, ct, err := s.metadataImage(ctx, t, path, width)
 	if err != nil && artworkIsTextless && fallbackPath != "" && fallbackPath != path {
 		logoBytes = nil
 		path = fallbackPath
-		data, ct, err = s.metadataImage(ctx, path, width)
+		data, ct, err = s.metadataImage(ctx, t, path, width)
 	}
 	if err != nil {
 		return nil, "", err
@@ -1126,14 +1133,14 @@ func (s *Service) Backdrop(ctx context.Context, u *core.User, t *core.Title, lan
 		return nil, "", errors.New("artwork unavailable")
 	}
 	_, path := s.Paths(ctx, u, t, lang)
-	return s.metadataImage(ctx, path, 1280)
+	return s.metadataImage(ctx, t, path, 1280)
 }
 
 func (s *Service) Logo(ctx context.Context, t *core.Title) ([]byte, string, error) {
 	if s.o.Images == nil {
 		return nil, "", errors.New("artwork unavailable")
 	}
-	return s.metadataImage(ctx, t.LogoPath, 500)
+	return s.metadataImage(ctx, t, t.LogoPath, 500)
 }
 
 func (s *Service) visible(u *core.User, t *core.Title) bool {

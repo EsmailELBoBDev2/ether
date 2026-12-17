@@ -88,6 +88,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 	}
 	source.PluginImage = pluginImages{app: a}.AuthorizePluginImage
 	source.PluginArtworkURL = a.readPluginArtworkURL
+	source.PluginItemArtwork = a.readPluginArtworkForPlugin
 	source.ViewerAvatar = func(ctx context.Context, viewer *core.Viewer) ([]byte, string, error) {
 		if viewer != nil && strings.HasPrefix(viewer.Thumb, "/ether/api/profile-photo/") {
 			_, tag, _ := strings.Cut(strings.TrimPrefix(viewer.Thumb, "/ether/api/profile-photo/"), "/")
@@ -255,6 +256,7 @@ func (a *App) readPluginArtworkForPlugin(ctx context.Context, pluginID, rawURL s
 	if err != nil {
 		return nil, "", err
 	}
+	ctx = artwork.WithRemoteSource(ctx, pluginID)
 	if plugins.HasQuerySecret(rawURL) {
 		return a.images.GetPluginArtworkURL(ctx, rawURL, scope, authorize, func(base http.RoundTripper) http.RoundTripper {
 			return a.pluginsRT.mgr.QuerySecretTransport(pluginID, base)

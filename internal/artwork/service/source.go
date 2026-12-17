@@ -62,10 +62,11 @@ type Source struct {
 	LibraryLiveThumb func(context.Context, *core.Viewer, string, string) (string, error)
 	// PluginImage authorizes a plugin-named image (frontend.PluginImagePrefix)
 	// for viewer and returns the upstream URL to fetch.
-	PluginImage      func(context.Context, *core.Viewer, string, string) (string, error)
-	ViewerAvatar     func(context.Context, *core.Viewer) ([]byte, string, error)
-	PluginArtworkURL func(context.Context, core.LibraryID, string) ([]byte, string, error)
-	URLImages        interface {
+	PluginImage       func(context.Context, *core.Viewer, string, string) (string, error)
+	ViewerAvatar      func(context.Context, *core.Viewer) ([]byte, string, error)
+	PluginItemArtwork func(context.Context, string, string) ([]byte, string, error)
+	PluginArtworkURL  func(context.Context, core.LibraryID, string) ([]byte, string, error)
+	URLImages         interface {
 		GetUntrustedURL(context.Context, string) ([]byte, string, error)
 	}
 	Raster   frontend.SVGRasterizer
@@ -186,6 +187,7 @@ type frontendArtworkEntry struct {
 	discovery                     bool
 	remotePath                    string
 	pluginLibrary                 core.LibraryID
+	pluginID                      string
 	immutable                     bool
 	channel                       *livetv.Channel
 	programmePath, programmeTitle string
@@ -740,6 +742,7 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 			Height:  entry.image.Height,
 		}
 		entry.pluginLibrary = title.LibraryID
+		entry.pluginID = title.ItemRef.Plugin()
 		entries = append(entries, entry)
 	}
 	emittedPrimary := make(map[string]string, 6)

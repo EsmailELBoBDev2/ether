@@ -328,7 +328,7 @@ func (c *Catalog) CachedPolicyRows(ctx context.Context, keys []core.RatingKey) (
 				return nil, err
 			}
 		}
-		if err := c.hydrateFactsSet(ctx, items, core.VisibilityFacts, len(items)); err != nil {
+		if err := c.hydrateFacts(ctx, items, core.VisibilityFacts); err != nil {
 			return nil, err
 		}
 		if err := c.hydrateShowPolicy(ctx, items); err != nil {

@@ -591,18 +591,12 @@ func (c *Catalog) searchVisibilityMask(ctx context.Context, f *libraryfilter.Fil
 		}
 		at[title.Key] = append(at[title.Key], i)
 	}
-	for batch := range store.Chunks(keys, 200) {
-		args := make([]any, len(batch))
-		for i, key := range batch {
-			args[i] = key
-		}
-		err := c.scanPairs(ctx, "SELECT key, '1' FROM catalog_titles WHERE detail<>0 AND key IN ("+placeholders(len(args))+")", args, func(i int, _ string) {
+	if len(keys) > 0 {
+		filter, args := c.keyMembership("key", false, keys)
+		// An unreadable decision remains denied for this request.
+		_ = c.scanPairs(ctx, "SELECT key, '1' FROM catalog_titles WHERE detail<>0 AND "+filter, args, func(i int, _ string) {
 			mark(i)
 		}, at)
-		if err != nil {
-			// An unreadable decision remains denied for this request.
-			return mask
-		}
 	}
 	return mask
 }

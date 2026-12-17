@@ -393,6 +393,18 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			// Plex Web hides unverified offers when they carry no file facts.
 			m.Bitrate, m.Part[0].Bitrate = 0, 0
 		}
+		// Android Mobile can choose a lower-rate slot before asking Ether
+		// to play. Use Auto's rate as the floor on unadmitted generated
+		// offers, so a lower estimate cannot win over Media[0]. Keep
+		// Auto's source facts for the client's transcode decision and
+		// publish the selected file's own facts after admission.
+		if (mobileDetail || mobileSummary) && ps == nil && selected == int64(t.Key) &&
+			len(out) > 0 && versions[0].Auto && !v.Auto && !listedChoice &&
+			v.Availability != "" && v.Availability != frontend.VersionUnavailable &&
+			m.Bitrate > 0 && m.Bitrate < out[0].Bitrate {
+			m.Bitrate = out[0].Bitrate
+			m.Part[0].Bitrate = m.Bitrate
+		}
 		if !mobileDetail && len(versions) == 1 && streams && !batchDetail && pr.versionItemKey == t.Key {
 			m.Part[0].Bitrate = 0
 		}

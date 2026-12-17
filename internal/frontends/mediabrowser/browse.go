@@ -540,7 +540,7 @@ func (i *instance) browseRoutes() error {
 				}
 				view, isView, viewErr := activityView(r)
 				if limit != 0 && viewErr == nil && isView {
-					ctx := r.Context()
+					ctx := i.host.Experience.NoProviderWait(r.Context())
 					if queryBool(r, "EnableResumable", false) {
 						ctx = frontend.WithNextUpResumable(ctx)
 					}

@@ -45,14 +45,14 @@ func (s *Service) NewEpisodeBatch(o frontend.EpisodeBatchOptions) frontend.Episo
 	return b
 }
 func (*Service) NewContinueDeck(o frontend.ContinueDeckOptions) frontend.ContinueDeck {
-	return &ContinueDeck{Load: o.Load, Order: o.Order, Hydrate: o.Hydrate, Unavailable: o.Unavailable, Fallback: o.Fallback}
+	return &ContinueDeck{Load: o.Load, Order: o.Order, Hydrate: o.Hydrate, Unavailable: o.Unavailable, PrepareAvailability: o.PrepareAvailability, Fallback: o.Fallback}
 }
 func (*Service) NewContinue(o frontend.ContinueOptions) frontend.Continue {
 	c := Continue{
 		ShowOnDeck: o.ShowOnDeck, PrepareShowOnDeck: o.PrepareShowOnDeck, PrefetchTitles: o.PrefetchTitles,
 		Filter: o.Filter, State: o.State, Now: o.Now, Grandchildren: o.Grandchildren,
 		NextEpisode: o.NextEpisode, NextEpisodes: o.NextEpisodes, Visible: o.Visible, PreloadRatings: o.PreloadRatings,
-		SameDayUnavailable: o.SameDayUnavailable, GetTitles: o.GetTitles, SectionAllowed: o.SectionAllowed,
+		SameDayUnavailable: o.SameDayUnavailable, PrepareAvailability: o.PrepareAvailability, GetTitles: o.GetTitles, SectionAllowed: o.SectionAllowed,
 		OnError: o.OnError, FavoriteShows: o.FavoriteShows, Unrestricted: o.Unrestricted,
 	}
 	if o.EpisodeOrder != nil {

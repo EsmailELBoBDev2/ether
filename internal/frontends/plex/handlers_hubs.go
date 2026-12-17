@@ -1284,26 +1284,6 @@ func firstBrowseWarmKey(rows []model.Hub) (frontend.RatingKey, bool) {
 	return 0, false
 }
 
-// recordImpressions hands the rows actually written, in response order, to
-// the recommender's impression sink when it has one. Sinks record
-// asynchronously; this never delays the response, which is already sent.
-func (s *Server) recordImpressions(ctx context.Context, pr *Request, hc frontend.HubContext, written []model.Hub, served map[string]frontend.Hub) {
-	sink, ok := s.recommender().(frontend.ImpressionSink)
-	if !ok || pr.User == nil || len(written) == 0 {
-		return
-	}
-	out := make([]frontend.Hub, 0, len(written))
-	for _, mh := range written {
-		if h, ok := served[mh.HubIdentifier]; ok {
-			h.Items = s.filterAllowed(ctx, pr.User, h.Items)
-			out = append(out, h)
-		}
-	}
-	if len(out) > 0 {
-		sink.RecordImpressions(pr.User, hc, out)
-	}
-}
-
 func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count int) (model.Hub, frontend.Row, bool) {
 	type result struct {
 		hub model.Hub

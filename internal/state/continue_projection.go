@@ -80,7 +80,7 @@ BEGIN
  IF TG_OP <> 'INSERT' THEN %s END IF;
  IF TG_OP <> 'DELETE' THEN %s END IF;
  RETURN NULL;
-END $$;
+END; $$;
 CREATE TRIGGER %s_refresh AFTER INSERT OR UPDATE OR DELETE ON %s FOR EACH ROW EXECUTE FUNCTION %s_refresh();
 `, leaders, refresh("old", true), refresh("new", false), leaders, src.table, leaders)
 			} else {

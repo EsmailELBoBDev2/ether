@@ -52,7 +52,7 @@ func (s *State) ContinueEpisodeAnchors(ctx context.Context, uid int64, limit int
 			}
 		}
 	}
-	source := "SELECT user_id,rating_key,stamp,series FROM state_continue_watch_leaders WHERE user_id=?"
+	source := "SELECT user_id,source_id AS rating_key,stamp,series FROM state_continue_watch_leaders WHERE user_id=?"
 	args := []any{uid}
 	if len(keys) > 0 {
 		values := "SELECT value FROM json_each(?)"
@@ -61,20 +61,23 @@ func (s *State) ContinueEpisodeAnchors(ctx context.Context, uid int64, limit int
 		}
 		encoded, _ := json.Marshal(keys)
 		source = `WITH pending(key) AS (` + values + `), changed AS (
- SELECT l.user_id,l.series FROM pending p JOIN state_continue_watch_leaders l
- ON l.user_id=? AND l.series=(SELECT c.series FROM state_continue_watch_candidates c WHERE c.user_id=l.user_id AND c.source_id=p.key)
- AND l.source_id=p.key
+ SELECT l.user_id,l.series FROM pending p
+ JOIN state_continue_watch_candidates c ON c.user_id=? AND c.source_id=p.key
+ JOIN state_continue_watch_leaders l ON l.user_id=c.user_id AND l.series=c.series AND l.source_id=p.key
 ), replacements AS (
  SELECT g.user_id,(SELECT c.source_id FROM state_continue_watch_candidates c
  WHERE c.user_id=g.user_id AND c.series=g.series AND c.source_id NOT IN (SELECT key FROM pending)
  ORDER BY c.stamp DESC,c.source_id DESC LIMIT 1) AS source_id FROM changed g
-)
-SELECT user_id,rating_key,stamp,series FROM state_continue_watch_leaders
+), durable AS (
+ SELECT user_id,rating_key,stamp,series FROM state_continue_watch_leaders
  WHERE user_id=? AND source_id NOT IN (SELECT key FROM pending)
+ ORDER BY stamp DESC,source_id DESC LIMIT ?
+)
+SELECT user_id,rating_key,stamp,series FROM durable
 UNION ALL
 SELECT c.user_id,c.rating_key,c.stamp,c.series FROM replacements r
  JOIN state_continue_watch_candidates c ON c.user_id=r.user_id AND c.source_id=r.source_id`
-		args = []any{string(encoded), uid, uid}
+		args = []any{string(encoded), uid, uid, limit}
 	}
 	query := `SELECT 0,user_id,rating_key,stamp,1,0,0,'',series FROM (` + source + `) anchors
  ORDER BY stamp DESC,rating_key DESC LIMIT ?`

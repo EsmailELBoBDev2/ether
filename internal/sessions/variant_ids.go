@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -49,7 +50,7 @@ type VariantIDs struct {
 	pending        map[int64]VariantRef
 	pendingFresh   map[VariantRef]int64
 	admissions     map[VariantRef]struct{}
-	admissionWake  chan struct{}
+	admissionReady chan struct{}
 	deferAdmission bool
 	flushMu        sync.Mutex
 	now            func() time.Time
@@ -62,7 +63,7 @@ func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 	r := &VariantIDs{db: db, byID: map[int64]variantEntry{}, byPair: map[VariantRef]int64{}, pending: map[int64]VariantRef{}, now: now}
 	if db != nil && store.DialectOf(db) == store.Postgres {
 		r.admissions = make(map[VariantRef]struct{})
-		r.admissionWake = make(chan struct{}, 1)
+		r.admissionReady = make(chan struct{})
 	}
 	return r
 }
@@ -135,11 +136,31 @@ func (r *VariantIDs) IDFor(key core.RatingKey, releaseID string) int64 {
 	return ids[ref]
 }
 
-// IDsFor reads a page's existing mappings by pair and inserts only misses.
-// Chunks stay below both databases' bind limits, and unique constraints
-// arbitrate collisions and allocations made concurrently on other nodes.
+// IDsFor reads a page of existing mappings. PostgreSQL publishes newly
+// allocated IDs once the background writer commits them so an immediate
+// request carrying the bare number can reach any node.
 func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
-	return r.idsFor(ctx, refs, false)
+	if r.admissions == nil || core.DetailEnrichment(ctx) {
+		return r.idsFor(ctx, refs, false)
+	}
+	r.mu.Lock()
+	ready := r.admissionReady
+	r.mu.Unlock()
+	ids, err := r.idsFor(ctx, refs, false)
+	if !errors.Is(err, core.ErrPreparing) {
+		return ids, err
+	}
+	wait, cancel := context.WithTimeout(ctx, variantWriteTimeout)
+	defer cancel()
+	select {
+	case <-wait.Done():
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, core.ErrPreparing
+	case <-ready:
+		return r.idsFor(wait, refs, false)
+	}
 }
 
 func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bool) (map[VariantRef]int64, error) {
@@ -202,10 +223,6 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 					break
 				}
 				r.admissions[ref] = struct{}{}
-			}
-			select {
-			case r.admissionWake <- struct{}{}:
-			default:
 			}
 			// A bare numeric Part ID must resolve on every node as soon
 			// as Plex receives it. Publish only the committed mapping.

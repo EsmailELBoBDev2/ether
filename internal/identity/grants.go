@@ -364,22 +364,15 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string, requir
 		return nil, core.ErrUnauthorized
 	}
 	now := g.now().UnixMilli()
-	var stored, scopes string
-	var id, lastUsed, expires int64
-	var owner int
-	// Expiry is checked in Go, not SQL: a queued sliding refresh that
-	// has not reached the writer already extends this grant (#648). Read
-	// the queue before the row: the drainer drops a touch only after its
-	// write commits, so a touch missing from the queue is in the row.
+	// Read queued bookkeeping first. A touch removed from the queue has
+	// already committed, so a fresh grant row will include it.
 	touch, pending := g.pendingTouch(grantTouchKey{hash: hash, surface: surface})
-	err := store.ScanRead(ctx, g.authenticationReader(), `SELECT g.hash,g.viewer_id,u.is_owner,g.last_used,g.expires,g.scopes FROM identity_grants g JOIN auth_users u ON u.id=g.viewer_id WHERE g.hash=? AND g.surface=? AND g.revoked=0 AND u.active=1 AND (u.origin<>'dlna_guest' OR g.surface='dlna')`, []any{hash, surface}, &stored, &id, &owner, &lastUsed, &expires, &scopes)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrUnauthorized
-	}
+	row, err := g.readGrant(ctx, surface, hash)
 	if err != nil {
 		return nil, err
 	}
-	if requireFullOwner && surface == "owner" && scopes != "" && !slices.Contains(ParseScopes(scopes), ScopeFull) {
+	id, lastUsed, expires := row.viewerID, row.lastUsed, row.expires
+	if requireFullOwner && surface == "owner" && row.scopes != "" && !slices.Contains(ParseScopes(row.scopes), ScopeFull) {
 		return nil, core.ErrUnauthorized
 	}
 	if pending {
@@ -393,7 +386,7 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string, requir
 	if expires <= now {
 		return nil, core.ErrUnauthorized
 	}
-	if subtle.ConstantTimeCompare([]byte(stored), []byte(hash)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(row.hash), []byte(hash)) != 1 {
 		return nil, core.ErrUnauthorized
 	}
 	viewer, err := g.viewers.ActiveUser(ctx, id)
@@ -403,7 +396,7 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string, requir
 	// Owner privileges follow the shared database even if a node's viewer
 	// cache has not yet received a role-change invalidation.
 	copyViewer := *viewer
-	copyViewer.IsOwner = owner == 1
+	copyViewer.IsOwner = row.owner == 1
 	viewer = &copyViewer
 	window := int64((30 * time.Second).Milliseconds())
 	if now-lastUsed >= window || expires < now+g.ttl.Milliseconds()-window {

@@ -234,6 +234,89 @@ func TestShelfPersistenceBatching(t *testing.T) {
 	checkPublication(1)
 }
 
+func TestHomeShelfRetention(t *testing.T) {
+	var configRevision atomic.Uint64
+	f, db, clock := persistenceFixture(t, func(d *testServerDeps) {
+		d.HomeCache = &testHomeCache{
+			Config:         configRevision.Load,
+			NoProviderWait: completeShelfScreen,
+		}
+	})
+	getHomeGeneration := func(version string) string {
+		t.Helper()
+		ctx, stats := store.WithQueryStats(t.Context())
+		r := httptest.NewRequest(http.MethodGet, "/hubs/promoted?contentDirectoryID=1", nil).WithContext(ctx)
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("X-Plex-Token", ownerToken)
+		r.Header.Set("X-Plex-Client-Identifier", "retention")
+		r.Header.Set("X-Plex-Product", "Plex Web")
+		r.Header.Set("X-Plex-Version", version)
+		w := httptest.NewRecorder()
+		f.srv.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || stats.Writes() != 0 {
+			t.Fatalf("Home: status=%d writes=%d", w.Code, stats.Writes())
+		}
+		for _, h := range decodeShelfContainer(t, w.Body.Bytes()).Hub {
+			if h.HubIdentifier != "collection.persistence.0" {
+				continue
+			}
+			link, err := url.Parse(h.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if generation := shelfToken(link.RawQuery); generation != "" {
+				return generation
+			}
+		}
+		t.Fatal("Home response had no persisted shelf link")
+		return ""
+	}
+
+	old := getHomeGeneration("1.0.0")
+	waitShelfWrites(t, f.srv)
+	before := f.srv.shelfWriter.commits.Load()
+	clock.Store(fixedNow.Add(shelfRetention - 12*time.Hour).Unix())
+	configRevision.Add(1) // Rebuild the screen without changing the shelf identity.
+	if again := getHomeGeneration("1.0.0"); again != old {
+		t.Fatalf("unchanged Home generation = %q, want %q", again, old)
+	}
+	waitShelfWrites(t, f.srv)
+	if commits := f.srv.shelfWriter.commits.Load(); commits != before {
+		t.Fatalf("rebuilding Home changed shelf commits from %d to %d", before, commits)
+	}
+
+	// A different client version has its own scope and a later expiry.
+	live := getHomeGeneration("2.0.0")
+	if live == old {
+		t.Fatal("client versions shared a shelf generation")
+	}
+	waitShelfWrites(t, f.srv)
+	checkGeneration := func(key string, want bool) {
+		t.Helper()
+		var stored bool
+		if err := db.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM plex_shelf_generations WHERE generation=?)`, key).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		f.srv.shelfMu.Lock()
+		_, cached := f.srv.shelfGenerations[key]
+		f.srv.shelfMu.Unlock()
+		if stored != want || cached != want {
+			t.Fatalf("generation %q: stored=%t cached=%t, want both %t", key, stored, cached, want)
+		}
+	}
+	checkGeneration(old, true)
+	checkGeneration(live, true)
+
+	clock.Store(fixedNow.Add(shelfRetention).Unix())
+	f.srv.sweepShelves() // Run the timer's sweep at the exact retention boundary.
+	checkGeneration(old, true)
+	checkGeneration(live, true)
+	clock.Add(1)
+	f.srv.sweepShelves()
+	checkGeneration(old, false)
+	checkGeneration(live, true)
+}
+
 // Opt-in measurement with ten 200-item shelves and a real WAL catalogue.
 // The competing transaction remains locked for the entire contended sample.
 func TestShelfPersistenceWriteContention(t *testing.T) {

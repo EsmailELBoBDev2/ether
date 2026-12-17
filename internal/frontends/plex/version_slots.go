@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 func versionIdentity(v frontend.ReleaseVariant) string {
@@ -243,6 +244,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	compactLabels := make(map[string]bool, len(versions))
 	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
 		(versions[0].ID == frontend.KindAutoVersionID || slices.ContainsFunc(versions, hasVersionAvailability))
+	// A plain Watch uses Android's own Media ranking. Expose only Auto as
+	// a delivery candidate before admission. The picker still gets each
+	// issued ID, Part key, source resolution and known source bitrate.
+	mobileAutoOnly := (mobileDetail || mobileQueue) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
+		selected == int64(t.Key) && len(versions) > 1 && versions[0].ID == frontend.KindAutoVersionID
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
@@ -324,12 +330,14 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
+		mobileManual := mobileAutoOnly && !v.Auto
+		manualOffer = manualOffer || mobileManual
 		// ReleaseChoiceSource appends the extra picker offers after the
 		// configured slots. Keep their labels and IDs, and reserve file facts
 		// for the chosen offer once it is admitted. Android ranks those facts
 		// for Watch even when a different Media is marked selected.
 		pickerOnly := hasReleaseChoices && listedChoice && id != selected
-		mobileFacts := !pickerOnly && (mobileDetail || mobileSummary) && v.Release.ID != "" && !placeholderSlot(v)
+		mobileFacts := !mobileManual && !pickerOnly && (mobileDetail || mobileSummary || mobileQueue) && v.Release.ID != "" && !placeholderSlot(v)
 		if mobileFacts {
 			v.Info = s.mobileReleaseFacts(t, v, pr)
 		}
@@ -342,7 +350,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
 		v.Info = v.DisplayMedia(t.Runtime)
 		if mobileDetail || mobileSummary {
-			if v.Info.BitrateKbps == 0 {
+			if v.Info.BitrateKbps == 0 && (v.Auto || !compactMenu) {
 				v.Info.BitrateKbps = raw.BitrateKbps
 			}
 			if video := v.Info.Video(); video != nil && video.Codec == "" && raw.Video() != nil {
@@ -386,25 +394,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			m.Part[0].Bitrate = m.Bitrate
 		}
-		if listedChoice && !mobileFacts {
-			// Withhold the container to keep the row a manual offer.
+		if mobileManual || listedChoice && !mobileFacts {
+			// buildMedia supplies a default MKV container, even for an
+			// empty estimate. A manual offer must leave it unset.
 			m.Container = ""
 			m.Part[0].Container = ""
-		} else if manualOffer && coldWebOffer {
-			// Plex Web hides unverified offers when they carry no file facts.
-			m.Bitrate, m.Part[0].Bitrate = 0, 0
-		}
-		// Android Mobile can choose a lower-rate slot before asking Ether
-		// to play. Use Auto's rate as the floor on unadmitted generated
-		// offers, so a lower estimate cannot win over Media[0]. Keep
-		// Auto's source facts for the client's transcode decision and
-		// publish the selected file's own facts after admission.
-		if (mobileDetail || mobileQueue) && ps == nil && selected == int64(t.Key) &&
-			len(out) > 0 && versions[0].Auto && !v.Auto && !listedChoice &&
-			v.Availability != "" && v.Availability != frontend.VersionUnavailable &&
-			m.Bitrate > 0 && m.Bitrate < out[0].Bitrate {
-			m.Bitrate = out[0].Bitrate
-			m.Part[0].Bitrate = m.Bitrate
 		}
 		if !mobileDetail && len(versions) == 1 && streams && !batchDetail && pr.versionItemKey == t.Key {
 			m.Part[0].Bitrate = 0
@@ -470,18 +464,36 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	return out
 }
 
-// Android's picker appends its resolution from Media.videoResolution.
-// Keep the title self-contained on Apple TV, Web, and third-party clients.
+// The native Plex pickers append Media.videoResolution. Plex Web uses
+// the title in its picker, so its title includes the source resolution.
 func compactPlexVersionMenu(pr *Request) bool {
-	return plexAndroidClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
+	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
 }
 
 func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
 	resolutionSuffix := ""
-	if plexAndroidClient(pr) {
-		resolutionSuffix = m.VideoResolution
+	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
+		v.Release.Info.Height = releaseparse.Parse(v.Release.Name).Height
 	}
-	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, used)
+	if plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") {
+		if video := v.Info.Video(); !v.Info.Estimated && video != nil {
+			resolutionSuffix = videoResolution(video.Width, video.Height)
+		}
+		if resolutionSuffix == "" {
+			resolutionSuffix = videoResolution(0, v.Release.Info.Height)
+		}
+		if resolutionSuffix == "" {
+			resolutionSuffix = m.VideoResolution
+		}
+		if resolutionSuffix == "" {
+			resolutionSuffix = "unknown"
+		}
+		m.VideoResolution = resolutionSuffix
+	}
+	if v.Availability == "" && v.Release.GrantedLocalFile() {
+		v.Availability = frontend.VersionInstant
+	}
+	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
 	hasTitle := false
 	for i := range m.Extra {
 		switch m.Extra[i].Name {

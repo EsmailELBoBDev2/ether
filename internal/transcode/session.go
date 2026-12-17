@@ -241,6 +241,7 @@ type sessionInput struct {
 	qualityPinned              bool
 	autoEncodeQuality          bool
 	allowUnmeasuredH264Opening bool
+	tryUnmeasuredSoftware      bool
 	preferredOpeningRendition  string
 	encoderQualityReason       string
 	staticTSQuality            bool
@@ -672,7 +673,11 @@ func (s *Session) PlaybackState(state string) {
 			s.log.Info("player paused; retaining output", "retention", retention)
 		}
 		s.lastAccess.Store(now.UnixNano())
+		s.releasePausedDASHOpeningLocked()
 	case "playing":
+		if s.dash != nil {
+			s.dash.played = true
+		}
 		s.stoppedAt.Store(0)
 		s.lastAccess.Store(now.UnixNano())
 		if s.pausedAt.Swap(0) != 0 {

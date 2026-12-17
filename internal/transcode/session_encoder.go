@@ -141,6 +141,9 @@ func (s *Session) encoderSegLocked(r *run) (int, bool) {
 // suspended (Windows) it stops ffmpeg instead and restarts it at the next
 // missing segment in time.
 func (s *Session) throttleLocked() {
+	if s.releasePausedDASHOpeningLocked() {
+		return
+	}
 	if s.archiveInput || s.measuredMatroskaAwaitOpeningLocked() || (s.m.opts.maxAhead <= 0 && !s.speculative) || s.info.Duration <= 0 {
 		return
 	}
@@ -910,6 +913,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		Rate:                 rp.rate,
 		toneMapQualityLift:   toneMapQualityLift,
 	}
+	spec.tryUnmeasuredSoftware = s.tryUnmeasuredSoftware
 	if s.adaptiveHLS {
 		spec.AdaptiveHLS = true
 		spec.VelaRungSwitch = s.velaRungSwitch

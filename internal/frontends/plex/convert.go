@@ -1161,19 +1161,23 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		if reuseMenu {
 			versions = pin.variants
 			if singleDetail && withVariants && !pin.frozen && !stoppedMenu && clientcaps.AndroidMobile(caps) &&
-				slices.ContainsFunc(versions, placeholderSlot) {
+				slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
+					return placeholderSlot(v) || v.Availability == ""
+				}) {
 				// File-check detail requests can hold earlier Media indices.
-				// Refresh the source behind each unfilled selector in place.
+				// Refresh unfilled selectors and readiness in place.
 				latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
 				if err == nil {
 					for i, prior := range versions {
-						if !placeholderSlot(prior) {
-							continue
-						}
 						if j := slices.IndexFunc(latest, func(v frontend.ReleaseVariant) bool {
-							return versionIdentity(v) == versionIdentity(prior) && !placeholderSlot(v)
+							return versionIdentity(v) == versionIdentity(prior)
 						}); j >= 0 {
-							versions[i] = latest[j]
+							next := latest[j]
+							if placeholderSlot(prior) && !placeholderSlot(next) {
+								versions[i] = next
+							} else if prior.Release.ID == next.Release.ID && prior.Release.SelectedFileScope() == next.Release.SelectedFileScope() {
+								versions[i].Availability = next.Availability
+							}
 						}
 					}
 				}

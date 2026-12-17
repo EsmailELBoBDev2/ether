@@ -574,9 +574,10 @@ func nativeAppleTVRule(rule devicePlaybackRule, p *playRequest, video *frontend.
 }
 
 func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend.PlaySession, p *playRequest) error {
-	if ps != nil && ps.Info.Video() == nil {
+	if ps == nil || ps.Info.Video() == nil {
 		return nil
 	}
+	video := ps.Info.Video()
 	profile := resolvedPlayerProfile(pr)
 	rule, ok := deviceProfile(pr)
 	nativeAppleTV := (profile == "tvOS" || profile == "Generic" || profile == "") &&
@@ -590,8 +591,17 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		}
 		return nil
 	}
+	// The Apple TV version picker requests converted delivery even if the
+	// selected picture can be carried in HLS. Keep Direct Play disabled and
+	// let the normal remux checks enforce the device and requested limits.
+	explicitVersionCopy := nativeAppleTV && !frontend.IsAutoVersionSelector(p.variantRelease) &&
+		!p.opts.DirectPlay && !p.opts.DirectStream &&
+		(video.Codec == "h264" || video.Codec == "hevc") && p.caps.SupportsVideo(video.Codec)
 	if nativeAppleTV {
-		rule = nativeAppleTVRule(rule, p, ps.Info.Video())
+		rule = nativeAppleTVRule(rule, p, video)
+		if explicitVersionCopy {
+			p.opts.DirectStream = true
+		}
 		if p.mde && p.opts.DirectPlay && p.opts.DirectStream && slices.ContainsFunc(ParseProfileExtra(pr.ProfileExtra), func(d Directive) bool {
 			a := d.Args
 			target := deviceMediaRule{protocol: a["protocol"], context: a["context"]}
@@ -787,7 +797,9 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	// Output order is significant; the first declared codec is the preferred
 	// target, independently of direct-play codec compatibility.
 	if nativeAppleTV && len(p.caps.TranscodeVideoCodecs) > 0 {
-		p.caps.VideoCodecs = slices.Clone(p.caps.TranscodeVideoCodecs)
+		if !explicitVersionCopy {
+			p.caps.VideoCodecs = slices.Clone(p.caps.TranscodeVideoCodecs)
+		}
 	} else if target.video != "" {
 		p.caps.VideoCodecs = splitList(target.video)
 		if profileContains(target.video, "*") {

@@ -8,6 +8,35 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+func TestPausedOpenAtResumeDoesNotFailOnClose(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reports []string
+		failure string
+	}{
+		{name: "paused tab", reports: []string{"buffering", "paused", "paused", "stopped"}},
+		{name: "buffering without picture", reports: []string{"buffering"}, failure: core.AppStoppedWaiting},
+		{name: "resume then stall", reports: []string{"paused", "buffering", "stopped"}, failure: core.AppStoppedWaiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Hour)}, []string{"A"})
+			ps := h.prepare(owner, movieKey, "plex-web")
+			s := h.m.lookup(ps.ID)
+			h.m.NotePlayRequest(ps.ID, h.clock.Now())
+			s.mediaBytes.Store(34 << 20)
+			for _, state := range tc.reports {
+				h.clock.Advance(time.Second)
+				h.m.PlaybackSessionProgress(ps.ID, 44*time.Minute, state)
+			}
+			h.m.Stop(ps.ID)
+			exp := s.snapshot(h.clock.Now()).Experience
+			if exp == nil || exp.Pictured || exp.PausedOpen != (tc.failure == "") || exp.StartFailure != tc.failure {
+				t.Fatalf("experience %+v, want no picture and failure %q", exp, tc.failure)
+			}
+		})
+	}
+}
+
 // TestExperienceAccountsStartAndBufferingFromTimelines pins the start-time
 // and buffering accounting Activity › Experience reports: Plex from its
 // explicit states, Jellyfin/Emby/Silo inferred from positions, startup

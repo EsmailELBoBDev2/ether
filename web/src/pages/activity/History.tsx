@@ -292,6 +292,7 @@ function softwareEncodeExplanation(p: Play): string | undefined {
 }
 
 function statusCell(p: Play) {
+  const openedPaused = p.attemptOutcome?.code === "opened_while_paused";
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap gap-1">
@@ -300,7 +301,13 @@ function statusCell(p: Play) {
           <Badge variant="destructive">{t("Never started")}</Badge>
         ) : (
           <Badge variant={p.completed ? "success" : "secondary"}>
-            {p.completed ? t("Completed") : p.ended ? t("Ended") : t("Last observed")}
+            {p.completed
+              ? t("Completed")
+              : openedPaused
+                ? t("Opened while paused")
+                : p.ended
+                  ? t("Ended")
+                  : t("Last observed")}
           </Badge>
         )}
         {p.failovers ? (

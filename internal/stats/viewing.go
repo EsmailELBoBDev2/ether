@@ -278,7 +278,7 @@ func startFailureReason(p core.PlaySession, problem string) string {
 func failedBeforePlayback(p core.PlaySession, ended bool, problem string) bool {
 	return !sessionAdvancedPlayback(p) &&
 		(startFailureReason(p, problem) != "" || hasOutcomeCause(p.AttemptOutcome) || p.AttemptOutcome.State == core.AttemptFailed ||
-			(ended && p.PlaybackInfoRead && !p.MediaDelivered()))
+			(ended && p.PlaybackInfoRead && !p.MediaDelivered() && (p.Experience == nil || !p.Experience.PausedOpen)))
 }
 
 func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, ended bool, problem string) bool {
@@ -306,6 +306,9 @@ func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, 
 			// Repeated terminal failures with the same cause form one burst.
 			return begin.Before(cur.started.Add(refusalWindow)) &&
 				cur.start.matchesFailureCause(startFailureReason(p, problem), p.AttemptOutcome)
+		}
+		if ended && p.Experience != nil && p.Experience.PausedOpen {
+			return false
 		}
 		// Keep folding reopen churn that never advances. A separate play
 		// that advances gets its own row and its own startup timing.
@@ -468,6 +471,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		return v.latest, v.row, v, ended
 	}
 	isLive := p.LiveChannel != nil
+	pausedOpen := p.Experience != nil && p.Experience.PausedOpen
 	begin := p.StartedAt
 	if begin.IsZero() {
 		begin = now
@@ -705,7 +709,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 	}
 	if r.measure.pictured == 0 && (v.start.hasFailureCause() || failedBeforePlayback(p, ended, problem) ||
-		(p.PlaybackInfoRead && r.ended && !row.MediaDelivered())) {
+		(p.PlaybackInfoRead && r.ended && !row.MediaDelivered() && !pausedOpen)) {
 		r.measure.startFailed = 1
 	}
 	r.problem = clampTimelineText(r.measure.startFailure)
@@ -740,6 +744,13 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	// the play. Recovery still uses the ordinary start and completion rules.
 	if p.InputFailure != "" {
 		r.problem = clampTimelineText(p.InputFailure)
+	}
+	if pausedOpen && r.ended && !v.watched &&
+		r.measure.pictured == 0 && r.measure.startFailed == 0 && r.problem == "" && !advanced {
+		// A sample taken before the pause may have counted a play request.
+		// Clear it for this viewing so History's inferred failure stays off.
+		r.measure.played = 0
+		row.AttemptOutcome = core.AttemptOutcome{State: core.AttemptSucceeded, Stage: "playback", Code: "opened_while_paused"}
 	}
 
 	if r.delivery == nil && r.measure.startFailed == 0 && !isLive && row.Key.Valid() && t.bytes >= viewingMinBytes &&

@@ -89,6 +89,9 @@ type HLSRequest struct {
 	PMSDASH bool
 	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
+	// TryUnmeasuredSoftware allows an encode at the requested quality before
+	// there is a speed sample for its software route.
+	TryUnmeasuredSoftware bool `json:",omitempty"`
 	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.
 	DASHOriginalQuality bool
 
@@ -660,6 +663,9 @@ type PlayExperience struct {
 	// Requested is set once a play request (decision, start, part or
 	// stream open) or a client timeline reached the source.
 	Requested bool `json:"requested"`
+	// PausedOpen records a client opening at a paused position before its
+	// first picture. A later playing or buffering report resumes the attempt.
+	PausedOpen bool `json:"pausedOpen,omitempty"`
 	// Pictured is set once the client showed a picture; StartTime is the
 	// time from the play request to it, negative when unknown.
 	Pictured  bool          `json:"pictured"`

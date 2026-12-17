@@ -444,7 +444,7 @@ func compactMediaBrowserVersion(v frontend.ReleaseVariant) bool {
 func compactMediaBrowserName(v frontend.ReleaseVariant, language string, used map[string]bool) string {
 	edition := v.MenuEdition
 	v.MenuEdition = ""
-	return editionSourceName(quality.CompactVersionMenuLabel(v, language, "", used), edition)
+	return editionSourceName(quality.CompactVersionMenuLabel(v, language, "", false, used), edition)
 }
 
 // menuReleases lists the distinct non-Auto releases a version list issues

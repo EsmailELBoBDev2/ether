@@ -24,16 +24,31 @@ func versionMenuHeight(v core.ReleaseVariant) int {
 
 // CompactVersionMenuLabel uses the resolution supplied by a client's picker
 // suffix when present. The suffix also distinguishes otherwise identical rows.
-func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix string, used map[string]bool) string {
+func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix string, showReadiness bool, used map[string]bool) string {
 	locale := rowtext.Locale(language)
 	word := func(source string) string {
 		return (&rowtext.Message{Source: source}).Render(locale, source)
 	}
-	if v.ID == core.MoreVersionsSelector {
-		return MoreVersionsLabel(locale)
+	var readiness string
+	if showReadiness {
+		switch {
+		case versionReady(v):
+			readiness = word(extend.T("Ready").Source)
+		case v.Availability == core.VersionUnavailable:
+			readiness = word(extend.T("Unavailable").Source)
+		default:
+			readiness = word(extend.T("Needs download").Source)
+		}
 	}
-	if v.ID == core.VersionCopySelector {
-		return VariantLabel(v)
+	if v.ID == core.MoreVersionsSelector || v.ID == core.VersionCopySelector {
+		label := VariantLabel(v)
+		if v.ID == core.MoreVersionsSelector {
+			label = MoreVersionsLabel(locale)
+		}
+		if readiness != "" {
+			label += " · " + readiness
+		}
+		return label
 	}
 	info := v.Release.Info
 	placeholder := v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
@@ -42,8 +57,12 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 		parts = append(parts, word(extend.T("Auto").Source))
 	}
 	if resolutionSuffix == "" {
-		if h := versionMenuHeight(v); h > 0 {
-			parts = append(parts, core.ResolutionLabel(0, h))
+		height := versionMenuHeight(v)
+		if showReadiness && v.Info.Estimated && info.Height > 0 {
+			height = info.ResolutionTier()
+		}
+		if height > 0 {
+			parts = append(parts, core.ResolutionLabel(0, height))
 		}
 	}
 	if v.MenuEdition != "" {
@@ -60,15 +79,25 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 
 	required := len(parts)
 	const budget = 28
+	join := func(parts []string, separator string) string {
+		label := strings.Join(parts, separator)
+		if readiness == "" {
+			return label
+		}
+		if label == "" {
+			return readiness
+		}
+		return label + separator + readiness
+	}
 	separator := " · "
 	add := func(part string) {
 		if part == "" {
 			return
 		}
 		candidate := append(parts, part)
-		if utf8.RuneCountInString(strings.Join(candidate, separator)) <= budget || len(parts) == 0 {
+		if utf8.RuneCountInString(join(candidate, separator)) <= budget || len(parts) == 0 {
 			parts = candidate
-		} else if utf8.RuneCountInString(strings.Join(candidate, "·")) <= budget {
+		} else if utf8.RuneCountInString(join(candidate, "·")) <= budget {
 			separator, parts = "·", candidate
 		}
 	}
@@ -104,23 +133,23 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 	if alt && (placeholder || source == "" && VersionAudioLabel(info) == "") {
 		add(word(extend.T("Alt").Source))
 	}
-	if versionReady(v) && !v.Auto {
+	if !showReadiness && versionReady(v) && !v.Auto {
 		add(word(extend.T("Ready").Source))
-	} else if v.Availability == core.VersionFetch && !placeholder {
+	} else if !showReadiness && v.Availability == core.VersionFetch && !placeholder {
 		add(word(extend.T("Needs download").Source))
 	}
 	if len(parts) == 0 {
 		parts = append(parts, word(extend.T("Version").Source))
 	}
 
-	label := strings.Join(parts, separator)
+	label := join(parts, separator)
 	key := func(label string) string { return resolutionSuffix + "\x00" + label }
 	for n := 2; used[key(label)]; n++ {
 		suffix := " · " + strconv.Itoa(n)
-		for len(parts) > max(1, required) && utf8.RuneCountInString(strings.Join(parts, separator)+suffix) > budget {
+		for len(parts) > max(1, required) && utf8.RuneCountInString(join(parts, separator)+suffix) > budget {
 			parts = parts[:len(parts)-1]
 		}
-		label = strings.Join(parts, separator) + suffix
+		label = join(parts, separator) + suffix
 	}
 	used[key(label)] = true
 	return label

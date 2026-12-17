@@ -2987,8 +2987,10 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		StartupSegments:     rokuVODStartupSegments(startPR),
 		IndexedCopyOpening:  indexedCopyOpening,
 		QualityPinned:       p.opts.QualityPinned,
-		SegmentDuration:     segmentDuration,
-		Continuous:          segmentDuration > 0 || rokuCopyNeedsContinuousHLS(startPR, dec),
+		TryUnmeasuredSoftware: strings.EqualFold(startPR.Product, "Plex for Apple TV") &&
+			!frontend.IsAutoVersionSelector(entry.requested.variantRelease),
+		SegmentDuration: segmentDuration,
+		Continuous:      segmentDuration > 0 || rokuCopyNeedsContinuousHLS(startPR, dec),
 	})
 	if err != nil && playbackAdmissionInterrupted(w, r, ctx) {
 		s.log.Warn("HLS start interrupted", "key", p.key, "session", p.sessionID, "phase", "encoder start", "err", ctx.Err())

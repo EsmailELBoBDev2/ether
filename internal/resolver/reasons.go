@@ -1,10 +1,21 @@
 package resolver
 
 import (
+	"context"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+func missingPreferredError(ctx context.Context, prefer string, trace *Trace) error {
+	if core.IsAutoVersionSelector(prefer) || !titleMismatchReason(candidateReason(trace, prefer)) {
+		return core.ErrNotAvailable
+	}
+	if core.AutomaticVersion(ctx) {
+		return core.ErrNoCopyFound
+	}
+	return core.ErrReleaseIdentity
+}
 
 // Rejection reasons for the resolution ceiling and floor and pre-probe file
 // gates, shown in decision traces and the explain output.

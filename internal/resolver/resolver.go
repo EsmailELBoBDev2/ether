@@ -2409,13 +2409,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if errors.Is(searchErr, core.ErrBudgetExhausted) {
 			return nil, searchErr
 		}
-		if !core.IsAutoVersionSelector(requestedPreference) && !core.AutomaticVersion(ctx) &&
-			slices.ContainsFunc(trace.Candidates, func(c CandidateTrace) bool {
-				return c.ReleaseID == requestedPreference && c.Rejected && titleMismatchReason(c.Reason)
-			}) {
-			return nil, core.ErrReleaseIdentity
-		}
-		return nil, core.ErrNotAvailable
+		return nil, missingPreferredError(ctx, requestedPreference, &trace)
 	}
 	speculative := core.SpeculativeIndexerWork(ctx)
 	reqLang := profileRequiredLanguage(profile)

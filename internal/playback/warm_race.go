@@ -42,7 +42,13 @@ func isWarmPlay(ctx context.Context) bool {
 // Other warm races continue to give Play its own selection immediately.
 func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	defer func() {
-		if err == nil || !(isAutoVersionSelector(s.prefer) || s.ident.automaticVersion || s.binding == core.SourceBindingAuto || s.binding == core.SourceBindingRemembered) {
+		if err == nil || errors.Is(err, core.ErrNoCopyFound) {
+			return
+		}
+		s.mu.Lock()
+		binding := s.binding
+		s.mu.Unlock()
+		if binding == core.SourceBindingExplicit || !(isAutoVersionSelector(s.prefer) || s.ident.automaticVersion || binding == core.SourceBindingAuto || binding == core.SourceBindingRemembered) {
 			return
 		}
 		cause := err

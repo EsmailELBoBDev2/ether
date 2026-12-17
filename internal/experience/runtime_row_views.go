@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -110,8 +111,9 @@ func snapshotRequest(req frontend.RowViewRequest) frontend.RowRequest {
 }
 
 type rowRevisionProof struct {
-	viewer   *core.User
-	revision string
+	homeRevision func() string
+	viewer       *core.User
+	revision     string
 }
 
 type rowCardHeadersKey struct{}
@@ -174,7 +176,10 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 		},
 		PreparePolicy: func(ctx context.Context, u *core.User) (context.Context, error) {
 			revision, err := d.rowViewRevision(ctx, u)
-			return context.WithValue(ctx, rowRevisionKey{}, rowRevisionProof{u, revision}), err
+			homeRevision := sync.OnceValue(func() string {
+				return d.placementRevision(ctx, frontend.PlacementHome, u, revision)
+			})
+			return context.WithValue(ctx, rowRevisionKey{}, rowRevisionProof{viewer: u, revision: revision, homeRevision: homeRevision}), err
 		},
 		PrepareSnapshots: func(ctx context.Context, u *core.User, snaps []RowViewSnapshot) (context.Context, error) {
 			checker, ok := d.Collections.(RowViewCollectionBatchChecker)
@@ -264,7 +269,12 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 			} else {
 				revision, err = d.rowViewRevision(ctx, u)
 			}
-			if err != nil || d.placementRevision(ctx, s.Placement, u, revision) != s.Revision {
+			if s.Placement == frontend.PlacementHome && shared && proof.viewer == u && proof.homeRevision != nil {
+				revision = proof.homeRevision()
+			} else {
+				revision = d.placementRevision(ctx, s.Placement, u, revision)
+			}
+			if err != nil || revision != s.Revision {
 				return false
 			}
 			switch s.Placement {

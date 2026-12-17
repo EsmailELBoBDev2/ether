@@ -1252,13 +1252,15 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 	cache(w, r, object{"items": rows, "continuation": continuation})
 }
 
+func collectionNeedsLogo(c frontend.Collection) bool {
+	return c.Key.IsHomeNetwork() || c.BrandColor != "" || c.LogoIsWordmark
+}
+
 func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token string, cols []frontend.Collection) ([]object, error) {
 	art := map[frontend.RatingKey][]object{}
 	if len(cols) > 0 && i.host.ImageGrants != nil {
 		kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop}
-		if slices.ContainsFunc(cols, func(c frontend.Collection) bool {
-			return c.Key.IsHomeNetwork() || c.BrandColor != "" || c.LogoIsWordmark
-		}) {
+		if slices.ContainsFunc(cols, collectionNeedsLogo) {
 			kinds = append(kinds, frontend.ImageLogo)
 		}
 		if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {

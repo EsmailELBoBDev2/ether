@@ -116,43 +116,32 @@ func (c *Catalog) hydrateHomeRelease(ctx context.Context, items []core.Title) er
 		items[i].HomeReleased = time.Time{}
 		items[i].HomeReleaseFallbackAdmitted = false
 	}
-	// Bound SQLite parameters independently of the caller's page size. A title
-	// can appear in several shelves; hydrate every occurrence from one row.
-	const batchSize = 200
-	for start := 0; start < len(keys); start += batchSize {
-		args := keys[start:min(start+batchSize, len(keys))]
-		err := func() error {
-			rows, err := c.db.QueryContext(ctx, `SELECT t.key,COALESCE(h.checked,0),COALESCE(h.earliest_ts,0),COALESCE(h.fallback_admitted,0),t.released_ts,t.year FROM catalog_titles t LEFT JOIN catalog_home_release h ON t.key=h.key WHERE t.key IN (`+placeholders(len(args))+`)`, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var key, ts, released int64
-				var checked, admitted, year int
-				if err := rows.Scan(&key, &checked, &ts, &admitted, &released, &year); err != nil {
-					return err
-				}
-				for _, i := range idx[core.RatingKey(key)] {
-					items[i].Released = time.Time{}
-					if released != 0 {
-						items[i].Released = time.Unix(released, 0).UTC()
-					}
-					items[i].Year = year
-					items[i].HomeReleaseChecked = checked != 0
-					items[i].HomeReleaseFallbackAdmitted = admitted != 0
-					if ts != 0 {
-						items[i].HomeReleased = time.Unix(ts, 0).UTC()
-					}
-				}
-			}
-			return rows.Err()
-		}()
-		if err != nil {
+	ph, args := c.hydrationKeys(keys)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT t.key,COALESCE(h.checked,0),COALESCE(h.earliest_ts,0),COALESCE(h.fallback_admitted,0),t.released_ts,t.year FROM catalog_titles t LEFT JOIN catalog_home_release h ON t.key=h.key WHERE t.key IN (`+ph+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, ts, released int64
+		var checked, admitted, year int
+		if err := rows.Scan(&key, &checked, &ts, &admitted, &released, &year); err != nil {
 			return err
 		}
+		for _, i := range idx[core.RatingKey(key)] {
+			items[i].Released = time.Time{}
+			if released != 0 {
+				items[i].Released = time.Unix(released, 0).UTC()
+			}
+			items[i].Year = year
+			items[i].HomeReleaseChecked = checked != 0
+			items[i].HomeReleaseFallbackAdmitted = admitted != 0
+			if ts != 0 {
+				items[i].HomeReleased = time.Unix(ts, 0).UTC()
+			}
+		}
 	}
-	return nil
+	return rows.Err()
 }
 
 func saveHomeReleases(ctx context.Context, tx *sql.Tx, t core.Title, dates *tmdb.ReleaseDates, now int64) error {

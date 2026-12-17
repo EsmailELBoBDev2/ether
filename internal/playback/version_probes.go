@@ -419,6 +419,35 @@ func (m *Manager) CachedProbeByKeys(keys []string) (core.MediaInfo, bool) {
 	return m.cachedProbeByKeys(context.Background(), keys)
 }
 
+// CachedProbesByKeys reads durable probe facts for an entire card page.
+func (m *Manager) CachedProbesByKeys(ctx context.Context, keys []string) map[string]core.MediaInfo {
+	out := make(map[string]core.MediaInfo)
+	var missing []string
+	seen := make(map[string]bool)
+	m.releaseProbeMu.RLock()
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if info, ok := m.recentReleaseProbeLocked(key); ok {
+			out[key] = core.CloneMediaInfo(info)
+		} else {
+			missing = append(missing, key)
+		}
+	}
+	m.releaseProbeMu.RUnlock()
+	if len(missing) != 0 && m.deps.DB != nil {
+		probes, _ := m.readReleaseProbeKeys(ctx, missing, releaseProbePublication.generation.Load())
+		for key, info := range probes {
+			if len(info.Streams) != 0 {
+				out[key] = info
+			}
+		}
+	}
+	return out
+}
+
 func (m *Manager) cachedProbeByKeys(ctx context.Context, keys []string) (core.MediaInfo, bool) {
 	batch, _ := ctx.Value(preloadedReleaseProbesKey{}).(preloadedReleaseProbes)
 	var preloaded map[string]core.MediaInfo

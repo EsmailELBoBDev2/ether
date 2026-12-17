@@ -125,6 +125,11 @@ type StoredKindMedia interface {
 	StoredKindMedia(context.Context, *Viewer, RatingKey) *MediaInfo
 }
 
+// StoredKindMediaPage supplies the same stored file facts for a page of cards.
+type StoredKindMediaPage interface {
+	StoredKindMediaPage(context.Context, *Viewer, []RatingKey) map[RatingKey]MediaInfo
+}
+
 // VersionSourceHealth exposes already-recorded source failures without probing.
 type VersionSourceHealth interface {
 	VersionSourceUnavailable(core.RatingKey, core.Release) bool

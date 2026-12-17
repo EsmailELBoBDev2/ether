@@ -965,7 +965,11 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		}
 	}
 	if t.Key.IsPluginKey() && pr.User != nil {
-		if stored, ok := s.svc().variants.(frontend.StoredKindMedia); ok {
+		if page, ok := ctx.Value(hubTitlePageKey{}).(hubTitlePage); ok && page.kindMediaLoaded {
+			if info, found := page.kindMedia[t.Key]; found {
+				return info, nil, resumedVersionResult{}, true
+			}
+		} else if stored, ok := s.svc().variants.(frontend.StoredKindMedia); ok {
 			if info := stored.StoredKindMedia(ctx, pr.User, t.Key); info != nil {
 				return *info, nil, resumedVersionResult{}, true
 			}

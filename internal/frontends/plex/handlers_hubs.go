@@ -554,6 +554,8 @@ func stampIncluded(md []model.Metadata) {
 type hubTitlePageKey struct{}
 
 type hubTitlePage struct {
+	kindMedia       map[frontend.RatingKey]frontend.MediaInfo
+	kindMediaLoaded bool
 	guids           map[frontend.RatingKey]string
 	plexMeta        plexMetaBatch
 	state           map[frontend.RatingKey]frontend.WatchStatus
@@ -624,6 +626,16 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
 		batch.projectedLeaves = s.projectedLeafCounts(ctx, pr, all)
 		ctx = s.withHubVersionPage(ctx, pr, all)
+		if source, ok := s.svc().variants.(frontend.StoredKindMediaPage); ok {
+			var keys []frontend.RatingKey
+			for _, title := range all {
+				if title.Key.IsPluginKey() && isPlayable(title.Type) {
+					keys = append(keys, title.Key)
+				}
+			}
+			batch.kindMedia = source.StoredKindMediaPage(ctx, pr.User, keys)
+			batch.kindMediaLoaded = true
+		}
 		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		ctx = s.withOwnerArtworkPage(ctx, all)
 		s.preloadUltraBlur(ctx, all)

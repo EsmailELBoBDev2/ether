@@ -438,6 +438,14 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// order from the (type, browsable, released_ts) index instead of a
 	// computed expression sorted over the whole library.
 	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + browseKeyOrder("t", q) + ` LIMIT ? OFFSET ?`
+	if core.ClientCatalogueCount(ctx) && !computedAdded && !ratingKeyOrder {
+		// A random numeric jump has no saved boundary. Read the ordered
+		// identities first and fetch title payloads only for the window.
+		fullOrder := order + browseKeyOrder("t", q)
+		query = `SELECT ` + prefixedCols("t") + ` FROM (SELECT t.key AS page_key FROM catalog_titles t` +
+			keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + fullOrder + ` LIMIT ? OFFSET ?) p` +
+			` JOIN catalog_titles t ON t.key=p.page_key ORDER BY ` + fullOrder
+	}
 	if ratingKeyOrder {
 		if keysetHint == "" {
 			keysetHint = c.ratingKeyPageHint()

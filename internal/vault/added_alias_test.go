@@ -84,7 +84,7 @@ func TestAddAliasesWaitsLikeOtherVaultWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	var release func()
-	waiting := func() bool { return false }
+	var waiting func() bool
 	callCtx, stats := store.WithQueryStats(ctx)
 	if pg {
 		tx, err := db.BeginTx(ctx, nil)

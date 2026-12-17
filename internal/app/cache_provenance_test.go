@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -43,6 +45,11 @@ func TestCacheSnapshotExplainsReleasesAndOwnerPin(t *testing.T) {
 		t.Fatalf("pin %d %s", w.Code, w.Body)
 	}
 	w := call("GET", "/ether/api/cache/", "", "")
+	deadline := time.Now().Add(5 * time.Second)
+	for w.Code == http.StatusServiceUnavailable && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		w = call("GET", "/ether/api/cache/", "", "")
+	}
 	if w.Code != 200 {
 		t.Fatalf("snapshot %d %s", w.Code, w.Body)
 	}

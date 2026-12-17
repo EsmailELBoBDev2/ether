@@ -336,6 +336,10 @@ type App struct {
 	indexers            *newznab.Manager
 	sites               *cardigann.Service // built-in indexer sites from owner-installed definitions
 	addons              *stremio.Service   // Stremio stream addons configured as indexers
+
+	cacheSnapshot          cacheSnapshot
+	cacheSnapshotWithFiles cacheSnapshot
+
 	// Debrid: torrent releases stream through owner debrid accounts. The
 	// wrappers dispatch on the payload and delegate Usenet to engine and
 	// indexers, so every consumer uses media and sources.

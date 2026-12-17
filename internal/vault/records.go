@@ -458,6 +458,30 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 // that filters dead=0 skips it, and its payload is never served.
 const rejectedDead = 3
 
+// rejectedEvicted marks a rejected record whose payload the rejected cap
+// dropped; the row and its aliases stay as its tombstone.
+const rejectedEvicted = 4
+
+// rejectedCapShare: rejected payloads may use this fraction of the vault cap
+// (a tenth), oldest evicted first. Without a vault cap they are not bounded.
+const rejectedCapShare = 10
+
+func (v *library) evictRejected(ctx context.Context, tx *sql.Tx, keep Key) error {
+	limit := v.capBytes() / rejectedCapShare
+	if limit <= 0 {
+		return nil
+	}
+	var total int64
+	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=?`, rejectedDead).Scan(&total); e != nil || total <= limit {
+		return e
+	}
+	_, e := tx.ExecContext(ctx, `WITH candidates AS (
+			SELECT key, sum(len) OVER (ORDER BY added,key) - len AS prior FROM vault_releases WHERE dead=? AND key<>?)
+		UPDATE vault_releases SET dead=? WHERE key IN (SELECT key FROM candidates WHERE prior<?)`,
+		rejectedDead, keep, rejectedEvicted, total-limit)
+	return e
+}
+
 // putRejected keeps an NZB that parse refused as executable or too sparse.
 // It returns cause either way, so callers act exactly as on a refused put.
 func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (Key, error) {
@@ -514,11 +538,14 @@ func (v *library) putRejected(ctx context.Context, p PutRequest, cause error) (K
 		now := v.Now().Unix()
 		_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb,dead,outcome_reason)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders`,
+			ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=excluded.dead`,
 			r.Key, r.Name, foldNameSort(r.Name), r.Kind, releaseparse.NormalizeTitle(info.Title), ids.TMDB, info.Year, first(info.Seasons), first(info.Episodes),
 			size, segments, l.pack, l.off, l.length, l.crc, v.node(), cmp.Or(p.Source, p.Release.IndexerID), now, now, flag(p.Private || p.Release.Private), "",
 			string(metadata), ids.TVDB, strings.ToLower(strings.TrimSpace(ids.IMDB)), rejectedDead, reason)
 		if e != nil {
+			return e
+		}
+		if e = v.evictRejected(ctx, tx, r.Key); e != nil {
 			return e
 		}
 		return v.rejectedAliases(ctx, tx, p, r.Key)

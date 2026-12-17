@@ -1,0 +1,108 @@
+package vault
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+func sparseNZBNumbered(i int) string {
+	return fmt.Sprintf(`<nzb><file subject="Movie.%d.2020.1080p.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">s%da@x</segment><segment bytes="500" number="90">s%db@x</segment></segments></file></nzb>`, i, i, i)
+}
+
+// Rejected payloads use at most a tenth of the vault cap. A server that
+// rejects far more than that keeps the newest payloads; older ones keep
+// their row and aliases as a tombstone, and stay invisible to Play.
+func TestRejectedPayloadsKeepTheirOwnCap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rejects int
+		fit     int  // rejected payloads that fit in a tenth of the cap
+		capped  bool // false: no vault cap, nothing bounded
+	}{
+		{"far more than the cap", 40, 3, true},
+		{"under the cap", 3, 5, true},
+		{"no vault cap", 40, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			lib, db := openRejectedTest(t)
+			good, err := lib.Put(ctx, PutRequest{Release: core.Release{IndexerID: "ix", ID: "good"}, NZB: []byte(goodNZB)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := make([]Key, tc.rejects)
+			var limit int64
+			for i := range keys {
+				keys[i], _ = putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: fmt.Sprint("r", i)}, NZB: []byte(sparseNZBNumbered(i))})
+				if i == 0 && tc.capped {
+					var one int64
+					if err := db.QueryRowContext(ctx, `SELECT len FROM vault_releases WHERE key=?`, keys[0]).Scan(&one); err != nil {
+						t.Fatal(err)
+					}
+					// Payloads differ by a few bytes: leave room for fit of them.
+					limit = one*int64(tc.fit) + one/2
+					lib.SetCapBytes(limit * rejectedCapShare)
+				}
+				var kept int64
+				if err := db.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=?`, rejectedDead).Scan(&kept); err != nil {
+					t.Fatal(err)
+				}
+				if tc.capped && kept > limit {
+					t.Fatalf("after %d rejects: %d rejected bytes kept, limit %d", i+1, kept, limit)
+				}
+			}
+			evicted := 0
+			if tc.capped && tc.rejects > tc.fit {
+				evicted = tc.rejects - tc.fit
+			}
+			for i, k := range keys {
+				o, found, err := lib.OutcomeByAlias(ctx, "ix", fmt.Sprint("r", i))
+				want := OutcomeRejected
+				if i < evicted {
+					want = OutcomeRejectedEvicted
+				}
+				if err != nil || !found || o.Key != k || o.State != want || o.Reason != RejectSparse {
+					t.Fatalf("reject %d: outcome %+v found=%v err=%v, want state %d", i, o, found, err, want)
+				}
+				if _, found, err := lib.ByAlias(ctx, "ix", fmt.Sprint("r", i)); err != nil || found {
+					t.Fatalf("reject %d visible by alias: found=%v err=%v", i, found, err)
+				}
+				var name string
+				var size int64
+				if err := db.QueryRowContext(ctx, `SELECT name,size FROM vault_releases WHERE key=?`, k).Scan(&name, &size); err != nil {
+					t.Fatal(err)
+				}
+				if _, found, err := lib.ByNZBName(ctx, name, size); err != nil || found {
+					t.Fatalf("reject %d visible by name: found=%v err=%v", i, found, err)
+				}
+				_, err = lib.RejectedRecord(ctx, k)
+				if (i < evicted) != (err != nil) {
+					t.Fatalf("reject %d payload: %v (evicted %v)", i, err, i < evicted)
+				}
+			}
+			if err := lib.Compact(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lib.RejectedRecord(ctx, keys[len(keys)-1]); err != nil {
+				t.Fatalf("newest rejected payload after compaction: %v", err)
+			}
+			if _, err := lib.Get(ctx, good); err != nil {
+				t.Fatalf("playable record touched by the rejected cap: %v", err)
+			}
+			// The same unplayable NZB offered again stores its payload again.
+			if evicted > 0 {
+				if _, err := putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: "r0"}, NZB: []byte(sparseNZBNumbered(0))}); err == nil {
+					t.Fatal("rejected put returned no error")
+				}
+				if _, err := lib.RejectedRecord(ctx, keys[0]); err != nil {
+					t.Fatalf("re-offered payload: %v", err)
+				}
+				if o, err := lib.Outcome(ctx, keys[0]); err != nil || o.State != OutcomeRejected {
+					t.Fatalf("re-offered outcome %+v %v", o, err)
+				}
+			}
+		})
+	}
+}

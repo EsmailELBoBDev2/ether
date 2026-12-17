@@ -63,6 +63,8 @@ type Step struct {
 	Accept         func(body []byte) bool
 	Headers        func(http.Header, map[string]string)
 	registeredOnly bool
+	sweepVariant   string
+	sweepSkip      string
 	OwnerOnly      bool // in the matrix, replay this step with the owner account
 }
 

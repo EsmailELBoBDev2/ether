@@ -29,14 +29,27 @@ func sweepFixtureSteps(client Client) []Step {
 			{Name: "sweep console show", Method: http.MethodPost, Path: "/catalog/browse?type=show&sort=title&limit=24", Discover: discoverConsoleKey},
 			{Name: "sweep console libraries", Method: http.MethodPost, Path: "/libraries/list", Discover: discoverPluginLibrary},
 			{Name: "sweep console plugin item", Method: http.MethodPost, Path: "/libraries/{pluginLibrary}/items?limit=24", Discover: discoverMatrixConsoleItem},
-			{Name: "sweep collection creation", Method: http.MethodPost, Path: "/collections", Body: `{"name":"Sweep fixture collection","mediaType":"movie","sources":[{"kind":"titles","keys":["{consoleMovieKey}"]}],"sort":"source","refresh":"weekly","enabled":true,"browseInApps":true,"artwork":{"mode":"custom","url":"/p.jpg"}}`, Discover: discoverMatrixID("sweepCollection")},
+			{Name: "sweep collection handle", Method: http.MethodPost, Path: "/collections/list", Discover: func(vars map[string]string, body []byte) {
+				var response struct {
+					Collections []struct{ ID, Name string }
+				}
+				if json.Unmarshal(body, &response) == nil {
+					for _, item := range response.Collections {
+						if item.Name == "Fixture collection 001" {
+							setOnce(vars, "sweepCollection", item.ID)
+							break
+						}
+					}
+				}
+			}},
 			{Name: "sweep owner session", Method: http.MethodPost, Path: "/auth/local", Body: `{"username":"{username}","password":"{password}"}`, Discover: sweepDiscoverString("sweepOwner", "token")},
 			{Name: "sweep owner contact", Method: http.MethodPut, Path: "/viewers/{viewerId}/contact-info", Body: `{"email":"owner@example.com"}`},
 			{Name: "sweep portal contact", Method: http.MethodPut, Path: "/me/contact-info", Body: `{"email":"viewer@example.com"}`, Headers: sweepPortalHeader},
 		}
 	case "jellyfin", "emby":
 		return []Step{
-			{Name: "sweep playlist creation", Method: http.MethodPost, Path: "/Playlists", Body: `{"Name":"Sweep fixture playlist","Ids":["{movieId}"]}`, Discover: discoverMatrixMBPlaylist},
+			{Name: "sweep playlist handle", Path: "/Items?IncludeItemTypes=Playlist&Limit=1", Discover: discoverMBItem("matrixPlaylist", "Playlist")},
+			{Name: "sweep playlist entry", Path: "/Playlists/{matrixPlaylist}/Items?Limit=1", Discover: discoverMatrixMBPlaylistEntry},
 			{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate", Discover: sweepDiscoverString("sweepQuickSecret", "Secret")},
 		}
 	case "plex":
@@ -53,6 +66,9 @@ func sweepFixtureSteps(client Client) []Step {
 	case "vela":
 		return []Step{
 			{Name: "sweep playlists", Path: "/playlists?limit=24", Discover: discoverMatrixVelaID("velaPlaylist")},
+			{Name: "sweep playlist entry", Path: "/playlists/{velaPlaylist}?limit=24", Discover: discoverMatrixVelaEntry},
+			{Name: "sweep collection handle", Path: "/libraries/{movieLibrary}/collections?limit=1", Discover: discoverMatrixVelaCollection},
+			{Name: "sweep rows", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows},
 		}
 	}
 	return nil

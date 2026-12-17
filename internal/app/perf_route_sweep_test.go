@@ -39,13 +39,28 @@ func TestRouteScalingSweep(t *testing.T) {
 	if mode == "" || mode == "matrix" {
 		t.Skip("use -perf-gate=quick, -perf-gate=large, or -perf-gate=xlarge")
 	}
-	small, large := perfharness.SmallScale, perfharness.LargeScale
+	target := perfharness.LargeScale
 	switch {
 	case mode == "xlarge":
-		small, large = perfharness.XLargeScale.Divide(10), perfharness.XLargeScale
+		target = perfharness.XLargeScale
 	case mode == "quick" || testing.Short():
-		small, large = small.Divide(10), small
+		target = perfharness.SmallScale
 	}
+	small := target.Divide(10)
+	small.Viewers, small.SweepFactor = 2, 1
+	small.HistoryPerViewer /= 10
+	small.InProgressPerViewer /= 10
+	if target.EpisodeShows > 0 {
+		small.EpisodeShows = target.EpisodeShows / 10
+	}
+	large := small
+	large.Movies *= 10
+	large.Shows *= 10
+	large.EpisodeShows *= 10
+	large.PluginItems *= 10
+	// Scale includes the owner in its total even though Viewers excludes it.
+	large.Viewers = (small.Viewers+1)*10 - 1
+	large.SweepFactor = 10
 	var partial *os.File
 	path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT")
 	if path != "" {
@@ -55,8 +70,8 @@ func TestRouteScalingSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer partial.Close()
-		fmt.Fprintln(partial, "| Scale | Surface | Registration | Cache | Reads | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
-		fmt.Fprintln(partial, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Scenario | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	}
 	var reportMu sync.Mutex
 	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
@@ -69,18 +84,18 @@ func TestRouteScalingSweep(t *testing.T) {
 			defer reportMu.Unlock()
 			rec := sample.Trace
 			note := strings.ReplaceAll(strings.TrimSpace(sample.Issue+" "+sample.Skip), "|", "\\|")
-			if _, err := fmt.Fprintf(partial, "| %s | %s | %s %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
-				name, key.Surface, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"), key.Phase,
-				rec.Reads, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
+				name, key.Surface, key.Client, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"),
+				strings.ReplaceAll(sample.Shape, "|", "\\|"), key.Phase,
+				rec.Queries, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
 				t.Error(err)
 			}
 		}
 		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, progress)
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, progress)
 		})
 		return results
 	}
-	large.Viewers = 10 * small.Viewers
 	var s, l perfharness.SweepResults
 	t.Run("scales", func(t *testing.T) {
 		t.Run("small", func(t *testing.T) {
@@ -93,10 +108,10 @@ func TestRouteScalingSweep(t *testing.T) {
 		})
 	})
 	var report bytes.Buffer
-	n := perfharness.CompareRouteSweep(&report, s, l, routeSweepAllowList())
+	n := perfharness.CompareRouteSweep(&report, s, l)
 	t.Log("\n" + report.String())
 	if path != "" {
-		if err := os.WriteFile(path, report.Bytes(), 0o644); err != nil {
+		if err := finishRouteSweepReport(path, report.Bytes()); err != nil {
 			t.Error(err)
 		}
 	}
@@ -105,11 +120,26 @@ func TestRouteScalingSweep(t *testing.T) {
 	}
 }
 
-func seedRouteSweep(ctx context.Context, db *sql.DB) error {
-	if err := seedPerfMatrixCatalogue(ctx, db, false, false); err != nil {
+// Leave the streamed samples intact until the final report is fully written.
+func finishRouteSweepReport(path string, report []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".route-sweep-*.txt")
+	if err != nil {
 		return err
 	}
-	if err := seedPerfMatrixPlaylistCoverage(ctx, db); err != nil {
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(report)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) error {
+	if err := seedPerfMatrixCatalogue(ctx, db, false, false, scale); err != nil {
 		return err
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -127,15 +157,46 @@ func seedRouteSweep(ctx context.Context, db *sql.DB) error {
 	at := perfGateNow().Unix()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO stats_plays
 		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,watched_ms,bytes,completed)
-		SELECT 'route-sweep-play',u.id,t.key,u.username,t.title,'plex','Sweep fixture','direct',?,?,?,60000,1024,1
-		FROM auth_users u CROSS JOIN (SELECT key,title FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT 1) t
-		WHERE u.is_owner=1`, at-60, at, at); err != nil {
+		SELECT CASE WHEN t.n=1 THEN 'route-sweep-play' ELSE 'route-sweep-play-' || CAST(t.n AS TEXT) END,
+		       u.id,t.key,u.username,t.title,'plex','Sweep fixture','direct',?,?,?,60000,1024,1
+		FROM auth_users u CROSS JOIN (
+			SELECT key,title,ROW_NUMBER() OVER (ORDER BY key) AS n
+			FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT ?
+		) t WHERE u.is_owner=1`, at-60, at, at, scale.SweepFactor); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return checkRouteSweepFixture(ctx, db, scale)
 }
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
+func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.Scale) error {
+	for _, axis := range []struct {
+		name, query string
+		want        int
+	}{
+		{"catalogue items", "SELECT COUNT(*) FROM catalog_titles", scale.Rows()},
+		{"collections", "SELECT COUNT(*) FROM collections_specs", 240 * scale.SweepFactor},
+		{"collection members", "SELECT COUNT(*) FROM collections_members", 240 * 48 * scale.SweepFactor},
+		{"add-on collections", "SELECT COUNT(*) FROM collections_specs WHERE browse_group LIKE 'addon:%'", 80 * scale.SweepFactor},
+		{"playlists", "SELECT COUNT(*) FROM state_playlists", 9 * scale.SweepFactor},
+		{"plugin items", "SELECT COUNT(*) FROM plugin_items", scale.PluginItems},
+		{"viewers", "SELECT COUNT(*) FROM auth_users", 1 + scale.Viewers},
+		{"watch history", "SELECT COUNT(*) FROM state_history", 3 * scale.HistoryPerViewer * scale.SweepFactor},
+	} {
+		var got int
+		if err := db.QueryRowContext(ctx, axis.query).Scan(&got); err != nil {
+			return fmt.Errorf("route fixture %s: %w", axis.name, err)
+		}
+		if got != axis.want {
+			return fmt.Errorf("route fixture %s: got %d, want %d", axis.name, got, axis.want)
+		}
+	}
+	return nil
+}
+
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
 		t.Fatal("route sweep requires an owner and a separate viewer")
@@ -162,7 +223,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := seedRouteSweepApp(ctx, initial, viewers[0]); err != nil {
+	if err := seedRouteSweepApp(ctx, initial, viewers[0], scale.SweepFactor); err != nil {
 		t.Fatal(err)
 	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
@@ -267,7 +328,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, nil
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, routeSweepSkips(), readTools, setup, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, setup, progress)
 	if err != nil {
 		t.Error(err)
 	}
@@ -332,7 +393,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			clear(recent)
 			trace := perfharness.TraceRecord{
 				Registration: rec.Registration, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
-				Status: rec.Status, Reads: rec.Reads, Writes: rec.Writes,
+				Status: rec.Status, Queries: rec.Queries, Reads: rec.Reads, Writes: rec.Writes,
 				WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
 			}
 			if rec.Unsettled || !isMeasuredSweepTag(rec.Tag) {
@@ -503,13 +564,8 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 		`{"candidates":[{"releaseId":"fixture-release","name":"Fixture release","score":90}]}`).Scan(&historyID); err != nil {
 		return nil, err
 	}
-	if err := tx.QueryRowContext(ctx, `INSERT INTO collections_specs(spec_json,created_at,updated_at,last_built_at,item_count,build_hash)
-		VALUES(?,?,?,?,1,'route-sweep') RETURNING id`,
-		fmt.Sprintf(`{"name":"Fixture MCP collection","mediaType":"movie","sources":[{"kind":"titles","keys":[%q]}]}`, fmt.Sprint(movie)),
-		now, now, now).Scan(&collectionID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(?,0,?,1)`, collectionID, movie); err != nil {
+	// Use a collection already in the scaled library for the MCP preview.
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM collections_specs WHERE build_hash='matrix-build-1'`).Scan(&collectionID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -549,7 +605,7 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 	return out, nil
 }
 
-func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer) error {
+func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, factor int) error {
 	var poster bytes.Buffer
 	if err := jpeg.Encode(&poster, image.NewRGBA(image.Rect(0, 0, 10, 16)), nil); err != nil {
 		return err
@@ -572,10 +628,10 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer) e
 	if err := seedPerfMatrixSkins(ctx, a, poster.Bytes()); err != nil {
 		return err
 	}
-	if err := installPerfMatrixVelaCatalogue(ctx, a, viewer, poster.Bytes()); err != nil {
+	if err := installPerfMatrixVelaCatalogue(ctx, a, viewer, poster.Bytes(), factor); err != nil {
 		return err
 	}
-	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer); err != nil {
+	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
 	if err := a.livetv.SaveOwnerGroups(ctx, []livetv.OwnerGroup{{

@@ -78,13 +78,23 @@ func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error
 	return out, cacheErr
 }
 
-// storedArrLibraryRoots reads the same per-node root discoveries that
-// populate the unpublished on-disk libraries. The connection ties each
-// mapping to the libraries it feeds, independent of those libraries' names.
+// storedArrLibraryRoots combines the Arr's reported roots with the configured
+// and discovered paths on this node. Until the Arr answers, previously
+// discovered roots remain available.
 func (a *App) storedArrLibraryRoots(ctx context.Context, sources map[string]config.ArrIntegration) (map[string][]string, error) {
 	roots := make(map[string][]string, len(sources))
+	reported := make(map[string][]string, len(sources))
+	cache := a.arrReportedRoots.Load()
 	for source, row := range sources {
 		roots[source] = []string{row.RootFolder, row.ArrPath, row.EtherPath, manualEtherRoot(row, row.RootFolder)}
+		if cache != nil {
+			if paths, ok := cache.snapshot(row); ok {
+				reported[source] = paths
+				for _, path := range paths {
+					roots[source] = append(roots[source], path, manualEtherRoot(row, path))
+				}
+			}
+		}
 	}
 	if a.db == nil || len(sources) == 0 {
 		return roots, nil
@@ -103,6 +113,11 @@ func (a *App) storedArrLibraryRoots(ctx context.Context, sources map[string]conf
 		source := core.ArrCatalogueSourcePrefix + id
 		row, active := sources[source]
 		if !active {
+			continue
+		}
+		if paths, ok := reported[source]; ok && !slices.ContainsFunc(paths, func(path string) bool {
+			return sameArrPath(path, remote)
+		}) {
 			continue
 		}
 		roots[source] = append(roots[source], remote)

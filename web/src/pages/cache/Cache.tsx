@@ -356,7 +356,12 @@ async function loadCacheSnapshot(path: string, signal: AbortSignal): Promise<Cac
       }
     }
   } catch (error) {
-    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) throw error;
+    if (error instanceof ApiError) {
+      if (error.status === 401 || error.status === 403) throw error;
+      const detail = (error.body as { error?: string | { message?: unknown } } | null)?.error;
+      const message = typeof detail === "string" ? detail : detail?.message;
+      if (typeof message === "string" && message.trim()) throw new Error(message);
+    }
     throw new Error(t("Could not load cache information."));
   }
 }

@@ -85,6 +85,9 @@ func (run *healthWriteRun) deadEvents() int {
 		run.t.Fatal(err)
 	}
 	run.rec.WaitForFunc(run.t, "sentinel dead", func(ev events.Envelope) bool {
+		if ev.Type != events.EventVaultRecordDead { // the sentinel's stored event decodes too
+			return false
+		}
 		p, err := events.DecodePayload[events.VaultRecordDeadPayload](ev)
 		return err == nil && p.VaultKey == string(run.sentinel)
 	}, 5*time.Second)

@@ -218,13 +218,7 @@ func historyReason(s string) string {
 	if i := strings.IndexAny(s, "<{"); i >= 0 {
 		s = strings.TrimSpace(s[:i])
 	}
-	if len(s) > historyReasonLimit {
-		s = historyField(s[:historyReasonLimit])
-		for len(s) > 0 && s[len(s)-1]&0xC0 == 0x80 {
-			s = s[:len(s)-1]
-		}
-	}
-	return s
+	return truncateUTF8(s, historyReasonLimit)
 }
 
 // searchCandidates builds the stored rows on the history worker, one per

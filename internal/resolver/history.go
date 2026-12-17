@@ -88,10 +88,16 @@ func unmarshalHistoryTrace(data []byte, tr *Trace) error {
 }
 
 func historyField(value string) string {
-	if len(value) <= historyFieldLimit {
+	return truncateUTF8(value, historyFieldLimit)
+}
+
+// truncateUTF8 cuts value to at most limit bytes without splitting a
+// character.
+func truncateUTF8(value string, limit int) string {
+	if len(value) <= limit {
 		return value
 	}
-	end := historyFieldLimit
+	end := limit
 	for end > 0 && !utf8.RuneStart(value[end]) {
 		end--
 	}

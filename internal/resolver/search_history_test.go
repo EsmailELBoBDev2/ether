@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -1073,5 +1074,47 @@ func TestDroppedCountLandsOnAForegroundSearch(t *testing.T) {
 				t.Errorf("%d still pending, want %d", got, tc.pending)
 			}
 		})
+	}
+}
+
+// A long reason keeps the longest whole-character prefix that fits the
+// limit, whatever the width of the character at the cut.
+func TestHistoryReasonUTF8(t *testing.T) {
+	longestPrefix := func(s string, limit int) string {
+		n := 0
+		for _, r := range s {
+			if n+utf8.RuneLen(r) > limit {
+				break
+			}
+			n += utf8.RuneLen(r)
+		}
+		return s[:n]
+	}
+	for _, r := range []string{"a", "\u00e9", "\u20ac", "\U0001F600"} {
+		w := len(r)
+		for _, end := range []struct {
+			name string
+			at   int // byte offset just past the character
+		}{{"before", historyReasonLimit - 1}, {"at", historyReasonLimit}, {"across", historyReasonLimit + w - 1}} {
+			if w == 1 && end.name == "across" {
+				continue
+			}
+			for _, tail := range []string{"", " and more text after it"} {
+				in := strings.Repeat("x", end.at-w) + r + tail
+				if len(in) <= historyReasonLimit {
+					continue // fits: nothing to cut
+				}
+				t.Run(fmt.Sprintf("%d-byte %s %q", w, end.name, tail), func(t *testing.T) {
+					got := historyReason(in)
+					if want := longestPrefix(in, historyReasonLimit); got != want || !utf8.ValidString(got) {
+						t.Fatalf("cut to %d bytes (valid %v), want the %d-byte prefix", len(got), utf8.ValidString(got), len(want))
+					}
+				})
+			}
+		}
+	}
+	in := "nzb fetch: apikey=REASONKEY " + strings.Repeat("\u20ac", 100) + " <html>body</html>"
+	if got := historyReason(in); strings.Contains(got, "REASONKEY") || strings.Contains(got, "<") || !utf8.ValidString(got) || len(got) > historyReasonLimit {
+		t.Fatalf("reason %q", got)
 	}
 }

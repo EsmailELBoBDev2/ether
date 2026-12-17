@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -162,7 +163,11 @@ func (m *Manager) readPlexTapHeaders(ctx context.Context, payload tapHeaderPaylo
 	defer cancel()
 	var src core.MediaSource
 	var err error
-	if opener, ok := m.deps.Engine.(core.NZBProbeOpener); ok {
+	if debrid.IsPayload(payload.data) {
+		// A resolved torrent descriptor can be read without sending it
+		// through the NZB probe opener or waiting for resolver admission.
+		src, err = m.openResolution(ctx, &core.Resolution{Release: payload.release, NZB: payload.data})
+	} else if opener, ok := m.deps.Engine.(core.NZBProbeOpener); ok {
 		src, err = opener.OpenForProbe(ctx, payload.release.ID, payload.data)
 	} else {
 		// Engines without a dedicated probe opener still use a separate,

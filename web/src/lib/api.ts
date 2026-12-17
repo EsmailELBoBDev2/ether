@@ -1152,6 +1152,10 @@ export function errorMessage(err: unknown): string {
           return t("Could not refresh one or more marketplaces.");
         case "Could not load the marketplace.":
           return t("Could not load the marketplace.");
+        case "Marketplace not found.":
+          return t("Marketplace not found.");
+        case "Plugin not found.":
+          return t("Plugin not found.");
         case "Could not save marketplace settings.":
           return t("Could not save marketplace settings.");
       }

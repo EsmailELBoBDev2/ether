@@ -654,7 +654,7 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	if err != nil {
 		return nil, err
 	}
-	if src.Kind == "catalogue" && man.Adult && !src.catalogueUpdate {
+	if src.Kind == "catalogue" && man.MarketplaceAdult() && !src.catalogueUpdate {
 		if cat, ok := m.getCatalogue().(interface{ ShowAdultContent() bool }); ok && !cat.ShowAdultContent() {
 			return nil, ErrNotFound
 		}
@@ -862,6 +862,11 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		m.previewMu.Unlock()
 	}
 	man := p.Manifest
+	if p.source.Kind == "catalogue" && man.MarketplaceAdult() && !p.source.catalogueUpdate {
+		if cat, ok := m.getCatalogue().(interface{ ShowAdultContent() bool }); ok && !cat.ShowAdultContent() {
+			return Record{}, ErrNotFound
+		}
+	}
 	if err := CheckMinEther(man.MinEther); err != nil {
 		return Record{}, err
 	}
@@ -896,6 +901,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		return Record{}, curErr
 	}
 	existing := curErr == nil
+	if existing && p.source.Kind == "catalogue" && cur.MarketplaceID != "" && cur.MarketplaceID != p.source.MarketplaceID {
+		return Record{}, ErrNotFound
+	}
 	if opts.fileUpdateDigest != "" {
 		if !existing {
 			return Record{}, ErrNotFound
@@ -1365,7 +1373,7 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 		r.Kind = string(man.Ether.Kind)
 	}
 	r.PrevVersion = ""
-	r.UpdateVersion, r.updateManifest, r.updateFiles = "", "", ""
+	r.UpdateVersion, r.updateManifest, r.updateFiles, r.updateMarketplaceID = "", "", "", ""
 	resolved, err := resolvePackage(man, r.SourceKind, packageFiles(files))
 	if err != nil {
 		return Record{}, err

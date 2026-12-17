@@ -361,6 +361,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		DB:             a.db,
 		Manager:        mgr,
 		Log:            a.log.With("component", "plugins-catalogue"),
+	}, func(ctx context.Context) {
+		if a.streamRT != nil {
+			_ = a.streamRT.Publish(ctx, admin.StreamPluginsChange, map[string]any{"marketplaces": true})
+		}
 	})
 	mgr.SetCatalogue(cat)
 

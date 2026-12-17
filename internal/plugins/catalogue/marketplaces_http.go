@@ -18,7 +18,6 @@ func (m *Marketplaces) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !m.options.OperatorPolicy.AdmitHTTP(w, operatorpolicy.Marketplace) {
 		return
 	}
-	cfg := m.config.Read().Plugins
 	if r.Method == http.MethodPost {
 		stale := r.URL.Query().Get("ifStale") == "1"
 		if _, err := m.refresh(r.Context(), stale, !stale, ""); err != nil {
@@ -34,7 +33,7 @@ func (m *Marketplaces) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		item, err := m.Detail(r.Context(), id)
 		switch {
 		case errors.Is(err, plugins.ErrNotFound):
-			marketplaceError(w, http.StatusNotFound, "not_found", "Plugin not found.")
+			marketplaceError(w, http.StatusNotFound, "marketplace_plugin_not_found", "Plugin not found.")
 		case err != nil:
 			marketplaceError(w, http.StatusInternalServerError, "marketplace_read", "Could not load the marketplace.")
 		default:
@@ -55,7 +54,7 @@ func (m *Marketplaces) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var fetched int64
 	var configured bool
 	var lastError string
-	for _, market := range m.snapshot(cfg) {
+	for _, market := range m.snapshot() {
 		service := market.service
 		if service == nil {
 			continue
@@ -97,7 +96,7 @@ func (m *Marketplaces) SettingsHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		err = m.Add(r.Context(), req.Link, req.PublicKey)
 	case http.MethodDelete:
-		err = m.Remove(r.PathValue("marketplace"))
+		err = m.Remove(r.Context(), r.PathValue("marketplace"))
 	case http.MethodPut:
 		var req struct {
 			ShowAdultContent *bool `json:"showAdultContent"`
@@ -106,11 +105,11 @@ func (m *Marketplaces) SettingsHTTP(w http.ResponseWriter, r *http.Request) {
 			marketplaceError(w, http.StatusBadRequest, "marketplace_input", "Choose whether to show adult content.")
 			return
 		}
-		err = m.SetAdultContent(*req.ShowAdultContent)
+		err = m.SetAdultContent(r.Context(), *req.ShowAdultContent)
 	}
 	switch {
 	case errors.Is(err, plugins.ErrNotFound):
-		marketplaceError(w, http.StatusNotFound, "not_found", "Marketplace not found.")
+		marketplaceError(w, http.StatusNotFound, "marketplace_not_found", "Marketplace not found.")
 	case errors.Is(err, errMarketplaceLocked):
 		marketplaceError(w, http.StatusConflict, "marketplace_locked", err.Error())
 	case errors.Is(err, errMarketplaceRefresh), errors.Is(err, errMarketplaceSignature):

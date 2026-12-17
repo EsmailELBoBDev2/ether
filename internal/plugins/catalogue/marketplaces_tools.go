@@ -116,7 +116,7 @@ func (m *Marketplaces) RegisterTools(cat *tools.Catalogue) error {
 						extend.T("Remove this marketplace from Ether. Its installed plugins will keep working.").Source,
 						map[string]any{"marketplaceId": id},
 						[]tools.ProposalDetail{{Label: extend.T("Marketplace").Source, Value: market.Name}},
-						func(context.Context) error { return m.Remove(id) })
+						func(ctx context.Context) error { return m.Remove(ctx, id) })
 				}
 				return tools.Result{}, tools.Userf("%s", extend.T("Marketplace not found.").Source)
 			},
@@ -136,7 +136,7 @@ func (m *Marketplaces) RegisterTools(cat *tools.Catalogue) error {
 				}
 				return marketplaceProposal(extend.T("Show adult content").Source, description,
 					map[string]any{"showAdultContent": show}, nil,
-					func(context.Context) error { return m.SetAdultContent(show) })
+					func(ctx context.Context) error { return m.SetAdultContent(ctx, show) })
 			},
 		}),
 	)

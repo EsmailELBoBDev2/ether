@@ -51,6 +51,7 @@ const (
 
 // Manifest is the EPP/1 manifest document served at GET /manifest.json.
 type Manifest struct {
+	Adult         bool                 `json:"adult,omitempty"`
 	ID            string               `json:"id"`
 	Version       string               `json:"version"`
 	Name          string               `json:"name"`

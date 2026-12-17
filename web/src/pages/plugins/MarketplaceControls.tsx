@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
+import { useStreamEvent } from "../../lib/stream";
 
 const officialIndex = "https://braedonsaunders.github.io/ether-plugins/index.json";
 
@@ -37,6 +38,13 @@ export function MarketplaceControls({
       });
     return () => controller.abort();
   }, []);
+
+  useStreamEvent<{ marketplaces?: boolean }>("plugins.changed", (event) => {
+    if (!event.data?.marketplaces) return;
+    void apiFetch<MarketplaceSettings>("/plugins/marketplaces")
+      .then(setSettings)
+      .catch((err) => setError(errorMessage(err)));
+  });
 
   const save = async (path: string, method: string, body?: object) => {
     setSaving(true);

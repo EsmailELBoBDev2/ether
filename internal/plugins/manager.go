@@ -1735,12 +1735,21 @@ func (m *Manager) recordOK(ctx context.Context, pluginID string) {
 // notice (SPEC WS12, §10). It returns true when an installed plugin was
 // newly disabled or updated with the revocation reason.
 func (m *Manager) Revoke(ctx context.Context, id, reason string) (bool, error) {
+	return m.RevokeMarketplace(ctx, id, reason, nil)
+}
+
+// RevokeMarketplace applies a revocation only while the installed record
+// belongs to its publisher.
+func (m *Manager) RevokeMarketplace(ctx context.Context, id, reason string, applies func(Record) bool) (bool, error) {
 	r, err := m.store.record(ctx, id)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if applies != nil && !applies(r) {
+		return false, nil
 	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -1752,10 +1761,15 @@ func (m *Manager) Revoke(ctx context.Context, id, reason string) (bool, error) {
 		m.closeRuntime(id)
 		return false, nil
 	}
-	r.Enabled = false
-	if err := m.store.upsert(ctx, r); err != nil {
+	res, err := m.store.db.ExecContext(ctx, `UPDATE plugins_installed SET enabled=0, updated_at=?
+ WHERE id=? AND package_revision=? AND marketplace_id=?`, m.now().Unix(), id, r.packageRevision, r.MarketplaceID)
+	if err != nil {
 		return false, err
 	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	m.store.hostAccessChanged(ctx)
 	m.closeRuntime(id)
 	h.Status = "disabled"
 	h.Reason = healthReason
@@ -1786,7 +1800,7 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 			return err
 		}
 		if cat := m.getCatalogue(); cat != nil {
-			if _, cerr := cat.Resolve(ctx, id, ""); errors.Is(cerr, ErrRevoked) {
+			if _, cerr := resolveMarketplace(ctx, cat, id, "", r.MarketplaceID, true); errors.Is(cerr, ErrRevoked) {
 				return cerr
 			}
 		}

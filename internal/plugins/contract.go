@@ -126,6 +126,11 @@ type Manifest struct {
 	rolesOff []Capability
 }
 
+// MarketplaceAdult also recognizes the existing Stremio manifest flag.
+func (m Manifest) MarketplaceAdult() bool {
+	return m.Adult || m.BehaviorHints.Adult
+}
+
 // Stremio is the manifest's Stremio part.
 func (m Manifest) Stremio() stremio.Manifest {
 	return stremio.Manifest{

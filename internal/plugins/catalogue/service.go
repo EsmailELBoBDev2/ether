@@ -372,7 +372,7 @@ func (s *Service) reconcile(ctx context.Context, idx Index, checkUpdates bool) {
 		}
 		entry, inCat := byID[rec.ID]
 		if inCat && entry.Revoked {
-			if _, err := s.mgr.Revoke(ctx, rec.ID, entry.Reason); err != nil {
+			if _, err := s.mgr.RevokeMarketplace(ctx, rec.ID, entry.Reason, s.applies); err != nil {
 				s.log.Warn("catalogue revoke failed", "plugin", rec.ID, "err", err)
 			}
 			continue

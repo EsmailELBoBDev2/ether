@@ -22,7 +22,7 @@ const OfficialCataloguePublicKey = "vy26IJ+BfNVKqj9jHhrSszio24Jab76fC2L33cfBEm8=
 // IndexURL Ether reads the official marketplace; an owner who runs their
 // own catalogue sets both IndexURL and the PublicKey that signs it.
 type Plugins struct {
-	Marketplaces     []Marketplace                  `json:"marketplaces"`
+	Marketplaces     []Marketplace                  `json:"marketplaces,omitzero"`
 	ShowAdultContent bool                           `json:"showAdultContent,omitempty"`
 	RuntimeLimits    PluginRuntimeLimits            `json:"runtimeLimits,omitempty"`
 	RuntimeOverrides map[string]PluginRuntimeLimits `json:"runtimeOverrides,omitempty"`

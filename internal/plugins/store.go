@@ -377,21 +377,55 @@ func (s *storage) record(ctx context.Context, id string) (Record, error) {
 	return s.finalizeRecord(ctx, row)
 }
 
+// PinLegacyMarketplace preserves the signed source for installations that
+// predate source tracking, before Ether starts accepting settings changes.
+func (m *Manager) PinLegacyMarketplace(ctx context.Context, marketplaceID string) error {
+	_, err := m.store.db.ExecContext(ctx, `UPDATE plugins_installed SET marketplace_id=?
+ WHERE source_kind='catalogue' AND marketplace_id=''`, marketplaceID)
+	return err
+}
+
+const marketplaceRecordCols = `id,version,source_kind,marketplace_id,manifest`
+
+func scanMarketplaceRecord(row interface{ Scan(...any) error }) (Record, error) {
+	var r Record
+	var manifest string
+	if err := row.Scan(&r.ID, &r.Version, &r.SourceKind, &r.MarketplaceID, &manifest); err != nil {
+		return Record{}, err
+	}
+	var labels struct {
+		Adult         bool `json:"adult"`
+		BehaviorHints struct {
+			Adult bool `json:"adult"`
+		} `json:"behaviorHints"`
+	}
+	if err := json.Unmarshal([]byte(manifest), &labels); err != nil {
+		return Record{}, err
+	}
+	r.Manifest.Adult = labels.Adult || labels.BehaviorHints.Adult
+	return r, nil
+}
+
+// MarketplaceRecord reads install provenance without any lazy writes.
+func (m *Manager) MarketplaceRecord(ctx context.Context, id string) (Record, error) {
+	r, err := scanMarketplaceRecord(m.store.db.QueryRowContext(ctx, `SELECT `+marketplaceRecordCols+` FROM plugins_installed WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Record{}, nil
+	}
+	return r, err
+}
+
 // MarketplaceRecords reads only the fields used to select and decorate listings.
 func (m *Manager) MarketplaceRecords(ctx context.Context) (map[string]Record, error) {
-	rows, err := m.store.db.QueryContext(ctx, `SELECT id,version,source_kind,marketplace_id,manifest FROM plugins_installed`)
+	rows, err := m.store.db.QueryContext(ctx, `SELECT `+marketplaceRecordCols+` FROM plugins_installed`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make(map[string]Record)
 	for rows.Next() {
-		var r Record
-		var manifest string
-		if err := rows.Scan(&r.ID, &r.Version, &r.SourceKind, &r.MarketplaceID, &manifest); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(manifest), &r.Manifest); err != nil {
+		r, err := scanMarketplaceRecord(rows)
+		if err != nil {
 			return nil, err
 		}
 		out[r.ID] = r

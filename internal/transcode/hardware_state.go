@@ -23,6 +23,7 @@ type hardwareState struct {
 	doviTool                string
 	version                 string
 	hw                      core.HWAccel
+	configuredAccel         string
 	reason                  string
 	detectErr               string
 	feat                    features
@@ -466,6 +467,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		}
 	}
 	st := states[0]
+	st.configuredAccel = normalizeHWAccelMode(mode)
 	st.reason = reason
 	st.videoEncoderUnavailable = videoEncoderUnavailable
 	st.alternatives = states[1:]

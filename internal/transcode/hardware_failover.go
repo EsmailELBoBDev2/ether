@@ -179,8 +179,14 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			devices[0] = root.alternatives[i-1]
 		}
 	}
+	configured := root.configuredAccel
 	for _, st := range devices {
 		if st.hw.Name == "" || st.hw.Name == AccelNone {
+			continue
+		}
+		// Detection inventories other backends, but an explicit encoder
+		// setting limits playback selection and reservation retries.
+		if configured != "" && configured != "auto" && st.hw.Name != configured {
 			continue
 		}
 		if failed[routeFor(st.hw)] {

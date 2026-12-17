@@ -407,15 +407,14 @@ func (c *Catalog) storeShowDetails(ctx context.Context, t core.Title, d *tmdb.TV
 	if err := c.dateSeasonSummaries(ctx, t, d, seasons); err != nil {
 		return err
 	}
-	// Upsert show as detail; seasons as non-detail summaries in same call would
-	// mark them detail too, so split.
-	if err := c.writeDetail(ctx, t, upsertOpts{browsable: c.meetsThreshold(t), detail: true}, extra...); err != nil {
-		return err
-	}
+	// Publish season summaries before marking the show fresh. Readers can
+	// use these stubs even while the episode payloads are still loading.
 	if len(seasons) > 0 {
-		return c.upsertSeasonRows(ctx, seasons, upsertOpts{airDates: true})
+		if err := c.upsertSeasonRows(ctx, seasons, upsertOpts{airDates: true}); err != nil {
+			return err
+		}
 	}
-	return nil
+	return c.writeDetail(ctx, t, upsertOpts{browsable: c.meetsThreshold(t), detail: true}, extra...)
 }
 
 // showFresh shortens a Returning Series' detail TTL to activeSeasonTTL, as
@@ -1071,16 +1070,15 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 
 	switch key.Kind() {
 	case core.KindShow:
+		if core.ColdDetail(ctx, key) && c.TMDBConfigured() && !key.Allocated() && resolved.ManualType == "" {
+			return c.coldShowSeasons(ctx, resolved)
+		}
 		if !noReadWait(ctx) {
 			if _, err := c.ensureShow(ctx, key.TMDB()); err != nil && !errors.Is(err, core.ErrDetailPending) {
 				return nil, err
 			}
 		}
-		out, err := c.seasonsOfShow(ctx, key.TMDB())
-		if out == nil && err == nil {
-			out = []core.Title{}
-		}
-		return out, err
+		return c.seasonsOfShow(ctx, key.TMDB())
 	case core.KindSeason:
 		if core.ColdDetail(ctx, key) {
 			if err := c.ensureSeasonPage(ctx, key); err != nil {

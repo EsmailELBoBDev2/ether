@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -100,10 +101,17 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 			return false
 		}
 	}
+	choice := ""
+	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok {
+		choice = reader.ActiveViewerChoiceRelease(req)
+	}
+	if caps.Protocol == "vela" && choice != "" {
+		return choice == releaseID
+	}
 	if !core.DiscNavigation(ctx) && m.mayHaveLocalFile(ctx, req) {
 		return false
 	}
-	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok && releaseID != "" && reader.ActiveViewerChoiceRelease(req) == releaseID {
+	if choice != "" && choice == releaseID {
 		return true
 	}
 	return title == nil || !m.rememberedSourceSlow(ctx, title.Key, release)
@@ -119,4 +127,35 @@ func (m *Manager) mayHaveLocalFile(ctx context.Context, req core.ResolveRequest)
 		return local.MayHaveLocalFile(ctx, req)
 	}
 	return false
+}
+
+// ObserveHLSCopyDelivery persists delivery pressure independently of source
+// ranking and records the point at which the player stepped down.
+func (m *Manager) ObserveHLSCopyDelivery(id string, event core.HLSCopyDelivery) {
+	s := m.lookup(id)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	caps, closed := s.caps, s.closed
+	s.mu.Unlock()
+	if closed || caps.NoPlaybackTelemetry || caps.Download {
+		return
+	}
+	if !event.Switched {
+		rate := event.GoodputKbps
+		if rate <= 0 || rate >= event.MediaKbps {
+			rate = event.PullKbps
+		}
+		if observer, ok := m.deps.Resolver.(interface {
+			ObserveHLSCopyLimit(int64, core.ClientCaps, float64)
+		}); ok && rate > 0 {
+			observer.ObserveHLSCopyLimit(s.ident.userID, caps, float64(rate)*1000)
+		}
+		return
+	}
+	m.recordTimeline(s, TimelineEvent{
+		Kind: "hls_copy_step_down", Level: "info", Message: "Playback switched to a lower video quality",
+		Detail: fmt.Sprintf("%d|%d|%d|%d", event.Segment, event.GoodputKbps, event.PullKbps, event.MediaKbps),
+	})
 }

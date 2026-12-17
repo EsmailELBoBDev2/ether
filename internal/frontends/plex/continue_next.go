@@ -19,9 +19,6 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 	vis := frontend.Visibility{Policy: s.policy()}
 	deckOpts := frontend.ContinueDeckOptions{
 		Load: func(ctx context.Context, shows []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, map[frontend.RatingKey]frontend.WatchStatus) {
-			if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok && len(shows) > 1 {
-				pre.PreloadStored(ctx, shows)
-			}
 			titles := make([]frontend.Title, 0, len(shows))
 			for _, show := range shows {
 				titles = append(titles, frontend.Title{Key: show, Type: frontend.TypeShow})
@@ -89,6 +86,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 	// Checking a selected episode's visibility loads its parent series. Read
 	// those parents together before walking the history candidates; otherwise
 	// a cold cache hydrates each show's facts, counts and dates separately.
+	// Continue preloads the parent batch before calling the deck loader.
 	// Keep Get's normal freshness and policy checks after this stored preload.
 	if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok {
 		opts.PrefetchTitles = pre.PreloadStored

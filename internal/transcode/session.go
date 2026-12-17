@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -29,27 +30,33 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
-	clientPullEpoch    uint64
-	clientPull         [4]pullSegment // guarded by mu
-	hw                 *hardwareState
-	countedAsTranscode bool // registration snapshot, guarded by Manager.mu
-	replayKey          [32]byte
-	replayProbe        replayOpeningProbe
-	replaySegments     [][]byte
-	vaapiToneLogged    sync.Once
-	archiveInput       bool
-	openArchiveRange   core.ArchiveRangeOpener
-	archiveTrim        time.Duration
-	measuredArchive    bool
-	archiveEnds        []time.Duration // cumulative muxed segment lengths
-	archiveEOF         bool
-	measuredMKV        bool
-	measuredMKVStartAt time.Duration
-	measuredMKVOpening time.Duration
-	measuredMKVCuts    []matroskaCut
-	measuredMKVEOF     bool
-	measuredMKVFull    bool
-	measuredMKVTarget  int64 // target in the published video and subtitle playlists
+	velaOpening          *core.VelaOpeningPolicy
+	velaLastRead         velaRead
+	velaAliases          map[[2]int]bool
+	velaLanding          publishedLanding
+	clientPullEpoch      uint64
+	clientPull           [4]pullSegment // guarded by mu
+	hw                   *hardwareState
+	hardwareSession      string // shared with speculative children of this playback
+	countedAsTranscode   bool   // registration snapshot, guarded by Manager.mu
+	replayKey            [32]byte
+	replayProbe          replayOpeningProbe
+	replaySegments       [][]byte
+	vaapiToneLogged      sync.Once
+	archiveInput         bool
+	openArchiveRange     core.ArchiveRangeOpener
+	archiveTrim          time.Duration
+	measuredArchive      bool
+	archiveEnds          []time.Duration // cumulative muxed segment lengths
+	archiveEOF           bool
+	measuredMKV          bool
+	measuredMKVStartAt   time.Duration
+	measuredMKVOpening   time.Duration
+	measuredMKVCuts      []matroskaCut
+	measuredMKVEOF       bool
+	measuredMKVFull      bool
+	measuredMKVPublished bool  // an EVENT playlist has already been rendered
+	measuredMKVTarget    int64 // target in the published video and subtitle playlists
 
 	openingSource        string
 	openingBufferedUntil time.Duration
@@ -59,9 +66,19 @@ type Session struct {
 	adaptiveHLS             bool
 	adaptiveOpeningWarm     bool
 	adaptiveOpeningWarmSeq  int
+	velaRungSwitch          bool
+	adjacentWarm            *adjacentRungWarm
+	lastAdjacentWarm        time.Time
+	lastWarmReplacement     time.Time
+	warmReplacementDraining bool
+	lastWarmRunID           int
+	playbackPosition        time.Duration
+	playbackReportedAt      time.Time
+	playbackBuffering       bool
 	failedRungRoutes        map[int]map[hardwareRoute]bool
 	vaapiRungRetry          map[int]map[hardwareRoute]time.Time
 	failedRungs             map[int]bool
+	ladderSpeeds            map[int]ladderSpeedSample
 	coldSourceOpening       bool
 	adaptiveUnavailable     string
 	sdrFallback             string // quality rung an HDR master lists as its SDR alternative
@@ -70,6 +87,7 @@ type Session struct {
 	adaptiveCopyDecodeLead  time.Duration
 	adaptiveMaxKbps         int
 	adaptiveLastRequest     time.Time
+	adaptiveMediaFetched    map[int]time.Time
 	adaptiveInitRequests    int
 	copyOrigin              bool // continuous copy uses a measured presentation origin
 	copyOriginLead          time.Duration
@@ -176,6 +194,7 @@ type sessionInput struct {
 	inputHeaders           map[string]string
 	input                  string
 
+	stalledInput          stalledEncoderInput
 	inputRecoveryPending  bool // keep HLS headers attached until replacement output or recovery ends
 	inputRecoveryHandlers int  // callbacks walking candidates, possibly across successive failed inputs
 
@@ -219,10 +238,12 @@ type sessionInput struct {
 	liveRejected         map[string]bool               // sources that exceeded this session target
 	liveDurations        map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
 
-	qualityPinned        bool
-	autoEncodeQuality    bool
-	encoderQualityReason string
-	staticTSQuality      bool
+	qualityPinned              bool
+	autoEncodeQuality          bool
+	allowUnmeasuredH264Opening bool
+	preferredOpeningRendition  string
+	encoderQualityReason       string
+	staticTSQuality            bool
 
 	// Header recovery survives input swaps and HTTP retries.
 	headerInputs          map[string]int // deterministic header attempts, retained across swaps
@@ -247,6 +268,13 @@ type sessionInput struct {
 
 // videoTranscodingOff reports whether video re-encoding is forbidden for this
 // session by the operator policy, or by the user and server playback settings.
+func (s *Session) hardwareSessionID() string {
+	if s.hardwareSession != "" {
+		return s.hardwareSession
+	}
+	return s.id
+}
+
 func (s *Session) hardware() *hardwareState {
 	if s != nil && s.hw != nil {
 		return s.hw
@@ -270,6 +298,7 @@ func (s *Session) videoTranscodingOff() bool {
 // sessionEncoding owns one aspect of the session. Fields are guarded by Session.mu.
 type sessionEncoding struct {
 	starting         <-chan struct{}
+	cancelStarting   context.CancelFunc
 	pendingStart     bool
 	pendingSegment   int
 	pendingTrack     int
@@ -398,6 +427,9 @@ type sessionAdaptation struct {
 	playbackDelivered bool // at least one complete media segment reached the client
 	deliveredCount    int  // sequential complete media deliveries on the active run
 	goodput           goodputEstimator
+	copyDelivery      copyDeliveryWindow
+	copyRecovery      *core.HLSCopyDelivery
+	recoveryLadder    bool
 	segSizes          map[int]int64 // primary-track segment sizes (spike governor)
 	governorOn        bool          // plan may change ahead of the player
 	seekRampSeg       int           // segment a seek restarted at (preset ramp); -1 none
@@ -454,6 +486,7 @@ type run struct {
 	seq                int
 	reason             string
 	startSeg           int
+	warmCatchupSegment int // requested segment a promoted warm is producing toward
 	spec               runSpec
 	proc               Process
 	watchWork          *encoderWork
@@ -615,6 +648,8 @@ func (s *Session) PlaybackState(state string) {
 	now := s.m.now()
 	switch state {
 	case "paused":
+		s.cancelAdjacentWarmLocked()
+		s.playbackReportedAt = time.Time{}
 		retention := s.m.effectivePauseRetention()
 		s.pausedKeepalive.Store(now.UnixNano())
 		if s.pausedAt.CompareAndSwap(0, now.UnixNano()) {
@@ -629,6 +664,8 @@ func (s *Session) PlaybackState(state string) {
 			s.log.Info("player resumed")
 		}
 	case "stopped":
+		s.cancelAdjacentWarmLocked()
+		s.playbackReportedAt = time.Time{}
 		s.pausedAt.Store(0)
 		s.stoppedAt.Store(now.UnixNano())
 		s.resetClientPullLocked()

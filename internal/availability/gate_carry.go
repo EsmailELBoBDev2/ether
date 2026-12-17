@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -186,9 +185,6 @@ func (s *Service) evaluateCarriedGates(ctx context.Context, input discoverySnaps
 		// admissions and should not undo real playback.
 		if unverifiableHTTPStream(r, r.Protocol) && (state != "verified" || reason != playbackEvidenceReason) {
 			continue
-		}
-		if r.Info.Title == "" && r.Name != "" {
-			r.Info = releaseparse.Parse(r.Name)
 		}
 		pairs = append(pairs, feedPair{t: t, r: r})
 		verifiedSource := ""

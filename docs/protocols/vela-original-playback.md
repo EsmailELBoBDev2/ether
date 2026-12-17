@@ -13,6 +13,8 @@ source revision. `originalVideo` contains only observed source codec, picture,
 colour and Dolby Vision facts; missing facts stay absent. Audio and subtitle
 `streamIndex` values are actual source indexes, not track-list positions.
 No width, bitrate or tone-map conversion is applied to original bytes.
+An HDR original that exceeds the requested
+[SDR viewport](vela-sessions.md#sdr-display-viewport) needs an encoded path.
 
 The existing broker grant and shared engine serve GET/HEAD, bounded and suffix
 ranges, multipart ranges, Content-Length, Accept-Ranges, Content-Range, ETag and

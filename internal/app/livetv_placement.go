@@ -47,7 +47,7 @@ func (a *App) buildLiveTVRole(ctx context.Context, cfg config.Config) error {
 			return err
 		}
 	}
-	a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
+	a.safety.SetContextCatalogPolicy(a.catalog.VisibleForViewerContext, a.catalog.DiscoveryVisibleForViewerContext)
 	a.safety.SetOwnerTags(a.catalog)
 	a.buildUploadBudget()
 	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, NodeID: a.clusterNodeID(), Logger: a.log.With("component", "stats")})
@@ -62,9 +62,7 @@ func (a *App) buildLiveTVRole(ctx context.Context, cfg config.Config) error {
 	}
 	a.extendRT = &extendRuntime{registry: extend.New(), tools: tools.NewCatalogue()}
 	a.pluginsRT, err = a.buildPlugins(ctx, cfg)
-	if err != nil {
-		return err
-	}
+	a.optionalStartup(ctx, "plugins", "Add-ons", err)
 	a.buildDVRLibrary(ctx)
 	if a.livetv != nil {
 		a.liveTVOwnerHandler = a.livetv.Handler()

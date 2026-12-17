@@ -12,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/hoststat"
+	"modernc.org/sqlite"
 )
 
 // PreMigrateSuffix names the snapshot taken next to a SQLite database before
@@ -160,8 +163,49 @@ func pendingMigrations(ctx context.Context, db *sql.DB, ms []migration) (int, er
 // the copy from before the upgrade is the one worth keeping.
 const preMigrateIncomplete = ".incomplete"
 
+// copyUpgradeSnapshot reads committed pages through SQLite, including the
+// WAL. On small hosts copy in page order instead of rebuilding all indexes
+// with VACUUM INTO. The rollback image may retain free pages, so use the
+// compact path when space is tight.
+func copyUpgradeSnapshot(ctx context.Context, db *sql.DB, tmp string, compact bool) error {
+	if compact || !hoststat.SmallMemoryHost() {
+		_, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp)
+		return err
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.Raw(func(raw any) (err error) {
+		if wrapped, ok := raw.(*stmtConn); ok {
+			raw = wrapped.inner
+		}
+		source, ok := raw.(interface {
+			NewBackup(string) (*sqlite.Backup, error)
+		})
+		if !ok {
+			return fmt.Errorf("unexpected SQLite backup connection %T", raw)
+		}
+		backup, err := source.NewBackup(sqliteFileURI(tmp) + "?mode=rw&cache=private")
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, backup.Finish()) }()
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			more, err := backup.Step(1024)
+			if err != nil || !more {
+				return err
+			}
+		}
+	})
+}
+
 // snapshotBeforeMigrate writes a consistent copy of the SQLite database at
-// path (VACUUM INTO, which reads through the WAL rather than copying the live
+// path (reading through the WAL rather than copying the live
 // file) to path+PreMigrateSuffix when an existing database has migrations
 // pending, so an upgrade whose migration goes wrong can be rolled back by
 // hand. files are stored next to it. Everything is written to temporary
@@ -200,8 +244,10 @@ func snapshotBeforeMigrate(ctx context.Context, db *sql.DB, path string, ms []mi
 	// A copy needs the database's size free. When the volume is short, drop
 	// the completed snapshot from the previous upgrade first so this upgrade's
 	// rollback fits.
+	compact := false
 	if st, err := os.Stat(path); err == nil {
 		if _, free, err := datafs.Usage(filepath.Dir(path)); err == nil && free < st.Size()+256<<20 {
+			compact = true
 			_ = os.Remove(dst)
 			_ = os.RemoveAll(dst + PreMigrateFilesSuffix)
 		}
@@ -212,9 +258,9 @@ func snapshotBeforeMigrate(ctx context.Context, db *sql.DB, path string, ms []mi
 	}
 	f.Close()
 	report(progress, Progress{Stage: StageSnapshot, Total: pending})
-	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+	if err := copyUpgradeSnapshot(ctx, db, tmp, compact); err != nil {
 		cleanup()
-		return false, fmt.Errorf("vacuum into %s: %w", tmp, err)
+		return false, fmt.Errorf("snapshot into %s: %w", tmp, err)
 	}
 	if len(files) > 0 {
 		if err := os.Mkdir(tmpFiles, 0o700); err != nil {
@@ -295,6 +341,43 @@ func reopenAfterMigrationCheckpoint(ctx context.Context, db *sql.DB, path string
 		return nil, fmt.Errorf("database file is not a database: %s is missing or empty after migration", path)
 	}
 	return open()
+}
+
+// Keep the recovery marker through cancellation, shutdown and failed
+// maintenance. An empty marker still denotes an interrupted upgrade.
+const migrationScanPending = "awaiting full integrity check\n"
+
+// deferMigrationScan runs after the full checkpoint and main-file header
+// check. Restrict the startup check to the migration ledger. A whole-file
+// quick_check can take hours on a large database on rotational storage.
+func deferMigrationScan(ctx context.Context, db *sql.DB, path string) error {
+	marker := path + PreMigrateSuffix + preMigrateIncomplete
+	state, err := os.ReadFile(marker)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read migration recovery marker: %w", err)
+	}
+	var result string
+	if err := db.QueryRowContext(ctx, `PRAGMA quick_check('schema_migrations')`).Scan(&result); err != nil {
+		return fmt.Errorf("check migration ledger: %w", err)
+	}
+	if result != "ok" {
+		return &CorruptionError{Integrity: Integrity{Checked: time.Now().UTC(), Findings: []string{result}}}
+	}
+	if string(state) == migrationScanPending {
+		return nil
+	}
+	return atomicfile.Write(marker, []byte(migrationScanPending), 0o600)
+}
+
+// Only release snapshots explicitly handed to maintenance by a successful
+// startup. A partially applied migration still needs its original snapshot.
+func finishMigrationScan(path string) {
+	if MigrationScanPending(path) {
+		finishPreMigrate(path)
+	}
 }
 
 // verifyPreMigrate checks both a newly migrated database and a prior run

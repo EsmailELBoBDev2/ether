@@ -209,6 +209,8 @@ type browseDriver struct {
 	existsArgs []any
 	estCount   int
 	memberRefs bool
+	textField  string
+	textValues []string
 }
 
 type browseQueryPlan struct {
@@ -339,6 +341,9 @@ LIMIT ?`
 		}
 		return query, args
 	}
+	if isPG && p.driver.textField != "" && len(offsets) == 0 {
+		return p.postgresTextFacetPage(cols, pageWhere, pageArgs, orderBy, limitPlusOne)
+	}
 	args := make([]any, 0, len(p.driver.cteArgs)+len(pageArgs)+1)
 	args = append(args, p.driver.cteArgs...)
 	args = append(args, pageArgs...)
@@ -395,40 +400,59 @@ ORDER BY ` + orderBy
 }
 
 func (p browseQueryPlan) countSQLAndArgs(isPG bool) (string, []any) {
+	return p.countQuery(isPG, false)
+}
+
+func (p browseQueryPlan) countQuery(isPG, bounded bool) (string, []any) {
+	prefix, suffix := "SELECT COUNT(*)", ""
+	if bounded {
+		prefix, suffix = "SELECT COUNT(*) FROM (SELECT 1", " LIMIT ?) matches"
+	}
+	withLimit := func(args []any) []any {
+		if !bounded {
+			return args
+		}
+		return append(args[:len(args):len(args)], core.ItemTotalMatchLimit)
+	}
 	if p.collectionID > 0 {
 		where, args := collectionPredicate(p.collectionID, p.libraryID)
-		return "SELECT COUNT(*) FROM " + collectionIndexSource(isPG, "") + " WHERE " + where + " AND " + p.baseWhere, append(args, p.baseArgs...)
+		return prefix + " FROM " + collectionIndexSource(isPG, "") + " WHERE " + where + " AND " + p.baseWhere + suffix,
+			withLimit(append(args, p.baseArgs...))
 	}
 	if p.driver == nil {
 		source := "plugin_items i"
 		if !isPG && p.projectedCount {
 			source += " INDEXED BY plugin_items_projected_count"
 		}
-		return "SELECT COUNT(*) FROM " + source + " WHERE " + p.baseWhere, p.baseArgs
+		return prefix + " FROM " + source + " WHERE " + p.baseWhere + suffix, withLimit(p.baseArgs)
 	}
 	args := make([]any, 0, len(p.driver.cteArgs)+len(p.baseArgs))
 	args = append(args, p.driver.cteArgs...)
 	args = append(args, p.baseArgs...)
 	if isPG {
-		return `WITH _drv AS MATERIALIZED (
+		materialized := " MATERIALIZED"
+		if bounded {
+			materialized = ""
+		}
+		return `WITH _drv AS` + materialized + ` (
 	` + p.driver.cteSQL + `
 )
-SELECT COUNT(*)
+` + prefix + `
 FROM _drv _d
 CROSS JOIN LATERAL (
 	SELECT 1
 	FROM plugin_items i
 	WHERE i.item_ref = _d.item_ref AND ` + p.baseWhere + `
 	LIMIT 1
-) _m`, args
+) _m` + suffix, withLimit(args)
 	}
 	return `WITH _drv(item_ref) AS (
 	` + p.driver.cteSQL + `
 )
-SELECT COUNT(*)
+` + prefix + `
 FROM _drv _d
 CROSS JOIN ` + p.sqliteItemSource() + `
-WHERE i.item_ref = _d.item_ref AND ` + p.baseWhere, args
+WHERE i.item_ref = _d.item_ref AND ` + p.baseWhere + suffix, withLimit(args)
 }
 
 func (p browseQueryPlan) sqliteItemSource() string {
@@ -543,6 +567,10 @@ func (s *Service) buildBrowsePlan(
 					existsSQL:  exBuf.String(),
 					existsArgs: exArgs,
 					estCount:   dc.estCount,
+				}
+				if dc.kind == clauseText {
+					driver.textField = dc.key
+					driver.textValues = dc.vals
 				}
 				driveFromFields = true
 			}
@@ -1655,6 +1683,16 @@ func (s *Service) resolveBrowseTotal(
 	}
 
 	isPG := store.DialectOf(s.db) == store.Postgres
+	if core.BoundedItemTotals(ctx) {
+		query, args := plan.countQuery(isPG, true)
+		var total int
+		err := store.ScanRead(ctx, s.catalogueReader(ctx), query, args, &total)
+		if total == core.ItemTotalMatchLimit && core.FirstPageItemTotal(ctx) {
+			total = max(total, tally.libTotal)
+			return total, false, err
+		}
+		return total, total < core.ItemTotalMatchLimit, err
+	}
 	countSQL, countArgs := plan.countSQLAndArgs(isPG)
 
 	// Filtered collection counts depend on the collection membership epoch

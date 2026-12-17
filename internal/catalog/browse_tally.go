@@ -147,6 +147,12 @@ func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
 		return err
 	}
+	if err := rebuildBrowsableCount(ctx, tx); err != nil {
+		return err
+	}
+	if err := rebuildOwnerTagCounts(ctx, tx); err != nil {
+		return err
+	}
 	if err := rebuildStatsTally(ctx, tx); err != nil {
 		return err
 	}
@@ -198,7 +204,7 @@ func (c *Catalog) foldLibraryTallies(ctx context.Context) (int64, error) {
 	for _, tally := range libraryTallies {
 		for ctx.Err() == nil {
 			var pending int
-			err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+tally.name+`_delta LIMIT 1) p`).Scan(&pending)
+			err := store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+tally.name+`_delta LIMIT 1) p`).Scan(&pending)
 			if err != nil {
 				return moved, err
 			}
@@ -221,7 +227,7 @@ func (c *Catalog) foldLibraryTallies(ctx context.Context) (int64, error) {
 
 func (c *Catalog) foldTallyChunk(ctx context.Context, tally libraryTally, limit int) (n int64, err error) {
 	d := store.DialectOf(c.db)
-	tx, err := c.db.BeginTx(ctx, nil)
+	tx, err := store.WorkDB(ctx, c.db).BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -501,6 +507,11 @@ func filterUnset(f core.Filter) bool {
 //
 // U is read from the release, hidden-key, title-key and manual-title indexes.
 func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, args []any) (int, bool, error) {
+	if core.BoundedItemTotals(ctx) && (f.Group != nil || len(f.ExtraRules) != 0) {
+		// These shapes subtract an exact count of watch or policy matches
+		// from the tally. Use the listing's capped count for the final predicate.
+		return 0, false, nil
+	}
 	if g := f.Group; g != nil && unwatchedOnly(*g) {
 		// Unwatched titles are the listing's titles less the ones the
 		// viewer watched: the tally, less a count over the viewer's own

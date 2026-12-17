@@ -270,6 +270,36 @@ func TestVersionSlotSourceAgreement(t *testing.T) {
 	}
 }
 
+func TestRecentAutoPreviewDoesNotReplacePlayedRelease(t *testing.T) {
+	svc := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{})
+	defer svc.Close()
+	ctx := context.Background()
+	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
+	dec := decideProfile(svc.qualityCfg(), req.Client, nil, titleTarget(req.Title, svc.membershipFor(ctx, req.Title)))
+	older := withParsed(rel("older", "The.Signal.1999.1080p.WEB-DL.H.264.DDP5.1-GRP", 8000))
+	playing := withParsed(rel("playing", "The.Signal.1999.2160p.WEB-DL.HEVC.DDP5.1-GRP", 20000))
+	svc.RecordDeliveredAuto(ctx, req, &core.Resolution{Release: older})
+	versions := []core.ReleaseVariant{{Auto: true, ID: core.KindAutoVersionID, Label: autoLabel(playing), Release: playing}}
+	ranked := []candidate{{rel: playing}, {rel: older}}
+	rankedReq := req
+	rankedReq.Client = dec.caps
+
+	if got := svc.presentResolvedAuto(ctx, req, versions); got[0].Release.ID != older.ID {
+		t.Fatalf("detail Auto = %s, want recent pick %s", got[0].Release.ID, older.ID)
+	}
+	if got := svc.selectedSlotAuto(rankedReq, dec.profile, ranked); got.ID != older.ID {
+		t.Fatalf("detail Auto candidate = %s, want recent pick %s", got.ID, older.ID)
+	}
+
+	req.PlayedRelease, rankedReq.PlayedRelease = playing.ID, playing.ID
+	if got := svc.presentResolvedAuto(ctx, req, versions); got[0].Release.ID != playing.ID || got[0].Label != autoLabel(playing) {
+		t.Fatalf("played Auto = %s (%q), want %s (%q)", got[0].Release.ID, got[0].Label, playing.ID, autoLabel(playing))
+	}
+	if got := svc.selectedSlotAuto(rankedReq, dec.profile, ranked); got.ID != "" {
+		t.Fatalf("recent Auto candidate %s overrides the played-source slot rules", got.ID)
+	}
+}
+
 func TestColdVersionSlotsPlaceholderHasNoPresumedAudioLanguage(t *testing.T) {
 	cfg := testCfg()
 	svc := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})

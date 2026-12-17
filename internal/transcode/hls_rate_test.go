@@ -38,6 +38,75 @@ func TestHLSRateFitsAdvertisedPeak(t *testing.T) {
 	}
 }
 
+func TestAdaptiveHLSRateAndBandwidth(t *testing.T) {
+	info := ladderInfo(1080, 12000)
+	d := core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264", BitrateKbps: 6000, AudioStream: -1}
+	s := Session{
+		info: info, adaptiveHLS: true, proto: core.ProtocolHLS,
+		container: ContainerFMP4, segDur: 4 * time.Second,
+		rungs: []rung{{id: "base", decision: d, peakKbps: 7200}},
+	}
+	for _, tc := range []struct {
+		cap, target, maxrate, buffer int
+	}{{0, 6000, 9000, 12000}, {7200, 6000, 6176, 709}} {
+		s.adaptiveMaxKbps = tc.cap
+		rp := runPlan{decision: d}
+		s.boundHLSRateLocked(0, &rp)
+		rate := rp.rate
+		if rate.TargetKbps != tc.target || rate.MaxrateKbps != tc.maxrate || rate.BufsizeKbps != tc.buffer {
+			t.Fatalf("cap=%d: unexpected rate %+v", tc.cap, rate)
+		}
+		if got, want := s.rungsLocked()[0].Bandwidth, encodedHLSPeakKbps(info, d, rate, 2*time.Second)*1000; got != want || tc.cap > 0 && got > tc.cap*1000 {
+			t.Fatalf("cap=%d: advertised %d, encoder peak %d", tc.cap, got, want)
+		}
+	}
+}
+
+func TestAdaptiveHLSHardwareUsesBitrateControl(t *testing.T) {
+	for _, tc := range []struct {
+		accel, encoder, codec, bitrateMode, maxrate string
+	}{
+		{AccelVAAPI, "h264_vaapi", "h264", "VBR", "9000k"},
+		{AccelVAAPI, "hevc_vaapi", "hevc", "CBR", "6000k"},
+		{AccelQSV, "h264_qsv", "h264", "", "9000k"},
+		{AccelQSV, "hevc_qsv", "hevc", "", "9000k"},
+		{AccelNVENC, "h264_nvenc", "h264", "", "9000k"},
+		{AccelNVENC, "hevc_nvenc", "hevc", "", "9000k"},
+	} {
+		t.Run(tc.encoder, func(t *testing.T) {
+			hw := core.HWAccel{Name: tc.accel, Encoders: []string{tc.encoder},
+				VAAPIQualityRC:  map[string]string{tc.encoder: "QVBR"},
+				VAAPIBitrateRC:  map[string]string{tc.encoder: tc.bitrateMode},
+				QSVBitrateModes: map[string][]string{tc.encoder: {qsvVBR, qsvICQ}},
+			}
+			s := runSpec{AdaptiveHLS: true, Accel: hw, QSVMode: qsvICQ,
+				Rate: rateControl{Quality: true, TargetKbps: 6000, MaxrateKbps: 9000, BufsizeKbps: 12000}}
+			args := planEncodeArgs(s, picturePlan{w: 1920, h: 1080}, tc.encoder, tc.codec, tc.accel == AccelVAAPI)
+			mustContain(t, args, "-b:v 6000k", "-maxrate "+tc.maxrate, "-bufsize 12000k")
+			mustNotContain(t, args, "-global_quality", "-look_ahead", "-cq")
+			if tc.accel == AccelVAAPI {
+				mustContain(t, args, "-rc_mode "+tc.bitrateMode)
+			}
+		})
+	}
+}
+
+func TestAdaptiveHLSRejectsQualityOnlyHardware(t *testing.T) {
+	for _, hw := range []core.HWAccel{
+		{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"},
+			VAAPIBitrateRC: map[string]string{"h264_vaapi": "CQP"}},
+		{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"},
+			VAAPIBitrateRC: map[string]string{"h264_vaapi": "QVBR"}},
+		{Name: AccelQSV, Encoders: []string{"h264_qsv"},
+			QSVBitrateModes: map[string][]string{"h264_qsv": {qsvICQ}}},
+	} {
+		spec := runSpec{AdaptiveHLS: true, Accel: hw, Decision: core.Decision{VideoCodec: "h264"}}
+		if enc, hardware := spec.videoEncoder(); enc != "libx264" || hardware {
+			t.Fatalf("%+v: got %s, want software fallback", hw, enc)
+		}
+	}
+}
+
 func TestHLSRateAppliedToRampSteadyAndRung(t *testing.T) {
 	for _, vbv := range []bool{false, true} {
 		t.Run(fmt.Sprint(vbv), func(t *testing.T) {

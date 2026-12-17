@@ -16,6 +16,7 @@ export interface UsenetProvider {
   connections: number;
   priority: number;
   backfill: boolean;
+  metered?: boolean;
   enabled: boolean;
   /** Article store shared with other accounts; "" or absent = its own. */
   backbone?: string;
@@ -1265,7 +1266,13 @@ export interface DashboardData {
 }
 
 /** One resolver decision (internal/resolver.Trace). Durations are nanoseconds. */
+export interface ReleaseOrigin {
+  id: string;
+  label: string;
+}
+
 export interface CandidateTrace {
+  origin?: ReleaseOrigin;
   releaseId: string;
   name: string;
   indexer: string;

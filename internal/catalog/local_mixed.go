@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -10,9 +11,14 @@ import (
 // AllowsLocalTitleRanks reports whether catalogue rules can use the complete
 // admitted local membership ordered by the persisted title key.
 func (c *Catalog) AllowsLocalTitleRanks(f core.Filter, viewer int64) bool {
-	return localLibrarySource(f) != "" &&
-		c.libraryViewerPolicy(f, viewer, false).Passive() &&
-		c.libraryViewerPolicy(f, viewer, true).Passive()
+	if localLibrarySource(f) == "" || !c.libraryViewerPolicy(f, viewer, false).Passive() {
+		return false
+	}
+	if len(f.ExtraRules) == 0 && (f.ExtraFallback == "" || f.ExtraFallback == "show") {
+		return true
+	}
+	extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, false, viewer)
+	return err == nil && c.libraryBrowsePolicy(f, extra).Passive()
 }
 
 // CachedAdmittedLocalTitles hydrates catalogue keys already selected by local
@@ -98,4 +104,35 @@ func (c *Catalog) LocalSearchMemberships(ctx context.Context, query string, sour
 		}
 	}
 	return out, nil
+}
+
+// localSearchScope limits the release exemption to an explicitly scoped
+// Local folders library. A stored catalogue row alone does not imply a file.
+func localSearchScope(ctx context.Context) (core.Filter, bool) {
+	f, ok := core.LibraryVisibilityScope(ctx)
+	return f, ok && localLibrarySource(f) != ""
+}
+
+// filterLocalSearchTitles checks the bounded candidate window against the same
+// SQL as browse, including the local child membership and library rules.
+func (c *Catalog) filterLocalSearchTitles(ctx context.Context, f core.Filter, items []core.Title) ([]core.Title, error) {
+	byType := make(map[core.MediaType][]core.RatingKey)
+	for _, title := range items {
+		byType[title.Type] = append(byType[title.Type], title.Key)
+	}
+	admitted := make(map[core.RatingKey]bool, len(items))
+	for typ, keys := range byType {
+		f.Type = typ
+		for batch := range store.Chunks(keys, 200) {
+			f.IncludeKeys = batch
+			matched, err := c.matchTitleKeys(ctx, c.metadataReader(ctx), f)
+			if err != nil {
+				return nil, err
+			}
+			for key := range matched {
+				admitted[key] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(items, func(t core.Title) bool { return !admitted[t.Key] }), nil
 }

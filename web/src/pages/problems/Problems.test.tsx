@@ -107,7 +107,7 @@ describe("Problems", () => {
     fireEvent.click(screen.getByRole("button", { name: "Server checks" }));
     const checks = within(await screen.findByRole("dialog", { name: "Server checks" }, WAIT));
     expect(await checks.findByRole("heading", { name: "Crash watcher" }, WAIT)).toBeVisible();
-    expect(await checks.findByLabelText("Serve test files", {}, WAIT)).toBeInTheDocument();
+    expect(await checks.findByLabelText("Test files", {}, WAIT)).toBeInTheDocument();
   });
 
   it("records a problem from the header and turns it into a problem row", async () => {

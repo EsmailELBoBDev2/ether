@@ -15,6 +15,12 @@ import (
 func init() {
 	store.Register("resolver", 25, `SELECT 1;`)
 	store.RegisterApply("resolver", 25, reconsiderEpisodeRuntimeRejections)
+	store.Register("resolver_runtime_allowances", 1, `
+CREATE TABLE resolver_runtime_allowances (
+ rating_key BIGINT NOT NULL,
+ release_id TEXT NOT NULL,
+ PRIMARY KEY(rating_key, release_id)
+);`)
 }
 
 func reconsiderEpisodeRuntimeRejections(ctx context.Context, tx *sql.Tx) error {
@@ -98,22 +104,53 @@ WHERE NOT EXISTS (SELECT 1 FROM resolver_bad b WHERE b.release_id=r.release_id A
 	return nil
 }
 
-// allowRuntimeRelease clears only a runtime verdict and only for this title.
+type runtimeAllowanceKey struct {
+	title   core.RatingKey
+	release string
+}
+
+// RuntimeReleaseAllowed reports an explicit owner override for this episode
+// or movie and release. Other rejection reasons still apply.
+func (s *Service) RuntimeReleaseAllowed(ctx context.Context, key core.RatingKey, id string) bool {
+	if key == 0 || id == "" {
+		return false
+	}
+	if s.db != nil {
+		var found int
+		return s.db.QueryRowContext(ctx, `SELECT 1 FROM resolver_runtime_allowances WHERE rating_key=? AND release_id=?`, key, id).Scan(&found) == nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.runtimeAllowances[runtimeAllowanceKey{key, id}]
+}
+
+// allowRuntimeRelease replaces a runtime verdict with a title-scoped override.
 func (s *Service) allowRuntimeRelease(ctx context.Context, key core.RatingKey, id string) error {
 	s.rejectionWriteMu.Lock()
 	defer s.rejectionWriteMu.Unlock()
 
 	if s.db != nil {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
 		var raw string
-		err := s.db.QueryRowContext(ctx, `SELECT release_json FROM resolver_rejected WHERE rating_key=? AND release_id=?`, int64(key), id).Scan(&raw)
+		err = tx.QueryRowContext(ctx, `SELECT release_json FROM resolver_rejected WHERE rating_key=? AND release_id=?`, int64(key), id).Scan(&raw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		var rel core.Release
 		if err == nil && json.Unmarshal([]byte(raw), &rel) == nil && rel.RuntimeRejection != "" {
-			if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_rejected WHERE rating_key=? AND release_id=? AND release_json=?`, int64(key), id, raw); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO resolver_runtime_allowances VALUES (?,?) ON CONFLICT DO NOTHING`, key, id); err != nil {
 				return err
 			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM resolver_rejected WHERE rating_key=? AND release_id=? AND release_json=?`, int64(key), id, raw); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
 		}
 		s.loadRejectionsFor(ctx, key)
 	} else {
@@ -122,7 +159,12 @@ func (s *Service) allowRuntimeRelease(ctx context.Context, key core.RatingKey, i
 		for _, rel := range s.rejections[key] {
 			if rel.ID != id || rel.RuntimeRejection == "" {
 				kept = append(kept, rel)
+				continue
 			}
+			if s.runtimeAllowances == nil {
+				s.runtimeAllowances = make(map[runtimeAllowanceKey]bool)
+			}
+			s.runtimeAllowances[runtimeAllowanceKey{key, id}] = true
 		}
 		s.rejections[key] = kept
 		s.mu.Unlock()
@@ -166,6 +208,7 @@ func (s *Service) RejectRuntimeRelease(ctx context.Context, t *core.Title, rel c
 		return err
 	}
 	candidate := CandidateTrace{
+		origin:    rel.Origin,
 		ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID,
 		Size: rel.Size, Attempted: true, Rejected: true, Reason: rel.RuntimeRejection,
 	}

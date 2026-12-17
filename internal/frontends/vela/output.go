@@ -63,7 +63,8 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 	liveChanged := i.refreshLiveWindow(ctx, id, s)
 	hs, ok := i.host.Sessions.TranscodeFor(ctx, id)
 	paths, _ := s.plan["paths"].([]object)
-	before, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"]})
+	before, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"], "ladder": s.plan["ladder"]})
+	delete(s.plan, "ladder")
 	for _, path := range paths {
 		playURL, _ := path["url"].(string)
 		hls := path["transport"] == "hls"
@@ -81,7 +82,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			continue
 		}
 		handoff := master && path["id"] == adaptivePathID && s.plan["selectedPathId"] == adaptivePathID && s.plan["serverHandoff"] == "completed"
-		// A primed burn-in handoff already has an opening rendition.
+		// An explicit opening also carries the selected quality across a seek.
 		if handoff && params.Get("start") != "opening" {
 			params.Set("start", "low")
 			path["url"] = masterURL + "?" + params.Encode()
@@ -123,11 +124,14 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		wasAdaptive := path["adaptive"] == true
 		delete(path, "adaptive")
 		var adaptiveRungs []frontend.HLSRung
-		if s.client.Features.AdaptiveHLS && master {
+		if s.client.Features.AdaptiveHLS && master && !params.Has("rendition") {
 			if adaptive, ok := hs.(frontend.AdaptiveHLSSession); ok {
 				adaptiveRungs = adaptive.AdaptiveRungs()
 			}
 			if cap, err := strconv.Atoi(params.Get("maxBitrate")); err == nil && cap > 0 {
+				if capped, ok := hs.(interface{ AdaptiveRungsWithin(int) []frontend.HLSRung }); ok {
+					adaptiveRungs = capped.AdaptiveRungsWithin(cap)
+				}
 				adaptiveRungs = frontend.AdaptiveRungsAtOrBelow(adaptiveRungs, cap)
 				if len(adaptiveRungs) == 1 {
 					path["maxBitrate"] = max(pathBitrate(path), adaptiveRungs[0].Bandwidth)
@@ -146,6 +150,14 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			if len(adaptiveRungs) > 1 {
 				path["adaptive"] = true
 				delete(path, "adaptiveUnavailable")
+				if path["id"] == s.plan["selectedPathId"] {
+					if source, ok := i.host.Sessions.(frontend.VelaMasterLadder); ok {
+						rungs := source.VelaMasterRungs(id, hs, params)
+						if len(rungs) > 1 {
+							s.plan["ladder"] = velaLadder(rungs)
+						}
+					}
+				}
 			} else {
 				reason := "adaptive_not_started"
 				if diagnostics, ok := hs.(interface{ AdaptiveHLSUnavailable() string }); ok {
@@ -169,9 +181,9 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		}
 		adaptive := path["adaptive"] == true
 		delete(path, "initialRenditionId")
-		if adaptive && params.Get("start") != "low" {
-			if opening, ok := hs.(interface{ PrimedOpeningRenditionID() string }); ok {
-				id := opening.PrimedOpeningRenditionID()
+		if adaptive && params.Get("start") == "opening" {
+			if opening, ok := hs.(interface{ PreferredOpeningRenditionID() string }); ok {
+				id := opening.PreferredOpeningRenditionID()
 				if id != "" && slices.ContainsFunc(adaptiveRungs, func(r frontend.HLSRung) bool { return r.ID == id }) {
 					path["initialRenditionId"] = id
 				}
@@ -181,10 +193,19 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 			qualities := []object{}
 			base := hlsDirectory(masterURL)
 			rungs := adaptiveRungs
+			initial := s.rungFor(path)
 			if rungs == nil {
 				rungs = ladder.Rungs()
+				if initial == "" && len(rungs) > 0 && rungs[0].ID == "base" && rungs[0].VideoCopy {
+					// The copy master opens the source rendition. Encoded
+					// choices have their own explicit quality paths.
+					rungs = rungs[:1]
+				}
 			}
-			initial := s.rungFor(path)
+			encodedPlaylist := "index.m3u8"
+			if scoped, ok := hs.(interface{ HLSRenditionPlaylistName() string }); ok {
+				encodedPlaylist = scoped.HLSRenditionPlaylistName()
+			}
 			if !adaptive && initial == "" {
 				initial = "base"
 				if len(adaptiveRungs) == 1 {
@@ -195,8 +216,12 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 				if r.Width <= 0 || r.Height <= 0 || r.Bandwidth <= 0 || r.ID == "" || strings.ContainsAny(r.ID, "/\\?#%\r\n") {
 					continue
 				}
+				playlist := "index.m3u8"
+				if r.ID != "base" && !r.VideoCopy {
+					playlist = encodedPlaylist
+				}
 				q := qualityTarget(r)
-				q["id"], q["url"] = r.ID, base+r.ID+"/index.m3u8"
+				q["id"], q["url"] = r.ID, base+r.ID+"/"+playlist
 				if r.OutputCodecs != "" {
 					codecs := strings.Split(r.OutputCodecs, ",")
 					q["videoCodec"], q["codecStatus"] = codecs[0], "verified"
@@ -232,7 +257,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		events = append(events, d.Events...)
 		s.plan["preparation"] = object{"sourceGeneration": s.source, "seekGeneration": s.seek, "events": events}
 	}
-	after, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"]})
+	after, _ := json.Marshal(object{"paths": paths, "preparation": s.plan["preparation"], "ladder": s.plan["ladder"]})
 	return liveChanged || string(before) != string(after)
 }
 
@@ -346,4 +371,24 @@ func alignUnobservedLivePosition(s *playSession) {
 		s.plan["positionSeconds"] = s.position.Seconds()
 		s.updateBehindLive()
 	}
+}
+
+type ladderVariant struct {
+	id        string
+	Height    int     `json:"height"`
+	Bandwidth int     `json:"bandwidth"`
+	Copy      bool    `json:"copy"`
+	Speed     float64 `json:"speed,omitempty"`
+}
+
+func velaLadder(rungs []frontend.HLSRung) []ladderVariant {
+	variants := make([]ladderVariant, 0, len(rungs))
+	for _, rung := range rungs {
+		v := ladderVariant{id: rung.ID, Height: rung.Height, Bandwidth: rung.Bandwidth, Copy: rung.VideoCopy}
+		if !v.Copy && rung.EncodeSpeed > 0 {
+			v.Speed = rung.EncodeSpeed
+		}
+		variants = append(variants, v)
+	}
+	return variants
 }

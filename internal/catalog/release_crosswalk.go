@@ -17,7 +17,7 @@ import (
 
 var tvdbAired = core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
 
-const releaseCrosswalkVersion = 1
+const releaseCrosswalkVersion = 2
 
 func init() {
 	// Keep this derived cache separate from episode identities and rating keys.
@@ -274,6 +274,10 @@ func buildReleaseCrosswalk(shown, aired []core.EpisodeDetail, inferAbsolute bool
 		return compatible(i, j) && (name(a) == "" || name(b) == "" || name(a) == name(b)) &&
 			(day(a) == "" || day(b) == "" || day(a) == day(b))
 	})
+	// Providers often list a season identically while sharing no evidence:
+	// translated or placeholder titles, absent or shifted dates. Episodes
+	// still unmatched in such a season keep their shared coordinate.
+	matchSameSeasonNumbers(shown, aired, matched, used, compatible)
 	// Both lists are sorted by season and episode. Identical coordinates
 	// establish a shared order unless a stronger match points elsewhere
 	// or the episodes at those coordinates have conflicting provider IDs.
@@ -302,6 +306,56 @@ func buildReleaseCrosswalk(shown, aired []core.EpisodeDetail, inferAbsolute bool
 		walk.Episodes = append(walk.Episodes, row)
 	}
 	return walk
+}
+
+// matchSameSeasonNumbers pairs unmatched episodes by coordinate in every
+// regular season whose episode numbers are identical on both sides. A season
+// touched by a stronger match between different coordinates is left alone:
+// its unmatched episodes may have moved as well.
+func matchSameSeasonNumbers(shown, aired []core.EpisodeDetail, matched map[int]int, used map[int]bool, compatible func(int, int) bool) {
+	index := func(eps []core.EpisodeDetail) (map[int]map[core.EpisodeNumber]int, map[int]bool) {
+		seasons, repeated := map[int]map[core.EpisodeNumber]int{}, map[int]bool{}
+		for i, ep := range eps {
+			n := numberOf(ep)
+			if seasons[n.Season] == nil {
+				seasons[n.Season] = map[core.EpisodeNumber]int{}
+			}
+			if _, ok := seasons[n.Season][n]; ok {
+				repeated[n.Season] = true
+			}
+			seasons[n.Season][n] = i
+		}
+		return seasons, repeated
+	}
+	shownSeasons, shownRepeated := index(shown)
+	airedSeasons, airedRepeated := index(aired)
+	moved := map[int]bool{}
+	for i, j := range matched {
+		if a, b := numberOf(shown[i]), numberOf(aired[j]); a != b {
+			moved[a.Season], moved[b.Season] = true, true
+		}
+	}
+	for season, left := range shownSeasons {
+		right := airedSeasons[season]
+		if season <= 0 || moved[season] || shownRepeated[season] || airedRepeated[season] || len(left) != len(right) {
+			continue
+		}
+		same := true
+		for n, i := range left {
+			if j, ok := right[n]; !ok || n.Episode <= 0 || !compatible(i, j) {
+				same = false
+				break
+			}
+		}
+		if !same {
+			continue
+		}
+		for n, i := range left {
+			if _, ok := matched[i]; !ok && !used[right[n]] {
+				matched[i], used[right[n]] = right[n], true
+			}
+		}
+	}
 }
 
 func regularCount(eps []core.EpisodeDetail) int {

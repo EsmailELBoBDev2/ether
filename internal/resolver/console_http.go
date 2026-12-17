@@ -3,6 +3,7 @@ package resolver
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -249,6 +250,7 @@ func browserRelease(rel core.Release) core.Release {
 
 // browserPin is p with its release made safe for the browser.
 func browserPin(p Pin) Pin {
+	p.Origin = p.Release.Origin
 	p.Release = browserRelease(p.Release)
 	return p
 }
@@ -256,6 +258,7 @@ func browserPin(p Pin) Pin {
 // redactSearchResults sanitizes the response rows owned by the handler.
 func redactSearchResults(releases []ConsoleRelease, pin *Pin) {
 	for i := range releases {
+		releases[i].Origin = releases[i].Release.Origin
 		releases[i].Release = browserRelease(releases[i].Release)
 	}
 	if pin != nil {
@@ -399,9 +402,27 @@ func (h *consoleAPI) season(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	// Keep exactly the releases shown to the owner, with their original
+	// episode and server-only file selectors. The shared recent cache can
+	// evict earlier episodes before a large season search even finishes.
+	choices := make(map[seasonPinChoice]core.Release)
 	for i := range res.Episodes {
 		ep := &res.Episodes[i]
+		for _, result := range ep.Releases {
+			choice := seasonPinChoice{key: ep.Key, id: result.Release.ID}
+			if _, exists := choices[choice]; !exists {
+				choices[choice] = result.Release
+			}
+		}
 		redactSearchResults(ep.Releases, ep.Pin)
+	}
+	if len(choices) > 0 {
+		id := rand.Text()
+		h.s.con.mu.Lock()
+		if h.s.con.seasonPins.Add(id, choices) {
+			res.PinSearch = id
+		}
+		h.s.con.mu.Unlock()
 	}
 	consoleJSON(w, http.StatusOK, res)
 }
@@ -590,7 +611,8 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 			InfoHash  string `json:"infoHash"`
 			Name      string `json:"name"`
 		} `json:"pins"`
-		Note string `json:"note"`
+		Note      string `json:"note"`
+		PinSearch string `json:"pinSearch"`
 		// Fallback applies to every pin in the batch; omitted means strict.
 		Fallback bool `json:"fallback"`
 	}
@@ -602,33 +624,49 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(in.Pins) > 500 {
-		consoleError(w, http.StatusBadRequest, "invalid", "too many pins in one request")
+		consoleError(w, http.StatusBadRequest, "too_many_pins", "too many pins in one request")
 		return
 	}
 	if len(in.Note) > 500 {
-		consoleError(w, http.StatusBadRequest, "invalid", "note is too long")
+		consoleError(w, http.StatusBadRequest, "note_too_long", "note is too long")
 		return
 	}
+	type failure struct {
+		Key    string `json:"key"`
+		Reason string `json:"reason"`
+	}
+	var failures []failure
+	status := http.StatusNotFound
 	type prepared struct {
 		key  core.RatingKey
 		name string
 		rel  core.Release
 	}
+	var choices map[seasonPinChoice]core.Release
+	if in.PinSearch != "" {
+		h.s.con.mu.Lock()
+		choices, _ = h.s.con.seasonPins.Get(in.PinSearch)
+		h.s.con.mu.Unlock()
+	}
 	ready := make([]prepared, 0, len(in.Pins))
 	for _, item := range in.Pins {
-		key, ok := parseKey(w, item.Key, true)
-		if !ok {
-			return
+		key, err := core.ParseRatingKey(strings.TrimSpace(item.Key))
+		if err != nil || !pinnableKey(key) {
+			failures = append(failures, failure{item.Key, "invalid_episode"})
+			status = http.StatusBadRequest
+			continue
 		}
 		hasID := strings.TrimSpace(item.ReleaseID) != ""
 		hasHash := strings.TrimSpace(item.InfoHash) != ""
 		if hasID == hasHash {
-			consoleError(w, http.StatusBadRequest, "invalid", "provide releaseId or infoHash")
-			return
+			failures = append(failures, failure{item.Key, "invalid_choice"})
+			status = http.StatusBadRequest
+			continue
 		}
 		if len(item.Name) > 500 {
-			consoleError(w, http.StatusBadRequest, "invalid", "name is too long")
-			return
+			failures = append(failures, failure{item.Key, "name_too_long"})
+			status = http.StatusBadRequest
+			continue
 		}
 		var t *core.Title
 		name := ""
@@ -641,26 +679,47 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 		var rel core.Release
 		if hasID {
 			var found bool
-			rel, found = h.s.LookupRelease(item.ReleaseID)
+			if in.PinSearch != "" {
+				rel, found = choices[seasonPinChoice{key: key, id: item.ReleaseID}]
+			} else {
+				rel, found = h.s.LookupRelease(item.ReleaseID)
+			}
 			if !found {
-				h.fail(w, ErrUnknownRelease)
-				return
+				failures = append(failures, failure{item.Key, "unknown_release"})
+				continue
 			}
 		} else {
 			var valid bool
 			rel, valid = h.s.infoHashRelease(r.Context(), key, t, item.InfoHash, item.Name)
 			if !valid {
-				consoleError(w, http.StatusBadRequest, "invalid", "infoHash must be a 40-character hex or 32-character base32 info hash")
-				return
+				failures = append(failures, failure{item.Key, "invalid_hash"})
+				status = http.StatusBadRequest
+				continue
 			}
 		}
 		ready = append(ready, prepared{key: key, name: name, rel: rel})
+	}
+	if len(failures) > 0 {
+		consoleJSON(w, status, map[string]any{
+			"error":    map[string]string{"code": "invalid_pins", "message": "Some releases could not be pinned."},
+			"failures": failures,
+		})
+		return
 	}
 	out := make([]Pin, 0, len(ready))
 	for _, item := range ready {
 		p, err := h.s.PinWithFallback(r.Context(), item.key, item.name, item.rel, in.Note, in.Fallback)
 		if err != nil {
-			h.fail(w, err)
+			reason := "save_failed"
+			if errors.Is(err, core.ErrNotMediaFile) {
+				reason = "not_media"
+			}
+			h.deps.Logger.Warn("episode pin failed", "key", item.key, "err", err)
+			consoleJSON(w, http.StatusBadGateway, map[string]any{
+				"error":    map[string]string{"code": "pin_write_failed", "message": "Some releases could not be pinned."},
+				"pins":     out,
+				"failures": []failure{{item.key.String(), reason}},
+			})
 			return
 		}
 		h.invalidate(item.key)
@@ -772,6 +831,21 @@ func (h *consoleAPI) unblock(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type consoleHistoryRecord struct {
+	HistoryRecord
+	Origin *core.ReleaseOrigin `json:"origin,omitempty"`
+	Trace  *traceWithOrigins   `json:"trace,omitempty"`
+}
+
+func browserHistory(h HistoryRecord) consoleHistoryRecord {
+	out := consoleHistoryRecord{HistoryRecord: h, Origin: h.origin}
+	if h.Trace != nil {
+		trace := projectTraceOrigins(h.Trace)
+		out.Trace = &trace
+	}
+	return out
+}
+
 func (h *consoleAPI) history(w http.ResponseWriter, r *http.Request) {
 	var f HistoryFilter
 	if raw := r.URL.Query().Get("key"); raw != "" {
@@ -795,7 +869,11 @@ func (h *consoleAPI) history(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	consoleJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+	out := make([]consoleHistoryRecord, len(items))
+	for i, item := range items {
+		out[i] = browserHistory(item)
+	}
+	consoleJSON(w, http.StatusOK, map[string]any{"items": out, "total": total})
 }
 
 func (h *consoleAPI) historyEntry(w http.ResponseWriter, r *http.Request) {
@@ -812,5 +890,5 @@ func (h *consoleAPI) historyEntry(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	consoleJSON(w, http.StatusOK, e)
+	consoleJSON(w, http.StatusOK, browserHistory(e))
 }

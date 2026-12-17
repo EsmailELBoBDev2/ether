@@ -65,6 +65,9 @@ func (w *searchCacheWriter) put(job *searchCacheWrite) {
 				cost := 256 + len(job.private)*64 + len(job.results)*1024
 				for _, r := range job.results {
 					cost += len(r.Name) + len(r.GUID) + len(r.NZBURL) + len(r.MagnetURL) + len(r.StreamURL)
+					if r.Origin != nil {
+						cost += len(r.Origin.ID) + len(r.Origin.Label)
+					}
 				}
 				return int64(min(cost, 32<<20))
 			},

@@ -107,8 +107,11 @@ type Visibility struct {
 	TitleScope func(context.Context, *core.User, *core.Title) (context.Context, bool)
 	// PrepareTitleScope batches library admission for a window of candidates.
 	PrepareTitleScope func(context.Context, *core.User, []core.Title) context.Context
-	GetTitle          func(context.Context, core.RatingKey) (*core.Title, error)
-	FilterAvailable   func(context.Context, []core.Title) []core.Title
+	// PrepareTitleChecks batches surface-specific reads without changing
+	// how TitleScope is applied to a child or its parent.
+	PrepareTitleChecks func(context.Context, *core.User, []core.Title) context.Context
+	GetTitle           func(context.Context, core.RatingKey) (*core.Title, error)
+	FilterAvailable    func(context.Context, []core.Title) []core.Title
 	// JudgedOnFacts returns, for one request, whether FilterAvailable judges
 	// a title on its full facts rather than its row. Nil with FilterAvailable
 	// set means every title may be.
@@ -212,6 +215,10 @@ func (v Visibility) titleVisible(ctx context.Context, viewer *core.User, title *
 	if checkAvailability && len(v.Available(ctx, viewer, []core.Title{*title})) == 0 {
 		return false, nil
 	}
+	return v.parentAllowed(ctx, viewer, title)
+}
+
+func (v Visibility) parentAllowed(ctx context.Context, viewer *core.User, title *core.Title) (bool, error) {
 	if title.ShowKey == 0 {
 		return true, nil
 	}
@@ -291,8 +298,21 @@ func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []c
 		}); ok {
 			allowed = policy.DiscoveryAllowed
 		}
+		if policy, ok := v.Policy.(interface {
+			DiscoveryAllowedContext(context.Context, *core.User, *core.Title) bool
+		}); ok {
+			allowed = func(viewer *core.User, title *core.Title) bool {
+				return policy.DiscoveryAllowedContext(ctx, viewer, title)
+			}
+		}
 		if scope, scoped := core.LibraryVisibilityScope(ctx); scoped {
 			if policy, ok := v.Policy.(interface {
+				DiscoveryAllowedInLibraryContext(context.Context, core.Filter, *core.User, *core.Title) bool
+			}); ok {
+				allowed = func(viewer *core.User, title *core.Title) bool {
+					return policy.DiscoveryAllowedInLibraryContext(ctx, scope, viewer, title)
+				}
+			} else if policy, ok := v.Policy.(interface {
 				DiscoveryAllowedInLibrary(core.Filter, *core.User, *core.Title) bool
 			}); ok {
 				allowed = func(viewer *core.User, title *core.Title) bool {
@@ -403,16 +423,21 @@ func (v Visibility) TitlesAllowed(viewer *core.User, titles []core.Title) []core
 
 // TitlesAllowedContext filters the title/section guard using ctx.
 func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
-	if v.PrepareTitleScope != nil {
-		ctx = v.PrepareTitleScope(ctx, viewer, titles)
-	}
+	_, allowed := v.AdmitTitles(ctx, viewer, titles)
+	return allowed
+}
+
+// AdmitTitles also returns the prepared context for subsequent inherited
+// and availability checks on the same title batch.
+func (v Visibility) AdmitTitles(ctx context.Context, viewer *core.User, titles []core.Title) (context.Context, []core.Title) {
+	ctx = v.prepareTitles(ctx, viewer, titles)
 	out := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		if v.TitleAllowedContext(ctx, viewer, &titles[i]) {
 			out = append(out, titles[i])
 		}
 	}
-	return out
+	return ctx, out
 }
 
 // MaySetViewerRating is the owner-console rule for changing a household rating cap.
@@ -1740,6 +1765,7 @@ type HomeAssembly[P any] struct {
 	Playlists   func() (P, bool)
 	Discovery   func() []core.Hub
 	Live        func() (P, bool)
+	LiveRows    func() []P
 	InLibraries func(core.Hub) bool
 	Keep        func(P) bool
 	Layout      func([]P, []core.Hub, []core.NeutralHomeRow) []P
@@ -1785,8 +1811,14 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 	for _, hub := range a.Discovery() {
 		appendRow(a.Render(hub), hub, hub.ID, true)
 	}
-	if row, ok := a.Live(); ok {
-		appendRow(row, core.Hub{}, "", false)
+	if a.LiveRows != nil {
+		for _, row := range a.LiveRows() {
+			appendRow(row, core.Hub{}, "", false)
+		}
+	} else if a.Live != nil {
+		if row, ok := a.Live(); ok {
+			appendRow(row, core.Hub{}, "", false)
+		}
 	}
 	if a.Keep != nil {
 		kept := make([]P, 0, len(out))
@@ -2179,7 +2211,7 @@ func HomePurpose(h core.Hub) core.RowPurpose {
 		return "collection"
 	case strings.Contains(id, "recentlyreleased") || strings.Contains(id, "recently.released"):
 		return "recentlyReleased"
-	case strings.Contains(id, "livetv"):
+	case core.IsLiveHomeSource(id) || strings.Contains(id, "livetv"):
 		return "live"
 	default:
 		return "recommendation"

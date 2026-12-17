@@ -186,3 +186,25 @@ func writeShortChildSnapshot(name string, snap shortChildSnapshot) error {
 	}
 	return os.Rename(f.Name(), name)
 }
+
+// childSearchAnchors returns two disjoint title fragments suitable for the
+// literal trigram indexes. A single spelling error can leave either intact.
+func childSearchAnchors(words []string) []string {
+	var first, second []rune
+	for _, word := range words {
+		runes := []rune(word)
+		if len(runes) > len(first) {
+			first, second = runes, first
+		} else if len(runes) > len(second) {
+			second = runes
+		}
+	}
+	if len(first) >= 6 {
+		mid := len(first) / 2
+		return []string{string(first[:mid]), string(first[mid:])}
+	}
+	if len(second) >= 3 {
+		return []string{string(first), string(second)}
+	}
+	return nil
+}

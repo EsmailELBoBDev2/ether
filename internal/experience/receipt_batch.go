@@ -2,13 +2,13 @@ package experience
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"database/sql"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
@@ -161,10 +161,8 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	if err = store.LockKey(ctx, store.DialectOf(s.opts.DB), tx, fmt.Sprintf("experience:receipts:%d:%s", viewer.ID, device.ID)); err != nil {
 		return nil, err
 	}
-	// PostgreSQL must lock the shared epoch before admitting authority. On
-	// SQLite the first INSERT obtains the single writer; a concurrent policy
-	// commit after this transaction's read makes that upgrade fail, rather
-	// than allowing stale authority. Rechecking below needs no no-op UPDATE.
+	// Reject a stale preflight before writing. On SQLite this establishes
+	// the snapshot that the first write must successfully upgrade.
 	checkEpoch := func() error {
 		var actual int64
 		if e := tx.QueryRowContext(ctx, `SELECT generation FROM viewer_policy_epoch WHERE id=1`).Scan(&actual); e != nil {
@@ -175,12 +173,7 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 		}
 		return nil
 	}
-	if store.DialectOf(s.opts.DB) == store.Postgres {
-		err = viewerpolicy.Fence(ctx, s.opts.DB, tx, epoch)
-	} else {
-		err = checkEpoch()
-	}
-	if err != nil {
+	if err = checkEpoch(); err != nil {
 		return nil, err
 	}
 	now := s.opts.Now().Unix()
@@ -268,13 +261,20 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	if _, err = tx.ExecContext(ctx, `INSERT INTO experience_receipts(hash,viewer_id,device_id,protocol,expires,kind,subject,purpose,rank,impression,generation) SELECT `+strings.Join(cols, ",")+` FROM `+source, string(b)); err != nil {
 		return nil, err
 	}
-	if err = checkEpoch(); err != nil {
-		return nil, err
-	}
 	if fence != nil {
 		if err = fence(tx); err != nil {
 			return nil, err
 		}
+	}
+	// Only authority publication needs a commit fence. Keep it after all
+	// receipt and row-view work so policy writers can progress during it.
+	if store.DialectOf(s.opts.DB) == store.Postgres {
+		err = viewerpolicy.Fence(ctx, s.opts.DB, tx, epoch)
+	} else {
+		err = checkEpoch()
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err

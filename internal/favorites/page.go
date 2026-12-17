@@ -18,6 +18,7 @@ import (
 // role from one index range: Liked Songs never reads a movie, and nothing
 // reads the library.
 func init() {
+	store.Register("favorites", 5, `CREATE INDEX favorites_untyped_title ON favorites_items(subject_id) WHERE kind='title' AND role='';`)
 	store.Register("favorites", 2, `
 ALTER TABLE favorites_items ADD COLUMN role TEXT NOT NULL DEFAULT '';
 CREATE INDEX favorites_role ON favorites_items(viewer_id,kind,role,sort_order,added_at DESC,subject_id);
@@ -119,10 +120,6 @@ func (s *Service) repairRoles(ctx context.Context, ids []string) error {
 
 // BackfillRoles assigns roles to title favorites written before roles were recorded.
 func (s *Service) BackfillRoles(ctx context.Context) error {
-	return s.backfillRoles(ctx, 0)
-}
-
-func (s *Service) backfillRoles(ctx context.Context, viewerID int64) error {
 	if s.o.TitleRole == nil {
 		return nil
 	}
@@ -131,12 +128,7 @@ func (s *Service) backfillRoles(ctx context.Context, viewerID int64) error {
 	for {
 		query := `SELECT DISTINCT subject_id FROM favorites_items
 			WHERE kind='title' AND role='' AND subject_id>?`
-		args := []any{after}
-		if viewerID > 0 {
-			query += " AND viewer_id=?"
-			args = append(args, viewerID)
-		}
-		rows, err := s.o.DB.QueryContext(ctx, query+" ORDER BY subject_id LIMIT ?", append(args, batch)...)
+		rows, err := s.o.DB.QueryContext(ctx, query+" ORDER BY subject_id LIMIT ?", after, batch)
 		if err != nil {
 			return err
 		}
@@ -214,11 +206,6 @@ func (s *Service) Page(ctx context.Context, viewer *core.User, q PageQuery) (Pag
 	}
 	at, has, err := parseCursor(q.Cursor)
 	if err != nil {
-		return Page{}, err
-	}
-	// Older favorites may have no saved role. Resolve this viewer's
-	// untyped titles when a role list is requested so they appear on page one.
-	if err := s.backfillRoles(ctx, viewer.ID); err != nil {
 		return Page{}, err
 	}
 	var out Page

@@ -4,7 +4,8 @@
 
 A plugin is a manifest plus a request handler. **Kind** decides where the owner
 finds it; **capabilities** advertise behavior; **contributes** describes that
-behavior; **permissions** request access. A capability never grants permission.
+behavior; **permissions** request access. A capability never grants permission. Hosted plugins can request exact outbound
+TCP destinations through `permissions.tcp`.
 Hosted TypeScript/JavaScript runs in QuickJS inside wazero, not Node: no process,
 filesystem, npm resolution, or direct network. Export `handle(req)` returning
 `{status, headers?, body}`. Use the synchronous permission-checked `ether` global.
@@ -567,7 +568,9 @@ stores the NZB and uses the owner's Usenet provider for checks and playback.
 Build an ID-based result with `sourceNZBStream` (TypeScript), `SourceNZBStream`
 (Go), or `source_nzb_stream` (Python). Use a stable ID for the document and its
 password. Ether keeps the stored document outside the vault storage cap and
-reuses it on later plays. Include the manifest's `stream` resource if your
+reuses it on later plays. The NZB route can return XML or a download URL on
+the plugin's approved network list. Use `{ url, password? }` in TypeScript or
+`SourceNZBURL` in Go for documents up to 50 MiB. Include the manifest's `stream` resource if your
 category search plugin also answers by title ID.
 See [the NZB example](../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 
@@ -1104,7 +1107,7 @@ In TypeScript, throw `new PluginHttpError(429, "rate_limited", message, 300)`.
 In Python, raise `PluginHttpError(429, "rate_limited", message, retry_after_seconds=300)`.
 In Go, return `&etherplugin.RouteError{Status: 429, Code: "rate_limited", Message: message, RetryAfterSeconds: 300}`.
 
-For a password-based sign-in integration, declare the remote `sign_in`
+For a password-based sign-in integration, declare the `sign_in`
 capability and implement both verification and lookup. Return immutable account
 IDs and effective groups. Keep request credentials out of settings, storage,
 logs, errors and response bodies. See the sign-in provider protocol in

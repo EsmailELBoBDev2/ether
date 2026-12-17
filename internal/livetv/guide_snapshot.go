@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -740,7 +741,7 @@ func (s *Service) withVirtualGuide(ctx context.Context, cs []Channel) (context.C
 	}
 	epoch, checked := ctx.Value(virtualGuideContextKey{}).(int64)
 	if !checked {
-		if err := s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&epoch); err != nil {
+		if err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.o.DB), `SELECT generation FROM livetv_channel_epoch WHERE id=1`, nil, &epoch); err != nil {
 			return ctx, err
 		}
 	}

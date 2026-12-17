@@ -103,13 +103,26 @@ type ReleaseInfo struct {
 	CourRelative bool `json:"courRelative,omitempty"`
 }
 
+// ReleaseOrigin describes the feed item's indexer for owner-facing display.
+type ReleaseOrigin struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
 // Release is an indexer search result for a title.
 type Release struct {
+	Origin *ReleaseOrigin `json:"-"`
+
+	// RememberedVersion marks a playback pick made by a saved viewer choice.
+	RememberedVersion bool `json:"-"`
 	// RuntimeRejection is set on the resolver’s title-scoped rejection record.
 	RuntimeRejection string `json:"runtimeRejection,omitempty"`
 	// LocalEpisode is the requested coordinate on a native local release,
 	// which can cover several episodes under one file ID.
 	LocalEpisode EpisodeNumber `json:"-"`
+	// LocalFileIdentity groups console rows that read the same local file.
+	// The release ID still addresses one specific library binding.
+	LocalFileIdentity string `json:"-"`
 	// QueueTitleKey is the resolved catalogue title or episode for debrid queue deduplication.
 	QueueTitleKey RatingKey `json:"-"`
 	// ScopedQueueKey and ScopedQueueLimit are assigned by the ticket host.

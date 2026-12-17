@@ -3,7 +3,7 @@ import { apiFetch } from "../../lib/api";
 
 export interface LocalFolderRoot {
   linkMount?: string;
-  skippedLinks?: { count: number; target: string; targetCount?: number };
+  skippedLinks?: { count: number; target: string; targetCount?: number; brokenCount?: number };
   id: number;
   libraryId: number;
   path: string;
@@ -14,6 +14,7 @@ export interface LocalFolderRoot {
   dirTimesUnreliable?: boolean;
   lastScanStarted?: string;
   lastScanFinished?: string;
+  folderManager?: string;
   progress?: {
     phase: "walking" | "matching" | "probing";
     done: number;

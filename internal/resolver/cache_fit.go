@@ -222,7 +222,7 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 	preferredStereo := false
 	for _, c := range fitted {
 		h := c.rel.Info.Height
-		if h <= 0 || heightCap > 0 && h > heightCap || c.audioKnownWrong || !c.langOK || s.cachedFitProfileBlock(req, profile, c) != "" {
+		if h <= 0 || heightCap > 0 && h > heightCap || !c.langOK && !c.audioUnverified || s.cachedFitProfileBlock(req, profile, c) != "" {
 			continue
 		}
 		if h > target {
@@ -259,7 +259,7 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			if limit.RejectsOriginal || limit.Kbps > 0 && (transcode.SourceBitrateKbps(info) <= 0 ||
 				info.SyntheticBitrate && (info.Duration <= 0 || info.DurationEstimated || info.Size <= 0 && info.FileSize <= 0)) {
 				block = "bitrate"
-			} else if c.audioEvidence < core.AudioUnknown || c.audioKnownWrong || !c.langOK ||
+			} else if c.audioEvidence < core.AudioUnknown || !c.langOK && !c.audioUnverified ||
 				!cachedAudioFits(c.rel, info, wanted) || tracks > c.trackPreference && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 ||
 				core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
 				block = "audioLanguage"
@@ -328,8 +328,18 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 				// use the vault descriptor without a fresh indexer grab.
 				fetch.IndexerID, fetch.GUID = entry.stored.IndexerID, entry.stored.GUID
 			}
-			data, err := s.fetchPlaybackCandidate(debrid.WithPlayCacheOnly(core.WithoutOnDemandStreams(attempt)), fetch)
-			if err == nil && s.cachedFitPayloadValid(attempt, req.Title.Key, c.rel, data) {
+			var data []byte
+			switch {
+			case c.rel.Protocol == core.ProtocolTorrent:
+				if reader, ok := s.indexer.(interface {
+					CachedPlaybackPayload(context.Context, core.Release) []byte
+				}); ok {
+					data = reader.CachedPlaybackPayload(attempt, c.rel)
+				}
+			case vault.KeyOf(fetch) != "" || c.rel.GrantedLocalFile():
+				data, _ = s.fetchPlaybackCandidate(core.WithoutOnDemandStreams(attempt), fetch)
+			}
+			if s.cachedFitPayloadValid(attempt, req.Title.Key, c.rel, data) {
 				payload = data
 			}
 		}
@@ -391,7 +401,9 @@ func (s *Service) cachedFitProfileBlock(req core.ResolveRequest, profile core.Qu
 func cachedAudioFits(rel core.Release, info core.MediaInfo, wanted []string) bool {
 	langs := releasepolicy.ProbedAudioLanguages(info.Streams)
 	if len(langs) == 0 {
-		langs = rel.Info.Languages
+		langs = slices.DeleteFunc(slices.Clone(rel.Info.Languages), func(lang string) bool {
+			return lang == releaseparse.LanguageMulti || lang == releaseparse.LanguageDual
+		})
 	}
 	if len(langs) == 0 || len(wanted) == 0 {
 		return true

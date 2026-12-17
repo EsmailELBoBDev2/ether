@@ -4385,6 +4385,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		ruleFallback := policyResult.Fallback
 		unverifiedLangs, audioUnverified := classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
+		if env.cacheFit && audioUnverified {
+			// Unknown audio can fit. Preserve actual rule fallbacks, while
+			// omitting the ordering penalty used to ration normal probes.
+			policyResult.Fallback = ruleFallback
+		}
 		if len(profile.ReleaseRules) > 0 {
 			ct.Preferences = &policyResult
 		}

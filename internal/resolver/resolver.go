@@ -1597,18 +1597,25 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		trace.Pinned = pinID
 		// A stored pin already has the complete source. Do not search, rescue,
 		// race other releases or return alternates for automatic failover.
-		sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
-		sreq = s.withBroadcastEpisodes(ctx, sreq, []core.Release{pin.Release})
-		if _, reason := releaseparse.BroadcastMatch(pin.Release, sreq); reason != "" {
+		var pinRelease core.Release
+		reason := moviePublishRejection(pin.Release, moviePublishCutoff(t))
+		if reason == "" {
+			sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
+			sreq = s.withBroadcastEpisodes(ctx, sreq, []core.Release{pin.Release})
+			_, reason = releaseparse.BroadcastMatch(pin.Release, sreq)
+			if reason == "" {
+				pinRelease = pinPlaybackTarget(pin.Release, sreq)
+			}
+		}
+		if reason != "" {
 			trace.PinStatus = "rejected: " + reason
 			s.notePinForClient(ctx, t.Key, pinID, PinRejected, reason, clientDisplayName(req.Client))
 			failure := &core.PinnedReleaseError{Release: logredact.String(cmp.Or(pin.Release.Name, pinID)), Reason: reason, Cause: core.ErrReleaseIdentity}
 			trace.Err = failure.Error()
 			return nil, failure
 		}
-		pinned := pinPlaybackTarget(pin.Release, sreq)
-		trace.Candidates = append(trace.Candidates, pinCandidateTrace(pinned))
-		cands := []candidate{{rel: pinned, trace: len(trace.Candidates) - 1, langOK: true}}
+		trace.Candidates = append(trace.Candidates, pinCandidateTrace(pinRelease))
+		cands := []candidate{{rel: pinRelease, trace: len(trace.Candidates) - 1, langOK: true}}
 		if autoVersion(req.Prefer) {
 			selector, slotRelease = req.Prefer, pinID
 		}
@@ -3873,6 +3880,14 @@ func moviePublishCutoff(t *core.Title) time.Time {
 	return first.AddDate(0, 0, -1)
 }
 
+func moviePublishRejection(rel core.Release, cutoff time.Time) string {
+	// Native local releases use their modification time as PubDate.
+	if !cutoff.IsZero() && !rel.PubDate.IsZero() && !rel.GrantedLocalFile() && rel.PubDate.Before(cutoff) {
+		return postedBeforeScreening
+	}
+	return ""
+}
+
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
 	var titleRej releaseTitleRejections
 	t := req.Title
@@ -3992,8 +4007,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	corroborated := false
 	publishCutoff := moviePublishCutoff(t)
 	for i, rel := range results {
-		if !publishCutoff.IsZero() && !rel.PubDate.IsZero() && !rel.GrantedLocalFile() && rel.PubDate.Before(publishCutoff) {
-			inputs[i] = rankInput{identityReason: postedBeforeScreening}
+		if reason := moviePublishRejection(rel, publishCutoff); reason != "" {
+			inputs[i] = rankInput{identityReason: reason}
 			continue
 		}
 		rel = s.applyVerifiedTitleIDs(rel, t, sreq)

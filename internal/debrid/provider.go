@@ -1458,7 +1458,7 @@ func ChooseFile(files []File, target *core.ReleaseTarget) (File, error) {
 			}
 		}
 		if len(matches) != 1 {
-			return File{}, fmt.Errorf("debrid: no unique matching episode (%s): %w", torrentFileSummary(files), core.ErrWrongContent)
+			return File{}, fmt.Errorf("debrid: different series or episode title (%s): %w", torrentFileSummary(files), core.ErrWrongContent)
 		}
 		return matches[0], nil
 	}

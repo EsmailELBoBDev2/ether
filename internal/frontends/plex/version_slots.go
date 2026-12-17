@@ -362,7 +362,13 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 		}
 		if manualOffer && !mobileFacts {
-			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
+			bitrate := v.Info.BitrateKbps
+			if coldWebOffer && placeholderSlot(v) {
+				// An empty search tier keeps its Part and selector without
+				// reporting a planning rate as a file bitrate.
+				bitrate = 0
+			}
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: bitrate}
 		} else if htmlTV {
 			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, v.Release.Info.Height, !v.Auto)
 		}

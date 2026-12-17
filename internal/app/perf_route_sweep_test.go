@@ -55,8 +55,8 @@ func TestRouteScalingSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer partial.Close()
-		fmt.Fprintln(partial, "| Scale | Surface | Registration | Cache | Reads | Writes | Write transactions | SQL rows | DB time | Status | Issue |")
-		fmt.Fprintln(partial, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+		fmt.Fprintln(partial, "| Scale | Surface | Registration | Cache | Reads | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	}
 	var reportMu sync.Mutex
 	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
@@ -69,9 +69,9 @@ func TestRouteScalingSweep(t *testing.T) {
 			defer reportMu.Unlock()
 			rec := sample.Trace
 			note := strings.ReplaceAll(strings.TrimSpace(sample.Issue+" "+sample.Skip), "|", "\\|")
-			if _, err := fmt.Fprintf(partial, "| %s | %s | %s %s | %s | %d | %d | %d | %d | %s | %d | %s |\n",
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
 				name, key.Surface, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"), key.Phase,
-				rec.Reads, rec.Writes, rec.WriteTransactions, rec.Rows, rec.DBTime, sample.Status, note); err != nil {
+				rec.Reads, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
 				t.Error(err)
 			}
 		}
@@ -214,8 +214,29 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		if err != nil {
 			return nil, err
 		}
-		workers := make([]perfharness.SweepWorker, 0, 2)
-		for n := range 2 {
+		const workerCount = 2
+		planDir := t.TempDir()
+		planURL, restorePlan, err := makeClone(planDir, workerCount)
+		if err != nil {
+			return nil, err
+		}
+		if err := restorePlan(); err != nil {
+			return nil, err
+		}
+		// Plan inspection and table counts must not warm the serving clones.
+		var planDB *sql.DB
+		if planURL == "" {
+			planDB, err = store.OpenSQLiteReader(filepath.Join(planDir, "ether.db"), 1)
+		} else {
+			planDB, err = store.OpenPostgresMonitor(planURL)
+		}
+		if err != nil {
+			return nil, err
+		}
+		closeWorkers = append(closeWorkers, func() { planDB.Close() })
+		plans := newRouteSweepPlans(planDB)
+		workers := make([]perfharness.SweepWorker, 0, workerCount)
+		for n := range workerCount {
 			workerDir := t.TempDir()
 			if err := copyRouteSweepFiles(opts.DataDir, workerDir); err != nil {
 				return nil, err
@@ -240,7 +261,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			if err != nil {
 				return nil, err
 			}
-			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore)
+			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans)
 			workers = append(workers, worker)
 			closeWorkers = append(closeWorkers, closeWorker)
 		}
@@ -256,7 +277,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	return results
 }
 
-func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error) (perfharness.SweepWorker, func()) {
+func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans) (perfharness.SweepWorker, func()) {
 	var active atomic.Pointer[App]
 	var current *App
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -269,7 +290,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			current = nil
 		}
 	}
-	recent := map[string]perfharness.TraceRecord{}
+	recent := map[string]PerfTraceRecord{}
 	staticClean := false
 	return perfharness.SweepWorker{
 		Port: server.Listener.Addr().(*net.TCPAddr).Port,
@@ -294,11 +315,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			a.perf.sweepCollect = true
 			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(ctx, 3*time.Second) }
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
-				recent[rec.Tag] = perfharness.TraceRecord{
-					Registration: rec.Registration, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
-					Status: rec.Status, Reads: rec.Reads, Writes: rec.Writes,
-					WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
-				}
+				recent[rec.Tag] = rec
 			}
 			a.perf.mu.Unlock()
 			if !a.quiesce(ctx, 5*time.Second) {
@@ -307,13 +324,22 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			active.Store(a)
 			return nil
 		},
-		Trace: func(tag string) perfharness.TraceRecord {
+		Trace: func(tag string) (perfharness.TraceRecord, perfharness.SweepWork, error) {
 			current.perf.waitTraces()
 			rec := recent[tag]
 			staticClean = staticClean && rec.Tag != "" && !rec.Unsettled && rec.Status < 400 &&
 				rec.Reads == 0 && rec.Writes == 0 && rec.WriteTransactions == 0
 			clear(recent)
-			return rec
+			trace := perfharness.TraceRecord{
+				Registration: rec.Registration, Unsettled: rec.Unsettled, Tag: rec.Tag, Method: rec.Method,
+				Status: rec.Status, Reads: rec.Reads, Writes: rec.Writes,
+				WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
+			}
+			if rec.Unsettled || !isMeasuredSweepTag(rec.Tag) {
+				return trace, perfharness.SweepWork{}, nil
+			}
+			work, err := plans.measure(ctx, rec.Statements)
+			return trace, work, err
 		},
 	}, func() {
 		server.Close()

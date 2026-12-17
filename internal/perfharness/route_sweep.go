@@ -57,7 +57,7 @@ func sweepMethod(step Step) string {
 type SweepWorker struct {
 	Port  int
 	Cold  func(reuseStatic bool) error
-	Trace func(string) TraceRecord
+	Trace func(string) (TraceRecord, SweepWork, error)
 }
 
 // SweepRoutes drives the registered routes. Scenarios supply request shapes,
@@ -227,7 +227,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						step.Name = request.key.Method + " " + request.key.Pattern
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status = res.Status
-						record := worker.Trace(res.Tag)
+						record, work, workErr := worker.Trace(res.Tag)
+						sample.Work = work
 						if res.Skipped != "" {
 							sample.Issue = res.Skipped
 						} else if res.Err != "" && !sweepGuideRetry(key, res) {
@@ -246,6 +247,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							sample.Issue = "trace method or status differs from the measured response"
 						case !sweepRegistrationMatches(key.MatrixRouteKey, record.Registration):
 							sample.Issue = "served by a different registration (" + record.Registration + ")"
+						case workErr != nil:
+							sample.Issue = workErr.Error()
 						}
 						if !record.Unsettled {
 							sample.Trace = record
@@ -657,7 +660,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 			cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.key.Phase, b.key.Phase))
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
-	fmt.Fprintln(w, "| Surface | Registration | Cache | Reads S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. temp sort rows S/L | DB time S/L | Verdict |")
+	fmt.Fprintln(w, "| Surface | Registration | Cache | Reads S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | Verdict |")
 	fmt.Fprintln(w, "|---|---|---|---:|---:|---:|---:|---:|---|")
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace

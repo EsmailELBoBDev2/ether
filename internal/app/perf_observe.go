@@ -103,6 +103,10 @@ func newPerfObserver(log *slog.Logger, fixturePath ...string) *perfObserver {
 	return p
 }
 
+func isMeasuredSweepTag(tag string) bool {
+	return strings.HasPrefix(tag, "sweep-cold|") || strings.HasPrefix(tag, "sweep-warm|")
+}
+
 func (p *perfObserver) waitTraces() { p.pending.Wait() }
 
 func (p *perfObserver) close() {
@@ -204,7 +208,10 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		if tag := r.Header.Get(PerfTagHeader); tag != "" {
 			ctx = context.WithValue(ctx, perfRequestTag{}, tag)
-			if fileTrace && settleTrace != nil {
+			if sweepCollect && isMeasuredSweepTag(tag) {
+				stats.TrackAllStatements()
+				stats.TrackOpenStatements()
+			} else if fileTrace && settleTrace != nil {
 				stats.TrackAllStatements()
 			}
 		}
@@ -285,7 +292,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		contentType := w.Header().Get("Content-Type")
 		finish := func() {
 			tag := r.Header.Get(PerfTagHeader)
-			unsettled := sweepSettle != nil && (strings.HasPrefix(tag, "sweep-cold|") || strings.HasPrefix(tag, "sweep-warm|")) && !sweepSettle(context.WithoutCancel(ctx))
+			unsettled := sweepSettle != nil && isMeasuredSweepTag(tag) && !sweepSettle(context.WithoutCancel(ctx))
 			if tracing && settleTrace != nil && r.Header.Get(PerfTagHeader) != "" {
 				settleTrace(context.WithoutCancel(ctx))
 			}

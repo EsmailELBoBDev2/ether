@@ -144,6 +144,18 @@ func (s *clusteredStore) MarkCheckedHealth(ctx context.Context, k Key, h Health,
 	return stored, err
 }
 
+func (s *clusteredStore) MarkHealthyRead(ctx context.Context, k Key) (bool, error) {
+	hs, ok := s.ReplicaStore.(HealthScope)
+	if !ok {
+		return true, s.MarkHealth(ctx, k, HealthOK)
+	}
+	stored, err := hs.MarkHealthyRead(ctx, k)
+	if err == nil && stored {
+		s.iv.Notify(string(k))
+	}
+	return stored, err
+}
+
 func (s *clusteredStore) MarkCheckedHealthIfUnchanged(ctx context.Context, observed Entry, h Health, scope string) (bool, error) {
 	hs, ok := s.ReplicaStore.(HealthScope)
 	if !ok {
@@ -210,6 +222,13 @@ func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
 }
 
 func (s *clusteredStore) MarkHealth(ctx context.Context, k Key, h Health) error {
+	if l, ok := s.ReplicaStore.(*library); ok { // a guarded write changes nothing to announce
+		stored, err := l.markHealthStored(ctx, k, h)
+		if stored {
+			s.iv.Notify(string(k))
+		}
+		return err
+	}
 	err := s.ReplicaStore.MarkHealth(ctx, k, h)
 	if err == nil {
 		s.iv.Notify(string(k))

@@ -1804,21 +1804,18 @@ func (v *library) update(ctx context.Context, k Key, set string, a ...any) error
 	return e
 }
 
-// MarkHealth stores health a check did not scope (playback outcomes, debrid
-// checks). It leaves a Dead an article check proved on the current
-// providers alone; a healthy read replaces one seen mid-play, as before.
+// MarkHealth stores health that is not a scoped article check (playback
+// outcomes, failover, debrid checks). It leaves a Dead seen on the current
+// providers alone, proved by a check or seen mid-play; only a genuine
+// healthy read (MarkHealthyRead) or a later check replaces one.
 func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
-	proven, args := v.provenArgs(), []any{}
-	for _, set := range []any{h, v.Now().Unix(), ""} {
-		args = append(append(args, proven...), set)
-	}
-	if err := v.update(ctx, k, `health=CASE WHEN `+provenDead+` THEN health ELSE ? END,
-		health_at=CASE WHEN `+provenDead+` THEN health_at ELSE ? END,
-		outcome_scope=CASE WHEN `+provenDead+` THEN outcome_scope ELSE ? END`, args...); err != nil {
-		return err
-	}
-	v.healthChanged(ctx, k, h)
-	return nil
+	_, err := v.markHealthStored(ctx, k, h)
+	return err
+}
+
+// markHealthStored is MarkHealth, reporting whether the row was written.
+func (v *library) markHealthStored(ctx context.Context, k Key, h Health) (bool, error) {
+	return v.markUnscoped(ctx, k, h, stickyDead, v.stickyArgs()...)
 }
 
 func (v *library) MarkHealthIfUnchanged(ctx context.Context, observed Entry, h Health) (bool, error) {

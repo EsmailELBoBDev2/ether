@@ -77,13 +77,6 @@ func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 			_ = a.vault.SetLayout(ctx, vault.Key(k), l)
 		}
 	}
-	mark := func(id string, health vault.Health) {
-		if k, ok := strings.CutPrefix(id, vaultStreamPrefix); ok && a.vault != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = a.vault.MarkHealth(ctx, vault.Key(k), health)
-		}
-	}
 	o.OnMissing = func(id string) {
 		if k, ok := strings.CutPrefix(id, vaultStreamPrefix); ok && a.vault != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -95,7 +88,15 @@ func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 			_ = vault.MarkPlaybackMissing(ctx, a.vault, vault.Key(k), scope, locked || !known || opened != scope)
 		}
 	}
-	o.OnHealthy = func(id string) { mark(id, vault.HealthOK) }
+	// A genuine healthy read may clear a Dead seen mid-play; ordinary
+	// playback bookkeeping cannot.
+	o.OnHealthy = func(id string) {
+		if k, ok := strings.CutPrefix(id, vaultStreamPrefix); ok && a.vault != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = vault.MarkHealthyRead(ctx, a.vault, vault.Key(k))
+		}
+	}
 	return o
 }
 

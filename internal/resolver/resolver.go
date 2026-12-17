@@ -100,6 +100,10 @@ type Options struct {
 	// (vault.ProviderScope); locked reports a provider in a credential
 	// lockout, when a check proves nothing about the set.
 	ProviderScope func() (scope string, locked bool)
+	// DeadHereKey names the stored record behind an indexer release that an
+	// article check proved dead on the current providers, "" otherwise,
+	// without downloading anything (the newznab manager's).
+	DeadHereKey func(context.Context, core.Release) (vault.Key, error)
 	// EpisodeNumbering reads independent release numbering. cachedOnly forbids upstream work.
 	EpisodeNumbering func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
 	EpisodeCrosswalk func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
@@ -381,6 +385,7 @@ type Service struct {
 	vault                     vault.Store
 	verifier                  vault.Verifier
 	providerScope             func() (string, bool)
+	deadHereKey               func(context.Context, core.Release) (vault.Key, error)
 	releaseTitles             releaseTitleCache
 	releaseTitleIDs           func(context.Context, core.MediaType, string) (core.IDs, error)
 	titleIDs, keepTitleIDs    titleIDVerifications
@@ -561,7 +566,7 @@ var _ core.Resolver = (*Service)(nil)
 // (typically *newznab.Manager); health may be nil (health checks are
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
-	s := &Service{vault: opts.Vault, verifier: opts.Verifier, providerScope: opts.ProviderScope, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
+	s := &Service{vault: opts.Vault, verifier: opts.Verifier, providerScope: opts.ProviderScope, deadHereKey: opts.DeadHereKey, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
 		movieTitleConflict: opts.MovieTitleConflict, beginNZBOpening: opts.BeginNZBOpening,
 		indexer: indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},

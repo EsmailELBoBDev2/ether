@@ -745,6 +745,19 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 // FetchNZB implements core.Indexer by routing to the originating client.
 // Events are emitted by the client at the point of cache hit, budget refusal
 // or HTTP download.
+// DeadHereKey is Client.DeadHereKey for the release's indexer; "" for a
+// library release, which names its record itself.
+func (m *Manager) DeadHereKey(ctx context.Context, r core.Release) (vault.Key, error) {
+	if vault.KeyOf(r) != "" || r.Protocol == core.ProtocolTorrent {
+		return "", nil
+	}
+	cl, err := m.releaseClient(r)
+	if err != nil {
+		return "", nil // no indexer for it: the check reports that as before
+	}
+	return cl.DeadHereKey(ctx, r)
+}
+
 func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
 	if r.ExecutablePayload || releaseparse.HasExecutableName(r) {
 		return nil, core.ErrNotMediaFile

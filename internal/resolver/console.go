@@ -1084,6 +1084,16 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		ctx = core.WithReleaseHealthCheck(ctx)
 	}
 	vkey := vault.KeyOf(rel)
+	if s.deadHereKey != nil && vkey == "" && s.vault != nil && rel.Protocol == core.ProtocolUsenet {
+		// Play refuses a release whose stored copy a check proved dead on
+		// these providers; the owner's check tests that stored copy again,
+		// without a new download, and records the result on it.
+		k, err := s.deadHereKey(ctx, rel)
+		if err != nil {
+			return HealthResult{}, err
+		}
+		vkey = k
+	}
 	if s.indexer == nil && (vkey == "" || s.vault == nil || rel.Protocol == core.ProtocolTorrent) {
 		return HealthResult{}, fmt.Errorf("resolver: no indexer configured")
 	}

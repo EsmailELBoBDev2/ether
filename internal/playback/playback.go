@@ -2676,15 +2676,16 @@ func (m *Manager) ActivitySessions() []*core.PlaySession {
 	}
 	file := func(p *core.PlaySession) (fileKey, bool) {
 		if p.Client.Protocol != "jellyfin" || p.ClientID == "" || p.Key == 0 ||
-			p.Resolution == nil || p.Resolution.Release.ID == "" || p.Source == nil || p.Source.Name() == "" {
+			p.Resolution == nil || p.Resolution.Release.ID == "" || p.Source == nil {
 			return fileKey{}, false
 		}
-		return fileKey{p.UserID, p.ClientID, p.Key, p.Resolution.Release.ID, p.Source.Name()}, true
+		name := p.Source.Name()
+		return fileKey{p.UserID, p.ClientID, p.Key, p.Resolution.Release.ID, name}, name != ""
 	}
 	var players map[fileKey]struct{}
 	for _, p := range rows {
 		if p.IndependentRead || p.PreparedOnly || p.Client.Product == "" ||
-			!core.SessionActiveStream(p) || !p.MediaDelivered() ||
+			(!core.SessionActiveStream(p) && !core.SessionPaused(p)) || !p.MediaDelivered() ||
 			!(strings.Contains(strings.ToLower(p.Client.Product), "android") || strings.EqualFold(p.Client.Platform, "Android")) {
 			continue
 		}
@@ -2699,7 +2700,9 @@ func (m *Manager) ActivitySessions() []*core.PlaySession {
 		return rows
 	}
 	return slices.DeleteFunc(rows, func(p *core.PlaySession) bool {
-		if !p.Client.StaticRead || p.Client.Product != "" || p.ViewOffset != nil {
+		// Item-only progress can also reach the fallback read, so its
+		// playhead alone does not establish a second player.
+		if !p.Client.StaticRead || p.Client.Product != "" {
 			return false
 		}
 		key, ok := file(p)

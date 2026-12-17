@@ -648,7 +648,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		v.live[p.ID] = part
 	}
 	if !isLive && p.Client.Protocol == "plex" && p.ViewerState == "stopped" &&
-		sessionStartedPlayback(p) && v.plexStoppedAt.IsZero() {
+		(sessionStartedPlayback(p) || p.MediaDelivered()) && v.plexStoppedAt.IsZero() {
 		v.plexStoppedAt = at
 	}
 	if p.ViewerState == "playing" {

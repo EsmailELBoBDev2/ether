@@ -1579,9 +1579,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 // Provider layouts, owned-media scopes and explicit child queries use their
 // existing ancestry and presentation rules.
 func (s *Server) publishedLeafPage(ctx context.Context, r *http.Request, pr *Request, parent *frontend.Title, watchlist bool) (frontend.Page, bool, error) {
-	reader, ok := s.catalog().(interface {
-		PlexLeafPage(context.Context, frontend.Title, frontend.Filter, int, int) (frontend.Page, bool, error)
-	})
+	reader, ok := s.catalog().(frontend.LeafPageCatalog)
 	if !ok || !pr.HasPage || pr.Size < 0 || pr.User == nil || watchlist ||
 		(parent.Type != frontend.TypeShow && parent.Type != frontend.TypeSeason) || s.isExpKindKey(parent.Key) {
 		return frontend.Page{}, false, nil
@@ -1615,7 +1613,7 @@ func (s *Server) publishedLeafPage(ctx context.Context, r *http.Request, pr *Req
 	child := filter
 	filter.ChildVisibility = &child
 	offset, limit := pr.pageOf(0)
-	return reader.PlexLeafPage(frontend.WithCatalogViewer(ctx, pr.User), *parent, filter, offset, limit)
+	return reader.LeafPage(frontend.WithCatalogViewer(ctx, pr.User), *parent, filter, offset, limit)
 }
 
 func (s *Server) handleParent(w http.ResponseWriter, r *http.Request) {
@@ -2204,9 +2202,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 	}
 
 	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
-	if reader, ok := s.collections().(interface {
-		AuthoredCollectionPage(context.Context, *frontend.User, frontend.RatingKey, int, int) (frontend.Collection, frontend.Page, bool, error)
-	}); ok && sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL() &&
+	if reader, ok := s.collections().(frontend.AuthoredCollectionPager); ok && sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL() &&
 		!s.viewerRestricted(pr.User) && !s.plexMetaOn() && shelfToken(r.URL.RawQuery) == "" {
 		offset, limit := pr.pageOf(0)
 		pageCtx := frontend.WithCatalogViewer(withStoredPolicy(ctx), pr.User)

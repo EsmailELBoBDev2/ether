@@ -7,9 +7,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// PlexYearFacets returns section labels. Plex's year and decade directories
-// display neither title counts nor popularity order.
-func (c *Catalog) PlexYearFacets(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
+// YearFacets returns distinct year or decade labels in descending order.
+func (c *Catalog) YearFacets(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
 	f = c.viewerPaging(ctx, f)
 	where, args, err := c.browseWhere(f)
 	if err != nil {

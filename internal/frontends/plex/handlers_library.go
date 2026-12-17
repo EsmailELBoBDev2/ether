@@ -2122,13 +2122,11 @@ func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Sectio
 	} else {
 		pr := FromContext(ctx)
 		sf, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: t})
-		if years, ok := s.catalog().(interface {
-			PlexYearFacets(context.Context, frontend.Filter, string) ([]frontend.FacetValue, error)
-		}); ok && (facet == "year" || facet == "decade") && (t == frontend.TypeMovie || t == frontend.TypeShow) {
+		if years, ok := s.catalog().(frontend.YearFacetCatalog); ok && (facet == "year" || facet == "decade") && (t == frontend.TypeMovie || t == frontend.TypeShow) {
 			if !scoped {
 				sf = frontend.Filter{Type: t}
 			}
-			vals, err = years.PlexYearFacets(ctx, sf, facet)
+			vals, err = years.YearFacets(ctx, sf, facet)
 		} else if fc, ok := s.catalog().(frontend.FacetFilterCatalog); scoped && ok {
 			vals, err = fc.FacetFilter(ctx, sf, facet)
 		} else {

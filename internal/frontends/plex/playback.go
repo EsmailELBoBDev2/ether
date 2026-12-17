@@ -489,7 +489,7 @@ func (p playRequest) sameSettings(other playRequest) bool {
 // have to match, including the right to direct-stream and the chosen tracks.
 func (p playRequest) sameHLSStartSettings(expected playRequest, entry *transcodeEntry, pr *Request, rebound bool) bool {
 	if entry != nil && appleTVDV81Remux(entry.info, entry.decision, entry.caps) {
-		if !frontend.PlexAppleTVDV81Copy(entry.info.Video(), p.caps) ||
+		if !frontend.CanCopyDV81InFMP4HLS(entry.info.Video(), p.caps) ||
 			!slices.Equal(p.caps.HLSContainers, expected.caps.HLSContainers) {
 			return false
 		}

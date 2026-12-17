@@ -13,6 +13,25 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
+func TestAppleTVDV81FMP4HLSCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name, product, version string
+		want                   bool
+	}{
+		{name: "fixed player", product: "Plex for Apple TV", version: "2026.22.0", want: true},
+		{name: "affected player", product: "Plex for Apple TV", version: "2026.20.0"},
+		{name: "unknown version", product: "Plex for Apple TV"},
+		{name: "other player", product: "Plex for iOS", version: "2026.22.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := Request{Product: tc.product, Platform: "tvOS", Version: tc.version}
+			if got := pr.ClientCaps(0).DV81FMP4HLS; got != tc.want {
+				t.Fatalf("DV81FMP4HLS = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseRequestHeadersAndQuery(t *testing.T) {
 	r := httptest.NewRequest("GET", "/library/sections?X-Plex-Token=qtok&X-Plex-Product=Plex%20Web&x-plex-client-identifier=cid&X-Plex-Container-Start=20&X-Plex-Container-Size=10", nil)
 	r.Header.Set("X-Plex-Platform", "Chrome")

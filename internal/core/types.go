@@ -798,6 +798,8 @@ type ClientCaps struct {
 	// DV81Declared records an affirmative 8.1 declaration from a client
 	// whose protocol represents Dolby Vision variants outside that list.
 	DV81Declared bool `json:"dv81Declared,omitempty"`
+	// DV81FMP4HLS allows preserving Dolby Vision 8.1 video in fMP4 HLS.
+	DV81FMP4HLS bool `json:"dv81Fmp4Hls,omitempty"`
 	// DV81Unsupported records a profile's explicit refusal of DV 8.1.
 	DV81Unsupported bool `json:"dv81Unsupported,omitempty"`
 	// DVProfilesForced records an owner-forced non-empty Dolby Vision profile list.

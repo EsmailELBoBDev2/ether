@@ -1153,8 +1153,8 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	remuxAudio := planOutputAudio(copyVideo, false)
 	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
-	keepAppleTVDV := hdr10Base && hls && copyContainer == ContainerFMP4 && PlexAppleTVDV81Copy(v, caps)
-	stripDV := !keepAppleTVDV && (hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7))))
+	keepDV81 := hdr10Base && hls && copyContainer == ContainerFMP4 && CanCopyDV81InFMP4HLS(v, caps)
+	stripDV := !keepDV81 && (hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7))))
 	if hls && !caps.Download && copyContainer == ContainerMatroska && inBandMP4HEVC(info.Container, v) && sub == nil {
 		copyContainer = inBandHEVCHLSContainer(caps, v, remuxAudio.codec, stripDV, convertDV)
 	}
@@ -1173,7 +1173,7 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		d.Container = copyContainer
 		d.ConvertDolbyVision = convertDV && d.Container == ContainerFMP4
 		d.StripDolbyVision = !d.ConvertDolbyVision && stripDV
-		if keepAppleTVDV {
+		if keepDV81 {
 			why = why[1:] // Drop the HDR10-base reason for this fMP4 copy.
 		}
 		if d.StripDolbyVision && !hdr10Base {
@@ -1450,17 +1450,16 @@ func hdr10BaseReason(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideO
 	return ""
 }
 
-// PlexAppleTVDV81Copy reports whether fMP4 HLS can preserve this copy on
-// the fixed Apple TV player. Originals and other muxes keep their own rules.
-func PlexAppleTVDV81Copy(v *core.StreamInfo, caps core.ClientCaps) bool {
-	return caps.Protocol == "plex" && !caps.Download && !caps.DolbyVisionBaseOnly && !caps.ExplicitNoHDR && !caps.DV81Unsupported &&
+// CanCopyDV81InFMP4HLS reports whether the client and source support
+// preserving Dolby Vision 8.1 when copying video into fMP4 HLS.
+func CanCopyDV81InFMP4HLS(v *core.StreamInfo, caps core.ClientCaps) bool {
+	return caps.DV81FMP4HLS && !caps.Download && !caps.DolbyVisionBaseOnly && !caps.ExplicitNoHDR && !caps.DV81Unsupported &&
 		!caps.OwnerPlayback.DV && !caps.OwnerPlayback.DVProfiles &&
 		hasHDR10Base(v, caps) &&
 		v.DolbyVisionProfile == 8 && v.DolbyVisionCompatibilityID == 1 &&
 		v.DolbyVisionLevel > 0 && v.DolbyVisionLevel <= 63 &&
 		(v.DolbyVisionRPUPresent == nil || *v.DolbyVisionRPUPresent) &&
-		supportsDVStream(caps, v, false) &&
-		HasQuirk(caps.Product, caps.Platform, caps.Device, caps.Model, caps.Version, "plex-appletv-dv81-fmp4")
+		supportsDVStream(caps, v, false)
 }
 
 // DirectPlayDolbyVisionRejection reports why a client cannot direct-play the

@@ -28,23 +28,23 @@ func TestNativePlexAppleTVUsesCopyOnlyHDR10Base(t *testing.T) {
 	}
 }
 
-func TestPlexAppleTVPreservesDV81OnFixedFMP4Player(t *testing.T) {
+func TestPreserveDV81OnCapableFMP4HLSPlayer(t *testing.T) {
 	for _, tc := range []struct {
-		name, version, container string
-		baseOnly, unsupported    bool
-		wantDV                   bool
+		name, container                     string
+		supportsCopy, baseOnly, unsupported bool
+		wantDV                              bool
 	}{
-		{name: "fixed fMP4 player", version: "2026.22.0", container: ContainerFMP4, wantDV: true},
-		{name: "affected player", version: "2026.20.0", container: ContainerFMP4},
-		{name: "unknown player version", container: ContainerFMP4},
-		{name: "explicit Matroska transport", version: "2026.22.0", container: ContainerMatroska},
-		{name: "stall fallback", version: "2026.22.0", container: ContainerFMP4, baseOnly: true},
-		{name: "client refused 8.1", version: "2026.22.0", container: ContainerFMP4, unsupported: true},
+		{name: "capable fMP4 player", container: ContainerFMP4, supportsCopy: true, wantDV: true},
+		{name: "player without capability", container: ContainerFMP4},
+		{name: "explicit Matroska transport", container: ContainerMatroska, supportsCopy: true},
+		{name: "stall fallback", container: ContainerFMP4, supportsCopy: true, baseOnly: true},
+		{name: "client refused 8.1", container: ContainerFMP4, supportsCopy: true, unsupported: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := mustParse(t, "mkv_dv_p8.json")
 			caps := appleTV
-			caps.Protocol, caps.Version = "plex", tc.version
+			caps.Protocol = "plex"
+			caps.DV81FMP4HLS = tc.supportsCopy
 			caps.HLSContainers = []string{tc.container}
 			caps.DolbyVisionBaseOnly, caps.DV81Unsupported = tc.baseOnly, tc.unsupported
 			d := Decide(info, caps, allow(), Policy{})

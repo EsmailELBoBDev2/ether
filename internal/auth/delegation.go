@@ -31,11 +31,15 @@ CREATE TABLE auth_delegations (
 );
 CREATE INDEX auth_delegations_user ON auth_delegations(user_id);
 `)
-	store.Register("auth", 16, `
-ALTER TABLE auth_users ADD COLUMN cast_generation BIGINT NOT NULL DEFAULT 0;
-CREATE TABLE auth_cast_signing_key (id INTEGER PRIMARY KEY, secret TEXT NOT NULL);
-`)
+	const addCastGeneration = `ALTER TABLE auth_users ADD COLUMN cast_generation BIGINT NOT NULL DEFAULT 0`
+	const createCastSigningKey = `CREATE TABLE auth_cast_signing_key (id INTEGER PRIMARY KEY, secret TEXT NOT NULL)`
+	store.Register("auth", 16, addCastGeneration+"; "+createCastSigningKey)
 	store.RegisterApply("auth", 16, func(ctx context.Context, tx *sql.Tx) error {
+		for _, statement := range []string{addCastGeneration, createCastSigningKey} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
 		key := make([]byte, 32)
 		if _, err := rand.Read(key); err != nil {
 			return err

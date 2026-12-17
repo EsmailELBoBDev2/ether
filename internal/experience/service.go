@@ -2107,7 +2107,11 @@ func (s *Service) artworkRows(ctx context.Context, v *core.User, keys []core.Rat
 	if len(missing) == 0 {
 		return known, nil
 	}
-	rows, err := s.policyRows(ctx, v, missing, 0, s.d.ArtworkRows)
+	var facts core.TitleFacts
+	if core.PublishedAvailability(ctx) {
+		facts = core.VisibilityFacts
+	}
+	rows, err := s.policyRows(ctx, v, missing, facts, s.d.ArtworkRows)
 	if err != nil || rows == nil {
 		return rows, err
 	}
@@ -2250,12 +2254,28 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 			// Keep alias-aware reads for allocated parent keys.
 			readFull := readParents
 			readParents = func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+				parents := make(map[core.RatingKey]core.Title, len(keys))
+				var missing []core.RatingKey
 				for _, key := range keys {
 					if key.Kind() != core.KindShow || key.Allocated() {
 						return readFull(ctx, keys)
 					}
+					if title, ok := titles[key]; ok {
+						parents[key] = title
+					} else {
+						missing = append(missing, key)
+					}
 				}
-				return s.d.VisibilityRows(ctx, keys, core.VisibilityFacts|s.d.Visibility.TitleFacts(v))
+				if len(missing) > 0 {
+					rows, err := s.d.VisibilityRows(ctx, missing, core.VisibilityFacts|s.d.Visibility.TitleFacts(v))
+					if err != nil {
+						return nil, err
+					}
+					for key, title := range rows {
+						parents[key] = title
+					}
+				}
+				return parents, nil
 			}
 		}
 		var allowedList []core.Title

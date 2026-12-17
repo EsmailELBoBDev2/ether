@@ -272,9 +272,20 @@ func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts 
 	}
 	out := make(map[core.RatingKey]core.Title, len(keys))
 	var rows, other []core.RatingKey
+	_, scoped := core.LibraryVisibilityScope(ctx)
+	listEpisodes := core.PublishedAvailability(ctx) && !scoped
+	episodeRows := false
 	for _, key := range keys {
-		if key.Kind() != core.KindMovie && key.Kind() != core.KindShow {
+		episode := listEpisodes && key.Kind() == core.KindEpisode && !key.Allocated()
+		if key.Kind() != core.KindMovie && key.Kind() != core.KindShow && !episode {
 			other = append(other, key)
+			continue
+		}
+		if episode {
+			// Project stored episodes in the same read as requested parent
+			// show rows. Include inherited ratings and keywords in that read.
+			rows = append(rows, key)
+			episodeRows = true
 			continue
 		}
 		if t, ok := c.snapshotTitle(ctx, key, gen, minute); ok {
@@ -298,9 +309,17 @@ func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts 
 		for i, k := range part {
 			args[i] = int64(k)
 		}
-		items, err := c.readVisibilityRows(ctx, args, facts)
+		if episodeRows {
+			facts |= core.FactGenres | core.FactStudios | core.FactCountries | core.FactKeywords
+		}
+		items, err := c.readVisibilityRowFacts(ctx, args, facts, facts != 0 || episodeRows, episodeRows)
 		if err != nil {
 			return nil, err
+		}
+		if episodeRows {
+			if err := c.ProjectEpisodeTitles(ctx, items); err != nil {
+				return nil, err
+			}
 		}
 		stored := make(map[core.RatingKey]bool, len(items))
 		visible := items[:0:0]

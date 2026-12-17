@@ -201,7 +201,7 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 			}
 			// Read-only pages use the release facts the batch has already checked.
 			// Other callers can still ask their single-item adapter to admit a fallback.
-			if !frontend.QuietIdentity(ctx) && t.Type == core.TypeMovie && t.HomeReleaseChecked && t.HomeReleased.IsZero() && !t.HomeReleaseFallbackAdmitted {
+			if !ref.DetailCollectionMember && !frontend.QuietIdentity(ctx) && t.Type == core.TypeMovie && t.HomeReleaseChecked && t.HomeReleased.IsZero() && !t.HomeReleaseFallbackAdmitted {
 				resolved, e := read(ctx, key)
 				if e != nil || resolved == nil {
 					return nil, core.ErrNotFound

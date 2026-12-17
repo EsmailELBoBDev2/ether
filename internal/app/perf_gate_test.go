@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -880,7 +881,9 @@ func perfGatePostgres(t *testing.T, ctx context.Context, dir, name, rawURL strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema := fmt.Sprintf("ether_gate_%s_%d", strings.ReplaceAll(name, "-", "_"), time.Now().UnixNano())
+	name = regexp.MustCompile(`[^a-z0-9_]+`).ReplaceAllString(strings.ToLower(name), "_")
+	name = name[:min(len(name), 18)]
+	schema := fmt.Sprintf("ether_gate_%s_%d", name, time.Now().UnixNano())
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		admin.Close()
@@ -956,7 +959,14 @@ func moveFile(src, dst string) error {
 
 // cloneFile copies src to dst, as an APFS clone where the system has one.
 func cloneFile(src, dst string) error {
-	if exec.Command("cp", "-c", src, dst).Run() == nil {
+	var cloneFlag string
+	switch runtime.GOOS {
+	case "darwin":
+		cloneFlag = "-c"
+	case "linux":
+		cloneFlag = "--reflink=always"
+	}
+	if cloneFlag != "" && exec.Command("cp", cloneFlag, src, dst).Run() == nil {
 		return nil
 	}
 	in, err := os.Open(src)

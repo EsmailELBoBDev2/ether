@@ -74,6 +74,8 @@ func addRouteSweepFixtureSkips(skips map[perfharness.MatrixRouteKey]string) {
 		"/library/metadata/{key}/person/{kind}/{identity}", "/playlists/{key}/{element}/{ts}",
 		"/library/collections/{key}/{element}/{ts}",
 		"/tv.plex.providers.epg.xmltv:1/artwork/{programme}/{kind}")
+	add("plex", "requires a configured release provider with a cached candidate",
+		"/library/metadata/{key}/ether/releases")
 	add("plex", "requires a live recording target and an eligible airing",
 		"/media/subscriptions/template")
 	add("vela", "requires an available source and downloadable media",

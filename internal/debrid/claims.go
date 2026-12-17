@@ -626,7 +626,10 @@ func (a *claimAttempt) settle(outcome, selection string) {
 		due = 0
 	}
 	a.mu.Unlock()
-	a.write("settle", `UPDATE debrid_claims SET state=?, outcome=?, selection=?, site=?, cleanup_due=?, remove_state=CASE WHEN ?='' THEN remove_state ELSE ? END, revision=revision+1 WHERE claim_id=?`,
+	// The settlement may be decided before a delete's record and written
+	// after it: a row that already says a delete may have left, or that it
+	// was kept, is never armed again.
+	a.write("settle", `UPDATE debrid_claims SET state=?, outcome=?, selection=?, site=?, cleanup_due=CASE WHEN remove_state='' THEN ? ELSE cleanup_due END, remove_state=CASE WHEN ?='' OR remove_state<>'' THEN remove_state ELSE ? END, revision=revision+1 WHERE claim_id=?`,
 		nil, state, outcome, selection, site, due, mark, mark, a.id)
 }
 
@@ -657,7 +660,9 @@ func todayWord(veto string, removed bool) string {
 // (gateWouldRemove with a committed claim). It never waits for a write:
 // while the claim's ack or proof is still queued a removal the rule would
 // allow is deferred until they are known (Keep alone may wait
-// keepClaimWait first), and the caller treats it as done.
+// keepClaimWait first), and the caller treats it as done. In a cluster
+// every delete the rule allows is deferred: other nodes' claims are read
+// only off the caller, after the delete's own record committed.
 func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReason, id string, enabled bool, mayRemove func(context.Context, string) bool, remove func(context.Context, string) error) (removalSnapshot, error) {
 	snap := snapshotRemoval(ctx, att, reason, id)
 	switch {
@@ -670,13 +675,13 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 			snap = snapshotRemoval(ctx, att, reason, id)
 		}
 		switch {
-		case snap.key.Would():
-			if !att.issue(ctx) {
+		case snap.key.Would() && !att.mustRecord():
+			if !att.issue(ctx) || !att.recheck(ctx, reason, id, mayRemove) {
 				snap.key.Veto = vetoRule
 				break
 			}
 			return snap, remove(ctx, id)
-		case snap.mayDefer():
+		case snap.key.Would(), snap.mayDefer():
 			snap.deferred = true
 		default:
 			snap.key.Veto = vetoRule

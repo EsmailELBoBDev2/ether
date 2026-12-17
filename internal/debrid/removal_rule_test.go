@@ -2,11 +2,14 @@ package debrid
 
 import (
 	"context"
+	"database/sql"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -397,5 +400,165 @@ func TestRemovalRuleProofPending(t *testing.T) {
 				t.Fatalf("deletes %d (%d at return), want %d (%d)", got, atReturn, tc.want, tc.atReturn)
 			}
 		})
+	}
+}
+
+// Every condition of the rule is checked once more after the delete's own
+// record committed, right before the call: an item that another Play,
+// acquisition, lease or node took up while that record waited, or whose
+// window passed meanwhile, is kept, and its row never asks a later start to
+// delete it.
+func TestRemovalRuleRechecksAfterRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, e *recheckEnv)
+		want   int32
+	}{
+		{"nothing changed", nil, 1},
+		{"window passed", func(_ *testing.T, e *recheckEnv) {
+			e.scope.now = func() time.Time { return claimTestNow.Add(claimCleanupWindow + time.Second) }
+		}, 0},
+		{"another acquisition of the hash started", func(_ *testing.T, e *recheckEnv) {
+			e.p.mu.Lock()
+			e.p.acquiring[testHash] = &hashOwner{p: e.p, hash: testHash, parallel: 1}
+			e.p.mu.Unlock()
+		}, 0},
+		{"another Play took the item up", func(_ *testing.T, e *recheckEnv) {
+			e.svc.playTrialsMu.Lock()
+			e.svc.playTrials[leaseKey{e.scope.providerID, "T1"}] = &playTrial{}
+			e.svc.playTrialsMu.Unlock()
+		}, 0},
+		{"a node leased it", func(_ *testing.T, e *recheckEnv) { e.leased.Store(true) }, 0},
+		{"another node recorded the item", func(t *testing.T, e *recheckEnv) {
+			e.otherClaim(t, "other-item", "T1", "0000000000000000000000000000000000000009")
+		}, 0},
+		{"another node added the hash again", func(t *testing.T, e *recheckEnv) {
+			e.otherClaim(t, "other-hash", "", testHash)
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecheckEnv(t)
+			var deletes atomic.Int32
+			remove := func(context.Context, string) error { deletes.Add(1); return nil }
+			if !e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove) || deletes.Load() != 0 {
+				t.Fatalf("decision: deletes %d", deletes.Load())
+			}
+			e.a.settle("not-cached", "")
+			close(e.hold) // the ack commits; the delete's record is written next
+			<-e.recording
+			if tc.change != nil {
+				tc.change(t, e)
+			}
+			close(e.record)
+			settleRemovals(t, e.scope)
+			if got := deletes.Load(); got != tc.want {
+				t.Fatalf("deletes %d, want %d", got, tc.want)
+			}
+			var state string
+			if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims WHERE claim_id=?`, e.a.id).Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == 0 && (state == removeDue || state == removeStarting) {
+				t.Fatalf("kept item's row left as %q: a start could delete it", state)
+			}
+		})
+	}
+}
+
+type recheckEnv struct {
+	db        *sql.DB
+	scope     *claimScope
+	svc       *Service
+	p         *accountPacer
+	a         *claimAttempt
+	req       AcquireRequest
+	ctx       context.Context
+	leased    atomic.Bool
+	hold      chan struct{} // releases the claim's ack
+	recording chan struct{} // closed when the delete's record is about to be written
+	record    chan struct{} // releases that record
+}
+
+// newRecheckEnv is a Play's Real-Debrid uncached trial whose ack is still
+// queued at the decision, so the removal waits for it off the caller.
+func newRecheckEnv(t *testing.T) *recheckEnv {
+	t.Helper()
+	e := &recheckEnv{db: store.OpenTest(t), hold: make(chan struct{}), recording: make(chan struct{}), record: make(chan struct{})}
+	e.scope = claimTestScope(e.db, config.DebridRealDebrid, true)
+	e.svc = &Service{playTrials: map[leaseKey]*playTrial{}}
+	e.scope.svc = e.svc
+	e.p = &accountPacer{acquiring: map[string]*hashOwner{}}
+	o := &hashOwner{p: e.p, hash: testHash, parallel: 1}
+	e.p.acquiring[testHash] = o
+	e.ctx = context.WithValue(core.WithExplicitPlay(t.Context()), hashOwnerKey{}, o)
+	e.req = AcquireRequest{claims: e.scope, RemoveUncached: true, MayRemove: func(context.Context, string) bool { return !e.leased.Load() }}
+	e.a = e.scope.begin()
+	e.a.send(e.ctx)
+	flushClaims(t, e.scope.w)
+	entered := make(chan struct{})
+	var once sync.Once
+	e.scope.w.beforeWrite = func(ctx context.Context) bool {
+		switch ctx.Value(claimOpKindKey{}) {
+		case "hold":
+			close(entered)
+			<-e.hold
+		case "removing":
+			once.Do(func() { close(e.recording); <-e.record })
+		}
+		return true
+	}
+	e.scope.w.write("hold", `SELECT 1`)
+	<-entered
+	e.a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+	// The acquisition ends; its owner leaves the hash.
+	e.p.mu.Lock()
+	delete(e.p.acquiring, testHash)
+	e.p.mu.Unlock()
+	return e
+}
+
+// otherClaim commits another node's claim naming item or hash.
+func (e *recheckEnv) otherClaim(t *testing.T, id, item, hash string) {
+	t.Helper()
+	if _, err := e.db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id)
+VALUES (?, ?, ?, ?, ?, 'two', ?, ?, ?, ?, ?)`, id, e.scope.providerID, e.scope.kind, e.scope.accountFP, hash, claimTestInstall, purposeTrial, claimAcked, claimTestNow.Add(time.Second).UnixMilli(), item); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// In a cluster the delete never leaves inline: Play returns at once, and
+// the claims other nodes committed are read off the caller, after the
+// delete's own record. An item another node took up is kept, even with no
+// lease yet.
+func TestRemovalRuleReadsOtherNodesClaims(t *testing.T) {
+	for _, other := range []bool{false, true} {
+		db := store.OpenTest(t)
+		hub := clusterbus.NewHub()
+		scope := claimTestScope(db, config.DebridRealDebrid, true)
+		scope.svc = clusterNodeSvc(t, db, hub.Node("a"), newFakeProvider("realdebrid", nil, nil), time.Now)
+		p := &accountPacer{acquiring: map[string]*hashOwner{}}
+		o := &hashOwner{p: p, hash: testHash, parallel: 1}
+		p.acquiring[testHash] = o
+		ctx := context.WithValue(core.WithExplicitPlay(t.Context()), hashOwnerKey{}, o)
+		a := scope.begin()
+		a.send(ctx)
+		a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+		flushClaims(t, scope.w)
+		if other {
+			e := &recheckEnv{db: db, scope: scope}
+			e.otherClaim(t, "other-item", "T1", "0000000000000000000000000000000000000009")
+		}
+		var deletes atomic.Int32
+		req := AcquireRequest{claims: scope, RemoveUncached: true}
+		if !req.cleanupAdded(ctx, reasonUncachedTrial, true, "T1", func(context.Context, string) error { deletes.Add(1); return nil }) {
+			t.Fatal("Play was not told the item is handled")
+		}
+		if n := deletes.Load(); n != 0 {
+			t.Fatalf("deleted %d inline in a cluster", n)
+		}
+		settleRemovals(t, scope)
+		if want := map[bool]int32{false: 1, true: 0}[other]; deletes.Load() != want {
+			t.Fatalf("another node's claim %v: deletes %d, want %d", other, deletes.Load(), want)
+		}
 	}
 }

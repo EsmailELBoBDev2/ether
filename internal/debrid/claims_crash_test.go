@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -293,3 +294,233 @@ func TestRemovalCrashConcurrentStarts(t *testing.T) {
 		t.Fatalf("deleted %v, want exactly one delete", f.deleted)
 	}
 }
+
+// crashTrial records a Real-Debrid uncached trial on svc whose ack has
+// committed, as the deferred removal finds it.
+func crashTrial(t *testing.T, svc *Service) (*claimScope, *claimAttempt) {
+	t.Helper()
+	scope := svc.claimScope(svc.active()[0], testHash, false, true)
+	a := scope.begin()
+	a.send(t.Context())
+	a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+	a.noteTrial(reasonUncachedTrial)
+	flushClaims(t, svc.claims)
+	a.mu.Lock()
+	a.deferred = true
+	a.mu.Unlock()
+	return scope, a
+}
+
+// The settlement may be decided before the delete's record and written
+// after it. It must not turn "a delete may have left" back into "due":
+// a start after a crash would send that delete again.
+func TestRemovalCrashSettlementAfterRecord(t *testing.T) {
+	db := store.OpenTest(t)
+	f := &fakeRD{cached: false}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	svc := startRun(t, db, f, srv.URL, claimTestNow, nil)
+	_, a := crashTrial(t, svc)
+	if !a.markRemoving(t.Context()) {
+		t.Fatal("the delete's record did not commit")
+	}
+	if err := svc.active()[0].p.Remove(t.Context(), "T1"); err != nil { // the delete leaves
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.issued = false // the settlement was decided before the record
+	a.mu.Unlock()
+	a.settle("not-cached", "")
+	flushClaims(t, svc.claims)
+	svc.Close() // crash before the delete is recorded as done
+	if r := readCrashRow(t, db); r.removeState != removeStarting || r.due != 0 {
+		t.Fatalf("after the crash %+v, want %q and no cleanup due", r, removeStarting)
+	}
+	startRun(t, db, f, srv.URL, claimTestNow.Add(5*time.Second), nil).Close()
+	if len(f.deleted) != 1 {
+		t.Fatalf("deleted %v, want the one delete before the crash", f.deleted)
+	}
+}
+
+// A start deletes an armed item only if the provider still names the
+// trial's hash for that id (one read by id): an id the provider reused for
+// another item, an item gone, or an answer it could not read keeps it.
+func TestRemovalCrashRestartChecksIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		edit  func(*fakeRD)
+		after int
+	}{
+		{"same item", nil, 1},
+		{"the id now names another item", func(f *fakeRD) { f.infoHash = "0000000000000000000000000000000000000009" }, 0},
+		{"gone", func(f *fakeRD) { f.infoStatus = http.StatusNotFound }, 0},
+		{"unreadable", func(f *fakeRD) { f.infoStatus = http.StatusInternalServerError }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			f := &fakeRD{cached: false}
+			srv := httptest.NewServer(f.handler(t))
+			defer srv.Close()
+			firstRun(t, startRun(t, db, f, srv.URL, claimTestNow, nil), true, "removing", "removed")
+			if tc.edit != nil {
+				tc.edit(f)
+			}
+			svc := startRun(t, db, f, srv.URL, claimTestNow.Add(5*time.Second), nil)
+			flushClaims(t, svc.claims)
+			svc.Close()
+			if len(f.deleted) != tc.after {
+				t.Fatalf("deleted %v, want %d", f.deleted, tc.after)
+			}
+		})
+	}
+}
+
+// A start checks the rule again after its own record committed: an item
+// another node recorded or leased meanwhile is kept, and its row settles
+// as kept.
+func TestRemovalCrashRestartRechecksAfterRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other bool
+		after int
+	}{
+		{"nothing changed", false, 1},
+		{"another node recorded the item", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			f := &fakeRD{cached: false}
+			srv := httptest.NewServer(f.handler(t))
+			defer srv.Close()
+			firstRun(t, startRun(t, db, f, srv.URL, claimTestNow, nil), true, "removing", "removed")
+			arm := func(state string) {
+				if _, err := db.Exec(`UPDATE debrid_claims SET remove_state=?`, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			arm("")
+			svc := startRun(t, db, f, srv.URL, claimTestNow.Add(5*time.Second), nil)
+			arm(removeDue)
+			recording, record := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			svc.claims.beforeWrite = func(ctx context.Context) bool {
+				if ctx.Value(claimOpKindKey{}) == "removing" {
+					once.Do(func() { close(recording); <-record })
+				}
+				return true
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				c, _ := svc.claimCleanup("")
+				svc.finishClaimCleanup(t.Context(), c)
+			}()
+			<-recording
+			if tc.other {
+				if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id)
+SELECT 'two', provider_id, provider_kind, account_fp, '0000000000000000000000000000000000000009', 'two', install_id, purpose, 'acked', sent_at+1, item_id FROM debrid_claims`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(record)
+			<-done
+			flushClaims(t, svc.claims)
+			svc.Close()
+			if len(f.deleted) != tc.after {
+				t.Fatalf("deleted %v, want %d", f.deleted, tc.after)
+			}
+		})
+	}
+}
+
+// An item a Play takes up while its delete waits for its own record is
+// never deleted. On one node the Play's take-up (reusePlayTrial, which
+// Play calls for an item it did not add) marks the pending delete; on two
+// nodes the other node's stream lease, or its committed claim on the item,
+// is read after the record. A take-up through Find alone on another node
+// records nothing until its lease: that remains, as today.
+func TestRemovalPlayTakesItemUp(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		nodes int
+		take  func(t *testing.T, db *sql.DB, a, b *Service)
+		after int
+	}{
+		{"one node, nothing taken", 1, nil, 1},
+		{"one node, Play takes it up", 1, func(t *testing.T, _ *sql.DB, a, _ *Service) {
+			ctx := core.WithExplicitPlay(t.Context())
+			if !a.reusePlayTrial(ctx, Payload{Provider: "rd", TorrentID: "T1"}, false) {
+				t.Fatal("Play refused the item")
+			}
+		}, 0},
+		{"two nodes, nothing taken", 2, nil, 1},
+		{"two nodes, the other node streams it", 2, func(t *testing.T, db *sql.DB, _, _ *Service) {
+			if _, err := db.Exec(`INSERT INTO debrid_leases (provider_id, torrent_id, node_id, expires_at) VALUES ('rd', 'T1', 'b', ?)`, claimTestNow.Add(time.Minute).Unix()); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+		{"two nodes, the other node recorded it", 2, func(t *testing.T, db *sql.DB, _, _ *Service) {
+			if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, item_id, origin)
+SELECT 'two', provider_id, provider_kind, account_fp, info_hash, 'b', install_id, purpose, 'acked', sent_at+1, item_id, 'reused' FROM debrid_claims`); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := store.OpenTest(t)
+			f := &fakeRD{cached: false}
+			srv := httptest.NewServer(f.handler(t))
+			defer srv.Close()
+			hub := clusterbus.NewHub()
+			var na, nb clusterbus.Node
+			if tc.nodes == 2 {
+				na, nb = hub.Node("a"), hub.Node("b")
+			}
+			a := startRun(t, db, f, srv.URL, claimTestNow, na)
+			defer a.Close()
+			b := a
+			if tc.nodes == 2 {
+				b = startRun(t, db, f, srv.URL, claimTestNow, nb)
+				defer b.Close()
+			}
+			e := a.active()[0]
+			scope := a.claimScope(e, testHash, false, true)
+			hold, entered, recording, record := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var o1, o2 sync.Once
+			a.claims.beforeWrite = func(ctx context.Context) bool {
+				switch ctx.Value(claimOpKindKey{}) {
+				case "hold":
+					o1.Do(func() { close(entered); <-hold })
+				case "removing":
+					o2.Do(func() { close(recording); <-record })
+				}
+				return true
+			}
+			a.claims.write("hold", `SELECT 1`)
+			<-entered
+			req := acquireReq(true)
+			req.claims = scope
+			req.MayRemove = a.mayRemove(e.config().ID)
+			acq, err := e.p.Acquire(core.WithExplicitPlay(t.Context()), req)
+			if !errors.Is(err, core.ErrNotCached) {
+				t.Fatalf("acquire: %v", err)
+			}
+			scope.settle(acq, err)
+			close(hold)
+			<-recording // the delete's own record is being written
+			if tc.take != nil {
+				tc.take(t, db, a, b)
+			}
+			close(record)
+			settleRemovals(t, scope)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.deleted) != tc.after {
+				t.Fatalf("deleted %v, want %d", f.deleted, tc.after)
+			}
+		})
+	}
+}
+
+// Every class the rule deletes on can read an item's hash by its id.
+var _ = []itemHasher{(*realDebrid)(nil), (*allDebrid)(nil), (*torBox)(nil), (*torrin)(nil)}

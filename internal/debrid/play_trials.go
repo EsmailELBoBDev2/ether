@@ -253,6 +253,9 @@ func (s *Service) reusePlayTrial(ctx context.Context, p Payload, added bool) boo
 	key := leaseKey{p.Provider, p.TorrentID}
 	s.playTrialsMu.Lock()
 	defer s.playTrialsMu.Unlock()
+	if taken := s.pendingRemovals[key]; taken != nil {
+		taken.Store(true)
+	}
 	if trial := s.playTrials[key]; trial != nil {
 		if trial.removing {
 			return false

@@ -155,6 +155,11 @@ func TestKeepDispatchSettlement(t *testing.T) {
 				// The removal rule deletes only where the add's answer proves it
 				// made the item; elsewhere the item is kept.
 				proven := kind == "realdebrid" || kind == "alldebrid" || kind == "torbox" || kind == "torrin"
+				if state == "cleanup" && proven {
+					// In a cluster the delete leaves after its own record,
+					// once the call has returned.
+					waitFor(t, "cleanup delete", func() bool { return f.removes.Load() == 1 })
+				}
 				if state == "cleanup" && f.removes.Load() != int32(boolInt(proven)) {
 					t.Fatalf("cleanup calls %d", f.removes.Load())
 				}

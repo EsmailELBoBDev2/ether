@@ -41,6 +41,10 @@ type fakeRD struct {
 	adds     int
 	deleted  []string
 	existing bool // a downloaded torrent with the hash is already on the account
+	// infoHash, when set, is the hash T1's info reports (the id now names
+	// another item); infoStatus, when set, is the info's error status.
+	infoHash   string
+	infoStatus int
 }
 
 func (f *fakeRD) handler(t *testing.T) http.Handler {
@@ -90,6 +94,12 @@ func (f *fakeRD) handler(t *testing.T) http.Handler {
 		defer f.mu.Unlock()
 		id := r.PathValue("id")
 		switch {
+		case f.infoStatus != 0:
+			w.WriteHeader(f.infoStatus)
+			return
+		case f.infoHash != "":
+			fmt.Fprintf(w, `{"id":"T1","hash":"%s","status":"downloaded","files":%s,"links":[]}`, f.infoHash, files(""))
+			return
 		case id == "OLD":
 			fmt.Fprintf(w, `{"id":"OLD","hash":"%s","status":"downloaded","files":%s,"links":["https://rd.example/d/OLD1"]}`, testHash, files("1"))
 		case f.selected == "":

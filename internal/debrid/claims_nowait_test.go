@@ -190,6 +190,10 @@ func TestClaimHooksNeverWait(t *testing.T) {
 		// A deferred removal's own goroutine and the startup cleanup.
 		"(*claimAttempt).markRemoving":  true,
 		"(*Service).finishClaimCleanup": true,
+		// After markRemoving committed, on the same goroutines; an inline
+		// decision returns before reading (TestRemovalRuleReadsOtherNodesClaims).
+		"(*claimAttempt).recheck":         true,
+		"(*claimAttempt).othersCommitted": true,
 	}
 	blocking := []string{"Wait", "Sleep", "Exec", "ExecContext", "Query", "QueryContext", "QueryRow", "QueryRowContext", "Begin", "BeginTx", "Prepare", "PrepareContext"}
 	fset := token.NewFileSet()

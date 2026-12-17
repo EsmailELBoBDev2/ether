@@ -199,15 +199,11 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			run.expect("check", run.verify(), "rejected/1")
 			run.expect("after check", run.state(run.key), unset)
 		})
-		t.Run(path+"/check while a provider is locked out: dead without a scope, late OK replaces it", func(t *testing.T) {
+		t.Run(path+"/check while a provider is locked out: refused, nothing recorded", func(t *testing.T) {
 			run := newScopeRun(t, path)
 			run.locked = true
 			run.expect("check", run.verify(), "rejected/1")
-			run.expect("after check", run.state(run.key), deadOn(""))
-			if err := run.lib.MarkHealth(t.Context(), run.key, vault.HealthOK); err != nil {
-				t.Fatal(err)
-			}
-			run.expect("after late OK", run.state(run.key), okNow) // an unproven Dead: as before
+			run.expect("after check", run.state(run.key), unset)
 		})
 		t.Run(path+"/dead on S, a later check finds it whole: cleared", func(t *testing.T) {
 			run := newScopeRun(t, path)

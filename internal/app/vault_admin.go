@@ -454,26 +454,30 @@ func (a *App) checkVaultRecord(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Verifier unavailable", 503)
 			return
 		}
+		// The result speaks for the providers it ran on. A lockout, before
+		// or after, or a provider change proves nothing about the set: the
+		// answer is unknown and nothing is recorded.
 		before, lockedBefore := a.fetcher.Scope()
+		if lockedBefore {
+			vaultJSON(w, 200, map[string]string{"health": vaultHealthNames[vault.HealthUnknown]})
+			return
+		}
 		alive, err := vault.VerifyRecord(ctx, rec, v)
 		if err != nil {
 			vaultError(w, err)
+			return
+		}
+		if after, lockedAfter := a.fetcher.Scope(); after != before || lockedAfter {
+			vaultJSON(w, 200, map[string]string{"health": vaultHealthNames[vault.HealthUnknown]})
 			return
 		}
 		h = vault.HealthDead
 		if alive {
 			h = vault.HealthOK
 		}
-		// The result speaks for the providers it ran on; a lockout proves
-		// nothing about the set, a provider change discards it.
-		if after, lockedAfter := a.fetcher.Scope(); after == before {
-			if lockedBefore || lockedAfter {
-				after = ""
-			}
-			if err := vault.MarkChecked(ctx, a.vault, k, h, after); err != nil {
-				vaultError(w, err)
-				return
-			}
+		if err := vault.MarkChecked(ctx, a.vault, k, h, before); err != nil {
+			vaultError(w, err)
+			return
 		}
 		vaultJSON(w, 200, map[string]string{"health": vaultHealthNames[h]})
 		return

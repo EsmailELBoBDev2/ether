@@ -235,7 +235,7 @@ type Client struct {
 	nzbFlightMu      sync.Mutex
 	nzbFlights       map[string]*nzbFlight
 	nzbRefusals      map[string]time.Time
-	nzbStoreFailures map[string]time.Time
+	nzbStoreFailures map[string]storeFailure
 	rejected         rejectedKeeper
 	keepers          *rejectedKeepers // shared by the clients of one manager
 
@@ -3884,7 +3884,7 @@ func (c *Client) testReport(ctx context.Context, report TestReport) TestReport {
 // touchVaultForRead records a vault hit without letting live playback wait 10s
 // on SQLite write contention for an optional counter update.
 func touchVaultForRead(ctx context.Context, v vault.Store, key vault.Key) {
-	if v == nil {
+	if v == nil || vault.IsUncountedRead(ctx) {
 		return
 	}
 	if core.IsPlaybackDelivery(ctx) {
@@ -4033,7 +4033,7 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 		until := c.now().Add(5 * time.Minute)
 		c.nzbFlightMu.Lock()
 		if c.nzbStoreFailures == nil {
-			c.nzbStoreFailures = make(map[string]time.Time)
+			c.nzbStoreFailures = make(map[string]storeFailure)
 		}
 		// Reserve space for all aliases together so one failure cannot push
 		// the map over its limit or erase every other cooldown.
@@ -4044,7 +4044,7 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 			delete(c.nzbStoreFailures, id)
 		}
 		for _, id := range ids {
-			c.nzbStoreFailures[id] = until
+			c.nzbStoreFailures[id] = storeFailure{until: until, group: ids[0]}
 		}
 		c.nzbFlightMu.Unlock()
 		c.log.Warn("could not store indexer release in vault", "outcome", "failed")

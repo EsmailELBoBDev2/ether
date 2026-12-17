@@ -251,19 +251,20 @@ CREATE CONSTRAINT TRIGGER vault_releases_search_gen_update
 	)
 	store.RegisterLocalTable("vault_search_gen")
 	store.RegisterRestore("vault_search_gen", restoreVaultSearchGen, "vault_search_gen")
-	// Rejected records (records.go putRejected).
-	store.Register("vault", 19, `
+	// Rejected records (records.go putRejected). Versions 19 and 20
+	// belong to the beta line.
+	store.Register("vault", 21, `
 ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
 `)
 	// When an alias was added: a rejected document keeps its newest aliases.
-	store.Register("vault", 20, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
+	store.Register("vault", 22, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
 	// Rejected retention reads rejected rows only, oldest first; its
 	// statements repeat this predicate (rejectedRowsWhere).
-	store.Register("vault", 21, `CREATE INDEX vault_rejected_order ON vault_releases(added, key, dead, len) WHERE `+rejectedRowsWhere+`;`)
+	store.Register("vault", 23, `CREATE INDEX vault_rejected_order ON vault_releases(added, key, dead, len) WHERE `+rejectedRowsWhere+`;`)
 	// The deployment's one recheck walk: who holds it, until when, and when
 	// its last check began (database clock, milliseconds).
-	store.Register("vault", 22, `
+	store.Register("vault", 24, `
 CREATE TABLE vault_recheck_lease (id INTEGER PRIMARY KEY, node_id TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL DEFAULT 0, last_check BIGINT NOT NULL DEFAULT 0);
 INSERT INTO vault_recheck_lease(id) VALUES (1);
 `)

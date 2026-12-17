@@ -525,7 +525,7 @@ var rejectedRowLimit = 100_000
 const rejectedAliasLimit = 64
 
 // The retention statements name the rejected states as literals, matching
-// the predicate of the partial index vault_rejected_order (vault v21), so
+// the predicate of the partial index vault_rejected_order (vault v23), so
 // they read rejected rows only. A bound dead=? cannot use a partial index.
 const (
 	rejectedRowsWhere = `dead IN (3,4)`

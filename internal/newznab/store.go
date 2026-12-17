@@ -441,6 +441,13 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	caller := ctx
+	if capsCaller, _, caps := capsRequest(ctx); caps {
+		caller = capsCaller
+	}
+	if core.WarmingUsesKnownSources(caller) {
+		return nil, core.ErrForegroundOnly
+	}
 	manual := core.IndexerPurpose(ctx) == core.IndexerPurposeTest
 	if !manual {
 		if until, err := c.rateLimitUntil(ctx); err != nil {

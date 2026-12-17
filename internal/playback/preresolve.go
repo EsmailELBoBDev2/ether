@@ -1286,9 +1286,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			ctx = core.WithPlaybackVersionOffer(ctx, id.variant, offer)
 		}
 		if e.nextEpisode {
-			if !playProbe || (!tap && !core.QueuePlayProbe(requestCtx)) {
-				ctx = core.WithUnattendedSearch(ctx)
-			}
+			// A queued successor can look ready to the client before
+			// anyone chooses to play it.
+			ctx = core.WithUnattendedSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup))
 			probeCtx := ctx
 			isSuccessor := sync.OnceValue(func() bool {
 				if !playProbe {

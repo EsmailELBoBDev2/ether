@@ -1046,6 +1046,12 @@ func (c *Client) cachedCaps(ctx context.Context) *Caps {
 // (URL and API key): an indexer edited to point elsewhere fetches anew,
 // and a response from the old endpoint still in flight is not kept.
 func (c *Client) Caps(ctx context.Context) (*Caps, error) {
+	if core.WarmingUsesKnownSources(ctx) {
+		if caps := c.cachedCaps(ctx); caps != nil {
+			return caps, nil
+		}
+		return nil, core.ErrForegroundOnly
+	}
 	if lookup := core.SeasonLookupFrom(ctx); lookup != nil && c.isProwlarr() {
 		// All episodes in this drawer use the same capabilities. On a cold
 		// cache ask Prowlarr once, before starting per-episode requests.
@@ -3187,6 +3193,18 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		return nil, false, err
 	}
 	defer vault.Hold(c.vault, c.nzbHoldIDs(r)...)()
+	if core.WarmingUsesKnownSources(ctx) {
+		body, err := c.keptNZB(ctx, r)
+		if body != nil {
+			c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true})
+		} else if err == nil {
+			if debuggate.Enabled(ctx, c.logger()) {
+				c.logger().DebugContext(ctx, "indexer download skipped", "purpose", usagePurpose(ctx), "reason", warmingIndexerSkipReason)
+			}
+			err = core.ErrForegroundOnly
+		}
+		return body, false, err
+	}
 	if err := c.activeCooldown(); err != nil {
 		if body, keptErr := c.keptNZB(ctx, r); body != nil || keptErr != nil {
 			if body != nil {
@@ -3552,6 +3570,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 // checkSearchCategory checks the category restriction for Stremio and
 // add-on rows. Newznab and built-in sources route their own categories.
 func (c *Client) checkSearchCategory(ctx context.Context, cfg config.Indexer, category string, cats []int) error {
+	if core.WarmingUsesKnownSources(ctx) {
+		return nil // reuse cached category answers without asking the source plugin
+	}
 	if category == "" || (!cfg.IsStremio() && !cfg.IsAddon()) {
 		return nil
 	}

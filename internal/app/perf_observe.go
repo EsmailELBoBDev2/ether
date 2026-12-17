@@ -292,7 +292,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}
-			p.budget(surface, r, contentType, elapsed, stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
+			p.budget(surface, r, contentType, max(0, elapsed-details.IntentionalWait), stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
 		}
 		if deferred {
 			// The sequential gate joins this trace before

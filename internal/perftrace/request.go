@@ -1,14 +1,19 @@
 // Package perftrace carries optional request details from the dispatcher to the trace writer.
 package perftrace
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type requestKey struct{}
+type intentionalWaitKey struct{}
 
 // Request contains details set by the handler before it returns.
 type Request struct {
-	Route       string
-	RenditionID string
+	Route           string
+	RenditionID     string
+	IntentionalWait time.Duration
 }
 
 func WithRequest(ctx context.Context, details *Request) context.Context {
@@ -18,4 +23,22 @@ func WithRequest(ctx context.Context, details *Request) context.Context {
 func FromContext(ctx context.Context) *Request {
 	details, _ := ctx.Value(requestKey{}).(*Request)
 	return details
+}
+
+// WithIntentionalWaits lets a long-poll handler mark just the time spent
+// waiting for a notification, while keeping its ordinary work on the budget.
+func WithIntentionalWaits(ctx context.Context) context.Context {
+	if request := FromContext(ctx); request != nil {
+		return context.WithValue(ctx, intentionalWaitKey{}, request)
+	}
+	return ctx
+}
+
+// StartIntentionalWait measures a blocking wait on the request goroutine.
+func StartIntentionalWait(ctx context.Context) func() {
+	if request, ok := ctx.Value(intentionalWaitKey{}).(*Request); ok {
+		start := time.Now()
+		return func() { request.IntentionalWait += time.Since(start) }
+	}
+	return func() {}
 }

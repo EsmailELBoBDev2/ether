@@ -70,8 +70,8 @@ func TestRouteScalingSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer partial.Close()
-		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
-		fmt.Fprintln(partial, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Scenario | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	}
 	var reportMu sync.Mutex
 	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
@@ -84,8 +84,9 @@ func TestRouteScalingSweep(t *testing.T) {
 			defer reportMu.Unlock()
 			rec := sample.Trace
 			note := strings.ReplaceAll(strings.TrimSpace(sample.Issue+" "+sample.Skip), "|", "\\|")
-			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
-				name, key.Surface, key.Client, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"), key.Phase,
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
+				name, key.Surface, key.Client, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"),
+				strings.ReplaceAll(sample.Shape, "|", "\\|"), key.Phase,
 				rec.Queries, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
 				t.Error(err)
 			}

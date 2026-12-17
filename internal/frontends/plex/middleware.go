@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"errors"
+	"github.com/go-chi/chi/v5"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -131,6 +132,13 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		}
 		sr := &requestlog.Recorder{ResponseWriter: w, Sampling: sample}
 		next.ServeHTTP(sr, r)
+		// Routes registered directly on chi, including client mutations, do
+		// not pass through the read and wildcard trace wrappers.
+		if trace := perftrace.FromContext(r.Context()); trace != nil && trace.Registration == "" {
+			if route := chi.RouteContext(r.Context()); route != nil && route.RoutePattern() != "" {
+				perftrace.Route(r, r.Method, route.RoutePattern())
+			}
+		}
 		s.observeRequest(r, sr, time.Since(start))
 		s.notifyRequestLog(r, sr.Status)
 		if sr.Status == http.StatusUnauthorized {

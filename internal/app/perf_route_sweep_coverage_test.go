@@ -80,6 +80,15 @@ func addRouteSweepFixtureSkips(skips map[perfharness.MatrixRouteKey]string) {
 		"/tv.plex.providers.epg.xmltv:1/artwork/{programme}/{kind}")
 	add("plex", "requires a configured release provider with a cached candidate",
 		"/library/metadata/{key}/ether/releases")
+	add("plex", "requires a running transcode session",
+		"/transcode/sessions/{session}")
+	add("plex", "requires a theme audio file or selectable subtitle stream from a media source",
+		"/library/metadata/{key}/theme/{version}", "/library/streams/{stream}")
+	add("plex", "requires an offline download queue backed by downloadable media",
+		"/downloadQueue/{queue}", "/downloadQueue/{queue}/items", "/downloadQueue/{queue}/items/{item}",
+		"/downloadQueue/{queue}/item/{item}/decision")
+	add("plex", "requires a stored recording subscription or active recording operation",
+		"/media/subscriptions/{subscription}", "/media/grabbers/operations/{operation}")
 	add("plex", "requires a live recording target and an eligible airing",
 		"/media/subscriptions/template")
 	add("vela", "requires an available source and downloadable media",

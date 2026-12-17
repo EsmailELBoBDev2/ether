@@ -59,10 +59,17 @@ func sweepSkip(skips map[MatrixRouteKey]string, key, registered MatrixRouteKey) 
 func (r *Runner) sweepClientRequests(client Client, s *session, skips map[MatrixRouteKey]string) []sweepRequest {
 	var requests []sweepRequest
 	mount := client.SharedPrefix + client.Prefix
-	for _, step := range client.Steps {
+	steps := client.Steps
+	if client.SignIn != nil {
+		steps = append([]Step{*client.SignIn}, steps...)
+	}
+	for _, step := range steps {
 		// Cold and warm are supplied by the sweep itself.
 		if step.ColdHome {
 			continue
+		}
+		if step.Headers != nil {
+			step.sweepVariant += step.Name
 		}
 		method := sweepMethod(step)
 		key := MatrixRouteKey{client.Surface, method, mount + step.Path}

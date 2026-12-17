@@ -63,8 +63,8 @@ type SweepWorker struct {
 	Trace func(string) (TraceRecord, SweepWork, error)
 }
 
-// SweepRoutes drives the registered routes. Scenarios supply request shapes,
-// sign-in and fixture discovery, while the inventory determines coverage.
+// SweepRoutes measures registered reads and every client request variant.
+// The route matcher checks which handler actually served each request.
 func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
@@ -105,7 +105,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 			}
 			res := r.do(ctx, "sweep-setup", client, login, *client.SignIn)
 			if res.Err != "" || login.vars["token"] == "" {
-				return nil, fmt.Errorf("%s fixture sign-in failed (HTTP %d)", client.Surface, res.Status)
+				return nil, fmt.Errorf("%s %s %s: fixture sign-in failed (HTTP %d)", client.Name, sweepMethod(*client.SignIn), client.SignIn.Path, res.Status)
 			}
 			if client.Surface == "console" {
 				s.vars["token"] = login.vars["token"]
@@ -235,12 +235,14 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars), worker.Port)
 						worker.Trace(setupResult.Tag)
 					case row:
+						step := Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}
 						delete(s.vars, "velaHomeRow")
-						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}, worker.Port)
 						if strings.Contains(request.step.Path, "{matrixVelaRow}") {
-							setupResult := r.doAt(ctx, "sweep-setup", request.client, s, Step{Name: "sweep bootstrap handle", Path: "/bootstrap", Discover: discoverMatrixVelaRow}, worker.Port)
-							worker.Trace(setupResult.Tag)
+							delete(s.vars, "matrixVelaRow")
+							delete(s.vars, "matrixVelaRowCursor")
+							step = Step{Name: "sweep bootstrap handle", Path: "/bootstrap", Discover: discoverMatrixVelaRow}
 						}
+						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, step, worker.Port)
 						worker.Trace(setupResult.Tag)
 					}
 					_, missing, pathOK = expand(request.step.Path, s.vars)
@@ -262,7 +264,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						record, work, workErr := worker.Trace(res.Tag)
 						sample.Work = work
 						if res.Skipped != "" {
-							sample.Issue = res.Skipped
+							sample.Issue = "missing fixture parameter " + strings.TrimPrefix(res.Skipped, "missing ")
 						} else if !res.outcome().success() || res.Status >= 500 || res.Status == http.StatusNotFound {
 							// The outcome may contain arbitrary response data. Keep
 							// the shared report limited to status and error category.
@@ -371,7 +373,48 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 	case "plex":
 		switch name {
 		case "key":
-			return vars["movieKey"]
+			switch {
+			case strings.HasPrefix(p, "/library/collections/"):
+				return vars["collectionKey"]
+			case strings.HasPrefix(p, "/playlists/"):
+				return vars["playlistKey"]
+			case strings.Contains(p, "/{sub}/"):
+				return "Action"
+			case strings.HasSuffix(p, "/parent"), strings.HasSuffix(p, "/grandparent"):
+				return vars["episodeKey"]
+			case strings.HasSuffix(p, "/children"), strings.HasSuffix(p, "/grandchildren"), strings.HasSuffix(p, "/allleaves"):
+				return vars["showKey"]
+			default:
+				return vars["movieKey"]
+			}
+		case "id":
+			switch {
+			case strings.HasPrefix(p, "/accounts/"):
+				return vars["plexAccount"]
+			case strings.HasPrefix(p, "/devices/"):
+				return vars["plexDevice"]
+			case strings.HasPrefix(p, "/library/people/"):
+				return vars["actorId"]
+			case strings.HasPrefix(p, "/library/metadata/"):
+				return vars["movieKey"]
+			}
+		case "sub":
+			if strings.HasSuffix(p, "/{key}") {
+				return "genre"
+			}
+			return "all"
+		case "element":
+			return "thumb"
+		case "ts", "version":
+			return "1"
+		case "identifier":
+			return "home.continue"
+		case "channel":
+			return vars["plexChannel"]
+		case "programme":
+			return vars["plexProgramme"]
+		case "device":
+			return vars["plexTuner"]
 		case "section":
 			return vars["movieSection"]
 		case "pq":
@@ -655,12 +698,16 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
 	fmt.Fprintln(w, "The PMS-style reference estimates statement counts for a batched implementation. It is an estimate for review; only the observed scaling and read writes affect the verdict.")
-	fmt.Fprintln(w, "| Surface | Client | Request | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | PMS-style reference | Verdict |")
-	fmt.Fprintln(w, "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
+	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | PMS-style reference | Verdict |")
+	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
-		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
-			row.key.Surface, sweepReportText(row.key.Client), row.key.Method, sweepReportText(row.key.Pattern), row.key.Phase,
+		shape := row.s.Shape
+		if shape == "" {
+			shape = row.l.Shape
+		}
+		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
+			row.key.Surface, sweepReportText(row.key.Client), row.key.Method, sweepReportText(row.key.Pattern), sweepReportText(shape), row.key.Phase,
 			row.s.Status, row.l.Status, a.Queries, b.Queries, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
 			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows,
 			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),

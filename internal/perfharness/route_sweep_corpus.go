@@ -134,6 +134,11 @@ func sweepContractSteps(client Client) []Step {
 			section + "categories?type=1", section + "firstCharacter?type=1", section + "recommended",
 			section + "genre?type=1", section + "year?type=1", section + "decade?type=1",
 			section + "studio?type=1", section + "contentRating?type=1",
+			section + "country?type=1", section + "label?type=1", section + "sorts?type=1",
+			section + "filters?type=1", section + "genre/Action?type=1&X-Plex-Container-Size=50",
+			section + "year/{year}?type=1&X-Plex-Container-Size=50",
+			section + "decade/{decade}?type=1&X-Plex-Container-Size=50",
+			section + "studio/{studio}?type=1&X-Plex-Container-Size=50",
 			"/library/sections/{movieSection}?includeDetails=1",
 			"/library/sections/{showSection}/all",
 			"/hubs/sections/{movieSection}", "/hubs/sections/{showSection}?includeMeta=1&count=12",
@@ -146,6 +151,15 @@ func sweepContractSteps(client Client) []Step {
 			"/library/metadata/{movieKey}/related", "/library/metadata/{movieKey}/similar",
 			"/playlists", "/playlists/all?playlistType=video", "/playlists/{playlistKey}",
 			"/playlists/{playlistKey}/items?X-Plex-Container-Start=0&X-Plex-Container-Size=50",
+		}
+	case "infuse-jellyfin", "emby-sdk":
+		// Retain the filter and pagination shapes asserted by MediaBrowser
+		// browse tests. Substitute fixture search data to exercise hydration.
+		paths = []string{
+			"/Items?IncludeItemTypes=Movie&Fields=SortName&Recursive=true&SortBy=SortName&Limit=50",
+			"/Items?Recursive=true&MinCommunityRating=7.5&OfficialRatings=PG-13%7CDE-16&Studios=Sweep%20Studio&MinRuntimeTicks=600000000&SortBy=PremiereDate&SortOrder=Descending",
+			"/Items?Recursive=true&IncludeItemTypes=Movie,Series&MinCommunityRating=7.5&Studios=Sweep%20Studio&SearchTerm=Star&StartIndex=24&Limit=24&SortBy=PremiereDate&SortOrder=Descending",
+			"/Items?IncludeItemTypes=Playlist&Limit=10",
 		}
 	case "vela":
 		// Calendar, collection detail and library pagination contracts.

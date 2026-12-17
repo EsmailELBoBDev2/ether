@@ -186,7 +186,7 @@ const statsSumSQL = `SELECT kind,browsable,home,year_pending,CAST(SUM(n) AS BIGI
 
 type dashboardTallies struct {
 	stats       Stats
-	generation  uint64
+	generation  tallySnapshotGeneration
 	from, next  int64
 	yearPending int
 	ready       bool
@@ -195,11 +195,15 @@ type dashboardTallies struct {
 // tallyStats holds dashboard counts until the next committed generation or
 // the next stored movie release, whichever comes first.
 func (c *Catalog) tallyStats(ctx context.Context, s *Stats) (int, error) {
-	now, generation := c.now().Unix(), c.tallyGeneration()
+	now := c.now().Unix()
+	generation, cacheable, err := c.readTallySnapshotGeneration(ctx)
+	if err != nil {
+		return 0, err
+	}
 	c.cacheMu.RLock()
 	cached := c.dashboardTallies
 	c.cacheMu.RUnlock()
-	if cached.ready && cached.generation == generation && now >= cached.from && (cached.next == 0 || now < cached.next) {
+	if cacheable && cached.ready && cached.generation == generation && now >= cached.from && (cached.next == 0 || now < cached.next) {
 		*s = cached.stats
 		return cached.yearPending, nil
 	}
@@ -208,7 +212,7 @@ func (c *Catalog) tallyStats(ctx context.Context, s *Stats) (int, error) {
 		return 0, err
 	}
 	c.cacheMu.Lock()
-	if c.tallyGeneration() == generation {
+	if cacheable && c.tallyGeneration() == generation.local {
 		c.dashboardTallies = dashboardTallies{stats, generation, now, next, pending, true}
 	}
 	c.cacheMu.Unlock()

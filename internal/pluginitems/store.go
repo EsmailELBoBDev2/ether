@@ -2,6 +2,7 @@ package pluginitems
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -3857,14 +3858,15 @@ func (s *Service) SavePartResolution(ctx context.Context, ref core.ItemRef, part
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO plugin_resolutions(item_ref, pattern, source, negative, expires_at)
-VALUES(?, ?, ?, 0, ?)
+INSERT INTO plugin_resolutions(item_ref, pattern, source, negative, expires_at, winner_generation)
+VALUES(?, ?, ?, 0, ?, ?)
 ON CONFLICT(item_ref) DO UPDATE SET
 	pattern    = excluded.pattern,
 	source     = excluded.source,
 	negative   = 0,
-	expires_at = excluded.expires_at`,
-		resolutionStorageKey(ref, partIdx), src.Pattern, string(raw), exp)
+	expires_at = excluded.expires_at,
+	winner_generation = excluded.winner_generation`,
+		resolutionStorageKey(ref, partIdx), src.Pattern, string(raw), exp, rand.Text())
 	return err
 }
 
@@ -3968,6 +3970,24 @@ func (s *Service) savePartCandidates(ctx context.Context, ref core.ItemRef, part
 		return err
 	}
 	key := resolutionStorageKey(ref, partIdx)
+	var dropGeneration sql.NullString
+	if !seed {
+		var pattern, source, generation string
+		var negative int
+		err := s.db.QueryRowContext(ctx, `
+SELECT pattern, source, negative, winner_generation FROM plugin_resolutions WHERE item_ref = ?`, key,
+		).Scan(&pattern, &source, &negative, &generation)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Scan has released the read before invoking the caller's matcher.
+		if err == nil && negative == 0 && pattern != "" && source != "" && source != "{}" {
+			var saved core.PlayableSource
+			if json.Unmarshal([]byte(source), &saved) == nil && !candidatesHoldSource(saved, sources, same) {
+				dropGeneration = sql.NullString{String: generation, Valid: true}
+			}
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -3982,31 +4002,18 @@ ON CONFLICT(item_ref) DO NOTHING`, key, string(raw), exp)
 			return err
 		}
 	} else {
-		dropSrc := "" // saved source JSON to clear; cleared only if the row still holds it
-		var savedPattern, savedJSON string
-		var savedNeg int
-		qerr := tx.QueryRowContext(ctx,
-			`SELECT pattern, source, negative FROM plugin_resolutions WHERE item_ref = ?`, key,
-		).Scan(&savedPattern, &savedJSON, &savedNeg)
-		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-			return qerr
-		}
-		if qerr == nil && savedNeg == 0 && savedPattern != "" && savedJSON != "" && savedJSON != "{}" {
-			var saved core.PlayableSource
-			if json.Unmarshal([]byte(savedJSON), &saved) == nil && !candidatesHoldSource(saved, sources, same) {
-				dropSrc = savedJSON
-			}
-		}
+		// If playback saved a newer winner, publish the list and leave that
+		// winner in place. Re-running the matcher could discard it.
 		_, err = tx.ExecContext(ctx, `
 INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
 VALUES(?, '', '{}', ?, 0, ?)
 ON CONFLICT(item_ref) DO UPDATE SET
-	pattern    = CASE WHEN plugin_resolutions.negative != 0 OR (? != '' AND plugin_resolutions.source = ?) THEN '' ELSE plugin_resolutions.pattern END,
-	source     = CASE WHEN plugin_resolutions.negative != 0 OR (? != '' AND plugin_resolutions.source = ?) THEN '{}' ELSE plugin_resolutions.source END,
+	pattern    = CASE WHEN plugin_resolutions.negative != 0 OR plugin_resolutions.winner_generation = ? THEN '' ELSE plugin_resolutions.pattern END,
+	source     = CASE WHEN plugin_resolutions.negative != 0 OR plugin_resolutions.winner_generation = ? THEN '{}' ELSE plugin_resolutions.source END,
 	candidates = excluded.candidates,
 	negative   = 0,
 	expires_at = excluded.expires_at`,
-			key, string(raw), exp, dropSrc, dropSrc, dropSrc, dropSrc)
+			key, string(raw), exp, dropGeneration, dropGeneration)
 		if err != nil {
 			return err
 		}

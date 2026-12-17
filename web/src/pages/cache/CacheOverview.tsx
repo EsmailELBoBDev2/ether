@@ -80,19 +80,25 @@ export function CacheOverview({
           [
             t("On disk"),
             s ? formatBytes(used) : "—",
-            s?.shared
-              ? s.clustered
-                ? tn(
+            !s
+              ? "—"
+              : s.shared
+                ? s.clustered
+                  ? tn(
+                      s.releases.length,
+                      "{count} release in the shared pool",
+                      "{count} releases in the shared pool",
+                    )
+                  : tn(
+                      s.releases.length,
+                      "{count} release on the NAS",
+                      "{count} releases on the NAS",
+                    )
+                : tn(
                     s.releases.length,
-                    "{count} release in the shared pool",
-                    "{count} releases in the shared pool",
-                  )
-                : tn(s.releases.length, "{count} release on the NAS", "{count} releases on the NAS")
-              : tn(
-                  s?.releases.length ?? 0,
-                  "{count} release on this node",
-                  "{count} releases on this node",
-                ),
+                    "{count} release on this node",
+                    "{count} releases on this node",
+                  ),
           ],
           [
             t("Disk hit rate"),

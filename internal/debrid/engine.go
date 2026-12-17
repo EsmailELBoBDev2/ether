@@ -814,7 +814,6 @@ func (e *Engine) releaseFile(f *remoteFile) {
 	// longer in e.files, so trimming never reaches it: end it here.
 	replaced := idle && e.files[f.id] != f
 	var discard bool
-	var hunt context.CancelFunc
 	if idle {
 		f.clearHistory()
 		// The transition completes inside e.mu: acquireFile revives files
@@ -829,8 +828,10 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		if f.pl.noCache {
 			f.pl.URL, f.pl.ProviderLinkProof = "", ""
 		}
-		hunt = f.huntCancel
-		f.huntCancel = nil
+		if f.huntCancel != nil {
+			f.huntCancel()
+			f.huntCancel = nil
+		}
 		f.mu.Unlock()
 		// The shared RAM cache and disk cache still hold reusable blocks.
 		// Idle files must not pin an additional copy outside that budget.
@@ -838,9 +839,6 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		e.trimLocked()
 	}
 	e.mu.Unlock()
-	if hunt != nil {
-		hunt() // an in-flight exploration dies at the stream's end, not just its adoption
-	}
 	if replaced || discard {
 		f.cancel()
 	}
@@ -1479,10 +1477,6 @@ func (f *remoteFile) kickDiscovery() {
 		f.mu.Unlock()
 		return
 	}
-	// The hunt paces on replay's stamp: block completions may drive at most
-	// one wave per rerouteSpacing, never a drumbeat; a replay gated behind a
-	// hunt wave waits, as it does behind any recent wave.
-	f.replayAt = now.Add(rerouteSpacing)
 	f.discovering = true
 	// An exploration is cancellable at the next lifecycle transition: stream
 	// close and adopt end the old hunt actively, not merely its adoption.
@@ -1525,11 +1519,16 @@ func (f *remoteFile) discoverStrictRoute(hctx context.Context, cancel context.Ca
 	}
 	defer func() { <-f.rerouteSem }()
 	f.mu.Lock()
-	gen, visit, from, dead := f.gen, f.freshVisit(), f.degradedFrom, f.closed
-	f.mu.Unlock()
-	if dead || gen != baseGen {
-		return // ended between kick and slot: every generation-replacement path cancels, and this check catches any that ever forget to
+	now := f.e.now()
+	if hctx.Err() != nil || f.closed || f.gen != baseGen || now.Before(f.replayAt) {
+		f.mu.Unlock()
+		return
 	}
+	// Pace actual waves with replay. A kick that loses the shared slot
+	// or belongs to a closed stream must leave the next delivery eligible.
+	f.replayAt = now.Add(rerouteSpacing)
+	visit, from := f.freshVisit(), f.degradedFrom
+	f.mu.Unlock()
 	wctx, waveCancel := context.WithTimeout(context.WithValue(hctx, edgeDiscoveryKey{}, true), rerouteBudget)
 	defer waveCancel()
 	p, _ := f.payload()
@@ -1548,11 +1547,10 @@ func (f *remoteFile) discoverStrictRoute(hctx context.Context, cancel context.Ca
 	if moved { // another route won under us and owns the file's evidence now
 		return
 	}
-	if f.ctx.Err() != nil || hctx.Err() != nil {
-		return // closed, adopted-over or closing: settle nothing, spend nothing
-	}
 	f.mu.Lock()
-	if f.routeDegraded && f.gen == gen {
+	// Last close cancels under this lock. Even if a new stream has
+	// reopened the file, a wave from the old stream cannot spend budget.
+	if hctx.Err() == nil && f.routeDegraded && f.gen == baseGen {
 		f.discoverLeft--
 	}
 	f.mu.Unlock()

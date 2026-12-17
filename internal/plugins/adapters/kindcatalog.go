@@ -899,6 +899,16 @@ func (c *KindCatalog) QueueLibraryOpen(ctx context.Context, lib core.Library) {
 // Browse implements experience.PluginLibraries. It reads strictly from the
 // pluginitems store and never invokes the plugin runtime.
 func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {
+	return c.browse(ctx, lib, q, cursor, limit, false)
+}
+
+// BrowseShelfWindow is used for a background Home row that has a host policy
+// to apply to its already bounded candidate window.
+func (c *KindCatalog) BrowseShelfWindow(ctx context.Context, lib core.Library, q frontend.ItemQuery) (experience.PluginBrowsePage, error) {
+	return c.browse(ctx, lib, q, "", q.PluginScanLimit, true)
+}
+
+func (c *KindCatalog) browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int, shelfWindow bool) (experience.PluginBrowsePage, error) {
 	if c == nil || c.items == nil {
 		return experience.PluginBrowsePage{}, core.ErrNotFound
 	}
@@ -912,7 +922,11 @@ func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.I
 	if !matched {
 		return experience.PluginBrowsePage{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	page, err := c.items.Browse(ctx, bq)
+	browse := c.items.Browse
+	if shelfWindow {
+		browse = c.items.BrowseShelfWindow
+	}
+	page, err := browse(ctx, bq)
 	if err != nil {
 		return experience.PluginBrowsePage{}, err
 	}

@@ -808,6 +808,16 @@ func (s *Service) buildBrowsePlan(
 // child-scoped totals execute an exact COUNT(*) with the same WHERE clauses,
 // so a filtered total is never a capped count presented as the total.
 func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error) {
+	return s.browse(ctx, q, MaxBrowseLimit)
+}
+
+// BrowseShelfWindow reads an existing candidate scan window in one pass.
+// The caller supplies the shelf scan limit, which can exceed a public page.
+func (s *Service) BrowseShelfWindow(ctx context.Context, q BrowseQuery) (BrowsePage, error) {
+	return s.browse(ctx, q, q.Limit)
+}
+
+func (s *Service) browse(ctx context.Context, q BrowseQuery, maxLimit int) (BrowsePage, error) {
 	if s == nil || s.db == nil {
 		return BrowsePage{}, fmt.Errorf("pluginitems: nil service")
 	}
@@ -823,8 +833,8 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	if limit <= 0 {
 		limit = DefaultBrowseLimit
 	}
-	if limit > MaxBrowseLimit {
-		limit = MaxBrowseLimit
+	if maxLimit > 0 && limit > maxLimit {
+		limit = maxLimit
 	}
 
 	col, kind, desc, defaultDesc := parseBrowseSort(q)

@@ -13,6 +13,7 @@ import (
 )
 
 type homeProgressKey struct{}
+type homePluginLoadingKey struct{}
 
 var homeFallbackWorkers = make(chan struct{}, 3)
 
@@ -137,10 +138,12 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		}
 		var progress *homeEntry
 		var updated <-chan struct{}
+		var pluginLoading bool
 		if e != nil {
 			e.usedAt = now
 			if e.flight != nil {
 				observed, updated = e.flight, e.flight.updated
+				pluginLoading = observed.pluginLoading
 				joined = joined || started == nil && observed.hard.matches(hard, true)
 			}
 			if match && e.progress != nil && e.progress.hard.matches(hard, e.progress.pluginItems) {
@@ -156,7 +159,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		c.mu.Unlock()
 		if progress != nil && responseexpiry.Valid(progress.until, s.now()) && progress.checks.Valid(ctx) {
 			publishHomePartial(r, progress.body)
-			if joined || expired || updated == nil {
+			if joined || expired || updated == nil || progress.snapshot != nil && progress.snapshot.pluginPartial {
 				s.writeManagedHomePartial(w, r, progress)
 				return
 			}
@@ -165,7 +168,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			writePluginShelfError(w, buildErr)
 			return
 		}
-		if updated == nil {
+		if updated == nil || expired && pluginLoading {
 			s.writeManagedHomePartial(w, r, nil)
 			return
 		}
@@ -362,6 +365,16 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 		ctx = frontend.WithPlexSaferRating(ctx)
 	}
 	ctx = withFullHomeRowBudget(ctx)
+	ctx = context.WithValue(ctx, homePluginLoadingKey{}, func(loading bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if current := c.entries[input.key]; current != nil && current.flight == f {
+			f.pluginLoading = loading
+			if loading {
+				notifyHomeFlight(f)
+			}
+		}
+	})
 	ctx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	ctx = context.WithValue(ctx, homeProgressKey{}, func(b homeBuild) {
 		snapshot := input

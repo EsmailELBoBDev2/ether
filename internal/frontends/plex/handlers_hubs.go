@@ -624,6 +624,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
 		batch.projectedLeaves = s.projectedLeafCounts(ctx, pr, all)
 		ctx = s.withHubVersionPage(ctx, pr, all)
+		ctx = s.withStoredKindMedia(ctx, pr, all)
 		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		ctx = s.withOwnerArtworkPage(ctx, all)
 		s.preloadUltraBlur(ctx, all)

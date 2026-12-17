@@ -942,6 +942,26 @@ type resumedVersionResult struct {
 	ok       bool
 }
 
+type storedKindMediaKey struct{}
+
+func (s *Server) withStoredKindMedia(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
+	if _, prepared := ctx.Value(storedKindMediaKey{}).(map[frontend.RatingKey]frontend.MediaInfo); prepared {
+		return ctx
+	}
+	if source, ok := s.svc().variants.(frontend.StoredKindMediaPage); ok {
+		var keys []frontend.RatingKey
+		for _, title := range titles {
+			if title.Key.IsPluginKey() && isPlayable(title.Type) {
+				keys = append(keys, title.Key)
+			}
+		}
+		if len(keys) != 0 {
+			return context.WithValue(ctx, storedKindMediaKey{}, source.StoredKindMediaPage(ctx, pr.User, keys))
+		}
+	}
+	return ctx
+}
+
 func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *frontend.Title) (frontend.MediaInfo, *frontend.PlaySession, resumedVersionResult, bool) {
 	if s.playback() == nil || pr == nil {
 		dur := time.Duration(0)
@@ -965,7 +985,11 @@ func (s *Server) mediaInfoWithResumed(ctx context.Context, pr *Request, t *front
 		}
 	}
 	if t.Key.IsPluginKey() && pr.User != nil {
-		if stored, ok := s.svc().variants.(frontend.StoredKindMedia); ok {
+		if page, ok := ctx.Value(storedKindMediaKey{}).(map[frontend.RatingKey]frontend.MediaInfo); ok {
+			if info, found := page[t.Key]; found {
+				return info, nil, resumedVersionResult{}, true
+			}
+		} else if stored, ok := s.svc().variants.(frontend.StoredKindMedia); ok {
 			if info := stored.StoredKindMedia(ctx, pr.User, t.Key); info != nil {
 				return *info, nil, resumedVersionResult{}, true
 			}
@@ -2363,6 +2387,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		ctx = s.host.WithReleaseSummaryPage(ctx, ts, s.now())
 		if o.media {
 			ctx = s.withHubVersionPage(ctx, pr, ts)
+			if buildingHomeScreen(ctx) {
+				ctx = s.withStoredKindMedia(ctx, pr, ts)
+			}
 		}
 	}
 	if !o.storedOnly {

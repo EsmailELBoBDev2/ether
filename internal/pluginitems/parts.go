@@ -315,37 +315,24 @@ func (s *Service) GetPartsByKeys(ctx context.Context, keys []core.RatingKey) (ma
 	if len(seqs) == 0 {
 		return out, nil
 	}
-	const chunkSize = 250
-	for start := 0; start < len(seqs); start += chunkSize {
-		chunk := seqs[start:min(start+chunkSize, len(seqs))]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, len(chunk))
-		for i, seq := range chunk {
-			placeholders[i] = "?"
-			args[i] = seq
-		}
-		rows, err := s.db.QueryContext(ctx, `
-			SELECT item_ref, part_index, seq, name, mime, size, duration_sec, file_index, source, updated_at
-			FROM plugin_item_parts
-			WHERE seq IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	set, arg := numberSet(store.DialectOf(s.db) == store.Postgres, seqs)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `
+   SELECT item_ref, part_index, seq, name, mime, size, duration_sec, file_index, source, updated_at
+   FROM plugin_item_parts
+   WHERE seq IN (`+set+`)`, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		p, err := scanStoredPart(rows)
 		if err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			p, err := scanStoredPart(rows)
-			if err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[p.Key] = p
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
+		out[p.Key] = p
 	}
-	return out, nil
+	return out, rows.Err()
+
 }
 
 // CountPartsMany returns the count of persisted parts for each ref in refs.

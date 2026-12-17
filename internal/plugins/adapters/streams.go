@@ -800,12 +800,46 @@ func (s *StreamSources) remoteFileSize(ctx context.Context, id, file string) (in
 // filepath.EvalSymlinks on both root and target) to a regular file inside one
 // of the owner-granted folder roots.
 func (s *StreamSources) validateLocalFile(ctx context.Context, pluginID, rawPath string) (string, os.FileInfo, error) {
+	folders, err := s.localFileFolders(ctx, pluginID)
+	if err != nil {
+		return "", nil, err
+	}
+	return validateGrantedFile(ctx, pluginID, rawPath, folders)
+}
+
+func (s *StreamSources) localFileFolders(ctx context.Context, pluginID string) ([]string, error) {
 	s.mu.RLock()
 	mgr := s.mgr
 	s.mu.RUnlock()
 	if mgr == nil {
-		return "", nil, plugins.ErrUnavailable
+		return nil, plugins.ErrUnavailable
 	}
+	rec, err := mgr.Get(ctx, pluginID)
+	if err != nil {
+		return nil, err
+	}
+	if !rec.Enabled {
+		return nil, plugins.ErrDisabled
+	}
+	if rec.Manifest.Ether == nil || rec.Manifest.RuntimeKind() != "hosted" || rec.Manifest.Ether.Permissions.Folders != "read" {
+		return nil, fmt.Errorf("%w: plugin does not declare folders: read permission", plugins.ErrPermissionDenied)
+	}
+	grants, err := mgr.GrantsOf(ctx, pluginID)
+	if err != nil {
+		return nil, err
+	}
+	for _, rev := range grants.Revoked {
+		if rev == "folders" {
+			return nil, fmt.Errorf("%w: folders permission is revoked", plugins.ErrPermissionDenied)
+		}
+	}
+	if len(grants.Folders) == 0 {
+		return nil, fmt.Errorf("%w: no folders granted to plugin", plugins.ErrPermissionDenied)
+	}
+	return grants.Folders, nil
+}
+
+func validateGrantedFile(ctx context.Context, pluginID, rawPath string, folders []string) (string, os.FileInfo, error) {
 	rawPath = strings.TrimSpace(rawPath)
 	if rawPath == "" {
 		return "", nil, fmt.Errorf("%w: empty file path", plugins.ErrPermissionDenied)
@@ -816,35 +850,12 @@ func (s *StreamSources) validateLocalFile(ctx context.Context, pluginID, rawPath
 		}
 	}
 
-	rec, err := mgr.Get(ctx, pluginID)
-	if err != nil {
-		return "", nil, err
-	}
-	if !rec.Enabled {
-		return "", nil, plugins.ErrDisabled
-	}
-	if rec.Manifest.Ether == nil || rec.Manifest.RuntimeKind() != "hosted" || rec.Manifest.Ether.Permissions.Folders != "read" {
-		return "", nil, fmt.Errorf("%w: plugin does not declare folders: read permission", plugins.ErrPermissionDenied)
-	}
-	grants, err := mgr.GrantsOf(ctx, pluginID)
-	if err != nil {
-		return "", nil, err
-	}
-	for _, rev := range grants.Revoked {
-		if rev == "folders" {
-			return "", nil, fmt.Errorf("%w: folders permission is revoked", plugins.ErrPermissionDenied)
-		}
-	}
-	if len(grants.Folders) == 0 {
-		return "", nil, fmt.Errorf("%w: no folders granted to plugin", plugins.ErrPermissionDenied)
-	}
-
 	type validated struct {
 		path string
 		info os.FileInfo
 	}
 	res, err := runFSWithContext(ctx, nil, func() (validated, error) {
-		for _, root := range grants.Folders {
+		for _, root := range folders {
 			root = strings.TrimSpace(root)
 			if root == "" {
 				continue

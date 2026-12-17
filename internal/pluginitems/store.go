@@ -172,19 +172,17 @@ func (s *Service) hydrateArtSlice(ctx context.Context, items []core.KindItem) er
 		return nil
 	}
 	byRef := make(map[core.ItemRef][]int, len(items))
-	placeholders := make([]string, 0, len(items))
-	args := make([]any, 0, len(items))
+	refs := make([]core.ItemRef, 0, len(items))
 	for i := range items {
 		ref := items[i].Ref
 		if _, seen := byRef[ref]; !seen {
-			placeholders = append(placeholders, "?")
-			args = append(args, string(ref))
+			refs = append(refs, ref)
 		}
 		byRef[ref] = append(byRef[ref], i)
 	}
+	set, arg := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
 	rows, err := s.catalogueReader(ctx).QueryContext(ctx,
-		`SELECT item_ref, role, url, width, height FROM plugin_item_art WHERE item_ref IN (`+strings.Join(placeholders, ",")+`) ORDER BY item_ref, role`,
-		args...)
+		`SELECT item_ref, role, url, width, height FROM plugin_item_art WHERE item_ref IN (`+set+`) ORDER BY item_ref, role`, arg)
 	if err != nil {
 		return err
 	}

@@ -217,6 +217,10 @@ func (p pluginSectionPaint) rows(painted []model.Hub) []model.Hub {
 // ids, drawn the way each row's Present asks.
 func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec Section, visibleCount int) pluginSectionPaint {
 	return readHomeRow(ctx, func(ctx context.Context) pluginSectionPaint {
+		if loading, ok := ctx.Value(homePluginLoadingKey{}).(func(bool)); ok {
+			loading(true)
+			defer loading(false)
+		}
 		return s.readPluginSectionHubs(ctx, pr, sec, visibleCount)
 	})
 }
@@ -337,7 +341,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages, func(rows []model.Hub) {
 			partial := *mc
 			partial.Hub = stableHomeHubs(pr, plan.rows(rows))
-			publishHomeRows(ctx, homeBuild{mc: &partial, served: plan.served, section: sec.ID})
+			publishHomeRows(ctx, homeBuild{mc: &partial, served: plan.served, section: sec.ID, pluginPartial: plan.scanTruncated})
 		}))
 		if hub := readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
 			return s.sectionMusicVideoHub(ctx, pr, sec, visibleCount)
@@ -349,7 +353,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			err = ctx.Err()
 		}
 		mc.Hub = stableHomeHubs(pr, hubs)
-		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.scanTruncated}
+		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, pluginPartial: plan.scanTruncated}
 	}
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
@@ -1366,7 +1370,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			buildSec = allowedSecs[0].ID
 		}
 		pluginErr := pluginErr
-		skipCache := pluginErr != nil || pluginScanTruncated
+		skipCache := pluginErr != nil
 		if multiSection {
 			// The plugin read already logged its failure. Serve the other libraries
 			// and let the next request rebuild the missing rows.
@@ -1374,7 +1378,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		} else if pluginErr == nil && len(allowedSecs) == 1 && isPluginKindSection(allowedSecs[0]) {
 			pluginErr = ctx.Err()
 		}
-		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache}
+		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache, pluginPartial: pluginScanTruncated}
 	}
 	painted := s.paintHomePages(ctx, pr, pages, func(rows []model.Hub) {
 		publishHomeRows(ctx, assemble(rows))

@@ -103,7 +103,7 @@ func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Reques
 			s.recentClients.recordTitle(r, pr, p.key, s.now())
 		}
 	}
-	preparedCtx, _, err := s.awaitSource(ctx, r, pr)
+	preparedCtx, _, err := s.awaitSource(ctx, r, pr, p)
 	if playbackAdmissionInterrupted(w, r, ctx) {
 		return nil
 	}

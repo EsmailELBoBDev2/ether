@@ -165,6 +165,9 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 	// loaders retry while waiting for a timeline they may never send.
 	// PMS start.* documents 400/403/404 for unsuccessful starts.
 	status := http.StatusBadRequest
+	if strings.HasSuffix(r.URL.Path, "/start.m3u8") {
+		status = http.StatusNotFound
+	}
 	w.Header().Del("Retry-After")
 	switch {
 	case errors.Is(err, frontend.ErrVersionUnavailable):
@@ -683,7 +686,10 @@ func sessionWithPreparedInfo(ps *frontend.PlaySession, info frontend.MediaInfo) 
 	return &cp
 }
 
-var errExpiredPlaybackHandle = errors.New("release handle expired")
+var (
+	errExpiredPlaybackHandle = errors.New("release handle expired")
+	errPlaybackStreamLookup  = errors.New("could not read the selected playback stream")
+)
 
 func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	pr := FromContext(r.Context())
@@ -978,7 +984,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	if id, err := strconv.ParseInt(rawAudio, 10, 64); err == nil && id > 0 {
 		binding, rerr := s.resolveIssuedStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), pr.User, pr.ClientID, id)
 		if rerr != nil && !streamMiss(rerr) {
-			return playRequest{}, rerr
+			return p, fmt.Errorf("%w: %w", errPlaybackStreamLookup, rerr)
 		}
 		if rerr == nil && binding.Key == key && binding.Info.Type == "audio" {
 			if binding.Estimated {
@@ -1005,7 +1011,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			case id > 0:
 				binding, rerr := s.resolveIssuedStream(frontend.WithStreamServe(r.Context(), pr.Remote, ""), pr.User, pr.ClientID, id)
 				if rerr != nil && !streamMiss(rerr) {
-					return playRequest{}, rerr
+					return p, fmt.Errorf("%w: %w", errPlaybackStreamLookup, rerr)
 				}
 				if rerr == nil && binding.Key == key && binding.Info.Type == "subtitle" {
 					info := binding.Info
@@ -1787,7 +1793,8 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pr := FromContext(ctx)
-	if arm, err := s.parsePlayRequest(r); err == nil {
+	arm, parseErr := s.parsePlayRequest(r)
+	if parseErr == nil {
 		key = arm.key
 		owner := decisionOwner(pr)
 		owner.Generation = arm.sessionID
@@ -1801,7 +1808,12 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	// share them) or outlast the client's request timeout.
 	phase = "source wait"
 	sourceWaitStarted := time.Now()
-	preparedCtx, t, err := s.awaitSource(ctx, r, pr)
+	preparedCtx := ctx
+	var t *frontend.Title
+	var err error
+	if parseErr == nil {
+		preparedCtx, t, err = s.awaitSource(ctx, r, pr, arm)
+	}
 	sourceWaitDur := time.Since(sourceWaitStarted)
 	if decisionAdmissionInterrupted(w, r, requestCtx, ctx, err) {
 		return
@@ -1962,15 +1974,14 @@ const decisionSourceWait time.Duration = 0
 
 // awaitSource joins the shared source flight outside the owner gates.
 // Explicit catalogue version picks are handled during admission.
-func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) (context.Context, *frontend.Title, error) {
+func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request, p playRequest) (context.Context, *frontend.Title, error) {
 	if pr == nil || pr.User == nil {
 		return ctx, nil, nil
 	}
 	if tt := chi.URLParam(r, "ttype"); tt != "" && tt != "video" && tt != "music" && tt != "audio" {
 		return ctx, nil, nil
 	}
-	p, err := s.parsePlayRequest(r)
-	if err != nil || !isPlayableKey(p.key) {
+	if !isPlayableKey(p.key) {
 		return ctx, nil, nil
 	}
 	if p.fallbackEntry != nil {
@@ -2790,8 +2801,17 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	p, err := s.parsePlayRequest(admitted)
 	if err != nil {
 		reason, status := "invalid_playback_parameters", http.StatusBadRequest
-		if errors.Is(err, errExpiredPlaybackHandle) {
+		switch {
+		case errors.Is(err, errExpiredPlaybackHandle):
 			reason, status = "release_handle_expired", http.StatusGone
+		case errors.Is(err, errPlaybackStreamLookup):
+			owner := decisionOwner(pr)
+			owner.Generation = p.sessionID
+			if s.decisionArms.Stopped(owner, p.key) {
+				s.finishLateHLSStart(w, r, pr, &p, "delivery_stopped")
+				return
+			}
+			reason, status = "playback_stream_lookup_failed", http.StatusServiceUnavailable
 		}
 		s.log.Info("Plex HLS start refused", "reason", reason)
 		writePlaybackStatus(w, status)

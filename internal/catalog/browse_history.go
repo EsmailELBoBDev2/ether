@@ -54,9 +54,9 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			historyJoin = " CROSS JOIN " + sqliteEpisodeHistoryTitles
 			historyLink = "e.key=w.rating_key"
 			key = "w.rating_key"
-		} else if alias == "e" && q.Filter.Group != nil && unwatchedOnly(*q.Filter.Group) {
-			// Resume history can belong to an unplayed episode. Probe only
-			// this viewer's dated rows for the first run of DatePlayed.
+		} else if alias == "e" {
+			// Resume history can belong to an unplayed episode. Drive from
+			// the viewer's dated rows, with point lookups in either case.
 			historyJoin = postgresEpisodeKeyJoins("w.rating_key")
 			historyLink = "1=1"
 			key = "w.rating_key"
@@ -98,7 +98,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		order := browseOrder(q)
 		if alias != "t" {
 			order = storedChildOrder(alias, q)
-			if alias == "e" && len(q.SecondarySorts) == 0 && q.Filter.EpisodeShowKey == 0 && q.Filter.IncludeKeys == nil {
+			if alias == "e" && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
 				from = "catalog_titles " + alias + c.episodeOrderIndex(q)
 				probe, vals, err := c.storedEpisodesProbeWhere(q.Filter)
 				if err != nil {
@@ -110,7 +110,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		a := append([]any{}, args...)
 		predicate := ""
 		if q.SortViewerID > 0 {
-			predicate = " AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=" + alias + ".key AND w.last_viewed_at>0)"
+			predicate = " AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=" + alias + ".key AND w.last_viewed_at>0 LIMIT 1 OFFSET 0)"
 			a = append(a, q.SortViewerID)
 		}
 		a = append(a, limit-len(items), skip)

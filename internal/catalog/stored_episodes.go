@@ -825,7 +825,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	// Legacy episode IndexNumber falls back to stored key order.
 	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
-	cursorable := !uncacheable
+	seriesOrder := len(q.SortTerms) != 0 && strings.HasPrefix(indexedBrowseSort(q, "e").index, "catalog_episode_show_title")
+	cursorable := !uncacheable || seriesOrder && !c.storedBrowseUncacheable(q.Filter)
 	if (unplayed || played && (keyOrder || ratingKeyOrder)) && len(q.SortTerms) == 0 && !hasCollectionMembers(q.Filter) && !c.hasLiveCollectionLabels(q.Filter) {
 		// Watch-filtered results stay uncached. Their boundary can be reused
 		// as long as the viewer's committed watch rows have not changed.
@@ -851,7 +852,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 	}
 	scope := core.BrowseScope(ctx)
-	scopedWalk := scope != "" && keyOrder && !uncacheable
+	scopedWalk := scope != "" && keyOrder && !uncacheable && len(q.SortTerms) == 0
 	var walkKey episodeWalkKey
 	var afterKey core.RatingKey
 	var afterHistory core.Title
@@ -922,8 +923,31 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			if err != nil {
 				return core.Page{}, err
 			}
-			index := episodeParentOrderIndex(q.Filter, sort.index)
-			items, err := c.indexedEpisodeWindow(ctx, index, where, args, sort.order, offset, limit)
+			index := sort.index
+			if strings.HasPrefix(index, "catalog_episode_show_title") {
+				index = episodeParentOrderIndex(q.Filter, index)
+			}
+			var items []core.Title
+			if seriesOrder && afterKey != 0 {
+				columns := []string{"e.episode_show_sort_title"}
+				specs := []core.SortSpec{{Desc: q.SortTerms[0].Desc}}
+				if len(q.SortTerms) == 2 {
+					columns = append(columns, "e.sort_title")
+					specs = append(specs, specs[0])
+				}
+				items, err = c.seekEpisodeOrder(ctx, q, specs, columns, index, sort.order, afterKey, limit)
+				if err != nil && !errors.Is(err, core.ErrSeekUnavailable) {
+					return core.Page{}, err
+				}
+			}
+			if !seriesOrder || afterKey == 0 || errors.Is(err, core.ErrSeekUnavailable) {
+				items, err = c.indexedEpisodeWindow(ctx, index, where, args, sort.order, offset, limit)
+			}
+			if cursorable && err == nil {
+				c.cacheMu.Lock()
+				rememberEnd(items)
+				c.cacheMu.Unlock()
+			}
 			if q.NoTotal {
 				total = offset + len(items)
 			}
@@ -1043,14 +1067,18 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e` + c.ratingKeyPageHint() + ` WHERE e.key>? AND e.key<? AND ` + where + ` ORDER BY e.key ASC LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{lo, c.storedEpisodeKeyEnd()}, args...), limit, skip)...)
-	case (!smallScoped || unplayed) && q.Filter.IncludeKeys == nil && q.Sort == core.SortReleased:
+	case (!smallScoped || unplayed || q.Filter.EpisodeShowKey != 0) && q.Filter.IncludeKeys == nil && q.Sort == core.SortReleased:
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
 		}
 		release := q
 		release.Filter.Type = core.TypeEpisode
-		items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
+		if len(q.SecondarySorts) == 0 && q.Filter.EpisodeShowKey != 0 {
+			items, err = c.scopedEpisodeReleaseWindow(ctx, release, where, args, offset, limit)
+		} else {
+			items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
+		}
 	case (!smallScoped || unplayed || q.Filter.EpisodeShowKey != 0) && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortContentRating || len(seekSpecs) != 0):
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {

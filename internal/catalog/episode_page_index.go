@@ -31,6 +31,14 @@ func (c *Catalog) indexedEpisodeWindow(ctx context.Context, index, where string,
 	return c.queryPagedTitles(ctx, query, append(append([]any(nil), args...), limit, offset)...)
 }
 
+func (c *Catalog) scopedEpisodeReleaseWindow(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int) ([]core.Title, error) {
+	index, order := "catalog_episode_release_asc", "(e.released_ts=0), e.released_ts ASC, e.key DESC"
+	if q.Desc {
+		index, order = "catalog_episode_release_desc", "(e.released_ts=0), e.released_ts DESC, e.key ASC"
+	}
+	return c.indexedEpisodeWindow(ctx, episodeParentOrderIndex(q.Filter, index), where, args, order, offset, limit)
+}
+
 func init() {
 	const component = "catalog_episode_parent_order"
 	store.RegisterAfter(component, "catalog_episode_show_sort")
@@ -40,6 +48,8 @@ func init() {
 		{"catalog_titles_episode_name_desc", "sort_title DESC,key"},
 		{"catalog_titles_episode_date_asc", "released_ts,key"},
 		{"catalog_titles_episode_date_desc", "released_ts DESC,key"},
+		{"catalog_episode_release_asc", "(released_ts=0),released_ts,key DESC"},
+		{"catalog_episode_release_desc", "(released_ts=0),released_ts DESC,key"},
 		{"catalog_episode_seek_sequence", "season,episode,key"},
 		{"catalog_episode_seek_popularity_asc", "popularity,key"},
 		{"catalog_episode_seek_popularity_desc", "popularity DESC,key"},

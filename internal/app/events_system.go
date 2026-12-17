@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
+	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/stats"
@@ -369,13 +370,35 @@ func (a *App) onPluginItemsSyncEvent(ev pluginitems.SyncEvent) {
 			DurationMS:  ev.DurationMS,
 		}, events.WithSource("pluginitems"))
 	case "failed":
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		a.publishEvent(events.EventLibrarySyncFailed, events.LibrarySyncFailedPayload{
 			LibraryID:   libID,
-			LibraryName: libName,
+			LibraryName: a.pluginLibrarySyncName(ctx, core.LibraryID(ev.LibraryID), ev.PluginID, ev.LibraryName),
 			SourceKind:  sourceKind,
 			Error:       ev.Error,
 		}, events.WithSource("pluginitems"))
 	}
+}
+
+func (a *App) pluginLibrarySyncName(ctx context.Context, id core.LibraryID, pluginID, label string) string {
+	var name string
+	if id != 0 && a.libraries != nil {
+		if lib, err := a.libraries.Get(ctx, id); err == nil && lib.IsPluginBacked() && (pluginID == "" || pluginID == lib.PluginID) {
+			name, pluginID = lib.Name, lib.PluginID
+		}
+	}
+	mgr := a.pluginManager()
+	resolve := func(key string) (string, bool) {
+		if mgr == nil || pluginID == "" {
+			return "", false
+		}
+		return mgr.ResolveText(ctx, pluginID, key, "en")
+	}
+	if name = plugins.ResolveTextValue(name, " ", resolve); name != " " {
+		return name
+	}
+	return plugins.ResolveTextValue(label, "A library", resolve)
 }
 
 func (a *App) onCatalogTitlesAdded(items []core.Title) {

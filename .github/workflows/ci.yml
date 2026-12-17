@@ -783,11 +783,19 @@ jobs:
           ETHER_PERF_GATE_KEEP: ${{ runner.temp }}/perf-gate-private
         shell: bash
         run: bash scripts/ci/checks.sh run go test ./internal/app -run '^TestPerformanceGate$' -count=1 -timeout 60m -v
+      - name: Client route scaling sweep
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "0"
+          ETHER_ROUTE_SWEEP_REPORT: ${{ runner.temp }}/route-sweep.md
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test -short ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 35m -v -args -perf-gate=quick
       - name: Publish the gate report
         if: always()
         shell: bash
         run: |
           if [ -f "$RUNNER_TEMP/perf-gate.md" ]; then cat "$RUNNER_TEMP/perf-gate.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f "$RUNNER_TEMP/route-sweep.md" ]; then cat "$RUNNER_TEMP/route-sweep.md" >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Prepare sanitized performance evidence
         if: always()
         run: python3 scripts/perf-gate-artifacts.py "$RUNNER_TEMP"

@@ -483,7 +483,10 @@ func perfGateNow() time.Time {
 	return time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 }
 
-func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool) []*perfharness.Row {
+type perfRouteReplay func(context.Context, *App, Options, []perfharness.Viewer, string)
+
+func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool, routeReplay ...perfRouteReplay) []*perfharness.Row {
+	sweep := len(routeReplay) != 0
 	ctx := context.Background()
 	dir := t.TempDir()
 	start := time.Now()
@@ -498,6 +501,9 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		c.FrontendPorts = map[string]int{"jellyfin": ports[0], "emby": ports[1], "silo": ports[2]}
 		c.Transcode.FFmpegPath = "/not-installed/ffmpeg"
 		c.Server.BindAddress = "127.0.0.1"
+		if sweep {
+			c.Plex.Token, c.Plex.Claimed = "fixture-plex-owner", true
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -532,6 +538,12 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	}
 	// The most detail rows a title of each type has: what a listing's
 	// titles may read (perfharness.ApplyPageBound).
+	if sweep {
+		if err := seedRouteSweep(ctx, db); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
 	caps, err := perfharness.DetailCaps(ctx, db)
 	if err != nil {
 		t.Fatal(err)
@@ -571,7 +583,11 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	}
 	t.Setenv(PerfTraceEnv, trace)
 	var appLog bytes.Buffer
-	a, err := New(ctx, Options{DataDir: dir, CatalogNow: perfGateNow, fixtureNow: perfGateNow, Logger: slog.New(slog.NewTextHandler(&appLog, &slog.HandlerOptions{Level: slog.LevelWarn}))})
+	options := Options{DataDir: dir, CatalogNow: perfGateNow, fixtureNow: perfGateNow, Logger: slog.New(slog.NewTextHandler(&appLog, &slog.HandlerOptions{Level: slog.LevelWarn}))}
+	if sweep {
+		options.plextvHTTP = &http.Client{Transport: perfMatrixPlexTV{}}
+	}
+	a, err := New(ctx, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -594,13 +610,6 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	if err := a.catalog.ReplacePopularityIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Background hidden-set publication under evidence churn: its rows
-	// written must track the churned keys, not the set (nor the library).
-	hiddenChurn, err := perfharness.HiddenChurnRow(ctx, a.availability, scale)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%s: hidden churn republish wrote %d rows, writer held %s", name, hiddenChurn.RowsMax, hiddenChurn.DBTime)
 	// The owner's Home is measured with their personalization model built
 	// (taste, bandit rows, crowd rows), as a production server serves it,
 	// not the cold-start screen a just-started server answers with.
@@ -615,6 +624,17 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			}
 		}
 	}
+	if sweep {
+		routeReplay[0](ctx, a, options, viewers, trace)
+		return nil
+	}
+	// Background hidden-set publication under evidence churn: its rows
+	// written must track the churned keys, not the set (nor the library).
+	hiddenChurn, err := perfharness.HiddenChurnRow(ctx, a.availability, scale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s: hidden churn republish wrote %d rows, writer held %s", name, hiddenChurn.RowsMax, hiddenChurn.DBTime)
 	server := httptest.NewServer(a.Handler())
 	defer server.Close()
 	a.frontends.start(ctx, server.Listener.Addr())

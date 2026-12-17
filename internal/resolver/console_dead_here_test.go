@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -107,8 +108,22 @@ func (run *deadHereRun) grab(rel core.Release) vault.Key {
 	run.t.Helper()
 	ix := run.m.Clients()[0]
 	rel.NZBURL = strings.Replace(rel.NZBURL, "http://indexer.invalid", ix.Config().URL, 1)
+	fetches := func() (n int) {
+		if err := run.db.QueryRowContext(run.t.Context(), `SELECT count(*) FROM newznab_fetches`).Scan(&n); err != nil {
+			run.t.Fatal(err)
+		}
+		return n
+	}
+	before := fetches()
 	if _, err := run.m.FetchNZB(run.t.Context(), rel); err != nil {
 		run.t.Fatal(err)
+	}
+	// The grab's record is written in the background; wait for it, so the
+	// ledger a check is measured against is settled.
+	for deadline := time.Now().Add(10 * time.Second); fetches() == before; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			run.t.Fatalf("grab of %s not recorded", rel.ID)
+		}
 	}
 	k, found, err := run.lib.ByAlias(run.t.Context(), "idx1", rel.ID)
 	if err != nil || !found {

@@ -532,7 +532,8 @@ func (s *Service) invalidate(channelID, sourceID string) {
 	}
 	s.mu.Unlock()
 	for _, ss := range stale {
-		s.sessionLog(ss).Info("live session expired")
+		s.sessionLog(ss).Info("live session expired", "reason", "invalidation",
+			"invalidated_channel", channelID, "invalidated_source", sourceID)
 		ss.close(s)
 		if s.o.SessionExpired != nil {
 			s.o.SessionExpired(ss.info.ID)
@@ -723,23 +724,32 @@ func (s *Service) warmProgrammes() {
 func (s *Service) expireSessions() {
 	now := s.o.Now()
 	s.mu.Lock()
-	var stale []*session
+	type expiredSession struct {
+		session      *session
+		liveness     core.SessionLiveness
+		last         time.Time
+		lastControl  time.Time
+		mediaStarted bool
+	}
+	var stale []expiredSession
 	for id, ss := range s.sessions {
 		// A bounded startup or programme preparation may hold the session
 		// lock across I/O. Never let it block monitoring or other viewers.
 		if !ss.mu.TryLock() {
 			continue
 		}
-		expired := s.sessionLivenessLocked(ss, now).Expired
-		ss.mu.Unlock()
-		if expired {
-			stale = append(stale, ss)
+		if liveness := s.sessionLivenessLocked(ss, now); liveness.Expired {
+			stale = append(stale, expiredSession{ss, liveness, ss.last, ss.lastControl, ss.mediaStarted})
 			delete(s.sessions, id)
 		}
+		ss.mu.Unlock()
 	}
 	s.mu.Unlock()
-	for _, ss := range stale {
-		s.sessionLog(ss).Info("live session expired")
+	for _, expired := range stale {
+		ss := expired.session
+		s.sessionLog(ss).Info("live session expired", "reason", "liveness", "state", expired.liveness.State,
+			"checked_at", now, "started_at", ss.info.StartedAt, "last_activity", expired.last,
+			"last_control", expired.lastControl, "media_started", expired.mediaStarted)
 		ss.closeExpired(s)
 		if s.o.SessionExpired != nil {
 			s.o.SessionExpired(ss.info.ID)

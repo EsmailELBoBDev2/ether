@@ -7823,6 +7823,7 @@
     "other": "{count} üye"
   },
   "m_10b0c8a1deba20": "Bu satırı taşımak herkes için sırayı değiştirir.",
+  "m_10b13c0e0c16d5": "Kaynağı gösterme biçimi",
   "m_10b1aab37075a7": "Web'de bulundu: {query}",
   "m_10b2118b89e69e": "Genel adresinizi plex.tv’de yayımlayarak Plex uygulamalarının ağ dışından Ether’e erişmesini sağlar.",
   "m_10b2e98b866877": "Usenet sürümleriniz sık sık bozuk çıkıyor ve bu durumda sık sık başka bir sürüme geçilir.",
@@ -10116,6 +10117,7 @@
   "m_1580bb509c84e4": "{name}, Ether'in oturum açmasını reddetti",
   "m_15812f96b20f95": "Profil fotoğrafı",
   "m_158152b33f41df": "En sevilen animasyon filmleri.",
+  "m_158279b74f9a6e": "Simge",
   "m_15834969e08c19": "Plex izleme listeleri",
   "m_15843c4ca8147e": "Haftalık raporun tüm izleyicileri mi, tek bir izleyiciyi mi kapsadığını belirler.",
   "m_1584dfdff14349": "Mevcut öğeler korundu.",

@@ -62,6 +62,11 @@ func NewSVGRasterizer() *SVGRasterizer {
 	return &SVGRasterizer{slots: make(chan struct{}, 2), cache: lru.New(lru.Options[string, rasterResult]{MaxEntries: 512, MaxCost: 32 << 20, Cost: func(_ string, r rasterResult) int64 { return int64(len(r.data)) }})}
 }
 
+// ValidateSVG checks that an SVG is safe to hand to the rasterizer.
+func ValidateSVG(data []byte) error {
+	return validateSVG(data)
+}
+
 // validateSVG rejects active content, external references, expansion and large
 // inputs before handing the bounded document to the SVG parser.
 func validateSVG(data []byte) error {

@@ -16,13 +16,14 @@ import (
 // ActivePosterBadgeSet describes one enabled, non-shadow plugin's declared
 // poster badge set for overlay rendering and console settings (#594).
 type ActivePosterBadgeSet struct {
-	RatingMark  string `json:"ratingMark,omitempty"`
-	PluginID    string `json:"pluginId"`
-	PluginName  string `json:"pluginName"`
-	Key         string `json:"key"`
-	LayerKey    string `json:"layerKey"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	RatingMark    string `json:"ratingMark,omitempty"`
+	RatingIconSVG string `json:"-"`
+	PluginID      string `json:"pluginId"`
+	PluginName    string `json:"pluginName"`
+	Key           string `json:"key"`
+	LayerKey      string `json:"layerKey"`
+	Label         string `json:"label"`
+	Description   string `json:"description,omitempty"`
 }
 
 var ratingMarkRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .&+-]{0,11}$`)
@@ -138,13 +139,14 @@ func (m *Manager) buildPosterBadgeSets(ctx context.Context, r Record) []ActivePo
 			}
 		}
 		out = append(out, ActivePosterBadgeSet{
-			RatingMark:  pb.RatingMark,
-			PluginID:    r.ID,
-			PluginName:  r.Name,
-			Key:         pb.Key,
-			LayerKey:    "plugin:" + r.ID + ":" + pb.Key,
-			Label:       lbl,
-			Description: desc,
+			RatingMark:    pb.RatingMark,
+			RatingIconSVG: pb.RatingIconSVG,
+			PluginID:      r.ID,
+			PluginName:    r.Name,
+			Key:           pb.Key,
+			LayerKey:      "plugin:" + r.ID + ":" + pb.Key,
+			Label:         lbl,
+			Description:   desc,
 		})
 	}
 	return out

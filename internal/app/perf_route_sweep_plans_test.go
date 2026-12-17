@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 // Each scale has its own planning clone and shares estimates across workers.
@@ -217,35 +218,40 @@ func sweepPostgresPlan(ctx context.Context, db *sql.DB, query string) (sweepPost
 		return sweepPostgresNode{}, err
 	}
 	defer conn.Close()
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return sweepPostgresNode{}, err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "SET LOCAL plan_cache_mode = force_generic_plan"); err != nil {
-		return sweepPostgresNode{}, err
-	}
-	const statement = "ether_route_sweep_plan"
-	if _, err := tx.ExecContext(ctx, "PREPARE "+statement+" AS "+bound); err != nil {
-		return sweepPostgresNode{}, err
-	}
-	defer func() {
-		// An EXPLAIN error aborts the transaction, but the prepared statement
-		// persists on the physical connection.
-		_ = tx.Rollback()
-		_, _ = conn.ExecContext(ctx, "DEALLOCATE "+statement)
-	}()
-	var params int
-	if err := tx.QueryRowContext(ctx, `SELECT cardinality(parameter_types)
-		FROM pg_prepared_statements WHERE name = 'ether_route_sweep_plan'`).Scan(&params); err != nil {
-		return sweepPostgresNode{}, err
-	}
-	explain := "EXPLAIN (FORMAT JSON, VERBOSE) EXECUTE " + statement
-	if params != 0 {
-		explain += "(" + strings.Repeat("NULL,", params-1) + "NULL)"
-	}
+
 	var encoded []byte
-	if err := tx.QueryRowContext(ctx, explain).Scan(&encoded); err != nil {
+	err = conn.Raw(func(driverConn any) error {
+		pg := driverConn.(interface{ PgxConn() *pgx.Conn }).PgxConn()
+		tx, err := pg.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = force_generic_plan"); err != nil {
+			return err
+		}
+
+		// The extended protocol parses exactly one statement and describes
+		// its parameters, including queries already using native placeholders.
+		const name = "ether_route_sweep_plan"
+		stmt, err := tx.Prepare(ctx, name, bound)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			// A failed EXPLAIN aborts the transaction, but the prepared
+			// statement persists on the connection.
+			_ = tx.Rollback(ctx)
+			_ = pg.Deallocate(ctx, name)
+		}()
+
+		explain := "EXPLAIN (FORMAT JSON, VERBOSE) EXECUTE " + name
+		if n := len(stmt.ParamOIDs); n != 0 {
+			explain += "(" + strings.Repeat("NULL,", n-1) + "NULL)"
+		}
+		return tx.QueryRow(ctx, explain, pgx.QueryExecModeSimpleProtocol).Scan(&encoded)
+	})
+	if err != nil {
 		return sweepPostgresNode{}, err
 	}
 	var plans []struct{ Plan sweepPostgresNode }

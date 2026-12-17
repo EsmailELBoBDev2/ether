@@ -3928,11 +3928,14 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 	}
 	pluginIdentity := c.pluginSearchNZBIdentity(r)
 	if pluginIdentity != "" {
-		if body, err := lookup(vault.PluginNZBAliasIndexer, vault.PluginNZBAliasID(c.indexerID(), pluginIdentity)); body != nil || err != nil {
-			return body, err
-		}
-		if body, err := lookup(vault.PluginNZBAliasIndexer, pluginIdentity); body != nil || err != nil {
-			return body, err
+		for _, id := range []string{vault.PluginNZBAliasID(c.indexerID(), pluginIdentity), pluginIdentity} {
+			body, err := lookup(vault.PluginNZBAliasIndexer, id)
+			if errors.Is(err, vault.ErrPluginNZBAliasEvicted) {
+				return nil, nil
+			}
+			if body != nil || err != nil {
+				return body, err
+			}
 		}
 		// v0.4.1 recorded only the indexer's aliases. Promote those bytes
 		// without another grab when an existing release is used.

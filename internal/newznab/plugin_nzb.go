@@ -428,7 +428,11 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 			// Promote the legacy indexer alias before minting a permanent ref.
 			_, err = m.opts.Vault.Put(ctx, vault.PutRequest{Release: hint, Private: true, NZB: data, PluginNZBID: hint.GUID})
 		}
-	} else if err == nil {
+		if errors.Is(err, vault.ErrPluginNZBAliasEvicted) && !storedAlready && !vaultedOnly {
+			key, aliasID, err = "", "", nil
+		}
+	}
+	if key == "" && err == nil {
 		grabCtx := context.WithValue(ctx, pluginNZBContextKey{}, true)
 		data, err = m.FetchNZB(grabCtx, hint)
 		if errors.Is(err, core.ErrBudgetExhausted) {

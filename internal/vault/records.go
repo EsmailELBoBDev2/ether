@@ -28,6 +28,11 @@ ALTER TABLE vault_aliases ADD COLUMN nzb_release_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX vault_plugin_nzb_release ON vault_aliases(nzb_source,nzb_release_id) WHERE nzb_release_id<>'';
 ALTER TABLE vault_releases ADD COLUMN plugin_nzb_owner TEXT NOT NULL DEFAULT '';
 `)
+	store.Register("vault_plugin_nzb", 2, `
+ALTER TABLE vault_aliases ADD COLUMN nzb_evicted INTEGER NOT NULL DEFAULT 0;
+UPDATE vault_aliases SET nzb_evicted=1
+ WHERE indexer_id='plugin:nzb' AND key IN (SELECT key FROM vault_releases WHERE dead=2);
+`)
 	store.RegisterAfter("vault_arr_retention", "vault")
 	store.Register("vault_arr_retention", 1, `
 CREATE INDEX vault_arr_pending_expiry ON vault_releases(last_used,key)
@@ -112,7 +117,8 @@ func (v *library) getNZB(ctx context.Context, k Key, aliasID string, libraryPlay
 		return r, nil
 	}
 	var sealed string
-	err = v.DB.QueryRowContext(ctx, `SELECT nzb_password FROM vault_aliases WHERE indexer_id=? AND release_id=? AND key=?`, PluginNZBAliasIndexer, aliasID, k).Scan(&sealed)
+	var evicted int
+	err = v.DB.QueryRowContext(ctx, `SELECT nzb_password,nzb_evicted FROM vault_aliases WHERE indexer_id=? AND release_id=? AND key=?`, PluginNZBAliasIndexer, aliasID, k).Scan(&sealed, &evicted)
 	if errors.Is(err, sql.ErrNoRows) && libraryPlayback {
 		return r, nil
 	}
@@ -121,6 +127,12 @@ func (v *library) getNZB(ctx context.Context, k Key, aliasID string, libraryPlay
 	}
 	if err != nil {
 		return nil, err
+	}
+	if evicted != 0 {
+		if libraryPlayback {
+			return r, nil
+		}
+		return nil, ErrPluginNZBAliasEvicted
 	}
 	if sealed == "" && !strings.HasPrefix(aliasID, "v2:") {
 		return r, nil // legacy aliases used the password in the frame
@@ -359,8 +371,11 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				releaseID = p.Release.Target.PackID
 			}
 			_, err := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,nzb_password,nzb_source,nzb_release_id)
-				VALUES(?,?,?,?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET nzb_password=excluded.nzb_password
-				WHERE vault_aliases.key=excluded.key AND vault_aliases.nzb_password='' AND excluded.nzb_password<>''`,
+				VALUES(?,?,?,?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET
+					key=excluded.key,nzb_password=excluded.nzb_password,nzb_evicted=0,
+					nzb_source=excluded.nzb_source,nzb_release_id=excluded.nzb_release_id
+				WHERE vault_aliases.nzb_evicted=1 OR (vault_aliases.key=excluded.key
+				  AND vault_aliases.nzb_password='' AND excluded.nzb_password<>'')`,
 				PluginNZBAliasIndexer, pluginAlias, k, sealedPassword, p.Release.IndexerID, releaseID)
 			return err
 		}
@@ -376,7 +391,10 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			case source == "" || existingSource != source:
 				// A live frame on another node still owns this key.
 				// Dead rows fall through so the writer can revive them.
-				return addPluginAlias()
+				if err := addPluginAlias(); err != nil {
+					return err
+				}
+				return v.evictPluginQuota(ctx, tx, k, pluginAlias)
 			}
 		}
 		l, e := v.loc(ctx, tx, k)
@@ -449,6 +467,15 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
+		// Retire unscoped aliases on a dead frame before a different source
+		// takes ownership. Legacy passwords lived in that old frame.
+		if write {
+			if _, err := tx.ExecContext(ctx, `UPDATE vault_aliases SET nzb_evicted=1,nzb_password=''
+				WHERE key=? AND indexer_id=? AND release_id NOT LIKE 'v2:%'
+				AND EXISTS (SELECT 1 FROM vault_releases WHERE key=? AND dead<>0)`, k, PluginNZBAliasIndexer, k); err != nil {
+				return err
+			}
+		}
 		_, e = tx.ExecContext(ctx, `UPDATE vault_releases
 			SET private=CASE WHEN ?=1 THEN 1 ELSE private END,
 				profile_fp=CASE WHEN ?<>'' THEN ? ELSE profile_fp END,
@@ -510,6 +537,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				return err
 			}
 		}
+		if pluginAlias != "" {
+			return v.evictPluginQuota(ctx, tx, k, pluginAlias)
+		}
 		cap := v.cap.Load()
 		if enforceCap && cap != nil && (write || !cap.checked.Load()) {
 			if err := v.evictAtCap(ctx, tx, cap.bytes, k); err != nil {
@@ -519,7 +549,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		}
 		if (write || checkedCap != nil) && v.Events != nil && cap != nil {
 			_ = tx.QueryRowContext(ctx, `WITH `+vaultQuotaCTEs+`
-				SELECT COALESCE(sum(bytes),0), count(*) FROM quota_entries`, pluginNZBExemptBytes).Scan(&quotaUsed, &quotaCount)
+				SELECT COALESCE(sum(bytes),0), count(*) FROM quota_entries`).Scan(&quotaUsed, &quotaCount)
 		}
 		return nil
 	})
@@ -540,7 +570,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			PackID:          writtenLoc.pack,
 		}, events.WithCorrelation(events.Correlation{TitleID: titleKey}))
 	}
-	if e == nil && (written || checkedCap != nil) && v.Events != nil {
+	if e == nil && pluginAlias == "" && (written || checkedCap != nil) && v.Events != nil {
 		v.checkQuotaWarning(quotaUsed, v.capBytes(), quotaCount)
 	}
 	return k, e
@@ -566,32 +596,17 @@ func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) 
 // tombstones, which still suppress repeat grabs.
 const quotaEvicted = 2
 
-func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
-	return v.evictAtCap(ctx, tx, v.capBytes(), keep...)
+func (v *library) evict(ctx context.Context, tx *sql.Tx) error {
+	if err := v.evictAtCap(ctx, tx, v.capBytes()); err != nil {
+		return err
+	}
+	return v.evictPluginQuota(ctx, tx, "", "")
 }
 
-const pluginNZBExemptBytes int64 = 2 << 30
-
-// The oldest plugin-owned entries fit in a fixed reserve. A new alias on a
-// shared record does not grant it an exemption. The window counts each record
-// once even when multiple plugin aliases point to it.
-const vaultQuotaCTEs = `
-	plugin_aliases AS (
-		SELECT key, SUM(LENGTH(nzb_password)) AS password_bytes,
-		       MAX(CASE WHEN release_id NOT LIKE 'v2:%' THEN 1 ELSE 0 END) AS legacy
-		FROM vault_aliases WHERE indexer_id='` + PluginNZBAliasIndexer + `' GROUP BY key
-	),
-	plugin_reserve AS (
-		SELECT r.key, SUM(r.len + a.password_bytes) OVER (ORDER BY r.added,r.key) AS bytes
-		FROM plugin_aliases a JOIN vault_releases r ON r.key=a.key
-		WHERE r.dead=0 AND (r.plugin_nzb_owner<>'' OR a.legacy=1)
-	),
+const vaultQuotaCTEs = pluginOwnedCTE + `,
 	quota_entries AS (
-		SELECT r.key, r.len + COALESCE(a.password_bytes,0) AS bytes
-		FROM vault_releases r
-		LEFT JOIN plugin_aliases a ON a.key=r.key
-		LEFT JOIN plugin_reserve reserve ON reserve.key=r.key
-		WHERE r.dead=0 AND (reserve.key IS NULL OR reserve.bytes>?)
+		SELECT r.key,r.len AS bytes FROM vault_releases r
+		WHERE r.dead=0 AND NOT EXISTS (SELECT 1 FROM plugin_owned p WHERE p.key=r.key)
 	)`
 
 func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep ...Key) error {
@@ -599,22 +614,25 @@ func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep 
 		return nil
 	}
 	var total int64
-	if e := tx.QueryRowContext(ctx, `WITH `+vaultQuotaCTEs+`
-		SELECT COALESCE(sum(bytes),0) FROM quota_entries`, pluginNZBExemptBytes).Scan(&total); e != nil {
-		return e
+	if err := tx.QueryRowContext(ctx, `WITH `+vaultQuotaCTEs+`
+		SELECT COALESCE(sum(bytes),0) FROM quota_entries`).Scan(&total); err != nil {
+		return err
 	}
 	if total <= limit {
 		return nil
 	}
-
 	pinned, err := v.retainedIDs(ctx, tx, keep...)
 	if err != nil {
 		return err
 	}
-	pinRows := v.retainedIDRows()
-	_, err = tx.ExecContext(ctx, `
-		WITH `+vaultQuotaCTEs+`,
-		pin_ids(id) AS (`+pinRows+`),
+	return v.evictQuotaRecords(ctx, tx, vaultQuotaCTEs, string(pinned), total-limit)
+}
+
+// pools defines quota_entries(key,bytes) for the pool being reclaimed.
+func (v *library) evictQuotaRecords(ctx context.Context, tx *sql.Tx, pools, pinned string, excess int64) error {
+	_, err := tx.ExecContext(ctx, `
+		WITH `+pools+`,
+		pin_ids(id) AS (`+v.retainedIDRows()+`),
 		protected(key) AS (
 			SELECT a.key FROM pin_ids p JOIN vault_aliases a ON a.release_id=p.id OR (a.nzb_release_id<>'' AND a.nzb_release_id=p.id)
 		),
@@ -630,12 +648,12 @@ func (v *library) evictAtCap(ctx context.Context, tx *sql.Tx, limit int64, keep 
 			                  WHERE p.id IN (r.key,'vault-'||r.key,'vault-record:'||r.key,NULLIF(r.cache_id,'')))
 		)
 		UPDATE vault_releases SET dead=? WHERE key IN (SELECT key FROM candidates WHERE prior<?)`,
-		pluginNZBExemptBytes, string(pinned), quotaEvicted, total-limit)
+		pinned, quotaEvicted, excess)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE vault_aliases SET nzb_password=''
-		WHERE indexer_id=? AND nzb_password<>'' AND key IN (SELECT key FROM vault_releases WHERE dead=?)`,
+	_, err = tx.ExecContext(ctx, `UPDATE vault_aliases SET nzb_password='',nzb_evicted=1
+		WHERE indexer_id=? AND nzb_evicted=0 AND key IN (SELECT key FROM vault_releases WHERE dead=?)`,
 		PluginNZBAliasIndexer, quotaEvicted)
 	return err
 }

@@ -324,6 +324,9 @@ func PluginNZBAliasID(indexerID, documentID string) string {
 	return "v2:" + hex.EncodeToString(sum[:])
 }
 
+// ErrPluginNZBAliasEvicted means the plugin document needs to be fetched again.
+var ErrPluginNZBAliasEvicted = errors.New("vault: plugin NZB alias evicted")
+
 // IndexerNZBReader reads the shared payload with a password from the given
 // plugin alias. An empty alias reads only the shared payload.
 type IndexerNZBReader interface {

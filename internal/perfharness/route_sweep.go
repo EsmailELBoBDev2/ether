@@ -186,7 +186,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		requests = append(requests, sweepRequest{key: MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, client: mcp, step: step, skip: reason})
 	}
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
-		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()), cmp.Compare(a.variantID(), b.variantID()))
+		return cmp.Or(cmp.Compare(a.priority(), b.priority()), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()), cmp.Compare(a.variantID(), b.variantID()))
 	})
 	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool {
 		return a.key == b.key && a.variant == b.variant && (!a.variant || a.client.Name == b.client.Name && a.variantID() == b.variantID())

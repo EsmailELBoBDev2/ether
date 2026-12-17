@@ -7,6 +7,15 @@ import (
 	"strings"
 )
 
+func (request sweepRequest) priority() int {
+	// Get the reported regression into the streamed results even on runs
+	// that time out before the rest of the inventory can be replayed.
+	if request.client.Name == "plex-web" && request.step.Path == "/library/sections/{movieSection}/collections?X-Plex-Container-Size=50" {
+		return -1
+	}
+	return staticSweepRank(request.key)
+}
+
 func (request sweepRequest) variantName() string {
 	if request.variant {
 		return request.client.Name

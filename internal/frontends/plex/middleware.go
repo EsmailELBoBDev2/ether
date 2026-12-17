@@ -3,7 +3,6 @@ package plex
 import (
 	"context"
 	"errors"
-	"github.com/go-chi/chi/v5"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -18,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/go-chi/chi/v5"
 )
 
 type acceptanceContextKey struct{}

@@ -202,6 +202,8 @@ CREATE INDEX vault_imdb ON vault_releases(imdb);
 ALTER TABLE vault_releases ADD COLUMN outcome_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
 `)
+	// When an alias was added: a rejected document keeps its newest aliases.
+	store.Register("vault", 19, `ALTER TABLE vault_aliases ADD COLUMN added BIGINT NOT NULL DEFAULT 0;`)
 	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
 	store.RegisterPostgresApply("vault", 9, migrateVaultListPostgres)
 	store.Register("vault", 10, `

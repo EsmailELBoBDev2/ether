@@ -82,12 +82,12 @@ func (m *Manager) Close() {
 	usage.Wait()
 	m.retiringUsage.Wait()
 	cancel()
+	// Rejected documents first: their writes settle into the cache writer.
+	keepCtx, keepCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	closeRejectedKeepers(keepCtx, clients)
+	keepCancel()
 	if m.opts.cacheWriter != nil {
 		m.opts.cacheWriter.close()
-	}
-	deadline := time.After(5 * time.Second)
-	for _, client := range clients {
-		client.closeRejected(deadline)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 type impression struct {
 	userID        int64
 	app           string
+	surface       string
 	home          bool
 	at            time.Time
 	observedAt    time.Time
@@ -38,6 +39,7 @@ type servedRow struct {
 	itemOffset         int
 	skipAnalytics      bool
 	keys               []core.RatingKey
+	features           []homeRankItem
 }
 
 // recorder holds one batch for replay and a bounded buffer of newer
@@ -342,6 +344,7 @@ func (e *Engine) recordPlexImpressions(user *core.User, hc core.HubContext, hubs
 	}
 	if homeDelivery {
 		e.noteImpressionViewer(user, imp)
+		e.attachHomeFeatures(&imp, user, hubs)
 		e.rec.recordHome(imp)
 		return
 	}

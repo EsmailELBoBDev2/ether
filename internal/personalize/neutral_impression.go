@@ -45,6 +45,11 @@ func (e *Engine) RecordDeliveredRows(user *core.User, rows []core.NeutralImpress
 		if entry.home && (entry.app == "jellyfin" || entry.app == "emby") {
 			entry.analyticsOnly = false
 			e.noteImpressionViewer(user, entry)
+			hubs := make([]core.Hub, len(entry.rows))
+			for n, row := range entry.rows {
+				hubs[n].ID = row.hubID
+			}
+			e.attachHomeFeatures(&entry, user, hubs)
 			e.rec.recordHome(entry)
 		} else {
 			e.rec.record(entry)

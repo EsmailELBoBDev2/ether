@@ -415,7 +415,7 @@ func (s *sqlStore) recordRecommendationStart(ctx context.Context, tx *sql.Tx, p 
 	if match.cohortKind != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO personalize_recommendation_days
 		  (day,user_id,hub_id,app,kind,title,position,first_at)
-		  SELECT day,user_id,hub_id,app,kind,title,position+1,observed_at FROM personalize_home_cohorts
+		  SELECT day,user_id,hub_id,app,kind,title,position,observed_at FROM personalize_home_cohorts
 		  WHERE day=? AND user_id=? AND hub_id=? AND app=?
 		  ON CONFLICT(day,user_id,hub_id,app) DO NOTHING`, match.day, match.user, match.hub, match.app); err != nil {
 			return err

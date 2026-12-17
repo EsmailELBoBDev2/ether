@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 
 const (
 	homeImpressionWindow = 30 * time.Second
+	homeWriteBatch       = 16
 	maxHomeRowsPerWindow = 256
 	maxHomeItemsPerRow   = 1000
 )
@@ -22,12 +26,47 @@ type homeWindowKey struct {
 }
 
 type homeObservation struct {
-	Day                            int
-	At                             int64
-	App, Session, Hub, Kind, Title string
-	Position                       int
-	Recommendation                 bool
-	Keys                           []core.RatingKey
+	Day                                     int
+	At                                      int64
+	App, Session, Hub, Kind, Title, Surface string
+	Position                                int
+	Home, Recommendation                    bool
+	Keys                                    []core.RatingKey
+	Features                                []homeRankItem `json:",omitempty"`
+}
+
+type homeRankItem struct {
+	Key, TasteKey     core.RatingKey
+	Position, Version int
+	Expires           int64
+	Baseline          float32
+	Features          []byte
+}
+
+// Capture the features of the same ranked page without sending it down the
+// independent serve writer. These features share the impression window write.
+func (e *Engine) attachHomeFeatures(imp *impression, user *core.User, hubs []core.Hub) {
+	rs := e.rk
+	if rs == nil {
+		return
+	}
+	surface := e.surfaceOf(imp.hc, hubs)
+	pass := rs.snapshotPass(user.ID, surface, imp.hc.Bucket())
+	if pass == nil {
+		return
+	}
+	imp.surface = surface
+	for i := range imp.rows {
+		row := &imp.rows[i]
+		if row.position >= rs.opts.LogRows || row.kind == KindContinue || row.kind == KindUpNext {
+			continue
+		}
+		for j, key := range row.keys[:min(len(row.keys), rs.opts.LogItems)] {
+			if sn := pass.snaps[featKey{row.hubID, key}]; sn != nil {
+				row.features = append(row.features, homeRankItem{key, tasteKey(key), j, rawFeatureVersion, ms(imp.observationTime().Add(rs.opts.Retention)), sn.baseline, encodeFeatures(sn.raw[:])})
+			}
+		}
+	}
 }
 
 type homeWindow struct {
@@ -52,11 +91,22 @@ func (r *recorder) recordHome(imp impression) {
 		window = &homeWindow{seen: make(map[[sha256.Size]byte]struct{})}
 		r.home[key] = window
 	}
+	// A play may have flushed this window early to attribute an immediate
+	// start. Carry any newly changed shelves into the next timer batch.
+	next := window
 	if window.sealed {
-		return
+		key.window++
+		next = r.home[key]
+		if next == nil {
+			if len(r.home) >= cap(r.ch) {
+				return
+			}
+			next = &homeWindow{seen: make(map[[sha256.Size]byte]struct{})}
+			r.home[key] = next
+		}
 	}
 	for _, row := range imp.rows {
-		if len(window.rows) >= maxHomeRowsPerWindow {
+		if len(next.rows) >= maxHomeRowsPerWindow {
 			break
 		}
 		keys := row.keys[:min(len(row.keys), maxHomeItemsPerRow)]
@@ -65,16 +115,20 @@ func (r *recorder) recordHome(imp impression) {
 		}
 		obs := homeObservation{
 			App: imp.app, Hub: row.hubID, Kind: row.kind, Title: row.title,
-			Position: row.position, Recommendation: !row.skipAnalytics && recommendationKind(row.kind), Keys: keys,
+			Home: imp.home, Recommendation: !row.skipAnalytics && recommendationKind(row.kind), Keys: keys,
 		}
 		content, _ := json.Marshal(obs)
 		hash := sha256.Sum256(content)
 		if _, seen := window.seen[hash]; seen {
 			continue
 		}
-		window.seen[hash] = struct{}{}
+		if _, seen := next.seen[hash]; seen {
+			continue
+		}
+		next.seen[hash] = struct{}{}
 		obs.Day, obs.At, obs.Session = dayOf(at, r.store.loc), ms(at), imp.hc.SessionID
-		window.rows = append(window.rows, obs)
+		obs.Position, obs.Surface, obs.Features = row.position, imp.surface, row.features
+		next.rows = append(next.rows, obs)
 	}
 }
 
@@ -85,7 +139,7 @@ func (r *recorder) flushHome(ctx context.Context, viewer int64) {
 	r.mu.Lock()
 	batch := map[homeWindowKey]*homeWindow{}
 	for key, window := range r.home {
-		if key.window >= current && viewer != -1 && key.viewer != viewer {
+		if viewer != -1 && (key.window > current || key.window == current && key.viewer != viewer) {
 			continue
 		}
 		window.sealed = true
@@ -96,28 +150,42 @@ func (r *recorder) flushHome(ctx context.Context, viewer int64) {
 		}
 	}
 	r.mu.Unlock()
-	for key, window := range batch {
-		payload, err := json.Marshal(window.rows)
-		if err == nil {
-			err = store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
-				_, err := store.WorkDB(attempt, r.store.db).ExecContext(attempt, `INSERT INTO personalize_home_impressions
-					(user_id, window_id, observed_at, payload) VALUES (?,?,?,?)
-					ON CONFLICT(user_id, window_id) DO NOTHING`, key.viewer, key.window, window.rows[0].At, string(payload))
-				return err
-			})
+	keys := slices.Collect(maps.Keys(batch))
+	for chunk := range slices.Chunk(keys, homeWriteBatch) {
+		args := make([]any, 0, len(chunk)*4)
+		for _, key := range chunk {
+			window := batch[key]
+			payload, err := json.Marshal(window.rows)
+			if err != nil {
+				r.log.Warn("personalize: cannot encode Home impressions", "err", err)
+				return
+			}
+			at := window.rows[0].At
+			for _, row := range window.rows[1:] {
+				at = min(at, row.At)
+			}
+			args = append(args, key.viewer, key.window, at, string(payload))
 		}
+		err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+			_, err := store.WorkDB(attempt, r.store.db).ExecContext(attempt, `INSERT INTO personalize_home_impressions
+				(user_id, window_id, observed_at, payload) VALUES `+recommendationValues(len(chunk), 4)+`
+				ON CONFLICT(user_id, window_id) DO NOTHING`, args...)
+			return err
+		})
 		if err != nil {
 			r.log.Warn("personalize: Home impressions still pending", "err", err)
 			return
 		}
 		r.mu.Lock()
-		window.rows = nil
-		window.seen = nil
-		if key.window < current {
-			delete(r.home, key)
+		for _, key := range chunk {
+			batch[key].rows = nil
+			if key.window < current {
+				delete(r.home, key)
+			}
 		}
 		r.mu.Unlock()
 	}
+
 }
 
 func init() {
@@ -130,21 +198,34 @@ CREATE TABLE personalize_home_impressions (
  PRIMARY KEY(user_id, window_id)
 );
 CREATE INDEX personalize_home_impressions_retention ON personalize_home_impressions(observed_at);
+CREATE TABLE personalize_home_rank_labels (
+ user_id BIGINT NOT NULL,
+ window_id BIGINT NOT NULL,
+ observation BIGINT NOT NULL,
+ item_pos BIGINT NOT NULL,
+ label INTEGER NOT NULL,
+ play_id BIGINT NOT NULL,
+ play_started_at BIGINT NOT NULL,
+ PRIMARY KEY(user_id, window_id, observation, item_pos),
+ FOREIGN KEY(user_id, window_id) REFERENCES personalize_home_impressions(user_id, window_id)
+  ON DELETE CASCADE ON UPDATE CASCADE
+);
 `
 	const views = `
 CREATE VIEW personalize_home_rows AS
- SELECT h.user_id, CAST(ROW(Day) AS BIGINT) AS day, CAST(ROW(At) AS BIGINT) AS observed_at,
+ SELECT h.user_id, h.window_id, ROW_INDEX AS observation, CAST(ROW(Day) AS BIGINT) AS day, CAST(ROW(At) AS BIGINT) AS observed_at,
  ROW(App) AS app, ROW(Session) AS session_id, ROW(Hub) AS hub_id, ROW(Kind) AS kind,
  ROW(Title) AS title, CAST(ROW(Position) AS BIGINT) AS position,
  CASE WHEN ROW(Recommendation) IN ('true','1') THEN 1 ELSE 0 END AS recommendation,
- ROW(Keys) AS item_keys
+ CASE WHEN ROW(Home) IN ('true','1') THEN 1 ELSE 0 END AS home,
+ ROW(Keys) AS item_keys, ROW(Surface) AS surface, ROW(Features) AS features
  FROM personalize_home_impressions h ROWS_JOIN;
 CREATE VIEW personalize_home_items AS
  SELECT r.*, CAST(ITEM_VALUE AS BIGINT) AS item_key, position * 1000 + ITEM_INDEX AS rank
  FROM personalize_home_rows r ITEMS_JOIN
  WHERE CAST(ITEM_VALUE AS BIGINT) <> 0;
 CREATE VIEW personalize_home_cohorts AS
- SELECT day,user_id,hub_id,app,kind,title,position,observed_at
+ SELECT day,user_id,hub_id,app,kind,title,CASE WHEN home=1 THEN position+1 ELSE 0 END AS position,observed_at
  FROM (
    SELECT r.*, ROW_NUMBER() OVER (
      PARTITION BY day,user_id,hub_id,app ORDER BY observed_at,position,title,kind
@@ -155,7 +236,7 @@ CREATE VIEW personalize_report_cohorts AS
  SELECT day,user_id,hub_id,app,kind,title,position,play_id,completed,watched_ms
  FROM personalize_recommendation_days
  UNION ALL
- SELECT h.day,h.user_id,h.hub_id,h.app,h.kind,h.title,h.position+1,0,0,0
+ SELECT h.day,h.user_id,h.hub_id,h.app,h.kind,h.title,h.position,0,0,0
  FROM personalize_home_cohorts h
  WHERE NOT EXISTS (SELECT 1 FROM personalize_recommendation_days d
    WHERE d.day=h.day AND d.user_id=h.user_id AND d.hub_id=h.hub_id AND d.app=h.app);
@@ -167,26 +248,61 @@ CREATE VIEW personalize_report_titles AS
  JOIN personalize_report_cohorts c USING(day,user_id,hub_id,app)
  WHERE NOT EXISTS (SELECT 1 FROM personalize_recommendation_entries e
    WHERE e.day=i.day AND e.user_id=i.user_id AND e.hub_id=i.hub_id AND e.app=i.app AND e.item_key=i.item_key);
+CREATE VIEW personalize_home_rank_items AS
+ SELECT r.user_id, -r.window_id AS serve_id, r.observation, r.observed_at AS first_at,
+ r.observed_at AS last_at, r.surface, r.app, r.session_id, r.hub_id, r.kind, r.position AS row_pos,
+ CAST(FEATURE(Key) AS BIGINT) AS item_key, CAST(FEATURE(TasteKey) AS BIGINT) AS taste_key,
+ CAST(FEATURE(Position) AS BIGINT) AS item_pos, CAST(FEATURE(Baseline) AS REAL) AS baseline,
+ CAST(FEATURE(Version) AS BIGINT) AS fv, FEATURE_BYTES AS features
+ FROM personalize_home_rows r FEATURES_JOIN
+ WHERE CAST(FEATURE(Expires) AS BIGINT) >= CURRENT_MS;
+CREATE VIEW personalize_rank_samples AS
+ SELECT i.user_id,i.serve_id,0 AS observation,s.first_at,s.last_at,s.surface,s.app,s.session_id,
+ i.hub_id,i.kind,i.row_pos,i.item_key,i.taste_key,i.item_pos,i.baseline,i.fv,i.features,i.label,i.play_id,i.play_started_at
+ FROM personalize_serve_items i JOIN personalize_serves s ON s.id=i.serve_id
+ UNION ALL
+ SELECT i.*,COALESCE(l.label,CASE WHEN i.last_at < NEGATIVE_CUTOFF THEN 0 ELSE -1 END),
+ COALESCE(l.play_id,0),COALESCE(l.play_started_at,0)
+ FROM personalize_home_rank_items i LEFT JOIN personalize_home_rank_labels l
+ ON l.user_id=i.user_id AND l.window_id=-i.serve_id AND l.observation=i.observation AND l.item_pos=i.item_pos;
+
 
 `
 	sqlite := strings.NewReplacer(
 		"ROWS_JOIN", "CROSS JOIN json_each(h.payload) j",
+		"ROW_INDEX", "j.key",
+		"FEATURES_JOIN", "CROSS JOIN json_each(r.features) f",
+		"NEGATIVE_CUTOFF", "(CAST(strftime('%s','now') AS BIGINT) * 1000 - "+strconv.FormatInt(attributionWindow.Milliseconds(), 10)+")",
+		"CURRENT_MS", "(CAST(strftime('%s','now') AS BIGINT) * 1000)",
+		"FEATURE_BYTES", "('base64:' || json_extract(f.value, '$.Features'))",
 		"ITEMS_JOIN", "CROSS JOIN json_each(r.item_keys) k",
 		"ITEM_VALUE", "k.value", "ITEM_INDEX", "k.key",
 	)
 	// Generate the JSON field expressions independently of SQL parentheses.
 	expand := func(dialect store.Dialect) string {
 		query := views
-		for _, field := range []string{"Day", "At", "App", "Session", "Hub", "Kind", "Title", "Position", "Recommendation", "Keys"} {
+		for _, field := range []string{"Day", "At", "App", "Session", "Hub", "Kind", "Title", "Position", "Recommendation", "Home", "Keys", "Surface", "Features"} {
 			expr := "CAST(json_extract(j.value, '$." + field + "') AS TEXT)"
 			if dialect == store.Postgres {
 				expr = "(j.value ->> '" + field + "')"
 			}
 			query = strings.ReplaceAll(query, "ROW("+field+")", expr)
 		}
+		for _, field := range []string{"Key", "TasteKey", "Position", "Baseline", "Version", "Expires"} {
+			expr := "json_extract(f.value, '$." + field + "')"
+			if dialect == store.Postgres {
+				expr = "(f.value ->> '" + field + "')"
+			}
+			query = strings.ReplaceAll(query, "FEATURE("+field+")", expr)
+		}
 		if dialect == store.Postgres {
 			return strings.NewReplacer(
-				"ROWS_JOIN", "CROSS JOIN LATERAL json_array_elements(CAST(h.payload AS JSON)) j(value)",
+				"ROWS_JOIN", "CROSS JOIN LATERAL json_array_elements(CAST(h.payload AS JSON)) WITH ORDINALITY j(value, ordinal)",
+				"ROW_INDEX", "(j.ordinal - 1)",
+				"FEATURES_JOIN", "CROSS JOIN LATERAL json_array_elements(CAST(r.features AS JSON)) f(value)",
+				"NEGATIVE_CUTOFF", "(CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS BIGINT) - "+strconv.FormatInt(attributionWindow.Milliseconds(), 10)+")",
+				"CURRENT_MS", "CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS BIGINT)",
+				"FEATURE_BYTES", "decode(f.value ->> 'Features','base64')",
 				"ITEMS_JOIN", "CROSS JOIN LATERAL json_array_elements_text(CAST(r.item_keys AS JSON)) WITH ORDINALITY k(value, ordinal)",
 				"ITEM_VALUE", "k.value", "ITEM_INDEX", "(k.ordinal - 1)",
 			).Replace(query)

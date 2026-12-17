@@ -554,7 +554,8 @@ type browseRequest struct {
 	invalidFilter    bool
 	lastViewedAfter  int64
 	lastViewedBefore int64
-	limit            int // "limit" param; 0 = none
+	limit            int  // "limit" param; 0 = none
+	windowOnly       bool // caller uses a lookahead item instead of an exact total
 	// none: the viewer's plex.tv share and the request's own filter admit
 	// no rating in common, so the listing is empty.
 	none bool
@@ -1456,7 +1457,9 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	if !needsPostPolicy {
 		q := br.q
 		q.Offset, q.Limit = offset, size
-		if frontend.ClientCatalogueCount(ctx) {
+		if br.windowOnly {
+			q.NoTotal = true
+		} else if frontend.ClientCatalogueCount(ctx) {
 			q.NoTotal, q.CheapTotal = true, true
 			q.Limit++ // Keep advertising another page while a lookahead row exists.
 		} else if size == 0 {
@@ -1473,7 +1476,7 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			items = items[:min(len(items), size)]
 		}
 		total := page.Total
-		if frontend.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
+		if !br.windowOnly && frontend.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
 			// The catalogue can clamp a large requested window, including
 			// its lookahead. Check the following row before ending the list.
 			next := q
@@ -1496,7 +1499,9 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	for scanned < maxScan {
 		q := br.q
 		q.Offset, q.Limit = scanned, chunk
-		if frontend.ClientCatalogueCount(ctx) {
+		if br.windowOnly {
+			q.NoTotal = true
+		} else if frontend.ClientCatalogueCount(ctx) {
 			q.NoTotal, q.CheapTotal = true, true
 		}
 		page, err := s.catalog().Browse(ctx, q)
@@ -1518,11 +1523,17 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 				out = append(out, t)
 			}
 			matched++
+			if br.windowOnly && len(out) == size {
+				return out, matched, offset, nil
+			}
 		}
 		scanned += len(page.Items)
 		if page.TotalExact && scanned >= page.Total || len(page.Items) < chunk {
 			break
 		}
+	}
+	if br.windowOnly {
+		return out, matched, offset, nil
 	}
 	// Hidden titles from every scanned chunk, not just the last, leave the total.
 	total -= hidden

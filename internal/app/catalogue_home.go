@@ -114,6 +114,7 @@ func (w *homeFallbackWriter) WriteHeader(code int) {
 	}
 	w.replaced = true
 	h := w.Header()
+	h.Set("X-Ether-Home-Partial", "1")
 	for _, name := range []string{"Content-Length", "Content-Encoding", "Retry-After", "X-Ether-Media-Error",
 		"X-Plex-Container-Start", "X-Plex-Container-Total-Size", "X-Plex-Content-Original-Length"} {
 		h.Del(name)

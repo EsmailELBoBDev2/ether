@@ -141,40 +141,47 @@ func Clients() []Client {
 // Use the same request and discovery inputs as the reference clients.
 func addColdHomeSteps(client *Client) {
 	zeroWrites := int64(0)
-	for _, step := range client.Steps {
-		switch client.Name {
-		case "plex-appletv":
+	var matches func(Step) bool
+	switch client.Name {
+	case "plex-appletv":
+		matches = func(step Step) bool {
 			switch step.Name {
 			case "/hubs/promoted", "/hubs", "/hubs/promoted bare":
-			default:
-				continue
+				return true
 			}
-			step.Accept = func(body []byte) bool {
-				var response struct {
-					MediaContainer struct {
-						Hubs []json.RawMessage `json:"Hub"`
-					}
-				}
-				return json.Unmarshal(body, &response) == nil && len(response.MediaContainer.Hubs) > 0
-			}
-		case "console":
-			if step.Name != "dashboard" {
-				continue
-			}
-		case "infuse-jellyfin", "emby-sdk":
-			if step.Class != classHome {
-				continue
-			}
-		default:
-			return
+			return false
 		}
-		step.Name += " cold Home"
-		step.ColdHome = true
-		step.QueriesBound = 0
-		step.WritesBound = &zeroWrites
-		step.Discover = nil
-		client.Steps = append(client.Steps, step)
+	case "console":
+		matches = func(step Step) bool { return step.Name == "dashboard" }
+	case "infuse-jellyfin", "emby-sdk":
+		matches = func(step Step) bool { return step.Class == classHome }
+	default:
+		return
 	}
+	steps := make([]Step, 0, len(client.Steps))
+	for _, step := range client.Steps {
+		if matches(step) {
+			cold := step
+			cold.Name += " cold Home"
+			cold.ColdHome = true
+			cold.QueriesBound = 0
+			cold.WritesBound = &zeroWrites
+			cold.Discover = nil
+			if client.Surface == "plex" {
+				cold.Accept = func(body []byte) bool {
+					var response struct {
+						MediaContainer struct {
+							Hubs []json.RawMessage `json:"Hub"`
+						}
+					}
+					return json.Unmarshal(body, &response) == nil && len(response.MediaContainer.Hubs) > 0
+				}
+			}
+			steps = append(steps, cold)
+		}
+		steps = append(steps, step)
+	}
+	client.Steps = steps
 }
 
 func plexHeaders(product, platform, device string) func(*session) http.Header {

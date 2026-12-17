@@ -222,6 +222,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	publishHomePartial(r, e.body)
 	if b.skipCache || b.outcome == homeFailed {
+		w.Header().Set("X-Ether-Home-Partial", "1")
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	s.collectHomeEntryFacts(r, b, e)
@@ -323,6 +324,7 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 		return
 	}
 	if b.skipCache || b.outcome == homeFailed {
+		w.Header().Set("X-Ether-Home-Partial", "1")
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	pr := FromContext(r.Context())

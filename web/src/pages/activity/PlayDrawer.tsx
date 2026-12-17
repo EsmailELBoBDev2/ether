@@ -1,5 +1,5 @@
 import { configuredUploadBudgetLabel } from "./UploadBudget";
-import { Badge, Switch } from "@braedonsaunders/appkit-ui";
+import { Badge, Switch, cn } from "@braedonsaunders/appkit-ui";
 import {
   AlertCircle,
   AlertTriangle,
@@ -440,6 +440,7 @@ function TimelinePanel({
               >
                 {visibleEntries.map((entry) => {
                   const isLog = entry.type === "log";
+                  const message = timelineMessage(entry);
                   const detail = timelineDetail(entry);
                   const why = conversionReason(entry.reasonKind, entry.reasonDetail);
                   return (
@@ -456,20 +457,27 @@ function TimelinePanel({
                               {formatTimelineOffset(entry.offsetMs)}
                             </span>
                             <span
-                              className={
+                              title={message}
+                              className={cn(
+                                "min-w-0 max-w-full [overflow-wrap:anywhere]",
                                 isLog
-                                  ? "break-words font-mono text-xs text-fg-muted"
+                                  ? "font-mono text-xs text-fg-muted"
                                   : entry.level === "error"
-                                    ? "break-words font-medium text-danger"
-                                    : "break-words font-medium text-fg"
-                              }
+                                    ? "font-medium text-danger"
+                                    : "font-medium text-fg",
+                              )}
                             >
-                              {timelineMessage(entry)}
+                              {message}
                             </span>
                           </div>
                           {why ? <p className="text-xs text-fg-muted">{why}</p> : null}
                           {detail ? (
-                            <p className="break-words font-mono text-xs text-fg-muted">{detail}</p>
+                            <p
+                              className="font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
+                              title={detail}
+                            >
+                              {detail}
+                            </p>
                           ) : null}
                         </div>
                       </div>
@@ -1012,7 +1020,12 @@ export function PlayDrawer({
               <Detail label={t("Source")}>
                 {playbackOriginLabel(origin) || DASH}
                 {release ? (
-                  <span className="block break-all font-mono text-xs text-fg-muted">{release}</span>
+                  <span
+                    className="block font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
+                    title={release}
+                  >
+                    {release}
+                  </span>
                 ) : null}
               </Detail>
             </dl>

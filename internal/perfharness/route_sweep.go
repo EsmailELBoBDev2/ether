@@ -145,7 +145,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				}
 				if client.Surface == "plex" && relative == "/library/sections/{section}/{sub}" && reason == "" {
 					// These requests share a router pattern but have different SQL plans.
-					for _, leaf := range []string{"collections", "categories", "firstCharacter"} {
+					for _, leaf := range []string{"all", "collections", "categories", "firstCharacter"} {
 						variant := key
 						variant.Pattern = mount + "/library/sections/{section}/" + leaf
 						step := Step{Method: method, Class: classBrowse,
@@ -562,6 +562,14 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 	switch key.Surface {
 	case "mcp":
 		return method == "*" && pattern == "/ether/mcp"
+	case "plex":
+		if pattern == "/library/sections/{section}/{sub}" {
+			switch key.Pattern {
+			case "/library/sections/{section}/all", "/library/sections/{section}/collections",
+				"/library/sections/{section}/categories", "/library/sections/{section}/firstCharacter":
+				pattern = key.Pattern
+			}
+		}
 	case "console":
 		pattern = "/ether" + pattern
 	case "jellyfin", "emby":

@@ -695,12 +695,14 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 	if err != nil {
 		return nil, err
 	}
-	if res.rulesIncomplete {
-		s.log.Warn("collections: rule lookup failed", "id", row.publicID(), "warnings", res.warnings)
-		return nil, errIncompleteBuild
-	}
 	if res.partialList != "" {
 		return nil, &partialListError{msg: res.partialList}
+	}
+	if res.rulesIncomplete {
+		if pluginAddonID(row.spec) == "" {
+			s.log.Warn("collections: rule lookup failed", "id", row.publicID(), "warnings", res.warnings)
+		}
+		return nil, errIncompleteBuild
 	}
 	for _, w := range row.warnings {
 		if strings.Contains(w, "has a damaged value and was skipped") && !slices.Contains(res.warnings, w) {

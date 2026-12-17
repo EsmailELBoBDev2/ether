@@ -920,7 +920,16 @@ func (s *Server) Close() error {
 		s.pluginShelvesClosed = true
 		s.pluginShelfReadsMu.Unlock()
 		s.companion.stop()
+		home := s.homeCache()
+		if home != nil {
+			home.mu.Lock()
+			home.closing = true
+			home.mu.Unlock()
+		}
 		s.pauseDownloads(true)
+		if home != nil {
+			home.work.Wait()
+		}
 		s.liveDiscovery.mu.Lock()
 		s.liveDiscovery.closed = true
 		if s.liveDiscovery.idleTimer != nil {

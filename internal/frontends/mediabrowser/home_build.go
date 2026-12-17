@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -24,7 +26,8 @@ type mediaHomeEntry struct {
 	at         time.Time
 	flight     *mediaHomeFlight
 	page       *mediaHomePage
-	partial    []byte
+	partial    *mediaHomePage
+	failedAt   time.Time
 }
 
 type mediaHomeFlight struct {
@@ -33,11 +36,12 @@ type mediaHomeFlight struct {
 }
 
 type mediaHomePage struct {
-	header http.Header
-	code   int
-	body   []byte
-	until  time.Time
-	checks responseexpiry.Checks
+	header  http.Header
+	code    int
+	body    []byte
+	until   time.Time
+	checks  responseexpiry.Checks
+	deliver func(*http.Request)
 }
 
 func mediaHomeStamps(f frontend.PageFreshness) (frontend.PageFreshness, frontend.PageFreshness) {
@@ -56,13 +60,13 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			return
 		}
 		viewer, _ := json.Marshal(v)
-		key := fmt.Sprintf("%s|%s|%s|%v|%s", browseCacheKey(frontend.PageFreshness{}, r), r.Host, r.RemoteAddr, device(r), viewer)
-		// RemoteAddr's source port changes per connection. The effective
-		// client address is used only where the host exposes it.
+		address, _, _ := net.SplitHostPort(r.RemoteAddr)
 		if i.host.ClientIP != nil {
 			ip, _ := i.host.ClientIP(r)
-			key = fmt.Sprintf("%s|%s|%s|%v|%s", browseCacheKey(frontend.PageFreshness{}, r), r.Host, ip, device(r), viewer)
+			address = ip.String()
 		}
+		origin, _ := resolveRequestOrigin(r, i.host.Origin)
+		key := fmt.Sprintf("%s|%v|%s|%v|%s", browseCacheKey(frontend.PageFreshness{}, r), origin, address, device(r), viewer)
 		hard, soft := mediaHomeStamps(i.host.PageFreshness())
 		c := &i.homeBuilds
 		c.mu.Lock()
@@ -91,6 +95,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 		}
 		if e.hard != hard {
 			e.hard, e.soft, e.page, e.partial = hard, soft, nil, nil
+			e.failedAt = time.Time{}
 			if e.flight != nil {
 				e.flight.cancel()
 			}
@@ -108,7 +113,8 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 		if e.page == page && !valid {
 			e.page = nil
 		}
-		if e.flight == nil && (e.page == nil || e.soft != soft || time.Since(e.at) >= time.Minute) {
+		if r.Method == http.MethodGet && e.flight == nil && time.Since(e.failedAt) >= 5*time.Second &&
+			(e.page == nil || e.soft != soft || time.Since(e.at) >= time.Minute) {
 			ctx, cancel := context.WithCancel(i.life)
 			f := &mediaHomeFlight{cancel: cancel, updated: make(chan struct{})}
 			e.flight = f
@@ -117,12 +123,16 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			ctx = reqmemo.With(frontend.WithRequestMemo(context.WithValue(ctx, principalKey{}, p)))
 			template := r.Clone(ctx)
 			template.Method = http.MethodGet
-			go i.buildMediaHome(ctx, template, next, e, f)
+			if !i.startBackground(func(context.Context) { i.buildMediaHome(ctx, template, next, e, f) }) {
+				cancel()
+				e.flight = nil
+			}
 		}
 		c.mu.Unlock()
 
 		cutoff, stop := frontend.HomeResponseCutoff(r.Context())
 		defer stop()
+		expired := false
 		for {
 			c.mu.Lock()
 			page, partial, flight := e.page, e.partial, e.flight
@@ -142,33 +152,40 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 				}
 				w.WriteHeader(page.code)
 				if r.Method != http.MethodHead {
-					_, _ = w.Write(page.body)
+					_, err := w.Write(page.body)
+					if err == nil && page.deliver != nil && r.Context().Err() == nil {
+						page.deliver(r)
+					}
 				}
 				return
 			}
-			frontend.PublishHomePartial(r.Context(), partial)
-			if updated != nil {
+			var body []byte
+			if partial != nil && responseexpiry.Valid(partial.until, i.host.BrowseClock()) && partial.checks.Valid(r.Context()) {
+				body = partial.body
+				frontend.PublishHomePartial(r.Context(), body)
+			}
+			if updated != nil && !expired {
 				select {
 				case <-updated:
 					continue
 				case <-cutoff:
-					cutoff = nil
+					expired = true
 					continue
 				case <-r.Context().Done():
 					return
 				}
 			}
-			if len(partial) == 0 {
+			if len(body) == 0 {
 				if latest {
-					partial = []byte("[]")
+					body = []byte("[]")
 				} else {
-					partial, _ = json.Marshal(i.queryResult([]any{}, 0, 0))
+					body, _ = json.Marshal(i.queryResult([]any{}, 0, 0))
 				}
 			}
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			if r.Method != http.MethodHead {
-				_, _ = w.Write(partial)
+				_, _ = w.Write(body)
 			}
 			return
 		}
@@ -194,16 +211,24 @@ func (w *mediaHomeWriter) Write(p []byte) (int, error) {
 
 func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next http.HandlerFunc, e *mediaHomeEntry, f *mediaHomeFlight) {
 	c := &i.homeBuilds
+	published := false
 	defer func() {
+		if err := recover(); err != nil && i.host.Log != nil {
+			i.host.Log.Error("Home build failed", "route", r.URL.Path, "error", err)
+		}
+		superseded := parent.Err() != nil
 		f.cancel()
 		c.mu.Lock()
 		e.flight = nil
+		if !published && !superseded {
+			e.failedAt = time.Now()
+		}
 		close(f.updated)
 		c.mu.Unlock()
 	}()
 	ctx, finish, ok := frontend.StartHomeBuild(parent, func(row string) {
 		if i.host.Log != nil {
-			i.host.Log.Warn("Home took too long to build", "protocol", i.protocol, "route", r.URL.Path, "row", row)
+			i.host.Log.Warn("Home took too long to build", "protocol", i.protocol, "route", r.URL.Path, "row", row, "problem", "home-build-timeout")
 		}
 	})
 	if !ok {
@@ -211,13 +236,15 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	}
 	defer finish()
 	ctx, expiry := i.host.TrackScopedBrowseExpiry(ctx)
-	pending := false
-	ctx = frontend.WithHomeWorkPending(ctx, func() { pending = true })
+	var pending atomic.Bool
+	ctx = frontend.WithHomeWorkPending(ctx, func() { pending.Store(true) })
+	var deliver func(*http.Request)
+	ctx = context.WithValue(ctx, mediaHomeDeliveryKey{}, &deliver)
 	ctx = frontend.WithHomePartial(ctx, func(body []byte) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if ctx.Err() == nil && len(body) <= browseCacheMaxBody {
-			e.partial = body
+			e.partial = &mediaHomePage{body: body, until: expiry.Until(), checks: expiry.Checks()}
 			close(f.updated)
 			f.updated = make(chan struct{})
 		}
@@ -231,16 +258,17 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ctx.Err() != nil || w.body.Len() > browseCacheMaxBody || w.code == 0 {
+	if ctx.Err() != nil || w.code == 0 {
 		return
 	}
-	if pending || w.code >= 500 {
+	if pending.Load() || w.code >= 500 {
 		if w.code == http.StatusOK {
-			e.partial = w.body.Bytes()
+			e.partial = &mediaHomePage{body: w.body.Bytes(), until: until, checks: checks}
 		}
 		return
 	}
-	e.page = &mediaHomePage{header: w.header, code: w.code, body: w.body.Bytes(), until: until, checks: checks}
+	e.page = &mediaHomePage{header: w.header, code: w.code, body: w.body.Bytes(), until: until, checks: checks, deliver: deliver}
+	published = true
 	e.partial = nil
 	e.at = time.Now()
 }
@@ -251,4 +279,22 @@ func publishMediaHomeRow(r *http.Request, body any) {
 			frontend.PublishHomePartial(r.Context(), data)
 		}
 	}
+}
+
+type mediaHomeDeliveryKey struct{}
+
+func readMediaHomeRow[T any](r *http.Request, name string, read func(*http.Request) T) (T, bool) {
+	if !frontend.FullHomeBuild(r.Context()) {
+		return read(r), true
+	}
+	frontend.SetHomeBuildStage(r.Context(), name)
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	row := read(r.WithContext(ctx))
+	if ctx.Err() == nil {
+		return row, true
+	}
+	frontend.ReportHomeWorkPending(r.Context())
+	var empty T
+	return empty, false
 }

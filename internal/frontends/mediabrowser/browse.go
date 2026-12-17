@@ -459,49 +459,62 @@ func (i *instance) browseRoutes() error {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		if frontend.SmallHostHomeRead(r.Context()) || frontend.FullHomeBuild(r.Context()) {
+		progressive := frontend.FullHomeBuild(r.Context())
+		folders := make([]map[string]any, len(vs))
+		if frontend.SmallHostHomeRead(r.Context()) || progressive {
 			// Publish navigation before artwork, counts and synthetic views.
-			items := make([]any, 0, len(vs))
-			for _, view := range vs {
-				if item, _, _, ok := i.baseCollectionFolder(r, view); ok {
-					items = append(items, item)
-				}
-			}
-			if body, err := json.Marshal(i.queryResult(items, len(items), 0)); err == nil {
-				frontend.PublishHomePartial(r.Context(), body)
+			for index, view := range vs {
+				folders[index], _, _, _ = i.baseCollectionFolder(r, view)
 			}
 		}
 		items := make([]any, 0, len(vs)+1)
-		for index, view := range vs {
-			frontend.SetHomeBuildStage(r.Context(), view.Name)
-			item, ok := i.collectionFolder(r, v, view)
-			if !ok {
-				continue
+		publishFolders := func() {
+			if !progressive && !frontend.SmallHostHomeRead(r.Context()) {
+				return
 			}
-			items = append(items, item)
-			if frontend.FullHomeBuild(r.Context()) {
-				partial := append([]any(nil), items...)
-				for _, remaining := range vs[index+1:] {
-					if shell, _, _, ok := i.baseCollectionFolder(r, remaining); ok {
-						partial = append(partial, shell)
-					}
+			partial := make([]any, 0, len(vs))
+			for _, item := range folders {
+				if item != nil {
+					partial = append(partial, item)
 				}
-				publishMediaHomeRow(r, i.queryResult(partial, len(partial), 0))
+			}
+			if body, err := json.Marshal(i.queryResult(partial, len(partial), 0)); err == nil {
+				frontend.PublishHomePartial(r.Context(), body)
 			}
 		}
-		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
+		publishFolders()
+		for index, view := range vs {
+			item, completed := readMediaHomeRow(r, view.Name, func(row *http.Request) map[string]any {
+				item, _ := i.collectionFolder(row, v, view)
+				return item
+			})
+			if completed {
+				folders[index] = item
+			}
+			if folders[index] != nil {
+				items = append(items, folders[index])
+			}
+			if progressive {
+				publishFolders()
+			}
+		}
 		frontend.SetHomeBuildStage(r.Context(), "Live TV")
 		if i.liveTVEnabled(r.Context(), v) {
 			if item, ok := i.collectionFolder(r, v, frontend.View{ID: ids.Decimal(liveTVViewNumber), Name: "Live TV", Type: "livetv"}); ok {
 				items = append(items, item)
 			}
 		}
+		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
+		frontend.SetHomeBuildStage(r.Context(), "Catch Up")
 		if item, ok := i.catchUpView(r, v); ok {
 			items = append(items, item)
 		}
+		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
+		frontend.SetHomeBuildStage(r.Context(), "Collections")
 		if folder, ok := i.collectionsFolder(r, v); ok {
 			items = append(items, folder)
 		}
+		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
 		frontend.SetHomeBuildStage(r.Context(), "personal views")
 		items = i.prependPersonalViews(r, v, items)
 		i.replyItems(w, r, i.queryResult(items, len(items), 0))

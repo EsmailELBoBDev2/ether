@@ -102,6 +102,7 @@ type homeEntry struct {
 	tmpl        *http.Request // the latest request of this shape, detached
 	pr          Request
 	progress    *homeEntry
+	snapshot    *homeBuild
 	failedAt    time.Time
 	pending     bool // refresh template without a reusable response
 	queued      bool
@@ -109,15 +110,18 @@ type homeEntry struct {
 }
 
 type homeFlight struct {
-	hard    homeStamp
-	cancel  context.CancelFunc
-	updated chan struct{}
-	err     error
+	hard     homeStamp
+	cancel   context.CancelFunc
+	updated  chan struct{}
+	err      error
+	baseline *homeEntry
 }
 
 type homeCache struct {
 	mu         sync.Mutex
 	entries    map[string]*homeEntry
+	closing    bool
+	work       sync.WaitGroup
 	bytes      int64
 	generation uint64
 	queue      chan string
@@ -510,7 +514,7 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 	c := s.homeCache()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ctx.Err() != nil || e.size > homeCacheMaxBytes/8 {
+	if ctx.Err() != nil || e.size > homeCacheMaxBytes/8 && (e.flight == nil || e.flight.updated == nil) {
 		return
 	}
 	old := c.entries[e.key]
@@ -642,7 +646,7 @@ func (s *Server) refreshHome(key string) {
 	// Start from the server context so an exact rebuild has its own deadline
 	// and can fill rows that exceeded the foreground budget.
 	ctx, finish, admitted := frontend.StartHomeBuild(s.ctx, func(row string) {
-		s.log.Warn("Home took too long to build", "route", route, "row", row)
+		s.log.Warn("Home took too long to build", "route", route, "row", row, "problem", "home-build-timeout")
 	})
 	if !admitted {
 		return

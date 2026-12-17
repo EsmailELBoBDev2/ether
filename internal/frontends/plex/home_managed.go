@@ -2,7 +2,9 @@ package plex
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -28,6 +30,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 	defer stop()
 	var started, observed *homeFlight
 	expired := false
+	joined := false
 	for {
 		now := time.Now()
 		c.mu.Lock()
@@ -35,7 +38,6 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		match := e != nil && e.hard.matches(hard, e.pluginItems)
 		if e != nil && e.flight != nil && e.flight.updated != nil && e.flight.hard != hard {
 			e.flight.cancel()
-			match = false
 		}
 		valid := match && !e.pending && responseexpiry.Valid(e.until, s.now())
 		if valid && len(e.checks) != 0 {
@@ -54,7 +56,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		stale := !valid || e.soft != soft || now.Sub(e.builtAt) >= homeRefreshAfter ||
 			e.outcome == homeProvisional && now.Sub(e.builtAt) >= homeProvisionalRefresh
 		head := r.Method == http.MethodHead
-		if !head && !expired && started == nil && stale && (e == nil || e.flight == nil) &&
+		if !c.closing && !head && !expired && started == nil && stale && (e == nil || e.flight == nil) &&
 			(!match || now.Sub(e.failedAt) >= homeProvisionalRefresh) {
 			if !valid {
 				var progress *homeEntry
@@ -86,6 +88,9 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			c.generation++
 			parent, cancel := context.WithCancel(s.ctx)
 			started = &homeFlight{hard: hard, cancel: cancel, updated: make(chan struct{})}
+			if e.progress != nil && e.progress.soft == soft && e.progress.hard == hard {
+				started.baseline = e.progress
+			}
 			e.flight, e.queued = started, false
 			needFallback := !valid && e.progress == nil
 			tmpl, prc := detachedTemplate(r, pr)
@@ -93,20 +98,26 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				scope: frontend.SectionHubScopeFrom(ctx), smallHost: frontend.SmallHostHomeRead(ctx),
 				build: build, tmpl: tmpl, pr: prc, flight: started}
 			e.tmpl, e.pr, e.build, e.scope = tmpl, prc, build, input.scope
-			c.mu.Unlock()
-			go s.buildManagedHome(parent, input, rev)
+			c.work.Add(1)
+			go func() {
+				defer c.work.Done()
+				s.buildManagedHome(parent, input, rev)
+			}()
 			// Only the request that admitted a cold build computes the short
-			// fallback. Other requests can read its result or the full progress.
+			// fallback. Other requests read the latest published state.
 			if needFallback {
 				select {
 				case homeFallbackWorkers <- struct{}{}:
+					c.work.Add(1)
 					go func() {
+						defer c.work.Done()
 						defer func() { <-homeFallbackWorkers }()
 						s.buildManagedFallback(r, input, rev)
 					}()
 				default:
 				}
 			}
+			c.mu.Unlock()
 			continue
 		}
 		if valid {
@@ -125,6 +136,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		if e != nil {
 			if e.flight != nil {
 				observed, updated = e.flight, e.flight.updated
+				joined = joined || started == nil && observed.hard == hard
 			}
 			if match && e.progress != nil && e.progress.hard.matches(hard, e.progress.pluginItems) {
 				progress = e.progress
@@ -138,10 +150,13 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		}
 		c.mu.Unlock()
 		if progress != nil && responseexpiry.Valid(progress.until, s.now()) && progress.checks.Valid(ctx) {
-			s.writeManagedHomePartial(w, r, progress)
-			return
+			publishHomePartial(r, progress.body)
+			if joined || expired || updated == nil {
+				s.writeManagedHomePartial(w, r, progress)
+				return
+			}
 		}
-		if buildErr != nil {
+		if buildErr != nil && (expired || updated == nil) {
 			writePluginShelfError(w, buildErr)
 			return
 		}
@@ -186,8 +201,17 @@ func (s *Server) writeManagedHomePartial(w http.ResponseWriter, r *http.Request,
 func (s *Server) buildManagedFallback(r *http.Request, input homeEntry, rev frontend.HomeRevision) {
 	// The flight owns its Request copy. The foreground takes another copy so
 	// optional variant failures cannot modify the background request state.
+	defer func() {
+		if err := recover(); err != nil {
+			s.log.Error("Home fallback failed", "route", input.route, "error", err)
+		}
+	}()
 	pr := input.pr
-	ctx, expiry, _ := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(withRequest(r.Context(), &pr), rev))
+	parent, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
+	ctx, expiry, _ := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(withRequest(parent, &pr), rev))
 	r = r.WithContext(ctx)
 	b := s.buildHomeScreen(r, input.build)
 	input.until, input.checks = expiry.Until(), expiry.Checks()
@@ -199,25 +223,73 @@ func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBui
 	if b.mc == nil || ctx.Err() != nil {
 		return
 	}
-	// Until plugin participation is known, require the plugin stamp too.
-	b.pluginItems = true
-	body, err := s.encodeResponse(r, b.mc)
-	if err != nil || len(body) > homeCacheMaxBytes/homeCacheMaxEntries {
-		return
-	}
-	input.body, input.section = body, b.section
-	input.impressions = s.impressionHubs(ctx, FromContext(ctx), b.mc.Hub, b.served)
 	flight := input.flight
-	input.pluginItems, input.flight = true, nil
 	c := s.homeCache()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if current := c.entries[input.key]; current != nil && current.flight != nil &&
-		current.flight == flight && ctx.Err() == nil &&
-		(!fallback || current.progress == nil) {
-		current.progress = &input
-		notifyHomeFlight(current.flight)
+	baseline := flight.baseline
+	c.mu.Unlock()
+	if !fallback && baseline != nil && baseline.snapshot != nil && baseline.section == b.section &&
+		responseexpiry.Valid(baseline.until, s.now()) && baseline.checks.Valid(ctx) {
+		b = mergeHomeProgress(FromContext(ctx), b, *baseline.snapshot)
+		if input.until.IsZero() || !baseline.until.IsZero() && baseline.until.Before(input.until) {
+			input.until = baseline.until
+		}
+		input.checks = append(input.checks, baseline.checks...)
 	}
+	body, err := s.encodeResponse(r, b.mc)
+	if err != nil || len(body) > homeCacheMaxBytes/8 {
+		return
+	}
+	input.body, input.section, input.snapshot = body, b.section, &b
+	input.impressions = s.impressionHubs(ctx, FromContext(ctx), b.mc.Hub, b.served)
+	// Until plugin participation is known, require the plugin stamp too.
+	input.pluginItems, input.flight = true, nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := c.entries[input.key]
+	if current == nil || current.flight != flight || ctx.Err() != nil {
+		return
+	}
+	if fallback {
+		flight.baseline = &input
+		if current.progress != nil {
+			return
+		}
+	}
+	current.progress = &input
+	notifyHomeFlight(flight)
+}
+
+func mergeHomeProgress(pr *Request, current, baseline homeBuild) homeBuild {
+	// Both inputs went through the route's filters and layout. A paged response
+	// is already a window of the row set, so retain its own offsets and rows.
+	if pr.HasPage {
+		return current
+	}
+	mc := *current.mc
+	mc.Hub = slices.Clone(mc.Hub)
+	current.served = maps.Clone(current.served)
+	if current.served == nil {
+		current.served = make(map[string]frontend.Hub)
+	}
+	seen := make(map[string]bool, len(mc.Hub))
+	for _, row := range mc.Hub {
+		seen[row.HubIdentifier] = true
+	}
+	for _, row := range baseline.mc.Hub {
+		id := row.HubIdentifier
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		mc.Hub = append(mc.Hub, row)
+		if source, ok := baseline.served[id]; ok {
+			current.served[id] = source
+		}
+	}
+	mc.Size = len(mc.Hub)
+	current.mc = &mc
+	return current
 }
 
 func notifyHomeFlight(f *homeFlight) {
@@ -229,19 +301,23 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 	c := s.homeCache()
 	f := input.flight
 	defer func() {
+		failed := parent.Err() == nil
+		if err := recover(); err != nil {
+			s.log.Error("Home build failed", "route", input.route, "error", err)
+		}
 		f.cancel()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if e := c.entries[input.key]; e != nil && e.flight == f {
 			e.flight = nil
-			if e.generation != input.generation {
+			if failed && e.generation != input.generation {
 				e.failedAt = time.Now()
 			}
 		}
 		close(f.updated)
 	}()
 	ctx, finish, admitted := frontend.StartHomeBuild(parent, func(row string) {
-		s.log.Warn("Home took too long to build", "route", input.route, "row", row)
+		s.log.Warn("Home took too long to build", "route", input.route, "row", row, "problem", "home-build-timeout")
 	})
 	if !admitted {
 		return
@@ -267,7 +343,7 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 		f.err = b.err
 		c.mu.Unlock()
 	}
-	if b.err != nil || b.skipCache || b.outcome == homeFailed || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
+	if b.err != nil || b.skipCache || b.outcome == homeFailed || (isSectionHome(input.route) && b.outcome == homeProvisional) || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
 		s.saveManagedProgress(r, input, b, false)
 		return
 	}
@@ -278,4 +354,10 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 	}
 	s.collectHomeEntryFacts(r, b, entry)
 	s.storeHome(ctx, entry)
+	c.mu.Lock()
+	stored := c.entries[input.key] == entry
+	c.mu.Unlock()
+	if !stored {
+		s.saveManagedProgress(r, input, b, false)
+	}
 }

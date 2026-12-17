@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -303,6 +304,48 @@ func cdnReplayApproval(impl Provider) (cdnEdgeApprover, bool) {
 	return approver, true
 }
 
+var errDeadHostCandidate = errors.New("replacement CDN link did not serve the requested range")
+
+// refreshDeadHostLink keeps failed background reads on their existing
+// account and torrent. A new authority must deliver bytes before we use it.
+func (f *remoteFile) refreshDeadHostLink(ctx context.Context, p Payload, recovery deadHostRecovery) (Payload, error) {
+	if PlayCacheOnly(ctx) {
+		return p, ErrPlayCacheDeferred
+	}
+	account := f.e.svc.entryByID(p.Provider)
+	if account == nil {
+		return p, core.ErrSourceUnavailable
+	}
+	if err := account.blocked(f.e.now()); err != nil {
+		return p, err
+	}
+	return f.e.svc.relinkWithValidation(ctx, account, p, func(out Payload) error {
+		host := urlHost(out.URL)
+		if host == "" {
+			return errDeadHostCandidate
+		}
+		// A new token on the original node can still be replayed to a
+		// provider-approved edge when the link refresh wave is exhausted.
+		if dialAddr(out.URL) == dialAddr(recovery.failed) {
+			return nil
+		}
+		if f.e.backoff.down(host) || f.e.torBoxHostPaused(out.Provider, out.URL) {
+			return errDeadHostCandidate
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, edgeProbeBudget)
+		defer cancel()
+		probeCtx = f.e.providerMediaContext(probeCtx, out.Provider, out.URL)
+		probeCtx = f.e.svc.withProviderLinkDNS(probeCtx, out, out.URL)
+		off := min(max(recovery.start, 0), f.size-1)
+		wireOff, _, wireSize := out.wireRange(off, off)
+		if f.e.probeLink(probeCtx, out.URL, wireOff, wireSize) != probeApproved {
+			return errDeadHostCandidate
+		}
+		f.e.recent.recordDelivery(out.Provider, host, f.e.now(), true)
+		return nil
+	})
+}
+
 // resumeOnAnotherEdge replays the file's current link onto a candidate
 // edge: recent completed-block hosts (recentEdges) are preferred,
 // followed by persisted provider-issued authorities from the same account
@@ -326,7 +369,7 @@ func cdnReplayApproval(impl Provider) (cdnEdgeApprover, bool) {
 // remembered edge (Payload.OnReplayEdge): the media read that follows will
 // refuse redirects, keeping the token inside the approved CDN.
 func (f *remoteFile) resumeOnAnotherEdge(ctx context.Context, failed string, usable func(string) bool, start int64) (moved, replayed bool) {
-	return f.rerouteWave(ctx, failed, usable, start, nil)
+	return f.rerouteWave(ctx, failed, usable, start, nil, false)
 }
 
 // rerouteWave is the replay wave; a non-nil visit map selects DISCOVERY
@@ -334,7 +377,7 @@ func (f *remoteFile) resumeOnAnotherEdge(ctx context.Context, failed string, usa
 // without spending attempts, every probe records its candidate, and only
 // a flowing (approved) route is adopted — a discovery wave that merely
 // dribbles ends empty-handed, leaving the degraded route in place.
-func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func(string) bool, start int64, visit map[string]bool) (moved, replayed bool) {
+func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func(string) bool, start int64, visit map[string]bool, dead bool) (moved, replayed bool) {
 	p, gen := f.payload()
 	off := min(max(start, 0), f.size-1)
 	changed := true // the first pass always runs; later ones only once the link moved under us
@@ -347,7 +390,10 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 		}
 		hosts := f.e.recent.freshest(p.Provider, urlHost(failed), f.e.backoff.down, f.e.now())
 		background := f.e.torBoxBackground(ctx, p.Provider)
-		if !background {
+		// A dead route can be replaced by a provider-issued edge after a
+		// strict probe. Recovering from throttling still requires known flow.
+		requireKnownFlow := background && !dead
+		if !requireKnownFlow {
 			hosts = append(hosts, f.e.svc.knownCDNHosts(ctx, p.Provider)...)
 		}
 		seen := make(map[string]bool)
@@ -381,7 +427,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 				return false, false
 			}
 			if host == urlHost(failed) || f.e.backoff.down(host) ||
-				background && !f.e.recent.flows(p.Provider, host, f.e.now()) {
+				requireKnownFlow && !f.e.recent.flows(p.Provider, host, f.e.now()) {
 				continue
 			}
 			if !approver.approvesCDNEdge(p.URL, host) {

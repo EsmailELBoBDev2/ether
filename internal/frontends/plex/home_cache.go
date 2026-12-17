@@ -495,6 +495,11 @@ func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev fronte
 	if serveStale {
 		hard += fmt.Sprintf("|%d|%d|%d", grants, accounts, safety)
 	}
+	if !section {
+		// Changes to the evidence behind Newly Available rows need a new
+		// response even when ordinary activity can refresh behind the screen.
+		hard += "|" + rev.AvailabilityRows
+	}
 	if restricted {
 		hard += "|" + strconv.FormatInt(rev.Policy, 36)
 	} else if !section || !rev.ScopedSectionHubs {

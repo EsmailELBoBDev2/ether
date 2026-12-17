@@ -225,9 +225,15 @@ func TestManagedHomeStampsDistinguishContentAndVisibility(t *testing.T) {
 		t.Fatal("library Recommended must keep its strict stamp")
 	}
 
+	rev.AvailabilityRows = "newly verified title"
+	admitted, _ := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/promoted", true)
+	if next.matches(admitted, true) {
+		t.Fatal("newly available titles must invalidate the stored Home")
+	}
+
 	rev.ViewerVisibility = "new rules"
 	changed, _ := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/promoted", true)
-	if next.matches(changed, true) {
+	if admitted.matches(changed, true) {
 		t.Fatal("new visibility rules must invalidate the stored Home")
 	}
 }

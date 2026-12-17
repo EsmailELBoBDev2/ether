@@ -953,6 +953,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				if protocol == "vela" {
 					revision.Ranking = ranking
 				} else {
+					revision.AvailabilityRows = rows
 					revision.Viewer += "." + ranking + "." + rows
 				}
 			}

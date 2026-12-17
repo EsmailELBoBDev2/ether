@@ -3255,6 +3255,10 @@ func (e *entry) link(ctx context.Context, h Handle) (DirectLink, error) {
 
 // relink regenerates a link on the payload's own provider.
 func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, error) {
+	return s.relinkWithValidation(ctx, e, p, nil)
+}
+
+func (s *Service) relinkWithValidation(ctx context.Context, e *entry, p Payload, validate func(Payload) error) (Payload, error) {
 	if err := e.acquire(ctx); err != nil {
 		return p, err
 	}
@@ -3295,6 +3299,11 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 		p.URL, p.Expires, p.RefreshAt, p.noCache, p.OnReplayEdge, p.Redirectable = dl.URL, dl.Expires, dl.refreshAt, dl.noCache, false, dl.redirectable
 		s.attestProviderLink(e.p, &p)
 		e.count(func(st *ProviderStats) { st.LinksRefreshed++ })
+		if validate != nil {
+			if err := validate(p); err != nil {
+				return p, err
+			}
+		}
 		s.savePayload(ctx, p)
 		return p, nil
 	}

@@ -1149,6 +1149,15 @@ func (f *remoteFile) usableMediaLink(p Payload) bool {
 // account and replay marker travel together), refreshing when the current
 // one is stale or (force) failed at generation gen.
 func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload, int, error) {
+	return f.linkWithRecovery(ctx, force, nil, gen...)
+}
+
+type deadHostRecovery struct {
+	failed string
+	start  int64
+}
+
+func (f *remoteFile) linkWithRecovery(ctx context.Context, force bool, recovery *deadHostRecovery, gen ...int) (Payload, int, error) {
 	p, g, expired := f.linkSnapshot()
 	if err := ctx.Err(); err != nil {
 		return p, g, err
@@ -1182,7 +1191,9 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	}
 	var out Payload
 	var err error
-	if expired {
+	if recovery != nil {
+		out, err = f.refreshDeadHostLink(ctx, p, *recovery)
+	} else if expired {
 		out, err = f.renewExpiredLink(ctx, p)
 	} else {
 		out, err = f.e.svc.Refresh(ctx, p, force)
@@ -1194,7 +1205,7 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 		f.e.stats.errors.Add(1)
 		return Payload{}, g, err
 	}
-	if f.e.torBoxBackground(ctx, p.Provider) && p.URL != "" &&
+	if recovery == nil && f.e.torBoxBackground(ctx, p.Provider) && p.URL != "" &&
 		(out.Provider != p.Provider || urlHost(out.URL) != urlHost(p.URL)) &&
 		(!f.e.recent.flows(out.Provider, urlHost(out.URL), f.e.now()) || f.e.torBoxHostPaused(out.Provider, out.URL)) {
 		return p, g, core.ErrSourceUnavailable
@@ -1340,6 +1351,10 @@ const (
 // Readers share one wave. A changed URL can be probed immediately, while
 // identical failed probes and API waves remain bounded separately.
 func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start int64) bool {
+	return f.rerouteHost(ctx, failed, gen, start, false)
+}
+
+func (f *remoteFile) rerouteHost(ctx context.Context, failed string, gen int, start int64, dead bool) bool {
 	if f.e.svc == nil || f.e.backoff == nil {
 		return false
 	}
@@ -1376,7 +1391,7 @@ func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start 
 			return false
 		}
 		rctx, cancel := context.WithTimeout(ctx, rerouteBudget)
-		moved, replayed := f.resumeOnAnotherEdge(rctx, failed, usable, start)
+		moved, replayed := f.rerouteWave(rctx, failed, usable, start, nil, dead)
 		cancel()
 		if replayed {
 			f.mu.Lock()
@@ -1393,7 +1408,7 @@ func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start 
 	if replay() {
 		return true
 	}
-	if background {
+	if background && !dead {
 		return false
 	}
 	if p, _ := f.payload(); f.e.accountMediaRefusal(p.Provider) != nil {
@@ -1407,9 +1422,16 @@ func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start 
 	}
 	wctx, cancel := context.WithTimeout(ctx, rerouteBudget)
 	p, _ = f.payload()
+	var recovery *deadHostRecovery
+	if background {
+		recovery = &deadHostRecovery{failed: failed, start: start}
+	}
 	moved := false
 	for i := 1; i <= rerouteLinks && !moved; i++ {
-		lp, g, err := f.link(wctx, true, gen)
+		lp, g, err := f.linkWithRecovery(wctx, true, recovery, gen)
+		if errors.Is(err, errDeadHostCandidate) {
+			continue
+		}
 		if err != nil {
 			f.e.log.Warn("debrid link refresh after media host failure failed", "release", f.id,
 				"provider", p.Provider, "failedHost", urlHost(failed), "err", sanitize(err))
@@ -1417,7 +1439,7 @@ func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start 
 		}
 		gen = g
 		u := lp.URL
-		moved = usable(u)
+		moved = usable(u) && (!background || f.e.recent.flows(lp.Provider, urlHost(u), f.e.now()))
 		f.e.log.Info("debrid link refreshed after media host failure", "release", f.id, "provider", p.Provider,
 			"failedHost", urlHost(failed), "host", urlHost(u), "attempt", i, "newHost", moved)
 	}
@@ -1521,7 +1543,7 @@ func (f *remoteFile) discoverStrictRoute(hctx context.Context, cancel context.Ca
 	usable := func(u string) bool {
 		return u != "" && dialAddr(u) != failedAddr && !f.e.backoff.down(urlHost(u))
 	}
-	moved, replayed := f.rerouteWave(wctx, failed, usable, 0, visit)
+	moved, replayed := f.rerouteWave(wctx, failed, usable, 0, visit, false)
 	if replayed {
 		return // promoted on flow proof; the degraded state ended in the wave
 	}
@@ -2712,7 +2734,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			return nil, timing{}, servedBy{}, err
 		}
 		u := snap.URL
-		if !core.IsSubtitleRead(ctx) && attempt == 0 && f.e.backoff != nil && f.e.backoff.down(urlHost(u)) && f.reroute(ctx, u, gen, start) {
+		if !core.IsSubtitleRead(ctx) && attempt == 0 && f.e.backoff != nil && f.e.backoff.down(urlHost(u)) && f.rerouteHost(ctx, u, gen, start, true) {
 			// The link points at a node other requests just found dead.
 			if snap, gen, err = f.link(ctx, false); err != nil {
 				return nil, timing{}, servedBy{}, err
@@ -2876,7 +2898,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			// this range on a fresh link on a live node, for read-ahead and
 			// prefetch too: they meet the dead node first. A network outage
 			// never establishes that the file is missing.
-			if f.reroute(ctx, u, gen, start) {
+			if f.rerouteHost(ctx, u, gen, start, isConnRefused(err)) {
 				rerouted = true
 				continue
 			}

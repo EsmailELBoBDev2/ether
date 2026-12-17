@@ -133,9 +133,10 @@ type Service struct {
 	playTrialsMu  sync.Mutex
 	playTrials    map[leaseKey]*playTrial
 	removedTrials *lru.Cache[leaseKey, struct{}]
-	// pendingRemovals are deferred deletes not sent yet; a Play that takes
-	// the item up meanwhile marks it, and the delete is not sent.
-	pendingRemovals map[leaseKey]*atomic.Bool
+	// pendingRemovals are deletes not sent yet, one entry per item while
+	// any of them is pending; a take-up meanwhile marks it, and no delete
+	// of the item is sent.
+	pendingRemovals map[leaseKey]*pendingRemoval
 
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata

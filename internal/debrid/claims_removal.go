@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -100,32 +101,52 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 	})
 }
 
-// pend marks a delete of id as pending until done is called; a Play that
-// takes the item up meanwhile (reusePlayTrial) sets the attempt's taken.
+// pendingRemoval is one item with deletes pending: every registration of
+// it shares the taken flag, and the entry lives until the last of them is
+// done (refs, under playTrialsMu).
+type pendingRemoval struct {
+	taken atomic.Bool
+	refs  int
+}
+
+// pend marks a delete of id as pending until done is called; a take-up of
+// the item meanwhile (takeUp) sets the attempt's taken. done is safe to
+// call more than once.
 func (a *claimAttempt) pend(id string) (done func()) {
 	s := a.scope
 	if s.svc == nil {
 		return func() {}
 	}
-	key, flag := leaseKey{s.providerID, id}, new(atomic.Bool)
+	key := leaseKey{s.providerID, id}
 	s.svc.playTrialsMu.Lock()
 	if s.svc.pendingRemovals == nil {
-		s.svc.pendingRemovals = map[leaseKey]*atomic.Bool{}
+		s.svc.pendingRemovals = map[leaseKey]*pendingRemoval{}
 	}
-	if old := s.svc.pendingRemovals[key]; old != nil {
-		flag = old
+	p := s.svc.pendingRemovals[key]
+	if p == nil {
+		p = &pendingRemoval{}
+		s.svc.pendingRemovals[key] = p
 	}
-	s.svc.pendingRemovals[key] = flag
+	p.refs++
 	s.svc.playTrialsMu.Unlock()
 	a.mu.Lock()
-	a.taken = flag
+	a.taken = &p.taken
 	a.mu.Unlock()
-	return func() {
+	return sync.OnceFunc(func() {
 		s.svc.playTrialsMu.Lock()
-		if s.svc.pendingRemovals[key] == flag {
+		if p.refs--; p.refs == 0 && s.svc.pendingRemovals[key] == p {
 			delete(s.svc.pendingRemovals, key)
 		}
 		s.svc.playTrialsMu.Unlock()
+	})
+}
+
+// takeUpLocked marks a pending delete of the item as taken up: a Play, an
+// acquisition or a queued download now uses it. The caller holds
+// playTrialsMu.
+func (s *Service) takeUpLocked(key leaseKey) {
+	if p := s.pendingRemovals[key]; p != nil {
+		p.taken.Store(true)
 	}
 }
 
@@ -270,6 +291,9 @@ func guardRemove(ctx context.Context) error {
 }
 
 func (a *claimAttempt) isTaken() bool {
+	if a == nil {
+		return false
+	}
 	a.mu.Lock()
 	t := a.taken
 	a.mu.Unlock()

@@ -745,17 +745,35 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 // FetchNZB implements core.Indexer by routing to the originating client.
 // Events are emitted by the client at the point of cache hit, budget refusal
 // or HTTP download.
-// DeadHereKey is Client.DeadHereKey for the release's indexer; "" for a
-// library release, which names its record itself.
+// DeadHereKey is Client.DeadHereKey for the release's indexer, with the
+// release named as Play's fetch names it; "" for a library release, which
+// names its record itself.
 func (m *Manager) DeadHereKey(ctx context.Context, r core.Release) (vault.Key, error) {
 	if vault.KeyOf(r) != "" || r.Protocol == core.ProtocolTorrent {
 		return "", nil
 	}
-	cl, err := m.releaseClient(r)
+	cl, r, err := m.boundClient(r)
 	if err != nil {
 		return "", nil // no indexer for it: the check reports that as before
 	}
 	return cl.DeadHereKey(ctx, r)
+}
+
+// boundClient is the client a release came from, and the release as that
+// client names its own results: one without an IndexerID is bound again.
+func (m *Manager) boundClient(r core.Release) (*Client, core.Release, error) {
+	cl, err := m.releaseClient(r)
+	if err != nil {
+		return nil, r, err
+	}
+	if r.IndexerID == "" {
+		if cl.Config().UsesBackend() {
+			r = cl.bindReleases([]core.Release{r})[0]
+		} else {
+			r = cl.feedReleases([]core.Release{r})[0]
+		}
+	}
+	return cl, r, nil
 }
 
 func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
@@ -780,16 +798,9 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		touchVaultForRead(ctx, m.opts.Vault, key)
 		return rec.XML, nil
 	}
-	cl, err := m.releaseClient(r)
+	cl, r, err := m.boundClient(r)
 	if err != nil {
 		return nil, err
-	}
-	if r.IndexerID == "" {
-		if cl.Config().UsesBackend() {
-			r = cl.bindReleases([]core.Release{r})[0]
-		} else {
-			r = cl.feedReleases([]core.Release{r})[0]
-		}
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
 	if errors.Is(err, core.ErrSourceAuth) {

@@ -117,3 +117,38 @@ func TestOwnerVerifyScopesItsVerdict(t *testing.T) {
 		t.Fatalf("after verify and another indexer's store: %+v (%v), scope %q", o, err, scope)
 	}
 }
+
+// A stream's healthy read clears a Dead it saw mid-play, but not one an
+// article check proved on the same providers.
+func TestHealthyReadClearsOnlyAMidPlayDead(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := []config.UsenetProvider{{ID: "a", Host: "127.0.0.1", Port: 1, Enabled: true, Connections: 1}}
+	a := &App{vault: v, fetcher: usenet.New(providers, usenet.Options{})}
+	defer a.fetcher.Close()
+	a.syncProviderScope()
+	nzb := []byte(`<nzb><file subject="Movie.2020.1080p.WEB-DL.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">h1@x</segment></segments></file></nzb>`)
+	k, err := v.Put(ctx, vault.PutRequest{NZB: nzb, Release: core.Release{IndexerID: "idx1", ID: "r1", Name: "Movie.2020.1080p.WEB-DL"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := a.vaultStreamOptions(config.Config{})
+	a.streamScopes.note(k, a.fetcher)
+	opts.OnMissing(vaultStreamPrefix + string(k))
+	opts.OnHealthy(vaultStreamPrefix + string(k))
+	if o, err := v.(vault.OutcomeReader).Outcome(ctx, k); err != nil || o.Health != vault.HealthOK {
+		t.Fatalf("a healthy read after a mid-play miss: %+v (%v)", o, err)
+	}
+	scope, _ := a.fetcher.Scope()
+	if err := vault.MarkChecked(ctx, v, k, vault.HealthDead, scope); err != nil {
+		t.Fatal(err)
+	}
+	opts.OnHealthy(vaultStreamPrefix + string(k))
+	if o, err := v.(vault.OutcomeReader).Outcome(ctx, k); err != nil || o.Health != vault.HealthDead || o.Scope != scope {
+		t.Fatalf("a healthy read after a proved Dead: %+v (%v)", o, err)
+	}
+}

@@ -1115,7 +1115,16 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	_, previouslyAccepted := s.pos[h]
 	_, previouslyRejected := s.neg[h]
 	s.mu.RUnlock()
-	if refresh := s.unknownTokenRefresher(); !ownerRead && refresh != nil && !previouslyAccepted && !previouslyRejected {
+	refresh := s.unknownTokenRefresher()
+	firstCheck := !ownerRead && refresh != nil && !previouslyAccepted && !previouslyRejected
+	if firstCheck {
+		var known bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_checked_plex_tokens WHERE token_hash=?)`, h).Scan(&known); err != nil {
+			return validation{}, err
+		}
+		firstCheck = !known
+	}
+	if firstCheck {
 		_ = refresh(ctx)
 		if u, acc, matched, err := s.acceptDurable(h, s.o.Now()); matched {
 			var plexID int64
@@ -1139,7 +1148,9 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	acct, err := s.o.Validator.Account(ctx, token)
 	if err != nil {
 		if errors.Is(err, core.ErrUnauthorized) {
-			s.reject(h)
+			if revokeErr := s.rejectRevokedPlexToken(ctx, h); revokeErr != nil {
+				return validation{}, revokeErr
+			}
 			return validation{}, core.ErrUnauthorized
 		}
 		u, acc, staleErr := s.stale(h, err)
@@ -1219,7 +1230,9 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		}
 		if err != nil {
 			if errors.Is(err, core.ErrUnauthorized) {
-				s.reject(h)
+				if revokeErr := s.rejectRevokedPlexToken(ctx, h); revokeErr != nil {
+					return validation{}, revokeErr
+				}
 				return validation{}, core.ErrUnauthorized
 			}
 			u, acc, staleErr := s.stale(h, err)
@@ -1333,6 +1346,9 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 			s.rejectNotShared(h, acct.ID)
 		}
 		return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
+	}
+	if firstCheck {
+		s.rememberPlexCheck(ctx, h)
 	}
 	s.touch(u.ID, s.o.Now())
 	return validation{user: u, acc: acc, plexID: u.PlexID}, nil

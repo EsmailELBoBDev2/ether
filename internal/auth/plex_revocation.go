@@ -11,7 +11,8 @@ func init() {
 	const schema = `
 CREATE TABLE auth_plex_epoch (id INTEGER PRIMARY KEY, epoch BIGINT NOT NULL);
 INSERT INTO auth_plex_epoch VALUES(1,0);
-CREATE TABLE auth_removed_plex_tokens (token_hash TEXT PRIMARY KEY);`
+CREATE TABLE auth_removed_plex_tokens (token_hash TEXT PRIMARY KEY);
+CREATE TABLE auth_checked_plex_tokens (token_hash TEXT PRIMARY KEY);`
 	store.Register("auth", 15, schema+`
 CREATE TRIGGER auth_plex_user_changed AFTER UPDATE OF active,is_owner,plex_id,origin,allowed_libraries,plex_sections ON auth_users
 WHEN OLD.active<>NEW.active OR OLD.is_owner<>NEW.is_owner OR OLD.plex_id IS NOT NEW.plex_id OR OLD.origin<>NEW.origin OR OLD.allowed_libraries<>NEW.allowed_libraries OR OLD.plex_sections<>NEW.plex_sections
@@ -79,4 +80,26 @@ func (s *Service) syncPlexCredential(ctx context.Context, hash string) error {
 		return s.reload(ctx)
 	}
 	return nil
+}
+
+// rememberPlexCheck keeps first-use share reconciliation from repeating after
+// a validated personal token falls out of the bounded process cache.
+func (s *Service) rememberPlexCheck(ctx context.Context, hash string) {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO auth_checked_plex_tokens(token_hash) VALUES(?) ON CONFLICT DO NOTHING`, hash); err != nil {
+		s.log.Debug("remember Plex credential share check", "err", err)
+	}
+}
+
+func (s *Service) rejectRevokedPlexToken(ctx context.Context, hash string) error {
+	s.mu.RLock()
+	_, known := s.pos[hash]
+	s.mu.RUnlock()
+	s.reject(hash)
+	if !known {
+		return nil
+	}
+	// Only persist revocation for a credential we previously accepted.
+	// Arbitrary bad input must not grow a durable denial list.
+	_, err := s.db.ExecContext(ctx, `INSERT INTO auth_removed_plex_tokens(token_hash) VALUES(?) ON CONFLICT DO NOTHING`, hash)
+	return err
 }

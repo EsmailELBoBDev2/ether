@@ -49,6 +49,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	origin := frontend.WatchOrigin{
+		PlaybackProbe:           r.Method == http.MethodHead,
 		SuppressMetadataRefresh: true, TimelinePositionOmitted: !q.Has("time"),
 		Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID,
 		DeviceID: s.dashboard().SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform).ID,

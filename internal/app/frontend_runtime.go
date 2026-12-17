@@ -881,6 +881,10 @@ func (r *frontendRuntime) close() {
 	}
 	r.closed = true
 	r.mu.Unlock()
+	if r.app != nil && r.app.stats != nil {
+		r.app.stats.BeginShutdown()
+	}
+	r.plex.PreservePlaybackForShutdown()
 	r.stop()
 	if r.cancel != nil {
 		r.cancel()

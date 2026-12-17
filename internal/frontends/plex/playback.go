@@ -4625,6 +4625,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		if isReleaseChoice(releaseID) {
 			caps = s.releaseChoiceCaps(pr, key)
 		}
+		if !download && r.Method == http.MethodGet && pr.ClientID != "" {
+			caps.RestartRangeStart = restartRangeStart(r.Header.Get("Range"))
+		}
 		if download && releaseID == "" {
 			if mh := s.cfg().Downloads.MaxHeight; mh > 0 && (caps.MaxHeight == 0 || caps.MaxHeight > mh) {
 				caps.MaxHeight = mh

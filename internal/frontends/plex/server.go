@@ -333,10 +333,10 @@ func NewServer(d Deps) *Server {
 		ctx:               ctx,
 		cancel:            cancel,
 	}
-	s.restartHLS.started = s.now()
 	s.usePlaybackBroker(host.Sessions)
 	initHost := host
 	s.hostPtr.Store(&initHost)
+	s.restartHLS.started = s.now()
 	initSvc := s.svc()
 	s.svcPtr.Store(&initSvc)
 	s.shelfWriter = &shelfPersistence{pending: map[string]shelfWrite{}, active: map[string]bool{}, wake: make(chan struct{}, 1)}
@@ -1300,6 +1300,7 @@ func (s *Server) canSeeSectionCtx(ctx context.Context, u *frontend.User, id int)
 
 func (s *Server) expireTranscodes(now time.Time, ttl time.Duration) {
 	for _, id := range s.transcodes.expire(now, ttl) {
+		s.deleteRestartHLS(id)
 		s.revokeReadCapability(id)
 	}
 }

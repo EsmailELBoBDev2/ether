@@ -130,5 +130,17 @@ func (s *Server) Prune(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 	ids, refs := s.playIDs.liveVariantIDs()
-	return s.variantIDs.prune(ctx, ids, refs)
+	count, err := s.variantIDs.prune(ctx, ids, refs)
+	if err != nil {
+		return count, err
+	}
+	if db := s.runtimeDB(); db != nil && s.clusterNode() == nil {
+		result, err := db.ExecContext(ctx, `DELETE FROM plex_restart_hls WHERE saved_at<?`, s.now().Add(-24*time.Hour).UnixMilli())
+		if err != nil {
+			return count, err
+		}
+		removed, err := result.RowsAffected()
+		return count + removed, err
+	}
+	return count, nil
 }

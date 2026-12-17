@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"path"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -28,11 +31,12 @@ CREATE INDEX plex_restart_hls_client ON plex_restart_hls(viewer_id,client_id,ite
 }
 
 type restartHLSWork struct {
-	started time.Time
-	mu      sync.Mutex
-	closed  bool
-	active  map[string]bool
-	wg      sync.WaitGroup
+	started  time.Time
+	preserve atomic.Bool
+	mu       sync.Mutex
+	closed   bool
+	active   map[string]bool
+	wg       sync.WaitGroup
 }
 
 func (w *restartHLSWork) close() {
@@ -44,6 +48,7 @@ func (w *restartHLSWork) close() {
 
 type restartHLSBinding struct {
 	ID, PlaybackID, ClientID, PlayID string
+	SourceRevision                   string
 	StreamToken, ReadToken           string
 	ViewerID                         int64
 	Item                             frontend.RatingKey
@@ -72,6 +77,14 @@ func (s *Server) saveRestartHLS(ctx context.Context, e *transcodeEntry, hs front
 		ViewerID: e.userID, Item: e.key, Caps: e.caps, Options: e.opts,
 		Subtitle: e.subtitle, Offset: e.offset, Request: req,
 	}
+	if pb := s.playback(); pb != nil {
+		if ps, ok := pb.Session(e.playID); ok {
+			binding.SourceRevision = frontend.PlaybackSourceRevision(ps)
+		}
+	}
+	if binding.SourceRevision == "" {
+		return
+	}
 	raw, err := json.Marshal(binding)
 	if err != nil || len(raw) > 256<<10 {
 		return
@@ -86,7 +99,7 @@ func (s *Server) saveRestartHLS(ctx context.Context, e *transcodeEntry, hs front
 }
 
 func (s *Server) deleteRestartHLS(id string) {
-	if db := s.runtimeDB(); db != nil && s.clusterNode() == nil {
+	if db := s.runtimeDB(); db != nil && s.clusterNode() == nil && !s.restartHLS.preserve.Load() {
 		ctx, cancel := context.WithTimeout(s.ctx, time.Second)
 		defer cancel()
 		if _, err := db.ExecContext(ctx, `DELETE FROM plex_restart_hls WHERE id=?`, id); err != nil && ctx.Err() == nil {
@@ -140,20 +153,17 @@ func (s *Server) readRestartableTranscode(r *http.Request, id string) (*transcod
 	if e, ok := s.transcodes.get(id); ok {
 		return e, true
 	}
-	if !s.capabilityPathForRestart(r, id) {
+	if mediaID, valid := strictPlexMediaID(r); !valid || mediaID != id {
 		return nil, false
 	}
 	b, ok := s.loadRestartHLS(r.Context(), id, 0, "", 0, "")
 	if !ok {
 		return nil, false
 	}
-	s.readCaps.restore(b.ReadToken, b.ID, b.ClientID, b.ViewerID, b.Item)
+	if b.ReadToken != "" && readCapFrom(r) == b.ReadToken {
+		s.readCaps.restore(b.ReadToken, b.ID, b.ClientID, b.ViewerID, b.Item)
+	}
 	return b.entry(), true
-}
-
-func (s *Server) capabilityPathForRestart(r *http.Request, id string) bool {
-	mediaID, ok := strictPlexMediaID(r)
-	return ok && mediaID == id
 }
 
 func (b restartHLSBinding) entry() *transcodeEntry {
@@ -180,6 +190,10 @@ func (s *Server) queueRestartHLS(ctx context.Context, pr *Request, item frontend
 		return false
 	}
 	req := b.Request
+	file := path.Base(media)
+	if media != "" && file != "index.m3u8" && !strings.HasPrefix(file, "g-"+req.MediaGeneration+"-") {
+		return false
+	}
 	if media == "" {
 		if position < b.Offset || req.Info.Duration > 0 && position >= req.Info.Duration {
 			return false
@@ -235,6 +249,10 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 	if _, owned := s.plexHLSSession(b.ID); owned || s.playbackOwners.Stale(b.ViewerID, b.ClientID, b.Item, b.PlaybackID) {
 		return
 	}
+	if old, exists := s.transcodes.table.Get(b.ID); exists && (old.UserID != b.ViewerID ||
+		old.ClientID != b.ClientID || old.Key != 0 && old.Key != b.Item || old.StreamToken != b.StreamToken) {
+		return
+	}
 	if _, ok := s.loadRestartHLS(ctx, b.ID, b.ViewerID, b.ClientID, b.Item, b.PlaybackID); !ok {
 		return
 	}
@@ -260,6 +278,7 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 	}
 	p := replayPlay(playRequest{key: b.Item, sessionID: b.ID}, b.entry())
 	p.caps.Remote = pr.ClientCaps(0).Remote
+	p.caps.RestartSourceID = b.PlayID
 	s.stampViewerTranscoding(user, &p.caps)
 	if limit, ok := s.policy().(frontend.BitrateAccessPolicy); ok {
 		if kbps := limit.BitrateLimit(user); kbps > 0 && req.Decision.BitrateKbps > kbps {
@@ -273,7 +292,7 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 		}
 	}
 	ps, err := s.prepareForRelease(ctx, user, b.Item, p.caps, req.ReleaseID, true)
-	if err != nil || ps == nil || ps.SourceReleaseID() != req.ReleaseID {
+	if err != nil || ps == nil || ps.SourceReleaseID() != req.ReleaseID || frontend.PlaybackSourceRevision(ps) != b.SourceRevision {
 		return
 	}
 	if _, err = s.publishBrokerPlayback(ctx, pr, p, ps); err != nil {
@@ -300,4 +319,21 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 		s.reportBrokerTimeline(frontend.WithTimelineStored(ctx), pr, b.Item, position, req.Info.Duration, "playing", b.ID)
 	}
 	s.saveRestartHLS(ctx, entry, hs, req)
+}
+
+// A suffix or multipart range does not identify a forward playback position.
+func restartRangeStart(raw string) int64 {
+	spec, ok := strings.CutPrefix(strings.TrimSpace(raw), "bytes=")
+	if !ok || strings.Contains(spec, ",") {
+		return 0
+	}
+	start, _, ok := strings.Cut(spec, "-")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.ParseInt(start, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return max(n, 0)
 }

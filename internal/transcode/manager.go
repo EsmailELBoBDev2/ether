@@ -2091,9 +2091,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			startSeg = at
 		}
 	}
-	if proto == core.ProtocolHLS && plan != nil && !req.LiveInput {
+	if proto == core.ProtocolHLS && plan != nil && total > 0 && !req.LiveInput {
 		if req.RestartPosition > 0 {
-			startSeg = plan.IndexAt(req.RestartPosition)
+			startSeg = min(total-1, plan.IndexAt(req.RestartPosition-base))
 		} else if req.RestartSegment != nil && *req.RestartSegment >= 0 && *req.RestartSegment < total {
 			startSeg = *req.RestartSegment
 		}

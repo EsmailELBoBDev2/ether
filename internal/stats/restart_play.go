@@ -21,6 +21,11 @@ func playbackPositionMS(p *core.PlaySession) int64 {
 const restartReportWindow = 5 * time.Minute
 const restartReportIdle = time.Minute
 
+// BeginShutdown distinguishes a process exit from the viewer stopping a play.
+func (s *Service) BeginShutdown() {
+	s.shuttingDown.Store(true)
+}
+
 type restartScope struct {
 	viewer   int64
 	key      core.RatingKey
@@ -52,8 +57,9 @@ func (s *Service) interruptedPlay(ctx context.Context, scope restartScope, now t
 		WHERE p.node_id=? AND p.user_id=? AND p.rating_key=? AND p.client_protocol=?
 		AND (p.playback_client_id=? OR (p.playback_client_id='' AND EXISTS (
 			SELECT 1 FROM stats_device_registry d WHERE d.client_identifier=? AND d.latest_play_id=p.id)))
-		AND p.restart_closed_at>=? AND p.restart_closed_at<=?
+		AND p.error='' AND p.completed=0 AND p.restart_closed_at>=? AND p.restart_closed_at<=?
 		AND (p.ended<>0 OR p.timeline>=?)
+ AND p.updated*1000>=p.restart_closed_at-300000
 		AND (p.id=? OR (?>=0 AND COALESCE(NULLIF(p.timeline_position,-1),p.playback_position_ms)>=0
 			AND ? BETWEEN COALESCE(NULLIF(p.timeline_position,-1),p.playback_position_ms)-10000
 			AND COALESCE(NULLIF(p.timeline_position,-1),p.playback_position_ms)+30000
@@ -96,7 +102,9 @@ func (s *Service) interruptedPlay(ctx context.Context, scope restartScope, now t
 }
 
 func (s *Service) resumeTimeline(ctx context.Context, ev state.Event, now time.Time, position int64) error {
-	if now.Sub(s.restartAt) > restartReportWindow && len(s.RestartedSessions()) == 0 {
+	// Cluster timeline processing can precede the broker owner lookup.
+	// Only an actual source observation can attach a viewing there.
+	if s.opts.NodeID != "" {
 		return nil
 	}
 	scope := restartScope{ev.UserID, ev.Key, ev.Origin.Surface, ev.Origin.ClientID}
@@ -108,6 +116,9 @@ func (s *Service) resumeTimeline(ctx context.Context, ev state.Event, now time.T
 		}
 	}
 	ps, active := s.restarted[scope]
+	if !active && now.Sub(s.restartAt) > restartReportWindow {
+		return nil
+	}
 	if active && now.Before(ps.LastActive) {
 		return nil
 	}
@@ -149,6 +160,13 @@ func (s *Service) resumeTimeline(ctx context.Context, ev state.Event, now time.T
 	if s.restarted == nil {
 		s.restarted = make(map[restartScope]core.PlaySession)
 	}
+	if prev := ps.ViewOffset; active && prev != nil && position > *prev && ps.ViewerState == "playing" && ev.State == "playing" {
+		elapsed := now.Sub(ps.LastActive)
+		move := time.Duration(position-*prev) * time.Millisecond
+		if elapsed > 0 && elapsed <= restartReportIdle && move <= elapsed+2*time.Second {
+			ps.Watched += min(move, elapsed)
+		}
+	}
 	ps.LastActive, ps.ViewerState = now, ev.State
 	ps.Liveness = core.SessionLivenessPlaying
 	if ev.State == "paused" {
@@ -178,7 +196,7 @@ func (s *Service) RestartedSessions() []*core.PlaySession {
 // Bind a replacement source to the original History row. Its counters start
 // at zero, so the old row becomes the baseline of the new viewing.
 func (s *Service) resumeSource(ctx context.Context, p *core.PlaySession, now time.Time, ended, refusal bool) {
-	if ended || refusal || p.LiveChannel != nil || p.Archive != nil || !p.MediaDelivered() ||
+	if ended || refusal || p.LiveChannel != nil || p.Archive != nil || (!p.MediaDelivered() && p.Client.RestartSourceID == "" && p.ViewerState != "playing") ||
 		now.Sub(s.restartAt) > restartReportWindow {
 		return
 	}
@@ -197,10 +215,17 @@ func (s *Service) resumeSource(ctx context.Context, p *core.PlaySession, now tim
 	s.restartMu.Lock()
 	defer s.restartMu.Unlock()
 	pos := playbackPositionMS(p)
+	sourceID, releaseID := cmp.Or(p.Client.RestartSourceID, p.ID), p.SourceReleaseID()
+	if pos < 0 && p.Client.RestartRangeStart > 0 && p.Decision == core.DecisionDirectPlay && releaseID != "" && !p.Info.Estimated {
+		size := cmp.Or(p.Info.FileSize, p.Info.Size)
+		if size > p.Client.RestartRangeStart && p.Info.Duration > 0 {
+			pos = int64(float64(p.Client.RestartRangeStart) / float64(size) * float64(p.Info.Duration.Milliseconds()))
+		}
+	}
 	if report, ok := s.restarted[scope]; ok && now.Sub(report.LastActive) <= restartReportIdle && pos < 0 {
 		pos = playbackPositionMS(&report)
 	}
-	match, err := s.interruptedPlay(ctx, scope, now, pos, p.ID, p.SourceReleaseID())
+	match, err := s.interruptedPlay(ctx, scope, now, pos, sourceID, releaseID)
 	if err != nil || match == nil {
 		return
 	}

@@ -126,6 +126,15 @@ function timelineMessage(entry: TimelineEntry) {
   if (entry.kind === "usenet_backup_added") {
     return t("Primary provider was too slow. Added backup providers.");
   }
+  if (entry.kind === "usenet_backup_ineffective") {
+    const [before, after] = (entry.detail ?? "").split("|");
+    if (before && after) {
+      return t(
+        "Backup providers didn't help (shared bottleneck): {before} MB/s before, {after} MB/s after",
+        { before: fixed(Number(before), 1), after: fixed(Number(after), 1) },
+      );
+    }
+  }
   if (entry.kind === "usenet_primary_recovered") {
     return t("Returned to the primary provider.");
   }
@@ -234,6 +243,7 @@ function timelineDetail(entry: TimelineEntry) {
   }
   if (
     !entry.detail ||
+    entry.kind === "usenet_backup_ineffective" ||
     entry.kind === "audio_language_fallback" ||
     entry.kind === "provider_connection_refused"
   )

@@ -1143,8 +1143,7 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	return ss, nil
 }
 
-// Media consumption renews the lease and records playback evidence. Playlist
-// polls do neither: a repeatedly requested manifest must not hold a tune.
+// Media consumption renews the lease and records playback evidence.
 func (s *Service) touchMedia(ss *session) {
 	ss.mu.Lock()
 	first := !ss.consumed
@@ -1163,6 +1162,14 @@ func (s *Service) touchMedia(ss *session) {
 		s.recordSourceHealth(ss.info.Channel.ID, src, nil, true)
 	}
 }
+
+// Caller holds ss.mu. Delivery renews only the viewer lease.
+func (s *Service) renewViewerLeaseLocked(ss *session) {
+	if !ss.closed {
+		ss.lastControl = s.clockNow()
+	}
+}
+
 func (s *Service) Session(ctx context.Context, id string, u *core.User) (SessionInfo, error) {
 	ss, err := s.getSession(ctx, id, u)
 	if err != nil {

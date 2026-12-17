@@ -228,6 +228,8 @@ type mediaObservation struct {
 	credited    int
 	writeFailed bool
 	continuous  bool
+	head        bool
+	shortWrite  bool
 }
 
 func (w *mediaObservation) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -254,6 +256,7 @@ func (w *mediaObservation) Write(p []byte) (int, error) {
 	}
 	w.bytes += n
 	w.writeFailed = w.writeFailed || err != nil
+	w.shortWrite = w.shortWrite || n != len(p)
 	if n > 0 && err == nil && w.status >= 200 && w.status < 300 {
 		var firstContinuous bool
 		var snap core.PlaySession
@@ -291,6 +294,7 @@ func (s *Service) observeMedia(w http.ResponseWriter, ss *session) *mediaObserva
 func (s *Service) observeRequestedMedia(w http.ResponseWriter, r *http.Request, ss *session) *mediaObservation {
 	observation := s.observeMedia(w, ss)
 	observation.requestCtx = r.Context()
+	observation.head = r.Method == http.MethodHead
 	return observation
 }
 
@@ -304,6 +308,9 @@ func (w *mediaObservation) done() {
 	now := time.Now()
 	var snap core.PlaySession
 	ss.mu.Lock()
+	if success && !w.shortWrite && !w.head && w.requestCtx != nil && w.requestCtx.Err() == nil {
+		w.s.renewViewerLeaseLocked(ss)
+	}
 	if rem := w.bytes - w.credited; rem > 0 {
 		ss.bytesServed += int64(rem)
 		w.credited = w.bytes

@@ -512,9 +512,18 @@ func (s *Server) prepareExtra(ctx context.Context, pr *Request, p *playRequest, 
 	if extraCaps.NoVideoTranscode && info.Video() != nil && dec.Kind == frontend.DecisionTranscode && !dec.VideoCopy {
 		return nil, frontend.ErrVideoTranscodingDisabled
 	}
+	sessionCaps := p.caps
+	if sessionCaps.Product == "" {
+		// Resolving a trailer at start can replace its decision-only session.
+		if prior, ok := s.transcodes.get(p.sessionID); ok && prior.key == e.Key && prior.userID == pr.User.ID {
+			if profile := mergeSessionProfile(pr, prior); joinsDASHAudio(profile) {
+				sessionCaps.Product = profile.Product
+			}
+		}
+	}
 	sess := &extraSession{
 		id: p.sessionID, userID: pr.User.ID, clientID: pr.ClientID, extra: e,
-		resolved: resolved, info: info, decision: dec, caps: p.caps, opts: p.opts,
+		resolved: resolved, info: info, decision: dec, caps: sessionCaps, opts: p.opts,
 		offset: p.offset, updatedAt: s.now(),
 	}
 	if s.extraPlay != nil {
@@ -524,7 +533,7 @@ func (s *Server) prepareExtra(ctx context.Context, pr *Request, p *playRequest, 
 		localOnly: frontend.LocalPlayback(ctx),
 		id:        p.sessionID, playID: "extra:" + p.sessionID, userID: pr.User.ID,
 		clientID: pr.ClientID, key: e.Key, decision: dec, info: info,
-		caps: p.caps, opts: p.opts, offset: p.offset, updatedAt: s.now(),
+		caps: sessionCaps, opts: p.opts, offset: p.offset, updatedAt: s.now(),
 	})
 	return sess, nil
 }
@@ -737,6 +746,8 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		activityCaps.ClientID, activityCaps.Product = client.ClientID, client.Product
 		activityCaps.DeviceName = cmp.Or(client.Model, client.Platform)
 	}
+	startPR := *pr
+	startPR.Product = cmp.Or(pr.Product, sess.caps.Product)
 	hs, err := s.transcoder().StartHLS(context.WithoutCancel(ctx), frontend.HLSRequest{
 		SessionID: p.sessionID, InputURL: sess.resolved.Input(), ShortMedia: true, EncoderViewer: pr.User.Username,
 		MediaOwnerAlive: s.mediaOwnerCheck(p.sessionID, "extra:"+p.sessionID, pr.User.ID, e.Key),
@@ -747,8 +758,9 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		},
 		InputHeaders: sess.resolved.Headers, NoVideoTranscode: sess.caps.NoVideoTranscode,
 		Info: sess.info, Decision: dec, StartOffset: p.offset, Protocol: proto,
-		QualityPinned: p.opts.QualityPinned,
-		PMSDASH:       dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
+		QualityPinned:      p.opts.QualityPinned,
+		PMSDASH:            dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
+		JoinAudioFragments: dash && joinsDASHAudio(&startPR),
 	})
 	if err != nil {
 		s.log.Warn("start extra session", "session", p.sessionID, "key", e.Key, "err", err)

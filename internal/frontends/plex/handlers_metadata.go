@@ -2365,6 +2365,7 @@ func (s *Server) collectionMemberPage(w http.ResponseWriter, r *http.Request, c 
 
 // Collection grids and shelf previews share the same immutable admission cut.
 func (s *Server) collectionSnapshotPage(ctx context.Context, pr *Request, c *frontend.Collection, k frontend.RatingKey, mediaType frontend.MediaType, offset, size int) ([]frontend.Title, int, string, error) {
+	ctx = withStoredPolicy(ctx)
 	h, revision := collectionSnapshotIdentity(c, k, mediaType)
 	scope, viewerRevision, ok := s.shelfScope(ctx, pr)
 	if !ok {
@@ -2372,7 +2373,9 @@ func (s *Server) collectionSnapshotPage(ctx context.Context, pr *Request, c *fro
 	}
 	address := shelfRevisionAddress(scope, h, hubCtx{}, revision, viewerRevision)
 	if g, total, ok := s.shelfPageSource(ctx, address); ok && g.scope == scope && g.expires >= s.now().Unix() {
-		return s.collectionGenerationPage(ctx, pr, address, g, total, offset, size)
+		if page, authorizedTotal, ok := s.collectionGenerationPage(ctx, pr, address, g, total, offset, size); ok {
+			return page, authorizedTotal, address, nil
+		}
 	}
 
 	selected, generation, err := s.collectionSnapshot(ctx, pr, c, k, mediaType)
@@ -2387,7 +2390,7 @@ func (s *Server) collectionSnapshotPage(ctx context.Context, pr *Request, c *fro
 
 // The shared scope covers built-in policy revisions. A custom policy may
 // change without a revision, so it must authorize the complete retained cut.
-func (s *Server) collectionGenerationPage(ctx context.Context, pr *Request, generation string, g shelfGeneration, total, offset, size int) ([]frontend.Title, int, string, error) {
+func (s *Server) collectionGenerationPage(ctx context.Context, pr *Request, generation string, g shelfGeneration, total, offset, size int) ([]frontend.Title, int, bool) {
 	ctx = withStoredPolicy(ctx)
 	policy := s.policy()
 	_, known := policy.(frontend.ArtworkAccessPolicy)
@@ -2397,19 +2400,19 @@ func (s *Server) collectionGenerationPage(ctx context.Context, pr *Request, gene
 		if page, ok := s.shelfPageTitles(ctx, pr, generation, g, start, end); ok {
 			allowed := s.openableTitles(withShelfMembers(ctx, page), pr.User, page, true)
 			if len(allowed) == len(page) {
-				return allowed, total, generation, nil
+				return allowed, total, true
 			}
 		}
 	}
 
 	members, ok := s.shelfPageTitles(ctx, pr, generation, g, 0, total)
 	if !ok {
-		return nil, 0, "", frontend.ErrNotAvailable
+		return nil, 0, false
 	}
 	members = s.openableTitles(withShelfMembers(ctx, members), pr.User, members, true)
 	total = len(members)
 	start := min(offset, total)
-	return members[start : start+min(size, total-start)], total, generation, nil
+	return members[start : start+min(size, total-start)], total, true
 }
 
 func collectionSnapshotIdentity(c *frontend.Collection, k frontend.RatingKey, mediaType frontend.MediaType) (frontend.Hub, string) {

@@ -367,17 +367,14 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		var selected []frontend.Title
 		if h.Key != 0 && !h.Key.IsEphemeral() && s.collections() != nil {
 			if c, err := s.collectionRaw(ctx, pr.User, h.Key); err == nil && !c.Upcoming {
+				size := int(^uint(0) >> 1)
 				if hc.visible > 0 && !hc.pageItems {
-					var total int
-					selected, total, generation, _ = s.collectionSnapshotPage(ctx, pr, c, h.Key, h.Type, 0, hc.visible+1)
-					if generation != "" {
-						canonicalTotal = model.Ptr(total)
-					}
-				} else {
-					selected, generation, _ = s.collectionSnapshot(ctx, pr, c, h.Key, h.Type)
-					if generation != "" {
-						canonicalTotal = model.Ptr(len(selected))
-					}
+					size = hc.visible + 1
+				}
+				var total int
+				selected, total, generation, _ = s.collectionSnapshotPage(ctx, pr, c, h.Key, h.Type, 0, size)
+				if generation != "" {
+					canonicalTotal = model.Ptr(total)
 				}
 			}
 		}

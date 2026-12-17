@@ -45,6 +45,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
+	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/sessions"
 	tmdbpkg "github.com/braedonsaunders/ether/internal/tmdb"
@@ -990,6 +991,16 @@ func newAlignedLabFixture(t *testing.T, jellyfinRef labReferenceData, options ..
 	if len(labFiles) > 0 {
 		if e = writeLabMedia(dir, labFiles); e != nil {
 			t.Fatal(e)
+		}
+		for i := range primed {
+			variants, _ := labMediaVariants(dir, &primed[i])
+			releases := make([]string, 0, len(variants))
+			for _, variant := range variants {
+				releases = append(releases, variant.Release.ID)
+			}
+			if e = partids.Publish(ctx, a.db, primed[i].Key, releases); e != nil {
+				t.Fatal(e)
+			}
 		}
 		t.Logf("lab_media files=%d", len(labFiles))
 	}

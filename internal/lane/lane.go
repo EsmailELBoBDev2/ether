@@ -127,6 +127,8 @@ type Read struct {
 	Granted bool
 	// CachedOnly is a search the site restricted to cached answers.
 	CachedOnly bool
+	// KnownSourcesOnly means the indexer request cannot spend hits or grabs.
+	KnownSourcesOnly bool
 }
 
 // Of reads ctx's core markers. Package-private markers (a debrid analysis

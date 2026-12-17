@@ -201,11 +201,12 @@ func Lookup(l Lane, a Action, c Class) Cell {
 	return table[a][l]
 }
 
-// shareOfTag is the speculative share of r's purpose tag: a detail page
-// nobody waits on counts as a warm-up, an attended warm-up as playback, a
-// speculative playback search as a warm-up; availability grabs share the
-// warm-up allowance.
+// shareOfTag assigns shares to admitted work. Warming restricted to known
+// sources has no share. Availability grabs keep the background allowance.
 func shareOfTag(r Read, grab bool) Cell {
+	if r.KnownSourcesOnly {
+		return ShareNone
+	}
 	unattended := r.Marks&(MarkUnattended|MarkSpeculative) != 0
 	switch {
 	case r.Purpose == PurposeDetail && unattended:

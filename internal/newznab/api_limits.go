@@ -446,20 +446,16 @@ func (c *Client) speculativeRoom(ctx context.Context, kind string) error {
 	if kind == "grab" {
 		purposes, col = warmupGrabPurposes, "grabs"
 	}
-	purpose := usagePurpose(ctx)
 	shareAction := lane.Share
 	if kind == "grab" {
 		shareAction = lane.GrabShare
 	}
-	lane.Shadow(lane.SiteShare, indexerLane(ctx), shareAction, lane.Indexer, shareCell(purpose, kind))
-	switch purpose {
-	case core.IndexerPurposeDetail:
+	cell := shareCell(ctx, kind)
+	lane.Shadow(lane.SiteShare, indexerLane(ctx), shareAction, lane.Indexer, cell)
+	switch cell {
+	case lane.ShareDetail:
 		purposes, share, label = detailPurposes, detailShare, "detail"
-	case core.IndexerPurposeWarmup:
-	case core.IndexerPurposeAvailability:
-		if kind != "grab" {
-			return nil
-		}
+	case lane.ShareWarm:
 	default:
 		return nil
 	}

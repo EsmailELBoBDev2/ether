@@ -238,6 +238,12 @@ func (h *Handler) handleViewer(w http.ResponseWriter, r *http.Request) {
 		rv = append(rv, recentViewing{Title: homeCard(a.Title), At: a.At.UTC(), Completed: a.Completed, Progress: a.Progress})
 	}
 	var pinSet *bool
+	var defaultSkin *string
+	if h.profileConsoleOwner(r) && u.Origin != "dlna_guest" {
+		if _, ok := h.deps.Users.(viewerSkinSettings); ok {
+			defaultSkin = &u.DefaultVelaSkinID
+		}
+	}
 	if h.profileConsoleOwner(r) && h.deps.IdentityGrants != nil && u.Origin != "dlna_guest" {
 		if set, err := h.deps.IdentityGrants.ProfilePINSet(r.Context(), u.ID); err == nil {
 			pinSet = &set
@@ -247,7 +253,8 @@ func (h *Handler) handleViewer(w http.ResponseWriter, r *http.Request) {
 		viewer
 		Recent             []recentViewing `json:"recent"`
 		ProfilePINRequired *bool           `json:"profilePinRequired,omitempty"`
-	}{h.viewerSummary(*u, stats[u.ID]), rv, pinSet})
+		DefaultVelaSkinID  *string         `json:"defaultVelaSkinId,omitempty"`
+	}{h.viewerSummary(*u, stats[u.ID]), rv, pinSet, defaultSkin})
 }
 
 type viewerRecommendationLanguages interface {

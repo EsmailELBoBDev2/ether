@@ -723,6 +723,8 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/viewers/{id}/favorite-episode-alert", h.ownerFavoriteEpisodeAlert)
 	api("GET /api/viewers/{id}/favorites-mirror", h.ownerFavoritesMirror)
 	api("POST /api/viewers/{id}/favorites-mirror", h.ownerFavoritesMirror)
+	api("GET /api/viewers/{id}/default-vela-skin", h.handleViewerSkin)
+	api("PUT /api/viewers/{id}/default-vela-skin", h.handleViewerSkin)
 	api("GET /api/viewers/{id}/contact-info", h.handleViewerContactInfo)
 	api("PUT /api/viewers/{id}/contact-info", h.handleViewerContactInfo)
 	api("GET /api/viewers/{id}/apps", h.ownerConnectApps)

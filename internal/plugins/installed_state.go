@@ -200,6 +200,7 @@ func (m *Manager) broadcast(ctx context.Context, refresh ...string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	m.store.invalidateSettings()
+	m.store.invalidateHostAccess()
 	if err := m.reconcileInstalled(ctx, refreshInstalled(false, refresh)); err != nil {
 		m.log.Warn("plugins: refresh installed plugins", "err", err)
 	}

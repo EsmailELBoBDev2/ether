@@ -19,6 +19,9 @@ type hostAccessSnapshot struct {
 
 // invalidateHostAccess is called after local writes and on cluster invalidation.
 func (s *storage) invalidateHostAccess() {
+	if s.installed != nil {
+		s.installed.Invalidate()
+	}
 	s.hostAccessMu.Lock()
 	defer s.hostAccessMu.Unlock()
 	s.resetHostAccessLocked()

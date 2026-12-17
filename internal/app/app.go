@@ -1623,6 +1623,11 @@ func (a *App) Close() {
 		if workersIdle != nil {
 			<-workersIdle
 		}
+		localMediaMu.Lock()
+		if a.localMedia != nil {
+			a.localMedia.Close()
+		}
+		localMediaMu.Unlock()
 		if a.streamRT != nil {
 			a.streamRT.closeDashboard()
 		}

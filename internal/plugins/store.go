@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
@@ -286,6 +287,7 @@ type CallRecord struct {
 }
 
 type storage struct {
+	installed             *clusterbus.Snapshot[[]rawPluginRow]
 	db                    *sql.DB
 	sealer                config.FieldSealer
 	now                   func() time.Time
@@ -374,6 +376,22 @@ func (s *storage) record(ctx context.Context, id string) (Record, error) {
 }
 
 func (s *storage) list(ctx context.Context) ([]Record, error) {
+	raws, err := s.installed.Read(ctx, func() ([]rawPluginRow, error) { return s.listRaw(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Record, 0, len(raws))
+	for _, row := range raws {
+		r, err := s.finalizeRecord(ctx, row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (s *storage) listRaw(ctx context.Context) ([]rawPluginRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+pluginRecordCols+` FROM plugins_installed ORDER BY name,id`)
 	if err != nil {
 		return nil, err
@@ -394,15 +412,7 @@ func (s *storage) list(ctx context.Context) ([]Record, error) {
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	out := make([]Record, 0, len(raws))
-	for _, row := range raws {
-		r, err := s.finalizeRecord(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, nil
+	return raws, nil
 }
 
 type sqlExecutor interface {

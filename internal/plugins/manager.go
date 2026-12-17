@@ -351,6 +351,7 @@ func New(deps Deps) (*Manager, error) {
 		m.store.settingsCacheTTL = 5 * time.Second
 		m.store.hostAccessCacheTTL = m.store.settingsCacheTTL
 	}
+	m.store.installed = clusterbus.NewSnapshot[[]rawPluginRow](nil, "", m.store.hostAccessCacheTTL)
 	if deps.Bus != nil {
 		m.store.publishHostAccessChange = func(ctx context.Context) {
 			if err := publishHostAccessChange(ctx, deps.Bus, m.busOrigin); err != nil {

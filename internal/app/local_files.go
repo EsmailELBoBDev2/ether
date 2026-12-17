@@ -35,6 +35,7 @@ func (a *App) localMediaService() *localmedia.Service {
 		Logger:  a.log,
 		DataDir: a.opts.DataDir,
 		NodeID:  a.clusterNodeID(),
+		Bus:     a.clusterNode(),
 		OnAvailabilityChanged: func(core.LibraryID) {
 			if a.resolver != nil {
 				a.resolver.InvalidateDetailVariants()

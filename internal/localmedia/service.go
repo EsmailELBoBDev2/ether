@@ -17,8 +17,10 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // BatchSize bounds one write transaction in ApplyChanges/ApplyProposals, so
@@ -27,6 +29,7 @@ const BatchSize = 500
 
 // Options configures the Service.
 type Options struct {
+	Bus clusterbus.Bus
 	// NodeID scopes mount bindings to this node in a shared database.
 	// A standalone database has no node scope.
 	NodeID string
@@ -54,6 +57,7 @@ type Options struct {
 
 // Service is the local-files store. db must already be migrated.
 type Service struct {
+	onlineRoots            *clusterbus.Snapshot[bool]
 	nodeID                 string
 	onAvailabilityChanged  func(core.LibraryID)
 	db                     *sql.DB
@@ -102,7 +106,12 @@ func New(db *sql.DB, o Options) (*Service, error) {
 	if b <= 0 {
 		b = BatchSize
 	}
+	var ttl time.Duration
+	if store.DialectOf(db) == store.Postgres {
+		ttl = 5 * time.Second
+	}
 	return &Service{
+		onlineRoots:            clusterbus.NewSnapshot[bool](o.Bus, "local-root-online", ttl),
 		db:                     db,
 		nodeID:                 o.NodeID,
 		onAvailabilityChanged:  o.OnAvailabilityChanged,
@@ -606,6 +615,7 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.notifyAvailabilityChanged(root.LibraryID)
 	s.notifyMembershipChanged(root.LibraryID)
 	return nil
 }
@@ -628,7 +638,10 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 	return err
 }
 
+func (s *Service) Close() { s.onlineRoots.Close() }
+
 func (s *Service) notifyAvailabilityChanged(id core.LibraryID) {
+	s.onlineRoots.Changed()
 	if s.onAvailabilityChanged != nil {
 		s.onAvailabilityChanged(id)
 	}

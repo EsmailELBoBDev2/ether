@@ -329,7 +329,7 @@ func (s *Service) RecordKindDecision(ctx context.Context, tr Trace, redact func(
 // RecordDeliveredRelease persists the actual source independently of the
 // resolver's diagnostic traces, including changes that bypass another Resolve.
 func (s *Service) RecordDeliveredRelease(key core.RatingKey, title, profile, device string, rel core.Release, failover bool, reason string) {
-	c := CandidateTrace{origin: rel.Origin, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID, Size: rel.Size}
+	c := CandidateTrace{origin: rel.Origin, src: sourceOf(rel), ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, IndexerID: rel.IndexerID, Size: rel.Size}
 	if rel.Target != nil {
 		c.PackID = rel.Target.PackID
 	}

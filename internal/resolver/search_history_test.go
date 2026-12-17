@@ -1135,3 +1135,84 @@ func TestSearchSizeReduction(t *testing.T) {
 		}
 	}
 }
+
+// Every history writer that holds a release stores that release's own
+// protocol and plain identifiers; a writer with no release fact stores no
+// protocol rather than a guess.
+func TestHistoryCandidateSourceByWriter(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	sources := []struct {
+		name               string
+		rel                core.Release
+		protocol, hash, id string
+	}{
+		{"newznab", core.Release{GUID: "https://ix.example/details/1", GUIDAttr: "nzbguid1", NZBURL: "https://ix.example/getnzb/1.nzb?apikey=K"}, "usenet", "", "nzbguid1"},
+		{"torznab", core.Release{Protocol: core.ProtocolTorrent, GUID: "https://tracker.example/details/2", InfoHash: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+			MagnetURL: "magnet:?xt=urn:btih:abcdef&tr=https%3A%2F%2Ft.example%2Fa%3Fpasskey%3DK"}, "torrent", "abcdef0123456789abcdef0123456789abcdef01", ""},
+		{"add-on stream", core.Release{Protocol: core.ProtocolHTTP, GUID: "https://addon.example/s/3", StreamURL: "https://cdn.example/3.mkv?sig=K"}, "http", "", ""},
+		{"local file", core.Release{Protocol: "direct", GUID: "localguid4"}, "direct", "", "localguid4"},
+		{"unstated preview", core.Release{Protocol: core.ProtocolUnstated, GUID: "previewguid5"}, "", "", "previewguid5"},
+	}
+	writers := []struct {
+		name  string
+		write func(key core.RatingKey, rel core.Release)
+	}{
+		{"delivered playback", func(key core.RatingKey, rel core.Release) {
+			svc.RecordDeliveredRelease(key, "The Signal", "1080p", "tv", rel, false, "")
+		}},
+		{"runtime rejection", func(key core.RatingKey, rel core.Release) {
+			rel.RuntimeRejection = "burned-in subtitles"
+			if err := svc.RejectRuntimeRelease(ctx, &core.Title{Key: key, Title: "The Signal"}, rel); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	n := 0
+	for _, w := range writers {
+		for _, src := range sources {
+			t.Run(w.name+"/"+src.name, func(t *testing.T) {
+				n++
+				key := core.MovieKey(int64(7000 + n))
+				rel := src.rel
+				rel.ID, rel.Name, rel.Indexer, rel.IndexerID = fmt.Sprintf("rel%d", n), "The.Signal.1999.1080p-G", "ix", "ix"
+				w.write(key, rel)
+				if err := svc.flushBookkeeping(ctx); err != nil {
+					t.Fatal(err)
+				}
+				items, _, err := svc.History(ctx, HistoryFilter{TitleKey: key})
+				if err != nil || len(items) != 1 {
+					t.Fatalf("history %+v %v", items, err)
+				}
+				rows := storedSearch(t, svc, items[0].ID)
+				if len(rows) != 1 {
+					t.Fatalf("stored rows %+v", rows)
+				}
+				r := rows[0]
+				if r.Protocol != src.protocol || r.InfoHash != src.hash || r.GUID != src.id || r.ReleaseID != rel.ID {
+					t.Fatalf("stored %+v, want protocol %q hash %q guid %q", r, src.protocol, src.hash, src.id)
+				}
+				raw, _ := json.Marshal(r)
+				if strings.Contains(string(raw), "://") || strings.Contains(string(raw), "magnet:") {
+					t.Fatalf("stored a link: %s", raw)
+				}
+			})
+		}
+	}
+	t.Run("no release facts", func(t *testing.T) {
+		key := core.MovieKey(7999)
+		svc.queueHistory(Trace{At: time.Now(), TitleKey: key, Winner: "opaque", Candidates: []CandidateTrace{{ReleaseID: "opaque", Name: "opaque"}}}, nil)
+		if err := svc.flushBookkeeping(ctx); err != nil {
+			t.Fatal(err)
+		}
+		items, _, err := svc.History(ctx, HistoryFilter{TitleKey: key})
+		if err != nil || len(items) != 1 {
+			t.Fatalf("history %+v %v", items, err)
+		}
+		if rows := storedSearch(t, svc, items[0].ID); len(rows) != 1 || rows[0].Protocol != "" {
+			t.Fatalf("stored %+v, want no protocol", rows)
+		}
+	})
+}

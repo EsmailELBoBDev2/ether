@@ -1,7 +1,6 @@
 package resolver
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -141,7 +140,16 @@ func sourceOf(rel core.Release) candidateSource {
 	if guid == "" {
 		guid = historyGUID(rel.GUID)
 	}
-	return candidateSource{protocol: rel.Protocol, infoHash: rel.InfoHash, guid: guid}
+	// The release's own protocol, Usenet being its zero value. A preview
+	// with no protocol fact stores none, as does a row with no release.
+	protocol := rel.Protocol
+	switch protocol {
+	case core.ProtocolUsenet:
+		protocol = "usenet"
+	case core.ProtocolUnstated:
+		protocol = ""
+	}
+	return candidateSource{protocol: protocol, infoHash: rel.InfoHash, guid: guid}
 }
 
 // traceRanks gives each candidate the 1-based place validation was offered
@@ -241,7 +249,7 @@ func searchCandidates(tr Trace) []SearchCandidate {
 	for i, c := range tr.Candidates {
 		row := SearchCandidate{
 			ReleaseID: historyField(c.ReleaseID), Name: historyField(c.Name), Indexer: historyField(c.Indexer),
-			IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Protocol: historyField(cmp.Or(c.src.protocol, "usenet")),
+			IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Protocol: historyField(c.src.protocol),
 			InfoHash: strings.ToLower(historyField(c.src.infoHash)), GUID: historyGUID(c.src.guid), Size: c.Size, Height: c.Height,
 			Score: c.Score, CustomFormats: c.CustomFormats, Rank: ranks[i], DuplicateOf: sameAs[i],
 			Disposition: disposition(tr, c, ranks[i], winnerRank, sameAs[i] > 0),

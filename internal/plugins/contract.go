@@ -1993,15 +1993,16 @@ type ClientCaps struct {
 
 // CatalogueArtifact is a resolved version from the signed plugin catalogue (WS12).
 type CatalogueArtifact struct {
-	MinEther     string
-	ID           string
-	Version      string
-	URL          string
-	SHA256       string
-	Icon         string
-	Kind         Kind
-	Permissions  Permissions
-	Capabilities []Capability
+	MarketplaceID string
+	MinEther      string
+	ID            string
+	Version       string
+	URL           string
+	SHA256        string
+	Icon          string
+	Kind          Kind
+	Permissions   Permissions
+	Capabilities  []Capability
 }
 
 // Catalogue is the signed catalogue hook used by the owner API, install

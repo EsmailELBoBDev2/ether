@@ -528,6 +528,7 @@ func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 }
 
 type installRequest struct {
+	MarketplaceID          string                     `json:"marketplaceId,omitempty"`
 	ReviewFingerprint      string                     `json:"reviewFingerprint,omitempty"`
 	ID                     string                     `json:"id,omitempty"`
 	Version                string                     `json:"version,omitempty"`
@@ -549,7 +550,7 @@ type installRequest struct {
 }
 
 func (req installRequest) source() Source {
-	src := Source{Kind: req.Kind, ID: req.ID, Version: req.Version, SHA256: req.SHA256, URL: req.URL, LAN: req.LAN}
+	src := Source{Kind: req.Kind, ID: req.ID, MarketplaceID: req.MarketplaceID, Version: req.Version, SHA256: req.SHA256, URL: req.URL, LAN: req.LAN}
 	if len(req.Manifest) > 0 {
 		src.Kind = "studio"
 		src.Manifest = req.Manifest

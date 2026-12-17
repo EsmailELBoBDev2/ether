@@ -24,6 +24,8 @@ import (
 )
 
 func init() {
+	store.Register("plugins", 16, `ALTER TABLE plugins_installed ADD COLUMN marketplace_id TEXT NOT NULL DEFAULT '';
+ ALTER TABLE plugins_installed ADD COLUMN update_marketplace_id TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 15, `ALTER TABLE plugins_installed ADD COLUMN package_revision TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 14, "")
 	store.RegisterApply("plugins", 14, migrateDeclaredPublicIPGrants)
@@ -187,26 +189,28 @@ func (g Grants) viewerGranted(id int64) bool {
 
 // Record is one installed plugin as stored.
 type Record struct {
-	packageRevision string
-	rolesRevision   string
-	ID              string
-	Name            string
-	Version         string
-	Kind            string
-	Manifest        Manifest
-	ManifestRaw     json.RawMessage
-	SourceKind      string // url|github|pkg|studio|catalogue
-	SourceURL       string
-	Enabled         bool
-	Verified        bool
-	Shadow          bool
-	AutoUpdate      bool
-	UpdateVersion   string
-	updateManifest  string
-	updateFiles     string
-	PrevVersion     string
-	InstalledAt     time.Time
-	UpdatedAt       time.Time
+	packageRevision     string
+	rolesRevision       string
+	ID                  string
+	Name                string
+	Version             string
+	Kind                string
+	Manifest            Manifest
+	ManifestRaw         json.RawMessage
+	SourceKind          string // url|github|pkg|studio|catalogue
+	SourceURL           string
+	MarketplaceID       string
+	updateMarketplaceID string
+	Enabled             bool
+	Verified            bool
+	Shadow              bool
+	AutoUpdate          bool
+	UpdateVersion       string
+	updateManifest      string
+	updateFiles         string
+	PrevVersion         string
+	InstalledAt         time.Time
+	UpdatedAt           time.Time
 	// RolesOff are the capabilities the owner switched off (a Stremio
 	// add-on's catalogs, streams, subtitles…). Manifest already reflects
 	// them: EffectiveEther leaves them out.
@@ -302,7 +306,7 @@ type storage struct {
 	hostAccessCache         map[string]hostAccessSnapshot
 }
 
-const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries,package_revision`
+const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries,package_revision,marketplace_id,update_marketplace_id`
 
 type rawPluginRow struct {
 	r                Record
@@ -316,7 +320,7 @@ type rawPluginRow struct {
 
 func scanRawPluginRow(s interface{ Scan(...any) error }, extra ...any) (rawPluginRow, error) {
 	var row rawPluginRow
-	columns := []any{&row.r.ID, &row.r.Name, &row.r.Version, &row.r.Kind, &row.man, &row.r.SourceKind, &row.r.SourceURL, &row.en, &row.ver, &row.sh, &row.au, &row.r.UpdateVersion, &row.updMan, &row.updFiles, &row.r.PrevVersion, &row.inst, &row.upd, &row.rolesOff, &row.replace, &row.r.packageRevision}
+	columns := []any{&row.r.ID, &row.r.Name, &row.r.Version, &row.r.Kind, &row.man, &row.r.SourceKind, &row.r.SourceURL, &row.en, &row.ver, &row.sh, &row.au, &row.r.UpdateVersion, &row.updMan, &row.updFiles, &row.r.PrevVersion, &row.inst, &row.upd, &row.rolesOff, &row.replace, &row.r.packageRevision, &row.r.MarketplaceID, &row.r.updateMarketplaceID}
 	err := s.Scan(append(columns, extra...)...)
 	return row, err
 }
@@ -373,6 +377,28 @@ func (s *storage) record(ctx context.Context, id string) (Record, error) {
 	return s.finalizeRecord(ctx, row)
 }
 
+// MarketplaceRecords reads only the fields used to select and decorate listings.
+func (m *Manager) MarketplaceRecords(ctx context.Context) (map[string]Record, error) {
+	rows, err := m.store.db.QueryContext(ctx, `SELECT id,version,source_kind,marketplace_id,manifest FROM plugins_installed`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]Record)
+	for rows.Next() {
+		var r Record
+		var manifest string
+		if err := rows.Scan(&r.ID, &r.Version, &r.SourceKind, &r.MarketplaceID, &manifest); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(manifest), &r.Manifest); err != nil {
+			return nil, err
+		}
+		out[r.ID] = r
+	}
+	return out, rows.Err()
+}
+
 func (s *storage) list(ctx context.Context) ([]Record, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+pluginRecordCols+` FROM plugins_installed ORDER BY name,id`)
 	if err != nil {
@@ -424,10 +450,10 @@ func (s *storage) upsertRecord(ctx context.Context, db sqlExecutor, r Record) er
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO plugins_installed(id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,replace_libraries) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(id) DO UPDATE SET name=excluded.name,version=excluded.version,kind=excluded.kind,manifest=excluded.manifest,source_kind=excluded.source_kind,source_url=excluded.source_url,enabled=excluded.enabled,verified=excluded.verified,shadow=excluded.shadow,auto_update=excluded.auto_update,update_version=excluded.update_version,update_manifest=excluded.update_manifest,update_files=excluded.update_files,prev_version=excluded.prev_version,updated_at=excluded.updated_at,replace_libraries=excluded.replace_libraries`,
+	_, err = db.ExecContext(ctx, `INSERT INTO plugins_installed(id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,replace_libraries,marketplace_id,update_marketplace_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET name=excluded.name,version=excluded.version,kind=excluded.kind,manifest=excluded.manifest,source_kind=excluded.source_kind,source_url=excluded.source_url,enabled=excluded.enabled,verified=excluded.verified,shadow=excluded.shadow,auto_update=excluded.auto_update,update_version=excluded.update_version,update_manifest=excluded.update_manifest,update_files=excluded.update_files,prev_version=excluded.prev_version,updated_at=excluded.updated_at,replace_libraries=excluded.replace_libraries,marketplace_id=excluded.marketplace_id,update_marketplace_id=excluded.update_marketplace_id`,
 		r.ID, r.Name, r.Version, r.Kind, string(r.ManifestRaw), r.SourceKind, sealedURL,
-		bi(r.Enabled), bi(r.Verified), bi(r.Shadow), bi(r.AutoUpdate), r.UpdateVersion, r.updateManifest, r.updateFiles, r.PrevVersion, timeOr(r.InstalledAt, now), now, bi(r.ReplaceLibraries))
+		bi(r.Enabled), bi(r.Verified), bi(r.Shadow), bi(r.AutoUpdate), r.UpdateVersion, r.updateManifest, r.updateFiles, r.PrevVersion, timeOr(r.InstalledAt, now), now, bi(r.ReplaceLibraries), r.MarketplaceID, r.updateMarketplaceID)
 	return err
 }
 

@@ -84,42 +84,39 @@ func limitTitles(items []core.Title, limit int) []core.Title {
 }
 
 // reloadSummaries retains the source order and fallback used by the old
-// per-title reads, while hydrating all saved summaries in bounded batches.
+// per-title reads, while hydrating all saved summaries by key set.
 // It deliberately does not apply browse visibility: Collection may include
 // future members, and its caller applies its own policy.
 func (c *Catalog) reloadSummaries(ctx context.Context, titles []core.Title) []core.Title {
 	if len(titles) == 0 {
 		return titles
 	}
-	byKey := make(map[core.RatingKey]core.Title, len(titles))
-	const batch = 200
-	for chunk := range store.Chunks(titles, batch) {
-		part := chunk
-		args := make([]any, len(part))
-		for i := range part {
-			args[i] = int64(part[i].Key)
-		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+placeholders(len(args))+`)`, args...)
+	keys := make([]core.RatingKey, 0, len(titles))
+	for _, title := range titles {
+		keys = append(keys, title.Key)
+	}
+	filter, args := c.keyMembership("key", false, uniqueRatingKeys(keys))
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT "+titleCols+" FROM catalog_titles WHERE "+filter, args...)
+	if err != nil {
+		return c.reloadSummariesIndividually(ctx, titles)
+	}
+	var found []core.Title
+	for rows.Next() {
+		st, err := scanTitle(rows)
 		if err != nil {
+			rows.Close()
 			return c.reloadSummariesIndividually(ctx, titles)
 		}
-		var found []core.Title
-		for rows.Next() {
-			st, err := scanTitle(rows)
-			if err != nil {
-				rows.Close()
-				return c.reloadSummariesIndividually(ctx, titles)
-			}
-			found = append(found, st.t)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil || c.hydrateSlice(ctx, found) != nil {
-			return c.reloadSummariesIndividually(ctx, titles)
-		}
-		for _, t := range found {
-			byKey[t.Key] = t
-		}
+		found = append(found, st.t)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || c.hydrateSlice(ctx, found) != nil {
+		return c.reloadSummariesIndividually(ctx, titles)
+	}
+	byKey := make(map[core.RatingKey]core.Title, len(found))
+	for _, title := range found {
+		byKey[title.Key] = title
 	}
 	out := make([]core.Title, 0, len(titles))
 	for _, t := range titles {
@@ -1117,7 +1114,10 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	shortSQLite := !bounded && dialect == store.SQLite && !sqliteTrigramMatch(query)
 	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	shortPostgres := !bounded && dialect == store.Postgres && !postgresLiteralTrigram(query, folded)
-	if walk && year == 0 && !shortSQLite && !shortPostgres {
+	// Client searches run the indexed literal query even if the in-memory
+	// index is still publishing. The density probe and popularity streams
+	// otherwise add several reads only when the term has many matches.
+	if walk && !core.ExplicitSearch(ctx) && year == 0 && !shortSQLite && !shortPostgres {
 		if keys, ok, err := c.searchByPopularity(ctx, query, n, unfiltered); err == nil && ok {
 			if deferFacts {
 				return c.searchCandidateRows(ctx, keys, unfiltered, partial)

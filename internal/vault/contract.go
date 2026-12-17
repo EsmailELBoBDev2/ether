@@ -244,6 +244,24 @@ type OutcomeReader interface {
 	RejectedRecord(ctx context.Context, key Key) (*Record, error)
 }
 
+// Alias is one identity a release is stored under.
+type Alias struct{ Indexer, ID string }
+
+// Known is what the vault holds under any of a release's identities.
+type Known struct {
+	Key    Key
+	State  OutcomeState
+	Reason string // why it was rejected
+}
+
+// AliasOutcomes finds, in one statement, the record any of a release's
+// identities names, in any state: a playable record first, then a rejected
+// one, a removed one, and last one the size cap evicted.
+type AliasOutcomes interface {
+	ByAliases(ctx context.Context, aliases []Alias) (Known, bool, error)
+	RejectedRecord(ctx context.Context, key Key) (*Record, error)
+}
+
 // NZBIdentityLookup finds an unambiguous exact release name and size.
 type NZBIdentityLookup interface {
 	ByNZBName(ctx context.Context, name string, size int64) (Key, bool, error)

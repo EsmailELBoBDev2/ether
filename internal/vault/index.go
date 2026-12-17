@@ -1546,6 +1546,27 @@ func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, 
 	return key, err == nil && matches == 1, err
 }
 
+func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, error) {
+	var k Known
+	if len(aliases) == 0 {
+		return k, false, nil
+	}
+	match, args := make([]string, len(aliases)), make([]any, 0, 2*len(aliases))
+	for i, a := range aliases {
+		match[i] = "(a.indexer_id=? AND a.release_id=?)"
+		args = append(args, a.Indexer, a.ID)
+	}
+	var dead int
+	e := v.DB.QueryRowContext(ctx, `SELECT r.key,r.dead,r.outcome_reason FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
+		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind='usenet')
+		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 3 THEN 1 WHEN 4 THEN 2 WHEN 1 THEN 3 ELSE 4 END, r.key LIMIT 1`, args...).Scan(&k.Key, &dead, &k.Reason)
+	if errors.Is(e, sql.ErrNoRows) {
+		return Known{}, false, nil
+	}
+	k.State = OutcomeState(dead)
+	return k, e == nil, e
+}
+
 const outcomeColumns = `key,dead,health,outcome_reason,outcome_scope,added`
 
 func scanOutcome(row *sql.Row) (Outcome, error) {

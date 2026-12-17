@@ -133,6 +133,22 @@ func (s *clusteredStore) SearchAvoided(ctx context.Context, k Key) error {
 	return ErrNotImplemented
 }
 
+func (s *clusteredStore) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, error) {
+	if l, ok := s.ReplicaStore.(AliasOutcomes); ok {
+		return l.ByAliases(ctx, aliases)
+	}
+	return Known{}, false, nil
+}
+
+// RejectedRecord reads this node's copy only: rejected frames are not
+// copied between nodes.
+func (s *clusteredStore) RejectedRecord(ctx context.Context, k Key) (*Record, error) {
+	if l, ok := s.ReplicaStore.(AliasOutcomes); ok {
+		return l.RejectedRecord(ctx, k)
+	}
+	return nil, ErrPayloadMissing
+}
+
 func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
 	r, err := s.ReplicaStore.Get(ctx, k)
 	if !errors.Is(err, ErrPayloadMissing) || s.peer == nil || s.node == nil {

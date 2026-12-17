@@ -395,8 +395,12 @@ func (s *Service) PlaybackDevice(ctx context.Context, fileID int64) string {
 	return device
 }
 
+// A root can exist without a library row (for example a detached folder source).
+// Keep the root declaration when its library is soft-deleted so it can be restored.
+const activeRootSQL = `NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=r.library_id AND l.deleted<>0)`
+
 func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
-	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, id))
+	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=? AND `+activeRootSQL, s.nodeID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Root{}, ErrNotFound
 	}
@@ -405,10 +409,10 @@ func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
 
 // ListRoots lists roots, optionally for one library (0 = all).
 func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Root, error) {
-	q := `SELECT ` + rootCols + ` FROM local_roots r` + RootNodeJoinSQL
+	q := `SELECT ` + rootCols + ` FROM local_roots r` + RootNodeJoinSQL + ` WHERE ` + activeRootSQL
 	args := []any{s.nodeID}
 	if libraryID != 0 {
-		q += ` WHERE r.library_id=?`
+		q += ` AND r.library_id=?`
 		args = append(args, int64(libraryID))
 	}
 	q += ` ORDER BY r.id`

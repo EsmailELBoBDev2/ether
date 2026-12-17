@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -89,5 +90,41 @@ func TestVariantRegistryRetentionAcrossEviction(t *testing.T) {
 	}
 	if got, ok := r.Lookup(ids[expired]); !ok || got != expired {
 		t.Fatal("prune lost a previously issued binding")
+	}
+}
+
+func TestReadVariantIDsDoesNotPublishMissesOrTouchHits(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	now := time.Now()
+	writer := NewVariantIDs(db, func() time.Time { return now })
+	key := core.MovieKey(603)
+	legacy := VariantRef{Key: key, ReleaseID: "legacy"}
+	legacyID := writer.IDFor(key, legacy.ReleaseID)
+	if legacyID == 0 {
+		t.Fatal("failed to publish legacy binding")
+	}
+	concrete := VariantRef{Key: key, ReleaseID: "observed"}
+	if err := partids.Publish(ctx, db, key, []string{concrete.ReleaseID}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour * 24)
+	reader := newPlaybackVariantIDs(db, func() time.Time { return now })
+	choice := VariantRef{Key: key, ReleaseID: partids.ReleaseChoicePrefix + concrete.ReleaseID}
+	missing := VariantRef{Key: key, ReleaseID: "no stored source"}
+	ids, err := reader.ReadIDs(ctx, []VariantRef{legacy, concrete, choice, missing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids[legacy] != legacyID || ids[concrete] == 0 || ids[choice] == 0 || ids[choice] == ids[concrete] || ids[missing] != 0 {
+		t.Fatalf("unexpected read projection: %v", ids)
+	}
+	for _, want := range []VariantRef{legacy, concrete, choice} {
+		if got, ok := reader.Lookup(ids[want]); !ok || got != want {
+			t.Fatalf("replay of %d: %+v, %v", ids[want], got, ok)
+		}
+	}
+	if len(reader.pending) != 0 || len(reader.admissions) != 0 {
+		t.Fatalf("reads scheduled writes: %v %v", reader.pending, reader.admissions)
 	}
 }

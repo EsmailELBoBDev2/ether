@@ -404,6 +404,9 @@ func (r *MatrixReport) Add(configuration string, results []Result, trace map[str
 		}
 		budget := matrixBudget(step, rec, result.Route)
 		writes := rec.Writes
+		if plexVariantBrowseRead(rec) {
+			writes += rec.WriteTransactions
+		}
 		if step.WritesBound == nil {
 			writes -= requiredDetailWrites(result.Route, rec)
 		}

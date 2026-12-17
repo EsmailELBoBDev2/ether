@@ -213,6 +213,13 @@ type hedgeResult struct {
 	err  error
 }
 
+type throughputPromotionKey struct{}
+
+type bodyServing struct {
+	pool     *pool
+	promoted bool
+}
+
 // bodyLive is BodyPart's live path: the ordinary provider chain, raced by at
 // most one hedge once the fetch looks stalled. Healthy fetches pay one timer
 // and goroutine; nothing waits on the hedge machinery.
@@ -226,7 +233,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 	defer func() { h.end(lf, ok) }()
 
 	race := &hedgeRace{}
-	var serving atomic.Pointer[pool]
+	var serving atomic.Pointer[bodyServing]
 	// Ending the fetch passes on why the caller cancelled, if it did: the
 	// provider fetch may drain a reply already sent for an article another
 	// fetch delivered. ctx.Done can close before its cause reaches pctx.
@@ -265,7 +272,12 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 	windowHead := core.UsenetWindowHead(ctx)
 	consider := func() {
 		blocksWindow := windowHead != nil && windowHead()
-		if wait := h.threshold(serving.Load(), isOvertaken || blocksWindow) - time.Since(start); wait > 0 {
+		var p *pool
+		var promoted bool
+		if current := serving.Load(); current != nil {
+			p, promoted = current.pool, current.promoted
+		}
+		if wait := h.threshold(p, isOvertaken || blocksWindow) - time.Since(start); wait > 0 {
 			if windowHead != nil && !blocksWindow {
 				wait = min(wait, h.policy.recheck)
 			}
@@ -273,7 +285,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 			timerC = timer.C
 			return
 		}
-		if ch, cancel := f.startHedge(ctx, id, groups, serving.Load(), race, blocksWindow); ch != nil {
+		if ch, cancel := f.startHedge(ctx, id, groups, p, race, blocksWindow, promoted); ch != nil {
 			if hedgedFlag != nil {
 				hedgedFlag.Store(true)
 				noteHedgeStarted(ctx, race)
@@ -326,7 +338,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 
 // startHedge sends the one duplicate a stalled live fetch may have. It
 // returns nil when the bounds or spare capacity do not allow one now.
-func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace, blocksWindow bool) (chan hedgeResult, context.CancelCauseFunc) {
+func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace, blocksWindow, promoted bool) (chan hedgeResult, context.CancelCauseFunc) {
 	assist := core.UsenetThroughputRouteFrom(ctx)
 	h := f.live
 	if !h.admit(id, f.hedgeLimit()) {
@@ -334,7 +346,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 	}
 	hint := core.ProviderMissHintFrom(ctx)
 	primaryOnly := assist.PrimaryOnly != nil && assist.PrimaryOnly()
-	target := f.hedgeTarget(id, primary, hint, blocksWindow, assist.AllowBackfill || assist.AllowBlock, primaryOnly)
+	target := f.hedgeTarget(id, primary, hint, blocksWindow, promoted, primaryOnly)
 	if target == nil {
 		h.release(id)
 		return nil, nil

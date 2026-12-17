@@ -96,21 +96,23 @@ func (s *source) throughputRoute(c *cursor, prio core.Priority) core.UsenetThrou
 		return route
 	}
 	epoch := t.epoch
-	// Only foreground work may spend block bytes. Give regular backups one
-	// more observation window to cover the shortfall before borrowing blocks.
+	// Metered help always needs a full low window and critical live runway.
+	// After a tier starts, give it time to prove its effect before escalating.
 	critical := float64(t.buffer) <= t.need/adaptiveHeadroom*criticalRunway.Seconds()
-	escalate := !t.first.IsZero() &&
-		!t.lowSince.IsZero() && now.Sub(t.lowSince) >= throughputLow &&
-		now.Sub(t.first) >= throughputLow
+	lowWindow := !t.lowSince.IsZero() && now.Sub(t.lowSince) >= throughputLow
+	starting := t.first.IsZero()
+	escalate := !starting && lowWindow && now.Sub(t.first) >= throughputLow
 	route.PreferBackup = true
-	route.AllowBackfill = escalate && (t.evaluateSince.IsZero() || t.tier >= core.UsenetAssistBackfill)
+	route.Starting = starting
+	route.AllowBackfill = (!starting && t.tier >= core.UsenetAssistBackfill) ||
+		(escalate && t.evaluateSince.IsZero())
 	route.AllowBlock = prio == core.PriorityLive && critical &&
-		escalate && (t.evaluateSince.IsZero() || t.tier == core.UsenetAssistMetered)
+		lowWindow && (starting || t.tier == core.UsenetAssistMetered || (escalate && t.evaluateSince.IsZero()))
 	route.UseBackup = func(primary, backup string, tier core.UsenetAssistTier) bool {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		if t.epoch != epoch || !t.active || !t.trialSince.IsZero() || s.ctx.Err() != nil ||
-			(tier > t.tier && !t.evaluateSince.IsZero()) {
+			(tier > t.tier && !t.first.IsZero() && (starting || !t.evaluateSince.IsZero())) {
 			return false
 		}
 		if t.first.IsZero() || tier > t.tier {

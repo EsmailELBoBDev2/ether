@@ -17,8 +17,8 @@ import (
 // spill only onto a quiet provider: no viewer work and nothing queued there,
 // and at least half its slots still free after this request, so a spill can
 // never crowd out the live requests the secondary exists to absorb. Backfill
-// (block) accounts are never spill targets: they stay last resort for
-// articles the primaries lack.
+// accounts stay out of ordinary spill routing. Playback assist can promote
+// them under the separate rules below.
 
 // serves reports whether a request could be answered here at all, by the
 // same checks get makes: idle sockets may be used (no credential lockout or
@@ -158,8 +158,10 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 			// lower tier can contribute while the primary still has slots.
 			// Only the playback lane's normal spare slots are eligible.
 			regularSpare := false
+			unmeteredExists := false
 			pick := -1
 			var tier core.UsenetAssistTier
+			age := postAge(core.PostedAtFrom(ctx))
 			for i := head + 1; i < len(pools); i++ {
 				p := pools[i]
 				candidate := core.UsenetAssistRegular
@@ -170,16 +172,22 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 					}
 					candidate = core.UsenetAssistMetered
 				case p.cfg.Backfill:
-					if !assist.AllowBackfill {
+					if !assist.Starting && !assist.AllowBackfill {
 						continue
 					}
 					candidate = core.UsenetAssistBackfill
 				}
-				if !usable(p) || p.retention.lacks(postAge(core.PostedAtFrom(ctx))) ||
-					(hint != nil && hint.Demoted(p.key)) || p.spare(prio, until) <= 0 {
+				sameTier := candidate == core.UsenetAssistRegular && samePoolTier(first, p, balanced)
+				// An unmetered tier can exist even when all its slots are busy
+				// or this one article cannot use it.
+				if candidate != core.UsenetAssistMetered && !sameTier && p.serves() {
+					unmeteredExists = true
+				}
+				if !usable(p) || p.retention.lacks(age) || (hint != nil && hint.Demoted(p.key)) ||
+					p.spare(prio, until) <= 0 {
 					continue
 				}
-				if candidate == core.UsenetAssistRegular && samePoolTier(first, p, balanced) {
+				if sameTier {
 					regularSpare = true
 					continue
 				}
@@ -190,7 +198,7 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 					break
 				}
 			}
-			if pick >= 0 && (tier != core.UsenetAssistMetered || !regularSpare) {
+			if pick >= 0 && (tier != core.UsenetAssistMetered || (!regularSpare && (!assist.Starting || !unmeteredExists))) {
 				p := pools[pick]
 				if assist.UseBackup == nil || assist.UseBackup(providerLabel(first.cfg), providerLabel(p.cfg), tier) {
 					return promotePool(pools, pick), p

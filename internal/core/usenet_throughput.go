@@ -9,6 +9,7 @@ import (
 // The provider router still chooses a pool and admits the request normally.
 type UsenetThroughputRoute struct {
 	PreferBackup  bool
+	Starting      bool // the router can start with the first available tier
 	AllowBackfill bool
 	AllowBlock    bool
 	UseBackup     func(primary, backup string, tier UsenetAssistTier) bool

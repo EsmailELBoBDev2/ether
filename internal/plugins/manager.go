@@ -467,6 +467,32 @@ func (m *Manager) Get(ctx context.Context, id string) (Record, error) {
 	return m.effectiveRecord(r), err
 }
 
+// IndexerActivityName returns the name used by the daily indexer stats.
+// Read only the public fields so this lookup never migrates stored credentials.
+func (m *Manager) IndexerActivityName(ctx context.Context, id string) (string, error) {
+	var name string
+	var raw []byte
+	err := m.store.db.QueryRowContext(ctx, `SELECT name, manifest FROM plugins_installed WHERE id=?`, id).Scan(&name, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return "", err
+	}
+	if manifest.Ether == nil || manifest.Ether.Contributes.Source == nil ||
+		manifest.Ether.Contributes.Source.Class != "indexer" || manifest.HasResource("stream") {
+		return "", ErrNotFound
+	}
+	if name == "" {
+		name = config.PluginIndexerID(id)
+	}
+	return name, nil
+}
+
 // HealthOf returns one plugin's health record.
 func (m *Manager) HealthOf(ctx context.Context, id string) (Health, error) {
 	r, err := m.store.record(ctx, id)

@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/httpjson"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/llm"
@@ -877,6 +878,12 @@ func (a *App) pluginHandlers(m map[string]http.Handler) {
 			h = a.pluginsRT.studio.WrapPluginHandler(h)
 		}
 		h = a.wrapPluginLiveEventsHandler(h)
+		if a.stats != nil {
+			activity := route.NewSwitch(route.TrimmedSegments, h)
+			activity.HandleFunc(http.MethodGet, "/{id}/indexer-activity", a.servePluginIndexerActivity)
+			activity.HandleFunc(http.MethodHead, "/{id}/indexer-activity", a.servePluginIndexerActivity)
+			h = activity
+		}
 		if a.pluginsRT.pairing != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PluginCode) {
 			h = route.Wrap(a.pluginsRT.pairing.WrapOwner(h), func(wrapped http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -907,6 +914,25 @@ func (a *App) pluginHandlers(m map[string]http.Handler) {
 			})
 		}
 	}
+}
+
+func (a *App) servePluginIndexerActivity(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	name, err := a.pluginsRT.mgr.IndexerActivityName(ctx, r.PathValue("id"))
+	if errors.Is(err, plugins.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err == nil {
+		activity, readErr := a.stats.IndexerActivityThisMonth(ctx, name)
+		if readErr == nil {
+			httpjson.Write(w, http.StatusOK, activity)
+			return
+		}
+		err = readErr
+	}
+	a.log.Warn("read plugin indexer activity", "plugin", r.PathValue("id"), "err", err)
+	http.Error(w, "Could not load search and download activity", http.StatusInternalServerError)
 }
 
 // publicExtensionHandlers are console API subtrees that authorise each

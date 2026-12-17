@@ -545,6 +545,9 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	if err := backfillPlexLinks(ctx, db); err != nil {
 		return nil, err
 	}
+	if err := seedDelegationSigningKey(ctx, db); err != nil {
+		return nil, err
+	}
 	if err := s.reload(ctx); err != nil {
 		return nil, err
 	}

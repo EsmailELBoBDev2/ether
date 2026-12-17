@@ -18,10 +18,17 @@ import (
 
 type SweepSample struct {
 	Trace  TraceRecord
+	Work   SweepWork
 	Issue  string
 	Skip   string
 	Shape  string
 	Status int
+}
+
+// SweepWork describes work the plan can do before returning SQL rows.
+type SweepWork struct {
+	ScanRows int64
+	SortRows int64
 }
 
 type SweepKey struct {
@@ -552,7 +559,7 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 }
 
 // CompareRouteSweep reports every registration and ranks failing requests by
-// writes, read growth, then large-library DB time.
+// writes, read growth, scan growth, then large-library DB time.
 // SweepAllowList lists route-specific exceptions by measurement. Coverage and
 // request failures are never waived by the allow-list.
 type SweepAllowList map[MatrixRouteKey]map[string]string
@@ -612,6 +619,12 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 			if l.Trace.Rows > s.Trace.Rows {
 				violation("rows", "rows returned by SQL grow")
 			}
+			if l.Work.ScanRows > s.Work.ScanRows {
+				violation("scanned-rows", "estimated scan rows grow")
+			}
+			if l.Work.SortRows > s.Work.SortRows {
+				violation("sort-rows", "estimated temporary sort input grows")
+			}
 			if l.Trace.Writes > s.Trace.Writes || l.Trace.WriteTransactions > s.Trace.WriteTransactions {
 				violation("write-growth", "writes grow")
 			}
@@ -639,17 +652,19 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 		}
 		return cmp.Or(cmp.Compare(writes(b), writes(a)),
 			cmp.Compare(b.l.Trace.Reads-b.s.Trace.Reads, a.l.Trace.Reads-a.s.Trace.Reads),
+			cmp.Compare(b.l.Work.ScanRows-b.s.Work.ScanRows, a.l.Work.ScanRows-a.s.Work.ScanRows),
 			cmp.Compare(b.l.Trace.DBTime, a.l.Trace.DBTime), cmp.Compare(a.key.Surface, b.key.Surface),
 			cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.key.Phase, b.key.Phase))
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
-	fmt.Fprintln(w, "| Surface | Registration | Cache | Reads S/L | Writes S/L | Write transactions S/L | SQL rows S/L | DB time S/L | Verdict |")
+	fmt.Fprintln(w, "| Surface | Registration | Cache | Reads S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. temp sort rows S/L | DB time S/L | Verdict |")
 	fmt.Fprintln(w, "|---|---|---|---:|---:|---:|---:|---:|---|")
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
-		fmt.Fprintf(w, "| %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s |\n",
+		fmt.Fprintf(w, "| %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s |\n",
 			row.key.Surface, row.key.Method, strings.ReplaceAll(row.key.Pattern, "|", "\\|"), row.key.Phase,
 			a.Reads, b.Reads, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
+			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows,
 			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond), strings.ReplaceAll(row.why, "|", "\\|"))
 	}
 	return failures

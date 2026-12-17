@@ -1002,6 +1002,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	if !m.effectiveRecord(r).Enabled {
 		return Response{}, ErrDisabled
 	}
+	if !r.Manifest.roleAllowsCall(req.Path) {
+		return Response{}, ErrDisabled
+	}
 	if privateSignIn && (r.Shadow || !r.Manifest.HasCapability(CapSignIn)) {
 		return Response{}, ErrPermissionDenied
 	}
@@ -1870,6 +1873,9 @@ func (m *Manager) SetRoles(ctx context.Context, id string, off []Capability) (Re
 	if err != nil {
 		return Record{}, err
 	}
+	if r.rolesManaged {
+		return Record{}, &ValidationError{[]FieldError{{"roles", "Roles are set by the server environment."}}}
+	}
 	offered := map[Capability]bool{}
 	for _, c := range r.Manifest.AddonRoles() {
 		offered[c] = true
@@ -1900,7 +1906,7 @@ func (m *Manager) SetRoles(ctx context.Context, id string, off []Capability) (Re
 		return Record{}, err
 	}
 	m.broadcast(ctx)
-	return saved, nil
+	return m.effectiveRecord(saved), nil
 }
 
 // SetShadow turns shadow mode on or off.

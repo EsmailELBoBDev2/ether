@@ -25,6 +25,7 @@ import (
 )
 
 func init() {
+	store.Register("plugins", 18, `ALTER TABLE plugins_installed ADD COLUMN source_scope TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 17, "")
 	store.RegisterDialect("plugins", 17, store.Postgres, store.PostgresCacheInvalidationSQL("plugins_installed", pluginHostAccessInvalidation))
 	store.Register("plugins", 16, `ALTER TABLE plugins_installed ADD COLUMN marketplace_id TEXT NOT NULL DEFAULT '';
@@ -218,6 +219,9 @@ type Record struct {
 	// add-on's catalogs, streams, subtitles…). Manifest already reflects
 	// them: EffectiveEther leaves them out.
 	RolesOff         []Capability
+	sourceScope      string
+	rolesManaged     bool
+	scopeManaged     bool
 	ReplaceLibraries bool `json:"-"`
 	Removed          bool `json:"-"` // set on the final disabled projection after uninstall
 }
@@ -310,7 +314,7 @@ type storage struct {
 	hostAccessCache         map[string]hostAccessSnapshot
 }
 
-const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries,package_revision,marketplace_id,update_marketplace_id`
+const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries,package_revision,marketplace_id,update_marketplace_id,source_scope`
 
 type rawPluginRow struct {
 	r                Record
@@ -324,7 +328,7 @@ type rawPluginRow struct {
 
 func scanRawPluginRow(s interface{ Scan(...any) error }, extra ...any) (rawPluginRow, error) {
 	var row rawPluginRow
-	columns := []any{&row.r.ID, &row.r.Name, &row.r.Version, &row.r.Kind, &row.man, &row.r.SourceKind, &row.r.SourceURL, &row.en, &row.ver, &row.sh, &row.au, &row.r.UpdateVersion, &row.updMan, &row.updFiles, &row.r.PrevVersion, &row.inst, &row.upd, &row.rolesOff, &row.replace, &row.r.packageRevision, &row.r.MarketplaceID, &row.r.updateMarketplaceID}
+	columns := []any{&row.r.ID, &row.r.Name, &row.r.Version, &row.r.Kind, &row.man, &row.r.SourceKind, &row.r.SourceURL, &row.en, &row.ver, &row.sh, &row.au, &row.r.UpdateVersion, &row.updMan, &row.updFiles, &row.r.PrevVersion, &row.inst, &row.upd, &row.rolesOff, &row.replace, &row.r.packageRevision, &row.r.MarketplaceID, &row.r.updateMarketplaceID, &row.r.sourceScope}
 	err := s.Scan(append(columns, extra...)...)
 	return row, err
 }
@@ -363,6 +367,8 @@ func (s *storage) finalizeRecord(ctx context.Context, row rawPluginRow) (Record,
 		}
 	}
 	r.Manifest.rolesOff = r.RolesOff
+	r.Manifest.sourceScope = r.sourceScope
+	r.applyRoleEnvironment()
 	r.Enabled, r.Verified, r.Shadow, r.AutoUpdate = row.en == 1, row.ver == 1, row.sh == 1, row.au == 1
 	r.updateManifest, r.updateFiles = row.updMan, row.updFiles
 	r.ReplaceLibraries = row.replace == 1

@@ -273,7 +273,7 @@ func (m *Manager) Name() string { return "indexers" }
 // a search would return nothing whatever the title.
 func (m *Manager) MissingSources() error {
 	for _, cl := range m.Clients() {
-		if cl.Config().Enabled {
+		if cfg := cl.Config(); cfg.Enabled && !cfg.OwnLibrary {
 			return nil
 		}
 	}
@@ -284,7 +284,7 @@ func (m *Manager) MissingSources() error {
 // (Torznab, a Stremio addon or a torrent built-in site).
 func (m *Manager) HasTorrentIndexer() bool {
 	for _, cl := range m.Clients() {
-		if cfg := cl.Config(); cfg.Enabled && cfg.IsTorrent() {
+		if cfg := cl.Config(); cfg.Enabled && cfg.IsTorrent() && !cfg.OwnLibrary {
 			return true
 		}
 	}

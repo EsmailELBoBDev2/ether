@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -46,6 +47,9 @@ func (m *Manager) PluginInGlobalSearch(ctx context.Context, id string) bool {
 		rec, err := m.Get(ctx, id)
 		if err != nil {
 			return false, err
+		}
+		if !rec.Enabled || slices.Contains(rec.RolesOff, roleLibrarySearch) {
+			return false, nil
 		}
 		e := rec.Manifest.Ether
 		if e == nil || e.Search == nil {

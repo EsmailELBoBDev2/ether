@@ -123,7 +123,8 @@ type Manifest struct {
 	Ether         *EtherBlock           `json:"ether,omitempty"`
 	// rolesOff are capabilities the owner switched off on the installed
 	// record (Record.RolesOff); EffectiveEther leaves them out.
-	rolesOff []Capability
+	rolesOff    []Capability
+	sourceScope string
 }
 
 // MarketplaceAdult also recognizes the existing Stremio manifest flag.

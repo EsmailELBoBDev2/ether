@@ -77,6 +77,9 @@ func (s *Service) launchValidation(wg *sync.WaitGroup, workCtx context.Context, 
 func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, finalWave bool) validation {
 	runMemberCtx := func(parent context.Context, m candidate, final bool) validation {
 		budget := checkBudgetFor(parent, m.rel, final)
+		if end := obfuscatedPlayDeadline(parent, m.rel); !end.IsZero() {
+			budget = max(budget, time.Until(end))
+		}
 		if end, ok := parent.Deadline(); ok && m.rel.OpensOnDemand() && m.keys.addonOrder > 0 && playbackSearch(parent) {
 			budget = time.Until(end)
 		}
@@ -613,7 +616,11 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 					staged = s.newStagedCheck(healthCtx, rel, v.nzb, verifyKeys, extraKeys, slices.Concat(healthKeys, searchHealthKeys), evidence)
 					healthCtx = core.WithStagedHealth(healthCtx, staged.request)
 				}
-				if s.usenetBackingOff() && protocolOf(rel) == core.ProtocolUsenet {
+				backingOff := s.usenetBackingOff() && protocolOf(rel) == core.ProtocolUsenet
+				if end := obfuscatedPlayDeadline(ctx, rel); !end.IsZero() && !backingOff {
+					healthCtx = core.WithObfuscatedHealthBudget(healthCtx, ctx, end)
+				}
+				if backingOff {
 					v.healthy, v.err = core.CheckReleaseHealth(healthCtx, s.health, rel.ID, v.nzb)
 					if v.healthy && v.err == nil && ctx.Value(speculativeHealthKey{}) == nil {
 						s.markVerifiedKeys(ctx, verifyKeys)

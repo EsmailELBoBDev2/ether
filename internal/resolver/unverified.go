@@ -264,6 +264,23 @@ func withHealthDeadline(ctx context.Context, minimum time.Duration) (context.Con
 	return context.WithDeadline(ctx, cutoff)
 }
 
+// Opaque archives can spend the entire ordinary check identifying volumes.
+// Allow one absolute window for the Play, including discovery and checks of
+// backup copies, within the normal validation budget.
+const obfuscatedPlayBudget = 14 * time.Second
+
+func obfuscatedPlayDeadline(ctx context.Context, rel core.Release) time.Time {
+	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	if p == nil || p.playDeadline.IsZero() || ctx.Value(autoPlayChecksKey{}) == nil ||
+		core.PlexTapPreparation(ctx) || core.SpeculativeIndexerWork(ctx) || channelAvailabilityCheck(ctx) ||
+		core.PlaybackAudioSearch(ctx) != nil || core.IsOwnerPinnedRelease(ctx, rel.ID) ||
+		protocolOf(rel) != core.ProtocolUsenet || vault.KeyOf(rel) != "" ||
+		rel.OpensOnDemand() || rel.GrantedLocalFile() {
+		return time.Time{}
+	}
+	return p.playDeadline.Add(obfuscatedPlayBudget - playStartDeadline)
+}
+
 func pastPlayDeadline(ctx context.Context) bool {
 	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
 	return p != nil && !p.playDeadline.IsZero() && !time.Now().Before(p.playDeadline)

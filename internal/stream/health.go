@@ -49,10 +49,9 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			rec.RecordProvenance(core.CacheProvenance{ReleaseID: releaseID, File: healthFile, Size: healthSize, Origin: "Usenet", Cause: core.CacheCauseQualityCheck})
 		}()
 	}
+	var repairDeadline time.Time
 	if e.repairOptions().Enabled {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
+		repairDeadline = time.Now().Add(15 * time.Second)
 	}
 	ctx = context.WithValue(ctx, healthWorkKey{}, true)
 	fo := fetchOpts{cacheID: releaseID}
@@ -141,6 +140,16 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	}
 
 	needsIdentification := b.shouldProbe(cands)
+	if needsIdentification && len(b.unknownFilesExcept(nil, 2)) == 2 {
+		var cancel context.CancelFunc
+		ctx, cancel = core.ObfuscatedHealthContext(ctx)
+		defer cancel()
+	}
+	if !repairDeadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, repairDeadline)
+		defer cancel()
+	}
 	if !needsIdentification && len(cands) > 0 {
 		// All possible layouts already have gaps in their listed volumes.
 		// No header, PAR2 or article download can replace a missing NZB file.

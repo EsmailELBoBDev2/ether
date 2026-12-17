@@ -529,7 +529,18 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	}
 	dbPath := filepath.Join(stage, dbEntry(dialect))
 	names := []string{"config.json"}
-	if dialect == "" {
+	var writeLogical func(context.Context, io.Writer) error
+	var closeLogical func()
+	if dialect != "" {
+		// Pin the database view before copying the vault packs it references.
+		// A pack append can land while the files are being copied.
+		writeLogical, closeLogical, e = store.PrepareLogicalExport(ctx, s.db)
+		if e != nil {
+			return out, fmt.Errorf("could not read the database for backup: %w", e)
+		}
+		closeLogical = sync.OnceFunc(closeLogical)
+		defer closeLogical()
+	} else {
 		names = append(names, "ether.db")
 		// SQLite writes the VACUUM output itself, so reserve space for the
 		// current database before starting the copy.
@@ -666,7 +677,8 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		}
 	}
 	if e == nil && manifest.LogicalParts {
-		e = writeLogicalBundle(ctx, s.db, tw, manifest.Created)
+		e = writeLogicalBundle(ctx, writeLogical, tw, manifest.Created)
+		closeLogical()
 	}
 	if e == nil {
 		e = writeMedia(tw, media, manifest.Created)

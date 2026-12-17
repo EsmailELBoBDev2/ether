@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,13 +30,13 @@ type logicalSummary struct {
 	SHA256 string `json:"sha256"`
 }
 
-func writeLogicalBundle(ctx context.Context, db *sql.DB, tw *tar.Writer, created time.Time) error {
+func writeLogicalBundle(ctx context.Context, export func(context.Context, io.Writer) error, tw *tar.Writer, created time.Time) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r, w := io.Pipe()
 	exported := make(chan error, 1)
 	go func() {
-		err := store.ExportLogical(ctx, db, w)
+		err := export(ctx, w)
 		w.CloseWithError(err)
 		exported <- err
 	}()

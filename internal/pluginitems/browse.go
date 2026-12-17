@@ -2875,29 +2875,12 @@ func buildClauseDriverSQL(c browseFacetClause, isPG bool) (string, []any) {
 	switch c.kind {
 	case clauseText:
 		args = append(args, c.key)
-		if isPG {
-			sqlBuf.WriteString(`SELECT DISTINCT f.item_ref FROM plugin_item_fields f WHERE f.field = ?`)
-			hashes := make([]string, len(c.vals))
-			values := make([]string, len(c.vals))
-			for i, value := range c.vals {
-				hashes[i] = "md5(?)"
-				values[i] = "?"
-				args = append(args, value)
-			}
-			sqlBuf.WriteString(` AND md5(f.v_text) IN (` + strings.Join(hashes, ", ") + `) AND f.v_text IN (` + strings.Join(values, ", ") + `)`)
-			for _, value := range c.vals {
-				args = append(args, value)
-			}
-		} else if len(c.vals) == 1 {
+		sqlBuf.WriteString(`SELECT DISTINCT f.item_ref FROM plugin_item_fields f WHERE f.field = ?`)
+		if !isPG && len(c.vals) == 1 {
+			sqlBuf.WriteString(` AND f.v_text = ?`)
 			args = append(args, c.vals[0])
-			sqlBuf.WriteString(`SELECT DISTINCT f.item_ref FROM plugin_item_fields f WHERE f.field = ? AND f.v_text = ?`)
 		} else {
-			ph := make([]string, len(c.vals))
-			for i, v := range c.vals {
-				ph[i] = "?"
-				args = append(args, v)
-			}
-			sqlBuf.WriteString(`SELECT DISTINCT f.item_ref FROM plugin_item_fields f WHERE f.field = ? AND f.v_text IN (` + strings.Join(ph, ", ") + `)`)
+			libraryfilter.AppendPluginTextMatch(&sqlBuf, &args, c.vals, isPG)
 		}
 	case clausePeople:
 		args = append(args, c.key)

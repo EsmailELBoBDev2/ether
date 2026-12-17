@@ -389,6 +389,7 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		items []core.Title
 		err   error
 	}
+	var partial atomic.Pointer[[]core.Title]
 	catalogue := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
 		fetch := want
 		if !unrestricted && !externalID && !shortOwnerCards && want < searchWindowLimit {
@@ -409,6 +410,9 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 				fetch >= searchWindowLimit || ctx.Err() != nil {
 				return titleRead{items: visible}
 			}
+			// A slower retry must not discard the results already admitted.
+			page := visible
+			partial.Store(&page)
 			fetch = min(fetch*2, searchWindowLimit)
 		}
 	})
@@ -420,6 +424,11 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		})
 	}
 	local := frontend.ReadSearchResult(ctx, catalogue)
+	if len(local.items) == 0 && ctx.Err() != nil {
+		if page := partial.Load(); page != nil {
+			local.items = *page
+		}
+	}
 	var credited titleRead
 	if people != nil {
 		credited = frontend.ReadSearchResult(ctx, people)

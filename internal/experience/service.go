@@ -2935,8 +2935,6 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
 	ctx, pending := core.WithSearchPending(ctx)
-	readCtx, cancelRead := frontend.SearchBudget(ctx)
-	defer cancelRead()
 
 	externalID := catalog.IsExternalTitleSearch(query)
 	personID := catalog.IsPersonIDSearch(query)
@@ -2944,6 +2942,8 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		window = catalog.PersonSearchCandidateLimit
 		ctx = catalog.WithPersonSearchCandidates(ctx)
 	}
+	readCtx, cancelRead := frontend.SearchBudget(ctx)
+	defer cancelRead()
 	findCtx, cand := readCtx, s.searchCandidates(ctx, v, q)
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(findCtx, cand)

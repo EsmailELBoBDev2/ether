@@ -587,9 +587,16 @@ func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
 	return err
 }
 
-// scheduler keeps active viewers' models fresh and applies retention.
+// scheduler keeps viewer models and statistics fresh and applies retention.
 func (e *Engine) scheduler(ctx context.Context) {
 	defer e.wg.Done()
+	if e.opts.Ready != nil {
+		select {
+		case <-e.opts.Ready:
+		case <-ctx.Done():
+			return
+		}
+	}
 	lastPurge := time.Time{}
 	tick := func() {
 		e.refreshActive(ctx)
@@ -600,6 +607,9 @@ func (e *Engine) scheduler(ctx context.Context) {
 			} else if n > 0 {
 				e.log.Info("personalize: retention removed old rows", "rows", n)
 			}
+		}
+		if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
+			e.log.Warn("refresh viewer statistics", "err", err)
 		}
 	}
 	for schedule.Wait(ctx, e.now, e.opts.RefreshEvery) {

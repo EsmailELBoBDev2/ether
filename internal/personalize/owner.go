@@ -1049,29 +1049,6 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 	return out, nil
 }
 
-func (e *Engine) runViewerStats(ctx context.Context) {
-	defer e.wg.Done()
-	if e.opts.Ready != nil {
-		select {
-		case <-e.opts.Ready:
-		case <-ctx.Done():
-			return
-		}
-	}
-	ticker := time.NewTicker(activityTTL)
-	defer ticker.Stop()
-	for {
-		if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
-			e.log.Warn("refresh viewer statistics", "err", err)
-		}
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
 func (e *Engine) refreshViewerStats(ctx context.Context) error {
 	stats, err := e.collectViewerStats(store.WithBackgroundDB(ctx))
 	if err != nil {

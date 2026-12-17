@@ -397,8 +397,6 @@ func New(opts Options) (*Engine, error) {
 	go e.eventLoop(e.ctx)
 	e.wg.Add(1)
 	go e.expireMemos(e.ctx)
-	e.wg.Add(1)
-	go e.runViewerStats(e.ctx)
 	for i := 0; i < opts.Workers; i++ {
 		e.wg.Add(1)
 		go e.worker(e.ctx)

@@ -2404,7 +2404,8 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	var audioSource frontend.AudioSource
 	saveProgress := !t.SuppressWatch
 	if source, ok := b.deps.Playback.Session(s.playID); ok && source != nil {
-		if saveProgress && s.format == frontend.StreamDirect && s.public.Protocol != "plex" {
+		if saveProgress && s.format == frontend.StreamDirect && s.public.Protocol != "plex" &&
+			(source.Decision == "" || source.Decision == core.DecisionDirectPlay) {
 			saveProgress = b.redirectTimelineDelivered(source, &t)
 		}
 		if source.Info.Duration > 0 && (t.Duration <= 0 || !source.Info.Estimated) {

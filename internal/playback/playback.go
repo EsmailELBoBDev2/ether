@@ -2907,6 +2907,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 		hasVideo := s.cur == nil || !s.cur.videoAbsent()
 		if d.Kind != core.DecisionDirectPlay && s.redirect.pending() {
 			s.redirect.relay = true
+			m.reg.poke()
 		}
 		s.decision, s.explicit = d.Kind, true
 		s.deliveryDecision = &d

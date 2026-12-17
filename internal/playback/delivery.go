@@ -165,14 +165,8 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 	// A second request before the player advances is a fallback, even
 	// when it changes or omits Range. Only an identical retry quarantines the host.
 	if !preview && s.redirect.pending() {
-		if s.redirect.byteRange != byteRange {
-			s.redirect.relay = true
-			s.mu.Unlock()
-			m.reg.poke()
-		} else {
-			s.mu.Unlock()
-			m.failRedirect(s, false, byteRange)
-		}
+		s.mu.Unlock()
+		m.failRedirect(s, false, byteRange)
 		return core.DirectSourceLink{}, false
 	}
 	if !preview && s.redirect.host != host {
@@ -274,7 +268,7 @@ func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool
 	now := m.now()
 	s.mu.Lock()
 	attempt := s.redirect
-	if attempt.relay || attempt.host == "" || (!reported && (attempt.confirmed || attempt.byteRange != byteRange)) {
+	if attempt.relay || attempt.host == "" || (!reported && attempt.confirmed) {
 		s.mu.Unlock()
 		return attempt.relay
 	}
@@ -282,7 +276,7 @@ func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool
 	directPlay := s.decision == "" || s.decision == core.DecisionDirectPlay
 	s.mu.Unlock()
 	m.reg.poke()
-	if reported || now.Sub(attempt.at) <= redirectStartup {
+	if reported || (attempt.byteRange == byteRange && now.Sub(attempt.at) <= redirectStartup) {
 		m.updateRedirectHost(attempt.host, redirectHost{failedUntil: now.Add(15 * time.Minute)}, now)
 	}
 	if directPlay {
@@ -347,6 +341,14 @@ func (m *Manager) confirmRedirect(s *session, position time.Duration, state stri
 	m.log.Info("debrid playback throughput", "session", s.id, "delivery", "redirect",
 		"edge", attempt.host, "playbackObservedMs", now.Sub(attempt.at).Milliseconds())
 	return s.cur
+}
+
+// observeRedirectPictureLocked uses the advancing report that confirmed the
+// redirect as first-picture evidence for clients without an explicit start.
+func (s *session) observeRedirectPictureLocked(now time.Time) {
+	if s.redirect.confirmed && s.exp.pictureAt.IsZero() && s.exp.failure == "" {
+		s.exp.pictureAt = now
+	}
 }
 
 // Add-on destinations are unsigned public media addresses. Reject every query

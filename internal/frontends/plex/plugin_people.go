@@ -85,14 +85,18 @@ func (s *Server) readPluginSearchTitles(ctx context.Context, pr *Request, query 
 	}
 	seen := make(map[frontend.RatingKey]int)
 	var out []frontend.Title
+	pages := make([]<-chan frontend.Page, 0, len(secs))
 	for _, sec := range secs {
-		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), frontend.ItemQuery{
-			Filter: frontend.Filter{Query: query},
-			Limit:  limit,
-		})
-		if err != nil {
-			continue
-		}
+		pages = append(pages, frontend.StartSearchRead(ctx, func(ctx context.Context) frontend.Page {
+			page, _ := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), frontend.ItemQuery{
+				Filter: frontend.Filter{Query: query},
+				Limit:  limit,
+			})
+			return page
+		}))
+	}
+	for _, result := range pages {
+		page := frontend.ReadSearchResult(ctx, result)
 		for _, t := range page.Items {
 			if !t.Key.IsPluginKey() || !s.canSeePluginTitle(ctx, pr.User, &t) {
 				continue

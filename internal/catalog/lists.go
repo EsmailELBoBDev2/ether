@@ -461,7 +461,11 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		if externalID || core.LocalResponse(ctx) || noReadWait(ctx) {
 			wait = 0
 		}
-		c.FillPosters(ctx, items, func(t *core.Title) bool { return !localKeys[t.Key] && c.tailPosterUnknown(ctx, t) }, wait)
+		posterCtx := ctx
+		if core.ExplicitSearch(ctx) {
+			posterCtx = core.WithSearchLocalOnly(ctx)
+		}
+		c.FillPosters(posterCtx, items, func(t *core.Title) bool { return !localKeys[t.Key] && c.tailPosterUnknown(ctx, t) }, wait)
 		return items, nil
 	}
 	wantMovie, wantTV, wantSeason, wantEpisode := true, true, false, false
@@ -567,8 +571,14 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			// release lookup for the unsplit phrase.
 			tmdbLookupStarted = true
 			joined, err := finish(out)
-			if err != nil || hasEveryJoinedTitle(joined, groups) {
-				return joined, err
+			if err != nil {
+				return nil, err
+			}
+			if hasEveryJoinedTitle(joined, groups) {
+				for i := range joined {
+					joined[i].SearchExactName = strings.Join(sq.words, " ")
+				}
+				return joined, nil
 			}
 			out = nil
 			clear(seen)
@@ -822,9 +832,6 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 		tailAnswered = tailAnswers(tail, scores)
 		if len(tail) > 0 {
-			if prefetch := c.posterPrefetch; prefetch != nil && !core.IsShortSearch(query) && !core.SearchLocalOnly(ctx) {
-				prefetch(ctx, tail) // posters (L), overlapping the TMDB wait
-			}
 			out = mergeTailHits(out, tail, scores, limit)
 			for _, t := range out {
 				seen[t.Key] = true

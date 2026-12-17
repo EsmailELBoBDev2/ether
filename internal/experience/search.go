@@ -460,7 +460,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 			return SearchResults{}, err
 		}
 		out := SearchResults{Items: keyword}
-		if !IsDescriptiveQuery(query, keyword, s.Natural != nil || ds.DescriptiveSearchAvailable()) {
+		if !IsDescriptiveQuery(query, keyword, s.Natural != nil || ds.DescriptiveSearchAvailable()) || frontend.SearchSupplementNamesTitle(ctx) {
 			s.flightGate().supersede(ctx, viewer, query)
 			return out, nil
 		}

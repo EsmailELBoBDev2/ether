@@ -40,3 +40,17 @@ func ReadSearchResult[T any](ctx context.Context, source <-chan T) T {
 		}
 	}
 }
+
+type searchTitleCheckKey struct{}
+
+// WithSearchTitleCheck supplies a supplemental title check before starting
+// description work. The caller can share the completed plugin read with its
+// normal result merger.
+func WithSearchTitleCheck(ctx context.Context, check func(context.Context) bool) context.Context {
+	return context.WithValue(ctx, searchTitleCheckKey{}, check)
+}
+
+func SearchSupplementNamesTitle(ctx context.Context) bool {
+	check, _ := ctx.Value(searchTitleCheckKey{}).(func(context.Context) bool)
+	return check != nil && check(ctx)
+}

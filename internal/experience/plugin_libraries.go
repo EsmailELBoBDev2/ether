@@ -2120,6 +2120,8 @@ const liveSearchClientWait = time.Second
 // most liveSearchClientWait after it started, ending early on a newer
 // keystroke or cancellation) and read the search once more.
 func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Context) (frontend.SearchPage, bool, error)) (frontend.SearchPage, bool, error) {
+	ctx, cancel := frontend.SearchBudget(ctx)
+	defer cancel()
 	switch s.d.Protocol {
 	case "jellyfin", "emby", "plex":
 	default:
@@ -2137,7 +2139,11 @@ func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Contex
 	if !pending.WaitLive(ctx, liveSearchClientWait) || ctx.Err() != nil {
 		return page, confident, err
 	}
-	return run(ctx)
+	retry, retryConfident, retryErr := run(ctx)
+	if ctx.Err() != nil {
+		return page, confident, err
+	}
+	return retry, retryConfident, retryErr
 }
 
 func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
@@ -2149,21 +2155,36 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 	subQ.Filter.Query = ""
 	subQ.Offset, subQ.Limit = 0, pluginSearchWindow
 	subQ.StartAt, subQ.AdjacentTo = 0, 0
-	hits, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, pluginSearchWindow)
-	if err != nil {
-		return frontend.SearchPage{}, false, err
+	type titleRead struct {
+		items []core.Title
+		err   error
 	}
-	filtered, err := s.filterPluginTitles(ctx, v, hits, subQ)
-	if err != nil {
+	titles := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
+		hits, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, pluginSearchWindow)
+		if err == nil {
+			hits, err = s.filterPluginTitles(ctx, v, hits, subQ)
+		}
+		return titleRead{hits, err}
+	})
+	var people <-chan titleRead
+	if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
+		people = frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
+			_, items, err := s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
+			return titleRead{items, err}
+		})
+	}
+	result := frontend.ReadSearchResult(ctx, titles)
+	filtered, err := result.items, result.err
+	if err != nil && ctx.Err() == nil {
 		return frontend.SearchPage{}, false, err
 	}
 	var peopleTitles []core.Title
-	if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
-		var pErr error
-		_, peopleTitles, pErr = s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
-		if errors.Is(pErr, context.Canceled) {
-			return frontend.SearchPage{}, false, pErr
+	if people != nil {
+		result := frontend.ReadSearchResult(ctx, people)
+		if errors.Is(result.err, context.Canceled) && ctx.Err() == nil {
+			return frontend.SearchPage{}, false, result.err
 		}
+		peopleTitles = result.items
 	}
 	filtered = mergeRankedSearchTitles(filtered, peopleTitles)
 	confident := namesTitle(query, filtered) || (len(filtered) > 0 && filtered[0].SearchScore >= pluginNamedScore)
@@ -2335,10 +2356,6 @@ func (s *Service) filterLibraryFacets(ctx context.Context, viewer *core.Viewer, 
 	return vals, true, nil
 }
 
-// pluginSearchConcurrency bounds the plugin libraries one search reads at
-// once.
-const pluginSearchConcurrency = 8
-
 func (s *Service) PluginInGlobalSearch(ctx context.Context, pluginID string) bool {
 	policy, ok := s.d.PluginLibraries.(interface {
 		PluginInGlobalSearch(context.Context, string) bool
@@ -2420,40 +2437,38 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 		}
 		targets = append(targets, lib)
 	}
-	hits := make([][]core.Title, len(targets)+1)
-	errs := make([]error, len(targets)+1)
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, pluginSearchConcurrency)
-	for i, lib := range targets {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+	type libraryRead struct {
+		items []core.Title
+		err   error
+	}
+	reads := make([]<-chan libraryRead, 0, len(targets)+1)
+	for _, lib := range targets {
+		reads = append(reads, frontend.StartSearchRead(ctx, func(ctx context.Context) libraryRead {
 			found, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, window)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
-					errs[i] = err
+					return libraryRead{err: err}
 				}
-				return
+				return libraryRead{}
 			}
-			hits[i], errs[i] = s.filterPluginTitles(ctx, v, found, subQ)
-		}()
+			found, err = s.filterPluginTitles(ctx, v, found, subQ)
+			return libraryRead{found, err}
+		}))
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, peopleTitles, err := s.searchPluginPeopleForUser(ctx, v, query, subQ, 20)
-		if err != nil && errors.Is(err, context.Canceled) {
-			errs[len(targets)] = err
+	reads = append(reads, frontend.StartSearchRead(ctx, func(ctx context.Context) libraryRead {
+		_, found, err := s.searchPluginPeopleForUser(ctx, v, query, subQ, 20)
+		if !errors.Is(err, context.Canceled) {
+			err = nil
 		}
-		hits[len(targets)] = peopleTitles
-	}()
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return nil, 0, err
+		return libraryRead{found, err}
+	}))
+	hits := make([][]core.Title, 0, len(reads))
+	for _, read := range reads {
+		result := frontend.ReadSearchResult(ctx, read)
+		if result.err != nil && ctx.Err() == nil {
+			return nil, 0, result.err
 		}
+		hits = append(hits, result.items)
 	}
 	items = mergeRankedSearchTitles(hits...)
 	if len(items) > 0 {

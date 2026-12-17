@@ -33,7 +33,8 @@ func TestAutoCachePreferenceKeepsOwnerAndDeviceRules(t *testing.T) {
 	}{
 		{name: "cache breaks a tie", want: "disk"},
 		{name: "owner track", edit: func(c *candidate) { c.trackPreference = 0 }, want: "base"},
-		{name: "assumed audio", edit: func(c *candidate) { c.audioEvidence-- }, want: "base"},
+		{name: "unknown audio", edit: func(c *candidate) { c.audioEvidence = core.AudioUnknown }, want: "disk"},
+		{name: "mismatched audio", edit: func(c *candidate) { c.audioEvidence = core.AudioProbeMismatch }, want: "base"},
 		{name: "fallback", edit: func(c *candidate) { c.policy.Fallback++ }, want: "base"},
 		{name: "score", edit: func(c *candidate) { c.rel.Score-- }, want: "disk"},
 		{name: "height", edit: func(c *candidate) { c.keys.height = 720 }, want: "base"},
@@ -50,7 +51,7 @@ func TestAutoCachePreferenceKeepsOwnerAndDeviceRules(t *testing.T) {
 				tc.edit(&disk)
 			}
 			cands := []candidate{base, disk}
-			s.preferCachedUsenetPeers(ctx, core.ResolveRequest{Prefer: tc.prefer}, cands)
+			s.preferCachedUsenetPeers(ctx, core.ResolveRequest{Prefer: tc.prefer}, cands, nil)
 			if cands[0].rel.ID != tc.want {
 				t.Fatalf("winner = %s, want %s", cands[0].rel.ID, tc.want)
 			}

@@ -24,6 +24,9 @@ func (m rankingModesFake) HotShadow(string) bool {
 	return m.shadow
 }
 func (m rankingModesFake) HotTunnel(context.Context, string) (bool, error) {
+	if m.asked != nil {
+		*m.asked++
+	}
 	return m.tunnel, m.tunnelErr
 }
 

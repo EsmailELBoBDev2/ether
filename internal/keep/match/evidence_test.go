@@ -169,6 +169,11 @@ func TestUsenetPackRoutes(t *testing.T) {
 		}
 		defer r.Release()
 		check(t, r.Publish(ctx, s.Store, job))
+		for _, b := range must(s.Store.Bindings(ctx, job.KeepID)) {
+			if h := must(s.Store.Hold(ctx, b.HoldID)); h.Protocol != "usenet" {
+				t.Fatalf("pack member stored as protocol %q", h.Protocol)
+			}
+		}
 	}
 	page := must(s.Store.Page(ctx, 0, 2, keep.Evidence{Accounts: map[string]string{"usenet": "server"}, Payload: func(keep.Hold, keep.Binding) bool { return true }}))
 	if page.Counts[keep.State{Kind: keep.Ready}] != 2 {

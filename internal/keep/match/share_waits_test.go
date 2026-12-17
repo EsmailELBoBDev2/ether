@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/keep"
 	"github.com/braedonsaunders/ether/internal/keep/runner"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // shareRun runs one runner walk over j and returns the stored job and its
@@ -79,6 +80,8 @@ func TestShareWaitsCount(t *testing.T) {
 		held    bool
 		failing bool // the candidate past the cursor is held but unreadable
 		unread  bool // the account list cannot be read
+		reread  bool // the vault loses the matched copy after the match
+		details bool // every candidate is held with other files, past the detail budget
 		waited  int  // share waits already counted before the first pass
 		passes  []pass
 	}{
@@ -94,6 +97,11 @@ func TestShareWaitsCount(t *testing.T) {
 		{name: "capped unreadable account", rows: []core.Release{pack}, unread: true, waited: maxShareWaits, passes: []pass{{share, 3, false}, {share, 3, false}}},
 		{name: "capped picked unreadable account", rows: []core.Release{pack}, picked: true, unread: true, waited: maxShareWaits, passes: []pass{{share, 3, false}, {share, 3, false}}},
 		{name: "capped missing payload", rows: []core.Release{pack}, held: true, missing: true, passes: capped(share, pass{share, 3, false}, pass{share, 3, false})},
+		// Capped: the match holds, but its copy is gone when read back. A
+		// held match settles at once, so this one starts capped.
+		{name: "capped readback missing", rows: []core.Release{pack}, held: true, reread: true, waited: maxShareWaits, passes: []pass{{share, 3, false}, {share, 3, false}}},
+		// Capped: the held candidates use up the detail reads of a pass.
+		{name: "capped detail budget", rows: many, details: true, passes: capped(share, pass{share, 3, false}, pass{share, 0, false})},
 		// Capped and settled: nothing is held, so the add waits; the run ends.
 		{name: "capped settles", rows: []core.Release{pack}, passes: capped(share, pass{share, 0, false})},
 		{name: "capped picked settles", rows: []core.Release{pack}, picked: true, passes: capped(share, pass{share, 0, false})},
@@ -135,6 +143,20 @@ func TestShareWaitsCount(t *testing.T) {
 			}
 			if tc.missing {
 				s.Vault = missingPayload{s.Vault}
+			}
+			if tc.reread {
+				s.Vault = readbackMissing{s.Vault}
+			}
+			if tc.details {
+				items := map[string][]debrid.KeepItem{}
+				for i, r := range many[:maxDetails+4] {
+					items[r.InfoHash] = []debrid.KeepItem{{ID: fmt.Sprint("x", i)}}
+				}
+				s.Inventories = func(context.Context) []debrid.KeepInventory {
+					return []debrid.KeepInventory{{ProviderID: "p", Fingerprint: "fp", Items: items, Files: func(context.Context, string, string) ([]debrid.KeepFile, error) {
+						return []debrid.KeepFile{file("Other.S05E05.mkv")}, nil
+					}}}
+				}
 			}
 			if tc.picked || tc.waited > 0 {
 				got := must(s.Store.Job(t.Context(), j.ID))
@@ -179,4 +201,15 @@ func TestCappedDecisionNotShared(t *testing.T) {
 	if !errors.As(r.Err, &gap) || !gap.Share {
 		t.Fatal("uncapped job settled on a capped decision", r.Verdict, r.Err)
 	}
+}
+
+// readbackMissing serves the vault inside the match and loses the copy
+// when the decision is read back for publication.
+type readbackMissing struct{ vault.Store }
+
+func (v readbackMissing) Get(ctx context.Context, k vault.Key) (*vault.Record, error) {
+	if core.SearchCoverageFrom(ctx) == nil {
+		return nil, vault.ErrPayloadMissing
+	}
+	return v.Store.Get(ctx, k)
 }

@@ -1850,25 +1850,40 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 		out = append(out, row)
 		seen[key] = true
 	}
-	ctx, cancel := core.WithDetailEnrichment(ctx)
-	defer cancel()
-	if row := selection.Row(ctx, viewer, count, seen); len(row.Items) > 0 {
-		if projected, ok := picks(ctx, row); ok && ctx.Err() == nil {
+	// Lookup and projection are separate bounded phases under the request.
+	// A slow lookup can leave useful rows with almost no time to render.
+	lookupCtx, cancelLookup := core.WithDetailEnrichment(ctx)
+	row := selection.Row(lookupCtx, viewer, count, seen)
+	picksReady := lookupCtx.Err() == nil && len(row.Items) > 0
+	cancelLookup()
+	if picksReady {
+		renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
+		projected, ok := picks(renderCtx, row)
+		if ok && renderCtx.Err() == nil {
 			out = append(out, projected)
 		}
+		cancelRender()
 	}
 	if ctx.Err() != nil {
 		return out, nil
 	}
-	related, err := selection.RelatedRows(ctx, viewer, count, seen)
+	lookupCtx, cancelLookup = core.WithDetailEnrichment(ctx)
+	related, err := selection.RelatedRows(lookupCtx, viewer, count, seen)
+	relatedReady := lookupCtx.Err() == nil
+	cancelLookup()
 	if err != nil {
 		return out, err
 	}
+	if !relatedReady || len(related) == 0 {
+		return out, nil
+	}
+	renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
+	defer cancelRender()
 	for _, row := range related {
-		if ctx.Err() != nil {
+		if renderCtx.Err() != nil {
 			break
 		}
-		if projected, ok := render(ctx, row); ok && ctx.Err() == nil {
+		if projected, ok := render(renderCtx, row); ok && renderCtx.Err() == nil {
 			out = append(out, projected)
 		}
 	}

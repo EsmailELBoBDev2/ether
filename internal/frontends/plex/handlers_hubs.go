@@ -2173,13 +2173,11 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 			}
 			return hub.Items[0].Key, s.renderHub(ctx, pr, hub, hubCtx{related: k}), true
 		}, func(ctx context.Context, row frontend.PostPlayRow) (model.Hub, bool) {
-			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
-			defer cancel()
+			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.postPlayHub(ctx, pr, k, row)
 			return hub, ok && pr.versionErr == nil
 		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
-			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
-			defer cancel()
+			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
 			return projected, pr.versionErr == nil
 		})

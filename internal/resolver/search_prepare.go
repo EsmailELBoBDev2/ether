@@ -577,8 +577,8 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 	if hooks := core.PlexTapCandidateFrom(p.ctx); hooks.Choose != nil && p.preferredID == "" &&
 		core.IsAutoVersionSelector(p.req.Prefer) && !p.req.PreferredOnly {
 		for _, c := range p.ranked {
-			if p.foregroundLeadReady(c, core.PlaybackAudioSearch(p.ctx)) && fitsScreen(c, screenHeight) &&
-				!c.rel.OpensOnDemand() && !p.svc.recentlyFailedRelease(c.rel) {
+			if p.foregroundLeadReady(c, core.PlaybackAudioSearch(p.ctx)) && (screenHeight == 0 || fitsScreen(c, screenHeight)) &&
+				!c.rel.OpensOnDemand() && !p.svc.isBadRelease(c.rel) && !p.svc.recentlyFailedRelease(c.rel) {
 				// Discovery can still be waiting on health or a preferred
 				// source. Its ranked lead already has a header job if the
 				// descriptor arrives. Final ranking can replace this lead.

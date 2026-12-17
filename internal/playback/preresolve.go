@@ -782,8 +782,8 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 	return core.ErrPrepareSlow
 }
 
-// HasActivePrepare reports whether a foreground Prepare flight is currently
-// running for this viewer, client, title, and surface.
+// HasActivePrepare reports whether this viewer, client, title and surface
+// already have a foreground flight or a retained Plex tap preparation.
 func (m *Manager) HasActivePrepare(user *core.User, key core.RatingKey, caps core.ClientCaps) bool {
 	if user == nil || caps.ClientID == "" {
 		return false
@@ -1488,6 +1488,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					// Keep lastErr paired with lastRel so replacement can reject
 					// the failed source when no cached alternate is available.
 					break
+				}
+				if tap {
+					for _, id := range res.FailedReleases {
+						if !slices.Contains(tried, id) {
+							tried = append(tried, id)
+						}
+					}
 				}
 				if id := res.PreferenceFailed; id != "" && !slices.Contains(tried, id) {
 					tried = append(tried, id) // the warm-up does not return to a failed preference

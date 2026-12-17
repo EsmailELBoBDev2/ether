@@ -2038,7 +2038,7 @@ func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key front
 	// Membership lookup has its own short wait. Viewer state, stream
 	// preferences and episode orders need a fresh local render budget
 	// derived from the metadata request, even if lookup used its whole wait.
-	ctx, cancel := context.WithTimeout(frontend.WithLocalResponse(ctx), optionalPlexReadBudget)
+	ctx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
 	defer cancel()
 	ctx = withRequest(ctx, pr)
 	var out []model.Hub

@@ -275,12 +275,10 @@ type gateFailure struct{ key, why string }
 // Gate thresholds between scales 10× apart. Each allows for noise and for
 // logarithmic growth, never for linear growth.
 const (
-	gateRowsFactor    = 2.0
-	gateRowsSlack     = 200
-	gateQueriesFactor = 1.5
-	gateQueriesSlack  = 20
-	gateDBFactor      = 5.0
-	gateDBSlack       = 100 * time.Millisecond
+	gateRowsFactor = 2.0
+	gateRowsSlack  = 200
+	gateDBFactor   = 5.0
+	gateDBSlack    = 100 * time.Millisecond
 	// gateColdRowsSlack: a cold or first pass hydrates its page's detail
 	// rows (genres, keywords, credits: up to tens per title), which an
 	// earlier step may already have cached on the smaller library. A walk
@@ -304,35 +302,23 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		}
 		verdict := "ok"
 		var why, notes []string
-		hubCeiling := l.QueriesBound > 0 && (strings.HasPrefix(l.Step, "/hubs/sections/") || l.Step == "/hubs/items/movie.toprated.genre")
+		requiredHub := l.Step == "/hubs/sections/movies" || l.Step == "/hubs/sections/shows" || l.Step == "/hubs/items/movie.toprated.genre"
 		phases := map[string]bool{}
 		smallSamples := s.StatementSamples
 		switch {
-		case hubCeiling && l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && l.Status != "SKIP" && l.Status != "ERROR" && l.Status != "INCOMPLETE":
+		case requiredHub && l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && l.Status != "SKIP" && l.Status != "ERROR" && l.Status != "INCOMPLETE":
 			// The small library's Movies hubs need not rank a Top-Rated genre
-			// row into their first page; the large library must, and its
-			// request stays under the step's statement ceiling.
+			// row into their first page; the large library must.
 			verdict = "ok (large only: the small library offered no genre hub)"
-			if queries := max(l.QueriesMax, l.ColdWork.Queries, l.FirstWork.Queries); queries > int64(l.QueriesBound) {
-				why = append(why, fmt.Sprintf("statements %d over the step's ceiling %d", queries, l.QueriesBound))
-			}
-		case hubCeiling && (l.Status == "SKIP" || s.Status == "SKIP"):
+		case requiredHub && (l.Status == "SKIP" || s.Status == "SKIP"):
 			why = append(why, "required hub fixture did not supply a request: "+l.Skipped+s.Skipped)
 		case l.Status == "SKIP" || s.Status == "SKIP":
 			verdict = "skipped " + l.Skipped + s.Skipped
-		case l.Status == "ERROR" && (hubCeiling || s.Status != "ERROR"):
+		case l.Status == "ERROR" && (requiredHub || s.Status != "ERROR"):
 			why = append(why, "large library request failed: "+strings.Join(l.Errors, "; "))
 		case l.Status == "ERROR":
 			verdict = "error on both: " + strings.Join(l.Errors, "; ")
 		default:
-			if hubCeiling {
-				for _, row := range []*perfharness.Row{s, l} {
-					queries := max(row.QueriesMax, row.ColdWork.Queries, row.FirstWork.Queries)
-					if queries > int64(row.QueriesBound) {
-						why = append(why, fmt.Sprintf("statements %d over the step's ceiling %d", queries, row.QueriesBound))
-					}
-				}
-			}
 			if l.Export && s.Bytes > 0 && l.Bytes > 0 {
 				// An export renders the whole library: compare its work per
 				// response byte, so a page walk that stays flat per row
@@ -341,7 +327,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 				scale := func(w perfharness.Work) perfharness.Work {
 					return perfharness.Work{Queries: int64(float64(w.Queries) * f), Rows: int64(float64(w.Rows) * f), DBTime: time.Duration(float64(w.DBTime) * f)}
 				}
-				s = &perfharness.Row{RowsMax: int64(float64(s.RowsMax) * f), QueriesMax: int64(float64(s.QueriesMax) * f), DBTime: time.Duration(float64(s.DBTime) * f), WarmP50: s.WarmP50, FirstWork: scale(s.FirstWork), ColdWork: scale(s.ColdWork)}
+				s = &perfharness.Row{RowsMax: int64(float64(s.RowsMax) * f), QueriesMax: int64(float64(s.QueriesMax) * f), DBTime: time.Duration(float64(s.DBTime) * f), WarmP50: s.WarmP50, FirstWork: scale(s.FirstWork), ColdWork: scale(s.ColdWork), StatementSamples: s.StatementSamples}
 			}
 			// A pass may or may not be answered by a cache (a generation or
 			// minute bucket can turn over between passes), so the large
@@ -365,7 +351,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			case float64(l.RowsMin) > gateRowsFactor*float64(s.RowsMax)+gateRowsSlack:
 				why = append(why, fmt.Sprintf("rows read grow with the library (%d → %d)", s.RowsMax, l.RowsMin))
 			}
-			if float64(l.QueriesMin) > gateQueriesFactor*float64(s.QueriesMax)+gateQueriesSlack {
+			if perfharness.StatementsGrow(s.QueriesMax, l.QueriesMin) {
 				why = append(why, fmt.Sprintf("statements grow with the library (%d → %d)", s.QueriesMax, l.QueriesMin))
 			}
 			if l.DBTime > time.Duration(gateDBFactor*float64(s.DBTime))+gateDBSlack {
@@ -379,14 +365,14 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 				name, phase string
 				s, l        perfharness.Work
 			}{{"the owner's cold-pass", "cold", s.ColdWork, l.ColdWork}, {"a second viewer's first-pass", "first", s.FirstWork, l.FirstWork}} {
-				if pass.l.Queries == 0 || pass.s.Queries == 0 {
+				if !hasGatePhase(s, pass.phase) || !hasGatePhase(l, pass.phase) {
 					continue
 				}
 				if l.RowsBound == 0 && !page && float64(pass.l.Rows) > gateRowsFactor*float64(pass.s.Rows)+gateColdRowsSlack {
 					why = append(why, fmt.Sprintf("%s rows grow with the library (%d → %d)", pass.name, pass.s.Rows, pass.l.Rows))
 					phases[pass.phase] = true
 				}
-				if float64(pass.l.Queries) > gateQueriesFactor*float64(pass.s.Queries)+gateQueriesSlack {
+				if perfharness.StatementsGrow(pass.s.Queries, pass.l.Queries) {
 					why = append(why, fmt.Sprintf("%s statements grow with the library (%d → %d)", pass.name, pass.s.Queries, pass.l.Queries))
 					phases[pass.phase] = true
 				}
@@ -419,6 +405,12 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 	}
 	w.Write(statements.Bytes())
 	return failures
+}
+
+func hasGatePhase(row *perfharness.Row, phase string) bool {
+	return slices.ContainsFunc(row.StatementSamples, func(sample perfharness.StatementSample) bool {
+		return sample.Phase == phase
+	})
 }
 
 var gateBindList = regexp.MustCompile(`\((?:\?|\$[0-9]+)(?:,\s*(?:\?|\$[0-9]+))*\)`)

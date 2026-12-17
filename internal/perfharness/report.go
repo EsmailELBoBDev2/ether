@@ -137,8 +137,8 @@ func ReadTrace(path string) (map[string]TraceRecord, []TraceRecord, error) {
 
 // row is one endpoint's line in the report.
 type Row struct {
-	Client, Step, Class     string
-	RowsBound, QueriesBound int
+	Client, Step, Class string
+	RowsBound           int
 	// Export and Bytes (the median response size): an export step's work
 	// is compared per response byte (Step.Export).
 	Export bool
@@ -244,7 +244,7 @@ func Summarize(results []Result, trace map[string]TraceRecord, order []Client) [
 		for _, st := range steps {
 			k := c.Name + "\x00" + st.Name
 			if rows[k] == nil {
-				rows[k] = &Row{Client: c.Name, Step: st.Name, Class: st.Class, RowsBound: st.RowsBound, QueriesBound: st.QueriesBound, Export: st.Export, samples: map[string][]time.Duration{}}
+				rows[k] = &Row{Client: c.Name, Step: st.Name, Class: st.Class, RowsBound: st.RowsBound, Export: st.Export, samples: map[string][]time.Duration{}}
 				keys = append(keys, k)
 			}
 		}

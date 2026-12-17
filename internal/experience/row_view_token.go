@@ -69,13 +69,12 @@ func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string,
 		}
 		digest := velaRowDigest(snap)
 		key := candidate.scope + string(digest[:])
-		// A listing refresh can select the same rows. Keep their signed
-		// identity, original ranking times and receipts until expiry.
+		// Even a forced refresh can rebuild identical snapshots. Since
+		// these candidates were just validated, keep their signed visits
+		// and receipts through their original expiry.
 		row := storedVisit{}
-		if !req.Refresh {
-			if id, ok := s.velaRowIDs.Get(key); ok {
-				row, _ = s.velaRows.Get(id)
-			}
+		if id, ok := s.velaRowIDs.Get(key); ok {
+			row, _ = s.velaRows.Get(id)
 		}
 		if row.expires <= now.UnixMilli() {
 			token := velaRowToken{req.Placement, req.ViewID, req.Tab, req.Item, expires, snap.Situation.Now, snap.Row.Situation.Now, digest}

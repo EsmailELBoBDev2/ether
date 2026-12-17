@@ -25,6 +25,8 @@ import (
 )
 
 func init() {
+	store.Register("plugins", 16, "")
+	store.RegisterDialect("plugins", 16, store.Postgres, store.PostgresCacheInvalidationSQL("plugins_installed", pluginHostAccessInvalidation))
 	store.Register("plugins", 15, `ALTER TABLE plugins_installed ADD COLUMN package_revision TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 14, "")
 	store.RegisterApply("plugins", 14, migrateDeclaredPublicIPGrants)

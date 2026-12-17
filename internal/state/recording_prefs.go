@@ -14,7 +14,11 @@ import (
 
 // A viewer may prefer one release of a recording (the same song on an album,
 // a single and a compilation) and hide the others from their own lists.
+const hiddenRecordingInvalidation = "recording-hidden"
+
 func init() {
+	store.Register("state_recording_prefs", 2, "")
+	store.RegisterDialect("state_recording_prefs", 2, store.Postgres, store.PostgresCacheInvalidationSQL("state_recording_hidden", "invalidate:"+hiddenRecordingInvalidation))
 	store.Register("state_recording_prefs", 1, `
 CREATE TABLE state_recording_pref(user_id INTEGER NOT NULL, library_id INTEGER NOT NULL, recording TEXT NOT NULL, preferred_key INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, library_id, recording));
 CREATE TABLE state_recording_hidden(user_id INTEGER NOT NULL, item_key INTEGER NOT NULL, library_id INTEGER NOT NULL, recording TEXT NOT NULL, PRIMARY KEY(user_id, item_key));

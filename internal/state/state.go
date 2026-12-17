@@ -332,7 +332,7 @@ func New(db *sql.DB, opts Options) *State {
 	if store.DialectOf(db) == store.Postgres {
 		s.hiddenTTL = 5 * time.Second
 	}
-	s.hiddenInvalidator = clusterbus.NewInvalidator(opts.Bus, "recording-hidden", opts.Logger, func(context.Context, []string, bool) {
+	s.hiddenInvalidator = clusterbus.NewInvalidator(opts.Bus, hiddenRecordingInvalidation, opts.Logger, func(context.Context, []string, bool) {
 		s.hiddenGeneration.Add(1)
 		s.gen.Add(1)
 	})

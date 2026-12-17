@@ -1412,7 +1412,7 @@ func (p *Postgres) receive(ctx context.Context, conn *pgx.Conn) error {
 		}
 		if n.Channel == "ether_cache_invalidation" {
 			schema, topic, ok := strings.Cut(n.Payload, "\n")
-			if ok && schema == p.busSchema && topic != TopicResync && validTopic(topic) {
+			if ok && schema == p.busSchema && (strings.HasPrefix(topic, "invalidate:") || topic == "catalog-tallies") && validTopic(topic) {
 				p.bus.deliver(topic, nil)
 			}
 			continue

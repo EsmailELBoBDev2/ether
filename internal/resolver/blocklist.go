@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // Blocklist sources.
@@ -221,18 +222,31 @@ func (s *Service) blockEntry(ctx context.Context, id string) (BlockEntry, error)
 //
 // Unblock is the owner's action (pinning shares the rest but not this):
 // the vault also forgets a rejected verdict on the content the release id
-// names, so that content may be downloaded again, even without a blocklist
-// entry.
+// names, so that content may be downloaded again, and resets the health of
+// the stored records the id names (a Dead proved on these providers
+// included), so the next Play checks them afresh from their stored bytes;
+// both even without a blocklist entry.
 func (s *Service) Unblock(ctx context.Context, releaseID string) (BlockEntry, error) {
 	e, err := s.unblock(ctx, releaseID, nil, 0)
-	if s.forgetRejected == nil || err != nil && !errors.Is(err, core.ErrNotFound) {
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return e, err
 	}
-	n, ferr := s.forgetRejected(ctx, releaseID)
-	if ferr != nil {
-		return e, ferr
+	changed := false
+	if s.forgetRejected != nil {
+		n, ferr := s.forgetRejected(ctx, releaseID)
+		if ferr != nil {
+			return e, ferr
+		}
+		changed = n > 0
 	}
-	if n > 0 && errors.Is(err, core.ErrNotFound) {
+	if r, ok := s.vault.(vault.HealthReset); ok {
+		keys, rerr := r.ResetReleaseHealth(ctx, releaseID)
+		if rerr != nil {
+			return e, rerr
+		}
+		changed = changed || len(keys) > 0
+	}
+	if changed && errors.Is(err, core.ErrNotFound) {
 		return BlockEntry{ReleaseID: releaseID, Source: BlockAuto}, nil
 	}
 	return e, err

@@ -501,7 +501,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 		now := time.Now()
 		return brk.open(now) || keep && c.brk.open(now)
 	}
-	// A ladder cut short reports the failure that started it.
+	// A ladder cut short reports its most recent failure, or unavailable.
 	stop := func() error {
 		if lastErr != nil {
 			return lastErr

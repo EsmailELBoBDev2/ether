@@ -767,7 +767,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		key = cmp.Or(key, partHint)
 		if key != 0 && isPlayableKey(key) {
 			requestedPart = missingPart
-			partReleaseID = s.unboundPartSelector(pr, key, missingPart)
+			partReleaseID = s.unboundPartSelector(r.Context(), pr, key, missingPart)
 			if partReleaseID == "" {
 				s.logMissingVersionPart(r.Context(), key, missingPart)
 			}
@@ -4237,7 +4237,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			writeHTTPError(w, http.StatusNotFound)
 			return
 		}
-		releaseID = s.unboundPartSelector(pr, key, id)
+		releaseID = s.unboundPartSelector(ctx, pr, key, id)
 		if releaseID == "" {
 			s.logMissingVersionPart(ctx, key, id)
 		}

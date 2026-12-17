@@ -1029,7 +1029,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		}
 		entries = append(entries, entry{variant: variant, source: src, localPath: localPath})
 	}
-	if rejectedLocal {
+	if rejectedLocal && !core.LocalResponse(ctx) {
 		r.invalidateLocalCandidates(ctx, item.Ref, partIdx)
 	}
 	if len(entries) == 0 {

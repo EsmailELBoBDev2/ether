@@ -99,7 +99,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 		}
 		rctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 		var queryLog *core.SearchLog
-		if r.recordsKindTrace(ctx) {
+		if !priorityProbe && r.recordsKindTrace(ctx) {
 			rctx, queryLog = core.WithSearchLog(rctx)
 		}
 		rctx, state := withResolveSearchState(rctx)

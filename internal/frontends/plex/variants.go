@@ -91,18 +91,43 @@ func partItemHint(q url.Values) frontend.RatingKey {
 }
 
 // An unbound ID can still select a version in a menu issued to this client.
-func (s *Server) unboundPartSelector(pr *Request, key frontend.RatingKey, id int64) string {
+func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key frontend.RatingKey, id int64) string {
 	if pr.User == nil || !isUnboundVariantPart(id) {
 		return ""
 	}
 	now := s.now()
 	ik := s.playIdentityFor(pr, key)
-	for _, v := range s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants {
-		if !v.Auto && unboundVariantPartID(frontend.VariantRef{Key: key, ReleaseID: versionIdentity(v)}) == id {
-			return versionIdentity(v)
+	match := func(versions []frontend.ReleaseVariant) string {
+		for _, v := range versions {
+			selector := versionIdentity(v)
+			if !v.Auto && unboundVariantPartID(frontend.VariantRef{Key: key, ReleaseID: selector}) == id {
+				return selector
+			}
 		}
+		return ""
 	}
-	return ""
+	selector := match(s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants)
+	if selector != "" || !s.isExpKindKey(key) {
+		return selector
+	}
+	// A hosted folder's file identities can be reproduced from its indexed
+	// item even on a node that did not render the menu.
+	source, ok := s.svc().variants.(frontend.VersionSlots)
+	if !ok {
+		return ""
+	}
+	title, err := s.metadataTitle(ctx, pr, key)
+	if err != nil || title == nil || !s.pluginAwarePlayable(ctx, pr.User, title) {
+		return ""
+	}
+	ctx = frontend.WithColdDetail(frontend.WithLocalResponse(ctx), key)
+	versions, err := source.VersionSlots(ctx, frontend.ResolveRequest{
+		Title: title, User: pr.User, Client: s.clientCapsForKey(pr, key),
+	}, frontend.MaxVariants, true)
+	if err != nil {
+		return ""
+	}
+	return match(versions)
 }
 
 func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingKey, id int64) {

@@ -232,20 +232,17 @@ func (c *Catalog) cachedVisibilityRows(ctx context.Context, keys []core.RatingKe
 	}
 	facts |= c.viewerPolicyFacts(ctx) | c.policyFacts(c.visibilityFor(ctx))
 	var items []core.Title
-	batchSize := 200
-	if children {
-		batchSize = 400
-	}
-	for part := range store.Chunks(missing, batchSize) {
-		args := make([]any, len(part))
-		for i, k := range part {
+	if len(missing) > 0 {
+		// The visibility query binds large key sets as one JSON array.
+		args := make([]any, len(missing))
+		for i, k := range missing {
 			args[i] = int64(k)
 		}
-		batch, err := c.readVisibilityRows(ctx, args, facts)
+		var err error
+		items, err = c.readVisibilityRows(ctx, args, facts)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, batch...)
 	}
 	if children {
 		for _, item := range items {

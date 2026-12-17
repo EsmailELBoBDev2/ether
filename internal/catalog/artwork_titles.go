@@ -158,8 +158,7 @@ func (c *Catalog) PersistsArtwork(ctx context.Context, key core.RatingKey) bool 
 	return err == nil
 }
 
-// PersistsArtworkMany checks PersistsArtwork for a batch of keys in chunked
-// queries rather than one SELECT per title.
+// PersistsArtworkMany checks PersistsArtwork for a page of keys in one read.
 func (c *Catalog) PersistsArtworkMany(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]bool {
 	out := make(map[core.RatingKey]bool, len(keys))
 	seen := make(map[core.RatingKey]bool, len(keys))
@@ -176,29 +175,25 @@ func (c *Catalog) PersistsArtworkMany(ctx context.Context, keys []core.RatingKey
 			out[key] = true
 		}
 	}
-	for part := range store.Chunks(check, 200) {
-		args := make([]any, len(part))
-		for i, k := range part {
-			args[i] = int64(k)
+	if len(check) == 0 {
+		return out
+	}
+	filter, args := c.keyMembership("key", false, check)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT key FROM catalog_titles WHERE "+filter, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	found := make(map[core.RatingKey]bool, len(check))
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err == nil {
+			found[key] = true
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
-		if err != nil {
-			continue
-		}
-		found := make(map[core.RatingKey]bool, len(part))
-		for rows.Next() {
-			var raw int64
-			if err := rows.Scan(&raw); err == nil {
-				found[core.RatingKey(raw)] = true
-			}
-		}
-		rowsErr := rows.Err()
-		rows.Close()
-		if rowsErr != nil {
-			continue
-		}
-		for _, k := range part {
-			out[k] = found[k]
+	}
+	if rows.Err() == nil {
+		for _, key := range check {
+			out[key] = found[key]
 		}
 	}
 	return out

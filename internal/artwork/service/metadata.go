@@ -381,8 +381,10 @@ func NewMetadataQueue(ctx context.Context, db *sql.DB, active func(context.Conte
 		memory: lru.New(lru.Options[string, artworkMetadata]{MaxEntries: memoryMetadataEntries})}
 	ready := make(chan artworkMetadataJob)
 	writes := make(chan artworkMetadataResult, cap(q.jobs))
-	q.workers.Add(1)
-	go q.runWrites(writes)
+	if !store.HasBookkeeping(db) {
+		q.workers.Add(1)
+		go q.runWrites(writes)
+	}
 	q.workers.Add(1)
 	go q.prepareJobs(ready)
 	for i := 0; i < 2; i++ {
@@ -608,6 +610,20 @@ func (q *MetadataQueue) run(ready <-chan artworkMetadataJob, writes chan<- artwo
 			result := q.compute(ctx, job)
 			cancel()
 			if !result.write {
+				q.complete(result)
+				continue
+			}
+			if store.HasBookkeeping(q.db) {
+				saved := result
+				if !store.QueueBookkeeping(q.db, store.BookkeepingKey{Kind: "artwork metadata result", ID: result.key}, store.BookkeepingWrite{
+					ObservedAt: result.attemptedAt,
+					Apply: func(ctx context.Context, tx *sql.Tx) error {
+						return saveArtworkMetadataResult(ctx, tx, &saved)
+					},
+				}) {
+					result.persist = false
+				}
+				// The image hash can be returned as soon as the worker computes it.
 				q.complete(result)
 				continue
 			}

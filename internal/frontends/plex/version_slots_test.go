@@ -122,12 +122,11 @@ func TestCompactPlexPickerSourceFactsAndMobileManualOffers(t *testing.T) {
 	}})
 	for _, client := range []struct {
 		product, platform string
-		nativeSuffix      bool
 	}{
-		{"Plex for Android (Mobile)", "Android", true},
-		{"Plex for Android (TV)", "Android", true},
-		{"Plex for Apple TV", "tvOS", true},
-		{"Plex Web", "", false},
+		{"Plex for Android (Mobile)", "Android"},
+		{"Plex for Android (TV)", "Android"},
+		{"Plex for Apple TV", "tvOS"},
+		{"Plex Web", ""},
 	} {
 		t.Run(client.product, func(t *testing.T) {
 			path := "/library/metadata/" + fightClub.Key.String()
@@ -158,12 +157,9 @@ func TestCompactPlexPickerSourceFactsAndMobileManualOffers(t *testing.T) {
 				noRate.Bitrate != "" || noRate.Part.Bitrate != "" {
 				t.Fatalf("unexpected picker facts: %+v", body.Media)
 			}
-			if client.nativeSuffix {
-				if pick.Resolution != "4k" || !strings.Contains(pick.Title, "2160p") || strings.Contains(pick.Title, "1080p") {
-					t.Fatalf("native picker should keep the PMS resolution and show 2160p in the title: %+v", pick)
-				}
-			} else if pick.Resolution != "4k" || !strings.Contains(pick.Title, "2160p") {
-				t.Fatalf("Web title should include the source resolution: %+v", pick)
+			if pick.Resolution != "4k" || !strings.Contains(pick.Title, "2160p") ||
+				strings.Contains(pick.Title, "1080p") || strings.Contains(first.Title, "1080p") {
+				t.Fatalf("picker should keep PMS resolution fields and show only 2160p in the title: %+v", body.Media)
 			}
 			if client.product == "Plex for Android (Mobile)" {
 				if pick.ID == first.ID || pick.Part.Key == "" || pick.Container != "" || pick.Part.Container != "" || len(pick.Part.Streams) != 0 ||

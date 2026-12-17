@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,22 +287,83 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 	if err != nil {
 		return versions
 	}
-	out := versions
-	for _, v := range choices {
-		if v.Availability == frontend.VersionUnavailable {
-			continue
-		}
-		if len(out) == len(versions) {
-			out = append([]frontend.ReleaseVariant(nil), versions...)
-		}
-		v.ID = releaseChoicePrefix + v.Release.ID
-		v.Label += " · " + releaseChoiceStatus(pr, releaseChoiceCached(v))
-		out = append(out, v)
-	}
-	if len(out) == len(versions) && pr.detailRefillRequested {
+	out := mergePlexReleaseChoices(versions, choices, pr)
+	if pr.detailRefillRequested && !slices.ContainsFunc(choices, playableReleaseChoice) {
 		s.watchVariants(pr, t)
 	}
 	return out
+}
+
+// Auto and the configured choices keep their selectors. An exact listing
+// for a file already offered by an explicit slot adds no new source.
+func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request) []frontend.ReleaseVariant {
+	out := append([]frontend.ReleaseVariant(nil), versions...)
+	files := map[string]int{}
+	for i, v := range out {
+		if !v.Auto && v.Release.ID != "" && !placeholderSlot(v) {
+			for _, key := range plexReleaseFileKeys(v.Release) {
+				files[key] = i
+			}
+		}
+	}
+	for _, v := range choices {
+		if !playableReleaseChoice(v) {
+			continue
+		}
+		v.ID = releaseChoicePrefix + v.Release.ID
+		v.Label += " · " + releaseChoiceStatus(pr, releaseChoiceCached(v))
+		keys := plexReleaseFileKeys(v.Release)
+		i := len(out)
+		for _, key := range keys {
+			if at, ok := files[key]; ok {
+				i = min(i, at)
+			}
+		}
+		if i == len(out) {
+			out = append(out, v)
+		} else if plexVersionReadiness(v.Availability) > plexVersionReadiness(out[i].Availability) {
+			if isReleaseChoice(out[i].ID) {
+				out[i] = v
+			} else {
+				out[i].Release, out[i].Info = v.Release, v.Info
+				out[i].Availability, out[i].AvailabilityNote = v.Availability, v.AvailabilityNote
+			}
+		}
+		for _, key := range keys {
+			files[key] = i
+		}
+	}
+	return out
+}
+
+func playableReleaseChoice(v frontend.ReleaseVariant) bool {
+	return v.Release.ID != "" && v.Availability != frontend.VersionUnavailable
+}
+
+func plexReleaseFileKeys(r frontend.Release) []string {
+	var keys []string
+	for _, key := range [...]struct{ kind, value string }{
+		{"release", r.ID}, {"torrent", r.TorrentInfoHash()}, {"content", r.ContentID},
+		{"descriptor", r.SourceHash}, {"local", r.LocalFileIdentity}, {"stream", r.StreamURL},
+	} {
+		if key.value != "" {
+			keys = append(keys, r.ScopedContentID(key.kind+":"+key.value))
+		}
+	}
+	return keys
+}
+
+func plexVersionReadiness(availability frontend.VersionAvailability) int {
+	switch availability {
+	case frontend.VersionInstant:
+		return 3
+	case frontend.VersionCached:
+		return 2
+	case frontend.VersionFetch:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowFallback bool) (*frontend.PlaySession, error) {

@@ -468,8 +468,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	return out
 }
 
-// The native Plex pickers append Media.videoResolution. Plex Web uses
-// the title in its picker, so its title includes the source resolution.
+// These Plex pickers append their own resolution to the Media title.
 func compactPlexVersionMenu(pr *Request) bool {
 	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
 }
@@ -488,14 +487,15 @@ func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media
 	if resolution == "" {
 		resolution = m.VideoResolution
 	}
+	if resolution == "" && !strings.EqualFold(pr.Product, "Plex Web") {
+		// The native pickers otherwise append an empty resolution suffix.
+		resolution = "unknown"
+	}
 	m.VideoResolution = resolution
-	resolutionSuffix := ""
-	if !strings.EqualFold(pr.Product, "Plex Web") {
-		if resolution == "" {
-			// The native pickers otherwise append an empty resolution suffix.
-			m.VideoResolution = "unknown"
-		}
-		resolutionSuffix = m.VideoResolution
+	// Suppress the title's resolution even when Web has no suffix to show.
+	resolutionSuffix := resolution
+	if resolutionSuffix == "" {
+		resolutionSuffix = "unknown"
 	}
 	if v.Availability == "" && v.Release.GrantedLocalFile() {
 		v.Availability = frontend.VersionInstant

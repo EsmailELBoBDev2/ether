@@ -1528,7 +1528,7 @@ func (s *Server) continueWatchingItems(v cwVariant) http.HandlerFunc {
 // Continue Watching shelves.
 func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request, v cwVariant) {
 	r = r.WithContext(frontend.WithSearchMemo(r.Context()))
-	ctx := withStoredPolicy(reqmemo.WithPageSnapshot(r.Context()))
+	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
 	if pm4kClient(pr) {
 		// PM4K refreshes all visible rows together. Use the same local

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 func (s *Server) continueExperience(pr *Request) frontend.Continue {

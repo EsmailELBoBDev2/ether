@@ -15,6 +15,7 @@ type homeRowBudgetKey struct{}
 type homeRowBudget struct {
 	until   time.Time
 	partial atomic.Bool
+	full    bool
 }
 
 func withHomeRowBudget(ctx context.Context) context.Context {
@@ -25,6 +26,13 @@ func withHomeRowBudget(ctx context.Context) context.Context {
 	}
 	budget := &homeRowBudget{until: until}
 	return frontend.WithHomeWorkPending(context.WithValue(ctx, homeRowBudgetKey{}, budget), func() {
+		budget.partial.Store(true)
+	})
+}
+
+func withFullHomeRowBudget(ctx context.Context) context.Context {
+	budget := &homeRowBudget{full: true}
+	return frontend.WithFullHomeWorkPending(context.WithValue(ctx, homeRowBudgetKey{}, budget), func() {
 		budget.partial.Store(true)
 	})
 }
@@ -42,7 +50,9 @@ func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
 		return read(ctx)
 	}
 	deadline := time.Now().Add(optionalPlexReadBudget)
-	if budget.until.Before(deadline) {
+	if budget.full {
+		deadline = time.Now().Add(2 * time.Minute)
+	} else if budget.until.Before(deadline) {
 		deadline = budget.until
 	}
 	rowCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -97,9 +107,11 @@ func (s *Server) prepareHomeVisibility(ctx context.Context, pr *Request, candida
 }
 
 func (s *Server) prepareHomeHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
+	frontend.SetHomeBuildStage(ctx, hs.ID)
 	page := readHomeRow(ctx, func(ctx context.Context) hubRender {
 		return s.prepareHub(ctx, pr, hs, hc, vis)
 	})
+	page.homeID = hs.ID
 	if page.paint == nil {
 		page.paint = func(context.Context) model.Hub { return model.Hub{} }
 	}
@@ -125,10 +137,29 @@ func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Con
 	})
 }
 
-func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
+func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender, progress ...func([]model.Hub)) []model.Hub {
 	budget, _ := ctx.Value(homeRowBudgetKey{}).(*homeRowBudget)
 	if budget == nil {
 		return s.paintHubPages(ctx, pr, pages)
+	}
+	if budget.full {
+		rows := make([]model.Hub, len(pages))
+		// Resolve each row's projection independently. Successful rows can be
+		// published while a later row is still reading or assigning variants.
+		for i := range pages {
+			frontend.SetHomeBuildStage(ctx, pages[i].homeID)
+			rows[i] = readPaintedHomeHub(ctx, pr, func(rowCtx context.Context) model.Hub {
+				render := s.paintHubPages(rowCtx, pr, pages[i:i+1])
+				return render[0]
+			})
+			if rows[i].HubIdentifier != "" && len(progress) != 0 {
+				progress[0](rows)
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return rows
 	}
 	// Use the remaining screen budget for shared reads, then retain the
 	// short deadline and independent variant error handling for each painter.

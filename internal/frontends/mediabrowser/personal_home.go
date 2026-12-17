@@ -1015,6 +1015,13 @@ func parseLibraryParentView(r *http.Request) (viewID string, scoped bool, valid 
 }
 
 func (i *instance) notePersonalDelivery(r *http.Request, v *frontend.Viewer, shelf personalShelf, titles []frontend.Title) {
+	if deliver, ok := r.Context().Value(mediaHomeDeliveryKey{}).(*func(*http.Request)); ok {
+		titles := slices.Clone(titles)
+		*deliver = func(served *http.Request) {
+			i.notePersonalDelivery(served, v, shelf, titles)
+		}
+		return
+	}
 	if len(titles) == 0 {
 		return
 	}

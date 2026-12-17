@@ -1049,6 +1049,7 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 	}
 	if a.personalize != nil {
 		f.Layout = a.personalize.LayoutVersion()
+		f.LayoutSettings = a.personalize.HomeLayoutSettingsVersion()
 	}
 	if a.libraries != nil {
 		f.Libraries = a.libraries.Generation()

@@ -492,9 +492,12 @@ type HomeRevision struct {
 	MovieHubs, ShowHubs                      SectionHubRevision
 	ScopedSectionHubs, SectionUsesRules      bool
 	Viewer                                   string
-	Listing                                  string
-	Ranking                                  string
-	Policy                                   int64
+	// ViewerVisibility tracks viewer rules independently of watch state and
+	// personalization. Empty means the source only provides the Viewer stamp.
+	ViewerVisibility string
+	Listing          string
+	Ranking          string
+	Policy           int64
 }
 
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display

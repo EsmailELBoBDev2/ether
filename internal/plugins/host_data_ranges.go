@@ -158,20 +158,48 @@ func (h *host) fetchCacheRanges(
 		closeFirst()
 	}
 
-	// The host call already paid for the initial GET. Charge each additional
-	// range request against the same budget used for other plugin HTTP fan-out.
+	var firstPart func(context.Context, int64) (int64, error)
+	if useFirstBody {
+		firstPart = func(ctx context.Context, end int64) (int64, error) {
+			defer closeFirst()
+			return copyFirstCachePart(ctx, partial, first.Body, end)
+		}
+	}
+	transferred, err := h.downloadCacheRanges(ctx, attempt, partial, current, 0, connections, req.Resume, opts, firstPart, cancelFirst)
+	if err != nil {
+		return FetchCacheResult{}, transferred, err
+	}
+	committed, err := partial.Commit(ctx, req.Name)
+	if err != nil {
+		return FetchCacheResult{}, transferred, err
+	}
+	return FetchCacheResult{
+		Blob: committed.Ref.String(), Size: committed.Size, CRC32: committed.CRC32,
+		MD5: committed.MD5, SHA1: committed.SHA1, Status: http.StatusOK,
+	}, transferred, nil
+}
+
+// downloadCacheRanges writes ranges relative to the staged file while
+// validating HTTP offsets and lengths against the remote resource.
+func (h *host) downloadCacheRanges(
+	ctx context.Context, attempt FetchRequest, partial *blobcache.Partial, current blobcache.PartialMeta,
+	offset int64, connections int, resume bool, opts fetchOptions,
+	firstPart func(context.Context, int64) (int64, error), cancelFirst context.CancelFunc,
+) (int64, error) {
+	// Charge the additional requests against the plugin HTTP fan-out budget.
+	saved := partial.Meta()
 	var pending int64
 	for i, written := range saved.RangeProgress {
 		start, end := saved.RangeBounds(i)
-		if written < end-start && (i != 0 || !useFirstBody) {
+		if written < end-start && (i != 0 || firstPart == nil) {
 			pending++
 		}
 	}
 	if err := wasm.ChargeUnits(ctx, pending*wasm.FetchManyUnitsPerRequest); err != nil {
-		return FetchCacheResult{}, 0, err
+		return 0, err
 	}
 	if err := partial.Reserve(saved.ContentLength); err != nil {
-		return FetchCacheResult{}, 0, err
+		return 0, err
 	}
 
 	rangeCtx, cancel := context.WithCancel(ctx)
@@ -201,13 +229,12 @@ func (h *host) fetchCacheRanges(
 				}
 				var n int64
 				var err error
-				if i == 0 && useFirstBody {
-					n, err = copyFirstCachePart(rangeCtx, partial, first.Body, end)
-					closeFirst()
+				if i == 0 && firstPart != nil {
+					n, err = firstPart(rangeCtx, end)
 				} else {
-					n, err = h.fetchCacheRange(rangeCtx, attempt, partial, current, i, start, end, workerOpts)
+					n, err = h.fetchCacheRange(rangeCtx, attempt, partial, current, i, start+offset, end+offset, workerOpts)
 				}
-				if req.Resume && (err == nil || i == 0 && useFirstBody) {
+				if resume && (err == nil || i == 0 && firstPart != nil) {
 					syncErr := partial.Sync()
 					if err == nil {
 						err = syncErr
@@ -216,7 +243,9 @@ func (h *host) fetchCacheRanges(
 				results[i] = result{n, err}
 				if errors.Is(err, errFetchCacheRangeFallback) {
 					cancel()
-					cancelFirst()
+					if cancelFirst != nil {
+						cancelFirst()
+					}
 				}
 			}
 		})
@@ -231,16 +260,9 @@ func (h *host) fetchCacheRanges(
 		}
 	}
 	if firstErr != nil {
-		return FetchCacheResult{}, transferred, firstErr
+		return transferred, firstErr
 	}
-	committed, err := partial.Commit(ctx, req.Name)
-	if err != nil {
-		return FetchCacheResult{}, transferred, err
-	}
-	return FetchCacheResult{
-		Blob: committed.Ref.String(), Size: committed.Size, CRC32: committed.CRC32,
-		MD5: committed.MD5, SHA1: committed.SHA1, Status: http.StatusOK,
-	}, transferred, nil
+	return transferred, ctx.Err()
 }
 
 type cacheRangeWriter struct {
@@ -267,7 +289,7 @@ func (h *host) fetchCacheRange(
 ) (int64, error) {
 	headers := make(map[string]string, len(req.Headers)+2)
 	for key, value := range req.Headers {
-		if !strings.EqualFold(key, "If-Range") {
+		if !strings.EqualFold(key, "Range") && !strings.EqualFold(key, "If-Range") {
 			headers[key] = value
 		}
 	}
@@ -301,6 +323,22 @@ func (h *host) fetchCacheRange(
 		err = errFetchCacheRangeFallback
 	}
 	return n, err
+}
+
+func cacheRangeRequest(req FetchRequest, span, validator string) FetchRequest {
+	headers := make(map[string]string, len(req.Headers)+3)
+	for key, value := range req.Headers {
+		if !strings.EqualFold(key, "Range") && !strings.EqualFold(key, "If-Range") && !strings.EqualFold(key, "Accept-Encoding") {
+			headers[key] = value
+		}
+	}
+	headers["Range"] = span
+	headers["Accept-Encoding"] = "identity"
+	if validator != "" {
+		headers["If-Range"] = validator
+	}
+	req.Headers = headers
+	return req
 }
 
 func copyFetchCacheRange(ctx context.Context, writer io.Writer, body io.Reader, length int64, buf []byte) (int64, error) {

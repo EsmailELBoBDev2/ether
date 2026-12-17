@@ -735,8 +735,8 @@ func scanPageRow(row interface{ Scan(...any) error }) (pageRow, error) {
 // SpeedSampleKeys returns a bounded window of recent NZBs, largest first.
 func (v *library) SpeedSampleKeys(ctx context.Context) ([]Key, error) {
 	rows, err := v.DB.QueryContext(ctx, `SELECT key FROM (
-        SELECT key,size,added FROM vault_releases
-        WHERE kind='usenet' AND dead=0 AND segments>0
+        SELECT key,size,added FROM vault_releases r
+        WHERE kind='usenet' AND dead=0 AND segments>0 AND NOT (`+pluginNZBKeyPredicate+`)
         ORDER BY added DESC,key LIMIT 32
     ) recent ORDER BY size DESC,added DESC,key LIMIT 4`)
 	if err != nil {
@@ -1598,7 +1598,7 @@ func (v *library) keysByPosition(ctx context.Context, rels []core.Release) ([]Ke
 		SELECT c.pos, r.key FROM candidates c
 		LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base))
 		JOIN vault_releases r ON r.key=CASE WHEN a.key LIKE '`+pluginNZBKeyPrefix+`%' THEN a.key ELSE COALESCE(NULLIF(c.k,''),a.key) END
-			OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base)
+			OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base AND NOT (`+pluginNZBKeyPredicate+`))
 		WHERE r.dead=0`, a...)
 	if e != nil {
 		return nil, e

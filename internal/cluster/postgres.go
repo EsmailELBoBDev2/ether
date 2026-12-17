@@ -1339,7 +1339,7 @@ func (p *Postgres) listenLoop(ctx context.Context) {
 		if err == nil {
 			_, err = conn.Exec(ctx, `LISTEN `+pgx.Identifier{p.Channel()}.Sanitize())
 			if err == nil {
-				_, err = conn.Exec(ctx, `LISTEN ether_catalog_tallies`)
+				_, err = conn.Exec(ctx, `LISTEN ether_cache_invalidation`)
 			}
 			if err != nil {
 				conn.Close(context.Background())
@@ -1410,9 +1410,10 @@ func (p *Postgres) receive(ctx context.Context, conn *pgx.Conn) error {
 		if n == nil {
 			continue
 		}
-		if n.Channel == "ether_catalog_tallies" {
-			if n.Payload == p.busSchema {
-				p.bus.deliver("catalog-tallies", nil)
+		if n.Channel == "ether_cache_invalidation" {
+			schema, topic, ok := strings.Cut(n.Payload, "\n")
+			if ok && schema == p.busSchema && topic != TopicResync && validTopic(topic) {
+				p.bus.deliver(topic, nil)
 			}
 			continue
 		}

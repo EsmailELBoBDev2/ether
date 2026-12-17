@@ -30,6 +30,8 @@ import (
 const Redacted = "[configured]"
 
 func init() {
+	store.Register("ratings", 2, "")
+	store.RegisterDialect("ratings", 2, store.Postgres, store.PostgresCacheInvalidationSQL("ratings_settings", "invalidate:ratings-settings"))
 	store.Register("ratings", 1, `CREATE TABLE ratings_settings(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);CREATE TABLE ratings_cache(item_key INTEGER NOT NULL,provider TEXT NOT NULL,value TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(item_key,provider));`)
 }
 

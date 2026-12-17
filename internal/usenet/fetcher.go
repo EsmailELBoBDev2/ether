@@ -852,6 +852,12 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	if paused != nil && firstErr == nil {
 		firstErr = paused
 	}
+	sampleTrace := core.StatTraceFrom(ctx)
+	defer func() {
+		if len(pend) > 0 && firstErr != nil && !errors.Is(firstErr, ctxErr(ctx)) {
+			sampleTrace.Update(func(s *core.StatTraceStats) { s.Undecided = true })
+		}
+	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Equal-priority providers (one tier) pool their connections: a tier's
@@ -1504,6 +1510,10 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				return nil
 			}
 			if cerr := ctxErr(ctx); cerr != nil {
+				if lastErr != nil || corrupt != nil || cooldown.Failure() != nil ||
+					lastMissing != nil && !errors.Is(lastMissing, ErrNoSuchArticle) {
+					core.StatTraceFrom(ctx).Update(func(s *core.StatTraceStats) { s.Undecided = true })
+				}
 				return cerr
 			}
 			switch {

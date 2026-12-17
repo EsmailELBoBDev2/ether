@@ -517,7 +517,7 @@ const (
 	// finish into the search cache. Without it one slow indexer or congested
 	// Usenet health wave held Play to a 25–30 s timeout, past the client's
 	// decision budget.
-	playStartDeadline = 5 * time.Second
+	playStartDeadline = core.PlayStartBudget
 	lateSearchWait    = 1500 * time.Millisecond
 )
 

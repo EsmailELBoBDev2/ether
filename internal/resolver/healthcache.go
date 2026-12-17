@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/stream"
 )
@@ -245,15 +246,20 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return nil
 	}
 	id := res.Release.ID
+	rel := res.Release
+	usenet := protocolOf(rel) == core.ProtocolUsenet
 	if s.ExecutableRelease(res.Release) {
 		return core.ErrNotMediaFile
 	}
-	bad := s.isBadRelease(res.Release) || s.recentlyFailedRelease(res.Release)
+	if usenet && rel.ContentID == "" {
+		rel.ContentID = nzb.ContentID(res.NZB)
+	}
+	bad := s.isBadRelease(rel) || s.recentlyFailedRelease(rel)
 	if !core.IsOwnerPinnedRelease(ctx, id) {
 		if bad {
 			return core.ErrArticleMissing
 		}
-		if err := s.checkReleaseChoice(ctx, res.Release, res.NZB); err != nil {
+		if err := s.checkReleaseChoice(ctx, rel, res.NZB); err != nil {
 			return err
 		}
 	}
@@ -266,18 +272,34 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return err
 	}
 	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
+	if usenet && core.ReleaseEvidenceFrom(ctx) == nil {
+		ctx, _ = core.WithReleaseEvidence(ctx)
+	}
 	started := time.Now()
 	ok, cached, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
 	if err != nil {
-		if !cached && protocolOf(res.Release) == core.ProtocolUsenet && errors.Is(err, core.ErrArticleMissing) {
+		missing := errors.Is(err, core.ErrArticleMissing)
+		confirmedAbsent := errors.Is(err, core.ErrSampledArticlesAbsent)
+		if !cached && usenet && missing {
 			core.ReportMissingUsenetCheck(ctx, id, time.Since(started))
 		}
-		if protocolOf(res.Release) == core.ProtocolUsenet && ctx.Err() == nil &&
+		if usenet && (ctx.Err() == nil || confirmedAbsent) &&
 			!core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 			!core.IsOwnerPinnedRelease(ctx, id) && ctx.Value(speculativeHealthKey{}) == nil &&
-			(errors.Is(err, stream.ErrIncomplete) || errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrNotMediaFile)) {
-			s.recordUsenetVerdict(res.Release, res.NZB, false, err.Error())
-			s.recordFailedValidation(ctx, res.Release, validation{err: err, healthChecked: true})
+			(errors.Is(err, stream.ErrIncomplete) || missing || errors.Is(err, core.ErrNotMediaFile)) {
+			var extraKeys []string
+			if confirmedAbsent && id != "" {
+				rel, extraKeys = s.learnReleaseContent(ctx, res.Title, rel, res.NZB)
+			}
+			s.recordUsenetVerdict(rel, res.NZB, false, err.Error())
+			s.recordFailedValidation(ctx, rel, validation{err: err, healthChecked: true, extraContentKeys: extraKeys})
+			if confirmedAbsent && id != "" {
+				// The existing bookkeeping queue detaches the write from
+				// the check deadline and lets playback try its next copy.
+				s.persistWrite(ctx, func(ctx context.Context) error {
+					return s.MarkBad(ctx, id, err.Error())
+				})
+			}
 		}
 		return err
 	}

@@ -34,6 +34,23 @@ var (
 
 type startupAttemptKey struct{}
 type startupProbeOnlyKey struct{}
+type playHealthDeadlineKey struct{}
+
+func playHealthDeadline(ctx context.Context) time.Time {
+	deadline, _ := ctx.Value(playHealthDeadlineKey{}).(time.Time)
+	return deadline
+}
+
+func withPlayHealthDeadline(ctx context.Context) context.Context {
+	return context.WithValue(ctx, playHealthDeadlineKey{}, time.Now().Add(core.PlayStartBudget))
+}
+
+func renewPlayHealthDeadline(ctx context.Context) context.Context {
+	if deadline := playHealthDeadline(ctx); !deadline.IsZero() && !time.Now().Before(deadline) {
+		return withPlayHealthDeadline(ctx)
+	}
+	return ctx
+}
 
 type startupAttempt struct {
 	mu       sync.Mutex
@@ -164,6 +181,9 @@ func (m *Manager) openInitialGeneration(ctx context.Context, s *session, res *co
 }
 
 func (m *Manager) finishStartupAttempt(attempt context.Context, progress *startupAttempt, s *session, res *core.Resolution, g *generation, err error) (*generation, error) {
+	if errors.Is(err, core.ErrSampledArticlesAbsent) {
+		return g, err
+	}
 	timedOut, expired := progress.timeout(attempt)
 	if !expired {
 		return g, err

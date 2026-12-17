@@ -11,13 +11,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const deckWatchEntity = `CASE WHEN rating_key>=4000000000000000 AND rating_key<5000000000000000 THEN 2000000000000000+(rating_key-4000000000000000)/10000000 ELSE rating_key END`
-
 func init() {
 	const component = "catalog_plex_deck_window"
-	store.RegisterAfter(component, "state", "catalog")
+	store.RegisterAfter(component, "catalog")
 	store.Register(component, 1, `
-CREATE INDEX plex_deck_watch_entity ON state_watch(user_id,(`+deckWatchEntity+`));
 CREATE INDEX plex_deck_premieres ON catalog_titles(released_ts,key)
  WHERE type='episode' AND release_known=1 AND key%10000=1 AND (key/10000)%1000>1;
 `)
@@ -127,7 +124,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 	}
 	// The viewer's watch rows are partitioned by entity: a movie is its own
 	// key, an episode belongs to its show.
-	entityOf := strings.ReplaceAll(deckWatchEntity, "rating_key", "w.rating_key")
+	entityOf := store.LegacyWatchEntitySQL("w.rating_key")
 	const watchable = `((w.rating_key>=1000000000000000 AND w.rating_key<2000000000000000) OR (w.rating_key>=4000000000000000 AND w.rating_key<5000000000000000)) AND (w.view_offset_ns>0 OR w.view_count>0)`
 	// An OFFSET keeps each EXISTS a per-row key probe on PostgreSQL, which
 	// otherwise may hash it: read every browsable movie and every episode

@@ -1,6 +1,9 @@
 package catalog
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 func init() {
 	const component = "catalog_browse_sort"
@@ -30,4 +33,25 @@ CREATE INDEX catalog_titles_plex_key_roots ON catalog_titles(key)
     INCLUDE (type,browsable,release_known,released_ts)
     WHERE adult=0 AND CAST(key AS NUMERIC)>0 AND type IN ('movie','show');
 `)
+}
+
+func init() {
+	const component = "catalog_plex_release_page"
+	store.RegisterAfter(component, "catalog")
+	store.Register(component, 1, `
+CREATE INDEX catalog_plex_release_page_asc ON catalog_titles(type,adult,(released_ts=0),released_ts ASC,key DESC,browsable,release_known);
+CREATE INDEX catalog_plex_release_page_desc ON catalog_titles(type,adult,(released_ts=0),released_ts DESC,key ASC,browsable,release_known);
+`)
+}
+
+func plexReleasePageOrder(q core.BrowseQuery) (index, order string) {
+	if q.Sort != core.SortReleased || len(q.SecondarySorts) != 0 ||
+		(q.Filter.Type != core.TypeMovie && q.Filter.Type != core.TypeShow) ||
+		q.AfterKey != 0 || q.Filter.IncludeKeys != nil || ownedLibrarySource(q.Filter) {
+		return "", ""
+	}
+	if q.Desc {
+		return "catalog_plex_release_page_desc", "(t.released_ts=0), t.released_ts DESC"
+	}
+	return "catalog_plex_release_page_asc", "(t.released_ts=0), t.released_ts ASC"
 }

@@ -431,6 +431,13 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		pageArgs = append(append([]any{}, args...), int64(0))
 	}
 	order := browseOrder(q)
+	indexedRelease := false
+	if core.ClientCatalogueCount(ctx) && keysetHint == "" {
+		if index, releaseOrder := plexReleasePageOrder(q); index != "" {
+			keysetHint, order = c.indexedBy(index), releaseOrder
+			indexedRelease = true
+		}
+	}
 	asOf := c.now()
 	computedAdded := q.Sort == core.SortAdded && q.Filter.Type != core.TypeMovie && q.Filter.Type != core.TypeShow
 	// A movie's date added is its release date, and browseWhere keeps only
@@ -506,7 +513,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		titleHint = c.indexedBy(titleBrowseIndex)
 	}
 	switch {
-	case q.Sort == core.SortReleased:
+	case q.Sort == core.SortReleased && !indexedRelease:
 		items, err = c.releasePage(ctx, q, "t", pageWhere, pageArgs, nil, offset, limit)
 		if err != nil {
 			return core.Page{}, err

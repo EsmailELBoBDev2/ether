@@ -32,9 +32,9 @@ type keepPace struct {
 //	at least 2.5 s apart, in Keep's own window (Play's hinted window is
 //	separate and untouched). Without a hint: Play's add ledger keeps
 //	Keep's adds 20 s apart (the measured add spacing), as on beta.
-//	TorBox: 80 adds a minute (the per-endpoint limit Keep's TorBox
-//	requests already keep, within 125 requests a minute in total, half
-//	the 250 the reference clients pace at). Uncached adds: 30 of the
+//	TorBox: 80 adds a minute (a reference client's measured per-endpoint
+//	limit, and under 125, half the 250 requests a minute the reference
+//	clients pace at). Uncached adds: 30 of the
 //	provider's 60 an hour per key; none while Play's and Keep's together
 //	reach 60.
 //	Offcloud: 125 adds a minute (half the reference clients' 250).

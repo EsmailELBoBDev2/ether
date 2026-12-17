@@ -310,8 +310,11 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 		return nil, err
 	}
 	ps, err := s.openReleaseChoice(ctx, pr, t, caps, selector)
-	if !allowFallback || !strings.HasPrefix(selector, releaseChoicePrefix) || !versionSourceUnavailable(err) || ctx.Err() != nil {
+	if err == nil || !allowFallback || !strings.HasPrefix(selector, releaseChoicePrefix) || ctx.Err() != nil {
 		return ps, err
+	}
+	if !versionSourceUnavailable(err) && !errors.Is(err, frontend.ErrNoSources) && !errors.Is(err, frontend.ErrSourceUnavailable) {
+		return nil, err
 	}
 	s.log.Info("plex: listed release unavailable, playing auto version", "key", key, "selector", selector, "err", err)
 	// Keep the chosen Media and Part IDs. Auto can consume the tap's

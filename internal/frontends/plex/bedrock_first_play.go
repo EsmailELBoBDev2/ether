@@ -219,7 +219,6 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	if s.joinActivePrepare(reqCtx, pr, t) {
 		return true
 	}
-	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
 	if plezyClient(pr) || s.queues == nil {
 		return false
 	}
@@ -234,16 +233,19 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 		// Queue creation (or ownership) admits the selected source. Metadata
 		// can join it above, or render the currently available facts while
 		// the queue request is still reaching the playback manager.
-		if _, ok := s.playback().(plexPlayHeaderProber); ok || exact {
+		if _, ok := s.playback().(plexPlayHeaderProber); ok {
+			return true
+		}
+		if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
 			return true
 		}
 		reqCtx = frontend.WithExplicitPlay(reqCtx)
 	case 2:
-		if exact {
-			return true
-		}
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
-			return s.joinActivePrepare(reqCtx, pr, t)
+			return false
+		}
+		if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
+			return true
 		}
 		reqCtx = frontend.WithNextEpisodePreparation(reqCtx, previous)
 	default:

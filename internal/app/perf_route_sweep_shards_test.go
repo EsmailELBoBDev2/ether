@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,10 +35,15 @@ func readRouteSweepShard(t *testing.T) routeSweepShard {
 	return routeSweepShard{index: i, total: n}
 }
 
-func routeSweepWorkerCount(t *testing.T) int {
+func routeSweepWorkerCount(t *testing.T, shard routeSweepShard) int {
 	t.Helper()
 	raw := os.Getenv("ETHER_ROUTE_SWEEP_WORKERS")
 	if raw == "" {
+		// The standalone SQLite sweep can use more cores without sharing a
+		// PostgreSQL service. Both scales run alongside each other.
+		if shard.total == 1 && os.Getenv(PerfGatePGEnv) == "" {
+			return min(4, max(2, runtime.GOMAXPROCS(0)/2))
+		}
 		return 2
 	}
 	n, err := strconv.Atoi(raw)

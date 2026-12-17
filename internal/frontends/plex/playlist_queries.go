@@ -229,8 +229,18 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 	titleContains := func(title string) bool {
 		return strings.Contains(strings.ToLower(title), strings.ToLower(q.Get("title")))
 	}
+	var pageMembers frontend.PlaylistMemberLoader
 	if s.playlists() != nil && pr.User != nil {
-		pls, err := s.playlists().List(ctx, pr.User.ID)
+		var pls []frontend.Playlist
+		var err error
+		headers, indexed := s.playlists().(frontend.PlaylistHeaderLister)
+		loader, batch := s.playlists().(frontend.PlaylistMemberLoader)
+		if indexed && batch && !summarySort && q.Get("playlistType") == "" && q.Get("sectionID") == "" {
+			pls, err = headers.ListHeaders(ctx, pr.User.ID)
+			pageMembers = loader
+		} else {
+			pls, err = s.playlists().List(ctx, pr.User.ID)
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -357,12 +367,33 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(staticPlaylists) > 0 {
+		if pageMembers != nil {
+			var headers []frontend.Playlist
+			for _, row := range mc.Metadata {
+				if pl := staticPlaylists[row.RatingKey]; pl != nil {
+					headers = append(headers, *pl)
+				}
+			}
+			loaded, err := pageMembers.LoadPlaylistMembers(ctx, pr.User.ID, headers)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			for i := range loaded {
+				pl := &loaded[i]
+				staticPlaylists[pl.Key.String()] = pl
+			}
+		}
 		var pageKeys []frontend.RatingKey
 		for _, row := range mc.Metadata {
 			if pl := staticPlaylists[row.RatingKey]; pl != nil {
 				pageKeys = append(pageKeys, pl.Items...)
 			}
 		}
+		if pageMembers != nil {
+			pluginTitles = s.playlistPluginTitles(ctx, pageKeys)
+		}
+		tracks := s.playlistTrackTypes(ctx, pluginTitles)
 		known := s.playlistRuntimeRows(ctx, pageKeys)
 		if known == nil {
 			known = make(map[frontend.RatingKey]frontend.Title)
@@ -375,6 +406,13 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 		for n := range mc.Metadata {
 			if pl := staticPlaylists[mc.Metadata[n].RatingKey]; pl != nil {
 				mc.Metadata[n].Duration = s.playlistDurationFromRows(pl.Items, known)
+				if pageMembers != nil {
+					mc.Metadata[n].PlaylistType = playlistMembershipType(pl.Items, tracks)
+					mc.Metadata[n].LeafCount = model.Ptr(len(pl.Items))
+					if len(pl.Items) > 0 {
+						mc.Metadata[n].Composite = playlistComposite(pl)
+					}
+				}
 			}
 		}
 	}

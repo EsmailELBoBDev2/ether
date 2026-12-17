@@ -41,6 +41,15 @@ func situationAt(req frontend.RowRequest, at time.Time) core.HomeSituation {
 	return core.HomeSituation{Device: h.Device, Daypart: h.Daypart, Weekend: h.Weekend, Now: h.Now, LibraryID: h.SectionID, Tab: req.Tab, Product: h.Product, Platform: h.Platform, ClientID: h.ClientID, SessionID: h.SessionID}
 }
 
+// Client browse rendering reuses the active profile maintained by auth.
+// Receipts and routes that need a durable authorization read use PolicyUser.
+func (a *App) experienceViewer(ctx context.Context, id int64) (*core.User, error) {
+	if frontend.QuietIdentity(ctx) && reqmemo.Active(ctx) {
+		return a.users.ActiveUser(ctx, id)
+	}
+	return a.users.PolicyUser(ctx, id)
+}
+
 func (a *App) scheduledEpisodes(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
 	if a.catalog == nil {
 		return nil, core.ErrNotFound
@@ -419,7 +428,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			out = append(out, frontend.NotInterestedEntry{Key: entry.Key, AddedAt: entry.AddedAt})
 		}
 		return out, nil
-	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.users.PolicyUser, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, BrowseGeneration: a.catalog.WriteGeneration, BrowseTitleUnion: a.browseTitleUnion, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CountLibraryBrowse: a.catalog.CountLibraryBrowse, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
+	}, ByExternalID: a.catalog.ByExternalID, ResolveEpisode: a.catalog.ResolveEpisode, KeysByProviderID: a.catalog.KeysByProviderID, Active: a.experienceViewer, Libraries: libs, LiveLibraries: liveLibraries, Visibility: vis, ArrChildren: a.catalog.ArrChildren, StepAside: stepAside, State: a.state, Rows: rows, DeliveredRows: a.personalize.RecordDeliveredRows, Protocol: protocol, Browse: a.catalog.Browse, BrowseGeneration: a.catalog.WriteGeneration, BrowseTitleUnion: a.browseTitleUnion, HasBrowsable: a.catalog.HasBrowsable, MatchTitleKeys: a.catalog.MatchTitleKeys, PageExclusions: newLibraryPageExclusionsFor(a, stepAside, protocol), ViewerRules: a.catalog.ViewerRulesJudge, FacetFilter: a.catalog.FacetFilter, FacetPage: a.catalog.FacetPage, StudioByFacetID: a.catalog.StudioByFacetID, HasNamedFacet: a.catalog.HasNamedFacet, PersonByFacetID: a.catalog.PersonByFacetID, CountWatched: a.catalog.CountWatched, WatchedTitles: a.catalog.WatchedTitles, CountBrowsable: a.catalog.CountBrowsable, CountLibraryBrowse: a.catalog.CountLibraryBrowse, CreditItems: a.catalog.CachedCreditItems, PeopleIndex: a.peopleIndex, LibraryPeopleIndex: a.catalog.MatchLibraryPeople, PersonCredits: a.catalog.PersonCreditKeys, PersonCreditsMany: a.catalog.PersonCreditsMany, RankingDetails: a.catalog.RankingDetails, PersonMetadata: a.catalog.PersonMetadata, LibraryMembers: a.libraryRecommendationMembers, PersonCreditForms: a.catalog.PersonCreditForms, PersonFormKeys: a.catalog.PersonFormKeys, AiredEpisodes: a.catalog.CachedAiredEpisodes, AiredEpisodesMany: a.catalog.CachedAiredEpisodesMany, AiredEpisodeTallies: a.catalog.AiredEpisodeTallies, EpisodesSettledBefore: func(ctx context.Context) time.Time {
 		if a.availability == nil {
 			return time.Time{}
 		}

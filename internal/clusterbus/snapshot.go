@@ -38,25 +38,38 @@ func (s *Snapshot[T]) Changed() {
 	s.invalidation.Notify("")
 }
 
+// Current reads an already loaded snapshot without starting a full read.
+func (s *Snapshot[T]) Current() (T, bool) {
+	if s == nil {
+		var zero T
+		return zero, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.value, s.ready && s.loaded == s.generation.Load() && (s.ttl == 0 || time.Now().Before(s.expires))
+}
+
 func (s *Snapshot[T]) Read(ctx context.Context, load func() (T, error)) (T, error) {
 	if s == nil {
 		return load()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		var zero T
 		return zero, err
 	}
 	generation := s.generation.Load()
-	now := time.Now()
-	if s.ready && s.loaded == generation && (s.ttl == 0 || now.Before(s.expires)) {
-		return s.value, nil
+	if value, ok := s.Current(); ok {
+		return value, nil
 	}
+	now := time.Now()
 	value, err := load()
-	if err == nil && generation == s.generation.Load() {
-		s.value, s.loaded, s.ready = value, generation, true
-		s.expires = now.Add(s.ttl)
+	if err == nil {
+		s.mu.Lock()
+		if generation == s.generation.Load() {
+			s.value, s.loaded, s.ready = value, generation, true
+			s.expires = now.Add(s.ttl)
+		}
+		s.mu.Unlock()
 	}
 	return value, err
 }

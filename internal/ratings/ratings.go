@@ -122,23 +122,33 @@ func (s *Service) settings(ctx context.Context) (Settings, error) {
 	if snap, ok := ctx.Value(settingsSnapshotKey{s}).(settingsSnapshot); ok {
 		return snap.value, snap.err
 	}
-	return s.settingsCache.Read(ctx, func() (Settings, error) {
+	if s.settingsCache == nil {
 		return readSettings(ctx, s.db, s.o.Sealer)
+	}
+	return s.settingsCache.Read(ctx, func() (Settings, error) {
+		row, err := loadSettings(ctx, s.db)
+		return decodeSettings(row, err, s.o.Sealer)
 	})
 }
 
+func loadSettings(ctx context.Context, db *sql.DB) (storedSettings, error) {
+	var raw string
+	err := db.QueryRowContext(ctx, `SELECT value FROM ratings_settings WHERE id=1`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return storedSettings{}, nil
+	}
+	return storedSettings{raw: raw, ok: err == nil}, err
+}
+
 func readSettings(ctx context.Context, db *sql.DB, sealer config.FieldSealer) (Settings, error) {
-	v := Settings{Provider: "omdb", Critic: "tomatoes", Audience: "imdb", Missing: "tmdb", CacheHours: 168}
-	// Rendering a list asks for the settings once per item; read the row
-	// once per request.
-	row, e := reqmemo.Do(ctx, fmt.Sprintf("ratings:settings:%p", db), func() (storedSettings, error) {
-		var raw string
-		err := db.QueryRowContext(ctx, `SELECT value FROM ratings_settings WHERE id=1`).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return storedSettings{}, nil
-		}
-		return storedSettings{raw: raw, ok: err == nil}, err
+	row, err := reqmemo.Do(ctx, fmt.Sprintf("ratings:settings:%p", db), func() (storedSettings, error) {
+		return loadSettings(ctx, db)
 	})
+	return decodeSettings(row, err, sealer)
+}
+
+func decodeSettings(row storedSettings, e error, sealer config.FieldSealer) (Settings, error) {
+	v := Settings{Provider: "omdb", Critic: "tomatoes", Audience: "imdb", Missing: "tmdb", CacheHours: 168}
 	if e != nil {
 		return v, e
 	}

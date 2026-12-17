@@ -463,7 +463,7 @@ func (m *Manager) List(ctx context.Context) ([]Record, error) {
 // Get returns one installed plugin.
 func (m *Manager) Get(ctx context.Context, id string) (Record, error) {
 	r, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:record:%p:%s", m, id), func() (Record, error) {
-		return m.store.record(ctx, id)
+		return m.store.cachedRecord(ctx, id)
 	})
 	return m.effectiveRecord(r), err
 }

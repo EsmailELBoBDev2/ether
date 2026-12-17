@@ -364,6 +364,18 @@ func (s *storage) finalizeRecord(ctx context.Context, row rawPluginRow) (Record,
 	return r, nil
 }
 
+func (s *storage) cachedRecord(ctx context.Context, id string) (Record, error) {
+	if rows, ok := s.installed.Current(); ok {
+		for _, row := range rows {
+			if row.r.ID == id {
+				return s.finalizeRecord(ctx, row)
+			}
+		}
+		return Record{}, ErrNotFound
+	}
+	return s.record(ctx, id)
+}
+
 func (s *storage) record(ctx context.Context, id string) (Record, error) {
 	row, err := scanRawPluginRow(s.db.QueryRowContext(ctx, `SELECT `+pluginRecordCols+` FROM plugins_installed WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {

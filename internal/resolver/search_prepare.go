@@ -857,7 +857,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			return nil
 		}
 		if first == "" {
-			if c.verified {
+			if c.verified || p.svc.knownCached(c.rel) && p.atDiscoveryQualityCeiling(c) {
 				if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
 					return nil
 				}

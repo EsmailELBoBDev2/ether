@@ -181,6 +181,9 @@ func (v *library) Put(ctx context.Context, p PutRequest) (Key, error) {
 }
 
 func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, error) {
+	if p.PluginNZBID != "" && p.Release.IndexerID == "" {
+		return "", invalid
+	}
 	r := Record{Name: p.Release.Name, Kind: KindUsenet}
 	var size int64
 	segments := 0
@@ -269,6 +272,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	e := v.write(ctx, func(tx *sql.Tx) error {
 		l, e := v.loc(ctx, tx, k)
 		write := true
+		var pendingPluginFrame []byte
 		if e == nil {
 			if b, readErr := v.read(l); readErr == nil {
 				write = false
@@ -310,12 +314,19 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			if e != nil {
 				return e
 			}
-			l, e = v.appendFrame(frame(b))
-			if e != nil {
-				return e
+			if pluginDocument {
+				// Stage the new size in this transaction so quota checks use the
+				// final row and aliases before anything is appended to the pack.
+				pendingPluginFrame = frame(b)
+				l = location{length: len(pendingPluginFrame)}
+			} else {
+				l, e = v.appendFrame(frame(b))
+				if e != nil {
+					return e
+				}
+				written = true
+				writtenLoc = l
 			}
-			written = true
-			writtenLoc = l
 			now := v.Now().Unix()
 			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 				ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,
@@ -399,7 +410,17 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			}
 		}
 		if pluginDocument {
-			return v.evictPluginQuota(ctx, tx, true, k)
+			if err := v.evictPluginQuota(ctx, tx, true, k); err != nil || !write {
+				return err
+			}
+			l, err := v.appendFrame(pendingPluginFrame)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE vault_releases SET pack=?,off=?,crc=? WHERE key=?`, l.pack, l.off, l.crc, k)
+			written = true
+			writtenLoc = l
+			return err
 		}
 		cap := v.cap.Load()
 		if enforceCap && cap != nil && (write || !cap.checked.Load()) {

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -207,5 +208,36 @@ func TestAddedAliasesAreBounded(t *testing.T) {
 		if got, found, _ := lib.ByAlias(ctx, "ix", id); found != want || (found && got != k) {
 			t.Fatalf("%s: found %v, want %v", id, found, want)
 		}
+	}
+}
+
+// An alias that an ordinary store takes over from a learned one becomes an
+// ordinary alias: never trimmed, however many aliases its new record learns.
+func TestTakenOverAliasIsNotTrimmed(t *testing.T) {
+	ctx := t.Context()
+	lib, db := openRejectedTest(t)
+	first, err := lib.Put(ctx, PutRequest{Release: core.Release{IndexerID: "ix", ID: "first"}, NZB: []byte(goodNZB)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.AddAliases(ctx, first, []Alias{{Indexer: "ix", ID: "shared"}}); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.ReplaceAll(goodNZB, "g1@x", "o1@x")
+	second, err := lib.Put(ctx, PutRequest{Release: core.Release{IndexerID: "ix", ID: "shared"}, NZB: []byte(other)})
+	if err != nil || second == first {
+		t.Fatalf("second store %q %v", second, err)
+	}
+	var added int64
+	if err := db.QueryRowContext(ctx, `SELECT added FROM vault_aliases WHERE indexer_id='ix' AND release_id='shared'`).Scan(&added); err != nil || added != 0 {
+		t.Fatalf("taken-over alias added=%d (%v), want 0", added, err)
+	}
+	for i := range rejectedAliasLimit + 2 {
+		if err := lib.AddAliases(ctx, second, []Alias{{Indexer: "ix", ID: fmt.Sprintf("learned-%03d", i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, found, err := lib.ByAlias(ctx, "ix", "shared"); err != nil || !found || got != second {
+		t.Fatalf("taken-over alias after learning: %q %v %v", got, found, err)
 	}
 }

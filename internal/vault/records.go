@@ -41,7 +41,7 @@ func RetainArrStream(ctx context.Context, tx *sql.Tx, k Key) error {
 		return ErrNotFound
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key)
- VALUES('import:arr',?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key`, string(k), k)
+ VALUES('import:arr',?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key,added=0`, string(k), k)
 	return err
 }
 
@@ -408,7 +408,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				ids = append(ids, cacheID)
 			}
 			for _, id := range append(ids, p.Aliases...) {
-				_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key`, p.Release.IndexerID, id, k)
+				_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key,added=0`, p.Release.IndexerID, id, k)
 				if e != nil {
 					return e
 				}
@@ -422,7 +422,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		}
 		if pluginDocument {
 			_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key) VALUES(?,?,?)
-				ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key`,
+				ON CONFLICT(indexer_id,release_id) DO UPDATE SET key=excluded.key,added=0`,
 				p.Release.IndexerID, p.PluginNZBID, k)
 			if e != nil {
 				return e

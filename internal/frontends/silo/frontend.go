@@ -23,6 +23,9 @@ import (
 type Frontend struct {
 	MachineID string
 	Version   string
+
+	// AuthNow supplies the clock for device grant expiry. It defaults to time.Now.
+	AuthNow func() time.Time
 }
 
 func (Frontend) Describe() frontend.Descriptor {
@@ -33,7 +36,7 @@ func (f Frontend) Mount(_ context.Context, host frontend.Host) (frontend.Instanc
 		return nil, errors.New("silo requires server identity and authentication")
 	}
 	sum := sha256.Sum256([]byte("ether:silo:" + f.MachineID))
-	i := &instance{host: host, id: hex.EncodeToString(sum[:16]), version: f.Version, router: &route.Router{}}
+	i := &instance{host: host, id: hex.EncodeToString(sum[:16]), version: f.Version, authNow: f.AuthNow, router: &route.Router{}}
 	i.router.SetFallback(func(w http.ResponseWriter, r *http.Request, status int) {
 		if status == http.StatusNotFound {
 			if strings.HasPrefix(r.URL.Path, "/api/v2/") {
@@ -106,6 +109,7 @@ type instance struct {
 	host    frontend.Host
 	id      string
 	version string
+	authNow func() time.Time
 	router  *route.Router
 
 	sectionsMu    sync.Mutex

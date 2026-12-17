@@ -1581,6 +1581,13 @@ func (a *App) housekeeping(ctx context.Context) {
 			}
 
 		case <-pins.C:
+			// Each node can reconcile its own backup directory, including
+			// followers that never run the scheduled backup job.
+			if a.backups != nil && a.clustered() {
+				if err := a.backups.ReconcileSnapshots(ctx); err != nil && ctx.Err() == nil {
+					a.log.Warn("reconcile backup files", "error", err)
+				}
+			}
 			if a.cluster.IsLeader() {
 				pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				_, err := capability.PruneExpired(pruneCtx, store.BackgroundDB(a.db), time.Now())

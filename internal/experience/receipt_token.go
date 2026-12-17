@@ -29,12 +29,12 @@ var receiptCompressors = sync.Pool{New: func() any {
 }}
 
 func init() {
-	store.Register("experience_receipts", 5, `
-CREATE TABLE experience_receipt_token_claims (
+	store.Register("experience_receipt_tokens", 1, `
+CREATE TABLE IF NOT EXISTS experience_receipt_token_claims (
  digest TEXT NOT NULL, action TEXT NOT NULL, expires BIGINT NOT NULL,
  PRIMARY KEY(digest,action)
 );
-CREATE INDEX experience_receipt_token_claims_expiry ON experience_receipt_token_claims(expires);`)
+CREATE INDEX IF NOT EXISTS experience_receipt_token_claims_expiry ON experience_receipt_token_claims(expires);`)
 }
 
 type receiptToken struct {

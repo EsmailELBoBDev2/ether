@@ -60,7 +60,11 @@ func (i *instance) resolveDevice(ctx context.Context, token string, d frontend.D
 		return nil, 0, errors.New("device authentication unavailable")
 	}
 	v, expiry, err := identity.ResolveDevice(ctx, token, d)
-	seconds := int64(time.Until(expiry) / time.Second)
+	now := time.Now
+	if i.authNow != nil {
+		now = i.authNow
+	}
+	seconds := int64(expiry.Sub(now()) / time.Second)
 	if err != nil || v == nil || seconds <= 0 || i.viewerWireID(ctx, v.ID) == "" {
 		return nil, 0, errors.New("invalid device grant")
 	}

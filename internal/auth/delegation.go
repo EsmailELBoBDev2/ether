@@ -34,19 +34,24 @@ CREATE INDEX auth_delegations_user ON auth_delegations(user_id);
 	const addCastGeneration = `ALTER TABLE auth_users ADD COLUMN cast_generation BIGINT NOT NULL DEFAULT 0`
 	const createCastSigningKey = `CREATE TABLE auth_cast_signing_key (id INTEGER PRIMARY KEY, secret TEXT NOT NULL)`
 	store.Register("auth", 16, addCastGeneration+"; "+createCastSigningKey)
-	store.RegisterApply("auth", 16, func(ctx context.Context, tx *sql.Tx) error {
-		for _, statement := range []string{addCastGeneration, createCastSigningKey} {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return err
-			}
-		}
-		key := make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO auth_cast_signing_key(id,secret) VALUES(1,?)`, hex.EncodeToString(key))
+}
+
+// seedDelegationSigningKey runs after logical imports, before serving clients.
+// Concurrent startups share the winning key, and a restored key is preserved.
+func seedDelegationSigningKey(ctx context.Context, db *sql.DB) error {
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_cast_signing_key WHERE id=1)`).Scan(&exists); err != nil {
 		return err
-	})
+	}
+	if exists {
+		return nil
+	}
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return err
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO auth_cast_signing_key(id,secret) VALUES(1,?) ON CONFLICT(id) DO NOTHING`, hex.EncodeToString(key[:]))
+	return err
 }
 
 var _ core.DelegationAuth = (*Service)(nil)

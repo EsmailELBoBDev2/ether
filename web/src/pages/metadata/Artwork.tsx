@@ -130,6 +130,7 @@ function layerIcon(kind: BuiltinLayerId | CanvasElementKind) {
       return Type;
     case "ribbon":
       return Bookmark;
+    case "network":
     case "marks":
       return Tv;
     case "age":

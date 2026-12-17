@@ -37,6 +37,8 @@ import {
   type CanvasShapeKind,
   type CanvasTextBackdrop,
   type LogoSize,
+  type NetworkLogoColor,
+  type RibbonContent,
   type Overlays,
   type QualityStyle,
   type RatingLayout,
@@ -217,6 +219,36 @@ function MiniCardCanvas({ children }: { children: ReactNode }) {
       />
       {children}
     </svg>
+  );
+}
+
+function NetworkLogoPreview({ style }: { style: NetworkLogoColor | "frosted" | "filled" }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cn(
+        "flex h-7 w-12 items-center justify-center rounded",
+        style === "black" ? "bg-[#e8e4dc]" : "bg-[#27374c]",
+        style === "auto" && "bg-gradient-to-r from-[#27374c] from-50% to-[#e8e4dc] to-50%",
+      )}
+    >
+      <span
+        className={cn(
+          "flex h-4 w-8 items-center justify-center rounded",
+          style === "frosted" && "bg-white/25 ring-1 ring-white/40",
+          style === "filled" && "bg-[#d4a574]",
+        )}
+      >
+        <span
+          className={cn(
+            "h-2 w-5 rounded-full bg-white",
+            style === "original" && "bg-[#56c9af]",
+            (style === "black" || style === "filled") && "bg-[#0d141c]",
+            style === "auto" && "bg-gradient-to-r from-white from-50% to-[#0d141c] to-50%",
+          )}
+        />
+      </span>
+    </div>
   );
 }
 
@@ -851,6 +883,18 @@ export function PosterInspector({
                 onChange={(ribbonFinish) => commitPatch({ ribbonFinish })}
               />
 
+              <SegmentedToggle<Exclude<RibbonContent, "">>
+                label={t("Ribbon content")}
+                disabled={disabled}
+                value={settings.ribbonContent || "text"}
+                options={[
+                  { value: "text", label: t("Text") },
+                  { value: "network", label: t("Network logo") },
+                  { value: "network_and_label", label: t("Logo and text") },
+                ]}
+                onChange={(ribbonContent) => commitPatch({ ribbonContent })}
+              />
+
               <div className="space-y-1.5">
                 <label
                   htmlFor="inspector-ribbon-trigger"
@@ -872,11 +916,18 @@ export function PosterInspector({
                     { value: "quality", label: t("4K / HDR") },
                     { value: "collection", label: t("Collection") },
                     { value: "custom", label: t("Custom text") },
+                    { value: "status", label: t("Show status") },
                   ]}
                   onChange={(v) => commitPatch({ ribbonTrigger: v as RibbonTrigger })}
                   {...searchSelectLabels()}
                 />
               </div>
+
+              {settings.ribbonTrigger === "status" && settings.ribbonContent !== "network" ? (
+                <p className="text-[11px] text-fg-muted">
+                  {[t("Returning"), t("Ended"), t("Canceled"), t("In production")].join(" · ")}
+                </p>
+              ) : null}
 
               {settings.ribbonTrigger === "custom" ? (
                 <div className="space-y-1.5">
@@ -899,7 +950,7 @@ export function PosterInspector({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-medium text-fg-muted">{t("Ribbon color")}</span>
-                  {settings.ribbonColor ? (
+                  {settings.ribbonColor && settings.ribbonColor !== "auto" ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -908,7 +959,9 @@ export function PosterInspector({
                       className="h-6 px-1.5 text-[11px]"
                       onClick={() => {
                         setRibbonColorResetTick((n) => n + 1);
-                        commitPatch({ ribbonColor: "" });
+                        commitPatch({
+                          ribbonColor: settings.ribbonTrigger === "status" ? "auto" : "",
+                        });
                       }}
                     >
                       {t("Auto")}
@@ -918,8 +971,16 @@ export function PosterInspector({
                 <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
                   <ColorPicker
                     key={`ribbon-color-${ribbonColorResetTick}`}
-                    label={settings.ribbonColor || t("Auto")}
-                    value={settings.ribbonColor || settings.accent || "#d4a574"}
+                    label={
+                      settings.ribbonColor === "auto"
+                        ? t("Auto")
+                        : settings.ribbonColor || t("Auto")
+                    }
+                    value={
+                      settings.ribbonColor === "auto"
+                        ? settings.accent
+                        : settings.ribbonColor || settings.accent
+                    }
                     swatches={RIBBON_SWATCHES}
                     onChange={(ribbonColor) => commitPatch({ ribbonColor })}
                   />
@@ -930,6 +991,63 @@ export function PosterInspector({
                 explanation={explanation}
                 loading={explanationLoading}
                 layerKey="status"
+              />
+            </>
+          ) : null}
+
+          {selectedLayer.kind === "network" ? (
+            <>
+              <VisualCardGrid<NetworkLogoColor>
+                label={t("Logo color")}
+                value={settings.canvas?.networkColor || "original"}
+                disabled={disabled}
+                options={[
+                  {
+                    value: "original",
+                    label: t("Original"),
+                    preview: <NetworkLogoPreview style="original" />,
+                  },
+                  {
+                    value: "white",
+                    label: t("White"),
+                    preview: <NetworkLogoPreview style="white" />,
+                  },
+                  {
+                    value: "black",
+                    label: t("Black"),
+                    preview: <NetworkLogoPreview style="black" />,
+                  },
+                  { value: "auto", label: t("Auto"), preview: <NetworkLogoPreview style="auto" /> },
+                ]}
+                onChange={(networkColor) =>
+                  commitPatch({ canvas: { ...settings.canvas, networkColor } })
+                }
+              />
+              <VisualCardGrid<Exclude<CanvasTextBackdrop, "">>
+                label={t("Backing")}
+                columns={3}
+                value={settings.canvas?.networkBackdrop || "none"}
+                disabled={disabled}
+                options={[
+                  {
+                    value: "none",
+                    label: t("None"),
+                    preview: <NetworkLogoPreview style="white" />,
+                  },
+                  {
+                    value: "frosted",
+                    label: t("Frosted"),
+                    preview: <NetworkLogoPreview style="frosted" />,
+                  },
+                  {
+                    value: "filled",
+                    label: t("Filled plate"),
+                    preview: <NetworkLogoPreview style="filled" />,
+                  },
+                ]}
+                onChange={(networkBackdrop) =>
+                  commitPatch({ canvas: { ...settings.canvas, networkBackdrop } })
+                }
               />
             </>
           ) : null}
@@ -1502,7 +1620,7 @@ export function PosterInspector({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <ScrubNumber
-                label={t("Scale")}
+                label={selectedLayer.kind === "network" ? t("Size") : t("Scale")}
                 value={Math.round(currentScale * 100)}
                 min={30}
                 max={300}

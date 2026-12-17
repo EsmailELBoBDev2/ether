@@ -237,7 +237,7 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	defer finish()
 	ctx, expiry := i.host.TrackScopedBrowseExpiry(ctx)
 	var pending atomic.Bool
-	ctx = frontend.WithHomeWorkPending(ctx, func() { pending.Store(true) })
+	ctx = frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) })
 	var deliver func(*http.Request)
 	ctx = context.WithValue(ctx, mediaHomeDeliveryKey{}, &deliver)
 	ctx = frontend.WithHomePartial(ctx, func(body []byte) {

@@ -5,23 +5,28 @@ import (
 	"errors"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type homeBuildKey struct{}
 
 // WithHomeResponseBudget marks routes with a separate HTTP response budget.
-func WithHomeResponseBudget(ctx context.Context) context.Context {
-	return context.WithValue(ctx, homeBuildKey{}, true)
+func WithHomeResponseBudget(ctx context.Context, budget time.Duration) context.Context {
+	return context.WithValue(ctx, homeBuildKey{}, time.Now().Add(budget))
 }
 
 func HasHomeResponseBudget(ctx context.Context) bool {
-	enabled, _ := ctx.Value(homeBuildKey{}).(bool)
+	_, enabled := ctx.Value(homeBuildKey{}).(time.Time)
 	return enabled
 }
 
 // HomeResponseCutoff leaves room for the protocol handler to write its partial.
 func HomeResponseCutoff(ctx context.Context) (<-chan time.Time, func()) {
 	deadline, ok := ctx.Deadline()
+	if response, marked := ctx.Value(homeBuildKey{}).(time.Time); marked && (!ok || response.Before(deadline)) {
+		deadline, ok = response, true
+	}
 	if !ok {
 		return nil, func() {}
 	}
@@ -72,4 +77,10 @@ func SetHomeBuildStage(ctx context.Context, row string) {
 
 func FullHomeBuild(ctx context.Context) bool {
 	return ctx.Value(homeBuildStageKey{}) != nil
+}
+
+// WithFullHomeWorkPending observes unfinished inputs without selecting the
+// foreground's ready-only personalization path.
+func WithFullHomeWorkPending(ctx context.Context, pending func()) context.Context {
+	return core.WithFullHomeWorkPending(ctx, pending)
 }

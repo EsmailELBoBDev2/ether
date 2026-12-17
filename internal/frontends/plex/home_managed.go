@@ -161,11 +161,11 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				return
 			}
 		}
-		if buildErr != nil && (expired || updated == nil) {
+		if buildErr != nil && updated == nil {
 			writePluginShelfError(w, buildErr)
 			return
 		}
-		if expired || updated == nil {
+		if updated == nil {
 			s.writeManagedHomePartial(w, r, nil)
 			return
 		}
@@ -173,6 +173,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		case <-updated:
 		case <-cutoff:
 			expired = true
+			cutoff = nil
 		case <-ctx.Done():
 			return
 		}
@@ -225,7 +226,7 @@ func (s *Server) buildManagedFallback(r *http.Request, input homeEntry, rev fron
 
 func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBuild, fallback bool) {
 	ctx := r.Context()
-	if b.mc == nil || ctx.Err() != nil {
+	if b.mc == nil || len(b.mc.Hub) == 0 || ctx.Err() != nil {
 		return
 	}
 	flight := input.flight

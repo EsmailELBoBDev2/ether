@@ -32,7 +32,7 @@ func withHomeRowBudget(ctx context.Context) context.Context {
 
 func withFullHomeRowBudget(ctx context.Context) context.Context {
 	budget := &homeRowBudget{full: true}
-	return frontend.WithHomeWorkPending(context.WithValue(ctx, homeRowBudgetKey{}, budget), func() {
+	return frontend.WithFullHomeWorkPending(context.WithValue(ctx, homeRowBudgetKey{}, budget), func() {
 		budget.partial.Store(true)
 	})
 }

@@ -63,9 +63,11 @@ var plexHubWorkers = make(chan struct{}, 32)
 // existing allowance to finish filling their caches.
 func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool) http.Handler {
 	responseBudget, refreshBudget := 3*time.Second, 30*time.Second
+	firstPaintBudget := responseBudget
 	workers := smallHostHomeWorkers
 	if hub {
 		responseBudget = 1900 * time.Millisecond
+		firstPaintBudget = 12 * time.Second
 		if !smallHost {
 			workers = plexHubWorkers
 		}
@@ -84,7 +86,7 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 		}
 		ctx := parent
 		if hub || surface != "plex" {
-			ctx = frontend.WithHomeResponseBudget(ctx)
+			ctx = frontend.WithHomeResponseBudget(ctx, responseBudget)
 		} else {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(parent, refreshBudget)
@@ -96,7 +98,7 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 		// The response observer can finish while the refresh still renders.
 		ctx = perftrace.WithRequest(ctx, nil)
 		next.ServeHTTP(w, r.WithContext(ctx))
-	}), responseBudget, "")
+	}), firstPaintBudget, "")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var partial atomic.Pointer[[]byte]
 		ctx := frontend.WithHomePartial(r.Context(), func(body []byte) { partial.Store(&body) })

@@ -126,6 +126,13 @@ func (s *clusteredStore) SetCapBytes(n int64) {
 	}
 }
 
+func (s *clusteredStore) StaleDead(ctx context.Context, after RecheckCursor, limit int) ([]Entry, error) {
+	if l, ok := s.ReplicaStore.(StaleHealth); ok {
+		return l.StaleDead(ctx, after, limit)
+	}
+	return nil, nil
+}
+
 func (s *clusteredStore) SetProviderScope(scope string) {
 	if h, ok := s.ReplicaStore.(HealthScope); ok {
 		h.SetProviderScope(scope)

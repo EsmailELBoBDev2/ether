@@ -491,8 +491,22 @@ func (a *App) checkVaultRecord(w http.ResponseWriter, r *http.Request) {
 // health now speaks for.
 func (a *App) syncProviderScope() {
 	if hs, ok := a.vault.(vault.HealthScope); ok && a.fetcher != nil {
+		a.scopeMu.Lock()
+		defer a.scopeMu.Unlock()
 		scope, _ := a.fetcher.Scope()
 		hs.SetProviderScope(scope)
+		if a.rechecker == nil {
+			if v := a.vaultVerifier(); v != nil {
+				a.rechecker = vault.NewRechecker(a.vault, v, a.fetcher.Scope, a.log)
+				a.closers = append(a.closers, a.rechecker.Close)
+			}
+		}
+		// At startup and when the providers change, Dead records seen on
+		// other providers are checked again from their stored bytes.
+		if a.rechecker != nil && (!a.scopeSynced || scope != a.syncedScope) {
+			a.rechecker.Kick()
+		}
+		a.scopeSynced, a.syncedScope = true, scope
 	}
 }
 

@@ -1907,6 +1907,9 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 }
 
 func (f *remoteFile) promoteDemand(fl *blockFlight) {
+	if fl.unattended {
+		return
+	}
 	if fl.demand.CompareAndSwap(false, true) {
 		f.e.limit.wake()
 		budget := f.e.providerMedia
@@ -1927,7 +1930,9 @@ func (f *remoteFile) finish(idx int64, fl *blockFlight, mode fetchMode) {
 		delete(f.flights, idx)
 	}
 	f.bmu.Unlock()
-	f.kickDiscovery() // a delivered block is the only metronome a degraded route has
+	if !fl.unattended {
+		f.kickDiscovery() // a delivered block is the only metronome a degraded route has
+	}
 	close(fl.done)
 }
 
@@ -2337,6 +2342,9 @@ func withAccountSample(run, caller context.Context) context.Context {
 }
 
 func callerUrgent(ctx context.Context) bool {
+	if core.IsUnattendedMedia(ctx) {
+		return false
+	}
 	if priority, ok := ctx.Value(readPriorityKey{}).(func() bool); ok {
 		return priority()
 	}
@@ -2589,14 +2597,14 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 	rerouted := false // the previous attempt failed over to another node: no pause
 	for attempt := 0; attempt < maxRangeAttempts; attempt++ {
 		if background {
+			payload, _ := f.payload()
+			if err := f.checkRangePause(ctx, payload.Provider, payload.URL); err != nil {
+				return nil, timing{}, servedBy{}, err
+			}
 			if wait := time.Until(f.e.backgroundNext); wait > 0 {
 				if err := sleep(ctx, wait); err != nil {
 					return nil, timing{}, servedBy{}, err
 				}
-			}
-			payload, _ := f.payload()
-			if err := f.checkRangePause(ctx, payload.Provider, payload.URL); err != nil {
-				return nil, timing{}, servedBy{}, err
 			}
 		}
 		if isAnalysisRead(ctx) {
@@ -4221,7 +4229,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	}
 	// Cached deliveries must keep a degraded route exploring too: a fully
 	// buffered reader may otherwise never complete another network fetch.
-	if n > 0 && live && !core.IsSpeculative(ctx) && !isAnalysisRead(ctx) {
+	if n > 0 && live && !core.IsUnattendedMedia(ctx) && !core.IsSpeculative(ctx) && !isAnalysisRead(ctx) {
 		if parallel != nil && foreground && !sideRead && lastBlock+1 == parallel.end {
 			s.readAhead(ctx, meterEpoch, lastBlock)
 		}

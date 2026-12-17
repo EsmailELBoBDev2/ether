@@ -120,4 +120,9 @@ CREATE INDEX keep_jobs_due ON keep_jobs(status,retry_at,wait_until,id) WHERE sta
 CREATE INDEX keep_jobs_keep ON keep_jobs(keep_id);
 CREATE INDEX keep_jobs_batch ON keep_jobs(batch) WHERE batch<>'';
 `)
+	// Which of Keep's own source refusals a job's last verdict was reached
+	// under: known kinds only, sorted, comma-joined; no hosts or names.
+	store.Register("keep", 2, `
+ALTER TABLE keep_jobs ADD COLUMN coverage TEXT NOT NULL DEFAULT '';
+`)
 }

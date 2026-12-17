@@ -3764,11 +3764,12 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 	env.allowReleaseTitleSync = env.allowReleaseTitleSync && !local
 	env.allowReleaseTitleWarm = env.allowReleaseTitleWarm && !local
 	if !local && usesPluginRanking(profile) {
+		// Without a plugin host every resolve ranks without plugins.
 		env.hot = s.rankingSession(ctx, req.Client)
 		if env.hot != nil {
 			defer env.hot.Close()
 		} else {
-			core.NoteKeepEvidenceGap(ctx)
+			notePluginRankingUnavailable(ctx)
 		}
 	}
 	env.exclude = map[string]bool{}

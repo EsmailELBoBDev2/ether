@@ -2461,7 +2461,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 					confirmCatMode()
 					if searchCtx.Err() == nil && (!keepBatch || firstErr == nil && budgetErr == nil) {
 						c.cachePut(ctx, key, merged)
-					} else {
+					} else if searchCtx.Err() != nil || firstErr != nil || !core.NoteKeepMiss(ctx, budgetErr) {
 						core.NoteSearchIncomplete(ctx)
 					}
 					return merged, nil
@@ -2949,7 +2949,9 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 					return err
 				}
 				incomplete = true
-				core.NoteSearchIncomplete(ctx)
+				if !core.NoteKeepMiss(ctx, err) {
+					core.NoteSearchIncomplete(ctx)
+				}
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -3586,7 +3588,7 @@ func (c *Client) backendSearch(ctx context.Context, req core.SearchRequest) ([]c
 	}
 	core.NotePrivate(ctx, rels)
 	incomplete := subCov.Incomplete()
-	if incomplete {
+	if incomplete && !subCov.KeepRefusalsOnly() {
 		core.NoteSearchIncomplete(ctx)
 	}
 	params := url.Values{}

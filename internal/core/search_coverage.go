@@ -22,7 +22,11 @@ type SearchCoverage struct {
 	// gapUntil is the earliest time, in Unix nanoseconds, a gap's indexer
 	// can be asked again; 0 for no gap.
 	gapUntil atomic.Int64
-	parent   *SearchCoverage
+	// otherGap is set by a gap that is not a spent Keep share.
+	otherGap atomic.Bool
+	// keep holds the Keep refusal kinds noted (keepCoverageKinds bits).
+	keep   atomic.Uint32
+	parent *SearchCoverage
 }
 
 type searchCoverageKey struct{}
@@ -67,6 +71,13 @@ func NoteSearchGap(ctx context.Context, until time.Time) {
 		NoteSearchIncomplete(ctx)
 		return
 	}
+	for c := SearchCoverageFrom(ctx); c != nil; c = c.parent {
+		c.otherGap.Store(true)
+	}
+	noteGapUntil(ctx, until)
+}
+
+func noteGapUntil(ctx context.Context, until time.Time) {
 	at := until.UnixNano()
 	for c := SearchCoverageFrom(ctx); c != nil; c = c.parent {
 		for {
@@ -78,18 +89,19 @@ func NoteSearchGap(ctx context.Context, until time.Time) {
 	}
 }
 
-// Incomplete reports whether an indexer's answer was missing, a gap
-// included. A nil record reports false.
+// Incomplete reports whether an indexer's answer was missing, a gap or a
+// Keep refusal (keep_coverage.go) included, so that no such answer is
+// cached as the fleet's. A nil record reports false.
 func (c *SearchCoverage) Incomplete() bool {
-	return c != nil && (c.incomplete.Load() || c.gapUntil.Load() != 0)
+	return c != nil && (c.incomplete.Load() || c.gapUntil.Load() != 0 || c.keep.Load() != 0)
 }
 
 // GapOnly reports whether the only answers the search missed were gaps
 // (NoteSearchGap), and the earliest time one of their indexers can be
-// asked again. A complete search, or one that missed another answer,
-// reports false.
+// asked again. Spent Keep shares are gaps. A complete search, or one that
+// missed another answer, reports false.
 func (c *SearchCoverage) GapOnly() (time.Time, bool) {
-	if c == nil || c.incomplete.Load() {
+	if c == nil || c.incomplete.Load() || c.keep.Load()&^keepShareBits != 0 {
 		return time.Time{}, false
 	}
 	at := c.gapUntil.Load()

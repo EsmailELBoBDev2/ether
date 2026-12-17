@@ -145,15 +145,31 @@ func streamManifest(man plugins.Manifest) stremio.Manifest {
 	return m
 }
 
-func skipKeepSource(mgr *plugins.Manager, rec plugins.Record) bool {
-	lim := parseLimits(rec.Manifest)
-	return mgr.UsesTunnel(rec) || lim.SearchPerHour == 1 || lim.Searches == 1 || lim.DailySearches == 1
+// keepRefusal names the Keep policy that refuses rec, or "": Keep never
+// opens a tunnel, and half of a declared one search per window is none.
+func keepRefusal(mgr *plugins.Manager, rec plugins.Record) string {
+	if mgr.UsesTunnel(rec) {
+		return core.KeepCoverageTunnel
+	}
+	if lim := parseLimits(rec.Manifest); lim.SearchPerHour == 1 || lim.Searches == 1 || lim.DailySearches == 1 {
+		return core.KeepCoverageSourceLimit
+	}
+	return ""
+}
+
+// skipKeep reports a Keep policy refusal of rec and records its kind.
+func skipKeep(ctx context.Context, mgr *plugins.Manager, rec plugins.Record) bool {
+	kind := keepRefusal(mgr, rec)
+	if kind != "" {
+		core.NoteKeepPolicy(ctx, kind)
+	}
+	return kind != ""
 }
 
 // SkipKeep excludes policy refusals before any search accounting.
 func (b *addonBackend) SkipKeep(ctx context.Context) bool {
 	mgr, rec, err := b.record(ctx)
-	return err == nil && skipKeepSource(mgr, rec)
+	return err == nil && skipKeep(ctx, mgr, rec)
 }
 
 // Search implements newznab.Backend.
@@ -162,7 +178,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 	if err != nil {
 		return nil, err
 	}
-	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && skipKeepSource(mgr, rec)) {
+	if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || (core.KeepWork(ctx) && skipKeep(ctx, mgr, rec)) {
 		return nil, nil
 	}
 	if req.Category != "" {

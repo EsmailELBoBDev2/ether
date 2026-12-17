@@ -84,6 +84,9 @@ type searchFlight struct {
 	incomplete bool
 	gapUntil   time.Time
 	private    []string
+	// keep is the leader's coverage when Keep's own refusals were all it
+	// missed (core.SearchCoverage.KeepRefusalsOnly); set before done closes.
+	keep *core.SearchCoverage
 	// partial records that the leader's source reported its answer partial
 	// (core.NoteSourcePartial); set before done closes.
 	partial bool
@@ -821,7 +824,9 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 			rctx, partial := core.WithSourcePartial(rctx)
 			defer func() {
 				f.results, f.err, f.private = slices.Clone(res), err, private.Hashes()
-				if until, gapOnly := coverage.GapOnly(); gapOnly {
+				if coverage.KeepRefusalsOnly() {
+					f.keep = coverage
+				} else if until, gapOnly := coverage.GapOnly(); gapOnly {
 					f.gapUntil = until
 				} else {
 					f.incomplete = coverage.Incomplete()
@@ -866,7 +871,7 @@ type recentAnswer struct {
 // answer: no error, nothing missing or partial. Set fields are read after
 // done closes, or by the flight itself before it does.
 func (f *searchFlight) whole() bool {
-	return f.admitted.Load() && f.err == nil && !f.incomplete && f.gapUntil.IsZero() && !f.partial
+	return f.admitted.Load() && f.err == nil && !f.incomplete && f.gapUntil.IsZero() && f.keep == nil && !f.partial
 }
 
 func (g *searchFlights) rememberLocked(key string, f *searchFlight) {
@@ -926,7 +931,9 @@ func (f *searchFlight) follow(ctx context.Context, arrived func([]core.Release))
 
 // noteCoverage notes on ctx what the flight's request missed.
 func (f *searchFlight) noteCoverage(ctx context.Context) {
-	if f.incomplete {
+	if f.keep != nil {
+		core.NoteKeepRefusals(ctx, f.keep)
+	} else if f.incomplete {
 		core.NoteSearchIncomplete(ctx)
 	} else if !f.gapUntil.IsZero() {
 		core.NoteSearchGap(ctx, f.gapUntil)

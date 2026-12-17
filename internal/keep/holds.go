@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 const holdColumns = `id,release_id,protocol,content_key,vault_key,name,size,selections,created_at,verified_at`
@@ -172,6 +174,16 @@ func (s *Store) Publish(ctx context.Context, j Job, h Hold, r Route, b Binding) 
 		if refused == nil {
 			former, err = st.lockChoice(ctx, k.ID, job.TitleKey)
 			if err != nil {
+				return err
+			}
+		}
+		// Hold the live descriptor until retention can see the new binding.
+		if h.VaultKey != "" && (r.Origin == OriginServed || r.Origin == OriginMatched && h.Protocol == core.ProtocolTorrent) {
+			var live int
+			q := "SELECT 1 FROM vault_releases WHERE key=? AND dead=0 AND health<>?" + store.ForUpdate(store.DialectOf(s.pool))
+			if err := tx.QueryRowContext(ctx, q, h.VaultKey, vault.HealthDead).Scan(&live); errors.Is(err, sql.ErrNoRows) {
+				return ErrStale
+			} else if err != nil {
 				return err
 			}
 		}

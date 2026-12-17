@@ -345,15 +345,30 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE vault_releases
+		// Keep never revives a release whose articles or torrent were found
+		// dead. The predicate is rechecked under the row lock.
+		keepGuard := ""
+		args := []any{flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, HealthDead, HealthDead, k}
+		if core.KeepWork(ctx) {
+			keepGuard = " AND health<>?"
+			args = append(args, HealthDead)
+		}
+		res, e := tx.ExecContext(ctx, `UPDATE vault_releases
 			SET private=CASE WHEN ?=1 THEN 1 ELSE private END,
 				profile_fp=CASE WHEN ?<>'' THEN ? ELSE profile_fp END,
 				health=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health END,
 				health_at=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health_at END,
 				dead=0
-			WHERE key=?`, flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, HealthDead, HealthDead, k)
+			WHERE key=?`+keepGuard, args...)
 		if e != nil {
 			return e
+		}
+		if keepGuard != "" {
+			if n, e := res.RowsAffected(); e != nil {
+				return e
+			} else if n == 0 {
+				return ErrDead
+			}
 		}
 		if p.OwnerMatch {
 			now := v.Now().Unix()
@@ -589,6 +604,10 @@ func (v *library) retainedIDRows() string {
 	pinRows := `SELECT value FROM json_each(?)`
 	if store.DialectOf(v.DB) == store.Postgres {
 		pinRows = `SELECT jsonb_array_elements_text(CAST(? AS jsonb))`
+	}
+	// Some standalone vault users do not install the Keep schema.
+	if v.keepTables {
+		pinRows += ` UNION SELECT h.vault_key FROM keep_holds h JOIN keep_bindings b ON b.hold_id=h.id WHERE h.vault_key<>''`
 	}
 	return pinRows
 }

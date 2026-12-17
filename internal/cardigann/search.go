@@ -495,6 +495,7 @@ func (r *Runner) Search(ctx context.Context, req core.SearchRequest, movieCats, 
 	}
 	// Missing or rejected sessions exclude the site for this pass.
 	if core.KeepWork(ctx) && ctx.Err() == nil && errors.Is(out.Err, ErrLogin) {
+		core.NoteKeepPolicy(ctx, core.KeepCoverageSignedOut)
 		return nil, nil
 	}
 	out.Releases = stampMissing(out.Releases)

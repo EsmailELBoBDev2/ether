@@ -270,7 +270,7 @@ func TestParkAndResume(t *testing.T) {
 			})
 		}))
 		got := must(s.Job(ctx, j.ID))
-		if got.Adds != 0 || got.Tried != 1 || len(got.Attempts) != len(j.Attempts)+1 || got.ResumeRelease != pick {
+		if got.Adds != 0 || got.Tried != 1 || len(got.Attempts) != 1 || got.ResumeRelease != pick {
 			t.Fatal(got)
 		}
 		if v != Matched {
@@ -408,5 +408,30 @@ func TestPassSharesAcrossPages(t *testing.T) {
 	}))
 	if !reused || !refreshed {
 		t.Fatalf("shared across pages %v, refreshed at five minutes %v", reused, refreshed)
+	}
+}
+
+func TestReloadDuringPublish(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	s := keep.NewStore(db, nil)
+	w := worker{store: s, node: "local"}
+	j := must(w.advance(ctx, seed(t, s), claim, Result{}))
+	step := stepFunc(func(context.Context, keep.Job) Result {
+		return Result{Verdict: Matched, Publish: func(context.Context, *keep.Store, keep.Job) error { return keep.ErrStale }}
+	})
+	err := w.run(ctx, j, step, nil, nil)
+	if err != nil && !errors.Is(err, keep.ErrStale) {
+		t.Fatal(err)
+	}
+	next := must(s.Job(ctx, j.ID))
+	if next.OwnerNode != "" || !next.LeaseUntil.IsZero() || next.Status != keep.JobParked || next.Outcome != keep.JobWaiting {
+		t.Fatal("stale lease", next)
+	}
+	must(db.ExecContext(ctx, "UPDATE keep_jobs SET wait_until=0"))
+	next = must(w.advance(ctx, next, claim, Result{}))
+	check(t, w.run(ctx, next, stepFunc(func(context.Context, keep.Job) Result { return Result{Verdict: Matched} }), nil, nil))
+	if got := must(s.Job(ctx, j.ID)); got.Status != keep.JobDone {
+		t.Fatal(got)
 	}
 }

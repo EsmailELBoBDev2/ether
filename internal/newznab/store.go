@@ -316,7 +316,12 @@ func (c *Client) budgetLimits(ctx context.Context, kind string) (limit, totalLim
 		scaled := backgroundCap(totalLimit, pct, true)
 		kindCap := backgroundCap(limit, pct, false)
 		if (totalLimit > 0 && scaled <= 0) || (limit > 0 && kindCap <= 0) {
-			return 0, 0, background, fmt.Errorf("%w: %w: %w", errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted)
+			err := fmt.Errorf("%w: %w: %w", errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted)
+			if keepFlight(ctx) {
+				// The limit leaves background work nothing on any day.
+				err = &core.KeepPolicyError{Kind: core.KeepCoverageSourceLimit, Err: err}
+			}
+			return 0, 0, background, err
 		}
 		totalLimit, limit = scaled, kindCap
 	}
@@ -356,9 +361,34 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 		used >= backgroundCap(serviceLimit, 100-max(20, core.ForegroundReserve(ctx)), kind == "hit")
 	_, personalSpent := requestCeilings(kind, limit, totalLimit, 0).exhausted(snap.local)
 	if serviceSpent || personalSpent {
-		return fmt.Errorf("indexer %q %s budget: %w: %w: %w", c.Name(), kind, errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted)
+		return c.keepShareRefusal(ctx, kind, snap, fmt.Errorf("indexer %q %s budget: %w: %w: %w", c.Name(), kind, errLocalBudget, errSpeculativeShare, core.ErrBudgetExhausted))
 	}
 	return nil
+}
+
+// keepShareRefusal marks a budget refusal of a Keep request that playback
+// would not meet (only Keep's half, or the background allowance it is
+// counted in, is spent) as a spent Keep share, free again on the next
+// budget day. Other refusals are returned unchanged.
+func (c *Client) keepShareRefusal(ctx context.Context, kind string, snap budgetSnapshot, err error) error {
+	if !keepFlight(ctx) {
+		return err
+	}
+	cfg := c.Config()
+	limit, total := 0, cfg.DailyLimit
+	if kind == "grab" {
+		limit = cfg.DailyGrabs
+	}
+	if cfg.UnlimitedDailyLimit {
+		total = 0
+	}
+	if _, whole := requestCeilings(kind, limit, total, 0).exhausted(snap.local); whole {
+		return err
+	}
+	if used, cap := snap.serviceBudget(kind); !cfg.UnlimitedDailyLimit && cap > 0 && used >= cap {
+		return err
+	}
+	return &core.KeepShareError{Kind: core.KeepCoverageIndexerShare, Until: nextBudgetDay(c.now()), Err: err}
 }
 
 // PendingHit lets a backend with its own site delay release a provisional
@@ -493,7 +523,7 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		}
 		if bound, used, exhausted := refused(snap); exhausted {
 			refusedBound, refusedUsed = bound, used
-			return budgetError()
+			return c.keepShareRefusal(ctx, kind, snap, budgetError())
 		}
 		if _, _, held := refused(snap.withPending()); held {
 			// Another request holds the last slot. A cancellation or expired

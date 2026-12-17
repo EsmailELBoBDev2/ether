@@ -322,7 +322,8 @@ var tierUntouchedTables = []string{
 	// Local candidates are rebuildable suggestions. The other local tables
 	// here record paths, file details, personal labels or scan bookkeeping.
 	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",
-	"local_node_roots", // Physical mount observations and scan epochs are node-local.
+	"local_file_plex_releases", // Release bindings belong to files. Matched titles are kept by local_files.
+	"local_node_roots",         // Physical mount observations and scan epochs are node-local.
 	"local_personal", "local_personal_counts", "local_personal_entries", "local_personal_folders",
 	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars", "local_sidecar_ids",
 	// Expiring audio fallback verdicts are rebuilt on playback.
@@ -352,6 +353,7 @@ var tierUntouchedTables = []string{
 	"livetv_readiness", "livetv_refresh_leases", "livetv_source_refresh", "livetv_showcase",
 	"livetv_catchup_watch", // Catch-up watch state names airings (channel and start), never a title.
 	// Settings, logs and plugins' own plumbing.
+	"plugins_marketplace_indexes", // Signed indexes are cached by marketplace ID and hold no title references.
 	"backup_", "notify_channels", "notify_once", "notify_push_keys", "notify_settings", "overlays_settings",
 	"prerolls", "prerolls_settings", "stats_costs", "stats_device_registry", "stats_device_registry_counter", "stats_indexer_days",
 	"stats_debrid_days", "stats_stream_days",

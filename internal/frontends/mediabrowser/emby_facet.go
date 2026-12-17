@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // Emby item links use one compact namespace for named facets. Storing the
@@ -61,17 +63,42 @@ func (i *instance) embyFacetRef(ctx context.Context, id string) (kind, name stri
 
 // embyFacetNumbers maps the returned vocabulary page in one batch. The
 // catalogue publisher has already allocated IDs for stored catalogue facts.
+type embyFacetPageKey struct{}
+
+// withEmbyFacetPage batches the number lookup before list DTOs hydrate.
+func (i *instance) withEmbyFacetPage(ctx context.Context, titles []frontend.Title) context.Context {
+	if i.protocol != "emby" || len(titles) == 0 {
+		return ctx
+	}
+	unique := make(map[string]bool)
+	for _, title := range titles {
+		for _, name := range title.Genres {
+			unique["genre:"+name] = true
+		}
+	}
+	refs := make([]string, 0, len(unique))
+	for ref := range unique {
+		refs = append(refs, ref)
+	}
+	published, err := i.host.IDs.LookupCompactBatch(ctx, "emby", embyNamedFacetKind, refs)
+	if err != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, embyFacetPageKey{}, published)
+}
+
 func (i *instance) embyFacetNumbers(ctx context.Context, kind string, keys []string) map[string]int32 {
 	result := make(map[string]int32, len(keys))
-	refs := make([]string, len(keys))
-	for n, key := range keys {
-		refs[n] = kind + ":" + key
-	}
-	batch, err := i.host.IDs.LookupCompactBatch(ctx, "emby", embyNamedFacetKind, refs)
-	if err == nil {
-		for ref, id := range batch {
-			result[strings.TrimPrefix(ref, kind+":")] = id
+	published, batched := ctx.Value(embyFacetPageKey{}).(map[string]int32)
+	if !batched || kind != "genre" {
+		refs := make([]string, len(keys))
+		for n, key := range keys {
+			refs[n] = kind + ":" + key
 		}
+		published, _ = i.host.IDs.LookupCompactBatch(ctx, "emby", embyNamedFacetKind, refs)
+	}
+	for _, key := range keys {
+		result[key] = published[kind+":"+key]
 	}
 	return result
 }

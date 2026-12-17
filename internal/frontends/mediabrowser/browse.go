@@ -1307,6 +1307,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	}
 	r = i.primeTitleLibraries(r, v, titles)
 	i.prefetchGenreItems(r, v, titles)
+	r = r.WithContext(i.withEmbyFacetPage(r.Context(), titles))
 	// The default batch signs the page and parents together. Keep parent
 	// grants separate for filtered or ranked pages.
 	if listImageKinds(r) != nil || len(rankedRowRanks(r)) > 0 {

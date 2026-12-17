@@ -18,6 +18,17 @@ func (a embyDeviceAllocator) Compact(_ context.Context, surface, kind, ref strin
 	}
 	return 7, nil
 }
+func (a embyDeviceAllocator) LookupBatch(ctx context.Context, surface, kind string, refs []string) (map[string]int32, error) {
+	if len(refs) != 1 {
+		return nil, errors.New("unexpected refs")
+	}
+	id, err := a.Compact(ctx, surface, kind, refs[0])
+	if err != nil {
+		return nil, err
+	}
+	return map[string]int32{refs[0]: id}, nil
+}
+
 func (embyDeviceAllocator) Resolve(context.Context, string, string, int32) (string, error) {
 	return "", errors.New("unused")
 }

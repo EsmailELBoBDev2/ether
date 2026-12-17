@@ -68,7 +68,10 @@ func (i *instance) sessionDTO(r *http.Request, v *frontend.Viewer) map[string]an
 		}
 	}
 	if i.protocol == "emby" {
-		i.embySessionDTO(r.Context(), session, d.ID)
+		numbers, _ := i.host.IDs.LookupCompactBatch(r.Context(), "emby", "device", []string{d.ID})
+		if number := numbers[d.ID]; number > 0 {
+			session["InternalDeviceId"] = number
+		}
 	}
 	return session
 }

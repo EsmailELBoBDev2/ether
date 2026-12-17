@@ -162,3 +162,11 @@ func (c *availabilityCatalog) PlexLeafPage(ctx context.Context, parent core.Titl
 	}
 	return c.Catalog.PlexLeafPage(core.WithPublishedAvailability(ctx), parent, f, offset, limit)
 }
+
+func (c *availabilityCatalog) PlexYearFacets(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
+	f, err := c.availability.PagingFilter(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	return c.Catalog.PlexYearFacets(ctx, c.withStepAside(ctx, f), facet)
+}

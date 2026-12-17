@@ -219,6 +219,8 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 	var rows []model.Metadata
 	durationSort := slices.ContainsFunc(query.sorts, func(sort playlistSort) bool { return sort.key == "duration" })
 	staticPlaylists := map[string]*frontend.Playlist{}
+	deferredSmart := map[string]*frontend.Playlist{}
+	summarySort := durationSort || slices.ContainsFunc(query.sorts, func(sort playlistSort) bool { return sort.key == "mediaCount" })
 	var pluginTitles map[frontend.RatingKey]frontend.Title
 	allowedType := func(typ string) bool {
 		return q.Get("playlistType") == "" || slices.Contains(strings.Split(q.Get("playlistType"), ","), typ)
@@ -285,7 +287,16 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 			if !durationSort && pl.SmartURI == "" {
 				staticPlaylists[pl.Key.String()] = pl
 			}
-			rows = append(rows, s.playlistListingMetadataWithState(ctx, pl, typ, st, hasState, known))
+			header := pl
+			if !summarySort && pl.SmartURI != "" {
+				// Header ordering and filters use the saved fields. Resolve
+				// the smart membership only for headers on the response page.
+				copy := *pl
+				copy.SmartURI = ""
+				header = &copy
+				deferredSmart[pl.Key.String()] = pl
+			}
+			rows = append(rows, s.playlistListingMetadataWithState(ctx, header, typ, st, hasState, known))
 		}
 	}
 	if allowedKind && allowedType("audio") && q.Get("smart") != "1" {
@@ -333,6 +344,18 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 	total := query.total(len(rows))
 	lo, hi := pr.window(total)
 	mc.Metadata = rows[lo:hi]
+	for i := range mc.Metadata {
+		row := &mc.Metadata[i]
+		if pl := deferredSmart[row.RatingKey]; pl != nil {
+			if total, seconds, err := s.smartPlaylistSummary(ctx, pr, pl.SmartURI); err == nil {
+				row.LeafCount = model.Ptr(total)
+				row.Duration = seconds * 1000
+				if total > 0 {
+					row.Composite = playlistComposite(pl)
+				}
+			}
+		}
+	}
 	if len(staticPlaylists) > 0 {
 		var pageKeys []frontend.RatingKey
 		for _, row := range mc.Metadata {

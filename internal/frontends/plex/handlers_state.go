@@ -727,13 +727,20 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	// items still resolve with the session's own viewer.
 	var keys []frontend.RatingKey
 	for _, e := range entries {
-		if e.key.Kind() != frontend.KindPlaylist && e.key.Kind() != frontend.KindSeason && !s.isExpKindKey(e.key) {
+		if e.key.Kind() != frontend.KindPlaylist && (e.key.Kind() != frontend.KindSeason || s.episodeOrder() == nil) && !s.isExpKindKey(e.key) {
 			keys = append(keys, e.key)
 		}
 	}
 	var titles map[frontend.RatingKey]frontend.Title
-	if reader, ok := s.catalog().(frontend.CachedTitleBatchReader); ok && len(keys) > 0 {
-		titles, _ = reader.CachedGetMany(ctx, dedupeKeys(keys))
+	if len(keys) > 0 {
+		keys = dedupeKeys(keys)
+		if reader, ok := s.catalog().(interface {
+			SessionTitles(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]frontend.Title, error)
+		}); ok {
+			titles, _ = reader.SessionTitles(ctx, keys)
+		} else if reader, ok := s.catalog().(frontend.CachedTitleBatchReader); ok {
+			titles, _ = reader.CachedGetMany(ctx, keys)
+		}
 	}
 	page := make([]frontend.Title, 0, len(titles))
 	for _, title := range titles {

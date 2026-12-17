@@ -297,6 +297,9 @@ func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, 
 			return begin.Before(cur.started.Add(refusalWindow)) &&
 				cur.start.matchesFailureCause(startFailureReason(p, problem), p.AttemptOutcome)
 		}
+		if ended && p.Experience != nil && p.Experience.PausedOpen {
+			return false
+		}
 		// Keep folding reopen churn that never advances. A separate play
 		// that advances gets its own row and its own startup timing.
 		return !sessionAdvancedPlayback(p)
@@ -458,6 +461,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		return v.latest, v.row, v, ended
 	}
 	isLive := p.LiveChannel != nil
+	pausedOpen := p.Experience != nil && p.Experience.PausedOpen
 	begin := p.StartedAt
 	if begin.IsZero() {
 		begin = now
@@ -691,7 +695,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 	}
 	if r.measure.pictured == 0 && (v.start.hasFailureCause() || failedBeforePlayback(p, ended, problem) ||
-		(p.PlaybackInfoRead && r.ended && !row.MediaDelivered() && (p.Experience == nil || !p.Experience.PausedOpen))) {
+		(p.PlaybackInfoRead && r.ended && !row.MediaDelivered() && !pausedOpen)) {
 		r.measure.startFailed = 1
 	}
 	r.problem = clampTimelineText(r.measure.startFailure)
@@ -727,7 +731,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	if p.InputFailure != "" {
 		r.problem = clampTimelineText(p.InputFailure)
 	}
-	if p.Experience != nil && p.Experience.PausedOpen && r.ended && !v.watched &&
+	if pausedOpen && r.ended && !v.watched &&
 		r.measure.pictured == 0 && r.measure.startFailed == 0 && r.problem == "" && !advanced {
 		// A sample taken before the pause may have counted a play request.
 		// Clear it for this viewing so History's inferred failure stays off.

@@ -12,6 +12,38 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+func TestPausedOpenHistoryDoesNotInferAStartFailure(t *testing.T) {
+	db := store.OpenTest(t)
+	now := time.Unix(1000, 0)
+	svc := New(db, Options{Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+	p := &core.PlaySession{
+		ID: "paused", UserID: 1, Key: 5, ClientID: "plex-web", StartedAt: now, BytesServed: 34 << 20,
+		Experience: &core.PlayExperience{Requested: true, RequestedAt: now, StartTime: -1},
+	}
+	if err := svc.Record(t.Context(), p, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Minute)
+	p.ViewerState = "paused"
+	p.Experience.PausedOpen = true
+	if err := svc.Record(t.Context(), p, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	history, err := svc.History(t.Context(), p.StartedAt.Add(-time.Second), now.Add(time.Second), p.UserID, 10)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("History = %+v, error %v", history, err)
+	}
+	row := history[0]
+	if row.FailedStart || row.Error != "" || row.WatchedMS != 0 || row.AttemptOutcome.Code != "opened_while_paused" {
+		t.Fatalf("paused open = %+v", row)
+	}
+	var failed bool
+	if err := db.QueryRow("SELECT "+experienceFailedStart+" FROM stats_plays WHERE id=?", p.ID).Scan(&failed); err != nil || failed {
+		t.Fatalf("experience failure = %t, error %v", failed, err)
+	}
+}
+
 // One press of Play is one history row whatever the client sends: probes,
 // a prepared source nobody read, and the open/stop/reopen churn of a
 // direct-play client (the v0.3.2 production trace: eight sessions in six

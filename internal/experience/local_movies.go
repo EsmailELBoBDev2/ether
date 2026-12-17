@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func (s *Service) localMovieLibraries(ctx context.Context, v *core.User) ([]core.Library, error) {

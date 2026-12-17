@@ -142,6 +142,7 @@ func (s *Service) AdmitDownload(ctx context.Context, u *core.User, key core.Rati
 		return decision
 	}
 	booking := core.DownloadBooking{Day: day, ID: rand.Text()}
+	// Reserve with one insert before replying so concurrent nodes count the same admission.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO safety_download_bookings(user_id,day,item_key,attempt,bytes) VALUES(?,?,?,?,?)`, u.ID, day, int64(key), booking.ID, bytes); err != nil || tx.Commit() != nil {
 		return core.DownloadLimitDecision{Allowed: true}
 	}
@@ -216,8 +217,10 @@ func (s *Service) ReconcileDownloadBytes(ctx context.Context, u *core.User, key 
 	if !decision.Allowed {
 		return decision
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE safety_download_bookings SET bytes=? WHERE user_id=? AND day=? AND item_key=? AND attempt=?`,
-		actualBytes, u.ID, booking.Day, int64(key), booking.ID); err == nil {
+	// Publish the revised charge with one statement before allowing delivery.
+	// Otherwise another node can admit a transfer against the old estimate.
+	if _, err := tx.ExecContext(ctx, `UPDATE safety_download_bookings SET bytes=? WHERE user_id=? AND day=? AND item_key=? AND attempt=? AND bytes<>?`,
+		actualBytes, u.ID, booking.Day, int64(key), booking.ID, actualBytes); err == nil {
 		_ = tx.Commit()
 	}
 	return allowed
@@ -228,42 +231,54 @@ const deleteDownloadBooking = `DELETE FROM safety_download_bookings WHERE user_i
 // RecordDownloadBytes settles only the originating attempt. Previously
 // completed sizes and offline grants remain charged if this copy is smaller.
 func (s *Service) RecordDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking, bytes int64) {
-	if u == nil || s.db == nil || booking.ID == "" {
-		return
-	}
-	s.downloadMu.Lock()
-	defer s.downloadMu.Unlock()
-	tx, err := s.beginDownload(ctx, u.ID)
-	if err != nil {
-		return
-	}
-	defer tx.Rollback()
-	// Unknown final size retains the best admitted estimate.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO safety_download_usage(user_id,day,item_key,bytes)
-        SELECT user_id,day,item_key,CASE WHEN ?>0 THEN ? ELSE bytes END
-        FROM safety_download_bookings WHERE user_id=? AND day=? AND item_key=? AND attempt=?
-        ON CONFLICT(user_id,day,item_key) DO UPDATE SET bytes=CASE
-        WHEN safety_download_usage.bytes>excluded.bytes THEN safety_download_usage.bytes ELSE excluded.bytes END`,
-		bytes, bytes, u.ID, booking.Day, int64(key), booking.ID); err != nil {
-		return
-	}
-	if _, err := tx.ExecContext(ctx, deleteDownloadBooking, u.ID, booking.Day, int64(key), booking.ID); err == nil {
-		_ = tx.Commit()
-	}
+	s.finishDownloadBooking(ctx, u, key, booking, bytes, true)
 }
 
 func (s *Service) ReleaseDownloadReservation(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking) {
+	s.finishDownloadBooking(ctx, u, key, booking, 0, false)
+}
+
+func (s *Service) finishDownloadBooking(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking, bytes int64, completed bool) {
 	if u == nil || s.db == nil || booking.ID == "" {
 		return
 	}
+	viewer := u.ID
+	apply := func(ctx context.Context, tx *sql.Tx) error {
+		if completed {
+			// Unknown final size retains the admitted estimate. Keep the
+			// booking charged until the durable usage replaces it atomically.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO safety_download_usage(user_id,day,item_key,bytes)
+				SELECT user_id,day,item_key,CASE WHEN ?>0 THEN ? ELSE bytes END
+				FROM safety_download_bookings WHERE user_id=? AND day=? AND item_key=? AND attempt=?
+				ON CONFLICT(user_id,day,item_key) DO UPDATE SET bytes=CASE
+				WHEN safety_download_usage.bytes>excluded.bytes THEN safety_download_usage.bytes ELSE excluded.bytes END`,
+				bytes, bytes, viewer, booking.Day, int64(key), booking.ID); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, deleteDownloadBooking, viewer, booking.Day, int64(key), booking.ID)
+		return err
+	}
+	if store.QueueBookkeeping(s.db, store.BookkeepingKey{Kind: "download booking", ID: fmt.Sprintf("%d/%s", viewer, booking.ID)}, store.BookkeepingWrite{
+		ObservedAt: s.nowTime().UnixNano(),
+		Apply: func(ctx context.Context, tx *sql.Tx) error {
+			if err := store.LockKey(ctx, store.DialectOf(s.db), tx, fmt.Sprintf("download-usage/%d", viewer)); err != nil {
+				return err
+			}
+			return apply(ctx, tx)
+		},
+	}) {
+		return
+	}
+	// A full or absent writer must not strand a billed reservation.
 	s.downloadMu.Lock()
 	defer s.downloadMu.Unlock()
-	tx, err := s.beginDownload(ctx, u.ID)
+	tx, err := s.beginDownload(ctx, viewer)
 	if err != nil {
 		return
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, deleteDownloadBooking, u.ID, booking.Day, int64(key), booking.ID); err == nil {
+	if err := apply(ctx, tx); err == nil {
 		_ = tx.Commit()
 	}
 }

@@ -742,6 +742,9 @@ func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.P
 func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) (planned frontend.PlayPlan, planErr error) {
 	planReqStarted := time.Now()
 	requested := b.deps.Now()
+	if at := core.PlaybackRequestTime(ctx); !at.IsZero() && !at.After(requested) && play {
+		requested = at
+	}
 	req = copyRequest(req)
 	req.Caps.ClientAttemptID = cmp.Or(req.Caps.ClientAttemptID, req.Intent.PlaybackID)
 	var failureTitle *core.Title

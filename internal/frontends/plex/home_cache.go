@@ -119,6 +119,8 @@ type homeFlight struct {
 	updated  chan struct{}
 	err      error
 	baseline *homeEntry
+
+	pluginLoading bool
 }
 
 type homeCache struct {

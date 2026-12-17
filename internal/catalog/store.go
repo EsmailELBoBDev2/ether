@@ -343,13 +343,9 @@ func (c *Catalog) hydrateVisibilityFacts(ctx context.Context, items []core.Title
 	return c.hydrateFacts(ctx, items, core.VisibilityFacts)
 }
 
-// hydrateFacts fills facts of items, batched: one statement per 200 titles,
-// none when facts is empty. Facts it reads must not be on items already.
+// hydrateFacts fills facts in one keyed read. Facts it reads must not
+// be on items already.
 func (c *Catalog) hydrateFacts(ctx context.Context, items []core.Title, facts core.TitleFacts) error {
-	return c.hydrateFactsSet(ctx, items, facts, 200)
-}
-
-func (c *Catalog) hydrateFactsSet(ctx context.Context, items []core.Title, facts core.TitleFacts, batch int) error {
 	if facts == 0 || len(items) == 0 {
 		return nil
 	}
@@ -366,12 +362,7 @@ func (c *Catalog) hydrateFactsSet(ctx context.Context, items []core.Title, facts
 			items[i].HomeReleaseFallbackAdmitted = false
 		}
 	}
-	for chunk := range store.Chunks(keys, batch) {
-		if err := c.hydrateFactBatch(ctx, items, idx, chunk, factSet(facts)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.hydrateFactBatch(ctx, items, idx, keys, factSet(facts))
 }
 
 // hydrateRankSlice is hydrateSlice for a ranking window
@@ -426,10 +417,8 @@ func (c *Catalog) hydrateListSlice(ctx context.Context, items []core.Title) erro
 		items[i].HomeReleased = time.Time{}
 		items[i].HomeReleaseFallbackAdmitted = false
 	}
-	for chunk := range store.Chunks(keys, 200) {
-		if err := c.hydrateFactBatch(ctx, items, idx, chunk, factsList); err != nil {
-			return err
-		}
+	if err := c.hydrateFactBatch(ctx, items, idx, keys, factsList); err != nil {
+		return err
 	}
 	if err := c.hydrateShows(ctx, items); err != nil {
 		return err
@@ -2042,25 +2031,24 @@ func (c *Catalog) hydrateRows(ctx context.Context, items []core.Title, set factS
 			items[i].HomeReleaseFallbackAdmitted = false
 		}
 	}
-	parts := [][]any{keys}
-	if len(keys) > 2*exportFactSplit {
+	if core.ExplicitSearch(ctx) || len(keys) <= 2*exportFactSplit {
+		if err := c.hydrateFactBatch(ctx, items, idx, keys, set); err != nil {
+			return err
+		}
+	} else {
+		// Large export pages read the two disjoint halves concurrently.
 		half := (len(keys) + 1) / 2
-		parts = [][]any{keys[:half], keys[half:]}
-	}
-	errs := make([]error, len(parts))
-	var wg sync.WaitGroup
-	for j, part := range parts {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			// One statement per half: at most 125 keys, far below the
-			// bound parameters.
-			errs[j] = c.hydrateFactBatch(ctx, items, idx, part, set)
-		}()
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return err
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for j, part := range [][]any{keys[:half], keys[half:]} {
+			wg.Go(func() {
+				errs[j] = c.hydrateFactBatch(ctx, items, idx, part, set)
+			})
+		}
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return err
+		}
 	}
 	if err := c.hydrateShows(ctx, items); err != nil {
 		return err

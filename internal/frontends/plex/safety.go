@@ -311,6 +311,9 @@ func (s *Server) visibleCreditTitles(ctx context.Context, vis frontend.Visibilit
 	visible := make(map[frontend.RatingKey]bool, len(titles))
 	_, local := localLibraryScope(ctx)
 	ctx = frontend.WithCatalogViewer(ctx, u)
+	if policy, ok := vis.Policy.(frontend.VisibilityEvidencePreparer); ok && len(titles) > 0 {
+		ctx = policy.PrepareVisibilityEvidence(ctx, u, titles)
+	}
 	rowVis := vis
 	if vis.TitleScope != nil {
 		rowVis.TitleScope, rowVis.SectionFor = nil, nil

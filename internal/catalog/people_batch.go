@@ -68,7 +68,13 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	if withTitles {
 		cols = qualifiedTitleCols("t") + ", "
 	}
-	for part := range store.Chunks(persons, peopleBatch) {
+	batch := peopleBatch
+	if core.SearchMemoFrom(ctx) != nil {
+		// One UNION arm per person. SQLite permits 500 compound terms;
+		// this is a statement boundary, so it never drops candidates.
+		batch = 500
+	}
+	for part := range store.Chunks(persons, batch) {
 		// One statement: each person's most popular credited titles with
 		// that person's credit rows on them, a row per credit.
 		var parts []string
@@ -158,40 +164,57 @@ func (c *Catalog) cachedPeopleVisibility(ctx context.Context, keys []core.Rating
 		facts |= core.FactHomeRelease
 	}
 	out := make(map[core.RatingKey]core.Title, len(keys))
-	for part := range store.Chunks(keys, 200) {
-		args := make([]any, len(part))
-		for i, k := range part {
-			args[i] = int64(k)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(keys))
+	for i, key := range keys {
+		args[i] = int64(key)
+	}
+	items, err := c.readVisibilityRows(ctx, args, facts)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.hydratePeopleAvailability(ctx, items, facts, needsAvailabilityFacts); err != nil {
+		return nil, err
+	}
+	var seasons []*core.Title
+	var pending []core.RatingKey
+	for i := range items {
+		t := &items[i]
+		if t.Type == core.TypeSeason {
+			seasons = append(seasons, t)
 		}
-		items, err := c.readVisibilityRows(ctx, args, facts)
-		if err != nil {
+		if digital && t.Type == core.TypeMovie && t.IsReleased(now) &&
+			!homeReleaseVisible(t, now, cfg.HomeReleaseOffsetDays) {
+			pending = append(pending, t.Key)
+		}
+	}
+	if len(seasons) > 0 {
+		if err := applyAiredCounts(ctx, c.db, now, seasons, c, c.WriteGeneration()); err != nil {
 			return nil, err
 		}
-		if err := c.hydratePeopleAvailability(ctx, items, facts, needsAvailabilityFacts); err != nil {
-			return nil, err
+	}
+	// Parent-proof visibility historically uses the unscoped list gate.
+	// Share its release evidence without inheriting collection exceptions.
+	releases, err := c.readObservedHomeReleases(ctx, pending)
+	if err != nil {
+		return nil, err
+	}
+	parentCtx := context.Background()
+	if observed, ok := releases.Value(observedHomeReleaseKey{c}).(map[core.RatingKey]bool); ok {
+		parentCtx = context.WithValue(parentCtx, observedHomeReleaseKey{c}, observed)
+	}
+	for i := range items {
+		t := &items[i]
+		if parentPolicy && !c.visibleTitleAt(parentCtx, t) {
+			continue
 		}
-		var seasons []*core.Title
-		for i := range items {
-			if items[i].Type == core.TypeSeason {
-				seasons = append(seasons, &items[i])
-			}
+		upcoming := cfg.ShowUpcomingMovies && t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.After(now)
+		if t.Adult || (!upcoming && !t.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(t) && filter.Hidden(t)) || (!upcoming && digital && !c.homeVisibleAt(releases, t, now, cfg.HomeReleaseOffsetDays)) || (t.Type == core.TypeSeason && !listableSeason(t, now)) {
+			continue
 		}
-		if len(seasons) > 0 {
-			if err := applyAiredCounts(ctx, c.db, now, seasons, c, c.WriteGeneration()); err != nil {
-				return nil, err
-			}
-		}
-		for i := range items {
-			t := &items[i]
-			if parentPolicy && !c.cachedListVisible(t) {
-				continue
-			}
-			upcoming := cfg.ShowUpcomingMovies && t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.After(now)
-			if t.Adult || (!upcoming && !t.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(t) && filter.Hidden(t)) || (!upcoming && digital && !c.homeVisibleAt(ctx, t, now, cfg.HomeReleaseOffsetDays)) || (t.Type == core.TypeSeason && !listableSeason(t, now)) {
-				continue
-			}
-			out[t.Key] = *t
-		}
+		out[t.Key] = *t
 	}
 	return out, nil
 }
@@ -328,7 +351,7 @@ func (c *Catalog) CachedPolicyRows(ctx context.Context, keys []core.RatingKey) (
 				return nil, err
 			}
 		}
-		if err := c.hydrateFactsSet(ctx, items, core.VisibilityFacts, len(items)); err != nil {
+		if err := c.hydrateFacts(ctx, items, core.VisibilityFacts); err != nil {
 			return nil, err
 		}
 		if err := c.hydrateShowPolicy(ctx, items); err != nil {

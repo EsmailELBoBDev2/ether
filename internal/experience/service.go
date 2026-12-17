@@ -452,7 +452,7 @@ func (s *Service) visibleCandidates(ctx context.Context, v *core.User, titles []
 		}
 	}
 	if _, scoped := core.LibraryVisibilityScope(ctx); memo == nil || scoped {
-		return s.allowTitlesWithParents(ctx, v, titles, readParents)
+		return s.allowTitlesWithParents(s.preparePageVisibility(ctx, v, titles), v, titles, readParents)
 	}
 	decisions := make(map[core.RatingKey]bool, len(titles))
 	var unknown []core.Title
@@ -467,7 +467,7 @@ func (s *Service) visibleCandidates(ctx context.Context, v *core.User, titles []
 	}
 	memo.Mu.Unlock()
 	if len(unknown) > 0 {
-		allowed, err := s.allowTitlesWithParents(ctx, v, unknown, readParents)
+		allowed, err := s.allowTitlesWithParents(s.preparePageVisibility(ctx, v, unknown), v, unknown, readParents)
 		if err != nil {
 			return nil, err
 		}

@@ -635,12 +635,9 @@ const (
 	peopleProof = 3
 )
 
-// pagedPeople is indexedPeople in rounds of peoplePage people: each round
-// reads the people's credits on their most popular titles (two
-// statements) and those titles' visibility rows (one), instead of a
-// credit query, a full title read and a portrait re-read per person. The
-// statements depend on the page, never on how many people the library
-// credits.
+// pagedPeople proves a name search's indexed candidates together. The
+// most-credited directory checks one group at a time and can stop once it
+// fills the requested page.
 func (s *Service) pagedPeople(ctx context.Context, viewer *core.Viewer, q frontend.PeopleQuery, terms []string, exact string) ([]frontend.PersonDetail, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	types, err := peopleTypes(q.Scope)
@@ -702,6 +699,7 @@ func (s *Service) pagedPeople(ctx context.Context, viewer *core.Viewer, q fronte
 				list = append(list, t)
 			}
 		}
+		ctx := s.preparePageVisibility(ctx, v, list)
 		available := map[core.RatingKey]bool{}
 		for _, t := range visibility.Available(ctx, v, list) {
 			available[t.Key] = true
@@ -731,8 +729,12 @@ func (s *Service) pagedPeople(ctx context.Context, viewer *core.Viewer, q fronte
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		n := min(peoplePage, max(8, 2*(q.Limit-len(result))))
-		end := min(start+n, len(candidates))
+		end := len(candidates)
+		if len(terms) == 0 {
+			// The most-credited directory can stop after filling its page.
+			n := min(peoplePage, max(8, 2*(q.Limit-len(result))))
+			end = min(start+n, end)
+		}
 		page := candidates[start:end]
 		start = end
 		ids := make([]int64, len(page))

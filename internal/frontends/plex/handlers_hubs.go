@@ -2830,26 +2830,28 @@ func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, typ
 	if room < 0 {
 		want = 0
 	}
-	var out []reasonedTitle
-	for next := 0; len(out) < want && next < len(cands); {
-		part := cands[next:min(next+want-len(out), len(cands))]
-		next += len(part)
-		keys := make([]frontend.RatingKey, 0, len(part))
-		full := map[frontend.RatingKey]frontend.Title{}
-		for _, rt := range part {
-			if rt.title.Key.IsPluginKey() {
-				full[rt.title.Key] = rt.title
-			} else {
-				keys = append(keys, rt.title.Key)
-			}
+	if want == 0 {
+		return nil
+	}
+	keys := make([]frontend.RatingKey, 0, len(cands))
+	full := make(map[frontend.RatingKey]frontend.Title, len(cands))
+	for _, rt := range cands {
+		if rt.title.Key.IsPluginKey() {
+			full[rt.title.Key] = rt.title
+		} else {
+			keys = append(keys, rt.title.Key)
 		}
-		for _, t := range s.getTitles(withStoredPolicy(ctx), keys) {
-			full[t.Key] = t
-		}
-		for _, rt := range part {
-			if t, ok := full[rt.title.Key]; ok {
-				rt.title = t
-				out = append(out, rt)
+	}
+	for _, t := range s.getTitles(withStoredPolicy(ctx), keys) {
+		full[t.Key] = t
+	}
+	out := make([]reasonedTitle, 0, min(want, len(cands)))
+	for _, rt := range cands {
+		if t, ok := full[rt.title.Key]; ok {
+			rt.title = t
+			out = append(out, rt)
+			if len(out) == want {
+				break
 			}
 		}
 	}
@@ -3350,6 +3352,8 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	mc := &model.MediaContainer{}
 	var tops []float64 // each hub's best score
 	var titlePages []hubRender
+	var hubTitles []frontend.Title
+	var prepareTitlePages []func([]frontend.Title)
 	var titleHubIndices []int
 	defs := searchHubDefs
 	if len(byType[plexTypeClip]) > 0 {
@@ -3397,80 +3401,80 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			if len(items) > limit {
 				items, more = items[:limit], true
 			}
-			if listDetails != nil {
-				if items, err = listDetails(items); err != nil {
-					s.writeSearchErr(w, r, err, emptyHubSearch())
-					return
-				}
-			}
-			localSections := localSearchSections(ctx)
-			checked := slices.ContainsFunc(items, func(t frontend.Title) bool { return localSections[t.Key].ID != 0 })
-			if checked {
-				ordinary := slices.DeleteFunc(slices.Clone(items), func(t frontend.Title) bool { return localSections[t.Key].ID != 0 })
-				visible := make(map[frontend.RatingKey]bool, len(ordinary))
-				for _, t := range s.openableTitles(withStoredPolicy(ctx), pr.User, ordinary, false) {
-					visible[t.Key] = true
-				}
-				items = slices.DeleteFunc(items, func(t frontend.Title) bool {
-					return localSections[t.Key].ID == 0 && !visible[t.Key]
-				})
-			}
-			h := frontend.Hub{ID: hd.id, Title: hd.title, Type: mediaType, Items: items, More: more, Style: "shelf"}
-			scores := make(map[string]float64, len(items))
-			relevant := make(map[string]bool, len(items))
-			hubHasAI := false
-			bestAIRank := aiCount
-			for i := range items {
-				rankPos := searchScore(i, len(items))
-				if rnk, isAI := aiRank[items[i].Key]; isAI {
-					hubHasAI = true
-					bestAIRank = min(bestAIRank, rnk)
-					scores[items[i].Key.String()] = rankPos
-					relevant[items[i].Key.String()] = true
-				} else {
-					sc := titleSearchScore(&items[i], i, len(items))
-					if hubHasAI {
-						sc = min(sc, rankPos)
-					}
-					scores[items[i].Key.String()] = sc
-					relevant[items[i].Key.String()] = items[i].SearchScore > 0
-				}
-			}
+			first := len(hubTitles)
+			hubTitles = append(hubTitles, items...)
+			last := len(hubTitles)
 			hubIndex := len(mc.Hub)
-			spec := hubSpec{Hub: h, noPromoted: true, membershipChecked: checked}
-			if local && scopedSection {
-				spec.renderSec = &scopedSec
-			}
-			hc, vis := s.hubVisibility(ctx, spec, hubCtx{searchIdentity: true})
-			prepared := s.prepareHub(ctx, pr, spec, hc, vis)
-			paint := prepared.paint
-			prepared.paint = func(paintCtx context.Context) model.Hub {
-				mh := paint(paintCtx)
-				mh.Context, mh.Key, mh.HubKey = "", "", ""
-				for i := range mh.Metadata {
-					score, ok := scores[mh.Metadata[i].RatingKey]
-					if !ok {
-						score = searchScore(i, len(mh.Metadata))
+			prepareTitlePages = append(prepareTitlePages, func(hydrated []frontend.Title) {
+				items := hydrated[first:last:last]
+				localSections := localSearchSections(ctx)
+				checked := slices.ContainsFunc(items, func(t frontend.Title) bool { return localSections[t.Key].ID != 0 })
+				if checked {
+					ordinary := slices.DeleteFunc(slices.Clone(items), func(t frontend.Title) bool { return localSections[t.Key].ID != 0 })
+					visible := make(map[frontend.RatingKey]bool, len(ordinary))
+					for _, t := range s.openableTitles(withStoredPolicy(ctx), pr.User, ordinary, false) {
+						visible[t.Key] = true
 					}
-					if rt, ok := reasons[mh.Metadata[i].RatingKey]; ok {
-						mh.Metadata[i].Reason = rt.reason
-						mh.Metadata[i].ReasonID = rt.reasonID
-						mh.Metadata[i].ReasonTitle = rt.reasonTitle
-						score = searchReasonedScore
-					}
-					mh.Metadata[i].Score = strconv.FormatFloat(reportedScore(score), 'f', 5, 64)
-					if relevant[mh.Metadata[i].RatingKey] {
-						top = max(top, score)
+					items = slices.DeleteFunc(items, func(t frontend.Title) bool {
+						return localSections[t.Key].ID == 0 && !visible[t.Key]
+					})
+				}
+				h := frontend.Hub{ID: hd.id, Title: hd.title, Type: mediaType, Items: items, More: more, Style: "shelf"}
+				scores := make(map[string]float64, len(items))
+				relevant := make(map[string]bool, len(items))
+				hubHasAI := false
+				bestAIRank := aiCount
+				for i := range items {
+					rankPos := searchScore(i, len(items))
+					if rnk, isAI := aiRank[items[i].Key]; isAI {
+						hubHasAI = true
+						bestAIRank = min(bestAIRank, rnk)
+						scores[items[i].Key.String()] = rankPos
+						relevant[items[i].Key.String()] = true
+					} else {
+						sc := titleSearchScore(&items[i], i, len(items))
+						if hubHasAI {
+							sc = min(sc, rankPos)
+						}
+						scores[items[i].Key.String()] = sc
+						relevant[items[i].Key.String()] = items[i].SearchScore > 0
 					}
 				}
-				if hubHasAI && len(mh.Metadata) > 0 {
-					top = max(top, 1.9-float64(bestAIRank)*0.001)
+				spec := hubSpec{Hub: h, noPromoted: true, membershipChecked: checked}
+				if local && scopedSection {
+					spec.renderSec = &scopedSec
 				}
-				tops[hubIndex] = top
-				return mh
-			}
-			titlePages = append(titlePages, prepared)
-			titleHubIndices = append(titleHubIndices, hubIndex)
+				hc, vis := s.hubVisibility(ctx, spec, hubCtx{searchIdentity: true})
+				prepared := s.prepareHub(ctx, pr, spec, hc, vis)
+				paint := prepared.paint
+				prepared.paint = func(paintCtx context.Context) model.Hub {
+					mh := paint(paintCtx)
+					mh.Context, mh.Key, mh.HubKey = "", "", ""
+					for i := range mh.Metadata {
+						score, ok := scores[mh.Metadata[i].RatingKey]
+						if !ok {
+							score = searchScore(i, len(mh.Metadata))
+						}
+						if rt, ok := reasons[mh.Metadata[i].RatingKey]; ok {
+							mh.Metadata[i].Reason = rt.reason
+							mh.Metadata[i].ReasonID = rt.reasonID
+							mh.Metadata[i].ReasonTitle = rt.reasonTitle
+							score = searchReasonedScore
+						}
+						mh.Metadata[i].Score = strconv.FormatFloat(reportedScore(score), 'f', 5, 64)
+						if relevant[mh.Metadata[i].RatingKey] {
+							top = max(top, score)
+						}
+					}
+					if hubHasAI && len(mh.Metadata) > 0 {
+						top = max(top, 1.9-float64(bestAIRank)*0.001)
+					}
+					tops[hubIndex] = top
+					return mh
+				}
+				titlePages = append(titlePages, prepared)
+				titleHubIndices = append(titleHubIndices, hubIndex)
+			})
 			mc.Hub = append(mc.Hub, model.Hub{})
 		case hd.id == "collection":
 			mh := model.Hub{
@@ -3538,6 +3542,15 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			mc.Hub = append(mc.Hub, hd.emptyHub())
 		}
 		tops = append(tops, top)
+	}
+	if listDetails != nil {
+		if hubTitles, err = listDetails(hubTitles); err != nil {
+			s.writeSearchErr(w, r, err, emptyHubSearch())
+			return
+		}
+	}
+	for _, prepare := range prepareTitlePages {
+		prepare(hubTitles)
 	}
 	// Read watch, artwork and playback facts once across the selected hubs.
 	if source, ok := s.svc().subtitles.(frontend.CachedEpisodeSidecarBatch); ok {

@@ -551,7 +551,7 @@ func (m *Manager) ProbeMetadata(ctx context.Context, user *core.User, key core.R
 			return core.ErrPrepareSlow
 		}
 		m.mu.Lock()
-		entry := m.findWarmEntryLocked(nil, user, caps, key, m.now())
+		entry := m.findWarmEntryLocked(context.Background(), user, caps, key, m.now())
 		ready := entry != nil && (entry.sourceReady || entry.res != nil)
 		m.mu.Unlock()
 		if !ready {
@@ -855,7 +855,7 @@ func (m *Manager) hasExactPlayMetadata(ctx context.Context, id identity, user *c
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e := m.findWarmEntryLocked(nil, user, caps, key, m.now())
+	e := m.findWarmEntryLocked(context.Background(), user, caps, key, m.now())
 	if e == nil || !e.hasExactProbe() {
 		return false
 	}
@@ -2432,7 +2432,7 @@ func (m *Manager) WaitWarmProbe(ctx context.Context, user *core.User, caps core.
 	}
 	now := m.now()
 	m.mu.Lock()
-	e := m.findWarmEntryLocked(nil, user, caps, key, now)
+	e := m.findWarmEntryLocked(context.Background(), user, caps, key, now)
 	m.mu.Unlock()
 	if e == nil {
 		return core.MediaInfo{}, false

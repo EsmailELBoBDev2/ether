@@ -88,7 +88,6 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				}
 				e = &homeEntry{key: key, route: route, hard: hard, soft: soft, pending: true, usedAt: now, progress: progress}
 				c.entries[key] = e
-				match = true
 			}
 			c.generation++
 			parent, cancel := context.WithCancel(s.ctx)

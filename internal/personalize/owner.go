@@ -889,6 +889,15 @@ func (e *Engine) activity(ctx context.Context, since time.Time) (*activityResult
 	if e.actRes != nil && !e.actRes.since.After(since) && e.now().Sub(e.actAt) < activityTTL {
 		return e.actRes, nil
 	}
+	res, err := e.collectActivity(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	e.actRes, e.actAt = res, e.now()
+	return res, nil
+}
+
+func (e *Engine) collectActivity(ctx context.Context, since time.Time) (*activityResult, error) {
 	users, err := e.allUsers(ctx)
 	if err != nil {
 		return nil, err
@@ -954,7 +963,6 @@ func (e *Engine) activity(ctx context.Context, since time.Time) (*activityResult
 		}
 		res.views[u.ID] = viewingsFrom(in)
 	}
-	e.actRes, e.actAt = res, e.now()
 	return res, nil
 }
 
@@ -1021,10 +1029,55 @@ func (e *Engine) Activity(ctx context.Context, days int) ([]core.ActivityDay, er
 	return out, nil
 }
 
-// ViewerStats summarises each viewer's last 30 days.
+// ViewerStats returns a snapshot for the requested viewers. Refreshing the
+// aggregate never holds the request lock or queries history on this path.
 func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]core.ViewerStats, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.viewerStatsMu.RLock()
+	snapshot := e.viewerStats
+	e.viewerStatsMu.RUnlock()
+	out := make(map[int64]core.ViewerStats, len(userIDs))
+	for _, id := range userIDs {
+		st := snapshot[id]
+		st.UserID = id
+		out[id] = st
+	}
+	return out, nil
+}
+
+func (e *Engine) runViewerStats(ctx context.Context) {
+	defer e.wg.Done()
+	if e.opts.Ready != nil {
+		select {
+		case <-e.opts.Ready:
+		case <-ctx.Done():
+			return
+		}
+	}
+	ticker := time.NewTicker(activityTTL)
+	defer ticker.Stop()
+	for {
+		stats, err := e.collectViewerStats(ctx)
+		if err == nil {
+			e.viewerStatsMu.Lock()
+			e.viewerStats = stats
+			e.viewerStatsMu.Unlock()
+		} else if ctx.Err() == nil {
+			e.log.Warn("refresh viewer statistics", "err", err)
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (e *Engine) collectViewerStats(ctx context.Context) (map[int64]core.ViewerStats, error) {
 	since := e.now().AddDate(0, 0, -30)
-	res, err := e.activity(ctx, since)
+	res, err := e.collectActivity(ctx, since)
 	if err != nil {
 		return nil, err
 	}
@@ -1036,8 +1089,13 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64]core.ViewerStats, len(userIDs))
-	for _, id := range userIDs {
+	users, err := e.allUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]core.ViewerStats, len(users))
+	for _, user := range users {
+		id := user.ID
 		delivery := delivered[id]
 		st := core.ViewerStats{UserID: id, LastActive: seen[id], Plays30d: delivery.plays}
 		if delivery.last.After(st.LastActive) {

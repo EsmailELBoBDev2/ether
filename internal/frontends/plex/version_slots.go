@@ -627,7 +627,8 @@ func (p *playIdentities) extendFrozenAutoSlots(k playIdentityKey, tail []fronten
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.m[k]
-	if e == nil || !e.frozen || !e.configured || !e.resolved || len(e.variants) == 0 || !e.variants[0].Auto {
+	if e == nil || !e.frozen || e.admitting != 0 || !e.configured || !e.resolved ||
+		len(e.variants) == 0 || !e.variants[0].Auto {
 		return nil
 	}
 	if len(e.variants) == 1 {

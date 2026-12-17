@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -1270,6 +1271,9 @@ func (s surfaceLiveTV) catchUpArtwork(viewer *core.Viewer, item *frontend.CatchU
 			Item: livetv.Item{Thumb: p.Item.Thumb, Art: p.Item.Art},
 		})
 	}
+	if s.artwork != nil {
+		item.Artwork = append(item.Artwork, artworkservice.CatchUpPosterImage(viewer, p.ChannelID, p.ID))
+	}
 	p.Item.Thumb, p.Item.Art = "", ""
 }
 
@@ -1284,7 +1288,7 @@ func (s surfaceLiveTV) CatchUpArtwork(ctx context.Context, v *frontend.Viewer, i
 	for _, image := range item.Artwork {
 		if image.Kind == kind {
 			return s.artwork.Read(s.withApp(ctx), frontend.ArtworkRequest{
-				Viewer: v, Channel: item.Programme.ChannelID, Programme: item.Programme.ID,
+				Viewer: v, Channel: item.Programme.ChannelID, Programme: item.Programme.ID, CatchUp: kind == frontend.ImagePoster,
 			}, image, frontend.ArtworkTransform{})
 		}
 	}

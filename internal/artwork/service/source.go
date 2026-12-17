@@ -36,6 +36,7 @@ type Source struct {
 	Assets               *artwork.LocalAssets
 	LandscapeThumb       bool
 	Catalog              core.StoredTitleLookup
+	GuideArtwork         func(context.Context, string, int, core.MediaType) (string, string, error)
 	CollectionDevice     string
 	Collections          core.Collections
 	CollectionCards      func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]*core.Collection, error)
@@ -294,6 +295,9 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 	}
 
 	if req.Channel != "" {
+		if req.CatchUp {
+			return a.catchUpPosterEntries(ctx, req)
+		}
 		if req.Programme != "" {
 			return a.programmeEntries(ctx, req)
 		}

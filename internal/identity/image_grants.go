@@ -757,8 +757,9 @@ func grantedImageWidth(r *http.Request, surface frontend.Protocol) int {
 // channel/programme policy, without a library scan.
 func channelImageRequest(viewer *core.Viewer, device core.Device, channel string, image frontend.Image) frontend.ArtworkRequest {
 	req := frontend.ArtworkRequest{Viewer: viewer, Device: device, Channel: channel}
-	if image.Kind == frontend.ImageStill || image.Kind == frontend.ImageBackdrop {
+	if image.Kind == frontend.ImageStill || image.Kind == frontend.ImageBackdrop || image.Kind == frontend.ImagePoster {
 		req.Programme = image.Subject
+		req.CatchUp = image.Kind == frontend.ImagePoster
 	}
 	return req
 }

@@ -98,7 +98,12 @@ func catchUpMetadata(sec Section, item frontend.CatchUpItem) model.Metadata {
 	}
 	for _, img := range item.Artwork {
 		switch img.Kind {
+		case frontend.ImagePoster:
+			md.Thumb = "/library/catchup/art/" + item.ID + "/" + img.Kind
 		case frontend.ImageStill:
+			if md.Thumb != "" {
+				continue
+			}
 			md.Thumb = "/library/catchup/art/" + item.ID + "/" + img.Kind
 		case frontend.ImageBackdrop:
 			md.Art = "/library/catchup/art/" + item.ID + "/" + img.Kind

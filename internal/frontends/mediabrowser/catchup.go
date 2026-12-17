@@ -54,15 +54,11 @@ func (i *instance) catchUpDTO(r *http.Request, item frontend.CatchUpItem, creden
 		m["ImageTags"] = map[string]string{}
 	}
 	if i.host.ImageGrants != nil {
-		for _, img := range item.Artwork {
-			if img.Kind != frontend.ImageStill {
-				continue
-			}
+		if img, ok := taglessImage(item.Artwork, "Primary", 0); ok {
 			grant, err := i.host.ImageGrants.Issue(r.Context(), frontend.ImageGrantRequest{Credential: credential, Device: device(r), Channel: p.ChannelID, Image: img})
 			if err == nil && grant != "" {
 				m["ImageTags"] = map[string]string{"Primary": grant}
 			}
-			break
 		}
 	}
 	return m

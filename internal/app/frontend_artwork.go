@@ -62,6 +62,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 	}
 	if a.livetv != nil {
 		source.LiveTV = a.livetv
+		source.GuideArtwork = a.catalog.GuideArtwork
 	}
 	if a.spikeLibrary != nil {
 		source.Catalog, _ = a.spikeLibrary.Catalog().(core.StoredTitleLookup)

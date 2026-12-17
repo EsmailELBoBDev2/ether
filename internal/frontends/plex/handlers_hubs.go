@@ -1656,17 +1656,24 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	var ranked bool
 	var total int
 	if (rawDir == "" || len(sections) > 0) && id != "" {
-		if q.Get("metadataID") != "" && rowHubID(id) != "tv.upnext" {
-			var cancel context.CancelFunc
-			ctx, pr, cancel = optionalDetailRequest(ctx, pr)
-			defer cancel()
+		optional := q.Get("metadataID") != "" && rowHubID(id) != "tv.upnext"
+		lookupCtx, lookupRequest := ctx, pr
+		cancelLookup := func() {}
+		if optional {
+			lookupCtx, lookupRequest, cancelLookup = optionalDetailRequest(ctx, pr)
 		}
-		hs, ok, err := s.findHub(ctx, pr, id, sections, q.Get("metadataID"), count)
+		hs, ok, err := s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
+		cancelLookup()
 		if err != nil {
 			writePluginShelfError(w, err)
 			return
 		}
 		if ok && ctx.Err() == nil {
+			if optional {
+				var cancelRender context.CancelFunc
+				ctx, pr, cancelRender = optionalDetailRequest(ctx, pr)
+				defer cancelRender()
+			}
 			hc := hubCtx{pageItems: true}
 			if len(sections) == 1 {
 				hc.section = sections[0]
@@ -2019,32 +2026,34 @@ func (s *Server) detailRelated(ctx context.Context, pr *Request) frontend.Detail
 	}})
 }
 
-func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key frontend.RatingKey, title *frontend.Title, count int) []model.Hub {
-	if ctx.Err() != nil {
+func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Request, key frontend.RatingKey, title *frontend.Title, count int) []model.Hub {
+	if lookupParent.Err() != nil || ctx.Err() != nil {
 		return nil
 	}
 	// The opened title's direct lookup must not waive browsing rules for its rows.
-	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
-	ctx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
-	defer cancel()
-	lookupCtx, pr, cancelLookup := optionalDetailRequest(ctx, pr)
 	var hubs []frontend.Hub
 	if s.recommender() != nil {
+		lookupCtx := frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(lookupParent))
+		lookupCtx, lookupRequest, cancelLookup := optionalDetailRequest(lookupCtx, pr)
 		var err error
-		hubs, err = s.detailRelated(lookupCtx, pr).Rows(lookupCtx, pr.User, key, count)
+		hubs, err = s.detailRelated(lookupCtx, lookupRequest).Rows(lookupCtx, pr.User, key, count)
+		cancelLookup()
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 			s.log.Debug("related hubs", "key", key, "err", err)
 		}
 	}
-	cancelLookup()
-	// The shorter membership lookup leaves time to render the available
-	// rows with viewer state and episode ordering in the same budget.
-	ctx = withRequest(ctx, pr)
+	artist := title != nil && s.isExpKindKey(key)
+	if ctx.Err() != nil || (len(hubs) == 0 && !artist) {
+		return nil
+	}
+	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
+	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+	defer cancel()
 	var out []model.Hub
-	if len(hubs) > 0 && ctx.Err() == nil {
+	if len(hubs) > 0 {
 		out = s.renderHubs(ctx, pr, hubs, hubCtx{related: key})
 	}
-	if title != nil && s.isExpKindKey(key) && ctx.Err() == nil {
+	if artist && ctx.Err() == nil {
 		if hub := s.artistMusicVideoHub(ctx, pr, title, count); hub.Size > 0 {
 			out = append(out, hub)
 		}
@@ -2095,7 +2104,7 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 			mc.LibrarySectionUUID = sec.UUID
 		}
 	}
-	mc.Hub = s.renderDetailRelated(ctx, pr, k, title, countParam(r, 12))
+	mc.Hub = s.renderDetailRelated(ctx, ctx, pr, k, title, countParam(r, 12))
 	mc.Size = len(mc.Hub)
 	s.write(w, r, mc)
 }
@@ -2180,13 +2189,11 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 			}
 			return hub.Items[0].Key, s.renderHub(ctx, pr, hub, hubCtx{related: k}), true
 		}, func(ctx context.Context, row frontend.PostPlayRow) (model.Hub, bool) {
-			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
-			defer cancel()
+			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.postPlayHub(ctx, pr, k, row)
 			return hub, ok && pr.versionErr == nil
 		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
-			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
-			defer cancel()
+			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
 			return projected, pr.versionErr == nil
 		})

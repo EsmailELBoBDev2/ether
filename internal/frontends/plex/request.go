@@ -147,11 +147,16 @@ func withRequest(ctx context.Context, pr *Request) context.Context {
 // cards. Keep it away from the requested title's response status.
 func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request, context.CancelFunc) {
 	ctx, cancel := frontend.WithDetailEnrichment(ctx)
+	ctx, pr = withOptionalDetailRequest(ctx, pr)
+	return ctx, pr, cancel
+}
+
+func withOptionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request) {
 	copy := *pr
 	copy.versionErr = nil
 	copy.episodeBrowsePartial = false
 	copy.enrichmentOptional = true
-	return withRequest(ctx, &copy), &copy, cancel
+	return withRequest(ctx, &copy), &copy
 }
 
 // plexParam reads an X-Plex-* value from the header or the query string.

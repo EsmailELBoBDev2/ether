@@ -580,18 +580,38 @@ func TestKeepPrivatePayload(t *testing.T) {
 // check, add or link; Premiumize's background cache read included), nothing
 // is served, the re-check runs once and the last check is never reached.
 // The veto keeps its cause; a switch turned off is reported as off. Both
-// purposes, with the torrent cached on the account and not.
+// purposes, with the torrent cached on the account and not, and with a
+// remembered torrent that is gone (the re-add's gate is then the first).
 func TestKeepSwitchReadAtGate(t *testing.T) {
 	cause := errors.New("the job no longer wants it")
 	for _, kind := range lifecycleKinds {
 		for _, purpose := range []string{KeepPurposeNew, KeepPurposeRestore} {
 			for _, refusal := range []string{"veto", "switch-off"} {
-				for _, cached := range []bool{false, true} {
-					t.Run(fmt.Sprintf("%s/%s/%s/cached=%t", kind, purpose, refusal, cached), func(t *testing.T) {
-						f := newLifecycle(t, kind, "pending")
-						f.cached.Store(cached)
+				for _, account := range []string{"uncached", "cached", "stale"} {
+					if account == "stale" && (kind == "debridge" || kind == "premiumize") {
+						continue // no remembered torrent: they keep no torrent id
+					}
+					t.Run(fmt.Sprintf("%s/%s/%s/%s", kind, purpose, refusal, account), func(t *testing.T) {
+						state := "pending"
+						switch { // the remembered torrent is gone (RD: its id 88)
+						case account != "stale" || kind == "realdebrid":
+						case kind == "plugin":
+							state = "terminal"
+						default:
+							state = "invisible"
+						}
+						f := newLifecycle(t, kind, state)
+						f.cached.Store(account == "cached")
 						s := keepAll(f.service(nil, nil))
-						id := s.active()[0].config().ID
+						e := s.active()[0]
+						id := e.config().ID
+						if account == "stale" {
+							tid := "77"
+							if kind == "realdebrid" {
+								tid = "88"
+							}
+							e.api.writeAnswer(t.Context(), answerKey{hash: testHash}, learnedAnswer{verdict: answerPending, torrentID: tid}, f.clock.now())
+						}
 						rechecks, lastChecks := 0, 0
 						var atRecheck int32
 						s.keepBeforeSend = func() { lastChecks++ }

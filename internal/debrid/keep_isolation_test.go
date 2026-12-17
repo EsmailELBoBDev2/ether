@@ -515,6 +515,7 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 		private     bool  // a private torrent: cached at first, then the reconciling cache check misses
 		unsupported bool  // the plugin's Find cannot answer
 		refresh     bool  // a Debridge stream refresh instead of an acquisition
+		then        bool  // afterwards the cache misses and another Play comes inside the window
 		adds        int32 // provisioning requests the Play sends
 		err         error // the Play's error; nil: served
 	}
@@ -535,7 +536,10 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 				form{kind: kind, when: "miss", cached: true},
 				form{kind: kind, when: "miss", cachedOnly: true, err: core.ErrNotCached},
 				// Private: preparation made it cached-only; it stays so.
-				form{kind: kind, when: "miss", cached: true, private: true, err: core.ErrPrivateUncached})
+				form{kind: kind, when: "miss", cached: true, private: true, err: core.ErrPrivateUncached},
+				// A cache hit serves the Play but says nothing about Keep's
+				// unanswered transfer, which keeps holding the next Play.
+				form{kind: kind, when: "unanswered", cached: true, then: true})
 		default:
 			forms = append(forms, form{kind: kind, when: "miss", adds: 1}, form{kind: kind, when: "found"})
 		}
@@ -549,7 +553,7 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 		}
 	}
 	for _, c := range forms {
-		name := fmt.Sprintf("%s/%s/cached=%t/cached-only=%t/private=%t/unsupported=%t/refresh=%t", c.kind, c.when, c.cached, c.cachedOnly, c.private, c.unsupported, c.refresh)
+		name := fmt.Sprintf("%s/%s/cached=%t/cached-only=%t/private=%t/unsupported=%t/refresh=%t/then=%t", c.kind, c.when, c.cached, c.cachedOnly, c.private, c.unsupported, c.refresh, c.then)
 		t.Run(name, func(t *testing.T) {
 			f := newLifecycle(t, c.kind, "pending")
 			a, b := f.nodes(true)
@@ -653,8 +657,19 @@ func TestKeepHandBackThroughAcquire(t *testing.T) {
 			if sent != c.adds || !errors.Is(err, c.err) || c.err == nil && err != nil {
 				t.Errorf("the Play that took Keep's claim over: %v, sent %d (want %v, sent %d)", err, sent, c.err, c.adds)
 			}
-			if held := sendClaims(t, b); c.when != "unanswered" && held != 0 {
+			held := sendClaims(t, b)
+			switch {
+			case c.when != "unanswered" && held != 0:
 				t.Errorf("%d send or reconcile claims left after the hand-back", held)
+			case c.when == "unanswered" && held != 1:
+				t.Errorf("%d send claims after the Play (want Keep's unanswered send still held)", held)
+			}
+			if c.then {
+				f.cached.Store(false)
+				before := f.adds.Load()
+				if err := f.run(core.WithExplicitPlay(t.Context()), b); !errors.Is(err, errKeepUnconfirmed) || f.adds.Load() != before {
+					t.Errorf("a later Play inside the window: %v, sent %d (want held, nothing sent)", err, f.adds.Load()-before)
+				}
 			}
 		})
 	}

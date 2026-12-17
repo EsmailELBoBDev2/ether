@@ -2881,8 +2881,16 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	acq, err := acquire()
 	_, isQueuedPending := pendingQueue(err)
-	if err != nil && !skipReadd && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending && addAllowed(ctx, lane.SiteAcquireReadd, e.laneClass()) &&
-		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err) {
+	readd := err != nil && !skipReadd && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending &&
+		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err)
+	if readd && !addAllowed(ctx, lane.SiteAcquireReadd, e.laneClass()) {
+		readd = false
+		if keepSent(ctx) {
+			// The re-add's gate refused an admitted Keep add: as at the first gate.
+			err = keepGateRefusal(ctx)
+		}
+	}
+	if readd {
 		// The remembered torrent is gone or lacks the wanted file: add anew.
 		// One still downloading (pending) stays as it is.
 		req.TorrentID = ""

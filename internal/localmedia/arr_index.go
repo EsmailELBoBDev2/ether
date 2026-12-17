@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
@@ -52,6 +53,14 @@ func newArrScanIndex(ctx context.Context) (*arrScanIndex, error) {
 		CREATE INDEX files_dir ON files(dir,rel);
 		CREATE INDEX files_key ON files(key);
 		CREATE TABLE folders (path TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+		CREATE TABLE titles (source TEXT NOT NULL, id INTEGER NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(source,id));
+		CREATE TABLE contributions (
+			source TEXT NOT NULL, id INTEGER NOT NULL, rel TEXT NOT NULL, dir TEXT NOT NULL,
+			key TEXT NOT NULL, size INTEGER NOT NULL, previous TEXT NOT NULL, disk TEXT NOT NULL,
+			revision TEXT NOT NULL, payload BLOB NOT NULL
+		);
+		CREATE INDEX title_contributions ON contributions(source,id);
+		CREATE TABLE aliases (target TEXT NOT NULL, rel TEXT NOT NULL, PRIMARY KEY(target,rel));
 	`)
 	if err != nil {
 		idx.close()
@@ -65,26 +74,90 @@ func (idx *arrScanIndex) close() {
 	_ = os.Remove(idx.path)
 }
 
-func (idx *arrScanIndex) fill(ctx context.Context, fill func(ArrScanWriter) error) error {
+func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, fill func(ArrScanWriter) error) error {
+	if previous != nil {
+		uri := url.URL{Scheme: "file", Path: filepath.ToSlash(previous.path), RawQuery: "mode=ro"}
+		if _, err := idx.db.ExecContext(ctx, `ATTACH DATABASE ? AS previous`, uri.String()); err != nil {
+			return err
+		}
+		defer func() { _, _ = idx.db.ExecContext(context.WithoutCancel(ctx), `DETACH DATABASE previous`) }()
+	}
 	tx, err := idx.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO files(rel,dir,key,size,previous,disk,revision,payload)
-		VALUES(?,?,?,?,?,?,?,?)`)
+	if previous != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO folders SELECT * FROM previous.folders`); err != nil {
+			return err
+		}
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO contributions(source,id,rel,dir,key,size,previous,disk,revision,payload)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
-	writer := ArrScanWriter{Add: func(rel string, row ArrScanRow) error {
-		_, err := stmt.ExecContext(ctx, rel, dirOf(rel), row.IndexKey, row.IndexedSize, row.PreviousPath, row.DiskRelPath, row.IndexRevision, row.Payload)
-		return err
-	}, ObserveDir: func(path string) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO folders(path,stamp) VALUES(?,?) ON CONFLICT(path) DO NOTHING`, path, arrFolderStamp(path))
-		return err
-	}}
+	var currentSource string
+	var currentID int64
+	watched := make(map[string]bool)
+	writer := ArrScanWriter{
+		Title: func(source string, id int64, stamp string) (bool, error) {
+			currentSource, currentID = source, id
+			if _, err := tx.ExecContext(ctx, `INSERT INTO titles VALUES(?,?,?)`, source, id, stamp); err != nil {
+				return false, err
+			}
+			if previous == nil {
+				return false, nil
+			}
+			var same bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM previous.titles WHERE source=? AND id=? AND stamp=?)`, source, id, stamp).Scan(&same)
+			if err != nil || !same {
+				return false, err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO contributions SELECT * FROM previous.contributions WHERE source=? AND id=? ORDER BY rowid`, source, id)
+			return err == nil, err
+		},
+		Add: func(rel string, row ArrScanRow) error {
+			_, err := stmt.ExecContext(ctx, currentSource, currentID, rel, dirOf(rel), row.IndexKey, row.IndexedSize, row.PreviousPath, row.DiskRelPath, row.IndexRevision, row.Payload)
+			return err
+		},
+		AddAlias: func(target, rel string) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO aliases VALUES(?,?) ON CONFLICT DO NOTHING`, target, rel)
+			return err
+		},
+		Aliases: func(target string) ([]string, error) {
+			rows, err := tx.QueryContext(ctx, `SELECT rel FROM aliases WHERE target=?`, target)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			var out []string
+			for rows.Next() {
+				var rel string
+				if err := rows.Scan(&rel); err != nil {
+					return nil, err
+				}
+				out = append(out, rel)
+			}
+			return out, rows.Err()
+		},
+		ObserveDir: func(path string) error {
+			if watched[path] {
+				return nil
+			}
+			if len(watched) >= 1024 {
+				clear(watched)
+			}
+			watched[path] = true
+			_, err := tx.ExecContext(ctx, `INSERT INTO folders(path,stamp) VALUES(?,?) ON CONFLICT(path) DO NOTHING`, path, arrFolderStamp(path))
+			return err
+		},
+	}
 	if err := fill(writer); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO files SELECT rel,dir,key,size,previous,disk,revision,payload FROM contributions ORDER BY rowid`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -149,8 +222,11 @@ func ignoreNoRows(err error) error {
 // ArrScanWriter stages scan rows and the filesystem directories that can
 // invalidate their translated paths on the next poll.
 type ArrScanWriter struct {
+	Title      func(source string, id int64, stamp string) (bool, error)
 	Add        func(string, ArrScanRow) error
 	ObserveDir func(string) error
+	AddAlias   func(string, string) error
+	Aliases    func(string) ([]string, error)
 }
 
 func arrFolderStamp(path string) string {
@@ -180,4 +256,10 @@ func (idx *arrScanIndex) foldersUnchanged(ctx context.Context) (bool, error) {
 		}
 	}
 	return rows.Err() == nil, rows.Err()
+}
+
+// ArrRevision separates path mapping changes from an update to stored titles.
+type ArrRevision struct {
+	Mappings string
+	Snapshot string
 }

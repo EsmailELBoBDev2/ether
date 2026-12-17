@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
@@ -51,7 +52,7 @@ func (a *App) localArrRootMappings(ctx context.Context, root string, row config.
 	return mappings, prefixes
 }
 
-func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefixes []string, visit func(int64, string) error) error {
+func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefixes []string, visit func(int64, int64, string) error) error {
 	folder := catalog.ArrTitleFolderSQL(store.DialectOf(a.db))
 	// Legacy records can have only file paths. Their translated paths still
 	// have to pass the same root check as any other title.
@@ -105,7 +106,7 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 			return err
 		}
 		for _, t := range batch {
-			if err := visit(t.key, t.data); err != nil {
+			if err := visit(t.id, t.key, t.data); err != nil {
 				return err
 			}
 			after = t.id
@@ -117,7 +118,7 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 }
 
 func (a *App) buildLocalArrIndex(ctx context.Context, root localmedia.Root, skipLink func(string, string, error), writer localmedia.ArrScanWriter) error {
-	return a.visitLocalArrFiles(ctx, root, nil, false, skipLink, writer.ObserveDir, func(rel string, mapped localArrMapped) error {
+	return a.visitLocalArrFiles(ctx, root, nil, false, skipLink, writer, func(rel string, mapped localArrMapped) error {
 		payload, err := json.Marshal(mapped)
 		if err != nil {
 			return err
@@ -146,9 +147,9 @@ func localArrIndexedMedia(payload []byte, media bool) (identify.ArrInfo, error) 
 
 // Hash only connections that can contribute files to this root. The revision
 // rows are maintained with the snapshots, so a poll needn't read their JSON.
-func (a *App) localArrRevision(ctx context.Context, root localmedia.Root) (string, error) {
+func (a *App) localArrRevision(ctx context.Context, root localmedia.Root) (localmedia.ArrRevision, error) {
 	if a.cfg == nil || a.db == nil {
-		return "", nil
+		return localmedia.ArrRevision{}, nil
 	}
 	links := a.localLinkPaths(ctx, root.Path)
 	if svc := a.localMediaService(); svc != nil {
@@ -156,6 +157,8 @@ func (a *App) localArrRevision(ctx context.Context, root localmedia.Root) (strin
 	}
 	hash := sha256.New()
 	encode := json.NewEncoder(hash)
+	snapshots := sha256.New()
+	encodeSnapshots := json.NewEncoder(snapshots)
 	_ = encode.Encode(root.Path)
 	_ = encode.Encode(links.Mounts)
 	found := false
@@ -172,15 +175,15 @@ func (a *App) localArrRevision(ctx context.Context, root localmedia.Root) (strin
 		var revision int64
 		err := a.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM arr_scan_revisions WHERE source_id=?),0)`, source).Scan(&revision)
 		if err != nil {
-			return "", err
+			return localmedia.ArrRevision{}, err
 		}
 		_ = encode.Encode([]string{row.ID, row.Kind, row.URL})
 		_ = encode.Encode(row.MountPairs)
 		_ = encode.Encode(mappings)
-		_ = encode.Encode(revision)
+		_ = encodeSnapshots.Encode(revision)
 	}
 	if !found {
-		return "", nil
+		return localmedia.ArrRevision{}, nil
 	}
-	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+	return localmedia.ArrRevision{Mappings: fmt.Sprintf("%x", hash.Sum(nil)), Snapshot: fmt.Sprintf("%x", snapshots.Sum(nil))}, nil
 }

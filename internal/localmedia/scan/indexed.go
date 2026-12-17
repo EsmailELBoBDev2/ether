@@ -125,6 +125,12 @@ func (run *scanRun) reconcileIndexedDirectory(ctx context.Context, dir string) e
 		if !filepath.IsLocal(filepath.FromSlash(disk)) || run.ignoresFor(dir, slashClean(path.Dir(disk))).ignored(rel, false) {
 			continue
 		}
+		if old, ok := byPath[rel]; ok && old.IndexRevision == file.IndexRevision && old.DiskRelPath == disk &&
+			run.s.ReuseIndexedObservations != nil && run.s.ReuseIndexedObservations(ctx) {
+			seen[rel] = true
+			run.sum.FilesSeen++
+			continue
+		}
 		entry := Entry{RootID: run.root.ID, RelPath: rel, DiskRelPath: disk, Kind: kind, Size: file.IndexedSize, Unreadable: true}
 		if abs, err := run.links.Resolve(filepath.Join(run.root.Path, filepath.FromSlash(disk))); err == nil {
 			if observed, err := run.entryFor(rel, disk, abs, kind); err == nil {

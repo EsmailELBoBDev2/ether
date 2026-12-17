@@ -60,7 +60,7 @@ type RunnerOptions struct {
 	ArrForRoot func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
 	// ArrForScan also reports links rejected while mapping current Arr files.
 	ArrScanIndex    func(ctx context.Context, root Root, skipLink func(rel, target string, err error), writer ArrScanWriter) error
-	ArrScanRevision func(context.Context, Root) (string, error)
+	ArrScanRevision func(context.Context, Root) (ArrRevision, error)
 	ArrMedia        func([]byte, bool) (identify.ArrInfo, error)
 	ArrForScan      func(ctx context.Context, root Root, skipLink func(rel, target string, err error)) (map[string]identify.ArrInfo, error)
 	ArrManagesRoot  func(context.Context, Root) bool
@@ -146,29 +146,30 @@ type rootLifecycle struct {
 	queued        int // background scans awaiting or holding this lifecycle, guarded by Runner.mu
 	observer      *scan.Watcher
 	arrCheckpoint *arrScanIndex // protected by mu
-	arrRevision   string
+	arrRevision   ArrRevision
 	libraryID     core.LibraryID                       // protected by Runner.mu
 	activeScans   map[*scanRunState]context.CancelFunc // protected by Runner.mu
 }
 
 type scanRunState struct {
-	binding          Root
-	epoch            int64
-	verifiedDevice   string
-	verifiedNetwork  bool
-	deferMediaProbe  bool
-	arrManagesRoot   bool
-	progress         ScanProgress // guarded by Runner.mu
-	ctx              context.Context
-	rootID           int64
-	probeDone        chan struct{}
-	dirs             []DirFingerprint
-	changedDirs      map[string]bool
-	nfoDirs          map[string]bool
-	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
-	arr              map[string]identify.ArrInfo
-	indexed          map[string]scan.IndexedFile
-	arrIndex         *arrScanIndex
+	binding              Root
+	epoch                int64
+	verifiedDevice       string
+	verifiedNetwork      bool
+	deferMediaProbe      bool
+	arrManagesRoot       bool
+	reuseArrObservations bool
+	progress             ScanProgress // guarded by Runner.mu
+	ctx                  context.Context
+	rootID               int64
+	probeDone            chan struct{}
+	dirs                 []DirFingerprint
+	changedDirs          map[string]bool
+	nfoDirs              map[string]bool
+	newProbeFailures     map[int64]bool // failed during pre-match review on an explicit rescan
+	arr                  map[string]identify.ArrInfo
+	indexed              map[string]scan.IndexedFile
+	arrIndex             *arrScanIndex
 }
 
 // ScanProgress reports active work without consulting the store.
@@ -237,6 +238,10 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 		IndexedOnly: func(ctx context.Context) bool {
 			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
 			return run != nil && run.arrManagesRoot
+		},
+		ReuseIndexedObservations: func(ctx context.Context) bool {
+			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+			return run != nil && run.reuseArrObservations
 		},
 		IndexedSource: func(ctx context.Context) scan.IndexedSource {
 			if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil && run.arrIndex != nil {
@@ -869,6 +874,10 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	scanLock := r.svc.rootLock(id)
 	scanLock.Lock()
 	finishScan := sync.OnceFunc(func() {
+		if ctx.Err() != nil {
+			life.stopObserver()
+			life.clearArrCheckpoint()
+		}
 		r.mu.Lock()
 		life.run = nil
 		r.mu.Unlock()
@@ -876,12 +885,6 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		life.mu.Unlock()
 	})
 	defer finishScan()
-	defer func() {
-		if ctx.Err() != nil && life.mu.TryLock() {
-			life.stopObserver()
-			life.mu.Unlock()
-		}
-	}()
 	if err := ctx.Err(); err != nil {
 		return ScanSummary{}, err
 	}
@@ -899,6 +902,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer finishScan()
 	r.mu.Lock()
 	life.libraryID = root.LibraryID
 	if life.activeScans == nil {
@@ -942,7 +946,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			return ScanSummary{}, err
 		}
 	}
-	var arrRevision string
+	var arrRevision ArrRevision
 	if r.opts.ArrScanRevision != nil {
 		arrRevision, err = r.opts.ArrScanRevision(ctx, root)
 		if err != nil {
@@ -950,14 +954,23 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		}
 	}
 	rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
-	if mode == modePoll && rs.arrManagesRoot && !cleanupDue && root.Online &&
-		!root.LastScanFinished.IsZero() && arrRevision != "" && arrRevision == life.arrRevision && life.arrCheckpoint != nil {
+	var previousIndex *arrScanIndex
+	if mode == modePoll && rs.arrManagesRoot && root.Online && !root.LastScanFinished.IsZero() &&
+		arrRevision.Mappings != "" && arrRevision.Mappings == life.arrRevision.Mappings && life.arrCheckpoint != nil {
 		unchanged, err := life.arrCheckpoint.foldersUnchanged(ctx)
 		if err != nil {
 			return ScanSummary{}, err
 		}
 		if unchanged {
-			return ScanSummary{}, nil
+			if !cleanupDue && arrRevision == life.arrRevision {
+				return ScanSummary{Status: RootStatus{RootID: rootID, Online: true, Device: root.DeviceID, Network: root.Network, Polling: true}}, nil
+			}
+			if root.SkippedLinks.Count == 0 {
+				previousIndex = life.arrCheckpoint
+				rs.reuseArrObservations = true
+				life.arrCheckpoint = nil
+				defer previousIndex.close()
+			}
 		}
 	}
 	life.clearArrCheckpoint()
@@ -976,7 +989,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 				arrSkipped.RecordSkippedLink(rel, target, err)
 			}
 		}
-		if r.opts.ArrScanIndex != nil && (r.opts.ArrScanRevision == nil || arrRevision != "") {
+		if r.opts.ArrScanIndex != nil && (r.opts.ArrScanRevision == nil || arrRevision.Mappings != "") {
 			rs.arrIndex, err = newArrScanIndex(ctx)
 			if err != nil {
 				return ScanSummary{}, err
@@ -990,7 +1003,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			if rs.arrManagesRoot {
 				report = skip
 			}
-			err = rs.arrIndex.fill(ctx, func(writer ArrScanWriter) error {
+			err = rs.arrIndex.fill(ctx, previousIndex, func(writer ArrScanWriter) error {
 				return r.opts.ArrScanIndex(ctx, root, report, writer)
 			})
 		} else if rs.arrManagesRoot && r.opts.ArrForScan != nil {
@@ -1097,7 +1110,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	} else if err := r.svc.markScanFinished(ctx, root.ID, complete); err != nil {
 		return out, err
 	}
-	if complete && rs.arrManagesRoot && arrRevision != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
+	if complete && rs.arrManagesRoot && arrRevision.Mappings != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
 		life.arrCheckpoint, life.arrRevision = rs.arrIndex, arrRevision
 		keepArrCheckpoint = true
 	}
@@ -2225,7 +2238,7 @@ func (life *rootLifecycle) clearArrCheckpoint() {
 	if life.arrCheckpoint != nil {
 		life.arrCheckpoint.close()
 		life.arrCheckpoint = nil
-		life.arrRevision = ""
+		life.arrRevision = ArrRevision{}
 	}
 }
 

@@ -289,10 +289,11 @@ type Scanner struct {
 	// RegisteredPaths supplies current persisted targets independently of watchers.
 	RegisteredPaths func(context.Context) []string
 	// LinkPaths supplies the mount permissions for the root being scanned.
-	LinkPaths     func(context.Context, Root) LinkPaths
-	IndexedFiles  func(context.Context, Root) map[string]IndexedFile
-	IndexedOnly   func(context.Context) bool
-	IndexedSource func(context.Context) IndexedSource
+	LinkPaths                func(context.Context, Root) LinkPaths
+	IndexedFiles             func(context.Context, Root) map[string]IndexedFile
+	IndexedOnly              func(context.Context) bool
+	IndexedSource            func(context.Context) IndexedSource
+	ReuseIndexedObservations func(context.Context) bool
 
 	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
 	readDirFn func(abs string) ([]os.DirEntry, error)

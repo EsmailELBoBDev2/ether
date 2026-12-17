@@ -640,7 +640,8 @@ func (s *Service) applyRootStatus(ctx context.Context, root Root, st RootStatus,
 	defer tx.Rollback()
 	// Lock the binding before reading its previous online state (also on PostgreSQL).
 	res, err := tx.ExecContext(ctx, `UPDATE local_roots SET updated_at=?
-		WHERE id=? AND binding_generation=? AND binding_pending=0 AND (?=0 OR scan_epoch=?)`,
+		WHERE id=? AND binding_generation=? AND binding_pending=0 AND (?=0 OR scan_epoch=?)
+ AND NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=local_roots.library_id AND l.deleted<>0)`,
 		now, root.ID, root.generation, epoch, epoch)
 	if err != nil {
 		return 0, err
@@ -708,6 +709,7 @@ func (s *Service) fenceScan(ctx context.Context, tx *sql.Tx, rootID int64) error
                 AND nr.online<>0 AND nr.scan_interrupted=0)`
 		args = append(args, run.epoch, s.nodeID)
 	}
+	query += ` AND NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=local_roots.library_id AND l.deleted<>0)`
 	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err

@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -316,8 +318,22 @@ func (a *App) localArrForPreview(ctx context.Context, root localmedia.Root, entr
 
 func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error)) (map[string]identify.ArrInfo, error) {
 	out := map[string]identify.ArrInfo{}
-	err := a.visitLocalArrFiles(ctx, root, preview, listingOnly, skipLink, nil, func(rel string, mapped localArrMapped) error {
-		out[rel] = mapped.full()
+	var wanted map[string]bool
+	if preview != nil {
+		wanted = make(map[string]bool, len(preview))
+		for _, entry := range preview {
+			wanted[entry.RelPath] = true
+		}
+	}
+	err := a.visitLocalArrFiles(ctx, root, preview, listingOnly, skipLink, localmedia.ArrScanWriter{}, func(rel string, mapped localArrMapped) error {
+		if wanted != nil && !wanted[rel] {
+			return nil
+		}
+		if listingOnly {
+			out[rel] = mapped.Identity
+		} else {
+			out[rel] = mapped.full()
+		}
 		return nil
 	})
 	if len(out) == 0 {
@@ -341,7 +357,7 @@ func (m localArrMapped) full() identify.ArrInfo {
 	return info
 }
 
-func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error), observeDir func(string) error, visit func(string, localArrMapped) error) error {
+func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error), writer localmedia.ArrScanWriter, visit func(string, localArrMapped) error) error {
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
 		return nil
 	}
@@ -355,7 +371,8 @@ func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, prev
 			linkPaths = a.localLinkPaths(ctx, root.Path)
 		}
 		paths = newLocalArrScanPaths(root.Path, linkPaths)
-		paths.observeDir = observeDir
+		paths.observeDir = writer.ObserveDir
+		paths.addAlias, paths.aliases = writer.AddAlias, writer.Aliases
 		paths.observe(root.Path)
 		for _, mount := range linkPaths.Mounts {
 			paths.observe(mount)
@@ -364,12 +381,9 @@ func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, prev
 	}
 	managedLookup := !listingOnly && preview == nil && a.arrManagesLocalRoot(ctx, root)
 	if managedLookup && linkPaths.Translate != nil {
-		// Use catalogued paths to find links below the root without walking it.
 		if svc := a.localMediaService(); svc != nil {
-			var err error
-			preview, err = svc.RecordedFilePaths(ctx, root.ID)
-			if err != nil {
-				return err
+			paths.visitKnown = func(visit func(localmedia.Entry) error) error {
+				return svc.VisitRecordedFilePaths(ctx, root.ID, visit)
 			}
 		}
 	}
@@ -382,7 +396,14 @@ func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, prev
 			continue
 		}
 		source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
-		err := a.visitLocalArrTitles(ctx, source, row.URL, prefixes, func(key int64, data string) error {
+		err := a.visitLocalArrTitles(ctx, source, row.URL, prefixes, func(id, key int64, data string) error {
+			if writer.Title != nil {
+				stamp := fmt.Sprintf("%d/%x", key, sha256.Sum256([]byte(data)))
+				reused, err := writer.Title(source, id, stamp)
+				if reused || err != nil {
+					return err
+				}
+			}
 			var item collections.ArrItem
 			if json.Unmarshal([]byte(data), &item) != nil {
 				return nil

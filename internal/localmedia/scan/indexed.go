@@ -44,32 +44,27 @@ func (run *scanRun) loadIndexedDir(ctx context.Context, dir string) error {
 	return err
 }
 
+type indexedFilePageState interface {
+	IndexedFilePage(rootID, dir, after string, limit int) ([]Entry, error)
+}
+
 func (run *scanRun) reconcileStreamedFolders(ctx context.Context, onlyDir string) error {
-	after := "" // the empty root key is handled first
-	if onlyDir == "" {
-		if err := run.loadIndexedDir(ctx, ""); err != nil {
-			return err
-		}
-		if err := run.reconcileIndexedDirectory(ctx, ""); err != nil || run.offline {
-			return err
-		}
-	} else {
-		if err := run.loadIndexedDir(ctx, onlyDir); err != nil {
-			return err
-		}
-		if err := run.reconcileIndexedDirectory(ctx, onlyDir); err != nil || run.offline {
-			return err
-		}
-		after = onlyDir
-	}
 	state, _ := run.s.State.(nextIndexedDirState)
-	for {
-		current, exists, err := run.indexedSource.NextDirectory(ctx, after)
+	for dir := onlyDir; ; {
+		if onlyDir == "" || dir == onlyDir || strings.HasPrefix(dir, onlyDir+"/") {
+			if err := run.waitGate(ctx); err != nil {
+				return err
+			}
+			if err := run.reconcileStreamedDirectory(ctx, dir); err != nil || run.offline {
+				return err
+			}
+		}
+		current, exists, err := run.indexedSource.NextDirectory(ctx, dir)
 		if err != nil {
 			return err
 		}
 		if state != nil {
-			previous, found, err := state.NextIndexedDirectory(run.root.ID, after)
+			previous, found, err := state.NextIndexedDirectory(run.root.ID, dir)
 			if err != nil {
 				return err
 			}
@@ -80,19 +75,60 @@ func (run *scanRun) reconcileStreamedFolders(ctx context.Context, onlyDir string
 		if !exists {
 			return nil
 		}
-		after = current
-		if onlyDir != "" && !strings.HasPrefix(current, onlyDir+"/") {
-			continue
-		}
-		if err := run.waitGate(ctx); err != nil {
+		dir = current
+	}
+}
+
+// Merge the staged and saved listings over the same key range. Even a flat
+// library is reconciled in fixed windows. The ordinary move buffer still runs
+// across windows and the stable Arr key can find a move outside this window.
+func (run *scanRun) reconcileStreamedDirectory(ctx context.Context, dir string) error {
+	state, ok := run.s.State.(indexedFilePageState)
+	if !ok {
+		if err := run.loadIndexedDir(ctx, dir); err != nil {
 			return err
 		}
-		if err := run.loadIndexedDir(ctx, current); err != nil {
+		return run.reconcileIndexedDirectory(ctx, dir)
+	}
+	const limit = 512
+	for after := ""; ; {
+		files, err := run.indexedSource.Page(ctx, dir, after, limit)
+		if err != nil {
 			return err
 		}
-		if err := run.reconcileIndexedDirectory(ctx, current); err != nil || run.offline {
+		prior, err := state.IndexedFilePage(run.root.ID, dir, after, limit)
+		if err != nil {
 			return err
 		}
+		if len(files) == 0 && len(prior) == 0 {
+			return nil
+		}
+		end := ""
+		if len(files) == limit {
+			end = files[len(files)-1].RelPath
+		}
+		if len(prior) == limit && (end == "" || prior[len(prior)-1].RelPath < end) {
+			end = prior[len(prior)-1].RelPath
+		}
+		window := make(map[string]IndexedFile, len(files))
+		for _, file := range files {
+			if end != "" && file.RelPath > end {
+				break
+			}
+			window[file.RelPath] = file.IndexedFile
+		}
+		for i, e := range prior {
+			if end != "" && e.RelPath > end {
+				prior = prior[:i]
+				break
+			}
+		}
+		clear(run.indexedDirs)
+		run.indexedDirs[dir] = window
+		if err := run.reconcileIndexedEntries(ctx, dir, prior); err != nil || run.offline || end == "" {
+			return err
+		}
+		after = end
 	}
 }
 
@@ -101,6 +137,10 @@ func (run *scanRun) reconcileIndexedDirectory(ctx context.Context, dir string) e
 	if err != nil {
 		return err
 	}
+	return run.reconcileIndexedEntries(ctx, dir, prior)
+}
+
+func (run *scanRun) reconcileIndexedEntries(ctx context.Context, dir string, prior []Entry) error {
 	byPath := make(map[string]Entry, len(prior))
 	for _, entry := range prior {
 		byPath[entry.RelPath] = entry

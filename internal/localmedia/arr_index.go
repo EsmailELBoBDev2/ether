@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
@@ -36,8 +37,7 @@ func newArrScanIndex(ctx context.Context) (*arrScanIndex, error) {
 		_ = os.Remove(name)
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(name)}
-	db, err := sql.Open("sqlite", uri.String()+"?_pragma=journal_mode(OFF)&_pragma=cache_size(-2048)")
+	db, err := sql.Open("sqlite", arrIndexURI(name)+"?_pragma=journal_mode(OFF)&_pragma=cache_size(-2048)&_pragma=temp_store(FILE)")
 	if err != nil {
 		_ = os.Remove(name)
 		return nil, err
@@ -69,6 +69,14 @@ func newArrScanIndex(ctx context.Context) (*arrScanIndex, error) {
 	return idx, nil
 }
 
+func arrIndexURI(name string) string {
+	path := filepath.ToSlash(name)
+	if filepath.VolumeName(name) != "" && !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return (&url.URL{Scheme: "file", Path: path, OmitHost: true}).String()
+}
+
 func (idx *arrScanIndex) close() {
 	_ = idx.db.Close()
 	_ = os.Remove(idx.path)
@@ -76,8 +84,7 @@ func (idx *arrScanIndex) close() {
 
 func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, checkPaths bool, fill func(ArrScanWriter) error) error {
 	if previous != nil {
-		uri := url.URL{Scheme: "file", Path: filepath.ToSlash(previous.path), RawQuery: "mode=ro"}
-		if _, err := idx.db.ExecContext(ctx, `ATTACH DATABASE ? AS previous`, uri.String()); err != nil {
+		if _, err := idx.db.ExecContext(ctx, `ATTACH DATABASE ? AS previous`, arrIndexURI(previous.path)+"?mode=ro"); err != nil {
 			return err
 		}
 		defer func() { _, _ = idx.db.ExecContext(context.WithoutCancel(ctx), `DETACH DATABASE previous`) }()
@@ -235,6 +242,24 @@ func (idx *arrScanIndex) Directory(ctx context.Context, dir string) (map[string]
 			out = map[string]scan.IndexedFile{}
 		}
 		out[rel] = f
+	}
+	return out, rows.Err()
+}
+
+func (idx *arrScanIndex) Page(ctx context.Context, dir, after string, limit int) ([]scan.IndexedEntry, error) {
+	rows, err := idx.db.QueryContext(ctx, `SELECT rel,key,size,previous,disk,revision,reused FROM files
+		WHERE dir=? AND rel>? ORDER BY rel LIMIT ?`, dir, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]scan.IndexedEntry, 0, limit)
+	for rows.Next() {
+		var e scan.IndexedEntry
+		if err := rows.Scan(&e.RelPath, &e.IndexKey, &e.IndexedSize, &e.PreviousPath, &e.DiskRelPath, &e.IndexRevision, &e.Reused); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
 	}
 	return out, rows.Err()
 }

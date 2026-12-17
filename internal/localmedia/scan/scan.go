@@ -117,7 +117,13 @@ type Entry struct {
 
 // IndexedFile describes a file already identified by a folder manager.
 // Revision is set even when the snapshot has no stable file ID.
+type IndexedEntry struct {
+	RelPath string
+	IndexedFile
+}
+
 type IndexedSource interface {
+	Page(context.Context, string, string, int) ([]IndexedEntry, error)
 	Directory(context.Context, string) (map[string]IndexedFile, error)
 	NextDirectory(context.Context, string) (string, bool, error)
 	Record(context.Context, string) (IndexedFile, error)

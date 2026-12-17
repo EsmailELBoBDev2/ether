@@ -400,7 +400,15 @@ func (s *Service) PlaybackDevice(ctx context.Context, fileID int64) string {
 const activeRootSQL = `NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id=r.library_id AND l.deleted<>0)`
 
 func (s *Service) GetRoot(ctx context.Context, id int64) (Root, error) {
-	r, err := scanRoot(s.db.QueryRowContext(ctx, `SELECT `+rootCols+` FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=? AND `+activeRootSQL, s.nodeID, id))
+	return s.getRoot(ctx, id, false)
+}
+
+func (s *Service) getRoot(ctx context.Context, id int64, activeOnly bool) (Root, error) {
+	query := `SELECT ` + rootCols + ` FROM local_roots r` + RootNodeJoinSQL + ` WHERE r.id=?`
+	if activeOnly {
+		query += ` AND ` + activeRootSQL
+	}
+	r, err := scanRoot(s.db.QueryRowContext(ctx, query, s.nodeID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Root{}, ErrNotFound
 	}

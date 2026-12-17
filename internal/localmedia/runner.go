@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // This file wires the wave-1 scan engine and identifier into the store:
@@ -433,15 +434,50 @@ func (a scanStateAdapter) IndexedDirectories(rootID string) ([]string, error) {
 	return dirs, rows.Err()
 }
 
+func scanKeyOrder(db *sql.DB, column string) string {
+	if store.DialectOf(db) == store.Postgres {
+		return column + ` COLLATE "C"`
+	}
+	return column
+}
+
 func (a scanStateAdapter) NextIndexedDirectory(rootID, after string) (string, bool, error) {
 	ctx, id, err := a.ctx(rootID)
 	if err != nil {
 		return "", false, err
 	}
+	order := scanKeyOrder(a.r.svc.db, "dir")
 	var dir string
-	err = a.r.svc.db.QueryRowContext(ctx, `SELECT dir FROM local_files WHERE root_id=? AND dir>? AND arr_revision<>''
-		ORDER BY dir LIMIT 1`, id, after).Scan(&dir)
+	err = a.r.svc.db.QueryRowContext(ctx, `SELECT dir FROM local_files WHERE root_id=? AND `+order+`>? AND arr_revision<>''
+		ORDER BY `+order+` LIMIT 1`, id, after).Scan(&dir)
 	return dir, err == nil, ignoreNoRows(err)
+}
+
+func (a scanStateAdapter) IndexedFilePage(rootID, dir, after string, limit int) ([]scan.Entry, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return nil, err
+	}
+	order := scanKeyOrder(a.r.svc.db, "relpath")
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath,disk_relpath,size,mtime,key_volume,key_index,kind,unreadable,content_sample,arr_file_key,arr_revision
+		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND `+order+`>? ORDER BY `+order+` LIMIT ?`, id, dir, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	page := make([]scan.Entry, 0, limit)
+	for rows.Next() {
+		e := scan.Entry{RootID: rootID}
+		var mtime, volume, index int64
+		var unreadable int
+		if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Size, &mtime, &volume, &index, &e.Kind, &unreadable, &e.ContentSample, &e.IndexKey, &e.IndexRevision); err != nil {
+			return nil, err
+		}
+		e.ModTime, e.Unreadable = nanoOrZero(mtime), unreadable != 0
+		e.Key = scan.FileKey{Volume: uint64(volume), Index: uint64(index)} // stored bit patterns
+		page = append(page, e)
+	}
+	return page, rows.Err()
 }
 
 // SampledFilesBySize uses the content index to find candidate old paths
@@ -887,7 +923,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if observer != nil && observer != life.observer {
 		return ScanSummary{}, nil
 	}
-	root, err := r.svc.GetRoot(ctx, id)
+	root, err := r.svc.getRoot(ctx, id, true)
 	if err != nil {
 		return ScanSummary{}, err
 	}
@@ -912,7 +948,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	}()
 	// Close the race between reading the root and registering the cancellation
 	// hook for a library deleted on this node.
-	root, err = r.svc.GetRoot(ctx, id)
+	root, err = r.svc.getRoot(ctx, id, true)
 	if err != nil {
 		return ScanSummary{}, err
 	}
@@ -952,23 +988,27 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
 	var previousIndex *arrScanIndex
 	var checkPaths bool
-	if mode == modePoll && rs.arrManagesRoot && root.Online && !root.LastScanFinished.IsZero() &&
+	if (mode == modePoll || mode == modeTargeted && !retryFailed) && rs.arrManagesRoot && root.Online && !root.LastScanFinished.IsZero() &&
 		arrRevision.Mappings != "" && arrRevision.Mappings == life.arrRevision.Mappings && life.arrCheckpoint != nil {
 		unchanged, err := life.arrCheckpoint.foldersUnchanged(ctx)
 		if err != nil {
 			return ScanSummary{}, err
 		}
-		if unchanged && !cleanupDue && arrRevision == life.arrRevision {
+		if mode == modePoll && unchanged && !cleanupDue && arrRevision == life.arrRevision {
 			return ScanSummary{Status: RootStatus{RootID: rootID, Online: true, Device: root.DeviceID, Network: root.Network, Polling: true}}, nil
 		}
 		if root.SkippedLinks.Count == 0 {
 			previousIndex = life.arrCheckpoint
 			checkPaths = !unchanged
-			life.arrCheckpoint = nil
-			defer previousIndex.close()
+			if mode != modeTargeted {
+				life.arrCheckpoint = nil
+				defer previousIndex.close()
+			}
 		}
 	}
-	life.clearArrCheckpoint()
+	if mode != modeTargeted || previousIndex == nil {
+		life.clearArrCheckpoint()
+	}
 
 	var keepArrCheckpoint bool
 	var arrSkipped scan.Summary
@@ -1107,6 +1147,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		return out, err
 	}
 	if complete && ierr == nil && ctx.Err() == nil && rs.arrManagesRoot && arrRevision.Mappings != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
+		life.clearArrCheckpoint()
 		life.arrCheckpoint, life.arrRevision = rs.arrIndex, arrRevision
 		keepArrCheckpoint = true
 	}
@@ -2239,7 +2280,7 @@ func (life *rootLifecycle) clearArrCheckpoint() {
 }
 
 // StopLibrary cancels admitted walks and follow-up probes after soft deletion.
-// Future scans are rejected by GetRoot, while the saved folder stays restorable.
+// Future scans are rejected at admission, while the saved folder stays restorable.
 func (r *Runner) StopLibrary(id core.LibraryID) {
 	r.mu.Lock()
 	var lives []*rootLifecycle

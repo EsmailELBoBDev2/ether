@@ -676,6 +676,9 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 	switch {
 	case !enabled:
 		snap.key.Veto = vetoConfig
+	case att.isTaken():
+		// Taken up while its delete was pending: nothing is read or sent.
+		snap.key.Veto = vetoRule
 	case mayRemove != nil && !mayRemove(ctx, id):
 		snap.key.Veto = vetoInUse
 	default:
@@ -684,10 +687,10 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 		}
 		switch {
 		case snap.key.Would() && !att.mustRecord():
-			// A Play's take-up from here on keeps the item.
+			// A take-up from here on keeps the item.
 			done := att.pend(id)
 			defer done()
-			if !att.issue(ctx) || !att.recheck(ctx, id, mayRemove) {
+			if att.isTaken() || !att.issue(ctx) || !att.recheck(ctx, id, mayRemove) {
 				snap.key.Veto = vetoRule
 				break
 			}

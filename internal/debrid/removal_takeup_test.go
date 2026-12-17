@@ -2,7 +2,11 @@ package debrid
 
 import (
 	"context"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -115,4 +119,102 @@ func TestRemovalPendingTakeupLifetime(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A delete whose item was taken up while it was pending does no more work:
+// no record that a delete may leave, no lease or identity read, and the
+// provider's delete (which evicts its own caches first on AllDebrid and
+// TorBox) is never entered. The row settles kept.
+func TestRemovalTakenBeforeWorkBegins(t *testing.T) {
+	for _, kind := range deletingKinds {
+		t.Run(kind+"/deferred decision", func(t *testing.T) {
+			db := store.OpenTest(t)
+			scope := claimTestScope(db, kind, true)
+			svc := &Service{playTrials: map[leaseKey]*playTrial{}}
+			scope.svc = svc
+			a := takeupAttempt(t, scope, "T1")
+			var removing atomic.Int32
+			setBeforeWrite(scope.w, func(ctx context.Context) bool {
+				if ctx.Value(claimOpKindKey{}) == "removing" {
+					removing.Add(1)
+				}
+				return true
+			})
+			a.mu.Lock()
+			a.deferred = true
+			a.mu.Unlock()
+			done := a.pend("T1")
+			defer done()
+			svc.reusePlayTrial(core.WithExplicitPlay(t.Context()), Payload{Provider: scope.providerID, TorrentID: "T1"}, false)
+			var reads, entered atomic.Int32
+			mayRemove := func(context.Context, string) bool { reads.Add(1); return true }
+			remove := func(ctx context.Context, _ string) error { entered.Add(1); return guardRemove(ctx) }
+			snap, err := removeProviderItem(t.Context(), a, reasonUncachedTrial, "T1", true, mayRemove, remove)
+			flushClaims(t, scope.w)
+			if err != nil || snap.key.Veto != vetoRule {
+				t.Fatalf("veto %q err %v, want %q", snap.key.Veto, err, vetoRule)
+			}
+			if reads.Load() != 0 || entered.Load() != 0 || removing.Load() != 0 {
+				t.Fatalf("reads %d, delete entered %d, removing records %d: want none", reads.Load(), entered.Load(), removing.Load())
+			}
+			var state string
+			if err := db.QueryRow(`SELECT remove_state FROM debrid_claims WHERE claim_id=?`, a.id).Scan(&state); err != nil || state != removeKept {
+				t.Fatalf("row %q (%v), want %q", state, err, removeKept)
+			}
+		})
+	}
+	// A start: the second armed row's item is taken up while the first
+	// row is checked; the second row is never read by id nor recorded.
+	t.Run("realdebrid/start", func(t *testing.T) {
+		db := store.OpenTest(t)
+		f := &fakeRD{cached: false}
+		other := "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+		f.infoHashes = map[string]string{"T2": other}
+		srv := httptest.NewServer(f.handler(t))
+		defer srv.Close()
+		firstRun(t, startRun(t, db, f, srv.URL, claimTestNow, nil), true, "removing", "removed")
+		if _, err := db.Exec(`UPDATE debrid_claims SET remove_state=''`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, node_id, install_id, purpose, state, sent_at, acked_at, item_id, item_kind, origin, proof, outcome, cached_only, cleanup_due, remove_state, lane, site)
+SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id, purpose, state, sent_at+1, acked_at, 'T2', item_kind, origin, proof, outcome, cached_only, cleanup_due, remove_state, lane, site FROM debrid_claims`, other); err != nil {
+			t.Fatal(err)
+		}
+		svc := startRun(t, db, f, srv.URL, claimTestNow.Add(5*time.Second), nil)
+		if _, err := db.Exec(`UPDATE debrid_claims SET remove_state=?, cleanup_due=?`, removeDue, claimTestNow.Add(claimCleanupWindow).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		var t2Reads atomic.Int32
+		var once sync.Once
+		f.mu.Lock()
+		f.infoHook = func(id string) {
+			if id == "T2" {
+				t2Reads.Add(1)
+			}
+			once.Do(func() {
+				svc.reusePlayTrial(core.WithExplicitPlay(context.Background()), Payload{Provider: "rd", TorrentID: "T2"}, false)
+			})
+		}
+		f.mu.Unlock()
+		var removing atomic.Int32
+		setBeforeWrite(svc.claims, func(ctx context.Context) bool {
+			if ctx.Value(claimOpKindKey{}) == "removing" {
+				removing.Add(1)
+			}
+			return true
+		})
+		c, _ := svc.claimCleanup("")
+		svc.finishClaimCleanup(t.Context(), c)
+		flushClaims(t, svc.claims)
+		svc.Close()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.deleted) != 1 || f.deleted[0] != "T1" || t2Reads.Load() != 0 || removing.Load() != 1 {
+			t.Fatalf("deleted %v, T2 reads %d, removing records %d: want T1 only, no T2 read, one record", f.deleted, t2Reads.Load(), removing.Load())
+		}
+		var state string
+		if err := db.QueryRow(`SELECT remove_state FROM debrid_claims WHERE claim_id='second'`).Scan(&state); err != nil || state != removeKept {
+			t.Fatalf("second row %q (%v), want %q", state, err, removeKept)
+		}
+	})
 }

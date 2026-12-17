@@ -219,7 +219,7 @@ func (e *Engine) probeLink(ctx context.Context, raw string, off, size int64) pro
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, end))
 	req.Header.Set("User-Agent", httpclient.UserAgent())
-	resp, err := e.hcReplay.Do(req) // the probe, like the read, answers no redirects
+	resp, err := e.doMediaRequest(e.hcReplay, req) // the probe, like the read, answers no redirects
 	if err != nil {
 		return probeRejected
 	}
@@ -360,7 +360,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 				continue // never hand the token to a host outside this provider's CDN
 			}
 			u := withHost(p.URL, host)
-			if u == "" || u == p.URL {
+			if u == "" || u == p.URL || f.e.torBoxHostPaused(p.Provider, u) {
 				continue
 			}
 			key := p.Provider + "|" + u

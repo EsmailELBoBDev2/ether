@@ -779,6 +779,9 @@ func plural(n int, one, many string) string {
 
 func throttleSummary(r *record) text {
 	if r.Status == StatusOpen {
+		if until, err := time.Parse(time.RFC3339Nano, r.Facts[throttleRetryAt]); err == nil {
+			return rateLimitSummary.with("name", r.Subject.Name, "time", throttleRetryTime(until))
+		}
 		if at := r.Facts["retryTime"]; at != "" {
 			return rateLimitSummary.with("name", r.Subject.Name, "time", at)
 		}

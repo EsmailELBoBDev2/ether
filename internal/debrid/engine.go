@@ -157,6 +157,7 @@ type Engine struct {
 	openFiles             map[string]int
 	clearingDisk          map[string]chan struct{}
 	providerMedia         *providerMediaBudget
+	torBoxMedia           torBoxMediaBudget
 	mediaPauseMu          sync.Mutex
 	mediaPauses           map[string]mediaPause
 	backgroundMediaPauses map[string]mediaPause
@@ -2437,7 +2438,8 @@ func (f *remoteFile) keepWarmOnYield(abandoned context.Context, finished <-chan 
 
 func (f *remoteFile) isRateLimited() bool {
 	p, _ := f.payload()
-	return errors.Is(f.checkMediaPause(p.Provider, p.URL), ErrRateLimited)
+	return errors.Is(f.checkMediaPause(p.Provider, p.URL), ErrRateLimited) ||
+		f.e.torBoxHostPaused(p.Provider, p.URL)
 }
 
 // prefetch warms byte ranges into the cache with bounded concurrency.
@@ -2742,6 +2744,17 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			}
 		}
 		if err != nil {
+			var hostThrottle *torBoxHostThrottle
+			if errors.As(err, &hostThrottle) {
+				if background {
+					return nil, tm, servedBy{}, fmt.Errorf("%w: %w", core.ErrDebridThrottled, err)
+				}
+				if gateUrgent(rctx) && providerPlayback(rctx) && f.reroute(ctx, hostThrottle.origin, gen, start) {
+					lastErr, rerouted = err, true
+					continue
+				}
+				return nil, tm, servedBy{}, err
+			}
 			if errors.Is(err, core.ErrBudgetExhausted) || background &&
 				(errors.Is(err, ErrRateLimited) || errors.Is(err, core.ErrDebridThrottled)) {
 				return nil, tm, servedBy{}, err
@@ -3415,10 +3428,12 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 				return r.resp, r.tm, nil
 			}
 			r.cancel()
-			if firstErr == nil || errors.Is(r.err, ErrProviderMediaRefused) {
+			var hostThrottle *torBoxHostThrottle
+			hostPaused := errors.As(r.err, &hostThrottle)
+			if firstErr == nil || hostPaused || errors.Is(r.err, ErrProviderMediaRefused) {
 				firstErr = &r
 			}
-			if !hedged {
+			if !hedged && !hostPaused {
 				tryHedge()
 			}
 		case <-timer.C:
@@ -3734,9 +3749,13 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 	if p, ok := ctx.Value(directKey{}).(Payload); ok {
 		resp, err = e.svc.directRequest(hc, req, p)
 	} else {
-		resp, err = hc.Do(req)
+		resp, err = e.doMediaRequest(hc, req)
 	}
-	if errors.Is(err, errSpeedDialBusy) || errors.Is(err, ErrProviderMediaRefused) {
+	var hostThrottle *torBoxHostThrottle
+	if errors.As(err, &hostThrottle) {
+		return nil, timing{}, hostThrottle
+	}
+	if errors.Is(err, errSpeedDialBusy) || errors.Is(err, ErrProviderMediaRefused) || errors.Is(err, errLinkExpired) {
 		return nil, timing{}, err
 	}
 	switch {

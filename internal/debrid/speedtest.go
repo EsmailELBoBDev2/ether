@@ -187,10 +187,13 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 	resp, _, err := e.send(test, &client, p.URL, from, to, nil)
 	var bytes int64
 	var readers int
+	var hostThrottle *torBoxHostThrottle
 	switch {
 	case err != nil:
 		if errors.Is(err, errSpeedDialBusy) {
 			r.Status, r.SpareOnly = "busy", true
+		} else if errors.As(err, &hostThrottle) {
+			r.Status, r.Refused = "paused", 1
 		} else if isConnRefused(err) {
 			r.Refused = 1
 		}

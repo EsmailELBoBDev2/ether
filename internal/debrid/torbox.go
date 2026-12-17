@@ -53,6 +53,7 @@ type torBox struct {
 	opts               ProviderOptions
 	mediaOrigin        string
 	defaultMediaClient bool
+	mediaBudget        torBoxMediaBudget
 	// edgeApproval, when set (tests), aliases fixture hosts as CDN edges of
 	// each other; production approval runs without it.
 	edgeApproval func(raw, candidate string) bool

@@ -1792,15 +1792,17 @@ func (v *library) update(ctx context.Context, k Key, set string, a ...any) error
 // MarkHealth stores health a check did not scope (playback outcomes, debrid
 // checks). It leaves a Dead seen on the current providers alone.
 func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
-	changed, err := v.markScoped(ctx, k, h, "", stickyDead, v.stickyArgs()...)
-	if err != nil || changed {
+	sticky, args := v.stickyArgs(), []any{}
+	for _, set := range []any{h, v.Now().Unix(), ""} {
+		args = append(append(args, sticky...), set)
+	}
+	if err := v.update(ctx, k, `health=CASE WHEN `+stickyDead+` THEN health ELSE ? END,
+		health_at=CASE WHEN `+stickyDead+` THEN health_at ELSE ? END,
+		outcome_scope=CASE WHEN `+stickyDead+` THEN outcome_scope ELSE ? END`, args...); err != nil {
 		return err
 	}
-	var one int
-	if err = v.DB.QueryRowContext(ctx, `SELECT 1 FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&one); errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	return err
+	v.healthChanged(ctx, k, h)
+	return nil
 }
 
 func (v *library) MarkHealthIfUnchanged(ctx context.Context, observed Entry, h Health) (bool, error) {

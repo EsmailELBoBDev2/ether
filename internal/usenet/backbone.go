@@ -60,13 +60,14 @@ func (f *Fetcher) Scope() (scope string, locked bool) {
 		return "", false
 	}
 	f.mu.RLock()
-	defer f.mu.RUnlock()
-	for _, p := range f.pools {
+	pools, scope := f.pools, f.scope
+	f.mu.RUnlock()
+	for _, p := range pools {
 		if p.brk.authDisabled() != nil {
-			locked = true
+			return scope, true
 		}
 	}
-	return f.scope, locked
+	return scope, false
 }
 
 // sameIgnoringBackbone reports whether a and b differ at most in Backbone.

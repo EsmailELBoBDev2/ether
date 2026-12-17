@@ -333,7 +333,7 @@ func (f *Fetcher) replacePoolsLocked(providers []config.UsenetProvider) []*pool 
 	var next, created []*pool
 	reused := make(map[*pool]bool)
 	for _, cfg := range providers {
-		if !cfg.Enabled || cfg.Host == "" {
+		if !usable(cfg) {
 			continue
 		}
 		var p *pool

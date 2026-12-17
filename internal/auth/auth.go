@@ -1371,6 +1371,16 @@ func (s *Service) Invalidate(token string) {
 
 // touch records activity; written to the database by FlushSeen.
 func (s *Service) touch(id int64, at time.Time) {
+	if store.HasBookkeeping(s.db) {
+		store.QueueBookkeeping(s.db, store.BookkeepingKey{Kind: "plex viewer activity", ID: strconv.FormatInt(id, 10)}, store.BookkeepingWrite{
+			Apply: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `UPDATE auth_users SET last_seen_at=? WHERE id=? AND last_seen_at<?`, at.Unix(), id, at.Unix())
+				return err
+			},
+			Committed: func() { s.noteSeen(id, at) },
+		})
+		return
+	}
 	s.seenMu.Lock()
 	if at.After(s.seen[id]) {
 		s.seen[id] = at
@@ -1400,13 +1410,17 @@ func (s *Service) FlushSeen(ctx context.Context) error {
 			return err
 		}
 		delete(pending, id)
-		s.mu.Lock()
-		if r := s.users[id]; r != nil && at.After(r.LastSeen) {
-			r.LastSeen = at
-		}
-		s.mu.Unlock()
+		s.noteSeen(id, at)
 	}
 	return nil
+}
+
+func (s *Service) noteSeen(id int64, at time.Time) {
+	s.mu.Lock()
+	if r := s.users[id]; r != nil && at.After(r.LastSeen) {
+		r.LastSeen = at
+	}
+	s.mu.Unlock()
 }
 
 func (s *Service) upsertValidated(ctx context.Context, a *plextv.Account, owner int64) (int64, error) {

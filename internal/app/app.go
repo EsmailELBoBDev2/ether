@@ -718,7 +718,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.log.Info("startup phase", "phase", name, "duration", time.Since(phaseStart))
 		phaseStart = time.Now()
 	}
-	a.closers = append(a.closers, func() { a.db.Close() })
+	a.closers = append(a.closers, func() { a.db.Close() }, store.TrackBookkeeping(a.db))
 	if dialect == store.Postgres {
 		if err := a.startDatabaseMonitor(ctx, dbCfg.URL); err != nil {
 			a.Close()

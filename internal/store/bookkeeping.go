@@ -1,0 +1,159 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// BookkeepingKey identifies replaceable observations. Keys from different
+// producers must use distinct kinds.
+type BookkeepingKey struct {
+	Kind string
+	ID   string
+}
+
+type BookkeepingWrite struct {
+	// Apply must be idempotent and use only the supplied transaction.
+	Apply     func(context.Context, *sql.Tx) error
+	Committed func()
+}
+
+type bookkeepingWriter struct {
+	db      *sql.DB
+	mu      sync.Mutex
+	pending map[BookkeepingKey]*BookkeepingWrite
+	closed  bool
+	stop    chan context.Context
+	done    chan struct{}
+}
+
+var bookkeepingWriters sync.Map // *sql.DB -> *bookkeepingWriter
+
+// TrackBookkeeping starts the shared writer. Drain it before closing db.
+func TrackBookkeeping(db *sql.DB) func() {
+	w := &bookkeepingWriter{
+		db: BackgroundDB(db), pending: make(map[BookkeepingKey]*BookkeepingWrite),
+		stop: make(chan context.Context, 1), done: make(chan struct{}),
+	}
+	bookkeepingWriters.Store(db, w)
+	go w.run()
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		w.mu.Lock()
+		w.closed = true
+		w.mu.Unlock()
+		w.stop <- ctx
+		<-w.done
+		bookkeepingWriters.Delete(db)
+	}
+}
+
+func HasBookkeeping(db *sql.DB) bool {
+	_, ok := bookkeepingWriters.Load(db)
+	return ok
+}
+
+// QueueBookkeeping replaces the pending observation for key. The memory
+// lock is never held while taking a database connection or writing.
+func QueueBookkeeping(db *sql.DB, key BookkeepingKey, write BookkeepingWrite) bool {
+	entry, ok := bookkeepingWriters.Load(db)
+	if !ok {
+		return false
+	}
+	w := entry.(*bookkeepingWriter)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || (len(w.pending) >= DefaultOutboxCap && w.pending[key] == nil) {
+		return false
+	}
+	w.pending[key] = &write
+	return true
+}
+
+func (w *bookkeepingWriter) run() {
+	defer close(w.done)
+	timer := time.NewTicker(250 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			w.flush(ctx)
+			cancel()
+		case ctx := <-w.stop:
+			w.flush(ctx)
+			w.mu.Lock()
+			remaining := len(w.pending)
+			w.mu.Unlock()
+			if remaining > 0 {
+				slog.Warn("bookkeeping writes pending at shutdown", "count", remaining)
+			}
+			return
+		}
+	}
+}
+
+type bookkeepingEntry struct {
+	key   BookkeepingKey
+	write *BookkeepingWrite
+}
+
+func (w *bookkeepingWriter) flush(ctx context.Context) {
+	w.mu.Lock()
+	snapshot := make([]bookkeepingEntry, 0, len(w.pending))
+	for key, write := range w.pending {
+		snapshot = append(snapshot, bookkeepingEntry{key: key, write: write})
+	}
+	w.mu.Unlock()
+	const batchSize = 128
+	for start := 0; start < len(snapshot) && ctx.Err() == nil; start += batchSize {
+		batch := snapshot[start:min(start+batchSize, len(snapshot))]
+		if err := w.apply(ctx, batch); err != nil {
+			if IsUnavailable(err) || IsDatabaseWriteContention(err) || ctx.Err() != nil {
+				return
+			}
+			// Isolate a bad observation so unrelated kinds can still commit.
+			for i := range batch {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := w.apply(ctx, batch[i:i+1]); err != nil {
+					slog.Debug("bookkeeping write pending", "kind", batch[i].key.Kind, "err", err)
+				}
+			}
+		}
+	}
+}
+
+func (w *bookkeepingWriter) apply(ctx context.Context, batch []bookkeepingEntry) error {
+	tx, err := w.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, entry := range batch {
+		if err := entry.write.Apply(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	for _, entry := range batch {
+		if w.pending[entry.key] == entry.write {
+			delete(w.pending, entry.key)
+		}
+	}
+	w.mu.Unlock()
+	for _, entry := range batch {
+		if entry.write.Committed != nil {
+			entry.write.Committed()
+		}
+	}
+	return nil
+}

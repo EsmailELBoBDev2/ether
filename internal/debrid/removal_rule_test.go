@@ -190,7 +190,7 @@ var ruleRows = []struct {
 		e.after = func(*ruleEnv) { p.mu.Lock(); e.t.Cleanup(p.mu.Unlock) }
 	}, 0},
 	{"shared: another Play tracks it", func(e *ruleEnv) {
-		e.scope.svc = &Service{playTrials: map[leaseKey]*playTrial{{e.scope.providerID, "T1"}: {}}}
+		e.scope.svc = &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{{e.scope.providerID, "T1"}: {}}}
 	}, 0},
 	{"ack lost", func(e *ruleEnv) {
 		n := 0
@@ -495,7 +495,7 @@ func newRecheckEnvKind(t *testing.T, kind string, edit func(*claimScope)) *reche
 		edit(e.scope)
 	}
 	e.scope.now = func() time.Time { return claimTestNow.Add(time.Duration(e.offset.Load())) }
-	e.svc = &Service{playTrials: map[leaseKey]*playTrial{}}
+	e.svc = &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
 	e.scope.svc = e.svc
 	e.p = &accountPacer{acquiring: map[string]*hashOwner{}}
 	o := &hashOwner{p: e.p, hash: testHash, parallel: 1}

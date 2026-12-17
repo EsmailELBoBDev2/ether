@@ -94,7 +94,7 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 				e.offset = new(atomic.Int64)
 				e.scope = claimTestScope(db, k.kind, true)
 				e.scope.now = func() time.Time { return claimTestNow.Add(time.Duration(e.offset.Load())) }
-				e.svc = &Service{playTrials: map[leaseKey]*playTrial{}}
+				e.svc = &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
 				e.scope.svc = e.svc
 				ctx := core.WithExplicitPlay(t.Context())
 				a := e.scope.begin()

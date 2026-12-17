@@ -3,10 +3,12 @@ package debrid
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -35,6 +37,16 @@ func block(t *testing.T) (*blockedCall, func(context.Context)) {
 		case <-b.release:
 		}
 		close(b.running)
+	}
+}
+
+// wait waits for the request to be held.
+func (b *blockedCall) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-b.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no request reached the provider")
 	}
 }
 
@@ -108,7 +120,7 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 			b, hook := block(t)
 			e.f.onItem.Store(hook)
 			s := e.f.service(e.db, nil)
-			<-b.entered
+			b.wait(t)
 			closeWithin(t, s, 10*time.Second)
 			b.ended(t, s)
 			if got := e.f.removes.Load(); got != 0 {
@@ -126,7 +138,7 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 			if err := e.f.run(core.WithExplicitPlay(t.Context()), e.a); err == nil {
 				t.Fatal("trial cached")
 			}
-			<-b.entered
+			b.wait(t)
 			closeWithin(t, e.a, 10*time.Second)
 			b.ended(t, e.a)
 		})
@@ -180,4 +192,81 @@ func firstKey(m map[string]string) string {
 		return k
 	}
 	return ""
+}
+
+// A deferred delete reads the removal switch again when it is decided:
+// switched off meanwhile, the item is kept; a switch turned on meanwhile
+// does not turn on a delete the request did not want. Every class the rule
+// deletes on, a cluster node (which defers every delete).
+func TestRemovalDeferredRechecksSwitch(t *testing.T) {
+	for _, kind := range deletingKinds {
+		for _, row := range []struct {
+			name           string
+			before, during bool // the switch at the trial and when the delete is decided
+			removes        int32
+		}{
+			{"switched off meanwhile", true, false, 0},
+			{"left on", true, true, 1},
+			{"switched on meanwhile", false, true, 0},
+		} {
+			t.Run(kind+"/"+row.name, func(t *testing.T) {
+				e := newAdoptEnv(t, kind, 1)
+				set := func(on bool) {
+					cfg := e.a.Config()
+					cfg.RemoveUncached = on
+					e.a.UpdateConfig(cfg)
+				}
+				set(row.before)
+				hold, entered := make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				setBeforeWrite(e.a.claims, func(ctx context.Context) bool {
+					kind, _ := ctx.Value(claimOpKindKey{}).(string)
+					e.mu.Lock()
+					e.kinds[kind] = true
+					e.mu.Unlock()
+					if kind == "hold" {
+						once.Do(func() { close(entered); <-hold })
+					}
+					return true
+				})
+				e.a.claims.write("hold", `SELECT 1`)
+				<-entered
+				_ = e.f.run(core.WithExplicitPlay(t.Context()), e.a)
+				if e.f.adds.Load() != 1 {
+					t.Fatalf("adds %d", e.f.adds.Load())
+				}
+				set(row.during)
+				close(hold)
+				if row.before {
+					waitFor(t, "the delete's decision", func() bool { return e.saw("removed", "kept") })
+				}
+				flushClaims(t, e.a.claims)
+				e.a.Close()
+				if got := e.f.removes.Load(); got != row.removes {
+					t.Fatalf("deletes %d, want %d", got, row.removes)
+				}
+			})
+		}
+	}
+	// A private request's uncached item is removed whatever the switch
+	// says; a request that did not want the delete never gets one.
+	off := &Service{}
+	on := &Service{cfg: config.Debrid{RemoveUncached: true}}
+	for _, row := range []struct {
+		name string
+		req  AcquireRequest
+		svc  *Service
+		want bool
+	}{
+		{"wanted, switch on", AcquireRequest{RemoveUncached: true}, on, true},
+		{"wanted, switch off", AcquireRequest{RemoveUncached: true}, off, false},
+		{"not wanted, switch on", AcquireRequest{}, on, false},
+		{"private, switch off", AcquireRequest{RemoveUncached: true, Private: true}, off, true},
+		{"private, not wanted", AcquireRequest{Private: true}, on, false},
+		{"no service", AcquireRequest{RemoveUncached: true}, nil, true},
+	} {
+		if got := row.req.enabledNow(row.svc); got != row.want {
+			t.Errorf("%s: %v, want %v", row.name, got, row.want)
+		}
+	}
 }

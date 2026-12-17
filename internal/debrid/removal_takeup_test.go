@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"github.com/braedonsaunders/ether/internal/config"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
@@ -106,7 +107,7 @@ func TestRemovalPendingTakeupLifetime(t *testing.T) {
 		} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				scope := claimTestScope(store.OpenTest(t), kind, true)
-				e := env{svc: &Service{playTrials: map[leaseKey]*playTrial{}}}
+				e := env{svc: &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}}
 				scope.svc = e.svc
 				e.a, e.b, e.c = takeupAttempt(t, scope, "T1"), takeupAttempt(t, scope, "T1"), takeupAttempt(t, scope, "T2")
 				survivor, id, want := tc.run(t, e)
@@ -130,7 +131,7 @@ func TestRemovalTakenBeforeWorkBegins(t *testing.T) {
 		t.Run(kind+"/deferred decision", func(t *testing.T) {
 			db := store.OpenTest(t)
 			scope := claimTestScope(db, kind, true)
-			svc := &Service{playTrials: map[leaseKey]*playTrial{}}
+			svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
 			scope.svc = svc
 			a := takeupAttempt(t, scope, "T1")
 			var removing atomic.Int32
@@ -218,3 +219,8 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 		}
 	})
 }
+
+// removalOn is the configuration of a test Service built by hand: the
+// removal of uncached trials switched on, as the requests in these tests
+// want it.
+var removalOn = config.Debrid{RemoveUncached: true}

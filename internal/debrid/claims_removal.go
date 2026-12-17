@@ -96,7 +96,7 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 			defer done()
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			snap, err := removeProviderItem(ctx, att, reason, id, r.RemoveUncached, inUse, remove)
+			snap, err := removeProviderItem(ctx, att, reason, id, r.enabledNow(s.svc), inUse, remove)
 			if snap.deferred && !s.svc.closing() { // a later proof write is queued again: keep it
 				snap.key.Veto = vetoRule
 				att.settleKept()
@@ -108,6 +108,14 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 			snap.report(s.kind, removed)
 		}()
 	})
+}
+
+// enabledNow reports whether a deferred delete may still leave: the request
+// wanted it, and removal is still switched on, unless the request is a
+// private one (whose uncached items are always removed). A switch turned
+// on later never turns on a delete the request did not want.
+func (r AcquireRequest) enabledNow(svc *Service) bool {
+	return r.RemoveUncached && (r.Private || svc == nil || svc.Config().RemoveUncached)
 }
 
 // pendingRemoval is one item with deletes pending: every registration of

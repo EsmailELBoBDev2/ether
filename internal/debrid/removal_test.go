@@ -403,7 +403,7 @@ func TestRemovalSequences(t *testing.T) {
 func TestRemovalSharedTrial(t *testing.T) {
 	db := store.OpenTest(t)
 	ctx := t.Context()
-	svc := &Service{playTrials: map[leaseKey]*playTrial{}}
+	svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
 	scope := claimTestScope(db, config.DebridRealDebrid, true)
 	scope.svc = svc
 	svc.playTrials[leaseKey{scope.providerID, "T1"}] = &playTrial{reused: true}
@@ -605,7 +605,7 @@ func TestRemovalSharingSample(t *testing.T) {
 
 	t.Run("pending ack", func(t *testing.T) {
 		scope := claimTestScope(db, config.DebridRealDebrid, true)
-		svc := &Service{playTrials: map[leaseKey]*playTrial{{scope.providerID, "T1"}: {reused: true}}}
+		svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{{scope.providerID, "T1"}: {reused: true}}}
 		scope.svc = svc
 		a := scope.begin()
 		a.send(ctx)

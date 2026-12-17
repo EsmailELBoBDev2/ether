@@ -288,7 +288,7 @@ func TestRemovalAdoptionChecks(t *testing.T) {
 		}
 		t.Run(kind+"/a queued download on this node follows the item", func(t *testing.T) {
 			scope := claimTestScope(store.OpenTest(t), kind, true)
-			svc := &Service{playTrials: map[leaseKey]*playTrial{}}
+			svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
 			scope.svc = svc
 			a := takeupAttempt(t, scope, "T1")
 			if !sendsAt(a, "T1") {

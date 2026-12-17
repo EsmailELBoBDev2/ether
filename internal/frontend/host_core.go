@@ -475,3 +475,8 @@ func ClientCatalogueCount(ctx context.Context) bool { return core.ClientCatalogu
 
 // DescriptiveSearchBudget bounds a descriptive search job, agent fallback included.
 const DescriptiveSearchBudget = core.DescriptiveSearchBudget
+
+// WithPlaybackRequestTime records when the frontend received the play request.
+func WithPlaybackRequestTime(ctx context.Context, at time.Time) context.Context {
+	return core.WithPlaybackRequestTime(ctx, at)
+}

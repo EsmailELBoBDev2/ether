@@ -1065,3 +1065,9 @@ func (s surface) PrerollSessionReady(a frontend.SessionAccess, item frontend.Rat
 	control, ok := s.broker.(frontend.PrerollSessionControl)
 	return ok && a.Protocol == s.protocol && control.PrerollSessionReady(a, item, id)
 }
+
+func (s surface) NotePrerollHandoff(a frontend.SessionAccess, item frontend.RatingKey, id string, clipAt, featureAt time.Time) {
+	if timing, ok := s.broker.(frontend.PrerollPlaybackTiming); ok && a.Protocol == s.protocol {
+		timing.NotePrerollHandoff(a, item, id, clipAt, featureAt)
+	}
+}

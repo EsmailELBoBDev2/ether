@@ -38,6 +38,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -461,6 +462,7 @@ type Service struct {
 	playingCopies        func(core.RatingKey) []core.PlayingCopy
 	cachedCopyAllowed    func(context.Context, *core.User, *core.Title) bool
 	cachedCopySubtitles  func(context.Context, *core.Title, *core.User, core.MediaInfo, core.Release) []core.StreamInfo
+	cachedCopyViewer     func(context.Context, core.ResolveRequest) (*core.User, error)
 	scorer               *FormatScorer
 	indexerPriority      map[string]int  // indexer id → Priority (lower ranks first)
 	indexerAddonOrder    map[string]bool // indexer id → keep Stremio add-on's own result order
@@ -1306,7 +1308,10 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 	if !core.CachedIndexerSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
 		key += "/local-file-admission"
 	}
-	if warmKey, ok := recentWarmKey(req); ok {
+	if playback && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && req.User != nil {
+		// Scoped track preferences and content access belong to this viewer.
+		key += fmt.Sprintf("/viewer:%d", req.User.ID)
+	} else if warmKey, ok := recentWarmKey(req); ok {
 		key += fmt.Sprintf("/viewer:%d", warmKey.viewer)
 	}
 
@@ -1745,20 +1750,28 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if failedPreference != "" {
 		exclude[failedPreference] = true
 	}
+	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && pin == nil &&
+		s.viewerTitleChoiceForResolve(req, exclude) == nil && s.viewerShowChoiceForResolve(req) == nil {
+		search := s.cachedSearchRequest(t)
+		readLocalFiles := func(ctx context.Context) []core.Release {
+			if !s.mayHaveLocalFileFor(ctx, search) {
+				return nil
+			}
+			return s.localFilesFor(ctx, search)
+		}
+		if res := s.resolveCachedCopyFit(ctx, req, search, profile, readLocalFiles, &trace); res != nil {
+			if req.Prefer != "" {
+				selector, slotRelease = req.Prefer, res.Release.ID
+			}
+			return res, nil
+		}
+	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	mayHaveLocal := !streamOnly && s.mayHaveLocalFileFor(ctx, sreq)
 	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:") || strings.HasPrefix(req.Prefer, core.VersionSelectorPrefix)
 	var localFiles []core.Release
 	if needArr && mayHaveLocal {
 		localFiles = s.localFilesFor(ctx, sreq)
-	}
-	if pin == nil && s.viewerTitleChoiceForResolve(req, exclude) == nil && s.viewerShowChoiceForResolve(req) == nil {
-		if res := s.resolveCachedCopyFit(ctx, req, sreq, profile, localFiles, &trace); res != nil {
-			if req.Prefer != "" {
-				selector, slotRelease = req.Prefer, res.Release.ID
-			}
-			return res, nil
-		}
 	}
 
 	preferLocal := core.IsAutoVersionSelector(req.Prefer)
@@ -4341,6 +4354,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			if v := probe.Video(); v != nil && core.ResolutionTier(v.Width, v.Height) > 0 {
 				rel.Info.Height = core.ResolutionTier(v.Width, v.Height)
 				ct.Height = rel.Info.Height
+				rel.Info.DolbyVision = v.DolbyVision
+				rel.Info.HDR10 = v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67" ||
+					(v.DolbyVision && transcode.HasHDR10Base(v))
 			}
 		}
 		if rel.Info.Stereo3D == "" || probed {

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -12,29 +13,34 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/transcode"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 const cachedCopyFitReason = "Reused the copy already playing/cached — fits your profile"
 
 type playingCopyMediaKey struct{}
+type cachedFitReadKey struct{}
 
 func (s *Service) SetCachedCopyPlayback(
 	playing func(core.RatingKey) []core.PlayingCopy,
 	allowed func(context.Context, *core.User, *core.Title) bool,
 	subtitles func(context.Context, *core.Title, *core.User, core.MediaInfo, core.Release) []core.StreamInfo,
+	viewer func(context.Context, core.ResolveRequest) (*core.User, error),
 ) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	s.playingCopies, s.cachedCopyAllowed, s.cachedCopySubtitles = playing, allowed, subtitles
+	s.cachedCopyViewer = viewer
 }
 
 type cachedCopyEvidence struct {
 	release core.Release
 	playing core.PlayingCopy
 	state   core.ReleaseCacheState
+	stored  core.Release
 }
 
-func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, localFiles []core.Release, trace *Trace) *core.Resolution {
+func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, readLocalFiles func(context.Context) []core.Release, trace *Trace) *core.Resolution {
 	if !playbackSearch(ctx) || trace.Speculative || core.IsPlaybackProbe(ctx) || core.KeepWork(ctx) ||
 		!core.IsAutoVersionSelector(req.Prefer) || req.PreferredOnly || req.PreferVideoCodec != "" ||
 		req.Client.Download || req.Client.OriginalDownload || req.Client.BroadcastBitrateKbps > 0 ||
@@ -46,10 +52,11 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 	}
 
 	s.cfgMu.RLock()
-	playing, allowed, sidecars, load := s.playingCopies, s.cachedCopyAllowed, s.cachedCopySubtitles, s.localCacheStates
+	playing, allowed, sidecars, load, viewer := s.playingCopies, s.cachedCopyAllowed, s.cachedCopySubtitles, s.localCacheStates, s.cachedCopyViewer
 	s.cfgMu.RUnlock()
 	attempt, cancel := context.WithTimeout(core.WithLocalResponse(ctx), 350*time.Millisecond)
 	defer cancel()
+	attempt = context.WithValue(attempt, cachedFitReadKey{}, true)
 
 	pool := make(map[string]cachedCopyEvidence)
 	var ids []string
@@ -72,6 +79,7 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			entry.playing = copy
 			pool[r.ID] = entry
 			// Viewer-specific sidecars are added separately for this request.
+			delete(media, r.ID)
 			if !copy.Media.Estimated && copy.Media.Video() != nil {
 				info := copy.Media
 				info.Streams = slices.DeleteFunc(slices.Clone(info.Streams), func(stream core.StreamInfo) bool {
@@ -91,6 +99,7 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			add(r)
 		}
 	}
+	localFiles := readLocalFiles(attempt)
 	grants := make(map[string]bool, len(localFiles))
 	for _, r := range localFiles {
 		add(r)
@@ -109,12 +118,29 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 	if load != nil {
 		for _, r := range s.withVaultVersionSources(attempt, req.Title, nil) {
 			add(r)
+			entry := pool[r.ID]
+			entry.stored = r
+			pool[r.ID] = entry
 		}
 	}
 	if search.Type == core.TypeEpisode {
-		for _, id := range slices.Clone(ids) {
-			add(withTarget(pool[id].release, search))
+		// Keep one row per targeted episode. The cache stores the selected
+		// episode's ID even when the listing offered a whole pack.
+		var targeted []string
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			entry := pool[id]
+			r := withTarget(entry.release, search)
+			if !seen[r.ID] {
+				targeted = append(targeted, r.ID)
+				seen[r.ID] = true
+			}
+			if r.ID != id && pool[r.ID].release.ID == "" {
+				entry.release = r
+				pool[r.ID] = entry
+			}
 		}
+		ids = targeted
 	}
 	if load != nil {
 		var usenet []string
@@ -152,6 +178,13 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 	}
 
 	start := len(trace.Candidates)
+	defer func() {
+		// Only ready sources need fit diagnostics. On a miss, ordinary
+		// discovery records the rest of the slate itself.
+		trace.Candidates = append(trace.Candidates[:start], slices.DeleteFunc(trace.Candidates[start:], func(ct CandidateTrace) bool {
+			return ct.CacheBlock == "" && !ct.Attempted
+		})...)
+	}()
 	if allowed != nil && !allowed(attempt, req.User, req.Title) {
 		for _, id := range ids {
 			if entry, ok := ready[id]; ok {
@@ -161,6 +194,13 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			}
 		}
 		return nil
+	}
+	if viewer != nil {
+		user, err := viewer(attempt, req)
+		if err != nil {
+			return nil
+		}
+		req.User = user
 	}
 	core.NotePrivate(ctx, releases)
 	fitted, _, err := s.rankCandidatesWith(attempt, req, search, profile, releases, trace, "", rankEnv{cacheFit: true})
@@ -200,19 +240,24 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			continue
 		}
 		info := c.media
+		if info.SyntheticBitrate {
+			info.BitrateKbps = 0
+			info.Size = max(info.FileSize, info.Size)
+		}
 		// An explicit stream index only describes the file it was issued for.
 		streamScoped := hasSelection && (selection.Options.AudioStream >= 0 || selection.Options.SubtitleStream >= 0)
 		block := ""
 		switch {
 		case target == 0 || c.rel.Info.Height != target:
 			block = "height"
-		case !c.videoProbed || c.sizeFit < 0 || videoOff && c.videoPenalty > 0:
+		case !c.videoProbed || info.Video().Codec == "" || c.sizeFit < 0 || videoOff && c.videoPenalty > 0:
 			block = "device"
 		case streamScoped && !preparedMatchesRelease(prepared, c.rel):
 			block = "tracks"
 		default:
 			limit := transcode.SourceBitrateLimit(info, req.Client, selection.Options, remote)
-			if limit.RejectsOriginal || limit.Kbps > 0 && transcode.SourceBitrateKbps(info) <= 0 {
+			if limit.RejectsOriginal || limit.Kbps > 0 && (transcode.SourceBitrateKbps(info) <= 0 ||
+				info.SyntheticBitrate && (info.Duration <= 0 || info.DurationEstimated || info.Size <= 0 && info.FileSize <= 0)) {
 				block = "bitrate"
 			} else if c.audioEvidence < core.AudioUnknown || c.audioKnownWrong || !c.langOK ||
 				!cachedAudioFits(c.rel, info, wanted) || tracks > c.trackPreference && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 ||
@@ -225,6 +270,8 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 				switch {
 				case len(subs) > 0 && !releaseHasWantedSubtitles(c.rel, info, true, subs):
 					block = "subtitles"
+				case prepared != nil && !core.SameReleaseCut(c.rel.Info, prepared.Release.Info):
+					block = "edition"
 				case preferredStereo && !c.preferredStereo:
 					block = "device"
 				default:
@@ -241,7 +288,7 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 			if selection.Decide != nil {
 				d = selection.Decide(info, &core.Resolution{Release: c.rel, Title: req.Title.Key})
 			}
-			if d.Kind == "" || (videoOff || core.ClientConversionDisabled(ctx)) && d.EncodesVideo(info) {
+			if d.Kind == "" || (videoOff || opts.DisableVideoTranscode || core.ClientConversionDisabled(ctx)) && d.EncodesVideo(info) {
 				block = "device"
 			}
 		}
@@ -275,12 +322,18 @@ func (s *Service) resolveCachedCopyFit(ctx context.Context, req core.ResolveRequ
 		if preparedMatchesRelease(copy, c.rel) && s.cachedFitPayloadValid(attempt, req.Title.Key, c.rel, copy.NZB) {
 			payload = bytes.Clone(copy.NZB)
 		} else {
-			data, err := s.fetchPlaybackCandidate(debrid.WithPlayCacheOnly(core.WithoutOnDemandStreams(attempt)), c.rel)
+			fetch := c.rel
+			if key := vault.KeyOf(entry.stored); key != "" {
+				// Keep original release facts for scoring and replay, but
+				// use the vault descriptor without a fresh indexer grab.
+				fetch.IndexerID, fetch.GUID = entry.stored.IndexerID, entry.stored.GUID
+			}
+			data, err := s.fetchPlaybackCandidate(debrid.WithPlayCacheOnly(core.WithoutOnDemandStreams(attempt)), fetch)
 			if err == nil && s.cachedFitPayloadValid(attempt, req.Title.Key, c.rel, data) {
 				payload = data
 			}
 		}
-		if len(payload) == 0 {
+		if len(payload) == 0 || attempt.Err() != nil {
 			noteCacheBlock(trace, c, "source")
 			continue
 		}
@@ -352,10 +405,20 @@ func cachedAudioFits(rel core.Release, info core.MediaInfo, wanted []string) boo
 
 func cacheFitRejection(reason string) string {
 	switch reason {
+	case "source recently failed health check; retrying later", "source cannot serve this title":
+		return "source"
 	case ReasonAboveClientMaxResolution, ReasonAboveProfileMaxResolution, ReasonBelowProfileMinResolution:
 		return "height"
 	case reasonDolbyVision, reasonHDR, ReasonNeedsVideoTranscode, "video codec unsupported by client":
 		return "device"
+	}
+	switch {
+	case strings.HasPrefix(reason, "title mismatch"), strings.HasPrefix(reason, "episode title mismatch"):
+		return "title"
+	case strings.HasPrefix(reason, "audio language"):
+		return "audioLanguage"
+	case strings.HasPrefix(reason, "blocked custom format"):
+		return "score"
 	default:
 		return "profile"
 	}

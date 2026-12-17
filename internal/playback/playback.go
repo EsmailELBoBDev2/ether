@@ -2684,14 +2684,24 @@ func (m *Manager) PlayingCopies(key core.RatingKey) []core.PlayingCopy {
 	now := m.now()
 	var copies []core.PlayingCopy
 	for _, session := range sessions {
-		play := m.snapshotWithEncoder(session, now)
-		if play.PreparedOnly || play.InputFailure != "" || play.Resolution == nil ||
-			!play.MediaDelivered() || !core.SessionActiveStream(play) {
+		live := m.sessionLiveness(session, now)
+		if live.Expired || live.State != core.SessionLivenessPlaying {
 			continue
 		}
-		copies = append(copies, core.PlayingCopy{
-			Resolution: *play.Resolution, Media: play.Info, LastPlayed: play.LastActive,
-		})
+		session.mu.Lock()
+		g := session.cur
+		if !session.closed && !session.preparedOnly && session.inputFailureReason == "" && g != nil &&
+			core.MediaDelivered(session.mediaBytes.Load(), session.redirect.delivered()) {
+			g.mu.Lock()
+			info := g.info
+			info.Streams = slices.Clone(info.Streams)
+			info.Chapters, info.Keyframes, info.CopyTimeline = nil, nil, nil
+			g.mu.Unlock()
+			copies = append(copies, core.PlayingCopy{
+				Resolution: *g.res, Media: info, LastPlayed: session.lastActive,
+			})
+		}
+		session.mu.Unlock()
 	}
 	return copies
 }

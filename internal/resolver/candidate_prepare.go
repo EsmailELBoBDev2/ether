@@ -396,7 +396,9 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 				if rec.NZB.HasExecutablePayload() {
 					return nil, core.ErrNotMediaFile
 				}
-				s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.Touch(ctx, key, true) })
+				if ctx.Value(cachedFitReadKey{}) == nil {
+					s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.Touch(ctx, key, true) })
+				}
 				return rec.XML, nil
 			}
 			if s.indexer == nil {

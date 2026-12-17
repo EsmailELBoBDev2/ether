@@ -169,7 +169,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 			func(ctx context.Context, viewer *core.User, title *core.Title) bool {
 				return frontend.TitleAllowedContext(ctx, surfaceViewerPolicy{app: a}, viewer, title) &&
 					!frontend.PlaybackRatingBlocked(ctx, viewer, title, a.catalog.CachedTitle)
-			}, (subtitleSurface{app: a}).CachedReleaseSidecars)
+			}, (subtitleSurface{app: a}).CachedReleaseSidecars, a.cachedCopyViewer)
 		a.resolver.SetProbedMediaPage(func(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 			if svc := a.localMediaService(); svc != nil {
 				if info, ok := svc.ReleaseMediaInfo(ctx, rel); ok {

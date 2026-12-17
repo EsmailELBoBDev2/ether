@@ -38,6 +38,11 @@ type keepPace struct {
 //	provider's 60 an hour per key; none while Play's and Keep's together
 //	reach 60.
 //	Offcloud: 125 adds a minute (half the reference clients' 250).
+//	Shared minute windows (Real-Debrid without a hint, and the 12 adds
+//	a minute of AllDebrid, Debrid-Link and Torrin) model the provider's
+//	rate, so Keep's adds count in them; Keep takes at most its background
+//	share, a third (4 of 12), under the half rule, and none while a Play
+//	waits, which leaves Play at least the other 8.
 //	AllDebrid: Play's add pacing; Keep adds only while fewer than 15 of
 //	the 30 active magnets the provider allows are downloading
 //	(keepADActiveShare).

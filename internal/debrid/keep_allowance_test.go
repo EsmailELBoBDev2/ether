@@ -253,3 +253,50 @@ func TestKeepRealDebridLedgers(t *testing.T) {
 		})
 	}
 }
+
+// Shared per-minute add windows (Real-Debrid without a hint; the generic
+// window of AllDebrid, Debrid-Link and Torrin) model the provider's own
+// rate, so Keep's adds count in them. Keep may fill at most half of one
+// (its background share is a third: 4 of 12); Play then sends its burst
+// of the other half at once, as it would without Keep.
+func TestKeepShareOfSharedWindows(t *testing.T) {
+	for _, kind := range []string{config.DebridRealDebrid, config.DebridAllDebrid, config.DebridDebridLink, config.DebridTorrin} {
+		t.Run(kind, func(t *testing.T) {
+			burst := func(keepFirst bool) (keep int, waited time.Duration) {
+				p := &accountPacer{kind: kind, now: time.Now}
+				if kind == config.DebridRealDebrid {
+					// No spacing, so only the minute window limits Keep.
+					p.configureRDAddPace(time.Nanosecond, time.Nanosecond, nil)
+				}
+				for keepFirst {
+					_, release, err := p.reserve(keepAdmitted(t.Context()), true)
+					if err != nil {
+						if !errors.Is(err, core.ErrWaitingForSlot) && !errors.Is(err, core.ErrBudgetExhausted) {
+							t.Fatal(err)
+						}
+						break
+					}
+					release()
+					keep++
+				}
+				start := time.Now()
+				for range 12 / 2 {
+					ctx, cancel := context.WithTimeout(core.WithExplicitPlay(t.Context()), 5*time.Second)
+					_, release, err := p.reserve(ctx, true)
+					cancel()
+					if err != nil {
+						t.Fatal(err)
+					}
+					release()
+				}
+				return keep, time.Since(start)
+			}
+			keep, with := burst(true)
+			t.Logf("Keep took %d of the 12", keep)
+			_, alone := burst(false)
+			if keep != 12/3 || with > alone+time.Second {
+				t.Fatalf("Keep took %d of 12; Play's burst of 6 took %v after it, %v alone", keep, with, alone)
+			}
+		})
+	}
+}

@@ -179,7 +179,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	// Serve stored catalogue details while bounded enrichment fills the mirror.
 	reqCtx := r.Context()
-	ctx := frontend.WithLocalResponse(s.exp().NoProviderWait(reqCtx))
+	ctx := s.exp().NoProviderWait(reqCtx)
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -190,6 +190,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		s.handleHubItems(w, r)
 		return
 	}
+	startDetailPageWait(pr)
 	// Validate before any catalogue lookup or playback warm-up: these flags
 	// have a boolean integer grammar even when their work is asynchronous.
 	for _, name := range []string{"checkFiles", "skipRefresh", "asyncCheckFiles", "checkFileAvailability", "asyncAugmentMetadata", "asyncRefreshLocalMediaAgent", "asyncRefreshAnalysis"} {
@@ -230,7 +231,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			mc.Metadata = mc.Metadata[lo:hi]
 			mc.SetPage(lo, total)
 		}
-		s.projectFileAvailability(r, mc)
+		s.projectFileAvailability(r.WithContext(reqCtx), mc)
 		mc.Size = len(mc.Metadata)
 		if ranked && len(mc.Metadata) != 0 {
 			mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
@@ -422,10 +423,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), metadataOptionOn(q.Get("includeRelated")), metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
-			if !pr.detailTracksKnown && isPlayable(t.Type) {
-				if warmDetail {
-					s.scheduleSingleDetailWarm(ctx, pr, t)
-				}
+			if warmDetail && !pr.detailTracksKnown {
+				s.scheduleSingleDetailWarm(ctx, pr, t)
 				detailProbeTitle = t
 			}
 			if url := s.themeURL(*t, true); url != "" {
@@ -454,7 +453,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if pending {
 		markDetailPending(w, mc)
 	}
-	s.projectFileAvailability(r, mc)
+	s.projectFileAvailability(r.WithContext(reqCtx), mc)
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"
 	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, wide) {

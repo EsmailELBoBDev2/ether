@@ -82,30 +82,17 @@ func (s *State) ContinueSeriesHistory(ctx context.Context, uid int64, limit int)
 		pending = s.pending.snapshot(uid, s.pending.userKeys(uid))
 	}
 	limit = min(max(limit, 1), 200)
-	rows, err := s.db.QueryContext(ctx, s.continueSeriesQuery(), uid,
-		int64(core.EpisodeKey(0, 0, 0)), int64(core.EpisodeKey(0, 0, 0))+1000000000000000, limit)
+	candidates, err := s.readSeriesCandidates(ctx, `WITH selected AS (
+ SELECT source_id,series,stamp FROM state_continue_history_leaders
+ WHERE user_id=? ORDER BY stamp DESC,source_id DESC LIMIT ?
+)
+SELECT h.id,h.user_id,h.rating_key,h.viewed_at,h.completed,h.view_type,h.device_id,h.snapshot,selected.series
+FROM selected JOIN state_history h ON h.id=selected.source_id ORDER BY selected.stamp DESC,selected.source_id DESC`, []any{uid, limit})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []core.HistoryEntry
-	for rows.Next() {
-		h, err := scanHistory(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, h)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-
-	allocated, err := s.readSeriesCandidates(ctx, allocatedHistoryCandidates, []any{uid}, limit)
-	if err != nil {
-		return nil, err
-	}
-	for _, candidate := range allocated {
+	out := make([]core.HistoryEntry, 0, len(candidates))
+	for _, candidate := range candidates {
 		out = append(out, candidate.HistoryEntry)
 	}
 
@@ -147,8 +134,8 @@ func (s *State) ContinueSeriesHistory(ctx context.Context, uid int64, limit int)
 		}
 		return out[i].ID > out[j].ID
 	})
-	parents := make(map[core.RatingKey]core.RatingKey, len(allocated))
-	for _, candidate := range allocated {
+	parents := make(map[core.RatingKey]core.RatingKey, len(candidates))
+	for _, candidate := range candidates {
 		parents[candidate.Key] = candidate.show
 	}
 	for chunk := range store.Chunks(keys, 64) {

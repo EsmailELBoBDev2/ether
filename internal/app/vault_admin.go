@@ -517,12 +517,25 @@ func (a *App) syncProviderScope() {
 	}
 }
 
+// usenetStateChanged is the Usenet fetcher's state callback (providers
+// replaced, a breaker state changed): the dashboard shows it, and a recheck
+// walk parked by a provider lockout resumes once no provider is locked out,
+// for instance after only the credentials were fixed. It runs while the
+// fetcher is built too, before any walk exists.
+func (a *App) usenetStateChanged() {
+	a.publishDashboard()
+	a.scopeMu.Lock()
+	r := a.rechecker
+	a.scopeMu.Unlock()
+	r.WakeAfterLockout()
+}
+
 // startRechecker builds the walk that checks stale Dead records again, once,
-// when the sources start, and starts its first walk. A Live TV node runs
-// none, and across a deployment only the node owning the walk checks
-// anything.
+// when the sources start, and starts its first walk. Only a node that runs
+// sources runs one, and across a deployment only the node owning the walk
+// checks anything.
 func (a *App) startRechecker(ctx context.Context, roles config.NodeRoles) {
-	if roles.Has(config.RoleLiveTV) || a.vault == nil || a.fetcher == nil {
+	if !roles.Has(config.RoleSource) || a.vault == nil || a.fetcher == nil {
 		return
 	}
 	v := a.vaultVerifier()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -61,13 +62,9 @@ const recheckPerHour = 32
 // recheckTimeout bounds one stored-bytes check.
 const recheckTimeout = 30 * time.Second
 
-// recheckLockoutPoll is how often a walk paused by a provider lockout looks
-// again; recheckOwnerRetry how often a node whose walk another node owns
-// tries to take it over. A kick wakes either at once.
-const (
-	recheckLockoutPoll = 5 * time.Minute
-	recheckOwnerRetry  = 10 * time.Minute
-)
+// recheckOwnerRetry is how often a node whose walk another node holds tries
+// to take it over, in case the holder stops; a kick wakes it at once.
+const recheckOwnerRetry = 10 * time.Minute
 
 // recheckLeaseGrace is how long the walk's hold outlasts the pause its
 // holder announced: a holder that stops answering frees the walk that long
@@ -77,7 +74,8 @@ const recheckLeaseGrace = 2 * time.Minute
 // Rechecker checks stale Dead records again from their stored bytes after
 // the providers change: no grabs, at most recheckPerHour checks an hour
 // across every node that shares the vault, since only the node owning the
-// walk checks anything.
+// walk checks anything. A walk ends and the rechecker idles until the next
+// start or provider change; it never becomes a standing sweep.
 type Rechecker struct {
 	store  Store
 	verify Verifier
@@ -99,54 +97,76 @@ type Rechecker struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
+	// parked: the walk stopped for a provider lockout and waits for it to
+	// clear (WakeAfterLockout).
+	parked atomic.Bool
+
 	// The walk, owned by the loop.
 	pass      string
 	cursor    Key
 	started   time.Time
 	uncertain bool
+	retried   bool      // this walk's one retry pass has begun
+	held      bool      // this node holds the deployment's walk
 	lastCheck time.Time // without a lease only
 }
 
 // claim takes or renews the walk until hold from now; with pace, wait is
 // how long until pace has passed since the deployment's last check.
-func (r *Rechecker) claim(ctx context.Context, hold, pace time.Duration) (owned bool, wait time.Duration) {
+func (r *Rechecker) claim(ctx context.Context, hold, pace time.Duration) (owned bool, wait time.Duration, err error) {
 	if r.lease == nil {
 		if pace > 0 && !r.lastCheck.IsZero() {
 			wait = max(0, r.lastCheck.Add(pace).Sub(r.now()))
 		}
-		return true, wait
+		return true, wait, nil
 	}
-	owned, wait, err := r.lease.ClaimRecheck(ctx, r.node, hold, pace)
+	owned, wait, err = r.lease.ClaimRecheck(ctx, r.node, hold, pace)
 	if err != nil {
 		r.log.Debug("vault recheck: claim the walk", "err", err)
-		return false, 0
+		return false, 0, err
 	}
-	return owned, wait
+	r.held = owned
+	return owned, wait, nil
 }
 
 // stamp records that a check begins now; false: the walk is no longer
-// this node's, and nothing may be checked.
-func (r *Rechecker) stamp(ctx context.Context, hold time.Duration) bool {
+// this node's (or the renewal failed), and nothing may be checked.
+func (r *Rechecker) stamp(ctx context.Context, hold time.Duration) (bool, error) {
 	if r.lease == nil {
 		r.lastCheck = r.now()
-		return true
+		return true, nil
 	}
 	owned, err := r.lease.StampRecheck(ctx, r.node, hold)
 	if err != nil {
 		r.log.Debug("vault recheck: renew the walk", "err", err)
+		return false, err
 	}
-	return owned && err == nil
+	if !owned {
+		r.held = false
+	}
+	return owned, nil
 }
 
 // lose drops the walk another node now holds; a later hold starts afresh.
 func (r *Rechecker) lose() {
-	r.pass, r.cursor, r.uncertain = "", "", false
+	r.pass, r.cursor, r.uncertain, r.retried, r.held = "", "", false, false, false
 }
 
+// end finishes the walk: it gives the walk back and idles until the next
+// start or provider change, which begins a new one.
+func (r *Rechecker) end() (time.Duration, bool) {
+	r.pass, r.cursor, r.uncertain, r.retried = "", "", false, false
+	r.giveBack()
+	return 0, true
+}
+
+// giveBack releases the walk if this node holds it; otherwise it does
+// nothing.
 func (r *Rechecker) giveBack() {
-	if r.lease == nil {
+	if r.lease == nil || !r.held {
 		return
 	}
+	r.held = false
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), 5*time.Second)
 	defer cancel()
 	if err := r.lease.ReleaseRecheck(ctx, r.node); err != nil {
@@ -188,6 +208,18 @@ func (r *Rechecker) Kick() {
 	}
 }
 
+// WakeAfterLockout resumes a walk parked by a provider lockout once no
+// provider is locked out; it does nothing otherwise. It is safe to call
+// from the providers' state callback, before the walk has started too.
+func (r *Rechecker) WakeAfterLockout() {
+	if r == nil || !r.parked.Load() {
+		return
+	}
+	if _, locked := r.scope(); !locked && r.parked.CompareAndSwap(true, false) {
+		r.Kick()
+	}
+}
+
 // Close stops the walk.
 func (r *Rechecker) Close() {
 	r.cancel()
@@ -226,14 +258,17 @@ func (r *Rechecker) loop() {
 }
 
 // step checks at most one stale record. It returns the pause before the
-// next step, or idle when nothing is left to check. A walk visits every
-// stale record once, in key order; records left uncertain are
-// tried again by the next walk, at most one walk an hour. Only the node
-// holding the deployment's walk checks anything, and no check begins
-// sooner than recheckPerHour allows after the deployment's last, however
-// often the walk is woken or changes hands. While a provider is locked out
-// the walk pauses where it is (nothing is listed, checked or skipped) and
-// this node gives the walk back, so another node may carry on.
+// next step, or idle when the walk has ended or parked. A walk visits every
+// stale record once, in key order, then once more for those left uncertain,
+// an hour after it began; then it ends, leaving any still uncertain as they
+// are for the next start or provider change. Only the node holding the
+// deployment's walk checks anything, and no check begins sooner than
+// recheckPerHour allows after the deployment's last, however often the walk
+// is woken or changes hands. A lease or listing error ends the walk. While
+// a provider is locked out the walk parks where it is (nothing is listed,
+// checked or skipped, and it keeps its retry), with no timer: this node
+// gives the walk back if it holds it, so another node may carry on, and
+// WakeAfterLockout resumes it.
 func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 	gap := time.Hour / recheckPerHour
 	lister, ok := r.store.(StaleHealth)
@@ -243,18 +278,26 @@ func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 		return 0, true
 	}
 	if locked {
-		// A lockout here may be this node's alone: give the walk back (the
-		// last check's time stays) so a node that can check takes it.
-		r.giveBack()
-		return recheckLockoutPoll, false
+		r.parked.Store(true)
+		// A lockout that cleared before it was parked sends no wake.
+		if _, locked = r.scope(); locked {
+			// It may be this node's alone: give the walk back (the last
+			// check's time stays) so a node that can check takes it.
+			r.giveBack()
+			return 0, true
+		}
 	}
-	owned, wait := r.claim(ctx, gap+recheckLeaseGrace, gap)
+	r.parked.Store(false)
+	owned, wait, err := r.claim(ctx, gap+recheckLeaseGrace, gap)
+	if err != nil {
+		return r.end()
+	}
 	if !owned {
 		r.lose()
 		return recheckOwnerRetry, false
 	}
 	if scope != r.pass {
-		r.pass, r.cursor, r.started, r.uncertain = scope, "", r.now(), false
+		r.pass, r.cursor, r.started, r.uncertain, r.retried = scope, "", r.now(), false, false
 	}
 	if wait > 0 {
 		return wait, false
@@ -262,27 +305,32 @@ func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 	list, err := lister.StaleDead(ctx, r.cursor, 1)
 	if err != nil {
 		r.log.Debug("vault recheck: list", "err", err)
-		return gap, false
+		return r.end()
 	}
 	if len(list) == 0 {
-		if !r.uncertain {
-			r.pass = ""
-			r.giveBack()
-			return 0, true
+		if !r.uncertain || r.retried {
+			return r.end()
 		}
 		if wait := r.started.Add(time.Hour).Sub(r.now()); wait > 0 {
-			if owned, _ := r.claim(ctx, wait+recheckLeaseGrace, 0); !owned {
+			owned, _, err := r.claim(ctx, wait+recheckLeaseGrace, 0)
+			if err != nil {
+				return r.end()
+			}
+			if !owned {
 				r.lose()
 				return recheckOwnerRetry, false
 			}
 			return wait, false
 		}
-		r.cursor, r.started, r.uncertain = "", r.now(), false
+		r.cursor, r.started, r.uncertain, r.retried = "", r.now(), false, true
 		return 0, false
 	}
 	e := list[0]
 	r.cursor = e.Key
-	settled, lost := r.check(ctx, e, scope, gap+recheckLeaseGrace)
+	settled, lost, err := r.check(ctx, e, scope, gap+recheckLeaseGrace)
+	if err != nil {
+		return r.end()
+	}
 	if lost {
 		r.lose()
 		return recheckOwnerRetry, false
@@ -297,21 +345,22 @@ func (r *Rechecker) step(ctx context.Context) (time.Duration, bool) {
 // made on scope. settled is false when there is none. A record removed
 // since the listing is settled; a missing payload is not, since a peer
 // may still hold it. The pace counts from the verification itself, which
-// begins only while this node still holds the walk (lost: it does not).
-func (r *Rechecker) check(ctx context.Context, e Entry, scope string, hold time.Duration) (settled, lost bool) {
+// begins only while this node still holds the walk (lost: it does not;
+// leaseErr: the renewal failed).
+func (r *Rechecker) check(ctx context.Context, e Entry, scope string, hold time.Duration) (settled, lost bool, leaseErr error) {
 	hs, ok := r.store.(HealthScope)
 	if !ok {
-		return false, false
+		return false, false, nil
 	}
 	rec, err := r.store.Get(ctx, e.Key)
 	if errors.Is(err, ErrNotFound) {
-		return true, false
+		return true, false, nil
 	}
 	if err != nil {
-		return false, false
+		return false, false, nil
 	}
-	if !r.stamp(ctx, hold) {
-		return false, true
+	if owned, err := r.stamp(ctx, hold); err != nil || !owned {
+		return false, err == nil, err
 	}
 	// Background work: its requests queue behind Play's on every provider.
 	cctx := core.WithBackgroundBudget(ctx, func(context.Context, string, string, int64) error { return nil })
@@ -319,15 +368,15 @@ func (r *Rechecker) check(ctx context.Context, e Entry, scope string, hold time.
 	healthy, err := VerifyRecord(cctx, rec, r.verify)
 	cancel()
 	if err != nil && !errors.Is(err, core.ErrNotMediaFile) {
-		return false, false
+		return false, false, nil
 	}
 	if after, lockedAfter := r.scope(); after != scope || lockedAfter {
-		return false, false // the providers changed meanwhile
+		return false, false, nil // the providers changed meanwhile
 	}
 	h := HealthDead
 	if healthy && err == nil {
 		h = HealthOK
 	}
 	_, err = hs.MarkCheckedHealthIfUnchanged(ctx, e, h, scope)
-	return err == nil, false
+	return err == nil, false, nil
 }

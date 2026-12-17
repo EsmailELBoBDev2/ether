@@ -124,18 +124,18 @@ func (run *recheckRun) state(name string) string {
 	return fmt.Sprintf("%d/%s", h, scope)
 }
 
-// walk steps until the rechecker idles, pauses for a lockout or asks to
+// walk steps until the rechecker idles, parks for a lockout or asks to
 // wait longer than the pace, and says which. It skips the pace between
 // checks without moving the clock; the loop tests cover the pace.
 func (run *recheckRun) walk() string {
 	run.t.Helper()
 	for range 50 {
 		wait, idle := run.r.step(run.t.Context())
+		if idle && run.r.parked.Load() {
+			return "paused"
+		}
 		if idle {
 			return "idle"
-		}
-		if wait == recheckLockoutPoll {
-			return "paused"
 		}
 		if wait > time.Hour/recheckPerHour {
 			return "wait " + wait.Round(time.Minute).String()
@@ -254,7 +254,8 @@ func TestRecheckPicksStaleRecordsOnly(t *testing.T) {
 }
 
 // One walk visits every stale record once, uncertain ones included, before
-// any is tried again, and a new walk starts at most an hour after the last.
+// any is tried again, an hour after it began; after that one retry the walk
+// ends, whatever is still uncertain.
 func TestRecheckWalksEveryRecordBeforeRetrying(t *testing.T) {
 	run := newRecheckRun(t)
 	run.add("a", "S1", 30)
@@ -267,8 +268,9 @@ func TestRecheckWalksEveryRecordBeforeRetrying(t *testing.T) {
 	run.expect("b", run.state("b"), wholeNow)
 	run.expect("c", run.state("c"), deadOn("S2"))
 	run.now = run.now.Add(time.Hour)
-	run.expect("second walk", run.walk(), "wait 1h0m0s")
+	run.expect("second walk", run.walk(), "idle")
 	run.expect("checks", run.v.seen(), run.inKeyOrder("a", "b", "c")+" a@x")
+	run.expect("a, still uncertain", run.state("a"), deadOn("S1"))
 }
 
 // countingStore counts the stale listings the walk makes.
@@ -600,7 +602,7 @@ func TestRecheckKickWakesWaitsAndKeepsThePace(t *testing.T) {
 	run.expect("checks after the pace", run.v.seen(), "a@x a@x a@x")
 }
 
-// A walk paused by a lockout lists nothing and keeps its place; a kick does
+// A walk parked by a lockout lists nothing and keeps its place; a kick does
 // not make it list either.
 func TestRecheckLockoutListsNothing(t *testing.T) {
 	run := newRecheckRun(t)
@@ -610,8 +612,8 @@ func TestRecheckLockoutListsNothing(t *testing.T) {
 	r.now = func() time.Time { return run.now }
 	run.locked = true
 	for range 3 {
-		if wait, idle := r.step(t.Context()); idle || wait != recheckLockoutPoll {
-			t.Fatalf("locked step: wait %v idle %v", wait, idle)
+		if wait, idle := r.step(t.Context()); !idle || !r.parked.Load() {
+			t.Fatalf("locked step: wait %v idle %v parked %v", wait, idle, r.parked.Load())
 		}
 	}
 	run.expect("lists while locked", fmt.Sprint(store.lists.Load()), "0")
@@ -650,10 +652,10 @@ func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
 			if _, err := run.lib.Get(t.Context(), k); !errors.Is(err, tc.getErr) {
 				t.Fatalf("read: %v, want %v", err, tc.getErr)
 			}
-			if owned, _ := run.r.claim(t.Context(), time.Hour, 0); !owned {
+			if owned, _, _ := run.r.claim(t.Context(), time.Hour, 0); !owned {
 				t.Fatal("the walk is not free")
 			}
-			if got, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); got != tc.settled {
+			if got, _, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); got != tc.settled {
 				t.Fatalf("settled %v, want %v", got, tc.settled)
 			}
 			run.expect("checks", run.v.seen(), "")
@@ -665,7 +667,7 @@ func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			run.lib.DropCache()
-			if got, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); !got {
+			if got, _, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); !got {
 				t.Fatal("not settled once the payload reads")
 			}
 			run.expect("after a later read", run.state("a"), "1/")

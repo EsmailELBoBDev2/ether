@@ -87,21 +87,21 @@ func TestRecheckTakeoverAfterTheOwnerStops(t *testing.T) {
 }
 
 // A node locked out gives the walk back, keeping the time of its last
-// check, so a node whose providers answer carries on at the deployment's
-// pace; when every node is locked out nobody holds the walk and nothing is
-// checked.
+// check, and parks; a node whose providers answer carries on at the
+// deployment's pace. When every node is locked out nobody holds the walk,
+// nothing is checked and every node parks with no timer.
 func TestRecheckLockedOutNodeGivesTheWalkBack(t *testing.T) {
 	gap := time.Hour / recheckPerHour
 	for _, tc := range []struct {
 		name       string
 		peerLocked bool
 		at         time.Duration // when the peer steps, after the owner's check began
-		wait       time.Duration // the peer's pause
+		wait       time.Duration // the peer's pause (0: it parks)
 		checks     int           // checks in all
 	}{
 		{name: "the peer can check, after the pace", at: gap, wait: gap, checks: 2},
 		{name: "the peer can check, within the pace", at: time.Minute, wait: gap - time.Minute, checks: 1},
-		{name: "every node locked out", peerLocked: true, at: gap, wait: recheckLockoutPoll, checks: 1},
+		{name: "every node locked out", peerLocked: true, at: gap, checks: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := newRecheckRun(t)
@@ -111,7 +111,7 @@ func TestRecheckLockedOutNodeGivesTheWalkBack(t *testing.T) {
 			began := run.now
 			run.r.step(t.Context())
 			run.locked = true // the owner's providers lock it out
-			if wait, idle := run.r.step(t.Context()); idle || wait != recheckLockoutPoll {
+			if wait, idle := run.r.step(t.Context()); !idle || !run.r.parked.Load() {
 				t.Fatalf("locked-out owner: wait %v idle %v", wait, idle)
 			}
 			if got, _ := run.holder(); got != "" {
@@ -121,8 +121,8 @@ func TestRecheckLockedOutNodeGivesTheWalkBack(t *testing.T) {
 			peer.now = func() time.Time { return run.now }
 			defer peer.Close()
 			run.now = began.Add(tc.at)
-			if wait, _ := peer.step(t.Context()); wait != tc.wait {
-				t.Fatalf("peer waits %v, want %v", wait, tc.wait)
+			if wait, idle := peer.step(t.Context()); wait != tc.wait || idle != tc.peerLocked {
+				t.Fatalf("peer waits %v (idle %v), want %v", wait, idle, tc.wait)
 			}
 			if got := len(strings.Fields(run.v.seen())); got != tc.checks {
 				t.Fatalf("%d checks (%q), want %d", got, run.v.seen(), tc.checks)
@@ -131,7 +131,7 @@ func TestRecheckLockedOutNodeGivesTheWalkBack(t *testing.T) {
 			if tc.peerLocked && holder != "" || !tc.peerLocked && holder != peer.node {
 				t.Fatalf("walk held by %q", holder)
 			}
-			if wait, _ := run.r.step(t.Context()); wait != recheckLockoutPoll {
+			if wait, idle := run.r.step(t.Context()); !idle {
 				t.Fatalf("locked-out owner again: wait %v", wait)
 			}
 			if again, _ := run.holder(); again != holder {
@@ -214,13 +214,15 @@ func (s *leaseHookStore) StampRecheck(ctx context.Context, node string, hold tim
 
 // A node whose hold is gone when its next check would begin checks nothing
 // more: it stops at once, leaves the walk to its holder and starts afresh
-// if it holds the walk again.
+// if it holds the walk again. A renewal that fails ends the walk: the node
+// gives it back and idles.
 func TestRecheckStopsWhenItsHoldIsGone(t *testing.T) {
 	gap := time.Hour / recheckPerHour
 	for _, tc := range []struct {
 		name string
 		hook func(run *recheckRun, s *leaseHookStore) func(n int)
 		held string // who holds the walk afterwards ("" free)
+		idle bool   // the walk ended (else the node waits to take it over)
 	}{
 		{name: "another node took it", hook: func(run *recheckRun, _ *leaseHookStore) func(int) {
 			return func(n int) {
@@ -245,7 +247,7 @@ func TestRecheckStopsWhenItsHoldIsGone(t *testing.T) {
 					s.stampErr = errors.New("connection lost")
 				}
 			}
-		}, held: "self"},
+		}, idle: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := newRecheckRun(t)
@@ -262,19 +264,15 @@ func TestRecheckStopsWhenItsHoldIsGone(t *testing.T) {
 			}
 			first := run.v.seen()
 			run.now = run.now.Add(gap)
-			if wait, idle := r.step(t.Context()); idle || wait != recheckOwnerRetry {
+			if wait, idle := r.step(t.Context()); idle != tc.idle || !idle && wait != recheckOwnerRetry {
 				t.Fatalf("step without the hold: wait %v idle %v", wait, idle)
 			}
 			run.expect("checks", run.v.seen(), first)
 			if r.pass != "" || r.cursor != "" {
 				t.Fatalf("the walk kept its place: pass %q cursor %q", r.pass, r.cursor)
 			}
-			want := tc.held
-			if want == "self" {
-				want = r.node
-			}
-			if got, _ := run.holder(); got != want {
-				t.Fatalf("walk held by %q, want %q", got, want)
+			if got, _ := run.holder(); got != tc.held {
+				t.Fatalf("walk held by %q, want %q", got, tc.held)
 			}
 		})
 	}
@@ -343,8 +341,8 @@ func TestRecheckPaceCountsFromTheCheck(t *testing.T) {
 	run.expect("checks", fmt.Sprint(len(strings.Fields(run.v.seen()))), "1")
 }
 
-// A walk sleeping between steps holds no database connection and no lock,
-// and a kick wakes the production wait at once.
+// A walk parked by a lockout or sleeping between steps holds no database
+// connection and no lock, and a kick wakes the production wait at once.
 func TestRecheckSleepsHoldingNothing(t *testing.T) {
 	run := newRecheckRun(t)
 	run.lib.leaseNow = nil
@@ -352,35 +350,41 @@ func TestRecheckSleepsHoldingNothing(t *testing.T) {
 	run.v.answers["a@x"] = errMissing
 	r := NewRechecker(run.lib, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
 	defer r.Close()
-	sleeping := make(chan string, 4)
-	woke := make(chan bool, 4)
-	r.wait = func(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, bool) {
+	held := func() string {
 		st := run.db.Stats()
 		var advisory int
 		if store.DialectOf(run.db) == store.Postgres {
 			// Advisory locks held by any session on this test's database.
-			if err := run.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+			if err := run.db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
 				WHERE l.locktype='advisory' AND a.datname=current_database() AND l.pid<>pg_backend_pid()`).Scan(&advisory); err != nil {
 				t.Errorf("reading the locks: %v", err)
 			}
 		}
-		sleeping <- fmt.Sprintf("%d connections in use, %d advisory locks", st.InUse, advisory)
+		return fmt.Sprintf("%d connections in use, %d advisory locks", st.InUse, advisory)
+	}
+	sleeping := make(chan string, 4)
+	woke := make(chan bool, 4)
+	r.wait = func(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, bool) {
+		sleeping <- held()
 		woken, alive := sleepCtx(ctx, d, wake)
 		woke <- woken
 		return woken, alive
 	}
+	parked := make(chan string, 4)
+	r.onIdle = func() { parked <- held() }
 	run.locked = true
 	r.Kick()
-	got := <-sleeping
-	run.expect("while paused by a lockout", got, "0 connections in use, 0 advisory locks")
+	got := <-parked
+	run.expect("while parked by a lockout", got, "0 connections in use, 0 advisory locks")
 	run.locked = false
-	r.Kick()
-	if !<-woke {
-		t.Fatal("the kick did not wake the five-minute wait")
-	}
+	r.WakeAfterLockout()
 	got = <-sleeping
 	run.expect("after the check", got, "0 connections in use, 0 advisory locks")
 	run.expect("checks", run.v.seen(), "a@x")
+	r.Kick()
+	if !<-woke {
+		t.Fatal("the kick did not wake the pause after the check")
+	}
 }
 
 // sleepCtx ends on its timer, a wake or the end of its context, and says

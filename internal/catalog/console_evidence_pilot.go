@@ -17,6 +17,7 @@ func init() {
 CREATE INDEX catalog_release_evidence_title_cache ON catalog_release_evidence(rating_key,policy,cache_until,cached);
 CREATE INDEX catalog_release_audio_title_lang ON catalog_release_audio_langs(rating_key,policy,lang,verified_until);
 `)
+	store.Register(component, 2, `CREATE INDEX catalog_release_cache_boundary ON catalog_release_evidence(policy,cache_until) WHERE cached>=0;`)
 }
 
 // The candidate query can drive from a selective evidence set. The ordered

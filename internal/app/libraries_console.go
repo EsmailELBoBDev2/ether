@@ -647,7 +647,7 @@ func (c *librariesConsole) browseTitles(ctx context.Context, lib core.Library, r
 	if q.Filter.Query != "" && (lib.Source != core.LibraryBuiltin || core.HasLibraryScopedRules(lib.Rules)) {
 		return c.app.catalog.BrowseLibrarySearch(store.WithCatalogueRead(ctx), q)
 	}
-	return c.app.collections.BrowseTitles(store.WithCatalogueRead(ctx), q)
+	return c.app.collections.BrowseTitles(catalog.WithConsoleEvidenceRevision(store.WithCatalogueRead(ctx)), q)
 }
 
 func (c *librariesConsole) library(w http.ResponseWriter, r *http.Request) (core.Library, bool) {

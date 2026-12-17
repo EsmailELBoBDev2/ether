@@ -443,7 +443,7 @@ func (s *Service) viewerTitleChoiceForResolve(req core.ResolveRequest, exclude m
 	if !rememberedVersionEligible(req.Client.Protocol, vc.Release) {
 		return nil
 	}
-	if exclude[vc.Release.ID] || excludedByRelease(req.ExcludeReleases, vc.Release) || s.isBadRelease(vc.Release) || s.recentlyFailedRelease(vc.Release) || s.rejectedFor(req.Title.Key, vc.Release) {
+	if exclude[vc.Release.ID] || excludedByRelease(req.ExcludeReleases, vc.Release) || s.isBadRelease(vc.Release) || s.recentlyFailedRelease(vc.Release) || s.recentlyFailedForTitle(req.Title.Key, vc.Release) || s.rejectedFor(req.Title.Key, vc.Release) {
 		return nil
 	}
 	return &vc

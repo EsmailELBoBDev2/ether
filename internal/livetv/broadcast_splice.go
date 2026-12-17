@@ -153,9 +153,6 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			if !errors.Is(r.err, transcode.ErrInputChanged) {
 				return r.frame, r.err
 			}
-			if d.noteChange(d.cur) {
-				return transcode.RawFrame{}, errSteadyChangeStorm
-			}
 			// Even an early change belongs to this splice, not to a new
 			// planner attempt. Keep the output clock and source grant alive.
 			failed = true
@@ -163,6 +160,12 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			if d.cand != nil && d.cand.forSlowVideo && d.cand.held != nil && d.replayed(d.cand.held.frame) {
 				d.cand.held.frame.ReleaseVideo()
 				d.cand.held = nil
+			}
+			if d.cand != nil && d.cand.held != nil {
+				return d.switchPump(true, 0), nil
+			}
+			if d.noteChange(d.cur) {
+				return transcode.RawFrame{}, errSteadyChangeStorm
 			}
 		case r := <-candidate:
 			if r.err != nil {
@@ -198,9 +201,8 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 		}
 		switch {
 		case d.cand != nil && d.cand.held != nil && (failed || !d.cand.forSlowVideo && starved >= switchAfter):
-			if d.noteChange(d.cur) {
-				return transcode.RawFrame{}, errSteadyChangeStorm
-			}
+			// The replacement already has a usable picture. Count only
+			// changes for which no decoder can deliver a new picture.
 			return d.switchPump(failed, starved), nil
 		case d.cand == nil && (failed || starved >= open) && time.Since(d.lastCandidate) >= spliceRetryAfter:
 			d.lastCandidate = time.Now()
@@ -248,13 +250,9 @@ func (d *providerBroadcastDecoder) noteChange(pump *decoderPump) bool {
 		return false
 	}
 	pump.changeNoted = true
-	aired := d.aired.Load()
-	productive := time.Duration(aired-d.changeAired)*d.frame >= steadyDelivered
-	// Accumulate delivered media across short splices too: several changes
-	// with moving pictures between them must not look like no playback.
-	if productive {
-		d.changeAired = aired
-	}
+	pictures := d.decodedPairs.Load()
+	productive := pictures > d.changePictures
+	d.changePictures = pictures
 	p := d.planner
 	p.mu.Lock()
 	defer p.mu.Unlock()

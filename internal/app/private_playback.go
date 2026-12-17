@@ -327,7 +327,7 @@ func (a *App) privateSourcePolicy(ctx context.Context, v *core.Viewer, s *core.P
 	if err != nil || fresh == nil || fresh.ID != s.UserID {
 		return core.ErrUnauthorized
 	}
-	visibility := experienceVisibility(a.safety, a.catalog.CachedGet, nil, nil, serverLibraries(a.cfg.Read()))
+	visibility := experienceVisibility(a.safety, a.catalog.CachedGet, nil, nil, serverLibraries(a.spikeLibrary != nil))
 	visibility.SectionFor = brokerSectionFor(visibility.SectionFor)
 	if s.Client.Protocol != "" {
 		ctx = core.WithLiveApp(ctx, string(s.Client.Protocol))

@@ -76,6 +76,11 @@ func (b *Broker) runTimelineEffects(ctx context.Context, done chan struct{}) {
 }
 func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *core.Viewer, t frontend.Timeline) {
 	NotifyTranscodeActivity(b.deps.Transcoder, s.public.ID, t.State)
+	if hs, ok := b.transcodeSession(s.public.ID); ok {
+		if observer, ok := hs.(interface{ ObservePlaybackPosition(time.Duration, string) }); ok {
+			observer.ObservePlaybackPosition(t.Position, t.State)
+		}
+	}
 	if s.public.Protocol == "vela" && (t.State == "playing" || t.State == "buffering") && frontend.ValidClientThroughput(t.ThroughputBps) {
 		if observer, ok := b.deps.Playback.(interface{ ObserveClientThroughput(string, float64) }); ok {
 			observer.ObserveClientThroughput(s.playID, t.ThroughputBps)

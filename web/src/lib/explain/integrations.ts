@@ -729,7 +729,7 @@ export const entries: Record<string, Explain> = {
     },
     get what() {
       return t(
-        "When this server already has a movie, Ether hides its copy from the apps of this server type, so people see one copy. A show stays visible until this server has every aired episode. Titles a viewer has started or is watching on Ether stay visible and playable.",
+        "When this server already has a movie, Ether hides its copy from the apps of this server type, so people see one copy. A show stays visible until this server has every aired episode. Titles playing on Ether right now stay visible until playback ends.",
       );
     },
     get impact() {
@@ -755,7 +755,7 @@ export const entries: Record<string, Explain> = {
     },
     get what() {
       return t(
-        "When this Plex server already has a movie, Ether hides its copy from Plex apps, so people see one copy. A show stays visible until this server has every aired episode. Titles a viewer has started or is watching on Ether stay visible and playable.",
+        "When this Plex server already has a movie, Ether hides its copy from Plex apps, so people see one copy. A show stays visible until this server has every aired episode. Titles playing on Ether right now stay visible until playback ends.",
       );
     },
     get impact() {

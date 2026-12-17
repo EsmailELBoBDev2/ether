@@ -585,6 +585,10 @@ func scorecardResolverTraces(traces []resolver.Trace) []map[string]any {
 				reason = c.Reason
 			case "":
 				reason = "none"
+			default:
+				if strings.HasPrefix(c.Reason, "season/episode mismatch") {
+					reason = "season/episode mismatch"
+				}
 			}
 			row := map[string]any{"rejected": c.Rejected, "reason": reason, "attempted": c.Attempted, "health_checked": c.HealthChecked, "healthy": c.Healthy}
 			if strings.HasPrefix(c.ReleaseID, "scorecard-") {

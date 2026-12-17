@@ -402,28 +402,49 @@ func bufferRunway(buffer time.Duration, ratio float64) time.Duration {
 
 // Track only time actually blocked inside live source reads. Encoder pauses,
 // HTTP backpressure, probes and speculative reads are not network outages.
+type sourceRead struct {
+	start          time.Time
+	offset, length int64
+	interrupt      context.CancelCauseFunc
+}
+
 type pendingSourceReads struct {
 	mu    sync.Mutex
-	waits map[*time.Time]struct{}
+	waits map[*sourceRead]struct{}
 }
 
 func (p *pendingSourceReads) begin(now time.Time) func() {
+	return p.beginRange(now, 0, 0, nil)
+}
+
+func (p *pendingSourceReads) beginRange(now time.Time, offset, length int64, interrupt context.CancelCauseFunc) func() {
+	read := &sourceRead{start: now, offset: offset, length: length, interrupt: interrupt}
 	p.mu.Lock()
 	if p.waits == nil {
-		p.waits = make(map[*time.Time]struct{})
+		p.waits = make(map[*sourceRead]struct{})
 	}
-	p.waits[&now] = struct{}{}
+	p.waits[read] = struct{}{}
 	p.mu.Unlock()
-	return func() { p.mu.Lock(); delete(p.waits, &now); p.mu.Unlock() }
+	return func() { p.mu.Lock(); delete(p.waits, read); p.mu.Unlock() }
 }
-func (p *pendingSourceReads) longest(now time.Time) time.Duration {
+
+func (p *pendingSourceReads) oldest(now time.Time) *sourceRead {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var elapsed time.Duration
-	for start := range p.waits {
-		elapsed = max(elapsed, now.Sub(*start))
+	var oldest *sourceRead
+	for read := range p.waits {
+		if read.start.Before(now) && (oldest == nil || read.start.Before(oldest.start)) {
+			oldest = read
+		}
 	}
-	return elapsed
+	return oldest
+}
+
+func (p *pendingSourceReads) contains(read *sourceRead) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, found := p.waits[read]
+	return found
 }
 
 func (m *Manager) warmAlternateWindow(ctx context.Context, current, next *generation) error {

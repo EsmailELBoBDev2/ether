@@ -128,6 +128,10 @@ func (c *stmtConn) prepare(ctx context.Context, query string) (driver.Stmt, erro
 	if finish := trackQueryWait(ctx, statementPrepare); finish != nil {
 		defer finish()
 	}
+	if slowSignalsEnabled(ctx) {
+		start := time.Now()
+		defer func() { logSlowQuery(ctx, "prepare", query, time.Since(start)) }()
+	}
 	var prepared driver.Stmt
 	var err error
 	if p, ok := c.inner.(driver.ConnPrepareContext); ok {

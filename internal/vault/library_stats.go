@@ -36,7 +36,9 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
  UPDATE vault_library_counts SET (last_used,latest_release)=(
   SELECT last_used,key FROM vault_releases WHERE dead=0
    AND ` + libraryTitleKey + `=vault_library_counts.title_key ORDER BY last_used DESC,key DESC LIMIT 1
- ) WHERE releases>0 AND title_key=` + key + `;
+ ) WHERE releases>0 AND title_key=` + key + `
+  AND EXISTS (SELECT 1 FROM vault_releases WHERE dead=0
+   AND ` + libraryTitleKey + `=vault_library_counts.title_key);
 `
 	}
 	rebuildCounts := insertCounts + refresh("vault_library_counts.title_key")
@@ -75,22 +77,30 @@ BEGIN`+remove+`END;
 CREATE TRIGGER vault_library_stats_update AFTER UPDATE ON vault_releases
 WHEN NOT (`+unchanged+`) BEGIN`+remove+add+`END;
 `)
-	store.RegisterDialect("vault", 12, store.Postgres, schema+rebuildCounts+rebuildStats+`
-CREATE FUNCTION vault_update_library_stats() RETURNS trigger LANGUAGE plpgsql AS $$
+	postgresFunction := `
+CREATE OR REPLACE FUNCTION vault_update_library_stats() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='UPDATE' THEN
-  IF `+unchanged+` THEN RETURN NULL; END IF;
+  IF ` + unchanged + ` THEN RETURN NULL; END IF;
  END IF;
  -- Serialize the counter updates before taking individual membership locks.
  PERFORM id FROM vault_library_stats WHERE id=1 FOR UPDATE;
- IF TG_OP<>'INSERT' THEN `+remove+` END IF;
- IF TG_OP<>'DELETE' THEN `+add+` END IF;
+ IF TG_OP<>'INSERT' THEN ` + remove + ` END IF;
+ IF TG_OP<>'DELETE' THEN ` + add + ` END IF;
  RETURN NULL;
 END;
 $$;
+`
+	store.RegisterDialect("vault", 12, store.Postgres, schema+rebuildCounts+rebuildStats+postgresFunction+`
 CREATE TRIGGER vault_library_stats_change AFTER INSERT OR UPDATE OR DELETE ON vault_releases
  FOR EACH ROW EXECUTE FUNCTION vault_update_library_stats();
 `)
+	// PostgreSQL runs row triggers after the whole statement, so a title whose
+	// releases all leave it at once has none left while its count is still
+	// falling. Replace the function on servers that already ran vault/12.
+	store.Register("vault", 17, "SELECT 1;")
+	store.RegisterDialect("vault", 17, store.Postgres, postgresFunction)
+	store.Register("vault", 18, `CREATE INDEX vault_plugin_nzbs ON vault_releases(key) WHERE `+pluginNZBKeyFilter+`;`)
 	store.RegisterLocalTable("vault_library_counts")
 	store.RegisterLocalTable("vault_library_stats")
 	store.RegisterRestore("vault_library_stats", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {

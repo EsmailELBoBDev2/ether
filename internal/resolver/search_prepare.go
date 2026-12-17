@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -40,6 +41,7 @@ type searchPreparation struct {
 	shareKey        string
 	deferValidation bool
 	checks          candidateChecks
+	coldLead        *candidateCheck
 	byID            map[string]*candidateCheck
 	byIdentity      map[string]*candidateCheck
 	identities      map[string]bool
@@ -54,6 +56,8 @@ type searchPreparation struct {
 	hedge           *time.Timer // pumps again when a held-back grab may start
 	offerReady      func([]core.Release) bool
 	offerCount      int
+
+	waitedForPreferredDebrid bool // guarded by mu, set only when the normal window was extended
 
 	// A prepared source from another profile needs a fresh ranking slate.
 	// Give discovery the full Play startup budget before using partial rows.
@@ -314,7 +318,29 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 	// A completed search proceeds directly to normal ranked validation.
 	if time.Since(p.first) >= discoveryWindow {
 		p.pumpLocked()
+	} else {
+		p.startColdUsenetLeadLocked()
 	}
+}
+
+// Start one actual Play's lead before the discovery window closes. The final
+// slate still owns ranking and can adopt only a matching prepared descriptor.
+func (p *searchPreparation) startColdUsenetLeadLocked() {
+	if p.closed || p.refreshingProfile || p.ctx.Value(autoPlayChecksKey{}) == nil ||
+		len(p.byID) != 0 || len(p.ranked) == 0 || channelAvailabilityCheck(p.ctx) ||
+		core.SpeculativeIndexerWork(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
+		return
+	}
+	lead := p.ranked[0]
+	r := lead.rel
+	if protocolOf(r) != core.ProtocolUsenet || r.OpensOnDemand() || lead.verified ||
+		!p.foregroundLeadEligible(lead, nil) || p.svc.isBadRelease(r) || p.svc.recentlyFailedRelease(r) {
+		return
+	}
+	if p.deferValidation && !p.svc.stagedHealthFor(p.ctx, r, false) {
+		return
+	}
+	p.coldLead = p.startDiscoveryCheckLocked(r, discoveryIdentity(r), true)
 }
 
 // startFeed checks the complete feed batch immediately, preserving the
@@ -333,7 +359,8 @@ func (p *searchPreparation) startFeed() {
 // as a hedge once the first has run past healthHedgeDelay, so a healthy
 // title normally costs one grab.
 func (p *searchPreparation) pumpLocked() {
-	if p.deferValidation || channelAvailabilityCheck(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
+	playChecks := p.ctx.Value(autoPlayChecksKey{}) != nil
+	if (p.deferValidation && !playChecks) || channelAvailabilityCheck(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
 		return
 	}
 	background := core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx)
@@ -341,10 +368,12 @@ func (p *searchPreparation) pumpLocked() {
 		return
 	}
 	active, activeGrabs := 0, 0
+	failed := false
 	var youngestGrab time.Time
 	for id, c := range p.byID {
 		select {
 		case <-c.done:
+			failed = failed || !c.result.healthy || c.result.err != nil
 		default:
 			active++
 			if spendsGrab(p.releases[id]) {
@@ -356,12 +385,14 @@ func (p *searchPreparation) pumpLocked() {
 		}
 	}
 	var hedgeAt time.Time
-	playChecks := p.ctx.Value(autoPlayChecksKey{}) != nil
+	// Once the lead's hedge delay expires, fill both available backup slots
+	// without giving the third candidate a second serial delay.
+	hedgeOpen := playChecks && (failed || activeGrabs > 1 ||
+		!youngestGrab.IsZero() && time.Since(youngestGrab) >= coldPlayGrabDelay)
 	width := 4
 	if playChecks {
-		// Keep a slot available for ranked validation when it adopts the
-		// search results while candidate checks are still in flight.
-		width = 2
+		// Discovery and ranked validation share the foreground check slots.
+		width = coldPlayCheckWidth(p.svc.resolverCfg().HealthRace)
 	}
 	limit := earlyCheckLimit
 	if core.IsSpeculative(p.ctx) {
@@ -370,6 +401,9 @@ func (p *searchPreparation) pumpLocked() {
 	for _, c := range p.ranked {
 		if active >= width || len(p.byID) >= limit {
 			break
+		}
+		if p.deferValidation && !p.svc.stagedHealthFor(p.ctx, c.rel, false) {
+			continue
 		}
 		if c.rel.OpensOnDemand() || p.svc.recentlyUncachedTorrent(c.rel) || (spendsGrab(c.rel) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
 			// Each open makes the add-on fetch the release: ranked
@@ -394,40 +428,25 @@ func (p *searchPreparation) pumpLocked() {
 			continue
 		}
 		if spendsGrab(c.rel) && activeGrabs > 0 {
-			at := youngestGrab.Add(p.svc.healthHedgeDelay(c.rel))
-			if activeGrabs >= 2 || time.Now().Before(at) {
-				if activeGrabs < 2 && (hedgeAt.IsZero() || at.Before(hedgeAt)) {
+			delay, grabLimit := p.svc.healthHedgeDelay(c.rel), 2
+			if playChecks {
+				delay, grabLimit = coldPlayGrabDelay, width
+			}
+			at := youngestGrab.Add(delay)
+			if activeGrabs >= grabLimit || (!hedgeOpen && time.Now().Before(at)) {
+				if activeGrabs < grabLimit && (hedgeAt.IsZero() || at.Before(hedgeAt)) {
 					hedgeAt = at
 				}
 				continue
 			}
+			hedgeOpen = playChecks
 		}
-		p.identities[identity] = true
-		p.releases[c.rel.ID] = c.rel
-		// A candidate actually attempted during Play spends playback
-		// capacity, even when its check overlaps ongoing discovery.
-		checkCtx := context.WithValue(p.ctx, speculativeHealthKey{}, true)
-		cacheOnly := c.rel.Protocol == core.ProtocolTorrent && core.ExplicitPlay(p.ctx) &&
-			playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == "" && !playChecks
-		if cacheOnly {
-			// Discovery does not yet know which NZB can race this torrent.
-			// Timely cache hits still count, and ranked validation can admit
-			// the ordinary provider attempt if the race does not find media.
-			checkCtx = debrid.WithPlayCacheOnly(checkCtx)
-		}
-		check := p.checks.start(checkCtx, p.svc, c.rel)
-		check.foregroundTorrent = playChecks && c.rel.Protocol == core.ProtocolTorrent
-		if !core.IsBackgroundCheck(p.ctx) {
-			check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, c.rel) }
-		}
-		p.byID[c.rel.ID] = check
-		p.byIdentity[identity] = check
+		check := p.startDiscoveryCheckLocked(c.rel, identity, playChecks)
 		active++
 		if spendsGrab(c.rel) {
 			activeGrabs++
 			youngestGrab = check.started
 		}
-		go p.refillAfter(check)
 	}
 	if p.hedge != nil {
 		p.hedge.Stop()
@@ -442,6 +461,31 @@ func (p *searchPreparation) pumpLocked() {
 	}
 }
 
+func (p *searchPreparation) startDiscoveryCheckLocked(rel core.Release, identity string, playChecks bool) *candidateCheck {
+	p.identities[identity] = true
+	p.releases[rel.ID] = rel
+	// A candidate actually attempted during Play spends playback
+	// capacity, even when its check overlaps ongoing discovery.
+	checkCtx := context.WithValue(p.ctx, speculativeHealthKey{}, true)
+	cacheOnly := rel.Protocol == core.ProtocolTorrent && core.ExplicitPlay(p.ctx) &&
+		playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == "" && !playChecks
+	if cacheOnly {
+		// Discovery does not yet know which NZB can race this torrent.
+		// Timely cache hits still count, and ranked validation can admit
+		// the ordinary provider attempt if the race does not find media.
+		checkCtx = debrid.WithPlayCacheOnly(checkCtx)
+	}
+	check := p.checks.start(checkCtx, p.svc, rel)
+	check.foregroundTorrent = playChecks && rel.Protocol == core.ProtocolTorrent
+	if !core.IsBackgroundCheck(p.ctx) {
+		check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, rel) }
+	}
+	p.byID[rel.ID] = check
+	p.byIdentity[identity] = check
+	go p.refillAfter(check)
+	return check
+}
+
 // refillAfter starts the next arrived candidate when check ends without a
 // healthy result. Before, more checks started only when another indexer
 // answered, so a page of failed top candidates waited out the slowest
@@ -453,7 +497,9 @@ func (p *searchPreparation) refillAfter(check *candidateCheck) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.pumpLocked()
+	if check != p.coldLead || p.ctx.Value(autoPlayChecksKey{}) != nil || time.Since(p.first) >= discoveryWindow {
+		p.pumpLocked()
+	}
 }
 
 // discoveryWindow lets concurrently dispatched indexers answer. Play then
@@ -793,10 +839,10 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			return nil
 		}
 		if first == "" {
-			if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
-				return nil
-			}
 			if c.verified {
+				if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
+					return nil
+				}
 				return append([]core.Release(nil), p.all...)
 			}
 			lead, first = c, id
@@ -806,6 +852,9 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			return nil
 		}
 		if first != id {
+			if !p.discoveryHandoffReady(round, lead, time.Since(p.first), p.discoveryHandoffWindow()) {
+				return nil
+			}
 			return append([]core.Release(nil), p.all...)
 		}
 	}
@@ -863,6 +912,8 @@ func (p *searchPreparation) recoverSearchPanic(operation string, report func(err
 }
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
+	defer p.reportPreferredDebridHold()
+	var round *sourceRound
 	onArrived := func(batch []core.Release) {
 		defer p.recoverSearchPanic("publish arriving sources", nil)
 		batch = p.svc.stripNativeLocalFiles(batch)
@@ -870,6 +921,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			return
 		}
 		ls.add(p.svc, batch)
+		round.noteRows(batch)
 		p.arrived(batch)
 	}
 	if p.disabled {
@@ -883,7 +935,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
 	searchCtx = ls.withPlayPriority(searchCtx)
-	searchCtx, round := p.watchSources(searchCtx, req)
+	searchCtx, round = p.watchSources(searchCtx, req)
 	ls.mu.Lock()
 	ls.sourceRound = round
 	ls.mu.Unlock()
@@ -1065,6 +1117,7 @@ func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Index
 // while other callers remain active.
 func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearch) (*searchCacheEntry, error) {
 	defer ls.leaveFollower()
+	defer p.reportPreferredDebridHold()
 	remaining := playStartDeadline
 	if started := ls.startedAt(); !started.IsZero() && p.svc != nil {
 		remaining = max(0, playStartDeadline-p.svc.now().Sub(started))
@@ -1121,6 +1174,16 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 				return p.followPlaySearch(ls, snap), nil
 			}
 		}
+	}
+}
+
+func (p *searchPreparation) reportPreferredDebridHold() {
+	p.mu.Lock()
+	waited := p.waitedForPreferredDebrid
+	p.waitedForPreferredDebrid = false
+	p.mu.Unlock()
+	if waited {
+		core.NotePreferredDebridHold(p.ctx)
 	}
 }
 
@@ -1204,7 +1267,12 @@ func (p *searchPreparation) attach(cs []candidate) {
 	attachOne := func(c *candidate) {
 		r := c.rel
 		if original, ok := p.releases[r.ID]; ok && original.Name == r.Name && original.Size == r.Size && original.NZBURL == r.NZBURL && original.Protocol == r.Protocol {
-			c.prepared = p.byID[r.ID]
+			check := p.byID[r.ID]
+			// Full discovery can refine the file to select from a pack.
+			if protocolOf(r) == core.ProtocolUsenet && (original.NZBRef != r.NZBRef || !reflect.DeepEqual(original.Target, r.Target)) {
+				return
+			}
+			c.prepared = check
 		}
 	}
 	for i := range cs {

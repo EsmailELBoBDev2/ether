@@ -55,6 +55,9 @@ type OutboxOptions[K comparable, V any] struct {
 	// MinBackoff / MaxBackoff space retries while the database is
 	// unreachable (1s doubling to 30s).
 	MinBackoff, MaxBackoff time.Duration
+	// FlushInterval lets a healthy asynchronous queue collect writes before
+	// replay. Zero replays immediately. Retries and Close use their own timing.
+	FlushInterval time.Duration
 	// Availability is shared with the node's other outboxes and the
 	// cluster heartbeat; nil gives this outbox a private tracker.
 	Availability *Availability
@@ -233,10 +236,12 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	cancel()
 	contention := IsDatabaseWriteContention(err)
 	unavailable := (IsUnavailable(err) || contention) && !closed
-	if unavailable && !contention {
-		ob.avail.Fail(err)
-	} else if err == nil {
-		ob.avail.OK()
+	if ob.avail != nil && !ob.avail.probeOnly {
+		if unavailable && !contention {
+			ob.avail.Fail(err)
+		} else if err == nil {
+			ob.avail.OK()
+		}
 	}
 	var discarded []V
 	defer func() { ob.discard(discarded) }()
@@ -404,21 +409,27 @@ func (ob *Outbox[K, V]) wake() {
 	}
 }
 
-// loop replays queued writes: immediately when the database is reported
-// reachable, otherwise after a backoff.
+// loop replays queued writes on a kick or a flush interval while healthy,
+// and on recovery or after a backoff while retrying.
 func (ob *Outbox[K, V]) loop() {
 	defer close(ob.done)
 	backoff := ob.o.MinBackoff
+	retrying := false
 	var timer *time.Timer
 	for {
 		var tc <-chan time.Time
 		var up <-chan struct{}
 		if ob.Depth() > 0 {
+			down := ob.avail.Down()
 			if timer == nil {
-				timer = time.NewTimer(backoff)
+				delay := backoff
+				if !down && !retrying && ob.o.FlushInterval > 0 {
+					delay = ob.o.FlushInterval
+				}
+				timer = time.NewTimer(delay)
 			}
 			tc = timer.C
-			if ob.avail.Down() {
+			if down {
 				up = ob.avail.Up() // another writer saw it come back
 			}
 		}
@@ -429,8 +440,8 @@ func (ob *Outbox[K, V]) loop() {
 			}
 			return
 		case <-ob.kick:
-			if ob.avail.Down() || backoff > ob.o.MinBackoff {
-				continue // keep waiting out the backoff
+			if ob.avail.Down() || backoff > ob.o.MinBackoff || ob.o.FlushInterval > 0 {
+				continue // keep waiting for the timer or recovery
 			}
 		case <-tc:
 			timer = nil
@@ -450,7 +461,8 @@ func (ob *Outbox[K, V]) loop() {
 		}()
 		result := ob.flush(ctx, false)
 		cancel()
-		if result.outage {
+		retrying = result.outage
+		if retrying {
 			backoff = min(backoff*2, ob.o.MaxBackoff)
 		} else {
 			backoff = ob.o.MinBackoff
@@ -519,7 +531,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 			return result
 		}
 		if err != nil && (IsRetryableWrite(err) || timedOut && errors.Is(err, sql.ErrTxDone) || ob.o.Retry != nil && ob.o.Retry(err)) {
-			if ctx.Err() == nil && !IsDatabaseWriteContention(err) {
+			if ob.avail != nil && !ob.avail.probeOnly && ctx.Err() == nil && !IsDatabaseWriteContention(err) {
 				ob.avail.Fail(err)
 			}
 			ob.mu.Lock()
@@ -552,7 +564,9 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 			if held {
 				result.heldWritten++
 			}
-			ob.avail.OK()
+			if ob.avail != nil && !ob.avail.probeOnly {
+				ob.avail.OK()
+			}
 		} else if removed {
 			ob.log.Warn("store: dropping a held write the database rejected", "err", err)
 			if ob.o.Discard != nil {

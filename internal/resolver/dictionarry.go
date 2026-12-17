@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -91,7 +92,7 @@ type dictionarryCatalog struct {
 func NewDictionarry(o DictionarryOptions) *Dictionarry {
 	o.ArchiveURL = strings.TrimSpace(cmpOr(o.ArchiveURL, dictionarryDefaultArchiveURL))
 	if o.Client == nil {
-		o.Client = &http.Client{Timeout: 30 * time.Second}
+		o.Client = egress.Client(egress.CapMetadata, 30*time.Second)
 	}
 	o.UserAgent = cmpOr(o.UserAgent, httpclient.UserAgent())
 	if o.TTL <= 0 {

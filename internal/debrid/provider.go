@@ -33,6 +33,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/retryafter"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
@@ -338,8 +339,9 @@ type Provider interface {
 // ProviderOptions are shared by provider constructors (tests point BaseURL
 // at an httptest server and shorten the polls).
 type ProviderOptions struct {
-	paces      *accountPaces
-	HTTPClient *http.Client
+	paces           *accountPaces
+	customAPIClient bool
+	HTTPClient      *http.Client
 	// MediaHTTPClient overrides the guarded client for provider media reads.
 	MediaHTTPClient *http.Client
 	BaseURL         string
@@ -351,14 +353,20 @@ type ProviderOptions struct {
 	RealDebridAddSpacing time.Duration
 }
 
+// newDebridClient is shared by provider APIs and their specialized HTTP clients.
+func newDebridClient(timeout time.Duration) *http.Client {
+	return egress.Client(egress.CapDebrid, timeout)
+}
+
 func (o ProviderOptions) withDefaults(base string) ProviderOptions {
-	if o.HTTPClient == nil {
-		o.HTTPClient = egress.Client(egress.CapDebrid, 20*time.Second)
-	}
+	o.customAPIClient = o.HTTPClient != nil
 	if o.BaseURL == "" {
 		o.BaseURL = base
 	}
 	o.BaseURL = strings.TrimRight(o.BaseURL, "/")
+	if o.HTTPClient == nil {
+		o.HTTPClient = newProviderAPIClient(o.BaseURL, 20*time.Second)
+	}
 	if o.PollInterval <= 0 {
 		o.PollInterval = 500 * time.Millisecond
 	}
@@ -667,6 +675,7 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	case r.body != nil:
 		body = r.body
 	}
+	ctx = safefetch.WithTrustedOriginFor(ctx, base, u)
 	req, err := http.NewRequestWithContext(ctx, r.method, u, body)
 	if err != nil {
 		return 0, nil, errors.New("debrid: invalid request")
@@ -1472,7 +1481,7 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 			}
 		}
 		if len(matches) != 1 {
-			return File{}, core.ErrWrongContent
+			return File{}, fmt.Errorf("debrid: different series or episode title (%s): %w", torrentFileSummary(files), core.ErrWrongContent)
 		}
 		return matches[0], nil
 	}
@@ -1500,7 +1509,7 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 		if identityMismatch {
 			// The torrent may be correct for a different series. A mismatch
 			// must never permanently blacklist it for that title as well.
-			return File{}, fmt.Errorf("debrid: different series or episode title: %w", core.ErrWrongContent)
+			return File{}, fmt.Errorf("debrid: different series or episode title (%s): %w", torrentFileSummary(files), core.ErrWrongContent)
 		}
 		return File{}, fmt.Errorf("%w (%s)", errNoVideo, torrentFileSummary(files))
 	}

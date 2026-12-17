@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -25,35 +24,30 @@ type extendRuntime struct {
 // buildExtensibility constructs the registry, registers every built-in
 // descriptor and tool, then builds the console stream, the plugin host and
 // the agent, in that order: each later part may use the earlier ones.
-func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
+func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) {
 	step := a.startupStep("extension descriptors and tools")
 	a.extendRT = &extendRuntime{registry: extend.New(), tools: tools.NewCatalogue()}
-	if err := a.registerBuiltinDescriptors(a.extendRT.registry); err != nil {
-		return fmt.Errorf("extension registry: %w", err)
-	}
-	if err := a.registerBuiltinTools(a.extendRT.tools); err != nil {
-		return fmt.Errorf("agent tools: %w", err)
-	}
+	a.optionalStartup(ctx, "extension-registry", "Add-on settings", a.registerBuiltinDescriptors(a.extendRT.registry))
+	a.optionalStartup(ctx, "agent-tools", "Assistant tools", a.registerBuiltinTools(a.extendRT.tools))
 	var err error
-	if a.streamRT, err = a.buildConsoleStream(ctx, cfg); err != nil {
-		return fmt.Errorf("console stream: %w", err)
-	}
+	a.streamRT, err = a.buildConsoleStream(ctx, cfg)
+	a.optionalStartup(ctx, "console-stream", "Live console updates", err)
 	step()
 	step = a.startupStep("flows and plugins")
 	a.buildFlows()
-	if a.pluginsRT, err = a.buildPlugins(ctx, cfg); err != nil {
-		return fmt.Errorf("plugins: %w", err)
+	a.pluginsRT, err = a.buildPlugins(ctx, cfg)
+	a.optionalStartup(ctx, "plugins", "Add-ons", err)
+	if a.pluginsRT != nil {
+		a.pluginsRT.pluginitems.SetMetadataObserver(func(ctx context.Context, keys []core.RatingKey) {
+			if err := a.favorites.RepairTitleRoles(ctx, keys); err != nil {
+				a.log.Warn("Could not fill favorite roles", "error", err)
+			}
+		})
 	}
-	a.pluginsRT.pluginitems.SetMetadataObserver(func(ctx context.Context, keys []core.RatingKey) {
-		if err := a.favorites.RepairTitleRoles(ctx, keys); err != nil {
-			a.log.Warn("Could not fill favorite roles", "error", err)
-		}
-	})
 	step()
 	step = a.startupStep("assistant transcript upgrade")
-	if _, err := a.migrateAssistantTranscripts(ctx); err != nil {
-		return fmt.Errorf("assistant transcript upgrade: %w", err)
-	}
+	_, err = a.migrateAssistantTranscripts(ctx)
+	a.optionalStartup(ctx, "assistant-transcripts", "Assistant history upgrade", err)
 	step()
 	step = a.startupStep("live events and agent")
 	a.buildLiveEvents()
@@ -67,6 +61,11 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		migration.Wait()
 	})
 	migration.start(func() {
+		if err := a.favorites.BackfillRoles(migrationCtx); err != nil && migrationCtx.Err() == nil {
+			a.log.Warn("Could not fill favorite roles", "error", err)
+		}
+	})
+	migration.start(func() {
 		mctx, cancel := context.WithTimeout(migrationCtx, 5*time.Minute)
 		defer cancel()
 		a.migrateLegacyStremio(mctx)
@@ -74,16 +73,13 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 			a.reapplyAddonIndexers()
 		}
 	})
-	if a.pluginsRT.studio != nil {
-		if err := studio.RegisterTools(a.extendRT.tools, studio.ToolDeps{Studio: a.pluginsRT.studio, Registry: a.extendRT.registry, TextResolver: a.pluginTextResolver(), Manager: a.pluginsRT.mgr}); err != nil {
-			return fmt.Errorf("Studio tools: %w", err)
-		}
+	if a.pluginsRT != nil && a.pluginsRT.studio != nil {
+		err := studio.RegisterTools(a.extendRT.tools, studio.ToolDeps{Studio: a.pluginsRT.studio, Registry: a.extendRT.registry, TextResolver: a.pluginTextResolver(), Manager: a.pluginsRT.mgr})
+		a.optionalStartup(ctx, "studio-tools", "Studio tools", err)
 	}
-	if a.agentRT, err = a.buildAgent(ctx, cfg); err != nil {
-		return fmt.Errorf("agent: %w", err)
-	}
+	a.agentRT, err = a.buildAgent(ctx, cfg)
+	a.optionalStartup(ctx, "assistant", "Ask Ether", err)
 	step()
-	return nil
 }
 
 // extensibilityHandlers mounts owner API subtrees (under /ether/api/).

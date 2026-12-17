@@ -133,6 +133,12 @@ func (a *App) refreshPersonalHomes(userID int64) {
 		if !ok || inst == nil {
 			continue
 		}
+		if smallCatalogueHost() {
+			if home, ok := inst.(interface{ InvalidatePersonalHome(int64) }); ok {
+				home.InvalidatePersonalHome(userID)
+			}
+			continue
+		}
 		warm, ok := inst.(interface{ RefreshPersonalHome(int64) })
 		if ok {
 			warm.RefreshPersonalHome(userID)

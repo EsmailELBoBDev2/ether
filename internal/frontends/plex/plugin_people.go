@@ -102,7 +102,7 @@ func (s *Server) readPluginSearchTitles(ctx context.Context, pr *Request, query 
 			}
 			if idx, dup := seen[t.Key]; dup {
 				if t.SearchScore > out[idx].SearchScore {
-					out[idx].SearchScore = t.SearchScore
+					out[idx] = t
 				}
 				continue
 			}
@@ -113,6 +113,8 @@ func (s *Server) readPluginSearchTitles(ctx context.Context, pr *Request, query 
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].SearchScore > out[j].SearchScore
 	})
+	out, _ = frontend.MergeSearchTitleIdentities(nil, out)
+	s.getHost().TitleNames.Rank(query, out)
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
@@ -136,64 +138,54 @@ func fallbackTitleSearchScore(title, query string) float64 {
 
 // mergePluginSearchResults merges catalogue search hits with plugin library
 // search hits, preserving title-first ordering across both sources.
-func mergePluginSearchResults(catalogItems, pluginItems []frontend.Title, aiItems, limit int) []frontend.Title {
-	if len(pluginItems) == 0 {
-		return catalogItems
-	}
-	if len(catalogItems) == 0 {
-		if limit > 0 && len(pluginItems) > limit {
-			return pluginItems[:limit]
-		}
-		return pluginItems
-	}
+func (s *Server) mergePluginSearchResults(query string, catalogItems, pluginItems []frontend.Title, aiItems, limit int) ([]frontend.Title, int) {
 	aiPrefix := min(max(aiItems, 0), len(catalogItems))
 	leadingAI := catalogItems[:aiPrefix]
 	restCatalog := catalogItems[aiPrefix:]
 
-	type scored struct {
-		title frontend.Title
-		score float64
-	}
-	seen := make(map[frontend.RatingKey]bool, len(catalogItems)+len(pluginItems))
-	for _, t := range leadingAI {
-		seen[t.Key] = true
-	}
-	combined := make([]scored, 0, len(restCatalog)+len(pluginItems))
-	total := len(restCatalog) + len(pluginItems)
-	for i, t := range restCatalog {
-		if seen[t.Key] {
-			continue
+	var ranked []frontend.Title
+	switch {
+	case len(pluginItems) == 0:
+		ranked = restCatalog
+	case len(restCatalog) == 0:
+		ranked = pluginItems
+	default:
+		type scored struct {
+			title frontend.Title
+			score float64
 		}
-		seen[t.Key] = true
-		sc := t.SearchScore
-		if sc <= 0 {
-			sc = max(0.75, searchScore(i, total))
+		total := len(restCatalog) + len(pluginItems)
+		combined := make([]scored, 0, total)
+		for i, t := range restCatalog {
+			sc := t.SearchScore
+			if sc <= 0 {
+				sc = max(0.75, searchScore(i, total))
+			}
+			combined = append(combined, scored{title: t, score: sc})
 		}
-		combined = append(combined, scored{title: t, score: sc})
+		for i, t := range pluginItems {
+			sc := t.SearchScore
+			if sc <= 0 {
+				sc = searchScore(len(restCatalog)+i, total)
+			}
+			combined = append(combined, scored{title: t, score: sc})
+		}
+		sort.SliceStable(combined, func(i, j int) bool {
+			return combined[i].score > combined[j].score
+		})
+		ranked = make([]frontend.Title, 0, len(combined))
+		for _, entry := range combined {
+			ranked = append(ranked, entry.title)
+		}
 	}
-	for i, t := range pluginItems {
-		if seen[t.Key] {
-			continue
-		}
-		seen[t.Key] = true
-		sc := t.SearchScore
-		if sc <= 0 {
-			sc = searchScore(len(restCatalog)+i, total)
-		}
-		combined = append(combined, scored{title: t, score: sc})
-	}
-	sort.SliceStable(combined, func(i, j int) bool {
-		return combined[i].score > combined[j].score
-	})
-	out := make([]frontend.Title, 0, len(leadingAI)+len(combined))
-	out = append(out, leadingAI...)
-	for _, entry := range combined {
-		out = append(out, entry.title)
+	out, aiPrefix := frontend.MergeSearchTitleIdentities(leadingAI, ranked)
+	if len(pluginItems) > 0 {
+		s.getHost().TitleNames.Rank(query, out[aiPrefix:])
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
-	return out
+	return out, min(aiPrefix, len(out))
 }
 
 // searchPluginPeople searches people across visible plugin libraries, building

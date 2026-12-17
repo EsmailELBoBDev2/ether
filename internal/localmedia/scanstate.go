@@ -43,17 +43,16 @@ func (s *Service) ScanStateDir(ctx context.Context, rootID int64, rel string) (D
 		return DirFingerprint{}, false, err
 	}
 	var mt, count int64
-	var sampleBackfill int
 	var namesHash, diskRel string
-	err = s.db.QueryRowContext(ctx, `SELECT mtime, entry_count, names_hash, disk_relpath, sample_backfill FROM local_dirs WHERE root_id=? AND relpath=?`,
-		rootID, normRel).Scan(&mt, &count, &namesHash, &diskRel, &sampleBackfill)
+	err = s.db.QueryRowContext(ctx, `SELECT mtime, entry_count, names_hash, disk_relpath FROM local_dirs WHERE root_id=? AND relpath=?`,
+		rootID, normRel).Scan(&mt, &count, &namesHash, &diskRel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirFingerprint{}, false, nil
 	}
 	if err != nil {
 		return DirFingerprint{}, false, err
 	}
-	return DirFingerprint{RelPath: normRel, ModTime: nanoOrZero(mt), EntryCount: count, NamesHash: namesHash, DiskRelPath: diskRel, needsSampleBackfill: sampleBackfill != 0}, true, nil
+	return DirFingerprint{RelPath: normRel, ModTime: nanoOrZero(mt), EntryCount: count, NamesHash: namesHash, DiskRelPath: diskRel}, true, nil
 }
 
 // ScanStateFiles returns the entries recorded directly inside dirRel,
@@ -73,10 +72,42 @@ func (s *Service) ScanStateFiles(ctx context.Context, rootID int64, dirRel strin
 		out = append(out, Entry{
 			RootID: strconv.FormatInt(rootID, 10), RelPath: f.RelPath,
 			DiskRelPath: f.DiskRelPath, Size: f.Size, ModTime: f.ModTime,
-			Key: f.Key, Kind: f.Kind, Unreadable: f.Unreadable, contentSample: f.contentSample,
+			Key: f.Key, Kind: f.Kind, Unreadable: f.Unreadable, contentSample: f.contentSample, indexed: f.indexed,
 		})
 	}
 	return out, nil
+}
+
+// RecordedFilePaths returns known video and link paths for Arr mount alias
+// reconciliation without traversing the root.
+func (s *Service) RecordedFilePaths(ctx context.Context, rootID int64) ([]Entry, error) {
+	paths := []Entry{}
+	err := s.VisitRecordedFilePaths(ctx, rootID, func(entry Entry) error {
+		paths = append(paths, entry)
+		return nil
+	})
+	return paths, err
+}
+
+// VisitRecordedFilePaths streams known link candidates without retaining a
+// root-wide path list. The callback must not query this service's database.
+func (s *Service) VisitRecordedFilePaths(ctx context.Context, rootID int64, visit func(Entry) error) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT relpath, disk_relpath FROM local_files
+		WHERE root_id=? AND missing_since=0 AND kind IN (?,?,?)`, rootID, KindVideo, KindDisc, KindStrm)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entry Entry
+		if err := rows.Scan(&entry.RelPath, &entry.DiskRelPath); err != nil {
+			return err
+		}
+		if err := visit(entry); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // ScanStateDirs returns the rel paths of directories recorded directly

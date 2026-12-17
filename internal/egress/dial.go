@@ -29,6 +29,9 @@ func Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		LogProxyDNS(CapUsenet, host)
+	}
 	switch proxy.Scheme {
 	case "socks5", "socks5h":
 		return dialSOCKS(ctx, proxy, addr)
@@ -143,4 +146,25 @@ func scrub(err error, proxyURL *url.URL) error {
 		return err
 	}
 	return errors.New(msg)
+}
+
+// DialPluginTCP selects the plugin proxy using the approved address, then
+// passes only the already checked numeric destination to the dialer or proxy.
+func DialPluginTCP(ctx context.Context, address, pinned string) (net.Conn, error) {
+	target := &url.URL{Scheme: "https", Host: address}
+	gateway, err := ProxyFunc(CapPlugins)((&http.Request{URL: target}).WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if gateway == nil {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", pinned)
+	}
+	switch gateway.Scheme {
+	case "socks5", "socks5h":
+		return dialSOCKS(ctx, gateway, pinned)
+	case "http", "https":
+		return dialHTTPConnect(ctx, gateway, pinned)
+	default:
+		return nil, ErrNotConfigured
+	}
 }

@@ -482,9 +482,7 @@ func TestNewRollsBackARestoreThatCannotStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Close()
-	blocker := filepath.Join(t.TempDir(), "file")
-	os.WriteFile(blocker, nil, 0o600)
-	name := writeBundle(t, dataDir, func(c *config.Config) { c.Transcode.TempDir = filepath.Join(blocker, "x") })
+	name := writeBundleWithFailingMigration(t, dataDir)
 	st, err := backup.StageLocal(context.Background(), dataDir, name)
 	if err != nil {
 		t.Fatal(err)

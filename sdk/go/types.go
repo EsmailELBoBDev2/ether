@@ -160,6 +160,7 @@ type ScheduleEntry struct {
 
 // Permissions declares the host access a plugin requests.
 type Permissions struct {
+	TCP         *TCPPermission     `json:"tcp,omitempty"`
 	Network     []string           `json:"network,omitempty"`
 	Catalog     string             `json:"catalog,omitempty"`
 	Viewers     *ViewerPermissions `json:"viewers,omitempty"`
@@ -655,9 +656,15 @@ const (
 
 // KindSyncDecl is how a kind's items reach Ether's store.
 type KindSyncDecl struct {
-	Mode    string `json:"mode"` // pull|push
-	Refresh string `json:"refresh,omitempty"`
-	Undo    string `json:"undo,omitempty"` // snapshots|ids, push only
+	Mode    string            `json:"mode"` // pull|push
+	Refresh string            `json:"refresh,omitempty"`
+	OnOpen  *KindOpenSyncDecl `json:"onOpen,omitempty"`
+	Undo    string            `json:"undo,omitempty"` // snapshots|ids, push only
+}
+
+// KindOpenSyncDecl opts a pull library into refresh on an owner visit.
+type KindOpenSyncDecl struct {
+	Job string `json:"job,omitempty"` // optional /ether/job/ name to prepare the catalogue
 }
 
 // KindCacheDecl is the per-library blob cache budget; 0 means server default.
@@ -1174,9 +1181,15 @@ type SourceSearchRequest struct {
 type SourceSearchResponse = StreamResponse
 
 // SourceNZBRequest names an NZB a category search supplied by route ID
-// (GET /ether/nzb/{id}). Answer with the XML document as text.
+// (GET /ether/nzb/{id}). Use SourceNZB for XML or SourceNZBURL for a download.
 type SourceNZBRequest struct {
 	ID string `json:"id"`
+}
+
+// SourceNZBDownload asks Ether to download and keep an NZB up to 50 MiB.
+type SourceNZBDownload struct {
+	URL      string `json:"url"`                // HTTP(S) URL on a host listed in permissions.network.
+	Password string `json:"password,omitempty"` // Archive password, overriding the search result's password when set.
 }
 
 // ReleaseFilesRequest is passed to a ReleaseFiles route handler

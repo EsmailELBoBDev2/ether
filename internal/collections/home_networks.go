@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"hash/fnv"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -33,6 +35,7 @@ var networkAliases = map[string][]string{
 	"hbo max":   {"Max"},
 	"apple tv+": {"Apple TV"},
 	"amc+":      {"AMC Plus"},
+	"itv":       {"ITV1"},
 }
 
 var networkLogoPath = regexp.MustCompile(`^/[a-zA-Z0-9_-]+\.(jpg|png|webp)$`)
@@ -72,7 +75,7 @@ func (s *Service) homeNetworks() []homeNetwork {
 			logo = networkLogos[strings.ToLower(name)]
 		}
 		names := append([]string{name}, networkAliases[strings.ToLower(name)]...)
-		networks = append(networks, homeNetwork{core.Collection{Key: key, Title: name, Kind: "network", Type: core.TypeShow, LogoPath: logo, PosterPath: logo}, names})
+		networks = append(networks, homeNetwork{core.Collection{Key: key, Title: name, Kind: "network", Type: core.TypeShow, LogoPath: logo, PosterPath: logo, GeneratedPoster: s.art != nil}, names})
 		if len(networks) == core.MaxCollectionCards {
 			break
 		}
@@ -90,7 +93,7 @@ func (s *Service) HomeNetworkKeys() []core.RatingKey {
 
 type networkFacetSource interface {
 	HomeNetworkPresence(context.Context, []core.Filter, []string) (map[string]core.RatingKey, error)
-	HomeNetworkFacet(context.Context, core.Filter, string, int) ([]core.Title, error)
+	HomeNetworkWindow(context.Context, []core.Filter, []string, int) ([]core.Title, error)
 }
 
 func (s *Service) networkFilters(ctx context.Context, u *core.User) ([]core.Filter, error) {
@@ -148,29 +151,16 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 		if err != nil {
 			return core.Collection{}, nil, err
 		}
-		var titles []core.Title
-		seen := map[core.RatingKey]bool{}
-		for _, f := range filters {
-			for _, name := range n.names {
-				items, err := source.HomeNetworkFacet(ctx, f, name, networkTitleWindow)
-				if err != nil {
-					return core.Collection{}, nil, err
-				}
-				for _, item := range items {
-					if !seen[item.Key] {
-						titles = append(titles, item)
-						seen[item.Key] = true
-					}
-				}
-			}
+		titles, err := source.HomeNetworkWindow(ctx, filters, n.names, networkTitleWindow)
+		if err != nil {
+			return core.Collection{}, nil, err
 		}
-		if len(titles) == 0 {
-			break
+		if len(titles) != 0 {
+			orderNetworkTitles(titles, s.now())
+			applyNetworkArtwork(&n.card, s.NetworkCardArtwork(ctx, n.card.Title, false))
+			return n.card, titles, nil
 		}
-		slices.SortFunc(titles, func(a, b core.Title) int {
-			return cmp.Or(cmp.Compare(b.Popularity, a.Popularity), b.Released.Compare(a.Released), cmp.Compare(a.Key, b.Key))
-		})
-		return n.card, titles[:min(len(titles), networkTitleWindow)], nil
+		break
 	}
 	return core.Collection{}, nil, core.ErrNotFound
 }
@@ -198,4 +188,37 @@ func (s *Service) networkCardPage(ctx context.Context, u *core.User, key core.Ra
 		members = append(members, core.CollectionCardMember{Position: int64(i), Key: title.Key})
 	}
 	return members, buildHash(core.CollectionSpec{}, keys, nil), nil
+}
+
+// Rank the existing popularity-index window by recent activity. A show that
+// last aired years ago needs substantially more popularity to lead the page.
+func orderNetworkTitles(titles []core.Title, now time.Time) {
+	type rank struct {
+		score    float64
+		activity time.Time
+	}
+	ranks := make(map[core.RatingKey]rank, len(titles))
+	for _, title := range titles {
+		activity := title.Released
+		if title.LastAirDate.After(activity) && !title.LastAirDate.After(now) {
+			activity = title.LastAirDate
+		}
+		age := max(now.Sub(activity).Hours()/24, 0)
+		popularity := math.Log1p(max(title.Popularity, 0)) + 0.25*math.Log1p(float64(max(title.VoteCount, 0)))
+		decay := 1 + age/180
+		ranks[title.Key] = rank{popularity / (decay * decay), activity}
+	}
+	slices.SortFunc(titles, func(a, b core.Title) int {
+		x, y := ranks[a.Key], ranks[b.Key]
+		return cmp.Or(cmp.Compare(y.score, x.score), y.activity.Compare(x.activity), cmp.Compare(a.Key, b.Key))
+	})
+}
+
+// QueueHomeNetworkArtwork starts lookups for the visible cards selected for Home.
+func (s *Service) QueueHomeNetworkArtwork(ctx context.Context, cards []core.Collection) {
+	for _, card := range cards {
+		if card.Key.IsHomeNetwork() {
+			s.NetworkCardArtwork(ctx, card.Title, true)
+		}
+	}
 }

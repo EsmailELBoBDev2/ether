@@ -61,6 +61,7 @@ func mergeKeywordSearch(query string, titles, pluginHits []core.Title) []core.Ti
 	// Rank with title coverage before comparing the sources' scores.
 	// Preserve named franchises, aliases and people whose displayed title
 	// need not contain the query. Only matching titles count for the cutoff.
+	matchName := catalog.TitleNameMatcher(query)
 	matched := make([]core.Title, 0, len(items))
 	var fallback []core.Title
 	full := 0
@@ -68,7 +69,7 @@ func mergeKeywordSearch(query string, titles, pluginHits []core.Title) []core.Ti
 		if matchTitle(t) {
 			matched = append(matched, t)
 			full++
-		} else if t.Key.IsPluginKey() && t.SearchScore >= unscopedPluginScore(pluginNamedScore) ||
+		} else if matchName(t) != catalog.UnmatchedTitleName || t.Key.IsPluginKey() && t.SearchScore >= unscopedPluginScore(pluginNamedScore) ||
 			!t.Key.IsPluginKey() && t.SearchScore >= unifiedNamedScore {
 			matched = append(matched, t)
 		} else {
@@ -87,8 +88,9 @@ func mergeKeywordSearch(query string, titles, pluginHits []core.Title) []core.Ti
 // "breaking bad". A description's words are rarely all in one title.
 func namesTitle(query string, items []core.Title) bool {
 	words := foldWords(query)
+	matchName := catalog.TitleNameMatcher(query)
 	for i := range items {
-		if items[i].SearchScore >= unifiedNamedScore {
+		if items[i].SearchScore >= unifiedNamedScore || matchName(items[i]) != catalog.UnmatchedTitleName {
 			return true
 		}
 		if len(words) > 0 && (holdsWords(foldWords(items[i].Title), words) || holdsWords(foldWords(items[i].OriginalTitle), words)) {
@@ -184,7 +186,9 @@ func (s *Service) UnifiedSearch(ctx context.Context, viewer *core.Viewer, device
 		return frontend.UnifiedSearchPage{SearchPage: page, Match: frontend.SearchMatchNone}, nil
 	}
 	out := frontend.UnifiedSearchPage{SearchPage: page, Match: frontend.SearchMatchTitle}
-	if confident && page.Pending && namesExactTitle(query, page.Page.Items) {
+	matchName := catalog.TitleNameMatcher(query)
+	if confident && page.Pending && ((len(page.Rank) > 0 && page.Rank[0].ExactTitle) ||
+		(len(page.Page.Items) > 0 && matchName(page.Page.Items[0]) != catalog.UnmatchedTitleName)) {
 		// The completed local answer is sufficient. Supplemental catalogue
 		// lookups can finish in the background without replacing this list.
 		out.Pending = false

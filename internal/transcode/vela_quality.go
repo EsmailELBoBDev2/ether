@@ -23,6 +23,13 @@ func IsVelaAdaptiveFloor(r core.HLSRung) bool {
 	return strings.HasPrefix(r.ID, "240p")
 }
 
+// Also recognize a floor decision installed as the base when the client's
+// initial bandwidth estimate cannot carry the next rung.
+func velaFloorDecision(info core.MediaInfo, d core.Decision) bool {
+	return d.EncodesVideo(info) && d.MaxHeight > 0 && d.MaxHeight <= velaAdaptiveFloorHeight &&
+		videoBitrate(info, d) <= 204
+}
+
 func (m *Manager) QualitySupport() QualitySupport {
 	return qualitySupportFor(m.hardware())
 }
@@ -140,6 +147,41 @@ func VelaAdaptiveBaseAudio(info core.MediaInfo, base core.Decision, caps core.Cl
 		return d, true
 	}
 	return base, false
+}
+
+// VelaAdaptiveSelectedAudio preserves the selected AC-3 stream across the
+// entire switching set. If it needs conversion, prefer a compatible layout
+// with as many of the original channels as the client can play.
+func VelaAdaptiveSelectedAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxKbps int) (core.Decision, bool) {
+	a := pickAudio(info, base.AudioStream)
+	if info.Video() == nil || a == nil || a.Codec != "ac3" {
+		return VelaAdaptiveBaseAudio(info, base, caps, maxKbps)
+	}
+	if base.AudioCopy && caps.SupportsAudio(a.Codec) && !segmentedAudioRefused(caps, a.Codec) {
+		return base, true
+	}
+	if len(caps.TranscodeAudioCodecs) > 0 {
+		caps.AudioCodecs = caps.TranscodeAudioCodecs
+	}
+	best, channels := base, 0
+	width, height := HLSVideoSize(info, base)
+	height = max(height, width*9/16)
+	for _, codec := range []string{"aac", "eac3", "ac3"} {
+		if !caps.SupportsAudio(codec) || segmentedAudioRefused(caps, codec) {
+			continue
+		}
+		d := base
+		d.Kind, d.AudioCodec, d.AudioCopy = core.DecisionTranscode, codec, false
+		d.AudioChannels, d.AudioSampleRate, d.AudioBitrateKbps = min(a.Channels, 6), 48000, 0
+		applyAudioLimits(&d, a, caps)
+		if d.AudioSampleRate == noCompatibleAudioRate || decisionAudioChannels(d, a) <= channels {
+			continue
+		}
+		d.AudioBitrateKbps = velaAdaptiveAudioKbps(d, caps, height)
+		d.BitrateKbps = videoBitrate(info, base) + decisionAudioKbps(info, d)
+		best, channels = d, decisionAudioChannels(d, a)
+	}
+	return best, channels > 0
 }
 
 func velaAdaptiveAudioKbps(d core.Decision, caps core.ClientCaps, height int) int {

@@ -67,7 +67,8 @@ func TestReleaseChoiceEndpointAndPlayback(t *testing.T) {
 		t.Fatalf("first listing: status=%d body=%s err=%v", w.Code, w.Body, err)
 	}
 	row := body.Releases[0]
-	if !row.Cached || row.PartKey == "" || row.Size != 4<<30 {
+	// #1557: the release row reports the probed payload size.
+	if !row.Cached || row.PartKey == "" || row.Size != 8_000_000_000 {
 		t.Fatalf("candidate metadata: %+v", row)
 	}
 	w = f.get(t, path)

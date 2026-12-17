@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
@@ -84,6 +85,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if !s.resolverCfg().OneVersionPerResolution {
 			versions = s.withMoreVersions(ctx, req, versions)
 		}
+		if labels {
+			versions = s.presentResolvedAuto(ctx, req, versions)
+			versions = labelEditionAuto(versions)
+		} else {
+			versions = limitVersions(versions, limit)
+		}
 	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
@@ -93,18 +100,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if len(cached) == 0 {
 			return s.versionSlots(ctx, req, limit, false)
 		}
-		for j := range cached {
-			v := &cached[j]
-			if !v.Info.Estimated || v.Release.ID == v.ID {
-				continue
-			}
-			if info, ok := s.probedMediaFor(v.Release); ok {
-				if lang := core.VersionSlotLanguage(v.ID); lang != "" {
-					info = releasepolicy.MarkDefaultAudioLanguage(info, lang)
-				}
-				v.Info = info
-			}
-		}
+		s.refreshSlotProbes(cached)
 		refreshCachedAudio(req.Title, cached)
 		if s.resolverCfg().LanguageVersions {
 			return cached, nil
@@ -121,18 +117,29 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				if slots[j].ID != version.ID || version.Release.ID == "" || version.Release.ID == version.ID {
 					continue
 				}
-				if req.Client.Protocol == "plex" && !slots[j].Auto {
-					// Preserve the ranked release's source in Plex's lightweight
-					// menu. The slot still owns selection and admission.
-					slots[j].Label = version.Label
+				if req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client) {
+					// The search card shows only Auto. Keep its cached release
+					// and facts together, just as on the full version menu.
+					slots[j] = version
+					break
+				}
+				plexSlot := req.Client.Protocol == "plex" && !slots[j].Auto
+				if plexSlot {
+					version.Info = version.DisplayMedia(req.Title.Runtime)
 				}
 				if version.Info.HasPlayableMedia() {
 					slots[j].Info = version.Info
 				}
+				if plexSlot {
+					// Carry the picked release's display rate without changing
+					// the lightweight slot's identity or advertised file facts.
+					slots[j].Label = version.Label
+					slots[j].Info.BitrateKbps = version.Info.BitrateKbps
+				}
 				break
 			}
 		}
-		return slots, err
+		return appendCachedEditionVersions(slots, cached), err
 	}
 	if labels && core.LocalResponse(ctx) {
 		if req.Title == nil {
@@ -159,7 +166,10 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				for _, r := range s.nativeLocalFilesFor(ctx, req) {
 					results = withRelease(results, r)
 				}
-				if searchWarm || len(results) > 0 {
+				// A remembered or played source can be ranked even if the
+				// search cache is empty. Keep plugin ranking off this path.
+				if searchWarm || len(results) > 0 || req.PlayedRelease != "" ||
+					s.viewerTitleChoiceForResolve(req, nil) != nil {
 					dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 					if !usesPluginRanking(dec.profile) {
 						if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {
@@ -202,11 +212,29 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
 			}
 		}
+		if req.Client.Protocol == "plex" {
+			s.refreshSlotProbes(versions)
+		}
 		refreshCachedAudio(req.Title, versions)
 		return versions, nil
 	}
 	versions, _, err = s.evalVersionSlots(ctx, req, limit, labels, true)
 	return versions, err
+}
+
+func (s *Service) refreshSlotProbes(versions []core.ReleaseVariant) {
+	for j := range versions {
+		v := &versions[j]
+		if !v.Info.Estimated || v.Release.ID == "" || (v.Release.ID == v.ID && !v.EditionSlot) {
+			continue
+		}
+		if info, ok := s.probedMediaFor(v.Release); ok {
+			if lang := core.VersionSlotLanguage(v.ID); lang != "" {
+				info = releasepolicy.MarkDefaultAudioLanguage(info, lang)
+			}
+			v.Info = info
+		}
+	}
 }
 
 func withoutUnfilledVersionSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
@@ -231,6 +259,7 @@ func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.Rel
 	}
 	if auto.Release.ID != rel.ID {
 		auto.Release = rel
+		auto.EditionSlot = false
 		auto.Edition = rel.Info.Edition
 		auto.AboveProfileLimit = false
 		if info, ok := s.probedMediaFor(rel); ok {
@@ -472,7 +501,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	req.Client = dec.caps
 	profile := dec.profile
 	langVersions := s.languageVersionLanguages(profile, req.User)
-	var candidates []candidate
+	var candidates, strictCandidates []candidate
 	var discCandidates []candidate
 	var stereoCandidates []candidate
 	var auto core.Release
@@ -508,7 +537,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				clearCands := clearIdentityVariants(ranked)
 				discCandidates = rankDiscCandidates(clearCands, pinID)
 				strictCands := pinFirst(s.menuAudioCandidates(clearCands, langVersions, req.Title), pinID)
-				candidates = strictCands
+				strictCandidates, candidates = strictCands, strictCands
 				if s.resolverCfg().OfferHigherVersions {
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
 						if pool, _, e := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, relaxed, results, nil, pinID, false); e == nil {
@@ -574,7 +603,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				if slot.Kind == "language" {
 					slotWanted = wantedForLanguage(wanted, slot.Language)
 				}
-				info = estimateVariantInfo(req.Title, r, slotWanted)
+				info = estimateVariantInfo(req.Title, sizedForEpisode(r), slotWanted)
 			}
 			kind := "alt"
 			if i == 0 {
@@ -598,6 +627,12 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			// target as file facts lets clients pick a fictitious source
 			// over Auto. Keep the selector so an explicit pick can search.
 			info = core.MediaInfo{Estimated: true, Duration: req.Title.Runtime}
+			if req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client) {
+				// Use the slot's target tier for the cold picker rate.
+				// The selector still has no file, container or tracks.
+				info.BitrateKbps = typicalVariantKbps(height, "")
+				info.SyntheticBitrate = true
+			}
 		}
 		v := core.ReleaseVariant{ID: slot.id(), Label: label, FixedLabel: onePerResolution, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
 		if labels {
@@ -614,6 +649,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		out = dedupeVersionSlots(out)
 	}
 	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)
+	out = s.withEditionVersions(ctx, req, out, strictCandidates, candidates, profile, wanted, searchWarm, limit)
 	if !onePerResolution && labels && req.Client.Protocol == "vela" && !req.Client.Download {
 		seen := map[string]bool{}
 		added := 0
@@ -829,16 +865,22 @@ type autoSelectionKey struct {
 	profile  string
 	pin      string
 	choice   string
-	played   string
-	selector string
+	audio    string
+	original bool
+	height   int
+	hdr      bool
+	dv       bool
 }
 
 type recentAutoSelection struct {
-	release core.Release
-	expires time.Time
+	release    core.Release
+	reason     core.AutoSelectionReason
+	pinned     bool
+	remembered bool
+	expires    time.Time
 }
 
-const recentAutoSelectionTTL = time.Minute
+const recentAutoSelectionTTL = 15 * time.Minute
 
 func (s *Service) slotAutoSelectionKey(req core.ResolveRequest, profile core.QualityProfile) autoSelectionKey {
 	req.Prefer, req.PreferredOnly = "", false
@@ -847,7 +889,9 @@ func (s *Service) slotAutoSelectionKey(req core.ResolveRequest, profile core.Qua
 		title: req.Title.Key, client: req.Client.ClientID, product: req.Client.Product,
 		surface: req.Client.Protocol, profile: profile.SelectionIdentity(),
 		pin: s.pinFlightKey(req), choice: s.viewerChoiceFlightKey(req),
-		played: req.PlayedRelease, selector: req.PlayedSelector,
+		audio:    strings.Join(wantedAudio(profile, req.User, s.catalogLanguage()), ","),
+		original: releasepolicy.PrefersOriginalAudio(profile, req.User),
+		height:   profile.MaxHeight, hdr: profile.AllowHDR, dv: profile.AllowDolbyVision,
 	}
 	if req.User != nil {
 		key.viewer = req.User.ID
@@ -857,7 +901,8 @@ func (s *Service) slotAutoSelectionKey(req core.ResolveRequest, profile core.Qua
 
 // Keep the actual Auto winner for the follow-up version read or Play. A
 // ranked lead can differ after playback preferences and validation run.
-func (s *Service) rememberSlotAuto(key autoSelectionKey, release core.Release) {
+func (s *Service) rememberSlotAuto(key autoSelectionKey, resolved *core.Resolution, pinned, remembered bool) {
+	release := resolved.Release
 	if release.ID == "" {
 		return
 	}
@@ -869,15 +914,46 @@ func (s *Service) rememberSlotAuto(key autoSelectionKey, release core.Release) {
 		s.recentAutoSelections = make(map[autoSelectionKey]recentAutoSelection)
 	}
 	boundMap(s.recentAutoSelections, 128, func(p recentAutoSelection) bool { return !now.Before(p.expires) })
-	s.recentAutoSelections[key] = recentAutoSelection{release: release, expires: now.Add(recentAutoSelectionTTL)}
+	s.recentAutoSelections[key] = recentAutoSelection{
+		release: release, reason: resolved.AutoSelectionReason,
+		pinned: pinned, remembered: remembered,
+		expires: now.Add(recentAutoSelectionTTL),
+	}
 }
 
-func (s *Service) selectedSlotAuto(req core.ResolveRequest, profile core.QualityProfile, ranked []candidate) core.Release {
-	key := s.slotAutoSelectionKey(req, profile)
+// RecordDeliveredAuto also covers prepared/resumed sources and fallbacks
+// opened by playback without another resolver call.
+func (s *Service) RecordDeliveredAuto(ctx context.Context, req core.ResolveRequest, resolved *core.Resolution) {
+	if ctx.Err() != nil || resolved == nil || req.Title == nil || req.Client.Download || req.Client.BroadcastBitrateKbps != 0 {
+		return
+	}
+	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+	req.Client = dec.caps
+	key := s.slotAutoSelectionKey(req, dec.profile)
+	pinned := resolved.PreferenceUsed == resolved.Release.ID && resolved.PreferenceUsed != ""
+	if pin, _ := s.pinForResolve(req); pin != nil && !pin.Fallback && pin.Release.ID == resolved.Release.ID {
+		pinned = true
+	}
+	previous, ok := s.recentSlotAuto(key)
+	remembered := resolved.Release.RememberedVersion || ok && sameReleaseFile(previous.release, resolved.Release) && previous.remembered
+	s.rememberSlotAuto(key, resolved, pinned, remembered)
+}
+
+func (s *Service) recentSlotAuto(key autoSelectionKey) (recentAutoSelection, bool) {
 	s.mu.RLock()
 	pick := s.recentAutoSelections[key]
 	s.mu.RUnlock()
-	if !s.now().Before(pick.expires) || s.VersionSourceUnavailable(req.Title.Key, pick.release) {
+	return pick, s.now().Before(pick.expires) && !s.VersionSourceUnavailable(key.title, pick.release)
+}
+
+func (s *Service) selectedSlotAuto(req core.ResolveRequest, profile core.QualityProfile, ranked []candidate) core.Release {
+	// Menus and alternative slots that know the played release use the
+	// existing played-source rules in slotAutoWithSource.
+	if req.PlayedRelease != "" {
+		return core.Release{}
+	}
+	pick, ok := s.recentSlotAuto(s.slotAutoSelectionKey(req, profile))
+	if !ok {
 		return core.Release{}
 	}
 	for _, c := range ranked {
@@ -886,6 +962,64 @@ func (s *Service) selectedSlotAuto(req core.ResolveRequest, profile core.Quality
 		}
 	}
 	return core.Release{}
+}
+
+// presentResolvedAuto overlays the last playback decision on the published
+// menu when the caller has no played release. A rescue or fallback source
+// need not be present in its search snapshot.
+func (s *Service) presentResolvedAuto(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant) []core.ReleaseVariant {
+	if req.Title == nil || req.PlayedRelease != "" || req.Client.Download || req.Client.BroadcastBitrateKbps != 0 ||
+		req.PreferredOnly || !core.IsAutoVersionSelector(req.Prefer) || len(req.Exclude)+len(req.ExcludeReleases) != 0 {
+		return versions
+	}
+	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+	req.Client = dec.caps
+	pick, ok := s.recentSlotAuto(s.slotAutoSelectionKey(req, dec.profile))
+	if !ok {
+		return versions
+	}
+	rel := pick.release
+	if isNativeLocalFile(rel) {
+		allowed := s.nativeLocalFilesFor(ctx, req)
+		index := slices.IndexFunc(allowed, func(r core.Release) bool { return r.GUID == rel.GUID })
+		if index < 0 {
+			return versions
+		}
+		rel = allowed[index]
+	}
+	if len(versions) == 0 {
+		slot := versionSlot{Kind: "auto"}
+		versions = []core.ReleaseVariant{{ID: slot.id(), Label: slotLabel(slot), Auto: true, FixedLabel: s.resolverCfg().OneVersionPerResolution}}
+	} else if !versions[0].Auto || req.ResumePlayback && versions[0].AutoSelectionReason == core.AutoResumeSource &&
+		(!core.IsAutoVersionSelector(req.PlayedSelector) || versions[0].Release.ID == rel.ID) {
+		return versions
+	} else {
+		versions = slices.Clone(versions)
+	}
+
+	auto := &versions[0]
+	if auto.Release.ID != rel.ID || auto.Release.SelectedFileScope() != rel.SelectedFileScope() {
+		auto.EditionSlot = false
+		if !core.IsAutoVersionSelector(auto.ID) {
+			auto.ID = core.KindAutoVersionID
+		}
+		auto.Edition = rel.Info.Edition
+		auto.AboveProfileLimit = false
+		auto.PreferredAudioStream = nil
+		if info, ok := s.probedMediaFor(rel); ok {
+			auto.Info = info
+		} else {
+			auto.Info = estimateVariantInfo(req.Title, rel, wantedAudio(dec.profile, req.User, s.catalogLanguage()))
+		}
+		if !auto.FixedLabel {
+			auto.Label = releaseparse.WithStereoLabel(autoLabel(rel), releaseparse.StereoLayout(rel, "", auto.Info))
+		}
+	}
+	auto.Release = rel
+	auto.Pinned, auto.Remembered = pick.pinned, pick.remembered
+	auto.Availability, auto.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, rel, false, true)
+	auto.AutoSelectionReason = pick.reason
+	return versions
 }
 
 // slotAutoWithSource mirrors the preferred pin and viewer choice order in Resolve.

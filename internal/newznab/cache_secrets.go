@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -30,10 +31,22 @@ import (
 const cacheFormat = 3
 
 type cachedResults struct {
-	Identity      string         `json:"identity,omitempty"`
-	Format        int            `json:"format"`
-	Releases      []core.Release `json:"releases"`
-	PrivateHashes []string       `json:"privateHashes,omitempty"`
+	Origins       map[string]*core.ReleaseOrigin `json:"origins,omitempty"`
+	Identity      string                         `json:"identity,omitempty"`
+	Format        int                            `json:"format"`
+	Releases      []core.Release                 `json:"releases"`
+	PrivateHashes []string                       `json:"privateHashes,omitempty"`
+}
+
+func cacheOriginKey(row int) string {
+	return "row:" + strconv.Itoa(row)
+}
+
+func (doc cachedResults) releaseOrigin(row int) *core.ReleaseOrigin {
+	if origin := doc.Origins[cacheOriginKey(row)]; origin != nil {
+		return origin
+	}
+	return doc.Origins[doc.Releases[row].ID]
 }
 
 // minAddonSecret is the shortest addon path segment treated as a secret:
@@ -236,6 +249,11 @@ func (c *Client) decodeCachedPrivate(raw string) ([]core.Release, []string, bool
 	for i := range doc.Releases {
 		if doc.Releases[i].IndexerID == "" && !cfg.UsesBackend() {
 			doc.Releases[i].ID = releaseID(indexerIDFor(cfg), doc.Releases[i].GUID, doc.Releases[i].NZBURL+doc.Releases[i].Name)
+		}
+	}
+	if len(doc.Origins) != 0 {
+		for i := range doc.Releases {
+			doc.Releases[i].Origin = doc.releaseOrigin(i)
 		}
 	}
 	return c.bindReleases(doc.Releases), doc.PrivateHashes, true

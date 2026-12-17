@@ -197,6 +197,10 @@ func (s *Service) hasRecentStall(r core.Release) bool {
 // honest source-history reason when a hard limit demotes the release: the
 // client's declared bitrate or stall-backed source read speed.
 func (s *Service) deliveryFitReason(r core.Release, caps core.ClientCaps, title *core.Title) (int, int, string) {
+	if caps.NoDeviceFit {
+		// Keep the owner's bitrate rule, independent of device and delivery speed.
+		return sourceBandwidthFit(r, core.ClientCaps{MaxBitrateKbps: caps.QualityRuleMaxBitrateKbps}, title), 0, ""
+	}
 	fit := sourceBandwidthFit(r, caps, title)
 	reason := ""
 	if fit < 0 {

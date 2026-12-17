@@ -117,22 +117,41 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 		return nil, nil
 	}
 	req.User = s.app.withEffectiveLanguages(ctx, req.User)
-	if req.PlayedRelease == "" && s.app.playback != nil && req.User != nil && req.User.ID > 0 && req.Title != nil {
-		if _, played, sel, ok := s.app.playback.ResumedVersionForTitle(ctx, req.User, req.Title, req.Client); ok {
-			req.PlayedRelease = played.ID
-			req.PlayedSelector = sel
-			relCopy := played
-			req.PlayedReleaseRecord = &relCopy
-			req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
-		}
-	}
+	resume := s.addMenuResume(ctx, &req)
 	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	variants, err := s.app.resolver.Variants(ctx, req, max)
 	if err == nil && s.app.playback != nil {
 		variants = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, variants)
+		applyMenuResume(req, variants, resume)
 	}
 	s.app.projectVersionAudio(ctx, req, variants)
 	return variants, err
+}
+
+// addMenuResume supplies the release and its validated probe together. The
+// menu can use the probe even when the search descriptor lacks file bindings
+// learned when playback opened the release.
+func (s surfaceEditions) addMenuResume(ctx context.Context, req *core.ResolveRequest) core.MediaInfo {
+	if req.PlayedRelease != "" || s.app.playback == nil || req.User == nil || req.Title == nil {
+		return core.MediaInfo{}
+	}
+	info, played, selector, ok := s.app.playback.ResumedVersionForTitle(ctx, req.User, req.Title, req.Client)
+	if !ok {
+		return core.MediaInfo{}
+	}
+	req.PlayedRelease, req.PlayedSelector, req.PlayedReleaseRecord = played.ID, selector, &played
+	req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
+	return info
+}
+
+func applyMenuResume(req core.ResolveRequest, variants []core.ReleaseVariant, info core.MediaInfo) {
+	if len(variants) == 0 || !variants[0].Auto || !info.HasPlayableMedia() || req.PlayedReleaseRecord == nil {
+		return
+	}
+	auto, played := &variants[0], req.PlayedReleaseRecord
+	if auto.Release.ID == played.ID && auto.Release.SelectedFileScope() == played.SelectedFileScope() {
+		auto.Info = info
+	}
 }
 
 func (s surfaceEditions) stepAsideHolds(protocol core.Protocol, title *core.Title) bool {
@@ -270,22 +289,16 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 	if s.app.resolver == nil {
 		return nil, nil
 	}
+	var resume core.MediaInfo
 	if labels {
 		req.User = s.app.withEffectiveLanguages(ctx, req.User)
-		if req.PlayedRelease == "" && s.app.playback != nil && req.User != nil && req.User.ID > 0 && req.Title != nil {
-			if _, played, sel, ok := s.app.playback.ResumedVersionForTitle(ctx, req.User, req.Title, req.Client); ok {
-				req.PlayedRelease = played.ID
-				req.PlayedSelector = sel
-				relCopy := played
-				req.PlayedReleaseRecord = &relCopy
-				req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
-			}
-		}
+		resume = s.addMenuResume(ctx, &req)
 	}
 	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	versions, err := s.app.resolver.VersionSlots(ctx, req, max, labels)
 	if err == nil && labels && s.app.playback != nil {
 		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
+		applyMenuResume(req, versions, resume)
 	}
 	if labels {
 		s.app.projectVersionAudio(ctx, req, versions)
@@ -325,7 +338,11 @@ func (s surfaceEditions) ReleaseChoices(ctx context.Context, req core.ResolveReq
 		return nil, nil
 	}
 	req.User = s.app.withEffectiveLanguages(ctx, req.User)
-	return s.app.resolver.ReleaseChoices(ctx, req, live)
+	versions, err := s.app.resolver.ReleaseChoices(ctx, req, live)
+	if err == nil && s.app.playback != nil {
+		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
+	}
+	return versions, err
 }
 
 func (s surfaceEditions) CheckReleaseChoice(ctx context.Context, req core.ResolveRequest, release core.Release, actual core.MediaInfo) error {

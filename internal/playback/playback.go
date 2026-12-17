@@ -118,6 +118,11 @@ type Deps struct {
 	// for (RemuxDB), from memory. It fills only versions Ether has not
 	// probed, and the facts stay Estimated.
 	ExternalMediaInfo func(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool)
+	// ArrPlaybackFacts returns indexed stream facts and whether a recording
+	// is Arr-managed, including when its import has yet to fill in facts.
+	ArrPlaybackFacts func(context.Context, core.Release) (core.MediaInfo, bool)
+	// ProbeDeferredLocal reads media facts for a local release on first use.
+	ProbeDeferredLocal func(context.Context, core.Release) (core.MediaInfo, bool)
 	// ContentIDOf maps a release ID to its known W116 content ID in memory.
 	ContentIDOf func(releaseID string) string
 	// OnVersionProbed notifies listeners when probe facts are recorded for a release.
@@ -167,7 +172,7 @@ type Options struct {
 	WriteStallTimeout time.Duration
 	// StoppedGrace ends a session this long after a "stopped" timeline (default 1m).
 	StoppedGrace time.Duration
-	// PrepareTimeout bounds resolve+open+probe (default 90s).
+	// PrepareTimeout bounds resolve+open+probe (default 90s). Viewer starts can use a shorter deadline.
 	PrepareTimeout time.Duration
 	// AbandonedPrepareGrace keeps a Prepare running this long after its
 	// last caller gave up (default 30s; negative cancels at once). A Plex
@@ -299,8 +304,12 @@ type Manager struct {
 	deliveryMu        sync.Mutex
 	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
+	identityFailures  playbackIdentityFailures
 	fileFailures      map[string]string
 	openFailures      map[core.RatingKey]map[string]bool
+	stalledMu         sync.Mutex
+	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]uint64
+	stalledVersion    uint64
 	subtitleScheduled map[string]bool
 	subtitleRunning   bool
 	channelWarmActive int
@@ -353,6 +362,7 @@ type Manager struct {
 	reservations   map[identity]core.PlaySession
 	usenetClaims   map[*session]int
 	channelGroups  map[identity]string
+	velaReplays    map[identity]*velaReplay
 	externalGroups map[string]externalGroup
 	lastCaps       map[int64]core.ClientCaps
 	warm           map[identity]*warmEntry
@@ -467,6 +477,7 @@ type flight struct {
 	addonPlay *core.OnDemandPlay
 	done      chan struct{}
 	sourced   chan struct{} // closed when Prepare starts opening a resolved release
+	headers   plexHeaderProbe
 	cancel    context.CancelFunc
 	waiters   int
 	detached  bool
@@ -494,6 +505,8 @@ type flight struct {
 	reused          *core.PlaySession // matched active source at admission
 	failedSess      *session
 	err             error
+
+	deadlineExceeded bool // published with err when done closes
 	// kind, when set, makes this flight open a non-catalogue plugin item
 	// instead of resolving a catalogue title (spec §15.1).
 	kind *core.KindInput
@@ -1209,6 +1222,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		if g != nil && g.filePlaybackFailure.Load() != nil && !caps.Download && !caps.StaticRead && !core.DiscNavigation(ctx) {
 			return false
 		}
+		if g != nil && m.releaseNeedsStallVerification(key, g.releaseID()) && !caps.Download && !caps.StaticRead && s.id != reuseID {
+			return false
+		}
 		if !recheckLocal || exact || !isAutoVersionSelector(prefer) || s.id == reuseID ||
 			!m.ownerPinAllows(s, "") {
 			return true
@@ -1384,7 +1400,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 							m.recordTimeline(s, TimelineEvent{
 								Kind:    "candidate",
 								Level:   "info",
-								Message: "Skipped candidate " + releaseLabel(g.res.Release),
+								Message: "Skipped candidate " + timelineReleaseName(g.res.Release),
 								Detail:  refusal.Error(),
 							})
 							continue
@@ -1482,7 +1498,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		if detail || unattended || caps.BroadcastBitrateKbps > 0 {
 			parent = ctx
 		}
-		wctx, cancel := context.WithTimeout(parent, m.opts.PrepareTimeout)
+		wctx, cancel := m.startupContext(parent, caps, !detail && !unattended && !preroll)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
 		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
 		m.flights[fk] = f
@@ -1538,6 +1554,12 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 				}
 				return m.prepareOwnedWithin(ctx, wait, user, key, caps, picked, exact, deferSupersession, playRequested, reuseID)
+			}
+			if wait > 0 && caps.Protocol == "webdav" && f.deadlineExceeded {
+				if err := ctx.Err(); err != nil {
+					return nil, f.sources, err
+				}
+				return nil, f.sources, core.ErrPrepareSlow
 			}
 			if prior != nil && canReuseAfterPrepareFailure(f.err) &&
 				m.claimAbandonedPrepare(ctx, prior, id, user, caps, prefer, exact, deferSupersession, arrived) {
@@ -1686,6 +1708,10 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		close(f.done)
 	}()
 	s, err := m.prepare(ctx, fk.id, user, caps, fk.prefer, fk.exact, fk.deferSupersession, f.kind, f, fk.reuseID)
+	f.deadlineExceeded = errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if errors.Is(context.Cause(ctx), core.ErrPlaybackSourceTimeout) && errors.Is(err, context.DeadlineExceeded) {
+		err = core.ErrPlaybackSourceTimeout
+	}
 	if err != nil && core.ClientConversionDisabled(ctx) {
 		err = frontend.ReportClientConversionRefusal(err, m.videoTranscodingOff())
 	}
@@ -1725,7 +1751,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		if !playAt.IsZero() {
 			s.exp.noteRequest(playAt)
 		}
-		// A bounded surface prepare (Vela) returns ErrPrepareSlow and the
+		// A bounded surface prepare can return ErrPrepareSlow and the
 		// client polls until a retry finds the session. Only the first
 		// poll is the viewer's Play, and it is recorded as the attempt,
 		// not as playAt; without it the start time would count from the
@@ -1890,6 +1916,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	s.checkedLocalFiles = !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	s.prefer = prefer
 	s.clientCap = core.ClientQualityCapFrom(ctx)
+	if selection, ok := core.PlaybackSourceDecision(ctx); ok && selection.Options.AllowStreamSizeLimit {
+		s.sourceMaxWidth, s.sourceMaxHeight = selection.Options.MaxWidth, selection.Options.MaxHeight
+	}
 	s.offer = core.PlaybackVersionOfferDetails(ctx, prefer)
 	s.notePickedSlot(ctx, prefer)
 	s.exact = exact
@@ -1926,6 +1955,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		g, err = m.openKindInitial(ctx, s, admit)
 	} else {
 		ctx = context.WithValue(ctx, prepareSourceReadyKey{}, sync.OnceFunc(func() { close(f.sourced) }))
+		if caps.Protocol == "plex" {
+			ctx = context.WithValue(ctx, plexHeaderProbeKey{}, &f.headers)
+		}
 		if caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())
@@ -2520,6 +2552,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 		m.byIdent[current] = s
 		s.alias, s.hasAlias = current, true
 	}
+	m.noteVelaReplaySurfaceLocked(s, prepared)
 	m.mu.Unlock()
 	changed := s.preparedOnly != prepared
 	s.preparedOnly = prepared
@@ -2730,6 +2763,7 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 		delete(m.byIdent, s.alias)
 		delete(m.channelGroups, s.alias)
 	}
+	m.noteVelaReplaySurfaceLocked(s, true)
 	s.mu.Lock()
 	s.closed = true
 	s.addonPlay.Cancel()

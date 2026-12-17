@@ -14,6 +14,7 @@ import (
 type Auth = core.Auth
 type ExactVariantPlayback = core.ExactVariantPlayback
 type CachedVariantPlayback = core.CachedVariantPlayback
+type ClientOpeningBudgetPlayback = core.ClientOpeningBudgetPlayback
 type Catalog = core.Catalog
 
 // SeasonChildrenDisplaySource optionally provides display rows for an explicit
@@ -185,6 +186,10 @@ func SectionView(h Hub, t MediaType) (Hub, bool) { return core.SectionView(h, t)
 // WithLibraryVisibilityScope carries a section filter through visibility checks.
 func WithLibraryVisibilityScope(ctx context.Context, f Filter) context.Context {
 	return core.WithLibraryVisibilityScope(ctx, f)
+}
+
+func WithSearchLibraryFilter(ctx context.Context, f Filter) context.Context {
+	return core.WithSearchLibraryFilter(ctx, f)
 }
 
 // LibraryVisibilityScope returns the section filter carried by ctx.
@@ -393,6 +398,11 @@ func WithDetailPending(ctx context.Context, key RatingKey) (context.Context, *De
 	return core.WithDetailPending(ctx, key)
 }
 
+// ReportDetailPending marks fields that are still loading for this page.
+func ReportDetailPending(ctx context.Context, key RatingKey, fields ...string) {
+	core.ReportDetailPending(ctx, key, fields...)
+}
+
 var IsWatchlistHub = core.IsWatchlistHub
 var WatchlistHubAvailable = core.WatchlistHubAvailable
 
@@ -422,3 +432,36 @@ const (
 func EstimateDownloadBytes(info MediaInfo, mode DownloadSizeMode, outputKbps int) int64 {
 	return core.EstimateDownloadBytes(info, mode, outputKbps)
 }
+
+// WithHomeWorkPending observes deferred work that can change a home page.
+func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
+	return core.WithHomeWorkPending(ctx, pending)
+}
+
+// ReportHomeWorkPending marks the home page being built as incomplete, so it
+// is served uncached and rebuilt rather than stored.
+func ReportHomeWorkPending(ctx context.Context) {
+	core.ReportHomeWorkPending(ctx)
+}
+
+// WithBoundedItemTotals caps the catalogue count of a client item listing.
+func WithBoundedItemTotals(ctx context.Context) context.Context {
+	return core.WithBoundedItemTotals(ctx)
+}
+
+// WithFirstPageItemTotal keeps the total of a listing's first page stable.
+func WithFirstPageItemTotal(ctx context.Context) context.Context {
+	return core.WithFirstPageItemTotal(ctx)
+}
+
+// WithClientCatalogueCount bounds the count fallback for a client that asks
+// for a cheap total the maintained tallies cannot answer.
+func WithClientCatalogueCount(ctx context.Context) context.Context {
+	return core.WithClientCatalogueCount(ctx)
+}
+
+// ClientCatalogueCount reports whether ctx carries WithClientCatalogueCount.
+func ClientCatalogueCount(ctx context.Context) bool { return core.ClientCatalogueCount(ctx) }
+
+// DescriptiveSearchBudget bounds a descriptive search job, agent fallback included.
+const DescriptiveSearchBudget = core.DescriptiveSearchBudget

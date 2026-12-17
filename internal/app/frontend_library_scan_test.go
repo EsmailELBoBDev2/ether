@@ -61,13 +61,31 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	discovered := t.TempDir()
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,updated_at)
+		VALUES(?,?,?,?,1)`, row.ID, a.clusterNodeID(), `D:\More TV`, discovered); err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := a.libraries.CreateLocalFolders(ctx, "Shows on disk", core.Presentations{}, libraries.WithoutClientPresentations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.localMediaService().CreateRoot(ctx, hidden.ID, discovered); err != nil {
+		t.Fatal(err)
+	}
+	tmdb, err := a.libraries.Create(ctx, "TMDB TV", core.TypeShow, nil, "", core.Presentations{},
+		libraries.WithCatalogueSources([]string{libraries.TMDBShowsSource}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	locations, err := a.Locations(ctx)
-	wantArr := []string{dir, `D:\TV`}
+	wantArr := []string{dir, `D:\TV`, `D:\More TV`, discovered}
 	slices.Sort(wantArr)
-	if err != nil || !slices.Equal(locations[arr.ID], wantArr) ||
-		!slices.Equal(locations[local.ID], []string{dir}) || len(locations[1]) != 0 {
+	if err != nil || !slices.Equal(locations[arr.ID], wantArr) || !slices.Equal(locations[tmdb.ID], wantArr) ||
+		!slices.Equal(locations[local.ID], []string{dir}) || len(locations[core.LibraryMovies]) != 0 {
 		t.Fatalf("locations: %v, %v", locations, err)
 	}
+
 	paths, err := a.ItemPaths(ctx, []core.RatingKey{arrKey, localKey, core.MovieKey(1)})
 	if err != nil || len(paths) != 2 || paths[arrKey] != `D:\TV\Arr Show` || paths[localKey] != filepath.Join(dir, "Local Show") {
 		t.Fatalf("paths: %v, %v", paths, err)

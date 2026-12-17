@@ -25,7 +25,7 @@ type matroskaCut struct {
 }
 
 func (s *Session) measuredMatroskaAwaitOpeningLocked() bool {
-	if !s.measuredMKV || s.measuredMKVEOF {
+	if !s.measuredMKV || s.measuredMKVEOF || s.measuredMKVFull {
 		return false
 	}
 	n := len(s.measuredMKVCuts)
@@ -52,7 +52,13 @@ func (s *Session) measuredMatroskaPlaylistLocked() []byte {
 	var b bytes.Buffer
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n")
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", s.measuredMKVTarget)
-	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n")
+	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
+	if s.measuredMKVFull && !s.measuredMKVPublished {
+		b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
+	} else {
+		b.WriteString("#EXT-X-PLAYLIST-TYPE:EVENT\n")
+		s.measuredMKVPublished = true
+	}
 	b.WriteString("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
 	fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initSegmentName(s.container))
 	for n, cut := range s.measuredMKVCuts {
@@ -67,7 +73,7 @@ func (s *Session) measuredMatroskaPlaylistLocked() []byte {
 // Keep the published segment numbers and times when a late index supplies
 // the rest of the map. The measured collector still validates each cut.
 func (s *Session) promoteMatroskaPlaylistLocked(ctx context.Context) {
-	if !s.measuredMKV || !s.androidMatroskaHLS || s.base != 0 || s.measuredMKVStartAt != 0 ||
+	if !s.measuredMKV || s.base != 0 ||
 		s.measuredMKVFull || s.measuredMKVEOF || len(s.measuredMKVCuts) == 0 ||
 		(s.cur != nil && !s.cur.finished && s.cur.measuredMKVPending) {
 		return
@@ -96,6 +102,11 @@ func (s *Session) promoteMatroskaPlaylistLocked(ctx context.Context) {
 	}
 	var remaining []matroskaCut
 	target := s.liveTarget
+	if s.measuredMKVTarget == 0 {
+		// The first playlist can advertise the target required by the
+		// indexed cuts. A previously advertised target is immutable.
+		target = s.info.Duration
+	}
 	var previous time.Duration
 	for _, point := range points {
 		if point.Time >= s.info.Duration-s.segDur/4 {
@@ -126,6 +137,12 @@ func (s *Session) promoteMatroskaPlaylistLocked(ctx context.Context) {
 	}
 	remaining = append(remaining, matroskaCut{last, s.info.Duration})
 	s.measuredMKVCuts = append(prefix, remaining...)
+	if s.measuredMKVTarget == 0 {
+		for _, cut := range remaining {
+			target := time.Duration(math.Ceil((cut.end - cut.start).Seconds())) * time.Second
+			s.liveTarget = max(s.liveTarget, target)
+		}
+	}
 	s.measuredMKVFull = true
 	s.total = len(s.measuredMKVCuts)
 	s.log.Debug("promoted measured Matroska playlist", "prefix", len(prefix), "total", s.total)
@@ -393,6 +410,10 @@ func (s *Session) publishMeasuredMatroska(r *run, path string, cut matroskaCut) 
 	s.preparationLocked("first-segment", 0)
 	r.produced++
 	r.maxDone = n
+	// The assembled segment has committed and no chunks are pending.
+	// Adopt here even if manifest reloads arrive during assembly.
+	r.measuredMKVPending = false
+	s.promoteMatroskaPlaylistLocked(context.Background())
 	s.progressedLocked(r)
 	return r.stopped, nil
 }

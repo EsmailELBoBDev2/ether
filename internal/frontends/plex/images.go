@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -280,7 +281,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 					writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
 					return
 				}
-				if !musicCover {
+				if err != nil && !musicCover {
 					writeHTTPError(w, http.StatusBadGateway)
 					return
 				}
@@ -436,7 +437,7 @@ func (s *Server) servePlexOverlayImage(w http.ResponseWriter, r *http.Request, k
 
 func (s *Server) serveRemoteImage(w http.ResponseWriter, r *http.Request, u string) {
 	if err := s.writeRemoteImage(w, r, u); err != nil {
-		if s.svc().images != nil && s.svc().images.IsNotFound(err) {
+		if errors.Is(err, frontend.ErrNotFound) || s.svc().images != nil && s.svc().images.IsNotFound(err) {
 			writeHTTPError(w, http.StatusNotFound)
 			return
 		}
@@ -468,6 +469,9 @@ func (s *Server) writeRemoteImage(w http.ResponseWriter, r *http.Request, u stri
 		if err != nil {
 			return err
 		}
+	}
+	if img == nil || len(img.Data) == 0 {
+		return frontend.ErrNotFound
 	}
 	// When the sharper original was wanted but could not be fetched, the
 	// smaller image is a stand-in: it must keep revalidating, whatever

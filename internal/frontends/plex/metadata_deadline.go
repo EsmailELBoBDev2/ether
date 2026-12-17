@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // Give metadata (including authentication and rendering) a total budget.
@@ -60,4 +62,22 @@ func isMetadataRead(r *http.Request) bool {
 		return true
 	}
 	return false
+}
+
+func (s *Server) warnEnrichment(ctx context.Context, pr *Request, stage string, start time.Time, err error) {
+	if pr.enrichment != nil {
+		pr.enrichment.partial.Store(true)
+	}
+	// One partial signal: a home row rendered without viewer state must not
+	// be cached as a complete Home page either.
+	frontend.ReportHomeWorkPending(ctx)
+	s.log.WarnContext(ctx, stage, "path", pr.path, "elapsed_ms", time.Since(start).Milliseconds(), "err", err)
+}
+
+// A detail response drives resume and stream selection for the requested item.
+// If required state is unknown, the page is served uncached and logged.
+func (pr *Request) requireEnrichment(key frontend.RatingKey) {
+	if pr.enrichment != nil && !pr.enrichmentOptional && key != 0 && key == pr.catalogueDetailKey {
+		pr.enrichment.unavailable.Store(true)
+	}
 }

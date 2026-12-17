@@ -21,3 +21,9 @@ type PlaybackTrackPreferences interface {
 	SubtitleOff(context.Context, int64, RatingKey) (bool, error)
 	PreloadChoices(context.Context, int64, []RatingKey) error
 }
+
+// PlaybackPreferenceScopePreloader loads scoped preference rows for a page of
+// titles in one read, so per-title selection does not query each scope.
+type PlaybackPreferenceScopePreloader interface {
+	PreloadScopes(context.Context, int64, []PlaybackPreferenceScope) error
+}

@@ -741,15 +741,17 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		stderr := newTailBuffer(40)
 		corruption := newDecodeCorruption()
 		var hwDecode bool
+		var args []string
 		var hardwareInit hardwareInitCheck
 		start := func(spec runSpec) (Process, error) {
 			if err := graphFailure(spec); err != nil {
 				return nil, err
 			}
-			args := buildArgs(spec)
+			args = buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
 			hardwareInit.device = hardwareInit.device || spec.usesHardwarePipeline()
+			initCheck := hardwareInit
 			stderrLines := &lineWriter{fn: func(line string) {
 				stderr.add(line)
 				if hwDecode {
@@ -760,9 +762,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Progressive encodes use normal priority. The output pipe
 			// backpressures them when the client has enough media.
 			cmd.hardwareLoad, cmd.hardwareDevice, cmd.hardwareTry = spec.hardwareLoad(), spec.Accel.Device, true
+			cmd.hardwareOwner = hardwareOwner{s.m, s.id}
 			cmd.hardwareRejectedParameters = func() bool {
 				stderrLines.Flush()
-				return skipHardwareCooldown(spec, stderr.String())
+				diagnostics := stderr.String()
+				return initCheck.vaapiMapFailed(diagnostics) || skipHardwareCooldown(spec, diagnostics)
 			}
 			cmd.Background = !spec.LiveInput && !spec.Decision.EncodesVideo(spec.Info)
 			return startHardwareCommand(r.Context(), s.m.runner, cmd)
@@ -789,7 +793,8 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			finishTone(proc)
 		}
 		if err != nil {
-			retry := spec.usesHardwarePipeline() && r.Context().Err() == nil
+			busySoftware := errors.Is(err, errSoftwareEncoderBusy)
+			retry := !busySoftware && spec.usesHardwarePipeline() && r.Context().Err() == nil
 			if retry {
 				if errors.Is(err, errHardwareCapacity) {
 					busy[routeFor(spec.Accel)] = true
@@ -810,6 +815,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.log.Warn("http ffmpeg start", "err", err)
+			if busySoftware {
+				status, message, retryAfter := mediaStartErrorResponse(err)
+				writeMediaStartResponse(w, status, message, retryAfter)
+				return
+			}
 			http.Error(w, "transcode failed", http.StatusInternalServerError)
 			return
 		}
@@ -818,6 +828,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if spec.Decision.EncodesVideo(spec.Info) {
 			encoder, _ = spec.videoEncoder()
 			s.gpuFailover.logSoftwareRun(s.log, spec, encoder)
+			logVAAPIHDRRun(s.log, spec, encoder, args)
 			s.gpuFailover.emit(s.m, s.id, root.hw, spec.Accel, encoder)
 		}
 		s.log.Info("ffmpeg started", "at", spec.Start, "kind", spec.Decision.Kind,
@@ -846,7 +857,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hwDecode {
 			reader := &decodePipeReader{PipeReader: pr}
 			input = reader
-			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), timeout)
+			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), timeout, stderr)
 		} else if timeout > 0 {
 			timer = time.AfterFunc(timeout, func() {
 				if !started.Load() {
@@ -916,12 +927,20 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.softwareToneMapOnly = true
 			}
 			hardwareFailed = true
+		} else if streamFailed && procErr != nil && hwDecode && unsupportedHardwareDecode(diagnostics) {
+			spec.Features.rememberUnsupportedDecode(spec.Accel, spec.Info.Video())
+			s.softwareDecode = true
+			s.m.emitTranscodeFallback(s.id, spec.Accel.Name, "software_decode", unsupportedDecodeReason)
+			hardwareFailed = true
 		} else if trigger != "" {
 			if !s.m.tryAlternateDecode(root, &s.gpuFailover, spec, s.id) {
 				s.softwareDecode = true
 				s.m.recordDecodeFallback(s.log, spec, s.id, s.req.ReleaseID, reason, trigger)
 			}
 			streamFailed = current && r.Context().Err() == nil && !clientWriteFailed
+			hardwareFailed = true
+		} else if streamFailed && procErr != nil && n == 0 && hardwareInit.vaapiMapFailed(diagnostics) {
+			s.softwareDecode = true
 			hardwareFailed = true
 		} else if hardwareFailed && decodeInitFailure(stderr.String(), spec) {
 			if !s.m.tryAlternateDecode(root, &s.gpuFailover, spec, s.id) {

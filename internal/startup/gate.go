@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // StatusPath is the public, read-only startup status endpoint (Status.Public).
@@ -154,6 +156,26 @@ func (g *Gate) status() Status {
 // serveStarting answers a request the server is not ready for.
 func (g *Gate) serveStarting(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	st := g.status()
+	if path == "/ether/api/health" && st.Phase == PhaseFailed &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		seconds := 0
+		if st.RetryAt != nil {
+			seconds = int((max(0, st.RetryAt.Sub(g.Tracker.now())) + time.Second - 1) / time.Second)
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(struct {
+				Status         string `json:"status"`
+				Phase          Phase  `json:"phase"`
+				RetryInSeconds int    `json:"retryInSeconds"`
+			}{"failed", st.Phase, seconds})
+		}
+		return
+	}
 	if !g.consoleDisabled() {
 		switch {
 		case g.RedirectRoot && path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
@@ -179,7 +201,6 @@ func (g *Gate) serveStarting(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Retry-After", retryAfter)
 	w.Header().Set("Cache-Control", "no-store")
-	st := g.status()
 	if !g.consoleDisabled() && strings.HasPrefix(path, "/ether/") {
 		g.console(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if st.Phase == PhaseWaitingDatabase {

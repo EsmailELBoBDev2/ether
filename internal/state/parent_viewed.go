@@ -47,7 +47,7 @@ func (s *State) fillParentViewed(ctx context.Context, user int64, status map[cor
  ) AS touches
  ),0) FROM parents`)
 		args = append(args, user, user)
-		rows, err := s.db.QueryContext(ctx, q.String(), args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), q.String(), args...)
 		if err != nil {
 			return err
 		}

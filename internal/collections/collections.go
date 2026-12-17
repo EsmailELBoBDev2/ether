@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -101,6 +102,7 @@ type Service struct {
 	pluginMemberAccess  func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	librarySections     func(context.Context) map[int]core.MediaType
 	homeNetworkNames    func() []string
+	networkArtwork      networkArtworkCache
 	homeNetworkFilters  func(context.Context, *core.User) ([]core.Filter, error)
 	cardFilter          func(context.Context, *core.User, core.MediaType) (core.Filter, bool, error)
 	kinds               *KindRegistry
@@ -984,6 +986,9 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 	}
 	c := core.Collection{PreviewOnFocus: row.spec.PreviewOnFocus, RankedTop10: row.spec.RankedTop10, Key: row.key(), Title: row.spec.Name, SortTitle: strings.TrimSpace(row.spec.SortTitle), Summary: row.spec.Description, Kind: "smart",
 		MemberLimit: row.spec.Limit, Folder: row.spec.Folder, OwnerUserID: row.owner, CreatedAt: row.createdAt, ChildCount: len(keys), Upcoming: row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed"}
+	if !row.spec.WatchOrder && !row.spec.SortDesc && !rotatingCollection(row.spec) {
+		c.Sort = core.SortOrder(row.spec.Sort)
+	}
 	if c.RankedTop10 {
 		c.ChildCount = min(c.ChildCount, 10)
 	}
@@ -1011,6 +1016,9 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 		u := row.spec.Artwork.URL
 		c.PosterPath = u
 		c.BackdropPath = u
+	}
+	if row.spec.Artwork.Mode == "" || row.spec.Artwork.Mode == "auto" {
+		applyNetworkArtwork(&c, s.networkCollectionArtwork(ctx, row.spec))
 	}
 	if snap := s.idx.current(); snap != nil {
 		for _, k := range keys {
@@ -1618,16 +1626,28 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 	seenKey := make(map[core.RatingKey]bool, len(keys))
 	uniqueKeys := make([]core.RatingKey, 0, len(keys))
 	var smartIDs []int64
+	var networkKeys []core.RatingKey
 	for _, k := range keys {
 		if k == 0 || seenKey[k] {
 			continue
 		}
 		seenKey[k] = true
+		if k.IsHomeNetwork() && (len(want[k]) == 0 || scanLimit <= 0) {
+			networkKeys = append(networkKeys, k)
+			continue
+		}
 		uniqueKeys = append(uniqueKeys, k)
 		base, _ := k.CollectionSection()
 		if !k.IsEphemeral() && base.Kind() == core.KindSmart {
 			smartIDs = append(smartIDs, base.TMDB())
 		}
+	}
+	if len(networkKeys) > 0 {
+		cards, err := s.CollectionCardHeaders(ctx, user, networkKeys)
+		if err != nil {
+			return nil, nil, err
+		}
+		maps.Copy(cols, cards)
 	}
 	rowsByID, err := s.rowsByIDs(ctx, smartIDs)
 	if err != nil {

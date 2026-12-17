@@ -546,6 +546,9 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 			label = listed[autoIdx].Label
 		}
 		auto["label"] = label
+		if activeReleaseID == "" {
+			addVersionTracks(auto, listed[autoIdx])
+		}
 	}
 
 	autoPlaying := autoID != "" && selectedID == autoID && activeReleaseID != ""
@@ -764,20 +767,19 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 
 	res := versionResolution(v, placeholder, probed)
 	dr := versionDynamicRange(v, placeholder, probed)
-	vcodec := versionVideoCodec(v, placeholder, probed)
+	vcodec := versionVideoCodec(v, placeholder)
 	audio := versionAudio(v, placeholder, probed)
 	source := versionSource(v, placeholder)
 	edition := quality.VersionEditionLabel(v.Edition)
+	if v.MenuEdition != "" {
+		edition = v.MenuEdition
+	}
 	if edition == "" && !placeholder {
 		edition = quality.VersionEditionLabel(v.Release.Info.Edition)
 	}
 	var sizeBytes int64
 	if !placeholder {
-		if probed && v.Info.Size > 0 {
-			sizeBytes = v.Info.Size
-		} else if v.Release.Size > 0 {
-			sizeBytes = v.Release.Size
-		}
+		sizeBytes = quality.VersionPayloadSize(v.Release.Size, v.Info)
 	}
 	langs := versionLanguages(v, placeholder)
 	avail := v.Availability
@@ -790,10 +792,16 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 		label = quality.MoreVersionsLabel(languages)
 	}
 	sharedLabel := ""
-	if !placeholder {
+	if !placeholder && (!probed || v.FixedLabel) {
 		sharedLabel = quality.VerifiedVariantLabel(v)
 		if sharedLabel != "" {
 			label = strings.TrimPrefix(sharedLabel, "Auto · ")
+		}
+	}
+	if v.MenuEdition != "" {
+		label = quality.EditionMenuLabel(label, v.MenuEdition)
+		if v.Auto {
+			label = "Auto · " + label
 		}
 	}
 	item := object{
@@ -940,13 +948,13 @@ func versionDynamicRange(v frontend.ReleaseVariant, placeholder, probed bool) st
 	}
 }
 
-func versionVideoCodec(v frontend.ReleaseVariant, placeholder, probed bool) string {
+func versionVideoCodec(v frontend.ReleaseVariant, placeholder bool) string {
 	if placeholder {
 		return ""
 	}
 	raw := ""
-	if probed {
-		if vid := v.Info.Video(); vid != nil && vid.Codec != "" {
+	if !v.Info.SyntheticVideoCodec {
+		if vid := v.Info.Video(); vid != nil {
 			raw = vid.Codec
 		}
 	}

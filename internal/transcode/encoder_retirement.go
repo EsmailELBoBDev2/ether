@@ -322,7 +322,7 @@ func (m *Manager) StartHLSOwned(ctx context.Context, req core.HLSRequest) (core.
 	}
 	resultCh := make(chan result, 1)
 	go func() {
-		s, err := m.startHLS(ctx, req, l)
+		s, err := m.startHLS(ctx, req, l, req.SessionID)
 		if ctx.Err() != nil {
 			l.seal()
 			s, err = nil, ctx.Err()

@@ -16,6 +16,11 @@ type visibilityEntry struct {
 	visible bool
 }
 
+type visibilityKey struct {
+	policy string
+	title  [sha256.Size]byte
+}
+
 // A short local memo keeps repeated artwork/shelf checks inexpensive while
 // browse/rows/search query availability_gate directly in SQL. Opening a gate
 // clears this memo immediately.
@@ -53,14 +58,15 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 
 func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
 	now := input.now
-	keys := make(map[core.RatingKey]string)
 	allowed := map[core.RatingKey]bool{}
-	var pending []core.Title
-	policy := fmt.Sprintf("%s:%s:%+v:%t:%t:%s", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), input.tvFeed, gateRevision)
-	var candidates []core.Title
-	for _, t := range items {
-		pinned := !t.Adult && s.hasPlaybackPin(t.Key) && (t.Type != core.TypeShow || !input.usesReleaseDate(core.TypeEpisode))
-		if pinned || input.upcomingMovie(t) || !input.needsEvidence(t) {
+	policy := fmt.Sprintf("%s:%s:%+v:%t:%t:%t:%s", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), input.tvFeed, input.catalogDigital, gateRevision)
+	noTVFeed := input.usesReleaseDate(core.TypeEpisode)
+	keys := make(map[core.RatingKey]visibilityKey)
+	var candidates []int
+	for i := range items {
+		t := &items[i]
+		if input.upcomingMovie(*t) || !input.needsEvidence(*t) ||
+			!t.Adult && (!noTVFeed || t.Type != core.TypeShow) && s.hasPlaybackPin(t.Key) {
 			allowed[t.Key] = true
 			continue
 		}
@@ -68,30 +74,35 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 			continue
 		}
 		raw, _ := json.Marshal(t)
-		key := fmt.Sprintf("%s:%x", policy, sha256.Sum256(raw))
-		keys[t.Key] = key
-		candidates = append(candidates, t)
+		keys[t.Key] = visibilityKey{policy: policy, title: sha256.Sum256(raw)}
+		candidates = append(candidates, i)
 	}
 	// The title digest and release-policy checks can be expensive for a
 	// large candidate pool. Only the map lookup needs the service lock.
 	s.visibilityMu.Lock()
 	revision := s.visibilityRevision
-	for _, t := range candidates {
-		if e, ok := s.visibilityCache[keys[t.Key]]; ok && now.Sub(e.at) < 15*time.Second && !now.Before(e.at) {
-			allowed[t.Key] = e.visible
+	misses := candidates[:0]
+	for _, i := range candidates {
+		key := items[i].Key
+		if e, ok := s.visibilityCache[keys[key]]; ok && now.Sub(e.at) < 15*time.Second && !now.Before(e.at) {
+			allowed[key] = e.visible
 		} else {
-			pending = append(pending, t)
+			misses = append(misses, i)
 		}
 	}
 	s.visibilityMu.Unlock()
-	if len(pending) > 0 {
+	if len(misses) > 0 {
+		pending := make([]core.Title, len(misses))
+		for j, i := range misses {
+			pending[j] = items[i]
+		}
 		for _, t := range s.filterDiscovery(ctx, pending, input) {
 			allowed[t.Key] = true
 		}
 		s.visibilityMu.Lock()
 		if ctx.Err() == nil && revision == s.visibilityRevision {
 			if s.visibilityCache == nil || len(s.visibilityCache)+len(pending) > 8192 {
-				s.visibilityCache = map[string]visibilityEntry{}
+				s.visibilityCache = map[visibilityKey]visibilityEntry{}
 			}
 			for _, t := range pending {
 				s.visibilityCache[keys[t.Key]] = visibilityEntry{now, allowed[t.Key]}

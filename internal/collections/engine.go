@@ -111,9 +111,15 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	excludes = splitPersonal(excludes, &res.personalX)
 
 	core.ReportDescribeStage(ctx, "find")
-	snap, err := s.evaluationSnapshot(ctx, sp, res.builtAt)
-	if err != nil {
-		return nil, fmt.Errorf("collections: catalogue index: %w", err)
+	bounded := IsSearchPreview(ctx)
+	var snap *snapshot
+	if bounded {
+		snap = &snapshot{entries: map[core.RatingKey]*entry{}, builtAt: res.builtAt}
+	} else {
+		snap, err = s.evaluationSnapshot(ctx, sp, res.builtAt)
+		if err != nil {
+			return nil, fmt.Errorf("collections: catalogue index: %w", err)
+		}
 	}
 
 	// Gather every source concurrently.
@@ -168,6 +174,13 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		}
 	}
 
+	if bounded && hasCatalog {
+		snap, err = s.searchCatalogueSnapshot(ctx, sp, rules, res.builtAt)
+		if err != nil {
+			return nil, fmt.Errorf("collections: catalogue candidates: %w", err)
+		}
+	}
+
 	// Push rules the mirror only partly knows (keywords, people, runtime…)
 	// down to TMDB discover so the whole catalogue is searched for them.
 	assured := map[core.RatingKey]map[*rule]bool{}
@@ -182,6 +195,8 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			}
 		}
 	}
+
+	catalogueOrder := snap.order
 
 	// Join external and plugin titles to the snapshot (and TMDB titles to the browsable catalogue).
 	var external []core.Title
@@ -294,6 +309,10 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		snap = mergeEntries(snap, entries)
 	}
 
+	if !bounded {
+		catalogueOrder = snap.order
+	}
+
 	// Union candidates in source order.
 	cands := make([]*cand, 0, 256)
 	seen := map[core.RatingKey]*cand{}
@@ -312,7 +331,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	for _, r := range results {
 		switch {
 		case r.all:
-			for _, e := range snap.order {
+			for _, e := range catalogueOrder {
 				addKey(e.key)
 			}
 			for _, t := range r.titles {

@@ -29,6 +29,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -110,7 +111,32 @@ type Entry struct {
 	// VerifiedRootVolume means Key.Volume was observed on the same root storage.
 	VerifiedRootVolume bool
 	ContentSample      string
-	SampleUnreadable   bool
+	Unreadable         bool
+	IndexedFile
+}
+
+// IndexedFile describes a file already identified by a folder manager.
+// Revision is set even when the snapshot has no stable file ID.
+type IndexedEntry struct {
+	RelPath string
+	IndexedFile
+}
+
+type IndexedSource interface {
+	Page(context.Context, string, string, int) ([]IndexedEntry, error)
+	Directory(context.Context, string) (map[string]IndexedFile, error)
+	NextDirectory(context.Context, string) (string, bool, error)
+	Record(context.Context, string) (IndexedFile, error)
+	Unique(context.Context, string) (bool, error)
+}
+
+type IndexedFile struct {
+	IndexKey      string
+	IndexRevision string
+	IndexedSize   int64
+	Reused        bool
+	PreviousPath  string
+	DiskRelPath   string
 }
 
 // Op is what happened to an entry.
@@ -131,8 +157,6 @@ type Change struct {
 	FromRelPath string
 	// VolumeOnly changes the stored key without scheduling identification.
 	VolumeOnly bool
-	// SampleOnly backfills identity evidence for an unchanged file.
-	SampleOnly bool
 }
 
 // RootStatus reports a root's health at scan start and finish.
@@ -142,6 +166,8 @@ type RootStatus struct {
 	Reason  string
 	Device  string
 	Network bool
+	// DeferMediaProbe describes network and virtual mounts.
+	DeferMediaProbe bool
 	// PreviousDevice is the legacy identity this check verified for replacement.
 	PreviousDevice string
 	// FileKeyVolume is the current OS volume number for a stable mount or UUID.
@@ -151,7 +177,7 @@ type RootStatus struct {
 	// DirTimesUnreliable is set when a full walk found changes inside a
 	// directory whose fingerprint had not moved (some FUSE, mergerfs,
 	// rclone and SMB mounts). The caller should persist it; that root is
-	// then always full-walked (stats only, files are never read).
+	// then always full-walked, even for directories with matching times.
 	DirTimesUnreliable bool
 	// Watching is true when filesystem events drive rescans. Polling is
 	// true when the caller must drive PollOnce (network share, or the OS
@@ -162,10 +188,9 @@ type RootStatus struct {
 
 // DirFingerprint is what the scanner remembers about a directory.
 type DirFingerprint struct {
-	ModTime             time.Time
-	EntryCount          int
-	NamesHash           string // case-sensitive directory listing fingerprint on Windows
-	NeedsSampleBackfill bool
+	ModTime    time.Time
+	EntryCount int
+	NamesHash  string // case-sensitive directory listing fingerprint on Windows
 	// DiskRel is the on-disk (un-normalised) rel path when it differs from
 	// the NFC rel key (e.g. NFD folder names on Linux/NAS filesystems).
 	DiskRel string
@@ -193,6 +218,10 @@ type State interface {
 	Dirs(rootID, parentRel string) ([]string, error)
 	// RootRecord returns the recorded root identity, if any.
 	RootRecord(rootID string) (RootRecord, bool, error)
+}
+
+type indexedFolderState interface {
+	IndexedDirectories(rootID string) ([]string, error)
 }
 
 // Sink receives scan output. All methods may be nil on [Scanner] fields.
@@ -235,6 +264,7 @@ type Summary struct {
 	Pending             []Entry // still settling, never emitted
 	Recheck             []Entry // newly observed pending versions that need a follow-up
 	SkippedLinks        []string
+	BrokenLinkCount     int
 	RejectedLinkTargets []string
 	Incomplete          bool // an I/O error prevented a complete walk
 }
@@ -266,7 +296,10 @@ type Scanner struct {
 	// RegisteredPaths supplies current persisted targets independently of watchers.
 	RegisteredPaths func(context.Context) []string
 	// LinkPaths supplies the mount permissions for the root being scanned.
-	LinkPaths func(context.Context, Root) LinkPaths
+	LinkPaths     func(context.Context, Root) LinkPaths
+	IndexedFiles  func(context.Context, Root) map[string]IndexedFile
+	IndexedOnly   func(context.Context) bool
+	IndexedSource func(context.Context) IndexedSource
 
 	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
 	readDirFn func(abs string) ([]os.DirEntry, error)
@@ -399,23 +432,27 @@ type cachedIgnore struct {
 }
 
 type scanRun struct {
-	s            *Scanner
-	root         Root
-	rec          RootRecord
-	haveRec      bool
-	sum          Summary
-	class        DeviceClass
-	device       string
-	force        bool // full walk
-	forceDir     bool // targeted rescan: always list forceRel
-	forceRel     string
-	batch        []Change
-	pendingInDir int
-	moves        *moveBuffer
-	now          time.Time
-	offline      bool
-	ignoreStack  []cachedIgnore
-	links        LinkResolver
+	s             *Scanner
+	root          Root
+	rec           RootRecord
+	haveRec       bool
+	sum           Summary
+	class         DeviceClass
+	device        string
+	force         bool // full walk
+	forceDir      bool // targeted rescan: always list forceRel
+	forceRel      string
+	batch         []Change
+	pendingInDir  int
+	moves         *moveBuffer
+	now           time.Time
+	offline       bool
+	ignoreStack   []cachedIgnore
+	links         LinkResolver
+	sampleVolumes map[uint64]bool
+	indexedDirs   map[string]map[string]IndexedFile
+	indexedKeys   map[string]int
+	indexedSource IndexedSource
 }
 
 func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool) (Summary, error) {
@@ -454,6 +491,41 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	run.links = NewLinkResolver(roots, paths)
 	run.sum.Status = status
 	run.class = run.detectClass(status)
+	if s.IndexedSource != nil {
+		run.indexedSource = s.IndexedSource(ctx)
+	}
+	if run.indexedSource != nil {
+		run.indexedDirs = make(map[string]map[string]IndexedFile, 1)
+	} else if s.IndexedFiles != nil {
+		run.indexedDirs = make(map[string]map[string]IndexedFile)
+		run.indexedKeys = make(map[string]int)
+		for rel, file := range s.IndexedFiles(ctx, root) {
+			dir := slashClean(path.Dir(rel))
+			if run.indexedDirs[dir] == nil {
+				run.indexedDirs[dir] = make(map[string]IndexedFile)
+			}
+			run.indexedDirs[dir][rel] = file
+			run.indexedKeys[file.IndexKey]++
+		}
+		if state, ok := s.State.(indexedFolderState); ok {
+			dirs, err := state.IndexedDirectories(root.ID)
+			if err != nil {
+				return run.sum, err
+			}
+			for _, dir := range dirs {
+				if _, ok := run.indexedDirs[dir]; !ok {
+					run.indexedDirs[dir] = nil
+				}
+			}
+		}
+	}
+
+	if s.IndexedOnly != nil && s.IndexedOnly(ctx) {
+		if err := run.reconcileIndexedFolders(ctx, onlyDir); err != nil {
+			return run.sum, err
+		}
+		return run.finish(ctx)
+	}
 
 	startRel, startDiskRel, startAbs := onlyDir, onlyDiskRel, root.Path
 	startFromState := false
@@ -579,6 +651,7 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		return st, false
 	}
 	observed := storageFor(f)
+	st.DeferMediaProbe = observed.volatile
 	if reason := s.checkStorage(root, f, info, len(names), rec, observed, &st); reason != "" {
 		st.Reason = reason
 		return st, false
@@ -615,7 +688,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		abs = filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 	}
 	if rel != "" && fromState {
-		resolved, err := run.links.resolve(abs)
+		resolved, err := run.links.ResolveForScan(abs)
 		if err != nil {
 			// A missing directory retains the normal missing-tree handling.
 			// A dangling link is still present on disk.
@@ -655,7 +728,13 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
-	canSkip := haveFP && !priorFP.NeedsSampleBackfill && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
+	if run.indexedSource != nil {
+		if err := run.loadIndexedDir(ctx, rel); err != nil {
+			return nil, err
+		}
+	}
+	_, indexed := run.indexedDirs[rel]
+	canSkip := haveFP && !run.force && !indexed && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
 	if canSkip && runtime.GOOS != "windows" {
 		return run.skipDirectory(knownSubs, childAncestors), nil
 	}
@@ -714,7 +793,7 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 		}
 	}
 	for _, c := range run.moves.drain() {
-		if err := run.emit(ctx, c); err != nil {
+		if err := run.emitUnpaired(ctx, c); err != nil {
 			return run.sum, err
 		}
 	}
@@ -781,7 +860,7 @@ func (run *scanRun) emitMissingTree(ctx context.Context, rel string) error {
 // movesMissing routes a missing entry through move pairing.
 func (run *scanRun) movesMissing(ctx context.Context, e Entry) error {
 	for _, c := range run.moves.addMissing(e) {
-		if err := run.emit(ctx, c); err != nil {
+		if err := run.emitUnpaired(ctx, c); err != nil {
 			return err
 		}
 	}

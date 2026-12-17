@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -219,4 +220,73 @@ func (e *acceptedEdit) Call(ctx context.Context, req Request) (Response, error) 
 		e.beforeCommit()
 	}
 	return resp, err
+}
+
+// Keep's private instance sees every committed settings document Play's
+// runtime is given, an emptied one too. A fresh runtime with no settings is
+// configured by neither.
+func TestKeepSettingsCleared(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		set, clear map[string]any
+		want       string
+	}{
+		{"public", map[string]any{"greeting": "ready"}, map[string]any{}, `{}`},
+		{"secret", map[string]any{"api_token": "token"}, map[string]any{"api_token": ""}, `{}`},
+		{"mixed", map[string]any{"greeting": "ready", "api_token": "token"}, map[string]any{"api_token": ""}, `{}`},
+		{"never set", nil, nil, `none`},
+	} {
+		for _, first := range []string{"Keep", "Play"} {
+			t.Run(tc.name+"/"+first, func(t *testing.T) {
+				e := newTestEnv(t)
+				r := e.installHello(t, "1.0.0")
+				e.m.closeRuntime(r.ID)
+				eng := wasm.NewEngine(nil)
+				defer eng.Close()
+				e.m.RegisterRuntime("hosted", func(inst Installed) (Runtime, error) {
+					inst.Files = func(string) ([]byte, bool) {
+						return []byte(`let seen="none"; globalThis.handle = req => {
+ if (req.path === "/ether/configure") { seen = JSON.stringify(req.body); return {status:200,body:{}}; }
+ return {status:200,body:seen}; };`), true
+					}
+					return HostedRuntimeFactory(eng)(inst)
+				})
+				defer e.m.closeRuntime(r.ID)
+				keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+				order := []context.Context{keep, play}
+				if first == "Play" {
+					order = []context.Context{play, keep}
+				}
+				read := func(ctx context.Context) string {
+					t.Helper()
+					resp, err := e.m.Call(ctx, r.ID, Request{Method: "GET", Path: "/ether/health"})
+					var got string
+					if err != nil || json.Unmarshal(resp.Body, &got) != nil {
+						t.Fatalf("keep=%t: %s %v", core.KeepWork(ctx), resp.Body, err)
+					}
+					return got
+				}
+				if tc.set != nil {
+					if fields, err := e.m.Configure(t.Context(), r.ID, tc.set); err != nil || len(fields) > 0 {
+						t.Fatal(fields, err)
+					}
+				}
+				for _, ctx := range order {
+					if got := read(ctx); tc.set != nil && got == "none" {
+						t.Fatalf("keep=%t not configured", core.KeepWork(ctx))
+					}
+				}
+				if tc.clear != nil {
+					if fields, err := e.m.Configure(t.Context(), r.ID, tc.clear); err != nil || len(fields) > 0 {
+						t.Fatal(fields, err)
+					}
+				}
+				for _, ctx := range order {
+					if got := read(ctx); got != tc.want {
+						t.Errorf("keep=%t sees %s, want %s", core.KeepWork(ctx), got, tc.want)
+					}
+				}
+			})
+		}
+	}
 }

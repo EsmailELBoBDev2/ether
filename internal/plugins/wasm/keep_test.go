@@ -85,3 +85,43 @@ func TestKeepHotLease(t *testing.T) {
 		t.Fatal("Keep holds playback instance", err)
 	}
 }
+
+// The private instance is told whether it was leased before, and an instance
+// whose delivery failed is not used again.
+func TestKeepSettingsLease(t *testing.T) {
+	p, err := testEngine(t).LoadJS("test.keep", "1", `let seen="none"; globalThis.handle = req => {
+ if (req.path === "/ether/configure") { if (req.body.fail) return {status:500}; seen = JSON.stringify(req.body); return {status:200,body:{}}; }
+ return {status:200,body:seen}; };`, nil, Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	var leased []bool
+	doc := `{"v":1}`
+	p.SetKeepSettings(func(_ context.Context, before bool) (Request, error) {
+		leased = append(leased, before)
+		return Request{Method: "POST", Path: "/ether/configure", Body: json.RawMessage(doc)}, nil
+	})
+	ctx := core.WithKeptBackground(t.Context())
+	call := func() (string, error) {
+		resp, err := p.Call(ctx, Request{Method: "GET", Path: "/ether/health"})
+		var got string
+		_ = json.Unmarshal(resp.Body, &got)
+		return got, err
+	}
+	if got, err := call(); err != nil || got != `{"v":1}` {
+		t.Fatal(got, err)
+	}
+	doc = `{"fail":true}`
+	p.SettingsCommitted()
+	if _, err := call(); err == nil {
+		t.Fatal("failed delivery was ignored")
+	}
+	doc = `{"v":2}`
+	if got, err := call(); err != nil || got != `{"v":2}` {
+		t.Fatal(got, err)
+	}
+	if len(leased) != 3 || leased[0] || !leased[1] || leased[2] {
+		t.Fatalf("leased %v: the instance that refused its settings was reused", leased)
+	}
+}

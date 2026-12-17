@@ -1322,7 +1322,7 @@ type Plugin struct {
 	caps             caps
 	svc              *pool
 	keepSvc, keepHot *pool
-	keepSettings     func(context.Context) (Request, error)
+	keepSettings     func(context.Context, bool) (Request, error)
 	settingsVersion  atomic.Uint64
 	keepVersion      uint64 // owned by the single Keep service lease
 	hot              *pool
@@ -1359,7 +1359,10 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 
 // SetKeepSettings installs the settings reader before publishing the runtime.
 // Read settings on the first lease and after edits, without retaining secrets.
-func (p *Plugin) SetKeepSettings(read func(context.Context) (Request, error)) {
+// The reader is told whether the instance was leased before: a new instance
+// with no settings stays unconfigured, as a new runtime does, but once leased
+// it is given every committed document, an empty one too.
+func (p *Plugin) SetKeepSettings(read func(ctx context.Context, leased bool) (Request, error)) {
 	p.keepSettings = read
 	p.settingsVersion.Store(1)
 }
@@ -1375,7 +1378,7 @@ func (p *Plugin) configureKeep(ctx context.Context, in instance) error {
 	if p.keepSettings == nil || version == p.keepVersion {
 		return nil
 	}
-	req, err := p.keepSettings(ctx)
+	req, err := p.keepSettings(ctx, p.keepVersion > 0)
 	if err != nil {
 		return err
 	}

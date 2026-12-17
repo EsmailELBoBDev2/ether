@@ -44210,6 +44210,7 @@ type Plugin struct {
 	svc              *pool
 	keepSvc, keepHot *pool
 	keepSettings     func(context.Context, bool) (Request, error)
+	keepAccept       func(Response) error
 	settingsVersion  atomic.Uint64
 	keepVersion      uint64 // owned by the single Keep service lease
 	hot              *pool
@@ -44257,9 +44258,12 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 // Read settings on the first lease and after edits, without retaining secrets.
 // The reader is told whether the instance was leased before: a new instance
 // with no settings stays unconfigured, as a new runtime does, but once leased
-// it is given every committed document, an empty one too.
-func (p *Plugin) SetKeepSettings(read func(ctx context.Context, leased bool) (Request, error)) {
+// it is given every committed document, an empty one too. accept is the
+// host's test of a configure answer; an answer it refuses disposes of the
+// instance and leaves the document undelivered.
+func (p *Plugin) SetKeepSettings(read func(ctx context.Context, leased bool) (Request, error), accept func(Response) error) {
 	p.keepSettings = read
+	p.keepAccept = accept
 	p.settingsVersion.Store(1)
 }
 ``````
@@ -44301,8 +44305,11 @@ func (p *Plugin) configureKeep(ctx context.Context, in instance) error {
 			return callErr
 		}
 		var resp Response
-		if len(raw) > MaxResponseBytes || json.Unmarshal(raw, &resp) != nil || resp.Status != 0 && (resp.Status < 200 || resp.Status >= 300) {
+		if len(raw) > MaxResponseBytes || json.Unmarshal(raw, &resp) != nil {
 			return ErrMalformedResponse
+		}
+		if err := p.keepAccept(resp); err != nil {
+			return err
 		}
 	}
 	p.keepVersion = version

@@ -1215,7 +1215,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		if len(c.grandCache) >= 256 {
 			c.grandCache = map[core.RatingKey]cachedBrowse{}
 		}
-		c.grandCache[key] = cachedBrowse{page: core.Page{Items: stored, Total: len(stored)}, gen: gen, minute: minute}
+		c.grandCache[key] = cachedBrowse{completeEpisodes: complete, page: core.Page{Items: stored, Total: len(stored)}, gen: gen, minute: minute}
 		c.cacheMu.Unlock()
 	}
 	return out, nil

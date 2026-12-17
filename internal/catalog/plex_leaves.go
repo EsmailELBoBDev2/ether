@@ -40,7 +40,7 @@ func (c *Catalog) PlexLeafPage(ctx context.Context, parent core.Title, f core.Fi
 		c.cacheMu.RLock()
 		mirror, ok := c.grandCache[show]
 		c.cacheMu.RUnlock()
-		if !ok || mirror.gen != gen || mirror.minute != bucket {
+		if !ok || !mirror.completeEpisodes || mirror.gen != gen || mirror.minute != bucket {
 			return core.Page{}, false, nil
 		}
 	} else {

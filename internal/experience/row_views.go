@@ -144,9 +144,11 @@ func (s *RowViewService) resolveAll(ctx context.Context, u *core.User, device co
 }
 
 type RowViewService struct {
-	o            RowViewOptions
-	receiptMu    sync.Mutex
-	pageReceipts map[[32]byte]rowPageReceipts
+	o             RowViewOptions
+	visitMu       sync.Mutex
+	visitSequence uint64
+	receiptMu     sync.Mutex
+	pageReceipts  map[[32]byte]rowPageReceipts
 }
 type rowPageReceipts struct {
 	tokens  []string
@@ -353,26 +355,69 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			scope: scopeID, payload: string(payload), rankedAt: snap.Situation.Now, rowRankedAt: snap.Row.Situation.Now,
 		})
 	}
-	tx, err := s.o.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
+	async := req.Protocol == "vela" && store.DialectOf(s.o.DB) == store.SQLite && store.HasBookkeeping(s.o.DB)
+	var q rowVisitQueryer = s.o.DB
+	var pending []*rowVisitWrite
+	visit := &rowVisitWrite{scope: visitScope(req), manifestScope: manifestScope, rows: map[string]storedVisit{}, retired: map[string]bool{}}
+	var statements []rowVisitStatement
+	var tx *sql.Tx
+	unlock := func() {}
+	if async {
+		s.visitMu.Lock()
+		unlock = func() {
+			s.visitMu.Unlock()
+			unlock = func() {}
+		}
+		defer func() { unlock() }()
+		pending = s.pendingVisits(visit.scope)
+	} else {
+		tx, err = s.o.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if err = store.LockKey(ctx, store.DialectOf(s.o.DB), tx, fmt.Sprintf("row-view:%d:%s", u.ID, req.Device.ID)); err != nil {
+			return nil, err
+		}
+		q = tx
 	}
-	defer tx.Rollback()
-	if err = store.LockKey(ctx, store.DialectOf(s.o.DB), tx, fmt.Sprintf("row-view:%d:%s", u.ID, req.Device.ID)); err != nil {
-		return nil, err
+	exec := func(query string, args ...any) error {
+		if async {
+			statements = append(statements, rowVisitStatement{query, args})
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, query, args...)
+		return err
 	}
 	now := s.o.Now().UnixMilli()
 	var expires int64
 	var oldPayload string
-	err = tx.QueryRowContext(ctx, `SELECT expires,payload FROM experience_row_view_manifests WHERE scope_hash=?`, manifestScope).Scan(&expires, &oldPayload)
+	if manifest, ok := pendingManifest(pending, manifestScope); ok {
+		expires, oldPayload = manifest.expires, manifest.payload
+		if manifest.ref.Snapshot == "" {
+			err = sql.ErrNoRows
+		}
+	} else {
+		err = q.QueryRowContext(ctx, `SELECT expires,payload FROM experience_row_view_manifests WHERE scope_hash=?`, manifestScope).Scan(&expires, &oldPayload)
+	}
+	commit := func() error {
+		if !async {
+			return tx.Commit()
+		}
+		if len(statements) == 0 {
+			return nil
+		}
+		return s.queueVisit(visit, now, statements)
+	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	exists := err == nil
 	if err == nil && expires > now && !req.Refresh {
-		if err = tx.Commit(); err != nil {
+		if err = commit(); err != nil {
 			return nil, err
 		}
+		unlock()
 		views, found, err := s.loadManifest(ctx, req, manifestScope)
 		if err != nil {
 			return nil, err
@@ -396,6 +441,9 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		var conditions []string
 		for _, ref := range old {
 			if !keep[ref.ID] {
+				if async {
+					visit.retired[ref.Snapshot] = true
+				}
 				conditions = append(conditions, "(id=? AND snapshot=?)")
 				args = append(args, ref.ID, ref.Snapshot)
 			}
@@ -403,8 +451,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		if len(conditions) == 0 {
 			return nil
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE experience_row_views SET expires=? WHERE viewer_id=? AND device_id=? AND protocol=? AND expires>? AND (`+strings.Join(conditions, " OR ")+`)`, args...)
-		return err
+		return exec(`UPDATE experience_row_views SET expires=? WHERE viewer_id=? AND device_id=? AND protocol=? AND expires>? AND (`+strings.Join(conditions, " OR ")+`)`, args...)
 	}
 	// An empty visit has no snapshot revision to revalidate. Build it
 	// again next time, when the viewer may have started or finished a title.
@@ -413,15 +460,15 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			return nil, err
 		}
 		if exists && expires > now {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM experience_row_view_manifests WHERE scope_hash=?`, manifestScope); err != nil {
+			if err := exec(`DELETE FROM experience_row_view_manifests WHERE scope_hash=?`, manifestScope); err != nil {
 				return nil, err
 			}
 		}
-		return []frontend.RowView{}, tx.Commit()
+		return []frontend.RowView{}, commit()
 	}
 	if !exists || expires <= now {
 		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM experience_row_view_manifests WHERE viewer_id=? AND device_id=? AND expires>?`, u.ID, req.Device.ID, now).Scan(&count); err != nil {
+		if count, err = countVisitRecords(ctx, q, "experience_row_view_manifests", visit, pending, now); err != nil {
 			return nil, err
 		}
 		if count >= 1000 {
@@ -440,14 +487,9 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		if reuse {
 			columns += ",payload"
 		}
-		rows, e := tx.QueryContext(ctx, `SELECT `+columns+` FROM experience_row_views WHERE scope_hash IN (`+store.Placeholders(len(args))+`)`, args...)
+		rows, e := q.QueryContext(ctx, `SELECT `+columns+` FROM experience_row_views WHERE scope_hash IN (`+store.Placeholders(len(args))+`)`, args...)
 		if e != nil {
 			return nil, e
-		}
-		type storedVisit struct {
-			ref     manifestRow
-			expires int64
-			payload string
 		}
 		existing := map[string]storedVisit{}
 		keep := map[string]bool{}
@@ -464,21 +506,26 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 				return nil, e
 			}
 			existing[scope] = visit
-			keep[visit.ref.ID] = true
-			if visit.expires > now {
-				live++
-			}
 		}
 		e = rows.Err()
 		rows.Close()
 		if e != nil {
 			return nil, e
 		}
+		overlayRowVisits(pending, existing)
+		for _, candidate := range candidates {
+			if row, ok := existing[candidate.scope]; ok {
+				keep[row.ref.ID] = true
+				if row.expires > now {
+					live++
+				}
+			}
+		}
 		if err := expireReplaced(keep); err != nil {
 			return nil, err
 		}
 		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM experience_row_views WHERE viewer_id=? AND device_id=? AND expires>?`, u.ID, req.Device.ID, now).Scan(&count); err != nil {
+		if count, err = countVisitRecords(ctx, q, "experience_row_views", visit, pending, now); err != nil {
 			return nil, err
 		}
 		if count+len(candidates)-live > 1000 {
@@ -487,16 +534,16 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		args = nil
 		values := make([]string, 0, len(candidates))
 		for _, c := range candidates {
-			visit := existing[c.scope]
+			previous := existing[c.scope]
 			// A different recommendation model can produce the same rows.
 			// Keep the existing visit and its receipts through their original
 			// expiry when its contents and policy still match.
-			if reuse && visit.expires > now && sameRowVisit(visit.payload, c.payload, c.rankedAt, c.rowRankedAt) {
-				refs = append(refs, visit.ref)
-				manifestExpiry = min(manifestExpiry, visit.expires)
+			if reuse && previous.expires > now && sameRowVisit(previous.payload, c.payload, c.rankedAt, c.rowRankedAt) {
+				refs = append(refs, previous.ref)
+				manifestExpiry = min(manifestExpiry, previous.expires)
 				continue
 			}
-			id := visit.ref.ID
+			id := previous.ref.ID
 			if id == "" {
 				id, err = rowViewToken()
 				if err != nil {
@@ -507,12 +554,16 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			if e != nil {
 				return nil, e
 			}
+			if previous.ref.Snapshot != "" {
+				visit.retired[previous.ref.Snapshot] = true
+			}
+			visit.rows[c.scope] = storedVisit{ref: manifestRow{ID: id, Snapshot: generation}, expires: now + s.o.TTL.Milliseconds(), payload: c.payload}
 			values = append(values, "(?,?,?,?,?,?,?,?)")
 			args = append(args, id, c.scope, u.ID, req.Device.ID, string(req.Protocol), generation, now+s.o.TTL.Milliseconds(), c.payload)
 			refs = append(refs, manifestRow{ID: id, Snapshot: generation})
 		}
 		if len(values) != 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO experience_row_views(id,scope_hash,viewer_id,device_id,protocol,snapshot,expires,payload) VALUES `+strings.Join(values, ",")+` ON CONFLICT(scope_hash) DO UPDATE SET snapshot=excluded.snapshot,expires=excluded.expires,payload=excluded.payload`, args...)
+			err = exec(`INSERT INTO experience_row_views(id,scope_hash,viewer_id,device_id,protocol,snapshot,expires,payload) VALUES `+strings.Join(values, ",")+` ON CONFLICT(scope_hash) DO UPDATE SET snapshot=excluded.snapshot,expires=excluded.expires,payload=excluded.payload`, args...)
 			if err != nil {
 				return nil, err
 			}
@@ -526,13 +577,15 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	if err != nil {
 		return nil, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO experience_row_view_manifests(scope_hash,viewer_id,device_id,protocol,generation,expires,payload) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope_hash) DO UPDATE SET generation=excluded.generation,expires=excluded.expires,payload=excluded.payload`, manifestScope, u.ID, req.Device.ID, string(req.Protocol), generation, manifestExpiry, string(b))
+	visit.manifest = storedVisit{ref: manifestRow{Snapshot: generation}, expires: manifestExpiry, payload: string(b)}
+	err = exec(`INSERT INTO experience_row_view_manifests(scope_hash,viewer_id,device_id,protocol,generation,expires,payload) VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope_hash) DO UPDATE SET generation=excluded.generation,expires=excluded.expires,payload=excluded.payload`, manifestScope, u.ID, req.Device.ID, string(req.Protocol), generation, manifestExpiry, string(b))
 	if err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = commit(); err != nil {
 		return nil, err
 	}
+	unlock()
 	views, found, err := s.loadManifest(ctx, req, manifestScope)
 	if err != nil {
 		return nil, err
@@ -566,9 +619,9 @@ func sameRowVisit(previous, current string, rankedAt, rowRankedAt time.Time) boo
 // concurrent refresh or policy change cannot trigger a silent rebuild.
 // A revoked member invalidates the visit instead of shifting offsets.
 func (s *RowViewService) loadManifest(ctx context.Context, req frontend.RowViewRequest, scope string) ([]frontend.RowView, bool, error) {
-	var generation, payload string
-	var expires int64
-	err := s.o.DB.QueryRowContext(ctx, `SELECT generation,expires,payload FROM experience_row_view_manifests WHERE scope_hash=? AND viewer_id=? AND device_id=? AND protocol=?`, scope, req.Viewer.ID, req.Device.ID, string(req.Protocol)).Scan(&generation, &expires, &payload)
+	pending := s.pendingVisits(visitScope(req))
+	manifest, err := s.loadVisitManifest(ctx, req, scope, pending)
+	generation, expires, payload := manifest.ref.Snapshot, manifest.expires, manifest.payload
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -592,26 +645,32 @@ func (s *RowViewService) loadManifest(ctx context.Context, req frontend.RowViewR
 	if len(refs) > 0 {
 		args := []any{req.Viewer.ID, req.Device.ID, string(req.Protocol)}
 		for _, ref := range refs {
+			if row, ok := pendingVisitSnapshot(pending, ref.Snapshot); ok {
+				stored[ref.Snapshot] = storedRow{row.ref.ID, row.payload, row.expires}
+				continue
+			}
 			args = append(args, ref.Snapshot)
 		}
-		query := `SELECT id,snapshot,payload,expires FROM experience_row_views WHERE viewer_id=? AND device_id=? AND protocol=? AND snapshot IN (` + strings.TrimSuffix(strings.Repeat("?,", len(refs)), ",") + `)`
-		rows, e := s.o.DB.QueryContext(ctx, query, args...)
-		if e != nil {
-			return nil, false, e
-		}
-		for rows.Next() {
-			var snapshot string
-			var row storedRow
-			if e = rows.Scan(&row.id, &snapshot, &row.payload, &row.expires); e != nil {
-				rows.Close()
+		if len(args) > 3 {
+			query := `SELECT id,snapshot,payload,expires FROM experience_row_views WHERE viewer_id=? AND device_id=? AND protocol=? AND snapshot IN (` + strings.TrimSuffix(strings.Repeat("?,", len(args)-3), ",") + `)`
+			rows, e := s.o.DB.QueryContext(ctx, query, args...)
+			if e != nil {
 				return nil, false, e
 			}
-			stored[snapshot] = row
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return nil, false, e
+			for rows.Next() {
+				var snapshot string
+				var row storedRow
+				if e = rows.Scan(&row.id, &snapshot, &row.payload, &row.expires); e != nil {
+					rows.Close()
+					return nil, false, e
+				}
+				stored[snapshot] = row
+			}
+			e = rows.Err()
+			rows.Close()
+			if e != nil {
+				return nil, false, e
+			}
 		}
 	}
 	policyCtx := ctx
@@ -653,9 +712,11 @@ func (s *RowViewService) loadManifest(ctx context.Context, req frontend.RowViewR
 			return nil, false, ErrRowViewStale
 		}
 	}
-	var current string
-	var currentExpiry int64
-	if err = s.o.DB.QueryRowContext(ctx, `SELECT generation,expires FROM experience_row_view_manifests WHERE scope_hash=? AND viewer_id=? AND device_id=? AND protocol=?`, scope, req.Viewer.ID, req.Device.ID, string(req.Protocol)).Scan(&current, &currentExpiry); err != nil || current != generation || currentExpiry <= s.o.Now().UnixMilli() {
+	current := func() bool {
+		m, err := s.loadVisitManifest(ctx, req, scope, s.pendingVisits(visitScope(req)))
+		return err == nil && m.ref.Snapshot == generation && m.expires > s.o.Now().UnixMilli()
+	}
+	if !current() {
 		return nil, true, ErrRowViewStale
 	}
 	active, err := s.viewer(ctx, req.Viewer, req.Device, req.Protocol)
@@ -686,7 +747,7 @@ func (s *RowViewService) loadManifest(ctx context.Context, req frontend.RowViewR
 		}
 	}
 	// A refresh can commit while the final policy pass is running.
-	if err = s.o.DB.QueryRowContext(ctx, `SELECT generation,expires FROM experience_row_view_manifests WHERE scope_hash=? AND viewer_id=? AND device_id=? AND protocol=?`, scope, req.Viewer.ID, req.Device.ID, string(req.Protocol)).Scan(&current, &currentExpiry); err != nil || current != generation || currentExpiry <= s.o.Now().UnixMilli() {
+	if !current() {
 		return nil, true, ErrRowViewStale
 	}
 	return out, true, nil
@@ -713,7 +774,18 @@ func (s *RowViewService) ResolveRowView(ctx context.Context, req frontend.RowVie
 	}
 	var generation, payload string
 	var expires int64
-	err = s.o.DB.QueryRowContext(ctx, `SELECT snapshot,expires,payload FROM experience_row_views WHERE snapshot=? AND viewer_id=? AND device_id=? AND protocol=?`, req.ID, u.ID, req.Device.ID, string(req.Protocol)).Scan(&generation, &expires, &payload)
+	scope := rowVisitScope{u.ID, req.Device.ID, string(req.Protocol)}
+	load := func() (storedVisit, error) {
+		if row, ok := pendingVisitSnapshot(s.pendingVisits(scope), req.ID); ok {
+			return row, nil
+		}
+		var row storedVisit
+		err := s.o.DB.QueryRowContext(ctx, `SELECT snapshot,expires,payload FROM experience_row_views WHERE snapshot=? AND viewer_id=? AND device_id=? AND protocol=?`,
+			req.ID, u.ID, req.Device.ID, string(req.Protocol)).Scan(&row.ref.Snapshot, &row.expires, &row.payload)
+		return row, err
+	}
+	row, err := load()
+	generation, expires, payload = row.ref.Snapshot, row.expires, row.payload
 	if errors.Is(err, sql.ErrNoRows) {
 		return page, ErrRowViewNotFound
 	}
@@ -760,19 +832,17 @@ func (s *RowViewService) ResolveRowView(ctx context.Context, req frontend.RowVie
 	page.Entries = entries[start:end]
 	current := func() bool {
 		policyCtx := context.WithValue(ctx, rowViewPolicyPreflightKey{}, &rowViewPolicyPreflight{})
-		var generation string
-		var expiry int64
-		err := s.o.DB.QueryRowContext(ctx, `SELECT snapshot,expires FROM experience_row_views WHERE snapshot=? AND viewer_id=? AND device_id=? AND protocol=?`, req.ID, u.ID, req.Device.ID, string(req.Protocol)).Scan(&generation, &expiry)
+		row, err := load()
 		active, activeErr := s.viewer(ctx, u, req.Device, req.Protocol)
-		if err != nil || activeErr != nil || generation != req.ID || expiry <= s.o.Now().UnixMilli() || !s.o.ValidRow(policyCtx, active, req.Device, req.Protocol, snap) {
+		if err != nil || activeErr != nil || row.ref.Snapshot != req.ID || row.expires <= s.o.Now().UnixMilli() || !s.o.ValidRow(policyCtx, active, req.Device, req.Protocol, snap) {
 			return false
 		}
 		_, err = s.resolveAll(policyCtx, active, req.Device, req.Protocol, snap.Entries)
 		if err != nil {
 			return false
 		}
-		err = s.o.DB.QueryRowContext(ctx, `SELECT snapshot,expires FROM experience_row_views WHERE snapshot=? AND viewer_id=? AND device_id=? AND protocol=?`, req.ID, u.ID, req.Device.ID, string(req.Protocol)).Scan(&generation, &expiry)
-		return err == nil && generation == req.ID && expiry > s.o.Now().UnixMilli()
+		row, err = load()
+		return err == nil && row.ref.Snapshot == req.ID && row.expires > s.o.Now().UnixMilli()
 	}
 	if len(page.Entries) == 0 {
 		if !current() {
@@ -836,13 +906,19 @@ func (s *RowViewService) ResolveRowView(ctx context.Context, req frontend.RowVie
 		}
 	}
 	if tokens == nil {
-		tokens, err = s.o.Receipts.issueBatchChecked(ctx, u, req.Device, req.Protocol, subjects, current, func(tx *sql.Tx) error {
+		tokens, err = s.o.Receipts.issueBatchChecked(ctx, u, req.Device, req.Protocol, subjects, current, func(fenceCtx context.Context, tx *sql.Tx) error {
+			if row, ok := pendingVisitSnapshot(s.pendingVisits(scope), req.ID); ok {
+				if row.expires <= s.o.Now().UnixMilli() {
+					return ErrRowViewStale
+				}
+				return nil
+			}
 			var expiry int64
 			query := `SELECT expires FROM experience_row_views WHERE snapshot=? AND viewer_id=? AND device_id=? AND protocol=?`
 			if store.DialectOf(s.o.DB) == store.Postgres {
 				query += ` FOR SHARE`
 			}
-			if err := tx.QueryRowContext(ctx, query, req.ID, u.ID, req.Device.ID, string(req.Protocol)).Scan(&expiry); err != nil || expiry <= s.o.Now().UnixMilli() {
+			if err := tx.QueryRowContext(fenceCtx, query, req.ID, u.ID, req.Device.ID, string(req.Protocol)).Scan(&expiry); err != nil || expiry <= s.o.Now().UnixMilli() {
 				return ErrRowViewStale
 			}
 			return nil

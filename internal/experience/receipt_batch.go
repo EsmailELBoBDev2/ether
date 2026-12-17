@@ -22,7 +22,7 @@ func (s *Receipts) IssueBatch(ctx context.Context, viewer *core.User, device cor
 	return s.issueBatchChecked(ctx, viewer, device, protocol, subjects, nil, nil)
 }
 
-func (s *Receipts) issueBatchChecked(ctx context.Context, viewer *core.User, device core.Device, protocol core.Protocol, subjects []ReceiptSubject, current func() bool, fence func(*sql.Tx) error) ([]string, error) {
+func (s *Receipts) issueBatchChecked(ctx context.Context, viewer *core.User, device core.Device, protocol core.Protocol, subjects []ReceiptSubject, current func() bool, fence func(context.Context, *sql.Tx) error) ([]string, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	for attempt := 0; ; attempt++ {
 		tokens, err := s.issueBatchAttempt(ctx, viewer, device, protocol, subjects, current, fence)
@@ -35,7 +35,7 @@ func (s *Receipts) issueBatchChecked(ctx context.Context, viewer *core.User, dev
 	}
 }
 
-func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, device core.Device, protocol core.Protocol, subjects []ReceiptSubject, current func() bool, fence func(*sql.Tx) error) ([]string, error) {
+func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, device core.Device, protocol core.Protocol, subjects []ReceiptSubject, current func() bool, fence func(context.Context, *sql.Tx) error) ([]string, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if s.opts.PolicyLease != nil {
 		release, err := s.opts.PolicyLease(ctx)
@@ -262,7 +262,7 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 		return nil, err
 	}
 	if fence != nil {
-		if err = fence(tx); err != nil {
+		if err = fence(ctx, tx); err != nil {
 			return nil, err
 		}
 	}

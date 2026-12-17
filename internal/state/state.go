@@ -31,6 +31,15 @@ import (
 func init() {
 	store.Register("state_watch_completed_key", 1, `CREATE INDEX state_watch_completed_key ON state_watch(user_id, rating_key) WHERE view_count>0;`)
 	store.RegisterAfter("state_watch_completed_key", "state")
+	store.RegisterAfter("state_watch_completed_date", "state")
+	store.Register("state_watch_completed_date", 1, `
+CREATE INDEX IF NOT EXISTS state_watch_completed_date_asc ON state_watch(user_id, (CASE WHEN last_viewed_at>0 THEN 0 ELSE 1 END), last_viewed_at, rating_key) WHERE view_count>0;
+CREATE INDEX IF NOT EXISTS state_watch_completed_date_desc ON state_watch(user_id, last_viewed_at DESC, rating_key) WHERE view_count>0;
+`)
+	store.RegisterAfter("state_playlist_items_occurrence", "state")
+	store.Register("state_playlist_items_occurrence", 1, `
+CREATE INDEX IF NOT EXISTS state_playlist_items_occurrence ON state_playlist_items(playlist_id,rating_key,position);
+`)
 	store.Register("state", 1, `
 CREATE TABLE state_watch (
   user_id INTEGER NOT NULL,

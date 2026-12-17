@@ -147,12 +147,3 @@ func (c *Catalog) playedEpisodeOrderPage(ctx context.Context, q core.BrowseQuery
 	args = append(append([]any{q.Filter.Group.UserID}, args...), lo, hi, limit, offset)
 	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("e")+c.playedEpisodesFrom()+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", args...)
 }
-
-func init() {
-	const component = "catalog_played_episode_order"
-	store.RegisterAfter(component, "state")
-	store.Register(component, 1, `
-CREATE INDEX state_watch_completed_date_asc ON state_watch(user_id, (CASE WHEN last_viewed_at>0 THEN 0 ELSE 1 END), last_viewed_at, rating_key) WHERE view_count>0;
-CREATE INDEX state_watch_completed_date_desc ON state_watch(user_id, last_viewed_at DESC, rating_key) WHERE view_count>0;
-`)
-}

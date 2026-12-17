@@ -108,10 +108,3 @@ func (c *Catalog) StoredPlaylistPage(ctx context.Context, userID int64, key core
 	}
 	return page, true, nil
 }
-
-func init() {
-	store.RegisterAfter("catalog_stored_playlist_page", "state")
-	store.Register("catalog_stored_playlist_page", 1, `
-CREATE INDEX state_playlist_items_occurrence ON state_playlist_items(playlist_id,rating_key,position);
-`)
-}

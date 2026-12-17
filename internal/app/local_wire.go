@@ -57,6 +57,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		BeginIdentify:             beginLocalSearchScope,
 		ResolveEpisodeCoordinates: a.resolveLocalEpisodeCoordinates,
 		ArrForRoot:                a.localArrForRoot,
+		ArrForScan:                a.localArrForScan,
 		ArrManagesRoot:            a.arrManagesLocalRoot,
 		ArrForPreview:             a.localArrForPreview,
 		ResolveNFO:                a.resolveLocalNFO,
@@ -298,17 +299,21 @@ func (a *App) arrManagesLocalRoot(ctx context.Context, root localmedia.Root) boo
 // real files on this node. With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
-	return a.localArrLookup(ctx, root, nil, false)
+	return a.localArrForScan(ctx, root, nil)
+}
+
+func (a *App) localArrForScan(ctx context.Context, root localmedia.Root, skipLink func(string, string, error)) (map[string]identify.ArrInfo, error) {
+	return a.localArrLookup(ctx, root, nil, false, skipLink)
 }
 
 func (a *App) localArrForPreview(ctx context.Context, root localmedia.Root, entries []localmedia.Entry) (map[string]identify.ArrInfo, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	return a.localArrLookup(ctx, root, entries, false)
+	return a.localArrLookup(ctx, root, entries, false, nil)
 }
 
-func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool) (map[string]identify.ArrInfo, error) {
+func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error)) (map[string]identify.ArrInfo, error) {
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
 		return nil, nil
 	}
@@ -378,7 +383,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 			if tmdb := core.RatingKey(s.key).TMDB(); ids.TMDB == 0 {
 				ids.TMDB = tmdb
 			}
-			localPaths := func(raw string) []string {
+			localPaths := func(raw string, current bool) []string {
 				if raw == "" {
 					return nil
 				}
@@ -402,7 +407,12 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 						continue
 					}
 					etherAbs := filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
-					rootRel, ok := relative(etherAbs)
+					var rootRel string
+					if current && skipLink != nil && paths != nil {
+						rootRel, ok = paths.relativeForScan(etherAbs, skipLink)
+					} else {
+						rootRel, ok = relative(etherAbs)
+					}
 					if !ok || rootRel == "" {
 						continue
 					}
@@ -417,7 +427,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				return aliases
 			}
 			mapPreviousPath := func(raw string, file *identify.ArrFile) {
-				if paths := localPaths(raw); len(paths) == 1 {
+				if paths := localPaths(raw, false); len(paths) == 1 {
 					file.PreviousPath, _ = localmedia.NormalizeRelPath(paths[0])
 				}
 			}
@@ -425,7 +435,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				byPath := map[string]identify.ArrInfo{}
 				runtimes := map[string]int{}
 				for _, ep := range item.EpisodePaths {
-					for _, p := range localPaths(ep.Path) {
+					for _, p := range localPaths(ep.Path, true) {
 						rel, err := localmedia.NormalizeRelPath(p)
 						if err != nil {
 							continue
@@ -452,7 +462,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				}
 				continue
 			}
-			for _, p := range localPaths(arrPlaybackPath(item, 0, 0)) {
+			for _, p := range localPaths(arrPlaybackPath(item, 0, 0), true) {
 				rel, err := localmedia.NormalizeRelPath(p)
 				if err != nil {
 					continue

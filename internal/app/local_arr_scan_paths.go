@@ -122,6 +122,10 @@ func (p *localArrScanPaths) folder(dir string) localArrScanFolder {
 }
 
 func (p *localArrScanPaths) relative(path string) (string, bool) {
+	return p.relativeForScan(path, nil)
+}
+
+func (p *localArrScanPaths) relativeForScan(path string, skipLink func(string, string, error)) (string, bool) {
 	path = filepath.Clean(path)
 	dir := filepath.Dir(path)
 	if !filepath.IsAbs(path) || dir == path {
@@ -136,18 +140,23 @@ func (p *localArrScanPaths) relative(path string) (string, bool) {
 		info, err := os.Lstat(canonical)
 		if err == nil {
 			if scan.IsLink(info.Mode()) {
-				target, err := p.links.Resolve(path)
+				target, err := p.links.ResolveForScan(path)
+				var st os.FileInfo
+				if err == nil {
+					st, err = os.Stat(target)
+				}
 				if err != nil {
-					if os.IsNotExist(err) {
-						// Keep the mapped name so the scanner can report the
-						// missing target without ever opening it.
-						return canonicalFolderRel(p.root, canonical)
+					if skipLink != nil {
+						// Use the canonical library name when more than one Arr
+						// mapping names the same link through directory aliases.
+						if rel, ok := canonicalFolderRel(p.root, canonical); ok {
+							rel = filepath.Join(filepath.Dir(rel), localArrLeafName(canonical))
+							if rel, errNormalize := localmedia.NormalizeRelPath(filepath.ToSlash(rel)); errNormalize == nil {
+								skipLink(rel, target, err)
+							}
+						}
 					}
 					return "", false
-				}
-				st, err := os.Stat(target)
-				if err != nil {
-					return canonicalFolderRel(p.root, canonical)
 				}
 				if st.IsDir() {
 					return canonicalFolderRel(p.root, target)

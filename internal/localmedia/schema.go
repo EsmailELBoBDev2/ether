@@ -237,6 +237,9 @@ CREATE INDEX local_files_arr_dirs ON local_files(root_id, dir) WHERE arr_revisio
 `
 	store.Register("localmedia", 33, arrFileIndex)
 	store.RegisterDialect("localmedia", 33, store.Postgres, arrFileIndex)
+	const brokenLinkCount = `ALTER TABLE local_roots ADD COLUMN broken_link_count BIGINT NOT NULL DEFAULT 0;`
+	store.Register("localmedia", 34, brokenLinkCount)
+	store.RegisterDialect("localmedia", 34, store.Postgres, brokenLinkCount)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

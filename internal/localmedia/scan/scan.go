@@ -250,6 +250,7 @@ type Summary struct {
 	Pending             []Entry // still settling, never emitted
 	Recheck             []Entry // newly observed pending versions that need a follow-up
 	SkippedLinks        []string
+	BrokenLinkCount     int
 	RejectedLinkTargets []string
 	Incomplete          bool // an I/O error prevented a complete walk
 }
@@ -666,7 +667,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		abs = filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 	}
 	if rel != "" && fromState {
-		resolved, err := run.links.resolve(abs)
+		resolved, err := run.links.ResolveForScan(abs)
 		if err != nil {
 			// A missing directory retains the normal missing-tree handling.
 			// A dangling link is still present on disk.

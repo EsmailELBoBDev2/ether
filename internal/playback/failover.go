@@ -2231,6 +2231,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if core.IsBackgroundAnalysis(ctx) {
 		g.ctx = core.WithBackgroundAnalysis(g.ctx)
 	}
+	if core.IsUnattendedMedia(ctx) {
+		g.ctx = core.WithUnattendedMedia(g.ctx)
+	}
 	m.mu.Lock()
 	m.tokens[s.id+"/"+g.token] = g
 	m.mu.Unlock()

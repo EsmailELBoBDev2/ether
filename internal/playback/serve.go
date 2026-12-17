@@ -905,6 +905,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		pool = &m.analysisBufs
 	}
 	if analysis {
+		if core.IsUnattendedMedia(g.ctx) {
+			ctx = core.WithUnattendedMedia(ctx)
+		}
 		pool = &m.analysisBufs
 		depth = min(max(depth, 1), 2)
 	}

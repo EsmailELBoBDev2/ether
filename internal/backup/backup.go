@@ -754,7 +754,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		return out, e
 	}
 	if node != nil {
-		if e = s.ReconcileSnapshots(ctx); e != nil {
+		// Record the exact destination used for this job, even if a
+		// different cluster node changed the shared-directory setting.
+		if e = s.record(ctx, *node, dir, shared); e != nil {
 			return out, e
 		}
 		out.Node, out.NodeID, out.Shared = node.Name, node.ID, shared

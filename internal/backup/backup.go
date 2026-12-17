@@ -304,7 +304,10 @@ func (s *Service) configure(ctx context.Context, v Settings, sharedDir *string, 
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE backup_settings SET interval_hours=?,retain=?,shared_dir=COALESCE(?,shared_dir),skip_onair_media=?,skip_vault=COALESCE(?,skip_vault) WHERE id=1`,
 		v.IntervalHours, v.Retain, sharedDir, boolInt(v.SkipOnAirMedia), vaultSetting)
-	return checkSettingsUpdate(res, err)
+	if err := checkSettingsUpdate(res, err); err != nil {
+		return err
+	}
+	return s.ReconcileSnapshots(ctx)
 }
 
 var errMissingSettings = errors.New("backup settings are missing")
@@ -751,7 +754,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		return out, e
 	}
 	if node != nil {
-		if e = s.record(ctx, *node, dir, shared); e != nil {
+		if e = s.ReconcileSnapshots(ctx); e != nil {
 			return out, e
 		}
 		out.Node, out.NodeID, out.Shared = node.Name, node.ID, shared

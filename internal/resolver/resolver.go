@@ -667,6 +667,20 @@ func (s *Service) probeReleaseBinding(rel core.Release) core.Release {
 	return rel
 }
 
+func (s *Service) withProbePage(ctx context.Context, releases []core.Release) context.Context {
+	s.cfgMu.RLock()
+	page := s.probePage
+	s.cfgMu.RUnlock()
+	if page == nil || len(releases) == 0 {
+		return ctx
+	}
+	pool := make([]core.Release, len(releases))
+	for i, release := range releases {
+		pool[i] = s.probeReleaseBinding(release)
+	}
+	return page(ctx, pool)
+}
+
 func (s *Service) probedAudioLanguagesFor(rel core.Release) []string {
 	info, ok := s.probedMediaFor(rel)
 	if !ok {
@@ -4064,19 +4078,14 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		inputs[i] = in
 		targeted[i] = rel
 	}
-	s.cfgMu.RLock()
-	page := s.probePage
-	s.cfgMu.RUnlock()
-	if page != nil {
-		pool := make([]core.Release, 0, len(targeted)+len(results))
-		for i, input := range inputs {
-			if input.identityReason == core.ReasonNotMediaFile || input.rel.ID == "" {
-				continue
-			}
-			pool = append(pool, s.probeReleaseBinding(input.rel), s.probeReleaseBinding(results[i]))
+	pool := make([]core.Release, 0, len(targeted)+len(results))
+	for i, input := range inputs {
+		if input.identityReason == core.ReasonNotMediaFile {
+			continue
 		}
-		ctx = page(ctx, pool)
+		pool = append(pool, input.rel, results[i])
 	}
+	ctx = s.withProbePage(ctx, pool)
 	var playbackHistory slowPlaybackHistory
 	if !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
 		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)

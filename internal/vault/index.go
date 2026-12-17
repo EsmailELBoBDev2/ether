@@ -1678,7 +1678,7 @@ func (v *library) TracksMany(ctx context.Context, targets []TrackTarget) (map[Tr
 		for _, target := range batch {
 			args = append(args, target.Key, target.Season, target.Episode)
 		}
-		values := strings.TrimSuffix(strings.Repeat("(?,?,?),", len(batch)), ",")
+		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS TEXT),CAST(? AS INTEGER),CAST(? AS INTEGER)),", len(batch)), ",")
 		rows, err := v.DB.QueryContext(ctx, `SELECT key, season, episode, info_json FROM vault_tracks
 			WHERE (key, season, episode) IN (VALUES `+values+`)`, args...)
 		if err != nil {

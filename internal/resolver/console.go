@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -1110,7 +1111,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		return HealthResult{ReleaseID: releaseID, Source: "check", Reason: consoleUnscopedReason, CheckedAt: s.now(), Duration: time.Since(start)}
 	}
 	definitive := false
-	var checked, lockedBefore bool // checked: the verdict came from an article check
+	var checked bool // the verdict came from an article check
 	var scope string
 	var nzb []byte
 	var vaultRec *vault.Record
@@ -1130,6 +1131,17 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 			// the articles: nothing is downloaded, recorded or blocked, and
 			// the Dead stays.
 			return HealthResult{}, fmt.Errorf("resolver: stored copy of %q: %w", rel.Name, err)
+		}
+		if err == nil && s.health == nil {
+			// Without a health checker the verifier samples the document
+			// just read, as for any stored record; with neither, nothing
+			// can check it.
+			if s.verifier == nil {
+				return HealthResult{}, fmt.Errorf("resolver: stored copy of %q: no article check configured", rel.Name)
+			}
+			if vaultRec, err = storedCopyRecord(vkey, nzb); err != nil {
+				return HealthResult{}, fmt.Errorf("resolver: stored copy of %q: %w", rel.Name, err)
+			}
 		}
 	} else if vkey != "" && s.vault != nil && rel.Protocol != core.ProtocolTorrent {
 		vaultRec, err = s.vault.Get(ctx, vkey)
@@ -1228,7 +1240,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		}
 		var err error
 		if checked { // an article check: tied to the providers it ran on
-			if scope, current := s.landedScope(scope, lockedBefore); current {
+			if scope, current := s.landedScope(scope, false); current {
 				err = vault.MarkChecked(ctx, s.vault, vkey, health, scope)
 			}
 		} else {
@@ -1257,6 +1269,16 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		s.notePin(ctx, titleKey, releaseID, status, reason)
 	}
 	return res, nil
+}
+
+// storedCopyRecord is the document read for a stored copy, in the form the
+// article verifier samples.
+func storedCopyRecord(k vault.Key, data []byte) (*vault.Record, error) {
+	doc, err := nzb.Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	return &vault.Record{Key: k, Kind: vault.KindUsenet, NZB: doc}, nil
 }
 
 func (s *Service) rememberHealthResult(res HealthResult) {

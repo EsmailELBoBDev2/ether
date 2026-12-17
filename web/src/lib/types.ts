@@ -1279,6 +1279,8 @@ export interface CandidateTrace {
   score: number;
   rejected: boolean;
   reason?: string;
+  cacheBlock?: string;
+  cachePromoted?: boolean;
   healthChecked: boolean;
   healthy: boolean;
   fetchDuration: number;

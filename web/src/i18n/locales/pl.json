@@ -5876,6 +5876,7 @@
     "one": "{count} krok",
     "other": "{count} kroku"
   },
+  "m_0c0032c2ddc5fd": "Pominięto kopię z pamięci podręcznej. Powód: {reason}.",
   "m_0c006c1d66cfeb": "Szukaj w katalogu…",
   "m_0c00b1f9d1ab41": "Pokazuje, co profil doda do Ether po zaimportowaniu: zakres rozdzielczości, zasady HDR, dozwolone jakości, a po wyświetleniu podglądu liczbę dołączonych formatów niestandardowych.",
   "m_0c00eba063ae02": "Emitowane dzisiaj",
@@ -8309,6 +8310,7 @@
   "m_10df1192f14097": "Model na żywo",
   "m_10df4bba8fe3ad": "Ważny przez",
   "m_10dfa5db2ee54f": "Tytuły, które mają coś wspólnego z dwoma różnymi ulubionymi pozycjami widza.",
+  "m_10dfd6e40ef521": "Ponownie użyto kopii z pamięci podręcznej.",
   "m_10dff2217d2776": "Usługi konta Plex (plex.tv)",
   "m_10e009421f852d": "Ocena wyświetlana jako główna na stronie tytułu.",
   "m_10e0ed710cd211": "Osobiste propozycje",

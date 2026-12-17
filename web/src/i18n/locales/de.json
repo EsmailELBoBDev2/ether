@@ -5648,6 +5648,7 @@
     "one": "{count} Schritt",
     "other": "{count} Schritte"
   },
+  "m_0c0032c2ddc5fd": "Die Kopie aus dem Cache wurde übersprungen. Grund: {reason}.",
   "m_0c006c1d66cfeb": "Katalog durchsuchen…",
   "m_0c00b1f9d1ab41": "Zeigt die Eigenschaften, die das Profil hinzufügt: Auflösungsbereich, HDR-Auswahl und zugelassene Qualitäten. In der Vorschau sehen Sie auch die Zahl benutzerdefinierter Formate.",
   "m_0c00eba063ae02": "Heute im Fernsehen",
@@ -7975,6 +7976,7 @@
   "m_10df1192f14097": "Live-Modell",
   "m_10df4bba8fe3ad": "Gültig für",
   "m_10dfa5db2ee54f": "Titel, die mit zwei verschiedenen Favoriten etwas gemeinsam haben.",
+  "m_10dfd6e40ef521": "Die Kopie aus dem Cache wurde wiederverwendet.",
   "m_10dff2217d2776": "Plex-Kontodienste (plex.tv)",
   "m_10e009421f852d": "Bewertung, die auf der Titelseite an erster Stelle steht.",
   "m_10e0ed710cd211": "Persönliche Empfehlungen",

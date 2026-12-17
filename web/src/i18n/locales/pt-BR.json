@@ -5761,6 +5761,7 @@
     "one": "{count} etapa",
     "other": "{count} etapas"
   },
+  "m_0c0032c2ddc5fd": "A cópia do cache foi ignorada por este motivo: {reason}.",
   "m_0c006c1d66cfeb": "Buscar no catálogo…",
   "m_0c00b1f9d1ab41": "Mostra as resoluções, as regras de HDR e as qualidades permitidas. Na prévia, também mostra quantos formatos personalizados vêm com o perfil.",
   "m_0c00eba063ae02": "No ar hoje",
@@ -8141,6 +8142,7 @@
   "m_10df1192f14097": "Modelo ao vivo",
   "m_10df4bba8fe3ad": "Válido por",
   "m_10dfa5db2ee54f": "Títulos com algo em comum com dois favoritos diferentes do espectador.",
+  "m_10dfd6e40ef521": "A cópia que já estava no cache foi reutilizada.",
   "m_10dff2217d2776": "Serviços da conta Plex (plex.tv)",
   "m_10e009421f852d": "Nota que aparece como avaliação principal na página de um título.",
   "m_10e0ed710cd211": "Escolhas pessoais",

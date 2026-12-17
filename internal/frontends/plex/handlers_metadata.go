@@ -1139,11 +1139,8 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, frontend.ErrDetailPending) {
 		if k.Kind() == frontend.KindShow {
 			s.log.WarnContext(ctx, "show children pending after cold read", "show", k, "err", err)
-			w.Header().Set("Cache-Control", "no-store")
-			s.writeErr(w, r, frontend.ErrNotAvailable)
-		} else {
-			s.write(w, r, pendingDetailContainer(w))
 		}
+		s.write(w, r, pendingDetailContainer(w))
 		return
 	}
 	if err != nil {

@@ -237,6 +237,12 @@ func TestShelfPersistenceBatching(t *testing.T) {
 func TestHomeShelfRetention(t *testing.T) {
 	var configRevision atomic.Uint64
 	f, db, clock := persistenceFixture(t, func(d *testServerDeps) {
+		rec := d.Recommender.(*fakeRecommender)
+		row := rec.section[core.TypeMovie][0]
+		row.ID = "trending.week.movie"
+		row.Key = core.CollectionKey(8092)
+		row.Promoted = true
+		rec.home = []core.Hub{row}
 		d.HomeCache = &testHomeCache{
 			Config:         configRevision.Load,
 			NoProviderWait: completeShelfScreen,
@@ -245,11 +251,12 @@ func TestHomeShelfRetention(t *testing.T) {
 	getHomeGeneration := func(version string) string {
 		t.Helper()
 		ctx, stats := store.WithQueryStats(t.Context())
-		r := httptest.NewRequest(http.MethodGet, "/hubs/promoted?contentDirectoryID=1", nil).WithContext(ctx)
+		r := httptest.NewRequest(http.MethodGet, "/hubs/promoted", nil).WithContext(ctx)
 		r.Header.Set("Accept", "application/json")
 		r.Header.Set("X-Plex-Token", ownerToken)
 		r.Header.Set("X-Plex-Client-Identifier", "retention")
-		r.Header.Set("X-Plex-Product", "Plex Web")
+		r.Header.Set("X-Plex-Product", "Plex for Apple TV")
+		r.Header.Set("X-Plex-Platform", "tvOS")
 		r.Header.Set("X-Plex-Version", version)
 		w := httptest.NewRecorder()
 		f.srv.ServeHTTP(w, r)
@@ -257,7 +264,7 @@ func TestHomeShelfRetention(t *testing.T) {
 			t.Fatalf("Home: status=%d writes=%d", w.Code, stats.Writes())
 		}
 		for _, h := range decodeShelfContainer(t, w.Body.Bytes()).Hub {
-			if h.HubIdentifier != "collection.persistence.0" {
+			if h.HubIdentifier != "trending.week.movie" {
 				continue
 			}
 			link, err := url.Parse(h.Key)

@@ -1085,7 +1085,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	}
 	vkey := vault.KeyOf(rel)
 	deadHere := false
-	if s.deadHereKey != nil && vkey == "" && s.vault != nil && s.indexer != nil && rel.Protocol != core.ProtocolTorrent {
+	if s.deadHereKey != nil && s.vault != nil && s.indexer != nil && newznab.IndexerUsenetRelease(rel) {
 		// Play refuses a release whose stored copy a check proved dead on
 		// these providers; the owner's check tests that stored copy again,
 		// without a new download, and records the result on it.
@@ -1106,17 +1106,19 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	var vaultRec *vault.Record
 	var err error
 	if deadHere {
-		// The stored copy, read as Play reads it for this release: the
-		// same pack narrowing and descriptor checks, from the vault only.
+		// The stored copy, read through Play's own entry for this release:
+		// the same content policy, pack narrowing and descriptor checks,
+		// from the vault only, and not counted as a use of the copy.
 		stored := rel
 		stored.IndexerID, stored.GUID = vault.IndexerID, "vault:"+string(vkey)
-		nzb, err = s.indexer.FetchNZB(ctx, stored)
+		nzb, err = s.FetchPlaybackNZB(vault.WithUncountedRead(ctx), stored, s.indexer.FetchNZB)
 		if err != nil && !errors.Is(err, core.ErrNotMediaFile) {
 			if ctx.Err() != nil {
 				return HealthResult{}, ctx.Err()
 			}
-			// A storage problem is not a verdict: nothing is downloaded,
-			// stored or blocked.
+			// Neither a storage problem nor a policy refusal is a verdict on
+			// the articles: nothing is downloaded, recorded or blocked, and
+			// the Dead stays.
 			return HealthResult{}, fmt.Errorf("resolver: stored copy of %q: %w", rel.Name, err)
 		}
 	} else if vkey != "" && s.vault != nil && rel.Protocol != core.ProtocolTorrent {

@@ -749,7 +749,7 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 // release named as Play's fetch names it; "" for a library release, which
 // names its record itself.
 func (m *Manager) DeadHereKey(ctx context.Context, r core.Release) (vault.Key, error) {
-	if vault.KeyOf(r) != "" || r.Protocol == core.ProtocolTorrent {
+	if !IndexerUsenetRelease(r) {
 		return "", nil
 	}
 	cl, r, err := m.boundClient(r)
@@ -757,6 +757,22 @@ func (m *Manager) DeadHereKey(ctx context.Context, r core.Release) (vault.Key, e
 		return "", nil // no indexer for it: the check reports that as before
 	}
 	return cl.DeadHereKey(ctx, r)
+}
+
+// IndexerUsenetRelease reports whether Play fetches r from a Newznab
+// indexer: a Usenet release that is not a library record, a plugin's
+// stream, a local or imported file. Only such a release can name a stored
+// copy through an indexer's identities.
+func IndexerUsenetRelease(r core.Release) bool {
+	if r.Protocol != core.ProtocolUsenet || vault.KeyOf(r) != "" {
+		return false
+	}
+	for _, prefix := range []string{"plugin:", "local-file:", "arr-file:"} {
+		if strings.HasPrefix(r.GUID, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // boundClient is the client a release came from, and the release as that

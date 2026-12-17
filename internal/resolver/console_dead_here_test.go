@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha1"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -68,9 +73,17 @@ type deadHereRun struct {
 	locked bool
 	hits   atomic.Int64
 	body   string
+	// hubBlocked are content keys the release-health hub calls unplayable.
+	hubBlocked sync.Map
 }
 
 func newDeadHereRun(t *testing.T, path, body string) *deadHereRun {
+	t.Helper()
+	return newDeadHereRunNamed(t, path, body, "")
+}
+
+// newDeadHereRunNamed names the indexer (default "Indexer One").
+func newDeadHereRunNamed(t *testing.T, path, body, name string) *deadHereRun {
 	t.Helper()
 	run := &deadHereRun{t: t, h: &firstArticleHealth{}, scope: "S1", body: body}
 	run.db = store.OpenTest(t)
@@ -89,10 +102,31 @@ func newDeadHereRun(t *testing.T, path, body string) *deadHereRun {
 	}
 	run.lib = lib
 	lib.(vault.HealthScope).SetProviderScope(run.scope)
-	run.m = newznab.NewManager(run.db, []config.Indexer{{ID: "idx1", Name: "Indexer One", URL: server.URL, APIKey: "secret", Enabled: true}}, newznab.Options{Vault: lib})
+	run.m = newznab.NewManager(run.db, []config.Indexer{{ID: "idx1", Name: cmp.Or(name, "Indexer One"), URL: server.URL, APIKey: "secret", Enabled: true}}, newznab.Options{Vault: lib})
 	t.Cleanup(run.m.Close)
+	// Play's content policy: a release-health hub that calls the keys in
+	// hubBlocked unplayable.
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct{ Keys []string }
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		results := map[string]any{}
+		for _, key := range payload.Keys {
+			if _, blocked := run.hubBlocked.Load(key); blocked {
+				results[key] = map[string]any{"status": "unplayable"}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"complete": true, "results": results})
+	}))
+	t.Cleanup(hub.Close)
+	rhCfg := config.EffectiveReleaseHealth{ReleaseHealthDefaults: config.ReleaseHealthDefaults{Lookup: true}, HubURL: hub.URL}
+	rh := releasehealth.New(func() (config.EffectiveReleaseHealth, []config.UsenetProvider) {
+		return rhCfg, []config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
+	}, hub.Client(), nil)
+	t.Cleanup(rh.Close)
 	// Play's chain: pack narrowing and descriptor checks around the indexers.
-	run.s = New(debrid.NewIndexer(run.m, nil), run.h, run.db, testCfg(), Options{Vault: lib,
+	ix := debrid.NewIndexer(run.m, nil)
+	ix.SetUsenetDescriptorCheck(rh.CheckBlocklist)
+	run.s = New(ix, run.h, run.db, testCfg(), Options{Vault: lib, ReleaseHealth: rh,
 		ProviderScope: func() (string, bool) { return run.scope, run.locked }, DeadHereKey: run.m.DeadHereKey})
 	t.Cleanup(func() { _ = run.s.Close() })
 	return run
@@ -147,6 +181,22 @@ func (run *deadHereRun) state(k vault.Key) string {
 		run.t.Fatal(err)
 	}
 	return fmt.Sprintf("%d/%s", h, scope)
+}
+
+// uses is what a read of the stored copy counts in.
+func (run *deadHereRun) uses(k vault.Key) string {
+	run.t.Helper()
+	var uses, avoided, last int64
+	if err := run.db.QueryRowContext(run.t.Context(), `SELECT uses,avoided,last_used FROM vault_releases WHERE key=?`, k).Scan(&uses, &avoided, &last); err != nil {
+		run.t.Fatal(err)
+	}
+	return fmt.Sprintf("uses=%d avoided=%d last_used=%d", uses, avoided, last)
+}
+
+// contentKey is the release-health key of a document's articles.
+func contentKey(articles ...string) string {
+	digest := sha1.Sum([]byte(strings.Join(articles, "\n") + "\n"))
+	return "nh1:" + hex.EncodeToString(digest[:])
 }
 
 // ledger is what a download is counted in: the download record, the
@@ -229,6 +279,10 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 				}
 				run.lib.(interface{ DropCache() }).DropCache()
 			}, want: outcome{err: "stored copy", state: dead}},
+			{name: "content policy blocks the stored copy: an error, no verdict", prep: func(run *deadHereRun, _ *core.Release, _ vault.Key) {
+				run.h.alive = true
+				run.hubBlocked.Store(contentKey("movie1@x", "movie2@x"), true)
+			}, want: outcome{err: "stored copy", state: dead}},
 			{name: "release without its indexer id: found as Play finds it", prep: func(run *deadHereRun, rel *core.Release, _ vault.Key) {
 				run.h.alive = true
 				rel.IndexerID = ""
@@ -263,7 +317,7 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 				if tc.prep != nil {
 					tc.prep(run, &rel, k)
 				}
-				hits, ledger := run.hits.Load(), run.ledger()
+				hits, ledger, uses := run.hits.Load(), run.ledger(), run.uses(k)
 				res, err := run.check(rel, tc.pin)
 				switch {
 				case tc.want.err == "" && err != nil:
@@ -283,24 +337,76 @@ func TestConsoleRechecksDeadHere(t *testing.T) {
 				if got := run.ledger(); got != ledger {
 					t.Fatalf("download ledger changed:\n before %s\n after  %s", ledger, got)
 				}
+				if got := run.uses(k); got != uses {
+					t.Fatalf("the check counted as a use of the stored copy:\n before %s\n after  %s", uses, got)
+				}
 			})
 		}
 	}
 }
 
-// Releases the vault does not hold for an indexer (a plugin's stream, a
-// local file, another source) never take the stored-copy path.
+// Only a release Play fetches from a Newznab indexer can name a stored copy
+// through an indexer's identities. A plugin's direct stream, a local file
+// and a torrent carrying the very identities of a stored copy proved dead
+// (even a local file whose source shares the indexer's name) never take the
+// stored-copy path: the console never asks for one, and the Dead stays.
 func TestConsoleDeadHereLeavesOtherSourcesAlone(t *testing.T) {
-	run := newDeadHereRun(t, map[bool]string{true: "pg", false: "sqlite"}[os.Getenv(store.TestPostgresEnv) != ""], deadHereNZB)
-	k := run.grab(run.release("dead"))
-	run.setDead(k, "S1")
-	for _, rel := range []core.Release{
-		{ID: "plugin-stream", IndexerID: "plugin:community.example", GUID: "plugin:community.example:stream:1", Name: "Movie.2020.1080p.WEB-DL", Protocol: core.ProtocolUsenet},
-		{ID: "local", IndexerID: "local", GUID: "local-file:abc", Name: "Movie.2020.1080p.WEB-DL"},
-		{ID: "dead", Indexer: "Another Indexer", GUID: "g-dead", Name: "Movie.2020.1080p.WEB-DL"},
+	path := map[bool]string{true: "pg", false: "sqlite"}[os.Getenv(store.TestPostgresEnv) != ""]
+	dead := fmt.Sprintf("%d/S1", vault.HealthDead)
+	for _, tc := range []struct {
+		name    string
+		indexer string // the indexer's display name
+		rel     func(run *deadHereRun) core.Release
+		lookup  bool // the stored-copy lookup only (this harness has no debrid service to check a torrent)
+	}{
+		{"a plugin's direct stream with the same identities", "", func(run *deadHereRun) core.Release {
+			r := run.release("dead")
+			r.Protocol = "direct"
+			return r
+		}, false},
+		{"a plugin's stream GUID on the same indexer", "", func(run *deadHereRun) core.Release {
+			r := run.release("dead")
+			r.GUID = "plugin:community.example:file:1"
+			return r
+		}, false},
+		{"a local file under a source named like the indexer", "Local files", func(run *deadHereRun) core.Release {
+			r := run.release("dead")
+			r.IndexerID, r.Indexer, r.GUID, r.Protocol = "", "Local files", "local-file:abc", "direct"
+			return r
+		}, false},
+		{"a torrent with the same identities", "", func(run *deadHereRun) core.Release {
+			r := run.release("dead")
+			r.Protocol = core.ProtocolTorrent
+			return r
+		}, true},
 	} {
-		if got, err := run.m.DeadHereKey(t.Context(), rel); err != nil || got != "" {
-			t.Fatalf("%s: stored-copy lookup answered %q (%v)", rel.ID, got, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			run := newDeadHereRunNamed(t, path, deadHereNZB, tc.indexer)
+			rel := run.release("dead")
+			rel.Indexer = cmp.Or(tc.indexer, rel.Indexer)
+			k := run.grab(rel)
+			run.setDead(k, "S1")
+			run.h.alive = true // a stored-copy check would clear it
+			asked := 0
+			lookup := run.s.deadHereKey
+			run.s.deadHereKey = func(ctx context.Context, r core.Release) (vault.Key, error) {
+				asked++
+				return lookup(ctx, r)
+			}
+			other := tc.rel(run)
+			if got, err := run.m.DeadHereKey(t.Context(), other); err != nil || got != "" {
+				t.Fatalf("stored-copy lookup answered %q (%v)", got, err)
+			}
+			if tc.lookup {
+				return
+			}
+			_, _ = run.check(other, false) // whatever the old path answers
+			if asked != 0 {
+				t.Fatalf("the console asked for a stored copy %d time(s)", asked)
+			}
+			if got := run.state(k); got != dead {
+				t.Fatalf("record after the check: %s, want %s", got, dead)
+			}
+		})
 	}
 }

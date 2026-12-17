@@ -404,6 +404,9 @@ func (r *MatrixReport) Add(configuration string, results []Result, trace map[str
 		}
 		budget := matrixBudget(step, rec, result.Route)
 		writes := rec.Writes
+		if plexVariantBrowseRead(rec) {
+			writes += rec.WriteTransactions
+		}
 		if step.WritesBound == nil {
 			writes -= requiredDetailWrites(result.Route, rec)
 		}
@@ -476,7 +479,9 @@ func matrixBudget(step Step, rec TraceRecord, route string) matrixWork {
 	if step.RowsBound > 0 {
 		b.Rows = min(b.Rows, int64(step.RowsBound))
 	}
-	if writes := plexProtocolWriteBudget(rec); writes > 0 {
+	if plexVariantBrowseRead(rec) {
+		b.Writes = 0
+	} else if writes := plexProtocolWriteBudget(rec); writes > 0 {
 		b.Writes = writes
 	} else if rec.Method == http.MethodGet || rec.Method == http.MethodHead {
 		b.Writes = allowedReadWrites(route, rec)
@@ -533,8 +538,6 @@ func allowedReadWrites(route string, rec TraceRecord) int64 {
 			// This read-shaped Plex API mints a credential whose digest must
 			// exist before another node can authenticate it.
 			writes += min(1, statement.Count)
-		case rec.Surface == "plex" && plexVariantAllocation.MatchString(sql):
-			writes += statement.Count
 		case rec.Surface == "plex" && rec.Method == http.MethodGet && plexWatchMutation(rec.Path, sql):
 			writes += statement.Count
 		case siloOffers && strings.HasPrefix(sql, "INSERT INTO capability_headers(namespace,digest,shard,viewer_id,surface,device_id,expires) "):
@@ -571,7 +574,23 @@ func plexWatchMutation(path, query string) bool {
 	return false
 }
 
-var plexVariantAllocation = regexp.MustCompile(`^INSERT INTO variants_ids\(media_id,rating_key,release_id,last_seen\) VALUES \(\?,\?,\?,\?\)(,\(\?,\?,\?,\?\))* ON CONFLICT DO NOTHING$`)
+// Browse responses carry version IDs without publishing any database state.
+func plexVariantBrowseRead(rec TraceRecord) bool {
+	if rec.Surface != "plex" || (rec.Method != http.MethodGet && rec.Method != http.MethodHead) {
+		return false
+	}
+	path, _, _ := strings.Cut(rec.Path, "?")
+	switch path {
+	case "/hubs", "/hubs/promoted", "/hubs/continueWatching/items", "/library/all/top", "/library/recentlyAdded":
+		return true
+	}
+	return strings.HasPrefix(path, "/hubs/metadata/") ||
+		strings.HasPrefix(path, "/library/sections/") ||
+		(strings.HasPrefix(path, "/library/collections/") && strings.HasSuffix(path, "/children")) ||
+		(strings.HasPrefix(path, "/library/metadata/") && strings.HasSuffix(path, "/allLeaves")) ||
+		(strings.HasPrefix(path, "/library/people/") && strings.HasSuffix(path, "/media")) ||
+		(strings.HasPrefix(path, "/playlists/") && strings.HasSuffix(path, "/items"))
+}
 
 var sqlLiteral = regexp.MustCompile(`'(?:[^']|'')*'`)
 

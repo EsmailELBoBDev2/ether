@@ -15,19 +15,9 @@ package plex
 //   - Movie editions use `editionTitle` on the <Video> item — Ether sets
 //     it to the Auto variant's cut when the default pick is a cut.
 //
-// Ids: rating keys already sit near 10^15 with kind digits 1-9 at 10^15.
-// Variant ids are issued from 9*10^15 and stay below 2^53 for JavaScript
-// clients (the block older notes called 8*10^15). That range overlaps
-// KindLocal rating keys. The registry is the authority for a variant;
-// a subtitle choice whose part id is in the block but not in the registry
-// follows the stream's title instead of that guessed key. The id is a
-// hash of (ratingKey, release ID) with
-// linear collision probing; mappings are persisted in the variants_ids
-// table so old part keys keep working across restarts (without a DB they
-// are recomputed deterministically, the same way a Plex stream id is).
-// The Auto variant keeps Media.ID == Part.ID == ratingKey, exactly as
-// before variants existed.
-// Ids unseen for 90 days are pruned (variants_retention.go).
+// Auto retains the title's rating key. Configured variants can derive their
+// IDs from a shared title anchor and a fixed selector ordinal. Concrete
+// variants and previously issued Parts resolve through their stored binding.
 
 import (
 	"context"
@@ -917,6 +907,23 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	ik := s.playIdentityFor(pr, key)
 	slot := frontend.IsExplicitVersionSlotSelector(selector)
 	offer, issued := s.issuedVersion(ik, selector)
+	if slot && !issued && !s.isExpKindKey(key) {
+		// A bare Part ID can arrive at a node that did not render the menu.
+		// Recheck the logical slot for this viewer against the current menu.
+		if source, ok := s.svc().variants.(frontend.VersionSlots); ok {
+			if title, err := s.metadataTitle(ctx, pr, key); err == nil && title != nil {
+				req := frontend.ResolveRequest{Title: title, User: pr.User, Client: caps}
+				if versions, err := source.VersionSlots(frontend.WithLocalResponse(ctx), req, frontend.MaxVariants, true); err == nil {
+					for _, version := range versions {
+						if !version.Auto && versionIdentity(version) == selector {
+							offer, issued = version, true
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 	release := frontend.ExactVersionRelease(selector, offer)
 	restart, pinned := s.restartRelease(ik, selector)
 	open := func(openCtx context.Context, release string) (*frontend.PlaySession, error) {

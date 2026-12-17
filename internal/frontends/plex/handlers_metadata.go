@@ -22,6 +22,10 @@ import (
 // stop at maxExpand keys: every key costs a catalogue lookup (possibly a
 // TMDB fetch), and hub keys never list more than a hub's 200 items.
 func parseKeys(s string) ([]frontend.RatingKey, error) {
+	return parseKeysWith(s, frontend.ParseRatingKey)
+}
+
+func parseKeysWith(s string, parse func(string) (frontend.RatingKey, error)) ([]frontend.RatingKey, error) {
 	var out []frontend.RatingKey
 	for _, p := range strings.Split(s, ",") {
 		p = strings.TrimSpace(p)
@@ -31,7 +35,7 @@ func parseKeys(s string) ([]frontend.RatingKey, error) {
 		if len(out) == maxExpand {
 			break
 		}
-		k, err := frontend.ParseRatingKey(p)
+		k, err := parse(p)
 		if err != nil {
 			return nil, err
 		}
@@ -114,16 +118,14 @@ func (s *Server) metadataKeys(ctx, lookupParent context.Context, raw string) ([]
 		}
 		return keys, nil
 	}
-	keys, err := parseKeys(raw)
-	if err != nil {
-		return nil, err
-	}
-	for i, k := range keys {
-		if mapped, rel, ok := s.partTitle(int64(k)); ok && rel != "" {
-			keys[i] = mapped
+	return parseKeysWith(raw, func(raw string) (frontend.RatingKey, error) {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			if key, rel, ok := s.partTitle(id); ok && rel != "" {
+				return key, nil
+			}
 		}
-	}
-	return keys, nil
+		return frontend.ParseRatingKey(raw)
+	})
 }
 
 // markDetailPending preserves the available metadata and prevents the

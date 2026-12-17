@@ -50,7 +50,7 @@ func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.K
 		r.noteDetailMiss(fk)
 		return nil
 	}
-	_ = r.items.SeedPartCandidates(ctx, item.Ref, part, result.sources)
+	_ = r.items.SeedPartCandidates(ctx, item.Ref, part, result.sources, candidateParts(item, part, result.sources)...)
 	return result.sources
 }
 

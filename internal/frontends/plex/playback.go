@@ -740,6 +740,10 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 				continue
 			}
 		}
+		if id, err := strconv.ParseInt(strings.TrimPrefix(raw, "/library/metadata/"), 10, 64); err == nil && frontend.IsStoredVersionPartID(id) {
+			choiceIDs = append(choiceIDs, id)
+			continue
+		}
 		if k := keyFromPath(raw); k != 0 {
 			// Detail routes also accept an issued variant ID in the
 			// metadata path. Keep its selector when opening playback.
@@ -757,6 +761,9 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	}
 	for _, id := range choiceIDs {
 		k, rel, found := s.partTitle(id)
+		if !found && frontend.IsStoredVersionPartID(id) {
+			return playRequest{}, fmt.Errorf("unknown playback part")
+		}
 		if !found && id >= releaseHandlePartBase && id < 2*releaseHandlePartBase {
 			return playRequest{}, errExpiredPlaybackHandle
 		}

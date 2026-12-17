@@ -2,8 +2,6 @@ package resolver
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,31 +23,15 @@ import (
 
 // versionSlot names a configured choice, not a discovered release. Its encoded
 // selector is stable across cache fills and is revalidated at admission.
-type versionSlot struct {
-	Kind     string `json:"k"`
-	Height   int    `json:"h,omitempty"`
-	Source   string `json:"s,omitempty"`
-	Ordinal  int    `json:"n,omitempty"`
-	Language string `json:"l,omitempty"`
-}
-
-const versionSlotPrefix = core.VersionSelectorPrefix
+type versionSlot core.VersionSlotSelector
 
 func (v versionSlot) id() string {
-	b, _ := json.Marshal(v)
-	return versionSlotPrefix + base64.RawURLEncoding.EncodeToString(b)
+	return core.VersionSlotSelector(v).ID()
 }
+
 func parseVersionSlot(id string) (versionSlot, bool) {
-	var v versionSlot
-	if !strings.HasPrefix(id, versionSlotPrefix) || len(id) > 256 {
-		return v, false
-	}
-	b, e := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(id, versionSlotPrefix))
-	if e != nil {
-		return v, false
-	}
-	e = json.Unmarshal(b, &v)
-	return v, e == nil && v.id() == id
+	slot, ok := core.ParseVersionSlotSelector(id)
+	return versionSlot(slot), ok
 }
 
 func (v versionSlot) matchesResolution(info core.ReleaseInfo) bool {

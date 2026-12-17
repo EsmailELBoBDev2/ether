@@ -10,17 +10,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Variant id retention. Every (title, release) ever listed as a Play
-// Version kept its variants_ids row forever, and the registry loads the
-// whole table into memory. Each id now records when it was last listed or
-// resolved (last_seen, written at most daily and off the request path), and
-// ids unseen for variantRetention are pruned from the table and from memory.
-//
-// Ids are a hash of (ratingKey, releaseID) with linear probing, not a
-// counter: a title re-listed after its id was pruned re-derives the same
-// id, so a client that still holds it resolves the same version again. Ids
-// still mapped keep theirs (they are persisted), and a new pair is probed
-// past every mapped id, so no listed id ever names two versions at once.
+// Retention evicts inactive bindings from the hot cache while keeping the
+// durable binding. Keeping a tombstone prevents a colliding release from
+// taking a Part ID that a client could still replay.
 func init() {
 	// variants is not pinned by the upgrade boundary tests. Existing rows
 	// count as seen at upgrade, so nothing is pruned for variantRetention.
@@ -29,6 +21,10 @@ CREATE INDEX variants_ids_last_seen ON variants_ids(last_seen);
 `
 	store.Register("variants", 2, base+`UPDATE variants_ids SET last_seen=CAST(strftime('%s','now') AS INTEGER);`)
 	store.RegisterDialect("variants", 2, store.Postgres, store.TranslateDDL(base)+`UPDATE variants_ids SET last_seen=CAST(EXTRACT(EPOCH FROM now()) AS BIGINT);`)
+	store.Register("variants", 3, `
+ALTER TABLE variants_ids ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX variants_ids_active_seen ON variants_ids(last_seen) WHERE retired=0;
+`)
 }
 
 const (
@@ -150,10 +146,7 @@ func (r *VariantIDs) Flush(ctx context.Context) error {
 		rows = append(rows, variantRow{id: id, ref: ref})
 	}
 	r.mu.Unlock()
-	now := time.Now().Unix()
-	if !r.deferAdmission {
-		now = r.now().Unix()
-	}
+	now := r.now().Unix()
 	for i := 0; i < len(rows); i += variantTouchChunk {
 		chunk := rows[i:min(i+variantTouchChunk, len(rows))]
 		if err := r.writeSeen(ctx, chunk, now); err != nil {
@@ -185,7 +178,7 @@ func (r *VariantIDs) writeSeen(ctx context.Context, rows []variantRow, now int64
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE variants_ids SET last_seen=? WHERE last_seen<? AND media_id IN (`+marks+`)`, upd...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE variants_ids SET last_seen=?,retired=0 WHERE (last_seen<? OR retired=1) AND media_id IN (`+marks+`)`, upd...); err != nil {
 		return err
 	}
 	values := strings.TrimSuffix(strings.Repeat("(?,?,?,?),", len(rows)), ",")
@@ -195,7 +188,7 @@ func (r *VariantIDs) writeSeen(ctx context.Context, rows []variantRow, now int64
 	return tx.Commit()
 }
 
-// prune deletes ids unseen for variantRetention, except those in live
+// Prune retires IDs unseen for variantRetention, except those in live
 // (ids still held by a play identity: a live or admitting session, a pinned
 // version list), which are touched first. It then drops pruned ids from
 // memory.
@@ -224,7 +217,7 @@ func (r *VariantIDs) Prune(ctx context.Context, liveIDs []int64, liveRefs []Vari
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		if _, err := r.db.ExecContext(ctx, `UPDATE variants_ids SET last_seen=? WHERE last_seen<? AND media_id IN (`+marks+`)`, args...); err != nil {
+		if _, err := r.db.ExecContext(ctx, `UPDATE variants_ids SET last_seen=?,retired=0 WHERE (last_seen<? OR retired=1) AND media_id IN (`+marks+`)`, args...); err != nil {
 			return 0, err
 		}
 	}
@@ -234,7 +227,7 @@ func (r *VariantIDs) Prune(ctx context.Context, liveIDs []int64, liveRefs []Vari
 		return 0, err
 	}
 	cutoff := now.Add(-variantRetention).Unix()
-	n, err := store.PruneBatched(ctx, r.db, `DELETE FROM variants_ids WHERE media_id IN (SELECT media_id FROM variants_ids WHERE last_seen<? ORDER BY last_seen LIMIT ?)`, cutoff)
+	n, err := store.PruneBatched(ctx, r.db, `UPDATE variants_ids SET retired=1 WHERE retired=0 AND media_id IN (SELECT media_id FROM variants_ids WHERE retired=0 AND last_seen<? ORDER BY last_seen LIMIT ?)`, cutoff)
 	if err != nil {
 		return n, err
 	}
@@ -242,7 +235,7 @@ func (r *VariantIDs) Prune(ctx context.Context, liveIDs []int64, liveRefs []Vari
 }
 
 // forgetPruned drops in-memory ids stale by their own stamp whose row is
-// gone. A row still present (another node touched it) refreshes the stamp
+// gone. A row still active (another node touched it) refreshes the stamp
 // instead, and an id used since the check stays. Go maps never shrink, so
 // after a large drop the maps are rebuilt at their new size.
 func (r *VariantIDs) forgetPruned(ctx context.Context, cutoff int64) error {
@@ -276,7 +269,7 @@ func (r *VariantIDs) forgetPruned(ctx context.Context, cutoff int64) error {
 			args[j] = id
 		}
 		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		rows, err := r.db.QueryContext(ctx, `SELECT media_id, last_seen FROM variants_ids WHERE media_id IN (`+marks+`)`, args...)
+		rows, err := r.db.QueryContext(ctx, `SELECT media_id, last_seen FROM variants_ids WHERE retired=0 AND media_id IN (`+marks+`)`, args...)
 		if err != nil {
 			return err
 		}

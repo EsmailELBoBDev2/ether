@@ -353,7 +353,17 @@ func (s surfaceEditions) CheckReleaseChoice(ctx context.Context, req core.Resolv
 	return s.app.resolver.CheckReleaseChoice(ctx, req, release, actual)
 }
 
-func (s surfaceEditions) LookupReleaseChoice(key core.RatingKey, id string) (core.Release, bool) {
+func (s surfaceEditions) LookupReleaseChoice(ctx context.Context, key core.RatingKey, id string) (core.Release, bool) {
+	if rel, ok := s.lookupRecentRelease(key, id); ok {
+		return rel, true
+	}
+	if s.app != nil && s.app.availability != nil {
+		return s.app.availability.Candidate(ctx, key, id)
+	}
+	return core.Release{}, false
+}
+
+func (s surfaceEditions) lookupRecentRelease(key core.RatingKey, id string) (core.Release, bool) {
 	if s.app == nil || s.app.resolver == nil {
 		return core.Release{}, false
 	}

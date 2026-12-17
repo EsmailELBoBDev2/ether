@@ -705,12 +705,12 @@ func (q *MetadataQueue) compute(ctx context.Context, job artworkMetadataJob) art
 		return result
 	}
 
+	result.attemptedAt = now
 	metadata, err := q.hashImage(ctx, job)
 	if err != nil {
 		if q.ctx.Err() == nil {
 			result.retry = nextArtworkMetadataRetry(prior, err)
 			result.write = result.persist
-			result.attemptedAt = now
 		}
 		return result
 	}

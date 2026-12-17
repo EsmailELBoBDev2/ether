@@ -241,7 +241,7 @@ type Client struct {
 	nzbFlightMu      sync.Mutex
 	nzbFlights       map[string]*nzbFlight
 	nzbRefusals      map[string]time.Time
-	nzbStoreFailures map[string]time.Time
+	nzbStoreFailures map[string]storeFailure
 	rejected         rejectedKeeper
 	keepers          *rejectedKeepers // shared by the clients of one manager
 
@@ -3336,7 +3336,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 	if c.nzbFlights == nil {
 		c.nzbFlights = map[string]*nzbFlight{}
 	}
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nzbFlightTimeout)
+	fctx, cancel := context.WithTimeout(withEvictedRefetchNote(context.WithoutCancel(ctx)), nzbFlightTimeout)
 	f := &nzbFlight{key: id, done: make(chan struct{}), background: backgroundFlight(ctx), keep: pluginDocument || isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
 	c.nzbFlights[id] = f
 	flightHold := vault.Hold(c.vault, c.nzbHoldIDs(r)...)
@@ -4145,6 +4145,9 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		return lookup(vault.PluginNZBAliasIndexer, documentID)
 	}
 	baseIDs := nzbReleaseIDs(r)
+	if known, ok := c.vault.(vault.AliasOutcomes); ok && !isPluginNZB(ctx) {
+		return c.keptByAliases(ctx, known, r, baseIDs, read)
+	}
 	ids := baseIDs
 	if isPluginNZB(ctx) {
 		ids = c.nzbIdentities(r)
@@ -4223,7 +4226,7 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 		until := c.now().Add(5 * time.Minute)
 		c.nzbFlightMu.Lock()
 		if c.nzbStoreFailures == nil {
-			c.nzbStoreFailures = make(map[string]time.Time)
+			c.nzbStoreFailures = make(map[string]storeFailure)
 		}
 		// Reserve space for all aliases together so one failure cannot push
 		// the map over its limit or erase every other cooldown.
@@ -4234,7 +4237,7 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 			delete(c.nzbStoreFailures, id)
 		}
 		for _, id := range ids {
-			c.nzbStoreFailures[id] = until
+			c.nzbStoreFailures[id] = storeFailure{until: until, group: ids[0]}
 		}
 		c.nzbFlightMu.Unlock()
 		c.log.Warn("could not store indexer release in vault", "outcome", "failed")

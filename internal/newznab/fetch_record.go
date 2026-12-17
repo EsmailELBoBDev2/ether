@@ -48,6 +48,8 @@ CREATE INDEX newznab_fetches_indexer ON newznab_fetches(indexer_id, fetched_at, 
 CREATE INDEX newznab_fetches_title ON newznab_fetches(title_key, fetched_at);
 CREATE INDEX newznab_fetches_show ON newznab_fetches(show_key, fetched_at);
 CREATE INDEX newznab_fetches_vault ON newznab_fetches(vault_key);`)
+	// A download of an NZB the vault had kept until its size cap dropped it.
+	store.Register("newznab_fetches", 2, `ALTER TABLE newznab_fetches ADD COLUMN after_eviction INTEGER NOT NULL DEFAULT 0;`)
 }
 
 const (
@@ -84,6 +86,7 @@ type fetchRecord struct {
 	purpose                               string
 	requests                              int
 	status                                int
+	afterEviction                         bool // downloaded again: the size cap evicted the stored copy
 
 	mu       sync.Mutex
 	outcome  string
@@ -143,7 +146,7 @@ func (c *Client) startFetchRecord(ctx context.Context, r core.Release) *fetchRec
 	return &fetchRecord{
 		id: hex.EncodeToString(id[:]), at: c.now(), started: time.Now(), indexerID: c.indexerID(), releaseID: recordedReleaseID(c.indexerID(), r),
 		linkAlias: c.nzbLinkAlias(r.NZBURL), name: name, size: r.Size, title: title, show: show,
-		purpose: usagePurpose(ctx), outcome: FetchDownloaded, withheld: withheld,
+		purpose: usagePurpose(ctx), outcome: FetchDownloaded, withheld: withheld, afterEviction: evictedRefetch(ctx),
 	}
 }
 
@@ -343,10 +346,10 @@ func writeFetches(ctx context.Context, db *sql.DB, batch []fetchLogItem) error {
 		if item.update {
 			_, err = tx.ExecContext(ctx, `UPDATE newznab_fetches SET outcome=?,vault_key=? WHERE id=?`, outcome, key, r.id)
 		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO newznab_fetches(id,fetched_at,duration_ms,indexer_id,release_id,link_alias,name,size,title_key,show_key,purpose,requests,outcome,status,vault_key)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+			_, err = tx.ExecContext(ctx, `INSERT INTO newznab_fetches(id,fetched_at,duration_ms,indexer_id,release_id,link_alias,name,size,title_key,show_key,purpose,requests,outcome,status,vault_key,after_eviction)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 				r.id, r.at.UnixMilli(), r.duration.Milliseconds(), r.indexerID, r.releaseID, r.linkAlias, r.name, r.size,
-				int64(r.title), int64(r.show), r.purpose, r.requests, outcome, r.status, key)
+				int64(r.title), int64(r.show), r.purpose, r.requests, outcome, r.status, key, flag(r.afterEviction))
 		}
 		if err != nil {
 			return err
@@ -372,6 +375,9 @@ type FetchRecord struct {
 	Outcome    string         `json:"outcome"`
 	Status     int            `json:"status,omitempty"`
 	VaultKey   string         `json:"vaultKey,omitempty"`
+	// AfterEviction marks a download made again because the vault's size
+	// cap had evicted the stored copy.
+	AfterEviction bool `json:"afterEviction,omitempty"`
 }
 
 // FetchQuery selects fetch records, newest first.
@@ -426,7 +432,7 @@ func (m *Manager) Fetches(ctx context.Context, q FetchQuery) (FetchPage, error) 
 	if q.VaultKey != "" {
 		where, args = append(where, "vault_key=?"), append(args, q.VaultKey)
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT id,fetched_at,duration_ms,indexer_id,release_id,link_alias,name,size,title_key,show_key,purpose,requests,outcome,status,vault_key
+	rows, err := m.db.QueryContext(ctx, `SELECT id,fetched_at,duration_ms,indexer_id,release_id,link_alias,name,size,title_key,show_key,purpose,requests,outcome,status,vault_key,after_eviction
 		FROM newznab_fetches WHERE `+strings.Join(where, " AND ")+` ORDER BY fetched_at DESC, id DESC LIMIT ?`, append(args, limit+1)...)
 	if err != nil {
 		return page, err
@@ -435,7 +441,7 @@ func (m *Manager) Fetches(ctx context.Context, q FetchQuery) (FetchPage, error) 
 	for rows.Next() {
 		var f FetchRecord
 		var at int64
-		if err := rows.Scan(&f.ID, &at, &f.DurationMS, &f.IndexerID, &f.ReleaseID, &f.LinkAlias, &f.Name, &f.Size, &f.TitleKey, &f.ShowKey, &f.Purpose, &f.Requests, &f.Outcome, &f.Status, &f.VaultKey); err != nil {
+		if err := rows.Scan(&f.ID, &at, &f.DurationMS, &f.IndexerID, &f.ReleaseID, &f.LinkAlias, &f.Name, &f.Size, &f.TitleKey, &f.ShowKey, &f.Purpose, &f.Requests, &f.Outcome, &f.Status, &f.VaultKey, &f.AfterEviction); err != nil {
 			return page, err
 		}
 		f.At = time.UnixMilli(at).UTC()
@@ -469,4 +475,11 @@ func pruneFetches(ctx context.Context, db *sql.DB, now time.Time) (int64, error)
 	more, err := store.PruneBatched(ctx, db, `DELETE FROM newznab_fetches WHERE id IN
 		(SELECT id FROM newznab_fetches WHERE fetched_at<? OR (fetched_at=? AND id<=?) ORDER BY fetched_at,id LIMIT ?)`, at, at, id)
 	return n + more, err
+}
+
+func flag(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

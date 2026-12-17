@@ -1553,6 +1553,69 @@ func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, 
 	return key, err == nil && matches == 1, err
 }
 
+func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, error) {
+	var k Known
+	if len(aliases) == 0 {
+		return k, false, nil
+	}
+	match, args := make([]string, len(aliases)), make([]any, 0, 2*len(aliases))
+	for i, a := range aliases {
+		match[i] = "(a.indexer_id=? AND a.release_id=?)"
+		args = append(args, a.Indexer, a.ID)
+	}
+	rows, e := v.DB.QueryContext(ctx, `SELECT r.key,r.dead,r.outcome_reason,a.indexer_id,a.release_id FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
+		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind IN ('usenet','`+kindRejected+`'))
+		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 3 ELSE 4 END, r.key`, args...)
+	if e != nil {
+		return Known{}, false, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key Key
+		var dead int
+		var reason string
+		var a Alias
+		if e = rows.Scan(&key, &dead, &reason, &a.Indexer, &a.ID); e != nil {
+			return Known{}, false, e
+		}
+		if k.Key == "" {
+			k.Key, k.State, k.Reason = key, OutcomeState(dead), reason
+		}
+		if key == k.Key {
+			k.Matched = append(k.Matched, a)
+		}
+	}
+	if e = rows.Err(); e != nil || k.Key == "" {
+		return Known{}, false, e
+	}
+	return k, true, nil
+}
+
+// AddAliases is background work: it queues behind the database's
+// background writers and runs under the vault writer, as every other alias
+// write does. Only a record still live gains aliases.
+func (v *library) AddAliases(ctx context.Context, k Key, aliases []Alias) error {
+	release, err := store.BackgroundWrite(ctx, v.DB)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return v.write(ctx, func(tx *sql.Tx) error {
+		var live int
+		if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&live); e != nil || live == 0 {
+			return e
+		}
+		now := v.Now().UnixNano()
+		for _, a := range aliases {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,added) VALUES(?,?,?,?)
+			ON CONFLICT(indexer_id,release_id) DO NOTHING`, a.Indexer, a.ID, k, now); e != nil {
+				return e
+			}
+		}
+		return trimAddedAliases(ctx, tx, k)
+	})
+}
+
 const outcomeColumns = `key,dead,health,outcome_reason,outcome_scope,added`
 
 func scanOutcome(row *sql.Row) (Outcome, error) {

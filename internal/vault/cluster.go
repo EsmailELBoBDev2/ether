@@ -25,9 +25,10 @@ type clusteredStore struct {
 }
 
 var (
-	_ Capper        = (*clusteredStore)(nil)
-	_ SearchCounter = (*clusteredStore)(nil)
-	_ PageLister    = (*clusteredStore)(nil)
+	_ Capper         = (*clusteredStore)(nil)
+	_ SearchCounter  = (*clusteredStore)(nil)
+	_ PageLister     = (*clusteredStore)(nil)
+	_ RejectedForget = (*clusteredStore)(nil)
 )
 
 func WithCluster(ctx context.Context, local ReplicaStore, node clusterbus.Node, peer FramePeer, log *slog.Logger) (Store, func()) {
@@ -131,6 +132,29 @@ func (s *clusteredStore) SearchAvoided(ctx context.Context, k Key) error {
 		return c.SearchAvoided(ctx, k)
 	}
 	return ErrNotImplemented
+}
+
+func (s *clusteredStore) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, error) {
+	if l, ok := s.ReplicaStore.(AliasOutcomes); ok {
+		return l.ByAliases(ctx, aliases)
+	}
+	return Known{}, false, nil
+}
+
+func (s *clusteredStore) AddAliases(ctx context.Context, k Key, aliases []Alias) error {
+	if l, ok := s.ReplicaStore.(AliasOutcomes); ok {
+		return l.AddAliases(ctx, k, aliases)
+	}
+	return nil
+}
+
+// RejectedRecord reads this node's copy only: rejected frames are not
+// copied between nodes.
+func (s *clusteredStore) RejectedRecord(ctx context.Context, k Key) (*Record, error) {
+	if l, ok := s.ReplicaStore.(AliasOutcomes); ok {
+		return l.RejectedRecord(ctx, k)
+	}
+	return nil, ErrPayloadMissing
 }
 
 func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
@@ -285,4 +309,16 @@ func (s *clusteredStore) Hold(ids ...string) func() {
 		return h.Hold(ids...)
 	}
 	return func() {}
+}
+
+func (s *clusteredStore) ForgetRejected(ctx context.Context, releaseID string) ([]ForgottenRecord, error) {
+	f, ok := s.ReplicaStore.(RejectedForget)
+	if !ok {
+		return nil, nil
+	}
+	out, err := f.ForgetRejected(ctx, releaseID)
+	for _, r := range out {
+		s.iv.Notify(string(r.Key))
+	}
+	return out, err
 }

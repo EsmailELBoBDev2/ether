@@ -134,6 +134,11 @@ func (l *fetchHostLimiter) acquireKey(ctx context.Context, key string) (func(), 
 	// Never queue ahead of a viewer on the shared semaphore.
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.limit <= 1 {
+		// The only slot is kept for a viewer, so Keep has none to wait for.
+		deref()
+		return nil, core.ErrWaitingForSlot
+	}
 	for g.viewers > 0 || len(g.sem) >= l.limit-1 {
 		if g.changed == nil {
 			g.changed = make(chan struct{})

@@ -204,15 +204,38 @@ func (s *Service) PutRules(ctx context.Context, user int64, r Rules) error {
 	return s.syncLanguages(ctx, user, r)
 }
 
+// InitialRules fills omitted subtitle settings and validates a new viewer's rules.
+func InitialRules(r Rules) (Rules, error) {
+	defaults := Default()
+	if r.SubtitleMode == "" {
+		r.SubtitleMode = defaults.SubtitleMode
+	}
+	if r.SubtitleStyle == "" {
+		r.SubtitleStyle = defaults.SubtitleStyle
+	}
+	r.canonicalizeLanguages()
+	return r, r.Validate()
+}
+
 // WriteInitialRules persists rules and their language mirror before membership
 // is published. The subsequent membership refresh invalidates cached defaults.
 func WriteInitialRules(ctx context.Context, tx *sql.Tx, user int64, r Rules) error {
+	r, err := InitialRules(r)
+	if err != nil {
+		return err
+	}
 	if err := writeRules(ctx, tx, user, &r); err != nil {
 		return err
 	}
-	audio, _ := json.Marshal(append([]string{}, r.AudioLanguages...))
-	subtitles, _ := json.Marshal(append([]string{}, r.SubtitleLanguages...))
-	_, err := tx.ExecContext(ctx, `UPDATE auth_users SET audio_languages=?, subtitle_languages=?, inherits_languages=0 WHERE id=?`, string(audio), string(subtitles), user)
+	mirror := func(languages []string) string {
+		values := make([]string, len(languages))
+		for i, language := range languages {
+			values[i] = strings.ToLower(language)
+		}
+		data, _ := json.Marshal(values)
+		return string(data)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE auth_users SET audio_languages=?, subtitle_languages=?, inherits_languages=0 WHERE id=?`, mirror(r.AudioLanguages), mirror(r.SubtitleLanguages), user)
 	return err
 }
 

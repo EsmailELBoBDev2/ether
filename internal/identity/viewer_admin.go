@@ -127,7 +127,11 @@ type ViewerSettings struct {
 
 // Valid uses the same rule validation as the viewer's playback settings.
 func (s ViewerSettings) Valid() bool {
-	return s.StreamLimit >= 0 && (s.StreamPreferences == nil || s.StreamPreferences.Validate() == nil)
+	if s.StreamPreferences == nil {
+		return s.StreamLimit >= 0
+	}
+	_, err := trackprefs.InitialRules(*s.StreamPreferences)
+	return s.StreamLimit >= 0 && err == nil
 }
 
 // HasOverrides reports whether creation sets any per-viewer access or playback policy.

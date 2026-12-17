@@ -375,7 +375,8 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 					key=excluded.key,nzb_password=excluded.nzb_password,nzb_evicted=0,
 					nzb_source=excluded.nzb_source,nzb_release_id=excluded.nzb_release_id
 				WHERE vault_aliases.nzb_evicted=1 OR (vault_aliases.key=excluded.key
-				  AND vault_aliases.nzb_password='' AND excluded.nzb_password<>'')`,
+				  AND vault_aliases.nzb_password='' AND excluded.nzb_password<>'')
+				  OR EXISTS (SELECT 1 FROM vault_releases old WHERE old.key=vault_aliases.key AND old.dead<>0)`,
 				PluginNZBAliasIndexer, pluginAlias, k, sealedPassword, p.Release.IndexerID, releaseID)
 			return err
 		}
@@ -394,7 +395,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				if err := addPluginAlias(); err != nil {
 					return err
 				}
-				return v.evictPluginQuota(ctx, tx, k, pluginAlias)
+				return v.evictPluginQuota(ctx, tx, pluginAlias, k)
 			}
 		}
 		l, e := v.loc(ctx, tx, k)
@@ -467,12 +468,12 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
-		// Retire unscoped aliases on a dead frame before a different source
-		// takes ownership. Legacy passwords lived in that old frame.
+		// Legacy passwords lived in the old frame. The reviving alias
+		// gets its password from this write, including an empty password.
 		if write {
 			if _, err := tx.ExecContext(ctx, `UPDATE vault_aliases SET nzb_evicted=1,nzb_password=''
-				WHERE key=? AND indexer_id=? AND release_id NOT LIKE 'v2:%'
-				AND EXISTS (SELECT 1 FROM vault_releases WHERE key=? AND dead<>0)`, k, PluginNZBAliasIndexer, k); err != nil {
+				WHERE key=? AND indexer_id=? AND (release_id NOT LIKE 'v2:%' OR release_id=?)
+				AND EXISTS (SELECT 1 FROM vault_releases WHERE key=? AND dead<>0)`, k, PluginNZBAliasIndexer, pluginAlias, k); err != nil {
 				return err
 			}
 		}
@@ -538,7 +539,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			}
 		}
 		if pluginAlias != "" {
-			return v.evictPluginQuota(ctx, tx, k, pluginAlias)
+			return v.evictPluginQuota(ctx, tx, pluginAlias, k)
 		}
 		cap := v.cap.Load()
 		if enforceCap && cap != nil && (write || !cap.checked.Load()) {
@@ -596,11 +597,11 @@ func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) 
 // tombstones, which still suppress repeat grabs.
 const quotaEvicted = 2
 
-func (v *library) evict(ctx context.Context, tx *sql.Tx) error {
-	if err := v.evictAtCap(ctx, tx, v.capBytes()); err != nil {
+func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
+	if err := v.evictAtCap(ctx, tx, v.capBytes(), keep...); err != nil {
 		return err
 	}
-	return v.evictPluginQuota(ctx, tx, "", "")
+	return v.evictPluginQuota(ctx, tx, "", keep...)
 }
 
 const vaultQuotaCTEs = pluginOwnedCTE + `,

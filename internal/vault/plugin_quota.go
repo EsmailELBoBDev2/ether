@@ -38,7 +38,7 @@ func pluginQuotaBytes(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return total, err
 }
 
-func (v *library) evictPluginQuota(ctx context.Context, tx *sql.Tx, keep Key, alias string) error {
+func (v *library) evictPluginQuota(ctx context.Context, tx *sql.Tx, alias string, keep ...Key) error {
 	total, err := pluginQuotaBytes(ctx, tx)
 	if err != nil || total <= pluginNZBCapBytes {
 		return err
@@ -46,7 +46,7 @@ func (v *library) evictPluginQuota(ctx context.Context, tx *sql.Tx, keep Key, al
 	// Reclaim collision passwords without changing their shared frames.
 	// A pin or hold on one release protects its alias, even when several
 	// plugins point to the same indexer-owned key.
-	pinned, err := v.retainedIDs(ctx, tx, keep, Key(alias))
+	pinned, err := v.retainedIDs(ctx, tx, append(keep, Key(alias))...)
 	if err != nil {
 		return err
 	}

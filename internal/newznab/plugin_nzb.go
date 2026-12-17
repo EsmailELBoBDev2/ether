@@ -353,6 +353,9 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 			return nil, "", openErr
 		}
 		key, aliasID = stored.Key, stored.AliasID
+		if key != "" && aliasID == "" && stored.IndexerID != "" {
+			aliasID, err = m.legacyPluginNZBAlias(ctx, key, stored.IndexerID)
+		}
 		storedAlready = key != ""
 		hint = stored.release()
 		if releaseparse.HasExecutableName(hint) {
@@ -388,6 +391,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 			key, _, err = m.opts.Vault.ByAlias(ctx, vault.PluginNZBAliasIndexer, id)
 			if err != nil || key != "" {
 				aliasID = id
+				defer vault.Hold(m.opts.Vault, aliasID)()
 				break
 			}
 		}
@@ -423,7 +427,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	}
 	if err == nil && key != "" {
 		defer vault.Hold(m.opts.Vault, string(key))()
-		data, err = m.readPluginNZBReference(ctx, key, aliasID)
+		data, err = m.readPluginNZBReference(ctx, key, aliasID, scopedAlias != "")
 		if err == nil && aliasID == "" && scopedAlias != "" && !vaultedOnly {
 			// Promote the legacy indexer alias before minting a permanent ref.
 			_, err = m.opts.Vault.Put(ctx, vault.PutRequest{Release: hint, Private: true, NZB: data, PluginNZBID: hint.GUID})
@@ -504,9 +508,16 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	return data, storeRef, nil
 }
 
+func (m *Manager) legacyPluginNZBAlias(ctx context.Context, key vault.Key, source string) (string, error) {
+	if aliases, ok := m.opts.Vault.(vault.PluginNZBAliasLookup); ok {
+		return aliases.PluginNZBAliasForKey(ctx, key, source)
+	}
+	return "", errPluginNZB
+}
+
 // readPluginNZBReference keeps saved and inline opens on the same vault read path.
-func (m *Manager) readPluginNZBReference(ctx context.Context, key vault.Key, aliasID string) ([]byte, error) {
-	if aliasID == "" {
+func (m *Manager) readPluginNZBReference(ctx context.Context, key vault.Key, aliasID string, pluginRelease bool) ([]byte, error) {
+	if aliasID == "" && !pluginRelease {
 		return m.FetchNZB(ctx, core.Release{IndexerID: vault.IndexerID, GUID: "vault:" + string(key)})
 	}
 	reader, ok := m.opts.Vault.(vault.IndexerNZBReader)

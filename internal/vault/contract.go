@@ -333,6 +333,12 @@ type IndexerNZBReader interface {
 	GetIndexerNZB(ctx context.Context, key Key, aliasID string) (*Record, error)
 }
 
+// PluginNZBAliasLookup recovers the alias of an older saved reference when
+// its source and content key identify exactly one release.
+type PluginNZBAliasLookup interface {
+	PluginNZBAliasForKey(ctx context.Context, key Key, source string) (string, error)
+}
+
 // ReplicaStore is what the cluster layer needs from a node-local vault.
 type ReplicaStore interface {
 	Store

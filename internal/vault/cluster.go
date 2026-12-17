@@ -137,6 +137,13 @@ func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
 	return s.get(ctx, k, s.ReplicaStore.Get)
 }
 
+func (s *clusteredStore) PluginNZBAliasForKey(ctx context.Context, key Key, source string) (string, error) {
+	if aliases, ok := s.ReplicaStore.(PluginNZBAliasLookup); ok {
+		return aliases.PluginNZBAliasForKey(ctx, key, source)
+	}
+	return "", ErrNotFound
+}
+
 func (s *clusteredStore) GetIndexerNZB(ctx context.Context, k Key, aliasID string) (*Record, error) {
 	if reader, ok := s.ReplicaStore.(IndexerNZBReader); ok {
 		return s.get(ctx, k, func(ctx context.Context, k Key) (*Record, error) {

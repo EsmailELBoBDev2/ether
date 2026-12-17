@@ -2,7 +2,6 @@ package newznab
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -74,8 +73,15 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 		if err != nil || stored.Key == "" {
 			return core.Release{}, errPluginNZB
 		}
-		defer vault.Hold(m.opts.Vault, string(stored.Key), stored.AliasID)()
-		body, err = m.readPluginNZBReference(ctx, stored.Key, stored.AliasID)
+		defer vault.Hold(m.opts.Vault, string(stored.Key))()
+		if stored.AliasID == "" && stored.IndexerID != "" {
+			stored.AliasID, err = m.legacyPluginNZBAlias(ctx, stored.Key, stored.IndexerID)
+			if err != nil {
+				return core.Release{}, err
+			}
+		}
+		defer vault.Hold(m.opts.Vault, stored.AliasID)()
+		body, err = m.readPluginNZBReference(ctx, stored.Key, stored.AliasID, false)
 		if err != nil {
 			return core.Release{}, err
 		}
@@ -96,9 +102,7 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 		indexer, rel.ContentID, ref, rel.Name, rel.Size, rel.Category, archivePassword)
 	var identity []byte
 	if keys, ok := m.opts.PluginReferences.(interface{ DerivedKey(string) []byte }); ok {
-		mac := hmac.New(sha256.New, keys.DerivedKey("plugin-search-inline/v1"))
-		_, _ = mac.Write([]byte(label))
-		identity = mac.Sum(nil)
+		identity = keys.DerivedKey(label)
 	} else if archivePassword != "" {
 		var random [sha256.Size]byte
 		if _, err := rand.Read(random[:]); err != nil {

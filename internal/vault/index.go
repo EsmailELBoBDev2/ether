@@ -1533,6 +1533,18 @@ func (v *library) ByAlias(ctx context.Context, i, id string) (Key, bool, error) 
 	return k, e == nil, e
 }
 
+func (v *library) PluginNZBAliasForKey(ctx context.Context, key Key, source string) (string, error) {
+	var alias string
+	var count int
+	err := v.DB.QueryRowContext(ctx, `SELECT COALESCE(MIN(release_id),''),COUNT(*) FROM
+		(SELECT release_id FROM vault_aliases WHERE key=? AND indexer_id=? AND nzb_source=? LIMIT 2) aliases`,
+		key, PluginNZBAliasIndexer, source).Scan(&alias, &count)
+	if err == nil && count != 1 {
+		return "", ErrNotFound
+	}
+	return alias, err
+}
+
 // Include historical tombstones so a missing pack cannot trigger another grab.
 func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, bool, error) {
 	var key Key

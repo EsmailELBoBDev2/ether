@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Owner-facing API (internal/admin: viewers, Home Designer, insights).
@@ -876,6 +877,7 @@ type lightCollectionSpecSource interface {
 
 type activityResult struct {
 	since time.Time
+	users []core.User
 	views map[int64][]viewing
 }
 
@@ -902,7 +904,7 @@ func (e *Engine) collectActivity(ctx context.Context, since time.Time) (*activit
 	if err != nil {
 		return nil, err
 	}
-	res := &activityResult{since: since, views: map[int64][]viewing{}}
+	res := &activityResult{since: since, users: users, views: map[int64][]viewing{}}
 	plays, err := e.store.plays(ctx, 0, since)
 	if err != nil {
 		return nil, err
@@ -1059,12 +1061,7 @@ func (e *Engine) runViewerStats(ctx context.Context) {
 	ticker := time.NewTicker(activityTTL)
 	defer ticker.Stop()
 	for {
-		stats, err := e.collectViewerStats(ctx)
-		if err == nil {
-			e.viewerStatsMu.Lock()
-			e.viewerStats = stats
-			e.viewerStatsMu.Unlock()
-		} else if ctx.Err() == nil {
+		if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
 			e.log.Warn("refresh viewer statistics", "err", err)
 		}
 		select {
@@ -1073,6 +1070,17 @@ func (e *Engine) runViewerStats(ctx context.Context) {
 			return
 		}
 	}
+}
+
+func (e *Engine) refreshViewerStats(ctx context.Context) error {
+	stats, err := e.collectViewerStats(store.WithBackgroundDB(ctx))
+	if err != nil {
+		return err
+	}
+	e.viewerStatsMu.Lock()
+	e.viewerStats = stats
+	e.viewerStatsMu.Unlock()
+	return nil
 }
 
 func (e *Engine) collectViewerStats(ctx context.Context) (map[int64]core.ViewerStats, error) {
@@ -1089,13 +1097,18 @@ func (e *Engine) collectViewerStats(ctx context.Context) (map[int64]core.ViewerS
 	if err != nil {
 		return nil, err
 	}
-	users, err := e.allUsers(ctx)
-	if err != nil {
-		return nil, err
+	ids := make(map[int64]bool, len(res.users))
+	for _, user := range res.users {
+		ids[user.ID] = true
 	}
-	out := make(map[int64]core.ViewerStats, len(users))
-	for _, user := range users {
-		id := user.ID
+	for id := range seen {
+		ids[id] = true
+	}
+	for id := range delivered {
+		ids[id] = true
+	}
+	out := make(map[int64]core.ViewerStats, len(ids))
+	for id := range ids {
 		delivery := delivered[id]
 		st := core.ViewerStats{UserID: id, LastActive: seen[id], Plays30d: delivery.plays}
 		if delivery.last.After(st.LastActive) {

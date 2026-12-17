@@ -203,6 +203,14 @@ func (s *Service) ReconcileDownloadBytes(ctx context.Context, u *core.User, key 
 	if u == nil || s.db == nil || booking.ID == "" || actualBytes <= 0 {
 		return allowed
 	}
+	// A caller reporting the already-reserved size cannot consume more
+	// quota. Avoid taking the write lock on this common path.
+	var booked int64
+	err := s.db.QueryRowContext(ctx, `SELECT bytes FROM safety_download_bookings WHERE user_id=? AND day=? AND item_key=? AND attempt=?`,
+		u.ID, booking.Day, int64(key), booking.ID).Scan(&booked)
+	if err == nil && booked == actualBytes {
+		return allowed
+	}
 	s.downloadMu.Lock()
 	defer s.downloadMu.Unlock()
 	tx, err := s.beginDownload(ctx, u.ID)

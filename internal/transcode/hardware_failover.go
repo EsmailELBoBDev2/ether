@@ -345,11 +345,10 @@ func (m *Manager) tryAlternateDecode(root *hardwareState, fallback *hardwareFail
 	_, next := m.pickRunHardware(root, spec, failed, session, func(next *runSpec, _ *hardwareState) {
 		m.guardDecode(next, "")
 	}, nil, func(next runSpec, cmd Command) bool {
-		return hasHardwareDecode(cmd.Args) && (!planPicture(next, next.Info.Video(), next.Decision.VideoCodec).tonemap ||
+		return hasHardwareDecode(cmd.Args) && (next.startupAVCHybrid() || !planPicture(next, next.Info.Video(), next.Decision.VideoCodec).tonemap ||
 			hardwareToneGraph(planVideo(next, next.Info.Video())))
 	}, nil)
-	if !next.usesHardwarePipeline() || next.SoftwareDecode ||
-		(next.startupAVCHybrid() && !hasHardwareDecode(planVideo(next, next.Info.Video()).inputArgs)) {
+	if !next.usesHardwarePipeline() || next.SoftwareDecode {
 		return false
 	}
 	fallback.reject(spec.Accel, "hardware decoder failed")

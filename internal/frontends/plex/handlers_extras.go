@@ -222,6 +222,11 @@ func extraEstimateInfo(e frontend.ExtraClip) frontend.MediaInfo {
 // extraMetadata renders one extra as PMS does: a clip Video with a
 // subtype and numeric extra type, carrying a single Media/Part.
 func (s *Server) extraMetadata(ctx context.Context, e frontend.ExtraClip, parent *frontend.Title, withMedia bool) model.Metadata {
+	sec, _ := s.sectionForTitle(ctx, parent)
+	return s.extraMetadataInSection(e, parent, withMedia, sec)
+}
+
+func (s *Server) extraMetadataInSection(e frontend.ExtraClip, parent *frontend.Title, withMedia bool, sec Section) model.Metadata {
 	if e.Source == prerollSource {
 		return s.prerollMetadata(e, frontend.PrerollClip{UpdatedAt: e.PublishedAt}, false)
 	}
@@ -250,7 +255,7 @@ func (s *Server) extraMetadata(ctx context.Context, e frontend.ExtraClip, parent
 		md.OriginallyAvailableAt = e.PublishedAt.Format("2006-01-02")
 		md.AddedAt = e.PublishedAt.Unix()
 	}
-	if sec, ok := s.sectionForTitle(ctx, parent); ok {
+	if sec.ID != 0 {
 		md.LibrarySectionID = sec.ID
 		md.LibrarySectionKey = "/library/sections/" + strconv.Itoa(sec.ID)
 		md.LibrarySectionTitle = sec.Title

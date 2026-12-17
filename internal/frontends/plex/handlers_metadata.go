@@ -901,11 +901,16 @@ func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *fr
 	}
 	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
 	defer cancel()
-	for _, e := range s.extrasFor(ctx, pr, title, extraTypes) {
+	clips := s.extrasFor(ctx, pr, title, extraTypes)
+	var section Section
+	if len(clips) > 0 {
+		section, _ = s.sectionForTitle(ctx, title)
+	}
+	for _, e := range clips {
 		if ctx.Err() != nil {
 			break
 		}
-		result.Metadata = append(result.Metadata, s.extraMetadata(ctx, e, title, true))
+		result.Metadata = append(result.Metadata, s.extraMetadataInSection(e, title, true, section))
 	}
 	if ctx.Err() == nil && s.isExpKindKey(title.Key) {
 		page := s.artistMusicVideos(ctx, pr, title, 0, 200, requestedExtraTypes(extraTypes))

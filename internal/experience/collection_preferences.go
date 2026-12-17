@@ -1111,6 +1111,28 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 		return nil, 0, true, nil
 	}
 
+	if existsOnly && matchTitle == nil && strings.TrimSpace(query) == "" && after == 0 {
+		if !s.d.Visibility.CollectionAllowed(v, &core.Collection{Type: core.TypeMovie}) {
+			return nil, 0, true, nil
+		}
+		if checker, ok := s.d.Franchises.(interface {
+			HasVisibleFranchise(context.Context, []core.Filter) (bool, error)
+		}); ok {
+			var filters []core.Filter
+			for _, lib := range extraLibs {
+				filters = append(filters, s.libraryBrowseFilter(ctx, v, lib, base))
+			}
+			if len(filters) == 0 {
+				filters = []core.Filter{base}
+			}
+			found, err := checker.HasVisibleFranchise(ctx, filters)
+			if found {
+				return nil, 1, true, err
+			}
+			return nil, 0, true, err
+		}
+	}
+
 	startCount, startID := 0, 0
 	if after != 0 {
 		startID = int(after.TMDB())

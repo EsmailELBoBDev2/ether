@@ -803,6 +803,33 @@ func (c *Catalog) libraryFacetFranchises(
 	return out, more, true, nil
 }
 
+// HasVisibleFranchise checks navigation membership without hydrating a
+// franchise card or counting all of its visible members.
+func (c *Catalog) HasVisibleFranchise(ctx context.Context, filters []core.Filter) (bool, error) {
+	if len(filters) == 0 {
+		return false, nil
+	}
+	clauses := make([]string, 0, len(filters))
+	var args []any
+	for _, filter := range filters {
+		where, binds, err := c.franchiseMemberWhere(filter)
+		if err != nil {
+			return false, err
+		}
+		clauses = append(clauses, "("+where+")")
+		args = append(args, binds...)
+	}
+	var found bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM catalog_franchises f
+		WHERE f.member_count>=2 AND EXISTS (
+			SELECT 1 FROM catalog_titles t
+			WHERE t.collection_id=f.collection_id AND (`+strings.Join(clauses, " OR ")+`)
+			LIMIT 1 OFFSET 0
+		))`, args...).Scan(&found)
+	return found, err
+}
+
 // FranchiseFilteredPage uses the tally's order index to seek across franchises,
 // proving each qualifying bucket with an indexed member EXISTS. It counts
 // members only for the rows it returns.

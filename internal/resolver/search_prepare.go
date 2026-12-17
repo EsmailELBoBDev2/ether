@@ -1143,6 +1143,9 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 	if started := ls.startedAt(); !started.IsZero() && p.svc != nil {
 		remaining = max(0, playStartDeadline-p.svc.now().Sub(started))
 	}
+	if shared := usenetDiscoveryDeadline(p.ctx); !shared.IsZero() {
+		remaining = min(remaining, max(0, time.Until(shared)))
+	}
 	deadline := time.NewTimer(remaining)
 	defer deadline.Stop()
 	ticker := time.NewTicker(25 * time.Millisecond)
@@ -1260,7 +1263,11 @@ func (p *searchPreparation) overdueResults(ctx context.Context) []core.Release {
 	if p.refreshingProfile {
 		start = p.started
 	}
-	if start.IsZero() || time.Since(start) < playStartDeadline {
+	deadline := usenetDiscoveryDeadline(p.ctx)
+	if deadline.IsZero() && !start.IsZero() {
+		deadline = start.Add(playStartDeadline)
+	}
+	if deadline.IsZero() || time.Now().Before(deadline) {
 		return nil
 	}
 	if core.IsExplicitVersionSlotSelector(p.req.Prefer) {

@@ -111,7 +111,11 @@ type rescueAnswer struct {
 
 func (s *Service) discoverRescue(ctx context.Context, search core.SearchRequest, freshBudget bool) rescueAnswer {
 	started := time.Now()
-	if freshBudget {
+	if deadline := usenetDiscoveryDeadline(ctx); !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	} else if freshBudget {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, playStartDeadline)
 		defer cancel()

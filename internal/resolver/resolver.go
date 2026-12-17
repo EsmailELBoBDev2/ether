@@ -2223,7 +2223,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			return nil, nil
 		}
 		if tailCtx == nil {
-			tailCtx, cancelTail = context.WithTimeout(ctx, lateSearchWait)
+			deadline := time.Now().Add(lateSearchWait)
+			if shared := usenetDiscoveryDeadline(ctx); !shared.IsZero() && shared.Before(deadline) {
+				deadline = shared
+			}
+			tailCtx, cancelTail = context.WithDeadline(ctx, deadline)
 		}
 		core.NoteSearchIncomplete(ctx)
 		for {

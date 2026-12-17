@@ -73,15 +73,14 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 			r.do(ctx, "sweep-setup", client, s, *client.SignIn)
 		}
 		mount := client.SharedPrefix + client.Prefix
-		if client.Surface == "vela" {
-			client.Steps = append(client.Steps, Step{Path: "/playlists?limit=24",
-				Name: "sweep playlist fixture", Class: classBrowse, Discover: discoverMatrixVelaID("velaPlaylist")})
-		}
 		// Use existing fixture discovery, without executing mutation workflows.
 		for _, step := range client.Steps {
 			if step.Discover != nil && sweepMethod(step) == http.MethodGet && step.Stream == 0 {
 				r.do(ctx, "sweep-setup", client, s, step)
 			}
+		}
+		for _, step := range sweepFixtureSteps(client) {
+			r.do(ctx, "sweep-setup", client, s, step)
 		}
 		explicit := map[MatrixRouteKey]bool{}
 		for _, entry := range inventory[client.Surface] {
@@ -117,6 +116,14 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 					return nil, fmt.Errorf("%s: registered outside client mount %q", entry.Pattern, mount)
 				}
 				step := r.sweepStep(client, s, key, relative)
+				if client.Surface == "console" {
+					switch {
+					case relative == "/me" || strings.HasPrefix(relative, "/me/"):
+						step.Headers = sweepPortalHeader
+					case relative == "/viewer-groups":
+						step.Headers = sweepOwnerHeader
+					}
+				}
 				requests = append(requests, sweepRequest{key, client, step, reason})
 			}
 		}
@@ -145,11 +152,23 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 		if _, exists := results[key]; exists {
 			continue
 		}
-		_, missing, pathOK := expand(request.step.Path, r.session(owner, request.client).vars)
-		if request.skip == "" && pathOK {
+		s := r.session(owner, request.client)
+		queue := request.key.Surface == "plex" && request.key.Pattern == "/playQueues/{pq}"
+		row := request.key.Surface == "vela" && request.key.Pattern == "/vela/v0/rows/{id}"
+		_, missing, pathOK := expand(request.step.Path, s.vars)
+		if request.skip == "" && (pathOK || queue || row) {
 			if err := cold(); err != nil {
 				return results, fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
 			}
+			// These handles refer to memory that is lost on restart.
+			switch {
+			case queue:
+				r.do(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars))
+			case row:
+				delete(s.vars, "velaHomeRow")
+				r.do(ctx, "sweep-setup", request.client, s, Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows})
+			}
+			_, missing, pathOK = expand(request.step.Path, s.vars)
 		}
 		for _, phase := range []string{"cold", "warm"} {
 			key := SweepKey{request.key, phase}
@@ -194,6 +213,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 
 func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relative string) Step {
 	mount := client.SharedPrefix + client.Prefix
+	if path := sweepSpecialPath(key); path != "" {
+		return Step{Name: "sweep " + key.Pattern, Method: key.Method, Class: classStatic, Path: path}
+	}
 	// Prefer the real client's request when it can reach this registration.
 	// Its query, headers and body often carry the window or a second fixture ID.
 	for _, step := range client.Steps {
@@ -265,12 +287,20 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 			return vars["movieKey"]
 		case "section":
 			return vars["movieSection"]
+		case "pq":
+			return vars["playQueueID"]
 		case "ttype":
 			return "video"
 		case "type":
 			return "movie"
 		}
 	case "jellyfin", "emby":
+		if name == "playlistId" {
+			return vars["matrixPlaylist"]
+		}
+		if name == "name" && strings.Contains(p, "genre") {
+			return "Drama"
+		}
 		if name == "id" || name == "itemId" {
 			switch {
 			case strings.Contains(p, "/users/{id}"):
@@ -305,8 +335,30 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 		}
 	case "console":
 		switch {
+		case name == "key" && strings.Contains(p, "/pages/"):
+			return "home"
 		case name == "key":
 			return vars["consoleMovieKey"]
+		case name == "show":
+			return vars["consoleKey"]
+		case name == "user":
+			return vars["viewerId"]
+		case name == "id" && strings.Contains(p, "/collections/"):
+			return vars["sweepCollection"]
+		case name == "id" && (strings.Contains(p, "/stats/plays/") || strings.Contains(p, "/activity/plays/")):
+			return "route-sweep-play"
+		case name == "plugin":
+			return vars["consolePlugin"]
+		case name == "field" || name == "facet":
+			return "genre"
+		case name == "library":
+			return vars["pluginLibrary"]
+		case name == "ref":
+			return vars["consoleItemRef"]
+		case name == "app" && strings.Contains(p, "/releases/"):
+			return "radarr"
+		case name == "surface" && strings.Contains(p, "/me/apps/"):
+			return "jellyfin"
 		case name == "id" && strings.Contains(p, "/viewers/"):
 			return vars["viewerId"]
 		case name == "id" && strings.Contains(p, "/users/"):

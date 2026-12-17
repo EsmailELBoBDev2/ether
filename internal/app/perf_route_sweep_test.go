@@ -114,6 +114,14 @@ func seedRouteSweep(ctx context.Context, db *sql.DB) error {
 	if err := seedPerfMatrixLive(ctx, tx, perfGateNow()); err != nil {
 		return err
 	}
+	at := perfGateNow().Unix()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO stats_plays
+		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,watched_ms,bytes,completed)
+		SELECT 'route-sweep-play',u.id,t.key,u.username,t.title,'plex','Sweep fixture','direct',?,?,?,60000,1024,1
+		FROM auth_users u CROSS JOIN (SELECT key,title FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT 1) t
+		WHERE u.is_owner=1`, at-60, at, at); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

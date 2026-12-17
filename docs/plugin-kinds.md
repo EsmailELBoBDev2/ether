@@ -1974,7 +1974,7 @@ const extracted = await ctx.ether.archive!.extract(cached.blob, xmlMembers[0]!.i
 // {ref: "blob:<sha256>", size, sha1, md5, crc32} streamed directly into the library cache
 ```
 
-`http.fetchToCache({url, headers?, keepHeadersOnRedirect?, libraryKey, name, timeoutMs?, resume?, connections?})` performs a GET, streams
+`http.fetchToCache({url, headers?, keepHeadersOnRedirect?, libraryKey, name, timeoutMs?, resume?, connections?, member?})` performs a GET, streams
 up to the owner download ceiling (8 GiB by default), subject to the media budget and any library limit, into the plugin's library namespace, and returns
 `{blob, size, crc32, md5, sha1, status}`. SHA-256 is the blob reference.
 Digests cover the stored response bytes in one pass. Compare the digest with
@@ -2002,6 +2002,38 @@ from a different URL need the same strong ETag and total length as the probe. Wi
 `resume: true`, retries continue each range's saved progress.
 Incompatible range responses fall back to a single download. The operation
 runs synchronously within the calling plugin invocation. Cache eviction still applies to returned refs.
+
+A single explicit HTTP byte range also supports parallel downloads and resume
+when the server returns a verifiable range with a known total length. For
+example, set `headers: { Range: "bytes=100000000-119999999" }` and `connections: 4`
+to divide that span into smaller requests. Parallel downloads use parts of at
+least about 4 MiB. The cached blob contains the bytes of the requested span.
+
+From a job, schedule, or background call, pass `member` to download one file
+from a remote ZIP, including ZIP64:
+
+```typescript
+const cached = await ctx.ether.http.fetchToCache!({
+  url: archiveUrl,
+  libraryKey: "software-cache",
+  name: "manual.pdf",
+  member: "docs/manual.pdf",
+  connections: 4,
+  resume: true,
+});
+```
+
+Use the exact, case-sensitive path stored in the ZIP. Ether fetches the
+directory and local header by range, then downloads the selected member's
+compressed bytes. It supports stored and deflated files, verifies their
+uncompressed size and CRC-32, and returns the usual result with status
+`206` and digests for the extracted file. Omit `Range` and `If-Range` when
+setting `member`. The server must support byte ranges and provide a strong
+ETag or a Last-Modified date that qualifies as a strong HTTP validator.
+Ether uses `If-Range` against the resource that supplied the validator and
+fails the call if it can no longer verify the archive. Existing network,
+download, archive, disk, and cache limits apply. While a deflated member is
+being extracted, the compressed download and the output both use cache space.
 
 The per-call byte ceiling `readBytes` for `cache.read`, `archive.open`, and `archive.read`
 scales with the plugin's granted memory: `readBytes = clamp(memoryBytes / 4, 8 MiB, 512 MiB)`

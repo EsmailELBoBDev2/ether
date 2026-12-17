@@ -784,6 +784,17 @@ to request parallel ranges, sharing the host's limit of 6 per origin. The
 server must advertise byte ranges, a known length, and a strong validator.
 Ranges served from a different URL need the same strong ETag and total
 length as the probe. Use `resume: true` to continue each range's saved progress.
+A single explicit `headers.Range` such as `bytes=100000000-119999999`
+can also be split across connections and resumed. To fetch one file from
+a remote ZIP (including ZIP64), use
+`ether.http.fetchToCache({url,libraryKey,name,member:"path/in/archive.pdf",connections:4,resume:true})`
+in a job, schedule, or background call. Use the exact member path and omit
+`Range` and `If-Range`. The origin must support byte ranges and provide a
+strong ETag or Last-Modified validator. Ether downloads the directory,
+the selected file's local header, and its packed bytes, then verifies size
+and CRC-32 and returns the stored or deflated member as an ordinary cache
+blob with status `206`. Both the packed and decoded bytes use cache space
+during deflate extraction.
 Hosted code can catch `e.code === "timeout"`. Remote SDK fetches use their local
 request context/timeout.
 

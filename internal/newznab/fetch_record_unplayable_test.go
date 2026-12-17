@@ -163,7 +163,10 @@ func TestFetchRecordIndexerPagesReadTheirIndex(t *testing.T) {
 	rows.Close()
 	text := strings.Join(plan, "\n")
 	t.Logf("plan:\n%s", text)
-	if !strings.Contains(text, "newznab_fetches_indexer") || strings.Contains(text, "TEMP B-TREE") || strings.Contains(text, "Sort") {
+	// SQLite walks the index in order. PostgreSQL may still prefer a top-N
+	// sort of one indexer's rows at this size; only its use of the index is
+	// checked there, not the planner's cost choice.
+	if !strings.Contains(text, "newznab_fetches_indexer") || strings.Contains(text, "TEMP B-TREE") || strings.Contains(text, "Seq Scan") {
 		t.Fatalf("indexer page does not walk its index:\n%s", text)
 	}
 }

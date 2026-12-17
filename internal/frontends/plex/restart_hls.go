@@ -269,6 +269,11 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 	}
 	pr.User, pr.ClientID, pr.SessionID = user, b.ClientID, b.PlaybackID
 	pr = mergeSessionProfile(pr, b.entry())
+	owner := decisionOwner(pr)
+	owner.Generation = b.ID
+	if s.decisionArms.Stopped(owner, b.Item) {
+		return
+	}
 	title, err := s.metadataTitle(ctx, pr, b.Item)
 	if err != nil || !s.pluginAwarePlayable(ctx, user, title) {
 		return

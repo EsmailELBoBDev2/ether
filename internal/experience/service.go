@@ -227,6 +227,7 @@ type ServiceDeps struct {
 	Franchises             FranchiseStore
 	CollectionMemberCounts func(context.Context, core.Filter, []int64) (map[int64]int, error)
 	Playlists              core.Playlists
+	StoredPlaylistPage     func(context.Context, int64, core.RatingKey, []core.Filter, int, int) (core.Page, bool, error)
 	GatedEpisodes          func(context.Context, []core.Title) []core.Title
 	// Scheduled lists metadata-only future episodes for one season. Nil means
 	// the host has not opted in. Callers must not resolve a release from it.
@@ -2361,6 +2362,9 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		var items []core.Title
 		var entries []frontend.PlaylistEntry
 		if key.Kind() == core.KindPlaylist {
+			if page, ok, err := s.indexedStoredPlaylist(ctx, v, key, q); ok || err != nil {
+				return page, err
+			}
 			p, err := s.ownedPlaylist(ctx, v, key)
 			if err != nil {
 				return core.Page{}, err

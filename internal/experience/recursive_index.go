@@ -50,6 +50,13 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	// Premiere-date filters apply to the stored episode, not its parent.
 	if len(q.Types) == 1 && q.Types[0] == core.TypeEpisode {
 		plainFilter.ReleasedFilters = nil
+		// These filters are evaluated against the episode row in the
+		// stored-child predicate, so they don't require an expanded tree.
+		if episodeListing {
+			plainFilter.Years = nil
+			plainFilter.YearFrom = 0
+			plainFilter.MinRating = 0
+		}
 	}
 	if library == nil || (library.Type != core.TypeShow && library.Type != "") || (!q.Recursive && !(episodeListing && (library.Type == "" || parentKey.Kind() == core.KindSeason))) || q.Limit <= 0 || q.Season != nil || q.StartAt != 0 || q.AdjacentTo != 0 ||
 		!plainRecursiveFilter(plainFilter, library.Type) || s.d.Browse == nil || s.d.PageExclusions == nil || s.d.ParentTitles == nil || !s.d.StoredEpisodes.complete() || (q.Favorite != nil && *q.Favorite) {

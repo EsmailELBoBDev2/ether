@@ -213,7 +213,10 @@ func (c *Catalog) sortedCollectionMembers(ctx context.Context, query core.Browse
 		return page, nil
 	}
 	from := "(" + members + ") admitted" + c.orderedJoin() + "catalog_titles t ON t.key=admitted.key"
-	order := "admitted.member_position DESC"
+	order := "admitted.member_position ASC"
+	if query.Desc {
+		order = "admitted.member_position DESC"
+	}
 	if len(query.SortTerms) > 0 {
 		query.Filter.CollectionMembers = id
 		sort := c.compileBrowseSort(ctx, query, "t", from)

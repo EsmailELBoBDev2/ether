@@ -718,7 +718,7 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		wireID := r.PathValue("id")
-		if number, err := ids.ParseDecimal(wireID); i.protocol == "emby" && err == nil && number > 0 {
+		if i.protocol == "emby" && isEmbyFacetRef(wireID) {
 			i.writeFacetItem(w, r, v, wireID)
 			return
 		}
@@ -1334,6 +1334,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	}
 	r = i.primeTitleLibraries(r, v, titles)
 	i.prefetchGenreItems(r, v, titles)
+	r = r.WithContext(i.withEmbyFacetPage(r.Context(), titles))
 	// The default batch signs the page and parents together. Keep parent
 	// grants separate for filtered or ranked pages.
 	if listImageKinds(r) != nil || len(rankedRowRanks(r)) > 0 {

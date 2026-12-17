@@ -40,12 +40,17 @@ func (c *Catalog) PlayedEpisodesByLastViewed(ctx context.Context, show core.Filt
 	if err != nil {
 		return nil, err
 	}
-	order := "CASE WHEN w.last_viewed_at>0 THEN 0 ELSE 1 END, w.last_viewed_at ASC"
+	order, index := "(CASE WHEN w.last_viewed_at>0 THEN 0 ELSE 1 END), w.last_viewed_at ASC", "state_watch_completed_date_asc"
 	if desc {
-		order = "w.last_viewed_at DESC"
+		order, index = "w.last_viewed_at DESC", "state_watch_completed_date_desc"
 	}
-	q := `SELECT ` + prefixedCols("e") + `, w.last_viewed_at` + c.playedEpisodesFrom() + where + `
-		ORDER BY ` + order + `, e.key ASC LIMIT ? OFFSET ?`
+	from := c.playedEpisodesFrom()
+	if store.DialectOf(c.db) == store.SQLite {
+		from = " FROM state_watch w INDEXED BY " + index + " CROSS JOIN " + sqliteEpisodeHistoryTitles +
+			" WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND "
+	}
+	q := `SELECT ` + prefixedCols("e") + `, w.last_viewed_at` + from + where + `
+		ORDER BY ` + order + `, w.rating_key ASC LIMIT ? OFFSET ?`
 	a := append([]any{userID}, args...)
 	a = append(a, limit, max(offset, 0))
 	return c.queryHistoryTitles(ctx, true, q, a...)
@@ -119,4 +124,13 @@ func (c *Catalog) playedEpisodeOrderPage(ctx context.Context, q core.BrowseQuery
 	where += " AND w.rating_key>? AND w.rating_key<?"
 	args = append(append([]any{q.Filter.Group.UserID}, args...), lo, hi, limit, offset)
 	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("e")+c.playedEpisodesFrom()+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", args...)
+}
+
+func init() {
+	const component = "catalog_played_episode_order"
+	store.RegisterAfter(component, "state")
+	store.Register(component, 1, `
+CREATE INDEX state_watch_completed_date_asc ON state_watch(user_id, (CASE WHEN last_viewed_at>0 THEN 0 ELSE 1 END), last_viewed_at, rating_key) WHERE view_count>0;
+CREATE INDEX state_watch_completed_date_desc ON state_watch(user_id, last_viewed_at DESC, rating_key) WHERE view_count>0;
+`)
 }

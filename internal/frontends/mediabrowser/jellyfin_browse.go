@@ -549,6 +549,14 @@ func (i *instance) genreItems(r *http.Request, viewer *frontend.Viewer, title fr
 	if err != nil {
 		return out
 	}
+	var numbers map[string]int32
+	if i.protocol == "emby" {
+		allowed := make([]string, 0, len(authorized))
+		for name := range authorized {
+			allowed = append(allowed, name)
+		}
+		numbers = i.embyFacetNumbers(r.Context(), "genre", allowed)
+	}
 	for _, name := range names {
 		id := authorized[name]
 		if id == "" {
@@ -556,11 +564,10 @@ func (i *instance) genreItems(r *http.Request, viewer *frontend.Viewer, title fr
 		}
 		var wireID any = id
 		if i.protocol == "emby" {
-			compact, err := i.embyFacetNumber(r.Context(), "genre", name)
-			if err != nil || compact <= 0 {
-				continue
+			wireID = embyFacetFallback("genre", name)
+			if compact := numbers[name]; compact > 0 {
+				wireID = compact
 			}
-			wireID = compact
 		}
 		out = append(out, map[string]any{"Id": wireID, "Name": name})
 	}
@@ -1393,6 +1400,7 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 				continue
 			}
 			id = handle
+			i.listed.remember(scope, handle, title.Key)
 		}
 		source := i.mediaSourceDTO(id, version.Media)
 		if len(versions) > 1 {

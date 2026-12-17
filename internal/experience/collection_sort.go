@@ -16,7 +16,7 @@ type sortedCollectionSource interface {
 
 func (s *Service) indexedCollectionSort(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery, scope core.Filter) (core.Collection, core.Page, bool, error) {
 	source, ok := s.d.Collections.(sortedCollectionSource)
-	if !ok || q.Sort == "" && !q.Desc || q.StartAt != 0 || q.AdjacentTo != 0 || q.Limit <= 0 ||
+	if !ok || q.Sort == "" && !q.Desc && !q.MediaBrowserTypes || q.StartAt != 0 || q.AdjacentTo != 0 || q.Limit <= 0 ||
 		q.FilterByProviderIDs || q.Watched != nil || q.Favorite != nil || q.Resumable || q.Level != "" || q.Role != "" || q.Season != nil ||
 		len(q.ExcludedTypes) != 0 || len(q.UnservedTypes) != 0 || q.RegularEpisodesOnly || !reflect.ValueOf(q.Filter).IsZero() {
 		return core.Collection{}, core.Page{}, false, nil
@@ -43,7 +43,7 @@ func (s *Service) indexedCollectionSort(ctx context.Context, v *core.User, key c
 	}
 	scope.CatalogViewerID = v.ID
 	col, page, handled, err := source.SortedCollectionPage(ctx, v, key, core.BrowseQuery{
-		Filter: scope, SortViewerID: v.ID, SortTerms: terms, Offset: max(q.Offset, 0), Limit: q.Limit,
+		Filter: scope, SortViewerID: v.ID, SortTerms: terms, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit,
 	})
 	if !handled || err != nil {
 		return col, page, handled, err

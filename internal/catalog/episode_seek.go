@@ -30,6 +30,10 @@ func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs
 	if q.Sort == core.SortEpisodeSequence {
 		columns = []string{"e.season", "e.episode"}
 	}
+	return c.seekEpisodeOrder(ctx, q, specs, columns, c.episodeOrderIndexName(q), storedChildOrder("e", q)+browseKeyOrder("e", q), after, limit)
+}
+
+func (c *Catalog) seekEpisodeOrder(ctx context.Context, q core.BrowseQuery, specs []core.SortSpec, columns []string, index, order string, after core.RatingKey, limit int) ([]core.Title, error) {
 	where, args, err := c.storedEpisodesProbeWhere(q.Filter)
 	if err != nil {
 		return nil, err
@@ -47,23 +51,11 @@ func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs
 		return nil, err
 	}
 
-	direction, suffix := " ASC", "_asc"
-	if q.Desc {
-		direction, suffix = " DESC", "_desc"
-	}
-	index := "catalog_episode_seek_" + strings.TrimPrefix(column, "e.") + suffix
-	keyDir := " ASC"
-	order := column + direction
-	switch q.Sort {
-	case core.SortEpisodeSequence:
-		index = "catalog_episode_seek_sequence"
-		order = "e.season ASC, e.episode ASC"
-	case core.SortTitle, core.SortAdded:
-		index = "" // Reuse the existing title and date indexes.
-	case core.SortReleased:
-		index = "catalog_titles_episode_date_desc"
+	if q.Sort == core.SortReleased && len(q.SortTerms) == 0 {
+		index = episodeParentOrderIndex(q.Filter, "catalog_titles_episode_date_desc")
+		order = columns[0] + " DESC, e.key ASC"
 		if !q.Desc {
-			keyDir = " DESC"
+			order = columns[0] + " ASC, e.key DESC"
 		}
 	}
 
@@ -76,11 +68,7 @@ func (c *Catalog) seekEpisodePage(ctx context.Context, q core.BrowseQuery, specs
 		ranges = browseSeekRanges(columns, specs, values, "e.key", false, after)
 		slices.Reverse(ranges)
 	}
-	hint := c.indexedBy(index)
-	if index == "" {
-		hint = c.episodeOrderIndex(q)
-	}
-	return c.readEpisodeSeekRanges(ctx, "catalog_titles e"+hint, where, args, order+", e.key"+keyDir, ranges, limit, false)
+	return c.readEpisodeSeekRanges(ctx, "catalog_titles e"+c.indexedBy(index), where, args, order, ranges, limit, false)
 }
 
 // Read each disjoint range in index order and hydrate only the returned page.
@@ -211,7 +199,7 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, jo
 		ranges = []consoleSeekRange{spans[1], spans[0]}
 	}
 	where += " AND e.key<>? AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key AND w.last_viewed_at>0)"
-	unplayed, err := c.readEpisodeSeekRanges(ctx, "catalog_titles e"+c.episodeOrderIndex(core.BrowseQuery{Sort: core.SortTitle}),
+	unplayed, err := c.readEpisodeSeekRanges(ctx, "catalog_titles e"+c.episodeOrderIndex(core.BrowseQuery{Filter: q.Filter, Sort: core.SortTitle}),
 		where, append(args, after.Key, q.SortViewerID), "e.sort_title ASC, e.key ASC", ranges, limit-len(items), false)
 	return append(items, unplayed...), err
 }

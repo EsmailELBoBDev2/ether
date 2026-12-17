@@ -30,6 +30,8 @@ func (b *Broker) issueDetailSource(ctx context.Context, req frontend.PlanRequest
 	if b.detailSourceWrites != nil {
 		return b.issueLocalDetailSource(ctx, req, ps.Resolution.Release.ID, etag)
 	}
+	// TODO(v0.4.2): Route clustered read-side source admissions through the
+	// shared writer while preserving the global lock and immediate lookup.
 	handle, err := randomUUID()
 	if err != nil {
 		return "", err

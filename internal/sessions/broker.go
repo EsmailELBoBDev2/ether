@@ -489,16 +489,20 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 				Name:     "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
 			})
-			if !store.HasBookkeeping(d.DB) {
-				b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
-					SQLiteDB: d.DB,
-					Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
-					MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
-				})
-			}
 
 		}
 	}
+	// Version IDs are derived deterministically. Queue their reverse lookup
+	// records on every database so read handlers never take a write lock;
+	// the shared bookkeeping writer takes them when it is running.
+	if d.DB != nil && !store.HasBookkeeping(d.DB) {
+		b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
+			SQLiteDB: d.DB,
+			Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
+			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
+		})
+	}
+
 	return b, nil
 }
 func (b *Broker) isKindKey(key core.RatingKey) bool {

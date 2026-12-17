@@ -60,8 +60,8 @@ func (c *Catalog) storedGrandchildrenBatch(ctx context.Context, shows []core.Rat
 		need = append(need, k)
 	}
 	c.cacheMu.RUnlock()
-	for start := 0; start < len(need); start += 200 {
-		if err := c.storedGrandchildren(ctx, need[start:min(start+200, len(need))], gen, minute, out, full); err != nil {
+	if len(need) > 0 {
+		if err := c.storedGrandchildren(ctx, need, gen, minute, out, full); err != nil {
 			return nil, err
 		}
 	}
@@ -71,58 +71,58 @@ func (c *Catalog) storedGrandchildrenBatch(ctx context.Context, shows []core.Rat
 func (c *Catalog) storedProviderGrandchildren(ctx context.Context, shows []core.RatingKey, out map[core.RatingKey][]core.Title, full bool) ([]core.RatingKey, error) {
 	var canonical []core.RatingKey
 	shows = uniqueRatingKeys(shows)
-	for start := 0; start < len(shows); start += airedManyBatch {
-		ids := shows[start:min(start+airedManyBatch, len(shows))]
-		chosen, err := c.readShowOrders(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		var alternate []core.RatingKey
-		for _, id := range ids {
-			choice, known := chosen[id]
-			if known && providerLayout(&choice.title, choice.order) {
-				alternate = append(alternate, id)
-				if !full {
-					out[id] = []core.Title{}
-				}
-			} else {
-				canonical = append(canonical, id)
+	if len(shows) == 0 {
+		return nil, nil
+	}
+	chosen, err := c.readShowOrders(ctx, shows)
+	if err != nil {
+		return nil, err
+	}
+	var alternate []core.RatingKey
+	for _, id := range shows {
+		choice, known := chosen[id]
+		if known && providerLayout(&choice.title, choice.order) {
+			alternate = append(alternate, id)
+			if !full {
+				out[id] = []core.Title{}
 			}
+		} else {
+			canonical = append(canonical, id)
 		}
-		if len(alternate) == 0 {
-			continue
-		}
-		scope, args := episodeScope(alternate, chosen)
-		now := c.now()
-		args = append(args, now.Unix(), now.UTC().Format(time.DateOnly))
-		q := scope + `SELECT ` + prefixedCols("t") + scopedEpisodeTitles + `
+	}
+	if len(alternate) == 0 {
+		return canonical, nil
+	}
+	scope, args, err := selectedEpisodeScope(store.DialectOf(c.db), alternate, chosen)
+	if err != nil {
+		return nil, err
+	}
+	now := c.now()
+	args = append(args, now.Unix(), now.UTC().Format(time.DateOnly))
+	q := scope + `SELECT ` + prefixedCols("t") + scopedEpisodeTitles + `
  WHERE t.key=e.key AND t.adult=0 AND ` + scopedAired
-		if full {
-			q += ` AND NOT EXISTS (SELECT 1 FROM chosen_orders o JOIN catalog_order_seasons s
+	if full {
+		q += ` AND NOT EXISTS (SELECT 1 FROM chosen_orders o JOIN catalog_order_seasons s
  ON s.show_key=o.show_key AND s.provider=o.provider AND s.order_kind=o.order_kind
  WHERE o.show_key=e.show_key AND s.fetched_at=0 AND (s.air_date='' OR s.air_date<=?))`
-			args = append(args, now.UTC().Format(time.DateOnly))
-		}
-		items, err := c.queryPagedTitles(ctx, q+` ORDER BY e.show_key,e.season,e.episode,e.key`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for _, title := range items {
-			out[title.ShowKey] = append(out[title.ShowKey], title)
-		}
+		args = append(args, now.UTC().Format(time.DateOnly))
+	}
+	items, err := c.queryPagedTitles(ctx, q+` ORDER BY e.show_key,e.season,e.episode,e.key`, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, title := range items {
+		out[title.ShowKey] = append(out[title.ShowKey], title)
 	}
 	return canonical, nil
 }
 
 func (c *Catalog) storedGrandchildren(ctx context.Context, shows []core.RatingKey, gen uint64, minute int64, out map[core.RatingKey][]core.Title, full bool) error {
-	keys := make([]any, len(shows))
-	for i, k := range shows {
-		keys[i] = int64(k)
-	}
-	in := placeholders(len(shows))
+	member, keys := c.keyMembership("show_key", false, shows)
+	showMember, showKeys := c.keyMembership("key", false, shows)
 	// Get and getShow wait on TMDB for a show without details.
 	detailed := map[core.RatingKey]bool{}
-	rows, err := c.db.QueryContext(ctx, `SELECT key, detail FROM catalog_titles WHERE type='show' AND key IN (`+in+`)`, keys...)
+	rows, err := c.db.QueryContext(ctx, `SELECT key, detail FROM catalog_titles WHERE type='show' AND `+showMember, showKeys...)
 	if err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (c *Catalog) storedGrandchildren(ctx context.Context, shows []core.RatingKe
 		return err
 	}
 	// seasonsOfShow: hydrated season rows, then listableSeason.
-	all, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND key<3900000000000000 AND show_key IN (`+in+`) ORDER BY show_key ASC, season ASC`, keys...)
+	all, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND key<3900000000000000 AND `+member+` ORDER BY show_key ASC, season ASC`, keys...)
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func (c *Catalog) storedGrandchildren(ctx context.Context, shows []core.RatingKe
 	type mirrored struct{ episodes, pending int }
 	have := map[core.RatingKey]map[int]mirrored{}
 	rows, err = c.db.QueryContext(ctx, `SELECT show_key,season,COUNT(*),COUNT(CASE WHEN release_known=0 OR released_ts>? THEN 1 END)
-		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND show_key IN (`+in+`) GROUP BY show_key,season`, append([]any{now.Unix()}, keys...)...)
+		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND `+member+` GROUP BY show_key,season`, append([]any{now.Unix()}, keys...)...)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (c *Catalog) storedGrandchildren(ctx context.Context, shows []core.RatingKe
 		episodes        int
 	}
 	records := map[core.RatingKey]map[int]record{}
-	rows, err = c.db.QueryContext(ctx, `SELECT show_key,season,detail,detail_at,child_count FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND key<3900000000000000 AND show_key IN (`+in+`)`, keys...)
+	rows, err = c.db.QueryContext(ctx, `SELECT show_key,season,detail,detail_at,child_count FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND key<3900000000000000 AND `+member, keys...)
 	if err != nil {
 		return err
 	}
@@ -247,10 +247,10 @@ func (c *Catalog) storedGrandchildren(ctx context.Context, shows []core.RatingKe
 	if len(answer) == 0 {
 		return nil
 	}
-	ask := make([]any, 0, len(answer))
+	ask := make([]core.RatingKey, 0, len(answer))
 	for _, show := range shows {
 		if answer[show] {
-			ask = append(ask, int64(show))
+			ask = append(ask, show)
 		}
 	}
 	query, columns := c.queryTitles, titleCols
@@ -258,7 +258,8 @@ func (c *Catalog) storedGrandchildren(ctx context.Context, shows []core.RatingKe
 		query = c.queryEpisodeCandidates
 		columns = "key,show_key,season,episode,released_ts,adult,season_title"
 	}
-	eps, err := query(ctx, `SELECT `+columns+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND show_key IN (`+placeholders(len(ask))+`) ORDER BY show_key ASC, season ASC, episode ASC`, ask...)
+	episodeMember, episodeArgs := c.keyMembership("show_key", false, ask)
+	eps, err := query(ctx, `SELECT `+columns+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND `+episodeMember+` ORDER BY show_key ASC, season ASC, episode ASC`, episodeArgs...)
 	if err != nil {
 		return err
 	}

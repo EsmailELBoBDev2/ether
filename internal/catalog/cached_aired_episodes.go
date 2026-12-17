@@ -61,10 +61,6 @@ func (c *Catalog) cachedAiredEpisodes(ctx context.Context, show core.RatingKey, 
 	return core.Page{Items: items, Total: total}, nil
 }
 
-// airedManyBatch remains the inline key threshold for episode-scope queries
-// and for the legacy grandchildren union.
-const airedManyBatch = 50
-
 // CachedAiredEpisodesMany reads the same newest-first window and total for
 // each requested show. The requested show keys are bound as a set.
 func (c *Catalog) CachedAiredEpisodesMany(ctx context.Context, shows []core.RatingKey, limit int) (map[core.RatingKey]core.Page, error) {

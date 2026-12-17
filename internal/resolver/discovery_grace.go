@@ -175,7 +175,7 @@ func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candi
 		return false
 	}
 	if p.atDiscoveryQualityCeiling(lead) {
-		return round == nil || !round.otherClassNeedsWindow(lead.rel, time.Now())
+		return p.svc.knownCached(lead.rel) || round == nil || !round.otherClassNeedsWindow(lead.rel, time.Now())
 	}
 	return round != nil && !round.pendingMayImprove(lead, time.Now())
 }
@@ -203,8 +203,8 @@ func (r *sourceRound) otherClassNeedsWindow(lead core.Release, now time.Time) bo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	leadKind := r.sources[lead.IndexerID].kind
-	for _, src := range r.sources {
-		if src.kind == "" || src.kind == leadKind {
+	for id, src := range r.sources {
+		if r.notWaited[id] || src.kind == "" || src.kind == leadKind {
 			continue
 		}
 		first := r.firstRows[src.kind]

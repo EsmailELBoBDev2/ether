@@ -331,29 +331,70 @@ func (s *Service) latestIndexed(ctx context.Context, v *core.User, filter core.F
 		return nil, core.ErrLibraryPageUnavailable
 	}
 	played, filterPlayed := frontend.LatestPlayedFilter(ctx)
-	if filterPlayed {
-		filter = withWatched(filter, v, &played)
-	}
 	episodes := filter.Type == core.TypeEpisode
-	if episodes {
-		child := filter
-		child.ChildVisibility = nil
-		filter.ChildVisibility = &child
+	read := func(f core.Filter, size int) ([]core.Title, error) {
+		if episodes {
+			child := f
+			child.ChildVisibility = nil
+			f.ChildVisibility = &child
+		}
+		switch {
+		case recent && f.Type == core.TypeShow && s.d.LatestGroupedBrowse != nil:
+			return s.d.LatestGroupedBrowse(ctx, f, size)
+		case episodes && s.d.PageExclusions == nil && !scoped && s.d.AiredEpisodes != nil:
+			page, err := s.d.AiredEpisodes(ctx, 0, 0, size)
+			return page.Items, err
+		default:
+			page, err := s.d.Browse(ctx, core.BrowseQuery{Filter: f, Sort: core.SortAdded, Desc: true, Limit: size, NoTotal: true})
+			return page.Items, err
+		}
 	}
-	var page core.Page
-	var err error
-	switch {
-	case recent && filter.Type == core.TypeShow && s.d.LatestGroupedBrowse != nil:
-		page.Items, err = s.d.LatestGroupedBrowse(ctx, filter, limit)
-	case episodes && s.d.PageExclusions == nil && !scoped && s.d.AiredEpisodes != nil:
-		page, err = s.d.AiredEpisodes(ctx, 0, 0, limit)
-	default:
-		page, err = s.d.Browse(ctx, core.BrowseQuery{Filter: filter, Sort: core.SortAdded, Desc: true, Limit: limit, NoTotal: true})
+	clean := filter
+	var dirty []core.RatingKey
+	if filterPlayed {
+		if pending, ok := s.d.State.(pendingWatchKeys); ok {
+			changed := pending.PendingKeys(v.ID)
+			if filter.Type == core.TypeShow {
+				shows, err := s.pendingWatchShows(ctx, changed)
+				if err != nil {
+					return nil, err
+				}
+				for key := range shows {
+					if key != 0 {
+						dirty = append(dirty, key)
+					}
+				}
+			} else {
+				for _, key := range changed {
+					if filter.Type == core.TypeMovie && key.Kind() == core.KindMovie || episodes && key.Kind() == core.KindEpisode {
+						dirty = append(dirty, key)
+					}
+				}
+			}
+		}
+		clean.ExcludeKeys = append(slices.Clone(filter.ExcludeKeys), dirty...)
+		clean = withWatched(clean, v, &played)
 	}
+	items, err := read(clean, limit)
 	if err != nil {
 		return nil, err
 	}
-	items := page.Items
+	if len(dirty) != 0 {
+		dirty = slices.DeleteFunc(dirty, func(key core.RatingKey) bool {
+			return filter.IncludeKeys != nil && !slices.Contains(filter.IncludeKeys, key)
+		})
+		if len(dirty) > 0 {
+			filter.IncludeKeys = dirty
+			// This second read is limited to keys with pending state. Read
+			// every one of those keys so applying the overlay cannot consume
+			// a place in the durable date window.
+			changed, err := read(filter, len(dirty))
+			if err != nil {
+				return nil, err
+			}
+			items = append(slices.Clone(items), changed...)
+		}
+	}
 	if filterPlayed && len(items) != 0 {
 		watched, err := s.titlesWatched(ctx, v, items)
 		if err != nil {
@@ -374,7 +415,7 @@ func (s *Service) latestIndexed(ctx context.Context, v *core.User, filter core.F
 		return nil, err
 	}
 	result, err := s.latestItemsWithAdded(ctx, items)
-	return result[:min(len(result), limit)], err
+	return sortLatestItems(dedupeLatestItems(result), limit), err
 }
 
 func (s *Service) latestItemsWithAdded(ctx context.Context, items []core.Title) ([]frontend.LatestItem, error) {

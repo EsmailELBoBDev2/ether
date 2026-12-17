@@ -123,7 +123,8 @@ type Manifest struct {
 	Ether         *EtherBlock           `json:"ether,omitempty"`
 	// rolesOff are capabilities the owner switched off on the installed
 	// record (Record.RolesOff); EffectiveEther leaves them out.
-	rolesOff []Capability
+	rolesOff    []Capability
+	sourceScope string
 }
 
 // MarketplaceAdult also recognizes the existing Stremio manifest flag.
@@ -404,6 +405,8 @@ type PosterBadgeSetMeta struct {
 
 // SourceMeta is mandatory for stream_source.
 type SourceMeta struct {
+	// Scope controls where Ether offers this source. Empty means shared.
+	Scope     string          `json:"scope,omitempty"`
 	Class     string          `json:"class"` // debrid|usenet|indexer|direct
 	Abilities []string        `json:"abilities,omitempty"`
 	Limits    json.RawMessage `json:"limits,omitempty"`
@@ -1432,6 +1435,8 @@ type Request struct {
 	Query    map[string]string `json:"query,omitempty"`
 	// SearchPurpose is Ether-owned metadata for hosted source searches.
 	SearchPurpose string `json:"-"`
+	// SourceConsumer marks a remote call that needs an authenticated source callback.
+	SourceConsumer bool `json:"-"`
 	// RepeatedQuery holds every value of query keys that appeared more than
 	// once on a frontend adapter request (Subsonic sends id=1&id=2). Hosted
 	// runtimes deliver those keys as arrays; the remote wire keeps Query's

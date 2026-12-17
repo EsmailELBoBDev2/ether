@@ -762,7 +762,7 @@ func (m *Manager) CallStream(ctx context.Context, pluginID string, req Request) 
 	if err != nil {
 		return Response{}, nil, err
 	}
-	if !m.effectiveRecord(r).Enabled {
+	if !m.effectiveRecord(r).Enabled || !r.Manifest.roleAllowsCall(req.Path) {
 		return Response{}, nil, ErrDisabled
 	}
 	rt, err := m.runtimeFor(ctx, r)
@@ -944,10 +944,11 @@ func (m *Manager) RedactDiagnostic(ctx context.Context, pluginID, text string) s
 }
 
 func withSourceEgress(ctx context.Context, man Manifest) context.Context {
-	if man.Ether == nil || man.Ether.Contributes.Source == nil {
+	e := man.EffectiveEther()
+	if man.Ether == nil || e.Contributes.Source == nil {
 		return ctx
 	}
-	switch man.Ether.Contributes.Source.Class {
+	switch e.Contributes.Source.Class {
 	case "debrid":
 		return egress.WithPluginSourceRoute(ctx, egress.CapDebrid)
 	case "usenet":
@@ -1001,6 +1002,13 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	}
 	if !m.effectiveRecord(r).Enabled {
 		return Response{}, ErrDisabled
+	}
+	if !r.Manifest.roleAllowsCall(req.Path) {
+		return Response{}, ErrDisabled
+	}
+	if r.Manifest.Ether != nil && r.Manifest.Ether.Kind == KindContent &&
+		SourceCallbackPath(req.Path) && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
+		ctx = WithDeferredCallRecords(ctx)
 	}
 	if privateSignIn && (r.Shadow || !r.Manifest.HasCapability(CapSignIn)) {
 		return Response{}, ErrPermissionDenied
@@ -1123,6 +1131,8 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		vctx = egress.WithPluginSourceRoute(vctx, egress.CapDebrid)
 	case strings.HasPrefix(path, "/ether/metadata/"), strings.HasPrefix(path, "/ether/subtitles/"), strings.HasPrefix(path, "/ether/markers/"):
 		vctx = egress.WithPluginSourceRoute(vctx, egress.CapMetadata)
+	case r.Manifest.Ether != nil && r.Manifest.Ether.Kind == KindContent && !SourceCallbackPath(path) && path != "/ether/source/file-coverage":
+		// The source role does not change the catalogue's network policy.
 	default:
 		// Source plugins may contact their providers from health and
 		// scheduled maintenance handlers as well as from playback routes.
@@ -1132,6 +1142,17 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	defer cancel()
 	releaseClient := m.trackRemoteClientCall(r.Manifest, req.Path)
 	defer releaseClient()
+	req.SourceConsumer = r.Manifest.Ether != nil && r.Manifest.HasCapability(CapStreamSource) &&
+		normLevel(r.Manifest.Ether.Permissions.Sources) != "none"
+	if req.SourceConsumer {
+		attach := ResolveCallback(cctx)
+		cctx = WithResolveCallback(cctx, func(callbackCtx context.Context) context.Context {
+			if attach != nil {
+				callbackCtx = attach(callbackCtx)
+			}
+			return WithCallContext(callbackCtx, path, "")
+		})
+	}
 	resp, err := rt.Call(cctx, req)
 	if sensitiveCallErr != nil {
 		// Plugins may echo input in a diagnostic. Keep only status and timing.
@@ -1861,6 +1882,9 @@ func (m *Manager) SetRoles(ctx context.Context, id string, off []Capability) (Re
 	if err != nil {
 		return Record{}, err
 	}
+	if r.rolesManaged {
+		return Record{}, &ValidationError{[]FieldError{{"roles", "Roles are set by the server environment."}}}
+	}
 	offered := map[Capability]bool{}
 	for _, c := range r.Manifest.AddonRoles() {
 		offered[c] = true
@@ -1890,8 +1914,8 @@ func (m *Manager) SetRoles(ctx context.Context, id string, off []Capability) (Re
 	if err != nil {
 		return Record{}, err
 	}
-	m.broadcast(ctx)
-	return saved, nil
+	m.broadcast(ctx, id)
+	return m.effectiveRecord(saved), nil
 }
 
 // SetShadow turns shadow mode on or off.

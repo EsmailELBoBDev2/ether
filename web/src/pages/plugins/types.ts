@@ -31,8 +31,10 @@ export interface PluginSummary {
   sourceKind?: string;
   stremioOnly?: boolean;
   installedAt: number;
-  /** A Stremio add-on's roles and which are on; never its link. */
   roles?: { role: string; on: boolean }[] | null;
+  rolesManaged?: boolean;
+  sourceScope?: "own" | "shared";
+  scopeManaged?: boolean;
   host?: string;
 }
 

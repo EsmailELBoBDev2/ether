@@ -328,6 +328,8 @@ export interface SettingsSchema {
 }
 
 export interface SourceMeta {
+  /** Where Ether offers the source. Defaults to shared. */
+  scope?: "own" | "shared";
   class: "debrid" | "usenet" | "indexer" | "direct";
   abilities?: string[];
   limits?: Record<string, unknown>;
@@ -1341,7 +1343,7 @@ export interface NZBIdentity {
 }
 
 export interface SourceQuery {
-  /** Caller-owned media kind whose search categories Ether should use. */
+  /** Caller-owned media kind whose search categories Ether should use. Use it instead of category to include the library’s own source. */
   mediaKind?: string;
   kind:
     | "indexer_search"

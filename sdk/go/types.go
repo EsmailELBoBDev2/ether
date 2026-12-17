@@ -454,18 +454,20 @@ type Presentations struct {
 
 // MediaKindMeta declares one content kind; each kind becomes its own library.
 type MediaKindMeta struct {
-	Key     string          `json:"key"`
-	Label   string          `json:"label"`
-	Media   string          `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
-	Library KindLibraryDecl `json:"library"`
-	Levels  []KindLevel     `json:"levels"`
-	Fields  []KindField     `json:"fields,omitempty"`
-	Art     []KindArt       `json:"art,omitempty"`
-	Present Presentations   `json:"present,omitempty"`
-	Browse  KindBrowseDecl  `json:"browse"`
-	Sync    KindSyncDecl    `json:"sync"`
-	Cache   *KindCacheDecl  `json:"cache,omitempty"`
-	Match   *KindMatchDecl  `json:"match,omitempty"`
+	// SearchCategories are the default indexer categories for this library.
+	SearchCategories []int           `json:"searchCategories,omitempty"`
+	Key              string          `json:"key"`
+	Label            string          `json:"label"`
+	Media            string          `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
+	Library          KindLibraryDecl `json:"library"`
+	Levels           []KindLevel     `json:"levels"`
+	Fields           []KindField     `json:"fields,omitempty"`
+	Art              []KindArt       `json:"art,omitempty"`
+	Present          Presentations   `json:"present,omitempty"`
+	Browse           KindBrowseDecl  `json:"browse"`
+	Sync             KindSyncDecl    `json:"sync"`
+	Cache            *KindCacheDecl  `json:"cache,omitempty"`
+	Match            *KindMatchDecl  `json:"match,omitempty"`
 	// Lyrics: the provider implements LyricsProvider (POST /ether/v1/kinds/{kind}/lyrics).
 	Lyrics bool `json:"lyrics,omitempty"`
 	// Related: the provider implements RelatedProvider (POST /ether/v1/kinds/{kind}/related).
@@ -771,6 +773,8 @@ type SetupPairing struct {
 
 // SourceMeta describes a stream source contribution.
 type SourceMeta struct {
+	// Scope controls where Ether offers this source. Empty means shared.
+	Scope     string         `json:"scope,omitempty"`
 	Class     string         `json:"class"`
 	Abilities []string       `json:"abilities,omitempty"`
 	Limits    map[string]any `json:"limits,omitempty"`

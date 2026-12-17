@@ -268,6 +268,10 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Turn a frontend on or off")
 	case "plugin_enable":
 		return extend.T("Turn a plugin on or off")
+	case "plugin_roles_set":
+		return extend.T("Change what a plugin does")
+	case "plugin_source_scope_set":
+		return extend.T("Where to look for copies")
 	case "server_restart":
 		return extend.T("Restart the server")
 	case "flows_list":
@@ -796,6 +800,28 @@ func (p *appPluginService) SetPluginEnabled(ctx context.Context, id string, enab
 	return err
 }
 
+func (p *appPluginService) SetPluginRoles(ctx context.Context, id string, off []string) (any, error) {
+	mgr := p.mgr()
+	if mgr == nil {
+		return nil, core.ErrNotFound
+	}
+	roles := make([]plugins.Capability, len(off))
+	for i, role := range off {
+		roles[i] = plugins.Capability(role)
+	}
+	rec, err := mgr.SetRoles(ctx, id, roles)
+	return rec.RoleSettings(), err
+}
+
+func (p *appPluginService) SetPluginSourceScope(ctx context.Context, id, scope string) (any, error) {
+	mgr := p.mgr()
+	if mgr == nil {
+		return nil, core.ErrNotFound
+	}
+	rec, err := mgr.SetSourceScope(ctx, id, scope)
+	return rec.RoleSettings(), err
+}
+
 func toPluginInfo(r plugins.Record, h plugins.Health) builtin.PluginInfo {
 	status := h.Status
 	if !r.Enabled {
@@ -816,13 +842,14 @@ func toPluginInfo(r plugins.Record, h plugins.Health) builtin.PluginInfo {
 		detail = h.Reason
 	}
 	return builtin.PluginInfo{
-		ID:      r.ID,
-		Name:    r.Name,
-		Version: r.Version,
-		Kind:    r.Kind,
-		Enabled: r.Enabled,
-		Health:  status,
-		Detail:  detail,
+		ID:           r.ID,
+		Name:         r.Name,
+		Version:      r.Version,
+		Kind:         r.Kind,
+		Enabled:      r.Enabled,
+		Health:       status,
+		Detail:       detail,
+		RoleSettings: r.RoleSettings(),
 	}
 }
 

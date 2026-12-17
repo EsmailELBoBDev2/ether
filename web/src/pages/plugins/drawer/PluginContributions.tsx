@@ -87,7 +87,7 @@ const META: Record<
 };
 
 /**
- * Everything the plugin adds to Ether, grouped by surface. Add-ons switch
+ * Everything the plugin adds to Ether, grouped by surface. Owners switch
  * each part on or off here; every row says where it is used.
  */
 export function PluginContributions({
@@ -105,10 +105,29 @@ export function PluginContributions({
 }) {
   const parts = contributionsOf(detail);
   const [roles, setRoles] = useState(detail.roles ?? []);
+  const [scope, setScope] = useState(detail.sourceScope);
   const [busy, setBusy] = useState<string | null>(null);
   useEffect(() => setRoles(detail.roles ?? []), [detail.roles]);
 
-  const usage = useCollectionUsage(detail.id);
+  useEffect(() => setScope(detail.sourceScope), [detail.id, detail.sourceScope]);
+  const usage = useCollectionUsage(parts.includes("list_source") ? detail.id : undefined);
+
+  const saveScope = async (value: "own" | "shared") => {
+    setBusy("scope");
+    try {
+      const res = await apiFetch<{ sourceScope: "own" | "shared" }>(
+        `/plugins/${encodeURIComponent(detail.id)}/source-scope`,
+        { method: "PUT", body: JSON.stringify({ scope: value }) },
+      );
+      setScope(res.sourceScope);
+      invalidateRegistry();
+      onChanged();
+    } catch (e) {
+      toast.error(t("That didn't work"), { description: errorMessage(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const toggle = async (role: string, on: boolean) => {
     const off = roles.filter((r) => (r.role === role ? !on : !r.on)).map((r) => r.role);
@@ -157,11 +176,28 @@ export function PluginContributions({
                 <Switch
                   aria-label={t("Use {part}", { part: meta.title() })}
                   checked={role.on}
-                  disabled={busy !== null || !detail.enabled}
+                  disabled={busy !== null || !detail.enabled || detail.rolesManaged}
                   onChange={(e) => void toggle(part, e.currentTarget.checked)}
                 />
               ) : null}
             </header>
+            {part === "stream_source" && scope ? (
+              <label className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3 text-sm">
+                <span>{t("Where to look for copies")}</span>
+                <select
+                  className="rounded-md border border-border bg-surface px-2 py-1 text-fg"
+                  value={scope}
+                  disabled={busy !== null || detail.scopeManaged}
+                  title={detail.scopeManaged ? t("Managed by an environment variable") : undefined}
+                  onChange={(e) =>
+                    void saveScope(e.currentTarget.value === "own" ? "own" : "shared")
+                  }
+                >
+                  <option value="own">{t("This library only")}</option>
+                  <option value="shared">{t("All searches")}</option>
+                </select>
+              </label>
+            ) : null}
             {on && detail.enabled ? (
               <div className="border-t border-border">
                 {indexer ? (
@@ -186,13 +222,78 @@ export function PluginContributions({
           </section>
         );
       })}
+      {roles
+        .filter((r) => !parts.some((part) => part === r.role))
+        .map((role) => {
+          const label = roleLabel(role.role);
+          return (
+            <div key={role.role} className="flex items-center justify-between gap-3 px-5 py-2">
+              <span className="text-sm font-medium text-fg">{label}</span>
+              <Switch
+                aria-label={t("Use {part}", { part: label })}
+                checked={role.on}
+                disabled={busy !== null || !detail.enabled || detail.rolesManaged}
+                onChange={(e) => void toggle(role.role, e.currentTarget.checked)}
+              />
+            </div>
+          );
+        })}
+      {detail.rolesManaged ? (
+        <p className="px-5 text-sm text-fg-muted">{t("Managed by an environment variable")}</p>
+      ) : null}
     </div>
   );
 }
 
-function useCollectionUsage(pluginId: string) {
+function roleLabel(role: string) {
+  switch (role) {
+    case "catalog_provider":
+      return t("Library");
+    case "library_search":
+      return t("Search");
+    case "kind_resolver":
+      return t("Playback");
+    case "frontend_adapter":
+      return t("Apps");
+    case "matcher":
+      return t("Match items");
+    case "markers":
+      return t("Episode markers");
+    case "notify":
+      return t("Notifications");
+    case "events":
+      return t("Events");
+    case "flow_actions":
+      return t("Actions");
+    case "ranking_step":
+      return t("Release ranking");
+    case "rule_condition":
+      return t("Rules");
+    case "tools":
+      return t("Tools");
+    case "ui":
+      return t("Pages");
+    case "onair_content":
+      return t("On Air");
+    case "livetv_pack":
+      return t("Live TV styles");
+    case "poster_badges":
+      return t("Poster badges");
+    case "screens":
+      return t("Screens");
+    case "debrid_cache_hints":
+      return t("Cache checks");
+    case "debrid_cache_hints_search":
+      return t("Search cache checks");
+    default:
+      return t("Plugin feature");
+  }
+}
+
+function useCollectionUsage(pluginId: string | undefined) {
   const [usage, setUsage] = useState<Record<string, number>>({});
   useEffect(() => {
+    if (!pluginId) return;
     let live = true;
     apiFetch<{ collections: { sources?: { kind?: string }[] }[] }>("/collections/list", {
       method: "POST",

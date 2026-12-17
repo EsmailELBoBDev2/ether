@@ -26,7 +26,7 @@ func sameInstalledRecord(a, b Record) bool {
 	return runtimeRecordFor(a) == runtimeRecordFor(b) &&
 		a.Enabled == b.Enabled && a.Shadow == b.Shadow && a.Verified == b.Verified &&
 		a.SourceKind == b.SourceKind && a.Name == b.Name &&
-		slices.Equal(a.RolesOff, b.RolesOff) &&
+		slices.Equal(a.RolesOff, b.RolesOff) && a.Manifest.SourceScope() == b.Manifest.SourceScope() &&
 		a.ReplaceLibraries == b.ReplaceLibraries
 }
 

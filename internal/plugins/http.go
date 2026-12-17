@@ -62,6 +62,7 @@ func (m *Manager) Handler() http.Handler {
 	mux.HandleFunc("GET /{id}/auto-update", m.handleGetAutoUpdate)
 	mux.HandleFunc("PUT /{id}/auto-update", m.handlePutAutoUpdate)
 	mux.HandleFunc("PUT /{id}/roles", m.handlePutRoles)
+	mux.HandleFunc("PUT /{id}/source-scope", m.handlePutSourceScope)
 	mux.HandleFunc("POST /addons/preview", m.handleAddonPreview)
 	mux.HandleFunc("POST /addons/configure-page", m.handleAddonLinkConfigPage)
 	mux.HandleFunc("GET /{id}/addon-config", m.handleGetAddonConfig)
@@ -137,8 +138,8 @@ type Summary struct {
 	// Roles and Host describe a Stremio add-on: what it can do, which of
 	// that is switched on, and the host it is reached at (never the link,
 	// which carries the owner's configuration).
-	Roles []RoleState `json:"roles,omitempty"`
-	Host  string      `json:"host,omitempty"`
+	PluginRoleSettings
+	Host string `json:"host,omitempty"`
 }
 
 func (m *Manager) summary(ctx context.Context, r Record, h Health) Summary {
@@ -149,10 +150,8 @@ func (m *Manager) summary(ctx context.Context, r Record, h Health) Summary {
 		Verified: r.Verified, Shadow: r.Shadow, AutoUpdate: r.AutoUpdate, UpdateVersion: r.UpdateVersion,
 		PrevVersion: r.PrevVersion, Health: h.Status, HealthReason: h.Reason, HealthSidecar: h.Sidecar, SourceKind: r.SourceKind,
 		StremioOnly: r.Manifest.IsStremioOnly(), InstalledAt: r.InstalledAt.Unix()}
+	s.PluginRoleSettings = r.RoleSettings()
 	if r.Manifest.SpeaksStremio() {
-		// Roles and the add-on's host belong to every plugin that answers
-		// as an add-on, whether it came from a link or was edited in Studio.
-		s.Roles = roleState(r)["roles"].([]RoleState)
 		if u, err := url.Parse(r.SourceURL); err == nil {
 			s.Host = displayHost(u.Hostname())
 		}
@@ -737,7 +736,7 @@ func (m *Manager) handlePutRoles(w http.ResponseWriter, r *http.Request) {
 		m.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, roleState(rec))
+	writeJSON(w, http.StatusOK, rec.RoleSettings())
 }
 
 // AddonPreview is what the console shows before adding a Stremio add-on:
@@ -798,7 +797,7 @@ func (m *Manager) handleAddonPreview(w http.ResponseWriter, r *http.Request) {
 	if rec, err := m.Get(r.Context(), id); err == nil {
 		out.AlreadyInstalled = true
 		out.Name, out.Description, out.Logo, out.Version = rec.Name, rec.Manifest.Description, rec.Manifest.Logo, rec.Version
-		out.Roles = roleState(rec)["roles"].([]RoleState)
+		out.Roles = rec.RoleSettings().Roles
 		out.Catalogs = addonCats(rec.Manifest)
 		writeJSON(w, http.StatusOK, out)
 		return
@@ -861,16 +860,20 @@ type RoleState struct {
 	On   bool       `json:"on"`
 }
 
-func roleState(rec Record) map[string]any {
-	off := map[Capability]bool{}
-	for _, c := range rec.RolesOff {
-		off[c] = true
+func (m *Manager) handlePutSourceScope(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Scope *string `json:"scope"`
 	}
-	roles := []RoleState{}
-	for _, c := range rec.Manifest.AddonRoles() {
-		roles = append(roles, RoleState{Role: c, On: !off[c]})
+	if err := decode(r, &body); err != nil || body.Scope == nil {
+		writeErr(w, http.StatusBadRequest, "invalid", "The request was not understood.", nil)
+		return
 	}
-	return map[string]any{"roles": roles}
+	rec, err := m.SetSourceScope(r.Context(), r.PathValue("id"), *body.Scope)
+	if err != nil {
+		m.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rec.RoleSettings())
 }
 
 func (m *Manager) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -1248,15 +1251,15 @@ func (m *Manager) handleView(w http.ResponseWriter, r *http.Request) {
 	}
 	route := ""
 	managementPage := false
-	if rec.Manifest.Ether != nil {
-		for _, p := range rec.Manifest.Ether.Contributes.Pages {
+	if e := rec.Manifest.EffectiveEther(); e != nil {
+		for _, p := range e.Contributes.Pages {
 			if p.Key == page {
 				route = p.Route
 				managementPage = true
 			}
 		}
 		if route == "" {
-			for _, slot := range rec.Manifest.Ether.Contributes.Slots {
+			for _, slot := range e.Contributes.Slots {
 				if slot.Slot == "title.detail" {
 					continue
 				}

@@ -223,9 +223,11 @@ func (s *StreamSources) Stats(ctx context.Context) []SourceStats {
 	return out
 }
 
-// HasEnabledPlugins reports whether at least one stream_source plugin is enabled.
+// HasEnabledPlugins reports whether an enabled plugin can serve shared searches.
 func (s *StreamSources) HasEnabledPlugins(ctx context.Context) bool {
-	return len(s.enabledPlugins(ctx)) > 0
+	return slices.ContainsFunc(s.enabledPlugins(ctx), func(r plugins.Record) bool {
+		return r.Manifest.SourceScope() == "shared"
+	})
 }
 
 // MissingSources implements the debrid/resolver sourceInventory contract.
@@ -298,7 +300,7 @@ func (s *StreamSources) folderPluginIDs(ctx context.Context) ([]string, bool) {
 	complete := true
 	var ids []string
 	for _, rec := range records {
-		if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) ||
+		if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) || rec.Manifest.SourceScope() == "own" ||
 			rec.Manifest.Ether == nil || !strings.EqualFold(rec.Manifest.Ether.Permissions.Folders, "read") {
 			continue
 		}
@@ -1023,7 +1025,7 @@ func (s *StreamSources) enabledPlugins(ctx context.Context) []plugins.Record {
 		if !r.Enabled {
 			continue
 		}
-		if r.Manifest.EffectiveEther().Kind != plugins.KindSource || !r.Manifest.HasCapability(plugins.CapStreamSource) {
+		if !r.Manifest.HasCapability(plugins.CapStreamSource) {
 			continue
 		}
 		out = append(out, r)

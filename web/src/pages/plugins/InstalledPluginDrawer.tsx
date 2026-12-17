@@ -751,7 +751,16 @@ export function InstalledPluginDrawer({
                 }}
                 onActivity={() => setTab("activity")}
               />
-              {active === "overview" && <PluginConnections pluginId={detail.id} detail={detail} />}
+              <PluginConnections pluginId={detail.id} detail={detail} />
+              {!primary && !!detail.roles?.length && (
+                <PluginContributions
+                  detail={detail}
+                  calls={calls}
+                  indexerActivity={indexerActivity}
+                  onClose={onClose}
+                  onChanged={() => void reload()}
+                />
+              )}
             </>
           ) : active === "adds" ? (
             <PluginContributions

@@ -223,6 +223,8 @@ type Options struct {
 	Changed func()
 	// Actions are the fixes Ether can run itself, by name.
 	Actions map[string]Action
+	// ResolveLibrarySyncName looks up the display name for a stored plugin label.
+	ResolveLibrarySyncName func(ctx context.Context, libraryID, label string) string
 	// RunMarker is a file whose presence at start means the last run ended
 	// without a clean stop. Empty skips the check.
 	RunMarker   string

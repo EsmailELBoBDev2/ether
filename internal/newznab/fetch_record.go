@@ -25,7 +25,6 @@ import (
 // a link, a header or an error body, which can carry credentials.
 func init() {
 	store.RegisterAfter("newznab_fetches", "newznab")
-	store.Register("newznab_fetches", 2, `ALTER TABLE newznab_fetches ADD COLUMN after_eviction INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("newznab_fetches", 1, `
 CREATE TABLE newznab_fetches (
   id TEXT PRIMARY KEY,
@@ -51,6 +50,8 @@ CREATE INDEX newznab_fetches_show ON newznab_fetches(show_key, fetched_at);
 CREATE INDEX newznab_fetches_vault ON newznab_fetches(vault_key);`)
 	// One indexer's records, newest first, as Fetches pages them.
 	store.Register("newznab_fetches", 2, `CREATE INDEX newznab_fetches_indexer ON newznab_fetches(indexer_id, fetched_at, id);`)
+	// A download of an NZB the vault had kept until its size cap dropped it.
+	store.Register("newznab_fetches", 3, `ALTER TABLE newznab_fetches ADD COLUMN after_eviction INTEGER NOT NULL DEFAULT 0;`)
 }
 
 const (

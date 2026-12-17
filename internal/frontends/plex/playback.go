@@ -1372,6 +1372,16 @@ func (s *Server) noteWatchlistUnreleasedAttempt(ctx context.Context, pr *Request
 	}
 }
 
+type preparedMusicTitleKey struct{}
+
+func preparedMusicTitle(ctx context.Context, key frontend.RatingKey) *frontend.Title {
+	if title, _ := ctx.Value(preparedMusicTitleKey{}).(*frontend.Title); title != nil && title.Key == key {
+		copy := *title
+		return &copy
+	}
+	return nil
+}
+
 // prepare resolves the title for this client and makes the decision.
 func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resultTitle *frontend.Title, resultSession *frontend.PlaySession, resultDecision frontend.Decision, resultErr error) {
 	var failureTitle *frontend.Title
@@ -1401,7 +1411,11 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	if s.playback() == nil {
 		return nil, nil, frontend.Decision{}, errors.New("playback not configured")
 	}
-	t, err := s.metadataTitle(ctx, pr, p.key)
+	t := preparedMusicTitle(ctx, p.key)
+	var err error
+	if t == nil {
+		t, err = s.metadataTitle(ctx, pr, p.key)
+	}
 	failureTitle = t
 	if err != nil || (t != nil && !s.host.FutureRelease(ctx, *t, s.now()).IsZero()) {
 		if title, releaseErr := s.unreleasedPlayback(ctx, pr, p.key, p.collection, t); releaseErr != nil {
@@ -1463,6 +1477,9 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			s.trackRestarts.admitted(ik, p.variantRelease, release, s.now())
 		}
 	}()
+	if etherMusicTrack(t) && preparedMusicTitle(ctx, p.key) == nil {
+		ctx = context.WithValue(ctx, preparedMusicTitleKey{}, t)
+	}
 	var resolveOpenDur time.Duration
 	planStarted := time.Now()
 	dec, err := s.openPlexPlan(ctx, pr, p, func(ctx context.Context) (frontend.PlanAdmission, error) {
@@ -1747,6 +1764,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		ctx = frontend.WithExplicitPlay(ctx)
 	}
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
@@ -1971,6 +1991,9 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 	}
 	if s.isExpKindKey(p.key) {
 		preparedCtx, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, p.key)
+		if err == nil && etherMusicTrack(t) {
+			preparedCtx = context.WithValue(preparedCtx, preparedMusicTitleKey{}, t)
+		}
 		s.reportPlaybackFailure(ctx, pr, &p, t, err)
 		return preparedCtx, t, err
 	}
@@ -2131,6 +2154,11 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 		// The source is already admitted. Use the same local menu as item
 		// detail instead of verifying unrelated releases while the player waits.
 		ctx = s.exp().NoProviderWait(ctx)
+	}
+	if etherMusicTrack(t) {
+		// Render the admitted media and cached version menu. A response
+		// cannot gain playable sources by resolving the track again.
+		ctx = frontend.WithLocalResponse(ctx)
 	}
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)

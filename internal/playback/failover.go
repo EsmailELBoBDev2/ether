@@ -87,6 +87,14 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 					probeViewer = &u
 				}
 			}
+			if checks := warm.missingUsenet; checks != nil {
+				checks.mu.Lock()
+				completed := slices.Clone(checks.checks)
+				checks.mu.Unlock()
+				for _, check := range completed {
+					core.ReportMissingUsenetCheck(ctx, check.releaseID, check.elapsed)
+				}
+			}
 			res, cached = warm.res, warm.probe
 			if m.titleReleaseRejected(ctx, s.ident.key, res.Release) || m.releaseNeedsStallVerification(s.ident.key, res.Release.ID) {
 				res, cached, probeViewer = nil, nil, nil
@@ -220,6 +228,12 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
+	var reportedMissing sync.Map
+	ctx = core.WithMissingUsenetCheck(ctx, func(id string, elapsed time.Duration) {
+		if _, reported := reportedMissing.LoadOrStore(id, struct{}{}); !reported {
+			m.recordMissingUsenetCheck(s, elapsed)
+		}
+	})
 	if s.caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
 		timingCtx := ctx
 		ctx = core.WithSourceSelectionTiming(ctx, func(stage string) func() {

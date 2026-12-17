@@ -574,6 +574,14 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 		}
 	}
 
+	if !localLibrary && viewer != nil {
+		policyRows := make([]core.Title, 0, len(entries))
+		for _, entry := range entries {
+			policyRows = append(policyRows, entry.title)
+		}
+		ctx = c.PrepareVisibilityEvidence(ctx, viewer, policyRows)
+	}
+
 	visFilter := c.visibilityFor(ctx)
 	visible := entries[:0]
 	for _, e := range entries {

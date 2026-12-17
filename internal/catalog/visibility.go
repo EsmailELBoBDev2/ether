@@ -563,6 +563,18 @@ func (c *Catalog) searchVisibilityMask(ctx context.Context, f *libraryfilter.Fil
 	viewer := core.CatalogViewerID(ctx)
 	custom := c.hasCustomViewerRules(viewer)
 	strict := !f.Passive() && (custom || core.CatalogViewerRestricted(ctx))
+	cfg, now := c.config(), c.now()
+	if cfg.ReleaseMode == config.ModeDigital && !core.DetailCollectionPolicy(ctx) {
+		var pending []core.RatingKey
+		for i := range items {
+			title := &items[i]
+			if local[title.Key] && title.Type == core.TypeMovie && title.IsReleased(now) &&
+				!c.upcomingMovie(title) && !homeReleaseVisible(title, now, cfg.HomeReleaseOffsetDays) {
+				pending = append(pending, title.Key)
+			}
+		}
+		ctx = c.prepareObservedHomeReleases(ctx, pending)
+	}
 	var keys []core.RatingKey
 	var at map[core.RatingKey][]int
 	for i := range items {
@@ -571,12 +583,12 @@ func (c *Catalog) searchVisibilityMask(ctx context.Context, f *libraryfilter.Fil
 			continue
 		}
 		if !custom && c.isTitleOrShowOwnerIncluded(title) {
-			if c.visibleWith(nil, title) {
+			if c.visibleWithContext(ctx, nil, title) {
 				mark(i)
 			}
 			continue
 		}
-		if !c.visibleWith(f, title) {
+		if !c.visibleWithContext(ctx, f, title) {
 			continue
 		}
 		if !strict || f.Decidable(title) {

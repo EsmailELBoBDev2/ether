@@ -222,7 +222,7 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 			if err != nil || stored.Path != root.Path {
 				return scan.LinkPaths{}
 			}
-			return svc.mountLinkPaths(ctx, stored)
+			return svc.RootLinkPaths(ctx, stored)
 		},
 		IndexedOnly: func(ctx context.Context) bool {
 			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)

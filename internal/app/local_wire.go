@@ -316,13 +316,17 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 	var paths *localArrScanPaths
 	relative := func(name string) (string, bool) { return canonicalFolderRel(root.Path, name) }
 	if !listingOnly {
-		linkPaths = a.localLinkPaths(ctx, root.Path)
+		if svc := a.localMediaService(); svc != nil {
+			linkPaths = svc.RootLinkPaths(ctx, root)
+		} else {
+			linkPaths = a.localLinkPaths(ctx, root.Path)
+		}
 		paths = newLocalArrScanPaths(root.Path, linkPaths)
 		relative = paths.relative
 	}
 	out := map[string]identify.ArrInfo{}
 	managedLookup := !listingOnly && preview == nil && a.arrManagesLocalRoot(ctx, root)
-	if managedLookup && len(linkPaths.Mounts) > 0 {
+	if managedLookup && linkPaths.Translate != nil {
 		// Use catalogued paths to find links below the root without walking it.
 		if svc := a.localMediaService(); svc != nil {
 			var err error
@@ -382,7 +386,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				// Use the most specific approved mount pair that holds the Arr path.
 				best := -1
 				for _, pair := range row.MountPairs {
-					if !slices.Contains(linkPaths.Mounts, pair.EtherPath) {
+					if linkPaths.Translate == nil || !slices.Contains(linkPaths.Mounts, pair.EtherPath) {
 						continue
 					}
 					rel, ok := relativeArrPath(pair.ArrPath, raw)

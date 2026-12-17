@@ -124,6 +124,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	caps := s.clientCapsForKey(pr, t.Key)
 	mobileDetail := streams && !batchDetail && pr.catalogueDetailKey == t.Key && clientcaps.AndroidMobile(caps)
 	mobileSummary := searchSummary && clientcaps.AndroidMobile(caps)
+	mobileQueue := streams && pr.versionFlowKey == t.Key && clientcaps.AndroidMobile(caps)
 	var warmRelease string
 	if ps == nil && !resumed.ok && pr.User != nil {
 		if source, ok := s.playback().(frontend.WarmReleaseProber); ok {
@@ -398,7 +399,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// offers, so a lower estimate cannot win over Media[0]. Keep
 		// Auto's source facts for the client's transcode decision and
 		// publish the selected file's own facts after admission.
-		if (mobileDetail || mobileSummary) && ps == nil && selected == int64(t.Key) &&
+		if (mobileDetail || mobileQueue) && ps == nil && selected == int64(t.Key) &&
 			len(out) > 0 && versions[0].Auto && !v.Auto && !listedChoice &&
 			v.Availability != "" && v.Availability != frontend.VersionUnavailable &&
 			m.Bitrate > 0 && m.Bitrate < out[0].Bitrate {

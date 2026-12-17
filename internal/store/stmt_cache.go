@@ -50,10 +50,12 @@ const stmtCacheConnections = 16
 const stmtCacheBytes = 2 << 20
 const stmtCacheEntries = 128
 
-var stmtReservations struct {
+type stmtCacheQuota struct {
 	sync.Mutex
 	count int
 }
+
+var stmtReservations, readerStmtReservations stmtCacheQuota
 
 type stmtRank struct {
 	hits uint32
@@ -67,6 +69,7 @@ type stmtConn struct {
 	rank             map[string]stmtRank
 	clock            uint64
 	reserved         bool
+	readOnlyPool     bool
 	freeEntries      int
 	freeOverhead     int
 	backgroundRetire bool
@@ -167,6 +170,19 @@ func (c *stmtConn) discardFree(query string, index int) {
 	}
 }
 
+// The main pool can use every general reservation before a catalogue reader
+// opens. Give read-only pools their own bounded share. The interactive,
+// metadata and credential pools have at most 16, 8 and 4 connections.
+const readerStmtCacheConnections = 28
+const readerStmtCacheBytes = 1 << 20
+
+func (c *stmtConn) cacheBudget() (*stmtCacheQuota, int, int) {
+	if c.readOnlyPool {
+		return &readerStmtReservations, readerStmtCacheConnections, readerStmtCacheBytes
+	}
+	return &stmtReservations, stmtCacheConnections, stmtCacheBytes
+}
+
 // release returns stmt to the cache. reused means it was taken from the
 // cache, so the connection's statement memory was measured with it in the
 // cache already: only a newly prepared statement adds memory, and only then
@@ -178,17 +194,18 @@ func (c *stmtConn) release(query string, stmt driver.Stmt, reused bool) {
 	defer c.mu.Unlock()
 	status, ok := c.inner.(sqlite.DBStatus)
 	overhead := 2*len(query) + 512
-	if !ok || overhead >= stmtCacheBytes {
+	quota, connections, maxBytes := c.cacheBudget()
+	if !ok || overhead >= maxBytes {
 		_ = stmt.Close()
 		return
 	}
 	if !c.reserved {
-		stmtReservations.Lock()
-		if stmtReservations.count < stmtCacheConnections {
-			stmtReservations.count++
+		quota.Lock()
+		if quota.count < connections {
+			quota.count++
 			c.reserved = true
 		}
-		stmtReservations.Unlock()
+		quota.Unlock()
 		if !c.reserved {
 			_ = stmt.Close()
 			return
@@ -229,7 +246,7 @@ func (c *stmtConn) release(query string, stmt driver.Stmt, reused bool) {
 			c.discardFree(query, len(c.free[query])-1)
 			break
 		}
-		if c.freeEntries <= stmtCacheEntries && bytes+c.freeOverhead <= stmtCacheBytes {
+		if c.freeEntries <= stmtCacheEntries && bytes+c.freeOverhead <= maxBytes {
 			break
 		}
 		var victim string
@@ -263,9 +280,9 @@ func (c *stmtConn) release(query string, stmt driver.Stmt, reused bool) {
 	if c.freeEntries == 0 {
 		clear(c.free)
 		clear(c.rank)
-		stmtReservations.Lock()
-		stmtReservations.count--
-		stmtReservations.Unlock()
+		quota.Lock()
+		quota.count--
+		quota.Unlock()
 		c.reserved = false
 	}
 }
@@ -370,9 +387,10 @@ func (c *stmtConn) closeNative() error {
 	c.freeEntries = 0
 	c.freeOverhead = 0
 	if c.reserved {
-		stmtReservations.Lock()
-		stmtReservations.count--
-		stmtReservations.Unlock()
+		quota, _, _ := c.cacheBudget()
+		quota.Lock()
+		quota.count--
+		quota.Unlock()
 		c.reserved = false
 	}
 	c.mu.Unlock()

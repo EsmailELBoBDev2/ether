@@ -389,7 +389,7 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 			return db, err
 		}
 		dsn := sqliteFileURI(path) + "?mode=rw&cache=private&_txlock=immediate"
-		return openSQLitePool(dsn, sqliteIdleConns,
+		return openSQLitePool(dsn, sqliteIdleConns, false,
 			"busy_timeout(10000)",
 			fmt.Sprintf("cache_size(%d)", -cacheKiB),
 			"foreign_keys(1)",

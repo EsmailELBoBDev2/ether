@@ -2788,6 +2788,10 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		defer release()
 	}
 	claimDuration = time.Since(claimStarted)
+	// An existing item this acquisition adopts (found, remembered, held or
+	// named by another node's add) is taken up: a delete of it still
+	// pending here is not sent.
+	s.takeUp(account.ID, torrentID)
 	readyStarted := time.Now()
 	acquire := func() (*Acquired, error) {
 		if req.Private && !req.privateChecked {
@@ -2867,12 +2871,17 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		if cerr == nil {
 			defer release()
 			req.TorrentID = id
+			s.takeUp(account.ID, id)
 			acq, err = acquire()
 		} else {
 			err = cerr
 		}
 	}
 	readyDuration = time.Since(readyStarted)
+	// A pending item the provider named (found, reconciled or answered for
+	// an add of a hash it already held) is taken up as well; a trial whose
+	// own item's delete is pending names none.
+	s.takeUp(account.ID, pendingTorrent(err))
 	if errors.Is(err, errAddsPaused) {
 		// Skipped without a provider call: says nothing about the torrent.
 		return Payload{}, err

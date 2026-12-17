@@ -1,0 +1,351 @@
+package debrid
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// adoptEnv is one account (the lifecycle fixture) on one database: node a
+// made an uncached trial add whose delete waits, held at its own record,
+// and node b (a itself on one node) may take the item up meanwhile.
+type adoptEnv struct {
+	t     *testing.T
+	f     *lifecycleAccount
+	db    *sql.DB
+	a, b  *Service
+	mu    sync.Mutex
+	kinds map[string]bool // statement kinds a's writer was asked to run
+}
+
+func (e *adoptEnv) saw(kinds ...string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, k := range kinds {
+		if e.kinds[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// newAdoptEnv starts the account's services. nodes 0 is a standalone
+// server, 1 one cluster node, 2 two cluster nodes.
+func newAdoptEnv(t *testing.T, kind string, nodes int) *adoptEnv {
+	t.Helper()
+	e := &adoptEnv{t: t, f: newLifecycle(t, kind, "cleanup"), db: store.OpenTest(t), kinds: map[string]bool{}}
+	var na, nb clusterbus.Node
+	if nodes > 0 {
+		hub := clusterbus.NewHub()
+		na, nb = hub.Node("a"), hub.Node("b")
+	}
+	e.a = e.f.service(e.db, na)
+	e.b = e.a
+	if nodes == 2 {
+		e.b = e.f.service(e.db, nb)
+	}
+	return e
+}
+
+// trial runs a Play's uncached trial add on a with the claim's writes held,
+// so its delete is decided after them, and holds that delete at its own
+// record. take runs there; then the delete is let go and the test waits
+// for its decision.
+func (e *adoptEnv) trial(take func(*adoptEnv)) {
+	t := e.t
+	t.Helper()
+	hold, entered, recording, record := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var o1, o2 sync.Once
+	setBeforeWrite(e.a.claims, func(ctx context.Context) bool {
+		kind, _ := ctx.Value(claimOpKindKey{}).(string)
+		e.mu.Lock()
+		e.kinds[kind] = true
+		e.mu.Unlock()
+		switch kind {
+		case "hold":
+			o1.Do(func() { close(entered); <-hold })
+		case "removing":
+			o2.Do(func() { close(recording); <-record })
+		}
+		return true
+	})
+	// Each node read the account's list (empty) a little under a list
+	// lifetime before the trial, so the trial's own lookup is served from
+	// that read and a lookup a few seconds after the trial reads it again.
+	for _, s := range []*Service{e.a, e.b} {
+		_, _ = s.active()[0].p.Find(t.Context(), testHash)
+	}
+	e.f.clock.add(listTTL - 5*time.Second)
+	e.a.claims.write("hold", `SELECT 1`)
+	<-entered
+	if err := e.f.run(core.WithExplicitPlay(t.Context()), e.a); !errors.Is(err, core.ErrNotCached) || e.f.adds.Load() != 1 {
+		t.Fatalf("trial: %v, adds %d", err, e.f.adds.Load())
+	}
+	close(hold)
+	<-recording // the delete's own record is being written
+	if e.f.removes.Load() != 0 {
+		t.Fatal("deleted before its record")
+	}
+	// From here the account lists the item under the hash; the list read
+	// before the trial is now stale, and so is the trial's uncached answer
+	// (the fixture's UncachedTTL is a second). The window is 30 seconds.
+	e.f.listed.Store(true)
+	e.f.clock.add(6 * time.Second)
+	if take != nil {
+		take(e)
+	}
+	close(record)
+	waitFor(t, "the delete's decision", func() bool { return e.saw("removed", "kept") })
+	flushClaims(t, e.a.claims)
+}
+
+var adoptRelease = core.Release{ID: "fixture", Name: "Fixture.2020.1080p", InfoHash: testHash, Protocol: core.ProtocolTorrent}
+
+// queueDownload is a user's queued download of the trial's release on b:
+// it finds the item on the account and follows it.
+func queueDownload(e *adoptEnv) {
+	t := e.t
+	if _, err := e.b.QueueDownload(core.WithExplicitPlay(t.Context()), adoptRelease); !errors.Is(err, core.ErrDownloadQueued) {
+		t.Fatalf("queued download: %v", err)
+	}
+	if _, q, ok := e.b.queuedFor(adoptRelease); !ok || q.torrent != "77" {
+		t.Fatalf("queued download %+v (%v), want it to follow item 77", q, ok)
+	}
+}
+
+// playAdopts is another Play of the release on b that already holds the
+// item's id (an account hint or a stored payload): the item is still
+// downloading, so the Play keeps it as pending.
+func playAdopts(e *adoptEnv) {
+	t := e.t
+	_, err := e.b.acquireOn(core.WithExplicitPlay(t.Context()), e.b.active()[0], Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), TorrentID: "77"}, acquireReq(false).Choose, false, false)
+	if pendingTorrent(err) != "77" {
+		t.Fatalf("Play: %v, want the pending item 77", err)
+	}
+}
+
+// An automatic removal never deletes an item that a queued download or
+// another acquisition adopted since the removal was decided, on this node
+// or another: the queued download (QueueDownload finding the item and
+// following it) records no add claim and no lease, and its acquisition
+// ends before the delete leaves. Every class the rule deletes on, on a
+// standalone server, one cluster node and two.
+func TestRemovalAdoptedItemIsKept(t *testing.T) {
+	topologies := []struct {
+		name  string
+		nodes int
+	}{{"standalone", 0}, {"one cluster node", 1}, {"two cluster nodes", 2}}
+	for _, kind := range deletingKinds {
+		for _, topo := range topologies {
+			for _, row := range []struct {
+				name    string
+				take    func(*adoptEnv)
+				removes int32
+			}{
+				{"nothing adopts it", nil, 1},
+				{"a queued download adopts it", queueDownload, 0},
+				{"another Play adopts it as pending", playAdopts, 0},
+			} {
+				t.Run(kind+"/"+topo.name+"/"+row.name, func(t *testing.T) {
+					e := newAdoptEnv(t, kind, topo.nodes)
+					e.trial(row.take)
+					if got := e.f.removes.Load(); got != row.removes {
+						t.Fatalf("deletes %d, want %d (adds %d)", got, row.removes, e.f.adds.Load())
+					}
+					if row.take == nil {
+						return
+					}
+					var state string
+					if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims ORDER BY sent_at LIMIT 1`).Scan(&state); err != nil || state != removeKept {
+						t.Fatalf("trial's row %q (%v), want %q", state, err, removeKept)
+					}
+					// A restart of the trial's node never reverses it.
+					var node clusterbus.Node
+					if topo.nodes > 0 {
+						node = clusterbus.NewHub().Node("a")
+					}
+					s := e.f.service(e.db, node)
+					s.cleanups.Wait()
+					if got := e.f.removes.Load(); got != 0 {
+						t.Fatalf("deletes %d after a restart", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// crashed runs the trial on a with the delete's own record lost: the
+// process stops with the row armed for the next start ("due").
+func (e *adoptEnv) crashed() {
+	t := e.t
+	t.Helper()
+	hold, entered := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var stopped bool
+	setBeforeWrite(e.a.claims, func(ctx context.Context) bool {
+		kind, _ := ctx.Value(claimOpKindKey{}).(string)
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.kinds[kind] = true
+		switch {
+		case kind == "hold":
+			once.Do(func() { close(entered); e.mu.Unlock(); <-hold; e.mu.Lock() })
+		case stopped || kind == "lost":
+			return false
+		case kind == "removing":
+			stopped = true // the process stops here
+			return false
+		}
+		return true
+	})
+	e.a.claims.write("hold", `SELECT 1`)
+	<-entered
+	if err := e.f.run(core.WithExplicitPlay(t.Context()), e.a); !errors.Is(err, core.ErrNotCached) {
+		t.Fatalf("trial: %v", err)
+	}
+	close(hold)
+	waitFor(t, "the deferred decision", func() bool { return e.saw("kept") })
+	e.a.SetCluster(nil)
+	e.a.Close()
+	var state string
+	if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims`).Scan(&state); err != nil || state != removeDue {
+		t.Fatalf("after the crash %q (%v), want %q", state, err, removeDue)
+	}
+	e.f.listed.Store(true)
+	e.f.clock.add(2 * time.Second)
+}
+
+// A start finishing an armed removal keeps an item another node adopted
+// since the trial (its record of the item, read after the start's own
+// record).
+func TestRemovalAdoptedItemIsKeptAtStart(t *testing.T) {
+	for _, kind := range deletingKinds {
+		for _, row := range []struct {
+			name    string
+			nodes   int
+			before  func(e *adoptEnv) // on b, before the start
+			removes int32
+		}{
+			{"nothing adopts it", 0, nil, 1},
+			{"nothing adopts it, cluster", 2, nil, 1},
+			{"another node's queued download adopted it", 2, queueDownload, 0},
+			{"another node's Play adopted it", 2, playAdopts, 0},
+		} {
+			t.Run(kind+"/"+row.name, func(t *testing.T) {
+				e := newAdoptEnv(t, kind, row.nodes)
+				e.crashed()
+				if row.before != nil {
+					row.before(e)
+				}
+				var node clusterbus.Node
+				if row.nodes > 0 {
+					node = clusterbus.NewHub().Node("a")
+				}
+				s := e.f.service(e.db, node)
+				s.cleanups.Wait()
+				flushClaims(t, s.claims)
+				if got := e.f.removes.Load(); got != row.removes {
+					t.Fatalf("deletes %d, want %d", got, row.removes)
+				}
+			})
+		}
+	}
+}
+
+// Each of the three adoption checks on its own, so none hides behind the
+// others: an acquisition on this node that adopts the item marks its
+// pending delete taken; a queued download on this node that follows the
+// item stops the delete where it leaves; another node's record of the
+// item keeps it when the delete's checks read what is committed.
+func TestRemovalAdoptionChecks(t *testing.T) {
+	for _, kind := range deletingKinds {
+		for _, row := range []struct {
+			name string
+			take func(*adoptEnv)
+		}{{"a queued download", queueDownload}, {"a Play", playAdopts}} {
+			t.Run(kind+"/"+row.name+" adopting the item marks its pending delete", func(t *testing.T) {
+				e := newAdoptEnv(t, kind, 0)
+				scope := claimTestScope(e.db, kind, true)
+				scope.svc, scope.providerID = e.a, e.a.active()[0].config().ID
+				a := takeupAttempt(t, scope, "77")
+				defer a.pend("77")()
+				e.f.listed.Store(true)
+				row.take(e)
+				if !a.isTaken() {
+					t.Fatal("the pending delete was not marked taken")
+				}
+			})
+		}
+		t.Run(kind+"/a queued download on this node follows the item", func(t *testing.T) {
+			scope := claimTestScope(store.OpenTest(t), kind, true)
+			svc := &Service{playTrials: map[leaseKey]*playTrial{}}
+			scope.svc = svc
+			a := takeupAttempt(t, scope, "T1")
+			if !sendsAt(a, "T1") {
+				t.Fatal("control: the delete would not leave")
+			}
+			svc.queuedMu.Lock()
+			svc.setQueuedLocked("title|1", queuedDownload{hash: testHash, provider: scope.providerID, torrent: "T2", at: claimTestNow})
+			svc.queuedMu.Unlock()
+			if !sendsAt(a, "T1") {
+				t.Fatal("a queued download of another item kept it")
+			}
+			svc.queuedMu.Lock()
+			svc.setQueuedLocked("title|1", queuedDownload{hash: testHash, provider: scope.providerID, torrent: "T1", at: claimTestNow})
+			svc.queuedMu.Unlock()
+			if sendsAt(a, "T1") {
+				t.Fatal("deleted the item a queued download follows")
+			}
+		})
+		for _, row := range []struct {
+			name           string
+			provider, hash string
+			item           string
+			kept           bool
+		}{
+			{"names the item", "", testHash, "T1", true},
+			{"names the item, the trial's hash in capitals", "", testHash, "T1", true},
+			{"names another item", "", testHash, "T2", false},
+			{"names the item for another hash", "", strings.Repeat("cd", 20), "T1", false},
+			{"names the item on another provider", "other", testHash, "T1", false},
+		} {
+			t.Run(kind+"/another node's record "+row.name, func(t *testing.T) {
+				db := store.OpenTest(t)
+				scope := claimTestScope(db, kind, true)
+				if strings.Contains(row.name, "capitals") {
+					scope.hash = strings.ToUpper(testHash)
+				}
+				a := takeupAttempt(t, scope, "T1")
+				provider := scope.providerID
+				if row.provider != "" {
+					provider = row.provider
+				}
+				if _, err := db.Exec(`INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at) VALUES (?, ?, ?, 0, 1)`, provider, row.hash, row.item); err != nil {
+					t.Fatal(err)
+				}
+				if got := a.adoptionRecorded(t.Context(), "T1"); got != row.kept {
+					t.Fatalf("recorded %v, want %v", got, row.kept)
+				}
+			})
+		}
+		t.Run(kind+"/another node's record unreadable", func(t *testing.T) {
+			db := store.OpenTest(t)
+			scope := claimTestScope(db, kind, true)
+			a := takeupAttempt(t, scope, "T1")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if !a.adoptionRecorded(ctx, "T1") {
+				t.Fatal("an unreadable record let the delete leave")
+			}
+		})
+	}
+}

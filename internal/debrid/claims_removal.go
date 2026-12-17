@@ -150,6 +150,32 @@ func (s *Service) takeUpLocked(key leaseKey) {
 	}
 }
 
+// takeUp marks a pending delete of an existing item an acquisition adopts
+// (found on the account, remembered, held, or named by another node) as
+// taken up. It never waits for anything but the map's lock.
+func (s *Service) takeUp(provider, id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.playTrialsMu.Lock()
+	s.takeUpLocked(leaseKey{provider, id})
+	s.playTrialsMu.Unlock()
+}
+
+// followsQueued reports a queued download on this node that follows the
+// item. It never waits: a busy lock counts as one.
+func (s *Service) followsQueued(provider, hash, id string) bool {
+	if s == nil {
+		return false
+	}
+	if !s.queuedMu.TryLock() {
+		return true
+	}
+	defer s.queuedMu.Unlock()
+	q, ok := s.queued[s.queuedByHash[strings.ToLower(hash)]]
+	return ok && q.provider == provider && q.torrent == id
+}
+
 // itemHasher reads the info hash of one item by its id (one request); an
 // answer that is not exactly that one item is an error.
 type itemHasher interface {
@@ -246,7 +272,23 @@ func (a *claimAttempt) recheck(ctx context.Context, id string, mayRemove func(co
 	if !recorded {
 		return true
 	}
-	return !a.othersCommitted(ctx, id) && (mayRemove == nil || mayRemove(ctx, id))
+	return !a.othersCommitted(ctx, id) && !a.adoptionRecorded(ctx, id) && (mayRemove == nil || mayRemove(ctx, id))
+}
+
+// adoptionRecorded reports an acquisition on any node that recorded the
+// item as the hash's torrent on this provider: a queued download or a Play
+// that found the item on the account, or was handed it, writes that record
+// (setKnown) and no add claim. The trial that made the item never records
+// its id there before its delete. An unreadable answer counts as one.
+func (a *claimAttempt) adoptionRecorded(ctx context.Context, id string) bool {
+	s := a.scope
+	if s.w == nil || s.w.db == nil {
+		return true
+	}
+	var n int
+	err := s.w.db.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_torrents WHERE provider_id=? AND info_hash IN (?, ?) AND torrent_id=?) THEN 1 ELSE 0 END`,
+		s.providerID, strings.ToLower(s.hash), s.hash, id).Scan(&n)
+	return err != nil || n > 0
 }
 
 // settleKept makes a decision that kept the item final: the settlement no
@@ -278,7 +320,8 @@ var errRemovalKept = errors.New("debrid: removal kept at the last check")
 // a Play's use or take-up) to the request that deletes the item.
 func (a *claimAttempt) lastCheck(ctx context.Context, reason claimReason, id string) context.Context {
 	return context.WithValue(ctx, removeGuardKey{}, func() bool {
-		return snapshotRemoval(ctx, a, reason, id).key.Would() && !a.isTaken()
+		return snapshotRemoval(ctx, a, reason, id).key.Would() && !a.isTaken() &&
+			!a.scope.svc.followsQueued(a.scope.providerID, a.scope.hash, id)
 	})
 }
 

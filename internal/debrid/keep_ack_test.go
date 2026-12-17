@@ -30,6 +30,9 @@ type lifecycleAccount struct {
 	state         atomic.Value
 	listed        atomic.Bool
 	adds, removes atomic.Int32
+	// onItem, when set, runs before an answer to a read of item 77 by its
+	// id, outside any lock.
+	onItem atomic.Value // func()
 }
 
 func newLifecycle(t *testing.T, kind, state string) *lifecycleAccount {
@@ -101,6 +104,10 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.removes.Add(1)
 		send(`{"status":"success","success":true,"data":{},"value":{}}`)
 		return
+	}
+	if hook, _ := f.onItem.Load().(func()); hook != nil && class == "info" &&
+		(path == "/torrents/info/77" || path == "/api/jobs/77" || q.Get("id") == "77") {
+		hook()
 	}
 	if class == "info" && state == "throttle" {
 		w.Header().Set("Retry-After", "30")
@@ -255,7 +262,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if state == "invisible" || state == "failure" {
 			status = "complete"
 		}
-		send(`{"id":"77","status":"%s"}`, status)
+		send(`{"id":"77","info_hash":"%s","status":"%s"}`, testHash, status)
 	case "/v1/streams":
 		if ready {
 			send(`{"files":[{"path":"Film.mkv","size":2000000000,"link":"https://cdn.example/film"}],"ttl_seconds":3600}`)

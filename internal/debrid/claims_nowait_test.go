@@ -192,8 +192,9 @@ func TestClaimHooksNeverWait(t *testing.T) {
 		"(*Service).finishClaimCleanup": true,
 		// After markRemoving committed, on the same goroutines; an inline
 		// decision returns before reading (TestRemovalRuleReadsOtherNodesClaims).
-		"(*claimAttempt).recheck":         true,
-		"(*claimAttempt).othersCommitted": true,
+		"(*claimAttempt).recheck":          true,
+		"(*claimAttempt).othersCommitted":  true,
+		"(*claimAttempt).adoptionRecorded": true,
 	}
 	blocking := []string{"Wait", "Sleep", "Exec", "ExecContext", "Query", "QueryContext", "QueryRow", "QueryRowContext", "Begin", "BeginTx", "Prepare", "PrepareContext"}
 	fset := token.NewFileSet()

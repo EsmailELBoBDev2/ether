@@ -614,5 +614,9 @@ func (s *Service) countLibraryType(ctx context.Context, v *core.User, filter cor
 	if none {
 		return 0, nil
 	}
-	return s.d.CountLibraryBrowse(ctx, filter)
+	total, err := s.d.CountLibraryBrowse(ctx, filter)
+	if err == nil && ex.AvailabilityInSQL && (typ == core.TypeMovie || typ == core.TypeShow) {
+		responseexpiry.ReportAvailabilityScope(ctx)
+	}
+	return total, err
 }

@@ -37,8 +37,9 @@ const (
 	// variantRetention is how long an id nobody lists or resolves is kept.
 	variantRetention = 90 * 24 * time.Hour
 	// variantTouchFlush is how often queued touches are written.
-	variantTouchFlush   = time.Minute
-	variantWriteTimeout = time.Second
+	variantTouchFlush        = time.Minute
+	variantWriteTimeout      = time.Second
+	variantAdmissionCoalesce = 20 * time.Millisecond
 	// maxVariantTouches bounds queued touches; past it a touch is dropped
 	// unstamped and the next use retries.
 	maxVariantTouches = 8192
@@ -83,14 +84,27 @@ func (r *VariantIDs) Start(ctx context.Context, wg *sync.WaitGroup) {
 		}
 		t := time.NewTicker(interval)
 		defer t.Stop()
+		defer func() {
+			fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = store.RetryWrite(fctx, variantWriteTimeout, r.flushAdmissions)
+			_ = store.RetryWrite(fctx, variantWriteTimeout, r.Flush)
+		}()
 		for {
 			select {
 			case <-ctx.Done():
-				fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = store.RetryWrite(fctx, time.Second, r.flushAdmissions)
-				_ = store.RetryWrite(fctx, time.Second, r.Flush)
-				cancel()
 				return
+			case <-r.admissionWake:
+				timer := time.NewTimer(variantAdmissionCoalesce)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					fctx, cancel := context.WithTimeout(ctx, variantWriteTimeout)
+					_ = r.flushAdmissions(fctx)
+					cancel()
+				}
 			case <-t.C:
 				fctx, cancel := context.WithTimeout(ctx, variantWriteTimeout)
 				_ = r.flushAdmissions(fctx)

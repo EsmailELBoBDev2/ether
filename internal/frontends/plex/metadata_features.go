@@ -344,7 +344,8 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 	seen := map[frontend.RatingKey]bool{}
 	for i := range ts {
 		t := &ts[i]
-		if (t.Type != frontend.TypeShow && t.Type != frontend.TypeEpisode) || !viewerEpisodeOrder(t) {
+		episodeCard := t.Type == frontend.TypeEpisode || buildingHomeScreen(ctx) && t.Type == frontend.TypeSeason
+		if (t.Type != frontend.TypeShow && !episodeCard) || !viewerEpisodeOrder(t) {
 			continue
 		}
 		if t.Type == frontend.TypeShow {
@@ -357,9 +358,10 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 	}
 	if reader, ok := s.episodeOrder().(frontend.HomeEpisodeOrder); ok && buildingHomeScreen(ctx) {
 		ctx = reqmemo.WithPageSnapshot(ctx)
+		start := time.Now()
 		grouped, err := reader.HomeGrouped(ctx, pr.User, shows)
 		if err != nil {
-			s.warnEnrichment(ctx, pr, "load episode orders", time.Now(), err)
+			s.warnEnrichment(ctx, pr, "load episode orders", start, err)
 		}
 		v.grouped = grouped
 		if v.grouped == nil {

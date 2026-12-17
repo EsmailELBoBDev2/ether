@@ -3,9 +3,11 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -322,9 +324,31 @@ func (c *Catalog) queryEpisodeCandidates(ctx context.Context, query string, args
 // viewer episode groups. Home can use a partial mirror without fetching seasons.
 func (c *Catalog) HomeGroupEpisodes(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
 	out := make(map[core.RatingKey][]core.Title, len(shows))
-	if len(shows) == 0 {
-		return out, nil
+	memoKey := func(show core.RatingKey) string {
+		return fmt.Sprintf("catalog:home-group-episodes:%p:%d", c, show)
 	}
+	var missing []core.RatingKey
+	for _, show := range uniqueRatingKeys(shows) {
+		if episodes, ok := reqmemo.Lookup[[]core.Title](ctx, memoKey(show)); ok {
+			out[show] = episodes
+		} else {
+			missing = append(missing, show)
+		}
+	}
+	if len(missing) > 0 {
+		episodes, err := c.readHomeGroupEpisodes(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, show := range missing {
+			out[show], _ = reqmemo.Do(ctx, memoKey(show), func() ([]core.Title, error) { return episodes[show], nil })
+		}
+	}
+	return out, nil
+}
+
+func (c *Catalog) readHomeGroupEpisodes(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	out := make(map[core.RatingKey][]core.Title, len(shows))
 	now := c.now()
 	scope, args := c.keyMembership("t.show_key", false, shows)
 	dates := c.seasonDates("t", now.Unix())

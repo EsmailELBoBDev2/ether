@@ -207,9 +207,6 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 	if home {
 		homeOrder, _ = c.EpisodeOrder.(frontend.HomeEpisodeOrder)
 		if homeOrder != nil {
-			if !reqmemo.Active(ctx) {
-				ctx = reqmemo.With(ctx)
-			}
 			ctx = reqmemo.WithPageSnapshot(ctx)
 		}
 	}

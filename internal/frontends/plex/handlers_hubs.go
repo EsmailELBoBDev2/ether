@@ -364,9 +364,17 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		var selected []frontend.Title
 		if h.Key != 0 && !h.Key.IsEphemeral() && s.collections() != nil {
 			if c, err := s.collectionRaw(ctx, pr.User, h.Key); err == nil && !c.Upcoming {
-				selected, generation, _ = s.collectionSnapshot(ctx, pr, c, h.Key, h.Type)
-				if generation != "" {
-					canonicalTotal = model.Ptr(len(selected))
+				if hc.visible > 0 && !hc.pageItems {
+					var total int
+					selected, total, generation, _ = s.collectionSnapshotPage(ctx, pr, c, h.Key, h.Type, 0, hc.visible+1)
+					if generation != "" {
+						canonicalTotal = model.Ptr(total)
+					}
+				} else {
+					selected, generation, _ = s.collectionSnapshot(ctx, pr, c, h.Key, h.Type)
+					if generation != "" {
+						canonicalTotal = model.Ptr(len(selected))
+					}
 				}
 			}
 		}
@@ -392,8 +400,8 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			selected = build()
 		} else {
 			selected = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), selected), vis, pr.User, selected, true)
-			h.More = false
-			if len(selected) > hc.visible || canonicalTotal != nil {
+			h.More = canonicalTotal != nil && hc.visible > 0 && *canonicalTotal > hc.visible
+			if canonicalTotal == nil && len(selected) > hc.visible {
 				canonicalTotal = model.Ptr(len(selected))
 			}
 			opts = renderOpts{media: true, availabilityInSQL: true, vis: &vis, section: renderSec}

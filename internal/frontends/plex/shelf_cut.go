@@ -133,6 +133,11 @@ func (s *Server) shelfSnapshotResult(ctx context.Context, pr *Request, h fronten
 	return s.shelfSnapshotRevision(ctx, pr, h, hc, "", build)
 }
 
+func shelfRevisionAddress(scope string, h frontend.Hub, hc hubCtx, revision, viewerRevision string) string {
+	identity := fmt.Sprintf("%s|%d|%d|%s|%s|%s", scope, hc.section, hc.related, h.ID, revision, viewerRevision)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+}
+
 // A source revision pins collection membership independently of screen-cache
 // timers. The deterministic address also recovers the cut after restart/eviction.
 func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, revision string, build func(context.Context) ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
@@ -144,7 +149,7 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 	identity := fmt.Sprintf("%s|%d|%d|%s", scope, hc.section, hc.related, h.ID)
 	if revision != "" {
 		identity += "|" + revision + "|" + viewerRevision
-		address := fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+		address := shelfRevisionAddress(scope, h, hc, revision, viewerRevision)
 		if gen, ok := s.recoverShelf(ctx, address); ok && gen.expires >= s.now().Unix() {
 			if titles, ok := s.shelfTitles(ctx, pr, gen, gen.keys); ok {
 				return titles, address, nil

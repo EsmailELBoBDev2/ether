@@ -26,7 +26,7 @@ func ServeChecked(w http.ResponseWriter, r *http.Request, name, identity string,
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	reader := &checkedReader{src: src, ctx: ctx}
+	reader := &checkedReader{src: src, ctx: ctx, download: core.DownloadRange(ctx)}
 	out := &checkedResponse{ResponseWriter: w, reader: reader, hasBody: r.Method != http.MethodHead && size > 0}
 	if policy, _ := core.RangeResponseFrom(ctx); policy.Serve != nil {
 		if identity != "" && w.Header().Get("ETag") == "" {
@@ -116,6 +116,7 @@ type checkedReader struct {
 	src            io.ReaderAt
 	ctx            context.Context
 	reportOnDemand bool
+	download       bool
 	hasData        atomic.Bool // ServeContent reads multipart bodies from a pipe producer.
 	mu             sync.Mutex
 	failure        *checkedFailure
@@ -149,11 +150,12 @@ func (r *checkedReader) ReadAt(p []byte, off int64) (n int, err error) {
 }
 
 func (r *checkedReader) setDownloadEnd(end int64) {
+	if !r.download || end <= 0 {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if end > 0 && core.DownloadRange(r.ctx) {
-		r.ctx = core.WithDownloadEnd(r.ctx, end)
-	}
+	r.ctx = core.WithDownloadEnd(r.ctx, end)
 }
 
 // recordFailure must be called with r.mu held.
@@ -175,7 +177,7 @@ type checkedResponse struct {
 
 func (w *checkedResponse) WriteHeader(status int) {
 	w.status = status
-	if w.hasBody && w.reader.reportOnDemand {
+	if w.hasBody && w.reader.download && w.reader.reportOnDemand {
 		// ServeContent sets these before copying a full or single-range
 		// response. Multipart downloads have no single contiguous end.
 		var start, end, size int64

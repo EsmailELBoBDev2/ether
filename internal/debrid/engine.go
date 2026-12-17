@@ -1196,7 +1196,7 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	}
 	if f.e.torBoxBackground(ctx, p.Provider) && p.URL != "" &&
 		(out.Provider != p.Provider || urlHost(out.URL) != urlHost(p.URL)) &&
-		!f.e.recent.flows(out.Provider, urlHost(out.URL), f.e.now()) {
+		(!f.e.recent.flows(out.Provider, urlHost(out.URL), f.e.now()) || f.e.torBoxHostPaused(out.Provider, out.URL)) {
 		return p, g, core.ErrSourceUnavailable
 	}
 	f.e.stats.refreshes.Add(1)
@@ -1358,7 +1358,8 @@ func (f *remoteFile) reroute(ctx context.Context, failed string, gen int, start 
 	}
 	p, g := f.payload()
 	background := f.e.torBoxBackground(ctx, p.Provider)
-	if g != gen && usable(p.URL) && (!background || f.e.recent.flows(p.Provider, urlHost(p.URL), f.e.now())) {
+	if g != gen && usable(p.URL) && (!background ||
+		f.e.recent.flows(p.Provider, urlHost(p.URL), f.e.now()) && !f.e.torBoxHostPaused(p.Provider, p.URL)) {
 		return true
 	}
 	replay := func() bool {

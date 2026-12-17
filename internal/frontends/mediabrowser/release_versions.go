@@ -788,7 +788,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	compactMenu := fullMenu && len(d.Versions) > 1 && d.Versions[0].ID == frontend.KindAutoVersionID &&
 		slices.ContainsFunc(d.Versions, func(v frontend.Version) bool { return v.Display.Availability != "" || v.Display.FileLabel != "" })
 	var usedFiles map[string]bool
-	for _, version := range d.Versions {
+	for n, version := range d.Versions {
 		chosen := keepMenu && !frontend.IsAutoVersionSelector(version.ID) && (version.ID == releaseID || version.ReleaseID == releaseID)
 		if (!fullMenu && version.ID != releaseID && version.ReleaseID != releaseID) || (chosen && selected != nil) {
 			continue

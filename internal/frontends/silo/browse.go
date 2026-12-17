@@ -65,7 +65,7 @@ func titleDTO(t frontend.Title, state frontend.WatchStatus) map[string]any {
 
 func (i *instance) titleDTO(r *http.Request, t frontend.Title, state frontend.WatchStatus) map[string]any {
 	out := titleDTO(t, state)
-	summary, _ := i.host.ReleaseSummary(r.Context(), t, time.Now(), r.Header.Get("Accept-Language"))
+	summary, _ := i.host.ReleaseSummary(r.Context(), t, i.host.BrowseClock(), r.Header.Get("Accept-Language"))
 	out["overview"] = summary
 	return out
 }
@@ -469,6 +469,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 	for _, section := range projected {
 		pageTitles = append(pageTitles, rowTitles(section.row)...)
 	}
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), pageTitles, i.host.BrowseClock()))
 	pageKeys := make([]frontend.RatingKey, 0, len(pageTitles))
 	seenKey := map[frontend.RatingKey]bool{}
 	for _, title := range pageTitles {

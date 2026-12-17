@@ -48,6 +48,8 @@ type VariantIDs struct {
 	// pending holds ids whose last_seen write is queued for the flusher.
 	pending        map[int64]VariantRef
 	pendingFresh   map[VariantRef]int64
+	admissions     map[VariantRef]struct{}
+	admissionWake  chan struct{}
 	deferAdmission bool
 	flushMu        sync.Mutex
 	now            func() time.Time
@@ -57,7 +59,12 @@ func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 	if now == nil {
 		now = time.Now
 	}
-	return &VariantIDs{db: db, byID: map[int64]variantEntry{}, byPair: map[VariantRef]int64{}, pending: map[int64]VariantRef{}, now: now}
+	r := &VariantIDs{db: db, byID: map[int64]variantEntry{}, byPair: map[VariantRef]int64{}, pending: map[int64]VariantRef{}, now: now}
+	if db != nil && store.DialectOf(db) == store.Postgres {
+		r.admissions = make(map[VariantRef]struct{})
+		r.admissionWake = make(chan struct{}, 1)
+	}
+	return r
 }
 
 // Standalone SQLite has a single server owner. It can reserve a stable
@@ -132,6 +139,10 @@ func (r *VariantIDs) IDFor(key core.RatingKey, releaseID string) int64 {
 // Chunks stay below both databases' bind limits, and unique constraints
 // arbitrate collisions and allocations made concurrently on other nodes.
 func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
+	return r.idsFor(ctx, refs, false)
+}
+
+func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bool) (map[VariantRef]int64, error) {
 	if core.DetailEnrichment(ctx) {
 		// A different request can hold the allocation lock through a DB write.
 		// An optional shelf can be omitted when the registry is busy.
@@ -174,6 +185,38 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 			missing[ref] = VariantHash(ref.Key, ref.ReleaseID)
 		}
 	}
+	if !admitting && r.admissions != nil && len(missing) > 0 {
+		for batch := range store.Chunks(refs, variantTouchChunk) {
+			if err := r.readPairs(ctx, batch, func(id int64, e variantEntry) {
+				r.cacheLocked(id, e)
+				r.touchLocked(id)
+				out[e.ref] = id
+				delete(missing, e.ref)
+			}); err != nil {
+				return nil, err
+			}
+		}
+		if len(missing) != 0 {
+			for ref := range missing {
+				if len(r.admissions) >= maxVariantTouches {
+					break
+				}
+				r.admissions[ref] = struct{}{}
+			}
+			select {
+			case r.admissionWake <- struct{}{}:
+			default:
+			}
+			// A bare numeric Part ID must resolve on every node as soon
+			// as Plex receives it. Publish only the committed mapping.
+			return nil, core.ErrPreparing
+		}
+	}
+	if admitting {
+		for ref := range out {
+			delete(r.admissions, ref)
+		}
+	}
 	for len(missing) > 0 {
 		batch := make([]VariantRef, 0, variantTouchChunk)
 		for ref := range missing {
@@ -188,6 +231,9 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 				r.touchLocked(id)
 				out[e.ref] = id
 				delete(missing, e.ref)
+				if admitting {
+					delete(r.admissions, e.ref)
+				}
 			})
 		}
 		if err := read(); err != nil {
@@ -253,6 +299,9 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 				r.cacheLocked(id, variantEntry{ref: ref, seen: seen})
 				out[ref] = id
 				delete(missing, ref)
+				if admitting {
+					delete(r.admissions, ref)
+				}
 			}
 			continue
 		}

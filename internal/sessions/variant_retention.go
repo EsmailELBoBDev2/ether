@@ -77,7 +77,7 @@ func (r *VariantIDs) Start(ctx context.Context, wg *sync.WaitGroup) {
 	go func() {
 		defer wg.Done()
 		interval := variantTouchFlush
-		if r.deferAdmission {
+		if r.deferAdmission || r.admissionWake != nil {
 			interval = 500 * time.Millisecond
 		}
 		t := time.NewTicker(interval)
@@ -86,16 +86,35 @@ func (r *VariantIDs) Start(ctx context.Context, wg *sync.WaitGroup) {
 			select {
 			case <-ctx.Done():
 				fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = store.RetryWrite(fctx, time.Second, r.flushAdmissions)
 				_ = store.RetryWrite(fctx, time.Second, r.Flush)
 				cancel()
 				return
+			case <-r.admissionWake:
+				// The periodic tick coalesces arrivals from this screen and
+				// retries batches after a transient database failure.
 			case <-t.C:
 				fctx, cancel := context.WithTimeout(ctx, time.Second)
+				_ = r.flushAdmissions(fctx)
 				_ = r.Flush(fctx)
 				cancel()
 			}
 		}
 	}()
+}
+
+func (r *VariantIDs) flushAdmissions(ctx context.Context) error {
+	r.mu.Lock()
+	refs := make([]VariantRef, 0, len(r.admissions))
+	for ref := range r.admissions {
+		refs = append(refs, ref)
+	}
+	r.mu.Unlock()
+	if len(refs) == 0 {
+		return nil
+	}
+	_, err := r.idsFor(ctx, refs, true)
+	return err
 }
 
 type variantRow struct {

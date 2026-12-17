@@ -328,3 +328,54 @@ func TestKeepSettingsCleared(t *testing.T) {
 		}
 	}
 }
+
+// A configure answer naming field errors refuses the document on Keep's
+// instance as on any delivery of stored settings: the instance is dropped and
+// the next one is configured again, never left with the old document.
+func TestKeepSettingsRejected(t *testing.T) {
+	e := newTestEnv(t)
+	r := e.installHello(t, "1.0.0")
+	e.m.closeRuntime(r.ID)
+	eng := wasm.NewEngine(nil)
+	defer eng.Close()
+	// An instance that has answered three calls refuses a strict document,
+	// so Play's instances accept it and Keep's busier one does not.
+	e.m.RegisterRuntime("hosted", func(inst Installed) (Runtime, error) {
+		inst.Files = func(string) ([]byte, bool) {
+			return []byte(`let seen="none", calls=0; globalThis.handle = req => {
+ if (req.path === "/ether/configure") {
+  if (req.body.strict && calls >= 3) return {status:200,body:{errors:{strict:"not now"}}};
+  seen = JSON.stringify(req.body); return {status:200,body:{}}; }
+ calls++; return {status:200,body:seen}; };`), true
+		}
+		return HostedRuntimeFactory(eng)(inst)
+	})
+	defer e.m.closeRuntime(r.ID)
+	keep := core.WithKeptBackground(t.Context())
+	read := func() (string, error) {
+		resp, err := e.m.Call(keep, r.ID, Request{Method: "GET", Path: "/ether/health"})
+		var got string
+		if err == nil {
+			err = json.Unmarshal(resp.Body, &got)
+		}
+		return got, err
+	}
+	if fields, err := e.m.Configure(t.Context(), r.ID, map[string]any{"greeting": "ready"}); err != nil || len(fields) > 0 {
+		t.Fatal(fields, err)
+	}
+	for range 3 {
+		if got, err := read(); err != nil || got != `{"greeting":"ready"}` {
+			t.Fatal(got, err)
+		}
+	}
+	if fields, err := e.m.Configure(t.Context(), r.ID, map[string]any{"greeting": "new", "strict": true}); err != nil || len(fields) > 0 {
+		t.Fatal("Play refused the edit:", fields, err)
+	}
+	const want = `{"greeting":"new","strict":true}`
+	if got, err := read(); err == nil {
+		t.Fatalf("Keep accepted a refused document and answered with %s", got)
+	}
+	if got, err := read(); err != nil || got != want {
+		t.Fatalf("next Keep instance sees %s (%v), want %s", got, err, want)
+	}
+}

@@ -104,6 +104,11 @@ func TestKeepSettingsLease(t *testing.T) {
 	p.SetKeepSettings(func(_ context.Context, before bool) (Request, error) {
 		leased = append(leased, before)
 		return Request{Method: "POST", Path: "/ether/configure", Body: json.RawMessage(doc)}, nil
+	}, func(resp Response) error {
+		if resp.Status != 0 && (resp.Status < 200 || resp.Status >= 300) {
+			return ErrMalformedResponse
+		}
+		return nil
 	})
 	ctx := core.WithKeptBackground(t.Context())
 	call := func() (string, error) {

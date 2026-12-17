@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 )
 
@@ -67,6 +68,7 @@ func (a Addon) readCatalog(ctx context.Context, c Catalog, extra map[string]stri
 
 	seen := make(map[string]bool)
 	lookedPastDuplicate := false
+	var previousPage []MetaPreview
 	expectedMore := false
 	for pages := 0; maxPages == 0 || pages < maxPages; pages++ {
 		if err := ctx.Err(); err != nil {
@@ -79,7 +81,7 @@ func (a Addon) readCatalog(ctx context.Context, c Catalog, extra map[string]stri
 		page, more, err := a.CatalogPage(ctx, c.Type, c.ID, ex)
 		if err != nil {
 			var he *HTTPError
-			if pages > 0 && !expectedMore && errors.As(err, &he) && he.Status == http.StatusNotFound {
+			if pages > 0 && (maxPages != 0 || !expectedMore) && errors.As(err, &he) && he.Status == http.StatusNotFound {
 				return result, nil
 			}
 			result.Stop = CatalogFailed
@@ -117,7 +119,8 @@ func (a Addon) readCatalog(ctx context.Context, c Catalog, extra map[string]stri
 			return result, nil
 		}
 		if len(result.Rows) == before {
-			if lookedPastDuplicate || maxPages == MaxCatalogPages && !explicitMore {
+			repeated := slices.EqualFunc(previousPage, page, func(a, b MetaPreview) bool { return a.ID == b.ID })
+			if maxPages == 0 && repeated || maxPages != 0 && (!explicitMore || lookedPastDuplicate) {
 				result.Stop = CatalogStalled
 				return result, nil
 			}
@@ -125,6 +128,7 @@ func (a Addon) readCatalog(ctx context.Context, c Catalog, extra map[string]stri
 		} else {
 			lookedPastDuplicate = false
 		}
+		previousPage = page
 	}
 	result.Stop = CatalogPageLimit
 	return result, nil

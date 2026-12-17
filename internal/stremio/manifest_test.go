@@ -446,6 +446,29 @@ func TestReadCatalogContinuesPastWindowPageLimit(t *testing.T) {
 	}
 }
 
+func TestReadCatalogAdvancesPastOverlappingPages(t *testing.T) {
+	bodies := []string{
+		`{"metas":[{"id":"tt1"},{"id":"tt2"}]}`,
+		`{"metas":[{"id":"tt2"}]}`,
+		`{"metas":[{"id":"tt1"}]}`,
+		`{"metas":[{"id":"tt3"}],"hasMore":false}`,
+	}
+	routes := []string{"/catalog/movie/overlap.json", "/catalog/movie/overlap/skip=2.json",
+		"/catalog/movie/overlap/skip=3.json", "/catalog/movie/overlap/skip=4.json"}
+	addon := Addon{Fetcher: funcFetcher(func(_ context.Context, route string, _ int64) ([]byte, error) {
+		if len(routes) == 0 || route != routes[0] {
+			t.Fatalf("unexpected page %s", route)
+		}
+		body := bodies[0]
+		bodies, routes = bodies[1:], routes[1:]
+		return []byte(body), nil
+	})}
+	result, err := addon.ReadCatalog(t.Context(), Catalog{Type: TypeMovie, ID: "overlap", Extra: []Extra{{Name: "skip"}}}, nil, 10, false)
+	if err != nil || result.Stop != CatalogEnd || len(result.Rows) != 3 || result.NextOffset != 5 {
+		t.Fatalf("read = %+v, err = %v", result, err)
+	}
+}
+
 type funcFetcher func(context.Context, string, int64) ([]byte, error)
 
 func (f funcFetcher) Fetch(ctx context.Context, route string, limit int64) ([]byte, error) {

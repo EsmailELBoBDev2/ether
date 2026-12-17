@@ -2020,6 +2020,11 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 			return
 		}
 	}
+	// The section order lookup already established the default order.
+	if !order.Mode.Valid() {
+		ctx = frontend.WithCollectionOrder(ctx, frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderExisting})
+	}
+
 	// Catalogue collections are typed by movie or show and belong to the
 	// built-in libraries. A plugin library has none of them.
 	if matchTitle == nil && s.collections() != nil && sec.PluginID == "" {

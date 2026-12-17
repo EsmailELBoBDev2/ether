@@ -438,8 +438,18 @@ function remoteArtworkSource(src: string, includeTMDB = false): string | undefin
   }
 }
 
+const remoteArtworkProxy = API_BASE + "/image/remote";
+
+function scopedArtworkRequest(src: string) {
+  if (!src.startsWith(remoteArtworkProxy + "?")) return;
+  const query = new URLSearchParams(src.slice(remoteArtworkProxy.length + 1));
+  return { url: query.get("url"), plugin: query.get("plugin"), proof: query.get("proof") };
+}
+
 export function consoleImageNeedsFetch(src: string | null | undefined): boolean {
-  return Boolean(src && (remoteArtworkSource(src) || imageNeedsFetch(src)));
+  return Boolean(
+    src && (scopedArtworkRequest(src) || remoteArtworkSource(src) || imageNeedsFetch(src)),
+  );
 }
 
 /** Load remote artwork through Ether, with the same session and CSRF headers as JSON calls. */
@@ -449,13 +459,14 @@ export async function consoleImage(
   resourceToken?: string,
 ): Promise<Response> {
   const remote = remoteArtworkSource(src, resourceToken !== undefined);
-  if (!remote && !resourceToken) return apiImage(src, signal);
-  const withSession = Boolean(remote) || isConsoleApiUrl(src);
+  const proxyBody = scopedArtworkRequest(src) ?? (remote ? { url: remote } : undefined);
+  if (!proxyBody && !resourceToken) return apiImage(src, signal);
+  const withSession = Boolean(proxyBody) || isConsoleApiUrl(src);
   const headers = resourceToken && withSession ? { [SESSION_HEADER]: resourceToken } : undefined;
-  const request: RequestInit = remote
-    ? { method: "POST", body: JSON.stringify({ url: remote }), headers, signal }
+  const request: RequestInit = proxyBody
+    ? { method: "POST", body: JSON.stringify(proxyBody), headers, signal }
     : { headers, signal };
-  const res = await fetch(remote ? API_BASE + "/image/remote" : src, {
+  const res = await fetch(proxyBody ? remoteArtworkProxy : src, {
     ...request,
     redirect: "error",
     headers: authHeaders(request, withSession),

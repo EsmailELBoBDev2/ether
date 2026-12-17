@@ -3,6 +3,9 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -60,7 +63,7 @@ func (h *Handler) handleCatalogExternal(w http.ResponseWriter, r *http.Request) 
 	}
 	items := []card{}
 	for _, t := range ext.TitlesByIMDB(r.Context(), ids) {
-		items = append(items, card{CardFor(t), t.IDs.IMDB})
+		items = append(items, card{h.cardFor(t), t.IDs.IMDB})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -266,7 +269,7 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	cards := cardsFor(page.Items)
+	cards := h.cardsFor(page.Items)
 	if h.deps.CatalogPoster != nil {
 		for i, title := range page.Items {
 			if !title.Key.IsPluginKey() && (title.Type == core.TypeMovie || title.Type == core.TypeShow) &&
@@ -415,10 +418,20 @@ func (h *Handler) handleGeneratedImage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func cardsFor(ts []core.Title) []TitleCard {
+func (h *Handler) cardFor(t core.Title) TitleCard {
+	card := CardFor(t)
+	if pluginID := t.ItemRef.Plugin(); t.Key.IsPluginKey() && pluginID != "" && h.deps.PluginArtwork != nil {
+		key := h.deps.Config.DerivedKey(PluginArtworkProxyKey)
+		card.Poster = PluginArtworkProxyURL(key, pluginID, card.Poster)
+		card.Backdrop = PluginArtworkProxyURL(key, pluginID, card.Backdrop)
+	}
+	return card
+}
+
+func (h *Handler) cardsFor(ts []core.Title) []TitleCard {
 	out := make([]TitleCard, 0, len(ts))
 	for _, t := range ts {
-		out = append(out, CardFor(t))
+		out = append(out, h.cardFor(t))
 	}
 	return out
 }
@@ -511,7 +524,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		items = items[:min(limit, len(items))]
 	}
 	if !withOrder {
-		writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(items), "titleQuery": titleQuery})
+		writeJSON(w, http.StatusOK, map[string]any{"items": h.cardsFor(items), "titleQuery": titleQuery})
 		return
 	}
 	type card struct {
@@ -520,7 +533,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]card, 0, min(len(items), limit))
 	for _, title := range items[:min(len(items), limit)] {
-		item := card{TitleCard: CardFor(title)}
+		item := card{TitleCard: h.cardFor(title)}
 		if order, err := h.deps.TitleManagement.StoredTitleEpisodeOrder(ctx, title.Key); err == nil {
 			item.EpisodeOrder = &order
 		}
@@ -731,7 +744,7 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	d := titleDetail{IMDBID: t.IDs.IMDB, TitleCard: CardFor(*t), Cast: people(t.Cast, 20), Directors: people(t.Directors, 5), Keywords: t.Keywords,
+	d := titleDetail{IMDBID: t.IDs.IMDB, TitleCard: h.cardFor(*t), Cast: people(t.Cast, 20), Directors: people(t.Directors, 5), Keywords: t.Keywords,
 		Tagline: t.Tagline, Language: t.Language, Status: t.Status, Studios: t.Studios, Countries: t.Countries,
 		IsReleased: t.IsReleased(now), ReleaseDate: airDate(t.Released), HomeRelease: airDate(t.HomeReleased), LastAirDate: airDate(t.LastAirDate),
 		Seasons: t.ChildCount, Episodes: t.LeafCount}
@@ -845,6 +858,29 @@ func (h *Handler) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const PluginArtworkProxyKey = "console-plugin-artwork/v1"
+
+func pluginArtworkProof(key []byte, pluginID, rawURL string) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(pluginID))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(rawURL))
+	return mac.Sum(nil)
+}
+
+// PluginArtworkProxyURL binds the owning plugin and the exact URL already
+// selected by the server. The console posts the proof to the image proxy.
+func PluginArtworkProxyURL(key []byte, pluginID, rawURL string) string {
+	if pluginID == "" || rawURL == "" {
+		return rawURL
+	}
+	q := url.Values{
+		"url": {rawURL}, "plugin": {pluginID},
+		"proof": {hex.EncodeToString(pluginArtworkProof(key, pluginID, rawURL))},
+	}
+	return "/ether/api/image/remote?" + q.Encode()
+}
+
 // handleRemoteImage reuses the guarded artwork cache for console images from
 // services and feeds. The JSON request goes through the console auth and CSRF checks.
 func (h *Handler) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
@@ -854,31 +890,54 @@ func (h *Handler) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		Plugin string `json:"plugin,omitempty"`
+		Proof  string `json:"proof,omitempty"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := decodeJSON(r, &request); err != nil || len(request.URL) > 8192 {
 		writeError(w, http.StatusBadRequest, "bad_image", errBadImagePath.Error())
 		return
 	}
-	h.serveRemoteImage(w, r, request.URL)
+	if request.Plugin == "" && request.Proof == "" {
+		h.serveRemoteImage(w, r, request.URL)
+		return
+	}
+	signature, err := hex.DecodeString(request.Proof)
+	key := h.deps.Config.DerivedKey(PluginArtworkProxyKey)
+	if err != nil || request.Plugin == "" || h.deps.PluginArtwork == nil ||
+		!hmac.Equal(signature, pluginArtworkProof(key, request.Plugin, request.URL)) {
+		writeError(w, http.StatusForbidden, "forbidden", "could not fetch the image")
+		return
+	}
+	h.serveRemoteImageForPlugin(w, r, request.URL, request.Plugin)
 }
 
 func (h *Handler) serveRemoteImage(w http.ResponseWriter, r *http.Request, rawURL string) {
+	h.serveRemoteImageForPlugin(w, r, rawURL, "")
+}
+
+func (h *Handler) serveRemoteImageForPlugin(w http.ResponseWriter, r *http.Request, rawURL, pluginID string) {
 	u, err := url.Parse(rawURL)
 	if err != nil || len(rawURL) > 8192 || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		writeError(w, http.StatusBadRequest, "bad_image", errBadImagePath.Error())
 		return
 	}
-	images, ok := h.deps.Images.(interface {
-		GetUntrustedURL(context.Context, string) ([]byte, string, error)
-	})
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "could not fetch the image")
-		return
+	var data []byte
+	var contentType string
+	if pluginID != "" {
+		data, contentType, err = h.deps.PluginArtwork(r.Context(), pluginID, rawURL)
+	} else {
+		images, ok := h.deps.Images.(interface {
+			GetUntrustedURL(context.Context, string) ([]byte, string, error)
+		})
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "could not fetch the image")
+			return
+		}
+		u.Fragment = ""
+		data, contentType, err = images.GetUntrustedURL(r.Context(), u.String())
 	}
-	u.Fragment = ""
-	data, contentType, err := images.GetUntrustedURL(r.Context(), u.String())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "upstream", "could not fetch the image")
 		return

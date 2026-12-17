@@ -130,20 +130,36 @@ func decodeLibBody(w http.ResponseWriter, r *http.Request, v any) bool {
 // both from plugins (json:"-"), but the owner console needs them.
 type kindItemDTO struct {
 	core.KindItem
-	Ref     string         `json:"ref"`
-	Key     int64          `json:"key"`
-	PartKey core.RatingKey `json:"partKey,omitempty"`
+	Ref     string           `json:"ref"`
+	Key     int64            `json:"key"`
+	PartKey core.RatingKey   `json:"partKey,omitempty"`
+	Art     []kindItemArtDTO `json:"art,omitempty"`
 }
 
-func consoleKindItem(item core.KindItem) kindItemDTO {
+type kindItemArtDTO struct {
+	core.KindArtRef
+	ProxyURL string `json:"proxyUrl,omitempty"`
+}
+
+func consoleKindItem(item core.KindItem, key []byte) kindItemDTO {
 	id := item.Identity()
-	return kindItemDTO{KindItem: item, Ref: string(id.SourceRef), Key: int64(id.MemberKey), PartKey: id.PartKey}
+	out := kindItemDTO{KindItem: item, Ref: string(id.SourceRef), Key: int64(id.MemberKey), PartKey: id.PartKey}
+	pluginID := id.SourceRef.Plugin()
+	for _, image := range item.Art {
+		art := kindItemArtDTO{KindArtRef: image}
+		if path := pluginHTTPURL(image.URL); path != "" && pluginID != "" {
+			art.ProxyURL = admin.PluginArtworkProxyURL(key, pluginID, path)
+		}
+		out.Art = append(out.Art, art)
+	}
+	return out
 }
 
-func kindDTOs(items []core.KindItem) []kindItemDTO {
+func (c *librariesConsole) kindDTOs(items []core.KindItem) []kindItemDTO {
+	key := c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)
 	out := make([]kindItemDTO, len(items))
 	for i, it := range items {
-		out[i] = consoleKindItem(it)
+		out[i] = consoleKindItem(it, key)
 	}
 	return out
 }
@@ -1375,7 +1391,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			libJSON(w, http.StatusOK, map[string]any{
-				"items": kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
+				"items": c.kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
 				"catalogueLoading": catalogueLoading, "catalogueFailed": catalogueFailed,
 			})
 			return
@@ -1398,7 +1414,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := map[string]any{
-			"items": kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
+			"items": c.kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
 			"catalogueLoading": catalogueLoading, "catalogueFailed": catalogueFailed,
 		}
 		if lib.Source == core.LibraryPlugin && p.Get("ruleVisibility") == "" && p.Get("parent") == "" && len(facets) > 0 && c.app.pluginsRT != nil && c.app.pluginsRT.kindCatalog != nil {
@@ -1677,8 +1693,8 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 		matches = []pluginitems.MatchRecord{}
 	}
 	out := map[string]any{
-		"item":     consoleKindItem(item),
-		"children": kindDTOs(children.Items),
+		"item":     consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)),
+		"children": c.kindDTOs(children.Items),
 		"matches":  matches,
 	}
 	if rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey); err == nil {
@@ -1740,7 +1756,7 @@ func (c *librariesConsole) handleChapter(w http.ResponseWriter, r *http.Request)
 		libError(w, http.StatusInternalServerError, "Plugin items are unavailable")
 		return
 	}
-	libJSON(w, http.StatusOK, map[string]any{"item": consoleKindItem(item), "kind": rec.Decl})
+	libJSON(w, http.StatusOK, map[string]any{"item": consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)), "kind": rec.Decl})
 }
 
 func (c *librariesConsole) handleMatchGet(w http.ResponseWriter, r *http.Request) {

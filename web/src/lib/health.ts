@@ -1064,7 +1064,9 @@ export function artworkHealth(v: unknown): HealthItem | null {
   const hosts = v.failing.filter(isPlainObject).filter((h) => str(h.host));
   if (hosts.length === 0) return null;
   const hostLabel = (h: Record<string, unknown>) =>
-    str(h.plugin) ? t("{name}: {reason}", { name: str(h.plugin), reason: str(h.host) }) : str(h.host);
+    str(h.plugin)
+      ? t("{name}: {reason}", { name: str(h.plugin), reason: str(h.host) })
+      : str(h.host);
   const reason = t("Images can't be fetched from {hosts}", {
     hosts: hosts.map(hostLabel).join(", "),
   });

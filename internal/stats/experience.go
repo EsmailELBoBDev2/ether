@@ -3,7 +3,9 @@ package stats
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
@@ -66,9 +68,6 @@ func measure(p *core.PlaySession, release string) playMeasure {
 	if q.sourceKbps <= 0 && p.Info.Size > 0 && p.Info.Duration > 0 {
 		q.sourceKbps = int(float64(p.Info.Size) * 8 / 1000 / p.Info.Duration.Seconds())
 	}
-	if q.sourceKbps <= 0 {
-		return q
-	}
 	videoCopy := p.Decision == core.DecisionDirectPlay || p.DecisionVideoCopy
 	if v := p.Info.Video(); v != nil && videoCopy {
 		q.uhd = store.BoolInt(v.Height >= 1600 || v.Width >= 3200)
@@ -88,7 +87,8 @@ func classifyReason(reason string) (kind, detail string) {
 	if len(parts) < 2 {
 		return "", ""
 	}
-	for _, why := range strings.Split(parts[1], ", ") {
+	hls := false
+	for _, why := range strings.Split(strings.Join(parts[1:], ", "), ", ") {
 		f := strings.Fields(why)
 		word := func(i int) string {
 			if i < len(f) {
@@ -99,6 +99,14 @@ func classifyReason(reason string) (kind, detail string) {
 		switch {
 		case strings.HasPrefix(why, "audio codec "):
 			return "audio_codec", word(2)
+		case strings.HasPrefix(why, "audio ") && strings.Contains(why, " -> "):
+			return "audio_codec", word(1)
+		case strings.HasPrefix(why, "audio converted to "):
+			return "audio_limit", ""
+		case why == "audio must be encoded to match the output profile":
+			return "client_setting", ""
+		case why == "Ether chose HLS delivery":
+			hls = true
 		case strings.HasPrefix(why, "audio processing"):
 			return "audio_processing", ""
 		case strings.HasPrefix(why, "audio."):
@@ -109,17 +117,22 @@ func classifyReason(reason string) (kind, detail string) {
 			return "video_profile", word(2)
 		case strings.HasPrefix(why, "bitrate "):
 			return "bitrate", ""
+		case strings.HasPrefix(why, "burning in ") && strings.HasSuffix(why, " subtitles"):
+			return "subtitles", word(2)
 		case strings.HasSuffix(why, "subtitles must be burned in"):
 			return "subtitles", word(0)
 		case strings.HasPrefix(why, "container "):
 			return "container", word(1)
-		case strings.HasPrefix(why, "client lacks"), strings.Contains(why, "Dolby Vision"):
+		case strings.HasPrefix(why, "client lacks"), strings.Contains(why, "Dolby Vision"), strings.HasPrefix(why, "tone-mapping "):
 			return "hdr", ""
 		case strings.HasSuffix(why, "not allowed by client"):
 			return "client_setting", ""
 		case len(f) >= 3 && f[1] == "exceeds" && strings.HasSuffix(f[0], "p"):
 			return "resolution", strings.TrimSuffix(word(2), "p")
 		}
+	}
+	if hls {
+		return "server_delivery", ""
 	}
 	return "other", ""
 }
@@ -743,6 +756,20 @@ func (s *Service) PlayByID(ctx context.Context, id string) (map[string]any, erro
 		ipStr = *p.IP
 	}
 	out["networkReason"] = s.localityReason(ipStr, exp[0].Remote)
+	// Older history classified only the first clause of the decision.
+	if (p.Decision == string(core.DecisionRemux) || p.Decision == string(core.DecisionTranscode)) &&
+		(exp[0].ReasonKind == "" || exp[0].ReasonKind == "other") {
+		var reason string
+		err := s.db.QueryRowContext(ctx, `SELECT detail FROM stats_play_timeline
+			WHERE play_id=? AND entry_type='event' AND kind IN ('decision', 'quality')
+			ORDER BY at_ms DESC, seq DESC LIMIT 1`, rowID).Scan(&reason)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if kind, detail := classifyReason(reason); kind != "" && kind != "other" {
+			out["reasonKind"], out["reasonDetail"] = kind, detail
+		}
+	}
 	if isLive && live != nil {
 		s.overlayLivePlay(out, live, lv, hasViewing, p.Bytes, p.Failovers, p.WatchedMS, now)
 	}
@@ -790,9 +817,6 @@ func (s *Service) localityReason(ip string, remote bool) string {
 func (s *Service) livePlayDetail(id string, live *core.PlaySession, lv liveViewing, hasViewing bool, now time.Time) map[string]any {
 	rel := liveRelease(live)
 	q := measure(live, rel)
-	if (live.Decision == core.DecisionRemux || live.Decision == core.DecisionTranscode) && q.reasonKind == "" {
-		q.reasonKind, q.reasonDetail = classifyReason(live.DecisionReason)
-	}
 	started := live.StartedAt
 	if hasViewing && !lv.started.IsZero() {
 		started = lv.started

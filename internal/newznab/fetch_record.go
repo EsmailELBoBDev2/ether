@@ -44,12 +44,10 @@ CREATE TABLE newznab_fetches (
   vault_key TEXT NOT NULL
 );
 CREATE INDEX newznab_fetches_time ON newznab_fetches(fetched_at, id);
-CREATE INDEX newznab_fetches_release ON newznab_fetches(indexer_id, release_id);
+CREATE INDEX newznab_fetches_indexer ON newznab_fetches(indexer_id, fetched_at, id);
 CREATE INDEX newznab_fetches_title ON newznab_fetches(title_key, fetched_at);
 CREATE INDEX newznab_fetches_show ON newznab_fetches(show_key, fetched_at);
 CREATE INDEX newznab_fetches_vault ON newznab_fetches(vault_key);`)
-	// One indexer's records, newest first, as Fetches pages them.
-	store.Register("newznab_fetches", 2, `CREATE INDEX newznab_fetches_indexer ON newznab_fetches(indexer_id, fetched_at, id);`)
 }
 
 const (

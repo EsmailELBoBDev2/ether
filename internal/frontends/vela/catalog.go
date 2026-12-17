@@ -1544,7 +1544,7 @@ type searchRequest struct {
 
 // applySearchKind uses the same catalogue and plugin kinds for title and
 // descriptive searches.
-func (i *instance) applySearchKind(r *http.Request, v *frontend.Viewer, kind string, q *frontend.ItemQuery) (frontend.LibraryID, bool) {
+func (i *instance) applySearchKind(r *http.Request, v *frontend.Viewer, kind string, targetView *frontend.View, q *frontend.ItemQuery) (frontend.LibraryID, bool) {
 	switch kind {
 	case "":
 		return 0, true
@@ -1553,6 +1553,11 @@ func (i *instance) applySearchKind(r *http.Request, v *frontend.Viewer, kind str
 		q.CatalogueOnly = true
 		return 0, true
 	default:
+		// A search scoped to a visible library can still use its own kind.
+		if targetView != nil && targetView.PluginID != "" && targetView.KindKey != "" &&
+			targetView.LibraryID != 0 && kind == targetView.PluginID+"/"+targetView.KindKey {
+			return targetView.LibraryID, true
+		}
 		_, libs := i.searchKinds(r, v)
 		lib, ok := libs[kind]
 		return lib, ok
@@ -1634,7 +1639,7 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_direction")
 		return
 	}
-	kindLibrary, ok := i.applySearchKind(r, v, b.Kind, &iq)
+	kindLibrary, ok := i.applySearchKind(r, v, b.Kind, targetView, &iq)
 	if !ok {
 		problem(w, 400, "request", "invalid_kind")
 		return
@@ -1982,9 +1987,8 @@ func descriptiveWire(status *frontend.DescriptiveSearchStatus) object {
 	return object{"state": state, "retry": retry}
 }
 
-// searchKinds lists the result kinds a viewer can filter search by: movies,
-// shows, and every plugin library kind the viewer can open. Plugin kinds are
-// keyed "<pluginID>/<kindKey>" and labelled with their library's name.
+// searchKinds lists the result kinds a viewer can filter global search by.
+// Plugin kinds are keyed "<pluginID>/<kindKey>" and labelled with their library's name.
 func (i *instance) searchKinds(r *http.Request, v *frontend.Viewer) ([]object, map[string]frontend.LibraryID) {
 	kinds := []object{{"id": "movie", "label": "Movies"}, {"id": "show", "label": "Shows"}}
 	libs := map[string]frontend.LibraryID{}
@@ -1995,12 +1999,16 @@ func (i *instance) searchKinds(r *http.Request, v *frontend.Viewer) ([]object, m
 	if err != nil {
 		return kinds, libs
 	}
+	policy, _ := i.host.Experience.(frontend.GlobalSearchPolicy)
 	for _, view := range views {
 		if view.PluginID == "" || view.KindKey == "" || view.LibraryID == 0 {
 			continue
 		}
 		id := view.PluginID + "/" + view.KindKey
 		if _, seen := libs[id]; seen {
+			continue
+		}
+		if policy != nil && !policy.PluginInGlobalSearch(r.Context(), view.PluginID) {
 			continue
 		}
 		libs[id] = view.LibraryID

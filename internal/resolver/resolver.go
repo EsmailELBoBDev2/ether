@@ -1601,7 +1601,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// A stored pin already has the complete source. Do not search, rescue,
 		// race other releases or return alternates for automatic failover.
 		var pinRelease core.Release
-		reason := moviePublishRejection(pin.Release, moviePublishCutoff(t))
+		reason := releasepolicy.MoviePublicationFor(t, s.now()).Reject(pin.Release)
 		if reason == "" {
 			sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
 			sreq = s.withBroadcastEpisodes(ctx, sreq, []core.Release{pin.Release})
@@ -3872,23 +3872,6 @@ func (s *Service) rankRejection(env rankEnv, key core.RatingKey, rel core.Releas
 	return ""
 }
 
-const postedBeforeScreening = "Posted before the film was shown anywhere"
-
-func moviePublishCutoff(t *core.Title) time.Time {
-	if t.Type != core.TypeMovie || t.FirstPublicScreening.IsZero() {
-		return time.Time{}
-	}
-	return t.FirstPublicScreening.Add(-24 * time.Hour)
-}
-
-func moviePublishRejection(rel core.Release, cutoff time.Time) string {
-	// Native local releases use their modification time as PubDate.
-	if !cutoff.IsZero() && !rel.PubDate.IsZero() && !rel.GrantedLocalFile() && rel.PubDate.Before(cutoff) {
-		return postedBeforeScreening
-	}
-	return ""
-}
-
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
 	var titleRej releaseTitleRejections
 	t := req.Title
@@ -4006,9 +3989,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	inputs := make([]rankInput, len(results))
 	corroborated := false
-	publishCutoff := moviePublishCutoff(t)
+	publication := releasepolicy.MoviePublicationFor(t, now)
 	for i, rel := range results {
-		if reason := moviePublishRejection(rel, publishCutoff); reason != "" {
+		if reason := publication.Reject(rel); reason != "" {
 			inputs[i] = rankInput{identityReason: reason}
 			continue
 		}
@@ -4099,10 +4082,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		pinned := (pinID != "" && rel.ID == pinID) || (env.consolePin != nil && sameConsoleSource(rel, *env.consolePin))
-		if inputs[ri].identityReason == postedBeforeScreening {
+		if reason := inputs[ri].identityReason; reason == releasepolicy.PostedBeforeScreening || reason == releasepolicy.PostedBeforeHomeRelease {
 			if trace != nil {
 				ct := pinCandidateTrace(rel)
-				ct.Rejected, ct.Reason, ct.Pinned = true, postedBeforeScreening, pinned
+				ct.Rejected, ct.Reason, ct.Pinned = true, reason, pinned
 				trace.Candidates = append(trace.Candidates, ct)
 			}
 			continue

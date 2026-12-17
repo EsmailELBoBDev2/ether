@@ -363,7 +363,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
     override: {
       enabled: true,
       status: true,
-      quality: false,
+      quality: true,
       ratings: false,
       details: false,
       ageRating: false,
@@ -374,6 +374,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       ribbonTrigger: "status",
       ribbonContent: "network_and_label",
       ribbonColor: "auto",
+      qualityStyle: "edge_pill",
       canvas: {},
     },
   },

@@ -1408,10 +1408,11 @@ type SetupStep struct {
 	LinkLabel     string            `json:"linkLabel,omitempty"`
 }
 
-// SetupPairing declares the two plugin routes for a device pairing step.
+// SetupPairing selects an Ether adapter or two distinct plugin-issued routes.
 type SetupPairing struct {
-	Start string `json:"start"` // POST returns a SetupPairingChallenge.
-	Poll  string `json:"poll"`  // POST returns a SetupPairingResult.
+	Adapter string `json:"adapter,omitempty"` // Key of this plugin's frontend adapter with pairingPaths.
+	Start   string `json:"start,omitempty"`   // POST returns a SetupPairingChallenge.
+	Poll    string `json:"poll,omitempty"`    // POST returns a SetupPairingResult.
 }
 
 // Request is one HTTP-shaped call from Ether to a plugin (SPEC §5.1.2).

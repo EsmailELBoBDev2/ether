@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -2615,6 +2616,33 @@ func (c *librariesConsole) setupHandler() http.Handler {
 			return
 		}
 		libJSON(w, http.StatusOK, result)
+	})
+	mux.HandleFunc("POST /{plugin}/{step}/pairing/complete", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		access, _ := admin.RequestAccess(r.Context())
+		if !access.Owner {
+			libError(w, http.StatusForbidden, "Owner required")
+			return
+		}
+		var body struct {
+			ViewerID int64 `json:"viewerId"`
+		}
+		if !decodeLibBody(w, r, &body) {
+			return
+		}
+		if body.ViewerID <= 0 {
+			libError(w, http.StatusBadRequest, "Choose a viewer")
+			return
+		}
+		paired, err := c.app.pluginsRT.mgr.CompleteAdapterSetupPairing(r.Context(), r.PathValue("plugin"), r.PathValue("step"), body.ViewerID)
+		if err != nil {
+			libError(w, http.StatusBadRequest, "Could not check pairing")
+			return
+		}
+		libJSON(w, http.StatusOK, map[string]bool{"paired": paired})
 	})
 	mux.HandleFunc("POST /{plugin}/{step}/pairing/start", func(w http.ResponseWriter, r *http.Request) {
 		if !guard(w) {

@@ -476,7 +476,7 @@ export interface SetupStepSpec {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
-  pairing?: { start: string; poll: string };
+  pairing?: { adapter: string } | { start: string; poll: string };
   link?: string;
   linkLabel?: string;
 }
@@ -801,6 +801,16 @@ export const librariesApi = {
     apiFetch<{ detail?: string; job?: string }>(
       `/plugins-setup/${encodeURIComponent(plugin)}/${encodeURIComponent(step)}/action?locale=${encodeURIComponent(locale)}`,
       { method: "POST" },
+    ),
+  completeAdapterSetupPairing: (
+    plugin: string,
+    step: string,
+    viewerId: number,
+    signal: AbortSignal,
+  ) =>
+    apiFetch<{ paired: boolean }>(
+      `/plugins-setup/${encodeURIComponent(plugin)}/${encodeURIComponent(step)}/pairing/complete`,
+      { method: "POST", body: JSON.stringify({ viewerId }), signal },
     ),
   startSetupPairing: (plugin: string, step: string, locale: string, signal: AbortSignal) =>
     apiFetch<SetupPairingSession>(

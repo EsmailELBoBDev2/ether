@@ -1185,15 +1185,23 @@ export interface SetupStep {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
-  pairing?: SetupPairing;
+  pairing?: SetupPairing | AdapterSetupPairing;
   link?: string;
   linkLabel?: string;
 }
 
 /** Two distinct plugin routes under /ether/v1/setup/<step>/. */
 export interface SetupPairing {
+  adapter?: never;
   start: string;
   poll: string;
+}
+
+/** Key of this plugin's frontend adapter with pairingPaths. */
+export interface AdapterSetupPairing {
+  adapter: string;
+  start?: never;
+  poll?: never;
 }
 
 export interface SetupMeta {

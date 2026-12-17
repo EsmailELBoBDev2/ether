@@ -24,9 +24,6 @@ func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.K
 	}
 	fk := flightKeyForItem(item.Ref, part)
 	fk.variant = "detail-files"
-	if cached, ok := r.cachedCandidates(fk); ok {
-		return cached
-	}
 	if r.detailMissActive(fk) {
 		return nil
 	}
@@ -43,6 +40,9 @@ func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.K
 	grants, err := r.mgr.GrantsOf(ctx, rec.PluginID)
 	if err != nil || len(grants.Folders) == 0 || slices.Contains(grants.Revoked, "folders") {
 		return nil
+	}
+	if cached, ok := r.cachedCandidates(fk); ok {
+		return cached
 	}
 	ctx = context.WithValue(ctx, kindPriorityProbeKey{}, true)
 	ctx = context.WithValue(ctx, resolveCallCapKey{}, detailFileBudget)

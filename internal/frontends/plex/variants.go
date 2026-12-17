@@ -42,9 +42,6 @@ const variantRenderBudget = 3 * time.Second // incl. the resolver's in-flight wa
 // the Auto part, or a registry id for a variant part (with its release).
 // releaseID is non-empty only when the registry resolved a variant.
 func (s *Server) partTitle(partID int64) (key frontend.RatingKey, releaseID string, ok bool) {
-	if isUnboundVariantPart(partID) {
-		return 0, "", false
-	}
 	if partID >= releaseHandlePartBase && partID < 2*releaseHandlePartBase {
 		return s.releaseChoices.partHandle(partID)
 	}
@@ -58,7 +55,7 @@ func (s *Server) partTitle(partID int64) (key frontend.RatingKey, releaseID stri
 	// handlePartSelect keeps the stream's own title when the part id is in
 	// the variant block and the registry did not claim it.
 	k := frontend.RatingKey(partID)
-	if k.Valid() && isPlayableKey(k) {
+	if !isUnboundVariantPart(partID) && k.Valid() && isPlayableKey(k) {
 		return k, "", true
 	}
 	return 0, "", false
@@ -82,12 +79,13 @@ func isVersionPartID(id int64) bool {
 }
 
 func partItemHint(q url.Values) frontend.RatingKey {
-	key, err := strconv.ParseInt(q.Get("etherItem"), 10, 64)
-	k := frontend.RatingKey(key)
-	if err != nil || !k.Valid() || !isPlayableKey(k) || isUnboundVariantPart(key) {
-		return 0
+	for _, name := range []string{"etherItem", "ratingKey", "key"} {
+		key := keyFromPath(q.Get(name))
+		if key.Valid() && isPlayableKey(key) && !isVersionPartID(int64(key)) {
+			return key
+		}
 	}
-	return k
+	return 0
 }
 
 // An unbound ID can still select a version in a menu issued to this client.
@@ -131,7 +129,9 @@ func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key front
 }
 
 func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingKey, id int64) {
-	s.log.InfoContext(ctx, "Plex version Part unavailable, playing Auto", "key", key, "part", id)
+	if s.log != nil && (s.variantIDs == nil || s.variantIDs.noteMissingPart(key, id)) {
+		s.log.InfoContext(ctx, "Plex version Part unavailable, playing Auto", "key", key, "part", id)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -474,15 +474,20 @@ func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id i
 	if id != int64(t.Key) {
 		m.ID = id
 		m.Part[0].ID = id
-		m.Part[0].Key = mediaPartKey(id, stamp, v.Info)
-		if isUnboundVariantPart(id) {
-			m.Part[0].Key += "?etherItem=" + t.Key.String()
-		}
+		m.Part[0].Key = versionPartKey(t.Key, id, stamp, v.Info)
 	}
 	if label != "" {
 		m.Extra = []model.Attr{model.A("title", label)}
 	}
 	return m
+}
+
+func versionPartKey(key frontend.RatingKey, id, stamp int64, info frontend.MediaInfo) string {
+	path := mediaPartKey(id, stamp, info)
+	if isUnboundVariantPart(id) {
+		path += "?etherItem=" + key.String()
+	}
+	return path
 }
 
 func applyMediaEdition(m *model.Media, label, edition string) {

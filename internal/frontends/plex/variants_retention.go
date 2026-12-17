@@ -3,16 +3,59 @@ package plex
 import (
 	"context"
 	"database/sql"
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 type variantRef struct {
 	key       frontend.RatingKey
 	releaseID string
 }
-type variantIDRegistry struct{ shared frontend.VariantIDs }
+
+const maxUnboundVariantParts = 16_384
+
+type variantIDRegistry struct {
+	shared frontend.VariantIDs
+
+	mu      sync.Mutex
+	unbound map[int64]variantRef
+	misses  map[missingVariantPart]struct{}
+}
+
+type missingVariantPart struct {
+	id  int64
+	key frontend.RatingKey
+}
+
+func (r *variantIDRegistry) rememberUnbound(ref frontend.VariantRef, id int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unbound == nil || len(r.unbound) >= maxUnboundVariantParts {
+		r.unbound = make(map[int64]variantRef)
+	}
+	next := variantRef{ref.Key, ref.ReleaseID}
+	if prior, exists := r.unbound[id]; exists && prior != next {
+		// Defer to the item's issued menu if the hashes collide.
+		next = variantRef{}
+	}
+	r.unbound[id] = next
+}
+
+func (r *variantIDRegistry) noteMissingPart(key frontend.RatingKey, id int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	miss := missingVariantPart{id, key}
+	if _, seen := r.misses[miss]; seen {
+		return false
+	}
+	if r.misses == nil || len(r.misses) >= maxUnboundVariantParts {
+		r.misses = make(map[missingVariantPart]struct{})
+	}
+	r.misses[miss] = struct{}{}
+	return true
+}
 
 func newVariantIDRegistry(rt frontend.SessionRuntime, db *sql.DB) *variantIDRegistry {
 	return newVariantIDRegistryAt(rt, db, time.Now)
@@ -27,6 +70,12 @@ func (r *variantIDRegistry) idFor(key frontend.RatingKey, release string) int64 
 	return r.shared.IDFor(key, release)
 }
 func (r *variantIDRegistry) lookup(id int64) (variantRef, bool) {
+	if isUnboundVariantPart(id) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		ref := r.unbound[id]
+		return ref, ref.key != 0
+	}
 	ref, ok := r.shared.Lookup(id)
 	return variantRef{ref.Key, ref.ReleaseID}, ok
 }

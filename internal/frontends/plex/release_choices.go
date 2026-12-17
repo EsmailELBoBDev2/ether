@@ -272,6 +272,11 @@ func isReleaseChoice(selector string) bool {
 	return strings.HasPrefix(selector, releaseChoicePrefix) || strings.HasPrefix(selector, releaseHandlePrefix)
 }
 
+func isVaultPackChoice(selector string) bool {
+	id, stock := strings.CutPrefix(selector, releaseChoicePrefix)
+	return stock && partids.IsVaultPack(id)
+}
+
 func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *frontend.Title, req frontend.ResolveRequest, versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
 	if len(versions) > 0 && versions[0].FixedLabel {
 		return versions
@@ -340,7 +345,9 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 	var release frontend.Release
 	var playID string
 	if id, stock := strings.CutPrefix(selector, releaseChoicePrefix); stock {
-		if partids.IsVaultPack(id) {
+		if offer, found := s.issuedVersion(s.playIdentityFor(pr, key), selector); partids.IsVaultPack(id) && found && partids.VaultPack(offer.Release) == id {
+			release = offer.Release
+		} else if partids.IsVaultPack(id) {
 			// Reapply the current episode numbering to the stored descriptor.
 			// A Part binding identifies the pack, while the release still
 			// carries the file target and the evidence needed to open it.

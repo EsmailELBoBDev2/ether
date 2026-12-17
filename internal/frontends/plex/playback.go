@@ -2345,12 +2345,16 @@ func (s *Server) decisionMedia(t *frontend.Title, ps *frontend.PlaySession, dec 
 		if p.mediaID != int64(t.Key) {
 			m.ID = p.mediaID
 			m.Part[0].ID = p.mediaID
-			m.Part[0].Key = mediaPartKey(p.mediaID, stamp, info)
+			m.Part[0].Key = versionPartKey(t.Key, p.mediaID, stamp, info)
 		}
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, s.now())
 	}
 	if ps.OriginalRevision != "" {
-		m.Part[0].Key += "?sourceRevision=" + ps.OriginalRevision
+		sep := "?"
+		if strings.Contains(m.Part[0].Key, "?") {
+			sep = "&"
+		}
+		m.Part[0].Key += sep + "sourceRevision=" + ps.OriginalRevision
 	}
 	if ps.Resolution != nil && (s.previewSource(context.Background(), ps, false, nil) || s.trickplayAvailable(frontend.TrickplayCacheKey(ps))) {
 		m.Part[0].Indexes = "sd"
@@ -4492,7 +4496,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		s.observeClientAdmission(pr, caps)
 		// A restart after a track change keeps the release being watched.
 		partSelector := releaseID
-		if admittedRelease != "" {
+		if admittedRelease != "" && !isVaultPackChoice(releaseID) {
 			partSelector = admittedRelease
 		}
 		partCtx := context.WithValue(ctx, partDownloadCtxKey{}, download)
@@ -4671,7 +4675,10 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve and authorize the part before interpreting either selector.
 	key, _, found := s.partTitle(rawID)
-	if !found || (!s.isExpKindKey(key) && s.catalog() == nil) {
+	if !found {
+		key = partItemHint(r.URL.Query())
+	}
+	if key == 0 || (!s.isExpKindKey(key) && s.catalog() == nil) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}

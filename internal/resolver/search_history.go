@@ -72,21 +72,23 @@ type SearchCandidate struct {
 	Name      string `json:"name"`
 	Indexer   string `json:"indexer,omitempty"`
 	IndexerID string `json:"indexerId,omitempty"`
-	// Origin is the indexer behind an aggregator, as the feed named it; nil
-	// when it named none.
-	Origin        *core.ReleaseOrigin `json:"origin,omitempty"`
-	PackID        string              `json:"packId,omitempty"`
-	Protocol      string              `json:"protocol,omitempty"`
-	InfoHash      string              `json:"infoHash,omitempty"`
-	GUID          string              `json:"guid,omitempty"`
-	Size          int64               `json:"size,omitempty"`
-	Height        int                 `json:"height,omitempty"`
-	Score         float64             `json:"score,omitempty"`
-	CustomFormats []FormatMatch       `json:"customFormats,omitempty"`
-	Rank          int                 `json:"rank,omitempty"`
-	Disposition   string              `json:"disposition"`
-	Code          string              `json:"code,omitempty"`
-	Reason        string              `json:"reason,omitempty"`
+	// origin is the indexer behind an aggregator, as the feed named it; nil
+	// when it named none. Like the trace's, it is kept out of ordinary JSON:
+	// only private storage and the owner console project it
+	// (searchWithOrigins).
+	origin        *core.ReleaseOrigin
+	PackID        string        `json:"packId,omitempty"`
+	Protocol      string        `json:"protocol,omitempty"`
+	InfoHash      string        `json:"infoHash,omitempty"`
+	GUID          string        `json:"guid,omitempty"`
+	Size          int64         `json:"size,omitempty"`
+	Height        int           `json:"height,omitempty"`
+	Score         float64       `json:"score,omitempty"`
+	CustomFormats []FormatMatch `json:"customFormats,omitempty"`
+	Rank          int           `json:"rank,omitempty"`
+	Disposition   string        `json:"disposition"`
+	Code          string        `json:"code,omitempty"`
+	Reason        string        `json:"reason,omitempty"`
 	// DuplicateOf is the 1-based row this one was grouped under as the same
 	// release (another indexer's copy, or a repost).
 	DuplicateOf   int   `json:"duplicateOf,omitempty"`
@@ -96,6 +98,36 @@ type SearchCandidate struct {
 	Healthy       bool  `json:"healthy,omitempty"`
 	FetchMillis   int64 `json:"fetchMs,omitempty"`
 	HealthMillis  int64 `json:"healthMs,omitempty"`
+}
+
+// searchCandidateWithOrigin is a stored row with its origin, the form used
+// for private storage, diagnostic redaction and owner console responses.
+type searchCandidateWithOrigin struct {
+	SearchCandidate
+	Origin *core.ReleaseOrigin `json:"origin,omitempty"`
+}
+
+func searchWithOrigins(rows []SearchCandidate) []searchCandidateWithOrigin {
+	if rows == nil {
+		return nil
+	}
+	out := make([]searchCandidateWithOrigin, len(rows))
+	for i, r := range rows {
+		out[i] = searchCandidateWithOrigin{SearchCandidate: r, Origin: r.origin}
+	}
+	return out
+}
+
+func searchFromStored(stored []searchCandidateWithOrigin) []SearchCandidate {
+	if stored == nil {
+		return nil
+	}
+	out := make([]SearchCandidate, len(stored))
+	for i, r := range stored {
+		out[i] = r.SearchCandidate
+		out[i].origin = r.Origin
+	}
+	return out
 }
 
 // candidateSource keeps the source facts a stored search needs. It copies
@@ -225,7 +257,7 @@ func searchCandidates(tr Trace) []SearchCandidate {
 		}
 		if c.origin != nil {
 			origin := *c.origin
-			row.Origin = &origin
+			row.origin = &origin
 		}
 		if row.Disposition == DispositionDuplicate && row.Reason == "" {
 			row.Reason = "same release as another row"
@@ -255,10 +287,10 @@ var (
 // encodeSearch returns the compressed rows and how many it holds.
 func encodeSearch(rows []SearchCandidate) ([]byte, int, error) {
 	rows = rows[:min(len(rows), historySearchLimit)]
-	raw, err := json.Marshal(rows)
+	raw, err := json.Marshal(searchWithOrigins(rows))
 	for err == nil && len(raw) > historySearchBytes && len(rows) > 0 {
 		rows = rows[:len(rows)*historySearchBytes/len(raw)*9/10]
-		raw, err = json.Marshal(rows)
+		raw, err = json.Marshal(searchWithOrigins(rows))
 	}
 	if err != nil {
 		return nil, 0, err
@@ -284,24 +316,24 @@ func decodeSearch(blob []byte) ([]SearchCandidate, error) {
 	if err != nil || len(raw) > historySearchBytes {
 		return nil, errors.Join(errSearchBlob, err)
 	}
-	var rows []SearchCandidate
+	var rows []searchCandidateWithOrigin
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, errors.Join(errSearchBlob, err)
 	}
-	return rows, nil
+	return searchFromStored(rows), nil
 }
 
 // redactSearch applies a caller's diagnostic redaction to stored rows.
 func redactSearch(ctx context.Context, rows []SearchCandidate, redact func(context.Context, string) string) []SearchCandidate {
-	raw, err := json.Marshal(rows)
+	raw, err := json.Marshal(searchWithOrigins(rows))
 	if err != nil {
 		return nil
 	}
-	var clean []SearchCandidate
+	var clean []searchCandidateWithOrigin
 	if json.Unmarshal([]byte(redact(ctx, string(raw))), &clean) != nil {
 		return nil
 	}
-	return clean
+	return searchFromStored(clean)
 }
 
 // loadSearch reads one stored search, or nil when the row has none (rows

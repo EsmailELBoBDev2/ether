@@ -834,12 +834,13 @@ func (h *consoleAPI) unblock(w http.ResponseWriter, r *http.Request) {
 
 type consoleHistoryRecord struct {
 	HistoryRecord
-	Origin *core.ReleaseOrigin `json:"origin,omitempty"`
-	Trace  *traceWithOrigins   `json:"trace,omitempty"`
+	Origin *core.ReleaseOrigin         `json:"origin,omitempty"`
+	Trace  *traceWithOrigins           `json:"trace,omitempty"`
+	Search []searchCandidateWithOrigin `json:"search,omitempty"`
 }
 
 func browserHistory(h HistoryRecord) consoleHistoryRecord {
-	out := consoleHistoryRecord{HistoryRecord: h, Origin: h.origin}
+	out := consoleHistoryRecord{HistoryRecord: h, Origin: h.origin, Search: searchWithOrigins(h.Search)}
 	if h.Trace != nil {
 		trace := projectTraceOrigins(h.Trace)
 		out.Trace = &trace

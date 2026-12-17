@@ -691,14 +691,28 @@ func TestStoredSearchKeepsTheAggregatorOrigin(t *testing.T) {
 				t.Fatalf("listing %+v %v", items, err)
 			}
 			byID := map[string]SearchCandidate{}
-			for _, r := range storedSearch(t, svc, items[0].ID) {
+			stored := storedSearch(t, svc, items[0].ID)
+			for _, r := range stored {
 				byID[r.ReleaseID] = r
 			}
-			if got := byID["ep-a"].Origin; got == nil || *got != *aggregated.Origin || byID["ep-a"].Indexer != "prowlarr" {
+			if got := byID["ep-a"].origin; got == nil || *got != *aggregated.Origin || byID["ep-a"].Indexer != "prowlarr" {
 				t.Fatalf("aggregated row %+v origin %+v", byID["ep-a"], got)
 			}
-			if got := byID["ep-b"].Origin; got != nil || byID["ep-b"].ReleaseID == "" {
+			if got := byID["ep-b"].origin; got != nil || byID["ep-b"].ReleaseID == "" {
 				t.Fatalf("plain row %+v origin %+v", byID["ep-b"], got)
+			}
+			// Ordinary JSON of a row or a populated record never names the
+			// origin; only private storage and the owner console do.
+			for _, v := range []any{byID["ep-a"], stored, HistoryRecord{Search: stored}} {
+				raw, err := json.Marshal(v)
+				if err != nil || strings.Contains(string(raw), "origin") || strings.Contains(string(raw), "NZBgeek") {
+					t.Fatalf("plain JSON names the origin: %s %v", raw, err)
+				}
+			}
+			// A caller's diagnostic redaction keeps it.
+			if clean := redactSearch(ctx, stored, func(_ context.Context, s string) string { return s }); len(clean) != 2 ||
+				!slices.ContainsFunc(clean, func(r SearchCandidate) bool { return r.origin != nil && *r.origin == *aggregated.Origin }) {
+				t.Fatalf("redaction lost the origin: %+v", clean)
 			}
 
 			rec := httptest.NewRecorder()

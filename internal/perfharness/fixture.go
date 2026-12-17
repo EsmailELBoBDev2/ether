@@ -98,9 +98,11 @@ var fixtureTriggerTables = []string{"catalog_titles", "catalog_genres", "catalog
 
 // Network presence and section revisions count changes as they happen.
 // Keep their triggers and the show-date updates that advance section revisions.
+// Keep Plex Part anchor allocation in title insertion order, as in production.
 func keepFixtureTrigger(name string) bool {
 	return strings.HasPrefix(name, "a_network_") || strings.HasPrefix(name, "network_") ||
-		strings.HasPrefix(name, "section_hubs_") || strings.HasPrefix(name, "catalog_show_added_")
+		strings.HasPrefix(name, "section_hubs_") || strings.HasPrefix(name, "catalog_show_added_") ||
+		strings.HasPrefix(name, "catalog_plex_part_anchor_")
 }
 
 // generate is Generate; live keeps every trigger on instead, as production

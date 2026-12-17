@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	releaseChoicePrefix   = frontend.PlexReleaseChoicePrefix
+	releaseChoicePrefix   = partids.ReleaseChoicePrefix
 	releaseHandlePrefix   = "release-handle:"
 	releaseSearchInterval = 30 * time.Second
 	releaseHandleTTL      = 5 * time.Minute

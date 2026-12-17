@@ -202,6 +202,9 @@ var tierUntouchedTables = []string{
 	"maintenance_task", // Maintenance task scheduling and status.
 	// Sealed playback reservations name a session and generation, never a title.
 	"clusterplayback_unpublished",
+	// Receipt claims are durable until expiry to enforce at-most-once
+	// interactions. The digest and action carry no title key.
+	"experience_receipt_token_claims",
 	"plexwatch_pms_export_clock",
 	"transcode_decode_caps", // Device capabilities hold no title references.
 	// Jobs reference a permanent keep_bindings row, already a touch
@@ -291,6 +294,9 @@ var tierUntouchedTables = []string{
 	"libraries", "libraries_", "plugin_", "plugins_setup", "plugins_schedule_runs",
 	// Id mappings (see above).
 	"frontend_compact_ids", "frontend_compact_id_counters", "silo_source_offer_ids", "frontend_client_families", "frontend_clients_seen",
+	// Release publication supplies the title and release pair. The assigned
+	// Part ID survives cache refresh and eviction without pinning the title.
+	"plex_release_parts",
 	// Vela replay data, installed skins and the download admission lock hold no title references.
 	"vela_replays", "vela_skins", "vela_download_admission",
 	// Profile preferences, credentials and group membership name viewers only.

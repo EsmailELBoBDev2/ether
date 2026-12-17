@@ -140,7 +140,15 @@ CREATE TABLE auth_users_new (
 	updated_at         INTEGER NOT NULL,
 	last_seen_at       INTEGER NOT NULL DEFAULT 0
 );
-INSERT INTO auth_users_new SELECT * FROM auth_users;
+INSERT INTO auth_users_new (
+	id, plex_id, uuid, username, title, email, thumb, is_owner, is_home,
+	restricted, active, origin, plex_sections, stream_limit, max_content_rating,
+	subtitle_languages, audio_languages, allowed_sections, created_at, updated_at, last_seen_at
+)
+SELECT id, plex_id, uuid, username, title, email, thumb, is_owner, is_home,
+	restricted, active, origin, plex_sections, stream_limit, max_content_rating,
+	subtitle_languages, audio_languages, allowed_sections, created_at, updated_at, last_seen_at
+FROM auth_users;
 DROP TABLE auth_users;
 ALTER TABLE auth_users_new RENAME TO auth_users;
 CREATE UNIQUE INDEX auth_users_one_owner ON auth_users(is_owner) WHERE is_owner=1;

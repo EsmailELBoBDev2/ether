@@ -259,9 +259,15 @@ func TestFetchRecordNeverDelaysTheFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel := core.Release{ID: "rel-1", GUID: "guid-1", Name: "Show.S01E02.1080p", NZBURL: ix.server.URL + "/nzb?id=1"}
+	start := time.Now()
 	body, err := c.FetchNZB(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), rel)
 	if err != nil || string(body) != recordedNZB {
 		t.Fatalf("fetch with the record blocked: %q %v", body, err)
+	}
+	// The database stays locked for seconds per write attempt: a fetch that
+	// waited on the record would take at least that long.
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("fetch waited %v for the locked database", took)
 	}
 	for i := range fetchLogQueueLimit + 50 {
 		c.cacheWriter.fetches.add(db, fetchLogItem{rec: &fetchRecord{id: fmt.Sprint("x", i), requests: 1, outcome: FetchDownloaded}})

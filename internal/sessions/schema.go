@@ -9,6 +9,9 @@ import (
 
 func init() {
 	store.RegisterAfter("sessions", "plex") // Historical migration identity.
+	store.RegisterAfter("plex_playqueue_client", "plex")
+	store.Register("plex_playqueue_client", 1, `CREATE INDEX plex_playqueues_client ON plex_playqueues(user_id, (`+sqliteQueueClient+`));`)
+	store.RegisterDialect("plex_playqueue_client", 1, store.Postgres, `CREATE INDEX plex_playqueues_client ON plex_playqueues(user_id, (`+postgresQueueClient+`));`)
 	// Keep the historical Plex migration unchanged, including play queues.
 
 	store.Register("plex", 2 /* Historical migration identity. */, `

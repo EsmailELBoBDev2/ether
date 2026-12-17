@@ -22,6 +22,8 @@ type BookkeepingWrite struct {
 	// Apply must be idempotent and use only the supplied transaction.
 	Apply     func(context.Context, *sql.Tx) error
 	Committed func()
+	// CommitGroup runs a shared post-commit action once per transaction.
+	CommitGroup string
 }
 
 type bookkeepingWriter struct {
@@ -196,9 +198,14 @@ func (w *bookkeepingWriter) apply(ctx context.Context, batch []bookkeepingEntry)
 		}
 	}
 	w.mu.Unlock()
+	called := make(map[string]bool)
 	for _, entry := range batch {
-		if entry.write.Committed != nil {
+		group := entry.write.CommitGroup
+		if entry.write.Committed != nil && (group == "" || !called[group]) {
 			entry.write.Committed()
+			if group != "" {
+				called[group] = true
+			}
 		}
 	}
 	return nil

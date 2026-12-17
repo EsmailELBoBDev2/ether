@@ -547,7 +547,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	if err := s.reload(ctx); err != nil {
 		return nil, err
 	}
-	if o.AsyncProfileRefresh {
+	if o.AsyncProfileRefresh && !store.HasBookkeeping(db) {
 		s.profileWrites = store.NewOutbox(store.OutboxOptions[int64, func(context.Context) error]{
 			SQLiteDB: db,
 			Name:     "Plex viewer profiles", Logger: s.log, Cap: o.MaxCacheEntries, Timeout: time.Second,
@@ -1220,7 +1220,23 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		}
 		// A sync may have revoked this account during HasServer. The upsert
 		// preserves active=0 on existing rows; activeUser below then refuses it.
-		if currentID > 0 && s.profileWrites != nil {
+		if currentID > 0 && store.HasBookkeeping(s.db) {
+			localID = currentID
+			at := s.o.Now().Unix()
+			profile := *acct
+			store.QueueBookkeeping(s.db, store.BookkeepingKey{Kind: "Plex viewer profile", ID: strconv.FormatInt(currentID, 10)}, store.BookkeepingWrite{
+				ObservedAt: at,
+				Apply: func(ctx context.Context, tx *sql.Tx) error {
+					err := saveValidatedProfile(ctx, tx, &profile, owner, at, currentID)
+					if errors.Is(err, core.ErrUnauthorized) {
+						// A membership change made the observation obsolete.
+						return nil
+					}
+					return err
+				},
+				Committed: s.reloadAfterProfileWrite, CommitGroup: "Plex profile refresh",
+			})
+		} else if currentID > 0 && s.profileWrites != nil {
 			localID = currentID
 			at := s.o.Now().Unix()
 			profile := *acct
@@ -1249,12 +1265,21 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		if thumbDiffers {
 			viewer, plexID, thumb, at := localID, acct.ID, acct.Thumb, s.o.Now().Unix()
 			write := func(ctx context.Context) error {
-				if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET thumb=?, updated_at=? WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?`, thumb, at, viewer, plexID, at); err != nil {
+				if _, err := s.db.ExecContext(ctx, plexThumbUpdate, thumb, at, viewer, plexID, at); err != nil {
 					return err
 				}
 				return s.reload(ctx)
 			}
-			if s.profileWrites != nil {
+			if store.HasBookkeeping(s.db) {
+				store.QueueBookkeeping(s.db, store.BookkeepingKey{Kind: "Plex viewer thumb", ID: strconv.FormatInt(viewer, 10)}, store.BookkeepingWrite{
+					ObservedAt: at,
+					Apply: func(ctx context.Context, tx *sql.Tx) error {
+						_, err := tx.ExecContext(ctx, plexThumbUpdate, thumb, at, viewer, plexID, at)
+						return err
+					},
+					Committed: s.reloadAfterProfileWrite, CommitGroup: "Plex profile refresh",
+				})
+			} else if s.profileWrites != nil {
 				if _, pending := s.profileWrites.Pending(viewer); !pending {
 					s.profileWrites.Enqueue(viewer, write)
 				}
@@ -1434,26 +1459,7 @@ func (s *Service) upsertValidatedAt(ctx context.Context, a *plextv.Account, owne
 		return 0, err
 	}
 	defer tx.Rollback()
-	explicitTitle := strings.TrimSpace(a.FriendlyName)
-	if explicitTitle == "" {
-		explicitTitle = a.Title
-	}
-	p := normalizePlexProfile(a.ID, a.UUID, a.Username, explicitTitle, a.Email, a.Thumb)
-	var display string
-	err = tx.QueryRowContext(ctx, `INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
-SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
-WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
-AND (CAST(? AS BIGINT)=0 OR EXISTS (SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?))
-ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at
-RETURNING title`,
-		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner, existingID, existingID, a.ID, now).Scan(&display)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, core.ErrUnauthorized
-	}
-	if err != nil {
-		return 0, fmt.Errorf("auth: save user: %w", err)
-	}
-	if err := upsertPlexLink(ctx, tx, a.ID, display, now); err != nil {
+	if err := saveValidatedProfile(ctx, tx, a, owner, now, existingID); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1466,6 +1472,43 @@ RETURNING title`,
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.byPlex[a.ID], nil
+}
+
+const plexThumbUpdate = `UPDATE auth_users SET thumb=?, updated_at=? WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?`
+
+func (s *Service) reloadAfterProfileWrite() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := s.reload(ctx); err != nil {
+		s.log.Debug("Plex viewer profile reload", "err", err)
+	}
+	s.notify("")
+}
+
+func saveValidatedProfile(ctx context.Context, tx *sql.Tx, a *plextv.Account, owner, now, existingID int64) error {
+	explicitTitle := strings.TrimSpace(a.FriendlyName)
+	if explicitTitle == "" {
+		explicitTitle = a.Title
+	}
+	p := normalizePlexProfile(a.ID, a.UUID, a.Username, explicitTitle, a.Email, a.Thumb)
+	var display string
+	err := tx.QueryRowContext(ctx, `INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
+SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
+WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
+AND (CAST(? AS BIGINT)=0 OR EXISTS (SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?))
+ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at
+RETURNING title`,
+		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner, existingID, existingID, a.ID, now).Scan(&display)
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.ErrUnauthorized
+	}
+	if err != nil {
+		return fmt.Errorf("auth: save user: %w", err)
+	}
+	if err := upsertPlexLink(ctx, tx, a.ID, display, now); err != nil {
+		return err
+	}
+	return nil
 }
 
 // BootstrapOwner creates the owner from config without network access (on

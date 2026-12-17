@@ -43,6 +43,7 @@ type playlistQueueShuffleReader interface {
 }
 
 func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	// URI expansion and visibility reads also repeat viewer and show facts.
 	r = r.WithContext(reqmemo.With(r.Context()))
 	ctx := r.Context()
@@ -288,7 +289,13 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	renderStarted := time.Now()
 	s.writePlayQueue(w, r, snap, true)
+	if queueType := q.Get("type"); queueType == "audio" || queueType == "music" {
+		s.log.Info("Plex music queue timing", "items", len(snap.Items),
+			"build_ms", renderStarted.Sub(started).Milliseconds(),
+			"render_ms", time.Since(renderStarted).Milliseconds())
+	}
 }
 
 // The queue can carry a stable Part/Media ID or the position from the

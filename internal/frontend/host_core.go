@@ -319,8 +319,6 @@ func IsStoredVersionPartID(id int64) bool {
 	return core.IsConfiguredVersionPartID(id) || partids.IsReleasePart(id)
 }
 
-const PlexReleaseChoicePrefix = partids.ReleaseChoicePrefix
-
 // IsAutoVersionSelector reports whether selector denotes the Auto slot (empty
 // or an encoded {"k":"auto"} configured selector).
 func IsAutoVersionSelector(selector string) bool {

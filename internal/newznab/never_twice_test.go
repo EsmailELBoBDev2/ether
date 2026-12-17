@@ -167,10 +167,10 @@ func TestPlayFetchCounts(t *testing.T) {
 		{"good purged", playableNZB, []string{"play:idx1:g1:a", "purge:idx1:g1", "play:idx1:g1:a"},
 			[]fetchStep{ok(1, 9), fail("vault: not found", 1, 3)}, []fetchStep{ok(1, 23), fail("vault: not found", 1, 3)}},
 		{"sparse", unplayableSparseNZB, []string{"play:idx1:g1:a", "play:idx1:g1:a", "later", "play:idx1:g1:a", "bg:idx1:g1:a", "play:idx2:g1:a"},
-			[]fetchStep{ok(1, 9), ok(2, 9), ok(3, 9), ok(4, 19), ok(5, 9)},
-			[]fetchStep{ok(1, 21), fail("payload missing", 1, 6), ok(2, 20), fail("payload missing", 2, 6), ok(3, 20)}},
+			[]fetchStep{ok(1, 9), ok(2, 9), ok(3, 9), ok(4, 15), ok(5, 9)},
+			[]fetchStep{ok(1, 15), fail("payload missing", 1, 6), ok(2, 15), fail("payload missing", 2, 6), ok(3, 15)}},
 		{"executable", unplayableExecutableNZB, []string{"play:idx1:g1:a", "play:idx1:g1:a", "later", "play:idx1:g1:a", "bg:idx1:g1:a"},
-			[]fetchStep{ok(1, 9), ok(2, 9), ok(3, 9), fail("not media", 4, 19)},
-			[]fetchStep{fail("not media", 1, 21), fail("not media", 2, 20), fail("not media", 3, 20), fail("not media", 4, 23)}},
+			[]fetchStep{ok(1, 9), ok(2, 9), ok(3, 9), fail("not media", 4, 15)},
+			[]fetchStep{fail("not media", 1, 15), fail("not media", 2, 15), fail("not media", 3, 15), fail("not media", 4, 18)}},
 	})
 }

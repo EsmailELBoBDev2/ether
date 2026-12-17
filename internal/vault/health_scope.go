@@ -2,6 +2,8 @@ package vault
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 )
 
@@ -56,6 +58,15 @@ func (v *library) stickyArgs() []any {
 	return []any{HealthDead, cur, cur, PlaybackScopePrefix + cur}
 }
 
+// provenDead matches a Dead an article check proved on the current provider
+// set; provenArgs are its arguments.
+const provenDead = `(health=? AND ?<>'' AND outcome_scope=?)`
+
+func (v *library) provenArgs() []any {
+	cur := v.providerScope()
+	return []any{HealthDead, cur, cur}
+}
+
 // markScoped writes h with scope unless the row's state matches guard.
 func (v *library) markScoped(ctx context.Context, k Key, h Health, scope, guard string, args ...any) (bool, error) {
 	if h != HealthDead {
@@ -77,12 +88,19 @@ func (v *library) MarkCheckedHealth(ctx context.Context, k Key, h Health, scope 
 	if !v.scopeCurrent(scope) {
 		return false, nil
 	}
+	guard, args := `(1=0)`, []any(nil)
 	if strings.HasPrefix(scope, PlaybackScopePrefix) || scope == "" && h == HealthDead {
-		// Unproven evidence does not replace a Dead a check proved.
-		cur := v.providerScope()
-		return v.markScoped(ctx, k, h, scope, `(health=? AND ?<>'' AND outcome_scope=?)`, HealthDead, cur, cur)
+		guard, args = provenDead, v.provenArgs() // unproven evidence does not replace a proved Dead
 	}
-	return v.markScoped(ctx, k, h, scope, `(1=0)`)
+	stored, err := v.markScoped(ctx, k, h, scope, guard, args...)
+	if err != nil || stored {
+		return stored, err
+	}
+	var one int
+	if err = v.DB.QueryRowContext(ctx, `SELECT 1 FROM vault_releases WHERE key=? AND dead=0`, k).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return false, err
 }
 
 func (v *library) MarkCheckedHealthIfUnchanged(ctx context.Context, observed Entry, h Health, scope string) (bool, error) {

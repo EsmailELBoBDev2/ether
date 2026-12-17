@@ -181,8 +181,11 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 				t.Fatal(err)
 			}
 			run.expect("after check", run.state(run.key), okNow)
+			if err := vault.MarkChecked(t.Context(), run.lib, "missing", vault.HealthOK, run.scope); !errors.Is(err, vault.ErrNotFound) {
+				t.Fatalf("a check of a missing record: %v", err)
+			}
 		})
-		t.Run(path+"/missing article mid-play, same providers, sample would pass: stays dead", func(t *testing.T) {
+		t.Run(path+"/missing article mid-play, same providers: a put keeps it, a healthy read clears it", func(t *testing.T) {
 			run := newScopeRun(t, path)
 			if err := vault.MarkPlaybackMissing(t.Context(), run.lib, run.key, run.scope, run.locked); err != nil {
 				t.Fatal(err)
@@ -191,9 +194,17 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			run.put("idx2", vault.PutRequest{})
 			run.expect("after another indexer", run.state(run.key), deadOn("p:S1"))
 			run.v.alive = true
-			run.expect("next Play", run.verify(), "rejected/0")
+			run.expect("next Play", run.verify(), "rejected/0") // the sample would pass
+			_ = run.lib.MarkHealth(t.Context(), run.key, vault.HealthOK)
+			run.expect("after a healthy live read", run.state(run.key), okNow) // as before
+		})
+		t.Run(path+"/missing article mid-play, then a provider change and a put: cleared", func(t *testing.T) {
+			run := newScopeRun(t, path)
+			if err := vault.MarkPlaybackMissing(t.Context(), run.lib, run.key, run.scope, run.locked); err != nil {
+				t.Fatal(err)
+			}
 			run.setScope("S2")
-			run.put("idx3", vault.PutRequest{})
+			run.put("idx2", vault.PutRequest{})
 			run.expect("after a provider change and a put", run.state(run.key), unset)
 		})
 		t.Run(path+"/dead on S, evicted at the cap, ordinary put: still dead on S", func(t *testing.T) {

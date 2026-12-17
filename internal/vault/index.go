@@ -1790,15 +1790,16 @@ func (v *library) update(ctx context.Context, k Key, set string, a ...any) error
 }
 
 // MarkHealth stores health a check did not scope (playback outcomes, debrid
-// checks). It leaves a Dead seen on the current providers alone.
+// checks). It leaves a Dead an article check proved on the current
+// providers alone; a healthy read replaces one seen mid-play, as before.
 func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
-	sticky, args := v.stickyArgs(), []any{}
+	proven, args := v.provenArgs(), []any{}
 	for _, set := range []any{h, v.Now().Unix(), ""} {
-		args = append(append(args, sticky...), set)
+		args = append(append(args, proven...), set)
 	}
-	if err := v.update(ctx, k, `health=CASE WHEN `+stickyDead+` THEN health ELSE ? END,
-		health_at=CASE WHEN `+stickyDead+` THEN health_at ELSE ? END,
-		outcome_scope=CASE WHEN `+stickyDead+` THEN outcome_scope ELSE ? END`, args...); err != nil {
+	if err := v.update(ctx, k, `health=CASE WHEN `+provenDead+` THEN health ELSE ? END,
+		health_at=CASE WHEN `+provenDead+` THEN health_at ELSE ? END,
+		outcome_scope=CASE WHEN `+provenDead+` THEN outcome_scope ELSE ? END`, args...); err != nil {
 		return err
 	}
 	v.healthChanged(ctx, k, h)

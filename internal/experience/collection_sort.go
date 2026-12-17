@@ -51,10 +51,14 @@ func (s *Service) indexedCollectionSort(ctx context.Context, v *core.User, key c
 	if !s.d.Visibility.CollectionAllowed(v, &col) {
 		return col, core.Page{}, true, core.ErrNotFound
 	}
+	before := len(page.Items)
 	if col.Upcoming {
 		page.Items = s.d.Visibility.UpcomingItems(ctx, v, page.Items, s.d.Now)
 	} else {
 		page.Items, err = s.allowTitles(ctx, v, page.Items)
+	}
+	if err == nil && len(page.Items) != before && q.MediaBrowserTypes && q.Sort == "" && !q.Desc {
+		return core.Collection{}, core.Page{}, false, nil
 	}
 	return col, page, true, err
 }

@@ -761,6 +761,28 @@ func (c *Catalog) boundedEpisodeCount(ctx context.Context, show core.Filter) (in
 		}
 		return countItemMatches(ctx, c.metadataReader(ctx), from+where, append(bindings, args...))
 	}
+	if show.EpisodeShowKey == 0 && show.IncludeKeys == nil && !ownedLibrarySource(show) && !hasIndexedChildFilter(show) &&
+		(show.ShowGateCutoff != 0 || storedShowScoped(show)) {
+		// Admit each series before looking at its episodes. In particular,
+		// a premiere gate must not make one rejected series' whole
+		// season history repeat the same evidence check for each episode.
+		where, args, err := c.storedEpisodesWhere(show)
+		if err != nil {
+			return 0, err
+		}
+		lo, hi := episodeKeyStart, c.storedEpisodeKeyEnd()
+		from := " FROM catalog_titles t" + c.indexedBy("catalog_episode_parent_admission") +
+			" CROSS JOIN catalog_titles e" + c.indexedBy("catalog_episode_parent_count") +
+			" WHERE t.type='show' AND e.show_key=t.key AND e.show_key<>0 AND e.key>? AND e.key<? AND "
+		if store.DialectOf(c.db) == store.Postgres {
+			// Keep each child range tied to its parent rather than letting
+			// a hash join read the entire episode relation before LIMIT.
+			from = " FROM catalog_titles t CROSS JOIN LATERAL (SELECT * FROM catalog_titles" +
+				" WHERE show_key=t.key AND show_key<>0 AND type='episode' AND adult=0 AND key>? AND key<? OFFSET 0) e" +
+				" WHERE t.type='show' AND "
+		}
+		return countItemMatches(ctx, c.metadataReader(ctx), from+where, append([]any{lo, hi}, args...))
+	}
 	where, args, err := c.storedEpisodesProbeWhere(show)
 	if err != nil {
 		return 0, err

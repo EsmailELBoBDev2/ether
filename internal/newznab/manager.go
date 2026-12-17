@@ -82,8 +82,12 @@ func (m *Manager) Close() {
 	usage.Wait()
 	m.retiringUsage.Wait()
 	cancel()
+	// The cache writer closes the rejected keepers of every client of this
+	// manager, removed ones included, after draining what feeds them.
 	if m.opts.cacheWriter != nil {
 		m.opts.cacheWriter.close()
+	} else {
+		m.opts.keepers.closeWithin(5 * time.Second)
 	}
 }
 
@@ -132,8 +136,9 @@ func NewManager(db *sql.DB, cfgs []config.Indexer, opts Options) *Manager {
 	if opts.HostLimiter == nil {
 		opts.HostLimiter = NewHostLimiter(opts.MaxPerHost)
 	}
+	opts.keepers = &rejectedKeepers{}
 	if db != nil {
-		opts.cacheWriter = &searchCacheWriter{db: db}
+		opts.cacheWriter = &searchCacheWriter{db: db, keepers: opts.keepers}
 	}
 	m := &Manager{db: db, opts: opts, par: opts.MaxParallel, hosts: opts.HostLimiter}
 	m.log = opts.Logger

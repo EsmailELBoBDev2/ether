@@ -126,16 +126,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				plexSlot := req.Client.Protocol == "plex" && !slots[j].Auto
 				if plexSlot {
 					version.Info = version.DisplayMedia(req.Title.Runtime)
+					// Carry the source rate separately from the slot's planning facts.
+					slots[j].CachedDisplayBitrateKbps = version.Info.BitrateKbps
+					slots[j].Label = version.Label
 				}
 				if version.Info.HasPlayableMedia() {
 					slots[j].Info = version.Info
-				}
-				if plexSlot {
-					// Carry the picked release's display rate without changing
-					// the lightweight slot's identity or advertised file facts.
-					slots[j].Label = version.Label
-					slots[j].Info.BitrateKbps = version.Info.BitrateKbps
-					slots[j].Info.SyntheticBitrate = false
 				}
 				break
 			}

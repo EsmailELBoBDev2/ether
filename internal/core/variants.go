@@ -77,6 +77,9 @@ type ReleaseVariant struct {
 	// Info is the expected media info, estimated from the release name until
 	// the release has been probed.
 	Info MediaInfo `json:"info"`
+	// CachedDisplayBitrateKbps carries the source-backed rate for a lightweight
+	// Plex slot that retains its placeholder release identity.
+	CachedDisplayBitrateKbps int `json:"-"`
 	// PreferredAudioStream is the viewer's selected stream index for these facts.
 	PreferredAudioStream *int `json:"-"`
 	// PreferredSubtitleStream is the viewer's selected stream index, or -1 for Off.

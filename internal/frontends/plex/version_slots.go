@@ -348,6 +348,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		raw := v.Info
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
+		if !streams && !mobileSummary && v.Info.Estimated {
+			// Older estimates may carry a planning rate without marking it
+			// synthetic. List rows need evidence from the file or release.
+			v.Info.SyntheticBitrate = true
+		}
 		v.Info = plexVersionDisplayMedia(v, t.Runtime)
 		if mobileDetail || mobileSummary {
 			// Older providers convey the mapped file rate in their media
@@ -390,9 +395,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			bitrate := m.Bitrate
 			unprobedListMedia(&m, t, claim, htmlTV)
-			if bitrate > 0 {
+			if m.Bitrate == 0 {
 				// The display rate can come from a selected file's size or
-				// from a cached offer behind a lightweight slot.
+				// a release name or cached offer behind a lightweight slot.
 				m.Bitrate = bitrate
 			}
 			m.Part[0].Bitrate = m.Bitrate
@@ -492,6 +497,11 @@ func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media
 		resolution = "unknown"
 	}
 	m.VideoResolution = resolution
+	if resolution == "4k" && strings.EqualFold(pr.Product, "Plex Web") && !v.Auto &&
+		placeholderSlot(v) && v.Info.Estimated && !v.Info.HasPlayableMedia() {
+		// This slot has a search tier but no file resolution for Web to use.
+		m.VideoResolution = ""
+	}
 	// Suppress the title's resolution even when Web has no suffix to show.
 	resolutionSuffix := resolution
 	if resolutionSuffix == "" {

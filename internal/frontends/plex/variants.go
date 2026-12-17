@@ -409,7 +409,23 @@ func variantInfoForClient(info frontend.MediaInfo, caps frontend.ClientCaps) fro
 var versionBitratePattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([0-9]+(?:\.[0-9]+)?)\s*([km])bps(?:$|[^a-z0-9])`)
 
 func plexVersionDisplayMedia(v frontend.ReleaseVariant, runtime time.Duration) frontend.MediaInfo {
+	cold := v.Info.Estimated && placeholderSlot(v)
+	discardStreamRates := v.Info.Estimated && v.Info.SyntheticBitrate
+	if cold {
+		v.Info.BitrateKbps = 0
+		v.Info.FileSize = 0
+		v.Release.Size = 0
+	}
 	info := v.DisplayMedia(runtime)
+	if cold || discardStreamRates {
+		info.Streams = slices.Clone(info.Streams)
+		for i := range info.Streams {
+			info.Streams[i].BitrateKbps = 0
+		}
+	}
+	if info.BitrateKbps == 0 {
+		info.BitrateKbps = v.CachedDisplayBitrateKbps
+	}
 	if info.BitrateKbps == 0 && v.Release.ID != "" && !placeholderSlot(v) {
 		if match := versionBitratePattern.FindStringSubmatch(v.Release.Name); match != nil {
 			rate, err := strconv.ParseFloat(match[1], 64)

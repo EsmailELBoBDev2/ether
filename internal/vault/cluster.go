@@ -140,6 +140,13 @@ func (s *clusteredStore) ByAliases(ctx context.Context, aliases []Alias) (Known,
 	return Known{}, false, nil
 }
 
+func (s *clusteredStore) AddAliases(ctx context.Context, k Key, aliases []Alias) error {
+	if l, ok := s.ReplicaStore.(AliasOutcomes); ok {
+		return l.AddAliases(ctx, k, aliases)
+	}
+	return nil
+}
+
 // RejectedRecord reads this node's copy only: rejected frames are not
 // copied between nodes.
 func (s *clusteredStore) RejectedRecord(ctx context.Context, k Key) (*Record, error) {

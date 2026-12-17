@@ -6,57 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
+	"slices"
 	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
-
-// ErrEvictedForPlay refuses background work a release the vault's size cap
-// evicted: only Play and kept titles download it again. Like every
-// foreground-only answer it is never evidence that the release is bad, so
-// callers defer instead of counting a failure, and a Play joining the
-// refused fetch downloads it.
-var ErrEvictedForPlay = fmt.Errorf("newznab: evicted release is downloaded again only for Play: %w", core.ErrForegroundOnly)
-
-// knownRejectedLimit bounds the in-memory answers for releases the vault
-// holds as rejected. Those answers never change (a rejected release is never
-// downloaded again), so the cache only saves the lookup statement.
-const knownRejectedLimit = 1024
-
-type knownRejected struct {
-	mu    sync.Mutex
-	cache *lru.Cache[vault.Alias, vault.Known]
-}
-
-func (k *knownRejected) get(aliases []vault.Alias) (vault.Known, bool) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.cache != nil {
-		for _, a := range aliases {
-			if v, ok := k.cache.Get(a); ok {
-				return v, true
-			}
-		}
-	}
-	return vault.Known{}, false
-}
-
-func (k *knownRejected) remember(aliases []vault.Alias, v vault.Known) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.cache == nil {
-		k.cache = lru.New(lru.Options[vault.Alias, vault.Known]{MaxEntries: knownRejectedLimit})
-	}
-	for _, a := range aliases {
-		k.cache.Add(a, v)
-	}
-}
 
 // evictedRefetch marks a download made again because the size cap evicted
 // the stored copy; the download record shows it.
@@ -84,7 +41,9 @@ func (c *Client) legacyNZBIDs(baseIDs []string) []string {
 // any of its identities, in one statement: a stored copy is served; a
 // rejected release gives the same answer its download gave, without
 // downloading it again; a removed one stays refused; an evicted good one is
-// downloaded again only for Play and kept titles. nil, nil means download.
+// downloaded again, and its download record says so. nil, nil means
+// download. A hit through one identity names the record under the
+// release's other identities too, written in the background.
 func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r core.Release, baseIDs []string, read func(vault.Key) ([]byte, error)) ([]byte, error) {
 	legacy := c.legacyNZBIDs(baseIDs)
 	aliases := make([]vault.Alias, 0, 8)
@@ -95,9 +54,6 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 	}
 	for _, id := range legacy {
 		aliases = append(aliases, vault.Alias{Indexer: vault.LegacyAliasIndexer, ID: id})
-	}
-	if k, ok := c.rejectedAnswers.get(aliases); ok {
-		return c.rejectedAnswer(ctx, known, k)
 	}
 	for range 2 {
 		k, found, err := known.ByAliases(ctx, aliases)
@@ -113,16 +69,14 @@ func (c *Client) keptByAliases(ctx context.Context, known vault.AliasOutcomes, r
 			if errors.Is(err, vault.ErrNotFound) {
 				continue // evicted or removed since the lookup: look again
 			}
+			c.nameUnder(known, k, aliases)
 			return body, err
 		case vault.OutcomeRemoved:
 			return nil, vault.ErrNotFound
 		case vault.OutcomeRejected, vault.OutcomeRejectedEvicted:
-			c.rejectedAnswers.remember(aliases, k)
+			c.nameUnder(known, k, aliases)
 			return c.rejectedAnswer(ctx, known, k)
-		default: // evicted by the size cap
-			if backgroundSearch(ctx) && !core.KeptBackground(ctx) {
-				return nil, ErrEvictedForPlay
-			}
+		default: // evicted by the size cap: downloaded again, and the record says so
 			if note, _ := ctx.Value(evictedRefetchKey{}).(*atomic.Bool); note != nil {
 				note.Store(true)
 			}
@@ -157,4 +111,18 @@ func (c *Client) rejectedAnswer(ctx context.Context, known vault.AliasOutcomes, 
 		}
 	}
 	return nil, vault.ErrPayloadMissing
+}
+
+// nameUnder queues the request's own identities that do not name k yet.
+// The queue is bounded and drops its oldest work when full.
+func (c *Client) nameUnder(known vault.AliasOutcomes, k vault.Known, aliases []vault.Alias) {
+	var missing []vault.Alias
+	for _, a := range aliases {
+		if a.Indexer == c.indexerID() && !slices.Contains(k.Matched, a) {
+			missing = append(missing, a)
+		}
+	}
+	if len(missing) > 0 {
+		c.queueUsageJob(func(ctx context.Context) error { return known.AddAliases(ctx, k.Key, missing) })
+	}
 }

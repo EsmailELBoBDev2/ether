@@ -236,7 +236,6 @@ type Client struct {
 	nzbRefusals      map[string]time.Time
 	nzbStoreFailures map[string]time.Time
 	rejected         rejectedKeeper
-	rejectedAnswers  knownRejected
 
 	cfgMu            sync.RWMutex
 	quotaGeneration  uint64 // guarded by cfgMu

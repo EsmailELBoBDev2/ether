@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -124,7 +125,26 @@ func (run *neverTwiceRun) do(op string) fetchStep {
 	b, err := c.FetchNZB(ctx, run.release(parts[1], parts[2], parts[3]))
 	waitPayloadWrites(t, c.cacheWriter)
 	waitRejectedKeeps(t, c)
+	waitUsageWrites(t, c)
 	return fetchStep{err: fetchErrName(err), body: len(b) > 0, grabs: run.grabs.Load(), queries: stats.Queries()}
+}
+
+// waitUsageWrites waits until the client's background usage work is done.
+func waitUsageWrites(t *testing.T, c *Client) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c.identityMu.Lock()
+		idle := c.identityDone == nil && len(c.usageJobs) == 0
+		c.identityMu.Unlock()
+		if idle {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("usage writes still running")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 type neverTwiceCase struct {
@@ -161,9 +181,9 @@ func runNeverTwice(t *testing.T, cases []neverTwiceCase) {
 // Play's fetch answers, indexer downloads and database statements. A release
 // the vault knows is answered from what it knows: a rejected one gives the
 // answer its download gave without downloading it again, a removed one stays
-// refused, and an evicted good one is downloaded again for Play only. Rows
-// whose answers differ from the code before this change say so; every
-// other value only lost statements.
+// refused, and an evicted good one is downloaded again by any caller, as
+// before. Rows whose answers differ from the code before this change say so;
+// no step runs more statements than before.
 func TestPlayFetchCounts(t *testing.T) {
 	ok := func(grabs, queries int64) fetchStep { return fetchStep{"", true, grabs, queries} }
 	fail := func(err string, grabs, queries int64) fetchStep { return fetchStep{err, false, grabs, queries} }
@@ -174,27 +194,29 @@ func TestPlayFetchCounts(t *testing.T) {
 		// (before: sqlite ok(1, 9), ok(2, 9), ok(2, 2); pg ok(1, 23), ok(2, 22), ok(2, 2)).
 		{"good, other guid then other link", playableNZB, []string{"play:idx1:g1:a", "play:idx1:g2:a", "play:idx1:g1:b"},
 			[]fetchStep{ok(1, 8), ok(1, 2), ok(1, 2)}, []fetchStep{ok(1, 21), ok(1, 2), ok(1, 2)}},
+		// New: a hit through the link names the release under its new GUID
+		// too, so the third fetch (new GUID, new link) is known.
+		{"good, other guid then both new", playableNZB, []string{"play:idx1:g1:a", "play:idx1:g2:a", "play:idx1:g2:b"},
+			[]fetchStep{ok(1, 8), ok(1, 2), ok(1, 2)}, []fetchStep{ok(1, 21), ok(1, 2), ok(1, 2)}},
 		{"good on two indexers", playableNZB, []string{"play:idx1:g1:a", "play:idx2:g1:a"},
 			[]fetchStep{ok(1, 8), ok(2, 8)}, []fetchStep{ok(1, 21), ok(2, 20)}},
 		{"good evicted", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "play:idx1:g1:a", "bg:idx1:g1:a"},
 			[]fetchStep{ok(1, 8), ok(2, 8), ok(2, 3)}, []fetchStep{ok(1, 21), ok(2, 21), ok(2, 3)}},
-		// Changed: a warm-up does not download an evicted release again; Play
-		// does (before: sqlite ok(1, 9), ok(2, 22), ok(2, 2); pg ok(1, 23), ok(2, 26), ok(2, 2)).
 		{"good evicted, warm-up first", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "bg:idx1:g1:a", "play:idx1:g1:a"},
-			[]fetchStep{ok(1, 8), fail("play only", 1, 1), ok(2, 8)}, []fetchStep{ok(1, 21), fail("play only", 1, 1), ok(2, 21)}},
+			[]fetchStep{ok(1, 8), ok(2, 21), ok(2, 2)}, []fetchStep{ok(1, 21), ok(2, 24), ok(2, 2)}},
 		{"good purged", playableNZB, []string{"play:idx1:g1:a", "purge:idx1:g1", "play:idx1:g1:a"},
 			[]fetchStep{ok(1, 8), fail("vault: not found", 1, 1)}, []fetchStep{ok(1, 21), fail("vault: not found", 1, 1)}},
 		// Changed: one download, then the kept document (before: sqlite one
 		// download per fetch, ok(1..5); pg every other Play "payload missing").
 		{"sparse", unplayableSparseNZB, []string{"play:idx1:g1:a", "play:idx1:g1:a", "later", "play:idx1:g1:a", "bg:idx1:g1:a", "play:idx2:g1:a"},
-			[]fetchStep{ok(1, 8), ok(1, 2), ok(1, 1), ok(1, 1), ok(2, 8)},
-			[]fetchStep{ok(1, 13), ok(1, 2), ok(1, 1), ok(1, 1), ok(2, 13)}},
+			[]fetchStep{ok(1, 8), ok(1, 2), ok(1, 2), ok(1, 2), ok(2, 8)},
+			[]fetchStep{ok(1, 13), ok(1, 2), ok(1, 2), ok(1, 2), ok(2, 13)}},
 		// Changed: one download, then the same refusal (before: sqlite
 		// handed the next Plays the bytes and downloaded each time, ok(1..3)
 		// then not media at 4; pg refused but downloaded each time).
 		{"executable", unplayableExecutableNZB, []string{"play:idx1:g1:a", "play:idx1:g1:a", "later", "play:idx1:g1:a", "bg:idx1:g1:a"},
-			[]fetchStep{ok(1, 8), fail("not media", 1, 1), fail("not media", 1, 0), fail("not media", 1, 0)},
-			[]fetchStep{fail("not media", 1, 13), fail("not media", 1, 1), fail("not media", 1, 0), fail("not media", 1, 0)}},
+			[]fetchStep{ok(1, 8), fail("not media", 1, 1), fail("not media", 1, 1), fail("not media", 1, 1)},
+			[]fetchStep{fail("not media", 1, 13), fail("not media", 1, 1), fail("not media", 1, 1), fail("not media", 1, 1)}},
 		// The one intended change of answer: today the queued path hands a
 		// Play the bytes of an NZB already refused as executable (before:
 		// sqlite ok(1, 9), ok(2, 9)); now it gets the same refusal as
@@ -204,45 +226,29 @@ func TestPlayFetchCounts(t *testing.T) {
 			[]fetchStep{fail("not media", 1, 13), fail("not media", 1, 1)}},
 		// New: the rejected cap dropped the kept document; never downloaded again.
 		{"sparse, kept document dropped", unplayableSparseNZB, []string{"play:idx1:g1:a", "drop:idx1:g1", "play:idx1:g1:a", "bg:idx1:g1:a"},
-			[]fetchStep{ok(1, 8), fail("payload missing", 1, 1), fail("payload missing", 1, 0)},
-			[]fetchStep{ok(1, 13), fail("payload missing", 1, 1), fail("payload missing", 1, 0)}},
+			[]fetchStep{ok(1, 8), fail("payload missing", 1, 1), fail("payload missing", 1, 1)},
+			[]fetchStep{ok(1, 13), fail("payload missing", 1, 1), fail("payload missing", 1, 1)}},
+		// A dropped document stored again through another indexer serves
+		// the first indexer again.
+		{"sparse, dropped then kept again elsewhere", unplayableSparseNZB, []string{"play:idx1:g1:a", "drop:idx1:g1", "play:idx1:g1:a", "play:idx2:g1:a", "play:idx1:g1:a"},
+			[]fetchStep{ok(1, 8), fail("payload missing", 1, 1), ok(2, 8), ok(2, 2)},
+			[]fetchStep{ok(1, 13), fail("payload missing", 1, 1), ok(2, 13), ok(2, 2)}},
 		{"executable, kept document dropped", unplayableExecutableNZB, []string{"play:idx1:g1:a", "drop:idx1:g1", "play:idx1:g1:a", "bg:idx1:g1:a"},
-			[]fetchStep{ok(1, 8), fail("not media", 1, 1), fail("not media", 1, 0)},
-			[]fetchStep{fail("not media", 1, 13), fail("not media", 1, 1), fail("not media", 1, 0)}},
+			[]fetchStep{ok(1, 8), fail("not media", 1, 1), fail("not media", 1, 1)},
+			[]fetchStep{fail("not media", 1, 13), fail("not media", 1, 1), fail("not media", 1, 1)}},
 	})
 }
 
-// The rejected answers kept in memory never pass their bound; the oldest go.
-func TestKnownRejectedAnswersAreBounded(t *testing.T) {
-	var k knownRejected
-	alias := func(i int) []vault.Alias { return []vault.Alias{{Indexer: "idx1", ID: fmt.Sprint(i)}} }
-	for i := range knownRejectedLimit + 10 {
-		k.remember(alias(i), vault.Known{Key: vault.Key(fmt.Sprint(i)), State: vault.OutcomeRejected})
-		if n := k.cache.Len(); n > knownRejectedLimit {
-			t.Fatalf("after %d answers the cache holds %d, bound %d", i+1, n, knownRejectedLimit)
-		}
-	}
-	if n := k.cache.Len(); n != knownRejectedLimit {
-		t.Fatalf("cache holds %d, want exactly the bound %d", n, knownRejectedLimit)
-	}
-	if _, ok := k.get(alias(9)); ok {
-		t.Fatal("an answer past the bound was kept")
-	}
-	if got, ok := k.get(alias(knownRejectedLimit + 9)); !ok || got.Key != vault.Key(fmt.Sprint(knownRejectedLimit+9)) {
-		t.Fatalf("newest answer = %+v, %v", got, ok)
-	}
-}
-
 // A release downloaded again because the size cap evicted it is marked in
-// the download record; a warm-up refused for it leaves no row.
+// the download record, with the purpose of the work that downloaded it.
 func TestFetchRecordMarksDownloadsAfterEviction(t *testing.T) {
 	run := newNeverTwiceRun(t, playableNZB, "sqlite")
 	for _, op := range []string{"play:idx1:g1:a", "evict:idx1:g1", "later", "bg:idx1:g1:a", "play:idx1:g1:a"} {
 		run.do(op)
 	}
 	rows := fetchRows(t, run.clients["idx1"])
-	if len(rows) != 2 || !rows[0].AfterEviction || rows[1].AfterEviction {
-		t.Fatalf("rows = %+v, want two, the newest marked after eviction", rows)
+	if len(rows) != 2 || !rows[0].AfterEviction || rows[0].Purpose != core.IndexerPurposeWarmup || rows[1].AfterEviction {
+		t.Fatalf("rows = %+v, want two, the newest (the warm-up) marked after eviction", rows)
 	}
 }
 
@@ -341,11 +347,23 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 				errs <- err
 			}()
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for grabs.Load() == 0 && time.Now().Before(deadline) {
+		// Release the download only once one node is downloading and the
+		// other is waiting on the cross-node grab lock.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			var waiting int
+			if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted
+				AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if grabs.Load() == 1 && waiting == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("downloads %d, nodes waiting on the grab lock %d", grabs.Load(), waiting)
+			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		time.Sleep(200 * time.Millisecond) // the other node is waiting on the grab lock
 		close(release)
 		for range clients {
 			if err := <-errs; err != nil {
@@ -358,21 +376,45 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 	})
 }
 
-// A Play arriving while a warm-up is refused for an evicted release replaces
-// that fetch (nothing was sent) and downloads the release.
-func TestPlayJoiningARefusedWarmUpDownloadsTheEvictedRelease(t *testing.T) {
-	run := newNeverTwiceRun(t, playableNZB, "sqlite")
-	run.do("play:idx1:g1:a")
-	run.do("evict:idx1:g1")
-	c := run.clients["idx1"]
-	r := run.release("idx1", "g1", "a")
-	f := &nzbFlight{key: nzbFlightKey(r), done: make(chan struct{}), background: true, err: ErrEvictedForPlay, waiters: 1, readers: 1, cancel: func() {}}
-	close(f.done)
-	c.nzbFlightMu.Lock()
-	c.nzbFlights[f.key] = f
-	c.nzbFlightMu.Unlock()
-	body, err := c.FetchNZB(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), r)
-	if err != nil || len(body) == 0 || run.grabs.Load() != 2 {
-		t.Fatalf("Play after a refused warm-up: %v, %d bytes, %d downloads", err, len(body), run.grabs.Load())
+// A known sparse release is answered with the kept NZB re-serialised from the
+// vault: not the downloaded bytes, but the same files, groups, posters,
+// segment numbers, sizes and message ids once parsed.
+func TestKnownSparseReleaseKeepsItsContent(t *testing.T) {
+	for _, path := range []string{"sqlite", "pg"} {
+		t.Run(path, func(t *testing.T) {
+			run := newNeverTwiceRun(t, unplayableSparseNZB, path)
+			c := run.clients["idx1"]
+			fetch := func() []byte {
+				b, err := c.FetchNZB(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), run.release("idx1", "g1", "a"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitPayloadWrites(t, c.cacheWriter)
+				waitRejectedKeeps(t, c)
+				waitUsageWrites(t, c)
+				return b
+			}
+			first, again := fetch(), fetch()
+			if run.grabs.Load() != 1 {
+				t.Fatalf("downloads %d, want 1", run.grabs.Load())
+			}
+			content := func(b []byte) string {
+				doc, err := nzb.ParseKeepingSparse(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out strings.Builder
+				for _, f := range doc.Files {
+					fmt.Fprintf(&out, "%s|%s|%s|%v\n", f.Name, f.Subject, f.Poster, f.Groups)
+					for _, s := range f.Segments {
+						fmt.Fprintf(&out, "  %d %d %s %v\n", s.Number, s.Bytes, s.MessageID, s.Alternates)
+					}
+				}
+				return out.String()
+			}
+			if a, b := content(first), content(again); a != b {
+				t.Fatalf("kept content differs:\n%s\nvs\n%s", a, b)
+			}
+		})
 	}
 }

@@ -614,6 +614,11 @@ func (v *library) rejectedAliases(ctx context.Context, tx *sql.Tx, p PutRequest,
 			return e
 		}
 	}
+	return trimRejectedAliases(ctx, tx, k)
+}
+
+// trimRejectedAliases keeps a rejected record's newest aliases.
+func trimRejectedAliases(ctx context.Context, tx *sql.Tx, k Key) error {
 	_, e := tx.ExecContext(ctx, `DELETE FROM vault_aliases WHERE key=? AND (indexer_id,release_id) IN
 		(SELECT indexer_id,release_id FROM vault_aliases WHERE key=? ORDER BY added DESC,indexer_id DESC,release_id DESC LIMIT 1000000000 OFFSET ?)`,
 		k, k, rejectedAliasLimit)

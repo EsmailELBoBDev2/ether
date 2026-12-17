@@ -1558,15 +1558,53 @@ func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, 
 		match[i] = "(a.indexer_id=? AND a.release_id=?)"
 		args = append(args, a.Indexer, a.ID)
 	}
-	var dead int
-	e := v.DB.QueryRowContext(ctx, `SELECT r.key,r.dead,r.outcome_reason FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
+	rows, e := v.DB.QueryContext(ctx, `SELECT r.key,r.dead,r.outcome_reason,a.indexer_id,a.release_id FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
 		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind IN ('usenet','`+kindRejected+`'))
-		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 3 THEN 1 WHEN 4 THEN 2 WHEN 1 THEN 3 ELSE 4 END, r.key LIMIT 1`, args...).Scan(&k.Key, &dead, &k.Reason)
-	if errors.Is(e, sql.ErrNoRows) {
-		return Known{}, false, nil
+		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 3 THEN 1 WHEN 4 THEN 2 WHEN 1 THEN 3 ELSE 4 END, r.key`, args...)
+	if e != nil {
+		return Known{}, false, e
 	}
-	k.State = OutcomeState(dead)
-	return k, e == nil, e
+	defer rows.Close()
+	for rows.Next() {
+		var key Key
+		var dead int
+		var reason string
+		var a Alias
+		if e = rows.Scan(&key, &dead, &reason, &a.Indexer, &a.ID); e != nil {
+			return Known{}, false, e
+		}
+		if k.Key == "" {
+			k.Key, k.State, k.Reason = key, OutcomeState(dead), reason
+		}
+		if key == k.Key {
+			k.Matched = append(k.Matched, a)
+		}
+	}
+	if e = rows.Err(); e != nil || k.Key == "" {
+		return Known{}, false, e
+	}
+	return k, true, nil
+}
+
+func (v *library) AddAliases(ctx context.Context, k Key, aliases []Alias) error {
+	tx, e := v.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	now := v.Now().UnixNano()
+	for _, a := range aliases {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,added) VALUES(?,?,?,?)
+			ON CONFLICT(indexer_id,release_id) DO NOTHING`, a.Indexer, a.ID, k, now); e != nil {
+			return e
+		}
+	}
+	if strings.HasPrefix(string(k), RejectedKeyPrefix) {
+		if e = trimRejectedAliases(ctx, tx, k); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
 }
 
 const outcomeColumns = `key,dead,health,outcome_reason,outcome_scope,added`

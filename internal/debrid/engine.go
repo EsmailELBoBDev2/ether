@@ -3917,7 +3917,8 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 		if errors.Is(err, core.ErrStreamLimit) {
 			return nil, tm, err
 		}
-		return nil, tm, fmt.Errorf("debrid: media request: %w: %v", core.ErrSourceUnavailable, sanitize(err))
+		// Keep the sanitized cause available for socket error classification.
+		return nil, tm, fmt.Errorf("debrid: media request: %w: %w", core.ErrSourceUnavailable, sanitize(err))
 	}
 	return resp, tm, nil
 }

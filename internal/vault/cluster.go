@@ -29,6 +29,7 @@ var (
 	_ SearchCounter  = (*clusteredStore)(nil)
 	_ PageLister     = (*clusteredStore)(nil)
 	_ RejectedForget = (*clusteredStore)(nil)
+	_ HealthReset    = (*clusteredStore)(nil)
 )
 
 func WithCluster(ctx context.Context, local ReplicaStore, node clusterbus.Node, peer FramePeer, log *slog.Logger) (Store, func()) {
@@ -391,4 +392,19 @@ func (s *clusteredStore) ForgetRejected(ctx context.Context, releaseID string) (
 		s.iv.Notify(string(r.Key))
 	}
 	return out, err
+}
+
+func (s *clusteredStore) ResetReleaseHealth(ctx context.Context, releaseID string) ([]Key, error) {
+	r, ok := s.ReplicaStore.(HealthReset)
+	if !ok {
+		return nil, nil
+	}
+	keys, err := r.ResetReleaseHealth(ctx, releaseID)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range keys {
+		s.iv.Notify(string(k))
+	}
+	return keys, nil
 }

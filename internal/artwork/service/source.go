@@ -980,7 +980,7 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 	// An episode or season missing a wanted image falls back to its
 	// series' (ArtPath). Read those series in one batch rather than one
 	// title per series as each row is listed.
-	if keys := fallbackParents(ctx, catalogTitles); len(keys) > 0 {
+	if keys := a.fallbackParents(ctx, catalogTitles); len(keys) > 0 {
 		if batch, ok := a.Catalog.(interface {
 			StoredShowArtworkParents(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 		}); ok {
@@ -1211,9 +1211,10 @@ func (a Source) undatedSearchHit(ctx context.Context, key core.RatingKey) bool {
 
 // fallbackParents lists the series ArtPath reads for titles: those of
 // episodes and seasons without their own image of a wanted kind.
-func fallbackParents(ctx context.Context, titles []core.Title) []core.RatingKey {
-	poster := frontend.ArtworkKindWanted(ctx, frontend.ImagePoster) || frontend.ArtworkKindWanted(ctx, frontend.ImageThumb)
-	backdrop := frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop)
+func (a Source) fallbackParents(ctx context.Context, titles []core.Title) []core.RatingKey {
+	thumb := frontend.ArtworkKindWanted(ctx, frontend.ImageThumb)
+	poster := frontend.ArtworkKindWanted(ctx, frontend.ImagePoster) || (thumb && !a.LandscapeThumb)
+	backdrop := frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop) || (thumb && a.LandscapeThumb)
 	logo := frontend.ArtworkKindWanted(ctx, frontend.ImageLogo)
 	var out []core.RatingKey
 	for i := range titles {

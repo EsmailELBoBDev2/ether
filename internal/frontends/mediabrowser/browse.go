@@ -1612,6 +1612,9 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// The listing and its parent/artwork decoration use stored metadata.
 		// Provider refreshes can populate a subsequent poll independently.
 		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+		if i.protocol == "jellyfin" && unscopedLibraryRequest(r) {
+			r = r.WithContext(frontend.WithStoredArtwork(r.Context()))
+		}
 	}
 	if liveChannelTypesOnly(r) && (q.Filter.Query == "" || !unscopedLibraryRequest(r) || q.FilterByProviderIDs || !liveSearchTypesOnly(r)) {
 		parent, _ := ids.ParseGUID(ids.View, firstLibraryParent(r))

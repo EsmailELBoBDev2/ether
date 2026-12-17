@@ -2177,6 +2177,18 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 		readParents := s.d.ParentTitles
 		if frontend.ExportTitlesOnly(ctx) && s.d.CachedGetMany != nil {
 			readParents = s.d.CachedGetMany
+		} else if _, scoped := core.LibraryVisibilityScope(ctx); core.PublishedAvailability(ctx) && !scoped && readParents != nil && s.d.VisibilityRows != nil {
+			// Inherited artwork authorization only needs stored show policy.
+			// Keep alias-aware reads for allocated parent keys.
+			readFull := readParents
+			readParents = func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+				for _, key := range keys {
+					if key.Kind() != core.KindShow || key.Allocated() {
+						return readFull(ctx, keys)
+					}
+				}
+				return s.d.VisibilityRows(ctx, keys, core.VisibilityFacts|s.d.Visibility.TitleFacts(v))
+			}
 		}
 		var allowedList []core.Title
 		if frontend.CalendarArtwork(ctx) {

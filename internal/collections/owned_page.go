@@ -79,9 +79,8 @@ func (s *Service) IndexedOwnedCollections(ctx context.Context, user *core.User, 
 		}
 		return cols, nil
 	}
-	const batchSize = 100
-	for start := 0; start < len(exceptions); start += batchSize {
-		cols, err := evalRows(exceptions[start:min(start+batchSize, len(exceptions))])
+	if len(exceptions) > 0 {
+		cols, err := evalRows(exceptions)
 		if err != nil {
 			return nil, 0, true, err
 		}

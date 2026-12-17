@@ -440,7 +440,7 @@ func (s *Service) collectionsPageFirst(ctx context.Context, v *core.User, allowe
 	}
 	mode := core.RequestedCollectionOrder(ctx).Mode
 	mergeTypes := len(allowedTypes) > 1 && mode.Valid() && mode != core.CollectionOrderExisting
-	if !mergeTypes && !q.Order.Mode.Valid() && !q.NoTotal && !q.ExistsOnly && strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
+	if !mergeTypes && !q.Order.Mode.Valid() && !q.NoTotal && strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
 		page, handled, err := s.indexedOwnedCollections(ctx, v, nil, allowedTypes, q)
 		if handled || err != nil {
 			return page, handled, err
@@ -527,6 +527,9 @@ func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, sto
 			max(0, q.Offset-ownedTotal), collectionLimit(q)-len(owned), evaluate)
 		if err != nil || !handled {
 			return frontend.CollectionPage{}, handled, err
+		}
+		if q.ExistsOnly && (len(next) > 0 || total > 0) {
+			return frontend.CollectionPage{Total: 1}, true, nil
 		}
 		owned = append(owned, next...)
 		ownedTotal += total

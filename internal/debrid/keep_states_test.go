@@ -368,7 +368,10 @@ func TestKeepTorBoxQueueAfterList(t *testing.T) {
 		queued           bool
 		incomplete, auth bool
 	}{
-		{"incomplete then queued", `{"success":true,"data":[{"id":1,"hash":"` + testHash + `","download_state":"other"}]}`, 200,
+		{"unknown row then queued", `{"success":true,"data":[{"id":1,"hash":"` + testHash + `","download_state":"other"}]}`, 200,
+			`{"success":true,"data":[{"id":7,"hash":"` + strings.Repeat("b", 40) + `","download_state":"queued"}]}`, true, true, false},
+		// The main listing itself ends incomplete (no page it can confirm).
+		{"incomplete listing then queued", `{"success":true,"data":null}`, 200,
 			`{"success":true,"data":[{"id":7,"hash":"` + strings.Repeat("b", 40) + `","download_state":"queued"}]}`, true, true, false},
 		{"listed then queue refused", `{"success":true,"data":[{"id":1,"hash":"` + testHash + `","download_present":true,"download_finished":true}]}`, 401,
 			`{"success":false,"error":"AUTH_ERROR"}`, false, false, true},

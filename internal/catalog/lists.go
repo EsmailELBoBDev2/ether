@@ -1689,7 +1689,7 @@ func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64) (st
 		items = append(items, t)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Released.Before(items[j].Released) })
-	if err := c.mirrorListSummaries(ctx, fmt.Sprintf("collection:%d", tmdbCollection), items, false); err != nil {
+	if err := c.saveDetailList(ctx, "collection", tmdbCollection, items); err != nil {
 		return d.Name, nil, err
 	}
 	out := c.reloadSummaries(ctx, items)

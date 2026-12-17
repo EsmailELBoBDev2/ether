@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/state"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -353,26 +354,33 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 	add(prefix+".similar", "More Like This", "hub."+prefix+".similar", r.personalOrder(ctx, user, unwatchedOnly(similar, statuses)), true)
 
 	if title.CollectionID != 0 {
-		name, items, err := r.catalog.Collection(ctx, title.CollectionID)
+		load := r.catalog.Collection
+		if stored, ok := r.catalog.(interface {
+			DetailCollection(context.Context, int64) (string, []core.Title, error)
+		}); ok {
+			load = stored.DetailCollection
+		}
+		name, items, err := load(ctx, title.CollectionID)
 		if err == nil {
-			others := items[:0:0]
-			for _, it := range items {
-				if it.Key != key {
-					others = append(others, it)
-				}
+			if !slices.ContainsFunc(items, func(item core.Title) bool { return item.Key == key }) {
+				items = append(slices.Clone(items), *title)
 			}
-			sort.SliceStable(others, func(i, j int) bool {
-				if others[i].Year != others[j].Year {
-					return others[i].Year < others[j].Year
+			sort.SliceStable(items, func(i, j int) bool {
+				a, b := items[i], items[j]
+				if a.Released.Equal(b.Released) {
+					return a.Key < b.Key
 				}
-				return others[i].Key < others[j].Key
+				if a.Released.IsZero() || b.Released.IsZero() {
+					return b.Released.IsZero()
+				}
+				return a.Released.After(b.Released)
 			})
 			if name == "" {
 				name = title.CollectionName
 			}
-			// Exempt from cross-row dedupe but still excludes the title itself.
-			if h, ok := makeHub(prefix+".collection", name, "hub."+prefix+".collection", title.Type, others, user, limit, nil); ok {
+			if h, ok := makeHub(prefix+".collection", name, "hub."+prefix+".collection", title.Type, items, user, 0, nil); ok {
 				h.Key = core.CollectionKey(title.CollectionID)
+				h.Items = core.LimitDetailCollection(h.Items, key, limit)
 				hubs = append(hubs, h)
 			}
 		}

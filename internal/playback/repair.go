@@ -96,9 +96,10 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 				s.exp.pictureAt, s.exp.failure = now, ""
 			}
 		}
+		redirectGen := m.confirmRedirect(s, newPos, state, now)
 		if !s.caps.NoPlaybackTelemetry || s.adapterReported {
 			if s.caps.Protocol == "jellyfin" {
-				s.exp.observeJellyfinStart(now, newPos, state, started, s.mediaBytes.Load() > 0, prevState == "playing")
+				s.exp.observeJellyfinStart(now, newPos, state, started, s.mediaDeliveredLocked(), prevState == "playing")
 			}
 			s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", newPos, state)
 		}
@@ -106,7 +107,6 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 		if adapter != nil && !s.exp.pictureAt.IsZero() {
 			s.viewing.reached = max(s.viewing.reached, newPos)
 		}
-		m.confirmRedirect(s, newPos, state, now)
 		s.viewerPosition = newPos
 		s.viewerAt = now
 		s.lastProgressAt = now
@@ -128,6 +128,9 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 			pausedRelease = s.cur.releaseID()
 		}
 		s.mu.Unlock()
+		if redirectGen != nil {
+			m.recordDeliveredRelease(s, redirectGen)
+		}
 		if s == watching && prevState == "playing" && newPos > prevPos && (state == "playing" || state == "stopped") {
 			m.queueVideoLoudness(s, prevPos, newPos)
 		}

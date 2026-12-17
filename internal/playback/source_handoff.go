@@ -37,8 +37,8 @@ func (m *Manager) replaceGeneration(ctx context.Context, s *session, old, next *
 		s.directBitrateRestart.Store(false)
 	}
 	updateLocked()
-	if !s.redirect.confirmed {
-		s.redirect = redirectAttempt{}
+	if s.redirect.pending() {
+		s.redirect.relay = true
 	}
 	s.cur = next
 	s.failovers++

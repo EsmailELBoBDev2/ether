@@ -45,7 +45,7 @@ func (m *Manager) SourcePlaybackProgress(ctx context.Context, id, revision strin
 		s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", position, state)
 	}
 	s.observeViewing(now, position, state, true)
-	m.confirmRedirect(s, position, state, now)
+	redirectGen := m.confirmRedirect(s, position, state, now)
 	s.viewerPosition = position
 	s.viewerAt = now
 	s.lastProgressAt = now
@@ -60,6 +60,9 @@ func (m *Manager) SourcePlaybackProgress(ctx context.Context, id, revision strin
 		pausedRelease = s.cur.releaseID()
 	}
 	s.mu.Unlock()
+	if redirectGen != nil {
+		m.recordDeliveredRelease(s, redirectGen)
+	}
 	if prevState == "playing" && state == "playing" && position > prevPos {
 		m.queueVideoLoudness(s, prevPos, position)
 	}

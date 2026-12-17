@@ -318,17 +318,35 @@ func (m *Manager) updateRedirectHost(host string, state redirectHost, now time.T
 	}
 }
 
+// ConfirmMediaRedirect checks the current source before the frontend saves
+// the first advancing timeline report for a redirected play.
+func (m *Manager) ConfirmMediaRedirect(id string, position time.Duration, state string) bool {
+	s := m.lookup(id)
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	g := m.confirmRedirect(s, position, state, m.now())
+	delivered := !s.closed && s.exp.failure == "" && s.mediaDeliveredLocked()
+	s.mu.Unlock()
+	if g != nil {
+		m.recordDeliveredRelease(s, g)
+	}
+	return delivered
+}
+
 // Called with s.mu held for an authenticated playback report.
-func (m *Manager) confirmRedirect(s *session, position time.Duration, state string, now time.Time) {
+func (m *Manager) confirmRedirect(s *session, position time.Duration, state string, now time.Time) *generation {
 	attempt := &s.redirect
 	if s.closed || s.exp.failure != "" || !attempt.pending() || state != "playing" || position <= attempt.position {
-		return
+		return nil
 	}
 	attempt.confirmed = true
 	m.reg.poke()
 	m.updateRedirectHost(attempt.host, redirectHost{goodUntil: now.Add(time.Hour)}, now)
 	m.log.Info("debrid playback throughput", "session", s.id, "delivery", "redirect",
 		"edge", attempt.host, "playbackObservedMs", now.Sub(attempt.at).Milliseconds())
+	return s.cur
 }
 
 // Add-on destinations are unsigned public media addresses. Reject every query

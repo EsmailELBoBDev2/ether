@@ -675,6 +675,10 @@ func (s *session) touch(now time.Time) {
 	s.mu.Unlock()
 }
 
+func (s *session) mediaDeliveredLocked() bool {
+	return core.MediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)
+}
+
 // touchMedia records client-facing media delivery. Unlike touch it must not
 // clear a client stop: a player that already reported "stopped" can keep
 // draining segments or an open range, and those reads are not the viewer
@@ -686,7 +690,7 @@ func (s *session) touchMedia(now time.Time) {
 	s.lastRead = now
 	s.lastMediaAt = now
 	if !s.closed && !s.caps.NoPlaybackTelemetry && s.caps.Protocol == "jellyfin" &&
-		s.exp.pictureAt.IsZero() && !s.exp.clientStart.IsZero() && s.mediaBytes.Load() > 0 {
+		s.exp.pictureAt.IsZero() && !s.exp.clientStart.IsZero() && s.mediaDeliveredLocked() {
 		s.exp.pictureAt, s.exp.failure = now, ""
 	}
 	s.mu.Unlock()
@@ -741,37 +745,39 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	ps := &core.PlaySession{
 		ObservedAudioEffects: s.observedAudioEffects,
 
-		PreparedOnly:      s.preparedOnly,
-		IndependentRead:   s.ident.staticRead || s.ident.discNavigation,
-		OriginalRevision:  s.originalRevision,
-		ID:                s.id,
-		UserID:            s.ident.userID,
-		ClientID:          s.ident.clientID,
-		PlaybackGroup:     s.playbackGroup,
-		Key:               s.ident.key,
-		StartedAt:         s.startedAt,
-		TitleName:         s.titleName,
-		Username:          s.user.Username,
-		Client:            caps,
-		Decision:          s.decision,
-		DeliveryDecision:  s.deliveryDecision,
-		DecisionReason:    s.decisionReason,
-		DecisionVideoCopy: s.decisionVideoCopy,
-		DecisionAudioCopy: s.decisionAudioCopy,
-		InputFailure:      s.inputFailureReason,
-		DeliveredOutput:   s.deliveredOutput,
-		AudioShaping:      s.audioShaping,
-		AudioEffects:      s.deliveryDecision.AppliedAudioEffects() | s.audioShaping.Effects(),
-		TranscodeNodeID:   s.transcodeNodeID,
-		BytesServed:       s.mediaBytes.Load(),
-		SourceRedirected:  s.redirect.delivered(),
-		SpeedBps:          s.rate.rate(now),
-		LastActive:        s.lastActive,
-		ViewerState:       s.viewerState,
-		Failovers:         s.failovers,
-		DownFailovers:     s.downFailovers,
-		RequiresRemux:     s.requiresRemux,
-		DirectRestartAt:   s.directRestartAt,
+		PreparedOnly:            s.preparedOnly,
+		IndependentRead:         s.ident.staticRead || s.ident.discNavigation,
+		OriginalRevision:        s.originalRevision,
+		ID:                      s.id,
+		UserID:                  s.ident.userID,
+		ClientID:                s.ident.clientID,
+		PlaybackGroup:           s.playbackGroup,
+		Key:                     s.ident.key,
+		StartedAt:               s.startedAt,
+		TitleName:               s.titleName,
+		Username:                s.user.Username,
+		Client:                  caps,
+		Decision:                s.decision,
+		DeliveryDecision:        s.deliveryDecision,
+		DecisionReason:          s.decisionReason,
+		DecisionVideoCopy:       s.decisionVideoCopy,
+		DecisionAudioCopy:       s.decisionAudioCopy,
+		InputFailure:            s.inputFailureReason,
+		DeliveredOutput:         s.deliveredOutput,
+		AudioShaping:            s.audioShaping,
+		AudioEffects:            s.deliveryDecision.AppliedAudioEffects() | s.audioShaping.Effects(),
+		TranscodeNodeID:         s.transcodeNodeID,
+		BytesServed:             s.mediaBytes.Load(),
+		SourceRedirected:        s.redirect.delivered(),
+		SourceRedirectPending:   s.redirect.pending(),
+		SourceRedirectAbandoned: s.redirect.host != "" && !s.redirect.confirmed && s.redirect.relay,
+		SpeedBps:                s.rate.rate(now),
+		LastActive:              s.lastActive,
+		ViewerState:             s.viewerState,
+		Failovers:               s.failovers,
+		DownFailovers:           s.downFailovers,
+		RequiresRemux:           s.requiresRemux,
+		DirectRestartAt:         s.directRestartAt,
 	}
 	ps.RestartBitrateKbps = s.directRestartBitrate
 	ps.ReplacementRestartHeight = s.replacementRestartHeight

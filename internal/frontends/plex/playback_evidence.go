@@ -2,7 +2,9 @@ package plex
 
 import (
 	"context"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -16,7 +18,7 @@ func suppressTimelineWatch(ctx context.Context) bool {
 // playbackNeverDelivered uses output evidence for conversions: ffmpeg can read
 // megabytes of source headers without delivering a single playable segment.
 // No active source is deliberately inconclusive: Plex can sync offline views.
-func (s *Server) playbackNeverDelivered(ps *frontend.PlaySession, tids []string) bool {
+func (s *Server) playbackNeverDelivered(ps *frontend.PlaySession, tids []string, position time.Duration, state string) bool {
 	if ps != nil && ps.Experience != nil && ps.Experience.StartFailure != "" {
 		return true
 	}
@@ -40,7 +42,8 @@ func (s *Server) playbackNeverDelivered(ps *frontend.PlaySession, tids []string)
 	if converted {
 		return true
 	}
-	// A redirected player reads the source itself. No bytes pass through here, so
-	// their absence says nothing and the player's own report stands.
-	return ps != nil && ps.BytesServed == 0 && !ps.SourceRedirected
+	if ps == nil || ps.MediaDelivered() {
+		return false
+	}
+	return !ps.SourceRedirectPending || !core.ConfirmMediaRedirect(s.playback(), ps.ID, position, state)
 }

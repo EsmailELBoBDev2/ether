@@ -264,7 +264,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	// A failed start cannot write a resume point or consume the completion latch.
 	// Source bytes include ffmpeg read-ahead; conversions require output evidence.
 	stalled := s.checkStartStall(pr, key, state, offset, tids)
-	undelivered := !impossible && !failedProgressive && stalled == "" && s.playbackNeverDelivered(ps, tids)
+	undelivered := !impossible && !failedProgressive && stalled == "" && s.playbackNeverDelivered(ps, tids, offset, state)
 	if foreign {
 		// The session still shows what the client reports; only the
 		// title's watch state, history and taste are left untouched.
@@ -275,6 +275,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		ctx = context.WithValue(ctx, noPlaybackDelivery{}, true)
 		reported := offset
 		offset = s.lastKnownOffset(ctx, user.ID, tid, key)
+		if ps != nil && ps.SourceRedirectPending {
+			// A saved resume offset must not confirm a rejected report.
+			offset = 0
+			if ps.ViewOffset != nil {
+				offset = time.Duration(*ps.ViewOffset) * time.Millisecond
+			}
+		}
 		if undelivered {
 			// Never silent: a session that ends here saved no progress (#780).
 			level := slog.LevelDebug

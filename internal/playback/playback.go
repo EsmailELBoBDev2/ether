@@ -2713,7 +2713,7 @@ func (m *Manager) KeepAlive(id string) bool {
 	if s.closed {
 		return false
 	}
-	if !s.lastMediaAt.IsZero() || s.mediaBytes.Load() > 0 || !s.lastProgressAt.IsZero() || !s.viewerAt.IsZero() || s.viewerState == "playing" || s.viewerState == "paused" {
+	if !s.lastMediaAt.IsZero() || s.mediaDeliveredLocked() || !s.lastProgressAt.IsZero() || !s.viewerAt.IsZero() || s.viewerState == "playing" || s.viewerState == "paused" {
 		s.lastActive = now
 	}
 	return true
@@ -2731,7 +2731,7 @@ func (m *Manager) KeepPrerollAlive(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.stoppedBySurface || !s.stopAt.IsZero() || s.viewerState == "paused" ||
-		s.viewerState == "stopped" || !s.lastMediaAt.IsZero() || s.viewerPosition != 0 || s.mediaBytes.Load() != 0 {
+		s.viewerState == "stopped" || !s.lastMediaAt.IsZero() || s.viewerPosition != 0 || s.mediaDeliveredLocked() {
 		return false
 	}
 	s.lastPreroll = m.now()
@@ -2782,9 +2782,9 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 func (m *Manager) finishSessionStop(s *session, g *generation) {
 	id := s.id
 	s.mu.Lock()
-	neverDelivered := s.mediaBytes.Load() == 0 && (s.viewerState != "playing" || s.caps.InferBuffering)
+	neverDelivered := !s.mediaDeliveredLocked() && (s.viewerState != "playing" || s.caps.InferBuffering)
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
-		(s.exp.reported || neverDelivered || s.caps.Protocol == "jellyfin") && !s.caps.NoPlaybackTelemetry &&
+		(neverDelivered || (!s.redirect.confirmed && (s.exp.reported || s.caps.Protocol == "jellyfin"))) && !s.caps.NoPlaybackTelemetry &&
 		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
 		s.exp.failure = cmp.Or(s.inputFailureReason, AppStoppedWaiting)
 	}
@@ -2905,8 +2905,8 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 		}
 		changed := s.decision != d.Kind || s.decisionReason != d.Reason
 		hasVideo := s.cur == nil || !s.cur.videoAbsent()
-		if d.Kind != core.DecisionDirectPlay && !s.redirect.confirmed {
-			s.redirect = redirectAttempt{}
+		if d.Kind != core.DecisionDirectPlay && s.redirect.pending() {
+			s.redirect.relay = true
 		}
 		s.decision, s.explicit = d.Kind, true
 		s.deliveryDecision = &d

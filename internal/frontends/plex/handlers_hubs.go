@@ -1528,7 +1528,7 @@ func (s *Server) continueWatchingItems(v cwVariant) http.HandlerFunc {
 // Continue Watching shelves.
 func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request, v cwVariant) {
 	r = r.WithContext(frontend.WithSearchMemo(r.Context()))
-	ctx := withStoredPolicy(r.Context())
+	ctx := withStoredPolicy(reqmemo.WithPageSnapshot(r.Context()))
 	pr := FromContext(ctx)
 	if pm4kClient(pr) {
 		// PM4K refreshes all visible rows together. Use the same local
@@ -2107,7 +2107,8 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, &model.MediaContainer{})
 		return
 	}
-	if err == nil && !s.relatedSourceVisible(ctx, pr, k) && strings.HasPrefix(r.URL.Path, "/hubs/") {
+	sourceVisible := err == nil && s.relatedSourceVisible(ctx, pr, k)
+	if err == nil && !sourceVisible && strings.HasPrefix(r.URL.Path, "/hubs/") {
 		// Only genuinely absent catalogue identities receive the legacy empty
 		// response; authorization failures retain a refusal.
 		if _, lookupErr := s.metadataTitle(ctx, pr, k); errors.Is(lookupErr, frontend.ErrNotFound) {
@@ -2115,7 +2116,7 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err != nil || !s.relatedSourceVisible(ctx, pr, k) {
+	if !sourceVisible {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 func (s *Server) continueExperience(pr *Request) frontend.Continue {
@@ -39,6 +40,19 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 			}
 			return s.showOnDeck(ctx, pr, show, memo)
 		},
+	}
+	if order := s.episodeOrder(); order != nil {
+		deckOpts.PrepareOrder = func(ctx context.Context, shows []frontend.RatingKey) context.Context {
+			if !reqmemo.Active(ctx) {
+				ctx = reqmemo.With(ctx)
+			}
+			ctx = reqmemo.WithPageSnapshot(ctx)
+			// Grouped loads effective preferences (including specials) for
+			// this batch and primes stored group layouts. The individual
+			// order operation still applies each show's ordering rules.
+			_, _ = order.Grouped(ctx, pr.User, shows)
+			return ctx
+		}
 	}
 	deckOpts.Order = func(ctx context.Context, show frontend.RatingKey, eps []frontend.Title) ([]frontend.Title, error) {
 		if order := s.episodeOrder(); order != nil {

@@ -1974,6 +1974,7 @@ type ContinueDeck interface {
 
 // ContinueDeckOptions configures a ContinueDeck.
 type ContinueDeckOptions struct {
+	PrepareOrder        func(context.Context, []core.RatingKey) context.Context
 	Load                func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)
 	Order               func(context.Context, core.RatingKey, []core.Title) ([]core.Title, error)
 	Hydrate             func(context.Context, []core.RatingKey) []core.Title

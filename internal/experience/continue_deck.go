@@ -11,6 +11,7 @@ import (
 // checking availability or returning a title to a caller's visibility policy.
 // It is used serially within one viewer request, never shared between viewers.
 type ContinueDeck struct {
+	PrepareOrder        func(context.Context, []core.RatingKey) context.Context
 	Load                func(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, map[core.RatingKey]core.WatchStatus)
 	Order               func(context.Context, core.RatingKey, []core.Title) ([]core.Title, error)
 	Hydrate             func(context.Context, []core.RatingKey) []core.Title
@@ -45,6 +46,13 @@ func (d *ContinueDeck) Prepare(ctx context.Context, shows []core.RatingKey) {
 	d.unavailable = nil
 	d.episodes, d.states = d.Load(ctx, shows)
 	if d.Order != nil {
+		if d.PrepareOrder != nil && len(d.episodes) > 0 {
+			keys := make([]core.RatingKey, 0, len(d.episodes))
+			for key := range d.episodes {
+				keys = append(keys, key)
+			}
+			ctx = d.PrepareOrder(ctx, keys)
+		}
 		for show, eps := range d.episodes {
 			ordered, err := d.Order(ctx, show, eps)
 			if err != nil {

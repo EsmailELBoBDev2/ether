@@ -58,6 +58,8 @@ func (s Source) playlistArtworkKeys(ctx context.Context, viewer int64, key core.
 	})
 }
 
+type artworkParentPageKey struct{}
+
 func (s Source) ArtPath(ctx context.Context, req frontend.ArtworkRequest, element string) (path string, defWidth int, err error) {
 	key := req.Item
 	switch key.Kind() {
@@ -152,6 +154,11 @@ func (s Source) ArtPath(ctx context.Context, req frontend.ArtworkRequest, elemen
 		}
 		if pk == 0 {
 			return nil
+		}
+		if parents, _ := ctx.Value(artworkParentPageKey{}).(map[core.RatingKey]core.Title); parents != nil {
+			if p, loaded := parents[pk]; loaded {
+				return &p
+			}
 		}
 		p, err := s.title(ctx, pk)
 		if err != nil {

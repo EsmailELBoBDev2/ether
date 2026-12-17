@@ -668,9 +668,7 @@ func (i *instance) boxSetDTO(collection frontend.Collection) map[string]any {
 // prefetchSeriesFacts reads the page's series studios together and remembers
 // missing or inaccessible parents before shaping individual rows.
 func (i *instance) prefetchSeriesFacts(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) {
-	source, ok := i.host.Experience.(interface {
-		BatchTitles(context.Context, *frontend.Viewer, []frontend.RatingKey) ([]frontend.Title, error)
-	})
+	source, ok := i.host.Experience.(frontend.TitleBatchReader)
 	if !ok {
 		return
 	}
@@ -691,7 +689,13 @@ func (i *instance) prefetchSeriesFacts(r *http.Request, viewer *frontend.Viewer,
 		seen[key] = true
 		keys = append(keys, key)
 	}
-	parents, err := source.BatchTitles(r.Context(), viewer, keys)
+	read := source.BatchTitles
+	if display, ok := source.(interface {
+		BatchSeriesDisplayTitles(context.Context, *frontend.Viewer, []frontend.RatingKey) ([]frontend.Title, error)
+	}); ok {
+		read = display.BatchSeriesDisplayTitles
+	}
+	parents, err := read(r.Context(), viewer, keys)
 	if err != nil {
 		return
 	}

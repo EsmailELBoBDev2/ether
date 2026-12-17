@@ -136,6 +136,7 @@ func (q *MetadataQueue) Preload(ctx context.Context, items []artworkMetadataLook
 		return ctx
 	}
 	now := time.Now().Unix()
+	storedOnly := frontend.StoredArtwork(ctx)
 	touchWindow := int64(metadataTouchEvery / time.Second)
 	type staleEntry struct {
 		key string
@@ -161,7 +162,7 @@ func (q *MetadataQueue) Preload(ctx context.Context, items []artworkMetadataLook
 		}
 		seen[key] = true
 		if cached, ok := q.cache[key]; ok && cached.complete() {
-			if now-cached.usedAt >= touchWindow {
+			if !storedOnly && now-cached.usedAt >= touchWindow {
 				staleCached = append(staleCached, staleEntry{key: key, req: item.request, md: cached})
 			}
 			continue
@@ -241,6 +242,9 @@ func (q *MetadataQueue) Preload(ctx context.Context, items []artworkMetadataLook
 			}
 		}
 		cancel()
+	}
+	if storedOnly {
+		return context.WithValue(ctx, preloadedMetadataKey{}, preloaded)
 	}
 
 	var needPersist []core.RatingKey
@@ -466,7 +470,7 @@ func (q *MetadataQueue) stored(ctx context.Context, req frontend.ArtworkRequest,
 	q.mu.Lock()
 	if cached, ok := q.cache[key]; ok && cached.complete() {
 		q.mu.Unlock()
-		if time.Now().Unix()-cached.usedAt >= int64(metadataTouchEvery/time.Second) {
+		if !frontend.StoredArtwork(ctx) && time.Now().Unix()-cached.usedAt >= int64(metadataTouchEvery/time.Second) {
 			cached = q.remember(ctx, req, key, cached)
 		}
 		return cached, true
@@ -490,6 +494,9 @@ func (q *MetadataQueue) stored(ctx context.Context, req frontend.ArtworkRequest,
 	cancel()
 	if err != nil || !metadata.usable() {
 		return artworkMetadata{}, false
+	}
+	if frontend.StoredArtwork(ctx) {
+		return metadata, true
 	}
 	return q.remember(ctx, req, key, metadata), true
 }

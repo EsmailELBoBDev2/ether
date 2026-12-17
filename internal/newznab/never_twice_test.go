@@ -247,9 +247,9 @@ func runNeverTwice(t *testing.T, cases []neverTwiceCase) {
 // Play's fetch answers, indexer downloads and database statements. A release
 // the vault knows is answered from what it knows: a rejected one gives the
 // answer its download gave without downloading it again, a removed one stays
-// refused, and an evicted good one is downloaded again by any caller, as
-// before. Rows whose answers differ from the code before this change say so;
-// no step runs more statements than before.
+// refused, and Play can download an evicted good one again. A warm-up can
+// only use a kept document or an existing rejection. Rows whose answers
+// differ from the code before this change say so.
 func TestPlayFetchCounts(t *testing.T) {
 	ok := func(grabs, queries int64) fetchStep { return fetchStep{"", true, grabs, queries} }
 	fail := func(err string, grabs, queries int64) fetchStep { return fetchStep{err, false, grabs, queries} }
@@ -276,8 +276,9 @@ func TestPlayFetchCounts(t *testing.T) {
 			[]fetchStep{ok(1, 8), ok(2, 8)}, []fetchStep{ok(1, 21), ok(2, 20)}},
 		{"good evicted", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "play:idx1:g1:a", "bg:idx1:g1:a"},
 			[]fetchStep{ok(1, 8), ok(2, 8), ok(2, 3)}, []fetchStep{ok(1, 21), ok(2, 21), ok(2, 3)}},
-		{"good evicted, warm-up first", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "bg:idx1:g1:a", "play:idx1:g1:a"},
-			[]fetchStep{ok(1, 8), ok(2, 21), ok(2, 2)}, []fetchStep{ok(1, 21), ok(2, 24), ok(2, 2)}},
+		{"good evicted, warm-up first", playableNZB, []string{"play:idx1:g1:a", "evict:idx1:g1", "bg:idx1:g1:a", "play:idx1:g1:a", "play:idx1:g1:a"},
+			[]fetchStep{ok(1, 8), fail(core.ErrForegroundOnly.Error(), 1, 1), ok(2, 8), ok(2, 2)},
+			[]fetchStep{ok(1, 21), fail(core.ErrForegroundOnly.Error(), 1, 1), ok(2, 21), ok(2, 2)}},
 		{"good purged", playableNZB, []string{"play:idx1:g1:a", "purge:idx1:g1", "play:idx1:g1:a"},
 			[]fetchStep{ok(1, 8), fail("vault: not found", 1, 1)}, []fetchStep{ok(1, 21), fail("vault: not found", 1, 1)}},
 		// Changed: one download, then the kept document (before: sqlite one

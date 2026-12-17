@@ -233,7 +233,11 @@ type claimAttempt struct {
 	deferred bool
 	issued   bool
 	taken    *atomic.Bool // set by a Play's take-up while a delete is pending (pend)
-	extra    bool         // see beginExtra
+	kept     bool         // a removal decision kept the item: never armed for a start
+	// noRestart: a Play trial whose protection (owner choice, owner pins)
+	// lives in its session; a start could not check it again.
+	noRestart bool
+	extra     bool // see beginExtra
 
 	saved atomic.Bool // the "sent" row committed
 	lost  atomic.Bool // a statement of this row failed or was dropped
@@ -546,7 +550,7 @@ func (a *claimAttempt) whenKnown(fn func()) {
 // uncached outcome: 0 for anything else, or once a delete may have left.
 func (a *claimAttempt) cleanupDueLocked() int64 {
 	s := a.scope
-	if !a.deferred || a.issued || a.trial != reasonUncachedTrial || !s.cachedOnly || s.purpose != purposeTrial || a.ackedAt.IsZero() {
+	if !a.deferred || a.issued || a.kept || a.noRestart || a.trial != reasonUncachedTrial || !s.cachedOnly || s.purpose != purposeTrial || a.ackedAt.IsZero() {
 		return 0
 	}
 	return a.ackedAt.Add(claimCleanupWindow).UnixMilli()
@@ -688,17 +692,18 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 				break
 			}
 			err := remove(att.lastCheck(ctx, reason, id), id)
-			if errors.Is(err, errRemovalKept) {
-				snap.key.Veto = vetoRule
-				att.keep()
-				return snap, nil
+			if !errors.Is(err, errRemovalKept) {
+				return snap, err
 			}
-			return snap, err
+			snap.key.Veto = vetoRule
 		case snap.key.Would(), snap.mayDefer():
 			snap.deferred = true
 		default:
 			snap.key.Veto = vetoRule
 		}
+	}
+	if snap.key.Veto != "" {
+		att.settleKept() // every veto is final: a start never reverses it
 	}
 	return snap, nil
 }

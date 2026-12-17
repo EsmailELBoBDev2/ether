@@ -48,26 +48,29 @@ func setBeforeWrite(w *claimWriter, fn func(context.Context) bool) {
 	w.mu.Unlock()
 }
 
-// crashDrops makes the writer lose the named statements, and every "lost"
-// follow-up, as a process stopping before them would. The first statement
-// (a marker) holds the writer until release, so the add's own writes are
-// still queued when the removal is decided.
+// crashDrops stops the process at the first of the named statements: it
+// and every statement after it are lost, as a process stopping there
+// would lose them. The first statement (a marker) holds the writer until
+// release, so the add's own writes are still queued when the removal is
+// decided.
 func crashDrops(t *testing.T, w *claimWriter, kinds ...string) (release func()) {
 	t.Helper()
 	hold := make(chan struct{})
 	entered := make(chan struct{})
 	var once sync.Once
+	var stopped atomic.Bool
 	setBeforeWrite(w, func(ctx context.Context) bool {
 		kind, _ := ctx.Value(claimOpKindKey{}).(string)
 		if kind == "hold" {
 			once.Do(func() { close(entered); <-hold })
 			return true
 		}
-		if kind == "lost" {
+		if stopped.Load() || kind == "lost" {
 			return false
 		}
 		for _, k := range kinds {
 			if kind == k {
+				stopped.Store(true)
 				return false
 			}
 		}
@@ -674,5 +677,72 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 	defer f.mu.Unlock()
 	if len(f.deleted) != 1 || f.deleted[0] == taken.Load() {
 		t.Fatalf("deleted %v, want only the item not taken up (taken %v)", f.deleted, taken.Load())
+	}
+}
+
+// A removal vetoed after its settlement armed the row (removal switched
+// off, the item in use or protected, or the rule) settles the row kept: a
+// start inside the window never reverses that decision.
+func TestRemovalCrashVetoIsFinal(t *testing.T) {
+	db := store.OpenTest(t)
+	f := &fakeRD{cached: false}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	svc := startRun(t, db, f, srv.URL, claimTestNow, nil)
+	e := svc.active()[0]
+	scope := svc.claimScope(e, testHash, false, true)
+	release := crashDrops(t, svc.claims)
+	req := acquireReq(true)
+	req.claims = scope
+	var checks atomic.Int32
+	// Free at the decision, protected (a pin, a lease) by the time the
+	// deferred decision runs.
+	req.MayRemove = func(context.Context, string) bool { return checks.Add(1) == 1 }
+	acq, err := e.p.Acquire(core.WithExplicitPlay(t.Context()), req)
+	if !errors.Is(err, core.ErrNotCached) {
+		t.Fatalf("acquire: %v", err)
+	}
+	scope.settle(acq, err) // armed: the removal still waits for the claim
+	release()
+	settleRemovals(t, scope)
+	svc.Close() // crash
+	if checks.Load() < 2 {
+		t.Fatal("the deferred decision never ran")
+	}
+	if r := readCrashRow(t, db); r.removeState != removeKept {
+		t.Fatalf("after the veto %+v, want %q", r, removeKept)
+	}
+	startRun(t, db, f, srv.URL, claimTestNow.Add(5*time.Second), nil).Close()
+	if len(f.deleted) != 0 {
+		t.Fatalf("deleted %v after a veto", f.deleted)
+	}
+}
+
+// A Play trial carries protection a start cannot check again (the Play's
+// owner choice and owner pins live in its session): it is never armed for
+// a start.
+func TestRemovalProtectedPlayTrialIsNotArmed(t *testing.T) {
+	for _, protected := range []bool{false, true} {
+		db := store.OpenTest(t)
+		scope := claimTestScope(db, config.DebridRealDebrid, true)
+		ctx := core.WithExplicitPlay(t.Context())
+		if protected {
+			ctx = context.WithValue(ctx, playTrialsKey{}, NewPlaybackTrials(func(Payload) bool { return false }))
+		}
+		a := scope.begin()
+		a.send(ctx)
+		flushClaims(t, scope.w)
+		release := crashDrops(t, scope.w)
+		a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+		req := AcquireRequest{claims: scope, RemoveUncached: true}
+		req.removeTrial(ctx, a, reasonUncachedTrial, "T1", nil, func(context.Context, string) error { return nil })
+		a.mu.Lock()
+		due := a.cleanupDueLocked()
+		a.mu.Unlock()
+		release()
+		settleRemovals(t, scope)
+		if (due != 0) == protected {
+			t.Fatalf("protected %v: cleanup due %d", protected, due)
+		}
 	}
 }

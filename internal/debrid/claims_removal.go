@@ -27,7 +27,7 @@ import (
 const (
 	removeDue      = "due"      // the settlement armed the startup cleanup
 	removeStarting = "removing" // a delete may have left
-	removeKept     = "kept"     // the check after that record kept the item
+	removeKept     = "kept"     // a removal decision kept the item; never swept
 )
 
 // keepClaimWait is how long Keep work, never Play, may wait for its
@@ -73,8 +73,10 @@ func (a *claimAttempt) waitKnown(ctx context.Context, d time.Duration) bool {
 // known, off the caller's goroutine.
 func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, reason claimReason, id string, inUse func(context.Context, string) bool, remove func(context.Context, string) error) {
 	s := att.scope
+	trial, _ := ctx.Value(playTrialsKey{}).(*PlayTrials)
 	att.mu.Lock()
 	att.deferred = true
+	att.noRestart = trial != nil && trial.protect != nil
 	att.mu.Unlock()
 	s.removals.Add(1)
 	done := att.pend(id)
@@ -87,6 +89,7 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 			snap, err := removeProviderItem(ctx, att, reason, id, r.RemoveUncached, inUse, remove)
 			if snap.deferred { // a later proof write is queued again: keep it
 				snap.key.Veto = vetoRule
+				att.settleKept()
 			}
 			removed := snap.key.Veto == "" && err == nil
 			if removed {
@@ -222,16 +225,24 @@ func (a *claimAttempt) recheck(ctx context.Context, id string, mayRemove func(co
 	if !recorded {
 		return true
 	}
-	if !a.othersCommitted(ctx, id) && (mayRemove == nil || mayRemove(ctx, id)) {
-		return true
-	}
-	a.keep()
-	return false
+	return !a.othersCommitted(ctx, id) && (mayRemove == nil || mayRemove(ctx, id))
 }
 
-// keep settles a row whose delete may have been about to leave as kept.
-func (a *claimAttempt) keep() {
-	a.write("kept", `UPDATE debrid_claims SET remove_state=?, revision=revision+1 WHERE claim_id=? AND remove_state=?`, nil, removeKept, a.id, removeStarting)
+// settleKept makes a decision that kept the item final: the settlement no
+// longer arms the row, and a row already armed or recorded as removing is
+// settled kept, so a start never reverses the decision.
+func (a *claimAttempt) settleKept() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.kept = true
+	deferred := a.deferred
+	a.mu.Unlock()
+	if deferred {
+		a.write("kept", `UPDATE debrid_claims SET remove_state=?, cleanup_due=0, revision=revision+1 WHERE claim_id=? AND removed_at=0 AND remove_state IN ('', ?, ?)`,
+			nil, removeKept, a.id, removeDue, removeStarting)
+	}
 }
 
 // removeGuardKey carries the removal rule's last check to the shared

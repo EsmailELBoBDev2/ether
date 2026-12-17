@@ -31,6 +31,11 @@ type HomeLayoutSource = core.HomeLayoutSource
 type HomeCollectionSource = core.HomeCollectionSource
 type HubItemSource = core.HubItemSource
 type ImpressionSink = core.ImpressionSink
+
+// HomeImpressionSink records delivered home rows through a dedicated recorder.
+type HomeImpressionSink interface {
+	RecordHomeImpressions(*Viewer, HubContext, []Hub)
+}
 type NeutralHomeLayoutSource = core.NeutralHomeLayoutSource
 
 // PlaybackFailureReporter records a terminal refusal before there is a session.

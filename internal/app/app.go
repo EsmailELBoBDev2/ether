@@ -337,8 +337,7 @@ type App struct {
 	sites               *cardigann.Service // built-in indexer sites from owner-installed definitions
 	addons              *stremio.Service   // Stremio stream addons configured as indexers
 
-	cacheSnapshot          cacheSnapshot
-	cacheSnapshotWithFiles cacheSnapshot
+	cacheSnapshots cacheSnapshots
 
 	// Debrid: torrent releases stream through owner debrid accounts. The
 	// wrappers dispatch on the payload and delegate Usenet to engine and

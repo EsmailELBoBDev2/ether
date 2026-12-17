@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -45,9 +44,18 @@ func TestCacheSnapshotExplainsReleasesAndOwnerPin(t *testing.T) {
 		t.Fatalf("pin %d %s", w.Code, w.Body)
 	}
 	w := call("GET", "/ether/api/cache/", "", "")
-	deadline := time.Now().Add(5 * time.Second)
-	for w.Code == http.StatusServiceUnavailable && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	if w.Code == http.StatusServiceUnavailable {
+		a.cacheSnapshots.mu.Lock()
+		done := a.cacheSnapshots.summary.refreshDone
+		a.cacheSnapshots.mu.Unlock()
+		// A nil channel means the refresh is no longer running.
+		if done != nil {
+			select {
+			case <-done:
+			case <-t.Context().Done():
+				t.Fatal(t.Context().Err())
+			}
+		}
 		w = call("GET", "/ether/api/cache/", "", "")
 	}
 	if w.Code != 200 {

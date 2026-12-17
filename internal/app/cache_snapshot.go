@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -15,9 +15,17 @@ import (
 
 const cacheSnapshotInterval = 5 * time.Second
 
+type cacheSnapshots struct {
+	mu         sync.Mutex
+	generation uint64
+	summary    cacheSnapshot
+	withFiles  cacheSnapshot
+}
+
+// Both variants are guarded by cacheSnapshots.mu.
 type cacheSnapshot struct {
-	refreshing atomic.Bool
-	published  atomic.Pointer[cacheSnapshotPayload]
+	refreshDone chan struct{}
+	published   *cacheSnapshotPayload
 }
 
 type cacheSnapshotPayload struct {
@@ -25,32 +33,27 @@ type cacheSnapshotPayload struct {
 	completed time.Time
 }
 
+func (a *App) invalidateCacheSnapshots() {
+	snapshots := &a.cacheSnapshots
+	snapshots.mu.Lock()
+	snapshots.generation++
+	snapshots.summary.published = nil
+	snapshots.withFiles.published = nil
+	snapshots.mu.Unlock()
+}
+
 func (a *App) serveCacheSnapshot(w http.ResponseWriter, includeFiles bool) {
-	snapshot := &a.cacheSnapshot
+	snapshots := &a.cacheSnapshots
+	snapshot := &snapshots.summary
 	if includeFiles {
-		snapshot = &a.cacheSnapshotWithFiles
+		snapshot = &snapshots.withFiles
 	}
-	last := snapshot.published.Load()
-	if (last == nil || time.Since(last.completed) >= cacheSnapshotInterval) &&
-		snapshot.refreshing.CompareAndSwap(false, true) {
-		if !a.background.Start(func(ctx context.Context) {
-			defer snapshot.refreshing.Store(false)
-			// Another refresh may have finished between the initial load and the CAS.
-			if current := snapshot.published.Load(); current != nil && time.Since(current.completed) < cacheSnapshotInterval {
-				return
-			}
-			body, err := a.buildCacheSnapshot(ctx, includeFiles)
-			if err != nil {
-				a.log.Warn("cache: could not encode console snapshot", "err", err)
-				return
-			}
-			if ctx.Err() == nil {
-				snapshot.published.Store(&cacheSnapshotPayload{body: body, completed: time.Now()})
-			}
-		}) {
-			snapshot.refreshing.Store(false)
-		}
+	snapshots.mu.Lock()
+	last := snapshot.published
+	if (last == nil || time.Since(last.completed) >= cacheSnapshotInterval) && snapshot.refreshDone == nil {
+		a.startCacheSnapshotRefresh(snapshot, includeFiles)
 	}
+	snapshots.mu.Unlock()
 
 	w.Header().Set("Cache-Control", "no-store")
 	if last == nil {
@@ -60,6 +63,32 @@ func (a *App) serveCacheSnapshot(w http.ResponseWriter, includeFiles bool) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(last.body)
+}
+
+// startCacheSnapshotRefresh starts at most one build per variant. The caller
+// holds cacheSnapshots.mu until the refresh has been registered.
+func (a *App) startCacheSnapshotRefresh(snapshot *cacheSnapshot, includeFiles bool) {
+	snapshots := &a.cacheSnapshots
+	generation := snapshots.generation
+	done := make(chan struct{})
+	snapshot.refreshDone = done
+	if !a.background.Start(func(ctx context.Context) {
+		body, err := a.buildCacheSnapshot(ctx, includeFiles)
+		if err != nil {
+			a.log.Warn("cache: could not encode console snapshot", "err", err)
+		}
+
+		snapshots.mu.Lock()
+		if err == nil && ctx.Err() == nil && snapshots.generation == generation {
+			snapshot.published = &cacheSnapshotPayload{body: body, completed: time.Now()}
+		}
+		snapshot.refreshDone = nil
+		close(done)
+		snapshots.mu.Unlock()
+	}) {
+		snapshot.refreshDone = nil
+		close(done)
+	}
 }
 
 // Build and encode off the request path. Reads here can contend with cache

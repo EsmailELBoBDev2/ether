@@ -2324,8 +2324,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		}
 	}
-	if info == nil && s.caps.Protocol == "plex" && s.isKind() && s.title != nil &&
-		s.title.ItemRef.Plugin() == "ether.music" && s.title.MediaClass == core.MediaClassMusic &&
+	if info == nil && s.isKind() && plexMusicKind(s) &&
 		s.offlineOriginal == nil && !s.caps.Download && !s.caps.StaticRead && !knownDisc {
 		if audio, ok := src.(interface {
 			ProbePluginFLAC(context.Context) *core.MediaInfo

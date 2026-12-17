@@ -256,8 +256,12 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return err
 	}
 	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
-	ok, _, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
+	started := time.Now()
+	ok, cached, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
 	if err != nil {
+		if !cached && protocolOf(res.Release) == core.ProtocolUsenet && errors.Is(err, core.ErrArticleMissing) {
+			core.ReportMissingUsenetCheck(ctx, id, time.Since(started))
+		}
 		if protocolOf(res.Release) == core.ProtocolUsenet && ctx.Err() == nil &&
 			!core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 			!core.IsOwnerPinnedRelease(ctx, id) && ctx.Value(speculativeHealthKey{}) == nil &&

@@ -168,9 +168,8 @@ func googleTVStreamer(pr *Request) bool {
 	return false
 }
 
-// joinActivePrepare waits bounded on an already-running foreground Prepare
-// flight for this client and title so a metadata read arriving during playback
-// startup receives the probed streams rather than an estimate (#758). It never
+// joinActivePrepare lets a metadata read get the probed streams from this
+// client and title's existing foreground flight or tap (#758). It never
 // starts a probe or runs version discovery.
 func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend.Title) bool {
 	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {

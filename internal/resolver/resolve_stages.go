@@ -97,11 +97,10 @@ func (s *Service) validateAutoSlate(ctx context.Context, candidates []candidate,
 	return -1, nil, errors.Join(retryErr, err)
 }
 
-// rescueUnranked runs after the primary search produced no usable candidates.
-// Give Play's broader search its own time, bounded by the caller's context.
-func (s *Service) rescueUnranked(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, seen []core.Release, trace *Trace, pinID string) ([]candidate, []core.Release, bool, error) {
-	answer := s.discoverRescue(ctx, search, playbackSearch(ctx))
-	return s.rankRescue(ctx, req, search, profile, seen, trace, pinID, "no-ranked-candidates", answer)
+// rescueCandidates runs the slot's rescue without reconsidering releases
+// the primary search already saw.
+func (s *Service) rescueCandidates(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, seen []core.Release, trace *Trace, pinID, trigger string) ([]candidate, []core.Release, bool, error) {
+	return s.rankRescue(ctx, req, search, profile, seen, trace, pinID, trigger, s.discoverRescue(ctx, search, false))
 }
 
 type rescueAnswer struct {

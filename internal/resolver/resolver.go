@@ -2431,8 +2431,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	} else if len(cands) == 0 && searchErr == nil && ctx.Err() == nil {
 		rescueTried = true
+		// An answer with only rejected releases leaves Play with no usable
+		// copy. Give broader discovery its own time under the caller deadline.
+		answer := s.discoverRescue(ctx, sreq, playbackSearch(ctx))
 		var rejected bool
-		cands, results, rejected, err = s.rescueUnranked(ctx, req, sreq, profile, results, &trace, pinID)
+		cands, results, rejected, err = s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates", answer)
 		clientRejected = clientRejected || rejected
 		if err != nil {
 			trace.Err = err.Error()

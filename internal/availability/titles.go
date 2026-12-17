@@ -118,7 +118,7 @@ func (s *Service) consoleTitleChecks(ctx context.Context, policy string, keys []
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,state,reason FROM availability_title_checks
-		WHERE gate_policy=? AND rating_key IN (`+consoleTitleKeys(store.DialectOf(s.db))+`)`, policy, string(raw))
+		WHERE gate_policy=? AND rating_key IN (`+ratingKeyJSONSet(store.DialectOf(s.db))+`)`, policy, string(raw))
 	if err != nil {
 		return nil, err
 	}

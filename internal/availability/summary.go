@@ -48,7 +48,7 @@ func (s *Service) Summary(ctx context.Context) (Summary, error) {
 		}
 		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(checked_at),0)
 			FROM availability_title_checks WHERE gate_policy=? AND kind=? AND rating_key IN (`+
-			consoleTitleKeys(store.DialectOf(s.db))+`)`, input.gatePolicy, hiddenMovies, string(keys)).Scan(&out.LastChecked)
+			ratingKeyJSONSet(store.DialectOf(s.db))+`)`, input.gatePolicy, hiddenMovies, string(keys)).Scan(&out.LastChecked)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -112,7 +112,7 @@ func (s *Service) consoleFeedRows(ctx context.Context, feeds []core.ReleaseFeed)
 	return out, rows.Err()
 }
 
-func consoleTitleKeys(d store.Dialect) string {
+func ratingKeyJSONSet(d store.Dialect) string {
 	if d == store.Postgres {
 		return `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
 	}

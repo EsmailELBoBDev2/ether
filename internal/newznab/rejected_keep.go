@@ -23,8 +23,10 @@ const (
 type rejectedKeeper struct {
 	mu      sync.Mutex
 	queue   []rejectedJob
-	bytes   int
+	bytes   int           // queued documents and the one being written
 	idle    chan struct{} // open while the writer runs
+	ctx     context.Context
+	cancel  context.CancelFunc // stops the writer at shutdown
 	closed  bool
 	dropped int
 }
@@ -50,7 +52,10 @@ func (c *Client) keepRejected(ctx context.Context, req vault.PutRequest) {
 	req.NZB, req.KeepRejected = bytes.Clone(req.NZB), true
 	// The keep is not the caller's work: it carries none of the caller's
 	// context (deadline, accounting or statement counters).
-	k.queue = append(k.queue, rejectedJob{ctx: context.Background(), req: req})
+	if k.ctx == nil {
+		k.ctx, k.cancel = context.WithCancel(context.Background())
+	}
+	k.queue = append(k.queue, rejectedJob{ctx: k.ctx, req: req})
 	k.bytes += len(req.NZB)
 	if k.idle == nil {
 		k.idle = make(chan struct{})
@@ -69,12 +74,18 @@ func (c *Client) writeRejected(idle chan struct{}) {
 			return
 		}
 		job := k.queue[0]
+		k.queue[0] = rejectedJob{}
 		k.queue = k.queue[1:]
+		k.mu.Unlock()
+		var err error
+		if job.ctx.Err() == nil { // shutdown drops what is left
+			ctx, cancel := context.WithTimeout(job.ctx, 30*time.Second)
+			_, err = c.vault.Put(ctx, job.req)
+			cancel()
+		}
+		k.mu.Lock()
 		k.bytes -= len(job.req.NZB)
 		k.mu.Unlock()
-		ctx, cancel := context.WithTimeout(job.ctx, 30*time.Second)
-		_, err := c.vault.Put(ctx, job.req)
-		cancel()
 		if rejected := (*vault.RejectedError)(nil); errors.As(err, &rejected) {
 			c.log.Info("kept unplayable indexer release in vault", "reason", rejected.Reason)
 		}
@@ -82,17 +93,27 @@ func (c *Client) writeRejected(idle chan struct{}) {
 }
 
 // closeRejected stops taking documents and waits for the queue until the
-// deadline.
-func (c *Client) closeRejected(deadline <-chan time.Time) {
+// deadline; then it cancels what is left and waits for the writer to end.
+func (c *Client) closeRejected(deadline <-chan struct{}) {
 	k := &c.rejected
 	k.mu.Lock()
 	k.closed = true
-	idle := k.idle
+	idle, cancel := k.idle, k.cancel
 	k.mu.Unlock()
-	if idle != nil {
-		select {
-		case <-idle:
-		case <-deadline:
-		}
+	if idle == nil {
+		return
+	}
+	select {
+	case <-idle:
+	case <-deadline:
+		cancel()
+		<-idle
+	}
+}
+
+// closeRejectedKeepers stops every keeper at one deadline.
+func closeRejectedKeepers(ctx context.Context, clients []*Client) {
+	for _, c := range clients {
+		c.closeRejected(ctx.Done())
 	}
 }

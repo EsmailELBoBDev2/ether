@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
@@ -60,18 +59,6 @@ func (s *Server) pluginSearchSections(ctx context.Context, user *frontend.User, 
 // returning both direct title/field hits and all titles of matched cast
 // with title-first SearchScore values.
 func (s *Server) searchPluginTitles(ctx context.Context, pr *Request, query string, sectionID, limit int) []frontend.Title {
-	if frontend.SearchPendingFrom(ctx) != nil {
-		return s.readPluginSearchTitles(ctx, pr, query, sectionID, limit)
-	}
-	ctx, pending := frontend.WithSearchPending(ctx)
-	items := s.readPluginSearchTitles(ctx, pr, query, sectionID, limit)
-	if len(items) == 0 && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
-		return s.readPluginSearchTitles(ctx, pr, query, sectionID, limit)
-	}
-	return items
-}
-
-func (s *Server) readPluginSearchTitles(ctx context.Context, pr *Request, query string, sectionID, limit int) []frontend.Title {
 	query = strings.TrimSpace(query)
 	if query == "" || s.exp() == nil || pr == nil {
 		return nil

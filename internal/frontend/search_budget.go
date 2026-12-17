@@ -7,12 +7,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-const searchReadBudget = 850 * time.Millisecond
+// SearchReadBudget leaves time in the one-second search target to render the response.
+const SearchReadBudget = 850 * time.Millisecond
 
 // SearchBudget shares a single cutoff across nested reads and leaves time
 // for the frontend to project and encode the selected page.
 func SearchBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, searchReadBudget)
+	return context.WithTimeout(ctx, SearchReadBudget)
 }
 
 // StartSearchRead allows a source and its siblings to run concurrently.

@@ -3022,6 +3022,7 @@ func (s *Server) filterSectionReasoned(ctx context.Context, sec Section, items [
 }
 
 func (s *Server) runSearch(ctx context.Context, pr *Request, query string, sectionID, limit int) ([]frontend.Title, error) {
+	ctx, pending := frontend.WithSearchPending(ctx)
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
 	var scopedSec Section
 	scoped := false
@@ -3039,14 +3040,18 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 	}
 	readCtx, cancel := frontend.SearchBudget(ctx)
 	defer cancel()
-	result, pluginItems, err := s.resolveTitleSearch(readCtx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, false, func(ctx context.Context) []frontend.Title {
+	readPluginTitles := func(ctx context.Context) []frontend.Title {
 		return s.searchPluginTitles(ctx, pr, query, sectionID, limit)
-	})
+	}
+	result, pluginItems, err := s.resolveTitleSearch(readCtx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, false, readPluginTitles)
 	if scoped {
 		result.Items = s.filterSectionMembers(ctx, scopedSec, result.Items)
 	}
 	result.Items = s.takeVisible(ctx, pr.User, result.Items, limit)
 	result.Items, _ = s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, limit)
+	if err == nil && len(result.Items) == 0 && pending.WaitLive(readCtx, frontend.SearchReadBudget) && readCtx.Err() == nil {
+		result.Items = readPluginTitles(readCtx)
+	}
 	return result.Items, err
 }
 
@@ -3154,7 +3159,7 @@ func searchLimit(w http.ResponseWriter, r *http.Request, fallback, ceiling int) 
 func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx := r.Context()
+	ctx, pending := frontend.WithSearchPending(r.Context())
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query := q.Get("query")
@@ -3252,9 +3257,10 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	deadline, _ := readCtx.Deadline()
 	searchCtx, stopSearch := context.WithDeadline(searchCtx, deadline)
 	defer stopSearch()
-	result, pluginItems, err := s.resolveTitleSearch(searchCtx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, true, func(ctx context.Context) []frontend.Title {
+	readPluginTitles := func(ctx context.Context) []frontend.Title {
 		return s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
-	})
+	}
+	result, pluginItems, err := s.resolveTitleSearch(searchCtx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, true, readPluginTitles)
 	people := frontend.ReadSearchResult(readCtx, peopleDone)
 	if err != nil {
 		s.writeSearchErr(w, r, err, emptyHubSearch())
@@ -3293,6 +3299,10 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		collections, collectionBest, collectionsMore = got.items, got.best, got.more
 	}
 	playlists := frontend.ReadSearchResult(readCtx, playlistRead)
+	if len(result.Items)+len(pluginItems)+len(people.actors)+len(people.directors)+len(collections)+len(playlists) == 0 &&
+		result.Collection == nil && pending.WaitLive(readCtx, frontend.SearchReadBudget) && readCtx.Err() == nil {
+		pluginItems = readPluginTitles(searchCtx)
+	}
 	vibe, isVibe := result.Collection, result.CollectionSearch
 	res, aiCount := s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch)
 	aiRank := map[frontend.RatingKey]int{}
@@ -3673,7 +3683,7 @@ func parseLibrarySearchTypes(q url.Values) librarySearchFilter {
 func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx := r.Context()
+	ctx, pending := frontend.WithSearchPending(r.Context())
 	readCtx, cancel := frontend.SearchBudget(ctx)
 	defer cancel()
 	pr := FromContext(ctx)
@@ -3796,6 +3806,11 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			directories = strings.Join(ids, ",")
 		}
 		playlists = s.searchPlaylists(ctx, pr, query, directories, limit)
+	}
+	if readPluginTitles != nil && len(result.Items)+len(pluginItems)+len(people.actors)+len(people.directors)+len(live.results)+len(collections)+len(playlists) == 0 &&
+		!(sf.wantCollections && result.CollectionSearch && result.Collection != nil) &&
+		pending.WaitLive(readCtx, frontend.SearchReadBudget) && readCtx.Err() == nil {
+		pluginItems = readPluginTitles(searchCtx)
 	}
 	vibe, isVibe := result.Collection, result.CollectionSearch
 	res, aiCount := s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch)

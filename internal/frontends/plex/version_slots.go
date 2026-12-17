@@ -12,7 +12,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 func versionIdentity(v frontend.ReleaseVariant) string {
@@ -242,13 +241,14 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
 	compactLabels := make(map[string]bool, len(versions))
+	configuredAuto := len(versions) > 0 && versions[0].ID == frontend.KindAutoVersionID
 	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
-		(versions[0].ID == frontend.KindAutoVersionID || slices.ContainsFunc(versions, hasVersionAvailability))
+		(configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
 	// A plain Watch uses Android's own Media ranking. Expose only Auto as
 	// a delivery candidate before admission. The picker still gets each
 	// issued ID, Part key, source resolution and known source bitrate.
 	mobileAutoOnly := (mobileDetail || mobileQueue) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
-		selected == int64(t.Key) && len(versions) > 1 && versions[0].ID == frontend.KindAutoVersionID
+		selected == int64(t.Key) && len(versions) > 1 && configuredAuto
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
@@ -350,7 +350,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
 		v.Info = v.DisplayMedia(t.Runtime)
 		if mobileDetail || mobileSummary {
-			if v.Info.BitrateKbps == 0 && (v.Auto || !compactMenu) {
+			// Older providers convey the mapped file rate in their media
+			// facts, even when it is flagged as synthetic. Configured menus
+			// use only a source rate or a rate derived from source bytes.
+			if v.Info.BitrateKbps == 0 && mobileFacts && !configuredAuto {
 				v.Info.BitrateKbps = raw.BitrateKbps
 			}
 			if video := v.Info.Video(); video != nil && video.Codec == "" && raw.Video() != nil {
@@ -452,7 +455,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
 				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
 			}
-			compactPlexVersionTitle(pr, &m, labelVariant, compactLabels)
+			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels)
 		}
 		out = append(out, m)
 	}
@@ -470,10 +473,10 @@ func compactPlexVersionMenu(pr *Request) bool {
 	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
 }
 
-func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
+func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
 	resolutionSuffix := ""
 	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
-		v.Release.Info.Height = releaseparse.Parse(v.Release.Name).Height
+		v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
 	}
 	if plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") {
 		if video := v.Info.Video(); !v.Info.Estimated && video != nil {
@@ -494,18 +497,25 @@ func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVari
 		v.Availability = frontend.VersionInstant
 	}
 	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
-	hasTitle := false
+	attr := "title"
+	// iOS queues carry full source titles, and empty Web choices carry
+	// their configured search labels. Put readiness in their display text.
+	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == key && pr.catalogueDetailKey != key
+	emptyWebChoice := strings.EqualFold(pr.Product, "Plex Web") && !v.Auto && placeholderSlot(v)
+	if iosQueue || emptyWebChoice {
+		attr = "displayTitle"
+	}
+	hasLabel := false
 	for i := range m.Extra {
-		switch m.Extra[i].Name {
-		case "title":
-			hasTitle = true
-			m.Extra[i].Value = label
-		case "displayTitle":
+		if m.Extra[i].Name == attr {
+			hasLabel = true
+		}
+		if m.Extra[i].Name == attr || m.Extra[i].Name == "displayTitle" {
 			m.Extra[i].Value = label
 		}
 	}
-	if !hasTitle {
-		m.Extra = append(m.Extra, model.A("title", label))
+	if !hasLabel {
+		m.Extra = append(m.Extra, model.A(attr, label))
 	}
 }
 

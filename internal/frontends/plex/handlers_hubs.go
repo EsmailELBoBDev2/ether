@@ -1383,11 +1383,16 @@ func (s *Server) readPlaylistsHubProjection(ctx context.Context, pr *Request, co
 		memberKeys = append(memberKeys, pl.Items...)
 	}
 	known := s.playlistRuntimeRows(ctx, memberKeys)
+	tracks := s.playlistTrackKeys(ctx, memberKeys)
 	keys := make([]string, 0, len(pls))
 	for i := range pls {
 		pl := &pls[i]
 		st, hasState := states[pl.Key]
-		h.Metadata = append(h.Metadata, s.playlistListingMetadataWithState(ctx, pl, s.playlistType(ctx, pl), st, hasState, known))
+		playlistType := playlistMembershipType(pl.Items, tracks)
+		if smartAudioSection(pl.SmartURI) != 0 {
+			playlistType = "audio"
+		}
+		h.Metadata = append(h.Metadata, s.playlistListingMetadataWithState(ctx, pl, playlistType, st, hasState, known))
 		if pls[i].UserID == pr.User.ID {
 			p := pls[i]
 			p.Items = nil

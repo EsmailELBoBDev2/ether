@@ -91,3 +91,13 @@ func (s *State) RecentlyViewedSettings(ctx context.Context, uid int64, _ time.Ti
 func init() {
 	store.Register("state_resume_order", 1, `CREATE INDEX state_resume_order ON state_watch(user_id,last_viewed_at DESC,updated_at DESC) WHERE view_offset_ns>0;`)
 }
+
+// Keep the mixed video and reading resume query in display order without
+// sorting all watch state. The same predicate is used by InProgress.
+const resumeIndexPredicate = `(view_offset_ns>0 OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))`
+
+func init() {
+	store.Register("state_resume_order", 2, `CREATE INDEX state_resume_activity_order
+ON state_watch(user_id,last_viewed_at DESC,updated_at DESC,rating_key ASC)
+WHERE `+resumeIndexPredicate+`;`)
+}

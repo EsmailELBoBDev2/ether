@@ -1077,6 +1077,12 @@ func appleTVAudioOnlyDecision(pr *Request, entry *transcodeEntry) bool {
 	return v != nil && v.Codec == "h264" && a != nil && isDTS(a.Codec)
 }
 
+func appleTVHEVCStereoDTS(info frontend.MediaInfo, a *frontend.StreamInfo) bool {
+	v := info.Video()
+	return info.Container == frontend.ContainerMatroska && v != nil && v.Codec == "hevc" &&
+		a != nil && normalizeCodec(a.Codec) == "dts" && a.Channels == 2
+}
+
 // resumeStartHint chooses a speculative start position when a start request
 // omitted offset. An explicit offset on the preceding /decision (including 0
 // for "Play from Beginning") takes precedence over saved watch state so
@@ -2161,7 +2167,10 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	appleDTSConversion := false
 	if strings.EqualFold(pr.Product, "Plex for Apple TV") && mustConvert && !dec.AudioCopy {
 		audio := selectedAudioStream(ps.Info, dec)
-		appleDTSConversion = audio != nil && isDTS(audio.Codec)
+		// The HLS fallback may convert a soundtrack the client can play
+		// from the original file. MDE still accepts that original.
+		appleDTSConversion = audio != nil && isDTS(audio.Codec) &&
+			!(p.caps.SupportsAudio(audio.Codec) && appleTVHEVCStereoDTS(ps.Info, audio))
 	}
 	mdeDirect := p.mde && p.opts.DirectPlay && !belowSource && !dec.StripDolbyVision && !dec.ConvertDolbyVision && !dec.BurnSubtitles && (!pm4k || dec.Kind == frontend.DecisionDirectPlay) && len(p.opts.AudioFilters) == 0 && !p.opts.ForceAudioEncode && !ownerConverts &&
 		!trueHDConversion && !appleDTSConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))

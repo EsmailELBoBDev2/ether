@@ -631,6 +631,17 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	}
 	if p.mde {
 		if p.opts.DirectPlay {
+			audio := selectedAudioStream(ps.Info, frontend.Decision{AudioStream: p.opts.AudioStream})
+			if nativeAppleTV && !p.caps.ConvertSurroundAudio && len(p.caps.AudioCodecs) > 0 &&
+				!p.caps.SupportsAudio("dts") && pr.ClientCapabilities == "" && pr.ProfileExtra == "" &&
+				appleTVHEVCStereoDTS(ps.Info, audio) {
+				// PMS accepts the original MKV with stereo DTS. Keep the
+				// existing audio target for any segmented fallback.
+				if len(p.caps.TranscodeAudioCodecs) == 0 {
+					p.caps.TranscodeAudioCodecs = slices.Clone(p.caps.AudioCodecs)
+				}
+				p.caps.AudioCodecs = addUnique(p.caps.AudioCodecs, "dts")
+			}
 			if p.opts.ForceAudioEncode {
 				applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, profileTarget(rule, pr, p.protocol), ps.Info, p)
 			}

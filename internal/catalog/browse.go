@@ -855,13 +855,12 @@ func (c *Catalog) TitleInFilter(ctx context.Context, f core.Filter, key core.Rat
 	return members[key], err
 }
 
-// TitlesInFilter is TitleInFilter for a batch of keys: one indexed query per
-// chunk over the same membership SQL, never a per-title round trip or a walk
-// of the library. The result holds exactly the keys that are members.
+// TitlesInFilter checks a batch of candidate keys in one indexed query.
+// The result holds exactly the keys that are members.
 func (c *Catalog) TitlesInFilter(ctx context.Context, f core.Filter, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 	out := make(map[core.RatingKey]bool, len(keys))
-	for start := 0; start < len(keys); start += 400 {
-		if err := c.titlesInFilterChunk(ctx, f, keys[start:min(start+400, len(keys))], out); err != nil {
+	if len(keys) > 0 {
+		if err := c.readTitleMembership(ctx, f, keys, out); err != nil {
 			return nil, err
 		}
 	}
@@ -908,7 +907,7 @@ func membershipFilter(f core.Filter) core.Filter {
 	return f
 }
 
-func (c *Catalog) titlesInFilterChunk(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
+func (c *Catalog) readTitleMembership(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
 	f = membershipFilter(f)
 	f.IncludeKeys = keys
 	where, args, err := c.browseWhereMode(f, true)
@@ -1269,10 +1268,9 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		if len(f.IncludeKeys) == 0 {
 			conds = append(conds, "1=0")
 		} else {
-			conds = append(conds, "t.key IN ("+placeholders(len(f.IncludeKeys))+")")
-			for _, k := range f.IncludeKeys {
-				args = append(args, k)
-			}
+			cond, include := c.keyMembership("t.key", false, f.IncludeKeys)
+			conds = append(conds, cond)
+			args = append(args, include...)
 		}
 	}
 	if cond, a := c.stepAsideCondition("t.key", "t.key", f); cond != "" {

@@ -117,17 +117,23 @@ func TestCompactPlexPickerSourceFactsAndMobileManualOffers(t *testing.T) {
 	unknown := offer
 	unknown.ID, unknown.Release.ID = "unknown-source", "unknown-source"
 	unknown.Release.Size = 0
+	reportedRate := unknown
+	reportedRate.ID, reportedRate.Release.ID = "reported-rate", "reported-rate"
+	reportedRate.Release.Name = "Fight.Club.2160p.DV.WEB-DL.42.5Mbps.mkv"
+	cold := unknown
+	cold.ID = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
+	cold.Release = core.Release{ID: cold.ID, Info: core.ReleaseInfo{Height: 1080}}
+	cold.Label = "Same-quality version 1"
 	f.srv.setVariants(&listSlotVariants{byKey: map[core.RatingKey][]core.ReleaseVariant{
-		fightClub.Key: {auto, offer, unknown},
+		fightClub.Key: {auto, offer, unknown, reportedRate, cold},
 	}})
 	for _, client := range []struct {
 		product, platform string
-		nativeSuffix      bool
 	}{
-		{"Plex for Android (Mobile)", "Android", true},
-		{"Plex for Android (TV)", "Android", true},
-		{"Plex for Apple TV", "tvOS", true},
-		{"Plex Web", "", false},
+		{"Plex for Android (Mobile)", "Android"},
+		{"Plex for Android (TV)", "Android"},
+		{"Plex for Apple TV", "tvOS"},
+		{"Plex Web", ""},
 	} {
 		t.Run(client.product, func(t *testing.T) {
 			path := "/library/metadata/" + fightClub.Key.String()
@@ -149,7 +155,7 @@ func TestCompactPlexPickerSourceFactsAndMobileManualOffers(t *testing.T) {
 			var body struct {
 				Media []row `xml:"Video>Media"`
 			}
-			if err := xml.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || len(body.Media) != 3 {
+			if err := xml.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || len(body.Media) != 5 {
 				t.Fatalf("picker: HTTP %d, %v, %s", rec.Code, err, rec.Body.String())
 			}
 			first, pick, noRate := body.Media[0], body.Media[1], body.Media[2]
@@ -158,12 +164,14 @@ func TestCompactPlexPickerSourceFactsAndMobileManualOffers(t *testing.T) {
 				noRate.Bitrate != "" || noRate.Part.Bitrate != "" {
 				t.Fatalf("unexpected picker facts: %+v", body.Media)
 			}
-			if client.nativeSuffix {
-				if pick.Resolution != "4k" || strings.Contains(pick.Title, "4K") || strings.Contains(pick.Title, "1080p") {
-					t.Fatalf("native picker should put the source resolution in its suffix: %+v", pick)
-				}
-			} else if !strings.Contains(pick.Title, "4K") {
-				t.Fatalf("Web title should include the source resolution: %+v", pick)
+			rate, empty := body.Media[3], body.Media[4]
+			if rate.Bitrate != "42500" || rate.Part.Bitrate != "42500" ||
+				empty.Title != "Alt · Needs download" || empty.Resolution != "1080" || empty.Bitrate != "" || empty.Part.Bitrate != "" {
+				t.Fatalf("unexpected reported-rate or cold-slot facts: %+v", body.Media)
+			}
+			if pick.Resolution != "4k" || !strings.Contains(pick.Title, "2160p") ||
+				strings.Contains(pick.Title, "1080p") || strings.Contains(first.Title, "1080p") {
+				t.Fatalf("picker should keep PMS resolution fields and show only 2160p in the title: %+v", body.Media)
 			}
 			if client.product == "Plex for Android (Mobile)" {
 				if pick.ID == first.ID || pick.Part.Key == "" || pick.Container != "" || pick.Part.Container != "" || len(pick.Part.Streams) != 0 ||

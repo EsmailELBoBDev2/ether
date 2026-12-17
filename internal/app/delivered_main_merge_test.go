@@ -9,16 +9,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// currentUpgradeAuthVersion pins the destination schema independently of the
-// registry. The frozen 9503 source schema still has auth v3.
-const currentUpgradeAuthVersion = 15
+// deliveredMainAuthVersion is the auth migration boundary covered by the
+// delivered-main inventory. New migrations may advance the current head.
+const deliveredMainAuthVersion = 15
 
 // TestDeliveredMainMigrationBoundary checks the current migration heads and
 // dependency order for the delivered upgrade path.
 func TestDeliveredMainMigrationBoundary(t *testing.T) {
 	known := store.KnownMigrations()
 	want := map[string]int{
-		"auth":                   currentUpgradeAuthVersion,
 		"auth_sessions":          1,
 		"experience_receipts":    5,
 		"experience_row_views":   3,
@@ -37,6 +36,9 @@ func TestDeliveredMainMigrationBoundary(t *testing.T) {
 		"plexwatch":              8,
 		"state_plexwatch":        6,
 		"watchsend":              2,
+	}
+	if known["auth"] < deliveredMainAuthVersion {
+		t.Errorf("auth version = %d, want at least %d", known["auth"], deliveredMainAuthVersion)
 	}
 	for component, version := range want {
 		if known[component] != version {

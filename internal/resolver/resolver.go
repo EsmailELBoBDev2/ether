@@ -2614,6 +2614,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	keepAudioFallbacksLast(cands)
 	favorSourceSize(cands)
 	prepareStart := time.Now()
+	if choose := core.PlexTapCandidateFrom(ctx).Choose; choose != nil && len(cands) > 0 {
+		choose(cands[0].rel)
+	}
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
 	if core.IsAutoVersionSelector(req.Prefer) {
 		rankAutoVideoCopy(cands)

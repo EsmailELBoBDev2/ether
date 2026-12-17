@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -25,6 +26,30 @@ type TimelineEvent struct {
 	Message   string
 	Detail    string
 	Failing   bool
+}
+
+type missingUsenetCheck struct {
+	releaseID string
+	elapsed   time.Duration
+}
+
+type missingUsenetChecks struct {
+	mu     sync.Mutex
+	checks []missingUsenetCheck
+}
+
+func (c *missingUsenetChecks) note(releaseID string, elapsed time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.checks = append(c.checks, missingUsenetCheck{releaseID, elapsed})
+}
+
+func (m *Manager) recordMissingUsenetCheck(s *session, elapsed time.Duration) {
+	m.recordTimeline(s, TimelineEvent{
+		Kind: "usenet_check_missing", Level: "warn",
+		Message: "Usenet source was missing parts",
+		Detail:  fmt.Sprint(elapsed.Milliseconds()),
+	})
 }
 
 // AppStoppedWaiting is the owner reason for a Play the app cancelled

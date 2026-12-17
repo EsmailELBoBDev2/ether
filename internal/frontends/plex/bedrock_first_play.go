@@ -168,9 +168,8 @@ func googleTVStreamer(pr *Request) bool {
 	return false
 }
 
-// joinActivePrepare waits bounded on an already-running foreground Prepare
-// flight for this client and title so a metadata read arriving during playback
-// startup receives the probed streams rather than an estimate (#758). It never
+// joinActivePrepare lets a metadata read get the probed streams from this
+// client and title's existing foreground flight or tap (#758). It never
 // starts a probe or runs version discovery.
 func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend.Title) bool {
 	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {
@@ -209,14 +208,15 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	if pr == nil || pr.User == nil || t == nil || libraryToolClient(pr) || s.isExpKindKey(t.Key) {
 		return false
 	}
-	if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
-		return false
-	}
 	if reqCtx == nil {
 		reqCtx = ctx
 	}
+	if s.joinActivePrepare(reqCtx, pr, t) {
+		return true
+	}
+	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
 	if plezyClient(pr) || s.queues == nil {
-		return s.joinActivePrepare(reqCtx, pr, t)
+		return false
 	}
 	detailPage := metadataOptionOn(q.Get("includeRelated")) || metadataOptionOn(q.Get("includeExtras"))
 	maxAge := playIntentActiveQueueWindow
@@ -226,8 +226,16 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	role, previous, itemID := s.queues.ActiveQueueRole(pr.User.ID, pr.ClientID, t.Key, maxAge)
 	switch role {
 	case 1:
+		// Queue creation (or ownership) already admitted the tap. An exact
+		// response here must not fall through to browse-time version checks.
+		if exact {
+			return true
+		}
 		reqCtx = frontend.WithExplicitPlay(reqCtx)
 	case 2:
+		if exact {
+			return false
+		}
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
 			return s.joinActivePrepare(reqCtx, pr, t)
 		}

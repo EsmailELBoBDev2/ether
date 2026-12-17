@@ -40,6 +40,7 @@ type ViewerSummary struct {
 // behind a narrow interface for Ask Ether.
 type ViewerService interface {
 	ListViewers(ctx context.Context) ([]ViewerSummary, error)
+	ViewerIdentities(ctx context.Context) ([]core.User, error)
 	GetViewer(ctx context.Context, id int64) (*core.User, *ViewerSummary, error)
 	Taste(ctx context.Context, user *core.User) (*core.TasteProfile, error)
 	SetTasteOverrides(ctx context.Context, user *core.User, overrides []core.TasteOverride) (*core.TasteProfile, error)
@@ -250,7 +251,10 @@ func pageGetTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			viewerNames := viewerNameMap(ctx, d.Viewers)
+			var viewerNames map[int64]string
+			if len(doc.Page.Variants) > 0 {
+				viewerNames = viewerNameMap(ctx, d.Viewers)
+			}
 			variants := make([]map[string]any, 0, len(doc.Page.Variants))
 			for _, v := range doc.Page.Variants {
 				if viewerID > 0 && v.Viewer != viewerID {
@@ -1998,7 +2002,7 @@ func viewerNameMap(ctx context.Context, svc ViewerService) map[int64]string {
 	if svc == nil {
 		return out
 	}
-	list, err := svc.ListViewers(ctx)
+	list, err := svc.ViewerIdentities(ctx)
 	if err != nil {
 		return out
 	}

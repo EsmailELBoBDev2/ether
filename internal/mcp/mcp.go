@@ -299,21 +299,19 @@ func (s *Server) callTool(ctx context.Context, r *http.Request, p tools.Principa
 			return nil, &rpcError{Code: -32602, Message: "arguments must be an object"}
 		}
 	}
-	start := s.now()
-	audit := AuditEvent{Tool: params.Name, ViewerID: p.ViewerID, Scopes: p.Scopes, RequestID: requestID}
-	defer func() {
-		audit.Duration = s.now().Sub(start)
-		if s.opts.Audit != nil {
-			s.opts.Audit(ctx, audit)
-		}
-	}()
-
 	tool, ok := s.opts.Catalogue.Lookup(ctx, p, params.Name)
 	if !ok {
-		audit.Status = "denied"
 		// A read-scope token never sees write tools, exactly like the
 		// agent loop: unknown and forbidden look the same.
 		return nil, &rpcError{Code: -32602, Message: "Unknown tool: " + params.Name}
+	}
+	audit := AuditEvent{Tool: params.Name, ViewerID: p.ViewerID, Scopes: p.Scopes, RequestID: requestID}
+	if !tool.ReadOnly && s.opts.Audit != nil {
+		start := s.now()
+		defer func() {
+			audit.Duration = s.now().Sub(start)
+			s.opts.Audit(ctx, audit)
+		}()
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.opts.ToolTimeout)
 	defer cancel()

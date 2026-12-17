@@ -145,49 +145,39 @@ func (s *Service) evidenceSources(ctx context.Context, movies []core.Title) map[
 			names[f.ID] = f.Name
 		}
 	}
-	gp := s.currentGatePolicy()
-	for start := 0; start < len(movies); start += 400 {
-		batch := movies[start:min(start+400, len(movies))]
-		marks := make([]string, len(batch))
-		args := make([]any, len(batch))
-		for i, t := range batch {
-			marks[i] = "?"
-			args[i] = int64(t.Key)
-		}
-		if s.hasGateTable && gp != "" {
-			gateArgs := append([]any{gp}, args...)
-			if rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id FROM availability_gate WHERE policy=? AND closed=0 AND rating_key IN (`+strings.Join(marks, ",")+`)`, gateArgs...); err == nil {
-				for rows.Next() {
-					var key int64
-					var source string
-					if rows.Scan(&key, &source) == nil && source != "" {
-						name := names[source]
-						if name == "" {
-							name = source
-						}
-						out[core.RatingKey(key)] = name
-					}
-				}
-				rows.Close()
-			}
-		}
-		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id FROM availability_releases WHERE state='verified' AND rating_key IN (`+strings.Join(marks, ",")+`)`, args...)
+	keys := make([]int64, 0, len(movies))
+	for _, movie := range movies {
+		keys = append(keys, int64(movie.Key))
+	}
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		return out
+	}
+	memberSet := ratingKeyJSONSet(store.DialectOf(s.db))
+	read := func(query string, args ...any) {
+		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
-			continue
+			return
 		}
+		defer rows.Close()
 		for rows.Next() {
-			var key int64
+			var key core.RatingKey
 			var source string
-			if rows.Scan(&key, &source) == nil {
+			if rows.Scan(&key, &source) == nil && source != "" {
 				name := names[source]
 				if name == "" {
 					name = source
 				}
-				out[core.RatingKey(key)] = name
+				out[key] = name
 			}
 		}
-		rows.Close()
 	}
+	if policy := s.currentGatePolicy(); s.hasGateTable && policy != "" {
+		read(`SELECT rating_key,source_id FROM availability_gate
+			WHERE policy=? AND closed=0 AND rating_key IN (`+memberSet+`)`, policy, string(raw))
+	}
+	read(`SELECT rating_key,source_id FROM availability_releases
+		WHERE state='verified' AND rating_key IN (`+memberSet+`)`, string(raw))
 	return out
 }
 

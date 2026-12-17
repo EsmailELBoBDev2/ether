@@ -137,27 +137,30 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 		out.OverAllowance = true
 	}
 	cutoff, policy := s.now().Add(-6*time.Hour).Unix(), s.policy()
-	rows, err = s.db.QueryContext(ctx, `SELECT state,COUNT(*) FROM availability_releases GROUP BY state
-		UNION ALL SELECT 'current_verified',COUNT(*) FROM availability_releases WHERE state='verified' AND policy=? AND verified_at>=?`, policy, cutoff)
+	rows, err = s.db.QueryContext(ctx, `SELECT state,COUNT(*),0 FROM availability_releases GROUP BY state
+		UNION ALL SELECT 'verified',COUNT(*),1 FROM availability_releases WHERE state='verified' AND policy=? AND verified_at>=?`, policy, cutoff)
 	if err != nil {
 		return out, err
 	}
+	var current int
 	for rows.Next() {
 		var k string
-		var n int
-		if err = rows.Scan(&k, &n); err != nil {
+		var n, freshnessCount int
+		if err = rows.Scan(&k, &n, &freshnessCount); err != nil {
 			rows.Close()
 			return out, err
 		}
-		out.Counts[k] = n
+		if freshnessCount != 0 {
+			current = n
+		} else {
+			out.Counts[k] = n
+		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return out, err
 	}
-	current := out.Counts["current_verified"]
-	delete(out.Counts, "current_verified")
 	if stale := out.Counts["verified"] - current; stale > 0 {
 		out.Counts["stale"] += stale
 	}

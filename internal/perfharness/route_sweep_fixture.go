@@ -52,7 +52,7 @@ func sweepFixtureSteps(client Client) []Step {
 			{Name: "sweep reveal scratch API key", Path: "/Auth/Keys", Discover: discoverMatrixMBKey(scratchApp), OwnerOnly: true},
 			{Name: "sweep playlist handle", Path: "/Items?IncludeItemTypes=Playlist&Limit=1", Discover: discoverMBItem("matrixPlaylist", "Playlist")},
 			{Name: "sweep playlist entry", Path: "/Playlists/{matrixPlaylist}/Items?Limit=1", Discover: discoverMatrixMBPlaylistEntry},
-			{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate", Discover: sweepDiscoverString("sweepQuickSecret", "Secret")},
+			sweepQuickConnect(),
 		}
 	case "plex":
 		return []Step{
@@ -74,6 +74,11 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	}
 	return nil
+}
+
+func sweepQuickConnect() Step {
+	return Step{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate",
+		Discover: sweepDiscoverString("sweepQuickSecret", "Secret")}
 }
 
 func sweepPortalHeader(h http.Header, vars map[string]string) {

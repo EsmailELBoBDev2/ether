@@ -241,8 +241,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				s := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
 				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{"))
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
+				quick := strings.HasPrefix(request.step.Path, "/QuickConnect/Connect?") && strings.Contains(request.step.Path, "{sweepQuickSecret}")
 				_, missing, pathOK := expand(request.step.Path, s.vars)
-				if request.skip == "" && (pathOK || queue || row) {
+				if request.skip == "" && (pathOK || queue || row || quick) {
 					if err := worker.Cold(staticSweepRank(request.key) == 0); err != nil {
 						errs[workerID] = fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
 						return
@@ -251,6 +252,12 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					switch {
 					case queue:
 						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars), worker.Port)
+						worker.Trace(setupResult.Tag)
+					case quick:
+						// Poll secrets expire against the real clock. Start the
+						// flow on the clone immediately before measuring it.
+						delete(s.vars, "sweepQuickSecret")
+						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepQuickConnect(), worker.Port)
 						worker.Trace(setupResult.Tag)
 					case row:
 						step := Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}

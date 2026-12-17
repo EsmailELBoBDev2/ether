@@ -164,7 +164,7 @@ type Options struct {
 	fixturePerfTracePath string
 	// fixtureDisableAvailability lets catalog-only fixtures ignore provider availability from startup.
 	fixtureDisableAvailability bool
-	// fixtureDisablePluginScheduler keeps periodic plugin work out of response fixtures.
+	// fixtureDisablePluginScheduler keeps plugin scheduling and marketplace refreshes out of response fixtures.
 	fixtureDisablePluginScheduler bool
 	// fixtureDisablePluginWriteChunkBudget lets catalogue fixture writes use
 	// the test context without the bulk writer's per-transaction timer.

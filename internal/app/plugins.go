@@ -835,9 +835,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	if !a.opts.fixtureDisablePluginScheduler {
 		pluginWorkers.start(func() { mgr.Run(runCtx) })
 	}
-	if a.cfg.OperatorPolicy().Allows(operatorpolicy.Marketplace) {
-		a.startupWork.Add()
-		pluginWorkers.start(func() { cat.RunRevocations(runCtx, catalogue.DefaultRefreshInterval, a.startupWork.Done) })
+	if !a.opts.fixtureDisablePluginScheduler && a.cfg.OperatorPolicy().Allows(operatorpolicy.Marketplace) {
+		pluginWorkers.start(func() { cat.RunRevocations(runCtx, catalogue.DefaultRefreshInterval) })
 	}
 	a.closers = append(a.closers, func() {
 		cancelRun()

@@ -123,7 +123,7 @@ func sweepContractSteps(client Client) []Step {
 	if client.Name == "infuse-jellyfin" || client.Name == "emby-sdk" {
 		steps = append(steps,
 			Step{Name: "Quick Connect poll without a secret", Path: "/QuickConnect/Connect", ExpectedStatus: http.StatusBadRequest},
-			Step{Name: "Quick Connect poll with an invalid secret", Path: "/QuickConnect/Connect?secret=invalid-sweep-secret", ExpectedStatus: http.StatusUnauthorized},
+			Step{Name: "Quick Connect poll with an invalid secret", Path: "/QuickConnect/Connect?secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ExpectedStatus: http.StatusUnauthorized},
 		)
 	}
 	switch client.Name {

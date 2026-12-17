@@ -1310,6 +1310,9 @@ func userID(u *core.User) int64 {
 	return u.ID
 }
 
+// BackgroundBusy counts queued and running model and row work.
+func (e *Engine) BackgroundBusy() int { return e.work.Busy() }
+
 // BackgroundIdle signals when viewer models, placed rows and their
 // post-build callbacks have drained.
 func (e *Engine) BackgroundIdle() <-chan struct{} { return e.work.Idle() }

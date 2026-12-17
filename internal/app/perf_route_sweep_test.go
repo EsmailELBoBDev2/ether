@@ -234,7 +234,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	runner := perfharness.NewRunner(port, true, viewers)
 	defer runner.Close()
 	runner.SetRequestTime(perfGateNow())
-	runner.SetTimeout(8 * time.Second)
+	runner.SetTimeout(routeSweepHangTimeout)
 	inventory := perfMatrixInventory(t, initial, map[string]bool{
 		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true,
 	}, nil, true)

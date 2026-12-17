@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -423,6 +424,59 @@ func (c *Catalog) ResolveTitleAliasForWrite(ctx context.Context, tx *sql.Tx, key
 		key = next
 	}
 	return key, nil
+}
+
+// ResolveTitleAliasesForWrite holds the same alias locks as a single-key
+// write. Publication locks affected legacy keys and flattens their redirects.
+func (c *Catalog) ResolveTitleAliasesForWrite(ctx context.Context, tx *sql.Tx, keys []core.RatingKey) (map[core.RatingKey]core.RatingKey, error) {
+	var allocated, locks []int64
+	pg := store.DialectOf(c.db) == store.Postgres
+	for _, key := range keys {
+		if key.Allocated() {
+			allocated = append(allocated, int64(key))
+			if pg {
+				locks = append(locks, store.LockHash("catalog-source-alias:"+key.String()))
+			}
+		}
+	}
+	if len(allocated) == 0 {
+		return nil, nil
+	}
+	// Acquire the locks in a separate statement so the subsequent reads
+	// see any alias publication that committed while we were waiting.
+	if pg {
+		data, err := json.Marshal(locks)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(id) FROM (
+SELECT DISTINCT CAST(value AS BIGINT) AS id FROM json_array_elements_text(CAST(? AS JSON)) ORDER BY id
+) AS alias_locks`, string(data)); err != nil {
+			return nil, err
+		}
+	}
+	data, err := json.Marshal(allocated)
+	if err != nil {
+		return nil, err
+	}
+	source := `SELECT CAST(value AS BIGINT) FROM json_each(?)`
+	if pg {
+		source = `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT old_key,canonical_key FROM catalog_identity_alias WHERE old_key IN (`+source+`)`, string(data))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[core.RatingKey]core.RatingKey)
+	for rows.Next() {
+		var old, canonical core.RatingKey
+		if err := rows.Scan(&old, &canonical); err != nil {
+			return nil, err
+		}
+		out[old] = canonical
+	}
+	return out, rows.Err()
 }
 
 func lockSourceAlias(ctx context.Context, db *sql.DB, tx *sql.Tx, key core.RatingKey) error {

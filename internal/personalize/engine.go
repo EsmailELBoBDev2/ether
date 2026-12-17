@@ -321,9 +321,11 @@ type Engine struct {
 	invalMu sync.Mutex
 	inval   *clusterbus.Invalidator // nil on a standalone server
 
-	actMu  sync.Mutex
-	actAt  time.Time
-	actRes *activityResult
+	actMu         sync.Mutex
+	actAt         time.Time
+	actRes        *activityResult
+	viewerStatsMu sync.RWMutex
+	viewerStats   map[int64]core.ViewerStats
 
 	rk *rankerState // learned ranker (ranker.go); nil when disabled
 
@@ -394,6 +396,8 @@ func New(opts Options) (*Engine, error) {
 	go e.eventLoop(e.ctx)
 	e.wg.Add(1)
 	go e.expireMemos(e.ctx)
+	e.wg.Add(1)
+	go e.runViewerStats(e.ctx)
 	for i := 0; i < opts.Workers; i++ {
 		e.wg.Add(1)
 		go e.worker(e.ctx)

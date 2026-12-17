@@ -12,6 +12,13 @@ func init() {
 	store.RegisterAfter("plex_playqueue_client", "plex")
 	store.Register("plex_playqueue_client", 1, `CREATE INDEX plex_playqueues_client ON plex_playqueues(user_id, (`+sqliteQueueClient+`));`)
 	store.RegisterDialect("plex_playqueue_client", 1, store.Postgres, `CREATE INDEX plex_playqueues_client ON plex_playqueues(user_id, (`+postgresQueueClient+`));`)
+	store.Register("plex_playqueue_client", 2, `
+CREATE TRIGGER plex_playqueue_replace AFTER INSERT ON plex_playqueues
+WHEN CASE WHEN json_valid(NEW.data) THEN json_extract(NEW.data,'$.retirePrevious')=1 ELSE 0 END
+BEGIN
+ DELETE FROM plex_playqueues WHERE user_id=NEW.user_id AND (`+sqliteQueueClient+`)=COALESCE(json_extract(NEW.data,'$.clientID'),'') AND id<>NEW.id;
+END;`)
+	store.RegisterDialect("plex_playqueue_client", 2, store.Postgres, "")
 	// Keep the historical Plex migration unchanged, including play queues.
 
 	store.Register("plex", 2 /* Historical migration identity. */, `

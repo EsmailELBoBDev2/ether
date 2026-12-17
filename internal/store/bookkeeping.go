@@ -27,13 +27,14 @@ type BookkeepingWrite struct {
 }
 
 type bookkeepingWriter struct {
-	db      *sql.DB
-	mu      sync.Mutex
-	pending map[BookkeepingKey]*BookkeepingWrite
-	closed  bool
-	dropped int
-	stop    chan context.Context
-	done    chan struct{}
+	db       *sql.DB
+	mu       sync.Mutex
+	applying chan struct{}
+	pending  map[BookkeepingKey]*BookkeepingWrite
+	closed   bool
+	dropped  int
+	stop     chan context.Context
+	done     chan struct{}
 }
 
 var bookkeepingWriters sync.Map // *sql.DB -> *bookkeepingWriter
@@ -41,7 +42,7 @@ var bookkeepingWriters sync.Map // *sql.DB -> *bookkeepingWriter
 // TrackBookkeeping starts the shared writer. Drain it before closing db.
 func TrackBookkeeping(db *sql.DB) func() {
 	w := &bookkeepingWriter{
-		db: BackgroundDB(db), pending: make(map[BookkeepingKey]*BookkeepingWrite),
+		db: BackgroundDB(db), pending: make(map[BookkeepingKey]*BookkeepingWrite), applying: make(chan struct{}, 1),
 		stop: make(chan context.Context, 1), done: make(chan struct{}),
 	}
 	bookkeepingWriters.Store(db, w)
@@ -120,6 +121,25 @@ func PendingBookkeepingValues(db *sql.DB, kind string) map[string]any {
 	return values
 }
 
+// FlushBookkeeping publishes the selected pending records before a command
+// that needs durable state (for example, claiming an interaction receipt).
+func FlushBookkeeping(ctx context.Context, db *sql.DB, keys []BookkeepingKey) error {
+	entry, ok := bookkeepingWriters.Load(db)
+	if !ok || len(keys) == 0 {
+		return nil
+	}
+	w := entry.(*bookkeepingWriter)
+	w.mu.Lock()
+	batch := make([]bookkeepingEntry, 0, len(keys))
+	for _, key := range keys {
+		if write := w.pending[key]; write != nil {
+			batch = append(batch, bookkeepingEntry{key, write})
+		}
+	}
+	w.mu.Unlock()
+	return w.apply(ctx, batch)
+}
+
 func (w *bookkeepingWriter) run() {
 	defer close(w.done)
 	timer := time.NewTicker(250 * time.Millisecond)
@@ -188,6 +208,26 @@ func (w *bookkeepingWriter) flush(ctx context.Context) {
 }
 
 func (w *bookkeepingWriter) apply(ctx context.Context, batch []bookkeepingEntry) error {
+	select {
+	case w.applying <- struct{}{}:
+		defer func() { <-w.applying }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// A command or an earlier flush may have published the same work
+	// while this snapshot was waiting to take its turn.
+	w.mu.Lock()
+	current := make([]bookkeepingEntry, 0, len(batch))
+	for _, entry := range batch {
+		if w.pending[entry.key] == entry.write {
+			current = append(current, entry)
+		}
+	}
+	w.mu.Unlock()
+	if len(current) == 0 {
+		return nil
+	}
+	batch = current
 	tx, err := w.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

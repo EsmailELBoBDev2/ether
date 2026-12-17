@@ -303,7 +303,7 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 	if err != nil {
 		return err
 	}
-	fresh := map[string]bool{}
+	seenAt := make(map[string]int64, len(ids))
 	for rows.Next() {
 		var h string
 		var seen int64
@@ -311,28 +311,40 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 			rows.Close()
 			return err
 		}
-		fresh[h] = now.Sub(time.Unix(seen, 0)) < versionIDSeen
+		seenAt[h] = seen
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	if err := rows.Close(); err != nil {
 		return err
 	}
 	releases := make([]string, 0, len(ids))
-	for release, h := range ids {
-		if !fresh[h] {
-			releases = append(releases, release)
+	local := v.broker.deps.Cluster == nil
+	canQueue := store.HasBookkeeping(v.db) || v.broker.versionWrites != nil
+	for release, handle := range ids {
+		seen, exists := seenAt[handle]
+		if exists && now.Sub(time.Unix(seen, 0)) < versionIDSeen {
+			continue
 		}
+		if pending, ok := v.broker.pendingVersionID(handle); local && ok && now.Sub(time.Unix(pending.seen, 0)) < versionIDSeen {
+			continue
+		}
+		if canQueue && (local || (exists && now.Sub(time.Unix(seen, 0)) < versionIDRetention-versionIDSeen)) {
+			if queued := v.broker.queueVersionID(handle, versionWrite{v.protocol, item, release, now.Unix()}); !queued && !exists {
+				return core.ErrNotAvailable
+			}
+			continue
+		}
+		releases = append(releases, release)
 	}
 	if len(releases) == 0 {
 		return nil
 	}
-	if v.broker.versionWrites != nil || (v.broker.deps.Cluster == nil && store.HasBookkeeping(v.db)) {
-		for _, release := range releases {
-			if !v.broker.queueVersionID(ids[release], versionWrite{v.protocol, item, release, now.Unix()}) {
-				return core.ErrNotAvailable
-			}
-		}
-		return nil
-	}
+	// Publish new (or near-expiry) cluster mappings before returning a handle
+	// that a different node may have to resolve immediately. Batch them into
+	// one statement; ordinary activity refreshes use the shared writer.
 	slices.Sort(releases)
 	values := make([]string, 0, len(releases))
 	args := make([]any, 0, len(releases)*5)
@@ -341,7 +353,7 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 		args = append(args, ids[release], string(v.protocol), int64(item), release, now.Unix())
 	}
 	_, err = v.db.ExecContext(ctx, `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES `+strings.Join(values, ",")+
-		` ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at`, args...)
+		` ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at WHERE sessions_version_ids.seen_at<excluded.seen_at`, args...)
 	return err
 }
 

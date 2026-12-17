@@ -476,13 +476,33 @@ func matrixBudget(step Step, rec TraceRecord, route string) matrixWork {
 	if step.RowsBound > 0 {
 		b.Rows = min(b.Rows, int64(step.RowsBound))
 	}
-	if rec.Method == http.MethodGet || rec.Method == http.MethodHead {
+	if writes := plexProtocolWriteBudget(rec); writes > 0 {
+		b.Writes = writes
+	} else if rec.Method == http.MethodGet || rec.Method == http.MethodHead {
 		b.Writes = allowedReadWrites(route, rec)
 	}
 	if step.WritesBound != nil {
 		b.Writes = *step.WritesBound
 	}
 	return b
+}
+
+// These commands are state-changing by protocol. Keep their write ceilings
+// fixed regardless of the library size or the number of descendants.
+func plexProtocolWriteBudget(rec TraceRecord) int64 {
+	if rec.Surface != "plex" {
+		return 0
+	}
+	path, _, _ := strings.Cut(rec.Path, "?")
+	switch {
+	case rec.Method == http.MethodGet && (path == "/:/scrobble" || path == "/:/unscrobble"):
+		return 18 // episode and its parents, listing revision and sync journal
+	case rec.Method == http.MethodGet && (path == "/:/timeline" || path == "/:/progress"):
+		return 24 // playback progress, history, queue position and resume changes
+	case rec.Method == http.MethodPost && path == "/playQueues":
+		return 12 // counter, ownership publication and playback capabilities
+	}
+	return 0
 }
 
 // These writes publish capabilities carried by read responses. Other writes,

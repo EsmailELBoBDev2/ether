@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -289,15 +290,7 @@ func (s *PlayQueues) createShared(userID int64, clientID string, keys []core.Rat
 		return PlayQueue{}, err
 	}
 	defer tx.Rollback()
-	// Lock a common queue row before deciding which client queue survives.
-	// This works With SQLite and PostgreSQL and closes concurrent-create races.
-	if _, err = tx.ExecContext(ctx, `UPDATE plex_counters SET value=value WHERE name='playqueue_item'`); err != nil {
-		return PlayQueue{}, err
-	}
-	if err = tx.QueryRowContext(ctx, `INSERT INTO plex_playqueues(user_id, rev, data, updated_at) VALUES (?, ?, ?, ?) RETURNING id`, userID, q.Rev, data, now.UnixMilli()).Scan(&q.ID); err != nil {
-		return PlayQueue{}, err
-	}
-	retired, err := retireQueueClient(ctx, tx, store.DialectOf(s.cl.DB), userID, clientID, q.ID)
+	retired, err := s.insertSharedQueue(ctx, tx, q, data)
 	if err != nil {
 		return PlayQueue{}, err
 	}
@@ -310,6 +303,53 @@ func (s *PlayQueues) createShared(userID int64, clientID string, keys []core.Rat
 	}
 	s.cache(q)
 	return q.Snapshot(), nil
+}
+
+// insertSharedQueue publishes one queue and retires the previous queue for the
+// same owner and client in one statement. Use the old counter lock in Postgres
+// so creation still serializes with queue edits and older cluster members.
+func (s *PlayQueues) insertSharedQueue(ctx context.Context, tx *sql.Tx, q *PlayQueue, data string) ([]int64, error) {
+	if store.DialectOf(s.cl.DB) == store.Postgres {
+		var counter int64
+		if err := tx.QueryRowContext(ctx, `SELECT value FROM plex_counters WHERE name='playqueue_item' FOR UPDATE`).Scan(&counter); err != nil {
+			return nil, err
+		}
+		var retiredJSON string
+		if err := tx.QueryRowContext(ctx, `WITH retired AS (
+DELETE FROM plex_playqueues WHERE user_id=? AND (`+postgresQueueClient+`)=? RETURNING id
+), created AS (
+INSERT INTO plex_playqueues(user_id,rev,data,updated_at) VALUES(?,?,?,?) RETURNING id
+)
+SELECT created.id, COALESCE((SELECT json_agg(retired.id)::TEXT FROM retired),'[]') FROM created`,
+			q.UserID, q.ClientID, q.UserID, q.Rev, data, q.UpdatedAt.UnixMilli()).Scan(&q.ID, &retiredJSON); err != nil {
+			return nil, err
+		}
+		var retired []int64
+		err := json.Unmarshal([]byte(retiredJSON), &retired)
+		return retired, err
+	}
+	// SQLite serializes the transaction from BEGIN. Read the old IDs for
+	// cache invalidation, then let the insert trigger retire them.
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM plex_playqueues WHERE user_id=? AND (`+sqliteQueueClient+`)=?`, q.UserID, q.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	var retired []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		retired = append(retired, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO plex_playqueues(user_id,rev,data,updated_at)
+VALUES(?,?,json_set(?,'$.retirePrevious',1),?) RETURNING id`, q.UserID, q.Rev, data, q.UpdatedAt.UnixMilli()).Scan(&q.ID)
+	return retired, err
 }
 
 func (s *PlayQueues) withShared(id, userID int64, now time.Time, fn func(q *PlayQueue)) (PlayQueue, bool) {

@@ -450,7 +450,11 @@ const pluginSettingsInvalidation = "invalidate:plugin-settings"
 
 // List returns every installed plugin.
 func (m *Manager) List(ctx context.Context) ([]Record, error) {
-	records, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:list:%p", m), func() ([]Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	revision := m.store.hostAccessRevision.Load()
+	records, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:list:%p:%d", m, revision), func() ([]Record, error) {
 		return m.store.list(ctx)
 	})
 	records = slices.Clone(records)
@@ -462,7 +466,11 @@ func (m *Manager) List(ctx context.Context) ([]Record, error) {
 
 // Get returns one installed plugin.
 func (m *Manager) Get(ctx context.Context, id string) (Record, error) {
-	r, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:record:%p:%s", m, id), func() (Record, error) {
+	if err := ctx.Err(); err != nil {
+		return Record{}, err
+	}
+	revision := m.store.hostAccessRevision.Load()
+	r, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:record:%p:%d:%s", m, revision, id), func() (Record, error) {
 		return m.store.cachedRecord(ctx, id)
 	})
 	return m.effectiveRecord(r), err

@@ -396,9 +396,8 @@ func (s *storage) record(ctx context.Context, id string) (Record, error) {
 // PinLegacyMarketplace preserves the signed source for installations that
 // predate source tracking, before Ether starts accepting settings changes.
 func (m *Manager) PinLegacyMarketplace(ctx context.Context, marketplaceID string) error {
-	_, err := m.store.db.ExecContext(ctx, `UPDATE plugins_installed SET marketplace_id=?
+	return m.store.writeHostAccess(ctx, `UPDATE plugins_installed SET marketplace_id=?
  WHERE source_kind='catalogue' AND marketplace_id=''`, marketplaceID)
-	return err
 }
 
 const marketplaceRecordCols = `id,version,source_kind,marketplace_id,manifest`

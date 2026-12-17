@@ -577,14 +577,19 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	if ps != nil && ps.Info.Video() == nil {
 		return nil
 	}
+	profile := resolvedPlayerProfile(pr)
 	rule, ok := deviceProfile(pr)
+	nativeAppleTV := (profile == "tvOS" || profile == "Generic" || profile == "") &&
+		strings.EqualFold(pr.Product, "Plex for Apple TV") && p.protocol == frontend.ProtocolHLS
+	if nativeAppleTV {
+		rule, ok = devicePlaybackRules["tvOS"]
+	}
 	if !ok {
 		if !p.opts.DirectPlay && pr.ProfileExtra != "" {
 			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, nil, ps.Info, p)
 		}
 		return nil
 	}
-	nativeAppleTV := resolvedPlayerProfile(pr) == "tvOS" && strings.EqualFold(pr.Product, "Plex for Apple TV") && p.protocol == frontend.ProtocolHLS
 	if nativeAppleTV {
 		rule = nativeAppleTVRule(rule, p, ps.Info.Video())
 		if len(p.caps.TranscodeVideoCodecs) == 0 {
@@ -593,14 +598,14 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			}
 		}
 	}
-	if resolvedPlayerProfile(pr) == "Android" && (clientcaps.AndroidMobile(p.caps) || plexAndroidTVClient(pr)) && p.caps.MaxHeight > 1080 {
+	if profile == "Android" && (clientcaps.AndroidMobile(p.caps) || plexAndroidTVClient(pr)) && p.caps.MaxHeight > 1080 {
 		// The legacy named profile supplies fallback dimensions. Keep all
 		// request-local limits when extending it with the modern decoder profile.
 		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
 			return l.field == "video.width" || l.field == "video.height"
 		})
 	}
-	if resolvedPlayerProfile(pr) == "Android" && plexAndroidTVClient(pr) && p.protocol == frontend.ProtocolHLS &&
+	if profile == "Android" && plexAndroidTVClient(pr) && p.protocol == frontend.ProtocolHLS &&
 		(p.directPlayFallback || p.opts.ForceAudioEncode) {
 		// The implicit Android HLS target describes older phones. Use the
 		// TV decoder capabilities for this retry when the app gives no HLS
@@ -635,7 +640,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		if s.dv5CannotConvert(ps.Info, target) {
 			return &profileDecisionError{direct: textDirectPlayDisable, code: 2003, message: "File is unplayable. DoVi (Profile 5) color space is not supported."}
 		}
-		if resolvedPlayerProfile(pr) != "Generic" {
+		if profile != "Generic" || nativeAppleTV {
 			// Profile-extra codec directives append to the named player's
 			// built-in target; they are not a complete replacement for it.
 			// Keep that merged output contract for MDE too. In particular,
@@ -658,7 +663,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		}
 	}
 	rule = extendDeviceProfile(rule, pr.ProfileExtra)
-	if name := resolvedPlayerProfile(pr); (name == "Generic" || name == "Android") &&
+	if (profile == "Generic" || profile == "Android") &&
 		plexAndroidTVClient(pr) && p.caps.SupportsAudio("truehd") && androidTVTrueHDFileDecoder(pr) {
 		// Legacy Android describes an AAC-only MP4 player. Modern Android TV
 		// can read a Matroska file with declared TrueHD passthrough, even

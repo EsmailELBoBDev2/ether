@@ -482,8 +482,13 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 	}
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, maxPlayProbeMetadataWait)
-	defer cancel()
+	// Queue creation already supplies the client's play deadline. Keep
+	// that allowance when waiting for its accepted source.
+	if _, bounded := ctx.Deadline(); !schedule || !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, maxPlayProbeMetadataWait)
+		defer cancel()
+	}
 	if entry != nil {
 		if entry.tapHeaders != nil {
 			// The lead's early header read is useful inside preparation.

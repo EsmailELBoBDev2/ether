@@ -123,6 +123,9 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		caps = preferFireTVSource(caps)
 	}
 	wait := queuePlayProbeWait
+	if plexMobileOrTVBedrockClient(pr) {
+		wait = playIntentProbeWait
+	}
 	if !exact && (plexFireTV(pr) || strings.EqualFold(pr.Product, "Plex for Android (TV)")) {
 		wait = androidTVQueuePlayProbeWait
 	}

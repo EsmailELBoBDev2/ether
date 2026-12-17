@@ -13,20 +13,69 @@ import (
 // TitleEvidence is why a title is shown or hidden. Codes are for the owner
 // console; they are not sentences.
 type TitleEvidence struct {
-	Code      string `json:"code"`
-	CheckedAt int64  `json:"checkedAt,omitempty"`
-	NextCheck int64  `json:"nextCheck,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	Code       string                 `json:"code"`
+	CheckedAt  int64                  `json:"checkedAt,omitempty"`
+	NextCheck  int64                  `json:"nextCheck,omitempty"`
+	Reason     string                 `json:"reason,omitempty"`
+	Rejections []observationRejection `json:"rejections,omitempty"`
+}
+
+type observationRejection struct {
+	Release string `json:"release"`
+	Reason  string `json:"reason"`
 }
 
 func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidence, error) {
+	return s.explain(ctx, key, false)
+}
+
+func (s *Service) explain(ctx context.Context, key core.RatingKey, withRejections bool) (TitleEvidence, error) {
 	t, err := s.d.Catalog.CachedTitle(ctx, key)
 	if err != nil || t == nil {
 		return TitleEvidence{Code: "unknown"}, err
 	}
-	key = t.Key
 	ctx = WithDiscoveryMemo(ctx)
 	input := s.snapshotFor(ctx)
+	out, err := s.explainTitle(ctx, t, input)
+	if err == nil && withRejections {
+		out.Rejections, err = s.observationRejections(ctx, t.Key, input)
+	}
+	return out, err
+}
+
+func (s *Service) observationRejections(ctx context.Context, key core.RatingKey, input discoverySnapshot) ([]observationRejection, error) {
+	args := []any{key, input.policy}
+	for _, f := range input.sources.all {
+		if selected(input.availability.IndexerIDs, f.ID) {
+			args = append(args, f.ID)
+		}
+	}
+	if len(input.availability.IndexerIDs) == 0 {
+		args = append(args, "probe")
+	}
+	if len(args) == 2 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT name,reason FROM availability_releases
+ WHERE rating_key=? AND policy=? AND state='policy' AND reason<>'' AND source_id IN (`+store.Placeholders(len(args)-2)+`)
+ GROUP BY name,reason ORDER BY MAX(last_seen) DESC,name,reason LIMIT 12`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var rejections []observationRejection
+	for rows.Next() {
+		var r observationRejection
+		if err := rows.Scan(&r.Release, &r.Reason); err != nil {
+			return nil, err
+		}
+		rejections = append(rejections, r)
+	}
+	return rejections, rows.Err()
+}
+
+func (s *Service) explainTitle(ctx context.Context, t *core.Title, input discoverySnapshot) (TitleEvidence, error) {
+	key := t.Key
 	if input.usesReleaseDate(t.Type) && t.IsReleased(input.now) && input.evidenceEligible(*t) {
 		return TitleEvidence{Code: "release_date"}, nil
 	}

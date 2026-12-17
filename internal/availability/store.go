@@ -559,3 +559,15 @@ func safeReason(err error) string {
 
 // Keep enough history for the largest supported window even if settings change later.
 func (s *Service) retentionCutoff() time.Time { return s.now().Add(-367 * 24 * time.Hour) }
+
+func (s *Service) deferObservation(ctx context.Context, q queued, policy string, next int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET next_check=?,policy=?
+ WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, next, policy, q.id, q.key, q.source, q.generation, q.revision)
+	return err
+}
+
+func (s *Service) dropDueObservation(ctx context.Context, q queued, now int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM availability_releases
+ WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=? AND next_check<=?`, q.id, q.key, q.source, q.generation, q.revision, now)
+	return err
+}

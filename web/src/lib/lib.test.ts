@@ -196,7 +196,7 @@ const LIVE = {
       grabsRemaining: 40,
     },
     {
-      indexer: "DOGnzb",
+      indexer: "Example Indexer",
       hitsUsed: 20,
       hitsLimit: 20,
       hitsRemaining: 0,
@@ -372,7 +372,13 @@ describe("health", () => {
     const paused = indexersHealth(
       [
         healthyNzb,
-        { indexer: "DOGnzb", hitsLimit: 100, hitsRemaining: 80, enabled: true, pausedUntil },
+        {
+          indexer: "Example Indexer",
+          hitsLimit: 100,
+          hitsRemaining: 80,
+          enabled: true,
+          pausedUntil,
+        },
       ],
       { enabled: false },
       now,

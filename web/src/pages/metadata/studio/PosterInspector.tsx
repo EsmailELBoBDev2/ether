@@ -1069,6 +1069,17 @@ export function PosterInspector({
                 onChange={(ratingStyle) => commitPatch({ ratingStyle })}
               />
 
+              <SegmentedToggle<"icon" | "text">
+                label={t("Show the source as")}
+                disabled={disabled}
+                value={settings.ratingSourceFormat ?? "text"}
+                options={[
+                  { value: "icon", label: t("Icon") },
+                  { value: "text", label: t("Text") },
+                ]}
+                onChange={(ratingSourceFormat) => commitPatch({ ratingSourceFormat })}
+              />
+
               <div className="border-t border-border/70 pt-3">
                 <RatingBadgeSources
                   order={settings.ratingSources}

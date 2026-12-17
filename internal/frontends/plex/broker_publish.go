@@ -177,7 +177,7 @@ func (s *Server) reportBrokerTimeline(ctx context.Context, pr *Request, key fron
 	}
 	access := s.plexAccess(pr)
 	access.Item = key
-	timeline := frontend.Timeline{PlaybackID: pr.SessionID, Position: offset, Duration: duration, State: state, StartupStalled: len(startupStall) > 0 && startupStall[0]}
+	timeline := frontend.Timeline{PlaybackID: pr.SessionID, Position: offset, Duration: duration, State: state, StartupStalled: len(startupStall) > 0 && startupStall[0], SuppressWatch: suppressTimelineWatch(ctx)}
 	id, err := rt.PlexSessionForPlayback(ctx, access, key, pr.SessionID, transcodeID)
 	if (err != nil || id == "") && s.playback() != nil {
 		if ps, ok := s.playback().SessionFor(pr.User.ID, pr.ClientID, key); ok && ps != nil {

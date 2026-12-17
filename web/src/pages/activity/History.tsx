@@ -275,6 +275,22 @@ function deliveryLabel(p: Play): string {
   }
 }
 
+function softwareEncodeExplanation(p: Play): string | undefined {
+  if (p.deliveryProcessor !== "cpu") return;
+  switch (p.softwareEncodeReason) {
+    case "unavailable":
+      return t("Graphics processing was unavailable.");
+    case "format":
+      return t("The graphics processor could not convert video in this format.");
+    case "busy":
+      return t("The graphics processor was busy.");
+    case "failed":
+      return t("Graphics processing ran into a problem.");
+    case "speed":
+      return t("Graphics processing was too slow for smooth playback.");
+  }
+}
+
 function statusCell(p: Play) {
   return (
     <div className="space-y-1">
@@ -584,28 +600,34 @@ export function PlayHistory({
               key: "device",
               header: t("Device"),
               mobileRole: "meta",
-              cell: (p) => (
-                <>
-                  {p.device || p.platform || t("Unknown")}
-                  <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
-                  {p.audioEffects ? (
-                    <span className="block text-xs text-fg-muted">
-                      {audioEffectsLabel(p.audioEffects)}
-                    </span>
-                  ) : null}
-                  {p.deliveryKind !== "direct-play" &&
-                  (p.transcodeNodeName || p.transcodeNodeId) ? (
-                    <p className="text-xs text-fg-muted">
-                      {t("Transcoded on {node}", {
-                        node: (p.transcodeNodeName || p.transcodeNodeId)!,
-                      })}
-                    </p>
-                  ) : null}
-                  {p.screen ? (
-                    <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
-                  ) : null}
-                </>
-              ),
+              cell: (p) => {
+                const explanation = softwareEncodeExplanation(p);
+                return (
+                  <>
+                    {p.device || p.platform || t("Unknown")}
+                    <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
+                    {explanation && (
+                      <span className="block text-xs text-fg-muted">{explanation}</span>
+                    )}
+                    {p.audioEffects ? (
+                      <span className="block text-xs text-fg-muted">
+                        {audioEffectsLabel(p.audioEffects)}
+                      </span>
+                    ) : null}
+                    {p.deliveryKind !== "direct-play" &&
+                    (p.transcodeNodeName || p.transcodeNodeId) ? (
+                      <p className="text-xs text-fg-muted">
+                        {t("Transcoded on {node}", {
+                          node: (p.transcodeNodeName || p.transcodeNodeId)!,
+                        })}
+                      </p>
+                    ) : null}
+                    {p.screen ? (
+                      <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
+                    ) : null}
+                  </>
+                );
+              },
             },
             {
               key: "startMs",

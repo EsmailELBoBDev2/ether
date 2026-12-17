@@ -183,6 +183,20 @@ func PlexTapCandidateFrom(ctx context.Context) PlexTapCandidateHooks {
 	return hooks
 }
 
+type missingUsenetCheckKey struct{}
+
+// WithMissingUsenetCheck observes a completed check that found missing
+// articles. The release ID is used only to deduplicate playback events.
+func WithMissingUsenetCheck(ctx context.Context, observe func(string, time.Duration)) context.Context {
+	return context.WithValue(ctx, missingUsenetCheckKey{}, observe)
+}
+
+func ReportMissingUsenetCheck(ctx context.Context, releaseID string, elapsed time.Duration) {
+	if observe, ok := ctx.Value(missingUsenetCheckKey{}).(func(string, time.Duration)); ok {
+		observe(releaseID, elapsed)
+	}
+}
+
 type plexTapPreparationKey struct{}
 
 // WithPlexTapPreparation marks a detached source resolve for a Plex Play tap.

@@ -102,6 +102,7 @@ export type StyleOverride = {
   artworkMode?: ArtworkMode;
   logoSize?: LogoSize;
   vignette?: VignetteMode;
+  ratingSourceFormat?: Overlays["ratingSourceFormat"];
   ratingLayout?: RatingLayout;
   ratingPalette?: RatingPalette;
   ribbonShape?: RibbonShape;
@@ -170,6 +171,7 @@ export type Overlays = {
   artworkMode: ArtworkMode;
   logoSize: LogoSize;
   vignette: VignetteMode;
+  ratingSourceFormat?: "icon" | "text";
   ratingLayout: RatingLayout;
   ratingPalette: RatingPalette;
   ribbonShape: RibbonShape;
@@ -329,6 +331,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       details: false,
       artworkMode: "original",
       vignette: "none",
+      ratingSourceFormat: "icon",
       ratingLayout: "off",
       ribbonShape: "off",
       qualityStyle: "off",
@@ -349,6 +352,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       logoSize: "medium",
       vignette: "tinted",
       ratingStyle: "combined",
+      ratingSourceFormat: "icon",
       ratingLayout: "frosted_bar",
       ratingPalette: "tiered",
       ribbonShape: "notch",
@@ -372,6 +376,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       ratingStyle: "sources",
       artworkMode: "original",
       vignette: "dark",
+      ratingSourceFormat: "icon",
       ratingLayout: "pills",
       ratingPalette: "accent",
       ribbonShape: "pill",
@@ -394,6 +399,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       logoSize: "medium",
       vignette: "dark",
       ratingStyle: "combined",
+      ratingSourceFormat: "icon",
       ratingLayout: "score_bar",
       ratingPalette: "tiered",
       ribbonShape: "notch",
@@ -416,6 +422,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       logoSize: "medium",
       vignette: "tinted",
       ratingStyle: "combined",
+      ratingSourceFormat: "icon",
       ratingLayout: "minimalist",
       ratingPalette: "tiered",
       ribbonShape: "sash",
@@ -437,6 +444,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       artworkMode: "original",
       vignette: "none",
       ratingStyle: "combined",
+      ratingSourceFormat: "icon",
       ratingLayout: "minimalist",
       ratingPalette: "tiered",
       ribbonShape: "notch",
@@ -459,6 +467,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       logoSize: "medium",
       vignette: "dark",
       ratingStyle: "combined",
+      ratingSourceFormat: "icon",
       ratingLayout: "clean",
       ratingPalette: "tiered",
       ribbonShape: "sash",
@@ -483,6 +492,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       ratingStyle: "sources",
       artworkMode: "original",
       vignette: "dark",
+      ratingSourceFormat: "icon",
       ratingLayout: "pills",
       ratingPalette: "accent",
       ribbonShape: "pill",
@@ -546,6 +556,7 @@ export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
     artworkMode: settings.artworkMode,
     logoSize: settings.logoSize,
     vignette: settings.vignette,
+    ratingSourceFormat: settings.ratingSourceFormat ?? "text",
     ratingLayout: settings.ratingLayout,
     ratingPalette: settings.ratingPalette,
     ribbonShape: settings.ribbonShape,
@@ -573,6 +584,7 @@ export function applyPresetById(
     artworkMode: "",
     logoSize: "",
     vignette: "",
+    ratingSourceFormat: "text",
     ratingLayout: "",
     ratingPalette: "",
     ribbonShape: "",
@@ -598,7 +610,11 @@ export function detectPresetId(
     const presetHasCanvas = hasCustomCanvas(p.override.canvas);
     if (customCanvas !== presetHasCanvas) continue;
     const matches = Object.entries(p.override).every(([k, v]) => {
-      if (v === undefined) return true;
+      if (
+        v === undefined ||
+        (k === "ratingSourceFormat" && STUDIO_PRESETS.some((preset) => preset.id === p.id))
+      )
+        return true;
       if (k === "canvas") {
         return JSON.stringify(settings.canvas ?? null) === JSON.stringify(v ?? null);
       }
@@ -642,7 +658,11 @@ export function resolveRuleSettings(
   if (!best) return base;
   let resolved: Overlays = { ...base, rules: [] };
   if (best.preset) {
+    const preset = presets.find((p) => p.id === best.preset);
     resolved = applyPresetById(resolved, best.preset, presets);
+    if (!preset?.override.ratingSourceFormat || STUDIO_PRESETS.some((p) => p.id === preset.id)) {
+      resolved.ratingSourceFormat = base.ratingSourceFormat;
+    }
   }
   return applyStyleOverride(resolved, best.override);
 }

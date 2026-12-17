@@ -912,7 +912,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		logoSum := sha256.Sum256(logoBytes)
 		_, _ = hash.Write(logoSum[:])
 	}
-	_ = json.NewEncoder(hash).Encode([]any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v5", width})
+	_ = json.NewEncoder(hash).Encode([]any{elements, elements.ratingIcons, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v5", width})
 	key := hex.EncodeToString(hash.Sum(nil))
 	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
 		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)

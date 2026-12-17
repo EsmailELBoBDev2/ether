@@ -423,6 +423,9 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			ContentRating: t.ContentRating,
 			Year:          t.Year,
 		}
+		if cfg.Ratings {
+			out.Elements.ratingIcons = posterRatingIcons(scores, pluginSets, cfg)
+		}
 	}
 	return out
 }

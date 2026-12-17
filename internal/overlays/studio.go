@@ -585,14 +585,17 @@ func studioRatingSourceName(source string) string {
 // 100-point scales render as integer percentages ("RT 94%"), while 10-point
 // and 5-point scales render compactly ("IMDb 7.2", "LB 4.1").
 func formatStudioRatingBadge(b ratings.Badge, hideDenom bool) string {
-	name := ratingMark(b)
+	return ratingMark(b) + " " + formatStudioRatingValue(b, hideDenom)
+}
+
+func formatStudioRatingValue(b ratings.Badge, hideDenom bool) string {
 	if b.Scale == 100 {
-		return fmt.Sprintf("%s %.0f%%", name, math.Round(b.Value))
+		return fmt.Sprintf("%.0f%%", math.Round(b.Value))
 	}
 	if hideDenom || b.Scale == 10 {
-		return fmt.Sprintf("%s %.1f", name, b.Value)
+		return fmt.Sprintf("%.1f", b.Value)
 	}
-	return fmt.Sprintf("%s %.1f/%.0f", name, b.Value, b.Scale)
+	return fmt.Sprintf("%.1f/%.0f", b.Value, b.Scale)
 }
 
 func normalizeStudioSettings(v Settings) Settings {

@@ -285,12 +285,25 @@ func (s *Service) SampleContext(ctx context.Context, cfg Settings) ([]byte, stri
 		if registry, err := s.ratingSources(ctx); err == nil {
 			scores = nil
 			for _, source := range registry.Sources {
-				scores = append(scores, ratings.Badge{Source: source.ID, Mark: source.Mark, Value: 8.6, Scale: 10})
+				score := ratings.Badge{Source: source.ID, Mark: source.Mark, Value: 8.6, Scale: 10}
+				if cfg.RatingSourceFormat == RatingSourceIcon {
+					switch source.ID {
+					case "tomatoes", "popcorn", "metacritic", "trakt":
+						score.Value, score.Scale = 86, 100
+					case "letterboxd":
+						score.Value, score.Scale = 4.3, 5
+					}
+				}
+				scores = append(scores, score)
 			}
 			scores = selectPosterRatings(cfg.RatingSources, scores)
 		}
 	}
-	plan := posterPlan(&fixture, cfg, time.Time{}, facts, scores, nil, nil, "en-US")
+	var sets []PluginBadgeSet
+	if cfg.RatingSourceFormat == RatingSourceIcon && cfg.RatingSources != nil {
+		sets = s.PluginBadgeSets(ctx)
+	}
+	plan := posterPlan(&fixture, cfg, time.Time{}, facts, scores, sets, nil, "en-US")
 	if cfg.UsesStudioCompositor() {
 		if !plan.Elements.hasVisualContent(cfg, false) && len(plan.Labels) == 0 {
 			return s.sampleData, "image/jpeg", nil

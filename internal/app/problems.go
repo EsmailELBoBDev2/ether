@@ -61,9 +61,13 @@ func (a *App) problemsService() *problems.Service {
 				}
 				return diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))
 			},
-			Notify:      a.notifyProblem,
-			Changed:     a.problemsChanged,
-			Actions:     a.problemActions(),
+			Notify:  a.notifyProblem,
+			Changed: a.problemsChanged,
+			Actions: a.problemActions(),
+			ResolveLibrarySyncName: func(ctx context.Context, id, label string) string {
+				libraryID, _ := strconv.ParseInt(id, 10, 64)
+				return a.pluginLibrarySyncName(ctx, core.LibraryID(libraryID), "", label)
+			},
 			RunMarker:   filepath.Join(a.opts.DataDir, "problems.running"),
 			ActivePlays: a.problemActivePlays,
 			Logger:      logger.With("component", "problems"),

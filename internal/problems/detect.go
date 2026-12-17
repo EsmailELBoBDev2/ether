@@ -799,6 +799,18 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	if r.Type == TypeRecorded {
 		localizeRecordedTimeline(tl)
 	}
+	if r.Type == TypeLibrarySync && r.Subject.Kind == "library" {
+		s.resolveLibrarySyncSubject(ctx, r)
+		for i := range tl {
+			if tl[i].Kind != KindOccurrence {
+				continue
+			}
+			name, tail, ok := strings.Cut(tl[i].Text, " couldn't be updated")
+			if ok && strings.HasPrefix(strings.TrimSpace(name), "$t:") {
+				tl[i].Text = r.Subject.Name + " couldn't be updated" + tail
+			}
+		}
+	}
 	if r.Type == TypeProviderThrottled {
 		for i := range tl {
 			if name, tail, ok := strings.Cut(tl[i].Text, " asked Ether to slow down"); ok && strings.EqualFold(name, r.Subject.ID) {

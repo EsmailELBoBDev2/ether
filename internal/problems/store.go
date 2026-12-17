@@ -1,6 +1,7 @@
 package problems
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -173,6 +174,19 @@ func (r *record) summary() Summary {
 		out.ResolvedAt = &at
 	}
 	return out
+}
+
+// resolveLibrarySyncSubject repairs older library sync labels for display.
+// Call it after closing query rows because the resolver can read the library store.
+func (s *Service) resolveLibrarySyncSubject(ctx context.Context, r *record) {
+	if r.Type != TypeLibrarySync || r.Subject.Kind != "library" || !strings.HasPrefix(strings.TrimSpace(r.Subject.Name), "$t:") {
+		return
+	}
+	name := ""
+	if resolve := s.opts.ResolveLibrarySyncName; resolve != nil {
+		name = resolve(ctx, r.Subject.ID, r.Subject.Name)
+	}
+	r.Subject.Name = cmp.Or(name, "A library")
 }
 
 const recordColumns = `id,ref,came_back,type,subject_kind,subject_id,subject_name,severity,status,headline,occurrences,first_seen,last_seen,resolved_at,resolved_by,affected,facts,log_lines`
@@ -404,14 +418,22 @@ func (s *Service) related(ctx context.Context, id string) ([]Summary, error) {
 		return nil, err
 	}
 	defer found.Close()
+	var records []*record
 	for found.Next() {
 		r, err := scanRecord(found)
 		if err != nil {
 			return nil, err
 		}
+		records = append(records, r)
+	}
+	if err := errors.Join(found.Close(), found.Err()); err != nil {
+		return nil, err
+	}
+	for _, r := range records {
+		s.resolveLibrarySyncSubject(ctx, r)
 		out = append(out, r.summary())
 	}
-	return out, found.Err()
+	return out, nil
 }
 
 // The first part of the problem type determines its console area. Keep the
@@ -504,20 +526,25 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		return page, err
 	}
 	defer rows.Close()
+	records := make([]*record, 0, limit)
 	for rows.Next() {
 		r, err := scanRecord(rows)
 		if err != nil {
 			return page, err
 		}
-		if len(page.Items) == limit {
-			last := page.Items[len(page.Items)-1]
+		if len(records) == limit {
+			last := records[len(records)-1]
 			page.NextCursor = fmt.Sprintf("%d:%s", last.LastSeen.UnixMilli(), last.ID)
 			break
 		}
-		page.Items = append(page.Items, r.summary())
+		records = append(records, r)
 	}
 	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
 		return page, err
+	}
+	for _, r := range records {
+		s.resolveLibrarySyncSubject(ctx, r)
+		page.Items = append(page.Items, r.summary())
 	}
 	page.Counts, err = s.counts(ctx)
 	return page, err

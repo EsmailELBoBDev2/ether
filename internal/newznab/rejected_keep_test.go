@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,5 +138,83 @@ func TestUnplayableNZBRetentionIsNotCountedOnTheFetch(t *testing.T) {
 	}
 	if after := stats.Queries(); after != before {
 		t.Fatalf("the fetch's statements grew from %d to %d after it returned", before, after)
+	}
+}
+
+// heldVault holds every rejected put until released or cancelled, and counts
+// the puts still running.
+type heldVault struct {
+	vault.Store
+	gate    chan struct{}
+	started chan struct{}
+	running *atomic.Int32
+}
+
+func (h heldVault) Put(ctx context.Context, req vault.PutRequest) (vault.Key, error) {
+	if !req.KeepRejected {
+		return h.Store.Put(ctx, req)
+	}
+	h.running.Add(1)
+	defer h.running.Add(-1)
+	h.started <- struct{}{}
+	select {
+	case <-h.gate:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return h.Store.Put(ctx, req)
+}
+
+func heldKeeper(t *testing.T) (*Client, heldVault) {
+	t.Helper()
+	lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := heldVault{Store: lib, gate: make(chan struct{}), started: make(chan struct{}, 64), running: new(atomic.Int32)}
+	c := New(testConfig("https://idx.invalid"), store.OpenTest(t), Options{Vault: h})
+	t.Cleanup(c.cacheWriter.close)
+	return c, h
+}
+
+// The document being written still counts against the queue's byte bound.
+func TestRejectedKeeperCountsTheDocumentBeingWritten(t *testing.T) {
+	c, h := heldKeeper(t)
+	t.Cleanup(func() { close(h.gate) })
+	doc := make([]byte, rejectedQueueBytes/2+1)
+	c.keepRejected(t.Context(), vault.PutRequest{NZB: doc})
+	<-h.started // the first document left the queue and is being written
+	c.keepRejected(t.Context(), vault.PutRequest{NZB: doc})
+	c.rejected.mu.Lock()
+	queued, dropped := len(c.rejected.queue), c.rejected.dropped
+	c.rejected.mu.Unlock()
+	if queued != 0 || dropped != 1 {
+		t.Fatalf("queued %d dropped %d while a document of half the bound is written, want the second dropped", queued, dropped)
+	}
+}
+
+// Closing stops every client's keeper at one shared deadline: writes still
+// running are cancelled and joined before Close returns.
+func TestRejectedKeepersStopAtOneDeadline(t *testing.T) {
+	var clients []*Client
+	var held []heldVault
+	for range 2 {
+		c, h := heldKeeper(t)
+		c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
+		c.keepRejected(t.Context(), vault.PutRequest{NZB: []byte(unplayableSparseNZB)})
+		<-h.started
+		clients, held = append(clients, c), append(held, h)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	closeRejectedKeepers(ctx, clients)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("closing took %v", d)
+	}
+	for i, h := range held {
+		if n := h.running.Load(); n != 0 {
+			t.Fatalf("client %d: %d rejected writes still running after close", i, n)
+		}
 	}
 }

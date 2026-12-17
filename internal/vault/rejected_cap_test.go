@@ -115,7 +115,7 @@ func TestRejectedTombstonesAreBounded(t *testing.T) {
 	saved := rejectedTombstoneLimit
 	rejectedTombstoneLimit = 5
 	t.Cleanup(func() { rejectedTombstoneLimit = saved })
-	lib.SetCapBytes(rejectedCapShare) // every new rejected payload drops the one before
+	lib.SetCapBytes(rejectedCapShare * 700) // room for one rejected payload: each new one drops the one before
 	for i := range 20 {
 		_, _ = putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: fmt.Sprint("r", i)}, NZB: []byte(sparseNZBNumbered(i))})
 		var tombstones, rows, aliases int
@@ -132,5 +132,41 @@ func TestRejectedTombstonesAreBounded(t *testing.T) {
 		if err != nil || found != (want >= 0) || (found && o.State != want) {
 			t.Fatalf("r%d: %+v found=%v err=%v, want state %d", i, o, found, err, want)
 		}
+	}
+}
+
+// One rejected document offered under ever new release ids keeps only the
+// newest ids as aliases.
+func TestRejectedAliasesAreBounded(t *testing.T) {
+	ctx := t.Context()
+	lib, db := openRejectedTest(t)
+	for i := range rejectedAliasLimit + 20 {
+		_, _ = putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: fmt.Sprintf("id-%03d", i)}, NZB: []byte(sparseNZB)})
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM vault_aliases`).Scan(&n); err != nil || n > rejectedAliasLimit {
+			t.Fatalf("after %d ids: %d aliases (%v), bound %d", i+1, n, err, rejectedAliasLimit)
+		}
+	}
+	for i, want := range map[int]bool{0: false, 19: false, 20: true, rejectedAliasLimit + 19: true} {
+		if _, found, _ := lib.OutcomeByAlias(ctx, "ix", fmt.Sprintf("id-%03d", i)); found != want {
+			t.Fatalf("id-%03d known = %v, want %v", i, found, want)
+		}
+	}
+}
+
+// A rejected document larger than the whole rejected budget keeps only its
+// tombstone.
+func TestRejectedDocumentOverTheBudgetKeepsItsTombstoneOnly(t *testing.T) {
+	ctx := t.Context()
+	lib, db := openRejectedTest(t)
+	lib.SetCapBytes(rejectedCapShare * 10) // ten bytes for rejected payloads
+	k, _ := putKeepingRejected(ctx, lib, PutRequest{Release: core.Release{IndexerID: "ix", ID: "big"}, NZB: []byte(sparseNZB)})
+	var dead int
+	var held int64
+	if err := db.QueryRowContext(ctx, `SELECT dead,len FROM vault_releases WHERE key=?`, k).Scan(&dead, &held); err != nil || dead != rejectedEvicted || held != 0 {
+		t.Fatalf("state %d, payload %d bytes (%v), want a tombstone only", dead, held, err)
+	}
+	if o, found, err := lib.OutcomeByAlias(ctx, "ix", "big"); err != nil || !found || o.State != OutcomeRejectedEvicted || o.Reason != RejectSparse {
+		t.Fatalf("outcome %+v %v %v", o, found, err)
 	}
 }

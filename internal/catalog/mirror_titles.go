@@ -41,39 +41,31 @@ func (m *Mirror) ArtSummary(ctx context.Context, keys []core.RatingKey) ([]core.
 		return []core.Title{}, nil
 	}
 	byKey := make(map[core.RatingKey]core.Title, len(keys))
-	const chunk = 400
-	for start := 0; start < len(keys); start += chunk {
-		end := min(start+chunk, len(keys))
-		part := keys[start:end]
-		args := make([]any, len(part))
-		for i, k := range part {
-			args[i] = int64(k)
-		}
-		rows, err := m.db.QueryContext(ctx, `SELECT key,type,poster,backdrop,released_ts,adult FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
-		if err != nil {
+	member, args := ratingKeyMembership(m.db, "key", false, keys)
+	rows, err := m.db.QueryContext(ctx, `SELECT key,type,poster,backdrop,released_ts,adult FROM catalog_titles WHERE `+member, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var t core.Title
+		var key, released int64
+		var adult int
+		var typ string
+		if err := rows.Scan(&key, &typ, &t.PosterPath, &t.BackdropPath, &released, &adult); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		for rows.Next() {
-			var t core.Title
-			var key, released int64
-			var adult int
-			var typ string
-			if err := rows.Scan(&key, &typ, &t.PosterPath, &t.BackdropPath, &released, &adult); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			t.Key = core.RatingKey(key)
-			t.Type = core.MediaType(typ)
-			t.Adult = adult != 0
-			if released != 0 {
-				t.Released = time.Unix(released, 0).UTC()
-			}
-			byKey[t.Key] = t
+		t.Key = core.RatingKey(key)
+		t.Type = core.MediaType(typ)
+		t.Adult = adult != 0
+		if released != 0 {
+			t.Released = time.Unix(released, 0).UTC()
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
+		byKey[t.Key] = t
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	now := m.now()
 	out := make([]core.Title, 0, len(keys))

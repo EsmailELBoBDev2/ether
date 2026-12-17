@@ -38,6 +38,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
@@ -559,6 +560,11 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 			return ms, nil
 		}
 		return nil, errNotBuilt
+	}
+	// A browse can serve the last saved membership while a refresh runs on
+	// the collection worker. A first build uses the same background path.
+	if frontend.QuietIdentity(ctx) {
+		wait = false
 	}
 	viewerAirBuild := needsAirDateHydration(row.spec)
 	if viewerAirBuild && ms != nil {

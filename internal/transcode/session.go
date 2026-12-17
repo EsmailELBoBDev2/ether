@@ -477,6 +477,7 @@ type run struct {
 	decodeInput         decodeInput
 	hardwareInit        hardwareInitCheck
 	hardwareFailure     string
+	startupInput        interface{ EncoderInputWaitingForData() bool }
 	textBurn            bool
 	burnInput           consumedInput
 	decodeFallback      string // guarded by Session.mu

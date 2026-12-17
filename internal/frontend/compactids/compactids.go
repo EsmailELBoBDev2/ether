@@ -219,3 +219,12 @@ func uniqueRefs(refs []string) map[string]bool {
 	}
 	return out
 }
+
+// LookupBatch reads the published identities. Missing references are left out.
+func (a *Allocator) LookupBatch(ctx context.Context, surface, kind string, refs []string) (map[string]int32, error) {
+	result := make(map[string]int32, len(refs))
+	if len(refs) == 0 {
+		return result, nil
+	}
+	return result, a.lookupBatch(ctx, a.db, surface, kind, refs, result)
+}

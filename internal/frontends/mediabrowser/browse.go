@@ -691,7 +691,7 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		wireID := r.PathValue("id")
-		if number, err := ids.ParseDecimal(wireID); i.protocol == "emby" && err == nil && number > 0 {
+		if i.protocol == "emby" && isEmbyFacetRef(wireID) {
 			i.writeFacetItem(w, r, v, wireID)
 			return
 		}

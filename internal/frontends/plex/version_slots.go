@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 func versionIdentity(v frontend.ReleaseVariant) string {
@@ -470,18 +471,36 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	return out
 }
 
-// Android's picker appends its resolution from Media.videoResolution.
-// Keep the title self-contained on Apple TV, Web, and third-party clients.
+// The native Plex pickers append Media.videoResolution. Plex Web uses
+// the title in its picker, so its title includes the source resolution.
 func compactPlexVersionMenu(pr *Request) bool {
-	return plexAndroidClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
+	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
 }
 
 func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
 	resolutionSuffix := ""
-	if plexAndroidClient(pr) {
-		resolutionSuffix = m.VideoResolution
+	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
+		v.Release.Info.Height = releaseparse.Parse(v.Release.Name).Height
 	}
-	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, used)
+	if plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") {
+		if video := v.Info.Video(); !v.Info.Estimated && video != nil {
+			resolutionSuffix = videoResolution(video.Width, video.Height)
+		}
+		if resolutionSuffix == "" {
+			resolutionSuffix = videoResolution(0, v.Release.Info.Height)
+		}
+		if resolutionSuffix == "" {
+			resolutionSuffix = m.VideoResolution
+		}
+		if resolutionSuffix == "" {
+			resolutionSuffix = "unknown"
+		}
+		m.VideoResolution = resolutionSuffix
+	}
+	if v.Availability == "" && v.Release.GrantedLocalFile() {
+		v.Availability = frontend.VersionInstant
+	}
+	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, resolutionSuffix, true, used)
 	hasTitle := false
 	for i := range m.Extra {
 		switch m.Extra[i].Name {

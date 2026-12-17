@@ -207,6 +207,8 @@ type Title struct {
 	// one exists). Empty when the year came from a premiere or the release
 	// itself. Not serialized.
 	PrimaryReleased time.Time `json:"-"`
+	// FirstPublicScreening is the earliest dated premiere, theatrical or digital release.
+	FirstPublicScreening time.Time `json:"-"`
 	// YearSource records which date produced Year: primary, premiere,
 	// released, none, or missing. Empty means a row stored before that
 	// date was kept. Not serialized.

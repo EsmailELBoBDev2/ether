@@ -271,6 +271,7 @@ const (
 // by years, even when TMDB uses the cinema date as its primary date.
 func applyMovieYear(t *core.Title, primary time.Time, dates *tmdb.ReleaseDates) {
 	t.PrimaryReleased = primary
+	t.FirstPublicScreening = earliestDatedRelease(dates, 1, 2, 3, 4)
 	date, source := primary, yearSourcePrimary
 	if date.IsZero() {
 		date, source = earliestDatedRelease(dates, 1), yearSourcePremiere

@@ -3855,6 +3855,24 @@ func (s *Service) rankRejection(env rankEnv, key core.RatingKey, rel core.Releas
 	return ""
 }
 
+const postedBeforeScreening = "Posted before the film was shown anywhere"
+
+func moviePublishCutoff(t *core.Title) time.Time {
+	if t.Type != core.TypeMovie {
+		return time.Time{}
+	}
+	first := t.FirstPublicScreening
+	for _, date := range []time.Time{t.Released, t.PrimaryReleased} {
+		if !date.IsZero() && (first.IsZero() || date.Before(first)) {
+			first = date
+		}
+	}
+	if first.IsZero() {
+		return time.Time{}
+	}
+	return first.AddDate(0, 0, -1)
+}
+
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
 	var titleRej releaseTitleRejections
 	t := req.Title
@@ -3972,7 +3990,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	inputs := make([]rankInput, len(results))
 	corroborated := false
+	publishCutoff := moviePublishCutoff(t)
 	for i, rel := range results {
+		if !publishCutoff.IsZero() && !rel.PubDate.IsZero() && rel.PubDate.Before(publishCutoff) {
+			inputs[i] = rankInput{identityReason: postedBeforeScreening}
+			continue
+		}
 		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
 		candReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
 		var anime *animeReleaseIdentity
@@ -4060,6 +4083,14 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		pinned := (pinID != "" && rel.ID == pinID) || (env.consolePin != nil && sameConsoleSource(rel, *env.consolePin))
+		if inputs[ri].identityReason == postedBeforeScreening {
+			if trace != nil {
+				ct := pinCandidateTrace(rel)
+				ct.Rejected, ct.Reason, ct.Pinned = true, postedBeforeScreening, pinned
+				trace.Candidates = append(trace.Candidates, ct)
+			}
+			continue
+		}
 		if pinned {
 			if _, reason := releaseparse.BroadcastMatch(rel, sreq); reason != "" {
 				if trace != nil {

@@ -57,10 +57,9 @@ func InheritIndexerPurpose(dst, src context.Context) context.Context {
 // SpeculativeIndexerWork reports whether ctx's indexer requests are work no
 // viewer pressed Play on: a warm-up not yet promoted to Play, a preload,
 // prefetch, watchlist or cache-fill search (WithUnattendedSearch), a
-// detail-page version discovery, or a background availability check. Such
-// work uses its class's small slice of each indexer's daily limit, asks only
-// the primary query and never fans out into rescue searches. Play and the
-// owner's own console actions are not speculative.
+// detail-page version discovery, or a background availability check.
+// Where live searches are allowed, this work asks only the primary query.
+// Play and the owner's own console actions are not speculative.
 func SpeculativeIndexerWork(ctx context.Context) bool {
 	if IsUnattendedSearch(ctx) {
 		return true

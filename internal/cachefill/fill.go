@@ -1018,7 +1018,7 @@ func (m *Manager) fill(ctx context.Context, owner *core.User, title *core.Title,
 			req = auto
 		}
 	}
-	// Nobody waits on a preload: fallback queries go one at a time.
+	// Preloading can validate an NZB saved in the vault.
 	res, err := m.deps.Resolver.Resolve(core.WithSpeculativeGrabs(core.WithUnattendedSearch(resolveCtx)), req)
 	cancel()
 	if err != nil {

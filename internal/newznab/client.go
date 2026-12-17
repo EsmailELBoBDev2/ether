@@ -1041,6 +1041,12 @@ func (c *Client) cachedCaps(ctx context.Context) *Caps {
 // (URL and API key): an indexer edited to point elsewhere fetches anew,
 // and a response from the old endpoint still in flight is not kept.
 func (c *Client) Caps(ctx context.Context) (*Caps, error) {
+	if core.WarmingUsesKnownSources(ctx) {
+		if caps := c.cachedCaps(ctx); caps != nil {
+			return caps, nil
+		}
+		return nil, core.ErrForegroundOnly
+	}
 	if lookup := core.SeasonLookupFrom(ctx); lookup != nil && c.isProwlarr() {
 		// All episodes in this drawer use the same capabilities. On a cold
 		// cache ask Prowlarr once, before starting per-episode requests.
@@ -3174,6 +3180,9 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		if body != nil {
 			c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true})
 		} else if err == nil {
+			if debuggate.Enabled(ctx, c.logger()) {
+				c.logger().DebugContext(ctx, "indexer download skipped", "purpose", usagePurpose(ctx), "reason", warmingIndexerSkipReason)
+			}
 			err = core.ErrForegroundOnly
 		}
 		return body, false, err

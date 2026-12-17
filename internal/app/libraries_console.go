@@ -773,6 +773,11 @@ func (c *librariesConsole) handler() http.Handler {
 				}
 			}
 		}
+		if items := c.app.pluginItemsStore(); items != nil {
+			if decorated, err := items.WithConsoleKinds(ctx, libs); err == nil {
+				ctx = decorated
+			}
+		}
 		out := make([]libraryDTO, len(libs))
 		for i, lib := range libs {
 			out[i] = c.decorateLocalized(ctx, lib, "en", page)

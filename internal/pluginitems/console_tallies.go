@@ -102,3 +102,52 @@ func (s *Service) ConsoleSyncStates(ctx context.Context, libraries []core.Librar
 	}
 	return out, rows.Err()
 }
+
+type consoleKindsKey struct{}
+
+type consoleKinds struct {
+	byLibrary map[core.LibraryID]KindRecord
+	byKey     map[[2]string]KindRecord
+}
+
+// WithConsoleKinds snapshots only the kinds referenced by Libraries page
+// rows. Tab defaults and row decorations can reuse the same declarations.
+func (s *Service) WithConsoleKinds(ctx context.Context, libraries []core.Library) (context.Context, error) {
+	var keys [][3]string
+	for _, lib := range libraries {
+		if lib.IsPluginBacked() {
+			keys = append(keys, [3]string{strconv.FormatInt(int64(lib.ID), 10), lib.PluginID, lib.KindKey})
+		}
+	}
+	if len(keys) == 0 {
+		return ctx, nil
+	}
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		return ctx, err
+	}
+	wanted := `SELECT CAST(json_extract(value,'$[0]') AS INTEGER),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		wanted = `SELECT CAST(value->>0 AS BIGINT),value->>1,value->>2 FROM json_array_elements(CAST(? AS JSON))`
+	}
+	rows, err := s.db.QueryContext(ctx, `WITH wanted(library_id,plugin_id,kind_key) AS (`+wanted+`) `+
+		kindRecordSelect+` WHERE k.library_id IN (SELECT library_id FROM wanted)
+        OR (k.plugin_id,k.kind_key) IN (SELECT plugin_id,kind_key FROM wanted)`, string(raw))
+	if err != nil {
+		return ctx, err
+	}
+	defer rows.Close()
+	kinds := consoleKinds{byLibrary: make(map[core.LibraryID]KindRecord), byKey: make(map[[2]string]KindRecord)}
+	for rows.Next() {
+		rec, err := s.scanKind(rows)
+		if err != nil {
+			return ctx, err
+		}
+		kinds.byLibrary[rec.LibraryID] = rec
+		kinds.byKey[[2]string{rec.PluginID, rec.KindKey}] = rec
+	}
+	if err := rows.Err(); err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, consoleKindsKey{}, kinds), nil
+}

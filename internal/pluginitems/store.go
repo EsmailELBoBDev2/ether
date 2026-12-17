@@ -539,6 +539,16 @@ func (s *Service) GetKindByLibrary(ctx context.Context, libraryID core.LibraryID
 }
 
 func (s *Service) getKind(ctx context.Context, libraryID core.LibraryID, pluginID, kindKey string) (KindRecord, error) {
+	if page, ok := ctx.Value(consoleKindsKey{}).(consoleKinds); ok {
+		if pluginID == "" && kindKey == "" {
+			if rec, ok := page.byLibrary[libraryID]; ok {
+				return rec, nil
+			}
+		} else if rec, ok := page.byKey[[2]string{pluginID, kindKey}]; ok {
+			return rec, nil
+		}
+	}
+
 	rev, err := s.catalogueRevision(ctx)
 	if err != nil {
 		return KindRecord{}, err

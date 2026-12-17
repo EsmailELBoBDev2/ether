@@ -24,6 +24,7 @@ import (
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/opentype"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/jpeg"
 	_ "image/png"
@@ -864,7 +865,10 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		}
 	}
 	if err != nil {
-		return nil, "", err
+		if preview == nil || ctx.Err() != nil {
+			return nil, "", err
+		}
+		data, logoBytes = nil, nil
 	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
 	if wantStudio {
@@ -1025,7 +1029,18 @@ func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string
 func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, error) {
 	dst, e := s.decodeAndScale(ctx, data, width)
 	if e != nil {
-		return nil, e
+		preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
+		if preview == nil || ctx.Err() != nil {
+			return nil, e
+		}
+		// Keep the editor usable when the title artwork is missing or unreadable.
+		height := width * 3 / 2
+		if preview.landscape {
+			height = width * 9 / 16
+		}
+		dst = image.NewRGBA(image.Rect(0, 0, width, height))
+		draw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{R: 24, G: 28, B: 36, A: 255}), image.Point{}, draw.Src)
+		logoBytes = nil
 	}
 	if e = s.paintStudio(ctx, dst, elements, labels, logoBytes, settings); e != nil {
 		return nil, e
@@ -1083,7 +1098,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 			path = art.FallbackPoster
 		}
 	}
-	if path == "" {
+	if path == "" && preview == nil {
 		return nil, "", core.ErrNotAvailable
 	}
 
@@ -1104,7 +1119,10 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		data, ct, err = s.metadataImage(ctx, t, path, width)
 	}
 	if err != nil {
-		return nil, "", err
+		if preview == nil || ctx.Err() != nil {
+			return nil, "", err
+		}
+		data, logoBytes = nil, nil
 	}
 	if preview == nil && !cfg.Enabled {
 		return data, ct, nil

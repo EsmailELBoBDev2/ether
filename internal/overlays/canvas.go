@@ -406,6 +406,7 @@ type CanvasLayer struct {
 }
 
 type canvasPreview struct {
+	landscape    bool
 	Base         string        `json:"base"` // data:image/jpeg;base64,...
 	Width        int           `json:"width"`
 	Height       int           `json:"height"`

@@ -205,6 +205,9 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 	if err := inst.playbackRoutes(); err != nil {
 		return nil, err
 	}
+	if err := r.Handle(http.MethodGet, "/GetUtcTime", http.HandlerFunc(inst.utcTime)); err != nil {
+		return nil, err
+	}
 	if err := inst.syncPlayRoutes(); err != nil {
 		return nil, err
 	}

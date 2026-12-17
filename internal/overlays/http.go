@@ -234,14 +234,15 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			return
 		}
 		isCanvas := strings.HasPrefix(r.URL.Path, "/canvas/") || strings.Contains(r.URL.Path, "/overlays/canvas/")
+		landscape := r.URL.Query().Get("aspect") == "landscape"
 		var cp *canvasPreview
 		if isCanvas {
-			cp = &canvasPreview{}
+			cp = &canvasPreview{landscape: landscape}
 			ctx = context.WithValue(ctx, canvasPreviewKey{}, cp)
 		}
 		var data []byte
 		var ct string
-		if r.URL.Query().Get("aspect") == "landscape" {
+		if landscape {
 			data, ct, e = s.LandscapeCard(ctx, u, t, lang, 960)
 		} else {
 			data, ct, e = s.Poster(ctx, u, t, lang)

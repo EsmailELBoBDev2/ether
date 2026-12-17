@@ -231,7 +231,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			mc.Metadata = mc.Metadata[lo:hi]
 			mc.SetPage(lo, total)
 		}
-		s.projectFileAvailability(r.WithContext(reqCtx), mc)
+		// A paged batch can render just one item. Its file checks still
+		// use cached verdicts, just like an unpaged batch.
+		s.projectFileAvailability(r.WithContext(frontend.WithLocalResponse(ctx)), mc)
 		mc.Size = len(mc.Metadata)
 		if ranked && len(mc.Metadata) != 0 {
 			mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
@@ -453,6 +455,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if pending {
 		markDetailPending(w, mc)
 	}
+	// The catalogue's local-read policy must not suppress an explicit
+	// file check on a single title.
 	s.projectFileAvailability(r.WithContext(reqCtx), mc)
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"

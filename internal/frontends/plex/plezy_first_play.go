@@ -241,10 +241,13 @@ func (s *Server) runPlayIntentProbes(ctx context.Context, pr *Request, t *fronte
 	}()
 	err := autoProbe(ctx)
 	close(autoDone)
-	if err != nil || versionCtx.Err() != nil {
+	if err != nil || ctx.Err() != nil {
 		return
 	}
 	pr.playIntentVersionKey = t.Key
+	if versionCtx.Err() != nil {
+		return
+	}
 	timer := time.NewTimer(versionTail)
 	defer timer.Stop()
 	select {

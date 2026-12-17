@@ -33,7 +33,11 @@ func (e *torBoxHostThrottle) Error() string {
 
 func (e *torBoxHostThrottle) RetryAt() time.Time { return e.until }
 func (e *torBoxHostThrottle) Unwrap() []error {
-	return []error{core.ErrSourceUnavailable, ErrRateLimited}
+	return []error{
+		core.ErrSourceUnavailable,
+		ErrRateLimited,
+		&core.DebridThrottleError{Provider: "TorBox download host", Until: e.until},
+	}
 }
 
 type torBoxMediaBudget struct {

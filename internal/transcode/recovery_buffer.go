@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -103,4 +104,38 @@ func (s *Session) recoveryBufferLocked() core.RecoveryBuffer {
 		b.DeliveredUntil = s.segStart(n + 1)
 	}
 	return b
+}
+
+type stalledEncoderInput struct {
+	url      string
+	position time.Duration
+	seekAt   time.Time
+	pending  func() bool
+}
+
+// NoteStalledInput wakes requests waiting for unpublished media. Published
+// segments remain usable while playback opens a replacement.
+func (s *Session) NoteStalledInput(input string, position time.Duration, seekAt time.Time, pending func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed && input == s.input && seekAt == s.recoverySeekAt {
+		s.stalledInput = stalledEncoderInput{input, position, seekAt, pending}
+		if s.changed != nil {
+			s.broadcastLocked()
+		}
+	}
+}
+
+func (s *Session) stalledInputLocked(segment int) bool {
+	stall := s.stalledInput
+	if stall.pending == nil || stall.url != s.input || stall.seekAt != s.recoverySeekAt {
+		return false
+	}
+	if segment != InitSegment {
+		at := s.segForOffsetLocked(stall.position)
+		if segment < at-s.restartLimit() || segment > at+s.restartLimit() {
+			return false // let an independent seek move the encoder
+		}
+	}
+	return stall.pending()
 }

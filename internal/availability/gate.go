@@ -388,9 +388,6 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 			if (scope != "" && scope != input.checkScopes.forProtocol(r.Protocol)) || !input.usable(r.Protocol) || unverifiableHTTPStream(r, r.Protocol) {
 				continue
 			}
-			if r.Info.Title == "" && r.Name != "" {
-				r.Info = releaseparse.Parse(r.Name)
-			}
 			pairs = append(pairs, feedPair{t: t, r: r})
 			sources = append(sources, source)
 		}

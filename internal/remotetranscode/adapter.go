@@ -473,6 +473,10 @@ func (s *Session) serveRepresentation(w http.ResponseWriter, r *http.Request, m 
 			w.Header()[h] = v
 		}
 	}
+	if response.Header.Get(core.EncoderPacedHeader) == "1" &&
+		(response.StatusCode == http.StatusOK || response.StatusCode == http.StatusPartialContent) {
+		w.Header().Set(core.EncoderPacedHeader, "1")
+	}
 	w.WriteHeader(response.StatusCode)
 	// Track client output at this controller too; worker input reads and
 	// playlists/init records are not proof that remote media was delivered.

@@ -68,7 +68,10 @@ type DecoderRequest struct {
 	// hardware fallback with later opens of that same granted source.
 	InputVideo *core.StreamInfo
 	LiveDecode *LiveDecodeState
-	Loop       bool // repeat a local cached master seamlessly; incompatible with Live and URLs
+	// LiveInputKey identifies the same channel input across grants and URL
+	// renewals. It scopes speed decisions when the probe lacks scan type.
+	LiveInputKey string
+	Loop         bool // repeat a local cached master seamlessly; incompatible with Live and URLs
 	// AudioIndex is the input's audio track to decode, counted among its
 	// audio streams (0 = first). Callers pick it by language.
 	AudioIndex int

@@ -56,7 +56,7 @@ func releaseVideoFit(rel core.Release, title *core.Title, caps core.ClientCaps, 
 	hasClient := caps.Download || len(caps.VideoCodecs) > 0 || len(caps.Containers) > 0 ||
 		caps.MaxHeight > 0 || caps.MaxBitrateKbps > 0 || len(caps.VideoMaxHeights) > 0 || len(caps.VideoLevels) > 0 ||
 		caps.Product != "" || caps.Platform != "" || caps.Protocol != "" || caps.ExplicitNoHDR
-	if !hasClient {
+	if caps.NoDeviceFit || !hasClient {
 		return fit
 	}
 

@@ -13,7 +13,7 @@ import (
 
 // copyArticlePrefix handles the first article of an eligible response. On
 // success the producer resumes its ordinary loop at the next unread byte.
-func (m *Manager) copyArticlePrefix(ctx context.Context, g *generation, src core.ProvisionalReaderAt, ch chan<- chunk, pool *sync.Pool, pos, rem int64, meter, encoderRange bool) (int64, bool) {
+func (m *Manager) copyArticlePrefix(ctx context.Context, g *generation, src core.ProvisionalReaderAt, ch chan<- chunk, pool *sync.Pool, pos, rem int64, meter, encoderRange bool, interrupt context.CancelCauseFunc) (int64, bool) {
 	if ctx.Err() != nil {
 		return 0, false
 	}
@@ -32,16 +32,19 @@ func (m *Manager) copyArticlePrefix(ctx context.Context, g *generation, src core
 		}
 		return err
 	}
-	beginRead := func() (time.Time, func()) {
+	beginRead := func(at, length int64) (time.Time, func()) {
 		start := time.Now()
 		if meter && g.sess.current() == g {
-			return start, g.reads.begin(m.now())
+			return start, g.reads.beginRange(m.now(), at, length, interrupt)
 		}
 		return start, nil
 	}
 	endRead := func(start time.Time, finish func(), at int64, n int) {
 		if finish != nil {
 			finish()
+		}
+		if n > 0 && meter && g.sess.current() == g {
+			m.noteStalledRangeRead(g, at, int64(n))
 		}
 		if n > 0 && meter && g.sess.isRegistered() && g.sess.current() == g {
 			now := m.now()
@@ -56,7 +59,7 @@ func (m *Manager) copyArticlePrefix(ctx context.Context, g *generation, src core
 
 	bp := pool.Get().(*[]byte)
 	want := min(int64(len(*bp)), rem, firstReadAlign-pos%firstReadAlign)
-	start, finish := beginRead()
+	start, finish := beginRead(pos, want)
 	n, confirm, err := src.ReadAtProvisional(ctx, (*bp)[:want], pos)
 	endRead(start, finish, pos, n)
 	if int64(n) == want && errors.Is(err, io.EOF) {
@@ -107,7 +110,7 @@ func (m *Manager) copyArticlePrefix(ctx context.Context, g *generation, src core
 	rest = rest[:min(int64(len(rest)), rem-copied)]
 	for len(rest) > 0 && ctx.Err() == nil {
 		bp = pool.Get().(*[]byte)
-		start, finish = beginRead()
+		start, finish = beginRead(pos+copied, int64(len(rest)))
 		n = copy(*bp, rest)
 		endRead(start, finish, pos+copied, n)
 		if !send(bp, n, nil) {

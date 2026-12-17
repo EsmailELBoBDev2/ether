@@ -163,7 +163,7 @@ func (a *App) collectionScopeMembers(ctx context.Context, id core.LibraryID, key
 	if lib.IsPluginBacked() {
 		return a.pluginTitlesInLibrary(core.WithoutCatalogViewer(ctx), lib, keys, false)
 	}
-	if lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection {
+	if lib.Source != core.LibraryBuiltin && lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection {
 		return nil, nil
 	}
 	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {

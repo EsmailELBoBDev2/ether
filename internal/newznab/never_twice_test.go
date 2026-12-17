@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -389,25 +390,31 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 				errs <- err
 			}()
 		}
-		// Release the download only once one node is downloading and the
-		// other is waiting on the cross-node grab lock.
+		var releaseOnce sync.Once
+		open := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(open) // a failed wait must not leave the download hanging
+		// Release the download only once one node is downloading while
+		// holding the cross-node grab lock. The other node retries that lock
+		// every 100 ms (store.SessionLock), so it shows in pg_locks only as
+		// the holder's grant; give it a few retries before the release.
 		lock := uint64(store.LockHash("nzb-grab:idx1:" + nzbFlightKey(r)))
 		deadline := time.Now().Add(10 * time.Second)
 		for {
-			var waiting int
-			if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted
-				AND classid::bigint=? AND objid::bigint=? AND objsubid=1`, int64(lock>>32), int64(lock&0xffffffff)).Scan(&waiting); err != nil {
+			var held int
+			if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted
+				AND classid::bigint=? AND objid::bigint=? AND objsubid=1`, int64(lock>>32), int64(lock&0xffffffff)).Scan(&held); err != nil {
 				t.Fatal(err)
 			}
-			if grabs.Load() == 1 && waiting == 1 {
+			if grabs.Load() == 1 && held == 1 {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("downloads %d, nodes waiting on the grab lock %d", grabs.Load(), waiting)
+				t.Fatalf("downloads %d, grab lock holders %d", grabs.Load(), held)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		close(release)
+		time.Sleep(350 * time.Millisecond)
+		open()
 		for range clients {
 			if err := <-errs; err != nil {
 				t.Fatal(err)
@@ -477,5 +484,66 @@ func TestNewIdentityBeforeItsAliasLands(t *testing.T) {
 	}
 	if n := run.grabs.Load(); n < 1 || n > 2 {
 		t.Fatalf("downloads %d, want one, or two when the alias write had not landed", n)
+	}
+}
+
+// aliasSpy records which lookups keptNZB makes.
+type aliasSpy struct {
+	patientVault
+	outcomes atomic.Int32 // ByAliases calls: the never-twice path
+	plugin   atomic.Int32 // ByAlias calls on a plugin document identity
+}
+
+func (s *aliasSpy) ByAliases(ctx context.Context, aliases []vault.Alias) (vault.Known, bool, error) {
+	s.outcomes.Add(1)
+	return s.patientVault.ByAliases(ctx, aliases)
+}
+
+func (s *aliasSpy) ByAlias(ctx context.Context, indexer, id string) (vault.Key, bool, error) {
+	if indexer == vault.PluginNZBAliasIndexer || strings.HasPrefix(id, "plugin-nzb:") {
+		s.plugin.Add(1)
+	}
+	return s.patientVault.ByAlias(ctx, indexer, id)
+}
+
+// A plugin document is read from its own namespace and never reaches the
+// never-twice lookup; an indexer release, even one whose guid looks like a
+// plugin document's, never takes the plugin document path.
+func TestPluginDocumentsAndIndexerReleasesKeepTheirOwnPaths(t *testing.T) {
+	run := newNeverTwiceRun(t, playableNZB, "sqlite")
+	spy := &aliasSpy{patientVault: patientVault{run.lib}}
+	client := func(cfg config.Indexer) *Client {
+		c := New(cfg, run.db, Options{Vault: spy, Now: func() time.Time { return run.now }})
+		t.Cleanup(c.cacheWriter.close)
+		return c
+	}
+	addon := client(config.Indexer{ID: "addon", Name: "addon", Kind: config.IndexerKindAddon, Enabled: true})
+	doc := core.Release{IndexerID: "addon", GUID: pluginSearchNZBStoredPrefix + "doc1", Name: "Movie.2020.1080p.WEB-DL", Size: 1000}
+	doc.ID = releaseID("addon", doc.GUID, "")
+	if _, err := run.lib.Put(t.Context(), vault.PutRequest{Release: doc, Source: "addon", NZB: []byte(playableNZB), PluginNZBID: doc.GUID}); err != nil {
+		t.Fatal(err)
+	}
+	body, err := addon.keptNZB(t.Context(), doc)
+	if err != nil || len(body) == 0 {
+		t.Fatalf("plugin document: %d bytes, %v", len(body), err)
+	}
+	if n := spy.outcomes.Load(); n != 0 {
+		t.Fatalf("plugin document reached the never-twice lookup %d times", n)
+	}
+
+	for _, guid := range []string{"g1", pluginSearchNZBStoredPrefix + "lookalike"} {
+		spy.outcomes.Store(0)
+		spy.plugin.Store(0)
+		r := run.release("idx1", guid, "a")
+		if _, err := run.lib.Put(t.Context(), vault.PutRequest{Release: r, Source: "idx1", NZB: []byte(playableNZB), Aliases: []string{r.ID}}); err != nil {
+			t.Fatal(err)
+		}
+		body, err := client(config.Indexer{ID: "idx1", Name: "idx1", URL: run.server.URL, APIKey: "secret", Enabled: true}).keptNZB(t.Context(), r)
+		if err != nil || len(body) == 0 {
+			t.Fatalf("indexer release %s: %d bytes, %v", guid, len(body), err)
+		}
+		if spy.outcomes.Load() == 0 || spy.plugin.Load() != 0 {
+			t.Fatalf("indexer release %s: never-twice lookups %d, plugin document lookups %d", guid, spy.outcomes.Load(), spy.plugin.Load())
+		}
 	}
 }

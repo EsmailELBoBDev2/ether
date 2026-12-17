@@ -26,7 +26,13 @@ import {
 } from "../../lib/format";
 import { decisionErrorSummary, qualityFallback } from "../../lib/quality-fallback";
 import { useAsync, useMediaQuery } from "../../lib/hooks";
-import { releaseConsole, releaseReasonLabel, type HistoryRecord } from "../../lib/releases";
+import {
+  releaseConsole,
+  releaseIndexerLabel,
+  releaseReasonLabel,
+  type HistoryRecord,
+} from "../../lib/releases";
+import { OriginFilter } from "./OriginFilter";
 import type { CandidateTrace, ResolverTrace } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
@@ -112,6 +118,12 @@ function normalizeTrace(raw: Record<string, unknown>, i: number): ResolverTrace 
         releaseId: String(c.releaseId ?? ""),
         name: String(c.name ?? ""),
         indexer: String(c.indexer ?? ""),
+        origin:
+          isPlainObject(c.origin) &&
+          typeof c.origin.id === "string" &&
+          typeof c.origin.label === "string"
+            ? { id: c.origin.id, label: c.origin.label }
+            : undefined,
         score: Number(c.score ?? 0),
         rejected: Boolean(c.rejected),
         reason: typeof c.reason === "string" ? c.reason : undefined,
@@ -329,6 +341,11 @@ export function HistoryTab() {
                           {secondary}
                         </p>
                       ) : null}
+                      {h.origin ? (
+                        <p className="break-words text-xs text-fg-muted">
+                          {releaseIndexerLabel(h.indexer ?? "", h.origin)}
+                        </p>
+                      ) : null}
                       {h.playbackDevice ||
                       (h.played && h.kept) ||
                       autoChoice ||
@@ -388,6 +405,11 @@ export function HistoryTab() {
                               title={secondary}
                             >
                               {secondary}
+                            </span>
+                          ) : null}
+                          {h.origin ? (
+                            <span className="block truncate text-xs text-fg-muted">
+                              {releaseIndexerLabel(h.indexer ?? "", h.origin)}
                             </span>
                           ) : null}
                         </span>
@@ -679,12 +701,15 @@ export function TraceDetail({
   const ceilings = resolutionCeilings(trace);
   const rawError = trace.err || error;
   const summaryError = decisionErrorSummary(rawError);
-  const cands = [...(trace.candidates ?? [])].sort(
-    (a, b) =>
-      Number(b.releaseId === trace.winner) - Number(a.releaseId === trace.winner) ||
-      Number(a.rejected) - Number(b.rejected) ||
-      b.score - a.score,
-  );
+  const [origin, setOrigin] = useState("");
+  const cands = (trace.candidates ?? [])
+    .filter((c) => !origin || c.origin?.id === origin)
+    .sort(
+      (a, b) =>
+        Number(b.releaseId === trace.winner) - Number(a.releaseId === trace.winner) ||
+        Number(a.rejected) - Number(b.rejected) ||
+        b.score - a.score,
+    );
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -776,6 +801,7 @@ export function TraceDetail({
           </Link>
         </p>
       ) : null}
+      <OriginFilter sources={trace.candidates ?? []} value={origin} onChange={setOrigin} />
       {cands.length === 0 ? (
         trace.pluginKind && rawError ? null : (
           <EmptyState
@@ -795,7 +821,7 @@ export function TraceDetail({
                 <span className="shrink-0">{verdict(c, trace, played)}</span>
               </div>
               <p className="text-xs text-fg-muted">
-                {c.indexer}
+                {releaseIndexerLabel(c.indexer, c.origin)}
                 {c.size ? ` · ${formatBytes(c.size)}` : ""}
                 {c.fetchDuration
                   ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
@@ -870,7 +896,7 @@ export function TraceDetail({
                 <TableCell>
                   <span className="block break-all font-mono text-xs text-fg">{c.name}</span>
                   <span className="text-xs text-fg-muted">
-                    {c.indexer}
+                    {releaseIndexerLabel(c.indexer, c.origin)}
                     {c.size ? ` · ${formatBytes(c.size)}` : ""}
                     {c.fetchDuration
                       ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`

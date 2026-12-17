@@ -136,9 +136,13 @@ func (s *Service) storedEpisodePage(ctx context.Context, v *core.User, library *
 	if custom, err := d.Customized(ctx, v); err != nil || custom {
 		return core.Page{}, false, err
 	}
-	total, err := d.Count(ctx, show)
-	if err != nil {
-		return core.Page{}, false, err
+	var total int
+	if !q.NoTotal {
+		var err error
+		total, err = d.Count(ctx, show)
+		if err != nil {
+			return core.Page{}, false, err
+		}
 	}
 	offset := max(q.Offset, 0)
 	listing := fmt.Sprintf("%d|%s|%+v", v.ID, library.Type, show)
@@ -184,7 +188,11 @@ func (s *Service) storedEpisodePage(ctx context.Context, v *core.User, library *
 	if len(items) == q.Limit {
 		s.cursors.put(fmt.Sprintf("%s|%d", listing, offset+len(items)), items[len(items)-1].Key)
 	}
-	return core.Page{Items: items, Total: max(total, offset+len(items))}, true, nil
+	end := offset + len(items)
+	if total == core.ItemTotalMatchLimit && core.BoundedItemTotals(ctx) && len(items) == q.Limit {
+		end++
+	}
+	return core.Page{Items: items, Total: max(total, end)}, true, nil
 }
 
 // visibleEpisodes keeps the episodes of batch the viewer may see, by the

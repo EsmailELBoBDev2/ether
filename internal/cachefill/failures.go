@@ -19,12 +19,18 @@ func (f sourceFailure) Unwrap() error { return f.error }
 
 func classifyFailure(err error) (reason string, need int64) {
 	var room roomError
+	var profile *core.NoProfileReleaseError
+	var language *core.RequiredAudioLanguageError
 	switch {
 	case errors.As(err, &room):
 		return "space", room.need
 	case errors.Is(err, core.ErrNoUsableFile), errors.Is(err, core.ErrNoMatchingReleaseFile),
 		errors.Is(err, core.ErrWrongContent), errors.Is(err, core.ErrNotMediaFile):
 		return "unplayable", 0
+	case errors.As(err, &profile), errors.As(err, &language):
+		return "quality", 0
+	case errors.Is(err, core.ErrSourceUnavailable):
+		return "source", 0
 	case errors.Is(err, core.ErrNotAvailable), errors.Is(err, core.ErrNotFound):
 		return "unavailable", 0
 	default:
@@ -40,9 +46,13 @@ func (f failure) retryAfter() time.Duration {
 	if f.need > 0 {
 		return failureBackoff(f.count)
 	}
-	if f.reason == "unavailable" || f.reason == "unplayable" || f.count >= maxFillAttempts {
+	switch f.reason {
+	case "unavailable", "unplayable", "quality", "source":
 		// A later search can find a different source. Stop retrying this
 		// failure cycle, then let the title become eligible again.
+		return retryCooldown
+	}
+	if f.count >= maxFillAttempts {
 		return retryCooldown
 	}
 	return failureBackoff(f.count)

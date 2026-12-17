@@ -100,6 +100,12 @@ func TestCustomLibraryHistoryOnClientSurfaces(t *testing.T) {
 	if err := a.state.Flush(flushCtx); err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range []core.RatingKey{next.first, otherNext.first} {
+		status, err := a.state.Get(ctx, viewer.ID, key)
+		if err != nil || status.ViewCount != 1 {
+			t.Fatalf("scrobble for %s after watch queue drained: view count %d, err %v", key, status.ViewCount, err)
+		}
+	}
 	if _, err := a.db.ExecContext(ctx, `UPDATE state_watch SET last_viewed_at=? WHERE user_id=? AND rating_key IN (?,?)`,
 		time.Now().Add(-45*24*time.Hour).UnixNano(), viewer.ID, resume.first, otherResume.first); err != nil {
 		t.Fatal(err)

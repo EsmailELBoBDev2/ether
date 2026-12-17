@@ -177,13 +177,16 @@ func writeFacets(ctx context.Context, tx *sql.Tx, titles []core.Title, changed m
 		}
 	}
 	for i, f := range facetTables {
-		var stale, added []any
+		var stale, added, altKeys []any
 		for ti := range titles {
 			vals := titleFacets(&titles[ti])[i]
 			if vals == nil {
 				continue
 			}
 			k := int64(titles[ti].Key)
+			if !postgres && f.table == "catalog_alt_titles" {
+				altKeys = append(altKeys, k)
+			}
 			want := make(map[string]bool, len(vals))
 			for _, v := range vals {
 				if v != "" {
@@ -232,6 +235,11 @@ func writeFacets(ctx context.Context, tx *sql.Tx, titles []core.Title, changed m
 				if _, err := tx.ExecContext(ctx, `INSERT INTO `+f.table+`(key,`+f.col+`) VALUES `+valueRows(len(part)/2, 2)+` ON CONFLICT DO NOTHING`, part...); err != nil {
 					return err
 				}
+			}
+		}
+		for start := 0; start < len(altKeys); start += joinChunk {
+			if err := shortLiteralAlt.indexKeys(ctx, tx, altKeys[start:min(start+joinChunk, len(altKeys))]...); err != nil {
+				return err
 			}
 		}
 	}

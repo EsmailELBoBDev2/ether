@@ -1122,7 +1122,7 @@ func (s *Service) resolve(ctx context.Context, cfg Settings, u *core.User, title
 			return &core.Resolution{Title: title.Key}, nil
 		}
 	}
-	caps := core.ClientCaps{MaxHeight: 1080, VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac", "ac3", "eac3"}, Containers: []string{"mkv", "mp4"}}
+	caps := core.ClientCaps{NoDeviceFit: true}
 	job, cancel := context.WithTimeout(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup), 45*time.Second)
 	defer cancel()
 	if cfg.Notify || cfg.Prewarm {

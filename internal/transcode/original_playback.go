@@ -23,6 +23,9 @@ func OriginalPlaybackBudgetRejection(info core.MediaInfo, caps core.ClientCaps, 
 		if reason := DirectPlayDolbyVisionRejection(v, caps, opts); reason != "" {
 			reasons = append(reasons, reason)
 		}
+		if height := SDROutputHeightLimit(v, opts, false); height > 0 && v.Height > height {
+			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, height))
+		}
 		if opts.MaxHeight > 0 && v.Height > opts.MaxHeight {
 			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, opts.MaxHeight))
 		}

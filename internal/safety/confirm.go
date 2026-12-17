@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
@@ -37,7 +36,7 @@ func (s *Service) PreviewPlayback(ctx context.Context, u *core.User, remote bool
 		return nil, core.PlaybackPolicyUnavailable
 	}
 	started := time.Now()
-	fresh, policy, err := readFreshPlayback(ctx, s.db, u)
+	fresh, policy, _, err := readFreshPlayback(ctx, s.db, u)
 	if errors.Is(err, core.ErrUnauthorized) {
 		return nil, err
 	}
@@ -85,65 +84,30 @@ func (s *Service) confirmPlayback(ctx context.Context, u *core.User, remote bool
 			}
 		}
 	}
-	var opts *sql.TxOptions
-	if store.DialectOf(s.db) == store.SQLite {
-		// The SQLite driver starts a deferred transaction for ReadOnly even
-		// on our immediate DSN. The epoch SELECT establishes the snapshot
-		// shared by the membership and safety policy reads.
-		opts = &sql.TxOptions{ReadOnly: true}
+	started := time.Now()
+	merged, policy, epoch, err := readFreshPlayback(ctx, s.db, u)
+	if errors.Is(err, core.ErrUnauthorized) {
+		return nil, err
 	}
-	for attempt := 0; attempt < 8; attempt++ {
-		tx, err := s.db.BeginTx(ctx, opts)
-		if err != nil {
-			return confirmFallback(ctx, restricted)
-		}
-		var epoch int64
-		if err := tx.QueryRowContext(ctx, `SELECT generation FROM viewer_policy_epoch WHERE id=1`).Scan(&epoch); err != nil {
-			_ = tx.Rollback()
-			return confirmFallback(ctx, restricted)
-		}
-		started := time.Now()
-		if opts == nil {
-			err = viewerpolicy.Fence(ctx, s.db, tx, epoch)
-			if errors.Is(err, viewerpolicy.ErrChanged) {
-				_ = tx.Rollback()
-				continue
-			}
-			if err != nil {
-				_ = tx.Rollback()
-				return confirmFallback(ctx, restricted)
-			}
-		}
-		merged, policy, err := readFreshPlayback(ctx, tx, u)
-		if errors.Is(err, core.ErrUnauthorized) {
-			_ = tx.Rollback()
+	if err != nil {
+		return confirmFallback(ctx, restricted)
+	}
+	ended := time.Now()
+	if !CanPlayWithPolicy(merged, policy, remote, started) || !CanPlayWithPolicy(merged, policy, remote, ended) || !CanPlayWithPolicy(merged, policy, remote, now) {
+		return nil, core.PlaybackRemoteDisabled
+	}
+	if !s.Restricted(merged) {
+		s.storeConfirm(merged.ID, epoch, merged, policy)
+	}
+	if admission {
+		if err := CheckBedtime(merged, policy, now); err != nil {
 			return nil, err
 		}
-		if err != nil {
-			_ = tx.Rollback()
-			return confirmFallback(ctx, restricted)
+		if err := s.CheckWatchTime(ctx, merged, policy, now); err != nil {
+			return nil, err
 		}
-		if err := tx.Commit(); err != nil {
-			return confirmFallback(ctx, restricted)
-		}
-		ended := time.Now()
-		if !CanPlayWithPolicy(merged, policy, remote, started) || !CanPlayWithPolicy(merged, policy, remote, ended) || !CanPlayWithPolicy(merged, policy, remote, now) {
-			return nil, core.PlaybackRemoteDisabled
-		}
-		if !s.Restricted(merged) {
-			s.storeConfirm(merged.ID, epoch, merged, policy)
-		}
-		if admission {
-			if err := CheckBedtime(merged, policy, now); err != nil {
-				return nil, err
-			}
-			if err := s.CheckWatchTime(ctx, merged, policy, now); err != nil {
-				return nil, err
-			}
-		}
-		return merged, nil
 	}
-	return confirmFallback(ctx, restricted)
+	return merged, nil
 }
 
 func (s *Service) cachedConfirm(id, epoch int64) (*core.User, Policy, bool) {
@@ -182,30 +146,28 @@ func confirmFallback(ctx context.Context, restricted bool) (*core.User, error) {
 	return nil, core.ErrPolicyUnconfirmed
 }
 
-type playbackPolicyReader interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func readFreshPlayback(ctx context.Context, db playbackPolicyReader, u *core.User) (*core.User, Policy, error) {
+func readFreshPlayback(ctx context.Context, db *sql.DB, u *core.User) (*core.User, Policy, int64, error) {
 	var active, owner, streams int
+	var epoch int64
 	var rating, allowed, plexSecs, raw string
-	err := db.QueryRowContext(ctx, `SELECT active, is_owner, stream_limit, max_content_rating, allowed_libraries, plex_sections, COALESCE((SELECT policy FROM safety_policies WHERE user_id=auth_users.id), '') FROM auth_users WHERE id=?`, u.ID).Scan(&active, &owner, &streams, &rating, &allowed, &plexSecs, &raw)
+	err := db.QueryRowContext(ctx, `SELECT active, is_owner, stream_limit, max_content_rating, allowed_libraries, plex_sections, COALESCE((SELECT policy FROM safety_policies WHERE user_id=auth_users.id), ''), e.generation
+		FROM auth_users CROSS JOIN viewer_policy_epoch e WHERE auth_users.id=? AND e.id=1`, u.ID).Scan(&active, &owner, &streams, &rating, &allowed, &plexSecs, &raw, &epoch)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, Policy{}, core.PlaybackViewerMissing
+		return nil, Policy{}, 0, core.PlaybackViewerMissing
 	}
 	if err == nil && active != 1 {
-		return nil, Policy{}, core.PlaybackViewerInactive
+		return nil, Policy{}, 0, core.PlaybackViewerInactive
 	}
 	if err != nil {
-		return nil, Policy{}, err
+		return nil, Policy{}, 0, err
 	}
 	var policy Policy
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
-			return nil, Policy{}, err
+			return nil, Policy{}, 0, err
 		}
 		if err := policy.Validate(); err != nil {
-			return nil, Policy{}, err
+			return nil, Policy{}, 0, err
 		}
 	}
 	out := *u
@@ -223,5 +185,5 @@ func readFreshPlayback(ctx context.Context, db playbackPolicyReader, u *core.Use
 		}
 	}
 	out.AllowedLibraries = append([]core.LibraryID(nil), sections...)
-	return &out, policy, nil
+	return &out, policy, epoch, nil
 }

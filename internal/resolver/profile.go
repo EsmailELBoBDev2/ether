@@ -414,7 +414,7 @@ func ApplyClientRulesForTitle(q config.Quality, caps core.ClientCaps, user *core
 
 // mobileAuto reports a phone or tablet streaming playback request.
 func mobileAuto(caps core.ClientCaps) bool {
-	return !caps.Download && caps.BroadcastBitrateKbps <= 0 && clientreg.Mobile(caps)
+	return !caps.NoDeviceFit && !caps.Download && caps.BroadcastBitrateKbps <= 0 && clientreg.Mobile(caps)
 }
 
 // mobileSourceCeiling separates source eligibility from the app's output

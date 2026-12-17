@@ -176,7 +176,7 @@ func smallTitleWalkPage(q core.BrowseQuery, limit int) bool {
 	if limit > 50 || q.Desc {
 		return false
 	}
-	q.Filter.StepAsideProtocol, q.Filter.StepAsideRevision, q.Filter.StepAsideKeepKeys = "", 0, nil
+	q.Filter.StepAsideProtocol, q.Filter.StepAsideRevision, q.Filter.StepAsideSessionKeys = "", 0, nil
 	q.Filter.ExtraRules, q.Filter.ExtraFallback = nil, ""
 	q.Filter.ManualLibraryID = 0
 	return titleWalkPage(q)

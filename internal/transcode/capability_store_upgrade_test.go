@@ -79,7 +79,7 @@ func TestCapabilityUpgradeAdoptsNewestDecodeAndToneSpeedRows(t *testing.T) {
 	var rows int
 	var gpu float64
 	if err := db.QueryRowContext(ctx, `SELECT count(*), max(gpu_factor) FROM transcode_tone_speed
-		WHERE device_scope=?`, toneSpeedScope(&cache, hw)).Scan(&rows, &gpu); err != nil || rows != 1 || gpu != 129 {
+		WHERE device_scope=?`, toneSpeedScope(&cache, hw, features{})).Scan(&rows, &gpu); err != nil || rows != 1 || gpu != 129 {
 		t.Fatalf("latest tone-map measurement missing: rows=%d factor=%v err=%v", rows, gpu, err)
 	}
 	for _, table := range []string{"transcode_decode_caps", "transcode_tone_speed"} {

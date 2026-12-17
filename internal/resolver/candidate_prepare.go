@@ -105,7 +105,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 	var v validation
 	var tried []fallbackValidation
 	budgetExhausted := false
-	hedgedIdx := -1
+	var hedged []int
 
 	allowHedge, _ := workCtx.Value(singleGroupHedgeKey{}).(bool)
 	hedgeCandidateIdx := -1
@@ -123,13 +123,89 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		}
 	}
 
-	if hedgeCandidateIdx >= 0 {
+	if width := coldPlayCheckWidth(s.resolverCfg().HealthRace); hedgeCandidateIdx >= 0 && coldPlay(workCtx) && width > 1 {
+		members := []candidate{cand}
+		positions := []int{-1}
+		for pos, fb := range cand.fallbacks {
+			if fb.rel.OpensOnDemand() || s.isBadRelease(fb.rel) || s.recentlyFailedRelease(fb.rel) {
+				continue
+			}
+			cid := fb.rel.EffectiveContentID()
+			if slices.ContainsFunc(members, func(m candidate) bool {
+				return sameIndexedNZB(m.rel, fb.rel) || cid != "" && m.rel.EffectiveContentID() == cid
+			}) {
+				continue
+			}
+			members = append(members, fb)
+			positions = append(positions, pos)
+			if len(members) == width {
+				break
+			}
+		}
+		width = len(members)
+		claimed := make([]bool, width)
+		leadFinished := false
+		out := RunRankedWindow(workCtx, RankedWindowConfig[validation]{
+			Count: width, Width: width, WideWidth: width,
+			OnLaunch:   func(j int) { claimed[j] = j == 0 || claimHealthAttempt(workCtx) },
+			SpendsGrab: func(j int) bool { return spendsGrab(members[j].rel) },
+			HedgeDelay: func(int) time.Duration { return coldPlayGrabDelay },
+			Run: func(ctx context.Context, j int, _ bool) validation {
+				if !claimed[j] {
+					return validation{err: errHealthBudget, budgetExhausted: true}
+				}
+				return runMemberCtx(ctx, members[j], finalWave && positions[j] == len(cand.fallbacks)-1)
+			},
+			Succeeded:  func(v validation) bool { return v.healthy && v.err == nil },
+			FirstReady: func(int) bool { return true },
+			OnResult: func(j int, result validation) {
+				if j == 0 {
+					leadFinished = true
+					v = result
+					return
+				}
+				pos, fb := positions[j], members[j]
+				hedged = append(hedged, pos)
+				if errors.Is(result.err, errHealthBudget) {
+					budgetExhausted = true
+					return
+				}
+				if result.rel.ID != "" {
+					fb.rel = result.rel
+				}
+				tried = append(tried, fallbackValidation{trace: fb.trace, rel: fb.rel, val: result})
+				if !result.healthy || result.err != nil {
+					if workCtx.Value(speculativeHealthKey{}) == nil && (result.err == nil || permanentFailure(result.err) || (!result.healthChecked && permanentGrabFailure(result.err))) {
+						s.recordFailedValidation(workCtx, fb.rel, result)
+					}
+				}
+			},
+		})
+		if out.Err != nil {
+			return validation{index: i, err: out.Err}
+		}
+		if out.Winner > 0 {
+			promoted := members[out.Winner]
+			if out.Result.rel.ID != "" {
+				promoted.rel = out.Result.rel
+			}
+			if leadFinished {
+				tried = append(tried, fallbackValidation{trace: cand.trace, rel: cand.rel, val: v})
+			}
+			v = out.Result
+			v.promoted, v.fallbacks = &promoted, tried
+		}
+	} else if hedgeCandidateIdx >= 0 {
 		leadCtx, cancelLead := context.WithCancel(workCtx)
 		hedgeCtx, cancelHedge := context.WithCancel(workCtx)
 		var subWG sync.WaitGroup
 		leadCh := make(chan validation, 1)
 		var hedgeCh chan validation
-		hedgeTimer := time.NewTimer(s.healthHedgeDelay(cand.rel))
+		delay := s.healthHedgeDelay(cand.rel)
+		if coldPlay(workCtx) {
+			delay = coldPlayGrabDelay
+		}
+		hedgeTimer := time.NewTimer(delay)
 		graceTimer := time.NewTimer(rankedSourceGrace)
 		cleanup := func() {
 			hedgeTimer.Stop()
@@ -153,13 +229,13 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			return validation{index: i, err: workCtx.Err()}
 		case <-hedgeTimer.C:
 			if workCtx.Err() == nil && claimHealthAttempt(workCtx) {
-				hedgedIdx = hedgeCandidateIdx
-				fb := cand.fallbacks[hedgedIdx]
+				hedged = append(hedged, hedgeCandidateIdx)
+				fb := cand.fallbacks[hedgeCandidateIdx]
 				hedgeCh = make(chan validation, 1)
 				subWG.Add(1)
 				go func() {
 					defer subWG.Done()
-					hedgeCh <- runMemberCtx(hedgeCtx, fb, finalWave && hedgedIdx == len(cand.fallbacks)-1)
+					hedgeCh <- runMemberCtx(hedgeCtx, fb, finalWave && hedgeCandidateIdx == len(cand.fallbacks)-1)
 				}()
 			} else if workCtx.Err() == nil {
 				budgetExhausted = true
@@ -173,7 +249,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 					break
 				}
 				if hedgeVal != nil && hedgeVal.healthy && hedgeVal.err == nil && (leadVal != nil || graceExpired) {
-					fb := cand.fallbacks[hedgedIdx]
+					fb := cand.fallbacks[hedgeCandidateIdx]
 					fbRel := fb.rel
 					if hedgeVal.rel.ID != "" {
 						fbRel = hedgeVal.rel
@@ -193,7 +269,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 				if leadVal != nil && (hedgeVal != nil || hedgeCh == nil) {
 					v = *leadVal
 					if hedgeVal != nil {
-						fb := cand.fallbacks[hedgedIdx]
+						fb := cand.fallbacks[hedgeCandidateIdx]
 						fbRel := fb.rel
 						if hedgeVal.rel.ID != "" {
 							fbRel = hedgeVal.rel
@@ -238,13 +314,13 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			budgetExhausted = true
 		}
 		for fbi, fb := range cand.fallbacks {
-			if fbi == hedgedIdx || budgetExhausted {
+			if budgetExhausted || slices.Contains(hedged, fbi) {
 				continue
 			}
 			if workCtx.Err() != nil {
 				break
 			}
-			if pastPlayDeadline(workCtx) && (inconclusiveCheck(workCtx, v) || hasUnverified(workCtx)) {
+			if (core.PlexTapPreparation(workCtx) || pastPlayDeadline(workCtx)) && (inconclusiveCheck(workCtx, v) || hasUnverified(workCtx)) {
 				break
 			}
 			if fb.rel.OpensOnDemand() && !core.OnDemandAllowedAt(workCtx, fb.rel, i) {
@@ -281,7 +357,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			if workCtx.Value(speculativeHealthKey{}) == nil && (fv.err == nil || permanentFailure(fv.err) || (!fv.healthChecked && permanentGrabFailure(fv.err))) {
 				s.recordFailedValidation(workCtx, fbRel, fv)
 			}
-			if pastPlayDeadline(workCtx) && (inconclusiveCheck(workCtx, fv) || hasUnverified(workCtx)) {
+			if (core.PlexTapPreparation(workCtx) || pastPlayDeadline(workCtx)) && (inconclusiveCheck(workCtx, fv) || hasUnverified(workCtx)) {
 				break
 			}
 		}
@@ -320,31 +396,55 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 		}
 		return s.indexer.FetchNZB(ctx, r)
 	}
-	return s.FetchPlaybackNZB(ctx, rel, fetch)
+	title, _ := ctx.Value(observationTitleKey{}).(*core.Title)
+	if err := core.CheckPlaybackIdentity(ctx, title, rel, nil); err != nil {
+		return nil, err
+	}
+	payload, err := s.FetchPlaybackNZB(ctx, rel, fetch)
+	if err != nil {
+		return payload, err
+	}
+	if err := core.CheckPlaybackIdentity(ctx, title, rel, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
-	playSlots, _ := ctx.Value(autoPlayChecksKey{}).(chan struct{})
-	if playSlots != nil {
+	playChecks, _ := ctx.Value(autoPlayChecksKey{}).(*autoPlayChecks)
+	if playChecks != nil {
 		select {
-		case playSlots <- struct{}{}:
-			defer func() { <-playSlots }()
+		case playChecks.slots <- struct{}{}:
+			defer func() { <-playChecks.slots }()
 		case <-ctx.Done():
 			return validation{rel: rel, err: ctx.Err()}
 		}
 		if err := ctx.Err(); err != nil {
 			return validation{rel: rel, err: err}
 		}
+		defer func() {
+			// A discovery check can finish without ever being adopted by
+			// ranked validation. Remember confirmed health failures there too.
+			if ctx.Err() == nil && result.healthChecked && !result.healthCached && result.stagedHealth == nil &&
+				!core.IsOwnerPinnedRelease(ctx, rel.ID) &&
+				(result.err == nil && !result.healthy || permanentFailure(result.err)) {
+				s.noteFailedHealth(rel.ID)
+			}
+		}()
 	}
 	if s.ExecutableRelease(rel) {
 		return validation{rel: rel, err: core.ErrNotMediaFile}
 	}
 	defer func() { rememberVerifiedAlternate(ctx, result) }()
-	if protocolOf(rel) == core.ProtocolTorrent && core.ExplicitPlay(ctx) && playbackSearch(ctx) {
+	if core.ExplicitPlay(ctx) && playbackSearch(ctx) && (protocolOf(rel) == core.ProtocolTorrent || (playChecks != nil && protocolOf(rel) == core.ProtocolUsenet)) {
 		started := time.Now()
 		defer func() {
 			total := time.Since(started)
-			s.logger().DebugContext(ctx, "cold debrid candidate validation", "release_ref", logredact.Fingerprint(rel.ID),
+			message := "cold debrid candidate validation"
+			if protocolOf(rel) == core.ProtocolUsenet {
+				message = "cold Usenet candidate validation"
+			}
+			s.logger().DebugContext(ctx, message, "release_ref", logredact.Fingerprint(rel.ID),
 				"fetch_ms", result.fetchDuration.Milliseconds(), "health_ms", result.healthDuration.Milliseconds(),
 				"other_ms", max(0, total-result.fetchDuration-result.healthDuration).Milliseconds(),
 				"cache_race", debrid.PlayCacheOnly(ctx), "total_ms", total.Milliseconds(),
@@ -391,7 +491,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	} else {
 		if s.beginNZBOpening != nil && protocolOf(rel) == core.ProtocolUsenet && vault.KeyOf(rel) == "" &&
 			!core.IsBackgroundCheck(ctx) && ctx.Err() == nil {
-			if budget, _ := ctx.Value(nzbOpeningBudgetKey{}).(*atomic.Bool); budget != nil && budget.CompareAndSwap(false, true) {
+			if budget, _ := ctx.Value(nzbOpeningBudgetKey{}).(*atomic.Bool); budget != nil && (playChecks != nil || budget.CompareAndSwap(false, true)) {
 				var stop func()
 				ctx, stop = s.beginNZBOpening(ctx, rel.ID)
 				defer stop()
@@ -456,6 +556,9 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			v.err = core.ErrArticleMissing
 			return v
 		}
+		if payload := core.PlexTapCandidateFrom(ctx).Payload; payload != nil && !rel.OpensOnDemand() && !rel.GrantedLocalFile() && !s.usenetVerdictRejected(rel, v.nzb) {
+			payload(rel, v.nzb)
+		}
 		v.healthy = true
 		if reusedPrepared {
 			if s.usenetVerdictRejected(rel, v.nzb) {
@@ -496,7 +599,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			}
 			if !reusedVerdict {
 				minimum := minForegroundHealthCheck
-				if playSlots != nil && !pinned && s.canStartUsenetBeforeFullHealth(ctx, rel) {
+				if playChecks != nil && !pinned && s.canStartUsenetBeforeFullHealth(ctx, rel) {
 					minimum = max(minUsenetHealthAfterGrab, minimum-v.fetchDuration)
 				}
 				healthCtx, cancelHealth := withHealthDeadline(ctx, minimum)
@@ -520,6 +623,9 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				}
 				if staged.started() {
 					v.stagedHealth = staged.request
+					if playChecks != nil {
+						playChecks.noteStaged(staged.request)
+					}
 				}
 				// A staged check that passed its first stage reports once its
 				// background stage ends (stagedCheck.done).

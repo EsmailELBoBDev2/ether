@@ -41,6 +41,8 @@ type QueryStats struct {
 	stmts          map[string]*StatementStat
 	trackAll       atomic.Bool
 	trackOpen      atomic.Bool
+	trackLongest   atomic.Bool
+	longest        StatementStat
 	openStatements map[*openStatement]struct{}
 	activeWaits    map[*queryWait]struct{}
 	waitTotals     [queryWaitKinds]time.Duration
@@ -261,6 +263,9 @@ func (s *QueryStats) recordStatement(query string, rows int64, d time.Duration, 
 	s.mu.Lock()
 	delete(s.openStatements, open)
 	s.dbNanos.Add(int64(d))
+	if s.trackLongest.Load() && d > s.longest.Time {
+		s.longest = StatementStat{SQL: query, Time: d}
+	}
 	st := s.stmts[query]
 	if st == nil && (len(s.stmts) < maxTrackedStatements || s.trackAll.Load()) {
 		if s.stmts == nil {
@@ -347,6 +352,30 @@ func (s *QueryStats) Statements() []StatementStat {
 // database/sql has returned or closed its rows. Normal counters still record
 // each statement once, on completion.
 func (s *QueryStats) TrackOpenStatements() { s.trackOpen.Store(true) }
+
+// TrackLongestStatement records the slowest individual execution, including
+// statements still running when the request returns.
+func (s *QueryStats) TrackLongestStatement() {
+	s.trackLongest.Store(true)
+	s.TrackOpenStatements()
+}
+
+// LongestStatement returns a log-safe fingerprint and the driver duration.
+func (s *QueryStats) LongestStatement() (fingerprint string, duration time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	longest := s.longest
+	now := time.Now()
+	for st := range s.openStatements {
+		if current := st.snapshot(now); current.Time > longest.Time {
+			longest = current
+		}
+	}
+	if longest.SQL != "" {
+		_, fingerprint = sqlFingerprint(longest.SQL)
+	}
+	return fingerprint, longest.Time
+}
 
 // TrackAllStatements keeps the full SQL breakdown for a controlled replay.
 func (s *QueryStats) TrackAllStatements() { s.trackAll.Store(true) }

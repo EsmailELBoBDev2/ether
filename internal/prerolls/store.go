@@ -181,7 +181,15 @@ func newPublicID() string {
 }
 
 func (s *Service) loadAll(ctx context.Context) ([]Preroll, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+prerollCols+` FROM prerolls ORDER BY priority DESC, seq`)
+	return s.loadPrerolls(ctx, `SELECT `+prerollCols+` FROM prerolls ORDER BY priority DESC, seq`)
+}
+
+func (s *Service) loadReady(ctx context.Context) ([]Preroll, error) {
+	return s.loadPrerolls(ctx, `SELECT `+prerollCols+` FROM prerolls WHERE enabled<>0 AND video_state=? ORDER BY priority DESC, seq`, StateReady)
+}
+
+func (s *Service) loadPrerolls(ctx context.Context, query string, args ...any) ([]Preroll, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -217,11 +218,12 @@ type FacetBucket struct {
 
 // FacetCollection is one facet-backed collection entry with its newest item.
 type FacetCollection struct {
-	ID              string      `json:"id"`
-	Name            string      `json:"name"`
-	ItemCount       int         `json:"itemCount"`
-	NewestItem      *core.Title `json:"-"`
-	CountLowerBound bool        `json:"countLowerBound,omitempty"`
+	NetworkArtwork  core.NetworkCardArtwork `json:"-"`
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name"`
+	ItemCount       int                     `json:"itemCount"`
+	NewestItem      *core.Title             `json:"-"`
+	CountLowerBound bool                    `json:"countLowerBound,omitempty"`
 }
 
 // FacetCollectionPage is one page of facet-backed collections.
@@ -281,6 +283,17 @@ type OwnedCollectionMatcher interface {
 // of a library type's collections plus the total, without listing them all.
 type CollectionPager interface {
 	ListPage(ctx context.Context, user *User, typ MediaType, offset, limit int) ([]Collection, int, error)
+}
+
+type pluginLibraryOpenKey struct{}
+
+// WithPluginLibraryOpen marks a client visit to a specific library page.
+func WithPluginLibraryOpen(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pluginLibraryOpenKey{}, true)
+}
+
+func IsPluginLibraryOpen(ctx context.Context) bool {
+	return ctx.Value(pluginLibraryOpenKey{}) == true
 }
 
 // PluginLibraryRowsReader is an optional Experience capability returning a
@@ -467,6 +480,8 @@ type ItemRequest struct {
 	Key    core.RatingKey
 	// IncludeClientYouTube opts into YouTube trailers that can play on the device.
 	IncludeClientYouTube bool
+	// IntroOnly requests the authorized feature without detail enrichment.
+	IntroOnly bool
 }
 
 // DateFilter is the date predicate accepted by the shared catalogue boundary.
@@ -615,6 +630,7 @@ type ItemQuery struct {
 	Season              *int // Optional presented season number.
 	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
 	CollectionKey       core.RatingKey
+	CollectionSortTerms []core.BrowseSortTerm
 	Filter              core.Filter
 	// PluginTitleFilter applies MediaBrowser title fields independently of plugin facet declarations.
 	PluginTitleFilter *core.Filter
@@ -644,6 +660,9 @@ type ItemQuery struct {
 	// ChildScanLimit bounds work for a stored plugin subtree probe. If the
 	// subtree cannot be read within this window, the probe returns no items.
 	ChildScanLimit int
+	// CandidateScanLimit bounds the rows read by the fallback for a flat
+	// catalogue page when policy cannot be applied by the indexed path.
+	CandidateScanLimit int
 	// PluginScanLimit bounds the candidate window when viewer policy requires
 	// filtering a plugin library outside SQL.
 	PluginScanLimit int
@@ -726,6 +745,8 @@ type Version struct {
 	Display VersionDisplay `json:"-"`
 	// Edition is the release's named cut when the catalogue recorded one.
 	Edition string
+	// MenuEdition identifies a cut shown in a multi-edition picker.
+	MenuEdition string `json:"-"`
 	// AddedAt follows date added. Movies and episodes use their own release
 	// or air date. Series and seasons use the latest aired episode, then
 	// the premiere. It is not a catalogue insertion, observation, or refresh.
@@ -841,9 +862,10 @@ type KindRefKeys interface {
 }
 
 // CinemaIntros returns playable trailers of other visible, unwatched movies
-// to play before feature. An empty slice means cinema intros are off or none match.
+// to play before a feature the frontend has already authorized. An empty
+// slice means cinema intros are off or none match.
 type CinemaIntros interface {
-	Trailers(context.Context, *core.Viewer, core.Device, core.RatingKey, int) ([]Extra, error)
+	Trailers(context.Context, *core.Viewer, core.Device, core.Title, int) ([]Extra, error)
 }
 
 // Pre-roll placements relative to Cinema Trailers.
@@ -1362,6 +1384,9 @@ type TitleBatchReader interface {
 }
 
 type PlayIntent struct {
+	VelaABROpening bool `json:",omitempty"`
+	// StartOver is an explicit request to replace the prior resume position.
+	StartOver bool `json:",omitempty"`
 	// OriginalPlayback declares an installed demux/decoder runtime independently
 	// of native media element capabilities. Originals are pinned for byte reads.
 	OriginalPlayback *OriginalPlaybackCapabilities
@@ -1476,7 +1501,32 @@ const (
 
 // StreamRequest describes output, not an upstream URL or credential. The
 // broker owns the input, decision and stream grant.
+// VelaABRHint describes the delivery budget of a native playback request.
+type VelaABRHint struct {
+	SustainableBitrateKbps int    `json:"sustainableBitrateKbps"`
+	EstimateSource         string `json:"estimateSource"`
+	NetworkClass           string `json:"networkClass"`
+	Viewport               struct {
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	} `json:"viewport"`
+}
+
+// VelaOpeningVariant is the admitted start and its reason code.
+type VelaOpeningVariant struct {
+	Rung   HLSRung
+	Reason string
+}
+
 type StreamRequest struct {
+	// FinishHLSHandover receives a callback that releases the outgoing seek
+	// generation after the replacement plan has been published.
+	FinishHLSHandover *func() `json:"-"`
+
+	VelaABR           *VelaABRHint        `json:",omitempty"`
+	VelaOpening       *VelaOpeningVariant `json:"-"`
+	VelaOpeningReason func(string) string `json:"-"`
+
 	// StartedDecision receives the actual output on successful conversion.
 	// Playback DTOs use it when the stream differs from the advisory plan.
 	StartedDecision *Decision
@@ -1486,6 +1536,9 @@ type StreamRequest struct {
 	// AdaptiveMaxBitrate is the client-requested peak in bits per second.
 	// Vela clamps estimates below the lowest policy-eligible rendition.
 	AdaptiveMaxBitrate int
+	// KeepAdaptiveRendition carries the active rendition across a seek or
+	// track change while leaving later switches to the player.
+	KeepAdaptiveRendition bool
 
 	// ExpectedOriginalRevision is set by a stable media URL resolving to a
 	// direct-file grant. Empty requires the first representation.
@@ -1501,6 +1554,8 @@ type StreamRequest struct {
 	// ReencodeVideo replaces a copied video stream with an encoded one: the
 	// client could not play the copy (a transcode rung of a replan ladder).
 	ReencodeVideo bool
+	// CopyRecovery carries the delivery evidence for a same-source HLS restart.
+	CopyRecovery *HLSCopyDelivery
 	// StartupRetry replaces a path after the player failed to start it.
 	StartupRetry bool
 	// RestoreVideoCopy selects the copied HLS output kept beside a temporary
@@ -1914,6 +1969,11 @@ type EventScope struct {
 	// Device binds a socket before a playback session exists and remains valid
 	// when this authenticated device's current session changes.
 	Device core.Device
+}
+
+// VelaMasterLadder describes the variants published by the adaptive Vela master.
+type VelaMasterLadder interface {
+	VelaMasterRungs(id string, hs HLSSession, query url.Values) []HLSRung
 }
 
 // Sessions owns playback across protocols. Open revalidates the broker-owned

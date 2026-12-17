@@ -122,11 +122,18 @@ func (a *App) migrateCredentials(ctx context.Context) error {
 	if err := a.cfg.UpgradeCredentials(ctx); err != nil {
 		return err
 	}
-	n, err := a.migrateStoredSecrets(ctx)
+	n, _ := a.migrateStoredSecrets(ctx)
+	if a.indexers != nil {
+		purged, err := a.purgeLegacySearchCache(ctx)
+		n += purged
+		if err != nil {
+			return err
+		}
+	}
 	if n > 0 {
 		a.log.Info("credentials: sealed stored secrets", "rows", n)
 	}
-	return err
+	return ctx.Err()
 }
 
 // recordCredentialFormat records the v2 upgrade and the fingerprint of the
@@ -139,9 +146,8 @@ ON CONFLICT(id) DO UPDATE SET key_fingerprint=excluded.key_fingerprint WHERE cre
 	return err
 }
 
-// migrateStoredSecrets runs every component's MigrateSecrets and purges
-// search-cache rows that still hold indexer API keys. It returns the
-// number of rows changed and the errors joined.
+// migrateStoredSecrets reports individual integration upgrades. The
+// credential readers still reject rows their own key cannot open.
 func (a *App) migrateStoredSecrets(ctx context.Context) (int, error) {
 	total := 0
 	var errs []error
@@ -151,6 +157,7 @@ func (a *App) migrateStoredSecrets(ctx context.Context) (int, error) {
 		store.WorkProgress(ctx, name, 0, 0)
 		n, err := fn(ctx)
 		total += n
+		a.optionalStartup(ctx, "credential-upgrade-"+name, name, err)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
@@ -173,9 +180,6 @@ func (a *App) migrateStoredSecrets(ctx context.Context) (int, error) {
 	if a.sites != nil {
 		indexers := a.cfg.Get().Indexers
 		run("indexer sites", func(ctx context.Context) (int, error) { return a.sites.MigrateSecrets(ctx, indexers) })
-	}
-	if a.indexers != nil {
-		run("search cache", a.purgeLegacySearchCache)
 	}
 	return total, errors.Join(errs...)
 }

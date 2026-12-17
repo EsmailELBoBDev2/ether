@@ -396,16 +396,17 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		i.prefetchGenreItems(r, viewer, titles)
 	}
 	r = i.pageEditions(r, viewer, keys)
-	if latest {
-		r = i.withListedVersionPage(r, titles)
-	}
+	r = i.withListedVersionPage(r, viewer, titles)
 	r = i.primeTitleLibraries(r, viewer, titles)
 	frontend.FinishCatalogueReads(r.Context())
 	perftrace.CataloguePhase(r.Context(), "activity_artwork")
 	images := i.gridListImages(r, titles)
-	if !latest && listImageKinds(r) != nil {
+	if listImageKinds(r) != nil {
+		// Restricted image kinds skip gridImagesWithParents. Batch the
+		// separate series tags before shaping episodes and seasons.
 		i.prefetchParentArtwork(r, titles)
 	}
+	perftrace.CataloguePhase(r.Context(), "activity_render_items")
 	items := make([]any, 0, len(titles))
 	for _, title := range titles {
 		item := i.itemDTO(r, title, states[title.Key])

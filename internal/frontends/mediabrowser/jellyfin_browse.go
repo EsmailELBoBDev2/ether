@@ -277,6 +277,7 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 			}
 		}
 		if i.protocol == "emby" {
+			i.applyListedVersionCount(r, viewer, item, title)
 			i.embyInfuseListFile(r, item, title)
 		}
 		return
@@ -378,6 +379,7 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 		i.presentJellyfinFile(r, item, source, title)
 		item["MediaSources"] = append([]any{source}, alternatives...)
 	}
+	i.applyListedVersionCount(r, viewer, item, title)
 	if title.Type == "season" || title.Type == "show" {
 		i.attachUnplayedCount(r, viewer, item, title)
 	}
@@ -1186,7 +1188,7 @@ func (i *instance) writeUserRoot(w http.ResponseWriter, r *http.Request, viewer 
 // trickplay come from playback probes, not a library-scan image extractor.
 // Subtitles already in the file are served when a client asks; nothing is
 // downloaded or written back. Fields Ether does not have keep Jellyfin's
-// schema default. PathInfos stays empty: libraries are virtual.
+// schema default.
 func jellyfinLibraryOptions() map[string]any {
 	return map[string]any{
 		"Enabled":                                 true,
@@ -1215,7 +1217,6 @@ func jellyfinLibraryOptions() map[string]any {
 		"PreferNonstandardArtistsTag":             false,
 		"UseCustomTagDelimiters":                  false,
 		"SeasonZeroDisplayName":                   "Specials",
-		"PathInfos":                               []any{},
 		"DisabledLocalMetadataReaders":            []any{},
 		"DisabledLyricFetchers":                   []any{},
 		"DisabledMediaSegmentProviders":           []any{},
@@ -1261,14 +1262,17 @@ func (i *instance) virtualFolders(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		entry := map[string]any{"Name": view.Name, "ItemId": viewID}
+		paths := viewLocations(locations, view)
+		entry := map[string]any{
+			"Name": view.Name, "ItemId": viewID,
+			"LibraryOptions": i.libraryPathOptions(paths),
+		}
 		if i.protocol == "jellyfin" {
-			entry["LibraryOptions"] = jellyfinLibraryOptions()
 			entry["RefreshStatus"] = "Idle"
 			// The library view's collage is that folder, so its item id is the view GUID.
 			entry["PrimaryImageItemId"] = viewID
 		}
-		if paths := viewLocations(locations, view); len(paths) > 0 || view.Virtual {
+		if len(paths) > 0 || view.Virtual {
 			entry["Locations"] = paths
 		}
 		if ct := mediaBrowserCollectionType(view); ct != "" {

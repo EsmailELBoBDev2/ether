@@ -273,7 +273,7 @@ export function CatalogBrowser({
     }
   }, []);
   const query = params.get("q") ?? "";
-  const debouncedQuery = useDebouncedValue(query, 300);
+  const debouncedQuery = useDebouncedValue(query, 150);
   const type = libraryScope
     ? libraryScope.type
     : ["movie", "show"].includes(params.get("type") ?? "")
@@ -373,6 +373,7 @@ export function CatalogBrowser({
                 ...ruleFilter,
                 libraryId,
                 q: debouncedQuery,
+                lexical: "1",
                 type,
                 genre,
                 decade,
@@ -485,9 +486,24 @@ export function CatalogBrowser({
   const regularResults = collection
     ? { ...members, data: collectionPage }
     : { ...browsed, data: browsed.data ?? undefined };
+  const currentBrowse = browsed.data?.requestKey === browseRequestKey ? browsed.data : undefined;
   const regularBusy =
-    regularResults.loading || query !== debouncedQuery || advancedRaw !== advanced;
-  const ai = useCatalogAISearch(cursorIdentity, query, type);
+    regularResults.loading ||
+    query !== debouncedQuery ||
+    advancedRaw !== advanced ||
+    (!collection && !currentBrowse && !regularResults.error);
+  const describeParams = new URLSearchParams({
+    ...ruleFilter,
+    describe: "1",
+    q: query,
+    type,
+    genre,
+    decade,
+    waiting: waiting ? "1" : "",
+  });
+  if (libraryId) describeParams.set("libraryId", String(libraryId));
+  if (filterParam) describeParams.set("filter", filterParam);
+  const ai = useCatalogAISearch(cursorIdentity, query, `/catalog/browse?${describeParams}`);
   const requestedAIQuery = useRef<string | null>(null);
   const startAISearch = (text: string) => {
     if (text === query) void ai.start();
@@ -495,59 +511,65 @@ export function CatalogBrowser({
   };
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
+  const titleQuery = currentBrowse?.titleQuery === true;
+  const mayDescribe =
+    !collection &&
+    (!type || type === "movie" || type === "show") &&
+    page === 1 &&
+    !!query.trim() &&
+    !regularResults.error &&
+    !titleQuery &&
+    (query.trim().split(/\s+/).length >= 2 || currentBrowse?.items.length === 0);
+  const waitingForDescription =
+    !aiResult && mayDescribe && (ai.checking || (ai.enabled && !regularBusy && !!currentBrowse));
   useEffect(() => {
+    if (!ai.enabled) return;
     if (requestedAIQuery.current === query) {
       requestedAIQuery.current = null;
       void ai.start();
-      return;
-    }
-    if (
-      !collection &&
-      ai.enabled &&
-      !aiResult &&
-      query.trim() &&
-      !regularBusy &&
-      !regularResults.error &&
-      page === 1 &&
-      browsed.data?.requestKey === browseRequestKey &&
-      browsed.data.items.length === 0
-    )
+    } else if (mayDescribe && ai.enabled && !aiResult && !regularBusy && currentBrowse) {
       void ai.start();
-  }, [
-    collection,
-    ai.enabled,
-    aiResult,
-    query,
-    regularBusy,
-    regularResults.error,
-    page,
-    browsed.data,
-    browseRequestKey,
-    ai.start,
-  ]);
+    }
+  }, [ai.enabled, aiResult, ai.start, currentBrowse, mayDescribe, query, regularBusy]);
+
+  const mergedItems = useMemo(() => {
+    const titleItems = currentBrowse?.items ?? [];
+    if (!aiResult) return titleItems;
+    const describedItems = page === 1 ? (aiResult.items ?? []) : [];
+    const rankedItems = titleQuery
+      ? [...titleItems, ...describedItems]
+      : [...describedItems, ...titleItems];
+    const seen = new Set<string>();
+    return rankedItems.filter((item) => {
+      if (seen.has(item.key)) return false;
+      seen.add(item.key);
+      return true;
+    });
+  }, [aiResult, currentBrowse, page, titleQuery]);
   const results = aiResult
     ? {
-        data: aiResult.preview,
+        data: { items: mergedItems, total: mergedItems.length },
         loading: aiResult.busy,
-        error: aiResult.error
-          ? new Error(
-              t(
-                "AI search is unavailable or could not interpret this request. Try again or use filters.",
-              ),
-            )
-          : null,
+        error:
+          aiResult.error && mergedItems.length === 0
+            ? new Error(
+                t(
+                  "AI search is unavailable or could not interpret this request. Try again or use filters.",
+                ),
+              )
+            : null,
         reload: ai.start,
       }
     : regularResults;
-  const busy = aiResult ? aiResult.busy : regularBusy;
+  const busy = aiResult ? aiResult.busy : regularBusy || waitingForDescription;
   const currentCount = count.data?.key === countKey ? count.data : null;
   const total = aiResult
-    ? (aiResult.preview?.total ?? 0)
+    ? mergedItems.length
     : (currentCount?.total ??
       (results.data?.total ?? 0) + (collection ? 0 : (page - 1) * PAGE_SIZE));
   const totalExact =
     aiActive || collection || currentCount?.totalExact || browsed.data?.totalExact !== false;
-  const items = results.data?.items ?? [];
+  const items = aiResult || collection ? (results.data?.items ?? []) : (currentBrowse?.items ?? []);
   const libraryToolbar = !!libraryScope?.id;
   const [visibleKeys, setVisibleKeys] = useState<string[]>([]);
   const keys = Array.from(
@@ -598,7 +620,7 @@ export function CatalogBrowser({
   const resolvedHeaderActions =
     typeof headerActions === "function"
       ? headerActions(
-          aiResult ? (aiResult.preview && !aiResult.busy ? aiResult.spec : undefined) : null,
+          aiResult ? (aiResult.items?.length && !aiResult.busy ? aiResult.spec : undefined) : null,
         )
       : headerActions;
   const hasActiveViewers = (viewers ?? []).some((v) => v.accessStatus !== "inactive");
@@ -665,7 +687,7 @@ export function CatalogBrowser({
           {t("Filter")}
         </Button>
       ) : null}
-      {!collection && !aiActive ? (
+      {!collection ? (
         <div className="space-y-2 border-t border-border pt-2.5">
           <div className="flex items-center gap-1.5">
             <Select
@@ -849,7 +871,7 @@ export function CatalogBrowser({
           {t("Stop")}
         </Button>
       ) : null}
-      {collection || aiActive ? null : (
+      {collection ? null : (
         <ToolbarPicker
           className="catalog-sort-picker"
           ariaLabel={t("Sort titles")}
@@ -858,7 +880,7 @@ export function CatalogBrowser({
           onChange={(v) => update("sort", v)}
         />
       )}
-      {!collection && !aiActive ? (
+      {!collection ? (
         <>
           {!libraryToolbar ? (
             <ToolbarPicker
@@ -899,7 +921,7 @@ export function CatalogBrowser({
           ) : null}
         </>
       ) : null}
-      {libraryToolbar && ((!collection && !aiActive) || items.length > 0) ? (
+      {libraryToolbar && (!collection || items.length > 0) ? (
         <Popover
           open={moreToolsOpen}
           onOpenChange={setMoreToolsOpen}
@@ -923,7 +945,7 @@ export function CatalogBrowser({
           }
         >
           <div className="space-y-3">
-            {!collection && !aiActive ? (
+            {!collection ? (
               <div className="space-y-2">
                 <label className="grid gap-1 text-xs font-medium text-fg-muted">
                   <span>{t("Then by…")}</span>
@@ -958,7 +980,7 @@ export function CatalogBrowser({
                 ) : null}
               </div>
             ) : null}
-            {!collection && !aiActive && items.length > 0 ? (
+            {!collection && items.length > 0 ? (
               <div role="separator" className="border-t border-border" />
             ) : null}
             {items.length > 0 ? (
@@ -1118,7 +1140,7 @@ export function CatalogBrowser({
                   <LoaderCircle size={20} className="animate-spin" aria-hidden />
                 ) : null}
                 {busy
-                  ? aiActive
+                  ? aiActive || waitingForDescription
                     ? t("Searching with AI…")
                     : t("Loading titles…")
                   : results.error
@@ -1152,7 +1174,7 @@ export function CatalogBrowser({
                 else void results.reload();
               }}
             />
-          ) : busy && (aiActive ? !items.length : page === 1) ? (
+          ) : busy && !items.length && page === 1 ? (
             <PosterSkeletons count={12} className="catalog-grid" />
           ) : !items.length && !busy ? (
             <EmptyState
@@ -1190,15 +1212,14 @@ export function CatalogBrowser({
               queryKey={
                 aiActive ? `${resultQueryKey}|ai|${JSON.stringify(aiResult.spec)}` : resultQueryKey
               }
-              page={aiActive ? 1 : page}
+              page={page}
               hasMore={
-                aiActive
-                  ? false
-                  : collection
-                    ? page * PAGE_SIZE < total
-                    : (browsed.data?.hasMore ?? page * PAGE_SIZE < total)
+                !aiResult?.busy &&
+                (collection
+                  ? page * PAGE_SIZE < total
+                  : (browsed.data?.hasMore ?? page * PAGE_SIZE < total))
               }
-              loading={aiActive ? false : busy}
+              loading={regularBusy && (page > 1 || !items.length)}
               onLoadMore={() => {
                 if (collection) update("page", String(page + 1));
                 else if (browsed.data?.nextCursor)

@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 const (
 	discoveryHistoryTTL   = 24 * time.Hour
 	maxDiscoveryHistories = 1024
+	preferredDebridGrace  = 3 * time.Second
 )
 
 // Comparable searches share evidence across titles without mixing movies,
@@ -154,6 +156,16 @@ func (p *searchPreparation) atDiscoveryQualityCeiling(lead candidate) bool {
 // still apply at their normal handoff sites.
 func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candidate, elapsed, window time.Duration) bool {
 	if elapsed >= window {
+		if round != nil && !round.query.usenetOnly && window == rankedSourceGrace && elapsed < preferredDebridGrace &&
+			lead.rel.Protocol == core.ProtocolUsenet && !core.IsSpeculative(p.ctx) &&
+			!core.SpeculativeIndexerWork(p.ctx) && !core.IsBackgroundCheck(p.ctx) &&
+			p.svc.resolverCfg().SourcePreference == PreferDebrid {
+			now := time.Now()
+			if now.Sub(p.first) < preferredDebridGrace && round.preferredDebridNeedsWindow(now, p.all) {
+				p.waitedForPreferredDebrid = true
+				return false
+			}
+		}
 		return true
 	}
 	if elapsed < discoveryWindow || window != rankedSourceGrace || lead.identityWeak || lead.audioUnverified ||
@@ -163,9 +175,48 @@ func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candi
 		return false
 	}
 	if p.atDiscoveryQualityCeiling(lead) {
-		return true
+		return round == nil || !round.otherClassNeedsWindow(lead.rel, time.Now())
 	}
 	return round != nil && !round.pendingMayImprove(lead, time.Now())
+}
+
+func (r *sourceRound) preferredDebridNeedsWindow(now time.Time, arrived []core.Release) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, src := range r.sources {
+		if !src.torrent {
+			continue
+		}
+		// A positive status can arrive just before the source publishes its batch.
+		if src.status == "" || (src.results > 0 && now.Sub(src.at) < sourceWaitSettle &&
+			!slices.ContainsFunc(arrived, func(rel core.Release) bool { return rel.IndexerID == id })) {
+			return true
+		}
+	}
+	return false
+}
+
+// A class's short window starts when its first rows are published, since
+// sources that return a whole batch cannot compete with streaming feed rows
+// before then. The caller still hands off at the overall ranked-source grace.
+func (r *sourceRound) otherClassNeedsWindow(lead core.Release, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	leadKind := r.sources[lead.IndexerID].kind
+	for _, src := range r.sources {
+		if src.kind == "" || src.kind == leadKind {
+			continue
+		}
+		first := r.firstRows[src.kind]
+		if src.status == "" && (first.IsZero() || now.Sub(first) < discoveryWindow) {
+			return true
+		}
+		// Some sources publish their status just before their batch.
+		if src.results > 0 && now.Sub(src.at) < sourceWaitSettle {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *sourceRound) pendingMayImprove(lead candidate, now time.Time) bool {

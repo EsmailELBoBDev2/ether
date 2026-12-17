@@ -591,7 +591,7 @@ func (e *Engine) Prefetch(ctx context.Context, releaseID string, nzbData []byte,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ctx = core.WithInterruptiblePrefetch(ctx)
+	ctx = core.WithUsenetCacheFill(core.WithInterruptiblePrefetch(ctx))
 	if err := e.ctx.Err(); err != nil {
 		return ErrClosed
 	}

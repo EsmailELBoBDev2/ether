@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -55,6 +56,10 @@ type ReleaseVariant struct {
 	// Edition is the cut, e.g. "Director's Cut", "Extended", "IMAX"; empty
 	// for the theatrical/unspecified cut.
 	Edition string `json:"edition,omitempty"`
+	// MenuEdition labels a concrete choice in a menu with multiple cuts.
+	MenuEdition string `json:"-"`
+	// EditionSlot marks the highest-ranked copy reserved for an edition.
+	EditionSlot bool `json:"-"`
 	// Auto marks the resolver's own pick for this client ("Best for Device").
 	Auto bool `json:"auto,omitempty"`
 	// AboveProfileLimit marks a higher version offered for manual selection.
@@ -74,12 +79,14 @@ type ReleaseVariant struct {
 	Info MediaInfo `json:"info"`
 	// PreferredAudioStream is the viewer's selected stream index for these facts.
 	PreferredAudioStream *int `json:"-"`
+	// PreferredSubtitleStream is the viewer's selected stream index, or -1 for Off.
+	PreferredSubtitleStream *int `json:"-"`
 }
 
 // DisplayBitrateKbps uses the known rate first, then estimates it from the
 // bytes and runtime of a single version. Zero means the rate is unknown.
 func (v ReleaseVariant) DisplayBitrateKbps(runtime time.Duration) int {
-	if v.Info.BitrateKbps > 0 {
+	if v.Info.BitrateKbps > 0 && !v.Info.SyntheticBitrate {
 		return v.Info.BitrateKbps
 	}
 	duration := v.Info.Duration
@@ -94,13 +101,34 @@ func (v ReleaseVariant) DisplayBitrateKbps(runtime time.Duration) int {
 		size = v.Info.Size
 	}
 	if size <= 0 && !v.Release.Info.FullSeason && len(v.Release.Info.Episodes) <= 1 &&
-		v.Release.KnownFileCount() <= 1 && (v.Release.Target == nil || v.Release.Target.PackID == "") {
+		len(v.Release.Info.AbsoluteEpisodes) <= 1 && v.Release.KnownFileCount() <= 1 && (v.Release.Target == nil || v.Release.Target.PackID == "") {
 		size = v.Release.Size
 	}
 	if size <= 0 {
 		return 0
 	}
 	return max(1, int(float64(size)*8/duration.Seconds()/1000))
+}
+
+// DisplayMedia projects the facts available for a version without publishing
+// the planning defaults used to negotiate playback before admission.
+func (v ReleaseVariant) DisplayMedia(runtime time.Duration) MediaInfo {
+	info := v.Info
+	info.BitrateKbps = v.DisplayBitrateKbps(runtime)
+	if info.SyntheticBitrate || info.SyntheticVideoCodec {
+		info.Streams = slices.Clone(info.Streams)
+		for i := range info.Streams {
+			st := &info.Streams[i]
+			if info.SyntheticBitrate && st.Type == "video" {
+				st.BitrateKbps = 0
+			}
+			if info.SyntheticVideoCodec && st.Type == "video" {
+				st.Codec, st.Profile = "", ""
+			}
+		}
+	}
+	info.SyntheticBitrate, info.SyntheticVideoCodec = false, false
+	return info
 }
 
 // MaxVariants caps both version-menu modes, including Auto. The resolver

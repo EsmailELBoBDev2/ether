@@ -52,6 +52,9 @@ var (
 // Scene names join explicit three-letter audio codes, as in ITA-SWE.
 // Keep regional and subtitle syntax intact and preserve all byte offsets.
 func splitJoinedLanguageTags(spaced string, floor int) string {
+	if !strings.Contains(spaced, "-") {
+		return spaced
+	}
 	var out []byte
 	for _, loc := range reJoinedLanguageTags.FindAllStringIndex(spaced, -1) {
 		start, end := loc[0], loc[1]

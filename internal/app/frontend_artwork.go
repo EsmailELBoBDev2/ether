@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -9,11 +10,11 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
 // newSharedArtwork composes domain services without constructing a protocol server.
@@ -66,7 +67,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		source.Catalog, _ = a.spikeLibrary.Catalog().(core.StoredTitleLookup)
 		source.Collections = a.spikeLibrary.Collections()
 		source.Playlists = a.spikeLibrary.Playlists()
-		source.Visibility = experienceVisibility(a.safety, nil, nil, a.spikeLibrary.Playback().Sessions, serverLibraries(a.cfg.Read()))
+		source.Visibility = experienceVisibility(a.safety, nil, nil, a.spikeLibrary.Playback().Sessions, serverLibraries(a.spikeLibrary != nil))
 	} else {
 		source.PersonalItem = a.sharedPersonalArtworkItem
 		source.PersonalPoster = a.readPersonalPoster
@@ -234,24 +235,36 @@ func (a *App) sharedPluginArtworkItem(ctx context.Context, viewer *core.User, _ 
 }
 
 func (a *App) readPluginArtworkURL(ctx context.Context, libraryID core.LibraryID, rawURL string) ([]byte, string, error) {
-	if a.images == nil || a.libraries == nil || a.pluginsRT == nil || a.pluginsRT.mgr == nil {
+	if a.libraries == nil {
 		return nil, "", core.ErrNotAvailable
 	}
 	library, err := a.libraries.Get(ctx, libraryID)
 	if err != nil || library.PluginID == "" {
 		return nil, "", core.ErrNotFound
 	}
-	scope, authorize, err := a.pluginsRT.mgr.ArtworkNetworkPolicy(ctx, library.PluginID, rawURL)
+	return a.readPluginArtworkForPlugin(ctx, library.PluginID, rawURL)
+}
+
+func (a *App) readPluginArtworkForPlugin(ctx context.Context, pluginID, rawURL string) ([]byte, string, error) {
+	if a.images == nil || a.pluginsRT == nil || a.pluginsRT.mgr == nil {
+		return nil, "", core.ErrNotAvailable
+	}
+	scope, authorize, err := a.pluginsRT.mgr.ArtworkNetworkPolicy(ctx, pluginID, rawURL)
 	if err != nil {
 		return nil, "", err
+	}
+	if plugins.HasQuerySecret(rawURL) {
+		return a.images.GetPluginArtworkURL(ctx, rawURL, scope, authorize, func(base http.RoundTripper) http.RoundTripper {
+			return a.pluginsRT.mgr.QuerySecretTransport(pluginID, base)
+		})
 	}
 	return a.images.GetPluginArtworkURL(ctx, rawURL, scope, authorize)
 }
 
 // serverLibraries preserves the canonical section IDs/order without a Plex server.
-func serverLibraries(cfg config.Config) []experience.Library {
+func serverLibraries(testLibraryRunning bool) []experience.Library {
 	out := []experience.Library{{ID: 1, Name: "Movies", Type: core.TypeMovie}}
-	if !cfg.Spike.Enabled {
+	if !testLibraryRunning {
 		out = append(out, experience.Library{ID: 2, Name: "TV Shows", Type: core.TypeShow})
 	}
 	return out

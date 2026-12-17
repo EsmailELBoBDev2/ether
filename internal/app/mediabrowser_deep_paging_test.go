@@ -86,8 +86,9 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 					path  string
 					total int
 				}{
-					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Limit=1", len(keys)},
-					{"/Items?IncludeItemTypes=Movie,Episode&Limit=1", len(keys)},
+					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Limit=1", core.ItemTotalMatchLimit},
+					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Recursive=true&Limit=1&Fields=Overview&EnableImages=false", core.ItemTotalMatchLimit},
+					{"/Items?IncludeItemTypes=Movie,Episode&Limit=1", core.ItemTotalMatchLimit},
 					{"/Items?IncludeItemTypes=Episode&Limit=1&EnableTotalRecordCount=false", 0},
 				} {
 					r := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -220,13 +221,14 @@ func assertDeepEpisodePages(t *testing.T, handler http.Handler, path, token stri
 			t.Fatalf("offset %d: %v", offset, err)
 		}
 		total := page.TotalRecordCount
-		if total != len(want) {
-			t.Fatalf("offset %d: TotalRecordCount = %d, want %d", offset, total, len(want))
+		windowEnd := min(len(want), offset+limit)
+		if offset < len(want) && (total < windowEnd || windowEnd < len(want) && total <= windowEnd || total > len(want)) {
+			t.Fatalf("offset %d: TotalRecordCount = %d, window ends at %d of %d", offset, total, windowEnd, len(want))
 		}
 		if protocol == "jellyfin" && page.StartIndex != offset {
 			t.Fatalf("offset %d: returned StartIndex %d", offset, page.StartIndex)
 		}
-		if n := min(limit, max(0, total-offset)); len(page.Items) != n {
+		if n := min(limit, max(0, len(want)-offset)); len(page.Items) != n {
 			t.Fatalf("offset %d: got %d items, want %d", offset, len(page.Items), n)
 		}
 		for index, item := range page.Items {

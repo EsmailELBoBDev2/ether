@@ -26,6 +26,7 @@ catalog.searchIndexState.building outside Local namesake SQL does not rebuild th
 catalog.tailState.loaded outside Indexed year checks bypass long-tail search loading.
 catalog.tierMigrationState.wake outside Keep must not start catalogue background work.
 catalogue.Service.updateRefresh outside Plugin updates are separate from searches.
+debrid.Engine.backgroundRange outside No media streaming, acquisition or add claims during matching.
 debrid.Engine.clearingDisk outside No media streaming, acquisition or add claims during matching.
 debrid.Engine.leaseDone outside No media streaming, acquisition or add claims during matching.
 debrid.Engine.leaseKick outside No media streaming, acquisition or add claims during matching.
@@ -114,6 +115,7 @@ resolver.Service.bookkeepingIdle outside No acquisition, health race, refill or 
 resolver.Service.refills outside No acquisition, health race, refill or background discovery.
 resolver.Service.releaseTitleIdle outside No acquisition, health race, refill or background discovery.
 resolver.seaDexWork.idle lane Independent bounded workers and failure state.
+resolver.autoPlayChecks.slots outside Explicit Auto Play health checks only; Keep never plays.
 resolver.candidateCheck.done outside No acquisition, health race, refill or background discovery.
 resolver.candidateCheck.startNow outside No acquisition, health race, refill or background discovery.
 resolver.inflight.done outside No acquisition, health race, refill or background discovery.

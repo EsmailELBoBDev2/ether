@@ -51,6 +51,7 @@ type VariantIDs struct {
 	pendingFresh   map[VariantRef]int64
 	admissions     map[VariantRef]struct{}
 	admissionReady chan struct{}
+	admissionWake  chan struct{}
 	deferAdmission bool
 	flushMu        sync.Mutex
 	now            func() time.Time
@@ -64,6 +65,7 @@ func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 	if db != nil && store.DialectOf(db) == store.Postgres {
 		r.admissions = make(map[VariantRef]struct{})
 		r.admissionReady = make(chan struct{})
+		r.admissionWake = make(chan struct{}, 1)
 	}
 	return r
 }
@@ -72,9 +74,7 @@ func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 // mapping locally after checking durable and pending collisions.
 func newPlaybackVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 	r := NewVariantIDs(db, now)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	r.deferAdmission, _ = store.SQLiteWAL(ctx, db)
+	r.deferAdmission = db != nil && store.DialectOf(db) == store.SQLite
 	if r.deferAdmission {
 		r.pendingFresh = make(map[VariantRef]int64)
 	}
@@ -140,10 +140,16 @@ func (r *VariantIDs) IDFor(key core.RatingKey, releaseID string) int64 {
 // allocated IDs once the background writer commits them so an immediate
 // request carrying the bare number can reach any node.
 func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
-	if r.admissions == nil || core.DetailEnrichment(ctx) {
+	if r.admissions == nil {
 		return r.idsFor(ctx, refs, false)
 	}
-	r.mu.Lock()
+	if core.DetailEnrichment(ctx) {
+		if !r.mu.TryLock() {
+			return nil, core.ErrNotAvailable
+		}
+	} else {
+		r.mu.Lock()
+	}
 	ready := r.admissionReady
 	r.mu.Unlock()
 	ids, err := r.idsFor(ctx, refs, false)
@@ -224,6 +230,10 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 				}
 				r.admissions[ref] = struct{}{}
 			}
+			select {
+			case r.admissionWake <- struct{}{}:
+			default:
+			}
 			// A bare numeric Part ID must resolve on every node as soon
 			// as Plex receives it. Publish only the committed mapping.
 			return nil, core.ErrPreparing
@@ -275,25 +285,14 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 				return nil, err
 			}
 			for _, ref := range batch {
+				id := missing[ref]
+				if _, pending := r.pending[id]; pending || occupied[id] {
+					// Resolve collisions in the next batched occupancy read.
+					missing[ref] = nextVariantID(id)
+					continue
+				}
 				if len(r.pending) >= maxVariantTouches {
 					return nil, core.ErrPreparing
-				}
-				id := missing[ref]
-				for {
-					if _, pending := r.pending[id]; !pending {
-						used, known := occupied[id]
-						if !known {
-							err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM variants_ids WHERE media_id=?)`, id).Scan(&used)
-							if err != nil {
-								return nil, err
-							}
-							occupied[id] = used
-						}
-						if !used {
-							break
-						}
-					}
-					id = nextVariantID(id)
 				}
 				r.pending[id] = ref
 				r.pendingFresh[ref] = id

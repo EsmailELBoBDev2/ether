@@ -16,6 +16,7 @@ func (c *Catalog) CountLibraryBrowse(ctx context.Context, f core.Filter) (int, e
 		return 0, nil
 	}
 	cfg, now := c.config(), c.now().Unix()
+	c.trackBrowseGate(ctx, f, now)
 	conditions, args, err := c.browseConditions(f, false, browseAllTiers, cfg, now, false, f.IncludeKeys != nil, nil)
 	if err != nil {
 		return 0, err

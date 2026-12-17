@@ -172,12 +172,12 @@ func Presets() []Preset {
 			Name:        "Network and show status",
 			Description: "Network logo and show status in the top-left corner",
 			Override: StyleOverride{
-				Enabled: boolPtr(true), Status: boolPtr(true), Quality: boolPtr(false),
+				Enabled: boolPtr(true), Status: boolPtr(true), Quality: boolPtr(true),
 				Ratings: boolPtr(false), Details: boolPtr(false), AgeRating: boolPtr(false),
 				ArtworkMode: ArtworkModeOriginal, Vignette: VignetteNone,
 				RibbonShape: RibbonShapeSash, RibbonFinish: RibbonFinishFilled,
 				RibbonTrigger: RibbonTriggerStatus, RibbonContent: RibbonContentNetworkStatus,
-				RibbonColor: "auto", Canvas: &CanvasDesign{},
+				RibbonColor: "auto", QualityStyle: QualityStyleEdgePill, Canvas: &CanvasDesign{},
 			},
 		},
 		{

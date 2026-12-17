@@ -59,7 +59,8 @@ func TestSQLiteAuthV4PreservesDeliveredSessions(t *testing.T) {
 	if after.token != 1 || after.delegation != 1 {
 		t.Fatalf("token %d delegation %d", after.token, after.delegation)
 	}
-	if after.authVersion != 14 || after.sessionVersion != 1 {
+	// Opening the historical fixture applies every currently shipped auth migration.
+	if after.authVersion != 15 || after.sessionVersion != 1 {
 		t.Fatalf("versions auth=%d sessions=%d", after.authVersion, after.sessionVersion)
 	}
 	var fkParent, onDelete string

@@ -123,6 +123,11 @@ type CategoryBackend interface {
 	AnswersCategories(ctx context.Context, cats []int) (bool, error)
 }
 
+// BackgroundCategoryBackend opts a category backend into unattended searches.
+type BackgroundCategoryBackend interface {
+	AllowsBackgroundCategorySearch(ctx context.Context) bool
+}
+
 // ErrCategoryUnsupported reports a definitive category capability mismatch.
 var ErrCategoryUnsupported = errors.New("does not support category searches")
 
@@ -2199,14 +2204,27 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 			return nil, nil
 		}
 	}
-	if liveSearchRefused(ctx, cacheOnly) {
+	unattendedAddon := cfg.IsAddon() && core.UnattendedIndexerSearch(ctx)
+	backgroundCategory := cacheOnly && unattendedAddon && req.Category != "" &&
+		!core.ExplicitCachedIndexerSearch(ctx) && c.allowsBackgroundCategorySearch(ctx)
+	if liveSearchRefused(ctx, cacheOnly && !backgroundCategory) {
 		if debuggate.Enabled(ctx, c.logger()) {
 			c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "foreground_only"}, safeRequestLogAttrs(req)...)...)
 		}
-		if cfg.IsAddon() && core.UnattendedIndexerSearch(ctx) {
-			return nil, errBackgroundSourcePluginSearch
+		if unattendedAddon {
+			return nil, ErrBackgroundSourcePluginSearch
 		}
 		return nil, core.ErrForegroundOnly
+	}
+	if backgroundCategory {
+		// A plugin may return a narrower answer for unattended work. Keep it
+		// available to repeat background searches without replacing a foreground answer.
+		key += "|background-category:" + core.IndexerPurpose(ctx)
+		if cached, ok := c.cacheGet(ctx, key); ok {
+			c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true, Results: len(cached)})
+			c.noteQuery(ctx, "cache", req.Title, nil, len(cached), nil, 0)
+			return cached, nil
+		}
 	}
 	// Exhausted limits prohibit new requests, not reuse of already fetched
 	// results and NZBs. The manager must reach this cache before this check.
@@ -3554,6 +3572,15 @@ func (c *Client) checkSearchCategory(ctx context.Context, cfg config.Indexer, ca
 		}
 	}
 	return ErrCategoryUnsupported
+}
+
+func (c *Client) allowsBackgroundCategorySearch(ctx context.Context) bool {
+	b, err := c.backend()
+	if err != nil {
+		return false
+	}
+	policy, ok := b.(BackgroundCategoryBackend)
+	return ok && policy.AllowsBackgroundCategorySearch(ctx)
 }
 
 // answersSeason reports an add-on row whose searches inside ctx's season

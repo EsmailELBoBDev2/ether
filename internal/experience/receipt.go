@@ -56,6 +56,7 @@ type ReceiptSubject struct {
 
 type ReceiptOptions struct {
 	VelaTokenKey []byte
+	VelaRowKey   []byte
 	DB           *sql.DB
 	Active       func(context.Context, int64) (*core.User, error)
 	Allowed      func(context.Context, *core.User, core.Device, core.Protocol, ReceiptSubject) bool

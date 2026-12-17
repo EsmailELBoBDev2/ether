@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -71,6 +72,16 @@ func (s *RowViewService) resolveRowViews(ctx context.Context, reqs []frontend.Ro
 			return nil
 		}
 		for _, id := range ids {
+			if strings.HasPrefix(id.(string), velaRowPrefix) {
+				row, err := s.loadVelaRow(loadCtx, id.(string), first)
+				if err != nil {
+					return nil, err
+				}
+				if err := decode(id.(string), row.payload, row.expires); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if row, ok := pendingVisitSnapshot(pending, id.(string)); ok {
 				if err := decode(id.(string), row.payload, row.expires); err != nil {
 					return nil, err

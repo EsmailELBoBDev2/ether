@@ -387,7 +387,7 @@ func TestRemovalStartIdentity(t *testing.T) {
 					e.f.state.Store(row.state)
 				}
 				var reads atomic.Int32
-				e.f.onItem.Store(func() { reads.Add(1) })
+				e.f.onItem.Store(func(context.Context) { reads.Add(1) })
 				s := e.f.service(e.db, nil)
 				s.cleanups.Wait()
 				flushClaims(t, s.claims)

@@ -122,8 +122,14 @@ type Service struct {
 	claims *claimWriter
 	// claimsStart is when this run started, for the stale-row sweep.
 	claimsStart time.Time
-	// cleanups tracks the startup runs of finishClaimCleanup.
-	cleanups sync.WaitGroup
+	// cleanups tracks the removal work running off any caller: the startup
+	// runs of finishClaimCleanup and the deferred removal decisions. Close
+	// cancels them (life) and waits for them; none starts once it began.
+	cleanups   sync.WaitGroup
+	lifeMu     sync.Mutex
+	life       context.Context
+	lifeEnd    context.CancelFunc
+	lifeClosed bool
 
 	cdnEdges knownCDNEdges
 

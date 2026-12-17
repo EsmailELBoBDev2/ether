@@ -705,7 +705,7 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 			snap.key.Veto = vetoRule
 		}
 	}
-	if snap.key.Veto != "" {
+	if snap.key.Veto != "" && !att.closing() {
 		att.settleKept() // every veto is final: a start never reverses it
 	}
 	return snap, nil

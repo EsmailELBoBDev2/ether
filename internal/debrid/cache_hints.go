@@ -223,11 +223,15 @@ func (s *Service) AskSearchCacheHints(ctx context.Context, rels []core.Release, 
 // cancelled and waited for. Pending verdict writes are drained. It is safe
 // to call more than once.
 func (s *Service) Close() {
+	s.endLife()
 	s.hintJobs.close()
 	s.verdictWriter.close()
 	ctx, cancel := context.WithTimeout(context.Background(), claimDrainWait)
 	defer cancel()
 	s.claims.close(ctx)
+	// The removal work was cancelled first; what it still writes is
+	// abandoned by the closed writer, so it ends before the database does.
+	s.cleanups.Wait()
 }
 
 // WaitSearchCacheHints blocks until no search-time ask is queued or

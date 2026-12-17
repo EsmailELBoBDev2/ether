@@ -31,9 +31,10 @@ type lifecycleAccount struct {
 	state         atomic.Value
 	listed        atomic.Bool
 	adds, removes atomic.Int32
-	// onItem, when set, runs before an answer to a read of item 77 by its
-	// id, outside any lock.
-	onItem atomic.Value // func()
+	// onItem, when set, runs with the request's context before an answer
+	// to a read of item 77 by its id, outside any lock; onDelete likewise
+	// before the answer to a delete (counted already).
+	onItem, onDelete atomic.Value // func(context.Context)
 	// itemHash, when set, is the hash a read of item 77 by its id reports
 	// ("-" for none).
 	itemHash atomic.Value // string
@@ -106,12 +107,17 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if class == "delete" {
 		f.removes.Add(1)
+		if hook, _ := f.onDelete.Load().(func(context.Context)); hook != nil {
+			// The server sees the client go away only once the body is read.
+			_, _ = io.Copy(io.Discard, r.Body)
+			hook(r.Context())
+		}
 		send(`{"status":"success","success":true,"data":{},"value":{}}`)
 		return
 	}
-	if hook, _ := f.onItem.Load().(func()); hook != nil && class == "info" &&
+	if hook, _ := f.onItem.Load().(func(context.Context)); hook != nil && class == "info" &&
 		(path == "/torrents/info/77" || path == "/api/jobs/77" || q.Get("id") == "77") {
-		hook()
+		hook(r.Context())
 	}
 	h := testHash
 	if v, _ := f.itemHash.Load().(string); v != "" {

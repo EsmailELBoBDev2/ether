@@ -82,13 +82,22 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 	s.removals.Add(1)
 	done := att.pend(id)
 	att.whenKnown(func() {
+		// Once the Service is closing nothing more is sent: the row stays
+		// due for the next start.
+		ctx, end, ok := s.svc.startWork(ctx)
+		if !ok {
+			done()
+			s.removals.Done()
+			return
+		}
 		go func() {
 			defer s.removals.Done()
+			defer end()
 			defer done()
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			snap, err := removeProviderItem(ctx, att, reason, id, r.RemoveUncached, inUse, remove)
-			if snap.deferred { // a later proof write is queued again: keep it
+			if snap.deferred && !s.svc.closing() { // a later proof write is queued again: keep it
 				snap.key.Veto = vetoRule
 				att.settleKept()
 			}
@@ -345,6 +354,11 @@ func guardRemove(ctx context.Context) error {
 	return nil
 }
 
+// closing reports whether the attempt's Service is closing.
+func (a *claimAttempt) closing() bool {
+	return a != nil && a.scope != nil && a.scope.svc.closing()
+}
+
 func (a *claimAttempt) isTaken() bool {
 	if a == nil {
 		return false
@@ -402,11 +416,63 @@ func (s *Service) startClaimCleanup(nodeID string) {
 	if !ok {
 		return
 	}
-	s.cleanups.Add(1)
+	ctx, end, ok := s.startWork(context.Background())
+	if !ok {
+		return
+	}
 	go func() {
-		defer s.cleanups.Done()
-		s.finishClaimCleanup(context.Background(), c)
+		defer end()
+		s.finishClaimCleanup(ctx, c)
 	}()
+}
+
+// startWork registers removal work that runs off its caller, with parent's
+// values and a context Close cancels; ok is false once Close began, and
+// then nothing may start. end is called when the work is over. A nil
+// Service (a test's scope) registers nothing.
+func (s *Service) startWork(parent context.Context) (ctx context.Context, end func(), ok bool) {
+	ctx = context.WithoutCancel(parent)
+	if s == nil {
+		return ctx, func() {}, true
+	}
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if s.lifeClosed {
+		return nil, nil, false
+	}
+	if s.life == nil {
+		s.life, s.lifeEnd = context.WithCancel(context.Background())
+	}
+	s.cleanups.Add(1)
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.life, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+		s.cleanups.Done()
+	}, true
+}
+
+// endLife stops the removal work at Close: what runs is cancelled and
+// nothing more starts. Safe to call more than once.
+func (s *Service) endLife() {
+	s.lifeMu.Lock()
+	s.lifeClosed = true
+	if s.lifeEnd != nil {
+		s.lifeEnd()
+	}
+	s.lifeMu.Unlock()
+}
+
+// closing reports whether Close began. A veto it causes is not final: the
+// row stays due and the next start decides it again.
+func (s *Service) closing() bool {
+	if s == nil {
+		return false
+	}
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	return s.lifeClosed
 }
 
 // finishClaimCleanup finishes, through the removal rule, the removals a
@@ -459,6 +525,10 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 	}
 	for _, j := range jobs {
 		d, e, a := j.d, j.e, j.a
+		if ctx.Err() != nil { // closing: the rest stay due for the next start
+			j.done()
+			continue
+		}
 		// A lease keeps it, as inline; after its record so does another
 		// claim naming the item or its hash (recheck), and the provider must
 		// still name the trial's hash for this id: an id reused for another

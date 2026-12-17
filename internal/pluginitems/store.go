@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -3922,17 +3923,23 @@ WHERE plugin_resolutions.negative != 1 OR plugin_resolutions.expires_at <= ?`,
 // (otherwise a stale pick, e.g. a last-resort copy, is renewed on every
 // resolve). Two sources are the same when their non-empty ids match or when
 // same (optional, supplied by the caller for release-id matching) says so.
-func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool) error {
-	return s.savePartCandidates(ctx, ref, partIdx, sources, same, false)
+func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, ids ...CandidateParts) error {
+	return s.savePartCandidates(ctx, ref, partIdx, sources, same, false, ids)
 }
 
 // SeedPartCandidates records a full detail answer only if playback has not
 // stored a resolution for the item. A concurrent playback answer takes priority.
-func (s *Service) SeedPartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource) error {
-	return s.savePartCandidates(ctx, ref, partIdx, sources, nil, true)
+func (s *Service) SeedPartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, ids ...CandidateParts) error {
+	return s.savePartCandidates(ctx, ref, partIdx, sources, nil, true, ids)
 }
 
-func (s *Service) savePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, seed bool) error {
+// CandidateParts binds the persisted source list to its Plex item.
+type CandidateParts struct {
+	Item     core.RatingKey
+	Releases []string
+}
+
+func (s *Service) savePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, seed bool, ids []CandidateParts) error {
 	if len(sources) == 0 {
 		return nil
 	}
@@ -3948,29 +3955,36 @@ func (s *Service) savePartCandidates(ctx context.Context, ref core.ItemRef, part
 		return err
 	}
 	key := resolutionStorageKey(ref, partIdx)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	if seed {
-		_, err := s.db.ExecContext(ctx, `
+		_, err := tx.ExecContext(ctx, `
 INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
 VALUES(?, '', '{}', ?, 0, ?)
 ON CONFLICT(item_ref) DO NOTHING`, key, string(raw), exp)
-		return err
-	}
-	dropSrc := "" // saved source JSON to clear; cleared only if the row still holds it
-	var savedPattern, savedJSON string
-	var savedNeg int
-	qerr := s.db.QueryRowContext(ctx,
-		`SELECT pattern, source, negative FROM plugin_resolutions WHERE item_ref = ?`, key,
-	).Scan(&savedPattern, &savedJSON, &savedNeg)
-	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-		return qerr
-	}
-	if qerr == nil && savedNeg == 0 && savedPattern != "" && savedJSON != "" && savedJSON != "{}" {
-		var saved core.PlayableSource
-		if json.Unmarshal([]byte(savedJSON), &saved) == nil && !candidatesHoldSource(saved, sources, same) {
-			dropSrc = savedJSON
+		if err != nil {
+			return err
 		}
-	}
-	_, err = s.db.ExecContext(ctx, `
+	} else {
+		dropSrc := "" // saved source JSON to clear; cleared only if the row still holds it
+		var savedPattern, savedJSON string
+		var savedNeg int
+		qerr := tx.QueryRowContext(ctx,
+			`SELECT pattern, source, negative FROM plugin_resolutions WHERE item_ref = ?`, key,
+		).Scan(&savedPattern, &savedJSON, &savedNeg)
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return qerr
+		}
+		if qerr == nil && savedNeg == 0 && savedPattern != "" && savedJSON != "" && savedJSON != "{}" {
+			var saved core.PlayableSource
+			if json.Unmarshal([]byte(savedJSON), &saved) == nil && !candidatesHoldSource(saved, sources, same) {
+				dropSrc = savedJSON
+			}
+		}
+		_, err = tx.ExecContext(ctx, `
 INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
 VALUES(?, '', '{}', ?, 0, ?)
 ON CONFLICT(item_ref) DO UPDATE SET
@@ -3979,8 +3993,17 @@ ON CONFLICT(item_ref) DO UPDATE SET
 	candidates = excluded.candidates,
 	negative   = 0,
 	expires_at = excluded.expires_at`,
-		key, string(raw), exp, dropSrc, dropSrc, dropSrc, dropSrc)
-	return err
+			key, string(raw), exp, dropSrc, dropSrc, dropSrc, dropSrc)
+		if err != nil {
+			return err
+		}
+	}
+	for _, parts := range ids {
+		if err := partids.Publish(ctx, tx, parts.Item, parts.Releases); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // candidatesHoldSource reports whether the saved winner is still offered by

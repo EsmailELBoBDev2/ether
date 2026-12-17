@@ -4644,6 +4644,24 @@ func (r *KindResolver) stereoKindSource(pluginID string, src core.PlayableSource
 	return stereoKindSource(src, title)
 }
 
+func candidateParts(item core.KindItem, part *int, sources []core.PlayableSource) []pluginitems.CandidateParts {
+	releases := make([]string, 0, len(sources))
+	for _, src := range sources {
+		releases = append(releases, playableSourceRelease(src, item.Title).ID)
+	}
+	if part == nil {
+		return []pluginitems.CandidateParts{{Item: item.Key, Releases: releases}}
+	}
+	var result []pluginitems.CandidateParts
+	if index, playable := singlePartIndex(item); playable && index != nil && *index == *part {
+		result = append(result, pluginitems.CandidateParts{Item: item.Key, Releases: releases})
+	}
+	if key, ok := core.PluginPartKey(item.Key, *part); ok {
+		result = append(result, pluginitems.CandidateParts{Item: key, Releases: releases})
+	}
+	return result
+}
+
 func playableSourceRelease(src core.PlayableSource, defaultTitle string) core.Release {
 	if strings.EqualFold(strings.TrimSpace(src.Pattern), kindstream.PatternRelease) && src.Release != nil {
 		if rel, err := releaseFromSource(src, defaultTitle, ""); err == nil {

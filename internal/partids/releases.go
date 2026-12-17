@@ -56,8 +56,10 @@ func LookupRelease(ctx context.Context, db *sql.DB, part int64) (core.RatingKey,
 
 // Publish releases alongside their cache entries. Repeated publication keeps
 // the original row number across source refreshes, nodes and restarts.
-func Publish(ctx context.Context, db *sql.DB, key core.RatingKey, releases []string) error {
-	if db == nil || !key.Valid() {
+func Publish(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, key core.RatingKey, releases []string) error {
+	if !key.Valid() {
 		return nil
 	}
 	for chunk := range store.Chunks(releases, 200) {

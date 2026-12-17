@@ -2789,11 +2789,11 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.parsePlayRequest(admitted)
 	if err != nil {
-		s.log.Info("Plex HLS start refused", "reason", "invalid_playback_parameters")
-		status := http.StatusBadRequest
+		reason, status := "invalid_playback_parameters", http.StatusBadRequest
 		if errors.Is(err, errExpiredPlaybackHandle) {
-			status = http.StatusGone
+			reason, status = "release_handle_expired", http.StatusGone
 		}
+		s.log.Info("Plex HLS start refused", "reason", reason)
 		writePlaybackStatus(w, status)
 		return
 	}
@@ -2816,11 +2816,13 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	defer unlockEncoder()
 
 	if s.playbackOwners.Stale(pr.User.ID, pr.ClientID, p.key, pr.SessionID) {
+		s.log.Info("Plex HLS start refused", "key", p.key, "reason", "playback_superseded")
 		writePlaybackStatus(w, http.StatusGone)
 		return
 	}
 
 	if err := s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now()); err != nil {
+		s.log.Info("Plex HLS start refused", "key", p.key, "reason", "delivery_owned_by_another_player")
 		s.reportPlaybackFailure(ctx, pr, &p, nil, err)
 		writePlaybackStatus(w, http.StatusForbidden)
 		return

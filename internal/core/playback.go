@@ -660,6 +660,8 @@ const AppStoppedWaiting = "The app stopped waiting"
 // ErrPlaybackAlreadyStopped records a stream request received after playback stopped.
 var ErrPlaybackAlreadyStopped = errors.New("Playback had already stopped when the app asked for the stream")
 
+const PlaybackAlreadyStoppedCode = "playback_already_stopped"
+
 // PlayExperience measures what the viewer saw (additive).
 type PlayExperience struct {
 	// AttemptMS records the elapsed request time for a failed pre-session attempt.

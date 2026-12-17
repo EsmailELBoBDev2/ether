@@ -321,12 +321,12 @@ func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, 
 }
 
 type failedOpen struct {
-	id                  string
+	id, clientAttempt   string
 	started, begin, end time.Time
 }
 
 func failedOpenFrom(p core.PlaySession, begin, at time.Time) failedOpen {
-	return failedOpen{id: strings.TrimPrefix(p.ID, refusalRowPrefix), started: begin, begin: cmp.Or(requestedAt(p), begin), end: at}
+	return failedOpen{id: strings.TrimPrefix(p.ID, refusalRowPrefix), clientAttempt: p.Client.ClientAttemptID, started: begin, begin: cmp.Or(requestedAt(p), begin), end: at}
 }
 
 // The viewing key already identifies the viewer, device and title. Match
@@ -339,6 +339,11 @@ func (f failedOpen) matches(other failedOpen) bool {
 	return f.id == other.id || f.started.Unix() == other.started.Unix() || f.begin.Unix() == other.begin.Unix() ||
 		(!f.begin.After(other.end) && !other.begin.After(f.end) &&
 			other.begin.Before(f.begin.Add(refusalWindow)) && f.begin.Before(other.begin.Add(refusalWindow)))
+}
+
+func (f failedOpen) sameDelivery(other failedOpen) bool {
+	return f.clientAttempt != "" && f.clientAttempt == other.clientAttempt &&
+		f.end.Sub(other.end).Abs() < refusalWindow
 }
 
 func cancellationMatchesRetry(request, canceledAt time.Time) bool {
@@ -486,7 +491,28 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	cancelKey := rk
 	cancelKey.canceled = true
 	cancel := vs.byKey[cancelKey]
+	open := failedOpenFrom(p, begin, at)
+	burst := vs.byKey[rk]
+	if refusal && p.AttemptOutcome.Code == core.PlaybackAlreadyStoppedCode &&
+		burst == nil && cancel != nil && cancel.lastFailedOpen.sameDelivery(open) {
+		// A late stream request supplies the reason for this same canceled
+		// delivery. Upgrade its History row so it records the actual refusal.
+		delete(vs.byKey, cancelKey)
+		cancel.k = rk
+		if retry := vs.byKey[k]; retry != nil && retry.recoverCancel == cancel.recoverCancel {
+			retry.recoverCancel = nil
+		}
+		cancel.recoverCancel = nil
+		vs.byKey[rk] = cancel
+		if at.Before(cancel.last) {
+			at = cancel.last
+		}
+		return cancel.refusalRecord(p, at, problem), cancel.row, nil, true
+	}
 	if refusal && canceledBeforeDelivery(p, problem) {
+		if burst != nil && burst.start.failureOutcome.Code == core.PlaybackAlreadyStoppedCode && burst.lastFailedOpen.sameDelivery(open) {
+			return playSnapshot{}, burst.row, nil, false
+		}
 		sessionID := strings.TrimPrefix(p.ID, refusalRowPrefix)
 		if bound := vs.bySession[sessionID]; bound != nil && bound.live[sessionID].bytes > 0 {
 			return playSnapshot{}, "", nil, false
@@ -512,7 +538,6 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		r.cancellation = cancel.recoverCancel
 		return r, cancel.row, nil, true
 	}
-	open := failedOpenFrom(p, begin, at)
 	var matchingRefusal *viewing
 	if !refusal && failedBeforePlayback(p, ended, problem) && (v == nil || !v.written) {
 		matchingRefusal = vs.matchingFailedViewing(rk, open)

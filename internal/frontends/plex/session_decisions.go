@@ -108,6 +108,14 @@ func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Reques
 		return nil
 	}
 	if err != nil {
+		if strings.HasSuffix(r.URL.Path, "/start.m3u8") {
+			owner := decisionOwner(pr)
+			owner.Generation = p.sessionID
+			if s.decisionArms.Stopped(owner, p.key) {
+				s.finishLateHLSStart(w, r, pr, &p, "delivery_stopped_during_admission")
+				return nil
+			}
+		}
 		s.log.Info("start playback failed", "key", p.key, "reason", playbackMessage(err), "err", err, "decision", "implicit")
 		s.writeStartErr(w, r, pr, err)
 		return nil

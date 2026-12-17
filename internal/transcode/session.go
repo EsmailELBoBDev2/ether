@@ -241,6 +241,7 @@ type sessionInput struct {
 	qualityPinned              bool
 	autoEncodeQuality          bool
 	allowUnmeasuredH264Opening bool
+	tryUnmeasuredSoftware      bool
 	preferredOpeningRendition  string
 	encoderQualityReason       string
 	staticTSQuality            bool

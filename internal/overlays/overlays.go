@@ -14,11 +14,11 @@ import (
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/artwork/selection"
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/ratings"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font/gofont/gobold"
@@ -147,14 +147,15 @@ type Options struct {
 	PluginBadges       func(context.Context) []PluginBadgeSet
 }
 type Service struct {
-	db         *sql.DB
-	o          Options
-	generated  *posterCache
-	parsedFont *opentype.Font
-	fontErr    error
-	sampleOnce sync.Once
-	sampleData []byte
-	sampleErr  error
+	settingsCache *clusterbus.Snapshot[*string]
+	db            *sql.DB
+	o             Options
+	generated     *posterCache
+	parsedFont    *opentype.Font
+	fontErr       error
+	sampleOnce    sync.Once
+	sampleData    []byte
+	sampleErr     error
 }
 
 func New(db *sql.DB, o Options) *Service {
@@ -167,6 +168,16 @@ func New(db *sql.DB, o Options) *Service {
 
 type previewSettingsKey struct{}
 
+// CacheSettings enables process-wide settings reads for the running service.
+func (s *Service) CacheSettings(bus clusterbus.Bus) func() {
+	var ttl time.Duration
+	if store.DialectOf(s.db) == store.Postgres {
+		ttl = 5 * time.Second
+	}
+	s.settingsCache = clusterbus.NewSnapshot[*string](bus, "overlays-settings", ttl)
+	return s.settingsCache.Close
+}
+
 func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	if v, ok := ctx.Value(previewSettingsKey{}).(Settings); ok {
 		return normalizeSettings(v), nil
@@ -176,7 +187,7 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	}
 	var v Settings
 	// Artwork for each listed item asks: read the row once per request.
-	row, e := reqmemo.Do(ctx, "overlays:settings", func() (*string, error) {
+	row, e := s.settingsCache.Read(ctx, func() (*string, error) {
 		var raw string
 		err := s.db.QueryRowContext(ctx, `SELECT value FROM overlays_settings WHERE id=1`).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -209,7 +220,6 @@ func (s *Service) resolvedSettings(ctx context.Context) (Settings, error) {
 }
 
 func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
-	reqmemo.Forget(ctx, "overlays:settings")
 	v = normalizeSettings(v)
 	if err := validateSettings(v); err != nil {
 		return err
@@ -219,6 +229,9 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 		return e
 	}
 	_, e = s.db.ExecContext(ctx, `INSERT INTO overlays_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`, string(raw))
+	if e == nil && s.settingsCache != nil {
+		s.settingsCache.Changed()
+	}
 	return e
 }
 
@@ -264,17 +277,9 @@ func (s *Service) withArtworkOnly(ctx context.Context, keys []core.RatingKey) (c
 }
 
 func (s *Service) readArtworkPage(ctx context.Context, keys []core.RatingKey) (context.Context, map[core.RatingKey]Artwork, error) {
-	_, snapshot := ctx.Value(settingsSnapshotKey{s}).(settingsSnapshot)
-	_, preview := ctx.Value(previewSettingsKey{}).(Settings)
-	if snapshot || preview || len(keys) == 0 {
-		batch, err := s.ArtworkMany(ctx, keys)
-		return s.WithSettingsSnapshot(ctx), batch, err
-	}
-	// Page signing needs settings and saved variants together. Use the same
-	// read snapshot and a single trip to the database.
-	settings := settingsSnapshot{value: normalizeSettings(Settings{RatingSourceFormat: RatingSourceIcon})}
-	batch, err := s.artworkMany(ctx, keys, &settings)
-	return context.WithValue(ctx, settingsSnapshotKey{s}, settings), batch, err
+	ctx = s.WithSettingsSnapshot(ctx)
+	batch, err := s.ArtworkMany(ctx, keys)
+	return ctx, batch, err
 }
 
 // WithArtworkPage reads saved variants and active plugin badges for a grid once
@@ -325,10 +330,7 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 }
 
 func (s *Service) ArtworkMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]Artwork, error) {
-	return s.artworkMany(ctx, keys, nil)
-}
 
-func (s *Service) artworkMany(ctx context.Context, keys []core.RatingKey, settings *settingsSnapshot) (map[core.RatingKey]Artwork, error) {
 	out := make(map[core.RatingKey]Artwork, len(keys))
 	for _, key := range keys {
 		out[key] = Artwork{}
@@ -350,32 +352,23 @@ func (s *Service) artworkMany(ctx context.Context, keys []core.RatingKey, settin
 			source = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
 		}
 		query := `SELECT item_key, value FROM overlays_artwork WHERE item_key IN (` + source + `)`
-		if settings != nil {
-			query += ` UNION ALL SELECT CAST(NULL AS BIGINT), value FROM overlays_settings WHERE id=1`
-		}
 		rows, err := s.db.QueryContext(ctx, query, string(data))
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var key sql.NullInt64
+			var key int64
 			var raw string
 			if err = rows.Scan(&key, &raw); err != nil {
 				rows.Close()
 				return nil, err
-			}
-			if !key.Valid && settings != nil {
-				var value Settings
-				settings.err = json.Unmarshal([]byte(raw), &value)
-				settings.value = normalizeSettings(value)
-				continue
 			}
 			var art Artwork
 			if err = json.Unmarshal([]byte(raw), &art); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			out[core.RatingKey(key.Int64)] = art
+			out[core.RatingKey(key)] = art
 		}
 		if err = rows.Err(); err != nil {
 			rows.Close()

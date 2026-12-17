@@ -201,6 +201,7 @@ func (a *App) buildDiscovery() {
 		}
 		return tags
 	}})
+	a.closers = append(a.closers, a.ratings.CacheSettings(a.clusterNode()), a.overlays.CacheSettings(a.clusterNode()))
 	a.discoveryFeatures = &discovery.Features{Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
 	a.lang = langfeat.New(langfeat.Options{
 		Dir:           filepath.Join(a.localCacheRoot(), "langfeat"),

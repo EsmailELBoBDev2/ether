@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
@@ -66,8 +67,9 @@ type Options struct {
 }
 
 type Service struct {
-	db *sql.DB
-	o  Options
+	settingsCache *clusterbus.Snapshot[Settings]
+	db            *sql.DB
+	o             Options
 
 	flights flight.Group[refreshKey, lookupResult]
 	// Publication serializes cache and catalogue writes with settings saves.
@@ -105,11 +107,24 @@ func New(db *sql.DB, o Options) *Service {
 		active: make(map[core.RatingKey]*refreshState), cooldown: make(map[string]*ProviderError),
 	}
 }
+
+// CacheSettings enables process-wide settings reads for the running service.
+func (s *Service) CacheSettings(bus clusterbus.Bus) func() {
+	var ttl time.Duration
+	if store.DialectOf(s.db) == store.Postgres {
+		ttl = 5 * time.Second
+	}
+	s.settingsCache = clusterbus.NewSnapshot[Settings](bus, "ratings-settings", ttl)
+	return s.settingsCache.Close
+}
+
 func (s *Service) settings(ctx context.Context) (Settings, error) {
 	if snap, ok := ctx.Value(settingsSnapshotKey{s}).(settingsSnapshot); ok {
 		return snap.value, snap.err
 	}
-	return readSettings(ctx, s.db, s.o.Sealer)
+	return s.settingsCache.Read(ctx, func() (Settings, error) {
+		return readSettings(ctx, s.db, s.o.Sealer)
+	})
 }
 
 func readSettings(ctx context.Context, db *sql.DB, sealer config.FieldSealer) (Settings, error) {
@@ -216,6 +231,9 @@ func (s *Service) MigrateSecrets(ctx context.Context) (int, error) {
 		return 0, e
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 && s.settingsCache != nil {
+		s.settingsCache.Changed()
+	}
 	return int(n), nil
 }
 func (s *Service) Settings(ctx context.Context) (Settings, error) {
@@ -314,6 +332,10 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 		clear(s.cooldown)
 		clear(s.retryAt)
 		s.qmu.Unlock()
+		reqmemo.Forget(ctx, fmt.Sprintf("ratings:settings:%p", s.db))
+		if s.settingsCache != nil {
+			s.settingsCache.Changed()
+		}
 	}
 	return e
 }

@@ -505,7 +505,14 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+`, `+cinema+` FROM `+from)
 	}
 	pg := store.DialectOf(c.db) == store.Postgres
-	keyedParts := make(map[int][]any, 2)
+	var batchKeys []core.RatingKey
+	if pg && set&(factTrailers|factSet(core.FactHomeRelease)) != 0 {
+		batchKeys = make([]core.RatingKey, len(keys))
+		for i, key := range keys {
+			batchKeys[i] = core.RatingKey(key.(int64))
+		}
+	}
+	keyedParts := make(map[int][]any, 3)
 	// An array of keys supplies a single index condition, without turning
 	// the JSON values into a join that can scan an entire fact table.
 	keyedWhere := func(col string, keyList []core.RatingKey) string {
@@ -547,11 +554,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	if set&factTrailers != 0 {
 		from := `catalog_remote_trailers WHERE key IN (` + ph + `)`
 		if pg {
-			ratings := make([]core.RatingKey, len(keys))
-			for i, arg := range keys {
-				ratings[i] = core.RatingKey(arg.(int64))
-			}
-			from = `catalog_remote_trailers WHERE ` + keyedWhere("key", ratings)
+			from = `catalog_remote_trailers WHERE ` + keyedWhere("key", batchKeys)
 		}
 		part("key", "'trailer'", "name", "url", "''", "''", "''", "''", "''", "''", from)
 	}
@@ -576,7 +579,22 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		// Older rows may have an aggregate home date without a breakdown by release type.
 		homeVideo := `COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind IN (4,5)),
  CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=h.key) THEN h.earliest_ts ELSE 0 END)`
-		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST("+homeVideo+" AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (`+ph+`)`, "CAST(h.theatrical AS TEXT)")
+		from := `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (` + ph + `)`
+		if pg {
+			// Drive both primary-key lookups from the request keys. A plain
+			// IN filter lets PostgreSQL scan the release table for a batch.
+			from = pgKeySource + `
+				CROSS JOIN LATERAL (
+					SELECT key, checked, earliest_ts, fallback_admitted, theatrical
+					FROM catalog_home_release WHERE key=keys.key OFFSET 0
+				) h
+				CROSS JOIN LATERAL (
+					SELECT released_ts, year, primary_released_ts
+					FROM catalog_titles WHERE key=h.key OFFSET 0
+				) t`
+			keyedParts[len(parts)] = []any{ratingKeyJSON(batchKeys)}
+		}
+		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST("+homeVideo+" AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", from, "CAST(h.theatrical AS TEXT)")
 	}
 	if set&factSet(core.FactKeywords) != 0 {
 		group("'keywords'", "keyword", "catalog_keywords")

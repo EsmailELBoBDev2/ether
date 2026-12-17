@@ -143,6 +143,10 @@ func (i *instance) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			ctx := r.Context()
+			path := strings.TrimPrefix(r.URL.Path, "/silo")
+			if strings.HasPrefix(path, "/api/v2/home/") || strings.HasPrefix(path, "/api/v2/library/") && strings.Contains(path, "/sections") {
+				ctx = frontend.WithQuietIdentity(ctx)
+			}
 			if !reqmemo.Active(ctx) {
 				ctx = reqmemo.With(ctx)
 			}

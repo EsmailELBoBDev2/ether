@@ -26,7 +26,7 @@ import (
 const titleCols = `key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
 title,original_title,english_title,sort_title,tagline,summary,year,released_ts,release_epoch,runtime_sec,status,language,
 content_rating,rating,vote_count,popularity,poster,backdrop,still,logo,collection_id,collection_name,
-child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,last_air_ts,content_rating_source,enforcement_rating,certifications,manual_type,manual_search,attached_source,manual_artwork,summary_language,tagline_language`
+child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,last_air_ts,content_rating_source,enforcement_rating,certifications,manual_type,manual_search,attached_source,manual_artwork,summary_language,tagline_language,poster_brand`
 
 type storedTitle struct {
 	t         core.Title
@@ -49,6 +49,10 @@ type extraScan struct {
 func (e extraScan) Scan(dest ...any) error { return e.s.Scan(append(dest, e.extra...)...) }
 
 func cloneTitle(t core.Title) core.Title {
+	if t.PosterBrand != nil {
+		brand := *t.PosterBrand
+		t.PosterBrand = &brand
+	}
 	t.ContentRatings = maps.Clone(t.ContentRatings)
 	t.Genres = append([]string(nil), t.Genres...)
 	t.Keywords = append([]string(nil), t.Keywords...)
@@ -220,6 +224,17 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 	return out, nil
 }
 
+func decodePosterBrand(raw string) *core.PosterBrand {
+	if raw == "" {
+		return nil
+	}
+	var brand core.PosterBrand
+	if json.Unmarshal([]byte(raw), &brand) != nil {
+		return nil
+	}
+	return &brand
+}
+
 type scanner interface{ Scan(dest ...any) error }
 
 func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
@@ -230,11 +245,11 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 	var season, episode, year, voteCount, collID, child, leaf, browsable, detail, adult int
 	var releasedTS, releaseEpoch, runtimeSec, addedAt, fetchedAt, lastAirTS int64
 	var rating, pop float64
-	var collName, poster, backdrop, still, logo string
+	var collName, poster, backdrop, still, logo, brandJSON string
 	dest := []any{&key, &typ, &tmdbID, &imdb, &tvdb, &showKey, &showTMDB, &showTitle, &seasonTitle, &season, &episode,
 		&title, &orig, &english, &sortT, &tagline, &summary, &year, &releasedTS, &releaseEpoch, &runtimeSec, &status, &lang,
 		&crating, &rating, &voteCount, &pop, &poster, &backdrop, &still, &logo, &collID, &collName,
-		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork, &st.t.SummaryLanguage, &st.t.TaglineLanguage}
+		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork, &st.t.SummaryLanguage, &st.t.TaglineLanguage, &brandJSON}
 	if err := s.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
@@ -245,7 +260,7 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 		Season: season, Episode: episode, Title: title, OriginalTitle: orig, EnglishTitle: english, SortTitle: sortT,
 		Tagline: tagline, Summary: summary, SummaryLanguage: st.t.SummaryLanguage, TaglineLanguage: st.t.TaglineLanguage, Year: year, Runtime: time.Duration(runtimeSec) * time.Second,
 		Status: status, Language: lang, ContentRating: crating, ContentRatings: decodeCertifications(certsRaw), EnforcementRating: erating, ContentRatingSource: csource, Adult: adult != 0, Rating: rating, VoteCount: voteCount,
-		Popularity: pop, PosterPath: poster, BackdropPath: backdrop, StillPath: still, LogoPath: logo,
+		PosterBrand: decodePosterBrand(brandJSON), Popularity: pop, PosterPath: poster, BackdropPath: backdrop, StillPath: still, LogoPath: logo,
 		CatalogAddedAt: addedAt, CollectionID: int64(collID), CollectionName: collName, ChildCount: child, LeafCount: leaf,
 	}
 	if showTMDB != 0 {
@@ -1427,6 +1442,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 // catalog_titles (excluding TMDB popularity/vote jitter), so fetched_at
 // (UpdatedAt) stays stable across no-op background refreshes.
 const materialTitleChangeSQL = `(
+ (excluded.poster_brand<>'' AND catalog_titles.poster_brand<>excluded.poster_brand) OR
  catalog_titles.fetched_at=0 OR
  catalog_titles.type<>excluded.type OR
  catalog_titles.tmdb_id<>excluded.tmdb_id OR
@@ -1589,13 +1605,20 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 		}
 	}
 	certsJSON := encodeCertifications(t.ContentRatings)
+	// Empty means this source did not provide the fact. An empty object
+	// means TMDB explicitly supplied no network or production company.
+	var brandJSON string
+	if t.PosterBrand != nil {
+		raw, _ := json.Marshal(t.PosterBrand)
+		brandJSON = string(raw)
+	}
 	// Keep richer existing fields when a summary upsert would blank them:
 	// handled per-field with CASE in ON CONFLICT for a few detail-only fields.
 	args := []any{int64(t.Key), string(t.Type), t.IDs.TMDB, t.IDs.IMDB, t.IDs.TVDB, int64(t.ShowKey), showTMDB, t.ShowTitle, t.SeasonTitle, t.Season, t.Episode,
 		t.Title, t.OriginalTitle, t.EnglishTitle, t.SortTitle, t.Tagline, t.Summary, t.Year, releasedTS, releaseEpoch, int64(t.Runtime.Seconds()), t.Status, t.Language,
 		t.ContentRating, rank, t.ContentRatingSource, t.EnforcementRating, certsJSON, t.Rating, t.VoteCount, t.Popularity, t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath,
 		t.CollectionID, t.CollectionName, t.ChildCount, t.LeafCount, browsableInt, addedAtFor(browsableInt, now), now, detailInt, t.Adult, detailAtFor(detailInt, now), lastAirTS,
-		insertYearSource, insertPrimary, t.SummaryLanguage, t.TaglineLanguage}
+		insertYearSource, insertPrimary, t.SummaryLanguage, t.TaglineLanguage, brandJSON}
 	if !o.postgres {
 		args = append(args, store.FoldColumnValue(t.Title), store.FoldColumnValue(t.OriginalTitle))
 	}
@@ -1630,8 +1653,8 @@ INSERT INTO catalog_titles (key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_t
  title,original_title,english_title,sort_title,tagline,summary,year,released_ts,release_epoch,runtime_sec,status,language,
  content_rating,content_rating_rank,content_rating_source,enforcement_rating,certifications,rating,vote_count,popularity,poster,backdrop,still,logo,
  collection_id,collection_name,child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,detail_at,last_air_ts,
- year_source,primary_released_ts,summary_language,tagline_language` + foldCols + `)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + foldVals + `)
+ year_source,primary_released_ts,summary_language,tagline_language,poster_brand` + foldCols + `)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + foldVals + `)
 ON CONFLICT(key) DO UPDATE SET
  type=excluded.type, tmdb_id=excluded.tmdb_id, adult=excluded.adult,
  imdb=CASE WHEN excluded.imdb<>'' THEN excluded.imdb ELSE catalog_titles.imdb END,
@@ -1662,6 +1685,7 @@ ON CONFLICT(key) DO UPDATE SET
  poster=CASE WHEN excluded.poster<>'' THEN excluded.poster ELSE catalog_titles.poster END,
  backdrop=CASE WHEN excluded.backdrop<>'' THEN excluded.backdrop ELSE catalog_titles.backdrop END,
  still=CASE WHEN excluded.still<>'' THEN excluded.still ELSE catalog_titles.still END,
+ poster_brand=CASE WHEN excluded.poster_brand<>'' THEN excluded.poster_brand ELSE catalog_titles.poster_brand END,
  logo=CASE WHEN excluded.logo<>'' THEN excluded.logo ELSE catalog_titles.logo END,
  collection_id=CASE WHEN excluded.collection_id<>0 THEN excluded.collection_id ELSE catalog_titles.collection_id END,
  collection_name=CASE WHEN excluded.collection_name<>'' THEN excluded.collection_name ELSE catalog_titles.collection_name END,

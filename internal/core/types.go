@@ -106,6 +106,13 @@ type TitleFact struct {
 	Value string `json:"value"`
 }
 
+// PosterBrand describes a show's original network or a movie's first production company.
+type PosterBrand struct {
+	ID       int    `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	LogoPath string `json:"logoPath,omitempty"`
+}
+
 // Title is a catalogue item: movie, show, season or episode. Image paths are
 // TMDB paths ("/abc.jpg"); the front end turns them into URLs.
 type Title struct {
@@ -271,8 +278,10 @@ type Title struct {
 	PosterPath   string `json:"posterPath,omitempty"`
 	BackdropPath string `json:"backdropPath,omitempty"`
 	StillPath    string `json:"stillPath,omitempty"` // episodes
-	LogoPath     string `json:"logoPath,omitempty"`
-	ThumbPath    string `json:"-"` // plugin item 16:9 thumb role when present
+	// PosterBrand is the original TV network or the first movie production company.
+	PosterBrand *PosterBrand `json:"-"`
+	LogoPath    string       `json:"logoPath,omitempty"`
+	ThumbPath   string       `json:"-"` // plugin item 16:9 thumb role when present
 	// TitledBackdropPath holds the best language-tagged landscape artwork path
 	// captured alongside title details, with TitledBackdropLanguage recording its
 	// ISO 639-1 tag.

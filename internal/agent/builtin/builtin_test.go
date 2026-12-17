@@ -513,8 +513,8 @@ func callTool(t *testing.T, cat *tools.Catalogue, ctx context.Context, p tools.P
 func TestBuiltinCatalogueAndSchemaInvariants(t *testing.T) {
 	_, d := buildDeps()
 	all := builtin.All(d)
-	if len(all) != 63 {
-		t.Fatalf("expected 63 built-in tools, got %d", len(all))
+	if len(all) != 64 {
+		t.Fatalf("expected 64 built-in tools, got %d", len(all))
 	}
 
 	wantRead := []string{
@@ -535,6 +535,7 @@ func TestBuiltinCatalogueAndSchemaInvariants(t *testing.T) {
 		"frontend_enable", "plugin_enable", "server_restart", "livetv_look_save", "livetv_channel_look",
 		"flow_create_from_template", "flow_enable", "flow_test_run",
 		"page_apply", "page_reset", "viewer_catalog_rules_set", "viewer_taste_set",
+		"viewer_default_vela_skin_set",
 	}
 
 	byName := map[string]tools.Tool{}

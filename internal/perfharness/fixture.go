@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/personalize"
 )
@@ -113,6 +114,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 	g.studioPool = rand.NewZipf(rng, 1.05, 1, 40_000)
 	restore, reindex := func() error { return nil }, func() error { return nil }
 	if !live {
+		g.seenEmbyFacets = make(map[string]bool)
 		var err error
 		if restore, err = suspendSelectedTriggers(ctx, db, "tbl_name", fixtureTriggerTables, keepFixtureTrigger); err != nil {
 			return err
@@ -134,7 +136,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 		if err := reindex(); err != nil {
 			return fmt.Errorf("indexes: %w", err)
 		}
-		if err := rebuildDerived(ctx, db, now); err != nil {
+		if err := rebuildDerived(ctx, db, now, g.embyFacetRefs); err != nil {
 			return fmt.Errorf("rebuild: %w", err)
 		}
 		if err := restore(); err != nil {
@@ -159,7 +161,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 // rebuildDerived rebuilds, from the stored rows, every table and column the
 // suspended triggers keep; TestGenerateMatchesLiveTriggers proves the
 // result is what the triggers write.
-func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time) error {
+func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRefs []string) error {
 	// The live trigger uses SQLite's clock. Apply the fixture's requested
 	// cutoff when it gives a different date.
 	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles AS t SET show_added_ts=x.ts
@@ -222,8 +224,24 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time) error {
 	if err := catalog.RebuildSeasonSort(ctx, db, now.Unix()); err != nil {
 		return fmt.Errorf("rebuild season dates: %w", err)
 	}
+	if err := rebuildEmbyFacetIDs(ctx, db, embyFacetRefs); err != nil {
+		return fmt.Errorf("rebuild Emby facet IDs: %w", err)
+	}
 	// The library totals, the dashboard tally and the per-series ratings.
 	return catalog.RebuildLibraryCounts(ctx, db)
+}
+
+func rebuildEmbyFacetIDs(ctx context.Context, db *sql.DB, refs []string) error {
+	allocator, err := compactids.New(db)
+	if err != nil {
+		return err
+	}
+	for batch := range slices.Chunk(refs, fixtureRows) {
+		if _, err := allocator.CompactBatch(ctx, "emby", "facet-named", batch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // setAsideIndexes drops the explicit indexes on tables (primary keys and
@@ -332,6 +350,9 @@ type generator struct {
 	eps     []core.RatingKey
 	showEps []int // where each opened series' episodes start in eps
 
+	seenEmbyFacets map[string]bool // set only when the catalogue triggers are suspended
+	embyFacetRefs  []string
+
 	people      personDeck
 	used        map[int32]bool // people already credited on the current title
 	keywordPool *rand.Zipf
@@ -407,8 +428,37 @@ func (g *generator) write(b *pendingInsert) error {
 		g.tx = nil
 		return err
 	}
+	if g.seenEmbyFacets != nil {
+		g.recordEmbyFacets(b)
+	}
 	b.args, b.rows = b.args[:0], 0
 	return nil
+}
+
+// Live triggers allocate on the first insert of each reference. Batches for
+// different tables flush independently, so record the order here at the write.
+func (g *generator) recordEmbyFacets(b *pendingInsert) {
+	var prefix string
+	switch b.table {
+	case "catalog_genres":
+		prefix = "genre:"
+	case "catalog_studios":
+		prefix = "studio:"
+	case "catalog_keywords":
+		prefix = "tag:"
+	default:
+		return
+	}
+	// These batches write (key, value) for each fact.
+	for row := 0; row < b.rows; row++ {
+		value := b.args[row*b.width+1].(string)
+		if value == "" || g.seenEmbyFacets[prefix+value] {
+			continue
+		}
+		ref := prefix + value
+		g.seenEmbyFacets[ref] = true
+		g.embyFacetRefs = append(g.embyFacetRefs, ref)
+	}
 }
 
 func (g *generator) flush() error {

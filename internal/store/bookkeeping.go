@@ -31,6 +31,7 @@ type bookkeepingWriter struct {
 	mu      sync.Mutex
 	pending map[BookkeepingKey]*BookkeepingWrite
 	closed  bool
+	dropped int
 	stop    chan context.Context
 	done    chan struct{}
 }
@@ -72,7 +73,11 @@ func QueueBookkeeping(db *sql.DB, key BookkeepingKey, write BookkeepingWrite) bo
 	w := entry.(*bookkeepingWriter)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || (len(w.pending) >= DefaultOutboxCap && w.pending[key] == nil) {
+	if w.closed {
+		return false
+	}
+	if len(w.pending) >= DefaultOutboxCap && w.pending[key] == nil {
+		w.dropped++
 		return false
 	}
 	if prior := w.pending[key]; prior == nil || write.ObservedAt >= prior.ObservedAt {
@@ -149,7 +154,12 @@ func (w *bookkeepingWriter) flush(ctx context.Context) {
 	for key, write := range w.pending {
 		snapshot = append(snapshot, bookkeepingEntry{key: key, write: write})
 	}
+	dropped := w.dropped
+	w.dropped = 0
 	w.mu.Unlock()
+	if dropped > 0 {
+		slog.Warn("bookkeeping queue full", "dropped", dropped)
+	}
 	sort.Slice(snapshot, func(i, j int) bool {
 		a, b := snapshot[i].key, snapshot[j].key
 		if a.Kind != b.Kind {

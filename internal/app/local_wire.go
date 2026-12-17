@@ -298,30 +298,30 @@ func (a *App) arrManagesLocalRoot(ctx context.Context, root localmedia.Root) boo
 // real files on this node. With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
-	return a.localArrLookup(ctx, root.Path, nil, false)
+	return a.localArrLookup(ctx, root, nil, false)
 }
 
 func (a *App) localArrForPreview(ctx context.Context, root localmedia.Root, entries []localmedia.Entry) (map[string]identify.ArrInfo, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	return a.localArrLookup(ctx, root.Path, entries, false)
+	return a.localArrLookup(ctx, root, entries, false)
 }
 
-func (a *App) localArrLookup(ctx context.Context, root string, preview []localmedia.Entry, listingOnly bool) (map[string]identify.ArrInfo, error) {
-	if a.cfg == nil || a.db == nil || strings.TrimSpace(root) == "" {
+func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool) (map[string]identify.ArrInfo, error) {
+	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
 		return nil, nil
 	}
 	var linkPaths scan.LinkPaths
 	var paths *localArrScanPaths
-	relative := func(name string) (string, bool) { return canonicalFolderRel(root, name) }
+	relative := func(name string) (string, bool) { return canonicalFolderRel(root.Path, name) }
 	if !listingOnly {
-		linkPaths = a.localLinkPaths(ctx, root)
-		paths = newLocalArrScanPaths(root, linkPaths)
+		linkPaths = a.localLinkPaths(ctx, root.Path)
+		paths = newLocalArrScanPaths(root.Path, linkPaths)
 		relative = paths.relative
 	}
 	out := map[string]identify.ArrInfo{}
-	managedLookup := preview == nil && a.arrManagesLocalRoot(ctx, root)
+	managedLookup := !listingOnly && preview == nil && a.arrManagesLocalRoot(ctx, root)
 	if managedLookup && len(linkPaths.Mounts) > 0 {
 		// Use catalogued paths to find links below the root without walking it.
 		if svc := a.localMediaService(); svc != nil {

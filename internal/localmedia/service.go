@@ -27,6 +27,8 @@ import (
 // playback and watch-state writes never wait behind a scan (spec item 8).
 const BatchSize = 500
 
+const onlineRootsInvalidation = "local-root-online"
+
 // Options configures the Service.
 type Options struct {
 	Bus clusterbus.Bus
@@ -111,7 +113,7 @@ func New(db *sql.DB, o Options) (*Service, error) {
 		ttl = 5 * time.Second
 	}
 	return &Service{
-		onlineRoots:            clusterbus.NewSnapshot[bool](o.Bus, "local-root-online", ttl),
+		onlineRoots:            clusterbus.NewSnapshot[bool](o.Bus, onlineRootsInvalidation, ttl),
 		db:                     db,
 		nodeID:                 o.NodeID,
 		onAvailabilityChanged:  o.OnAvailabilityChanged,

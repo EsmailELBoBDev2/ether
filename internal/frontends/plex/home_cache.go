@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/activity"
 	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
 
 // Plex Home (/hubs, /hubs/promoted, /hubs/sections/{id}) is served from
@@ -129,7 +129,7 @@ type homeCache struct {
 	entries       map[string]*homeEntry
 	closing       bool
 	work          sync.WaitGroup
-	activity      lifecycle.Activity
+	activity      activity.Tracker
 	bytes         int64
 	progressBytes int64
 	generation    uint64

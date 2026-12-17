@@ -787,6 +787,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	r.p = core.PlaySession{
 		ID: row.ID, UserID: row.UserID, Key: row.Key, ClientID: row.ClientID,
 		Username: row.Username, TitleName: row.TitleName, StartedAt: row.StartedAt,
+		ViewerState:     row.ViewerState,
 		AttemptOutcome:  row.AttemptOutcome,
 		DeliveredOutput: row.DeliveredOutput,
 		Screen:          row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
@@ -800,6 +801,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 			Product: row.Client.Product, Platform: row.Client.Platform, Protocol: row.Client.Protocol,
 			Model: row.Client.Model, ClientIP: row.Client.ClientIP,
 		},
+	}
+	if row.ViewOffset != nil {
+		r.p.ViewOffset = new(*row.ViewOffset)
 	}
 	v.latest = r
 	if ended {

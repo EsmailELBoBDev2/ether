@@ -142,6 +142,7 @@ var tierTouchSources = []touchSource{
 	{table: "plex_downloads", column: "snapshot", form: touchScan},
 	{table: "plex_playqueues", column: "data", form: touchScan},
 	{table: "plex_sessions", column: "data", form: touchScan},
+	{table: "plex_restart_hls", column: "item"}, // Restart bindings need the title to reopen the same HLS stream.
 	{table: "plex_decision_arms", column: "title_key"},
 	{table: "plex_version_flows", column: "title_key"},
 	{table: "playback_live_sessions", column: "data", form: touchScan},

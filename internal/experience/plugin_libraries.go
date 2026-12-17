@@ -2244,15 +2244,9 @@ func (s *Service) filterPluginTitles(ctx context.Context, v *core.User, items []
 		if q.Watched != nil && (watched[t.Key].ViewCount > 0) != *q.Watched {
 			continue
 		}
-		ok, err := s.matchesUserQuery(ctx, v, t, sub)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out = append(out, t)
-		}
+		out = append(out, t)
 	}
-	return out, nil
+	return s.filterSearchUserQuery(ctx, v, out, sub)
 }
 
 func slicePluginTitles(items []core.Title, q frontend.ItemQuery) (core.Page, error) {

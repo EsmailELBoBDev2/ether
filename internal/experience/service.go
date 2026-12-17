@@ -2977,15 +2977,9 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			}
 			candidates = mergeRankedSearchTitles(parents, candidates)
 		}
-		items = make([]core.Title, 0, len(candidates))
-		for _, title := range candidates {
-			ok, e := s.matchesUserQuery(ctx, v, title, q)
-			if e != nil {
-				return frontend.SearchPage{}, false, e
-			}
-			if ok {
-				items = append(items, title)
-			}
+		items, err = s.filterSearchUserQuery(ctx, v, candidates, q)
+		if err != nil {
+			return frontend.SearchPage{}, false, err
 		}
 	}
 	var plugin pluginRead
@@ -3019,18 +3013,13 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 				return frontend.SearchPage{}, false, err
 			}
 			if handled && len(aiRaw) > 0 {
-				aiItems = make([]core.Title, 0, len(aiRaw))
-				for _, title := range aiRaw {
-					if !s.visible(ctx, v, &title) {
-						continue
-					}
-					ok, e := s.matchesUserQuery(ctx, v, title, q)
-					if e != nil {
-						return frontend.SearchPage{}, false, e
-					}
-					if ok {
-						aiItems = append(aiItems, title)
-					}
+				allowed, e := s.visibleCandidates(ctx, v, aiRaw)
+				if e != nil {
+					return frontend.SearchPage{}, false, e
+				}
+				aiItems, e = s.filterSearchUserQuery(ctx, v, allowed, q)
+				if e != nil {
+					return frontend.SearchPage{}, false, e
 				}
 			}
 		}
@@ -4288,6 +4277,60 @@ func containsMediaType(types []core.MediaType, want core.MediaType) bool {
 		}
 	}
 	return false
+}
+
+// filterSearchUserQuery applies the result-window filters, then reads each
+// requested viewer-dependent fact for all remaining candidates together.
+func (s *Service) filterSearchUserQuery(ctx context.Context, v *core.User, items []core.Title, q frontend.ItemQuery) ([]core.Title, error) {
+	filter := q
+	filter.Watched, filter.Favorite, filter.Resumable = nil, nil, false
+	out := make([]core.Title, 0, len(items))
+	for _, title := range items {
+		if ok, err := s.matchesUserQuery(ctx, v, title, filter); err != nil {
+			return nil, err
+		} else if ok {
+			out = append(out, title)
+		}
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	if q.Watched != nil {
+		watched, err := s.titlesWatched(ctx, v, out)
+		if err != nil {
+			return nil, err
+		}
+		out = slices.DeleteFunc(out, func(t core.Title) bool { return watched[t.Key] != *q.Watched })
+	}
+	if len(out) == 0 || (!q.Resumable && q.Favorite == nil) {
+		return out, nil
+	}
+	keys := make([]core.RatingKey, len(out))
+	for i := range out {
+		keys[i] = out[i].Key
+	}
+	if q.Resumable {
+		states, err := s.d.State.GetMany(ctx, v.ID, keys)
+		if err != nil {
+			return nil, err
+		}
+		out = slices.DeleteFunc(out, func(t core.Title) bool { return states[t.Key].ViewOffset <= 0 })
+	}
+	if q.Favorite != nil {
+		if s.d.IsFavorite == nil && s.d.IsFavoriteMany == nil {
+			return nil, errors.New("experience: favorites unavailable")
+		}
+		states := make(map[core.RatingKey]core.WatchStatus, len(out))
+		keys = keys[:0]
+		for _, t := range out {
+			keys = append(keys, t.Key)
+		}
+		if err := s.fillFavorites(ctx, v, keys, states); err != nil {
+			return nil, err
+		}
+		out = slices.DeleteFunc(out, func(t core.Title) bool { return states[t.Key].IsFavorite != *q.Favorite })
+	}
+	return out, nil
 }
 
 func (s *Service) matchesUserQuery(ctx context.Context, v *core.User, t core.Title, q frontend.ItemQuery) (bool, error) {

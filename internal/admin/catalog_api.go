@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
@@ -463,34 +464,41 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 		items []core.Title
 		err   error
 	)
+	readCtx, cancel := frontend.SearchBudget(ctx)
+	defer cancel()
+	var episodeRead <-chan []core.Title
+	if commandSearch {
+		if search, ok := h.deps.CatalogHelper.(interface {
+			SearchEpisodeTitles(context.Context, string, int) ([]core.Title, error)
+		}); ok {
+			episodeRead = frontend.StartSearchRead(readCtx, func(ctx context.Context) []core.Title {
+				episodes, _ := search.SearchEpisodeTitles(ctx, q.Get("q"), window)
+				return episodes
+			})
+		}
+	}
 	if browser, ok := h.deps.CatalogHelper.(CatalogBrowser); ok && withOrder && strings.TrimSpace(q.Get("q")) == "" {
-		page, browseErr := browser.BrowseTitles(ctx, core.BrowseQuery{
+		page, browseErr := browser.BrowseTitles(readCtx, core.BrowseQuery{
 			Filter: core.Filter{Type: core.TypeShow, LocalOnly: true},
 			Limit:  limit, Sort: core.SortPopularity, Desc: true, NoTotal: true,
 		})
 		items, err = page.Items, browseErr
 	} else if (q.Get("all") == "1" || q.Get("all") == "true") && h.deps.CatalogHelper != nil {
 		if all, ok := h.deps.CatalogHelper.(CatalogUnfilteredSearch); ok {
-			items, err = all.SearchAllTitles(ctx, q.Get("q"), typ, window)
+			items, err = all.SearchAllTitles(readCtx, q.Get("q"), typ, window)
 		} else {
-			items, err = h.deps.CatalogHelper.SearchTitles(ctx, q.Get("q"), typ, window)
+			items, err = h.deps.CatalogHelper.SearchTitles(readCtx, q.Get("q"), typ, window)
 		}
 	} else {
 		// The console search finds titles hidden from browsing only.
-		items, err = h.deps.CatalogHelper.SearchTitles(ctx, q.Get("q"), typ, window)
+		items, err = h.deps.CatalogHelper.SearchTitles(readCtx, q.Get("q"), typ, window)
 	}
 	if err != nil {
 		h.writeServiceError(w, err)
 		return
 	}
-	if commandSearch {
-		if search, ok := h.deps.CatalogHelper.(interface {
-			SearchEpisodeTitles(context.Context, string, int) ([]core.Title, error)
-		}); ok {
-			// Episode matches supplement the owner's global title search.
-			episodes, _ := search.SearchEpisodeTitles(ctx, q.Get("q"), window)
-			items = append(items, episodes...)
-		}
+	if episodeRead != nil {
+		items = append(items, frontend.ReadSearchResult(readCtx, episodeRead)...)
 	}
 	titleQuery := catalog.IsExternalTitleSearch(q.Get("q"))
 	if !titleQuery {

@@ -228,6 +228,8 @@ type mediaObservation struct {
 	credited    int
 	writeFailed bool
 	continuous  bool
+	manifest    bool
+	head        bool
 }
 
 func (w *mediaObservation) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -242,6 +244,11 @@ func (w *mediaObservation) Write(p []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	n, err := w.ResponseWriter.Write(p)
+	if w.manifest {
+		w.bytes += n
+		w.writeFailed = w.writeFailed || err != nil || n != len(p)
+		return n, err
+	}
 	if w.bytes == 0 && n > 0 && err == nil {
 		w.ss.mu.Lock()
 		first := !w.ss.firstMediaByte
@@ -253,7 +260,7 @@ func (w *mediaObservation) Write(p []byte) (int, error) {
 		}
 	}
 	w.bytes += n
-	w.writeFailed = w.writeFailed || err != nil
+	w.writeFailed = w.writeFailed || err != nil || n != len(p)
 	if n > 0 && err == nil && w.status >= 200 && w.status < 300 {
 		var firstContinuous bool
 		var snap core.PlaySession
@@ -291,15 +298,37 @@ func (s *Service) observeMedia(w http.ResponseWriter, ss *session) *mediaObserva
 func (s *Service) observeRequestedMedia(w http.ResponseWriter, r *http.Request, ss *session) *mediaObservation {
 	observation := s.observeMedia(w, ss)
 	observation.requestCtx = r.Context()
+	observation.head = r.Method == http.MethodHead
 	return observation
 }
 
 func (s *Service) observeContinuousMedia(w http.ResponseWriter, ss *session) *mediaObservation {
 	return &mediaObservation{ResponseWriter: w, s: s, ss: ss, started: time.Now(), continuous: true}
 }
+
+func (s *Service) observeManifest(w http.ResponseWriter, r *http.Request, ss *session) *mediaObservation {
+	observation := s.observeRequestedMedia(w, r, ss)
+	observation.manifest = true
+	return observation
+}
+
 func (w *mediaObservation) done() {
 	ss := w.ss
-	success := w.status >= 200 && w.status < 300 && w.bytes > 0 && !w.writeFailed
+	success := !w.head && w.status >= 200 && w.status < 300 && w.bytes > 0 && !w.writeFailed
+	if w.manifest {
+		if success && w.requestCtx.Err() == nil {
+			ss.mu.Lock()
+			if !ss.closed {
+				// A manifest poll renews the tune without recording playback.
+				ss.lastControl = w.s.clockNow()
+			}
+			ss.mu.Unlock()
+		}
+		return
+	}
+	if success && w.requestCtx != nil && w.requestCtx.Err() == nil {
+		w.s.touchMedia(ss)
+	}
 	failed := w.status >= 400 || w.writeFailed
 	now := time.Now()
 	var snap core.PlaySession

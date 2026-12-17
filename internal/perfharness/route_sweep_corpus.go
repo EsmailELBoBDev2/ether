@@ -119,6 +119,13 @@ func sweepCorpusClient(base Client, name, format string, corpus []conform.Reques
 
 func sweepContractSteps(client Client) []Step {
 	var paths []string
+	var steps []Step
+	if client.Name == "infuse-jellyfin" || client.Name == "emby-sdk" {
+		steps = append(steps,
+			Step{Name: "Quick Connect poll without a secret", Path: "/QuickConnect/Connect", ExpectedStatus: http.StatusBadRequest},
+			Step{Name: "Quick Connect poll with an invalid secret", Path: "/QuickConnect/Connect?secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ExpectedStatus: http.StatusUnauthorized},
+		)
+	}
 	switch client.Name {
 	case "plex-web":
 		// Plex Web's Collections tab, plus the section dispatcher leaves
@@ -171,7 +178,7 @@ func sweepContractSteps(client Client) []Step {
 			"/collections/{velaCollection}?limit=1", "/collections/{velaCollection}/page",
 		}
 	}
-	steps := make([]Step, 0, len(paths))
+
 	for _, path := range paths {
 		steps = append(steps, Step{Name: "client contract " + path, Path: path, Class: classBrowse})
 	}

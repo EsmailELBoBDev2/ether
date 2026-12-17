@@ -122,14 +122,15 @@ type personalCredit struct {
 }
 
 type personalIdentityCache struct {
-	mu         sync.Mutex
-	items      map[string]personalIdentitySlot
-	saved      map[string][]personalShelf
-	loaded     map[string]personalIdentitySlot
-	loading    map[string]*personalLoad
-	inflight   map[string]chan struct{}
-	pending    []personalCredit
-	issueTimer *time.Timer
+	mu           sync.Mutex
+	items        map[string]personalIdentitySlot
+	saved        map[string][]personalShelf
+	loaded       map[string]personalIdentitySlot
+	loading      map[string]*personalLoad
+	inflight     map[string]chan struct{}
+	pending      []personalCredit
+	issueTimer   *time.Timer
+	creditsReady chan struct{}
 	// saveSeq numbers each viewer's saved list, so a save deferred behind a
 	// play start never overwrites a newer one.
 	saveSeq map[string]uint64
@@ -1093,6 +1094,9 @@ func (i *instance) queuePersonalCredit(v *frontend.Viewer, dev frontend.Device, 
 	if len(i.personal.pending) >= 128 {
 		i.personal.pending = i.personal.pending[1:]
 	}
+	if len(i.personal.pending) == 0 {
+		i.personal.creditsReady = make(chan struct{})
+	}
 	i.personal.pending = append(i.personal.pending, credit)
 	if i.personal.issueTimer != nil {
 		i.personal.issueTimer.Stop()
@@ -1107,6 +1111,10 @@ func (i *instance) flushPersonalCredits() {
 	i.personal.mu.Lock()
 	pending := i.personal.pending
 	i.personal.pending = nil
+	if i.personal.creditsReady != nil {
+		close(i.personal.creditsReady)
+		i.personal.creditsReady = nil
+	}
 	i.personal.mu.Unlock()
 	if len(pending) == 0 || i.life.Err() != nil {
 		return

@@ -377,3 +377,10 @@ func (i *instance) Close(context.Context) error {
 	}
 	return nil
 }
+
+func (i *instance) BackgroundSignals() []<-chan struct{} {
+	i.personal.mu.Lock()
+	pending := i.personal.creditsReady
+	i.personal.mu.Unlock()
+	return []<-chan struct{}{pending, i.work.Idle()}
+}

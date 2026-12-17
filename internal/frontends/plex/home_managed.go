@@ -103,8 +103,10 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				build: build, tmpl: tmpl, pr: prc, flight: started}
 			e.tmpl, e.pr, e.build, e.scope = tmpl, prc, build, input.scope
 			c.work.Add(1)
+			c.activity.Add()
 			go func() {
 				defer c.work.Done()
+				defer c.activity.Done()
 				s.buildManagedHome(parent, input, rev)
 			}()
 			// Only the request that admitted a cold build computes the short
@@ -113,8 +115,10 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				select {
 				case homeFallbackWorkers <- struct{}{}:
 					c.work.Add(1)
+					c.activity.Add()
 					go func() {
 						defer c.work.Done()
+						defer c.activity.Done()
 						defer func() { <-homeFallbackWorkers }()
 						s.buildManagedFallback(r, input, rev)
 					}()

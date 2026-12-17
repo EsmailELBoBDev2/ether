@@ -318,10 +318,14 @@ func (e *Engine) scheduleRebuild(userID int64) {
 		return
 	}
 	if t, ok := e.debounce[userID]; ok {
-		t.Reset(e.opts.RebuildDebounce)
+		if t.Stop() {
+			t.Reset(e.opts.RebuildDebounce)
+		}
 		return
 	}
+	e.work.Add()
 	e.debounce[userID] = time.AfterFunc(e.opts.RebuildDebounce, func() {
+		defer e.work.Done()
 		e.mu.Lock()
 		delete(e.debounce, userID)
 		e.mu.Unlock()

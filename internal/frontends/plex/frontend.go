@@ -336,3 +336,10 @@ func settingsSchema() frontend.SettingsSchema {
 		{Key: "viewerId", Kind: "viewer"},
 	}}}}
 }
+
+func (i *plexInstance) BackgroundSignals() []<-chan struct{} {
+	if i.server == nil {
+		return nil
+	}
+	return i.server.backgroundSignals()
+}

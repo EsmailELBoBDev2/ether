@@ -196,6 +196,10 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 	return nil
 }
 
+// The sweep advances on completion signals. This deadline only diagnoses a
+// stuck worker; queue depth and slow fixture disks are not pass criteria.
+const routeSweepHangTimeout = 5 * time.Minute
+
 func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
@@ -230,7 +234,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	runner := perfharness.NewRunner(port, true, viewers)
 	defer runner.Close()
 	runner.SetRequestTime(perfGateNow())
-	runner.SetTimeout(8 * time.Second)
+	runner.SetTimeout(routeSweepHangTimeout)
 	inventory := perfMatrixInventory(t, initial, map[string]bool{
 		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true,
 	}, nil, true)
@@ -257,8 +261,10 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 	}()
 	setup := func() ([]perfharness.SweepWorker, error) {
-		if !initial.quiesce(ctx, 15*time.Second) {
-			return nil, fmt.Errorf("fixture background work did not settle")
+		settleCtx, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
+		defer cancel()
+		if err := initial.waitForIdle(settleCtx); err != nil {
+			return nil, fmt.Errorf("waiting for fixture background work: %w", err)
 		}
 		database := initial.cfg.Read().Database.URL
 		if os.Getenv(PerfGatePGEnv) == "" {
@@ -374,13 +380,15 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true
-			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(ctx, 3*time.Second) }
+			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(ctx, routeSweepHangTimeout) }
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = rec
 			}
 			a.perf.mu.Unlock()
-			if !a.quiesce(ctx, 5*time.Second) {
-				return fmt.Errorf("cold fixture startup did not settle")
+			settleCtx, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
+			defer cancel()
+			if err := a.waitForIdle(settleCtx); err != nil {
+				return fmt.Errorf("waiting for cold fixture startup: %w", err)
 			}
 			active.Store(a)
 			return nil
@@ -648,6 +656,7 @@ func routeSweepSkips() map[perfharness.MatrixRouteKey]string {
 	// sessions and dispatcher mounts with the route matrix.
 	skips := matrixRouteExceptions()
 	addRouteSweepFixtureSkips(skips)
+	skips[perfharness.MatrixRouteKey{Surface: "emby", Method: http.MethodGet, Pattern: "/emby/SyncPlay/List"}] = "SyncPlay is a Jellyfin endpoint, with no matching request in the Emby client captures"
 	for _, entry := range []struct{ surface, path string }{
 		{"console", "/ether/api/stream"},
 		{"vela", "/vela/v0/events"},

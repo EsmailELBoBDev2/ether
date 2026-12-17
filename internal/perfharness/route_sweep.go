@@ -66,6 +66,9 @@ type SweepWorker struct {
 // SweepRoutes measures registered reads and every client request variant.
 // The route matcher checks which handler actually served each request.
 func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
+	// The console forwards a slashless extension mount to its exact root.
+	// Keep the slashful registration intact so it never matches a subtree.
+	inventory = addSweepConsoleRootAliases(inventory)
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
 		matching[surface] = slices.Clone(routes)
@@ -109,7 +112,12 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 			}
 			if client.Surface == "console" {
 				s.vars["token"] = login.vars["token"]
+				s.vars["sweepContactViewer"] = login.vars["viewerId"]
 			}
+		}
+		if client.Surface == "emby" || client.Surface == "jellyfin" {
+			s.vars["position_ticks"] = "1000000"
+			s.vars["play_session_id"] = "route-sweep-playback"
 		}
 		mount := client.SharedPrefix + client.Prefix
 		// Use existing fixture discovery, without executing mutation workflows.
@@ -233,8 +241,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				s := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
 				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{"))
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
+				quick := strings.HasPrefix(request.step.Path, "/QuickConnect/Connect?") && strings.Contains(request.step.Path, "{sweepQuickSecret}")
 				_, missing, pathOK := expand(request.step.Path, s.vars)
-				if request.skip == "" && (pathOK || queue || row) {
+				if request.skip == "" && (pathOK || queue || row || quick) {
 					if err := worker.Cold(staticSweepRank(request.key) == 0); err != nil {
 						errs[workerID] = fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
 						return
@@ -243,6 +252,12 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					switch {
 					case queue:
 						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars), worker.Port)
+						worker.Trace(setupResult.Tag)
+					case quick:
+						// Poll secrets expire against the real clock. Start the
+						// flow on the clone immediately before measuring it.
+						delete(s.vars, "sweepQuickSecret")
+						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepQuickConnect(), worker.Port)
 						worker.Trace(setupResult.Tag)
 					case row:
 						step := Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}
@@ -308,6 +323,34 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 	}
 	running.Wait()
 	return results, errors.Join(errs...)
+}
+
+func addSweepConsoleRootAliases(inventory MatrixRoutes) MatrixRoutes {
+	routes := inventory["console"]
+	if len(routes) == 0 {
+		return inventory
+	}
+	aliases := make(map[string][]conform.Route)
+	for _, rt := range routes {
+		if path, ok := strings.CutSuffix(rt.Pattern, "/{$}"); ok &&
+			(rt.Method == http.MethodGet || rt.Method == http.MethodHead) {
+			aliases[path] = append(aliases[path], conform.Route{Method: rt.Method, Pattern: path})
+		}
+	}
+	console := make([]conform.Route, 0, len(routes))
+	for _, rt := range routes {
+		if roots := aliases[rt.Pattern]; rt.Method == "*" && len(roots) != 0 {
+			console = append(console, roots...)
+			continue
+		}
+		if rt.Method == "*" && strings.HasSuffix(rt.Pattern, "/") && len(aliases[strings.TrimSuffix(rt.Pattern, "/")]) != 0 {
+			continue
+		}
+		console = append(console, rt)
+	}
+	out := maps.Clone(inventory)
+	out["console"] = console
+	return out
 }
 
 func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relative string) Step {
@@ -631,6 +674,9 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 		}
 	case "console":
 		pattern = "/ether" + pattern
+		if root, ok := strings.CutSuffix(pattern, "/{$}"); ok && root == key.Pattern {
+			pattern = root
+		}
 	case "jellyfin", "emby":
 		pattern = "/" + key.Surface + pattern
 	}

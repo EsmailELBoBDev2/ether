@@ -52,6 +52,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/homefilter"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/recommend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
@@ -271,18 +272,18 @@ type Engine struct {
 	rec     *recorder
 	loc     *time.Location
 
-	mu             sync.Mutex
-	closed         bool
-	coldDeadline   time.Time // non-zero after the first cold-model wait starts
-	models         map[int64]*userModel
-	pageModels     map[int64]pageModel
-	users          map[int64]core.User
-	lastCtx        map[int64]core.HubContext
-	flights        map[int64]*flight
-	buildCallbacks int // post-build warmers running outside the model flight
-	modelRetries   map[int64]time.Time
-	debounce       map[int64]*time.Timer
-	version        uint64
+	mu           sync.Mutex
+	closed       bool
+	coldDeadline time.Time // non-zero after the first cold-model wait starts
+	models       map[int64]*userModel
+	pageModels   map[int64]pageModel
+	users        map[int64]core.User
+	lastCtx      map[int64]core.HubContext
+	flights      map[int64]*flight
+	work         lifecycle.Activity
+	modelRetries map[int64]time.Time
+	debounce     map[int64]*time.Timer
+	version      uint64
 	// pages are the saved Recommendations pages (pages.go); saveMu
 	// serializes page writes.
 	pages         map[core.PageKey]core.RowPage
@@ -423,8 +424,11 @@ func (e *Engine) Close() {
 		return
 	}
 	e.closed = true
-	for _, t := range e.debounce {
-		t.Stop()
+	for user, t := range e.debounce {
+		if t.Stop() {
+			delete(e.debounce, user)
+			e.work.Done()
+		}
 	}
 	e.mu.Unlock()
 	e.SetBus(nil)
@@ -1306,20 +1310,12 @@ func userID(u *core.User) int64 {
 	return u.ID
 }
 
-// BackgroundBusy is how many viewer models are being rebuilt or waiting on
-// a debounced rebuild: the performance gate waits for none before each
-// measured request.
-func (e *Engine) BackgroundBusy() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	busy := len(e.flights) + len(e.debounce) + e.buildCallbacks
-	for _, entry := range e.owner {
-		if entry.loading {
-			busy++
-		}
-	}
-	return busy
-}
+// BackgroundBusy counts queued and running model and row work.
+func (e *Engine) BackgroundBusy() int { return e.work.Busy() }
+
+// BackgroundIdle signals when viewer models, placed rows and their
+// post-build callbacks have drained.
+func (e *Engine) BackgroundIdle() <-chan struct{} { return e.work.Idle() }
 
 // FlushDebounced starts every debounced rebuild now instead of after its
 // delay, so the performance gate can wait for it rather than for the timer.
@@ -1335,5 +1331,6 @@ func (e *Engine) FlushDebounced() {
 	e.mu.Unlock()
 	for _, user := range users {
 		e.request(user)
+		e.work.Done()
 	}
 }

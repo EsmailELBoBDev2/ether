@@ -51,8 +51,10 @@ func (s *Service) requestGateSeed(input discoverySnapshot) bool {
 	}
 	s.gateSeeds[policy] = gateSeedState{running: true}
 	s.bg.Add(1)
+	s.gateSeedWork.Add()
 	go func() {
 		defer s.bg.Done()
+		defer s.gateSeedWork.Done()
 		complete, err := s.seedGatePolicy(core.WithLocalResponse(s.bgCtx), input)
 		if err != nil && s.bgCtx.Err() == nil {
 			s.log.Warn("availability gate seeding paused", "error", err)
@@ -255,3 +257,6 @@ func (s *Service) provisionalGateKeys(ctx context.Context, titles map[core.Ratin
 		rows.Close()
 	}
 }
+
+// GateSeedsIdle signals when all active gate policy seeds finish.
+func (s *Service) GateSeedsIdle() <-chan struct{} { return s.gateSeedWork.Idle() }

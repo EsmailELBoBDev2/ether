@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
 
 // Plex Home (/hubs, /hubs/promoted, /hubs/sections/{id}) is served from
@@ -128,6 +129,7 @@ type homeCache struct {
 	entries       map[string]*homeEntry
 	closing       bool
 	work          sync.WaitGroup
+	activity      lifecycle.Activity
 	bytes         int64
 	progressBytes int64
 	generation    uint64
@@ -649,6 +651,7 @@ func (s *Server) queueHomeRefresh(key string, expected *homeEntry) {
 		return
 	}
 	e.queued = true
+	c.activity.Add()
 	c.mu.Unlock()
 	select {
 	case c.queue <- key:
@@ -658,6 +661,7 @@ func (s *Server) queueHomeRefresh(key string, expected *homeEntry) {
 			e.queued = false
 		}
 		c.mu.Unlock()
+		c.activity.Done()
 	}
 }
 
@@ -670,6 +674,7 @@ func (s *Server) homeRefresher() {
 			return
 		case key := <-s.homeCache().queue:
 			s.refreshHome(key)
+			s.homeCache().activity.Done()
 		}
 	}
 }
@@ -838,4 +843,17 @@ func (s *Server) BackgroundBusy() int {
 		}
 	}
 	return n
+}
+
+func (s *Server) backgroundSignals() []<-chan struct{} {
+	var guide <-chan struct{}
+	s.liveGuideDay.mu.Lock()
+	if s.liveGuideDay.building {
+		guide = s.liveGuideDay.ready
+	}
+	s.liveGuideDay.mu.Unlock()
+	if c := s.homeCache(); c != nil {
+		return []<-chan struct{}{guide, c.activity.Idle()}
+	}
+	return []<-chan struct{}{guide}
 }

@@ -1084,7 +1084,8 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		ctx = core.WithReleaseHealthCheck(ctx)
 	}
 	vkey := vault.KeyOf(rel)
-	if s.deadHereKey != nil && vkey == "" && s.vault != nil && rel.Protocol == core.ProtocolUsenet {
+	deadHere := false
+	if s.deadHereKey != nil && vkey == "" && s.vault != nil && s.indexer != nil && rel.Protocol != core.ProtocolTorrent {
 		// Play refuses a release whose stored copy a check proved dead on
 		// these providers; the owner's check tests that stored copy again,
 		// without a new download, and records the result on it.
@@ -1092,7 +1093,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		if err != nil {
 			return HealthResult{}, err
 		}
-		vkey = k
+		vkey, deadHere = k, k != ""
 	}
 	if s.indexer == nil && (vkey == "" || s.vault == nil || rel.Protocol == core.ProtocolTorrent) {
 		return HealthResult{}, fmt.Errorf("resolver: no indexer configured")
@@ -1104,7 +1105,21 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	var nzb []byte
 	var vaultRec *vault.Record
 	var err error
-	if vkey != "" && s.vault != nil && rel.Protocol != core.ProtocolTorrent {
+	if deadHere {
+		// The stored copy, read as Play reads it for this release: the
+		// same pack narrowing and descriptor checks, from the vault only.
+		stored := rel
+		stored.IndexerID, stored.GUID = vault.IndexerID, "vault:"+string(vkey)
+		nzb, err = s.indexer.FetchNZB(ctx, stored)
+		if err != nil && !errors.Is(err, core.ErrNotMediaFile) {
+			if ctx.Err() != nil {
+				return HealthResult{}, ctx.Err()
+			}
+			// A storage problem is not a verdict: nothing is downloaded,
+			// stored or blocked.
+			return HealthResult{}, fmt.Errorf("resolver: stored copy of %q: %w", rel.Name, err)
+		}
+	} else if vkey != "" && s.vault != nil && rel.Protocol != core.ProtocolTorrent {
 		vaultRec, err = s.vault.Get(ctx, vkey)
 		if err == nil && vaultRec != nil && vaultRec.Kind == vault.KindUsenet && len(vaultRec.XML) > 0 {
 			nzb = vaultRec.XML

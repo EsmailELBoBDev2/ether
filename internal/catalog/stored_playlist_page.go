@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -25,12 +26,22 @@ func (c *Catalog) StoredPlaylistPage(ctx context.Context, userID int64, key core
 	if len(clauses) == 0 {
 		return core.Page{}, false, nil
 	}
+	snapshot := &sql.TxOptions{ReadOnly: true}
+	if store.DialectOf(c.db) == store.Postgres {
+		snapshot.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := c.db.BeginTx(ctx, snapshot)
+	if err != nil {
+		return core.Page{}, false, err
+	}
+	defer tx.Rollback()
+
 	const membership = ` FROM state_playlist_items m
 	WHERE m.playlist_id=(SELECT id FROM state_playlists WHERE id=? AND user_id=? AND smart=0)`
 	bind := []any{key.TMDB(), userID}
 	var total, first, last int
 	var unsupported bool
-	err := c.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(MIN(position),0),COALESCE(MAX(position),-1),"+
+	err = tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(MIN(position),0),COALESCE(MAX(position),-1),"+
 		"EXISTS (SELECT 1"+membership+" AND NOT EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=m.rating_key AND t.show_key=0 AND ("+
 		strings.Join(clauses, " OR ")+") LIMIT 1 OFFSET 0) LIMIT 1)"+membership,
 		append(append(append([]any(nil), bind...), args...), bind...)...).Scan(&total, &first, &last, &unsupported)
@@ -40,7 +51,7 @@ func (c *Catalog) StoredPlaylistPage(ctx context.Context, userID int64, key core
 
 	page := core.Page{Total: total}
 	if offset >= total {
-		return page, true, nil
+		return page, true, tx.Commit()
 	}
 	// Mutation writes dense positions. Legacy gaps still use the position
 	// index to locate the requested window.
@@ -52,7 +63,7 @@ func (c *Catalog) StoredPlaylistPage(ctx context.Context, userID int64, key core
 		query += " ORDER BY m.position LIMIT ? OFFSET ?"
 		bind = append(bind, limit, offset)
 	}
-	rows, err := c.db.QueryContext(ctx, query, bind...)
+	rows, err := tx.QueryContext(ctx, query, bind...)
 	if err != nil {
 		return core.Page{}, true, err
 	}
@@ -73,6 +84,9 @@ func (c *Catalog) StoredPlaylistPage(ctx context.Context, userID int64, key core
 		return core.Page{}, true, err
 	}
 	if err := rows.Close(); err != nil {
+		return core.Page{}, true, err
+	}
+	if err := tx.Commit(); err != nil {
 		return core.Page{}, true, err
 	}
 	titles, err := c.titlesInKeyOrderMode(ctx, keys, false)

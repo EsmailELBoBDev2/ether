@@ -680,7 +680,7 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.RatingPalette = strings.ToLower(strings.TrimSpace(ov.RatingPalette))
 	ov.RibbonShape = strings.ToLower(strings.TrimSpace(ov.RibbonShape))
 	ov.RibbonFinish = strings.ToLower(strings.TrimSpace(ov.RibbonFinish))
-	ov.RibbonContent = strings.ToLower(strings.TrimSpace(v.RibbonContent))
+	ov.RibbonContent = strings.ToLower(strings.TrimSpace(ov.RibbonContent))
 	ov.RibbonTrigger = strings.ToLower(strings.TrimSpace(ov.RibbonTrigger))
 	ov.RibbonText = sanitizeLabel(ov.RibbonText)
 	ov.RibbonColor = strings.ToLower(strings.TrimSpace(ov.RibbonColor))

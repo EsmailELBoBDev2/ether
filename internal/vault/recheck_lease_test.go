@@ -134,6 +134,9 @@ func TestRecheckLockedOutNodeGivesTheWalkBack(t *testing.T) {
 			if wait, _ := run.r.step(t.Context()); wait != recheckLockoutPoll {
 				t.Fatalf("locked-out owner again: wait %v", wait)
 			}
+			if again, _ := run.holder(); again != holder {
+				t.Fatalf("the locked-out owner's step moved the walk from %q to %q", holder, again)
+			}
 			if got := len(strings.Fields(run.v.seen())); got != tc.checks {
 				t.Fatalf("the locked-out owner checked: %q", run.v.seen())
 			}
@@ -331,7 +334,9 @@ func TestRecheckPaceCountsFromTheCheck(t *testing.T) {
 	defer r.Close()
 	r.step(t.Context())
 	began := run.now // the read took 40 s; the verification began after it
-	run.now = began.Add(gap - time.Second - 40*time.Second)
+	// 20 s short of the pace after the stamp; a stamp taken before the
+	// read would put this 20 s past it.
+	run.now = began.Add(gap - 20*time.Second)
 	if wait, _ := r.step(t.Context()); wait <= 0 {
 		t.Fatal("checked within the pace")
 	}

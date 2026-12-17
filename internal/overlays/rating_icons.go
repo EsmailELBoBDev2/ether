@@ -59,7 +59,9 @@ func builtinRatingIcon(b ratings.Badge) string {
 	switch b.Source {
 	case "tomatoes", "rt_critic":
 		name = "rt-rotten"
-		if b.Value >= 0.6*b.Scale {
+		if b.State == "certified" {
+			name = "rt-certified"
+		} else if b.Value >= 0.6*b.Scale {
 			name = "rt-fresh"
 		}
 	case "popcorn", "rt_audience":

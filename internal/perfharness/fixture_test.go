@@ -271,7 +271,7 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 			t.Errorf("%s: rebuilt %d rows, live triggers %d rows, or contents differ", name, len(a), len(b))
 		}
 	}
-	for _, name := range []string{"catalog_genre_pairs", "catalog_person_names", "catalog_credits", "catalog_crowd", "catalog_collections", "state_history_events"} {
+	for _, name := range []string{"catalog_genre_pairs", "catalog_person_names", "catalog_credits", "catalog_crowd", "catalog_collections", "catalog_plex_part_anchors", "state_history_events"} {
 		if len(dump(rebuilt, tables[name])) == 0 {
 			t.Errorf("%s is empty", name)
 		}

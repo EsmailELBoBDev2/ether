@@ -115,7 +115,7 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 	// These apps handle original-file playback themselves. Once the
 	// source passed negotiation, an optional remux only changes its delivery.
 	if healthSafety && !r.PreferRemux && dec.Kind == core.DecisionDirectPlay &&
-		(plexAppleTVClient(r.Caps.Protocol, r.Caps) ||
+		(plexAppleTVClient(string(r.Caps.Protocol), r.Caps) ||
 			(r.Caps.Protocol == "plex" && strings.EqualFold(r.Caps.Product, "Plex for iOS")) ||
 			clientreg.InfuseJellyfin(r.Caps.Product) || (strings.EqualFold(r.Caps.Product, "VidHub") || strings.HasPrefix(strings.ToLower(r.Caps.Product), "vidhub/")) ||
 			strings.Contains(strings.ToLower(r.Caps.Product), "swiftfin")) {

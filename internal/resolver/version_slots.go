@@ -1807,6 +1807,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				}
 				nzb, err := s.fetchPlaybackCandidate(ctx, m.rel)
 				p.trace.Candidates[m.trace].Attempted = true
+				p.trace.Candidates[m.trace].grabAttempted = true
 				p.trace.Candidates[m.trace].FetchDuration = time.Since(at)
 				if err == nil {
 					winner := m

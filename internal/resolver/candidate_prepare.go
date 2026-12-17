@@ -841,7 +841,7 @@ func (c *candidateChecks) close() {
 func (s *Service) grabCandidate(ctx context.Context, rel core.Release) sourceAttemptResult {
 	started := time.Now()
 	nzb, err := s.fetchPlaybackCandidate(ctx, rel)
-	return describeSourceAttempt(ctx, validation{rel: rel, nzb: nzb, err: err, fetchDuration: time.Since(started)})
+	return describeSourceAttempt(ctx, validation{rel: rel, nzb: nzb, err: err, grabAttempted: true, fetchDuration: time.Since(started)})
 }
 
 func (s *Service) learnGrabbedContent(ctx context.Context, key core.RatingKey, rel core.Release, nzb []byte) (core.Release, []string) {

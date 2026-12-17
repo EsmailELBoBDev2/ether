@@ -111,6 +111,7 @@ func (s *Service) validateReady(ctx context.Context, cands []candidate, tr *Trac
 			cands[indexes[j]].rel = v.rel
 		}
 		ct := &tr.Candidates[cands[indexes[j]].trace]
+		ct.grabAttempted = v.grabAttempted
 		ct.FetchDuration, ct.HealthDuration = v.fetchDuration, v.healthDuration
 		ct.stagedHealth = v.stagedHealth
 		ct.HealthChecked, ct.Healthy = v.healthChecked, v.healthy && v.err == nil

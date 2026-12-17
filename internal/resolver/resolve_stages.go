@@ -175,6 +175,7 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 	nzb, err := attempt.nzb, attempt.err
 	ct := &trace.Candidates[cand.trace]
 	ct.Attempted = true
+	ct.grabAttempted = attempt.grabAttempted
 	ct.FetchDuration = attempt.fetchDuration
 	if attempt.outcome != attemptReady {
 		if ctx.Err() != nil {

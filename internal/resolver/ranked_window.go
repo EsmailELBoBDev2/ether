@@ -705,6 +705,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			}
 			ct := &tr.Candidates[cands[i].trace]
 			ct.Attempted = true
+			ct.grabAttempted = v.grabAttempted
 			ct.FetchDuration = v.fetchDuration
 			ct.HealthDuration = v.healthDuration
 			ct.stagedHealth = v.stagedHealth

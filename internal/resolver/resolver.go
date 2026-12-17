@@ -205,6 +205,7 @@ type CandidateTrace struct {
 	HealthDuration   time.Duration `json:"healthDuration"`
 	// err is the validation error behind Reason (uncached.go).
 	err            error
+	grabAttempted  bool
 	rangeFit       int
 	hybridDV       bool
 	reusedVerified bool
@@ -2823,6 +2824,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				nzb, err = s.fetchPlaybackCandidate(ctx, m.rel)
 			}
 			trace.Candidates[m.trace].Attempted = true
+			trace.Candidates[m.trace].grabAttempted = !verified
 			trace.Candidates[m.trace].FetchDuration = time.Since(at)
 			if err == nil {
 				winner := m

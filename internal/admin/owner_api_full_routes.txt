@@ -170,6 +170,8 @@ GET /api/subtitle-sync/
 POST /api/subtitle-sync/
 POST /api/subtitle-sync/{id...}
 GET /api/users
+POST /api/users/local
+POST /api/users/invite
 DELETE /api/users/{id}
 GET /api/users/{id}
 PATCH /api/users/{id}

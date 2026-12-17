@@ -625,6 +625,9 @@ func (a *App) onAuthViewerEvent(ev auth.ViewerEvent) {
 			StreamLimit:      ev.StreamLimit,
 			MaxContentRating: ev.MaxContentRating,
 			AllowedLibraries: libs,
+			PreferredQuality: ev.PreferredQuality,
+			MaxHeight:        ev.MaxHeight,
+			MaxBitrateKbps:   ev.MaxBitrateKbps,
 			Actor:            ev.Actor,
 		}, events.WithSource("auth"))
 	case "grant_revoked":
@@ -685,7 +688,7 @@ func (a *App) wireIdentityLocal(local *identity.Local) {
 	if a == nil || local == nil {
 		return
 	}
-	local.SetOnViewerCreated(func(viewerID int64, username, role, source string) {
+	local.SetOnViewerCreated(func(viewerID int64, username, role, source string, settings identity.ViewerSettings) {
 		if a.eventBus == nil {
 			return
 		}
@@ -701,7 +704,30 @@ func (a *App) wireIdentityLocal(local *identity.Local) {
 			Role:     role,
 			Source:   source,
 		}, events.WithSource("identity"))
+		a.onInitialViewerAccess(viewerID, username, settings)
 	})
+}
+
+// Initial settings are committed with membership. Publish through the same
+// access-change event path used for owner edits without rewriting the account.
+func (a *App) onInitialViewerAccess(viewerID int64, username string, settings identity.ViewerSettings) {
+	if !settings.HasOverrides() {
+		return
+	}
+	ev := auth.ViewerEvent{
+		Kind:             "access_changed",
+		ViewerID:         viewerID,
+		Username:         username,
+		Actor:            "owner",
+		StreamLimit:      settings.StreamLimit,
+		AllowedLibraries: settings.AllowedLibraries,
+	}
+	if prefs := settings.StreamPreferences; prefs != nil {
+		ev.PreferredQuality = prefs.PreferredQuality
+		ev.MaxHeight = prefs.MaxHeight
+		ev.MaxBitrateKbps = prefs.MaxBitrateKbps
+	}
+	a.onAuthViewerEvent(ev)
 }
 
 // wireIdentityGrants attaches grant revocation and first-seen device instrumentation.
@@ -880,6 +906,7 @@ func (a *App) wireIdentityInvite(inv *identity.Invite) {
 				Source:   "invite",
 				InviteID: ev.InviteID,
 			}, events.WithSource("identity"))
+			a.onInitialViewerAccess(ev.ViewerID, ev.Label, ev.Settings)
 		}
 	})
 }

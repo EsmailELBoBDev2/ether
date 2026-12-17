@@ -5920,7 +5920,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     if (seg[0] === "viewers" && seg[2] === "favorite-episode-alert") return json({ enabled: true });
 
     if (p === "/users/local" && method === "POST") {
-      const b = body as { username?: string; password?: string };
+      const b = body as { name?: string; username?: string; password?: string };
       if (!b.username || (b.password ?? "").length < 12)
         return err(
           400,
@@ -5932,7 +5932,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         id,
         plexId: 0,
         username: b.username,
-        title: b.username,
+        title: b.name?.trim() || b.username,
         isOwner: false,
         accessStatus: "active",
         plays30d: 0,

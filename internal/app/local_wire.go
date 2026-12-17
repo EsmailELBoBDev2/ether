@@ -2,9 +2,7 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -396,14 +394,7 @@ func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, prev
 			continue
 		}
 		source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
-		err := a.visitLocalArrTitles(ctx, source, row.URL, prefixes, func(id, key int64, data string) error {
-			if writer.Title != nil {
-				stamp := fmt.Sprintf("%d/%x", key, sha256.Sum256([]byte(data)))
-				reused, err := writer.Title(source, id, stamp)
-				if reused || err != nil {
-					return err
-				}
-			}
+		err := a.visitLocalArrTitles(ctx, source, row.URL, prefixes, writer.Title, func(key int64, data string) error {
 			var item collections.ArrItem
 			if json.Unmarshal([]byte(data), &item) != nil {
 				return nil

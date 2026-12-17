@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -52,7 +54,7 @@ func (a *App) localArrRootMappings(ctx context.Context, root string, row config.
 	return mappings, prefixes
 }
 
-func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefixes []string, visit func(int64, int64, string) error) error {
+func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefixes []string, start func(string, int64, int64) (bool, error), visit func(int64, string) error) error {
 	folder := catalog.ArrTitleFolderSQL(store.DialectOf(a.db))
 	// Legacy records can have only file paths. Their translated paths still
 	// have to pass the same root check as any other title.
@@ -77,15 +79,16 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 		}
 	}
 	type title struct {
-		id, key int64
-		data    string
+		id, key, revision int64
 	}
 	const batchSize = 16
 	var after int64 = -1
 	for {
 		batch, err := func() ([]title, error) {
 			args := append([]any{source, url, after}, scope...)
-			rows, err := a.db.QueryContext(ctx, `SELECT arr_id,key,data FROM arr_titles
+			rows, err := a.db.QueryContext(ctx, `SELECT arr_id,key,COALESCE((SELECT revision FROM arr_scan_title_revisions r
+					WHERE r.source_id=arr_titles.source_id AND r.arr_id=arr_titles.arr_id),0)
+				FROM arr_titles
 				WHERE source_id=? AND arr_url=? AND arr_id>? AND (`+strings.Join(conditions, " OR ")+`)
 				ORDER BY arr_id LIMIT 16`, args...)
 			if err != nil {
@@ -95,7 +98,7 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 			batch := make([]title, 0, batchSize)
 			for rows.Next() {
 				var t title
-				if err := rows.Scan(&t.id, &t.key, &t.data); err != nil {
+				if err := rows.Scan(&t.id, &t.key, &t.revision); err != nil {
 					return nil, err
 				}
 				batch = append(batch, t)
@@ -106,10 +109,27 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 			return err
 		}
 		for _, t := range batch {
-			if err := visit(t.id, t.key, t.data); err != nil {
+			after = t.id
+			if start != nil {
+				reused, err := start(source, t.id, t.revision)
+				if err != nil {
+					return err
+				}
+				if reused {
+					continue
+				}
+			}
+			var data string
+			err := a.db.QueryRowContext(ctx, `SELECT data FROM arr_titles WHERE source_id=? AND arr_id=? AND arr_url=?`, source, t.id, url).Scan(&data)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
 				return err
 			}
-			after = t.id
+			if err := visit(t.key, data); err != nil {
+				return err
+			}
 		}
 		if len(batch) < batchSize {
 			return nil

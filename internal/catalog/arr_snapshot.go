@@ -212,31 +212,42 @@ CREATE TRIGGER arr_project_downloads_delete AFTER DELETE ON arr_titles BEGIN
 func registerArrScanRevisions() {
 	const table = `CREATE TABLE arr_scan_revisions (
 		source_id TEXT PRIMARY KEY, revision BIGINT NOT NULL
+	);
+	CREATE TABLE arr_scan_title_revisions (
+		source_id TEXT NOT NULL, arr_id BIGINT NOT NULL, revision BIGINT NOT NULL,
+		PRIMARY KEY(source_id,arr_id)
 	);`
 	const bump = `INSERT INTO arr_scan_revisions(source_id,revision) VALUES (%s.source_id,1)
 		ON CONFLICT(source_id) DO UPDATE SET revision=arr_scan_revisions.revision+1;`
+	const mark = `INSERT INTO arr_scan_title_revisions(source_id,arr_id,revision)
+		SELECT NEW.source_id,NEW.arr_id,revision FROM arr_scan_revisions WHERE source_id=NEW.source_id
+		ON CONFLICT(source_id,arr_id) DO UPDATE SET revision=excluded.revision;`
+	const remove = `DELETE FROM arr_scan_title_revisions WHERE source_id=OLD.source_id AND arr_id=OLD.arr_id;`
+	insert := fmt.Sprintf(bump, "NEW")
+	deleted := fmt.Sprintf(bump, "OLD") + remove
 	store.RegisterDialect("arr_sync", 7, store.SQLite, table+
-		`CREATE TRIGGER arr_scan_insert AFTER INSERT ON arr_titles BEGIN `+fmt.Sprintf(bump, "NEW")+` END;
-		CREATE TRIGGER arr_scan_delete AFTER DELETE ON arr_titles BEGIN `+fmt.Sprintf(bump, "OLD")+` END;
+		`CREATE TRIGGER arr_scan_insert AFTER INSERT ON arr_titles BEGIN `+insert+mark+` END;
+		CREATE TRIGGER arr_scan_delete AFTER DELETE ON arr_titles BEGIN `+deleted+` END;
 		CREATE TRIGGER arr_scan_update AFTER UPDATE ON arr_titles
-		WHEN OLD.data IS NOT NEW.data OR OLD.key IS NOT NEW.key OR OLD.arr_url IS NOT NEW.arr_url OR OLD.source_id IS NOT NEW.source_id
-		BEGIN `+fmt.Sprintf(bump, "OLD")+fmt.Sprintf(bump, "NEW")+` END;`)
+		WHEN OLD.data IS NOT NEW.data OR OLD.key IS NOT NEW.key OR OLD.arr_url IS NOT NEW.arr_url
+			OR OLD.source_id IS NOT NEW.source_id OR OLD.arr_id IS NOT NEW.arr_id
+		BEGIN `+deleted+insert+mark+` END;`)
 	store.RegisterDialect("arr_sync", 7, store.Postgres, table+
 		`CREATE FUNCTION arr_bump_scan_revision() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			IF TG_OP = 'UPDATE' THEN
-				IF (OLD.data,OLD.key,OLD.arr_url,OLD.source_id) IS NOT DISTINCT FROM (NEW.data,NEW.key,NEW.arr_url,NEW.source_id) THEN
+				IF (OLD.data,OLD.key,OLD.arr_url,OLD.source_id,OLD.arr_id)
+					IS NOT DISTINCT FROM (NEW.data,NEW.key,NEW.arr_url,NEW.source_id,NEW.arr_id) THEN
 					RETURN NULL;
 				END IF;
 			END IF;
-			IF TG_OP <> 'INSERT' THEN `+fmt.Sprintf(bump, "OLD")+` END IF;
-			IF TG_OP = 'INSERT' THEN `+fmt.Sprintf(bump, "NEW")+`
-			ELSIF TG_OP = 'UPDATE' AND OLD.source_id <> NEW.source_id THEN `+fmt.Sprintf(bump, "NEW")+`
-			END IF;
+			IF TG_OP <> 'INSERT' THEN `+deleted+` END IF;
+			IF TG_OP <> 'DELETE' THEN `+insert+mark+` END IF;
 			RETURN NULL;
 		END;
 		$$;
 		CREATE TRIGGER arr_scan_revision AFTER INSERT OR UPDATE OR DELETE ON arr_titles
 		FOR EACH ROW EXECUTE FUNCTION arr_bump_scan_revision();`)
 	store.RegisterBackupExcludedTable("arr_scan_revisions")
+	store.RegisterBackupExcludedTable("arr_scan_title_revisions")
 }

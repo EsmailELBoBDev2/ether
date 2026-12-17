@@ -53,7 +53,7 @@ func newArrScanIndex(ctx context.Context) (*arrScanIndex, error) {
 		CREATE INDEX files_key ON files(key);
 		CREATE TABLE folders (path TEXT PRIMARY KEY, stamp TEXT NOT NULL);
 		CREATE TABLE title_folders (source TEXT NOT NULL, id INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(source,id,path));
-		CREATE TABLE titles (source TEXT NOT NULL, id INTEGER NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(source,id));
+		CREATE TABLE titles (source TEXT NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(source,id));
 		CREATE TABLE contributions (
 			source TEXT NOT NULL, id INTEGER NOT NULL, rel TEXT NOT NULL, dir TEXT NOT NULL,
 			key TEXT NOT NULL, size INTEGER NOT NULL, previous TEXT NOT NULL, disk TEXT NOT NULL,
@@ -135,10 +135,10 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, check
 		return err
 	}
 	writer := ArrScanWriter{
-		Title: func(source string, id int64, stamp string) (bool, error) {
+		Title: func(source string, id, revision int64) (bool, error) {
 			currentSource, currentID = source, id
 			clear(titleWatched)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO titles VALUES(?,?,?)`, source, id, stamp); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO titles VALUES(?,?,?)`, source, id, revision); err != nil {
 				return false, err
 			}
 			if previous == nil {
@@ -146,9 +146,9 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, check
 			}
 			var same bool
 			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM previous.titles
-				WHERE source=? AND id=? AND stamp=? AND NOT EXISTS (
+				WHERE source=? AND id=? AND revision=? AND NOT EXISTS (
 					SELECT 1 FROM previous.title_folders f JOIN dirty_folders d ON d.path=f.path
-					WHERE f.source=previous.titles.source AND f.id=previous.titles.id))`, source, id, stamp).Scan(&same)
+					WHERE f.source=previous.titles.source AND f.id=previous.titles.id))`, source, id, revision).Scan(&same)
 			if err != nil || !same {
 				return false, err
 			}
@@ -277,7 +277,7 @@ func ignoreNoRows(err error) error {
 // ArrScanWriter stages scan rows and the filesystem directories that can
 // invalidate their translated paths on the next poll.
 type ArrScanWriter struct {
-	Title         func(source string, id int64, stamp string) (bool, error)
+	Title         func(source string, id, revision int64) (bool, error)
 	Add           func(string, ArrScanRow) error
 	ObserveDir    func(string) error
 	ObserveShared func(string) error

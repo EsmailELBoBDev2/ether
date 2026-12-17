@@ -1291,7 +1291,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 	file := displayPartFile(t, library, version)
 	htmlTV := !sessionMedia && plexSmartTVClient(pr)
 	if htmlTV {
-		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info, !singleDetail)
+		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info, 0, !singleDetail)
 	}
 	catalogueDetail := singleDetail && !sessionMedia && pr.catalogueDetailKey == t.Key
 	firstPlaceholderIndex := -1

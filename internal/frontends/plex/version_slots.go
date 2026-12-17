@@ -352,7 +352,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if manualOffer && !mobileFacts {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
 		} else if htmlTV {
-			v.Info = s.tvVersionInfo(ctx, t, caps, v)
+			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info, v.Release.Info.Height, !v.Auto)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {

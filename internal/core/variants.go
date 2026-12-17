@@ -239,13 +239,13 @@ func IsExplicitVersionSlotSelector(selector string) bool {
 
 // VersionSlotPickerFacts describes a configured slot for display only.
 // Only the resolver authorizes a selector for playback.
-func VersionSlotPickerFacts(selector string) (primary, alternative bool, source string) {
+func VersionSlotPickerFacts(selector string) (alternative bool, source string) {
 	if !strings.HasPrefix(selector, VersionSelectorPrefix) || len(selector) > 256 {
-		return false, false, ""
+		return false, ""
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(selector, VersionSelectorPrefix))
 	if err != nil {
-		return false, false, ""
+		return false, ""
 	}
 	var slot struct {
 		Kind    string `json:"k"`
@@ -253,10 +253,9 @@ func VersionSlotPickerFacts(selector string) (primary, alternative bool, source 
 		Source  string `json:"s"`
 	}
 	if json.Unmarshal(raw, &slot) != nil {
-		return false, false, ""
+		return false, ""
 	}
-	return slot.Kind == "resolution" || slot.Kind == "tier" && slot.Ordinal == 0,
-		slot.Kind == "alternative" || slot.Kind == "distinct" || slot.Kind == "tier" && slot.Ordinal > 0,
+	return slot.Kind == "alternative" || slot.Kind == "distinct" || slot.Kind == "tier" && slot.Ordinal > 0,
 		slot.Source
 }
 

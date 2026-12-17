@@ -402,8 +402,7 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 	offered := 0
 	usedFiles := versionDisplayFiles(title, auto)
 	usedLabels := map[string]bool{autoVersionName: true}
-	for _, n := range quality.VersionMenuOrder(variants) {
-		v := variants[n]
+	for n, v := range variants {
 		if v.Auto {
 			continue
 		}
@@ -788,21 +787,8 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	compactLabels := make(map[string]bool, len(d.Versions))
 	compactMenu := fullMenu && len(d.Versions) > 1 && d.Versions[0].ID == frontend.KindAutoVersionID &&
 		slices.ContainsFunc(d.Versions, func(v frontend.Version) bool { return v.Display.Availability != "" || v.Display.FileLabel != "" })
-	var menu []frontend.ReleaseVariant
-	order := make([]int, len(d.Versions))
-	for n := range d.Versions {
-		order[n] = n
-	}
-	if compactMenu {
-		menu = make([]frontend.ReleaseVariant, len(d.Versions))
-		for n, version := range d.Versions {
-			menu[n] = detailMenuVariant(version, n == 0)
-		}
-		order = quality.VersionMenuOrder(menu)
-	}
 	var usedFiles map[string]bool
-	for _, n := range order {
-		version := d.Versions[n]
+	for _, version := range d.Versions {
 		chosen := keepMenu && !frontend.IsAutoVersionSelector(version.ID) && (version.ID == releaseID || version.ReleaseID == releaseID)
 		if (!fullMenu && version.ID != releaseID && version.ReleaseID != releaseID) || (chosen && selected != nil) {
 			continue
@@ -824,7 +810,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			}
 			name = editionSourceName(name, version.MenuEdition)
 			if compactMenu {
-				name = compactMediaBrowserName(menu[n], scope.Device.Language, compactLabels)
+				name = compactMediaBrowserName(detailMenuVariant(version, true), scope.Device.Language, compactLabels)
 			}
 			auto["Name"] = name
 			usedLabels[name] = true
@@ -873,7 +859,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		}
 		name = editionSourceName(name, version.MenuEdition)
 		if compactMenu {
-			name = compactMediaBrowserName(menu[n], scope.Device.Language, compactLabels)
+			name = compactMediaBrowserName(detailMenuVariant(version, false), scope.Device.Language, compactLabels)
 		}
 		source["Name"] = quality.DistinctVersionLabel(name, usedLabels)
 		i.versionSourceFacts(source, version)

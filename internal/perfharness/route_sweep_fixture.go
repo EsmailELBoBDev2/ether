@@ -43,11 +43,13 @@ func sweepFixtureSteps(client Client) []Step {
 				}
 			}},
 			{Name: "sweep owner session", Method: http.MethodPost, Path: "/auth/local", Body: `{"username":"{username}","password":"{password}"}`, Discover: sweepDiscoverString("sweepOwner", "token")},
-			{Name: "sweep owner contact", Method: http.MethodPut, Path: "/viewers/{viewerId}/contact-info", Body: `{"email":"owner@example.com"}`},
 			{Name: "sweep portal contact", Method: http.MethodPut, Path: "/me/contact-info", Body: `{"email":"viewer@example.com"}`, Headers: sweepPortalHeader},
 		}
 	case "jellyfin", "emby":
+		scratchApp := "RouteSweepScratch-" + client.Name
 		return []Step{
+			{Name: "sweep create scratch API key", Method: http.MethodPost, Path: "/Auth/Keys?App=" + scratchApp, OwnerOnly: true},
+			{Name: "sweep reveal scratch API key", Path: "/Auth/Keys", Discover: discoverMatrixMBKey(scratchApp), OwnerOnly: true},
 			{Name: "sweep playlist handle", Path: "/Items?IncludeItemTypes=Playlist&Limit=1", Discover: discoverMBItem("matrixPlaylist", "Playlist")},
 			{Name: "sweep playlist entry", Path: "/Playlists/{matrixPlaylist}/Items?Limit=1", Discover: discoverMatrixMBPlaylistEntry},
 			{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate", Discover: sweepDiscoverString("sweepQuickSecret", "Secret")},
@@ -101,6 +103,12 @@ func sweepSpecialPath(key MatrixRouteKey) string {
 		return "/:/scrobble?key={movieKey}&identifier=com.plexapp.plugins.library"
 	case "/:/unscrobble":
 		return "/:/unscrobble?key={movieKey}&identifier=com.plexapp.plugins.library"
+	case "/hubs/items/{identifier}":
+		return "/hubs/items/home.continue?X-Plex-Container-Start=0&X-Plex-Container-Size=24"
+	case "/ether/api/discovery/overlays/canvas/{key}":
+		return "/discovery/overlays/canvas/{consoleMovieKey}?userId={viewerId}"
+	case "/ether/api/viewers/{id}/contact-info":
+		return "/viewers/{sweepContactViewer}/contact-info"
 	case "/playQueues/{pq}":
 		return "/playQueues/{playQueueID}"
 	case "/ether/api/outbound/connection":

@@ -648,6 +648,7 @@ func routeSweepSkips() map[perfharness.MatrixRouteKey]string {
 	// sessions and dispatcher mounts with the route matrix.
 	skips := matrixRouteExceptions()
 	addRouteSweepFixtureSkips(skips)
+	skips[perfharness.MatrixRouteKey{Surface: "emby", Method: http.MethodGet, Pattern: "/emby/SyncPlay/List"}] = "SyncPlay is a Jellyfin endpoint, with no matching request in the Emby client captures"
 	for _, entry := range []struct{ surface, path string }{
 		{"console", "/ether/api/stream"},
 		{"vela", "/vela/v0/events"},

@@ -638,9 +638,10 @@ func addMatrixMediaBrowserCoverage(c *Client, live bool) {
 			Step{Name: "stop compatibility timeline " + path, Class: classState, Method: http.MethodDelete, Path: path, Body: report},
 		)
 	}
-	for _, path := range []string{"/Sessions/Playing", "/Sessions/Playing/Ping", "/Sessions/Playing/Stopped"} {
+	for _, path := range []string{"/Sessions/Playing", "/Sessions/Playing/Stopped"} {
 		c.Steps = append(c.Steps, Step{Name: "fixture " + path, Class: classState, Method: http.MethodPost, Path: path, Body: report})
 	}
+	c.Steps = append(c.Steps, Step{Name: "fixture /Sessions/Playing/Ping", Class: classState, Method: http.MethodPost, Path: "/Sessions/Playing/Ping", Body: `{"PlaySessionId":"matrix-timeline"}`})
 }
 
 func addMatrixJellyfinParty(c *Client) {

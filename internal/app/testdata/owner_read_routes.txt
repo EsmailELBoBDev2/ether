@@ -97,6 +97,7 @@ admin/collections_api.go collectionRoutes GET /api/catalog/lookup | read
 admin/collections_api.go collectionRoutes GET /api/catalog/poster/{key} | derived
 admin/collections_api.go collectionRoutes GET /api/catalog/tags | read
 admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/library | read
+admin/collections_api.go collectionRoutes HEAD /api/catalog/title/{key}/library | read
 admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/matches | read
 admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/releases | read
 admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/tags | read

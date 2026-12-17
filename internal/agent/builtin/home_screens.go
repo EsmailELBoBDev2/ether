@@ -88,6 +88,7 @@ func homeScreenTools(d Deps) []tools.Tool {
 		viewerCatalogRulesSetTool(d),
 		viewerTasteSetTool(d),
 		viewerLanguagesSetTool(d),
+		viewerDefaultVelaSkinSetTool(d),
 		curationUndoTool(d),
 	}
 }
@@ -138,7 +139,7 @@ func viewersListTool(d Deps) tools.Tool {
 func viewerProfileTool(d Deps) tools.Tool {
 	return tool(tools.Tool{
 		Name: "viewer_profile", Title: "Viewer profile", ReadOnly: true,
-		Description: "Inspect one viewer's profile, content-rating ceiling, allowed libraries, learned taste profile (top genres, keywords, people, decades, languages, overrides), and per-viewer catalog visibility rules.",
+		Description: "Inspect one viewer's profile, default Vela skin, content-rating ceiling, allowed libraries, learned taste profile (top genres, keywords, people, decades, languages, overrides), and per-viewer catalog visibility rules.",
 		InputSchema: schema(map[string]any{
 			"viewerId": pInt("Viewer ID from viewers_list", 1, 1<<50),
 			"offset":   pInt("Start after this number of global catalogue rules", 0, 1<<30),
@@ -161,9 +162,10 @@ func viewerProfileTool(d Deps) tools.Tool {
 				return tools.Result{}, err
 			}
 			data := map[string]any{
-				"viewer":           viewerSummaryMap(*sum),
-				"maxContentRating": user.MaxContentRating,
-				"allowedLibraries": user.AllowedLibraries,
+				"viewer":            viewerSummaryMap(*sum),
+				"maxContentRating":  user.MaxContentRating,
+				"defaultVelaSkinId": user.DefaultVelaSkinID,
+				"allowedLibraries":  user.AllowedLibraries,
 			}
 			if taste, err := d.Viewers.Taste(ctx, user); err == nil && taste != nil {
 				data["taste"] = compactTaste(taste)

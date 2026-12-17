@@ -721,6 +721,8 @@ type User struct {
 	// Timestamps are internal identity metadata and do not change existing wire JSON.
 	CreatedAt time.Time `json:"-"`
 	UpdatedAt time.Time `json:"-"`
+	// DefaultVelaSkinID is the optional default for this viewer’s Vela profile.
+	DefaultVelaSkinID string `json:"-"`
 	// Delegated marks short-lived server credentials; these never grant owner access.
 	Delegated bool `json:"-"`
 	// PlexRestricted marks a managed Plex Home profile.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/klauspost/compress/zstd"
 )
@@ -235,15 +236,11 @@ func searchCandidates(tr Trace) []SearchCandidate {
 }
 
 // historyGUID keeps an indexer's plain release GUID, the identity a later
-// fetch asks the indexer for (t=get&id=). A GUID that is a link or path (it
-// may carry a key, as the search cache assumes) or anything credential-shaped
-// is not kept.
+// fetch asks the indexer for (t=get&id=), by the rule the feed parser keeps
+// the guid attribute by: a link or path (it may carry a key, as the search
+// cache assumes) or anything credential-shaped is not kept.
 func historyGUID(guid string) string {
-	guid = strings.TrimSpace(guid)
-	if guid == "" || len(guid) > historyFieldLimit || strings.ContainsAny(guid, "?#@/:") || logredact.String(guid) != guid {
-		return ""
-	}
-	return guid
+	return newznab.BareGUID(guid)
 }
 
 var (

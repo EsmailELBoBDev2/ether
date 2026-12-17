@@ -166,7 +166,7 @@ func hydrateLink(v string, secrets []cacheSecret) (string, bool) {
 }
 
 func releaseLinks(r *core.Release) []*string {
-	return []*string{&r.NZBURL, &r.GUID, &r.MagnetURL, &r.StreamURL}
+	return []*string{&r.NZBURL, &r.GUID, &r.GUIDAttr, &r.MagnetURL, &r.StreamURL}
 }
 
 // mapHeaders applies fn to a copy of r's stream header values; ok is false

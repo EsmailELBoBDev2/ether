@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -110,6 +111,30 @@ func (r *rawItem) addSize(value string) {
 	}
 }
 
+// maxGUIDAttr bounds a release identifier kept by BareGUID.
+const maxGUIDAttr = 256
+
+// BareGUID returns guid when it is a bare release identifier, the id an
+// indexer answers t=get&id= for: at most maxGUIDAttr ASCII letters, digits
+// and "-._~", and nothing a log redactor would mask. Links, paths (plain or
+// percent-encoded), credentials, spaces and control characters give "".
+func BareGUID(guid string) string {
+	guid = strings.TrimSpace(guid)
+	if guid == "" || len(guid) > maxGUIDAttr {
+		return ""
+	}
+	for i := range len(guid) {
+		c := guid[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~') {
+			return ""
+		}
+	}
+	if logredact.String(guid) != guid {
+		return ""
+	}
+	return guid
+}
+
 func (r rawItem) toRelease(indexer string) core.Release {
 	name := strings.TrimSpace(r.title)
 	if r.guid == "" {
@@ -132,7 +157,7 @@ func (r rawItem) toRelease(indexer string) core.Release {
 		pub = usenetDate
 	}
 	rel := core.Release{
-		GUID: r.guid, GUIDAttr: strings.TrimSpace(r.guidAttr), Indexer: indexer, Name: name, NZBURL: nzbURL,
+		GUID: r.guid, GUIDAttr: BareGUID(r.guidAttr), Indexer: indexer, Name: name, NZBURL: nzbURL,
 		Size: r.size, EnclosureLength: length, PubDate: pub, UsenetDate: usenetDate, Poster: strings.TrimSpace(r.poster),
 		Grabs: r.grabs, Password: r.password, Category: r.category,
 		IndexerSubtitles: r.subs,

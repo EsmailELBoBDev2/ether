@@ -851,6 +851,15 @@ func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
 		{"permalink with a key", "https://ix.example/details/x?apikey=KEY", "", ""},
 		{"bare id", "ghi789", "", "ghi789"},
 		{"attribute that is a link", "jkl012", "https://ix.example/details/jkl012", "jkl012"},
+		{"encoded path", "abc%2Fdef", "", ""},
+		{"backslash path", `abc\def`, "", ""},
+		{"inner whitespace", "abc def", "", ""},
+		{"control character", "abc\x01def", "", ""},
+		{"named credential", "apikey=GUIDKEY", "", ""},
+		{"signed token", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmVk", "", ""},
+		{"oversized", strings.Repeat("a", 300), "", ""},
+		{"unsafe attribute, plain element", "mno345", "abc%2Fdef", "mno345"},
+		{"unsafe attribute only", "", "user:GUIDPASS@x", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := sourceOf(core.Release{GUID: tc.guid, GUIDAttr: tc.attr}).guid; got != tc.want {

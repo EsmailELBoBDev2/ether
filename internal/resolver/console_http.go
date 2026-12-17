@@ -232,9 +232,10 @@ func (h *consoleAPI) profiles(w http.ResponseWriter, r *http.Request) {
 // addon's stream URL and headers can carry the addon's (or its debrid
 // account's) credentials; the console never needs any of them (pins and
 // health checks look releases up by ID in the server's own results), so
-// all are dropped. GUIDs may themselves be download links.
+// all are dropped. GUIDs (and the guid attribute) may themselves be download
+// links.
 func browserRelease(rel core.Release) core.Release {
-	rel.NZBURL, rel.MagnetURL, rel.GUID = "", "", ""
+	rel.NZBURL, rel.MagnetURL, rel.GUID, rel.GUIDAttr = "", "", "", ""
 	rel.StreamURL, rel.StreamHeaders = "", nil
 	if origin, err := url.Parse(rel.StreamOrigin); err == nil && origin.Host != "" {
 		rel.StreamOrigin = (&url.URL{Scheme: origin.Scheme, Host: origin.Host}).String()

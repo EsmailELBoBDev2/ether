@@ -896,22 +896,43 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	return out, outerMore, nil
 }
 
-func (i *instance) rowLibraryView(r *http.Request, v *frontend.Viewer, id, tab string) (*frontend.View, error) {
+type rowLibraryViewKey struct{}
+
+func (i *instance) loadRowLibrary(r *http.Request, v *frontend.Viewer, id string) (frontend.View, error) {
+	if view, ok := r.Context().Value(rowLibraryViewKey{}).(frontend.View); ok && view.ID == id {
+		return view, nil
+	}
+	if source, ok := i.host.Experience.(interface {
+		View(context.Context, *frontend.Viewer, string) (frontend.View, error)
+	}); ok {
+		return source.View(r.Context(), v, id)
+	}
 	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
-		return nil, err
+		return frontend.View{}, err
 	}
 	for _, view := range views {
 		if view.ID == id {
-			activeTab, err := libraryRowsTab(view, tab)
-			if err != nil {
-				return nil, err
-			}
-			effective := rowsTabView(view, activeTab)
-			return &effective, nil
+			return view, nil
 		}
 	}
-	return nil, nil
+	return frontend.View{}, frontend.ErrNotFound
+}
+
+func (i *instance) rowLibraryView(r *http.Request, v *frontend.Viewer, id, tab string) (*frontend.View, error) {
+	view, err := i.loadRowLibrary(r, v, id)
+	if errors.Is(err, frontend.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	activeTab, err := libraryRowsTab(view, tab)
+	if err != nil {
+		return nil, err
+	}
+	effective := rowsTabView(view, activeTab)
+	return &effective, nil
 }
 
 func earlierRowExpiry(a, b time.Time) time.Time {

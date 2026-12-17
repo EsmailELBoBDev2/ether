@@ -242,33 +242,30 @@ func (c *Catalog) TheatricalOnlyMovies(ctx context.Context, keys []core.RatingKe
 
 func (c *Catalog) HomeReleases(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]time.Time, error) {
 	out := map[core.RatingKey]time.Time{}
-	for start := 0; start < len(keys); start += 500 {
-		batch := keys[start:min(start+500, len(keys))]
-		args := make([]any, len(batch))
-		for i, k := range batch {
-			args[i] = int64(k)
-		}
-		rows, err := c.db.QueryContext(ctx, `SELECT key,earliest_ts FROM catalog_home_release WHERE checked=1 AND key IN (`+placeholders(len(batch))+`)`, args...)
-		if err != nil {
+	if len(keys) == 0 {
+		return out, nil
+	}
+	filter, args := c.keyMembership("key", false, keys)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT key,earliest_ts FROM catalog_home_release WHERE checked=1 AND `+filter, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var key, ts int64
+		if err = rows.Scan(&key, &ts); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		for rows.Next() {
-			var key, ts int64
-			if err = rows.Scan(&key, &ts); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if ts != 0 {
-				out[core.RatingKey(key)] = time.Unix(ts, 0).UTC()
-			} else {
-				out[core.RatingKey(key)] = time.Time{}
-			}
+		if ts != 0 {
+			out[core.RatingKey(key)] = time.Unix(ts, 0).UTC()
+		} else {
+			out[core.RatingKey(key)] = time.Time{}
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -1,6 +1,7 @@
 package vela
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -1121,23 +1122,14 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	views, err := i.host.Experience.Views(r.Context(), v)
-	if err != nil {
-		fail(w, err, r)
+	id := r.PathValue("id")
+	view, err := i.loadRowLibrary(r, v, id)
+	if errors.Is(err, frontend.ErrNotFound) {
+		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	id := r.PathValue("id")
-	var view frontend.View
-	found := false
-	for _, candidate := range views {
-		if candidate.ID == id {
-			view = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
-		problem(w, 404, "not-found", "not_found")
+	if err != nil {
+		fail(w, err, r)
 		return
 	}
 	tabID := strings.TrimSpace(r.URL.Query().Get("tab"))
@@ -1166,6 +1158,12 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c, err := i.readLiveCursor(r, scope, hashJSON([]any{"library-rows", id, tabID, pageLimit}))
+		if err != nil {
+			fail(w, err, r)
+			return
+		}
+		// Plugin cursors use the complete library publication revision.
+		views, err := i.host.Experience.Views(r.Context(), v)
 		if err != nil {
 			fail(w, err, r)
 			return
@@ -1222,7 +1220,7 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 	if !noCursor(w, r) {
 		return
 	}
-	sub := r.Clone(r.Context())
+	sub := r.Clone(context.WithValue(r.Context(), rowLibraryViewKey{}, view))
 	sub.SetPathValue("id", "")
 	q := url.Values{}
 	q.Set("placement", string(frontend.PlacementLibrary))

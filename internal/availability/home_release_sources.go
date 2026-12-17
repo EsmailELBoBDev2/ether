@@ -79,21 +79,19 @@ func insertHomeReleaseSources(ctx context.Context, db homeReleaseWriter, keys []
 }
 
 func (s *Service) acceptObservedHomeReleases(ctx context.Context, keys []core.RatingKey, accepted map[core.RatingKey]bool) {
-	for batch := range store.Chunks(keys, 500) {
-		args := make([]any, 0, len(batch))
-		for _, key := range batch {
-			args = append(args, key)
+	if len(keys) == 0 {
+		return
+	}
+	source, encoded := s.discoveryKeys(keys)
+	rows, err := s.db.QueryContext(ctx, "SELECT key FROM catalog_home_release_sources WHERE key IN ("+source+")", encoded)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		if rows.Scan(&key) == nil {
+			accepted[key] = true
 		}
-		rows, err := s.db.QueryContext(ctx, "SELECT key FROM catalog_home_release_sources WHERE key IN ("+store.Placeholders(len(batch))+")", args...)
-		if err != nil {
-			continue
-		}
-		for rows.Next() {
-			var key core.RatingKey
-			if rows.Scan(&key) == nil {
-				accepted[key] = true
-			}
-		}
-		rows.Close()
 	}
 }

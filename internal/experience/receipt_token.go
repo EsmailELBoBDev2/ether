@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -21,6 +22,11 @@ import (
 )
 
 const velaReceiptPrefix = "vr1."
+
+var receiptCompressors = sync.Pool{New: func() any {
+	writer, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	return writer
+}}
 
 func init() {
 	store.Register("experience_receipts", 5, `
@@ -57,10 +63,12 @@ func (s *Receipts) sealReceipt(t receiptToken, binding []byte) (string, error) {
 		return "", err
 	}
 	var b bytes.Buffer
-	writer, err := gzip.NewWriterLevel(&b, gzip.BestSpeed)
-	if err != nil {
-		return "", err
-	}
+	writer := receiptCompressors.Get().(*gzip.Writer)
+	writer.Reset(&b)
+	defer func() {
+		writer.Reset(io.Discard)
+		receiptCompressors.Put(writer)
+	}()
 	if _, err := writer.Write(plain); err != nil {
 		return "", err
 	}

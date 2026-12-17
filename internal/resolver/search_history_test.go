@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -653,6 +654,73 @@ func TestEpisodeResolveStoresItsSearch(t *testing.T) {
 	}
 	if ranked == 0 || copyRow.Disposition != DispositionDuplicate || copyRow.GUID != "slugguid" || rows[copyRow.DuplicateOf-1].ReleaseID != "ep-a" {
 		t.Fatalf("ranks or copies not stored: %+v", rows)
+	}
+}
+
+// A result that came through an aggregator keeps the indexer behind it in the
+// stored search and in the console read, shaped as the console shows origins
+// elsewhere; a result whose feed named none has no origin.
+func TestStoredSearchKeepsTheAggregatorOrigin(t *testing.T) {
+	for _, mode := range []string{"database", "memory"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			var db *sql.DB
+			if mode == "database" {
+				db = store.OpenTest(t)
+			}
+			usenet := func(id, name string) core.Release {
+				r := rel(id, name, 4000)
+				r.IndexerID, r.Indexer, r.Protocol = "geek", "geek", core.ProtocolUsenet
+				return r
+			}
+			aggregated := usenet("ep-a", "Boundary.Bay.S01E03.1080p.WEB-DL.DDP5.1.H.264-GRPA")
+			aggregated.IndexerID, aggregated.Indexer = "prowlarr", "prowlarr"
+			aggregated.Origin = &core.ReleaseOrigin{ID: "6f1c2a", Label: "NZBgeek"}
+			plain := usenet("ep-b", "Boundary.Bay.S01E03.720p.WEB-DL.DDP5.1.H.264-GRPB")
+			svc := New(&fakeIndexer{releases: []core.Release{aggregated, plain}}, fakeHealth{}, db, testCfg(), Options{})
+			defer svc.Close()
+			title := episodeTitle()
+			if _, err := svc.Resolve(ctx, core.ResolveRequest{Title: title, Client: webCaps()}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.flushBookkeeping(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			items, _, err := svc.History(t.Context(), HistoryFilter{ShowKey: title.EpisodeShowKey()})
+			if err != nil || len(items) != 1 || !items[0].SearchStored {
+				t.Fatalf("listing %+v %v", items, err)
+			}
+			byID := map[string]SearchCandidate{}
+			for _, r := range storedSearch(t, svc, items[0].ID) {
+				byID[r.ReleaseID] = r
+			}
+			if got := byID["ep-a"].Origin; got == nil || *got != *aggregated.Origin || byID["ep-a"].Indexer != "prowlarr" {
+				t.Fatalf("aggregated row %+v origin %+v", byID["ep-a"], got)
+			}
+			if got := byID["ep-b"].Origin; got != nil || byID["ep-b"].ReleaseID == "" {
+				t.Fatalf("plain row %+v origin %+v", byID["ep-b"], got)
+			}
+
+			rec := httptest.NewRecorder()
+			svc.ConsoleHandler(ConsoleDeps{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/history/%d?candidates=all", items[0].ID), nil))
+			var body struct {
+				Search []map[string]json.RawMessage `json:"search"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.Search) != 2 {
+				t.Fatalf("API %d %s", rec.Code, rec.Body.String())
+			}
+			for _, row := range body.Search {
+				var id string
+				_ = json.Unmarshal(row["releaseId"], &id)
+				origin, has := row["origin"]
+				switch {
+				case id == "ep-a" && (!has || string(origin) != `{"id":"6f1c2a","label":"NZBgeek"}`):
+					t.Fatalf("API origin of %s: %s", id, origin)
+				case id == "ep-b" && has:
+					t.Fatalf("API origin on a plain row: %s", origin)
+				}
+			}
+		})
 	}
 }
 

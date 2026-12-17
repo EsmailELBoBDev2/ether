@@ -67,22 +67,25 @@ const (
 // SearchCandidate is one stored row of a search. No download link is kept:
 // a release is fetched again through its indexer by GUID, or by info hash.
 type SearchCandidate struct {
-	ReleaseID     string        `json:"releaseId"`
-	Name          string        `json:"name"`
-	Indexer       string        `json:"indexer,omitempty"`
-	IndexerID     string        `json:"indexerId,omitempty"`
-	PackID        string        `json:"packId,omitempty"`
-	Protocol      string        `json:"protocol,omitempty"`
-	InfoHash      string        `json:"infoHash,omitempty"`
-	GUID          string        `json:"guid,omitempty"`
-	Size          int64         `json:"size,omitempty"`
-	Height        int           `json:"height,omitempty"`
-	Score         float64       `json:"score,omitempty"`
-	CustomFormats []FormatMatch `json:"customFormats,omitempty"`
-	Rank          int           `json:"rank,omitempty"`
-	Disposition   string        `json:"disposition"`
-	Code          string        `json:"code,omitempty"`
-	Reason        string        `json:"reason,omitempty"`
+	ReleaseID string `json:"releaseId"`
+	Name      string `json:"name"`
+	Indexer   string `json:"indexer,omitempty"`
+	IndexerID string `json:"indexerId,omitempty"`
+	// Origin is the indexer behind an aggregator, as the feed named it; nil
+	// when it named none.
+	Origin        *core.ReleaseOrigin `json:"origin,omitempty"`
+	PackID        string              `json:"packId,omitempty"`
+	Protocol      string              `json:"protocol,omitempty"`
+	InfoHash      string              `json:"infoHash,omitempty"`
+	GUID          string              `json:"guid,omitempty"`
+	Size          int64               `json:"size,omitempty"`
+	Height        int                 `json:"height,omitempty"`
+	Score         float64             `json:"score,omitempty"`
+	CustomFormats []FormatMatch       `json:"customFormats,omitempty"`
+	Rank          int                 `json:"rank,omitempty"`
+	Disposition   string              `json:"disposition"`
+	Code          string              `json:"code,omitempty"`
+	Reason        string              `json:"reason,omitempty"`
 	// DuplicateOf is the 1-based row this one was grouped under as the same
 	// release (another indexer's copy, or a repost).
 	DuplicateOf   int   `json:"duplicateOf,omitempty"`
@@ -218,6 +221,10 @@ func searchCandidates(tr Trace) []SearchCandidate {
 			Code:        c.Outcome.Code, Reason: historyReason(c.Reason), Pinned: c.Pinned, Attempted: c.Attempted,
 			HealthChecked: c.HealthChecked, Healthy: c.Healthy,
 			FetchMillis: c.FetchDuration.Milliseconds(), HealthMillis: c.HealthDuration.Milliseconds(),
+		}
+		if c.origin != nil {
+			origin := *c.origin
+			row.Origin = &origin
 		}
 		if row.Disposition == DispositionDuplicate && row.Reason == "" {
 			row.Reason = "same release as another row"

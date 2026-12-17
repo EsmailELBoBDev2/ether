@@ -345,42 +345,18 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 		if row.Disabled {
 			continue
 		}
-		mappings := a.arrPathMappings(ctx, row)
-		if len(mappings) == 0 {
+		mappings, prefixes := a.localArrRootMappings(ctx, root.Path, row, linkPaths)
+		if len(prefixes) == 0 {
 			continue
 		}
 		source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
-		rows, err := a.db.QueryContext(ctx,
-			`SELECT key, data FROM arr_titles WHERE source_id=? AND arr_url=?`, source, row.URL)
-		if err != nil {
-			return nil, err
-		}
-		type stored struct {
-			key  int64
-			data string
-		}
-		var items []stored
-		for rows.Next() {
-			var s stored
-			if err := rows.Scan(&s.key, &s.data); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			items = append(items, s)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		_ = rows.Close()
-
-		for _, s := range items {
+		err := a.visitLocalArrTitles(ctx, source, row.URL, prefixes, func(key int64, data string) error {
 			var item collections.ArrItem
-			if json.Unmarshal([]byte(s.data), &item) != nil {
-				continue
+			if json.Unmarshal([]byte(data), &item) != nil {
+				return nil
 			}
 			ids := identify.IDs{TMDB: item.TMDB, IMDB: strings.TrimSpace(item.IMDB), TVDB: item.TVDB}
-			if tmdb := core.RatingKey(s.key).TMDB(); ids.TMDB == 0 {
+			if tmdb := core.RatingKey(key).TMDB(); ids.TMDB == 0 {
 				ids.TMDB = tmdb
 			}
 			localPaths := func(raw string, current bool) []string {
@@ -460,7 +436,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 					}
 					out[p] = info
 				}
-				continue
+				return nil
 			}
 			for _, p := range localPaths(arrPlaybackPath(item, 0, 0), true) {
 				rel, err := localmedia.NormalizeRelPath(p)
@@ -474,6 +450,10 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				mapPreviousPath(file.PreviousPath, info)
 				out[rel] = identify.ArrInfo{IDs: ids, Kind: "movie", File: info}
 			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	if err := ctx.Err(); err != nil {

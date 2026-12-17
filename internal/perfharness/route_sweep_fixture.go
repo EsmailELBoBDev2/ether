@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 func sweepDiscoverString(variable, field string) func(map[string]string, []byte) {
@@ -36,6 +37,17 @@ func sweepFixtureSteps(client Client) []Step {
 		return []Step{
 			{Name: "sweep playlist creation", Method: http.MethodPost, Path: "/Playlists", Body: `{"Name":"Sweep fixture playlist","Ids":["{movieId}"]}`, Discover: discoverMatrixMBPlaylist},
 			{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate", Discover: sweepDiscoverString("sweepQuickSecret", "Secret")},
+		}
+	case "plex":
+		return []Step{
+			{Name: "sweep Plex history", Path: "/status/sessions/history/all?X-Plex-Container-Size=1", Discover: func(vars map[string]string, body []byte) {
+				var path string
+				if json.Unmarshal(plexMetadata0(body)["historyKey"], &path) == nil {
+					if id, ok := strings.CutPrefix(path, "/status/sessions/history/"); ok {
+						setOnce(vars, "sweepHistory", id)
+					}
+				}
+			}},
 		}
 	case "vela":
 		return []Step{

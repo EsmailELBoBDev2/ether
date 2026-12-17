@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -42,9 +45,17 @@ func sweepMethod(step Step) string {
 	return step.Method
 }
 
+// SweepWorker owns an HTTP listener, a private database clone and its trace
+// collector. Routes within each worker are measured sequentially.
+type SweepWorker struct {
+	Port  int
+	Cold  func() error
+	Trace func(string) TraceRecord
+}
+
 // SweepRoutes drives the registered routes. Scenarios supply request shapes,
 // sign-in and fixture discovery, while the inventory determines coverage.
-func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, cold func() error, trace func(string) TraceRecord, progress func(SweepKey, SweepSample)) (SweepResults, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory MatrixRoutes, skips map[MatrixRouteKey]string, tools []SweepTool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	matching := make(MatrixRoutes, len(inventory))
 	for surface, routes := range inventory {
 		matching[surface] = slices.Clone(routes)
@@ -143,72 +154,96 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner Viewer, inventory Matrix
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
 		return cmp.Or(cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method))
 	})
-	results := SweepResults{}
-	for _, request := range requests {
-		if err := ctx.Err(); err != nil {
-			return results, err
-		}
-		key := SweepKey{request.key, "cold"}
-		if _, exists := results[key]; exists {
-			continue
-		}
-		s := r.session(owner, request.client)
-		queue := request.key.Surface == "plex" && request.key.Pattern == "/playQueues/{pq}"
-		row := request.key.Surface == "vela" && request.key.Pattern == "/vela/v0/rows/{id}"
-		_, missing, pathOK := expand(request.step.Path, s.vars)
-		if request.skip == "" && (pathOK || queue || row) {
-			if err := cold(); err != nil {
-				return results, fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
-			}
-			// These handles refer to memory that is lost on restart.
-			switch {
-			case queue:
-				r.do(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars))
-			case row:
-				delete(s.vars, "velaHomeRow")
-				r.do(ctx, "sweep-setup", request.client, s, Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows})
-			}
-			_, missing, pathOK = expand(request.step.Path, s.vars)
-		}
-		for _, phase := range []string{"cold", "warm"} {
-			key := SweepKey{request.key, phase}
-			sample := SweepSample{Skip: request.skip, Shape: request.step.Name}
-			if request.skip == "" && !pathOK {
-				sample.Issue = "missing fixture parameter {" + missing + "}"
-			}
-			if request.skip == "" && pathOK {
-				step := request.step
-				step.Name = request.key.Method + " " + request.key.Pattern
-				res := r.do(ctx, "sweep-"+phase, request.client, r.session(owner, request.client), step)
-				sample.Status = res.Status
-				record := trace(res.Tag)
-				if res.Skipped != "" {
-					sample.Issue = res.Skipped
-				} else if res.Err != "" {
-					// The outcome may contain arbitrary response data. Keep
-					// the shared report limited to status and error category.
-					sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
-				}
-				switch {
-				case record.Unsettled:
-					sample.Issue = "background work did not settle"
-				case sample.Issue != "":
-				case record.Tag == "":
-					sample.Issue = "missing per-request database trace"
-				case record.Method != key.Method || record.Status != sample.Status:
-					sample.Issue = "trace method or status differs from the measured response"
-				case key.Surface != "mcp" && !sweepRegistrationMatches(key.MatrixRouteKey, record.Route):
-					sample.Issue = "served by a different registration (" + record.Route + ")"
-				}
-				if !record.Unsettled {
-					sample.Trace = record
-				}
-			}
-			results[key] = sample
-			progress(key, sample)
-		}
+	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool { return a.key == b.key })
+	workers, err := setup()
+	if err != nil {
+		return nil, err
 	}
-	return results, ctx.Err()
+	if len(workers) == 0 {
+		return nil, errors.New("no route sweep workers available")
+	}
+	results := SweepResults{}
+	errs := make([]error, len(workers))
+	var mu sync.Mutex
+	var running sync.WaitGroup
+	for workerID, worker := range workers {
+		running.Go(func() {
+			for n := workerID; n < len(requests); n += len(workers) {
+				request := requests[n]
+				if err := ctx.Err(); err != nil {
+					errs[workerID] = err
+					return
+				}
+				prepared := r.session(owner, request.client)
+				s := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
+				queue := request.key.Surface == "plex" && request.key.Pattern == "/playQueues/{pq}"
+				row := request.key.Surface == "vela" && request.key.Pattern == "/vela/v0/rows/{id}"
+				_, missing, pathOK := expand(request.step.Path, s.vars)
+				if request.skip == "" && (pathOK || queue || row) {
+					if err := worker.Cold(); err != nil {
+						errs[workerID] = fmt.Errorf("%s %s: cold setup: %w", request.key.Method, request.key.Pattern, err)
+						return
+					}
+					// These handles refer to memory that is lost on restart.
+					switch {
+					case queue:
+						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, sweepPlexQueue(s.vars), worker.Port)
+						worker.Trace(setupResult.Tag)
+					case row:
+						delete(s.vars, "velaHomeRow")
+						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}, worker.Port)
+						worker.Trace(setupResult.Tag)
+					}
+					_, missing, pathOK = expand(request.step.Path, s.vars)
+				}
+				predecessorUnsettled := false
+				for _, phase := range []string{"cold", "warm"} {
+					key := SweepKey{request.key, phase}
+					sample := SweepSample{Skip: request.skip, Shape: request.step.Name}
+					if request.skip == "" && !pathOK {
+						sample.Issue = "missing fixture parameter {" + missing + "}"
+					}
+					if predecessorUnsettled {
+						sample.Issue = "cold request did not settle"
+					} else if request.skip == "" && pathOK {
+						step := request.step
+						step.Name = request.key.Method + " " + request.key.Pattern
+						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
+						sample.Status = res.Status
+						record := worker.Trace(res.Tag)
+						if res.Skipped != "" {
+							sample.Issue = res.Skipped
+						} else if res.Err != "" {
+							// The outcome may contain arbitrary response data. Keep
+							// the shared report limited to status and error category.
+							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
+						}
+						switch {
+						case record.Unsettled:
+							predecessorUnsettled = true
+							sample.Issue = "background work did not settle"
+						case sample.Issue != "":
+						case record.Tag == "":
+							sample.Issue = "missing per-request database trace"
+						case record.Method != key.Method || record.Status != sample.Status:
+							sample.Issue = "trace method or status differs from the measured response"
+						case key.Surface != "mcp" && !sweepRegistrationMatches(key.MatrixRouteKey, record.Route):
+							sample.Issue = "served by a different registration (" + record.Route + ")"
+						}
+						if !record.Unsettled {
+							sample.Trace = record
+						}
+					}
+					mu.Lock()
+					results[key] = sample
+					progress(key, sample)
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	running.Wait()
+	return results, errors.Join(errs...)
 }
 
 func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relative string) Step {
@@ -289,6 +324,16 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 			return vars["movieSection"]
 		case "pq":
 			return vars["playQueueID"]
+		case "guide":
+			return "matrix-sports"
+		case "category":
+			return "sports"
+		case "history":
+			return vars["sweepHistory"]
+		case "":
+			if p == "/hubs/items/*" {
+				return vars["movieKey"]
+			}
 		case "ttype":
 			return "video"
 		case "type":
@@ -298,8 +343,13 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 		if name == "playlistId" {
 			return vars["matrixPlaylist"]
 		}
-		if name == "name" && strings.Contains(p, "genre") {
-			return "Drama"
+		if name == "name" {
+			switch {
+			case strings.Contains(p, "genre"):
+				return "Drama"
+			case strings.Contains(p, "/studios/"):
+				return "Studio%201"
+			}
 		}
 		if name == "id" || name == "itemId" {
 			switch {
@@ -359,6 +409,8 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 			return "radarr"
 		case name == "surface" && strings.Contains(p, "/me/apps/"):
 			return "jellyfin"
+		case name == "id" && strings.Contains(p, "/setup/presets/"):
+			return "torrentio"
 		case name == "id" && strings.Contains(p, "/viewers/"):
 			return vars["viewerId"]
 		case name == "id" && strings.Contains(p, "/users/"):
@@ -509,10 +561,10 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 			}
 			issues = append(issues, issue)
 		}
+		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && max(writes(s), writes(l)) > 0 {
+			violation("write", "write on read")
+		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
-			if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && max(writes(s), writes(l)) > 0 {
-				violation("write", "write on read")
-			}
 			if l.Trace.Reads > s.Trace.Reads {
 				violation("reads", "read statements grow")
 			}

@@ -228,6 +228,10 @@ func (r *Runner) runClient(ctx context.Context, phase string, c Client, v Viewer
 }
 
 func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st Step) Result {
+	return r.doAt(ctx, phase, c, s, st, r.basePort)
+}
+
+func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, st Step, basePort int) Result {
 	if r.before != nil {
 		r.before(ctx, phase, c.Name, st.Name)
 	}
@@ -281,9 +285,9 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	port := r.basePort + c.Port
+	port := basePort + c.Port
 	if r.shared {
-		port, path = r.basePort, c.SharedPrefix+path
+		port, path = basePort, c.SharedPrefix+path
 	}
 	httpClient := r.http
 	if st.ColdLineup {

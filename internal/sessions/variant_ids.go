@@ -135,7 +135,10 @@ func (r *VariantIDs) IDFor(key core.RatingKey, releaseID string) int64 {
 	ref := VariantRef{Key: key, ReleaseID: releaseID}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ids, _ := r.IDsFor(ctx, []VariantRef{ref})
+	if err := r.Flush(ctx); err != nil {
+		return 0
+	}
+	ids, _ := r.idsFor(ctx, []VariantRef{ref}, true)
 	return ids[ref]
 }
 
@@ -308,7 +311,7 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 		if len(batch) == 0 {
 			continue
 		}
-		if r.deferAdmission {
+		if r.deferAdmission && !admitting {
 			occupied, err := r.variantIDOccupancy(ctx, batch, missing)
 			if err != nil {
 				return nil, err

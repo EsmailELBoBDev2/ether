@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,23 +134,30 @@ func (c *Client) startFetchRecord(ctx context.Context, r core.Release) *fetchRec
 	var id [12]byte
 	_, _ = rand.Read(id[:])
 	title, show := core.FetchTitle(ctx)
+	name := r.Name
+	if credentialLike.MatchString(name) {
+		name = ""
+		c.cacheWriter.fetches.withheld.Add(1)
+	}
 	return &fetchRecord{
-		id: hex.EncodeToString(id[:]), at: c.now(), started: time.Now(), indexerID: c.indexerID(), releaseID: recordedReleaseID(c.indexerID(), r.ID),
-		linkAlias: c.nzbLinkAlias(r.NZBURL), name: r.Name, size: r.Size, title: title, show: show,
+		id: hex.EncodeToString(id[:]), at: c.now(), started: time.Now(), indexerID: c.indexerID(), releaseID: recordedReleaseID(c.indexerID(), r),
+		linkAlias: c.nzbLinkAlias(r.NZBURL), name: name, size: r.Size, title: title, show: show,
 		purpose: usagePurpose(ctx), outcome: FetchDownloaded,
 	}
 }
 
-// recordedReleaseID keeps a release id this package made (a hash) and
-// hashes anything else a caller passed in, which may be a GUID or a link.
-func recordedReleaseID(indexer, id string) string {
-	if len(id) == 40 && strings.Trim(id, "0123456789abcdef") == "" {
-		return id
+// credentialLike matches a name that is a link or carries a query or
+// credential parameter: such a name is never recorded.
+var credentialLike = regexp.MustCompile(`(?i)://|\?\S*=|(^|[\s&;?])(api_?key|passkey|pass(word)?|token|auth(key)?|sig(nature)?|key|uid|user|r|i)=`)
+
+// recordedReleaseID keeps the id this client derives from the release's
+// GUID, and stores any other id hashed (unsalted, so the same id always
+// gives the same value): a caller's id may be a GUID or a link.
+func recordedReleaseID(indexer string, r core.Release) string {
+	if r.ID == "" || r.GUID != "" && r.ID == releaseID(indexer, r.GUID, "") {
+		return r.ID
 	}
-	if id == "" {
-		return ""
-	}
-	return "h:" + releaseID(indexer, id, "")
+	return "h:" + releaseID(indexer, r.ID, "")
 }
 
 // finishFetchRecord queues the record after the caller has its bytes. It
@@ -219,11 +227,12 @@ type fetchLogItem struct {
 
 // fetchLog writes fetch records in the background, in order.
 type fetchLog struct {
-	mu      sync.Mutex
-	queue   []fetchLogItem
-	idle    chan struct{} // open while the writer runs
-	closed  bool
-	dropped atomic.Int64
+	mu       sync.Mutex
+	queue    []fetchLogItem
+	idle     chan struct{} // open while the writer runs
+	closed   bool
+	dropped  atomic.Int64
+	withheld atomic.Int64 // names not recorded because they looked like links or credentials
 }
 
 func (l *fetchLog) add(db *sql.DB, item fetchLogItem) {
@@ -342,6 +351,9 @@ type FetchPage struct {
 	Fetches []FetchRecord `json:"fetches"`
 	Next    string        `json:"next,omitempty"`
 	Dropped int64         `json:"dropped"`
+	// Withheld counts names this process did not record because they
+	// looked like links or carried credentials.
+	Withheld int64 `json:"withheld"`
 }
 
 // ErrFetchCursor reports a cursor this server did not issue.
@@ -352,6 +364,7 @@ func (m *Manager) Fetches(ctx context.Context, q FetchQuery) (FetchPage, error) 
 	page := FetchPage{Fetches: []FetchRecord{}}
 	if m.opts.cacheWriter != nil {
 		page.Dropped = m.opts.cacheWriter.fetches.dropped.Load()
+		page.Withheld = m.opts.cacheWriter.fetches.withheld.Load()
 	}
 	if m.db == nil {
 		return page, nil

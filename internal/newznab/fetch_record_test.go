@@ -389,7 +389,7 @@ func TestRecordedReleaseIDHashesForeignIDs(t *testing.T) {
 		{"https://site.invalid/nzb?apikey=K", "h:" + releaseID("idx1", "https://site.invalid/nzb?apikey=K", "")},
 		{strings.ToUpper(own), "h:" + releaseID("idx1", strings.ToUpper(own), "")},
 	} {
-		if got := recordedReleaseID("idx1", tc.in); got != tc.want {
+		if got := recordedReleaseID("idx1", core.Release{ID: tc.in, GUID: "guid-1"}); got != tc.want {
 			t.Fatalf("recordedReleaseID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
@@ -449,5 +449,33 @@ func TestFetchRecordPruneRules(t *testing.T) {
 				t.Fatalf("left %s, want %s", got, tc.left)
 			}
 		})
+	}
+}
+
+// Names that look like links or carry credential parameters are withheld,
+// and every release id the client cannot prove it made is stored hashed.
+func TestFetchRecordWithholdsCredentialsInNamesAndIDs(t *testing.T) {
+	c, _ := openRecordClient(t, testConfig("https://idx.invalid"), store.OpenTest(t), Options{})
+	own := releaseID("idx1", "guid-1", "")
+	foreignHex := strings.Repeat("ab", 20)
+	for _, tc := range []struct {
+		name, id, guid   string
+		wantName, wantID string
+	}{
+		{"Show.S01E02.1080p.WEB-DL-GRP", own, "guid-1", "Show.S01E02.1080p.WEB-DL-GRP", own},
+		{"https://idx.invalid/getnzb/1.nzb?apikey=K", own, "guid-1", "", own},
+		{"idx.invalid/api?t=get&id=1&r=K", "", "", "", ""},
+		{"Show.S01E02 passkey=K", foreignHex, "guid-1", "", "h:" + releaseID("idx1", foreignHex, "")},
+		{"Show.S01E02.1080p", foreignHex, "", "Show.S01E02.1080p", "h:" + releaseID("idx1", foreignHex, "")},
+		{"Show.S01E02.1080p", "https://idx.invalid/nzb?apikey=K", "g", "Show.S01E02.1080p", "h:" + releaseID("idx1", "https://idx.invalid/nzb?apikey=K", "")},
+		{"Show.S01E02.1080p", releaseID("idx1", "other-guid", ""), "guid-1", "Show.S01E02.1080p", "h:" + releaseID("idx1", releaseID("idx1", "other-guid", ""), "")},
+	} {
+		rec := c.startFetchRecord(t.Context(), core.Release{ID: tc.id, GUID: tc.guid, Name: tc.name})
+		if rec.name != tc.wantName || rec.releaseID != tc.wantID {
+			t.Errorf("%q/%q: stored name %q id %q, want %q %q", tc.name, tc.id, rec.name, rec.releaseID, tc.wantName, tc.wantID)
+		}
+	}
+	if got := c.cacheWriter.fetches.withheld.Load(); got != 3 {
+		t.Fatalf("withheld names counted %d, want 3", got)
 	}
 }

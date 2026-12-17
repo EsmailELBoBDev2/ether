@@ -546,6 +546,33 @@ type profileDecisionError struct {
 
 func (e *profileDecisionError) Error() string { return e.message }
 
+// nativeAppleTVRule adds the enhanced player's formats to the legacy tvOS
+// profile. Request-local profile directives are applied after these defaults.
+func nativeAppleTVRule(rule devicePlaybackRule, p *playRequest) devicePlaybackRule {
+	c := p.caps
+	if c.SupportsContainer(frontend.ContainerMatroska) {
+		rule.direct = append(slices.Clone(rule.direct), deviceMediaRule{
+			container: frontend.ContainerMatroska,
+			video:     strings.Join(c.VideoCodecs, ","),
+			audio:     strings.Join(c.AudioCodecs, ","),
+			subtitle:  strings.Join(c.SubtitleCodecs, ","),
+		})
+	}
+	if c.SupportsVideo("hevc") && !strings.HasPrefix(strings.ToLower(c.Model), "appletv5,") {
+		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
+			return l.field == "video.width" || l.field == "video.height"
+		})
+		if len(p.caps.HLSContainers) == 0 {
+			p.caps.HLSContainers = []string{frontend.ContainerMatroska}
+		}
+		rule.output = append(slices.Clone(rule.output), deviceMediaRule{
+			container: frontend.ContainerMatroska,
+			video:     "hevc", audio: "aac,ac3,eac3", protocol: frontend.ProtocolHLS, context: "streaming",
+		})
+	}
+	return rule
+}
+
 func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend.PlaySession, p *playRequest) error {
 	if ps != nil && ps.Info.Video() == nil {
 		return nil
@@ -556,6 +583,18 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, nil, ps.Info, p)
 		}
 		return nil
+	}
+	nativeAppleTV := resolvedPlayerProfile(pr) == "tvOS" && strings.EqualFold(pr.Product, "Plex for Apple TV") && p.protocol == frontend.ProtocolHLS
+	if nativeAppleTV {
+		rule = nativeAppleTVRule(rule, p)
+		if len(p.caps.TranscodeVideoCodecs) == 0 {
+			if target := profileTarget(rule, pr, p.protocol); target != nil {
+				p.caps.TranscodeVideoCodecs = splitList(target.video)
+			}
+		}
+		if p.mde && p.opts.DirectPlay {
+			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, profileTarget(rule, pr, p.protocol), ps.Info, p)
+		}
 	}
 	if resolvedPlayerProfile(pr) == "Android" && (clientcaps.AndroidMobile(p.caps) || plexAndroidTVClient(pr)) && p.caps.MaxHeight > 1080 {
 		// The legacy named profile supplies fallback dimensions. Keep all
@@ -607,7 +646,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			// Roku-7.x supplies the baseline H.264 target. Treating the raw
 			// append as the whole target makes an H.264 source transcode
 			// instead of being copied.
-			if target != nil && target.video != "" {
+			if target != nil && target.video != "" && (!nativeAppleTV || len(p.caps.TranscodeVideoCodecs) == 0) {
 				p.caps.TranscodeVideoCodecs = splitList(target.video)
 			}
 			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, target, ps.Info, p)
@@ -726,7 +765,9 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	}
 	// Output order is significant; the first declared codec is the preferred
 	// target, independently of direct-play codec compatibility.
-	if target.video != "" {
+	if nativeAppleTV && len(p.caps.TranscodeVideoCodecs) > 0 {
+		p.caps.VideoCodecs = slices.Clone(p.caps.TranscodeVideoCodecs)
+	} else if target.video != "" {
 		p.caps.VideoCodecs = splitList(target.video)
 		if profileContains(target.video, "*") {
 			if v := ps.Info.Video(); v != nil {

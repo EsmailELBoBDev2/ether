@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether har med de program som behövs. Ändra en sökväg bara om du har installerat en egen kopia.",
   "m_04d734230171ae": "En lättare gräns för direktsänd TV än den allmänna går inte att ställa in här.",
   "m_04d74f29223130": "Ingen extra belastning. Det här insticksprogrammet får större räckvidd och kan ansluta till andra enheter i nätverket.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Visar de nyaste {shown} av {count} beslut.",
     "other": "Visar de nyaste {shown} av {count} beslut."
@@ -3071,6 +3072,7 @@
   "m_067b10b6ae7c36": "Lämna utan inställning om du inte vet exakt vilka kodekar enheten stöder.",
   "m_067b2154e3002c": "En annan tjänst använder porten.",
   "m_067d152bdec732": "Återanvända från kontot",
+  "m_067d6d12100b90": "Måste hämtas",
   "m_067d8ec2177ca7": "Proxyn är av",
   "m_067de2a583cd21": "Det är ont om diskutrymme, uppkopplingens datamängd är begränsad eller mediecachen är inställd på ingen diskcache.",
   "m_067e6d5346865f": "När inställningen är av slutför Ether kontrollen innan uppspelningen börjar.",
@@ -9499,6 +9501,7 @@
   "m_1417e84947b481": "Sök",
   "m_1418b0d33f2092": "Ställ in manuellt när katalogspråket ger ett annat tidsformat än det hushållet använder.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Använd den här källans inloggning",
   "m_141c2f7f41bb91": "Kontots anslutningsgräns har nåtts.",
   "m_141c798535ae44": "En förfrågan till Trakt per ansluten tittare och kontroll, upp till 1000 titlar per tittare. Bevakning av listor måste vara på.",
@@ -14373,6 +14376,7 @@
   "m_1e7f16df88da8c": "Livesökning avslutades tidigt",
   "m_1e7faa03516be9": "Blandad",
   "m_1e8115209fd454": "Din server behöll sina egna data; inget ersattes.",
+  "m_1e81205cb3ca61": "Annan",
   "m_1e821e801fda0d": "Ladda upp filer",
   "m_1e824e0ccdaebb": "Anslut din Plex Media Server under Integrationer › Plex Media Server-synkronisering för att hitta och importera dess användare.",
   "m_1e8417b7c36326": "Asiatisk",

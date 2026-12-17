@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether includes the programs it needs. Change a path only if you installed your own copy.",
   "m_04d734230171ae": "Wanting looser Live TV than the general limit: it cannot loosen it.",
   "m_04d74f29223130": "No cost. It widens what this one plugin can reach: a plugin on your network can talk to other devices there.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Showing the newest {shown} of {count} decision.",
     "other": "Showing the newest {shown} of {count} decisions."
@@ -3074,6 +3075,7 @@
   "m_067b10b6ae7c36": "Leave unset unless you know the device's real codec support.",
   "m_067b2154e3002c": "Another service uses the port.",
   "m_067d152bdec732": "Reused from the account",
+  "m_067d6d12100b90": "Needs download",
   "m_067d8ec2177ca7": "Proxy is off",
   "m_067de2a583cd21": "Disk is tight, the connection is metered, or the media cache is set to no disk cache.",
   "m_067e6d5346865f": "Off: Ether finishes the check before it starts playing.",
@@ -9506,6 +9508,7 @@
   "m_1417e84947b481": "Search",
   "m_1418b0d33f2092": "Setting it by hand when the catalogue language does not match how your household reads the clock.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Use this source's login",
   "m_141c2f7f41bb91": "Account connection limit reached.",
   "m_141c798535ae44": "One request to Trakt per linked viewer on each pass, up to 1000 titles each. Needs Watchlist monitoring on.",
@@ -14391,6 +14394,7 @@
   "m_1e7f16df88da8c": "Live search ended early",
   "m_1e7faa03516be9": "Shuffled",
   "m_1e8115209fd454": "Your server kept its own data; nothing was replaced.",
+  "m_1e81205cb3ca61": "Alt",
   "m_1e821e801fda0d": "Upload files",
   "m_1e824e0ccdaebb": "Connect your Plex Media Server under Integrations › Plex Media Server Sync first to discover and import its users.",
   "m_1e8417b7c36326": "Asian",

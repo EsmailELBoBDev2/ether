@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether bevat de programma’s die het nodig heeft. Wijzig een pad alleen als je een eigen kopie hebt geïnstalleerd.",
   "m_04d734230171ae": "De live-tv-limiet kan niet ruimer zijn dan de algemene limiet.",
   "m_04d74f29223130": "Geen kosten. Geeft deze plug-in meer bereik. Een plug-in op je netwerk kan met andere apparaten op dat netwerk communiceren.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "De nieuwste {shown} van {count} beslissing wordt getoond.",
     "other": "De nieuwste {shown} van {count} beslissingen worden getoond."
@@ -3071,6 +3072,7 @@
   "m_067b10b6ae7c36": "Laat leeg tenzij je weet welke codecs het apparaat echt ondersteunt.",
   "m_067b2154e3002c": "Een andere dienst gebruikt de poort.",
   "m_067d152bdec732": "Hergebruikt van het account",
+  "m_067d6d12100b90": "Download vereist",
   "m_067d8ec2177ca7": "Proxy staat uit",
   "m_067de2a583cd21": "Er is weinig schijfruimte, de verbinding wordt per verbruik afgerekend of de mediacache gebruikt geen schijf.",
   "m_067e6d5346865f": "Uit: Ether rondt de controle af voordat het afspelen begint.",
@@ -9499,6 +9501,7 @@
   "m_1417e84947b481": "Zoeken",
   "m_1418b0d33f2092": "Stel het handmatig in als de catalogustaal niet overeenkomt met hoe je huishouden tijden leest.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "De login van deze bron gebruiken",
   "m_141c2f7f41bb91": "Verbindingslimiet van account bereikt.",
   "m_141c798535ae44": "Eén Trakt-verzoek per gekoppelde kijker bij elke ronde, tot 1000 titels per kijker. Kijklijstbewaking moet aanstaan.",
@@ -14373,6 +14376,7 @@
   "m_1e7f16df88da8c": "Live zoeken vroegtijdig gestopt",
   "m_1e7faa03516be9": "Willekeurig",
   "m_1e8115209fd454": "Je server heeft zijn eigen gegevens behouden; er is niets vervangen.",
+  "m_1e81205cb3ca61": "Andere",
   "m_1e821e801fda0d": "Bestanden uploaden",
   "m_1e824e0ccdaebb": "Koppel je Plex Media Server onder Integraties › Plex Media Server-synchronisatie om de gebruikers te vinden en te importeren.",
   "m_1e8417b7c36326": "Aziatisch",

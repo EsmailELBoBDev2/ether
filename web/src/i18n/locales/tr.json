@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether ihtiyaç duyduğu programları içerir. Yolu yalnızca kendi kopyanızı kurduysanız değiştirin.",
   "m_04d734230171ae": "Canlı TV için genel sınırdan daha gevşek bir sınır istiyorsanız bu ayar genel sınırı gevşetmez.",
   "m_04d74f29223130": "Ek yük getirmez. Yalnızca bu eklentinin erişimini genişletir. Ağınızda çalışan eklenti, ağdaki diğer cihazlarla iletişim kurabilir.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "{count} karardan en yeni {shown} tanesi gösteriliyor.",
     "other": "{count} karardan en yeni {shown} tanesi gösteriliyor."
@@ -3071,6 +3072,7 @@
   "m_067b10b6ae7c36": "Cihazın gerçekte hangi kodekleri desteklediğini bilmiyorsanız ayar yapmayın.",
   "m_067b2154e3002c": "Bağlantı noktasını başka bir hizmet kullanıyor.",
   "m_067d152bdec732": "Hesaptan yeniden kullanılan",
+  "m_067d6d12100b90": "İndirme gerekli",
   "m_067d8ec2177ca7": "Proxy kapalı",
   "m_067de2a583cd21": "Disk alanı az, bağlantı kotalı veya medya için disk önbelleği kapalı.",
   "m_067e6d5346865f": "Kapalıyken Ether oynatmaya başlamadan önce denetimi bitirir.",
@@ -9490,6 +9492,7 @@
   "m_1417e84947b481": "Ara",
   "m_1418b0d33f2092": "Katalog dili evinizde kullanılan saat biçimiyle uyuşmuyorsa elle ayarlamak için.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Bu kaynağın girişini kullan",
   "m_141c2f7f41bb91": "Hesap bağlantı sınırına ulaşıldı.",
   "m_141c798535ae44": "Her turda, bağlı izleyici başına bir Trakt isteği ve en fazla 1000 içerik. İzleme listesi takibinin açık olması gerekir.",
@@ -14361,6 +14364,7 @@
   "m_1e7f16df88da8c": "Canlı arama erken bitti",
   "m_1e7faa03516be9": "Karışık",
   "m_1e8115209fd454": "Sunucunuz kendi verilerini korudu; hiçbir şey değiştirilmedi.",
+  "m_1e81205cb3ca61": "Diğer",
   "m_1e821e801fda0d": "Dosya yükle",
   "m_1e824e0ccdaebb": "Kullanıcılarını bulup içe aktarmak için Plex Media Server'ınızı Entegrasyonlar › Plex Media Server senkronizasyonu altında bağlayın.",
   "m_1e8417b7c36326": "Asya",

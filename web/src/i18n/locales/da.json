@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether har de programmer med, det har brug for. Skift kun en sti, hvis du har installeret din egen kopi.",
   "m_04d734230171ae": "Grænsen for direkte tv kan ikke være lempeligere end den generelle grænse.",
   "m_04d74f29223130": "Ingen omkostninger. Udvider, hvad dette plugin kan nå: et plugin på dit netværk kan tale med andre enheder der.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Viser de nyeste {shown} af {count} beslutning.",
     "other": "Viser de nyeste {shown} af {count} beslutninger."
@@ -3071,6 +3072,7 @@
   "m_067b10b6ae7c36": "Lad feltet stå tomt, medmindre du ved, hvilke codecs enheden faktisk understøtter.",
   "m_067b2154e3002c": "En anden tjeneste bruger porten.",
   "m_067d152bdec732": "Genbrugt fra kontoen",
+  "m_067d6d12100b90": "Skal hentes",
   "m_067d8ec2177ca7": "Proxyen er slået fra",
   "m_067de2a583cd21": "Der er knap diskplads, forbindelsen afregnes efter forbrug, eller mediecachen bruger ikke disken.",
   "m_067e6d5346865f": "Fra: Ether afslutter kontrollen, før afspilningen starter.",
@@ -9499,6 +9501,7 @@
   "m_1417e84947b481": "Søg",
   "m_1418b0d33f2092": "Indstil det manuelt, hvis katalogets sprog ikke svarer til den måde, husstanden læser klokkeslæt på.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Brug denne kildes login",
   "m_141c2f7f41bb91": "Kontoens forbindelsesgrænse er nået.",
   "m_141c798535ae44": "Én anmodning til Trakt pr. tilknyttet seer i hver gennemgang, op til 1000 titler pr. seer. Overvågning af seerlister skal være slået til.",
@@ -14373,6 +14376,7 @@
   "m_1e7f16df88da8c": "Livesøgning sluttede tidligt",
   "m_1e7faa03516be9": "Blandet",
   "m_1e8115209fd454": "Din server beholdt sine egne data; intet blev erstattet.",
+  "m_1e81205cb3ca61": "Anden",
   "m_1e821e801fda0d": "Upload filer",
   "m_1e824e0ccdaebb": "Forbind din Plex Media Server under Integrationer › Plex Media Server-synkronisering for at finde og importere dens brugere.",
   "m_1e8417b7c36326": "Asiatiske",

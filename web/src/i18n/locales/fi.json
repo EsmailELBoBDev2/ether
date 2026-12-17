@@ -2327,6 +2327,7 @@
   "m_04d6da1f1afe82": "Ether sisältää tarvitsemansa ohjelmat. Vaihda polku vain, jos olet asentanut oman kopion.",
   "m_04d734230171ae": "Suoran TV:n raja ei voi olla yleistä rajaa väljempi.",
   "m_04d74f29223130": "Ei kustannuksia. Laajentaa tämän lisäosan käyttöoikeuksia. Verkossasi toimiva lisäosa voi muodostaa yhteyden muihin saman verkon laitteisiin.",
+  "m_04d7b332968fbe": "WEB",
   "m_04d7ddcbba86e8": {
     "one": "Näytetään uusimmat {shown} / {count} päätöksestä.",
     "other": "Näytetään uusimmat {shown} / {count} päätöksestä."
@@ -3071,6 +3072,7 @@
   "m_067b10b6ae7c36": "Jätä asettamatta, ellet tiedä, mitä koodekkeja laite todella tukee.",
   "m_067b2154e3002c": "Toinen palvelu käyttää porttia.",
   "m_067d152bdec732": "Käytetty uudelleen tililtä",
+  "m_067d6d12100b90": "Vaatii latauksen",
   "m_067d8ec2177ca7": "Proxy on pois päältä",
   "m_067de2a583cd21": "Levytilaa on vähän, yhteys laskutetaan käytön mukaan tai median levyvälimuisti on pois käytöstä.",
   "m_067e6d5346865f": "Pois: Ether viimeistelee tarkistuksen ennen toiston aloitusta.",
@@ -9499,6 +9501,7 @@
   "m_1417e84947b481": "Haku",
   "m_1418b0d33f2092": "Aseta käsin, jos katalogin kielen kellonajan esitystapa ei sovi kotitaloudellesi.",
   "m_1419120360c0eb": "Cartoon Network",
+  "m_1419ebf21172ff": "BluRay",
   "m_141a29a7187586": "Käytä tämän lähteen kirjautumistietoja",
   "m_141c2f7f41bb91": "Tilin yhteysraja saavutettu.",
   "m_141c798535ae44": "Yksi pyyntö Traktiin yhdistettyä katselijaa kohti kierroksella, enintään 1000 nimikettä kullakin. Vaatii katselulistojen seurannan käyttöön.",
@@ -14373,6 +14376,7 @@
   "m_1e7f16df88da8c": "Live-haku päättyi ennenaikaisesti",
   "m_1e7faa03516be9": "Sekoitettu",
   "m_1e8115209fd454": "Palvelimesi säilytti omat tietonsa; mitään ei korvattu.",
+  "m_1e81205cb3ca61": "Muu",
   "m_1e821e801fda0d": "Lataa tiedostoja",
   "m_1e824e0ccdaebb": "Yhdistä Plex Media Server kohdassa Integraatiot › Plex Media Server -synkronointi löytääksesi ja tuodaksesi sen käyttäjät.",
   "m_1e8417b7c36326": "Aasialaiset",

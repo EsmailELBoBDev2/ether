@@ -83,9 +83,13 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 	done := att.pend(id)
 	att.whenKnown(func() {
 		// Once the Service is closing nothing more is sent: the row stays
-		// due for the next start.
+		// due for the next start, unless the item was taken up meanwhile:
+		// that is settled kept before its guard is dropped.
 		ctx, end, ok := s.svc.startWork(ctx)
 		if !ok {
+			if att.isTaken() {
+				att.settleKept()
+			}
 			done()
 			s.removals.Done()
 			return

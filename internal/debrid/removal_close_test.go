@@ -388,3 +388,65 @@ func TestRemovalSharingSampleWaitsOnlyOffCaller(t *testing.T) {
 		})
 	}
 }
+
+// Close begins while a deferred delete's acknowledgement is still queued,
+// and the item was taken up meanwhile: the decision never runs, but the
+// taken item is settled kept before its pending guard is dropped, so the
+// trial's settlement does not arm the row and a start never deletes it.
+// An item not taken up stays due for the next start.
+func TestRemovalClosedBeforeDecisionKeepsTaken(t *testing.T) {
+	for _, kind := range deletingKinds {
+		for _, taken := range []bool{true, false} {
+			name := kind + "/taken up"
+			if !taken {
+				name = kind + "/not taken up"
+			}
+			t.Run(name, func(t *testing.T) {
+				db := store.OpenTest(t)
+				scope := claimTestScope(db, kind, true)
+				svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
+				scope.svc = svc
+				hold, held := make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				setBeforeWrite(scope.w, func(ctx context.Context) bool {
+					if ctx.Value(claimOpKindKey{}) == "ack" {
+						once.Do(func() { close(held); <-hold })
+					}
+					return true
+				})
+				ans, prove := ruleAnswer(kind)
+				a := scope.begin()
+				a.send(context.Background())
+				a.ack(ans)
+				<-held
+				if prove {
+					a.prove(originCreated, proofPartial, map[string]string{"created_at": "x"})
+				}
+				a.noteTrial(reasonUncachedTrial)
+				AcquireRequest{RemoveUncached: true}.deferRemoval(t.Context(), a, reasonUncachedTrial, "T1", nil, func(context.Context, string) error {
+					t.Error("deleted")
+					return nil
+				})
+				if taken {
+					svc.takeUp(scope.accountFP, "T1")
+				}
+				svc.endLife()
+				close(hold)
+				scope.removals.Wait()
+				a.settle("not-cached", "")
+				flushClaims(t, scope.w)
+				var state string
+				var due int64
+				if err := db.QueryRow(`SELECT remove_state, cleanup_due FROM debrid_claims WHERE claim_id=?`, a.id).Scan(&state, &due); err != nil {
+					t.Fatal(err)
+				}
+				if taken && (state != removeKept || due != 0) {
+					t.Fatalf("row %q due %d, want kept and not due", state, due)
+				}
+				if !taken && (state != removeDue || due == 0) {
+					t.Fatalf("row %q due %d, want due for the next start", state, due)
+				}
+			})
+		}
+	}
+}

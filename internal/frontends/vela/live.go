@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -219,7 +220,7 @@ func (i *instance) guide(w http.ResponseWriter, r *http.Request) {
 	}
 	now := i.catchUpNow()
 	tag := i.liveETag(r, []any{
-		"guide-series-eligibility",
+		"guide-catchup-posters",
 		from.UTC().Format(time.RFC3339),
 		until.UTC().Format(time.RFC3339),
 		cursor.Offset,
@@ -240,12 +241,11 @@ func (i *instance) guide(w http.ResponseWriter, r *http.Request) {
 		i.liveProgrammeTitleArt(r, token, programmes.Items, memo)
 	}
 	for _, p := range programmes.Items {
-		programme, err := i.liveProgrammeWire(r, token, p, memo)
+		programme, err := i.liveProgrammeWire(r, v, token, p, p.ArchiveDays, now, memo)
 		if err != nil {
 			fail(w, err, r)
 			return
 		}
-		addArchiveFlags(programme, p.ArchiveDays, p.Start, p.End, now)
 		out = append(out, programme)
 	}
 	finishArtwork()
@@ -327,9 +327,20 @@ func (i *instance) liveProgrammeTitleArt(r *http.Request, token string, programm
 	}
 }
 
-func (i *instance) liveProgrammeWire(r *http.Request, token string, p frontend.LiveProgramme, memo *liveArtCache) (object, error) {
+func (i *instance) liveProgrammeWire(r *http.Request, viewer *frontend.Viewer, token string, p frontend.LiveProgramme, archiveDays int, now time.Time, memo *liveArtCache) (object, error) {
+	images := p.Images
+	archived, _ := frontend.ArchiveFlags(archiveDays, p.Start, p.End, now)
+	if archived && !slices.ContainsFunc(images, func(img frontend.Image) bool { return img.Kind == frontend.ImagePoster }) {
+		if source, ok := i.host.LiveTV.(interface {
+			CatchUpPoster(*frontend.Viewer, string, string) (frontend.Image, bool)
+		}); ok {
+			if poster, available := source.CatchUpPoster(viewer, p.ChannelID, p.ID); available {
+				images = append([]frontend.Image{poster}, images...)
+			}
+		}
+	}
 	art := []object{}
-	for _, img := range p.Images {
+	for _, img := range images {
 		item, channel := p.Item, ""
 		if img.Subject == p.ID {
 			item, channel = 0, p.ChannelID
@@ -366,6 +377,7 @@ func (i *instance) liveProgrammeWire(r *http.Request, token string, p frontend.L
 	if len(p.Genres) > 0 {
 		programme["genres"] = p.Genres
 	}
+	addArchiveFlags(programme, archiveDays, p.Start, p.End, now)
 	return programme, nil
 }
 
@@ -479,7 +491,7 @@ func (i *instance) guideWindow(w http.ResponseWriter, r *http.Request) {
 		flags[index] = archiveFlagFingerprint(ch.Programmes, ch.ArchiveDays, now)
 	}
 	tag := i.liveETag(r, []any{
-		"guide-window-series-eligibility",
+		"guide-window-catchup-posters",
 		req.ChannelIDs,
 		from.UTC().Format(time.RFC3339),
 		until.UTC().Format(time.RFC3339),
@@ -511,12 +523,11 @@ func (i *instance) guideWindow(w http.ResponseWriter, r *http.Request) {
 	for idx, ch := range window.Channels {
 		programmes := make([]object, len(ch.Programmes))
 		for j, p := range ch.Programmes {
-			programme, err := i.liveProgrammeWire(r, token, p, memo)
+			programme, err := i.liveProgrammeWire(r, v, token, p, ch.ArchiveDays, now, memo)
 			if err != nil {
 				fail(w, err, r)
 				return
 			}
-			addArchiveFlags(programme, ch.ArchiveDays, p.Start, p.End, now)
 			programmes[j] = programme
 		}
 		channels[idx] = object{

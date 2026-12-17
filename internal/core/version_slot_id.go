@@ -34,8 +34,8 @@ func ParseVersionSlotSelector(id string) (VersionSlotSelector, bool) {
 }
 
 // ConfiguredVersionPartStride reserves space for fixed selector ordinals
-// in each catalogue anchor's block. Leave the upper half of kind zero
-// for Plex's temporary release handles.
+// in each catalogue anchor's block. The remaining kind-zero IDs serve
+// stored releases and temporary Plex handles.
 const (
 	ConfiguredVersionPartStride int64 = 32768
 	ConfiguredVersionPartEnd    int64 = 250_000_000_000_000

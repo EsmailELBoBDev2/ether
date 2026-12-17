@@ -177,7 +177,9 @@ func configuredPartRef(db *sql.DB, id int64) (VariantRef, bool) {
 		return VariantRef{}, false
 	}
 	var key core.RatingKey
-	err := db.QueryRow(`SELECT rating_key FROM catalog_plex_part_anchors WHERE id=?`, id/core.ConfiguredVersionPartStride).Scan(&key)
+	ctx, cancel := context.WithTimeout(context.Background(), variantWriteTimeout)
+	defer cancel()
+	err := db.QueryRowContext(ctx, `SELECT rating_key FROM catalog_plex_part_anchors WHERE id=?`, id/core.ConfiguredVersionPartStride).Scan(&key)
 	return VariantRef{Key: key, ReleaseID: selector}, err == nil
 }
 

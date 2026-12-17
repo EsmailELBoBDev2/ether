@@ -17,6 +17,12 @@ CREATE TRIGGER catalog_plex_part_anchor_insert AFTER INSERT ON catalog_titles
   BEGIN
     INSERT INTO catalog_plex_part_anchors(rating_key) VALUES(NEW.key)
       ON CONFLICT(rating_key) DO NOTHING;
+  END;
+CREATE TRIGGER catalog_plex_part_anchor_update AFTER UPDATE OF type,key ON catalog_titles
+  WHEN NEW.type IN ('movie','episode') AND (NEW.type<>OLD.type OR NEW.key<>OLD.key)
+  BEGIN
+    INSERT INTO catalog_plex_part_anchors(rating_key) VALUES(NEW.key)
+      ON CONFLICT(rating_key) DO NOTHING;
   END;`)
 	store.RegisterDialect("catalog", 101, store.Postgres, `
 CREATE TABLE catalog_plex_part_anchors (
@@ -34,5 +40,8 @@ END;
 $$;
 CREATE TRIGGER catalog_plex_part_anchor_insert AFTER INSERT ON catalog_titles
   FOR EACH ROW WHEN (NEW.type IN ('movie','episode'))
+  EXECUTE FUNCTION catalog_plex_part_anchor_insert();
+CREATE TRIGGER catalog_plex_part_anchor_update AFTER UPDATE OF type,key ON catalog_titles
+  FOR EACH ROW WHEN (NEW.type IN ('movie','episode') AND (NEW.type<>OLD.type OR NEW.key<>OLD.key))
   EXECUTE FUNCTION catalog_plex_part_anchor_insert();`)
 }

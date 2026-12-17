@@ -316,6 +316,7 @@ func kindLibraryCounts(decl plugins.MediaKindMeta, tally map[string]int, stored 
 type consolePluginTallies struct {
 	levels  map[core.LibraryID]map[string]int
 	plugins map[string]int
+	sync    map[core.LibraryID]pluginitems.SyncState
 }
 
 func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Library, locale string, page *consolePluginTallies) libraryDTO {
@@ -390,7 +391,11 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 						}
 					}
 				}
-				if st, err := items.SyncStateOf(ctx, lib.PluginID, lib.KindKey); err == nil {
+				if page != nil && page.sync != nil {
+					if st, found := page.sync[lib.ID]; found {
+						dto.Sync = &st
+					}
+				} else if st, err := items.SyncStateOf(ctx, lib.PluginID, lib.KindKey); err == nil {
 					dto.Sync = &st
 				}
 			}
@@ -762,7 +767,8 @@ func (c *librariesConsole) handler() http.Handler {
 		if slices.ContainsFunc(libs, func(lib core.Library) bool { return lib.Source == core.LibraryPlugin }) {
 			if items, _, err := c.services(); err == nil && items != nil {
 				if levels, plugins, err := items.ConsoleTallies(ctx, libs); err == nil {
-					page = &consolePluginTallies{levels: levels, plugins: plugins}
+					states, _ := items.ConsoleSyncStates(ctx, libs)
+					page = &consolePluginTallies{levels: levels, plugins: plugins, sync: states}
 				}
 			}
 		}

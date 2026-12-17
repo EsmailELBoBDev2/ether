@@ -3501,6 +3501,12 @@ func (s *Service) LibraryTally(ctx context.Context, libraryID core.LibraryID) (m
 
 // SyncStateOf returns the current SyncState row for (pluginID, kindKey).
 func (s *Service) SyncStateOf(ctx context.Context, pluginID, kindKey string) (SyncState, error) {
+	return s.scanSyncState(s.db.QueryRowContext(ctx, syncStateSelect+` WHERE plugin_id=? AND kind_key=?`, pluginID, kindKey))
+}
+
+const syncStateSelect = `SELECT plugin_id, kind_key, cursor, generation, last_started, last_ok, last_error, guard_json, items, failure_json FROM plugin_sync_state`
+
+func (s *Service) scanSyncState(row rowScanner) (SyncState, error) {
 	var (
 		st          SyncState
 		gen         int64
@@ -3509,11 +3515,7 @@ func (s *Service) SyncStateOf(ctx context.Context, pluginID, kindKey string) (Sy
 		guardRaw    string
 		failureRaw  string
 	)
-	err := s.db.QueryRowContext(ctx, `
-SELECT plugin_id, kind_key, cursor, generation, last_started, last_ok, last_error, guard_json, items, failure_json
-FROM plugin_sync_state
-WHERE plugin_id = ? AND kind_key = ?`, pluginID, kindKey).Scan(
-		&st.PluginID, &st.KindKey, &st.Cursor, &gen, &lastStarted, &lastOK, &st.LastError, &guardRaw, &st.Items, &failureRaw)
+	err := row.Scan(&st.PluginID, &st.KindKey, &st.Cursor, &gen, &lastStarted, &lastOK, &st.LastError, &guardRaw, &st.Items, &failureRaw)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return SyncState{}, core.ErrNotFound
@@ -3541,7 +3543,7 @@ WHERE plugin_id = ? AND kind_key = ?`, pluginID, kindKey).Scan(
 			st.DeleteGuard = parsed
 		}
 	}
-	if prog, ok := s.getSyncProgress(pluginID, kindKey); ok && prog.running {
+	if prog, ok := s.getSyncProgress(st.PluginID, st.KindKey); ok && prog.running {
 		st.Running = true
 		st.Phase = prog.phase
 		st.SyncedItems = prog.syncedItems
@@ -3550,7 +3552,7 @@ WHERE plugin_id = ? AND kind_key = ?`, pluginID, kindKey).Scan(
 			st.Items = int64(prog.itemsTotal)
 		}
 	}
-	if out, ok := s.getSyncOutcome(pluginID, kindKey); ok {
+	if out, ok := s.getSyncOutcome(st.PluginID, st.KindKey); ok {
 		outCopy := out
 		st.LastOutcome = &outCopy
 	}

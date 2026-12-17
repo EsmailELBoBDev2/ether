@@ -59,3 +59,46 @@ func (s *Service) ConsoleTallies(ctx context.Context, libraries []core.Library) 
 	}
 	return levels, plugins, rows.Err()
 }
+
+// ConsoleSyncStates loads the sync decorations for the displayed libraries.
+func (s *Service) ConsoleSyncStates(ctx context.Context, libraries []core.Library) (map[core.LibraryID]SyncState, error) {
+	ids := make(map[[2]string][]core.LibraryID)
+	var keys [][2]string
+	for _, lib := range libraries {
+		if lib.Source != core.LibraryPlugin {
+			continue
+		}
+		key := [2]string{lib.PluginID, lib.KindKey}
+		if _, found := ids[key]; !found {
+			keys = append(keys, key)
+		}
+		ids[key] = append(ids[key], lib.ID)
+	}
+	out := make(map[core.LibraryID]SyncState)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	wanted := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		wanted = `SELECT value->>0,value->>1 FROM json_array_elements(CAST(? AS JSON))`
+	}
+	rows, err := s.db.QueryContext(ctx, syncStateSelect+` WHERE (plugin_id,kind_key) IN (`+wanted+`)`, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		st, err := s.scanSyncState(rows)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids[[2]string{st.PluginID, st.KindKey}] {
+			out[id] = st
+		}
+	}
+	return out, rows.Err()
+}

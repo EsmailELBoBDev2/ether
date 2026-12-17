@@ -12,7 +12,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 func versionIdentity(v frontend.ReleaseVariant) string {
@@ -473,7 +472,7 @@ func compactPlexVersionMenu(pr *Request) bool {
 func compactPlexVersionTitle(pr *Request, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
 	resolutionSuffix := ""
 	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
-		v.Release.Info.Height = releaseparse.Parse(v.Release.Name).Height
+		v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
 	}
 	if plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") {
 		if video := v.Info.Video(); !v.Info.Estimated && video != nil {

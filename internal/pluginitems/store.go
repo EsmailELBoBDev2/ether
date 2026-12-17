@@ -3939,6 +3939,21 @@ type CandidateParts struct {
 	Releases []string
 }
 
+// PublishCandidateParts binds candidates kept only in the resolver's memory cache.
+func (s *Service) PublishCandidateParts(ctx context.Context, parts []CandidateParts) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, p := range parts {
+		if err := partids.Publish(ctx, tx, p.Item, p.Releases); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Service) savePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, seed bool, ids []CandidateParts) error {
 	if len(sources) == 0 {
 		return nil

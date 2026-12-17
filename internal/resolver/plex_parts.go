@@ -22,9 +22,9 @@ func (s *Service) publishSearchParts(key core.RatingKey, results []core.Release)
 			ids = append(ids, release.ID)
 		}
 	}
-	if err := store.RetryWrite(s.bgCtx, time.Second, func(ctx context.Context) error {
-		return partids.Publish(ctx, s.db, key, ids)
-	}); err != nil {
+	ctx, cancel := context.WithTimeout(s.bgCtx, time.Second)
+	defer cancel()
+	if err := partids.Publish(ctx, s.db, key, ids); err != nil {
 		s.log.Warn("publish search release Parts", "err", err)
 		return false
 	}

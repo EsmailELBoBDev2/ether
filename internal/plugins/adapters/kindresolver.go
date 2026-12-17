@@ -810,11 +810,11 @@ func (r *KindResolver) openExactPartSource(ctx context.Context, rec pluginitems.
 	km, err := r.openSingleSource(ctx, rec, lib, targetItem, effectivePart, src, true, result)
 	if err != nil {
 		if result.pendingFallback == nil && errors.Is(err, core.ErrPreparing) {
-			r.storeCandidates(fk, []core.PlayableSource{src})
+			r.storeBoundCandidates(ctx, targetItem, effectivePart, []core.PlayableSource{src})
 		}
 		return nil, err
 	}
-	r.storeCandidates(fk, []core.PlayableSource{src})
+	r.storeBoundCandidates(ctx, targetItem, effectivePart, []core.PlayableSource{src})
 	return km, nil
 }
 
@@ -3846,6 +3846,17 @@ func (r *KindResolver) settleUncachedReleases(ctx context.Context, failures []ki
 		out.Err = fmt.Errorf("%w: %w", core.ErrDownloadRefused, out.Err)
 	}
 	return nil, core.PlayableSource{}, out, true
+}
+
+// Exact opens can refresh the memory cache without replacing the shared
+// candidate list. Publish their bindings before making them renderable.
+func (r *KindResolver) storeBoundCandidates(ctx context.Context, item core.KindItem, part *int, sources []core.PlayableSource) {
+	if r.items != nil {
+		if err := r.items.PublishCandidateParts(ctx, candidateParts(item, part, sources)); err != nil {
+			return
+		}
+	}
+	r.storeCandidates(flightKeyForItem(item.Ref, part), sources)
 }
 
 func (r *KindResolver) storeCandidates(fk resolveFlightKey, sources []core.PlayableSource) {

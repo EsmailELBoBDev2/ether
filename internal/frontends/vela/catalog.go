@@ -371,6 +371,7 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 	regions := i.preferredRatingRegions(r)
 	loud := i.pageLoudness(r, ts)
 	r, resumes := i.pageClientResumes(r, v, ts)
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), ts, i.serverNow()))
 	out := []object{}
 	showFavorites := i.offersFavorites()
 	for _, t := range ts {

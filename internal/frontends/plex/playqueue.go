@@ -987,12 +987,12 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	}
 	state := s.stateFor(ctx, pr, page)
 	ctx = s.withCachedPlexMeta(ctx, page)
-	if len(rows) > 1 {
-		o := renderOpts{detail: true, media: true}
-		s.preloadUltraBlur(ctx, page)
-		s.preloadShowLanguages(ctx, pr, page, o)
-		s.preloadTrackChoices(ctx, pr, page, o)
-	}
+	ctx = s.host.WithReleaseSummaryPage(ctx, page, now)
+	ctx = s.withHubVersionPage(ctx, pr, page)
+	ctx = s.withOwnerArtworkPage(ctx, page)
+	s.sectionsForTitles(ctx, page)
+	s.preloadUltraBlur(ctx, page)
+	ctx = s.preloadPageStreams(ctx, pr, page, renderOpts{detail: true, media: true})
 	// PlayQueue rows are playback lists, not detail opens: attach an empty
 	// credits snapshot so per-row metadata() calls never hit plexguid_mappings
 	// or plexguid_title_credits one row at a time.

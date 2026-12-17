@@ -95,7 +95,7 @@ func WarmingUsesKnownSources(ctx context.Context) bool {
 	if ExplicitPlay(ctx) {
 		return false
 	}
-	return IndexerPurpose(ctx) == IndexerPurposeWarmup || PrerollPreparation(ctx)
+	return (IndexerPurpose(ctx) == IndexerPurposeWarmup && !SpeculativePromoted(ctx)) || PrerollPreparation(ctx)
 }
 
 // CacheHintSearchPurpose describes an explicit cache-hint dispatch. Warm-up

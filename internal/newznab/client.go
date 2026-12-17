@@ -3084,7 +3084,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 	flightKey := nzbFlightKey(r)
 	if flightKey == "" {
 		started := time.Now()
-		body, reserved, err := c.fetchNZB(ctx, r)
+		body, reserved, err := c.recordedFetchNZB(ctx, r)
 		c.emitGrab(ctx, started, reserved, err, true)
 		return body, true, err
 	}
@@ -3255,7 +3255,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 			return
 		}
 		sentCtx := httptrace.WithClientTrace(fctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { f.sent.Store(true) }})
-		f.body, reserved, f.err = c.fetchNZB(sentCtx, r)
+		f.body, reserved, f.err = c.recordedFetchNZB(sentCtx, r)
 		c.emitGrab(fctx, started, reserved, f.err, true)
 		now := c.now()
 		var refusal *GrabRefusal
@@ -3278,17 +3278,18 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 	return f, true
 }
 
-// fetchNZB downloads r's NZB from the indexer, spending one grab, and
-// stores it in the vault. The bool reports whether a grab slot was reserved.
-// A download that reached the indexer is recorded after the bytes are in hand.
-func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
+// recordedFetchNZB is fetchNZB with its download record: a download that
+// reached the indexer is recorded after the bytes are in hand.
+func (c *Client) recordedFetchNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
 	rec := c.startFetchRecord(ctx, r)
-	body, reserved, err := c.downloadNZB(withFetchRecord(ctx, rec), r)
+	body, reserved, err := c.fetchNZB(withFetchRecord(ctx, rec), r)
 	c.finishFetchRecord(rec, err)
 	return body, reserved, err
 }
 
-func (c *Client) downloadNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
+// fetchNZB downloads r's NZB from the indexer, spending one grab, and
+// stores it in the vault. The bool reports whether a grab slot was reserved.
+func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
 	if !grabPermitted(ctx) {
 		return nil, false, core.ErrForegroundOnly
 	}

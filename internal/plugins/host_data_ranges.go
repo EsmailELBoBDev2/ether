@@ -25,11 +25,6 @@ func (h *host) fetchCacheConnections(ctx context.Context, req FetchCacheRequest)
 	if req.Connections <= 1 || !h.allowsLongFetchToCache(ctx) {
 		return 1
 	}
-	for key := range req.Headers {
-		if strings.EqualFold(key, "Range") {
-			return 1
-		}
-	}
 	cap := DefaultMaxFetchPerHost
 	if limiter := h.m.fetchHosts; limiter != nil && limiter.limit > 0 {
 		cap = limiter.limit
@@ -64,7 +59,11 @@ func fetchCacheRangeSource(resp *http.Response) string {
 		return ""
 	}
 	// Store the resource identity without persisting a potentially signed URL.
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(resp.Request.URL.String())))
+	return fetchCacheURLSource(resp.Request.URL)
+}
+
+func fetchCacheURLSource(u *url.URL) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(u.String())))
 }
 
 func matchesFetchCacheRangeSource(meta blobcache.PartialMeta, source string, headers http.Header) bool {
@@ -287,6 +286,29 @@ func (h *host) fetchCacheRange(
 	ctx context.Context, req FetchRequest, partial *blobcache.Partial, meta blobcache.PartialMeta,
 	index int, start, end int64, opts fetchOptions,
 ) (int64, error) {
+	var writer io.Writer = partial
+	if index >= 0 {
+		writer = cacheRangeWriter{partial, index}
+	}
+	buf := make([]byte, 64<<10)
+	var transferred int64
+	for {
+		n, err := h.fetchCacheRangePart(ctx, req, writer, meta, start, end, opts, buf)
+		transferred += n
+		if err != nil || n == end-start {
+			return transferred, err
+		}
+		start += n
+		if err := wasm.ChargeUnits(ctx, wasm.FetchManyUnitsPerRequest); err != nil {
+			return transferred, err
+		}
+	}
+}
+
+func (h *host) fetchCacheRangePart(
+	ctx context.Context, req FetchRequest, writer io.Writer, meta blobcache.PartialMeta,
+	start, end int64, opts fetchOptions, buf []byte,
+) (int64, error) {
 	headers := make(map[string]string, len(req.Headers)+2)
 	for key, value := range req.Headers {
 		if !strings.EqualFold(key, "Range") && !strings.EqualFold(key, "If-Range") {
@@ -315,28 +337,29 @@ func (h *host) fetchCacheRange(
 		return 0, fmt.Errorf("plugins: fetchToCache HTTP %d", resp.StatusCode)
 	}
 	span, ok := validateFetchCacheRange(resp, meta, start, true)
-	if !ok || span.end != end || span.total != meta.ContentLength {
+	if !ok || span.end > end || span.total != meta.ContentLength ||
+		(opts.rangeSource == "" && span.end != end) ||
+		(opts.rangeSource != "" && span.source != opts.rangeSource) {
 		return 0, errFetchCacheRangeFallback
 	}
-	n, err := copyFetchCacheRange(ctx, cacheRangeWriter{partial, index}, resp.Body, end-start, make([]byte, 64<<10))
+	n, err := copyFetchCacheRange(ctx, writer, resp.Body, span.end-start, buf)
 	if errors.Is(err, errInvalidCacheRange) {
 		err = errFetchCacheRangeFallback
 	}
 	return n, err
 }
 
-func cacheRangeRequest(req FetchRequest, span, validator string) FetchRequest {
+func cacheRangeRequest(req FetchRequest, span string) FetchRequest {
 	headers := make(map[string]string, len(req.Headers)+3)
 	for key, value := range req.Headers {
 		if !strings.EqualFold(key, "Range") && !strings.EqualFold(key, "If-Range") && !strings.EqualFold(key, "Accept-Encoding") {
 			headers[key] = value
 		}
 	}
-	headers["Range"] = span
-	headers["Accept-Encoding"] = "identity"
-	if validator != "" {
-		headers["If-Range"] = validator
+	if span != "" {
+		headers["Range"] = span
 	}
+	headers["Accept-Encoding"] = "identity"
 	req.Headers = headers
 	return req
 }

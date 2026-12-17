@@ -81,6 +81,7 @@ type FetchCacheRequest struct {
 	FetchRequest
 	LibraryKey string `json:"libraryKey"`
 	Name       string `json:"name"`
+	Member     string `json:"member,omitempty"`
 	// Resume continues a partial cached download with Range: bytes=<cached>-
 	// when the server supports ranges and ETag / Last-Modified validators match.
 	Resume bool `json:"resume,omitempty"`
@@ -322,10 +323,12 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 
 	fetchLimit := h.DataLimits(ctx).FetchBytes
 	cacheQuota := h.m.kindBackends().libraryLimit(h.plugin, req.LibraryKey, decl.Cache)
-	maxBytes := min(fetchLimit, cacheQuota)
 
 	connections := h.fetchCacheConnections(ctx, req)
 	if req.Resume || connections > 1 {
+		if rawRange := fetchCacheHeader(req.Headers, "Range"); rawRange != "" {
+			return h.fetchCacheExplicitRange(fetchCtx, req, rawRange, connections, fetchLimit, cacheQuota)
+		}
 		if openPartial := h.m.kindBackends().CachePartial; openPartial != nil {
 			return h.httpFetchToCacheResumable(ctx, fetchCtx, req, connections, fetchLimit, cacheQuota, openPartial)
 		}
@@ -336,6 +339,11 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 		return FetchCacheResult{}, err
 	}
 	defer resp.Body.Close()
+	return h.storeFetchCacheResponse(fetchCtx, req, resp, fetchLimit, cacheQuota)
+}
+
+func (h *host) storeFetchCacheResponse(fetchCtx context.Context, req FetchCacheRequest, resp *http.Response, fetchLimit, cacheQuota int64) (FetchCacheResult, error) {
+	maxBytes := min(fetchLimit, cacheQuota)
 	if !fetchCacheBodyStatus(resp.StatusCode) {
 		return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache HTTP %d", resp.StatusCode)
 	}
@@ -499,12 +507,6 @@ func (h *host) httpFetchToCacheResumable(
 	fetchLimit, cacheQuota int64,
 	openPartial func(ctx context.Context, pluginID, libraryKey, key string) (*blobcache.Partial, error),
 ) (FetchCacheResult, error) {
-	for k := range req.Headers {
-		if strings.EqualFold(k, "Range") {
-			return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache resume cannot be combined with an explicit Range header")
-		}
-	}
-
 	maxBytes := min(fetchLimit, cacheQuota)
 	partialKey := req.URL + "\x00" + req.Name
 	if !req.Resume {
@@ -1192,6 +1194,7 @@ func CallDataHost(ctx context.Context, h Host, name string, raw json.RawMessage)
 			KeepHeadersOnRedirect []string          `json:"keepHeadersOnRedirect"`
 			LibraryKey            string            `json:"libraryKey"`
 			Name                  string            `json:"name"`
+			Member                string            `json:"member"`
 			Resume                bool              `json:"resume"`
 			Connections           int               `json:"connections"`
 		}
@@ -1220,6 +1223,7 @@ func CallDataHost(ctx context.Context, h Host, name string, raw json.RawMessage)
 			},
 			LibraryKey:  req.LibraryKey,
 			Name:        req.Name,
+			Member:      req.Member,
 			Resume:      req.Resume,
 			Connections: req.Connections,
 		})

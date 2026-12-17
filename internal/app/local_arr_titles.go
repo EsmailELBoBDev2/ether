@@ -2,12 +2,17 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -109,4 +114,32 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 			return nil
 		}
 	}
+}
+
+func (a *App) buildLocalArrIndex(ctx context.Context, root localmedia.Root, skipLink func(string, string, error), add func(string, localmedia.ArrScanRow) error) error {
+	return a.visitLocalArrFiles(ctx, root, nil, false, skipLink, func(rel string, mapped localArrMapped) error {
+		payload, err := json.Marshal(mapped)
+		if err != nil {
+			return err
+		}
+		return add(rel, localmedia.ArrScanRow{
+			IndexedFile: scan.IndexedFile{
+				IndexKey:      localArrIndexKey(mapped.Connection, mapped.URL, mapped.Source.ID),
+				IndexRevision: fmt.Sprintf("%x", sha256.Sum256(payload)),
+				IndexedSize:   mapped.Source.Size, PreviousPath: mapped.PreviousPath, DiskRelPath: mapped.Source.Path,
+			},
+			Payload: payload,
+		})
+	})
+}
+
+func localArrIndexedMedia(payload []byte, media bool) (identify.ArrInfo, error) {
+	var mapped localArrMapped
+	if err := json.Unmarshal(payload, &mapped); err != nil {
+		return identify.ArrInfo{}, err
+	}
+	if media {
+		return mapped.full(), nil
+	}
+	return mapped.Identity, nil
 }

@@ -13,6 +13,9 @@ import (
 // Previously indexed directories come from the database so removals can
 // be reconciled even after Arr drops the last file in a directory.
 func (run *scanRun) reconcileIndexedFolders(ctx context.Context, onlyDir string) error {
+	if run.indexedSource != nil {
+		return run.reconcileStreamedFolders(ctx, onlyDir)
+	}
 	dirs := slices.Sorted(maps.Keys(run.indexedDirs))
 	for _, dir := range dirs {
 		if onlyDir != "" && dir != onlyDir && !strings.HasPrefix(dir, onlyDir+"/") {
@@ -26,6 +29,71 @@ func (run *scanRun) reconcileIndexedFolders(ctx context.Context, onlyDir string)
 		}
 	}
 	return nil
+}
+
+type nextIndexedDirState interface {
+	NextIndexedDirectory(rootID, after string) (string, bool, error)
+}
+
+func (run *scanRun) loadIndexedDir(ctx context.Context, dir string) error {
+	clear(run.indexedDirs)
+	files, err := run.indexedSource.Directory(ctx, dir)
+	if len(files) > 0 {
+		run.indexedDirs[dir] = files
+	}
+	return err
+}
+
+func (run *scanRun) reconcileStreamedFolders(ctx context.Context, onlyDir string) error {
+	after := "" // the empty root key is handled first
+	if onlyDir == "" {
+		if err := run.loadIndexedDir(ctx, ""); err != nil {
+			return err
+		}
+		if err := run.reconcileIndexedDirectory(ctx, ""); err != nil || run.offline {
+			return err
+		}
+	} else {
+		if err := run.loadIndexedDir(ctx, onlyDir); err != nil {
+			return err
+		}
+		if err := run.reconcileIndexedDirectory(ctx, onlyDir); err != nil || run.offline {
+			return err
+		}
+		after = onlyDir
+	}
+	state, _ := run.s.State.(nextIndexedDirState)
+	for {
+		current, exists, err := run.indexedSource.NextDirectory(ctx, after)
+		if err != nil {
+			return err
+		}
+		if state != nil {
+			previous, found, err := state.NextIndexedDirectory(run.root.ID, after)
+			if err != nil {
+				return err
+			}
+			if found && (!exists || previous < current) {
+				current, exists = previous, true
+			}
+		}
+		if !exists {
+			return nil
+		}
+		after = current
+		if onlyDir != "" && !strings.HasPrefix(current, onlyDir+"/") {
+			continue
+		}
+		if err := run.waitGate(ctx); err != nil {
+			return err
+		}
+		if err := run.loadIndexedDir(ctx, current); err != nil {
+			return err
+		}
+		if err := run.reconcileIndexedDirectory(ctx, current); err != nil || run.offline {
+			return err
+		}
+	}
 }
 
 func (run *scanRun) reconcileIndexedDirectory(ctx context.Context, dir string) error {

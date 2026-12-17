@@ -59,6 +59,8 @@ type RunnerOptions struct {
 	// effort: an error is logged and matching falls back to Ether.
 	ArrForRoot func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
 	// ArrForScan also reports links rejected while mapping current Arr files.
+	ArrScanIndex   func(ctx context.Context, root Root, skipLink func(rel, target string, err error), add func(string, ArrScanRow) error) error
+	ArrMedia       func([]byte, bool) (identify.ArrInfo, error)
 	ArrForScan     func(ctx context.Context, root Root, skipLink func(rel, target string, err error)) (map[string]identify.ArrInfo, error)
 	ArrManagesRoot func(context.Context, Root) bool
 	// ArrForPreview can restrict filesystem lookups to the sampled files.
@@ -161,6 +163,7 @@ type scanRunState struct {
 	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
 	arr              map[string]identify.ArrInfo
 	indexed          map[string]scan.IndexedFile
+	arrIndex         *arrScanIndex
 }
 
 // ScanProgress reports active work without consulting the store.
@@ -229,6 +232,12 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 		IndexedOnly: func(ctx context.Context) bool {
 			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
 			return run != nil && run.arrManagesRoot
+		},
+		IndexedSource: func(ctx context.Context) scan.IndexedSource {
+			if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil && run.arrIndex != nil {
+				return run.arrIndex
+			}
+			return nil
 		},
 		IndexedFiles: func(ctx context.Context, _ scan.Root) map[string]scan.IndexedFile {
 			if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil {
@@ -419,6 +428,17 @@ func (a scanStateAdapter) IndexedDirectories(rootID string) ([]string, error) {
 	return dirs, rows.Err()
 }
 
+func (a scanStateAdapter) NextIndexedDirectory(rootID, after string) (string, bool, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return "", false, err
+	}
+	var dir string
+	err = a.r.svc.db.QueryRowContext(ctx, `SELECT dir FROM local_files WHERE root_id=? AND dir>? AND arr_revision<>''
+		ORDER BY dir LIMIT 1`, id, after).Scan(&dir)
+	return dir, err == nil, ignoreNoRows(err)
+}
+
 // SampledFilesBySize uses the content index to find candidate old paths
 // without opening any of the files in the new listing.
 func (a scanStateAdapter) SampledFilesBySize(entry scan.Entry) ([]scan.Entry, error) {
@@ -572,7 +592,15 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		}
 		entry := scanEntryToLocal(c.Entry)
 		if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil && entry.indexed.IndexRevision != "" && c.Op != scan.Missing {
-			if info := run.arr[entry.RelPath].File; info != nil {
+			arr := run.arr[entry.RelPath]
+			if run.arrIndex != nil && !c.VolumeOnly {
+				var err error
+				arr, err = run.arrIndex.info(ctx, entry.RelPath, a.r.opts.ArrMedia, true)
+				if err != nil {
+					return err
+				}
+			}
+			if info := arr.File; info != nil {
 				facts := info.Info
 				facts.Size, facts.FileSize = entry.Size, entry.Size
 				probe := NewProbe(facts)
@@ -871,20 +899,34 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		progress: ScanProgress{Phase: "walking"},
 	}
 	var arrSkipped scan.Summary
-	if r.opts.ArrForRoot != nil || r.opts.ArrForScan != nil {
+	if r.opts.ArrScanIndex != nil || r.opts.ArrForRoot != nil || r.opts.ArrForScan != nil {
 		rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
-		if rs.arrManagesRoot && r.opts.ArrForScan != nil {
-			seen := make(map[string]bool)
-			rs.arr, err = r.opts.ArrForScan(ctx, root, func(rel, target string, err error) {
-				dir := path.Dir(rel)
-				if retryDir != "" && dir != retryDir && !strings.HasPrefix(dir, retryDir+"/") {
-					return
-				}
-				if !seen[rel] {
-					seen[rel] = true
-					arrSkipped.RecordSkippedLink(rel, target, err)
-				}
+		seen := make(map[string]bool)
+		skip := func(rel, target string, err error) {
+			dir := path.Dir(rel)
+			if retryDir != "" && dir != retryDir && !strings.HasPrefix(dir, retryDir+"/") {
+				return
+			}
+			if !seen[rel] {
+				seen[rel] = true
+				arrSkipped.RecordSkippedLink(rel, target, err)
+			}
+		}
+		if r.opts.ArrScanIndex != nil {
+			rs.arrIndex, err = newArrScanIndex(ctx)
+			if err != nil {
+				return ScanSummary{}, err
+			}
+			defer rs.arrIndex.close()
+			var report func(string, string, error)
+			if rs.arrManagesRoot {
+				report = skip
+			}
+			err = rs.arrIndex.fill(ctx, func(add func(string, ArrScanRow) error) error {
+				return r.opts.ArrScanIndex(ctx, root, report, add)
 			})
+		} else if rs.arrManagesRoot && r.opts.ArrForScan != nil {
+			rs.arr, err = r.opts.ArrForScan(ctx, root, skip)
 		} else if r.opts.ArrForRoot != nil {
 			rs.arr, err = r.opts.ArrForRoot(ctx, root)
 		}
@@ -1240,6 +1282,18 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 		opts.Arr = make(map[string]identify.ArrInfo, min(len(base.Arr), len(entries)))
 		for _, e := range entries {
 			if info, ok := base.Arr[e.RelPath]; ok {
+				opts.Arr[e.RelPath] = info
+			}
+		}
+	}
+	if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil && run.arrIndex != nil {
+		opts.Arr = make(map[string]identify.ArrInfo, len(entries))
+		for _, e := range entries {
+			info, err := run.arrIndex.info(ctx, e.RelPath, r.opts.ArrMedia, false)
+			if err != nil {
+				return err
+			}
+			if info.Kind != "" {
 				opts.Arr[e.RelPath] = info
 			}
 		}

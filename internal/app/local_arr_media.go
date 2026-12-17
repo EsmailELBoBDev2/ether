@@ -20,7 +20,7 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 	id, size, quality, media := file.ID, file.Size, file.Quality, file.MediaInfo
 	indexed := &identify.ArrFile{Size: size}
 	if id > 0 {
-		indexed.Key = fmt.Sprintf("%x/%d", sha256.Sum256([]byte(connection+"\x00"+url)), id)
+		indexed.Key = localArrIndexKey(connection, url, id)
 	}
 	info := &indexed.Info
 	info.Size, info.FileSize = size, size
@@ -95,6 +95,13 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 		info.Streams = append(info.Streams, core.StreamInfo{Index: len(info.Streams), Type: "subtitle", Language: arrLanguageCode(lang)})
 	}
 	return indexed
+}
+
+func localArrIndexKey(connection, url string, id int) string {
+	if id <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%x/%d", sha256.Sum256([]byte(connection+"\x00"+url)), id)
 }
 
 func setArrMediaCompleteness(info *core.MediaInfo) {

@@ -56,8 +56,8 @@ func (a *App) localRunner() *localmedia.Runner {
 		EpisodeChecker:            search.EpisodeExists,
 		BeginIdentify:             beginLocalSearchScope,
 		ResolveEpisodeCoordinates: a.resolveLocalEpisodeCoordinates,
-		ArrForRoot:                a.localArrForRoot,
-		ArrForScan:                a.localArrForScan,
+		ArrScanIndex:              a.buildLocalArrIndex,
+		ArrMedia:                  localArrIndexedMedia,
 		ArrManagesRoot:            a.arrManagesLocalRoot,
 		ArrForPreview:             a.localArrForPreview,
 		ResolveNFO:                a.resolveLocalNFO,
@@ -314,8 +314,35 @@ func (a *App) localArrForPreview(ctx context.Context, root localmedia.Root, entr
 }
 
 func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error)) (map[string]identify.ArrInfo, error) {
+	out := map[string]identify.ArrInfo{}
+	err := a.visitLocalArrFiles(ctx, root, preview, listingOnly, skipLink, func(rel string, mapped localArrMapped) error {
+		out[rel] = mapped.full()
+		return nil
+	})
+	if len(out) == 0 {
+		return nil, err
+	}
+	return out, err
+}
+
+type localArrMapped struct {
+	Identity        identify.ArrInfo
+	Connection, URL string
+	Source          collections.ArrFile
+	Runtime         int
+	PreviousPath    string
+}
+
+func (m localArrMapped) full() identify.ArrInfo {
+	info := m.Identity
+	info.File = localArrFile(m.Connection, m.URL, m.Source, m.Runtime)
+	info.File.DiskRelPath, info.File.PreviousPath = m.Source.Path, m.PreviousPath
+	return info
+}
+
+func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, preview []localmedia.Entry, listingOnly bool, skipLink func(string, string, error), visit func(string, localArrMapped) error) error {
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
-		return nil, nil
+		return nil
 	}
 	var linkPaths scan.LinkPaths
 	var paths *localArrScanPaths
@@ -329,7 +356,6 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 		paths = newLocalArrScanPaths(root.Path, linkPaths)
 		relative = paths.relative
 	}
-	out := map[string]identify.ArrInfo{}
 	managedLookup := !listingOnly && preview == nil && a.arrManagesLocalRoot(ctx, root)
 	if managedLookup && linkPaths.Translate != nil {
 		// Use catalogued paths to find links below the root without walking it.
@@ -337,7 +363,7 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 			var err error
 			preview, err = svc.RecordedFilePaths(ctx, root.ID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
@@ -402,14 +428,15 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				}
 				return aliases
 			}
-			mapPreviousPath := func(raw string, file *identify.ArrFile) {
+			mapPreviousPath := func(raw string) string {
 				if paths := localPaths(raw, false); len(paths) == 1 {
-					file.PreviousPath, _ = localmedia.NormalizeRelPath(paths[0])
+					rel, _ := localmedia.NormalizeRelPath(paths[0])
+					return rel
 				}
+				return ""
 			}
 			if row.Kind == "sonarr" {
-				byPath := map[string]identify.ArrInfo{}
-				runtimes := map[string]int{}
+				byPath := map[string]localArrMapped{}
 				for _, ep := range item.EpisodePaths {
 					for _, p := range localPaths(ep.Path, true) {
 						rel, err := localmedia.NormalizeRelPath(p)
@@ -419,22 +446,18 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 						info, ok := byPath[rel]
 						if !ok {
 							file := collections.ArrFile{ID: ep.FileID, Path: p, Size: ep.Size, Languages: ep.Languages, Quality: ep.Quality, MediaInfo: ep.MediaInfo}
-							info = identify.ArrInfo{IDs: ids, Kind: "episode", File: localArrFile(row.ID, row.URL, file, ep.Runtime)}
-							info.File.DiskRelPath = p
-							mapPreviousPath(ep.PreviousPath, info.File)
+							info = localArrMapped{Identity: identify.ArrInfo{IDs: ids, Kind: "episode"},
+								Connection: row.ID, URL: row.URL, Source: file, PreviousPath: mapPreviousPath(ep.PreviousPath)}
 						}
-						info.Coordinates = append(info.Coordinates, identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
-						runtimes[rel] += ep.Runtime
+						info.Identity.Coordinates = append(info.Identity.Coordinates, identify.EpisodeCoordinate{Season: ep.Season, Episode: ep.Episode})
+						info.Runtime += ep.Runtime
 						byPath[rel] = info
 					}
 				}
 				for p, info := range byPath {
-					if (info.File.Info.DurationEstimated || info.File.Info.Duration == 0) && runtimes[p] > 0 {
-						info.File.Info.Duration = time.Duration(runtimes[p]) * time.Minute
-						info.File.Info.DurationEstimated = true
-						setArrMediaCompleteness(&info.File.Info)
+					if err := visit(p, info); err != nil {
+						return err
 					}
-					out[p] = info
 				}
 				return nil
 			}
@@ -445,24 +468,19 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 				}
 				file := item.MovieFile
 				file.Path = p
-				info := localArrFile(row.ID, row.URL, file, item.Runtime)
-				info.DiskRelPath = p
-				mapPreviousPath(file.PreviousPath, info)
-				out[rel] = identify.ArrInfo{IDs: ids, Kind: "movie", File: info}
+				if err := visit(rel, localArrMapped{Identity: identify.ArrInfo{IDs: ids, Kind: "movie"},
+					Connection: row.ID, URL: row.URL, Source: file, Runtime: item.Runtime,
+					PreviousPath: mapPreviousPath(file.PreviousPath)}); err != nil {
+					return err
+				}
 			}
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(out) == 0 {
-		return nil, nil
-	}
-	return out, nil
+	return ctx.Err()
 }
 
 // localPlaybackGate pauses scanning on a device while a local file

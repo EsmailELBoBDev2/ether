@@ -117,6 +117,13 @@ type Entry struct {
 
 // IndexedFile describes a file already identified by a folder manager.
 // Revision is set even when the snapshot has no stable file ID.
+type IndexedSource interface {
+	Directory(context.Context, string) (map[string]IndexedFile, error)
+	NextDirectory(context.Context, string) (string, bool, error)
+	Record(context.Context, string) (IndexedFile, error)
+	Unique(context.Context, string) (bool, error)
+}
+
 type IndexedFile struct {
 	IndexKey      string
 	IndexRevision string
@@ -282,9 +289,10 @@ type Scanner struct {
 	// RegisteredPaths supplies current persisted targets independently of watchers.
 	RegisteredPaths func(context.Context) []string
 	// LinkPaths supplies the mount permissions for the root being scanned.
-	LinkPaths    func(context.Context, Root) LinkPaths
-	IndexedFiles func(context.Context, Root) map[string]IndexedFile
-	IndexedOnly  func(context.Context) bool
+	LinkPaths     func(context.Context, Root) LinkPaths
+	IndexedFiles  func(context.Context, Root) map[string]IndexedFile
+	IndexedOnly   func(context.Context) bool
+	IndexedSource func(context.Context) IndexedSource
 
 	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
 	readDirFn func(abs string) ([]os.DirEntry, error)
@@ -437,6 +445,7 @@ type scanRun struct {
 	sampleVolumes map[uint64]bool
 	indexedDirs   map[string]map[string]IndexedFile
 	indexedKeys   map[string]int
+	indexedSource IndexedSource
 }
 
 func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool) (Summary, error) {
@@ -475,7 +484,12 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	run.links = NewLinkResolver(roots, paths)
 	run.sum.Status = status
 	run.class = run.detectClass(status)
-	if s.IndexedFiles != nil {
+	if s.IndexedSource != nil {
+		run.indexedSource = s.IndexedSource(ctx)
+	}
+	if run.indexedSource != nil {
+		run.indexedDirs = make(map[string]map[string]IndexedFile, 1)
+	} else if s.IndexedFiles != nil {
 		run.indexedDirs = make(map[string]map[string]IndexedFile)
 		run.indexedKeys = make(map[string]int)
 		for rel, file := range s.IndexedFiles(ctx, root) {
@@ -707,6 +721,11 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
+	if run.indexedSource != nil {
+		if err := run.loadIndexedDir(ctx, rel); err != nil {
+			return nil, err
+		}
+	}
 	_, indexed := run.indexedDirs[rel]
 	canSkip := haveFP && !run.force && !indexed && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
 	if canSkip && runtime.GOOS != "windows" {

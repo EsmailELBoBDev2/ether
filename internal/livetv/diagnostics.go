@@ -214,9 +214,6 @@ func (s *Service) sessionLog(ss *session) *slog.Logger {
 		"source", ss.info.Channel.SourceID, "client", ss.caps.ClientID, "product", ss.caps.Product)
 }
 
-// observeMedia forwards streaming writes without buffering. It records the
-// first successful media response separately from a request or a ready encoder.
-// Repeated failures are bounded to one warning per session per five seconds.
 // manifestDelivery observes delegated playlist output without recording playback.
 type manifestDelivery struct {
 	http.ResponseWriter
@@ -248,6 +245,8 @@ func (w *manifestDelivery) delivered() bool {
 	return w.status >= 200 && w.status < 300 && w.hasBody && !w.failed
 }
 
+// mediaObservation forwards streaming writes without buffering and records the
+// first successful delivery. It warns at most once per session every five seconds.
 type mediaObservation struct {
 	requestCtx context.Context
 	http.ResponseWriter

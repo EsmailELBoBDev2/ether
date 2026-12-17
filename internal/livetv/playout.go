@@ -1822,7 +1822,8 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 		in.MediaBytes = max(int64(1), ss.bytesServed)
 	}
 	liveness := core.EvaluateSessionLiveness(in, now)
-	// Player observations renew the lease independently of media reads.
+	// Player observations and completed deliveries renew the viewer lease
+	// independently of playback accounting.
 	if !ss.closed && !ss.lastControl.IsZero() && now.Sub(ss.lastControl) <= in.IdleTimeout {
 		liveness.Expired = false
 	}

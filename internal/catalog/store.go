@@ -478,12 +478,16 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	ph, args := c.hydrationKeys(args)
 	// The first part names the columns the outer select reads.
 	var parts []string
-	part := func(key, tag, a, b, c, d, e, f, g, extra, from string) {
+	part := func(key, tag, a, b, c, d, e, f, g, extra, from string, theatrical ...string) {
+		cinema := "''"
+		if len(theatrical) != 0 {
+			cinema = theatrical[0]
+		}
 		if len(parts) == 0 {
-			parts = append(parts, `SELECT `+key+`, `+tag+` AS tag, `+a+` AS a, `+b+` AS b, `+c+` AS c, `+d+` AS d, `+e+` AS e, `+f+` AS f, `+g+` AS g, `+extra+` AS extra FROM `+from)
+			parts = append(parts, `SELECT `+key+`, `+tag+` AS tag, `+a+` AS a, `+b+` AS b, `+c+` AS c, `+d+` AS d, `+e+` AS e, `+f+` AS f, `+g+` AS g, `+extra+` AS extra, `+cinema+` AS cinema FROM `+from)
 			return
 		}
-		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+` FROM `+from)
+		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+`, `+cinema+` FROM `+from)
 	}
 	pg := store.DialectOf(c.db) == store.Postgres
 	keyedParts := make(map[int][]any, 2)
@@ -554,7 +558,10 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		group("'countries'", "country", "catalog_countries")
 	}
 	if set&factSet(core.FactHomeRelease) != 0 {
-		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind IN (4,5)),0) AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (`+ph+`)`)
+		// Older rows may have an aggregate home date without a breakdown by release type.
+		homeVideo := `COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind IN (4,5)),
+ CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=h.key) THEN h.earliest_ts ELSE 0 END)`
+		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST("+homeVideo+" AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (`+ph+`)`, "CAST(h.theatrical AS TEXT)")
 	}
 	if set&factSet(core.FactKeywords) != 0 {
 		group("'keywords'", "keyword", "catalog_keywords")
@@ -584,7 +591,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	if len(parts) == 0 {
 		return nil
 	}
-	q := "SELECT key, tag, a, b, c, d, e, f, g, extra FROM (\n" + strings.Join(parts, "\nUNION ALL\n") + "\n) AS facts"
+	q := "SELECT key, tag, a, b, c, d, e, f, g, extra, cinema FROM (\n" + strings.Join(parts, "\nUNION ALL\n") + "\n) AS facts"
 	bound := make([]any, 0, len(args)*len(parts))
 	for i := range parts {
 		partArgs, keyed := keyedParts[i]
@@ -612,8 +619,8 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 	for rows.Next() {
 		var key int64
-		var tag, a, b, ccol, d, e, f, g, extra string
-		if err := rows.Scan(&key, &tag, &a, &b, &ccol, &d, &e, &f, &g, &extra); err != nil {
+		var tag, a, b, ccol, d, e, f, g, extra, cinema string
+		if err := rows.Scan(&key, &tag, &a, &b, &ccol, &d, &e, &f, &g, &extra, &cinema); err != nil {
 			return err
 		}
 		k := core.RatingKey(key)
@@ -683,6 +690,8 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 				if primary != 0 {
 					items[i].PrimaryReleased = time.Unix(primary, 0).UTC()
 				}
+				items[i].HomeVideoReleased = time.Time{}
+				items[i].TheatricalReleaseKnown = cinema == "1"
 				if homeVideo != 0 {
 					items[i].HomeVideoReleased = time.Unix(homeVideo, 0).UTC()
 				}

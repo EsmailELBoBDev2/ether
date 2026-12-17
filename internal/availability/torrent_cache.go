@@ -10,23 +10,32 @@ import (
 )
 
 func init() {
-	store.RegisterAfter("availability_torrent_file_evidence", "availability_gate", "catalog")
-	// Early movie admissions based solely on a cache hit must be checked
-	// again. Keep independent search, playback and non-torrent evidence.
+	const component = "availability_torrent_file_evidence"
+	store.RegisterAfter(component, "availability_gate", "catalog_theatrical_evidence")
+	// Recheck legacy hash-only evidence for movies still awaiting home release.
 	const legacyHit = `protocol='torrent' AND (reason='Cached by a configured debrid provider'
  OR (check_result='verified' AND reason='Source passed a saved check'))`
-	store.Register("availability_torrent_file_evidence", 1, `
+	migration := func(d store.Dialect) string {
+		homeDate := `COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind IN (4,5)),
+ CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=h.key) THEN h.earliest_ts ELSE 0 END)`
+		awaitingHome := `SELECT h.key FROM catalog_home_release h JOIN catalog_titles t ON t.key=h.key
+ WHERE t.type='movie' AND ((h.theatrical=1 AND ` + homeDate + `=0)
+ OR ` + homeDate + `>(` + store.ClockMillisSQL(d) + `)/1000)`
+		return `
 DELETE FROM availability_gate
  WHERE closed=0
- AND rating_key IN (SELECT key FROM catalog_titles WHERE type='movie')
+ AND rating_key IN (` + awaitingHome + `)
  AND EXISTS (SELECT 1 FROM availability_releases
-  WHERE rating_key=availability_gate.rating_key AND source_id=availability_gate.source_id AND `+legacyHit+`)
+  WHERE rating_key=availability_gate.rating_key AND source_id=availability_gate.source_id AND ` + legacyHit + `)
  AND NOT EXISTS (SELECT 1 FROM availability_releases
-  WHERE rating_key=availability_gate.rating_key AND state='verified' AND NOT (`+legacyHit+`));
+  WHERE rating_key=availability_gate.rating_key AND state='verified' AND NOT (` + legacyHit + `));
 UPDATE availability_releases SET state='observed',reason='',verified_at=0,first_verified=0,
  checked_id='',check_at=0,check_result='',check_scope='',next_check=0
- WHERE `+legacyHit+` AND rating_key IN (SELECT key FROM catalog_titles WHERE type='movie');
-`)
+ WHERE ` + legacyHit + ` AND rating_key IN (` + awaitingHome + `);
+`
+	}
+	store.Register(component, 1, migration(store.SQLite))
+	store.RegisterDialect(component, 1, store.Postgres, migration(store.Postgres))
 }
 
 func (s *Service) hasTorrentCacheCheck() bool {
@@ -43,7 +52,8 @@ func (s *Service) checkTorrentCache(ctx context.Context, hashes []string) (map[s
 
 func cachedTorrentRejection(title core.Title, target *core.ReleaseTarget, lists [][]debrid.File, now time.Time) string {
 	if len(lists) == 0 {
-		if title.Type == core.TypeMovie && (title.HomeVideoReleased.IsZero() || title.HomeVideoReleased.After(now)) {
+		home := title.HomeVideoReleased
+		if title.Type == core.TypeMovie && (home.After(now) || (home.IsZero() && title.TheatricalReleaseKnown)) {
 			return "Could not check which files are in this copy"
 		}
 		return ""

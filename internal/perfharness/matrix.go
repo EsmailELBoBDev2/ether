@@ -42,6 +42,7 @@ func MatrixClients(live, availabilityMonitor bool) []Client {
 				addMatrixPlexLiveCoverage(&clients[i])
 			}
 			clients[i].Steps = append(clients[i].Steps,
+				Step{Name: "HEAD movies Collections tab", Class: classBrowse, Method: http.MethodHead, Path: "/library/sections/{movieSection}/collections?X-Plex-Container-Start=0&X-Plex-Container-Size=50"},
 				Step{Name: "HEAD movies collections type=18", Class: classBrowse, Method: http.MethodHead, Path: "/library/sections/{movieSection}/all?type=18&X-Plex-Container-Start=0&X-Plex-Container-Size=50"},
 				Step{Name: "HEAD /hubs/search with query", Class: classSearch, Method: http.MethodHead, Path: "/hubs/search?query=star&limit=30"},
 				Step{Name: "GET /hubs/search/voice with query", Class: classSearch, Path: "/hubs/search/voice?query=star&limit=30"},

@@ -75,7 +75,7 @@ func matchesCollectionTitle(match func(string) bool, c core.Collection) bool {
 
 // Collections filters member visibility before calculating totals and paging.
 func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.Device, q frontend.CollectionQuery) (page frontend.CollectionPage, err error) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
+	ctx = core.WithPublishedCollectionReads(core.WithPublishedAvailability(core.WithCatalogViewer(s.NoProviderWait(ctx), viewer)))
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return frontend.CollectionPage{}, err
@@ -441,7 +441,7 @@ func (s *Service) collectionsPageFirst(ctx context.Context, v *core.User, allowe
 	mode := core.RequestedCollectionOrder(ctx).Mode
 	mergeTypes := len(allowedTypes) > 1 && mode.Valid() && mode != core.CollectionOrderExisting
 	if !mergeTypes && !q.Order.Mode.Valid() && !q.NoTotal && !q.ExistsOnly && strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
-		page, handled, err := s.indexedOwnedCollections(ctx, v, allowedTypes, q)
+		page, handled, err := s.indexedOwnedCollections(ctx, v, nil, allowedTypes, q)
 		if handled || err != nil {
 			return page, handled, err
 		}
@@ -493,7 +493,7 @@ func (s *Service) collectionsPageFirst(ctx context.Context, v *core.User, allowe
 
 // indexedOwnedCollections offsets within each media type before resolving
 // the page's headers and retains an exact owned count across both types.
-func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, allowedTypes []core.MediaType, q frontend.CollectionQuery) (frontend.CollectionPage, bool, error) {
+func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, stored *core.Library, allowedTypes []core.MediaType, q frontend.CollectionQuery) (frontend.CollectionPage, bool, error) {
 	pager, ok := s.d.Collections.(core.IndexedOwnedCollectionPager)
 	franchises, configured := s.d.Collections.(interface{ IncludesFranchises(core.MediaType) bool })
 	if !ok || !configured || s.d.CollectionMemberCounts == nil {
@@ -506,7 +506,7 @@ func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, all
 		if !s.d.Visibility.CollectionAllowed(v, &core.Collection{Type: typ}) {
 			continue
 		}
-		filter, fits, err := s.ownedMemberFilter(ctx, v, nil, typ)
+		filter, fits, err := s.ownedMemberFilter(ctx, v, stored, typ)
 		if err != nil || !fits {
 			return frontend.CollectionPage{}, false, err
 		}
@@ -521,7 +521,7 @@ func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, all
 			return s.d.CollectionMemberCounts(ctx, filter, ids)
 		}
 		evaluate := func(cols []core.Collection) ([]core.Collection, error) {
-			return s.visibleOwnedBatch(ctx, v, typ, nil, q, counter, cols, seen)
+			return s.visibleOwnedBatch(ctx, v, typ, stored, q, counter, cols, seen)
 		}
 		next, total, handled, err := pager.IndexedOwnedCollections(ctx, v, typ, &filter,
 			max(0, q.Offset-ownedTotal), collectionLimit(q)-len(owned), evaluate)
@@ -535,7 +535,7 @@ func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, all
 	if !includeFranchises || q.AuthoredOnly {
 		return frontend.CollectionPage{Items: owned, Total: ownedTotal}, true, nil
 	}
-	return s.combineOwnedPageWithFranchises(ctx, v, nil, owned, ownedTotal, q)
+	return s.combineOwnedPageWithFranchises(ctx, v, stored, owned, ownedTotal, q)
 }
 
 // viewCollectionsPageFirst serves Collections scoped to a single library view
@@ -544,6 +544,14 @@ func (s *Service) indexedOwnedCollections(ctx context.Context, v *core.User, all
 func (s *Service) viewCollectionsPageFirst(ctx context.Context, v *core.User, typ core.MediaType, stored *core.Library, q frontend.CollectionQuery) (frontend.CollectionPage, bool, error) {
 	if s.d.Franchises == nil {
 		return frontend.CollectionPage{}, false, nil
+	}
+	if q.After == 0 && !q.NoTotal && !q.ExistsOnly && !q.ServerOnly && !q.AuthoredOnly &&
+		(!q.Order.Mode.Valid() || q.Order.Mode == core.CollectionOrderExisting) &&
+		strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
+		page, handled, err := s.indexedOwnedCollections(ctx, v, stored, []core.MediaType{typ}, q)
+		if handled || err != nil {
+			return page, handled, err
+		}
 	}
 	franchises, canSeekFranchises := s.d.Collections.(interface{ IncludesFranchises(core.MediaType) bool })
 	if !q.AuthoredOnly && !q.Order.Mode.Valid() && q.NoTotal && !q.ExistsOnly && typ == core.TypeMovie && q.After.Kind() == core.KindCollection &&
@@ -736,6 +744,9 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 	var unchecked, needScopedItems []core.Collection
 	scoped := stored != nil && filterHasLibraryScope(s.libraryBrowseFilter(ctx, v, *stored, core.Filter{}))
 	for _, c := range eligible {
+		if counts[ownedCountID(c)] > 0 {
+			continue
+		}
 		if scoped && counter != nil && ownedCountID(c) != 0 {
 			continue
 		}

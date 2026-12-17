@@ -115,13 +115,14 @@ type Service struct {
 	buildBudget            time.Duration
 	maxPluginBuildsPerTick int
 
-	mu         sync.Mutex
-	airGate    chan struct{} // context-aware admission to serialized air-date refreshes
-	remoteGate chan struct{} // bounds concurrent background remote-list builds
-	members    map[int64]*memberSet
-	failed     map[buildKey]time.Time
-	flights    flight.Group[buildKey, *buildFlightResult]
-	personal   map[string]personalEntry
+	mu            sync.Mutex
+	airGate       chan struct{} // context-aware admission to serialized air-date refreshes
+	remoteGate    chan struct{} // bounds concurrent background remote-list builds
+	members       map[int64]*memberSet
+	failed        map[buildKey]time.Time
+	pluginRetries map[int64]pluginRefreshRetry
+	flights       flight.Group[buildKey, *buildFlightResult]
+	personal      map[string]personalEntry
 
 	invalMu       sync.Mutex
 	inval         *clusterbus.Invalidator // nil on a standalone server
@@ -454,6 +455,7 @@ func (s *Service) invalidateMany(ids map[int64]struct{}) {
 	defer s.mu.Unlock()
 	for id := range ids {
 		delete(s.members, id)
+		delete(s.pluginRetries, id)
 	}
 	for k := range s.failed {
 		if _, ok := ids[k.id]; ok {
@@ -511,6 +513,10 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		return s.newMemberSet(row.spec, keys, nil, snap.builtAt, row.changedAt, "local-facet"), nil
 	}
 	ms := s.cached(row.id)
+	published := core.PublishedCollectionReads(ctx)
+	if published && ms != nil && (!ms.builtAt.Equal(row.lastBuilt) || row.buildHash != "" && ms.hash != row.buildHash) {
+		ms = nil
+	}
 	fresh := ms != nil && ms.builtAt.Equal(row.lastBuilt) && row.buildHash != "" && ms.hash == row.buildHash
 	if row.spec.Refresh == RefreshLive {
 		fresh = ms != nil && row.buildHash != "" && ms.hash == row.buildHash && s.now().Sub(ms.loadedAt) < s.liveTTL
@@ -521,7 +527,7 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 	if fresh {
 		return ms, nil
 	}
-	if ms == nil && !row.lastBuilt.IsZero() && row.buildHash != "" {
+	if ms == nil && !row.lastBuilt.IsZero() && (row.buildHash != "" || published) {
 		keys, itemRefs, unshared, err := s.loadMembersWithRefs(ctx, row.id)
 		if err != nil {
 			return nil, err
@@ -540,6 +546,12 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		if min := s.minimumSourceRefresh(row.spec); min > 0 && s.now().Sub(row.lastBuilt) < min {
 			return ms, nil
 		}
+	}
+	if published {
+		if ms != nil {
+			return ms, nil
+		}
+		return nil, errNotBuilt
 	}
 	bk := buildKey{row.id, row.rawSpec}
 	if s.recentlyFailed(bk) {
@@ -683,12 +695,14 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 	if err != nil {
 		return nil, err
 	}
-	if res.rulesIncomplete {
-		s.log.Warn("collections: rule lookup failed", "id", row.publicID(), "warnings", res.warnings)
-		return nil, errIncompleteBuild
+	if res.partialList != "" {
+		return nil, &partialListError{msg: res.partialList}
 	}
-	if res.partialList != "" && !row.lastBuilt.IsZero() {
-		return nil, errors.New(res.partialList)
+	if res.rulesIncomplete {
+		if pluginAddonID(row.spec) == "" {
+			s.log.Warn("collections: rule lookup failed", "id", row.publicID(), "warnings", res.warnings)
+		}
+		return nil, errIncompleteBuild
 	}
 	for _, w := range row.warnings {
 		if strings.Contains(w, "has a damaged value and was skipped") && !slices.Contains(res.warnings, w) {
@@ -721,7 +735,7 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 	at := s.now().UTC().Truncate(time.Second)
 	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete)
 	if err != nil {
-		if errors.Is(err, errIncompleteBuild) {
+		if errors.Is(err, errIncompleteBuild) && pluginAddonID(row.spec) == "" {
 			s.log.Warn("collections: kept the saved build", "id", row.publicID(), "warnings", res.warnings)
 		}
 		return nil, err

@@ -171,7 +171,7 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 	if sec.Mixed {
 		scope.Media = ""
 	}
-	r = r.WithContext(frontend.WithSectionHubScope(s.exp().NoProviderWait(r.Context()), scope))
+	r = r.WithContext(frontend.WithSectionHubScope(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())), scope))
 	route := "hubs/sections/" + strconv.Itoa(sec.ID)
 	if promotedOnly {
 		route += "/promoted"

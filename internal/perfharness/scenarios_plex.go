@@ -50,10 +50,15 @@ func plexLibrarySteps(page string) []Step {
 			discoverPlexItem("collectionKey", "collection")(vars, body)
 			setOnce(vars, "collectionId", vars["collectionKey"])
 		}},
+		{Name: "movies Collections tab", Class: classBrowse, Path: "/library/sections/{movieSection}/collections?X-Plex-Container-Start=0&X-Plex-Container-Size=50"},
+		{Name: "movies Collections tab p2", Class: classBrowse, Path: "/library/sections/{movieSection}/collections?X-Plex-Container-Start=50&X-Plex-Container-Size=50"},
 		{Name: "movies filter collection", Class: classBrowse, Path: all + "&collection={collectionId}"},
+		{Name: "movies Categories tab", Class: classBrowse, Path: "/library/sections/{movieSection}/categories?type=1"},
+		{Name: "movies promoted section hubs", Class: classHome, Path: "/hubs/sections/{movieSection}/promoted?count=12"},
 		{Name: "movies collection dir", Class: classBrowse, Path: "/library/sections/{movieSection}/collection"},
 		{Name: "collection", Class: classDetail, Path: "/library/collections/{collectionKey}"},
 		{Name: "collection children", Class: classDetail, Path: "/library/collections/{collectionKey}/children?excludeAllLeaves=1"},
+		{Name: "collection children p2", Class: classBrowse, Path: "/library/collections/{collectionKey}/children?X-Plex-Container-Start=50&X-Plex-Container-Size=50"},
 		// Person pages behind a Cast & Crew tile: the numeric form (Apple TV,
 		// iOS) and the tagKey form (Plex Web).
 		{Name: "person", Class: classDetail, Path: "/library/people/{actorId}"},

@@ -848,6 +848,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 	}
 	if q.CollectionKey != 0 {
+		ctx = core.WithPublishedCollectionReads(core.WithPublishedAvailability(ctx))
 		if q.SeekOnly {
 			return core.Page{}, core.ErrLibraryPageUnavailable
 		}
@@ -2464,6 +2465,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	}
 	if key.Kind() == core.KindCollection || key.Kind() == core.KindSmart || key.Kind() == core.KindPlaylist {
 		if key.Kind() != core.KindPlaylist {
+			ctx = core.WithPublishedCollectionReads(core.WithPublishedAvailability(ctx))
 			if _, page, handled, err := s.indexedCollectionSort(ctx, v, key, q, core.Filter{}); handled {
 				return page, err
 			}

@@ -339,6 +339,9 @@ type DecideOptions struct {
 
 	DirectPlay   bool // client allows direct play
 	DirectStream bool // client allows remux
+	// PreferHLSCopyContainer selects an explicitly requested HLS container
+	// over direct play when both video and audio can be copied.
+	PreferHLSCopyContainer string `json:",omitempty"`
 	// ServerHLS records when Ether chooses HLS instead of the allowed original delivery.
 	ServerHLS       bool            `json:",omitempty"`
 	MaxBitrateKbps  int             // client-requested cap (maxVideoBitrate)

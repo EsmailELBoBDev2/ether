@@ -1270,9 +1270,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		var ctx context.Context
 		var cancel context.CancelFunc
 		if playProbe {
-			// Explicit play intent (e.g. Plezy's play-time metadata re-ask):
-			// resolve under foreground playback rules so the immediately
-			// following stream request adopts the same source and probe.
+			// Resolve play-time metadata under playback rules so the
+			// following stream request can adopt the same source and probe.
 			ctx, cancel = context.WithDeadline(core.WithIndexerPurpose(warmParent, core.IndexerPurposePlayback), e.extrasUntil)
 		} else {
 			parent := core.WithCachedIndexerSearch(core.WithIndexerPurpose(warmParent, core.IndexerPurposeWarmup))
@@ -1286,9 +1285,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			ctx = core.WithPlaybackVersionOffer(ctx, id.variant, offer)
 		}
 		if e.nextEpisode {
-			// A queued successor can look ready to the client before
-			// anyone chooses to play it.
-			ctx = core.WithUnattendedSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup))
+			// Timeline prefetch stays unattended. A client waiting for
+			// successor tracks gets a playback probe without explicit Play.
+			if !playProbe {
+				ctx = core.WithUnattendedSearch(ctx)
+			}
 			probeCtx := ctx
 			isSuccessor := sync.OnceValue(func() bool {
 				if !playProbe {

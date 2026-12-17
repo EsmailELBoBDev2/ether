@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -77,4 +79,25 @@ func (s *Receipts) pendingInteraction(hash string, scope rowVisitScope) (pending
 		}
 	}
 	return pendingReceipt{}, store.BookkeepingKey{}, false
+}
+
+// Expired authority never contributes to admission. Let the shared writer
+// clean it up after synchronous publication, under the same shard and
+// device locks used for issuance.
+func (s *Receipts) queueReceiptSweep(viewer int64, device string, protocol core.Protocol) {
+	now := s.opts.Now().Unix()
+	lock := fmt.Sprintf("experience:receipts:%d:%s", viewer, device)
+	store.QueueBookkeeping(s.opts.DB, store.BookkeepingKey{Kind: "experience receipt cleanup", ID: lock}, store.BookkeepingWrite{
+		ObservedAt: now,
+		Apply: func(ctx context.Context, tx *sql.Tx) error {
+			scope := capability.HeaderScope{Namespace: ReceiptCapabilityNamespace, ViewerID: viewer, Surface: string(protocol), DeviceID: device}
+			if err := capability.LockHeaderScopeInTx(ctx, s.opts.DB, tx, scope); err != nil {
+				return err
+			}
+			if err := store.LockKey(ctx, store.DialectOf(s.opts.DB), tx, lock); err != nil {
+				return err
+			}
+			return s.sweepExpired(ctx, tx, viewer, device, now)
+		},
+	})
 }

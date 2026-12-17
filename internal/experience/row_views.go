@@ -355,6 +355,8 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			scope: scopeID, payload: string(payload), rankedAt: snap.Situation.Now, rowRankedAt: snap.Row.Situation.Now,
 		})
 	}
+	// UUIDs have no embedded visit data. Clustered clients can use a new
+	// UUID on another node immediately, so publish shared visits before reply.
 	async := req.Protocol == "vela" && store.DialectOf(s.o.DB) == store.SQLite && store.HasBookkeeping(s.o.DB)
 	var q rowVisitQueryer = s.o.DB
 	var pending []*rowVisitWrite

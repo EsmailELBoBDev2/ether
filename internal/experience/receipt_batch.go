@@ -207,6 +207,8 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	if err != nil {
 		return nil, err
 	}
+	// A shared receipt must be claimable immediately on another node. The
+	// local capacity-recovery path also needs an exact admission response.
 	tx, err := s.opts.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -218,6 +220,7 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.queueReceiptSweep(viewerID, device.ID, protocol)
 	return tokens, nil
 }
 
@@ -259,8 +262,10 @@ func (s *Receipts) publishReceiptBatch(ctx context.Context, tx *sql.Tx, viewer i
 			return err
 		}
 	}
-	if err = s.sweepExpired(ctx, tx, viewer, device, now); err != nil {
-		return err
+	if queued || !store.HasBookkeeping(s.opts.DB) {
+		if err = s.sweepExpired(ctx, tx, viewer, device, now); err != nil {
+			return err
+		}
 	}
 	var count int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM experience_receipts WHERE viewer_id=? AND device_id=? AND expires>?`, viewer, device, now).Scan(&count); err != nil {

@@ -27,14 +27,14 @@ type BookkeepingWrite struct {
 }
 
 type bookkeepingWriter struct {
-	db      *sql.DB
-	mu      sync.Mutex
-	applyMu sync.Mutex
-	pending map[BookkeepingKey]*BookkeepingWrite
-	closed  bool
-	dropped int
-	stop    chan context.Context
-	done    chan struct{}
+	db       *sql.DB
+	mu       sync.Mutex
+	applying chan struct{}
+	pending  map[BookkeepingKey]*BookkeepingWrite
+	closed   bool
+	dropped  int
+	stop     chan context.Context
+	done     chan struct{}
 }
 
 var bookkeepingWriters sync.Map // *sql.DB -> *bookkeepingWriter
@@ -42,7 +42,7 @@ var bookkeepingWriters sync.Map // *sql.DB -> *bookkeepingWriter
 // TrackBookkeeping starts the shared writer. Drain it before closing db.
 func TrackBookkeeping(db *sql.DB) func() {
 	w := &bookkeepingWriter{
-		db: BackgroundDB(db), pending: make(map[BookkeepingKey]*BookkeepingWrite),
+		db: BackgroundDB(db), pending: make(map[BookkeepingKey]*BookkeepingWrite), applying: make(chan struct{}, 1),
 		stop: make(chan context.Context, 1), done: make(chan struct{}),
 	}
 	bookkeepingWriters.Store(db, w)
@@ -208,8 +208,12 @@ func (w *bookkeepingWriter) flush(ctx context.Context) {
 }
 
 func (w *bookkeepingWriter) apply(ctx context.Context, batch []bookkeepingEntry) error {
-	w.applyMu.Lock()
-	defer w.applyMu.Unlock()
+	select {
+	case w.applying <- struct{}{}:
+		defer func() { <-w.applying }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	// A command or an earlier flush may have published the same work
 	// while this snapshot was waiting to take its turn.
 	w.mu.Lock()

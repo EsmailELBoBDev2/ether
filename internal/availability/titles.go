@@ -154,7 +154,7 @@ func (s *Service) evidenceSources(ctx context.Context, movies []core.Title) map[
 		return out
 	}
 	memberSet := ratingKeyJSONSet(store.DialectOf(s.db))
-	read := func(query string, args ...any) {
+	read := func(query string, ignoreEmpty bool, args ...any) {
 		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return
@@ -163,7 +163,7 @@ func (s *Service) evidenceSources(ctx context.Context, movies []core.Title) map[
 		for rows.Next() {
 			var key core.RatingKey
 			var source string
-			if rows.Scan(&key, &source) == nil && source != "" {
+			if rows.Scan(&key, &source) == nil && (!ignoreEmpty || source != "") {
 				name := names[source]
 				if name == "" {
 					name = source
@@ -174,10 +174,10 @@ func (s *Service) evidenceSources(ctx context.Context, movies []core.Title) map[
 	}
 	if policy := s.currentGatePolicy(); s.hasGateTable && policy != "" {
 		read(`SELECT rating_key,source_id FROM availability_gate
-			WHERE policy=? AND closed=0 AND rating_key IN (`+memberSet+`)`, policy, string(raw))
+			WHERE policy=? AND closed=0 AND rating_key IN (`+memberSet+`)`, true, policy, string(raw))
 	}
 	read(`SELECT rating_key,source_id FROM availability_releases
-		WHERE state='verified' AND rating_key IN (`+memberSet+`)`, string(raw))
+		WHERE state='verified' AND rating_key IN (`+memberSet+`)`, false, string(raw))
 	return out
 }
 

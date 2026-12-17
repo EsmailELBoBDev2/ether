@@ -59,20 +59,9 @@ type bookkeepingJob struct {
 func (j bookkeepingJob) units() int {
 	n := 0
 	for _, h := range j.history {
-		n++
-		if !h.skipSearch {
-			n += len(h.trace.Candidates) / historySearchUnit
-		}
+		n += 1 + len(h.trace.Candidates)/historySearchUnit
 	}
 	return max(1, n)
-}
-
-func (j bookkeepingJob) withoutSearch() bookkeepingJob {
-	j.history = slices.Clone(j.history)
-	for i := range j.history {
-		j.history[i].skipSearch = true
-	}
-	return j
 }
 
 // Client admission must not wait for optional evidence/history writes behind
@@ -126,14 +115,13 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 		index := 0
 		if !job.choice {
 			index = slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.choice })
-			if index < 0 && units > max(1, len(job.history)) {
-				// A stored search never displaces a selected release: keep
-				// only its compact row, which weighs what it always did.
-				job = job.withoutSearch()
-				units = job.units()
-				continue
+			if index < 0 {
+				// Only selected releases wait: drop this write, never one of them.
+				s.historyDropped.Add(int64(len(job.history)))
+				s.bgMu.Unlock()
+				s.log.Warn("resolver bookkeeping queue full of selected releases; dropped a write", "capacity", limit)
+				return
 			}
-			index = max(index, 0)
 		}
 		s.bookkeepingSize -= s.bookkeeping[index].units()
 		s.historyDropped.Add(int64(len(s.bookkeeping[index].history)))

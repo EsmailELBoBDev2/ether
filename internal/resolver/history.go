@@ -213,7 +213,7 @@ type HistoryFilter struct {
 // and attempted candidates are kept first, followed by local files so a
 // remote search cannot hide why a local file was skipped.
 func compactTrace(tr Trace) Trace {
-	tr.ranked = nil
+	tr.ranked, tr.rankedLead = nil, nil
 	if len(tr.Candidates) <= maxTraceCandidates {
 		tr.Candidates = slices.Clone(tr.Candidates)
 		return tr
@@ -287,9 +287,8 @@ func (s *Service) RecordDeliveredRelease(key core.RatingKey, title, profile, dev
 // historyWork holds the caller's whole trace by reference; the history
 // worker compacts it and builds the stored search, so Play copies nothing.
 type historyWork struct {
-	trace      Trace
-	redact     func(context.Context, string) string
-	skipSearch bool // the queue had no room for the search: compact row only
+	trace  Trace
+	redact func(context.Context, string) string
 }
 
 // History is optional diagnostics. The resolver owns its writes independently
@@ -350,10 +349,6 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 			historyField(h.ReleaseID), historyField(h.ReleaseName), historyField(h.Indexer), h.Size,
 			historyField(h.Error), store.BoolInt(h.Failover), store.BoolInt(h.Pinned), h.Candidates, packHistoryTrace(raw, tr),
 			int64(h.ShowKey), store.BoolInt(h.Background)}}
-		if item.skipSearch {
-			rows = append(rows, row)
-			continue
-		}
 		search := searchCandidates(full)
 		if item.redact != nil {
 			search = redactSearch(ctx, search, item.redact)

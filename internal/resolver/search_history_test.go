@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -395,18 +396,22 @@ func TestDroppedHistoryLeavesVisibleGap(t *testing.T) {
 	}
 }
 
-// A large stored search never pushes a selected release out of a full queue:
-// with only selected releases waiting, the search keeps its compact row and
-// reports that its candidates were not stored.
+// A search never pushes a selected release out of a full queue: with only
+// selected releases waiting, the search is dropped and counted as lost on
+// the next written row.
 func TestLargeSearchNeverDisplacesSelectedRelease(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
 	defer svc.Close()
-	release := holdBookkeeping(t, svc)
 	foreground := context.WithValue(ctx, requestBookkeepingKey{}, true)
+	started, hold := make(chan struct{}), make(chan struct{})
+	svc.persistBookkeeping(foreground, func(context.Context) { close(started); <-hold })
+	<-started // the worker is busy and the queue is empty
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	var written atomic.Int64
-	const choices = 255
+	const choices = 256
 	for range choices {
 		svc.persistChoice(foreground, func(context.Context) error { written.Add(1); return nil })
 	}
@@ -415,8 +420,12 @@ func TestLargeSearchNeverDisplacesSelectedRelease(t *testing.T) {
 	if err := svc.flushBookkeeping(ctx); err != nil {
 		t.Fatal(err)
 	}
+	svc.queueHistory(searchTrace(core.MovieKey(10), 5), nil)
+	if err := svc.flushBookkeeping(ctx); err != nil {
+		t.Fatal(err)
+	}
 	items, _, err := svc.History(ctx, HistoryFilter{})
-	if written.Load() != choices || err != nil || len(items) != 1 || items[0].SearchStored || items[0].StoredCandidates != 0 {
+	if written.Load() != choices || err != nil || len(items) != 1 || items[0].TitleKey != core.MovieKey(10) || items[0].UnrecordedBefore != 1 {
 		t.Fatalf("%d of %d selected releases written; history %+v %v", written.Load(), choices, items, err)
 	}
 }
@@ -599,7 +608,7 @@ func TestEpisodeResolveStoresItsSearch(t *testing.T) {
 		byID[r.ReleaseID] = r
 	}
 	picked, copyRow := byID[items[0].ReleaseID], byID["ep-a-slug"]
-	if picked.Disposition != DispositionPicked || picked.Rank != 1 || picked.Protocol != core.ProtocolUsenet || picked.GUID != picked.ReleaseID {
+	if picked.Disposition != DispositionPicked || picked.Rank != 1 || picked.Protocol != "usenet" || picked.GUID != picked.ReleaseID {
 		t.Fatalf("picked row %+v of %+v", picked, rows)
 	}
 	ranked := 0
@@ -667,5 +676,59 @@ func TestBackgroundResolveKeepsOneRowPerTitle(t *testing.T) {
 	items, total, err := svc.History(ctx, HistoryFilter{})
 	if err != nil || total != 1 || items[0].Background {
 		t.Fatalf("default listing %+v total=%d %v", items, total, err)
+	}
+}
+
+// firstFetchFails fails the first NZB fetch and serves the rest.
+type firstFetchFails struct {
+	fakeIndexer
+	fetched []string
+	mu      sync.Mutex
+}
+
+func (f *firstFetchFails) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fetched = append(f.fetched, r.ID)
+	if len(f.fetched) == 1 {
+		return nil, errors.New("indexer answered 502")
+	}
+	return f.fakeIndexer.FetchNZB(ctx, r)
+}
+
+// When an optimistic start's leader fails and its repost plays, Play returns
+// the repost and the stored search keeps the ranking Play was offered: the
+// leader first and failed, the repost picked as its duplicate.
+func TestOptimisticRepostKeepsTheOfferedRanking(t *testing.T) {
+	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+	cfg := testCfg()
+	cfg.Resolver.OptimisticStart = true
+	db := store.OpenTest(t)
+	idx := &firstFetchFails{fakeIndexer: fakeIndexer{releases: []core.Release{
+		rel("one", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-GRP", 8000),
+		rel("two", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-GRP", 8000),
+	}}}
+	svc := New(idx, fakeHealth{}, db, cfg, Options{})
+	defer svc.Close()
+	res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+	if err != nil || len(idx.fetched) != 2 || res.Release.ID != idx.fetched[1] {
+		t.Fatalf("resolve %+v %v after fetching %v", res, err, idx.fetched)
+	}
+	if err := svc.flushBookkeeping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := svc.History(t.Context(), HistoryFilter{})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("history %+v %v", items, err)
+	}
+	rows := storedSearch(t, svc, items[0].ID)
+	byID := map[string]SearchCandidate{}
+	for _, r := range rows {
+		byID[r.ReleaseID] = r
+	}
+	leader, repost := byID[idx.fetched[0]], byID[idx.fetched[1]]
+	if leader.Rank != 1 || leader.Disposition != DispositionFailedGrab || repost.Disposition != DispositionPicked ||
+		repost.DuplicateOf == 0 || rows[repost.DuplicateOf-1].ReleaseID != leader.ReleaseID {
+		t.Fatalf("stored ranking %+v", rows)
 	}
 }

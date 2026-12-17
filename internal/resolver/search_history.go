@@ -113,6 +113,9 @@ func traceRanks(tr Trace) (ranks, sameAs []int) {
 	ranks, sameAs = make([]int, len(tr.Candidates)), make([]int, len(tr.Candidates))
 	valid := func(i int) bool { return i >= 0 && i < len(ranks) }
 	for i, c := range tr.ranked {
+		if i == 0 && tr.rankedLead != nil {
+			c = *tr.rankedLead
+		}
 		if !valid(c.trace) {
 			continue
 		}
@@ -200,7 +203,7 @@ func searchCandidates(tr Trace) []SearchCandidate {
 	for i, c := range tr.Candidates {
 		row := SearchCandidate{
 			ReleaseID: historyField(c.ReleaseID), Name: historyField(c.Name), Indexer: historyField(c.Indexer),
-			IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Protocol: historyField(cmp.Or(c.src.protocol, core.ProtocolUsenet)),
+			IndexerID: historyField(c.IndexerID), PackID: historyField(c.PackID), Protocol: historyField(cmp.Or(c.src.protocol, "usenet")),
 			InfoHash: strings.ToLower(historyField(c.src.infoHash)), GUID: historyGUID(c.src.guid), Size: c.Size, Height: c.Height,
 			Score: c.Score, CustomFormats: c.CustomFormats, Rank: ranks[i], DuplicateOf: sameAs[i],
 			Disposition: disposition(tr, c, ranks[i], winnerRank, sameAs[i] > 0),

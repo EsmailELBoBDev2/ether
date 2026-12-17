@@ -269,8 +269,10 @@ type Trace struct {
 	UserID      int64  `json:"userId,omitempty"`
 	Speculative bool   `json:"speculative,omitempty"`
 	// ranked is the order validation was offered candidates in, handed to
-	// the history worker as is (search_history.go traceRanks).
-	ranked []candidate
+	// the history worker as is (search_history.go traceRanks); rankedLead is
+	// its first entry as offered when an optimistic start replaced it.
+	ranked     []candidate
+	rankedLead *candidate
 }
 
 // DiscoveryTrace records only the origin and number of returned releases.
@@ -962,7 +964,7 @@ func (s *Service) Traces() []Trace {
 func (s *Service) addTrace(tr Trace) {
 	s.tracesMu.Lock()
 	defer s.tracesMu.Unlock()
-	tr.ranked = nil // the in-memory ring keeps no candidate slices alive
+	tr.ranked, tr.rankedLead = nil, nil // the in-memory ring keeps no candidates alive
 	s.traces = append(s.traces, tr)
 	if len(s.traces) > s.maxTraces {
 		s.traces = append([]Trace(nil), s.traces[len(s.traces)-s.maxTraces:]...)
@@ -2589,6 +2591,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if err == nil {
 				winner := m
 				winner.rel, _ = s.learnReleaseContent(ctx, t.Key, winner.rel, nzb)
+				if mi > 0 && len(trace.ranked) > 0 && &trace.ranked[0] == &cands[0] {
+					// The history keeps the order Play was offered.
+					offered := cands[0]
+					trace.rankedLead = &offered
+				}
 				cands[0] = winner
 				trace.Winner = winner.rel.ID
 				ct := &trace.Candidates[winner.trace]

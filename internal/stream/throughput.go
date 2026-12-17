@@ -13,6 +13,7 @@ import (
 const (
 	throughputSample   = time.Second
 	throughputLow      = 9 * time.Second
+	predictiveRunway   = 4 * time.Second
 	throughputRecovery = 40 * time.Second
 	criticalRunway     = 2 * time.Second
 )
@@ -156,7 +157,10 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 			t.lowSince, t.lowBuffer = t.at, t.buffer
 		}
 		t.lowBuffer = max(t.lowBuffer, t.buffer)
-		if now.Sub(t.lowSince) >= throughputLow && buffer < t.lowBuffer && buffer <= t.buffer {
+		remaining := throughputLow - now.Sub(t.lowSince)
+		drain := need/adaptiveHeadroom - rate
+		runningOut := drain > 0 && float64(buffer)/drain < max(remaining, predictiveRunway).Seconds()
+		if buffer < t.lowBuffer && buffer <= t.buffer && (remaining <= 0 || runningOut) {
 			t.active = true
 		}
 	case rate >= need:

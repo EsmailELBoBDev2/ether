@@ -554,7 +554,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		group("'countries'", "country", "catalog_countries")
 	}
 	if set&factSet(core.FactHomeRelease) != 0 {
-		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "''", "''", `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (`+ph+`)`)
+		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind IN (4,5)),0) AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (`+ph+`)`)
 	}
 	if set&factSet(core.FactKeywords) != 0 {
 		group("'keywords'", "keyword", "catalog_keywords")
@@ -677,7 +677,15 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			released, _ := strconv.ParseInt(d, 10, 64)
 			year, _ := strconv.Atoi(e)
 			screening, _ := strconv.ParseInt(f, 10, 64)
+			homeVideo, _ := strconv.ParseInt(g, 10, 64)
+			primary, _ := strconv.ParseInt(extra, 10, 64)
 			for _, i := range idx[k] {
+				if primary != 0 {
+					items[i].PrimaryReleased = time.Unix(primary, 0).UTC()
+				}
+				if homeVideo != 0 {
+					items[i].HomeVideoReleased = time.Unix(homeVideo, 0).UTC()
+				}
 				if screening != 0 {
 					items[i].FirstPublicScreening = time.Unix(screening, 0).UTC()
 				}

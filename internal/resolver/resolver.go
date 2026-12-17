@@ -3992,7 +3992,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	corroborated := false
 	publishCutoff := moviePublishCutoff(t)
 	for i, rel := range results {
-		if !publishCutoff.IsZero() && !rel.PubDate.IsZero() && rel.PubDate.Before(publishCutoff) {
+		if !publishCutoff.IsZero() && !rel.PubDate.IsZero() && !rel.GrantedLocalFile() && rel.PubDate.Before(publishCutoff) {
 			inputs[i] = rankInput{identityReason: postedBeforeScreening}
 			continue
 		}

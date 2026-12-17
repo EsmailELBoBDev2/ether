@@ -234,6 +234,12 @@ func (s *Service) visibleEpisodeRows(ctx context.Context, v *core.User, batch []
 	if err != nil {
 		return nil, err
 	}
+	policyRows := make([]core.Title, 0, len(batch)+len(parents))
+	policyRows = append(policyRows, batch...)
+	for _, parent := range parents {
+		policyRows = append(policyRows, parent)
+	}
+	ctx = s.preparePageVisibility(ctx, v, policyRows)
 	vis := s.d.Visibility
 	if skipSectionCheck {
 		vis = withoutSectionCheck(vis)
@@ -277,13 +283,7 @@ func (s *Service) visibleEpisodeRows(ctx context.Context, v *core.User, batch []
 		if !allowed {
 			continue
 		}
-		match, err := s.matchesUserQuery(ctx, v, title, q)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			out = append(out, title)
-		}
+		out = append(out, title)
 	}
-	return out, nil
+	return s.filterTitleCandidates(ctx, v, out, q)
 }

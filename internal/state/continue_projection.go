@@ -18,10 +18,14 @@ func init() {
 		{"state_history", "history", "id", "viewed_at", "completed", "completed=1"},
 		{"state_watch", "watch", "rating_key", "last_viewed_at", "view_count", "view_count>0"},
 	} {
+		candidates := "state_continue_" + src.name + "_candidates"
+		leaders := "state_continue_" + src.name + "_leaders"
+		// The source tables merge first. Their triggers update the destination
+		// projection, and the lifecycle registrations clear any source leftovers.
+		store.RegisterViewerTable(component, candidates, "user_id", store.ViewerMergeDrop)
+		store.RegisterViewerTable(component, leaders, "user_id", store.ViewerMergeDrop)
 		build := func(pg bool, repair *strings.Builder) string {
 			var schema, backfill, triggers strings.Builder
-			candidates := "state_continue_" + src.name + "_candidates"
-			leaders := "state_continue_" + src.name + "_leaders"
 			columns := "(user_id,source_id,rating_key,series,stamp)"
 			fmt.Fprintf(&schema, `CREATE TABLE %s (
  user_id BIGINT NOT NULL, source_id BIGINT NOT NULL, rating_key BIGINT NOT NULL,

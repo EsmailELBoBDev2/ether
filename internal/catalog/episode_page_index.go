@@ -31,7 +31,7 @@ func (c *Catalog) indexedEpisodeWindow(ctx context.Context, index, where string,
 	return c.queryPagedTitles(ctx, query, append(append([]any(nil), args...), limit, offset)...)
 }
 
-func (c *Catalog) scopedEpisodeReleaseWindow(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int) ([]core.Title, error) {
+func (c *Catalog) indexedEpisodeReleaseWindow(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int) ([]core.Title, error) {
 	index, order := "catalog_episode_release_asc", "(e.released_ts=0), e.released_ts ASC, e.key DESC"
 	if q.Desc {
 		index, order = "catalog_episode_release_desc", "(e.released_ts=0), e.released_ts DESC, e.key ASC"
@@ -86,6 +86,10 @@ func init() {
 		}
 	}
 	schema.WriteString(`
+CREATE INDEX catalog_episode_release_asc ON catalog_titles((released_ts=0),released_ts,key DESC)
+ WHERE type='episode' AND adult=0;
+CREATE INDEX catalog_episode_release_desc ON catalog_titles((released_ts=0),released_ts DESC,key)
+ WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_episode_count_keys ON catalog_titles(key, show_key, season, released_ts)
  WHERE type='episode' AND adult=0 AND show_key<>0;
 CREATE INDEX catalog_episode_parent_count ON catalog_titles(show_key, season, key, released_ts)

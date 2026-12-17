@@ -142,6 +142,8 @@ var tierPinnedIndexes = func() map[string]bool {
 			indexes["catalog_episode_seek_"+column+dir] = true
 		}
 	}
+	indexes["catalog_episode_release_asc"] = true
+	indexes["catalog_episode_release_desc"] = true
 	indexes["catalog_episode_count_keys"] = true
 	indexes["catalog_episode_parent_count"] = true
 	for _, order := range episodeScopedOrders {

@@ -3,8 +3,8 @@ package playback
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -165,18 +165,19 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 	records := make(map[core.RatingKey]resumeRecord)
 	if m.resume.db != nil {
 		queryOK := true
-		const batch = 500
-		for chunk := range store.Chunks(uniqueKeys, batch) {
-			args := make([]any, 0, 1+len(chunk))
-			args = append(args, user.ID)
-			for _, k := range chunk {
-				args = append(args, int64(k))
-			}
-			rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, m.resume.db), `SELECT `+resumeColumns+` FROM playback_resume WHERE user_id=? AND rating_key IN (`+store.Placeholders(len(chunk))+`)`, args...)
-			if err != nil {
-				queryOK = false
-				break
-			}
+		ids := make([]int64, len(uniqueKeys))
+		for i, key := range uniqueKeys {
+			ids[i] = int64(key)
+		}
+		encoded, _ := json.Marshal(ids)
+		keyRows := "SELECT value FROM json_each(?)"
+		if store.DialectOf(m.resume.db) == store.Postgres {
+			keyRows = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+		}
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, m.resume.db), `SELECT `+resumeColumns+` FROM playback_resume WHERE user_id=? AND rating_key IN (`+keyRows+`)`, user.ID, string(encoded))
+		if err != nil {
+			queryOK = false
+		} else {
 			for rows.Next() {
 				rec, err := scanResume(rows)
 				if err != nil {
@@ -185,13 +186,8 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 				}
 				records[rec.key] = rec
 			}
-			if rows.Err() != nil {
-				queryOK = false
-			}
+			queryOK = queryOK && rows.Err() == nil
 			rows.Close()
-			if !queryOK {
-				break
-			}
 		}
 		if queryOK {
 			for _, k := range uniqueKeys {
@@ -270,33 +266,30 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 		if len(wanted) > 0 {
 			probes := map[string]*probeCache{}
 			probeOK := true
-			const batch = 500
-			tuple := "(?,?,?)"
-			if store.DialectOf(m.resume.db) == store.Postgres {
-				tuple = "(CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT))"
+			type probeKey struct {
+				Key  int64  `json:"k"`
+				Rel  string `json:"r"`
+				Hash string `json:"h"`
 			}
-			for chunk := range store.Chunks(wanted, batch) {
-				args := make([]any, 0, 3*len(chunk)+1)
-				for _, c := range chunk {
-					args = append(args, int64(c.key), c.releaseID, c.hash)
-				}
-				args = append(args, user.ID)
-				values := strings.Repeat(tuple+",", len(chunk)-1) + tuple
-				rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, m.resume.db), `WITH wanted(k,rel,h) AS (VALUES `+values+`)
-					SELECT p.rating_key, p.release_id, p.nzb_hash, p.size, p.info_json
-					FROM wanted w CROSS JOIN playback_probe p
-					WHERE p.user_id=? AND p.rating_key=w.k AND p.release_id=w.rel AND p.nzb_hash=w.h`, args...)
-				if err != nil {
-					probeOK = false
-					break
-				}
+			keys := make([]probeKey, len(wanted))
+			for i, c := range wanted {
+				keys[i] = probeKey{int64(c.key), c.releaseID, c.hash}
+			}
+			encoded, _ := json.Marshal(keys)
+			keyRows := `SELECT json_extract(value,'$.k'), json_extract(value,'$.r'), json_extract(value,'$.h') FROM json_each(?)`
+			if store.DialectOf(m.resume.db) == store.Postgres {
+				keyRows = `SELECT k,r,h FROM json_to_recordset(CAST(? AS JSON)) AS item(k BIGINT,r TEXT,h TEXT)`
+			}
+			rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, m.resume.db), `WITH wanted(k,rel,h) AS (`+keyRows+`)
+				SELECT p.rating_key, p.release_id, p.nzb_hash, p.size, p.info_json
+				FROM wanted w CROSS JOIN playback_probe p
+				WHERE p.user_id=? AND p.rating_key=w.k AND p.release_id=w.rel AND p.nzb_hash=w.h`, string(encoded), user.ID)
+			if err != nil {
+				probeOK = false
+			} else {
 				for rows.Next() {
-					var (
-						rk          int64
-						relID, hash string
-						size        int64
-						raw         string
-					)
+					var rk, size int64
+					var relID, hash, raw string
 					if err := rows.Scan(&rk, &relID, &hash, &size, &raw); err != nil {
 						probeOK = false
 						break
@@ -305,13 +298,8 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 						probes[probeInfoMemoKey(user.ID, core.RatingKey(rk), relID, hash)] = pc
 					}
 				}
-				if rows.Err() != nil {
-					probeOK = false
-				}
+				probeOK = probeOK && rows.Err() == nil
 				rows.Close()
-				if !probeOK {
-					break
-				}
 			}
 			if probeOK {
 				for _, c := range candidates {

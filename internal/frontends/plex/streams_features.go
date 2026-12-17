@@ -86,17 +86,28 @@ func (s *Server) preferredSelection(ctx context.Context, u *frontend.Viewer, key
 	start := time.Now()
 	pr := FromContext(ctx)
 	selected, err := s.trackPreferences().SelectScoped(ctx, u, key, info, original, s.trackScope(ctx, key), frontend.TrackSelection{Audio: sel.audio, AudioSet: sel.audioSet, Subtitle: sel.subtitle, SubtitleSet: sel.subtitleSet}, func(err error) {
-		s.warnEnrichment(ctx, pr, "scoped stream preferences unavailable", start, err)
+		s.warnStreamPreferences(ctx, pr, "scoped stream preferences unavailable", start, err)
 		pr.requireEnrichment(key)
 	})
 	if err != nil {
-		s.warnEnrichment(ctx, pr, "stream preferences unavailable", start, err)
+		s.warnStreamPreferences(ctx, pr, "stream preferences unavailable", start, err)
 		pr.requireEnrichment(key)
 		return sel
 	}
 	sel.audio, sel.audioSet = selected.Audio, selected.AudioSet
 	sel.subtitle, sel.subtitleSet = selected.Subtitle, selected.SubtitleSet
 	return sel
+}
+
+func (s *Server) warnStreamPreferences(ctx context.Context, pr *Request, msg string, start time.Time, err error) {
+	if !reqmemo.PageSnapshot(ctx) {
+		s.warnEnrichment(ctx, pr, msg, start, err)
+		return
+	}
+	_, _ = reqmemo.Do(ctx, "plex:track-warning:"+msg, func() (bool, error) {
+		s.warnEnrichment(ctx, pr, msg, start, err)
+		return true, nil
+	})
 }
 
 // languageVersionSelection points a per-language version's selected
@@ -448,6 +459,11 @@ func (s *Server) preloadPageStreams(ctx context.Context, pr *Request, ts []front
 			}
 		}
 	}
+	if reqmemo.PageSnapshot(ctx) {
+		// A warm probe can appear after preparation or from a version slot.
+		// Prime every eligible title so that transition stays in memory.
+		o.detail, o.storedOnly = true, true
+	}
 	s.preloadShowLanguages(ctx, pr, ts, o, probedKeys...)
 	s.preloadTrackChoices(ctx, pr, ts, o, probedKeys...)
 	return ctx
@@ -520,7 +536,7 @@ func (s *Server) preloadTrackChoices(ctx context.Context, pr *Request, ts []fron
 		return
 	}
 	var keys []frontend.RatingKey
-	if o.detail || o.detailEpisodes {
+	if reqmemo.PageSnapshot(ctx) || o.detail || o.detailEpisodes {
 		keys = make([]frontend.RatingKey, 0, len(ts))
 		for _, t := range ts {
 			keys = append(keys, t.Key)

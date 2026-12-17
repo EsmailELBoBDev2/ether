@@ -36,7 +36,8 @@ func WithPageSnapshot(ctx context.Context) context.Context {
 	return context.WithValue(ctx, pageSnapshotKey{}, true)
 }
 
-func pageSnapshot(ctx context.Context) bool {
+// PageSnapshot reports whether ctx is rendering a bounded page.
+func PageSnapshot(ctx context.Context) bool {
 	on, _ := ctx.Value(pageSnapshotKey{}).(bool)
 	return on
 }
@@ -77,7 +78,7 @@ func Lookup[T any](ctx context.Context, key string) (T, bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if e, ok := m.m[key]; ok && (pageSnapshot(ctx) || time.Since(e.at) < ttl) {
+	if e, ok := m.m[key]; ok && (PageSnapshot(ctx) || time.Since(e.at) < ttl) {
 		return e.v.(T), true
 	}
 	return zero, false
@@ -92,7 +93,7 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 		return load()
 	}
 	m.mu.Lock()
-	if e, ok := m.m[key]; ok && (pageSnapshot(ctx) || time.Since(e.at) < ttl) {
+	if e, ok := m.m[key]; ok && (PageSnapshot(ctx) || time.Since(e.at) < ttl) {
 		m.mu.Unlock()
 		return e.v.(T), nil
 	}

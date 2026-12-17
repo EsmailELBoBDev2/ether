@@ -821,30 +821,17 @@ func (s *State) getMany(ctx context.Context, userID int64, keys []core.RatingKey
 		q := `SELECT rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at, counted, watch_at, rating_at,
 			reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions
 			FROM state_watch WHERE user_id=? AND rating_key IN (`
-		args := []any{userID}
-		if len(keys) > 256 {
-			ints := make([]int64, len(keys))
-			for i, k := range keys {
-				ints[i] = int64(k)
-			}
-			encoded, _ := json.Marshal(ints)
-			if store.DialectOf(s.db) == store.Postgres {
-				q += `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
-			} else {
-				q += `SELECT value FROM json_each(?)`
-			}
-			args = append(args, string(encoded))
-		} else {
-			for i, k := range keys {
-				if i > 0 {
-					q += ","
-				}
-				q += "?"
-				args = append(args, int64(k))
-			}
+		ids := make([]int64, len(keys))
+		for i, k := range keys {
+			ids[i] = int64(k)
 		}
-		q += ")"
-		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), q, args...)
+		encoded, _ := json.Marshal(ids)
+		if store.DialectOf(s.db) == store.Postgres {
+			q += `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
+		} else {
+			q += `SELECT value FROM json_each(?)`
+		}
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), q+")", userID, string(encoded))
 		if err != nil {
 			return nil, err
 		}

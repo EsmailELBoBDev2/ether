@@ -1031,6 +1031,18 @@ every other add-on keeps refusing scoped searches:
 A `pluginRelease` handed back by a caller is honoured only for an enabled
 plugin that declares `source.search`.
 
+Set `ether.contributes.source.search.background` to `true` if the source has
+no search quota or manages its own. This lets scheduled and warm-up category
+searches call `GET /ether/search`. The route receives the search purpose,
+such as `warmup` for a scheduled job or `availability` for an availability
+check. The plugin's search limits, Ether's request spacing and the caller's
+budget still apply. Ether keeps new background answers separate in the search
+cache so a plugin can give a shorter answer in the background.
+
+If the field is omitted or set to `false`, Ether skips the plugin on a
+background cache miss and reports “Background searches don't call source
+plugins.” Explicit cache-only searches still use cached answers.
+
 #### Supply an NZB from a category search
 
 Give the result a name in `ether.releaseName` and choose one way to supply its NZB:

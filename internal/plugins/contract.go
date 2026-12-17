@@ -435,6 +435,8 @@ type FileCoverageResponse struct {
 type SourceSearchMeta struct {
 	Categories []int    `json:"categories"`
 	Lookups    []string `json:"lookups,omitempty"`
+	// Background allows live category searches during unattended work.
+	Background bool `json:"background,omitempty"`
 }
 
 // MaxSourceSearchCategories and MaxSourceSearchLookups bound a declaration.

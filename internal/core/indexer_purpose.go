@@ -107,7 +107,13 @@ func WithCachedIndexerSearch(ctx context.Context) context.Context {
 }
 
 func CachedIndexerSearch(ctx context.Context) bool {
-	return ctx.Value(cachedIndexerSearchKey{}) != nil || UnattendedIndexerSearch(ctx)
+	return ExplicitCachedIndexerSearch(ctx) || UnattendedIndexerSearch(ctx)
+}
+
+// ExplicitCachedIndexerSearch reports a request restricted to cached answers
+// by its caller, independently of the unattended search policy.
+func ExplicitCachedIndexerSearch(ctx context.Context) bool {
+	return ctx.Value(cachedIndexerSearchKey{}) != nil
 }
 
 // BackgroundFileProbeTimeout limits work a viewer is not waiting on.

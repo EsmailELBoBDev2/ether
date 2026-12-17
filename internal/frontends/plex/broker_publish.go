@@ -83,8 +83,10 @@ func (s *Server) plexPlanRequest(pr *Request, p *playRequest) frontend.PlanReque
 		Intent: frontend.PlayIntent{
 			Options: p.opts, PlaybackID: pr.SessionID, ClientSessionID: p.sessionID, AllowTranscoding: allowTranscoding,
 			Hints: &frontend.PlayHints{
+				// Plex resolves positional Media indexes against the issued list
+				// inside admission. The broker receives the resolved source.
 				ManualSubtitle: p.manualSubtitle,
-				Collection:     p.collection, MediaIndex: p.mediaIndex, PartReleaseID: p.partReleaseID,
+				Collection:     p.collection, PartReleaseID: p.partReleaseID,
 				AudioSelection: p.audioSel, SubtitleSelection: p.subSel, SubtitleSet: p.subSet, SubtitleStream: p.subStream,
 			},
 		},

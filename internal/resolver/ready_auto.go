@@ -258,6 +258,11 @@ func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKe
 		s.recentlyFailedForTitle(titleKey, rel) {
 		return false
 	}
+	if title, _ := ctx.Value(observationTitleKey{}).(*core.Title); title != nil && title.Key == titleKey {
+		if core.CheckPlaybackIdentity(ctx, title, rel, nil) != nil || core.CheckPlaybackIdentity(ctx, title, rel, payload) != nil {
+			return false
+		}
+	}
 	if known, key, ok := s.LookupReleaseMeta(rel.ID); ok && titleKey.Valid() &&
 		(key != titleKey || known.IndexerID != rel.IndexerID ||
 			known.NZBURL != rel.NZBURL || known.NZBRef != rel.NZBRef ||

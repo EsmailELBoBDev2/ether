@@ -202,6 +202,16 @@ type Options struct {
 	// maintenance. Schema migrations still analyze indexes they create
 	// when subsequent migrations may rely on the new query plans.
 	DeferPlannerStats bool
+	// DeferMigrationScan requires a server running CheckUpgrade. Check the
+	// migration ledger at startup and protect the rollback snapshot until
+	// the background reader verifies every page.
+	DeferMigrationScan bool
+	// DeferredSQLiteIndex identifies an optional, index-only component
+	// the server can apply after opening. Only WAL databases can build it
+	// alongside live readers. New databases still use the complete image.
+	DeferredSQLiteIndex string
+	// DeferPostgresIndexes lets optional query indexes build after readiness.
+	DeferPostgresIndexes bool
 }
 
 // Progress is reported while a database opens. Stage is StageSnapshot
@@ -302,6 +312,9 @@ func OpenWith(ctx context.Context, o Options) (*sql.DB, Dialect, error) {
 	case Postgres:
 		if o.URL == "" {
 			return nil, d, errors.New("store: postgres requires a database URL")
+		}
+		if o.DeferPostgresIndexes {
+			ctx = context.WithValue(ctx, deferPostgresIndexesKey{}, true)
 		}
 		db, err := openPostgres(ctx, o.URL, log, o.MigrationGate, o.Progress)
 		return db, d, err
@@ -438,7 +451,16 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 			log.Info("store: snapshot taken before applying database migrations", "path", path+PreMigrateSuffix)
 		}
 	}
-	if err := migrateSQLiteWithLog(ctx, db, log, progress); err != nil {
+	steps := pendingFor(ctx)
+	if component := opts.DeferredSQLiteIndex; component != "" && journalMode == "WAL" && path != ":memory:" {
+		for i, m := range steps {
+			if m.component == component && m.version == 1 {
+				steps = append(steps[:i], steps[i+1:]...)
+				break
+			}
+		}
+	}
+	if err := migrateSQLiteSteps(ctx, db, log, progress, steps); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -447,7 +469,11 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 		if err != nil {
 			return nil, err
 		}
-		if err := verifyPreMigrate(ctx, db, path); err != nil {
+		verify := verifyPreMigrate
+		if opts.DeferMigrationScan {
+			verify = deferMigrationScan
+		}
+		if err := verify(ctx, db, path); err != nil {
 			db.Close()
 			return nil, err
 		}
@@ -598,6 +624,22 @@ func migrateSQLite(ctx context.Context, db *sql.DB, progress func(Progress)) err
 }
 
 func migrateSQLiteWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, progress func(Progress)) error {
+	return migrateSQLiteSteps(ctx, db, log, progress, pendingFor(ctx))
+}
+
+// ApplyDeferredIndex runs the original migration and statistics in one
+// transaction. A cancelled build leaves neither partial indexes nor a
+// misleading ledger entry, including when reopening with an older binary.
+func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error {
+	for _, m := range registered() {
+		if m.component == component && m.version == 1 {
+			return migrateSQLiteSteps(ctx, db, nil, nil, []migration{m})
+		}
+	}
+	return fmt.Errorf("unknown deferred index component %q", component)
+}
+
+func migrateSQLiteSteps(ctx context.Context, db *sql.DB, log *slog.Logger, progress func(Progress), steps []migration) error {
 	if log == nil {
 		log = storeLog()
 	}
@@ -620,7 +662,7 @@ func migrateSQLiteWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, pro
 	// Counted up front for progress; each is checked again right before it
 	// runs, because a migration may record another as applied.
 	var pending []migration
-	for _, m := range pendingFor(ctx) {
+	for _, m := range steps {
 		done, err := applied(m)
 		if err != nil {
 			return err

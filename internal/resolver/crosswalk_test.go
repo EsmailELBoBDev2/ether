@@ -8,6 +8,32 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
+func TestCrosswalkAllowsExactNumberWithoutScenePair(t *testing.T) {
+	display := core.EpisodeNumber{Season: 1, Episode: 11}
+	title := &core.Title{Type: core.TypeEpisode, ShowTitle: "Вне закона", Season: display.Season, Episode: display.Episode}
+	req := core.SearchRequest{Type: core.TypeEpisode, Title: title.ShowTitle, Season: display.Season, Episode: display.Episode}
+	for _, tc := range []struct {
+		name     string
+		release  string
+		possible []core.EpisodeNumber
+		want     string
+	}{
+		{"no coordinates", "Вне закона S01E11 WEBRip", nil, ""},
+		{"display only", "Вне закона S01E11 WEBRip", []core.EpisodeNumber{display}, ""},
+		{"wrong episode", "Вне закона S01E12 WEBRip", nil, "season/episode mismatch: crosswalk"},
+		{"proven remap", "Вне закона S01E11 WEBRip", []core.EpisodeNumber{display, {Season: 1, Episode: 12}}, "season/episode mismatch: crosswalk"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := req
+			req.EpisodeCrosswalk = &core.EpisodeCrosswalkMatch{Possible: tc.possible}
+			rel := core.Release{Name: tc.release, Info: releaseparse.Parse(tc.release)}
+			if got := rejectIdentity(rel, title, req, ""); got != tc.want {
+				t.Fatalf("rejectIdentity = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCrosswalkRequiresEvidenceForAnOverlappingNumber(t *testing.T) {
 	display := core.EpisodeNumber{Season: 2, Episode: 1}
 	scene := core.EpisodeNumber{Season: 1, Episode: 2}

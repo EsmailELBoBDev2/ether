@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -480,12 +481,25 @@ func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 	d.Permissions.Lines, d.Permissions.NeedsViewers, d.Permissions.NeedsFolders = PermissionSheet(rec.Manifest)
 	if rec.Manifest.Ether != nil {
 		d.Permissions.Declared = rec.Manifest.Ether.Permissions
-		d.Privacy.DeclaredHosts = rec.Manifest.Ether.Permissions.Network
+		d.Privacy.DeclaredHosts = slices.DeleteFunc(slices.Clone(d.Permissions.Declared.Network), func(entry string) bool {
+			return strings.EqualFold(strings.TrimSpace(entry), OperatorNetworkEntry)
+		})
 	}
 	d.Permissions.Grants = g
-	d.Permissions.NeedsOperatorHosts = DeclaresOperatorHosts(rec.Manifest)
+	d.Permissions.NeedsOperatorHosts = needsOperatorAddresses(rec.Manifest)
 	d.BlockedLocalHosts = m.BlockedLocalHosts(id)
 	if d.Permissions.NeedsOperatorHosts {
+		// Privacy reports hostnames, like ObservedHosts. The original grants,
+		// including any port restrictions, are returned in Permissions.Grants.
+		for _, entry := range g.OperatorHosts {
+			host := entry
+			if name, _, err := net.SplitHostPort(entry); err == nil {
+				host = name
+			}
+			if !strings.EqualFold(host, OperatorNetworkEntry) && !slices.Contains(d.Privacy.DeclaredHosts, host) {
+				d.Privacy.DeclaredHosts = append(d.Privacy.DeclaredHosts, host)
+			}
+		}
 		row, _ := m.store.settings(r.Context(), id)
 		d.PendingOperatorHosts = PendingOperatorHosts(rec.Manifest, g, row.Settings, row.Schema, m.BlockedOperatorHosts(id), false)
 	}

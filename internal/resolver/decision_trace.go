@@ -148,10 +148,11 @@ func (s *Service) logPlayDecision(ctx context.Context, tr *Trace) {
 		return
 	}
 	type readiness struct {
-		ID     string  `json:"id"`
-		State  string  `json:"readiness"`
-		Reason string  `json:"reason,omitempty"`
-		Score  float64 `json:"score"`
+		ID              string  `json:"id"`
+		State           string  `json:"readiness"`
+		Reason          string  `json:"reason,omitempty"`
+		Score           float64 `json:"score"`
+		RejectionReason string  `json:"rejection_reason,omitempty"`
 	}
 	candidates := make([]readiness, 0, len(tr.Candidates))
 	why := ""
@@ -176,7 +177,11 @@ func (s *Service) logPlayDecision(ctx context.Context, tr *Trace) {
 		if c.Reason != "" {
 			reason = rejectionBucket(c)
 		}
-		candidates = append(candidates, readiness{logredact.Fingerprint(c.ReleaseID), state, reason, c.Score})
+		candidate := readiness{ID: logredact.Fingerprint(c.ReleaseID), State: state, Reason: reason, Score: c.Score}
+		if c.Rejected {
+			candidate.RejectionReason = logredact.Source(c.Reason)
+		}
+		candidates = append(candidates, candidate)
 		videoEncodeRejected = videoEncodeRejected || (c.Rejected && c.Reason == ReasonNeedsVideoTranscode)
 		if c.ReleaseID == tr.Winner {
 			devicePreference = c.DevicePreference

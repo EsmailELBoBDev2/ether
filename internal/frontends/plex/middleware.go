@@ -38,7 +38,8 @@ const corsAllowHeaders = "Accept, Accept-Language, Content-Type, Range, X-Plex-T
 	"X-Plex-Marketplace, X-Plex-Sync-Version, X-Plex-Http-Pipeline"
 
 const corsExposeHeaders = "Content-Length, Content-Range, Content-Type, Date, Location, X-Plex-Protocol, " +
-	"X-Plex-Container-Start, X-Plex-Container-Total-Size, X-Plex-Content-Original-Length, X-Plex-Content-Compressed-Length, X-Plex-Activity"
+	"X-Plex-Container-Start, X-Plex-Container-Total-Size, X-Plex-Content-Original-Length, X-Plex-Content-Compressed-Length, X-Plex-Activity, " +
+	frontend.EncoderPacedHeader
 
 // commonHeaders sets X-Plex-Protocol and CORS on every response and answers
 // preflights.
@@ -455,10 +456,19 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, v any) {
 }
 
 func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int, v any) {
-	if err := FromContext(r.Context()).versionErr; err != nil {
+	pr := FromContext(r.Context())
+	if err := pr.versionErr; err != nil {
 		s.log.Warn("version flow unavailable", "err", err)
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
+	}
+	if pr.episodeBrowsePartial || (pr.enrichment != nil && (pr.enrichment.partial.Load() || pr.enrichment.unavailable.Load())) {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if pr.enrichment != nil && pr.enrichment.unavailable.Load() {
+		// A Plex detail page never errors for missing viewer state. Serve it
+		// uncached so the client fetches it again once the state is readable.
+		s.log.WarnContext(r.Context(), "detail served without required viewer state", "path", r.URL.Path)
 	}
 	body, err := s.encodeResponse(r, v)
 	if err != nil {

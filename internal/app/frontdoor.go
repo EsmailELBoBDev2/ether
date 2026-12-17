@@ -400,7 +400,13 @@ func (f *frontDoor) closeGates(ctx context.Context) {
 }
 
 // setTLS serves TLS with the ready server's certificates.
-func (f *frontDoor) setTLS(fn func() *tls.Config) { f.tls.Store(&fn) }
+func (f *frontDoor) setTLS(fn func() *tls.Config) {
+	if fn == nil {
+		f.tls.Store(nil)
+		return
+	}
+	f.tls.Store(&fn)
+}
 
 // close stops listening. In-flight requests were drained by Gate.Close.
 func (f *frontDoor) close() {

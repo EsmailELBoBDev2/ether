@@ -20,7 +20,7 @@ const fileCols = `id, root_id, relpath, disk_relpath, dir, size, mtime, key_volu
 	probe, match_state, match_source, confidence, match_kind, title_key, tmdb, imdb, tvdb, anidb,
 	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable, probe_failed, content_sample,
 	COALESCE(identity_mtime,mtime) AS identity_mtime, COALESCE(identity_volume,key_volume) AS identity_volume,
-	COALESCE(identity_index,key_index) AS identity_index`
+	COALESCE(identity_index,key_index) AS identity_index, arr_file_key, arr_revision`
 
 func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	var f File
@@ -33,7 +33,8 @@ func scanFile(row interface{ Scan(...any) error }, extra ...any) (File, error) {
 	err := row.Scan(append([]any{&f.ID, &f.RootID, &f.RelPath, &f.DiskRelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
 		&probe, &f.MatchState, &f.MatchSource, &f.Confidence, &f.MatchKind, &titleKey, &f.TMDB,
 		&f.IMDB, &f.TVDB, &f.AniDB, &f.Season, &f.Edition, &f.VersionGroup, &f.ExtraType, &f.ExtraOf,
-		&missing, &f.Strikes, &manual, &unreadable, &probeFailed, &f.contentSample, &identityMT, &identityVolume, &identityIndex}, extra...)...)
+		&missing, &f.Strikes, &manual, &unreadable, &probeFailed, &f.contentSample, &identityMT, &identityVolume, &identityIndex,
+		&f.indexed.IndexKey, &f.indexed.IndexRevision}, extra...)...)
 	if err != nil {
 		return File{}, err
 	}
@@ -169,34 +170,49 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 const missingEpisodeCoordinates = `match_state='matched' AND match_kind='episode'
 	AND NOT EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=local_files.id AND e.season>=0 AND e.episode>=0)`
 
-// dirsNeedingIdentify finds files that need another pass even if the scanner
-// skipped their directory because its contents have not changed.
-func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full, refreshLegacy bool, subtree string) error {
-	const eligible = ` FROM local_files
+const identifyEligible = ` FROM local_files
 		WHERE root_id=? AND missing_since=0 AND unreadable=0 AND kind IN (?,?,?)`
+
+func (s *Service) selectIdentifyDirs(ctx context.Context, rootID int64, refreshLegacy bool, selectDir func(string) error) error {
 	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindStrm)}
-	if full {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+` AND match_state<>'ignored'
+	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+identifyEligible+` AND match_state<>'ignored'
 			AND ((?=1 AND match_evidence='') OR (manual=0 AND match_source<>'arr'
 			AND (match_state='unmatched' OR (match_state='needs_look' AND match_evidence NOT LIKE 'review:%')
 			OR (match_state='matched' AND match_source='nfo' AND title_key=0)
 			OR (`+missingEpisodeCoordinates+`) OR match_evidence LIKE 'moved:%' OR match_evidence LIKE 'retry:%')))`, append(args, b2i(refreshLegacy))...)
-		if err != nil {
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var dir string
+		if err := rows.Scan(&dir); err != nil {
+			_ = rows.Close()
 			return err
 		}
-		for rows.Next() {
-			var dir string
-			if err := rows.Scan(&dir); err != nil {
-				_ = rows.Close()
-				return err
-			}
+		if err := selectDir(dir); err != nil {
+			_ = rows.Close()
+			return err
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := s.selectSplitStackDirs(ctx, rootID, selectDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+// dirsNeedingIdentify finds files that need another pass even if the scanner
+// skipped their directory because its contents have not changed.
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool, full, refreshLegacy bool, subtree string) error {
+	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindStrm)}
+	if full {
+		if err := s.selectIdentifyDirs(ctx, rootID, refreshLegacy, func(dir string) error {
 			selected[dir] = true
-		}
-		_ = rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := s.selectSplitStackDirs(ctx, rootID, selected); err != nil {
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -209,7 +225,7 @@ func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map
 		if len(values) == 0 {
 			return nil
 		}
-		query := "SELECT relpath,dir,match_state,match_source,title_key,arr_evidence" + eligible +
+		query := "SELECT relpath,dir,match_state,match_source,title_key,arr_evidence" + identifyEligible +
 			` AND manual=0 AND relpath IN (` + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
 		rows, err := s.db.QueryContext(ctx, query, append(args, values...)...)
 		if err != nil {
@@ -266,7 +282,7 @@ func needsIdentify(rel, state, source string, key core.RatingKey, evidence strin
 // matching window.
 type identifyFile struct {
 	id, size, mtime                               int64
-	relPath, probe                                string
+	relPath                                       string
 	kind                                          Kind
 	state, source, arrEvidence, matchEvidence     string
 	key                                           core.RatingKey
@@ -280,7 +296,7 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	}
 	// As in ListFilesInDir, sort after the directory seek. An SQL sort
 	// can make SQLite walk the whole root before it has statistics.
-	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key,arr_evidence,match_evidence,manual,
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,match_state,match_source,title_key,arr_evidence,match_evidence,manual,
         EXISTS (SELECT 1 FROM local_file_parts p WHERE p.file_id=local_files.id AND p.ord>0),
         (`+missingEpisodeCoordinates+`)
 		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND unreadable=0`, rootID, normDir)
@@ -291,9 +307,8 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	var files []identifyFile
 	for rows.Next() {
 		var f identifyFile
-		var probe sql.NullString
 		var manual int
-		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &f.state, &f.source, &f.key, &f.arrEvidence, &f.matchEvidence, &manual, &f.storedStack, &f.missingCoords); err != nil {
+		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &f.state, &f.source, &f.key, &f.arrEvidence, &f.matchEvidence, &manual, &f.storedStack, &f.missingCoords); err != nil {
 			return nil, err
 		}
 		// Secondary parts must be visible to the identifier on retry.
@@ -301,7 +316,6 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 		_, _, numbered := identify.StackPart(f.relPath)
 		f.secondary = f.state == StateIgnored && (numbered || f.storedStack) &&
 			(f.kind == KindVideo || f.kind == KindStrm)
-		f.probe = probe.String
 		files = append(files, f)
 	}
 	slices.SortFunc(files, func(a, b identifyFile) int { return strings.Compare(a.relPath, b.relPath) })
@@ -617,9 +631,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e) // move from unknown = add
 			}
 		}
-		if e.sampleUnreadable && f.Version().Changed(scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}) {
-			return nil
-		}
 		// Keep the displaced identity recoverable even when a later observation
 		// has yet to discover its new path. The synthetic path is outside the
 		// normalized path namespace; disk_relpath retains the real location.
@@ -655,13 +666,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if err != nil {
 			return err
 		}
-		if ch.sampleOnly {
-			_, err := tx.ExecContext(ctx, `UPDATE local_files SET content_sample=?
-				WHERE root_id=? AND relpath=? AND disk_relpath=? AND kind=? AND size=? AND mtime=?
-				AND key_volume=? AND key_index=? AND content_sample='' AND missing_since=0`,
-				e.contentSample, root.ID, rel, diskRel, e.Kind, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index))
-			return err
-		}
 		if ch.volumeOnly {
 			// Another node may have reconciled this path since the walk. A
 			// volume refresh only writes to the file version we observed.
@@ -685,9 +689,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return s.applyChangeTx(ctx, tx, root, Change{Op: OpMoved, Entry: e, FromRelPath: moved.RelPath}, laterMoveFrom, parked, touched)
 			}
 			return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e)
-		}
-		if e.sampleUnreadable {
-			return nil // the existing recording can be observed again once readable
 		}
 		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
 			return err
@@ -721,7 +722,7 @@ func movePartReferences(ctx context.Context, tx *sql.Tx, rootID int64, from, to 
 }
 
 // Reset the derived facts that describe a specific version of a file together.
-const resetFileVersion = `identity_mtime=NULL, identity_volume=NULL, identity_index=NULL, probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, video_resolution=0, `
+const resetFileVersion = `identity_mtime=NULL, identity_volume=NULL, identity_index=NULL, runtime_reviewed=0, `
 
 // Keep the initial release and poster revision when the recording is unchanged.
 const keepIdentityVersion = `identity_mtime=COALESCE(identity_mtime,mtime),
@@ -741,11 +742,14 @@ func unchangedRecording(ctx context.Context, f File, e Entry) bool {
 	if f.Kind != e.Kind || f.Size != e.Size {
 		return false
 	}
-	if f.contentSample != "" {
+	if f.indexed.IndexKey != "" && e.indexed.IndexKey != "" {
+		return f.indexed.IndexKey == e.indexed.IndexKey && (f.RelPath != e.RelPath || f.ModTime.Equal(e.ModTime))
+	}
+	if f.contentSample != "" && e.contentSample != "" {
 		return f.contentSample == e.contentSample
 	}
-	// During hash backfill, keep a version still at the same path with
-	// its previously recorded size and timestamp after root validation.
+	// Keep a same-path version with the recorded size and timestamp
+	// after root validation when a content comparison is unavailable.
 	return scanEpoch(ctx) != 0 && f.RelPath == e.RelPath && f.ModTime.Equal(e.ModTime)
 }
 
@@ -754,14 +758,24 @@ func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, r
 	before.Key = scannedComparisonKey(f.Key, e)
 	after := scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}
 	q := `UPDATE local_files SET `
+	var args []any
 	sameContent := unchangedRecording(ctx, f, e)
-	if before.Changed(after) && !sameContent {
+	reset := before.Changed(after) && !sameContent || f.indexed.IndexKey != "" && e.indexed.IndexKey != "" && f.indexed.IndexKey != e.indexed.IndexKey
+	previousProbe, probed := ParseProbe(f.Probe)
+	writeProbe := reset || !probed && e.arrProbe != "" ||
+		(previousProbe.Info.Estimated || previousProbe.FromArr) && (e.arrProbe != "" || e.indexed.IndexRevision == "") &&
+			(f.Probe != e.arrProbe || f.indexed.IndexRevision != e.indexed.IndexRevision)
+	if writeProbe {
+		q += `probe=?, probe_failed=0, personal_runtime=?, video_resolution=?, `
+		args = append(args, nullableProbe(e.arrProbe), int64(probeDuration(e.arrProbe)), probeResolution(e.arrProbe))
+	}
+	if reset {
 		q += resetFileVersion
 	} else {
 		if sameContent || f.Key != e.Key {
 			q += keepIdentityVersion
 		}
-		if f.RelPath != rel || !f.MissingSince.IsZero() {
+		if !writeProbe && (f.RelPath != rel || !f.MissingSince.IsZero()) {
 			// A move can make a formerly inaccessible file readable again.
 			q += `probe_failed=0, `
 		}
@@ -771,12 +785,14 @@ func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, r
 			WHEN match_evidence LIKE 'retry:%' THEN 'retry:moved:' || substr(match_evidence,7) ELSE 'moved:' || match_evidence END, `
 	}
 	sample := e.contentSample
-	if sample == "" && !before.Changed(after) && f.Kind == e.Kind {
+	if sample == "" && e.indexed.IndexRevision == "" && !before.Changed(after) && f.Kind == e.Kind {
 		sample = f.contentSample
 	}
+	args = append(args, rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
+		int(e.Kind), sample, b2i(e.Unreadable), e.indexed.IndexKey, e.indexed.IndexRevision, s.now().Unix(), f.ID)
 	_, err := tx.ExecContext(ctx, q+`relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
-		key_volume=?, key_index=?, kind=?, content_sample=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-		rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), sample, b2i(e.Unreadable), s.now().Unix(), f.ID) //nolint:gosec
+		key_volume=?, key_index=?, kind=?, content_sample=?, unreadable=?, arr_file_key=?, arr_revision=?,
+		strikes=0, missing_since=0, updated_at=? WHERE id=?`, args...)
 	return err
 }
 
@@ -787,11 +803,19 @@ func (s *Service) insertFileTx(ctx context.Context, tx *sql.Tx, rootID int64, re
 	}
 	now := s.now().Unix()
 	_, err = tx.ExecContext(ctx, `INSERT INTO local_files(id, root_id, relpath, disk_relpath, dir, size, mtime,
-		key_volume, key_index, kind, content_sample, unreadable, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
+		key_volume, key_index, kind, content_sample, unreadable, arr_file_key, arr_revision, probe, personal_runtime, video_resolution, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
 		id, rootID, rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
-		int(e.Kind), e.contentSample, b2i(e.Unreadable), now, now)
+		int(e.Kind), e.contentSample, b2i(e.Unreadable), e.indexed.IndexKey, e.indexed.IndexRevision,
+		nullableProbe(e.arrProbe), int64(probeDuration(e.arrProbe)), probeResolution(e.arrProbe), now, now)
 	return err
+}
+
+func nullableProbe(raw string) any {
+	if raw == "" {
+		return nil
+	}
+	return raw
 }
 
 // titleKeyFor derives the catalogue rating key for a candidate, 0 when the

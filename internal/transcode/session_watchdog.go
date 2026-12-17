@@ -51,7 +51,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		default:
 		}
 		err := fmt.Errorf("transcode: hardware DASH startup exceeded %s", budget)
-		coolDownHardwareProcess(r.proc)
+		coolDownWatchdogDevice(r)
 		if progress.Frame == 0 && decodeFlowing && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
 			stop = r.proc
 			return
@@ -59,8 +59,8 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		r.hardwareFailure = err.Error()
 		r.stalled = true
 		if !s.deferVAAPIRungLocked(r, "VAAPI DASH startup timed out", err) {
-			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup timed out")
-			s.log.Warn("hardware encoder failed; retrying", "run", r.seq, "segment", r.startSeg)
+			s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup timed out")
+			s.log.Warn("hardware encoder startup timed out; retrying", "run", r.seq, "segment", r.startSeg)
 		}
 		r.proc = failedProc{Process: r.proc, err: err}
 		stop = r.proc
@@ -110,7 +110,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	}
 	err := fmt.Errorf("transcode: encoder made no progress for %s", timeout)
 	if decodeFlowing && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
-		coolDownHardwareProcess(r.proc)
+		coolDownWatchdogDevice(r)
 		stop = r.proc
 		return
 	}
@@ -119,9 +119,17 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	}
 	r.stalled = true
 	s.log.Warn("stalled encoder; restarting", "run", r.seq, "segment", r.next(), "timeout", timeout)
-	coolDownHardwareProcess(r.proc)
+	coolDownWatchdogDevice(r)
 	r.proc = failedProc{Process: r.proc, err: err}
 	stop = r.proc
+}
+
+// A timeout can come from the input, muxer or host. Keep the watchdog's
+// playback recovery, but share a cooldown only with explicit device evidence.
+func coolDownWatchdogDevice(r *run) {
+	if r.stderr != nil && r.hardwareInit.failed(r.stderr.String()) {
+		coolDownHardwareProcess(r.proc)
+	}
 }
 
 // takeStallRetry caps even short-progress/repeated-stall cycles.

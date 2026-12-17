@@ -72,6 +72,8 @@ type Payload struct {
 	// would receive the signed URL as Go's Referer header, token included,
 	// from an authority the provider never approved.
 	OnReplayEdge bool `json:"onReplayEdge,omitempty"`
+	// ProviderLinkProof authenticates the exact URL issued by the provider.
+	ProviderLinkProof string `json:"providerLinkProof,omitempty"`
 	// PlainAddonStream records that the add-on declared no request headers.
 	PlainAddonStream bool `json:"plainAddonStream,omitempty"`
 	// DirectRedirectUnsafe marks a direct HTTP stream whose redirect chain
@@ -109,7 +111,7 @@ func IsPayload(b []byte) bool { return bytes.HasPrefix(b, []byte(payloadMagic)) 
 // Encode serializes p with the payload prefix.
 func (p Payload) Encode() []byte {
 	if p.noCache {
-		p.URL, p.Link = "", ""
+		p.URL, p.Link, p.ProviderLinkProof = "", "", ""
 	}
 	body, _ := json.Marshal(p)
 	return append([]byte(payloadMagic), body...)
@@ -127,7 +129,7 @@ func DecodePayload(b []byte) (Payload, error) {
 	// Earlier Debridge descriptors saved the provider link twice and
 	// used an assumed expiry. Keep the file identity for a fresh resolve.
 	if p.Kind == config.DebridDebridge && p.Link != "" {
-		p.URL, p.Link, p.Expires = "", "", time.Time{}
+		p.URL, p.Link, p.ProviderLinkProof, p.Expires = "", "", "", time.Time{}
 	}
 	if p.Size <= 0 || (p.InfoHash == "" && !(p.IsDirect() && p.Link != "")) {
 		return Payload{}, errors.New("debrid: incomplete payload")

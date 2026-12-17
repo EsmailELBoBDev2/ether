@@ -289,6 +289,9 @@ func (s *ImageGrantService) Issue(ctx context.Context, req frontend.ImageGrantRe
 	if err := s.authorized(ctx, viewer, req.Device, req.Item, req.Channel, req.Image); err != nil {
 		return "", err
 	}
+	if frontend.CalendarArtwork(ctx) {
+		claims.Path = calendarImageGrantPrefix + claims.Path
+	}
 	return s.sealClaims(claims)
 }
 
@@ -458,7 +461,23 @@ func (s *ImageGrantService) Serve(w http.ResponseWriter, r *http.Request, secret
 		return
 	}
 	device := core.Device{Language: claims.Language}
-	img := frontend.Image{Kind: claims.Kind, Path: claims.Path, Tag: claims.Tag, Subject: claims.Subject}
+	path := claims.Path
+	if original, calendar := strings.CutPrefix(path, calendarImageGrantPrefix); calendar {
+		kind := core.RatingKey(claims.Item).Kind()
+		switch kind {
+		case core.KindMovie, core.KindShow, core.KindSeason, core.KindEpisode:
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if s.surface != "vela" || claims.Channel != "" || original == "" {
+			http.NotFound(w, r)
+			return
+		}
+		r = r.WithContext(frontend.WithCalendarArtwork(frontend.WithStoredArtwork(r.Context())))
+		path = original
+	}
+	img := frontend.Image{Kind: claims.Kind, Path: path, Tag: claims.Tag, Subject: claims.Subject}
 	if claims.ProfileSource != "" {
 		s.serveProfileAvatar(w, r, claims, img)
 		return
@@ -641,11 +660,16 @@ func (s *ImageGrantService) writeAuthorizedImage(w http.ResponseWriter, r *http.
 		// A missing image is a 404, never a gateway error: clients treat
 		// 502 as a server fault and retry in a loop (#614). Only a
 		// failure that is not "the image does not exist" stays 502.
-		if errors.Is(err, core.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, artwork.ErrNotFound) {
+		if errors.Is(err, core.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, artwork.ErrNotFound) ||
+			mediaBrowser && errors.Is(err, core.ErrUnauthorized) {
 			http.NotFound(w, r)
 			return
 		}
 		http.Error(w, "image unavailable", 502)
+		return
+	}
+	if len(data) == 0 {
+		http.NotFound(w, r)
 		return
 	}
 	// A portrait or viewer-avatar fetch may cross I/O after its first

@@ -79,9 +79,15 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_season_added_desc":                  true,
 		"catalog_season_premiere_asc":                true,
 		"catalog_season_premiere_desc":               true,
+		"catalog_season_popularity_asc":              true,
+		"catalog_season_popularity_desc":             true,
+		"catalog_episode_seek_year_asc":              true,
+		"catalog_episode_seek_year_desc":             true,
 		"catalog_episode_seek_sequence":              true,
 		"catalog_episode_show_title_asc":             true,
 		"catalog_episode_show_title_desc":            true,
+		"catalog_episode_show_title_tie_asc":         true,
+		"catalog_episode_show_title_tie_desc":        true,
 		"catalog_episode_title_index":                true,
 		"catalog_season_title_index":                 true,
 		"catalog_episode_number_asc":                 true,
@@ -139,6 +145,11 @@ var tierPinnedIndexes = func() map[string]bool {
 		indexes[swap.old] = true
 		if swap.replacement != "" {
 			indexes[swap.replacement] = true
+		}
+	}
+	for _, name := range scopedTitleNames {
+		for length := 0; length <= 3; length++ {
+			indexes[scopedNameRankIndex(name, length)] = true
 		}
 	}
 	return indexes
@@ -715,6 +726,12 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	}
 	tallyBegan := time.Now()
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
+		return err
+	}
+	if err := rebuildBrowsableCount(ctx, tx); err != nil {
+		return err
+	}
+	if err := rebuildOwnerTagCounts(ctx, tx); err != nil {
 		return err
 	}
 	if err := rebuildStatsTally(ctx, tx); err != nil {

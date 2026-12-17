@@ -141,10 +141,14 @@ func TestSteadyBroadcastKeepsCadenceThroughOneSlowHardwareSwap(t *testing.T) {
 
 type changingLiveDecoder struct {
 	picture bool
+	once    bool
 }
 
 func (d *changingLiveDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
 	if d.picture {
+		if d.once {
+			d.picture = false
+		}
 		return transcode.RawFrame{Video: []byte{1}, SourcePTS: time.Second, SourcePTSValid: true}, nil
 	}
 	return transcode.RawFrame{}, transcode.ErrInputChanged
@@ -230,4 +234,28 @@ func TestLiveChangeStormFailsOver(t *testing.T) {
 	if firstStorm || secondStorm || before != p.ladder.state("healed").changes {
 		t.Fatal("duplicate change signature counted as a storm")
 	}
+}
+
+// Only complete new pictures count, but they don't need to have reached the
+// playout clock before a short-lived decoder is replaced.
+func TestLiveChangeStormAllowsRepeatedProductiveSplices(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		p := &providerBroadcastPlanner{ladder: newSteadyLadder(), s: &Service{o: Options{Now: time.Now}}}
+		open := func() (transcode.Decoder, error) {
+			return &changingLiveDecoder{picture: true, once: true}, nil
+		}
+		first, _ := open()
+		d := &providerBroadcastDecoder{decoder: first, reopen: open, planner: p, sourceID: "primary",
+			life: ctx, frame: time.Second / 30, ready: func() {}}
+		defer d.Close()
+		for i := range steadyChangeLimit + 1 {
+			frame, err := d.Next(ctx)
+			if err != nil || !frame.SourcePTSValid {
+				t.Fatalf("picture %d: valid timestamp = %v, error = %v", i, frame.SourcePTSValid, err)
+			}
+			frame.ReleaseVideo()
+		}
+	})
 }

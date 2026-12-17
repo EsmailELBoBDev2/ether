@@ -82,7 +82,8 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	if q.SeekOnly && (!episodeListing || !single || types[0] != core.TypeEpisode) {
 		return core.Page{}, false, nil
 	}
-	keyRanges := q.Sort == core.SortKey && !single && !q.NoTotal
+	boundedTotals := core.BoundedItemTotals(ctx)
+	keyRanges := q.Sort == core.SortKey && !single && !q.NoTotal && !boundedTotals
 	remainingOffset, remainingLimit := max(q.Offset, 0), q.Limit
 	if keyRanges {
 		// Rating-key ranges don't overlap. Allocated episode keys also
@@ -97,7 +98,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		window = q.Limit
 	}
 	rootTimeMerge := isCrossLibraryBrowse(ctx) && (q.Sort.IsLastViewed() || q.Sort == core.SortUpdated)
-	if window > 1000 && !episodeListing && !rootTimeMerge {
+	if window > 1000 && !episodeListing && !rootTimeMerge && !boundedTotals {
 		return core.Page{}, false, nil
 	}
 	var items []core.Title
@@ -222,29 +223,39 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		if err != nil {
 			return core.Page{}, true, err
 		}
-		if filter.IndexedSeasons != nil && !q.NoTotal {
+		if filter.IndexedSeasons != nil && !q.NoTotal && !boundedTotals {
 			page.TotalExact = true
 		}
 		// The catalogue caps one read at 500 root titles or 1,000 children.
 		// Larger merge windows need more pages of just this type.
-		if episodeListing || rootTimeMerge || keyRanges {
+		if episodeListing || rootTimeMerge || keyRanges || boundedTotals {
 			batch := 1000
 			if typ == core.TypeMovie || typ == core.TypeShow {
 				batch = 500
 			}
 			for len(page.Items) < window && len(page.Items) >= batch && (!page.TotalExact || offset+len(page.Items) < page.Total) {
-				bq.Offset, bq.Limit, bq.NoTotal = offset+len(page.Items), window-len(page.Items), true
+				bq.Offset, bq.Limit = offset+len(page.Items), window-len(page.Items)
+				bq.NoTotal = q.NoTotal || !boundedTotals || page.TotalExact
 				next, err := s.d.Browse(ctx, bq)
 				if err != nil {
 					return core.Page{}, true, err
 				}
 				page.Items = append(page.Items, next.Items...)
+				if !bq.NoTotal {
+					if next.TotalExact {
+						page.Total, page.TotalExact = next.Total, true
+					} else {
+						page.Total = max(page.Total, next.Total)
+					}
+				}
 				if len(next.Items) < batch {
 					break
 				}
 			}
 			if q.NoTotal {
 				page.Total = offset + len(page.Items)
+			} else if boundedTotals && !page.TotalExact {
+				page.Total = max(page.Total, offset+len(page.Items))
 			}
 		}
 		if keyRanges && remainingLimit == 0 {
@@ -281,7 +292,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			return core.Page{}, true, err
 		}
 	}
-	if q.SeekOnly && !q.NoTotal && !exact {
+	if q.SeekOnly && !q.NoTotal && !exact && !boundedTotals {
 		return core.Page{}, false, nil
 	}
 	offset := max(q.Offset, 0)

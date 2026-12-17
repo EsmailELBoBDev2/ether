@@ -1,6 +1,10 @@
 package releaseparse
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"slices"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // CrosswalkEpisodeNumber selects a single explicit coordinate. Seasonless
 // names can reuse episode numbers in any season.
@@ -18,6 +22,19 @@ func CrosswalkEpisodeNumber(info core.ReleaseInfo, numbers []core.EpisodeNumber)
 		}
 	}
 	return chosen, chosen.Episode > 0
+}
+
+// The canonical coordinate can be listed as possible even when the scene
+// episode was never paired. Only a different coordinate establishes a remap.
+func unmatchedCrosswalkEpisode(info core.ReleaseInfo, req core.SearchRequest, rules *core.EpisodeCrosswalkMatch) bool {
+	if info.FullSeason || info.Cour != 0 || req.Episode <= 0 || len(info.Seasons) != 1 ||
+		len(info.Episodes) != 1 || info.Seasons[0] != req.Season || info.Episodes[0] != req.Episode {
+		return false
+	}
+	remapped := func(n core.EpisodeNumber) bool {
+		return n.Episode > 0 && (n.Season != req.Season || n.Episode != req.Episode)
+	}
+	return !slices.ContainsFunc(rules.Possible, remapped) && !slices.ContainsFunc(rules.Safe, remapped)
 }
 
 // CrosswalkEpisodeEvidence admits a single episode whose name supplies the

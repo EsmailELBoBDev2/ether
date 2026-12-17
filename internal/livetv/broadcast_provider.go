@@ -79,6 +79,10 @@ func newSteadyLink(src StreamSource, ss *session, release func(), format string)
 	return l
 }
 
+func (l *steadyLink) decodeInputKey() string {
+	return stableID(l.ss.info.Channel.ID, l.src.ID)
+}
+
 func (l *steadyLink) retain() {
 	if l != nil {
 		l.refs.Add(1)
@@ -97,12 +101,13 @@ func (l *steadyLink) close(s *Service) {
 	}
 	l.once.Do(func() {
 		l.closed.Store(true)
+		// Unblock the decoder and its relay requests before joining them.
+		l.ss.cancel()
 		if l.primedDecoder != nil {
 			_ = l.primedDecoder.Close()
 			l.primedDecoder = nil
 		}
 		s.revokeInput(l.ss)
-		l.ss.cancel()
 		if l.release != nil {
 			l.release()
 		}
@@ -414,6 +419,9 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 		failover = failover || h.Failed
 	}
 	failover = failover || tapped && steadyFailover(err) || errors.Is(err, errSteadyChangeStorm)
+	if changed && a.decoder.decodedPairs.Load() != 0 {
+		p.ladder.changed(a.src.ID, true, now)
+	}
 	at := p.ladder.failed(a.src.ID, err, aired, failover, sourceIDs(candidates), now)
 	if p.ladder.state(a.src.ID).parked.After(now) && changed {
 		err, changed, failover = errSteadyChangeStorm, false, true
@@ -763,7 +771,7 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	_, aired := p.lastAired[link.src.ID]
 	p.mu.Unlock()
 	reserve := p.s.stabilityReserve(p.channel) > 0 || link.handoffPosition.valid
-	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve && spliceAt == nil, ReserveStart: (reserve && !liveEdge) || spliceAt != nil, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
+	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve && spliceAt == nil, ReserveStart: (reserve && !liveEdge) || spliceAt != nil, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey()})
 }
 
 func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
@@ -987,7 +995,7 @@ type providerBroadcastDecoder struct {
 	cur, cand      *decoderPump
 	nextMu         sync.Mutex // protects splice state during Next and Close
 	lastCandidate  time.Time
-	changeAired    int64         // aired ticks at the previous distinct change
+	changePictures int64         // accepted pictures at the previous distinct change
 	slowVideo      atomic.Uint64 // decode epoch + 1, or zero when idle
 	slowPending    bool
 	hardwareTrial  bool

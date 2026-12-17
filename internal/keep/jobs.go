@@ -187,6 +187,9 @@ func (s *Store) UpdateJob(ctx context.Context, j Job) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	if j.Status == JobRunning && j.OwnerNode != "" && !j.LeaseUntil.IsZero() && ms(j.LeaseUntil) <= ms(at) {
+		return Job{}, fmt.Errorf("keep: job lease expired: %w", ErrStale)
+	}
 	if err := validateJob(j, at, current.Adds); err != nil {
 		return Job{}, err
 	}

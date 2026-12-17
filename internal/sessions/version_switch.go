@@ -163,16 +163,17 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		},
 	}
 	if !core.IsAutoVersionSelector(targetSelector) {
+		clearSDRViewport(&planReq.Intent.Options)
 		if _, err := b.checkReplacementVersionDelivery(planReq, offered, s.clientCap, sessionID); err != nil {
 			return frontend.PlayPlan{}, err
 		}
 	}
 	if !isPlugin && isAuto && !entry.Requested.AudioSet && !s.manualSubtitle {
-		ctx = b.withSourceDecision(ctx, planReq)
+		ctx = b.withSourceDecision(ctx, planReq, title)
 	}
 	originalCopy := conversionForbidden && planReq.Protocol == "vela" && opts.DirectPlay && planReq.Intent.OriginalPlayback.Valid()
 	if originalCopy {
-		ctx = b.withOriginalSource(ctx, planReq)
+		ctx = b.withOriginalSource(ctx, planReq, title)
 	}
 
 	var previous *core.PlaySession
@@ -344,6 +345,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	// A carried rule choice can still be dropped by normal admission.
 	planReq.Intent.SubtitleSet = manualSubtitle
 	sourceChosenAt := b.deps.Now()
+	b.clearRememberedSDRViewport(&planReq.Intent.Options, ps.Resolution, title, viewer.ID)
 	dec, originalChoice, err := b.admitWithClientCap(ps, &planReq, s.clientCap, func(source *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
 		return b.admitPlanReplacement(source, req, sessionID)
 	})

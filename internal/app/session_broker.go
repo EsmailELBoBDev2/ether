@@ -36,7 +36,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 	if a.livetv != nil {
 		live = sessionLive{service: a.livetv, app: a, cached: a.catalog.CachedGet}
 	}
-	visibility := experienceVisibility(a.safety, a.catalog.Get, nil, nil, serverLibraries(a.cfg.Read()))
+	visibility := experienceVisibility(a.safety, a.catalog.Get, nil, nil, serverLibraries(a.spikeLibrary != nil))
 	// Section IDs are stable even when Spike does not expose a TV library.
 	// Missing a presented library must not exempt a known title from the
 	// viewer's section restriction. Preserve the existing fallback for other

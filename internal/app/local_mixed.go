@@ -33,9 +33,8 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	default:
 		return core.Page{}, false, nil
 	}
-	if plain.ExtraFallback == "show" {
-		plain.ExtraFallback = ""
-	}
+	// AllowsLocalTitleRanks below checks the projected library rules.
+	plain.ExtraRules, plain.ExtraFallback = nil, ""
 	if plain.TabFallback == "show" {
 		plain.TabFallback = ""
 	}

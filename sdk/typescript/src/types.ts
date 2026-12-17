@@ -239,6 +239,7 @@ export interface ViewerPermissions {
 }
 
 export interface Permissions {
+  tcp?: { destinations: string[]; caSetting?: string; insecureSetting?: string; playback?: boolean };
   network?: string[];
   catalog?: "none" | "read";
   viewers?: ViewerPermissions;
@@ -1021,7 +1022,12 @@ export interface MediaKindMeta {
     /** On-demand background slice expansion when a viewer opens a bucket or person. */
     expand?: KindBrowseExpand;
   };
-  sync: { mode: "pull" | "push"; refresh?: string; undo?: "snapshots" | "ids" };
+  sync: {
+    mode: "pull" | "push";
+    refresh?: string;
+    onOpen?: { job?: string };
+    undo?: "snapshots" | "ids";
+  };
   cache?: { maxBytes?: number; ttl?: string };
   match?: { thresholdDefault?: number };
   /** The catalogue provider implements lyrics() (POST /ether/v1/kinds/{kind}/lyrics). */
@@ -1405,7 +1411,7 @@ export interface IndexerSearchStatus {
   results?: number;
   /** Elapsed milliseconds until this indexer answered, failed, timed out, or the caller stopped waiting (0 for skipped). */
   ms?: number;
-  /** Machine-readable skip reason when status is "skipped" automatically (for example "paused_backoff" while in circuit-breaker backoff after repeated failures/timeouts). */
+  /** Plain explanation when status is "skipped", or "paused_backoff" during circuit-breaker backoff. */
   reason?: string;
   /** Sanitized short error code when status is "error". */
   error?: string;
@@ -1563,7 +1569,9 @@ export interface KindMatchScore {
 /** Setting keys for an HTTPS range source. Ether reads them when opening the source. */
 export interface HTTPBasicAuth {
   addressSetting: string;
-  usernameSetting: string;
+  usernameSetting?: string;
+  usernameSecret?: string;
+  allowPrivateHttp?: boolean;
   passwordSecret: string;
 }
 
@@ -1580,13 +1588,15 @@ export interface PlayableAudioFacts {
 }
 
 export interface PlayableSource {
+  byteSourceRef?: string;
+  byteSourceName?: string;
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
   connections?: number;
   path?: string;
   id: string;
   label?: string;
-  pattern: "range" | "download" | "direct" | "container" | "release" | "file";
+  pattern: "range" | "download" | "direct" | "container" | "release" | "file" | "plugin";
   mime: string;
   /**
    * Optional quality-tier marker for interchangeable sources. Sources sharing
@@ -1983,10 +1993,20 @@ export interface SourceSearchRequest {
 /** Answers with lazy streams, owner-granted files, torrents or Usenet releases. */
 export type SourceSearchResponse = StreamResponse;
 
-/** GET /ether/nzb/{id} for an NZB a category search supplied by route ID. Return the XML document as text. */
+/** GET /ether/nzb/{id} for an NZB a category search supplied by route ID. Return XML text or a download URL. */
 export interface SourceNZBRequest {
   id: string;
 }
+
+/** Asks Ether to download and keep an NZB up to 50 MiB. */
+export interface SourceNZBDownload {
+  /** HTTP(S) URL on a host listed in permissions.network. */
+  url: string;
+  /** Archive password, overriding the search result's password when set. */
+  password?: string;
+}
+
+export type SourceNZBResponse = string | SourceNZBDownload;
 
 /** GET /ether/files/{id} for a lazy release a search answered. */
 export interface ReleaseFilesRequest {

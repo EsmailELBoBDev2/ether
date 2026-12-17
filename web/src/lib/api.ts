@@ -933,6 +933,7 @@ export const api = {
       libraryId?: number;
       noTotal?: string;
       cursor?: string;
+      lexical?: string;
       after?: string;
       filter?: string;
       secondarySort?: string;
@@ -958,6 +959,7 @@ export const api = {
       totalExact?: boolean;
       hasMore?: boolean;
       nextCursor?: string;
+      titleQuery?: boolean;
     }>(`/catalog/browse${qs(params)}`, { method: "POST", signal }),
   searchCatalog: async (
     q: string,
@@ -965,10 +967,11 @@ export const api = {
     limit = 24,
     signal?: AbortSignal,
     all?: boolean,
+    includeEpisodes?: boolean,
   ) =>
     (
       await apiFetch<{ items: TitleCard[] | null }>(
-        `/catalog/search${qs({ q, type, limit, all: all ? 1 : undefined })}`,
+        `/catalog/search${qs({ q, type, limit, all: all ? 1 : undefined, includeEpisodes: includeEpisodes ? 1 : undefined })}`,
         { method: "POST", signal },
       )
     ).items ?? [],

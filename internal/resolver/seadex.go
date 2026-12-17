@@ -132,7 +132,7 @@ func (s *Service) initSeaDex(opts Options) {
 	}
 	s.seaDexClient = opts.SeaDexClient
 	if s.seaDexClient == nil {
-		s.seaDexClient = (&safefetch.Guard{}).Client(&http.Client{Transport: egress.Transport(egress.CapMetadata)})
+		s.seaDexClient = (&safefetch.Guard{}).Client(egress.Client(egress.CapMetadata, 0))
 	}
 	s.seaDexTTL = opts.SeaDexTTL
 	if s.seaDexTTL <= 0 {

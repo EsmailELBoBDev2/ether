@@ -85,10 +85,21 @@ func TestKeepRoundTrip(t *testing.T) {
 	if rows, err := s.Bindings(ctx, k.ID); err != nil || len(rows) != 1 || rows[0].HoldID != 0 || rows[0].TitleKey != title {
 		t.Fatalf("initial title row %+v: %v", rows, err)
 	}
-	// A second press is the same keep with the same reason.
-	again, err := s.Add(ctx, Keep{TitleKey: title, Profile: "other"}, owner)
-	if err != nil || again.ID != k.ID || again.Profile != "4K" {
+	// A repeat with matching settings is idempotent.
+	again, err := s.Add(ctx, k, owner)
+	if err != nil || again.ID != k.ID || again.Revision != k.Revision {
 		t.Fatalf("second add %+v %v", again, err)
+	}
+	for _, change := range []func(*Keep){
+		func(k *Keep) { k.Profile = "other" },
+		func(k *Keep) { k.Monitor = json.RawMessage(`{"future":false}`) },
+		func(k *Keep) { k.TargetProviders = []string{"other"} },
+	} {
+		changed := k
+		change(&changed)
+		if _, err := s.Add(ctx, changed, Reason{Reason: "list"}); !errors.Is(err, ErrAlreadyKept) {
+			t.Fatalf("add with changed settings: %v", err)
+		}
 	}
 	if rs, _ := s.Reasons(ctx, k.ID); len(rs) != 1 {
 		t.Fatalf("reasons %+v", rs)
@@ -97,6 +108,11 @@ func TestKeepRoundTrip(t *testing.T) {
 	other, err := s.Add(ctx, Keep{TitleKey: title, Slot: "4k-hdr"}, owner)
 	if err != nil || other.ID == k.ID {
 		t.Fatalf("other slot %+v %v", other, err)
+	}
+	conflict := k
+	conflict.Slot = other.Slot
+	if _, err := s.Update(ctx, conflict); !errors.Is(err, ErrSlotConflict) {
+		t.Fatalf("update to occupied slot: %v", err)
 	}
 
 	clock.t = clock.t.Add(time.Minute)

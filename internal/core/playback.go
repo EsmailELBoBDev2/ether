@@ -35,7 +35,28 @@ type ArchiveRangeInput struct {
 	Release func()
 }
 
+// VelaOpeningPolicy is trusted admission data for a single VOD start.
+type VelaOpeningPolicy struct {
+	SustainableKbps     int
+	RouteKbps           int
+	SourceRouteKbps     int
+	EpisodeOffset       time.Duration
+	SeedHeight          int
+	MaxWidth, MaxHeight int
+	Uncertain           bool
+	ObserveDelivery     func(int)
+}
+
+func (p VelaOpeningPolicy) Fits(peakKbps int) bool {
+	return (p.SustainableKbps <= 0 || peakKbps <= p.SustainableKbps) &&
+		(p.RouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.RouteKbps)*5)
+}
+
 type HLSRequest struct {
+	// PreviousHLS is the exact local producer that a lazy seek will replace.
+	// It stays readable until the caller publishes the new plan.
+	PreviousHLS HLSSession `json:"-"`
+
 	// ReplaySource is the authorized source file revision for local opening reuse.
 	ReplaySource string `json:"-"`
 
@@ -61,7 +82,8 @@ type HLSRequest struct {
 
 	// PlaybackStartedAt is when the playback session behind this stream
 	// started, for local startup timing logs only.
-	PlaybackStartedAt time.Time `json:"-"`
+	PlaybackStartedAt time.Time        `json:"-"`
+	CopyRecovery      *HLSCopyDelivery `json:"-"`
 
 	// PMSDASH selects the single-video PMS manifest and five-second grid for Plex TV apps.
 	PMSDASH bool
@@ -75,7 +97,9 @@ type HLSRequest struct {
 	MediaGeneration string `json:",omitempty"`
 
 	// AdaptiveHLS lets the player choose variants on the authored timeline.
+	VelaOpening         *VelaOpeningPolicy `json:"-"`
 	AdaptiveHLS         bool
+	VelaRungSwitch      bool   `json:",omitempty"` // use Vela speed admission and foreground/spare rendition switching
 	AdaptiveEncodeTop   bool   // use an encoded top when a copied clock cannot be verified
 	AdaptiveUnavailable string // plan-time reason the HLS output must stay single-variant
 	AdaptiveMaxKbps     int    // peak delivery cap, including audio and mux overhead
@@ -302,10 +326,16 @@ type DecideOptions struct {
 	// ToneMap limits apply only to HDR-to-SDR video conversion, never direct
 	// playback or copy-only remux. Zero preserves the existing output budget.
 	ToneMapMaxHeight, ToneMapMaxBitrateKbps int
+	// SDRViewport bounds HDR sources for a client that declared SDR output.
+	// The frontend leaves these zero for HDR output.
+	SDRViewportMaxWidth  int `json:",omitempty"`
+	SDRViewportMaxHeight int `json:",omitempty"`
 	// DisableVideoTranscode prevents optional enhancement from promoting direct playback.
 	DisableVideoTranscode bool
 	// DisableDolbyVisionConversion retries an output profile that rejected an 8.1 remux.
 	DisableDolbyVisionConversion bool
+	// BudgetedDolbyVisionEncode qualifies the Main10 path for a delivery-budget step down.
+	BudgetedDolbyVisionEncode bool `json:",omitempty"`
 
 	DirectPlay   bool // client allows direct play
 	DirectStream bool // client allows remux
@@ -355,6 +385,7 @@ type PlaybackArchive struct {
 }
 
 type PlaySession struct {
+	LiveGenres string `json:"-"` // Normalized guide genres when the channel was tuned.
 	// InputFailure is the last source or encoder failure that interrupted this play.
 	InputFailure string `json:"-"`
 	// DeliveredOutput describes the most recent output that served media.
@@ -633,6 +664,12 @@ type PlaybackAttemptRecorder interface {
 	NotePlaybackAttempt(*User, *Title, ClientCaps, time.Time, error)
 }
 
+// ClientOpeningBudgetPlayback reports the measured delivery budget, in kbps,
+// for a session's viewer, device and address, or 0 when nothing is measured.
+type ClientOpeningBudgetPlayback interface {
+	ClientOpeningBudgetKbps(*PlaySession) int
+}
+
 type Playback interface {
 	// Estimate is the virtual media info shown before a title is resolved.
 	Estimate(ctx context.Context, t *Title, caps ClientCaps) MediaInfo
@@ -791,7 +828,7 @@ type SourceDecision struct {
 	// DirectPlayCheck evaluates a frontend's original-file path. An unchecked
 	// result leaves normal delivery negotiation in charge. A checked result
 	// either admits the file as-is or gives the reason the app cannot play it.
-	DirectPlayCheck func(MediaInfo, ClientCaps) (reason string, checked bool)
+	DirectPlayCheck func(MediaInfo, Release, ClientCaps) (reason string, checked bool)
 }
 
 // WithSourceDecision carries the playback request's output permissions

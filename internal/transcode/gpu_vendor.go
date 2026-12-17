@@ -12,6 +12,8 @@ import (
 // sysfsDRM is where Linux lists DRM devices; tests point it elsewhere.
 var sysfsDRM = "/sys/class/drm"
 
+const amdVCNMajorAttribute = "ip_discovery/die/0/12/0/major"
+
 // GPUVendor names the vendor of a DRM render node ("/dev/dri/renderD128")
 // from its PCI vendor id in sysfs: "intel", "amd", "nvidia", or "" when it
 // is unknown or not on Linux. VA-API runs on Intel and AMD alike, so the
@@ -49,8 +51,15 @@ func amdVAAPIMain10Unsafe(device string) bool {
 	if GPUVendor(device) != "amd" {
 		return false
 	}
-	major, err := strconv.Atoi(drmDeviceAttribute(device, "ip_discovery/die/0/12/0/major"))
+	major, err := strconv.Atoi(drmDeviceAttribute(device, amdVCNMajorAttribute))
 	return err != nil || major <= 0 || major == 3
+}
+
+// Match known VCN 3 devices only when applying a performance tuning change.
+// The conservative Main10 guard also covers AMD devices of unknown generation.
+func amdVCN3UHDMain10VOD(s runSpec, v *core.StreamInfo) bool {
+	return !s.LiveInput && !s.ArchiveInput && amdVAAPIUHDHEVC(s.Accel, v) &&
+		drmDeviceAttribute(vaapiDevice(s.Accel), amdVCNMajorAttribute) == "3"
 }
 
 // amdVAAPIUHDHEVC describes the source load on the Radeon VCN decoder.

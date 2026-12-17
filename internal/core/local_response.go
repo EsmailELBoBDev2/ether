@@ -128,3 +128,22 @@ func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	requested, ok := ctx.Value(completeEpisodeListKey{}).(RatingKey)
 	return ok && requested == show
 }
+
+type homeWorkPendingKey struct{}
+
+// WithHomeWorkPending observes deferred work that can change a home page.
+func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
+	return context.WithValue(ctx, homeWorkPendingKey{}, pending)
+}
+
+// HomePrefersReadyRows reports whether the caller can return a partial page.
+func HomePrefersReadyRows(ctx context.Context) bool {
+	_, ok := ctx.Value(homeWorkPendingKey{}).(func())
+	return ok
+}
+
+func ReportHomeWorkPending(ctx context.Context) {
+	if pending, ok := ctx.Value(homeWorkPendingKey{}).(func()); ok {
+		pending()
+	}
+}

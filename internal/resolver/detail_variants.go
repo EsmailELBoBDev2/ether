@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -27,12 +28,13 @@ type detailVariantSnapshot struct {
 }
 
 type detailVariantTitleKey struct {
-	Key       core.RatingKey
-	ShowKey   core.RatingKey
-	Runtime   time.Duration
-	Language  string
-	Countries []string
-	Search    core.SearchRequest
+	MoviePublishCutoff time.Time
+	Key                core.RatingKey
+	ShowKey            core.RatingKey
+	Runtime            time.Duration
+	Language           string
+	Countries          []string
+	Search             core.SearchRequest
 }
 
 type detailVariantUserKey struct {
@@ -64,12 +66,13 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 	ck := detailVariantCacheKey{
 		ClientDeliveryBudgetKbps: req.ClientDeliveryBudgetKbps,
 		Title: detailVariantTitleKey{
-			Key:       req.Title.Key,
-			ShowKey:   req.Title.ShowKey,
-			Runtime:   req.Title.Runtime,
-			Language:  req.Title.Language,
-			Countries: req.Title.Countries,
-			Search:    s.titleSearchRequest(req.Title),
+			MoviePublishCutoff: moviePublishCutoff(req.Title),
+			Key:                req.Title.Key,
+			ShowKey:            req.Title.ShowKey,
+			Runtime:            req.Title.Runtime,
+			Language:           req.Title.Language,
+			Countries:          req.Title.Countries,
+			Search:             s.titleSearchRequest(req.Title),
 		},
 		Client:                  req.Client,
 		PlayedRelease:           req.PlayedRelease,
@@ -245,9 +248,32 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 	}) {
 		// Keep the prior menu only while its concrete sources remain eligible.
 		available := slices.DeleteFunc(cloneDetailVariants(previous), func(v core.ReleaseVariant) bool {
-			return v.Release.ID != v.ID && s.VersionSourceUnavailable(req.Title.Key, v.Release)
+			return (v.Release.ID != v.ID || v.EditionSlot) && s.VersionSourceUnavailable(req.Title.Key, v.Release)
 		})
 		if len(available) > len(next) && available[0].Auto {
+			mobile := req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client)
+			if mobile && len(next) > 0 && next[0].Auto && core.IsAutoVersionSelector(available[0].Release.ID) &&
+				!core.IsAutoVersionSelector(next[0].Release.ID) {
+				available[0] = next[0]
+			}
+			// A same-quality pick is relative to Auto. Fill retained Plex
+			// placeholders only when both menus rank against the same source.
+			if req.Client.Protocol == "plex" && len(next) > 0 && next[0].Auto && sameReleaseFile(available[0].Release, next[0].Release) {
+				for i, prior := range available {
+					if prior.Release.ID != prior.ID {
+						continue
+					}
+					slot, ok := parseVersionSlot(prior.ID)
+					if !ok || (!mobile && slot.Kind != "alternative") {
+						continue
+					}
+					if j := slices.IndexFunc(next, func(v core.ReleaseVariant) bool {
+						return v.ID == prior.ID && v.Release.ID != "" && v.Release.ID != v.ID
+					}); j >= 0 {
+						available[i] = next[j]
+					}
+				}
+			}
 			return available
 		}
 	}

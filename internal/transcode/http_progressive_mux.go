@@ -275,6 +275,11 @@ func (s *httpSession) serveProgressiveMux(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	if done && err != nil {
+		if errors.Is(err, errSoftwareEncoderBusy) {
+			status, message, retryAfter := mediaStartErrorResponse(err)
+			writeMediaStartResponse(w, status, message, retryAfter)
+			return true
+		}
 		http.Error(w, "transcode failed", http.StatusBadGateway)
 		return true
 	}
@@ -398,6 +403,9 @@ func (s *httpSession) runProgressiveMux(p *progressiveMux, req core.HLSRequest) 
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		err = s.runProgressiveMuxAttempt(p, spec)
+		if errors.Is(err, errSoftwareEncoderBusy) {
+			return err
+		}
 		p.mu.Lock()
 		produced := p.written > 0
 		p.mu.Unlock()
@@ -434,7 +442,7 @@ func (s *httpSession) runProgressiveMuxAttempt(p *progressiveMux, spec runSpec) 
 	ctx, cancel := context.WithCancel(p.ctx)
 	defer cancel()
 	proc, err := startHardwareCommand(ctx, s.m.runner, Command{
-		Path: s.hardware().ffmpeg, Args: buildArgs(spec), hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, Stdout: progressiveMuxWriter{p, ctx}, Background: true,
+		Path: s.hardware().ffmpeg, Args: buildArgs(spec), hardwareLoad: spec.hardwareLoad(), hardwareOwner: hardwareOwner{s.m, s.id}, hardwareDevice: spec.Accel.Device, Stdout: progressiveMuxWriter{p, ctx}, Background: true,
 	})
 	if err != nil {
 		work[2].finish()

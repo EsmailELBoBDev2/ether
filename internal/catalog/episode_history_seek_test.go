@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ func TestSQLiteEpisodeHistorySeekUsesRowIDs(t *testing.T) {
 				if !strings.HasPrefix(stmt.SQL, "SELECT e.key, w.last_viewed_at FROM state_watch") || !strings.Contains(stmt.SQL, tc.predicate) {
 					continue
 				}
-				args := append(append([]any{viewer}, joinedArgs...), tc.boundary, len(tc.want))
+				args := append(append([]any{viewer, first.Items[0].Key}, joinedArgs...), tc.boundary, len(tc.want))
 				plan := explainPlanLines(t, ctx, c, stmt.SQL, args...)
 				for _, want := range []string{tc.index + " (user_id=? AND last_viewed_at", "SEARCH e USING INTEGER PRIMARY KEY", "SEARCH t USING INTEGER PRIMARY KEY"} {
 					if !strings.Contains(plan, want) {
@@ -115,6 +116,68 @@ func TestSQLiteEpisodeHistorySeekUsesRowIDs(t *testing.T) {
 				return
 			}
 			t.Fatal("cold jump did not count the watched run")
+		})
+	}
+}
+
+func TestEpisodeHistorySeekAfterAnchorRewatch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		desc        bool
+		first, next []int
+	}{
+		{"descending", true, []int{1, 2}, []int{3, 4, 5, 6}},
+		{"ascending", false, []int{4, 3}, []int{2, 1, 5, 6}},
+		{"unplayed anchor", true, []int{1, 2, 3, 4, 5}, []int{6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChunkTestCatalog(t)
+			ctx := t.Context()
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			c.SetNow(func() time.Time { return now })
+			show := core.Title{Key: core.ShowKey(1), Type: core.TypeShow, Title: "Series", Released: now.Add(-time.Hour)}
+			if err := c.UpsertTitle(ctx, show, true); err != nil {
+				t.Fatal(err)
+			}
+			const viewer = 7
+			for i, viewed := range []int64{40, 30, 20, 10, 0, 0} {
+				episode := core.Title{Key: core.EpisodeKey(1, 1, i+1), Type: core.TypeEpisode, ShowKey: show.Key,
+					Season: 1, Episode: i + 1, Title: "Episode", Released: show.Released}
+				if err := c.UpsertTitle(ctx, episode, false); err != nil {
+					t.Fatal(err)
+				}
+				if viewed > 0 {
+					if _, err := c.db.ExecContext(ctx, "INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at,updated_at) VALUES(?,?,1,?,?)", viewer, episode.Key, viewed, viewed); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			read := func(q core.BrowseQuery, want []int) core.Page {
+				t.Helper()
+				page, err := c.BrowseStoredEpisodes(ctx, q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []int
+				for _, item := range page.Items {
+					got = append(got, item.Episode)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("episodes at offset %d = %v, want %v", q.Offset, got, want)
+				}
+				return page
+			}
+			q := core.BrowseQuery{Filter: core.Filter{Type: core.TypeEpisode}, Sort: core.SortTitle,
+				SortLastViewed: true, SortViewerID: viewer, Desc: tc.desc, Limit: len(tc.first)}
+			first := read(q, tc.first)
+			anchor := first.Items[len(first.Items)-1].Key
+			if _, err := c.db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at,updated_at)
+				VALUES(?,?,1,50,50) ON CONFLICT(user_id,rating_key) DO UPDATE
+				SET view_count=2,last_viewed_at=50,updated_at=50`, viewer, anchor); err != nil {
+				t.Fatal(err)
+			}
+			q.Offset, q.Limit = len(tc.first), len(tc.next)
+			read(q, tc.next)
 		})
 	}
 }

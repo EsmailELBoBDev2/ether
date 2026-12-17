@@ -22,6 +22,7 @@ type candidate struct {
 	audioWithinQuality bool
 	media              core.MediaInfo
 	rangeFit           int
+	hybridDV           bool
 	sourcePreferred    bool     // source routing deliberately selected this candidate as the leader
 	knownCachedHint    bool     // caller already knows this torrent candidate is cached on debrid
 	seasonEvidence     bool     // release names the requested season or episode of a named season
@@ -44,6 +45,7 @@ type candidate struct {
 	langRank           int             // 1-based viewer-language rank (1 = first choice, 2 = second, ...; 0 = unmatched)
 	starved            bool            // below its resolution's bitrate floor (bitrateScore) or a presumed upscale
 	bandwidth          int             // fits client cap (+1), unknown (0), or exceeds hard cap / stall limit (-1)
+	sizeFit            int             // fits requested output box (+1), unknown (0), or exceeds it (-1)
 	delivery           int             // soft unverified source-delivery tie-break: fits/unknown (0) or above recent read rate (-1)
 	identityConflict   bool            // region evidence contradicts the original language
 	yearGuessed        bool            // accepted despite a series year that differs from the show's
@@ -140,6 +142,8 @@ func (s *Service) optimisticCheck(r core.Release, nzb []byte) {
 	}()
 }
 
+const hybridDolbyVisionReason = "Prefers Dolby Vision with HDR10 fallback"
+
 const verifiedReuseReason = "Ether reused this release because it passed an earlier playback check."
 
 func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, nzb []byte, tr *Trace) *core.Resolution {
@@ -174,6 +178,11 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 		res.SelectionDetail = tr.PlaybackReason
 	}
 	if tr.preferredRelease != cands[winner].rel.ID && !wct.Pinned {
+		if res.SelectionDetail == "" && cands[winner].hybridDV && slices.ContainsFunc(cands[winner+1:], func(peer candidate) bool {
+			return !tr.Candidates[peer.trace].Rejected && hybridRangeDecides(cands[winner], peer)
+		}) {
+			res.SelectionDetail = hybridDolbyVisionReason
+		}
 		if reason := preScoreWinnerReason(cands, winner, tr); reason != "" {
 			note := "ranked ahead of higher-scored release: " + reason
 			if !strings.Contains(wct.CompatibilityReason, note) {
@@ -252,6 +261,8 @@ func preScoreWinnerReason(cands []candidate, winner int, tr *Trace) string {
 		return "preferred by profile release rules"
 	case win.langOK && !best.langOK:
 		return "accepted audio language"
+	case win.sizeFit > 0 && best.sizeFit < 0:
+		return "fits requested video size"
 	case win.bandwidth > best.bandwidth:
 		return "fits client connection bandwidth"
 	case win.keys.sourceBand < best.keys.sourceBand:
@@ -390,7 +401,7 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 				}
 			}
 		}
-		if fv.val.healthy && fv.val.err == nil {
+		if errors.Is(fv.val.err, core.ErrReleaseIdentity) || fv.val.healthy && fv.val.err == nil {
 			continue
 		}
 		if fv.val.err != nil && !permanentFailure(fv.val.err) {
@@ -446,6 +457,9 @@ func (s *Service) prepareUsenetBehindTorrent(ctx context.Context, lead candidate
 func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr *Trace, race int) (int, []byte, error) {
 	var backups candidateChecks
 	if len(cands) > 0 {
+		if choose := core.PlexTapCandidateFrom(ctx).Choose; choose != nil {
+			choose(cands[0].rel)
+		}
 		s.prepareUsenetBehindTorrent(ctx, cands[0], cands, &backups)
 	}
 	defer func() {
@@ -465,21 +479,12 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			}
 		}
 	}()
-	margin := s.resolverCfg().SourceScoreMargin
-	if margin <= 0 {
-		margin = defaultSourceScoreMargin
-	}
-	peer := coldPlayPeer(ctx, cands, margin)
-	if race != 1 && peer >= 0 {
-		// Pull forward only an interchangeable source. All
-		// candidates keep their own trace and retain their fallback order.
-		other := cands[peer]
-		copy(cands[2:peer+1], cands[1:peer])
-		cands[1] = other
+	if coldPlay(ctx) && race != 1 {
+		return s.validateRanked(ctx, cands, tr)
 	}
 	if core.PlaybackAudioSearch(ctx) != nil {
 		race = 1
-	} else if (peer < 0 || race == 1) && !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
+	} else if !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
 		if peer := s.readyPeer(cands); peer >= 0 {
 			return s.validateReady(ctx, cands, tr, peer)
 		}
@@ -496,9 +501,6 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	attempts := &atomic.Int64{}
 	ctx = context.WithValue(ctx, healthAttemptsKey{}, attempts)
 	width := min(race, 4)
-	if coldPlay(ctx) {
-		width = min(width, 3)
-	}
 	limit := len(cands)
 	if core.IsSpeculative(ctx) {
 		limit = min(limit, maxHealthAttempts)
@@ -531,14 +533,14 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			count = 1
 		} else {
 			// Keep a wave inside one policy tier and source band. It can
-			// sample several resolutions, but only quality peers can race
-			// each other to playback.
+			// sample several resolutions and picture ranges, but only
+			// quality peers can race each other to playback.
 			lead := cands[base]
 			same := 1
 			for same < count {
 				peer := cands[base+same]
 				if peer.rel.OpensOnDemand() || peer.keys.addonOrder > 0 ||
-					peer.keys.sourceBand != lead.keys.sourceBand || !samePreferenceTier(lead, peer) ||
+					peer.keys.sourceBand != lead.keys.sourceBand || !sameHealthRacePreferenceTier(lead, peer) ||
 					!releasepolicy.Equivalent(lead.policy, peer.policy) || !pluginKeysEqual(lead, peer) {
 					break
 				}
@@ -546,15 +548,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			}
 			count = same
 		}
-		pair := base == 0 && count >= 2 && peer >= 0
-		waveStarted := time.Now()
-		waveCtx := ctx
-		if pair {
-			count = 2
-			waveCtx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
-			s.logger().DebugContext(ctx, "cold play source race", "lead_protocol", protocolOf(cands[0].rel), "peer_protocol", protocolOf(cands[1].rel))
-		}
-		workCtx, cancel := context.WithCancel(waveCtx)
+		workCtx, cancel := context.WithCancel(ctx)
 		results := make(chan validation, count)
 		var wg sync.WaitGroup
 		var tierStarts [4]int
@@ -573,7 +567,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		var settled [4]bool
 		settledPrefix := 0
 		for j := 0; j < count; j++ {
-			if winner >= 0 && (pair || settledPrefix >= tierStarts[winner-base]) {
+			if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
 				break
 			}
 			v := <-results
@@ -629,9 +623,6 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				return -1, nil, v.err
 			}
 			if ct.Healthy {
-				if pair {
-					cancel()
-				}
 				if v.healthChecked && !v.healthCached && v.stagedHealth == nil {
 					// A real check always counts, even when a coarse clock
 					// (Windows) measured it as taking no time.
@@ -652,6 +643,9 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			} else {
 				ct.Reason = "health: unhealthy"
 			}
+			if errors.Is(v.err, core.ErrReleaseIdentity) {
+				continue
+			}
 			if v.err != nil && !permanentFailure(v.err) {
 				if !errors.Is(v.err, errHealthBudget) {
 					transient = errors.Join(transient, v.err)
@@ -663,14 +657,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		}
 		cancel()
 		wg.Wait()
-		if pair {
-			s.logger().DebugContext(ctx, "cold play source race finished", "winner_rank", winner,
-				"elapsed_ms", time.Since(waveStarted).Milliseconds())
-		}
-		if winner >= 0 && (pair || settledPrefix >= tierStarts[winner-base]) {
-			if pair {
-				drainValidations(ctx, cands, results)
-			}
+		if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
 			return winner, nzb, nil
 		}
 		base += count

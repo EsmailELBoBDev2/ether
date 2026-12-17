@@ -257,6 +257,10 @@ func (a *App) cacheHandler() http.Handler {
 			cacheActionConflict(w, "cache_resume_warming_disabled", "Enable resume warming first.")
 			return
 		}
+		if a.prefetch == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		a.prefetch.WarmNow()
 		w.WriteHeader(http.StatusAccepted)
 	})
@@ -309,6 +313,10 @@ func (a *App) cacheHandler() http.Handler {
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body) != nil {
 			http.Error(w, "Invalid request", 400)
+			return
+		}
+		if a.cachefill == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		if err := a.cachefill.Pause(body.Paused); err != nil {

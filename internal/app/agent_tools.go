@@ -140,6 +140,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	built = append(built, a.directoryTools()...)
 	built = append(built, a.viewerContactTools()...)
 	built = append(built, a.startFreshTool())
+	built = append(built, a.viewerManagementTools()...)
 	if err := c.Register(built...); err != nil {
 		return err
 	}
@@ -159,6 +160,12 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Start fresh")
 	case "usenet_staged_health":
 		return extend.T("Start playback before the Usenet check finishes")
+	case "viewer_create":
+		return extend.T("Add viewer")
+	case "viewer_deactivate":
+		return extend.T("Pause access")
+	case "viewer_reactivate":
+		return extend.T("Resume access")
 	case "viewer_contact_get":
 		return extend.T("View viewer contact info")
 	case "viewer_contact_set":

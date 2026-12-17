@@ -595,6 +595,7 @@ it("adds a local viewer through the guided flow and shows how to connect", async
   expect(await within(drawer).findByText("How to connect", {}, WAIT)).toBeInTheDocument();
   await waitFor(() => expect(calls(fake, "POST", "/users/local")).toHaveLength(1), WAIT);
   expect(calls(fake, "POST", "/users/local")[0]!.body).toEqual({
+    name: "Riley",
     username: "riley",
     password: "a-very-long-password",
   });

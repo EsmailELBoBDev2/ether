@@ -393,16 +393,16 @@ func (s *Server) proposalResult(ctx context.Context, r *http.Request, p tools.Pr
 		return toolResult(map[string]any{"error": tools.SafeMessage(err)}, true)
 	}
 	if hasTranscript && messageID != "" {
-		detailParts := make([]any, 0, len(prop.Details))
-		for _, d := range prop.Details {
-			detailParts = append(detailParts, map[string]any{"label": d.Label, "value": d.Value})
+		transcriptInput := prop.TranscriptInput
+		if transcriptInput == nil {
+			transcriptInput = input
 		}
 		parts := []map[string]any{
 			{
 				"type":       "tool-" + tool.Name,
 				"toolCallId": "call_" + appr.ID,
 				"state":      "output-available",
-				"input":      input,
+				"input":      transcriptInput,
 				"output": map[string]any{
 					"status":     "pending_approval",
 					"approvalId": appr.ID,
@@ -414,7 +414,7 @@ func (s *Server) proposalResult(ctx context.Context, r *http.Request, p tools.Pr
 				"approvalId":    appr.ID,
 				"categoryLabel": prop.Category,
 				"description":   prop.Description,
-				"details":       detailParts,
+				"details":       json.RawMessage(details),
 				"status":        "pending",
 			},
 		}

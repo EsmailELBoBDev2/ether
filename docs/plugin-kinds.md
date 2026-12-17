@@ -2729,6 +2729,13 @@ MCP clients can use `viewer_directory_find`, `viewer_directory_link` and
 approval. Links use the active provider configuration whether it comes from
 the console or the environment.
 
+Full owner API tokens can also add a viewer with `POST /api/users/local` or
+`POST /api/users/invite`, and pause or resume access with
+`POST /api/users/{id}/pause` or `POST /api/users/{id}/resume`. The corresponding
+MCP tools are `viewer_create`, `viewer_deactivate` and `viewer_reactivate`.
+All three require full MCP access and owner approval in the console. The
+owner sees the invite link once in the console after approving an MCP invite.
+
 The `signInProviders` key in `config.json` accepts the same list as
 `ETHER_SIGN_IN_PROVIDERS`. An environment override makes the settings
 read-only in the console. For example:

@@ -708,8 +708,9 @@ func (h *Handler) handlePlexLinkPoll(w http.ResponseWriter, r *http.Request) {
 
 // CreateLocalViewerRequest is shared by the owner API and approved MCP calls.
 type CreateLocalViewerRequest struct {
-	localLogin
-	Name string `json:"name,omitempty"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Name     string `json:"name,omitempty"`
 	identity.ViewerSettings
 }
 

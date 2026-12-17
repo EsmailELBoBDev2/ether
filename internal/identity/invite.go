@@ -38,6 +38,7 @@ type InviteEvent struct {
 	Label     string
 	MaxUses   int
 	ExpiresAt time.Time
+	Settings  ViewerSettings // set only for viewer_created
 }
 
 func invitePublicID(hash string) string {
@@ -173,10 +174,14 @@ func (i *Invite) CreateViewerForRequest(ctx context.Context, display, key string
 	return i.CreateViewerWithSettings(ctx, display, key, ViewerSettings{})
 }
 
+func ValidInviteDisplay(display string) bool {
+	return len(display) > 0 && len(display) <= 128 && strings.TrimSpace(display) == display
+}
+
 // CreateViewerWithSettings creates the first invite and applies settings in
 // the same transaction as membership.
 func (i *Invite) CreateViewerWithSettings(ctx context.Context, display, key string, settings ViewerSettings) (int64, string, error) {
-	if len(display) == 0 || len(display) > 128 || strings.TrimSpace(display) != display {
+	if !ValidInviteDisplay(display) {
 		return 0, "", ErrInvalidInviteRequest
 	}
 	var raw [32]byte
@@ -194,7 +199,7 @@ func (i *Invite) CreateViewerWithSettings(ctx context.Context, display, key stri
 		requestID := sha256.Sum256([]byte("ether invite request:" + seed))
 		requestHash = hex.EncodeToString(requestID[:])
 		material := "ether invite secret:" + seed + display
-		if settings.StreamLimit != 0 || len(settings.AllowedLibraries) > 0 || settings.StreamPreferences != nil {
+		if settings.HasOverrides() {
 			data, err := json.Marshal(settings)
 			if err != nil {
 				return 0, "", err
@@ -271,6 +276,7 @@ func (i *Invite) CreateViewerWithSettings(ctx context.Context, display, key stri
 		InviteID: pubID,
 		ViewerID: id,
 		Label:    display,
+		Settings: settings,
 	})
 	return id, secret, nil
 }

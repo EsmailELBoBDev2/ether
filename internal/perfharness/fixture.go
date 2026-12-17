@@ -438,26 +438,33 @@ func (g *generator) write(b *pendingInsert) error {
 // Live triggers allocate on the first insert of each reference. Batches for
 // different tables flush independently, so record the order here at the write.
 func (g *generator) recordEmbyFacets(b *pendingInsert) {
-	var prefix string
+	var prefixes []string
 	switch b.table {
 	case "catalog_genres":
-		prefix = "genre:"
+		// SQLite runs the newer MusicGenre trigger before the Genre trigger
+		// on each inserted row. Both draw from the same counter.
+		prefixes = []string{"musicgenre:", "genre:"}
 	case "catalog_studios":
-		prefix = "studio:"
+		prefixes = []string{"studio:"}
 	case "catalog_keywords":
-		prefix = "tag:"
+		prefixes = []string{"tag:"}
 	default:
 		return
 	}
 	// These batches write (key, value) for each fact.
 	for row := 0; row < b.rows; row++ {
 		value := b.args[row*b.width+1].(string)
-		if value == "" || g.seenEmbyFacets[prefix+value] {
+		if value == "" {
 			continue
 		}
-		ref := prefix + value
-		g.seenEmbyFacets[ref] = true
-		g.embyFacetRefs = append(g.embyFacetRefs, ref)
+		for _, prefix := range prefixes {
+			ref := prefix + value
+			if g.seenEmbyFacets[ref] {
+				continue
+			}
+			g.seenEmbyFacets[ref] = true
+			g.embyFacetRefs = append(g.embyFacetRefs, ref)
+		}
 	}
 }
 

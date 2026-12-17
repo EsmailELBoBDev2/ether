@@ -549,6 +549,7 @@ type queued struct {
 	revision                        int64
 	checkAt                         int64
 	checkResult, checkScope         string
+	invalidated                     bool
 }
 
 const maxVerifyPasses = 4
@@ -592,49 +593,15 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				searchEvidenceSource + "' LIMIT 1 OFFSET 0) AND " + store.AvailabilityGateNotClosedSQL("release.rating_key") + ")"
 		}
 	}
-	if s.lastVerifyPolicy == policy {
-		var hasDue bool
-		dueArgs := []any{now}
-		if gateExclude != "" {
-			dueArgs = append(dueArgs, gp)
-		}
-		if err := s.db.QueryRowContext(parent, `SELECT EXISTS(SELECT 1 FROM availability_releases AS release WHERE next_check<=?`+gateExclude+`)`, dueArgs...).Scan(&hasDue); err == nil && !hasDue {
-			return false, nil
-		}
-	}
-	defer s.clearVisibility()
 	sources := map[string]core.ReleaseFeed{}
-	var allowed []string
-	args := []any{now - int64(positiveCheckAge.Seconds()), now}
-	where := "next_check<=?"
-	if s.lastVerifyPolicy != policy {
-		where = "(next_check<=? OR policy<>?)"
-		args = append(args, policy)
-	}
-	var used int64
-	err := s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	budgetFull := freeOnly || used >= int64(cfg.Checks)
-	// Filter metered work before ranking per title or taking the global batch.
-	// A batched torrent lookup uses the provider request budget only.
-	protocols := []any{core.ProtocolHTTP}
-	if s.hasTorrentCacheCheck() && s.usable(core.ProtocolTorrent) {
-		protocols = append(protocols, core.ProtocolTorrent)
-	}
+	var generations []string
+	var args []any
 	addSource := func(f core.ReleaseFeed) {
 		sources[f.ID] = f
-		clause := "(source_id=? AND generation=?"
+		generations = append(generations, "(source_id=? AND generation=?)")
 		args = append(args, f.ID, f.Generation)
-		if budgetFull {
-			clause += " AND COALESCE(NULLIF(protocol,''),?) IN (" + store.Placeholders(len(protocols)) + ")"
-			args = append(args, f.Protocol)
-			args = append(args, protocols...)
-		}
-		allowed = append(allowed, clause+")")
 	}
-	for _, f := range s.d.Feeds.FeedSources() {
+	for _, f := range input.sources.all {
 		if selected(cfg.IndexerIDs, f.ID) {
 			addSource(f)
 		}
@@ -642,25 +609,61 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	if len(cfg.IndexerIDs) == 0 {
 		addSource(core.ReleaseFeed{ID: "probe", Name: "probe", Generation: "probe", Supported: true})
 	}
-	if len(allowed) == 0 {
-		return false, nil
+	current := "FALSE"
+	if len(generations) > 0 {
+		current = "(" + strings.Join(generations, " OR ") + ")"
+	}
+
+	var used int64
+	err := s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	budgetFull := freeOnly || used >= int64(cfg.Checks)
+	normal := "current_generation"
+	if budgetFull && len(sources) != 0 {
+		// Preserve room in each batch for checks that can still run.
+		// Torrent policy judgment is local even without a cache checker.
+		const freeCheck = "(source_id=? AND COALESCE(NULLIF(protocol,''),?) IN (?,?))"
+		normal += " AND (" + strings.Repeat(freeCheck+" OR ", len(sources)-1) + freeCheck + ")"
+	}
+	where := "next_check<=?"
+	args = append(args, invalidatedSourceReason, now)
+	if s.lastVerifyPolicy != policy {
+		// Reuse still-fresh checks on a policy change. Recovery of older
+		// descriptors and retired sources only considers rows already due.
+		where = "(next_check<=? OR policy<>?)"
+		args = append(args, policy)
+	}
+	args = append(args, now, now-int64(positiveCheckAge.Seconds()))
+	if budgetFull {
+		for _, f := range sources {
+			args = append(args, f.ID, f.Protocol, core.ProtocolHTTP, core.ProtocolTorrent)
+		}
 	}
 	if gateExclude != "" {
 		args = append(args, gp)
 	}
-	// A config change reconsiders retained releases without querying an indexer.
-	rows, err := s.db.QueryContext(parent, `SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,check_at,check_result,check_scope FROM (
- SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,check_at,check_result,check_scope,priority,first_seen,
- ROW_NUMBER() OVER (PARTITION BY rating_key ORDER BY CASE WHEN check_result='verified' AND check_at>? THEN 0 WHEN verified_at=0 THEN 1 ELSE 2 END,last_seen DESC,id) AS position
- FROM availability_releases AS release WHERE `+where+` AND (`+strings.Join(allowed, " OR ")+`)`+gateExclude+`
- ) AS candidates WHERE position=1 ORDER BY priority DESC,first_seen DESC LIMIT 256`, args...)
+	args = append(args, now)
+	rows, err := s.db.QueryContext(parent, `WITH due AS (
+ SELECT release.*, `+current+` AS current_generation, (reason=?) AS invalidated
+ FROM availability_releases AS release WHERE `+where+`
+ ), candidates AS (
+ SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,check_at,check_result,check_scope,invalidated,priority,first_seen,
+ ROW_NUMBER() OVER (PARTITION BY rating_key ORDER BY
+ CASE WHEN next_check<=? AND (NOT current_generation OR invalidated) THEN 0
+ WHEN check_result='verified' AND check_at>? THEN 1 WHEN verified_at=0 THEN 2 ELSE 3 END,last_seen DESC,id) AS position
+ FROM due AS release WHERE (`+normal+gateExclude+`) OR (next_check<=? AND (NOT current_generation OR invalidated))
+ )
+ SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,check_at,check_result,check_scope,invalidated
+ FROM candidates WHERE position=1 ORDER BY priority DESC,first_seen DESC LIMIT 256`, args...)
 	if err != nil {
 		return false, err
 	}
 	var work []queued
 	for rows.Next() {
 		var q queued
-		if err = rows.Scan(&q.id, &q.key, &q.source, &q.generation, &q.raw, &q.policy, &q.attempts, &q.revision, &q.checkAt, &q.checkResult, &q.checkScope); err != nil {
+		if err = rows.Scan(&q.id, &q.key, &q.source, &q.generation, &q.raw, &q.policy, &q.attempts, &q.revision, &q.checkAt, &q.checkResult, &q.checkScope, &q.invalidated); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -678,6 +681,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		}
 		return false, nil
 	}
+	defer s.clearVisibility()
 	budgetBlocked := false
 	// Preflight locally before spending any provider calls. Deferred rows move
 	// out of the queue so disabled sources cannot starve useful candidates.
@@ -691,37 +695,37 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		fresh[k] = true
 	}
 	for _, q := range work {
-		gateOpen := s.isGateOpenFor(parent, gp, q.key, cfg.Verify)
-		if fresh[q.key] && (!s.hasGateTable || gateOpen) {
-			_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE rating_key=?`, now+int64((6*time.Hour).Seconds()), policy, q.key)
-			if e != nil {
-				return false, e
-			}
-			continue
-		}
-		if gateOpen {
-			continue
-		}
 		f, ok := sources[q.source]
-		r, e := s.decode(q.raw)
-		protocol := r.Protocol
-		if protocol == "" {
-			protocol = f.Protocol
+		if !ok {
+			if err := s.dropDueObservation(parent, q, now); err != nil {
+				return false, err
+			}
+			retryWithoutGate = true
+			continue
 		}
-		if !ok || f.Generation != q.generation || (q.source != "probe" && !selected(cfg.IndexerIDs, q.source)) || e != nil || !s.usable(protocol) || unverifiableHTTPStream(r, protocol) || (protocol == core.ProtocolTorrent && (r.InfoHash == "" || !s.hasTorrentCacheCheck())) {
-			_, e = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
-			if e != nil {
-				return false, e
+		gateOpen := s.isGateOpenFor(parent, gp, q.key, cfg.Verify)
+		titleChecked := gateOpen || (fresh[q.key] && !s.hasGateTable)
+		recovery := f.Generation != q.generation || q.invalidated
+		if titleChecked && !recovery {
+			if err := s.deferObservation(parent, q, policy, now+int64(positiveCheckAge.Seconds())); err != nil {
+				return false, err
 			}
 			continue
 		}
-		if protocol == core.ProtocolHTTP {
+		r, e := s.decode(q.raw)
+		if e != nil {
+			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
+				return false, err
+			}
+			continue
+		}
+		protocol := cmp.Or(r.Protocol, f.Protocol)
+		if protocol == core.ProtocolHTTP || protocol == core.ProtocolTorrent {
 			r.Protocol = protocol
 		}
 		t, e := s.verifyTitle(parent, q.key, nowTime)
-		if e != nil || t == nil || t.Adult || (!t.IsReleased(nowTime) && t.Type != core.TypeEpisode) || (!t.IsReleased(nowTime) && r.Info.FullSeason && protocol == core.ProtocolTorrent) || (!cfg.Verify && !s.needsPlayableGate(*t, nowTime, cfg)) {
-			_, err := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
-			if err != nil {
+		if e != nil || t == nil || t.Adult {
+			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
 				return false, err
 			}
 			continue
@@ -735,9 +739,22 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 			if e != nil {
 				return false, e
 			}
+			retryWithoutGate = true
 			continue
 		}
-		if q.policy != policy && q.checkScope == input.checkScopes.forProtocol(protocol) {
+		// A saved descriptor can be judged without contacting its source.
+		// Only content-addressed torrents can be checked across generations.
+		// An old grab or stream link still needs a current descriptor.
+		if titleChecked || (!t.IsReleased(nowTime) && (t.Type != core.TypeEpisode || r.Info.FullSeason && protocol == core.ProtocolTorrent)) ||
+			(!cfg.Verify && !s.needsPlayableGate(*t, nowTime, cfg)) || !s.usable(protocol) ||
+			unverifiableHTTPStream(r, protocol) || (protocol == core.ProtocolTorrent && (r.InfoHash == "" || !s.hasTorrentCacheCheck())) ||
+			(f.Generation != q.generation && protocol != core.ProtocolTorrent) {
+			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if f.Generation == q.generation && q.policy != policy && q.checkScope == input.checkScopes.forProtocol(protocol) {
 			reused, err := s.reuseCheck(parent, q, r, input)
 			if err != nil {
 				return false, err
@@ -750,6 +767,9 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 			}
 		}
 		if budgetFull && protocol != core.ProtocolHTTP && protocol != core.ProtocolTorrent {
+			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
+				return false, err
+			}
 			continue
 		}
 		eligible = append(eligible, q)
@@ -1070,8 +1090,10 @@ func (s *Service) Invalidate(ctx context.Context, id string) {
 	}
 }
 
+const invalidatedSourceReason = "Source health invalidated; awaiting a fresh check"
+
 const invalidateReleaseSQL = `UPDATE availability_releases
-SET revision=revision+1,verified_at=0,check_at=0,check_result='',check_scope='',state='unknown',reason='Source health invalidated; awaiting a fresh check',next_check=0
+SET revision=revision+1,verified_at=0,check_at=0,check_result='',check_scope='',state='unknown',reason='` + invalidatedSourceReason + `',next_check=0
 WHERE `
 
 func (s *Service) invalidateReleaseRows(ctx context.Context, id string) (bool, error) {

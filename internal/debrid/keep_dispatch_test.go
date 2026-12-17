@@ -348,7 +348,7 @@ func TestKeepDeferredDeleteHoldsSendUnlessDone(t *testing.T) {
 				if row == "the delete fails" {
 					f.deleteStatus.Store(500)
 				}
-				if err := f.run(core.WithKeepAdd(t.Context()), a); err == nil || f.adds.Load() != 1 {
+				if err := f.run(keepAdmitted(t.Context()), a); err == nil || f.adds.Load() != 1 {
 					t.Fatalf("first result %v, sent %d", err, f.adds.Load())
 				}
 				if row == "the delete is vetoed" {

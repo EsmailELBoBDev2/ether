@@ -80,23 +80,15 @@ func (i *instance) artwork(r *http.Request, credential string, viewer *frontend.
 		fallback(titles)
 		return result
 	}
-	issue := batch.IssueBatch
-	windowSize := 50
-	if page, ok := i.host.ImageGrants.(frontend.ImageGrantCatalogPage); ok {
-		issue = page.IssueCatalogPage
-		windowSize = len(titles)
-	}
-	for start := 0; start < len(titles); start += windowSize {
-		end := min(start+windowSize, len(titles))
-		keys := make([]frontend.RatingKey, 0, end-start)
-		for _, title := range titles[start:end] {
+	ctx := frontend.WithoutArtworkMetadata(r.Context())
+	request := func(window []frontend.Title) frontend.ImageBatchRequest {
+		keys := make([]frontend.RatingKey, 0, len(window))
+		for _, title := range window {
 			keys = append(keys, title.Key)
 		}
-		items, err := issue(frontend.WithoutArtworkMetadata(r.Context()), frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImagePoster}})
-		if err != nil {
-			fallback(titles[start:end])
-			continue
-		}
+		return frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImagePoster}}
+	}
+	add := func(items []frontend.ImageBatchItem) {
 		for _, item := range items {
 			if item.Authoritative && len(item.Images) != 0 {
 				u := *base
@@ -104,6 +96,21 @@ func (i *instance) artwork(r *http.Request, credential string, viewer *frontend.
 				result[item.Item] = u.String()
 			}
 		}
+	}
+	if page, ok := i.host.ImageGrants.(frontend.ImageGrantCatalogPage); ok {
+		if items, err := page.IssueCatalogPage(ctx, request(titles)); err == nil {
+			add(items)
+			return result
+		}
+	}
+	for start := 0; start < len(titles); start += 50 {
+		window := titles[start:min(start+50, len(titles))]
+		items, err := batch.IssueBatch(ctx, request(window))
+		if err != nil {
+			fallback(window)
+			continue
+		}
+		add(items)
 	}
 	return result
 }

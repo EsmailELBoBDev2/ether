@@ -1798,6 +1798,11 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 	if scoped {
 		ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
 	}
+	if pr.HasPage && pr.ClientID != "" && (sub == "all" || sub == "allLeaves") {
+		// Use the previous page's stored boundary for sequential container
+		// starts. The catalogue also keys it by viewer and browse predicates.
+		ctx = frontend.WithBrowseScope(ctx, "plex:"+sec.IDString()+":"+sub+":"+pr.ClientID)
+	}
 	if sub == "all" && (t == frontend.TypeSeason || t == frontend.TypeEpisode) {
 		// Stored child listings can return an exact total below the count
 		// cap and use a lookahead when the bounded count saturates.

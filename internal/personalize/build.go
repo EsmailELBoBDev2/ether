@@ -64,6 +64,7 @@ func (e *Engine) queueModel(userID int64, fresh, dirty bool) *flight {
 		return completedModelFlight
 	}
 	f := &flight{done: make(chan struct{}), fresh: fresh}
+	e.work.Add()
 	e.flights[userID] = f
 	e.mu.Unlock()
 	select {
@@ -88,6 +89,7 @@ func (e *Engine) finish(userID int64) {
 	e.mu.Unlock()
 	if f != nil {
 		close(f.done)
+		e.work.Done()
 	}
 }
 
@@ -142,6 +144,7 @@ func (e *Engine) worker(ctx context.Context) {
 				if !again {
 					if f != nil {
 						close(f.done)
+						e.work.Done()
 					}
 					break
 				}
@@ -210,13 +213,9 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	if e.opts.OnBuilt != nil && userID != genericID {
 		e.mu.Lock()
 		if !e.closed {
-			e.buildCallbacks++
+			e.work.Add()
 			e.wg.Go(func() {
-				defer func() {
-					e.mu.Lock()
-					e.buildCallbacks--
-					e.mu.Unlock()
-				}()
+				defer e.work.Done()
 				e.opts.OnBuilt(userID)
 			})
 		}
@@ -1366,7 +1365,11 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		ent.loading = true
 		ent.done = make(chan struct{})
 		u, loading := *user, ent
-		e.wg.Go(func() { e.fetchOwnerRows(key, goodPrefix, &u, hc, loading, placed, requests) })
+		e.work.Add()
+		e.wg.Go(func() {
+			defer e.work.Done()
+			e.fetchOwnerRows(key, goodPrefix, &u, hc, loading, placed, requests)
+		})
 	}
 	done, have := ent.done, !ent.at.IsZero()
 	if !have {

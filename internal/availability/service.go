@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -101,6 +102,7 @@ type Service struct {
 	revealChecked        map[core.RatingKey]time.Time
 	revealRuns           []time.Time
 	gateRev              atomic.Uint64
+	gateSeedWork         lifecycle.Activity
 	gateSeeds            map[string]gateSeedState // guarded by visibilityMu
 	lastVerifyPolicy     string
 	carryReview          gateCarryReview // guarded by runMu

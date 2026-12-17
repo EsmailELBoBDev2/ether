@@ -203,6 +203,7 @@ type App struct {
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
 	background       appWork // finite work observed by quiesce
+	startupWork      lifecycle.Activity
 	workers          appWork // server lifetime work, joined at Close
 	mediaScan        mediaScanQueue
 	proxyAuth        *admin.ProxyAuth

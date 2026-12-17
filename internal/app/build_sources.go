@@ -80,8 +80,10 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	if m, ok := local.(vault.Migrator); ok && a.cacheStartupIssue == nil && !liveTVOnly {
 		migrationCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		done := make(chan struct{})
+		a.startupWork.Add()
 		go func() {
 			defer close(done)
+			defer a.startupWork.Done()
 			// Pass after pass until the old directory is empty: files that
 			// failed (a Windows sharing violation, a busy database) stay
 			// readable and are retried with a growing pause.
@@ -228,8 +230,10 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	}
 	if a.catalog != nil && !liveTVOnly {
 		done := make(chan struct{})
+		a.startupWork.Add()
 		go func() {
 			defer close(done)
+			defer a.startupWork.Done()
 			animeMap.WarmTitleCache()
 		}()
 		a.closers = append(a.closers, func() { <-done })

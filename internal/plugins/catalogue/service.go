@@ -137,16 +137,16 @@ func (s *Service) EnforceCachedRevocations(ctx context.Context) error {
 // Run refreshes the catalogue immediately and then on every tick of interval
 // (default 6h) until ctx is cancelled.
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
-	s.run(ctx, interval, true)
+	s.run(ctx, interval, true, nil)
 }
 
 // RunRevocations keeps the signed index current and applies security
 // revocations. The host schedules routine plugin updates separately.
-func (s *Service) RunRevocations(ctx context.Context, interval time.Duration) {
-	s.run(ctx, interval, false)
+func (s *Service) RunRevocations(ctx context.Context, interval time.Duration, initialDone func()) {
+	s.run(ctx, interval, false, initialDone)
 }
 
-func (s *Service) run(ctx context.Context, interval time.Duration, checkUpdates bool) {
+func (s *Service) run(ctx context.Context, interval time.Duration, checkUpdates bool, initialDone func()) {
 	if interval <= 0 {
 		interval = DefaultRefreshInterval
 	}
@@ -154,6 +154,9 @@ func (s *Service) run(ctx context.Context, interval time.Duration, checkUpdates 
 		if _, err := s.refresh(ctx, checkUpdates); err != nil {
 			s.log.Warn("catalogue initial refresh", "err", err)
 		}
+	}
+	if initialDone != nil {
+		initialDone()
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()

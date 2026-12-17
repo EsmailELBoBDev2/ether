@@ -140,7 +140,7 @@ export function LooksStrip({
   onApplyLook,
 }: LooksStripProps) {
   const { locale } = useLocale();
-  const activeId = useMemo(() => detectPresetId(settings), [settings]);
+  const activeId = useMemo(() => detectPresetId(settings), [settings, locale]);
   const ratingSourcesKey = useMemo(
     () => (settings.ratingSources ? settings.ratingSources.join(",") : ""),
     [settings.ratingSources],

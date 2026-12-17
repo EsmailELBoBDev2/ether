@@ -33,16 +33,18 @@ type SweepWork struct {
 
 type SweepKey struct {
 	MatrixRouteKey
-	Phase string
+	Phase  string
+	Client string
 }
 
 type SweepResults map[SweepKey]SweepSample
 
 type sweepRequest struct {
-	key    MatrixRouteKey
-	client Client
-	step   Step
-	skip   string
+	key     MatrixRouteKey
+	client  Client
+	step    Step
+	skip    string
+	variant bool
 }
 
 func sweepMethod(step Step) string {
@@ -83,9 +85,13 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		}
 	}
 	r.SetMatrixRoutes(matching)
-	clients := Only(MatrixClients(true, false), []string{"plex-appletv", "infuse-jellyfin", "emby-sdk", "vela", "console"})
+	clients := MatrixClients(true, false)
+	primary := map[string]string{"plex": "plex-appletv", "jellyfin": "infuse-jellyfin", "emby": "emby-sdk", "vela": "vela", "console": "console"}
 	requests := []sweepRequest{}
 	for _, client := range clients {
+		if primary[client.Surface] == "" {
+			continue
+		}
 		s := r.session(owner, client)
 		if client.SignIn != nil {
 			login := s
@@ -110,6 +116,12 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		for _, step := range sweepFixtureSteps(client) {
 			r.do(ctx, "sweep-setup", client, s, step)
 		}
+		if client.Surface != "console" {
+			requests = append(requests, r.sweepClientRequests(client, s, skips)...)
+		}
+		if primary[client.Surface] != client.Name {
+			continue
+		}
 		explicit := map[MatrixRouteKey]bool{}
 		for _, entry := range inventory[client.Surface] {
 			explicit[MatrixRouteKey{client.Surface, entry.Method, entry.Pattern}] = true
@@ -129,16 +141,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					continue
 				}
 				registered := MatrixRouteKey{client.Surface, entry.Method, entry.Pattern}
-				reason := skips[registered]
-				if reason == "" {
-					reason = skips[key]
-				}
-				if reason == "" {
-					reason = skips[MatrixRouteKey{client.Surface, "*", entry.Pattern}]
-				}
-				if reason == "" && method == http.MethodHead {
-					reason = skips[MatrixRouteKey{client.Surface, http.MethodGet, entry.Pattern}]
-				}
+				reason := sweepSkip(skips, key, registered)
 				relative, mounted := strings.CutPrefix(entry.Pattern, mount)
 				if !mounted {
 					return nil, fmt.Errorf("%s: registered outside client mount %q", entry.Pattern, mount)
@@ -152,7 +155,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						step.Headers = sweepOwnerHeader
 					}
 				}
-				requests = append(requests, sweepRequest{key, client, step, reason})
+				requests = append(requests, sweepRequest{key: key, client: client, step: step, skip: reason})
 			}
 		}
 	}
@@ -166,12 +169,14 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 			Body:   fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool.Name, args),
 			Accept: acceptSweepTool,
 		}
-		requests = append(requests, sweepRequest{MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, mcp, step, reason})
+		requests = append(requests, sweepRequest{key: MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, client: mcp, step: step, skip: reason})
 	}
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
-		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method))
+		return cmp.Or(cmp.Compare(staticSweepRank(a.key), staticSweepRank(b.key)), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()))
 	})
-	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool { return a.key == b.key })
+	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool {
+		return a.key == b.key && a.variant == b.variant && (!a.variant || a.client.Name == b.client.Name && a.step.Body == b.step.Body)
+	})
 	workers, err := setup()
 	if err != nil {
 		return nil, err
@@ -193,8 +198,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				}
 				prepared := r.session(owner, request.client)
 				s := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
-				queue := request.key.Surface == "plex" && request.key.Pattern == "/playQueues/{pq}"
-				row := request.key.Surface == "vela" && request.key.Pattern == "/vela/v0/rows/{id}"
+				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{"))
+				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
 				_, missing, pathOK := expand(request.step.Path, s.vars)
 				if request.skip == "" && (pathOK || queue || row) {
 					if err := worker.Cold(staticSweepRank(request.key) == 0); err != nil {
@@ -209,13 +214,17 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					case row:
 						delete(s.vars, "velaHomeRow")
 						setupResult := r.doAt(ctx, "sweep-setup", request.client, s, Step{Name: "sweep row handle", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}, worker.Port)
+						if strings.Contains(request.step.Path, "{matrixVelaRow}") {
+							setupResult := r.doAt(ctx, "sweep-setup", request.client, s, Step{Name: "sweep bootstrap handle", Path: "/bootstrap", Discover: discoverMatrixVelaRow}, worker.Port)
+							worker.Trace(setupResult.Tag)
+						}
 						worker.Trace(setupResult.Tag)
 					}
 					_, missing, pathOK = expand(request.step.Path, s.vars)
 				}
 				predecessorUnsettled := false
 				for _, phase := range []string{"cold", "warm"} {
-					key := SweepKey{request.key, phase}
+					key := SweepKey{MatrixRouteKey: request.key, Phase: phase, Client: request.variantName()}
 					sample := SweepSample{Skip: request.skip, Shape: request.step.Name}
 					if request.skip == "" && !pathOK {
 						sample.Issue = "missing fixture parameter {" + missing + "}"
@@ -231,7 +240,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						sample.Work = work
 						if res.Skipped != "" {
 							sample.Issue = res.Skipped
-						} else if res.Err != "" && !sweepGuideRetry(key, res) {
+						} else if !res.outcome().success() || res.Status >= 500 {
 							// The outcome may contain arbitrary response data. Keep
 							// the shared report limited to status and error category.
 							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
@@ -245,7 +254,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							sample.Issue = "missing per-request database trace"
 						case record.Method != key.Method || record.Status != sample.Status:
 							sample.Issue = "trace method or status differs from the measured response"
-						case !sweepRegistrationMatches(key.MatrixRouteKey, record.Registration):
+						case !sweepRegistrationMatches(request.registration(res), record.Registration):
 							sample.Issue = "served by a different registration (" + record.Registration + ")"
 						case workErr != nil:
 							sample.Issue = workErr.Error()
@@ -528,22 +537,6 @@ func staticSweepRank(key MatrixRouteKey) int {
 	}
 }
 
-func sweepGuideRetry(key SweepKey, response Result) bool {
-	if key.Surface != "plex" || key.Phase != "cold" || response.Status != http.StatusServiceUnavailable || !response.retryAfter {
-		return false
-	}
-	switch key.Pattern {
-	case "/tv.plex.providers.epg.xmltv:1/categories/{category}/channels",
-		"/tv.plex.providers.epg.xmltv:1/watchnow/all",
-		"/tv.plex.providers.epg.xmltv:1/watchnow/tonight",
-		"/tv.plex.providers.epg.xmltv:1/watchnow/categories/{category}":
-		// The Plex contract asks clients to retry while its day index warms.
-		// Keep the work of that first attempt and require the warm reply to pass.
-		return true
-	}
-	return false
-}
-
 func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 	method, pattern, ok := strings.Cut(registration, " ")
 	if !ok {
@@ -657,15 +650,15 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults, exceptions ...Swe
 			cmp.Compare(b.l.Trace.Reads-b.s.Trace.Reads, a.l.Trace.Reads-a.s.Trace.Reads),
 			cmp.Compare(b.l.Work.ScanRows-b.s.Work.ScanRows, a.l.Work.ScanRows-a.s.Work.ScanRows),
 			cmp.Compare(b.l.Trace.DBTime, a.l.Trace.DBTime), cmp.Compare(a.key.Surface, b.key.Surface),
-			cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.key.Phase, b.key.Phase))
+			cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.key.Phase, b.key.Phase), cmp.Compare(a.key.Client, b.key.Client))
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
-	fmt.Fprintln(w, "| Surface | Registration | Cache | Reads S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | Verdict |")
-	fmt.Fprintln(w, "|---|---|---|---:|---:|---:|---:|---:|---|")
+	fmt.Fprintln(w, "| Surface | Client | Request | Cache | Reads S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | Verdict |")
+	fmt.Fprintln(w, "|---|---|---|---|---:|---:|---:|---:|---:|---|")
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
-		fmt.Fprintf(w, "| %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s |\n",
-			row.key.Surface, row.key.Method, strings.ReplaceAll(row.key.Pattern, "|", "\\|"), row.key.Phase,
+		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s |\n",
+			row.key.Surface, row.key.Client, row.key.Method, strings.ReplaceAll(row.key.Pattern, "|", "\\|"), row.key.Phase,
 			a.Reads, b.Reads, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
 			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows,
 			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond), strings.ReplaceAll(row.why, "|", "\\|"))

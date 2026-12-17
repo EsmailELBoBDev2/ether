@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // This exercises the production constructor and real SQLite transaction. A
@@ -41,7 +43,9 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := frontend.RowRequest{Viewer: viewer, Device: core.Device{ID: "tv"}, Placement: frontend.PlacementHome}
-			rows, err := exp.Rows(ctx, req)
+			baseline := req
+			baseline.Device.ID = "baseline"
+			rows, err := exp.Rows(ctx, baseline)
 			if err != nil {
 				t.Fatalf("baseline rows: %v", err)
 			}
@@ -89,15 +93,38 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows, err = exp.Rows(ctx, req)
-			if err == nil {
-				t.Fatalf("%s fault returned rows: %+v", mode, rows)
-			}
-			if rows != nil {
-				t.Fatalf("fault returned non-nil rows: %+v", rows)
-			}
 			expected := 1
+			var sweep []store.BookkeepingKey
 			if mode == "cleanup" {
+				// Shared authority commits before the deferred expiry sweep.
+				if err != nil {
+					t.Fatalf("publish before cleanup: %v", err)
+				}
 				expected = 2
+				for _, row := range rows {
+					if row.Handle != "" {
+						expected++
+					}
+					for _, entry := range row.Entries {
+						if entry.Handle != "" {
+							expected++
+						}
+					}
+				}
+				if expected == 2 {
+					t.Fatal("cleanup fault prevented new authority from being published")
+				}
+				sweep = []store.BookkeepingKey{{Kind: "experience receipt cleanup", ID: fmt.Sprintf("experience:receipts:%d:tv", viewer.ID)}}
+				if err := store.FlushBookkeeping(ctx, a.db, sweep); err == nil || !strings.Contains(err.Error(), "receipt drop fault") {
+					t.Fatalf("deferred sweep did not reach the injected fault: %v", err)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), "receipt "+strings.ReplaceAll(mode, "-", " ")+" fault") {
+					t.Fatalf("%s fault returned rows %+v and error %v", mode, rows, err)
+				}
+				if rows != nil {
+					t.Fatalf("fault returned non-nil rows: %+v", rows)
+				}
 			}
 			var receipts, headers int
 			if err = a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM experience_receipts`).Scan(&receipts); err != nil {
@@ -122,6 +149,23 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 				}
 				if receiptCount != 1 || headerCount != 1 {
 					t.Fatalf("seed %s receipt=%d header=%d", seed.device, receiptCount, headerCount)
+				}
+			}
+			if mode == "cleanup" {
+				if _, err = a.db.ExecContext(ctx, `DROP TRIGGER receipt_drop_fail`); err != nil {
+					t.Fatal(err)
+				}
+				if err = store.FlushBookkeeping(ctx, a.db, sweep); err != nil {
+					t.Fatal(err)
+				}
+				if err = a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM experience_receipts WHERE hash=?`, digest).Scan(&receipts); err != nil {
+					t.Fatal(err)
+				}
+				if err = a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM capability_headers WHERE namespace='experience.receipt' AND digest=?`, digest).Scan(&headers); err != nil {
+					t.Fatal(err)
+				}
+				if receipts != 0 || headers != 0 {
+					t.Fatalf("sweep retry retained expired receipt=%d header=%d", receipts, headers)
 				}
 			}
 		})

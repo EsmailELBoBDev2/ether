@@ -1533,24 +1533,12 @@ func (v *library) ByAlias(ctx context.Context, i, id string) (Key, bool, error) 
 	return k, e == nil, e
 }
 
-func (v *library) PluginNZBAliasForKey(ctx context.Context, key Key, source string) (string, error) {
-	var alias string
-	var count int
-	err := v.DB.QueryRowContext(ctx, `SELECT COALESCE(MIN(release_id),''),COUNT(*) FROM
-		(SELECT release_id FROM vault_aliases WHERE key=? AND indexer_id=? AND nzb_source=? LIMIT 2) aliases`,
-		key, PluginNZBAliasIndexer, source).Scan(&alias, &count)
-	if err == nil && count != 1 {
-		return "", ErrNotFound
-	}
-	return alias, err
-}
-
 // Include historical tombstones so a missing pack cannot trigger another grab.
 func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, bool, error) {
 	var key Key
 	var matches int
 	err := v.DB.QueryRowContext(ctx, `SELECT COALESCE(min(key),''),count(*) FROM
-		(SELECT key FROM vault_releases WHERE kind='usenet' AND dead<>? AND name=? AND size=? LIMIT 2) matches`, quotaEvicted, name, size).Scan(&key, &matches)
+		(SELECT key FROM vault_releases r WHERE kind='usenet' AND dead<>? AND name=? AND size=? AND NOT (`+pluginNZBKeyPredicate+`) LIMIT 2) matches`, quotaEvicted, name, size).Scan(&key, &matches)
 	return key, err == nil && matches == 1, err
 }
 
@@ -1609,9 +1597,7 @@ func (v *library) keysByPosition(ctx context.Context, rels []core.Release) ([]Ke
 	rows, e := v.DB.QueryContext(ctx, "WITH candidates(pos,id,idx,k,base) AS (VALUES "+strings.Join(vals, ",")+`)
 		SELECT c.pos, r.key FROM candidates c
 		LEFT JOIN vault_aliases a ON a.indexer_id=c.idx AND (a.release_id=c.id OR (c.base<>'' AND a.release_id=c.base))
-		LEFT JOIN vault_aliases pa ON pa.indexer_id='`+PluginNZBAliasIndexer+`' AND pa.nzb_source=c.idx
-			AND pa.nzb_release_id<>'' AND pa.nzb_release_id IN (c.id,c.base)
-		JOIN vault_releases r ON r.key=COALESCE(NULLIF(c.k,''),a.key,pa.key)
+		JOIN vault_releases r ON r.key=CASE WHEN a.key LIKE '`+pluginNZBKeyPrefix+`%' THEN a.key ELSE COALESCE(NULLIF(c.k,''),a.key) END
 			OR (c.idx='vault' AND c.k='' AND c.base<>'' AND r.cache_id=c.base)
 		WHERE r.dead=0`, a...)
 	if e != nil {

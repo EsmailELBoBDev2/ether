@@ -134,30 +134,7 @@ func (s *clusteredStore) SearchAvoided(ctx context.Context, k Key) error {
 }
 
 func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
-	return s.get(ctx, k, s.ReplicaStore.Get)
-}
-
-func (s *clusteredStore) PluginNZBAliasForKey(ctx context.Context, key Key, source string) (string, error) {
-	if aliases, ok := s.ReplicaStore.(PluginNZBAliasLookup); ok {
-		return aliases.PluginNZBAliasForKey(ctx, key, source)
-	}
-	return "", ErrNotFound
-}
-
-func (s *clusteredStore) GetIndexerNZB(ctx context.Context, k Key, aliasID string) (*Record, error) {
-	if reader, ok := s.ReplicaStore.(IndexerNZBReader); ok {
-		return s.get(ctx, k, func(ctx context.Context, k Key) (*Record, error) {
-			return reader.GetIndexerNZB(ctx, k, aliasID)
-		})
-	}
-	if aliasID != "" {
-		return nil, ErrPayloadMissing
-	}
-	return s.Get(ctx, k)
-}
-
-func (s *clusteredStore) get(ctx context.Context, k Key, read func(context.Context, Key) (*Record, error)) (*Record, error) {
-	r, err := read(ctx, k)
+	r, err := s.ReplicaStore.Get(ctx, k)
 	if !errors.Is(err, ErrPayloadMissing) || s.peer == nil || s.node == nil {
 		return r, err
 	}
@@ -173,7 +150,7 @@ func (s *clusteredStore) get(ctx context.Context, k Key, read func(context.Conte
 		}
 		frame, e := s.peer(ctx, id, k, nil)
 		if e == nil && s.InstallFrame(ctx, k, frame) == nil {
-			return read(ctx, k)
+			return s.ReplicaStore.Get(ctx, k)
 		}
 	}
 	return nil, ErrPayloadMissing

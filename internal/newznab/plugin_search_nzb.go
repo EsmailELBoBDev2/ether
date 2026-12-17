@@ -74,14 +74,7 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 			return core.Release{}, errPluginNZB
 		}
 		defer vault.Hold(m.opts.Vault, string(stored.Key))()
-		if stored.AliasID == "" && stored.IndexerID != "" {
-			stored.AliasID, err = m.legacyPluginNZBAlias(ctx, stored.Key, stored.IndexerID)
-			if err != nil {
-				return core.Release{}, err
-			}
-		}
-		defer vault.Hold(m.opts.Vault, stored.AliasID)()
-		body, err = m.readPluginNZBReference(ctx, stored.Key, stored.AliasID, false)
+		body, err = m.readPluginNZBReference(ctx, stored.Key)
 		if err != nil {
 			return core.Release{}, err
 		}
@@ -96,7 +89,7 @@ func (m *Manager) StorePluginSearchNZB(ctx context.Context, indexer string, rel 
 		archivePassword = doc.Password()
 	}
 	// The content key ignores the archive password and release metadata.
-	// Use a keyed identity so distinct inline offers can share a frame
+	// Use a keyed identity so distinct inline offers get separate records
 	// without publishing a digest that can be used to guess the password.
 	label := fmt.Sprintf("plugin-search-inline/v1:%q:%q:%q:%q:%d:%d:%q",
 		indexer, rel.ContentID, ref, rel.Name, rel.Size, rel.Category, archivePassword)

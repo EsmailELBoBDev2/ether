@@ -3881,16 +3881,8 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 			return body, nil
 		}
 	}
-	read := func(key vault.Key, pluginAlias string) ([]byte, error) {
-		get := c.vault.Get
-		if reader, ok := c.vault.(vault.IndexerNZBReader); ok {
-			get = func(ctx context.Context, key vault.Key) (*vault.Record, error) {
-				return reader.GetIndexerNZB(ctx, key, pluginAlias)
-			}
-		} else if pluginAlias != "" {
-			return nil, vault.ErrPayloadMissing
-		}
-		record, err := get(ctx, key)
+	read := func(key vault.Key) ([]byte, error) {
+		record, err := c.vault.Get(ctx, key)
 		if err != nil {
 			return nil, err
 		}
@@ -3915,11 +3907,7 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		if !ok || err != nil {
 			return nil, err
 		}
-		var pluginAlias string
-		if source == vault.PluginNZBAliasIndexer {
-			pluginAlias = id
-		}
-		body, err := read(key, pluginAlias)
+		body, err := read(key)
 		if errors.Is(err, vault.ErrNotFound) {
 			// The quota may have evicted this record after the alias lookup.
 			if _, stillKept, lookupErr := c.vault.ByAlias(ctx, source, id); !stillKept && lookupErr == nil {
@@ -3928,32 +3916,16 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		}
 		return body, err
 	}
-	pluginIdentity := c.pluginSearchNZBIdentity(r)
-	if pluginIdentity != "" {
-		for _, id := range []string{vault.PluginNZBAliasID(c.indexerID(), pluginIdentity), pluginIdentity} {
-			body, err := lookup(vault.PluginNZBAliasIndexer, id)
-			if errors.Is(err, vault.ErrPluginNZBAliasEvicted) {
-				return nil, nil
-			}
-			if body != nil || err != nil {
+	if documentID := c.pluginSearchNZBIdentity(r); documentID != "" {
+		if body, err := lookup(c.indexerID(), documentID); body != nil || err != nil {
+			return body, err
+		}
+		for _, id := range c.nzbIdentities(r) {
+			if body, err := lookup(c.indexerID(), id); body != nil || err != nil {
 				return body, err
 			}
 		}
-		// v0.4.1 recorded only the indexer's aliases. Promote those bytes
-		// without another grab when an existing release is used.
-		for _, id := range c.nzbIdentities(r) {
-			body, err := lookup(c.indexerID(), id)
-			if err != nil {
-				return nil, err
-			}
-			if body != nil {
-				if err := c.keepNZB(ctx, r, body); err != nil {
-					return nil, err
-				}
-				return body, nil
-			}
-		}
-		return nil, nil
+		return lookup(vault.PluginNZBAliasIndexer, documentID)
 	}
 	baseIDs := nzbReleaseIDs(r)
 	ids := baseIDs
@@ -3966,7 +3938,7 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		}
 	}
 	if isPluginNZB(ctx) && !isPluginSearchNZB(r) && strings.HasPrefix(r.ContentID, nzb.ContentIDPrefix) {
-		if body, err := read(vault.Key(r.ContentID), ""); !errors.Is(err, vault.ErrNotFound) {
+		if body, err := read(vault.Key(r.ContentID)); !errors.Is(err, vault.ErrNotFound) {
 			return body, err
 		}
 	}
@@ -3976,7 +3948,7 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 			return nil, err
 		}
 		if found {
-			body, err := read(key, "")
+			body, err := read(key)
 			if errors.Is(err, vault.ErrNotFound) {
 				if _, stillKept, lookupErr := names.ByNZBName(ctx, r.Name, r.Size); !stillKept && lookupErr == nil {
 					return nil, nil
@@ -4007,8 +3979,8 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 
 func (c *Client) nzbHoldIDs(r core.Release) []string {
 	ids := c.nzbIdentities(r)
-	if identity := c.pluginSearchNZBIdentity(r); identity != "" {
-		ids = append(ids, vault.PluginNZBAliasID(c.indexerID(), identity))
+	if documentID := c.pluginSearchNZBIdentity(r); documentID != "" {
+		ids = append(ids, documentID)
 	}
 	if key := vault.KeyOf(r); key != "" {
 		ids = append(ids, string(key))

@@ -118,6 +118,18 @@ func (r *release) hasRenamedFilesLocked() bool {
 	return false
 }
 
+// hasReusablePlan checks for an already settled layout without waiting
+// behind a running build. A cached layout can use the ordinary health budget.
+func (r *release) hasReusablePlan() bool {
+	select {
+	case r.planGate <- struct{}{}:
+		defer func() { <-r.planGate }()
+		return !r.invalidatePlan.Load() && (r.plan != nil || r.planErr != nil)
+	default:
+		return false
+	}
+}
+
 // ensurePlan builds the plan once. Rejections (compressed, encrypted, no
 // playable file ...) are cached; transient errors are retried by the next
 // caller.

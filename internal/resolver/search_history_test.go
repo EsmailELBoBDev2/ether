@@ -396,37 +396,71 @@ func TestDroppedHistoryLeavesVisibleGap(t *testing.T) {
 	}
 }
 
-// A search never pushes a selected release out of a full queue: with only
-// selected releases waiting, the search is dropped and counted as lost on
-// the next written row.
-func TestLargeSearchNeverDisplacesSelectedRelease(t *testing.T) {
-	ctx := t.Context()
-	db := store.OpenTest(t)
-	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
-	defer svc.Close()
-	foreground := context.WithValue(ctx, requestBookkeepingKey{}, true)
-	started, hold := make(chan struct{}), make(chan struct{})
-	svc.persistBookkeeping(foreground, func(context.Context) { close(started); <-hold })
-	<-started // the worker is busy and the queue is empty
-	release := sync.OnceFunc(func() { close(hold) })
-	defer release()
-	var written atomic.Int64
-	const choices = 256
-	for range choices {
-		svc.persistChoice(foreground, func(context.Context) error { written.Add(1); return nil })
-	}
-	svc.queueHistory(searchTrace(core.MovieKey(9), 1000), nil)
-	release()
-	if err := svc.flushBookkeeping(ctx); err != nil {
-		t.Fatal(err)
-	}
-	svc.queueHistory(searchTrace(core.MovieKey(10), 5), nil)
-	if err := svc.flushBookkeeping(ctx); err != nil {
-		t.Fatal(err)
-	}
-	items, _, err := svc.History(ctx, HistoryFilter{})
-	if written.Load() != choices || err != nil || len(items) != 1 || items[0].TitleKey != core.MovieKey(10) || items[0].UnrecordedBefore != 1 {
-		t.Fatalf("%d of %d selected releases written; history %+v %v", written.Load(), choices, items, err)
+// At a queue holding only selected releases (256 of them, the worker busy),
+// what full search history adds never displaces one: a background search is
+// dropped and counted, a stored search is shed to the history row older
+// versions wrote. That row, and every other write, replaces the oldest
+// selected release exactly as before.
+func TestQueueFullOfSelectedReleases(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		queue         func(svc *Service, foreground context.Context, wrote *atomic.Bool)
+		choicesKept   int64
+		rows          int
+		searchStored  bool
+		unrecordedNow int
+	}{
+		{"other write, as before", func(svc *Service, fg context.Context, wrote *atomic.Bool) {
+			svc.persistBookkeeping(fg, func(context.Context) { wrote.Store(true) })
+		}, 255, 0, false, 0},
+		{"history row without a large search, as before", func(svc *Service, _ context.Context, _ *atomic.Bool) {
+			svc.queueHistory(searchTrace(core.MovieKey(9), 5), nil)
+		}, 255, 1, true, 0},
+		{"large search: shed to the history row", func(svc *Service, _ context.Context, _ *atomic.Bool) {
+			svc.queueHistory(searchTrace(core.MovieKey(9), 1000), nil)
+		}, 255, 1, false, 0},
+		{"background search: dropped", func(svc *Service, _ context.Context, _ *atomic.Bool) {
+			tr := searchTrace(core.MovieKey(9), 1000)
+			tr.Speculative = true
+			svc.queueHistory(tr, nil)
+		}, 256, 0, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
+			defer svc.Close()
+			foreground := context.WithValue(ctx, requestBookkeepingKey{}, true)
+			started, hold := make(chan struct{}), make(chan struct{})
+			svc.persistBookkeeping(foreground, func(context.Context) { close(started); <-hold })
+			<-started // the worker is busy and the queue is empty
+			release := sync.OnceFunc(func() { close(hold) })
+			defer release()
+			var written atomic.Int64
+			var wrote atomic.Bool
+			for range 256 {
+				svc.persistChoice(foreground, func(context.Context) error { written.Add(1); return nil })
+			}
+			tc.queue(svc, foreground, &wrote)
+			release()
+			if err := svc.flushBookkeeping(ctx); err != nil {
+				t.Fatal(err)
+			}
+			svc.queueHistory(searchTrace(core.MovieKey(10), 5), nil)
+			if err := svc.flushBookkeeping(ctx); err != nil {
+				t.Fatal(err)
+			}
+			items, _, err := svc.History(ctx, HistoryFilter{Limit: 10})
+			if err != nil || written.Load() != tc.choicesKept || len(items) != tc.rows+1 || items[0].UnrecordedBefore != tc.unrecordedNow {
+				t.Fatalf("%d selected releases written, want %d; history %+v %v", written.Load(), tc.choicesKept, items, err)
+			}
+			if tc.rows == 1 && (items[1].TitleKey != core.MovieKey(9) || items[1].SearchStored != tc.searchStored) {
+				t.Fatalf("history row %+v", items[1])
+			}
+			if tc.name == "other write, as before" && !wrote.Load() {
+				t.Fatal("the other write was not done")
+			}
+		})
 	}
 }
 

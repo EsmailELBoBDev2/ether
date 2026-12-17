@@ -59,9 +59,26 @@ type bookkeepingJob struct {
 func (j bookkeepingJob) units() int {
 	n := 0
 	for _, h := range j.history {
-		n += 1 + len(h.trace.Candidates)/historySearchUnit
+		n++
+		if !h.skipSearch {
+			n += len(h.trace.Candidates) / historySearchUnit
+		}
 	}
 	return max(1, n)
+}
+
+// backgroundOnly reports a job of background search rows only, a write
+// stream full search history added.
+func (j bookkeepingJob) backgroundOnly() bool {
+	return len(j.history) > 0 && !slices.ContainsFunc(j.history, func(h historyWork) bool { return !h.trace.Speculative })
+}
+
+func (j bookkeepingJob) withoutSearch() bookkeepingJob {
+	j.history = slices.Clone(j.history)
+	for i := range j.history {
+		j.history[i].skipSearch = true
+	}
+	return j
 }
 
 // Client admission must not wait for optional evidence/history writes behind
@@ -115,12 +132,23 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 		index := 0
 		if !job.choice {
 			index = slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.choice })
-			if index < 0 {
-				// Only selected releases wait: drop this write, never one of them.
+			// What full search history adds never displaces a selected
+			// release: a background row is dropped, a stored search is shed
+			// down to the history row older versions wrote. Other writes keep
+			// replacing the oldest selected release, as before.
+			switch {
+			case index >= 0:
+			case job.backgroundOnly():
 				s.historyDropped.Add(int64(len(job.history)))
 				s.bgMu.Unlock()
-				s.log.Warn("resolver bookkeeping queue full of selected releases; dropped a write", "capacity", limit)
+				s.log.Warn("resolver bookkeeping queue full of selected releases; dropped a background search", "capacity", limit)
 				return
+			case units > max(1, len(job.history)):
+				job = job.withoutSearch()
+				units = job.units()
+				continue
+			default:
+				index = 0
 			}
 		}
 		s.bookkeepingSize -= s.bookkeeping[index].units()

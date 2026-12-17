@@ -465,7 +465,7 @@ jobs:
             # close to a 20-minute -race budget while sharing one runner
             # (run 42559337527): each heavy package gets its own shard, and
             # catalog's large-catalogue tests (tens of thousands of titles)
-            # get one more. The large shard includes race-instrumented fixture loading.
+            # get one more.
             plex)
               run_ci_check go test -race -timeout 20m ./internal/frontends/plex/...
               ;;
@@ -473,7 +473,13 @@ jobs:
               run_ci_check go test -race -timeout 20m ./internal/catalog -skip 'Large|^TestSearchQualityGate$'
               ;;
             catalog-large)
-              run_ci_check go test -race -timeout 30m ./internal/catalog -run 'Large|^TestSearchQualityGate$'
+              # Prepare a fresh SQLite image from this checkout's migrations
+              # and library before instrumenting the search gate itself.
+              snapshot="$RUNNER_TEMP/search-gate-library.db"
+              run_ci_check env ETHER_SEARCH_GATE_WRITE_SNAPSHOT="$snapshot" go test -v -count=1 ./internal/catalog -run '^TestSearchGateWriteSnapshot$'
+              if finish_ci_checks; then
+                run_ci_check env ETHER_SEARCH_GATE_SNAPSHOT="$snapshot" go test -race -v -timeout 30m ./internal/catalog -run 'Large|^TestSearchQualityGate$'
+              fi
               ;;
             protocols)
               run_ci_check go test -race -timeout 20m ./internal/frontends/... ./internal/resolver/... ./internal/debrid/...

@@ -1602,8 +1602,6 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	}
 	end := start + min(count, total-start)
 	ctx = reqmemo.WithPageSnapshot(ctx)
-	ctx = s.withHubVersionPage(ctx, pr, items[start:end])
-	ctx = s.host.WithReleaseSummaryPage(ctx, items[start:end], s.now())
 	mc.Metadata = s.renderTitles(ctx, pr, items[start:end], opts)
 	if hs.included {
 		stampIncluded(mc.Metadata)

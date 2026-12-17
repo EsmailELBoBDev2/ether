@@ -973,19 +973,27 @@ function evidenceLine(code: string, date?: string) {
   return "";
 }
 
-export function useReleaseEvidence(titleKey: string | null, type?: string) {
+export function useReleaseEvidence(
+  titleKey: string | null,
+  type?: string,
+  includeRejections = false,
+) {
   return useAsync(
     async () => {
       if (!titleKey || (type && !["movie", "show", "episode"].includes(type))) return null;
       try {
-        return await apiFetch<{ code: string; checkedAt?: number; nextCheck?: number }>(
-          `/availability/title/${encodeURIComponent(titleKey)}`,
-        );
+        const query = includeRejections ? "?includeRejections=1" : "";
+        return await apiFetch<{
+          code: string;
+          checkedAt?: number;
+          nextCheck?: number;
+          rejections?: { release: string; reason: string }[];
+        }>(`/availability/title/${encodeURIComponent(titleKey)}${query}`);
       } catch {
         return null;
       }
     },
-    [titleKey, type],
+    [titleKey, type, includeRejections],
     titleKey ?? undefined,
   );
 }

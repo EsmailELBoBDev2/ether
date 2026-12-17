@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -71,6 +72,9 @@ func (s *Server) warnEnrichment(ctx context.Context, pr *Request, stage string, 
 	// One partial signal: a home row rendered without viewer state must not
 	// be cached as a complete Home page either.
 	frontend.ReportHomeWorkPending(ctx)
+	if pr.enrichmentOptional && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		return
+	}
 	s.log.WarnContext(ctx, stage, "path", pr.path, "elapsed_ms", time.Since(start).Milliseconds(), "err", err)
 }
 

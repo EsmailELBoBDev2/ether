@@ -106,6 +106,7 @@ export function TitleAvailability({
   const evidence = useReleaseEvidence(
     isShow ? searchKey : title.key,
     isShow ? "episode" : title.type,
+    true,
   );
   const movieKey = title.type === "movie" ? Number(title.key) : 0;
   const stepAside = useAsync(
@@ -119,6 +120,7 @@ export function TitleAvailability({
 
   const [searchEarly, setSearchEarly] = useState(false);
   const code = evidence.data?.code;
+  const rejections = evidence.data?.rejections ?? [];
   const visible =
     code === "release_date" || code === "search" || code === "playable" || code === "digital";
   const showEarlySearch = movieUnreleased && !searchEarly && !visible;
@@ -161,6 +163,19 @@ export function TitleAvailability({
             </p>
           )}
         </div>
+      ) : null}
+      {rejections.length > 0 ? (
+        <details className="rounded-md border border-border p-3 text-sm">
+          <summary className="cursor-pointer font-medium">{t("Rejected")}</summary>
+          <ul className="mt-2 space-y-2">
+            {rejections.map(({ release, reason }) => (
+              <li key={JSON.stringify([release, reason])} className="break-words">
+                <span className="block">{release}</span>
+                <span className="text-fg-muted">{releaseReasonLabel(reason)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
       {showEarlySearch ? (
         <Notice

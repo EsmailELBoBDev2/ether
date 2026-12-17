@@ -267,6 +267,17 @@ func WithBackground(group *lifecycle.Group) Option {
 	return func(s *Service) { s.background = group }
 }
 
+// BackgroundIdle returns nil when no detached collection work (background
+// builds, index refreshes, plugin list reads) is running, or a signal for
+// the drain of the work running now. Without WithBackground the work is
+// untracked and this is always nil.
+func (s *Service) BackgroundIdle() <-chan struct{} {
+	if s.background == nil {
+		return nil
+	}
+	return s.background.Idle()
+}
+
 // WithOnRebuilt registers a non-blocking observer notified when any collection finishes rebuilding.
 func WithOnRebuilt(fn func(RebuildEvent)) Option {
 	return func(s *Service) { s.SetOnRebuilt(fn) }

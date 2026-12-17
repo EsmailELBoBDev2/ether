@@ -9015,6 +9015,7 @@ func (m Manifest) LiveFeedByID(id string) (LiveFeedMeta, bool) {
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
 | `ratingMark` | `string` | may be omitted (see validation for conditions) | RatingMark opts into poster ratings. Push a single value/scale label per title. |
+| `ratingIconSvg` | `string` | may be omitted (see validation for conditions) | RatingIconSVG is an optional static SVG (up to 8192 bytes). RatingMark remains the text fallback. |
 | `key` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `description` | `string` | may be omitted (see validation for conditions) |  |
@@ -9026,10 +9027,12 @@ func (m Manifest) LiveFeedByID(id string) (LiveFeedMeta, bool) {
 // PosterBadgeSetMeta declares one poster overlay badge set contributed by a plugin (#594).
 type PosterBadgeSetMeta struct {
 	// RatingMark opts into poster ratings. Push a single value/scale label per title.
-	RatingMark  string `json:"ratingMark,omitempty"`
-	Key         string `json:"key"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	RatingMark string `json:"ratingMark,omitempty"`
+	// RatingIconSVG is an optional static SVG (up to 8192 bytes). RatingMark remains the text fallback.
+	RatingIconSVG string `json:"ratingIconSvg,omitempty"`
+	Key           string `json:"key"`
+	Label         string `json:"label"`
+	Description   string `json:"description,omitempty"`
 }
 ``````
 
@@ -18096,13 +18099,14 @@ func (r *dataZIPChecksum) Read(p []byte) (int, error) {
 // ActivePosterBadgeSet describes one enabled, non-shadow plugin's declared
 // poster badge set for overlay rendering and console settings (#594).
 type ActivePosterBadgeSet struct {
-	RatingMark  string `json:"ratingMark,omitempty"`
-	PluginID    string `json:"pluginId"`
-	PluginName  string `json:"pluginName"`
-	Key         string `json:"key"`
-	LayerKey    string `json:"layerKey"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	RatingMark    string `json:"ratingMark,omitempty"`
+	RatingIconSVG string `json:"-"`
+	PluginID      string `json:"pluginId"`
+	PluginName    string `json:"pluginName"`
+	Key           string `json:"key"`
+	LayerKey      string `json:"layerKey"`
+	Label         string `json:"label"`
+	Description   string `json:"description,omitempty"`
 }
 ``````
 
@@ -18254,13 +18258,14 @@ func (m *Manager) buildPosterBadgeSets(ctx context.Context, r Record) []ActivePo
 			}
 		}
 		out = append(out, ActivePosterBadgeSet{
-			RatingMark:  pb.RatingMark,
-			PluginID:    r.ID,
-			PluginName:  r.Name,
-			Key:         pb.Key,
-			LayerKey:    "plugin:" + r.ID + ":" + pb.Key,
-			Label:       lbl,
-			Description: desc,
+			RatingMark:    pb.RatingMark,
+			RatingIconSVG: pb.RatingIconSVG,
+			PluginID:      r.ID,
+			PluginName:    r.Name,
+			Key:           pb.Key,
+			LayerKey:      "plugin:" + r.ID + ":" + pb.Key,
+			Label:         lbl,
+			Description:   desc,
 		})
 	}
 	return out
@@ -32464,6 +32469,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 	}
 	seenBadgeSets := map[string]bool{}
 	for i, pb := range c.PosterBadges {
+		if pb.RatingIconSVG != "" && (pb.RatingMark == "" || !validRatingIconSVG(pb.RatingIconSVG)) {
+			add(fmt.Sprintf("ether.contributes.posterBadges[%d].ratingIconSvg", i), "needs a source label and a static SVG up to 8192 bytes")
+		}
 		if pb.RatingMark != "" && !ratingMarkRe.MatchString(pb.RatingMark) {
 			add(fmt.Sprintf("ether.contributes.posterBadges[%d].ratingMark", i), "must be a short source mark")
 		}
@@ -44976,6 +44984,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.posterBadges[].description` | `string` | false | {"maxLength":120} |
 | `ether.contributes.posterBadges[].key` | `string` | true | {"pattern":"^[a-z][a-z0-9_]{0,31}$"} |
 | `ether.contributes.posterBadges[].label` | `string` | true | {"maxLength":40} |
+| `ether.contributes.posterBadges[].ratingIconSvg` | `string` | false | {"description":"Optional static SVG up to 8192 bytes. Requires ratingMark.","maxLength":8192} |
 | `ether.contributes.posterBadges[].ratingMark` | `string` | false | {"pattern":"^[A-Za-z0-9][A-Za-z0-9 .\u0026+-]{0,11}$"} |
 | `ether.contributes.rankingSteps` | `array` | false | {} |
 | `ether.contributes.rankingSteps[].hint` | `string` | false | {"maxLength":120} |
@@ -47083,6 +47092,11 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
             "posterBadges": {
               "items": {
                 "properties": {
+                  "ratingIconSvg": {
+                    "description": "Optional static SVG up to 8192 bytes. Requires ratingMark.",
+                    "maxLength": 8192,
+                    "type": "string"
+                  },
                   "ratingMark": {
                     "pattern": "^[A-Za-z0-9][A-Za-z0-9 .&+-]{0,11}$",
                     "type": "string"
@@ -78619,6 +78633,7 @@ const (
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
 | `ratingMark` | `string` | may be omitted (see validation for conditions) | RatingMark opts into poster ratings. Push a single value/scale label per title. |
+| `ratingIconSvg` | `string` | may be omitted (see validation for conditions) | RatingIconSVG is an optional static SVG (up to 8192 bytes). RatingMark remains the text fallback. |
 | `key` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `description` | `string` | may be omitted (see validation for conditions) |  |
@@ -78630,10 +78645,12 @@ const (
 // PosterBadgeSetMeta declares one poster overlay badge set contributed by a plugin (#594).
 type PosterBadgeSetMeta struct {
 	// RatingMark opts into poster ratings. Push a single value/scale label per title.
-	RatingMark  string `json:"ratingMark,omitempty"`
-	Key         string `json:"key"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	RatingMark string `json:"ratingMark,omitempty"`
+	// RatingIconSVG is an optional static SVG (up to 8192 bytes). RatingMark remains the text fallback.
+	RatingIconSVG string `json:"ratingIconSvg,omitempty"`
+	Key           string `json:"key"`
+	Label         string `json:"label"`
+	Description   string `json:"description,omitempty"`
 }
 ``````
 
@@ -83049,6 +83066,8 @@ _IMDB_BADGE_RE = re.compile(r"^tt[0-9]{1,12}$")
 class PosterBadgeSetMeta(TypedDict, total=False):
     # Opt into poster ratings. Push a single value/scale label per title.
     ratingMark: str
+    # Optional static SVG, up to 8192 bytes.
+    ratingIconSvg: str
     key: str
     label: str
     description: str
@@ -94385,6 +94404,8 @@ export interface RuleConditionMeta {
 export interface PosterBadgeSetMeta {
   /** Opt into poster ratings. Push a single value/scale label per title. */
   ratingMark?: string;
+  /** Optional static SVG, up to 8192 bytes. The rating mark is the text fallback. */
+  ratingIconSvg?: string;
   key: string;
   label: string;
   description?: string;

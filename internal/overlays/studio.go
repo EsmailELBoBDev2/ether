@@ -23,6 +23,9 @@ const (
 	VignetteDark   = "dark"
 	VignetteTinted = "tinted"
 
+	RatingSourceIcon = "icon"
+	RatingSourceText = "text"
+
 	RatingLayoutPills      = "pills"
 	RatingLayoutFrostedBar = "frosted_bar"
 	RatingLayoutScoreBar   = "score_bar"
@@ -129,6 +132,8 @@ type StyleOverride struct {
 	Canvas          *CanvasDesign `json:"canvas,omitempty"`
 	HideDenominator *bool         `json:"hideDenominator,omitempty"`
 	HideDot         *bool         `json:"hideDot,omitempty"`
+
+	RatingSourceFormat string `json:"ratingSourceFormat,omitempty"`
 }
 
 // StyleRule scopes a poster style override to a specific library, client
@@ -155,7 +160,7 @@ func boolPtr(v bool) *bool { return &v }
 
 // Presets returns the built-in curated Poster Studio presets.
 func Presets() []Preset {
-	return []Preset{
+	presets := []Preset{
 		{
 			ID:          "frosted_notch",
 			Name:        "Frosted Bar + Notch",
@@ -330,6 +335,10 @@ func Presets() []Preset {
 			},
 		},
 	}
+	for i := range presets {
+		presets[i].Override.RatingSourceFormat = RatingSourceIcon
+	}
+	return presets
 }
 
 func presetByID(id string) (Preset, bool) {
@@ -395,6 +404,9 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	}
 	if ov.Vignette != "" {
 		out.Vignette = ov.Vignette
+	}
+	if ov.RatingSourceFormat != "" {
+		out.RatingSourceFormat = ov.RatingSourceFormat
 	}
 	if ov.RatingLayout != "" {
 		out.RatingLayout = ov.RatingLayout
@@ -491,6 +503,8 @@ func ResolveSettings(base Settings, library, client string) Settings {
 	resolved.CustomPresets = nil
 	if best.Preset != "" {
 		if applied, ok := ApplyPreset(resolved, best.Preset); ok {
+			// Rules inherit the saved design style unless they explicitly override it.
+			applied.RatingSourceFormat = resolved.RatingSourceFormat
 			resolved = applied
 		} else {
 			for _, cp := range base.CustomPresets {
@@ -567,20 +581,24 @@ func studioRatingSourceName(source string) string {
 // 100-point scales render as integer percentages ("RT 94%"), while 10-point
 // and 5-point scales render compactly ("IMDb 7.2", "LB 4.1").
 func formatStudioRatingBadge(b ratings.Badge, hideDenom bool) string {
-	name := ratingMark(b)
+	return ratingMark(b) + " " + formatStudioRatingValue(b, hideDenom)
+}
+
+func formatStudioRatingValue(b ratings.Badge, hideDenom bool) string {
 	if b.Scale == 100 {
-		return fmt.Sprintf("%s %.0f%%", name, math.Round(b.Value))
+		return fmt.Sprintf("%.0f%%", math.Round(b.Value))
 	}
 	if hideDenom || b.Scale == 10 {
-		return fmt.Sprintf("%s %.1f", name, b.Value)
+		return fmt.Sprintf("%.1f", b.Value)
 	}
-	return fmt.Sprintf("%s %.1f/%.0f", name, b.Value, b.Scale)
+	return fmt.Sprintf("%.1f/%.0f", b.Value, b.Scale)
 }
 
 func normalizeStudioSettings(v Settings) Settings {
 	v.ArtworkMode = strings.ToLower(strings.TrimSpace(v.ArtworkMode))
 	v.LogoSize = strings.ToLower(strings.TrimSpace(v.LogoSize))
 	v.Vignette = strings.ToLower(strings.TrimSpace(v.Vignette))
+	v.RatingSourceFormat = strings.ToLower(strings.TrimSpace(v.RatingSourceFormat))
 	v.RatingLayout = strings.ToLower(strings.TrimSpace(v.RatingLayout))
 	v.RatingPalette = strings.ToLower(strings.TrimSpace(v.RatingPalette))
 	v.RibbonShape = strings.ToLower(strings.TrimSpace(v.RibbonShape))
@@ -634,6 +652,7 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.ArtworkMode = strings.ToLower(strings.TrimSpace(ov.ArtworkMode))
 	ov.LogoSize = strings.ToLower(strings.TrimSpace(ov.LogoSize))
 	ov.Vignette = strings.ToLower(strings.TrimSpace(ov.Vignette))
+	ov.RatingSourceFormat = strings.ToLower(strings.TrimSpace(ov.RatingSourceFormat))
 	ov.RatingLayout = strings.ToLower(strings.TrimSpace(ov.RatingLayout))
 	ov.RatingPalette = strings.ToLower(strings.TrimSpace(ov.RatingPalette))
 	ov.RibbonShape = strings.ToLower(strings.TrimSpace(ov.RibbonShape))
@@ -665,6 +684,11 @@ func validateStudioSettings(v Settings) error {
 	case "", VignetteNone, VignetteDark, VignetteTinted:
 	default:
 		return errors.New("vignette must be none, dark, or tinted")
+	}
+	switch v.RatingSourceFormat {
+	case "", RatingSourceIcon, RatingSourceText:
+	default:
+		return errors.New("Show the rating source as an icon or text")
 	}
 	switch v.RatingLayout {
 	case "", RatingLayoutPills, RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean, RatingLayoutOff:

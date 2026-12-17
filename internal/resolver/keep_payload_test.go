@@ -113,9 +113,13 @@ func TestKeepSiblingPayload(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"alID":2,"trs":["one"],"expand":{"trs":[{"id":"one","infoHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}]}`))}, nil
 	})}
-	s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{SeaDexClient: client})
+	clock := &fakeClock{t: time.Unix(1800000000, 0)}
+	s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{Now: clock.now, SeaDexClient: client})
 	defer s.Close()
 	s.runSeaDexJob(false, seaDexJob{alID: 2})
+	// Keep yields to a Play entry fetched in the same instant. A coarse wall
+	// clock (Windows) can return that instant again, so step past it.
+	clock.add(time.Second)
 	for _, gap := range []bool{true, false} {
 		ctx, cov := core.WithSearchCoverage(core.WithKeptBackground(t.Context()))
 		check := s.animeHashMatcher([]animemap.Entry{{IDs: map[string]int64{animemap.AniList: 2}}}, nil)

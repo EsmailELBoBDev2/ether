@@ -19,14 +19,16 @@ import (
 // PosterElements carries structured, truthful facts for studio layout placement
 // without requiring fragile string parsing of flattened labels.
 type PosterElements struct {
-	StatusLabels  []string `json:"statusLabels,omitempty"`
-	QualityTokens []string `json:"qualityTokens,omitempty"`
-	RatingLabels  []string `json:"ratingLabels,omitempty"`
-	DetailParts   []string `json:"detailParts,omitempty"` // Year and runtime only; ContentRating is stored separately to prevent duplication.
-	PluginLabels  []string `json:"pluginLabels,omitempty"`
-	NumericScore  float64  `json:"numericScore,omitempty"`
-	ContentRating string   `json:"contentRating,omitempty"`
-	Year          int      `json:"year,omitempty"`
+	StatusLabels       []string `json:"statusLabels,omitempty"`
+	QualityTokens      []string `json:"qualityTokens,omitempty"`
+	RatingLabels       []string `json:"ratingLabels,omitempty"`
+	ratingIcons        []ratingIcon
+	ratingRunsForPaint ratingLine
+	DetailParts        []string `json:"detailParts,omitempty"` // Year and runtime only; ContentRating is stored separately to prevent duplication.
+	PluginLabels       []string `json:"pluginLabels,omitempty"`
+	NumericScore       float64  `json:"numericScore,omitempty"`
+	ContentRating      string   `json:"contentRating,omitempty"`
+	Year               int      `json:"year,omitempty"`
 }
 
 func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
@@ -786,6 +788,9 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 			bottomReserve += sc(42)
 		}
 	}
+	if cfg.Ratings && cfg.RatingSourceFormat == RatingSourceIcon && cfg.RatingStyle != "combined" && len(elements.ratingIcons) > 0 && (cfg.Canvas == nil || !cfg.Canvas.isHidden("ratings")) {
+		elements.ratingRunsForPaint = elements.ratingRuns(ctx)
+	}
 	overflow, err := s.planRatingOverflow(w, &elements, cfg, scale)
 	if err != nil {
 		return err
@@ -864,7 +869,7 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 				for _, line := range overflow {
 					rect := image.Rect(margin, y, w-margin, y+rowH)
 					rounded(target, rect, sc(6), color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 220})
-					drawLeftText(target, face, line, margin+sc(10), rect, color.NRGBA{R: 248, G: 249, B: 251, A: 255})
+					line.paint(target, face, margin+sc(10), rect, color.NRGBA{R: 248, G: 249, B: 251, A: 255}, false)
 					y += rowH
 				}
 			}
@@ -918,7 +923,7 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 
 // planRatingOverflow keeps long source lists readable in layouts with one
 // footer line. The last line shares the existing footer with title details.
-func (s *Service) planRatingOverflow(width int, elements *PosterElements, cfg Settings, scale float64) ([]string, error) {
+func (s *Service) planRatingOverflow(width int, elements *PosterElements, cfg Settings, scale float64) ([]ratingLine, error) {
 	if !cfg.Ratings || cfg.RatingSources == nil || len(elements.RatingLabels) < 2 {
 		return nil, nil
 	}
@@ -933,28 +938,34 @@ func (s *Service) planRatingOverflow(width int, elements *PosterElements, cfg Se
 	}
 	defer face.Close()
 
+	runs := elements.ratingRunsForPaint
+	if len(runs) == 0 {
+		runs = make(ratingLine, len(elements.RatingLabels))
+		for i, label := range elements.RatingLabels {
+			runs[i].text = label
+		}
+	}
 	// Reserve space for the widest footer details (year, runtime and age).
-	last := len(elements.RatingLabels) - 1
-	for last > 0 && font.MeasureString(face, strings.Join(elements.RatingLabels[last-1:], " · ")).Ceil() <= width-int(185*scale) {
+	last := len(runs) - 1
+	for last > 0 && joinRatingRuns(runs[last-1:], " · ").width(face) <= width-int(185*scale) {
 		last--
 	}
 	if last == 0 {
 		return nil, nil
 	}
-	var rows []string
-	row := ""
-	for _, label := range elements.RatingLabels[:last] {
-		if row == "" {
-			row = label
-		} else if joined := row + " · " + label; font.MeasureString(face, joined).Ceil() <= width-int(64*scale) {
-			row = joined
-		} else {
-			rows = append(rows, row)
-			row = label
+	var rows []ratingLine
+	start := 0
+	for i := 1; i < last; i++ {
+		if joinRatingRuns(runs[start:i+1], " · ").width(face) > width-int(64*scale) {
+			rows = append(rows, joinRatingRuns(runs[start:i], " · "))
+			start = i
 		}
 	}
-	rows = append(rows, row)
+	rows = append(rows, joinRatingRuns(runs[start:last], " · "))
 	elements.RatingLabels = elements.RatingLabels[last:]
+	if len(elements.ratingRunsForPaint) > 0 {
+		elements.ratingRunsForPaint = runs[last:]
+	}
 	return rows, nil
 }
 
@@ -1605,9 +1616,9 @@ func drawBookmark(dst *image.RGBA, rect image.Rectangle, notchDepth int, fill, b
 }
 
 func (s *Service) paintFrostedBar(dst *image.RGBA, elements PosterElements, cfg Settings, tint, scoreColor color.NRGBA, ageAlreadyShown bool, scale float64) error {
-	leftText := primaryRatingText(elements, cfg)
+	left := primaryRatingLine(elements, cfg)
 	rightText := strings.Join(bottomDetailParts(elements, cfg, ageAlreadyShown), " · ")
-	if leftText == "" && rightText == "" {
+	if len(left) == 0 && rightText == "" {
 		return nil
 	}
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
@@ -1622,7 +1633,7 @@ func (s *Service) paintFrostedBar(dst *image.RGBA, elements PosterElements, cfg 
 	ink := color.NRGBA{R: 248, G: 249, B: 251, A: 255}
 	muted := color.NRGBA{R: 224, G: 230, B: 238, A: 225}
 
-	if leftText != "" {
+	if len(left) > 0 {
 		fScore, err := s.renderFace(math.Max(13, 19*scale))
 		if err != nil {
 			return err
@@ -1638,7 +1649,7 @@ func (s *Service) paintFrostedBar(dst *image.RGBA, elements PosterElements, cfg 
 		if !cfg.HideDot {
 			textX = cx + dotR + max(7, int(math.Round(10*scale)))
 		}
-		drawLeftText(dst, fScore, leftText, textX, rect, ink)
+		left.paint(dst, fScore, textX, rect, ink, false)
 	}
 	if rightText != "" {
 		fMeta, err := s.renderFace(math.Max(11, 14.5*scale))
@@ -1652,9 +1663,9 @@ func (s *Service) paintFrostedBar(dst *image.RGBA, elements PosterElements, cfg 
 }
 
 func (s *Service) paintScoreBar(dst *image.RGBA, elements PosterElements, cfg Settings, tint, scoreColor color.NRGBA, ageAlreadyShown bool, scale float64) error {
-	leftText := primaryRatingText(elements, cfg)
+	left := primaryRatingLine(elements, cfg)
 	rightText := strings.Join(bottomDetailParts(elements, cfg, ageAlreadyShown), " · ")
-	if leftText == "" && rightText == "" {
+	if len(left) == 0 && rightText == "" {
 		return nil
 	}
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
@@ -1667,13 +1678,13 @@ func (s *Service) paintScoreBar(dst *image.RGBA, elements PosterElements, cfg Se
 	ink := color.NRGBA{R: 248, G: 249, B: 251, A: 255}
 	muted := color.NRGBA{R: 224, G: 230, B: 238, A: 220}
 
-	if leftText != "" {
+	if len(left) > 0 {
 		fScore, err := s.renderFace(math.Max(13, 18*scale))
 		if err != nil {
 			return err
 		}
 		defer fScore.Close()
-		drawLeftText(dst, fScore, leftText, margin, textBand, ink)
+		left.paint(dst, fScore, margin, textBand, ink, false)
 	}
 	if rightText != "" {
 		fMeta, err := s.renderFace(math.Max(11, 14*scale))
@@ -1698,20 +1709,26 @@ func (s *Service) paintScoreBar(dst *image.RGBA, elements PosterElements, cfg Se
 }
 
 func (s *Service) paintMinimalistRating(dst *image.RGBA, elements PosterElements, cfg Settings, scoreColor color.NRGBA, ageAlreadyShown bool, scale float64) error {
-	var parts []string
+	var parts ratingLine
 	if cfg.Details && elements.Year > 0 {
-		parts = append(parts, fmt.Sprint(elements.Year))
+		parts = append(parts, ratingRun{text: fmt.Sprint(elements.Year)})
 	}
-	if rt := primaryRatingText(elements, cfg); rt != "" {
-		parts = append(parts, rt)
+	if scores := primaryRatingLine(elements, cfg); len(scores) > 0 {
+		if len(parts) > 0 {
+			parts = append(parts, ratingRun{text: "  ·  "})
+		}
+		parts = append(parts, scores...)
 	}
 	if cfg.Details && !ageAlreadyShown && cfg.ShowAgeRating() && strings.TrimSpace(elements.ContentRating) != "" {
-		parts = append(parts, strings.TrimSpace(elements.ContentRating))
+		if len(parts) > 0 {
+			parts = append(parts, ratingRun{text: "  ·  "})
+		}
+		parts = append(parts, ratingRun{text: strings.TrimSpace(elements.ContentRating)})
 	}
 	if len(parts) == 0 {
 		return nil
 	}
-	line := strings.Join(parts, "  ·  ")
+	line := joinRatingRuns(parts, "")
 	face, err := s.renderFace(math.Max(12, 16.5*scale))
 	if err != nil {
 		return err
@@ -1719,28 +1736,28 @@ func (s *Service) paintMinimalistRating(dst *image.RGBA, elements PosterElements
 	defer face.Close()
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	band := image.Rect(0, h-max(34, int(math.Round(46*scale))), w, h-max(8, int(math.Round(12*scale))))
-	drawCenteredTextWithShadow(dst, face, line, band, scoreColor)
+	line.paint(dst, face, band.Min.X+(band.Dx()-line.width(face))/2, band, scoreColor, true)
 	return nil
 }
 
 func (s *Service) paintCleanRating(dst *image.RGBA, elements PosterElements, cfg Settings, scoreColor color.NRGBA, ageAlreadyShown bool, scale float64) error {
-	scoreText := primaryRatingText(elements, cfg)
+	score := primaryRatingLine(elements, cfg)
 	// Preserve natural runtime casing ("48m") rather than uppercasing.
 	rightText := strings.Join(bottomDetailParts(elements, cfg, ageAlreadyShown), " · ")
-	if scoreText == "" && rightText == "" {
+	if len(score) == 0 && rightText == "" {
 		return nil
 	}
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	margin := max(16, int(math.Round(26*scale)))
 	band := image.Rect(margin, h-max(42, int(math.Round(54*scale))), w-margin, h-max(10, int(math.Round(14*scale))))
 
-	if scoreText != "" {
+	if len(score) > 0 {
 		fScore, err := s.renderFace(math.Max(16, 25*scale))
 		if err != nil {
 			return err
 		}
 		defer fScore.Close()
-		drawLeftTextWithShadow(dst, fScore, scoreText, margin, band, scoreColor)
+		score.paint(dst, fScore, margin, band, scoreColor, true)
 	}
 	if rightText != "" {
 		fMeta, err := s.renderFace(math.Max(11, 15*scale))
@@ -1756,24 +1773,28 @@ func (s *Service) paintCleanRating(dst *image.RGBA, elements PosterElements, cfg
 // Studio pills keep the original single-row layout for legacy settings.
 // An explicit source list can wrap to keep every selected score visible.
 type studioPillItem struct {
-	text string
+	line ratingLine
 	rect image.Rectangle
 }
 
 func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Settings, ageAlreadyShown bool, scale float64) ([]studioPillItem, float64, int, int, error) {
-	var labels []string
+	var labels ratingLine
 	if cfg.Ratings {
-		for _, rl := range elements.RatingLabels {
-			if clean := sanitizeLabel(rl); clean != "" {
-				labels = append(labels, clean)
+		if len(elements.ratingRunsForPaint) > 0 {
+			labels = append(labels, elements.ratingRunsForPaint...)
+		} else {
+			for _, rl := range elements.RatingLabels {
+				if clean := sanitizeLabel(rl); clean != "" {
+					labels = append(labels, ratingRun{text: clean})
+				}
 			}
 		}
 		if len(labels) == 0 && elements.NumericScore > 0 {
-			labels = append(labels, primaryRatingText(elements, cfg))
+			labels = append(labels, ratingRun{text: primaryRatingText(elements, cfg)})
 		}
 	}
 	if det := bottomDetailParts(elements, cfg, ageAlreadyShown); len(det) > 0 {
-		labels = append(labels, strings.Join(det, " · "))
+		labels = append(labels, ratingRun{text: strings.Join(det, " · ")})
 	}
 	if len(labels) == 0 {
 		return nil, 0, 0, 0, nil
@@ -1814,7 +1835,8 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		var items []studioPillItem
 		allFit := true
 		for _, label := range labels {
-			pw := font.MeasureString(face, label).Ceil() + 2*padX + markerW
+			line := ratingLine{label}
+			pw := line.width(face) + 2*padX + markerW
 			if x+pw > w-margin {
 				if cfg.RatingSources == nil || pw > maxRowW {
 					allFit = false
@@ -1824,7 +1846,7 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 				y += pillH + gap
 			}
 			items = append(items, studioPillItem{
-				text: label,
+				line: line,
 				rect: image.Rect(x, y, x+pw, y+pillH),
 			})
 			x += pw + gap
@@ -1851,7 +1873,7 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		if cfg.Position == "top" {
 			y = margin
 		}
-		bestItems = []studioPillItem{{text: labels[0], rect: image.Rect(margin, y, margin+maxRowW, y+pillH)}}
+		bestItems = []studioPillItem{{line: ratingLine{labels[0]}, rect: image.Rect(margin, y, margin+maxRowW, y+pillH)}}
 		bestFS, bestPadX, bestMarker = fs, max(8, sc(10)), 0
 	}
 	return bestItems, bestFS, bestPadX, bestMarker, nil
@@ -1893,7 +1915,7 @@ func (s *Service) paintStudioPills(dst *image.RGBA, elements PosterElements, cfg
 				rounded(dst, image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR), dotR, scoreColor)
 			}
 		}
-		drawLeftText(dst, face, it.text, r.Min.X+padX+markerW, r, ink)
+		it.line.paint(dst, face, r.Min.X+padX+markerW, r, ink, false)
 	}
 	return nil
 }

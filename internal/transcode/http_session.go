@@ -839,6 +839,14 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.pipe = pr
 		s.life.markStarted()
 		s.life.encoding.Store(encoding)
+		if spec.softwareEncodeReason == "" {
+			switch {
+			case s.forceCPU || len(s.gpuFailover.failed) > 0:
+				spec.softwareEncodeReason = core.SoftwareEncodeFailed
+			case len(busy) > 0:
+				spec.softwareEncodeReason = core.SoftwareEncodeBusy
+			}
+		}
 		s.mu.Unlock()
 		// Process exit and the serving writer are independent producers. A blocked
 		// downstream writer must keep retirement pending even after ffmpeg exits.
@@ -880,7 +888,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if n > 0 {
 			writeHTTPHeaders(w, httpContentType(spec.Info, spec.Decision))
 			_, hardware := spec.videoEncoder()
-			status := deliveredEncoderStatus(spec.Decision, spec.Info, hardware)
+			status := spec.deliveredEncoderStatus(hardware)
 			fw := &httpWriteTracker{writer: flushWriter{ResponseWriter: w, s: s, timeout: s.m.opts.httpWriteTimeout, method: r.Method, status: http.StatusOK, encoder: status}}
 			if spec.usesHW() {
 				copyErr = copyHTTPMatroska(fw, io.MultiReader(bytes.NewReader(buf[:n]), input))

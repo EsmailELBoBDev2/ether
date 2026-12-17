@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -104,4 +105,14 @@ func (b *Broker) PrerollSessionReady(a frontend.SessionAccess, item frontend.Rat
 		return !ok || !closed.Closed()
 	}
 	return format == frontend.StreamDirect
+}
+
+func (b *Broker) NotePrerollHandoff(a frontend.SessionAccess, item frontend.RatingKey, id string, clipAt, featureAt time.Time) {
+	if playID, _ := b.prerollBinding(a, item, id); playID != "" {
+		if timing, ok := b.deps.Playback.(interface {
+			NotePrerollHandoff(string, time.Time, time.Time)
+		}); ok {
+			timing.NotePrerollHandoff(playID, clipAt, featureAt)
+		}
+	}
 }

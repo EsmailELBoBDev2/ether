@@ -231,6 +231,9 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 		m.serveDownloadRange(w, r, s)
 		return
 	}
+	if r.Method == http.MethodGet && !core.IsPlaybackProbe(r.Context()) {
+		m.relayOriginal(s)
+	}
 	if measurement := core.MediaCapWaitFrom(r.Context()); measurement != nil {
 		if g := s.current(); g != nil {
 			if source, ok := g.src.(core.MediaCapWaitSource); ok && source.MediaCapWaitKnown() {

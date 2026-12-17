@@ -248,8 +248,14 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				contended = true
 			}
 		}
+		var decodeBusy map[hardwareRoute]bool
 		for {
-			hw, picked := m.pickRunHardware(root, spec, skip, session, prepare, &contended, allow, rejection)
+			hw, picked := m.pickRunHardware(root, spec, skip, session, func(candidate *runSpec, device *hardwareState) {
+				prepare(candidate, device)
+				if decodeBusy[routeFor(candidate.Accel)] {
+					candidate.SoftwareDecode = true
+				}
+			}, &contended, allow, rejection)
 			if !picked.usesHW() {
 				if m.opts.hardwareOnly && (contended || rejectedSpeed > 0) {
 					break
@@ -266,6 +272,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 							return root, original, refuse(errEncodeTooSlow)
 						}
 						picked.hardwareSkipReason = keepSelectedQuality
+						picked.softwareEncodeReason = core.SoftwareEncodeBusy
 					} else if smaller {
 						picked.Features = root.feat
 						picked, err := m.autoSoftwareQuality(picked, false)
@@ -302,6 +309,15 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 			if ctx.Err() != nil {
 				return root, spec, ctx.Err()
 			}
+			if errors.Is(err, errVAAPIUHDDecodeBusy) && !picked.SoftwareDecode {
+				// Another run claimed the decoder between selection and reserve.
+				// Recheck the same encoder with software decode before skipping it.
+				if decodeBusy == nil {
+					decodeBusy = make(map[hardwareRoute]bool)
+				}
+				decodeBusy[routeFor(picked.Accel)] = true
+				continue
+			}
 			if err != nil {
 				reason := err.Error()
 				if denial := guard.gate.denial(cmd, nil); denial != nil {
@@ -335,6 +351,10 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		software := original
 		software.Accel, software.Features = core.HWAccel{Name: AccelNone}, root.feat
 		software.hardwareReservation = nil
+		software.softwareEncodeReason = core.SoftwareEncodeBusy
+		if reason == lowerQualityForSpeed {
+			software.softwareEncodeReason = core.SoftwareEncodeSpeed
+		}
 		if exactSoftwareCodec(software) && graphFailure(software) == nil {
 			speed := m.measuredEncodeSpeed(software, continuationCommand(software))
 			if speed >= 1 || cpuHasRoom && softwareEncodeFits(software, speed) {

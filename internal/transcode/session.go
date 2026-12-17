@@ -394,6 +394,20 @@ func (s *Session) DeliveredEncoderStatus() *core.EncoderStatus {
 	return &status
 }
 
+func (spec runSpec) deliveredEncoderStatus(hardware bool) *core.EncoderStatus {
+	status := deliveredEncoderStatus(spec.Decision, spec.Info, hardware)
+	if status.Processor == "cpu" {
+		status.SoftwareEncodeReason = spec.softwareEncodeReason
+		if status.SoftwareEncodeReason == "" {
+			status.SoftwareEncodeReason = core.SoftwareEncodeUnavailable
+			if spec.startupAVCHybrid() {
+				status.SoftwareEncodeReason = core.SoftwareEncodeFormat
+			}
+		}
+	}
+	return status
+}
+
 func deliveredEncoderStatus(decision core.Decision, info core.MediaInfo, hardware bool) *core.EncoderStatus {
 	status := &core.EncoderStatus{Decision: decision, Processor: "none", Phase: "running"}
 	if video := info.Video(); video != nil {

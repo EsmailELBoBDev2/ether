@@ -84,7 +84,7 @@ func (b *Broker) observeStartupVideoFailure(ctx context.Context, s *brokerSessio
 
 // Explicit player failures carry stronger evidence than a stop or timeout.
 func (b *Broker) notePlayerStartupVideoFailure(ctx context.Context, s *brokerSession, requireDelivery bool) {
-	if ps := b.startupFailureSession(s, false); ps != nil && (!requireDelivery || ps.BytesServed > 0) {
+	if ps := b.startupFailureSession(s, false); ps != nil && (!requireDelivery || ps.MediaDelivered()) {
 		b.recordStartupVideoFailure(ctx, s, ps)
 	}
 }
@@ -360,7 +360,7 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 	for i := range candidates {
 		s := &candidates[i]
 		prevPS := b.startupFailureSession(s, false)
-		if prevPS == nil || prevPS.BytesServed <= 0 || prevPS.Experience == nil || !prevPS.Experience.Requested {
+		if prevPS == nil || !prevPS.MediaDelivered() || prevPS.Experience == nil || !prevPS.Experience.Requested {
 			continue
 		}
 		at := s.public.StartedAt // Stamped by the same broker clock as now.

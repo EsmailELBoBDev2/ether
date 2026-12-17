@@ -135,6 +135,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 					// the lightweight slot's identity or advertised file facts.
 					slots[j].Label = version.Label
 					slots[j].Info.BitrateKbps = version.Info.BitrateKbps
+					slots[j].Info.SyntheticBitrate = false
 				}
 				break
 			}

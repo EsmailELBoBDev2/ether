@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -279,7 +280,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// Listed release choices and versions that cannot start now keep
 		// their picker label and rate. Withhold dimensions and codecs so the
 		// app's own choice stays on Auto while a viewer can still pick them.
-		variant.Info = variant.DisplayMedia(t.Runtime)
+		variant.Info = plexVersionDisplayMedia(variant, t.Runtime)
 		if htmlTV {
 			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info, variant.Release.Info.Height, !v.Auto)
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
@@ -335,6 +336,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			}
 			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels)
 		}
+		omitUnknownVersionStreamRates(&m)
 		out = append(out, m)
 	}
 	// A recorded PMS movie has one Media and does not set Media@selected
@@ -401,6 +403,38 @@ func variantInfoForClient(info frontend.MediaInfo, caps frontend.ClientCaps) fro
 	}
 	info.Streams = streams
 	return info
+}
+
+// Only an explicit rate with a unit in the release name is evidence.
+var versionBitratePattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([0-9]+(?:\.[0-9]+)?)\s*([km])bps(?:$|[^a-z0-9])`)
+
+func plexVersionDisplayMedia(v frontend.ReleaseVariant, runtime time.Duration) frontend.MediaInfo {
+	info := v.DisplayMedia(runtime)
+	if info.BitrateKbps == 0 && v.Release.ID != "" && !placeholderSlot(v) {
+		if match := versionBitratePattern.FindStringSubmatch(v.Release.Name); match != nil {
+			rate, err := strconv.ParseFloat(match[1], 64)
+			if strings.EqualFold(match[2], "m") {
+				rate *= 1000
+			}
+			if err == nil && rate > 0 && rate <= float64(1<<31-1) {
+				info.BitrateKbps = max(1, int(rate))
+			}
+		}
+	}
+	return info
+}
+
+// Estimated tracks can carry planning rates even when the selected payload's
+// rate is unknown. Omit those stream attributes along with Media and Part.
+func omitUnknownVersionStreamRates(m *model.Media) {
+	if m.Bitrate > 0 {
+		return
+	}
+	for i := range m.Part {
+		for j := range m.Part[i].Stream {
+			m.Part[i].Stream[j].Bitrate = 0
+		}
+	}
 }
 
 // buildMediaVariant attaches the issued Part ID and the label for Play Version.

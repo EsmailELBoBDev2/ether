@@ -348,7 +348,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		raw := v.Info
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
-		v.Info = v.DisplayMedia(t.Runtime)
+		v.Info = plexVersionDisplayMedia(v, t.Runtime)
 		if mobileDetail || mobileSummary {
 			// Older providers convey the mapped file rate in their media
 			// facts, even when it is flagged as synthetic. Configured menus
@@ -390,7 +390,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			bitrate := m.Bitrate
 			unprobedListMedia(&m, t, claim, htmlTV)
-			if !v.Auto && bitrate > 0 {
+			if bitrate > 0 {
 				// The display rate can come from a selected file's size or
 				// from a cached offer behind a lightweight slot.
 				m.Bitrate = bitrate
@@ -457,6 +457,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels)
 		}
+		omitUnknownVersionStreamRates(&m)
 		out = append(out, m)
 	}
 	// A settings list is issued only by detail/queue. Hubs and batch lookups

@@ -3032,8 +3032,9 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	}
 	var localMovies <-chan pluginRead
 	if q.SearchView == "" && containsMediaType(types, core.TypeMovie) && s.d.LocalMovieSearchMemberships != nil {
+		localWindow := window
 		localMovies = frontend.StartSearchRead(readCtx, func(ctx context.Context) pluginRead {
-			items, err := s.searchLocalMovies(ctx, v, query, q, window)
+			items, err := s.searchLocalMovies(ctx, v, query, q, localWindow)
 			return pluginRead{items: items, err: err}
 		})
 	}

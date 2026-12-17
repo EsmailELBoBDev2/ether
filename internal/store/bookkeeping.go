@@ -94,6 +94,25 @@ func PendingBookkeeping(db *sql.DB, key BookkeepingKey) (any, bool) {
 	return nil, false
 }
 
+// PendingBookkeepingValues snapshots the pending values of one kind before a
+// caller reads the corresponding table.
+func PendingBookkeepingValues(db *sql.DB, kind string) []any {
+	entry, ok := bookkeepingWriters.Load(db)
+	if !ok {
+		return nil
+	}
+	w := entry.(*bookkeepingWriter)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var values []any
+	for key, pending := range w.pending {
+		if key.Kind == kind {
+			values = append(values, pending.Value)
+		}
+	}
+	return values
+}
+
 func (w *bookkeepingWriter) run() {
 	defer close(w.done)
 	timer := time.NewTicker(250 * time.Millisecond)

@@ -489,11 +489,13 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 				Name:     "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
 			})
-			b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
-				SQLiteDB: d.DB,
-				Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
-				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
-			})
+			if !store.HasBookkeeping(d.DB) {
+				b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
+					SQLiteDB: d.DB,
+					Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
+					MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
+				})
+			}
 
 		}
 	}

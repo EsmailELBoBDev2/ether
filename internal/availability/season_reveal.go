@@ -591,7 +591,7 @@ func (s *Service) rememberVerifiedReveal(ctx context.Context, src core.ReleaseFe
 }
 
 func (s *Service) cachedTorrentsForReveal(ctx context.Context, title core.Title, rs []core.Release) ([]core.Release, map[string]bool, map[string][][]debrid.File) {
-	if s.d.CacheCheck == nil {
+	if !s.hasTorrentCacheCheck() {
 		return rs, nil, nil
 	}
 	var hashes []string

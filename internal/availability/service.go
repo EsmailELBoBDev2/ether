@@ -620,7 +620,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	// Filter metered work before ranking per title or taking the global batch.
 	// A batched torrent lookup uses the provider request budget only.
 	protocols := []any{core.ProtocolHTTP}
-	if s.d.CacheCheck != nil && s.usable(core.ProtocolTorrent) {
+	if s.hasTorrentCacheCheck() && s.usable(core.ProtocolTorrent) {
 		protocols = append(protocols, core.ProtocolTorrent)
 	}
 	addSource := func(f core.ReleaseFeed) {
@@ -708,7 +708,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		if protocol == "" {
 			protocol = f.Protocol
 		}
-		if !ok || f.Generation != q.generation || (q.source != "probe" && !selected(cfg.IndexerIDs, q.source)) || e != nil || !s.usable(protocol) || unverifiableHTTPStream(r, protocol) || (protocol == core.ProtocolTorrent && (r.InfoHash == "" || s.d.CacheCheck == nil)) {
+		if !ok || f.Generation != q.generation || (q.source != "probe" && !selected(cfg.IndexerIDs, q.source)) || e != nil || !s.usable(protocol) || unverifiableHTTPStream(r, protocol) || (protocol == core.ProtocolTorrent && (r.InfoHash == "" || !s.hasTorrentCacheCheck())) {
 			_, e = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
 			if e != nil {
 				return false, e
@@ -766,7 +766,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	if len(work) == 0 {
 		return true, nil
 	}
-	if len(hashes) > 0 && s.d.CacheCheck != nil {
+	if len(hashes) > 0 && s.hasTorrentCacheCheck() {
 		if _, c := s.discoverySnap(); !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
 			return false, nil
 		}

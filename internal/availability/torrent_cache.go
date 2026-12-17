@@ -29,6 +29,10 @@ UPDATE availability_releases SET state='observed',reason='',verified_at=0,first_
 `)
 }
 
+func (s *Service) hasTorrentCacheCheck() bool {
+	return s.d.CacheCheckFiles != nil || s.d.CacheCheck != nil
+}
+
 func (s *Service) checkTorrentCache(ctx context.Context, hashes []string) (map[string]bool, map[string][][]debrid.File, bool) {
 	if s.d.CacheCheckFiles != nil {
 		return s.d.CacheCheckFiles(ctx, hashes)

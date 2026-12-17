@@ -1452,6 +1452,8 @@ func (f *remoteFile) kickDiscovery() {
 	go f.discoverStrictRoute(hctx, cancel, seq, baseGen)
 }
 
+type edgeDiscoveryKey struct{}
+
 // discoverStrictRoute probes for a route that FLOWS, away from the
 // delivery path: block reads never wait on it. The flight is one probe
 // wave (the replay wave's cap and budget, shared sem, explicit visited
@@ -1485,7 +1487,7 @@ func (f *remoteFile) discoverStrictRoute(hctx context.Context, cancel context.Ca
 	if dead || gen != baseGen {
 		return // ended between kick and slot: every generation-replacement path cancels, and this check catches any that ever forget to
 	}
-	wctx, waveCancel := context.WithTimeout(hctx, rerouteBudget)
+	wctx, waveCancel := context.WithTimeout(context.WithValue(hctx, edgeDiscoveryKey{}, true), rerouteBudget)
 	defer waveCancel()
 	p, _ := f.payload()
 	failed := from

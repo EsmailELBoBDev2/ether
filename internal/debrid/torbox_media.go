@@ -59,8 +59,10 @@ func (h *torBoxMediaHost) signal() {
 
 func torBoxPlayback(req *http.Request) bool {
 	ctx := req.Context()
+	// Discovery probes recover a route for an active stream. Give them the
+	// same place in the host queue as playback, while keeping the request gap.
 	return ctx.Value(hedgeDialKey{}) == nil && ctx.Value(speedDialKey{}) == nil &&
-		gateUrgent(ctx) && providerPlayback(ctx)
+		gateUrgent(ctx) && (providerPlayback(ctx) || ctx.Value(edgeDiscoveryKey{}) != nil)
 }
 
 // Waiters share a single clock per hostname across accounts and transports.

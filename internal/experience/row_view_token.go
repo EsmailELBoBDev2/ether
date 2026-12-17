@@ -49,36 +49,50 @@ func (s *RowViewService) rowTokenMAC(data []byte, req frontend.RowViewRequest) [
 }
 
 func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string, candidates []rowViewCandidate) ([]frontend.RowView, error) {
-	expires := s.o.Now().Add(s.o.TTL).UnixMilli()
-	records := make([]storedVisit, 0, len(candidates))
+	now := s.o.Now()
+	expires := now.Add(s.o.TTL).UnixMilli()
+	manifestExpiry := expires
 	views := make([]frontend.RowView, 0, len(candidates))
-	for _, candidate := range candidates {
-		var snap RowViewSnapshot
-		if err := json.Unmarshal([]byte(candidate.payload), &snap); err != nil {
-			return nil, err
-		}
-		token := velaRowToken{req.Placement, req.ViewID, req.Tab, req.Item, expires, snap.Situation.Now, snap.Row.Situation.Now, velaRowDigest(snap)}
-		data, err := json.Marshal(token)
-		if err != nil {
-			return nil, err
-		}
-		id := velaRowPrefix + base64.RawURLEncoding.EncodeToString(append(data, s.rowTokenMAC(data, req)...))
-		records = append(records, storedVisit{ref: manifestRow{Snapshot: id}, expires: expires, payload: candidate.payload})
-		views = append(views, frontend.RowView{ExpiresAt: time.UnixMilli(expires), ID: id, Key: snap.Row.ID, Title: snap.Row.Title, Kind: snap.Row.Kind, Purpose: snap.Row.Purpose, Layout: snap.Row.Layout, Rank: snap.Row.Rank})
-	}
 	s.visitMu.Lock()
 	defer s.visitMu.Unlock()
 	if s.velaRows == nil {
 		s.velaRows = lru.New(lru.Options[string, storedVisit]{MaxCost: 32 << 20, Cost: func(key string, row storedVisit) int64 {
 			return int64(len(key) + len(row.payload))
 		}})
+		s.velaRowIDs = lru.New(lru.Options[string, string]{MaxEntries: 4096})
 		s.velaManifests = lru.New(lru.Options[string, velaVisitManifest]{MaxEntries: 512})
 	}
-	for _, row := range records {
-		s.velaRows.Add(row.ref.Snapshot, row)
+	for _, candidate := range candidates {
+		var snap RowViewSnapshot
+		if err := json.Unmarshal([]byte(candidate.payload), &snap); err != nil {
+			return nil, err
+		}
+		digest := velaRowDigest(snap)
+		key := candidate.scope + string(digest[:])
+		// A listing refresh can select the same rows. Keep their signed
+		// identity, original ranking times and receipts until expiry.
+		row := storedVisit{}
+		if !req.Refresh {
+			if id, ok := s.velaRowIDs.Get(key); ok {
+				row, _ = s.velaRows.Get(id)
+			}
+		}
+		if row.expires <= now.UnixMilli() {
+			token := velaRowToken{req.Placement, req.ViewID, req.Tab, req.Item, expires, snap.Situation.Now, snap.Row.Situation.Now, digest}
+			data, err := json.Marshal(token)
+			if err != nil {
+				return nil, err
+			}
+			id := velaRowPrefix + base64.RawURLEncoding.EncodeToString(append(data, s.rowTokenMAC(data, req)...))
+			row = storedVisit{ref: manifestRow{Snapshot: id}, expires: expires, payload: candidate.payload}
+			s.velaRows.Add(id, row)
+			s.velaRowIDs.Add(key, id)
+		}
+		manifestExpiry = min(manifestExpiry, row.expires)
+		views = append(views, frontend.RowView{ExpiresAt: time.UnixMilli(row.expires), ID: row.ref.Snapshot, Key: snap.Row.ID, Title: snap.Row.Title, Kind: snap.Row.Kind, Purpose: snap.Row.Purpose, Layout: snap.Row.Layout, Rank: snap.Row.Rank})
 	}
 	if len(views) > 0 {
-		s.velaManifests.Add(scope, velaVisitManifest{views, expires})
+		s.velaManifests.Add(scope, velaVisitManifest{views, manifestExpiry})
 	} else {
 		s.velaManifests.Remove(scope)
 	}

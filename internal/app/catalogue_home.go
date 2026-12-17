@@ -56,29 +56,27 @@ func plexHubOverview(surface string, r *http.Request) bool {
 	return ok && section != "" && !strings.Contains(section, "/")
 }
 
-var plexHubWorkers = make(chan struct{}, 32)
-
 // The timeout bounds the HTTP response. Home builders in each protocol own
 // their full refresh lifetime. Other small-host Plex reads keep their
 // existing allowance to finish filling their caches.
 func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool) http.Handler {
 	responseBudget, refreshBudget := 3*time.Second, 30*time.Second
 	firstPaintBudget := responseBudget
-	workers := smallHostHomeWorkers
 	if hub {
 		responseBudget = 1900 * time.Millisecond
 		firstPaintBudget = 12 * time.Second
-		if !smallHost {
-			workers = plexHubWorkers
-		}
 	}
 	timed := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case workers <- struct{}{}:
-			defer func() { <-workers }()
-		default:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+		// Plex viewers are admitted for the lookup. A cold first-paint
+		// wait must leave that capacity available for cache hits and joins.
+		if !hub {
+			select {
+			case smallHostHomeWorkers <- struct{}{}:
+				defer func() { <-smallHostHomeWorkers }()
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 		}
 		parent := r.Context()
 		if !hub && surface == "plex" {

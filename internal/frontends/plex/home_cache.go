@@ -167,6 +167,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	key := s.homeKey(route, r, pr)
 	if frontend.HasHomeResponseBudget(ctx) {
 		hard, soft := s.homeResponseStamps(ctx, pr, rev, route, true)
+		frontend.ReleaseCatalogueViewer(ctx)
 		live := s.liveSessionOnClient(pr)
 		if live {
 			key += "|live|" + pr.ClientID + "|" + pr.SessionID
@@ -444,11 +445,12 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev frontend.HomeRevision, route string, serveStale bool) (homeStamp, string) {
 	restricted := s.viewerRestricted(pr.User)
 	userJSON, _ := json.Marshal(pr.User)
-	var layout, config, catalog, libs, kindSync, availability, pins, grants, accounts, safety uint64
+	var layout, layoutSettings, config, catalog, libs, kindSync, availability, pins, grants, accounts, safety uint64
 	if fn := s.getHost().PageFreshness; fn != nil {
 		f := fn()
 		layout, config, catalog, libs, kindSync, availability = f.Layout, f.Config, f.Catalog, f.Libraries, f.KindSync, f.Availability
 		pins, grants, accounts, safety = f.PlaybackPins, f.Grants, f.Accounts, f.Safety
+		layoutSettings = f.LayoutSettings
 	}
 	section := isSectionHome(route)
 	viewer := rev.Viewer
@@ -476,13 +478,16 @@ func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev fronte
 	// and availability guarantees. Unrestricted Home can show its last
 	// screen while refreshing layout, plugin content and viewing activity.
 	volatile := serveStale && !restricted && !section
-	if volatile {
+	if serveStale && layoutSettings != 0 {
+		soft += fmt.Sprintf("|layout:%d", layout)
+		layout = layoutSettings
+	} else if volatile {
 		soft += fmt.Sprintf("|layout:%d", layout)
 		layout = 0
-		if rev.ViewerVisibility != "" {
-			soft += "|" + rev.Viewer
-			viewer = rev.ViewerVisibility
-		}
+	}
+	if volatile && rev.ViewerVisibility != "" {
+		soft += "|" + rev.Viewer
+		viewer = rev.ViewerVisibility
 	}
 	hard := viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON) + sectionHard
 	if serveStale {

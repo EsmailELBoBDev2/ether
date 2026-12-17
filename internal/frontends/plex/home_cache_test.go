@@ -180,7 +180,7 @@ func TestManagedHomePublishesAfterResponseBudget(t *testing.T) {
 	}
 
 	first := request(elapsedHomeBudget{context.Background()})
-	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "no-store" {
+	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "no-store" || !strings.Contains(first.Body.String(), "first-row") {
 		t.Fatalf("want partial response, got %d %v", first.Code, first.Header())
 	}
 	<-progress
@@ -197,5 +197,37 @@ func TestManagedHomePublishesAfterResponseBudget(t *testing.T) {
 	}
 	if n := builds.Load(); n != 1 {
 		t.Fatalf("want one build across requests, got %d", n)
+	}
+}
+
+func TestManagedHomeStampsDistinguishContentAndVisibility(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	fresh := frontend.PageFreshness{Config: 1, Layout: 1, LayoutSettings: 1, KindSync: 1}
+	f.srv.mutateHost(func(host *frontend.Host) {
+		host.PageFreshness = func() frontend.PageFreshness { return fresh }
+	})
+	ctx := context.Background()
+	pr := &Request{User: &ownerUser}
+	rev := frontend.HomeRevision{Viewer: "first", ViewerVisibility: "rules"}
+	first, firstSoft := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/promoted", true)
+	firstSection, _ := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/sections/1", true)
+
+	fresh.Layout++
+	fresh.KindSync++
+	rev.Viewer = "content changed"
+	next, nextSoft := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/promoted", true)
+	if !first.matches(next, true) || firstSoft == nextSoft || first.kindSync == next.kindSync {
+		t.Fatalf("expected a stale but reusable Home after content changes: %v %v", first, next)
+	}
+	nextSection, _ := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/sections/1", true)
+	if firstSection.matches(nextSection, true) {
+		t.Fatal("library Recommended must keep its strict stamp")
+	}
+
+	rev.ViewerVisibility = "new rules"
+	changed, _ := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/promoted", true)
+	if next.matches(changed, true) {
+		t.Fatal("new visibility rules must invalidate the stored Home")
 	}
 }

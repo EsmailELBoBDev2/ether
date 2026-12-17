@@ -1263,6 +1263,12 @@ func (e *Engine) LayoutVersion() uint64 {
 	return rev
 }
 
+// HomeLayoutSettingsVersion stamps saved Home layout changes. Zero is
+// reserved for hosts that provide only the combined LayoutVersion.
+func (e *Engine) HomeLayoutSettingsVersion() uint64 {
+	return e.layoutVersion() + 1
+}
+
 // layoutVersion counts saved layout changes; it keys the row memo.
 func (e *Engine) layoutVersion() uint64 {
 	e.mu.Lock()

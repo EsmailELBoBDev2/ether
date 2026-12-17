@@ -3,6 +3,7 @@ package personalize
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"maps"
@@ -335,6 +336,77 @@ func (r *recorder) finishHomeWindow(key homeWindowKey, window *homeWindow, curre
 	if key.window < current {
 		delete(r.home, key)
 	}
+}
+
+// Apply the existing ranker item cap during maintenance. Keep the packed
+// exposure itself for recommendation reports and seen decay.
+func pruneHomeRankFeatures(ctx context.Context, db *sql.DB, maxItems int) (int64, error) {
+	if maxItems <= 0 {
+		return 0, nil
+	}
+	var excess int64
+	err := db.QueryRowContext(ctx, `SELECT
+	  (SELECT COUNT(*) FROM personalize_serve_items) +
+	  (SELECT COUNT(*) FROM personalize_home_rank_items) - ?`, maxItems).Scan(&excess)
+	if err != nil || excess <= 0 {
+		return 0, err
+	}
+	var removed int64
+	for removed < excess {
+		rows, err := db.QueryContext(ctx, `SELECT h.user_id,h.window_id,h.payload,counts.items FROM (
+		  SELECT user_id,-serve_id AS window_id,COUNT(*) AS items,MIN(first_at) AS oldest
+		  FROM personalize_home_rank_items GROUP BY user_id,serve_id
+		  ORDER BY oldest LIMIT 16
+		) counts JOIN personalize_home_impressions h USING(user_id,window_id) ORDER BY counts.oldest`)
+		if err != nil {
+			return removed, err
+		}
+		type packedFeatures struct {
+			viewer, window, items int64
+			payload               string
+		}
+		var windows []packedFeatures
+		for rows.Next() {
+			var window packedFeatures
+			if err := rows.Scan(&window.viewer, &window.window, &window.payload, &window.items); err != nil {
+				rows.Close()
+				return removed, err
+			}
+			windows = append(windows, window)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil || len(windows) == 0 {
+			return removed, err
+		}
+		for _, window := range windows {
+			var observations []homeObservation
+			if err := json.Unmarshal([]byte(window.payload), &observations); err != nil {
+				return removed, err
+			}
+			for i := range observations {
+				observations[i].Features = nil
+			}
+			payload, err := json.Marshal(observations)
+			if err != nil {
+				return removed, err
+			}
+			res, err := db.ExecContext(ctx, `UPDATE personalize_home_impressions SET payload=?
+			  WHERE user_id=? AND window_id=? AND payload=?`, string(payload), window.viewer, window.window, window.payload)
+			if err != nil {
+				return removed, err
+			}
+			changed, err := res.RowsAffected()
+			if err != nil {
+				return removed, err
+			}
+			removed += changed * window.items
+			if removed >= excess {
+				break
+			}
+		}
+	}
+	return removed, nil
 }
 
 func init() {

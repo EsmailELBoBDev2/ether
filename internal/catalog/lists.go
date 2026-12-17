@@ -133,6 +133,9 @@ func (c *Catalog) reloadSummaries(ctx context.Context, titles []core.Title) []co
 }
 
 func (c *Catalog) reloadSummariesIndividually(ctx context.Context, titles []core.Title) []core.Title {
+	if core.ExplicitSearch(ctx) || ctx.Err() != nil {
+		return titles
+	}
 	out := make([]core.Title, 0, len(titles))
 	for _, t := range titles {
 		if st, err := c.loadByKey(ctx, t.Key); err == nil {
@@ -461,7 +464,11 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		if externalID || core.LocalResponse(ctx) || noReadWait(ctx) {
 			wait = 0
 		}
-		c.FillPosters(ctx, items, func(t *core.Title) bool { return !localKeys[t.Key] && c.tailPosterUnknown(ctx, t) }, wait)
+		posterCtx := ctx
+		if core.ExplicitSearch(ctx) {
+			posterCtx = core.WithSearchLocalOnly(ctx)
+		}
+		c.FillPosters(posterCtx, items, func(t *core.Title) bool { return !localKeys[t.Key] && c.tailPosterUnknown(ctx, t) }, wait)
 		return items, nil
 	}
 	wantMovie, wantTV, wantSeason, wantEpisode := true, true, false, false
@@ -540,6 +547,83 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			// client that can ask again (core.WithSearchPending) does.
 			core.SearchPendingFrom(ctx).Mark()
 		}
+	}
+	// Resolve a joined title query before fuzzy child and provider searches.
+	if core.ExplicitSearch(ctx) && (wantMovie || wantTV) && year == 0 {
+		keys, scores, tail, groups := c.joinedRootTitles(ctx, query, wantMovie, wantTV, ix != nil, skipRelease, unfiltered, min(max(limit, 4), 20))
+		if len(groups) > 0 {
+			local, err := c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
+			if err != nil {
+				return nil, err
+			}
+			if err := c.hydrateFacts(ctx, local, windowFacts); err != nil {
+				return nil, err
+			}
+			if scoped && !localLibrary {
+				local, err = c.filterJoinedTitleScope(ctx, searchScope, local)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if scoped {
+				// Provider-only summaries cannot prove stored membership.
+				tail = nil
+			}
+			for i := range local {
+				local[i].SearchScore = scores[local[i].Key]
+				localKeys[local[i].Key] = true
+				partial[local[i].Key] = true
+			}
+			for _, t := range tail {
+				remoteKeys[t.Key] = true
+			}
+			add(local)
+			add(tail)
+			hydrateLocalLate = true
+			// The indexes already answered this search. Skip the exact
+			// release lookup for the unsplit phrase.
+			tmdbLookupStarted = true
+			// Check policy before cutting the list, so several films of the
+			// same name cannot crowd out a different requested title.
+			pageLimit := limit
+			limit = len(out)
+			joined, err := finish(out)
+			limit = pageLimit
+			if err != nil {
+				return nil, err
+			}
+			if hasEveryJoinedTitle(joined, groups) {
+				return rankJoinedTitles(joined, groups, pageLimit, strings.Join(sq.words, " ")), nil
+			}
+			out = nil
+			clear(seen)
+			clear(partial)
+			clear(localKeys)
+			clear(remoteKeys)
+			tmdbLookupStarted = false
+		}
+	}
+	// Start the explicit provider read while local rows and policy facts
+	// are loaded. An exact local answer can leave the same lookup running.
+	type discoveryResult struct {
+		items   []core.Title
+		started bool
+	}
+	var discovery <-chan discoveryResult
+	tmdbConfigured := c.TMDBConfigured()
+	explicitTMDB := tmdbConfigured && boundedExplicitTMDB(ctx)
+	tmdbReady := tmdbConfigured && !skipTMDB
+	if (wantMovie || wantTV) && !core.IsShortSearch(query) && explicitTMDB && tmdbReady && !core.SearchLocalOnly(ctx) {
+		ch := make(chan discoveryResult, 1)
+		discovery = ch
+		language := c.config().Language
+		key := fmt.Sprintf("explicit-title:%t%t:%s:%q", wantMovie, wantTV, language, strings.ToLower(query))
+		go func() {
+			items, started := c.cachedExplicitTMDBSearch(ctx, key, 250*time.Millisecond, func(work context.Context) ([]core.Title, error) {
+				return c.fetchTitleSearch(work, query, wantMovie, wantTV, limit, 1)
+			})
+			ch <- discoveryResult{items, started}
+		}()
 	}
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
 	if scoped {
@@ -785,9 +869,6 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 		tailAnswered = tailAnswers(tail, scores)
 		if len(tail) > 0 {
-			if prefetch := c.posterPrefetch; prefetch != nil && !core.IsShortSearch(query) && !core.SearchLocalOnly(ctx) {
-				prefetch(ctx, tail) // posters (L), overlapping the TMDB wait
-			}
 			out = mergeTailHits(out, tail, scores, limit)
 			for _, t := range out {
 				seen[t.Key] = true
@@ -811,9 +892,6 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	if (!wantMovie && !wantTV) || ((core.IsShortSearch(query) || core.SearchLocalOnly(ctx)) && !core.WantsSearchOffers(ctx)) {
 		return localAnswer()
 	}
-	tmdbConfigured := c.TMDBConfigured()
-	explicitTMDB := tmdbConfigured && boundedExplicitTMDB(ctx)
-	tmdbReady := tmdbConfigured && !skipTMDB
 	sources := c.sourceSearches(wantMovie, wantTV)
 	if !tmdbReady && len(sources) == 0 {
 		return localAnswer()
@@ -828,7 +906,26 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		return c.fetchTitleSearch(ctx, query, wantMovie, wantTV, limit, 3)
 	}
 	var remote []core.Title
-	if explicitTMDB && tmdbReady {
+	if discovery != nil {
+		tmdbLookupStarted = true
+		if tailAnswered || slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) {
+			select {
+			case hit := <-discovery:
+				remote = hit.items
+				tmdbLookupStarted = hit.started
+			default:
+				core.SearchPendingFrom(ctx).Mark()
+			}
+		} else {
+			select {
+			case hit := <-discovery:
+				remote = hit.items
+				tmdbLookupStarted = hit.started
+			case <-ctx.Done():
+				core.SearchPendingFrom(ctx).Mark()
+			}
+		}
+	} else if explicitTMDB && tmdbReady {
 		wait := time.Duration(0)
 		if !tailAnswered && !slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) {
 			wait = explicitTMDBSearchWait

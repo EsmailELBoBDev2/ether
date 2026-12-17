@@ -365,9 +365,6 @@ type Catalog struct {
 	exports ExportSource
 	fill    fillState // per-ID fill backlog (sync_fill.go)
 	tail    tailState // the long-tail search index (tail_index.go)
-	// posterPrefetch, when set, starts poster lookups for long-tail search
-	// hits while the search waits for TMDB (posters, L).
-	posterPrefetch func(context.Context, []core.Title)
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
 	writeGen            atomic.Uint64
@@ -697,7 +694,6 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		return nil, err
 	}
 	c.hasEpisodeLayouts.Store(hasLayouts)
-	c.posterPrefetch = c.prefetchTailPosters
 	for _, fn := range opts {
 		fn(c)
 	}

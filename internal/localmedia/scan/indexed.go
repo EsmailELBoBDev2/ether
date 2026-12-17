@@ -126,7 +126,7 @@ func (run *scanRun) reconcileIndexedDirectory(ctx context.Context, dir string) e
 			continue
 		}
 		if old, ok := byPath[rel]; ok && old.IndexRevision == file.IndexRevision && old.DiskRelPath == disk &&
-			run.s.ReuseIndexedObservations != nil && run.s.ReuseIndexedObservations(ctx) {
+			file.Reused {
 			seen[rel] = true
 			run.sum.FilesSeen++
 			continue

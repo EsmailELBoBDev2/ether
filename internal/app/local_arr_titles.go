@@ -119,6 +119,20 @@ func (a *App) visitLocalArrTitles(ctx context.Context, source, url string, prefi
 
 func (a *App) buildLocalArrIndex(ctx context.Context, root localmedia.Root, skipLink func(string, string, error), writer localmedia.ArrScanWriter) error {
 	return a.visitLocalArrFiles(ctx, root, nil, false, skipLink, writer, func(rel string, mapped localArrMapped) error {
+		for dir := filepath.Dir(filepath.Join(root.Path, filepath.FromSlash(mapped.Source.Path))); ; dir = filepath.Dir(dir) {
+			if _, inside := canonicalFolderRel(root.Path, dir); !inside {
+				break
+			}
+			if err := writer.ObserveDir(filepath.Join(dir, ".etherignore")); err != nil {
+				return err
+			}
+			if err := writer.ObserveDir(filepath.Join(dir, ".plexignore")); err != nil {
+				return err
+			}
+			if dir == root.Path {
+				break
+			}
+		}
 		payload, err := json.Marshal(mapped)
 		if err != nil {
 			return err

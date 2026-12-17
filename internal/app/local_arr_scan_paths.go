@@ -20,22 +20,29 @@ type localArrScanFolder struct {
 
 // localArrScanPaths belongs to one Arr lookup for a local root.
 type localArrScanPaths struct {
-	diskRoot     string
-	root         string
-	folders      map[string]localArrScanFolder
-	links        scan.LinkResolver
-	byTarget     map[string][]string
-	observeDir   func(string) error
-	observeErr   error
-	visitKnown   func(func(localmedia.Entry) error) error
-	addAlias     func(string, string) error
-	aliases      func(string) ([]string, error)
-	aliasesReady bool
+	diskRoot      string
+	root          string
+	folders       map[string]localArrScanFolder
+	links         scan.LinkResolver
+	byTarget      map[string][]string
+	observeDir    func(string) error
+	observeShared func(string) error
+	observeErr    error
+	visitKnown    func(func(localmedia.Entry) error) error
+	addAlias      func(string, string) error
+	aliases       func(string) ([]string, error)
+	aliasesReady  bool
 }
 
 func (p *localArrScanPaths) observe(dir string) {
 	if p.observeDir != nil && p.observeErr == nil && filepath.IsAbs(dir) {
 		p.observeErr = p.observeDir(dir)
+	}
+}
+
+func (p *localArrScanPaths) observeCommon(name string) {
+	if p.observeShared != nil && p.observeErr == nil && filepath.IsAbs(name) {
+		p.observeErr = p.observeShared(name)
 	}
 }
 
@@ -136,10 +143,10 @@ func (p *localArrScanPaths) indexRootLinks(ctx context.Context) {
 
 func (p *localArrScanPaths) indexLink(rel string) {
 	name := filepath.Join(p.diskRoot, filepath.FromSlash(rel))
-	p.observe(filepath.Dir(name))
+	p.observeCommon(filepath.Dir(name))
 	target, err := p.links.Resolve(name)
 	if target != "" {
-		p.observe(filepath.Dir(target))
+		p.observeCommon(filepath.Dir(target))
 	}
 	if err != nil {
 		return
@@ -167,14 +174,17 @@ func newLocalArrScanPaths(root string, linkPaths scan.LinkPaths) *localArrScanPa
 }
 
 func (p *localArrScanPaths) folder(dir string) localArrScanFolder {
+	p.observe(dir)
 	folder, ok := p.folders[dir]
 	if !ok {
-		p.observe(dir)
 		folder.path, folder.resolved = resolveArrFolder(dir)
 		if len(p.folders) >= 256 {
 			clear(p.folders)
 		}
 		p.folders[dir] = folder
+	}
+	if folder.path != dir {
+		p.observe(folder.path)
 	}
 	return folder
 }

@@ -47,16 +47,17 @@ func newArrScanIndex(ctx context.Context) (*arrScanIndex, error) {
 	_, err = db.ExecContext(ctx, `
 		CREATE TABLE files (
 			rel TEXT PRIMARY KEY, dir TEXT NOT NULL, key TEXT NOT NULL, size INTEGER NOT NULL,
-			previous TEXT NOT NULL, disk TEXT NOT NULL, revision TEXT NOT NULL, payload BLOB NOT NULL
+			previous TEXT NOT NULL, disk TEXT NOT NULL, revision TEXT NOT NULL, payload BLOB NOT NULL, reused INTEGER NOT NULL
 		);
 		CREATE INDEX files_dir ON files(dir,rel);
 		CREATE INDEX files_key ON files(key);
 		CREATE TABLE folders (path TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+		CREATE TABLE title_folders (source TEXT NOT NULL, id INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(source,id,path));
 		CREATE TABLE titles (source TEXT NOT NULL, id INTEGER NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(source,id));
 		CREATE TABLE contributions (
 			source TEXT NOT NULL, id INTEGER NOT NULL, rel TEXT NOT NULL, dir TEXT NOT NULL,
 			key TEXT NOT NULL, size INTEGER NOT NULL, previous TEXT NOT NULL, disk TEXT NOT NULL,
-			revision TEXT NOT NULL, payload BLOB NOT NULL
+			revision TEXT NOT NULL, payload BLOB NOT NULL, reused INTEGER NOT NULL
 		);
 		CREATE INDEX title_contributions ON contributions(source,id);
 		CREATE TABLE aliases (target TEXT NOT NULL, rel TEXT NOT NULL, PRIMARY KEY(target,rel));
@@ -73,7 +74,7 @@ func (idx *arrScanIndex) close() {
 	_ = os.Remove(idx.path)
 }
 
-func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, fill func(ArrScanWriter) error) error {
+func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, checkPaths bool, fill func(ArrScanWriter) error) error {
 	if previous != nil {
 		uri := url.URL{Scheme: "file", Path: filepath.ToSlash(previous.path), RawQuery: "mode=ro"}
 		if _, err := idx.db.ExecContext(ctx, `ATTACH DATABASE ? AS previous`, uri.String()); err != nil {
@@ -87,12 +88,32 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, fill 
 	}
 	defer tx.Rollback()
 	if previous != nil {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO folders SELECT * FROM previous.folders`); err != nil {
+		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE dirty_folders (path TEXT PRIMARY KEY)`); err != nil {
 			return err
 		}
+		if checkPaths {
+			if err := previous.visitFolders(ctx, func(path, stamp string) error {
+				if stamp != "" && stamp == arrFolderStamp(path) {
+					return nil
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO dirty_folders VALUES(?)`, path)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		var globalDirty bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM previous.title_folders f
+			JOIN dirty_folders d ON d.path=f.path WHERE f.source='')`).Scan(&globalDirty)
+		if err != nil {
+			return err
+		}
+		if globalDirty {
+			previous = nil
+		}
 	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO contributions(source,id,rel,dir,key,size,previous,disk,revision,payload)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO contributions(source,id,rel,dir,key,size,previous,disk,revision,payload,reused)
+		VALUES(?,?,?,?,?,?,?,?,?,?,0)`)
 	if err != nil {
 		return err
 	}
@@ -100,9 +121,23 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, fill 
 	var currentSource string
 	var currentID int64
 	watched := make(map[string]bool)
+	titleWatched := make(map[string]bool)
+	recordWatch := func(source string, id int64, path string) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO title_folders VALUES(?,?,?) ON CONFLICT DO NOTHING`, source, id, path)
+		if err != nil || watched[path] {
+			return err
+		}
+		if len(watched) >= 1024 {
+			clear(watched)
+		}
+		watched[path] = true
+		_, err = tx.ExecContext(ctx, `INSERT INTO folders(path,stamp) VALUES(?,?) ON CONFLICT(path) DO NOTHING`, path, arrFolderStamp(path))
+		return err
+	}
 	writer := ArrScanWriter{
 		Title: func(source string, id int64, stamp string) (bool, error) {
 			currentSource, currentID = source, id
+			clear(titleWatched)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO titles VALUES(?,?,?)`, source, id, stamp); err != nil {
 				return false, err
 			}
@@ -110,11 +145,23 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, fill 
 				return false, nil
 			}
 			var same bool
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM previous.titles WHERE source=? AND id=? AND stamp=?)`, source, id, stamp).Scan(&same)
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM previous.titles
+				WHERE source=? AND id=? AND stamp=? AND NOT EXISTS (
+					SELECT 1 FROM previous.title_folders f JOIN dirty_folders d ON d.path=f.path
+					WHERE f.source=previous.titles.source AND f.id=previous.titles.id))`, source, id, stamp).Scan(&same)
 			if err != nil || !same {
 				return false, err
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO contributions SELECT * FROM previous.contributions WHERE source=? AND id=? ORDER BY rowid`, source, id)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO title_folders SELECT * FROM previous.title_folders WHERE source=? AND id=?`, source, id); err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO folders SELECT p.* FROM previous.title_folders f
+				JOIN previous.folders p ON p.path=f.path WHERE f.source=? AND f.id=? ON CONFLICT DO NOTHING`, source, id); err != nil {
+				return false, err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO contributions
+				SELECT source,id,rel,dir,key,size,previous,disk,revision,payload,1
+				FROM previous.contributions WHERE source=? AND id=? ORDER BY rowid`, source, id)
 			return err == nil, err
 		},
 		Add: func(rel string, row ArrScanRow) error {
@@ -142,28 +189,37 @@ func (idx *arrScanIndex) fill(ctx context.Context, previous *arrScanIndex, fill 
 			return out, rows.Err()
 		},
 		ObserveDir: func(path string) error {
-			if watched[path] {
+			if titleWatched[path] {
 				return nil
 			}
-			if len(watched) >= 1024 {
-				clear(watched)
+			if len(titleWatched) >= 1024 {
+				clear(titleWatched)
 			}
-			watched[path] = true
-			_, err := tx.ExecContext(ctx, `INSERT INTO folders(path,stamp) VALUES(?,?) ON CONFLICT(path) DO NOTHING`, path, arrFolderStamp(path))
-			return err
+			titleWatched[path] = true
+			return recordWatch(currentSource, currentID, path)
 		},
+		ObserveShared: func(path string) error { return recordWatch("", 0, path) },
 	}
 	if err := fill(writer); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO files SELECT rel,dir,key,size,previous,disk,revision,payload FROM contributions ORDER BY rowid`); err != nil {
+	if previous != nil {
+		// The mount alias index is shared by all titles. A reused title still
+		// depends on every directory used to discover those aliases.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO title_folders SELECT * FROM previous.title_folders WHERE source='' ON CONFLICT DO NOTHING;
+			INSERT INTO folders SELECT p.* FROM previous.title_folders f JOIN previous.folders p ON p.path=f.path
+			WHERE f.source='' ON CONFLICT DO NOTHING`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO files SELECT rel,dir,key,size,previous,disk,revision,payload,reused FROM contributions ORDER BY rowid`); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (idx *arrScanIndex) Directory(ctx context.Context, dir string) (map[string]scan.IndexedFile, error) {
-	rows, err := idx.db.QueryContext(ctx, `SELECT rel,key,size,previous,disk,revision FROM files WHERE dir=?`, dir)
+	rows, err := idx.db.QueryContext(ctx, `SELECT rel,key,size,previous,disk,revision,reused FROM files WHERE dir=?`, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +228,7 @@ func (idx *arrScanIndex) Directory(ctx context.Context, dir string) (map[string]
 	for rows.Next() {
 		var rel string
 		var f scan.IndexedFile
-		if err := rows.Scan(&rel, &f.IndexKey, &f.IndexedSize, &f.PreviousPath, &f.DiskRelPath, &f.IndexRevision); err != nil {
+		if err := rows.Scan(&rel, &f.IndexKey, &f.IndexedSize, &f.PreviousPath, &f.DiskRelPath, &f.IndexRevision, &f.Reused); err != nil {
 			return nil, err
 		}
 		if out == nil {
@@ -221,11 +277,12 @@ func ignoreNoRows(err error) error {
 // ArrScanWriter stages scan rows and the filesystem directories that can
 // invalidate their translated paths on the next poll.
 type ArrScanWriter struct {
-	Title      func(source string, id int64, stamp string) (bool, error)
-	Add        func(string, ArrScanRow) error
-	ObserveDir func(string) error
-	AddAlias   func(string, string) error
-	Aliases    func(string) ([]string, error)
+	Title         func(source string, id int64, stamp string) (bool, error)
+	Add           func(string, ArrScanRow) error
+	ObserveDir    func(string) error
+	ObserveShared func(string) error
+	AddAlias      func(string, string) error
+	Aliases       func(string) ([]string, error)
 }
 
 func arrFolderStamp(path string) string {
@@ -239,22 +296,37 @@ func arrFolderStamp(path string) string {
 	return fmt.Sprintf("%d/%d", info.ModTime().UnixNano(), info.Mode())
 }
 
+var errArrFolderChanged = errors.New("Arr scan folder changed")
+
 func (idx *arrScanIndex) foldersUnchanged(ctx context.Context) (bool, error) {
+	err := idx.visitFolders(ctx, func(path, stamp string) error {
+		if stamp == "" || stamp != arrFolderStamp(path) {
+			return errArrFolderChanged
+		}
+		return nil
+	})
+	if errors.Is(err, errArrFolderChanged) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (idx *arrScanIndex) visitFolders(ctx context.Context, visit func(path, stamp string) error) error {
 	rows, err := idx.db.QueryContext(ctx, `SELECT path,stamp FROM folders`)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var path, stamp string
 		if err := rows.Scan(&path, &stamp); err != nil {
-			return false, err
+			return err
 		}
-		if stamp == "" || stamp != arrFolderStamp(path) {
-			return false, nil
+		if err := visit(path, stamp); err != nil {
+			return err
 		}
 	}
-	return rows.Err() == nil, rows.Err()
+	return rows.Err()
 }
 
 // ArrRevision separates path mapping changes from an update to stored titles.

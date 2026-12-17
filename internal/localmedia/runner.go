@@ -152,24 +152,23 @@ type rootLifecycle struct {
 }
 
 type scanRunState struct {
-	binding              Root
-	epoch                int64
-	verifiedDevice       string
-	verifiedNetwork      bool
-	deferMediaProbe      bool
-	arrManagesRoot       bool
-	reuseArrObservations bool
-	progress             ScanProgress // guarded by Runner.mu
-	ctx                  context.Context
-	rootID               int64
-	probeDone            chan struct{}
-	dirs                 []DirFingerprint
-	changedDirs          map[string]bool
-	nfoDirs              map[string]bool
-	newProbeFailures     map[int64]bool // failed during pre-match review on an explicit rescan
-	arr                  map[string]identify.ArrInfo
-	indexed              map[string]scan.IndexedFile
-	arrIndex             *arrScanIndex
+	binding          Root
+	epoch            int64
+	verifiedDevice   string
+	verifiedNetwork  bool
+	deferMediaProbe  bool
+	arrManagesRoot   bool
+	progress         ScanProgress // guarded by Runner.mu
+	ctx              context.Context
+	rootID           int64
+	probeDone        chan struct{}
+	dirs             []DirFingerprint
+	changedDirs      map[string]bool
+	nfoDirs          map[string]bool
+	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
+	arr              map[string]identify.ArrInfo
+	indexed          map[string]scan.IndexedFile
+	arrIndex         *arrScanIndex
 }
 
 // ScanProgress reports active work without consulting the store.
@@ -238,10 +237,6 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 		IndexedOnly: func(ctx context.Context) bool {
 			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
 			return run != nil && run.arrManagesRoot
-		},
-		ReuseIndexedObservations: func(ctx context.Context) bool {
-			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
-			return run != nil && run.reuseArrObservations
 		},
 		IndexedSource: func(ctx context.Context) scan.IndexedSource {
 			if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil && run.arrIndex != nil {
@@ -928,6 +923,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			return ScanSummary{}, nil
 		}
 		life.stopObserver()
+		life.clearArrCheckpoint()
 		life.binding = root
 	}
 	r.scanner.SetRoot(scan.Root{ID: rootID, Path: root.Path})
@@ -955,22 +951,21 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	}
 	rs.arrManagesRoot = r.opts.ArrManagesRoot != nil && r.opts.ArrManagesRoot(ctx, root)
 	var previousIndex *arrScanIndex
+	var checkPaths bool
 	if mode == modePoll && rs.arrManagesRoot && root.Online && !root.LastScanFinished.IsZero() &&
 		arrRevision.Mappings != "" && arrRevision.Mappings == life.arrRevision.Mappings && life.arrCheckpoint != nil {
 		unchanged, err := life.arrCheckpoint.foldersUnchanged(ctx)
 		if err != nil {
 			return ScanSummary{}, err
 		}
-		if unchanged {
-			if !cleanupDue && arrRevision == life.arrRevision {
-				return ScanSummary{Status: RootStatus{RootID: rootID, Online: true, Device: root.DeviceID, Network: root.Network, Polling: true}}, nil
-			}
-			if root.SkippedLinks.Count == 0 {
-				previousIndex = life.arrCheckpoint
-				rs.reuseArrObservations = true
-				life.arrCheckpoint = nil
-				defer previousIndex.close()
-			}
+		if unchanged && !cleanupDue && arrRevision == life.arrRevision {
+			return ScanSummary{Status: RootStatus{RootID: rootID, Online: true, Device: root.DeviceID, Network: root.Network, Polling: true}}, nil
+		}
+		if root.SkippedLinks.Count == 0 {
+			previousIndex = life.arrCheckpoint
+			checkPaths = !unchanged
+			life.arrCheckpoint = nil
+			defer previousIndex.close()
 		}
 	}
 	life.clearArrCheckpoint()
@@ -1003,7 +998,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 			if rs.arrManagesRoot {
 				report = skip
 			}
-			err = rs.arrIndex.fill(ctx, previousIndex, func(writer ArrScanWriter) error {
+			err = rs.arrIndex.fill(ctx, previousIndex, checkPaths, func(writer ArrScanWriter) error {
 				return r.opts.ArrScanIndex(ctx, root, report, writer)
 			})
 		} else if rs.arrManagesRoot && r.opts.ArrForScan != nil {
@@ -1082,7 +1077,8 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryFailed && mode == modeFull, retryDir, rs); ierr != nil && ctx.Err() == nil {
+	ierr := r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryFailed && mode == modeFull, retryDir, rs)
+	if ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -1110,7 +1106,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	} else if err := r.svc.markScanFinished(ctx, root.ID, complete); err != nil {
 		return out, err
 	}
-	if complete && rs.arrManagesRoot && arrRevision.Mappings != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
+	if complete && ierr == nil && ctx.Err() == nil && rs.arrManagesRoot && arrRevision.Mappings != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
 		life.arrCheckpoint, life.arrRevision = rs.arrIndex, arrRevision
 		keepArrCheckpoint = true
 	}

@@ -371,11 +371,11 @@ func (a *App) visitLocalArrFiles(ctx context.Context, root localmedia.Root, prev
 			linkPaths = a.localLinkPaths(ctx, root.Path)
 		}
 		paths = newLocalArrScanPaths(root.Path, linkPaths)
-		paths.observeDir = writer.ObserveDir
+		paths.observeDir, paths.observeShared = writer.ObserveDir, writer.ObserveShared
 		paths.addAlias, paths.aliases = writer.AddAlias, writer.Aliases
-		paths.observe(root.Path)
+		paths.observeCommon(root.Path)
 		for _, mount := range linkPaths.Mounts {
-			paths.observe(mount)
+			paths.observeCommon(mount)
 		}
 		relative = paths.relative
 	}

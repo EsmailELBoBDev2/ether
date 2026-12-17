@@ -450,3 +450,54 @@ func TestRemovalClosedBeforeDecisionKeepsTaken(t *testing.T) {
 		}
 	}
 }
+
+// A deferred decision that is deferred again (a proof write queued behind
+// it) while the Service closes is kept, not removed: nothing is sent, no
+// removal is recorded or reported, and the row stays for the next start.
+func TestRemovalDeferredAgainWhileClosing(t *testing.T) {
+	for _, kind := range deletingKinds {
+		t.Run(kind, func(t *testing.T) {
+			db := store.OpenTest(t)
+			scope := claimTestScope(db, kind, true)
+			svc := &Service{cfg: removalOn, playTrials: map[leaseKey]*playTrial{}}
+			scope.svc = svc
+			hold, held := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			var removedWrites atomic.Int32
+			setBeforeWrite(scope.w, func(ctx context.Context) bool {
+				switch ctx.Value(claimOpKindKey{}) {
+				case "prove":
+					once.Do(func() { close(held); <-hold })
+				case "removed":
+					removedWrites.Add(1)
+				}
+				return true
+			})
+			ans, _ := ruleAnswer(kind)
+			ans.origin, ans.proof = originCreated, proofStrong
+			a := scope.begin()
+			a.send(context.Background())
+			a.ack(ans)
+			a.noteTrial(reasonUncachedTrial)
+			// Queued ahead of the deferred decision: when the ack is known,
+			// a proof write is queued again before the decision reads.
+			a.whenKnown(func() { a.prove(originCreated, proofStrong, map[string]string{"created_at": "x"}) })
+			AcquireRequest{RemoveUncached: true}.deferRemoval(t.Context(), a, reasonUncachedTrial, "T1",
+				func(context.Context, string) bool { svc.endLife(); return true },
+				func(context.Context, string) error { t.Error("deleted"); return nil })
+			<-held
+			scope.removals.Wait()
+			close(hold)
+			flushClaims(t, scope.w)
+			a.mu.Lock()
+			removedOK, kept := a.removedOK, a.kept
+			a.mu.Unlock()
+			if removedOK || removedWrites.Load() != 0 {
+				t.Fatalf("a delete never sent was recorded as removed (%v, writes %d)", removedOK, removedWrites.Load())
+			}
+			if kept {
+				t.Fatal("settled kept while closing: the next start no longer decides it")
+			}
+		})
+	}
+}

@@ -101,11 +101,15 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			snap, err := removeProviderItem(ctx, att, reason, id, r.enabledNow(s.svc), inUse, remove)
-			if snap.deferred && !s.svc.closing() { // a later proof write is queued again: keep it
+			// A later proof write is queued again: the item is kept, and
+			// while the Service closes the row stays due for the next start.
+			if snap.deferred {
 				snap.key.Veto = vetoRule
-				att.settleKept()
+				if !s.svc.closing() {
+					att.settleKept()
+				}
 			}
-			removed := snap.key.Veto == "" && err == nil
+			removed := snap.key.Veto == "" && !snap.deferred && err == nil
 			if removed {
 				att.removed(reason)
 				// The item is gone: a Keep send that made it is answered. A

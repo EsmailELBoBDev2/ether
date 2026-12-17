@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
@@ -806,6 +807,9 @@ type keepGuard struct {
 	now                   func() time.Time
 	provision             bool
 	fresh, settled        bool
+	// sentAt is the claimed_at (Unix seconds) the send recorded, 0 before
+	// it left; it names this send when a deferred delete settles it.
+	sentAt atomic.Int64
 }
 
 func clusterGuard(ctx context.Context) *keepGuard {
@@ -892,7 +896,8 @@ func guardClaim(ctx context.Context, g *keepGuard) error {
 	if g.now != nil {
 		now = g.now
 	}
-	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=?, claimed_at=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND (torrent_id='' OR ?=1)`, "sent/"+g.token, now().Unix(), g.provider, g.hash, g.token, boolInt(g.provision))
+	at := now().Unix()
+	res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by=?, claimed_at=? WHERE provider_id=? AND info_hash=? AND claimed_by=? AND (torrent_id='' OR ?=1)`, "sent/"+g.token, at, g.provider, g.hash, g.token, boolInt(g.provision))
 	if err != nil {
 		return err
 	}
@@ -903,5 +908,26 @@ func guardClaim(ctx context.Context, g *keepGuard) error {
 	if n != 1 {
 		return core.ErrBudgetExhausted
 	}
+	g.sentAt.Store(at)
 	return nil
+}
+
+// settleDeleted settles this node's Keep send once a deferred delete of
+// the item it may have made succeeded: nothing is left to reconcile. Only
+// the evidence of this send is cleared, here or in the shared row (sent,
+// or left pending at release), never another node's reconciliation.
+func settleDeleted(ctx context.Context) {
+	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil {
+		o.p.mu.Lock()
+		if at, ok := o.p.keepSends[o.hash]; ok && o.sent && at.Equal(o.sentAt) {
+			delete(o.p.keepSends, o.hash)
+		}
+		o.p.mu.Unlock()
+	}
+	if g := clusterGuard(ctx); g != nil && g.db != nil {
+		if at := g.sentAt.Load(); at != 0 {
+			_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET claimed_by='', claimed_at=0 WHERE provider_id=? AND info_hash=? AND claimed_by IN (?,?) AND claimed_at=?`,
+				g.provider, g.hash, "sent/"+g.token, "sent/keep/pending", at)
+		}
+	}
 }

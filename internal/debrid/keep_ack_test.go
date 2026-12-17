@@ -35,6 +35,8 @@ type lifecycleAccount struct {
 	// to a read of item 77 by its id, outside any lock; onDelete likewise
 	// before the answer to a delete (counted already).
 	onItem, onDelete atomic.Value // func(context.Context)
+	// deleteStatus, when set, is the HTTP status every delete answers.
+	deleteStatus atomic.Int32
 	// itemHash, when set, is the hash a read of item 77 by its id reports
 	// ("-" for none).
 	itemHash atomic.Value // string
@@ -107,6 +109,11 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if class == "delete" {
 		f.removes.Add(1)
+		if code := f.deleteStatus.Load(); code != 0 {
+			w.WriteHeader(int(code))
+			send(`{"success":false,"error":"INTERNAL"}`)
+			return
+		}
 		if hook, _ := f.onDelete.Load().(func(context.Context)); hook != nil {
 			// The server sees the client go away only once the body is read.
 			_, _ = io.Copy(io.Discard, r.Body)

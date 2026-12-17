@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,6 +22,21 @@ func (f *lifecycleAccount) nodes(remote bool) (*Service, *Service) {
 	db := store.OpenTest(f.t)
 	hub := clusterbus.NewHub()
 	return f.service(db, hub.Node("a")), f.service(db, hub.Node("b"))
+}
+
+// released reports whether s holds no evidence of a Keep send any more.
+func (f *lifecycleAccount) released(s *Service) bool {
+	e := s.active()[0]
+	if s.db == nil {
+		e.api.mu.Lock()
+		_, held := e.api.keepSends[testHash]
+		e.api.mu.Unlock()
+		return !held
+	}
+	var token string
+	var at int64
+	err := s.db.QueryRow(`SELECT claimed_by,claimed_at FROM debrid_torrents WHERE provider_id=? AND info_hash=?`, e.config().ID, testHash).Scan(&token, &at)
+	return err == nil && token == "" && at == 0
 }
 
 func (f *lifecycleAccount) evidence(s *Service, want time.Time) {
@@ -163,25 +179,30 @@ func TestKeepDispatchSettlement(t *testing.T) {
 				if state == "cleanup" && f.removes.Load() != int32(boolInt(proven)) {
 					t.Fatalf("cleanup calls %d", f.removes.Load())
 				}
-				if state == "cleanup" {
+				if state == "cleanup" && !proven {
 					// A kept item may still be on the account: the send stays
-					// unresolved, as with removal switched off. So does a
-					// delete that left after the call returned (a cluster
-					// defers it): the call could not know it would succeed.
+					// unresolved, as with removal switched off.
 					f.evidence(a, start)
-					if proven {
-						// A Play of the same hash inside the send's window
-						// finds no item and waits for the window; after it,
-						// the Play adds again.
-						f.clock.add(70 * time.Second)
-						f.state.Store("ready")
-						if err := f.run(core.WithExplicitPlay(t.Context()), b); err == nil || f.adds.Load() != 1 {
-							t.Fatalf("Play inside the window: %v, sent %d", err, f.adds.Load())
-						}
-						f.clock.add(keepSendWindow)
-						if err := f.run(core.WithExplicitPlay(t.Context()), b); err != nil || f.adds.Load() != 2 {
-							t.Fatalf("Play after the window: %v, sent %d", err, f.adds.Load())
-						}
+					return
+				}
+				if state == "cleanup" {
+					// The delete left after the call returned (a cluster
+					// defers it). Once it succeeded the item is gone: the
+					// send is answered and released, and a Play of the same
+					// hash adds again at once.
+					waitFor(t, "the send released", func() bool { return f.released(a) })
+					f.evidence(a, time.Time{})
+					e := a.active()[0]
+					e.api.mu.Lock()
+					_, held := e.api.keepSends[testHash]
+					e.api.mu.Unlock()
+					if held {
+						t.Fatal("local marker survived the delete")
+					}
+					f.clock.add(70 * time.Second)
+					f.state.Store("ready")
+					if err := f.run(core.WithExplicitPlay(t.Context()), b); err != nil || f.adds.Load() != 2 {
+						t.Fatalf("Play after the delete: %v, sent %d", err, f.adds.Load())
 					}
 					return
 				}
@@ -275,4 +296,58 @@ func TestPluginPlaybackSerializes(t *testing.T) {
 			t.Error("plugin did not reuse the first ID")
 		}
 	})
+}
+
+// A deferred delete of a Keep send's trial item that fails or is vetoed
+// leaves the send held, here and in the shared row: the item may still be
+// on the account, so the send waits for reconciliation. Every class the
+// rule deletes on, a cluster node (which defers every delete).
+func TestKeepDeferredDeleteHoldsSendUnlessDone(t *testing.T) {
+	for _, kind := range deletingKinds {
+		for _, row := range []string{"the delete fails", "the delete is vetoed"} {
+			t.Run(kind+"/"+row, func(t *testing.T) {
+				f := newLifecycle(t, kind, "cleanup")
+				a, _ := f.nodes(true)
+				start := f.clock.now()
+				hold, entered := make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				setBeforeWrite(a.claims, func(ctx context.Context) bool {
+					if k, _ := ctx.Value(claimOpKindKey{}).(string); k == "hold" {
+						once.Do(func() { close(entered); <-hold })
+					}
+					return true
+				})
+				a.claims.write("hold", `SELECT 1`)
+				<-entered
+				if row == "the delete fails" {
+					f.deleteStatus.Store(500)
+				}
+				if err := f.run(core.WithKeepAdd(t.Context()), a); err == nil || f.adds.Load() != 1 {
+					t.Fatalf("first result %v, sent %d", err, f.adds.Load())
+				}
+				if row == "the delete is vetoed" {
+					cfg := a.Config()
+					cfg.RemoveUncached = false
+					a.UpdateConfig(cfg)
+				}
+				close(hold)
+				if row == "the delete fails" {
+					waitFor(t, "the delete", func() bool { return f.removes.Load() >= 1 })
+				}
+				flushClaims(t, a.claims)
+				a.Close() // waits for the deferred decision
+				if row == "the delete is vetoed" && f.removes.Load() != 0 {
+					t.Fatal("deleted")
+				}
+				f.evidence(a, start)
+				e := a.active()[0]
+				e.api.mu.Lock()
+				_, held := e.api.keepSends[testHash]
+				e.api.mu.Unlock()
+				if !held {
+					t.Fatal("local marker released")
+				}
+			})
+		}
+	}
 }

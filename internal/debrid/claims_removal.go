@@ -104,6 +104,9 @@ func (r AcquireRequest) deferRemoval(ctx context.Context, att *claimAttempt, rea
 			removed := snap.key.Veto == "" && err == nil
 			if removed {
 				att.removed(reason)
+				// The item is gone: a Keep send that made it is answered. A
+				// failed or vetoed delete leaves the send held.
+				settleDeleted(ctx)
 			}
 			snap.report(s.kind, removed)
 		}()

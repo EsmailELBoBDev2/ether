@@ -341,6 +341,7 @@ type hashOwner struct {
 	sent       bool
 	addStatus  int
 	noItem     bool
+	sentAt     time.Time // when the send left (keepSends), under p.mu
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -365,6 +366,7 @@ func (o *hashOwner) beginDispatch() error {
 		}
 		o.p.keepSends[o.hash] = now
 		o.sent = true
+		o.sentAt = now
 	}
 	return nil
 }

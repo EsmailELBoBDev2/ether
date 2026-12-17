@@ -1622,10 +1622,12 @@ func hlsMuxArgs(s runSpec) []string {
 			// -dn excludes mapped data streams. Keep the segment writer
 			// from creating a new data track from copied video timecode.
 			options += ":write_tmcd=0"
-			if !s.Decision.StripDolbyVision {
-				// Write dvvC alongside the hvc1 base-layer configuration.
-				options += ":strict=unofficial"
-			}
+		}
+		if v := s.Info.Video(); s.Decision.VideoCopy && !s.Decision.StripDolbyVision &&
+			v != nil && v.Codec == "hevc" && v.DolbyVisionProfile == 8 {
+			// The child MOV muxer needs its own strictness option to write
+			// dvvC alongside hvcC, including when the source is Matroska.
+			options += ":strict=unofficial"
 		}
 		audioOnlyAAC := s.Info.Video() == nil && !s.Decision.AudioCopy && s.Decision.AudioCodec == "aac"
 		if audioOnlyAAC {

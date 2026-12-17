@@ -638,6 +638,9 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 				continue
 			}
 			capped := false
+			if lead >= 0 && holdForObfuscatedLead(p.ctx, p.ranked[lead], c) {
+				continue
+			}
 			if lead >= 0 && !p.svc.immediateCachedHedge(p.ranked[lead], c, margin) {
 				over := false
 				if equivalentHedge(p.ranked[lead], c, margin) {

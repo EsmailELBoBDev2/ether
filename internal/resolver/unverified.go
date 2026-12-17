@@ -42,6 +42,7 @@ type unverifiedPool struct {
 	mu           sync.Mutex
 	nzbs         map[string][]byte // release id -> fetched NZB
 	verified     map[string][]byte // checked payloads available for immediate opening
+	obfuscated   map[string]bool   // Play checks that needed multi-file identification
 	unsafeLayout map[string]bool   // layout rejected or still unidentified
 	previous     map[string][]byte // prior capped passes, read-only
 	final        bool
@@ -279,6 +280,31 @@ func obfuscatedPlayDeadline(ctx context.Context, rel core.Release) time.Time {
 		return time.Time{}
 	}
 	return p.playDeadline.Add(obfuscatedPlayBudget - playStartDeadline)
+}
+
+func noteObfuscatedPlayCheck(ctx context.Context, id string) {
+	p := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.obfuscated == nil {
+		p.obfuscated = make(map[string]bool)
+	}
+	p.obfuscated[id] = true
+}
+
+// Called only while the lead is still checking. Equivalent Usenet copies
+// keep their existing hedge, while a worse route waits for the lead's verdict.
+func holdForObfuscatedLead(ctx context.Context, lead, backup candidate) bool {
+	if protocolOf(lead.rel) == protocolOf(backup.rel) && earlyEquivalent(lead, backup) {
+		return false
+	}
+	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.obfuscated[lead.rel.ID]
 }
 
 func pastPlayDeadline(ctx context.Context) bool {

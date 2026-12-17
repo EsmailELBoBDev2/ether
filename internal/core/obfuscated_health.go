@@ -10,13 +10,14 @@ type obfuscatedHealthKey struct{}
 type obfuscatedHealthBudget struct {
 	parent context.Context
 	end    time.Time
+	onUse  func()
 }
 
 // WithObfuscatedHealthBudget lets stream health use a shared playback cutoff
 // for releases whose layout requires multi-file identification. The regular
 // candidate deadline still applies to other health checkers and layouts.
-func WithObfuscatedHealthBudget(ctx, parent context.Context, end time.Time) context.Context {
-	return context.WithValue(ctx, obfuscatedHealthKey{}, obfuscatedHealthBudget{parent, end})
+func WithObfuscatedHealthBudget(ctx, parent context.Context, end time.Time, onUse func()) context.Context {
+	return context.WithValue(ctx, obfuscatedHealthKey{}, obfuscatedHealthBudget{parent, end, onUse})
 }
 
 // ObfuscatedHealthContext retains the check's values and uses the lifetime of
@@ -29,6 +30,7 @@ func ObfuscatedHealthContext(ctx context.Context) (context.Context, context.Canc
 	if end, ok := budget.parent.Deadline(); ok && end.Before(budget.end) {
 		budget.end = end
 	}
+	budget.onUse()
 	work, cancel := context.WithDeadline(context.WithoutCancel(ctx), budget.end)
 	stop := context.AfterFunc(budget.parent, cancel)
 	if budget.parent.Err() != nil {

@@ -495,6 +495,8 @@ type HomeRevision struct {
 	// ViewerVisibility tracks viewer rules independently of watch state and
 	// personalization. Empty means the source only provides the Viewer stamp.
 	ViewerVisibility string
+	// AvailabilityRows tracks the evidence used by Newly Available Home rows.
+	AvailabilityRows string
 	Listing          string
 	Ranking          string
 	Policy           int64

@@ -2,10 +2,12 @@ package experience
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/handles"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 func init() {
@@ -52,9 +55,10 @@ type ReceiptSubject struct {
 }
 
 type ReceiptOptions struct {
-	DB      *sql.DB
-	Active  func(context.Context, int64) (*core.User, error)
-	Allowed func(context.Context, *core.User, core.Device, core.Protocol, ReceiptSubject) bool
+	VelaTokenKey []byte
+	DB           *sql.DB
+	Active       func(context.Context, int64) (*core.User, error)
+	Allowed      func(context.Context, *core.User, core.Device, core.Protocol, ReceiptSubject) bool
 	// Prefetch, when set, loads the titles a batch's subjects name in one
 	// read before Allowed checks them one by one, so a row of cards costs
 	// one catalogue read, not one per card.
@@ -82,6 +86,7 @@ type ReceiptOptions struct {
 type Receipts struct {
 	opts          ReceiptOptions
 	codec         *handles.Codec
+	seal          cipher.AEAD
 	issueMu       sync.Mutex
 	issueSequence uint64
 }
@@ -99,7 +104,14 @@ func NewReceipts(o ReceiptOptions) (*Receipts, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Receipts{opts: o, codec: codec}, nil
+	s := &Receipts{opts: o, codec: codec}
+	if len(o.VelaTokenKey) > 0 {
+		s.seal, err = newReceiptSeal(o.VelaTokenKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 var ErrReceipt = frontend.ErrInteractionReceipt
@@ -140,16 +152,46 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 	default:
 		return ErrReceipt
 	}
-	hash, ok := s.codec.Hash(interaction.Handle)
-	if !ok {
-		return ErrReceipt
+	stateless := interaction.Protocol == "vela" && strings.HasPrefix(interaction.Handle, velaReceiptPrefix)
+	var hash string
+	var epoch int64
+	if stateless {
+		if s.opts.PolicyLease != nil {
+			release, err := s.opts.PolicyLease(ctx)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
+		var err error
+		epoch, err = viewerpolicy.Read(ctx, s.opts.DB)
+		if err != nil {
+			return err
+		}
+	} else {
+		var ok bool
+		hash, ok = s.codec.Hash(interaction.Handle)
+		if !ok {
+			return ErrReceipt
+		}
 	}
 	var uid, expires, generation int64
 	var device, protocol, kind, id, purpose, snapshot string
 	var rank int
 	scope := rowVisitScope{interaction.Viewer.ID, interaction.Device.ID, string(interaction.Protocol)}
-	pending, pendingKey, queued := s.pendingInteraction(hash, scope)
-	if queued {
+	var pendingKey store.BookkeepingKey
+	var queued bool
+	if stateless {
+		token, digest, ok := s.openReceipt(interaction.Handle, receiptBinding(scope.viewer, scope.device, core.Protocol(scope.protocol)))
+		if !ok {
+			return ErrReceipt
+		}
+		hash = digest
+		uid, device, protocol = scope.viewer, scope.device, scope.protocol
+		expires, generation = token.Expires, token.Generation
+		kind, id, purpose, rank, snapshot = token.Kind, token.ID, token.Purpose, token.Rank, token.Snapshot
+	} else if pending, key, found := s.pendingInteraction(hash, scope); found {
+		pendingKey, queued = key, true
 		uid, device, protocol = scope.viewer, scope.device, scope.protocol
 		expires, generation = pending.expires, pending.generation
 		kind, id, purpose, rank, snapshot = pending.kind, pending.id, pending.purpose, pending.rank, pending.snapshot
@@ -189,6 +231,13 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 			return ErrReceipt
 		}
 	}
+	if stateless {
+		claimed, err := s.claimReceiptToken(ctx, hash, interaction.Kind, expires, epoch)
+		if err != nil || !claimed {
+			return err
+		}
+		return s.recordInteraction(ctx, viewer, interaction, subject)
+	}
 	if queued {
 		// This command claims a receipt. Publish it before the durable
 		// at-most-once claim, with the same policy fence as the writer.
@@ -227,6 +276,10 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 	if !claimed {
 		return nil
 	}
+	return s.recordInteraction(ctx, viewer, interaction, subject)
+}
+
+func (s *Receipts) recordInteraction(ctx context.Context, viewer *core.User, interaction frontend.RowInteraction, subject ReceiptSubject) error {
 	if interaction.Kind == frontend.RowImpression && subject.Impression != nil {
 		imp := *subject.Impression
 		imp.Surface = interaction.Protocol

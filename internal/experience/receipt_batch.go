@@ -148,6 +148,22 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	viewerID := viewer.ID
 	hashes := make([]string, len(subjects))
 	expires := s.opts.Now().Add(s.opts.TTL).Unix()
+	if protocol == "vela" && s.seal != nil && frontend.QuietIdentity(ctx) {
+		binding := receiptBinding(viewerID, device.ID, protocol)
+		for i, subject := range subjects {
+			tokens[i], err = s.sealReceipt(receiptToken{expires, generation, subject.Kind, subject.ID, string(subject.Purpose), subject.Rank, snapshots[i]}, binding)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if after, err := viewerpolicy.Read(ctx, s.opts.DB); err != nil || after != epoch {
+			if err != nil {
+				return nil, err
+			}
+			return nil, viewerpolicy.ErrChanged
+		}
+		return tokens, nil
+	}
 	pending := make(map[string]pendingReceipt, len(subjects))
 	millis, e := receiptExpiresMillis(expires)
 	if e != nil {
@@ -432,7 +448,7 @@ func (s *Receipts) receiptsLive(ctx context.Context, viewer int64, device string
 		return false, nil
 	}
 	hashes := make([]string, 0, len(tokens))
-	pending := 0
+	verified := 0
 	scope := rowVisitScope{viewer, device, string(protocol)}
 	var batches []*pendingReceiptBatch
 	for _, value := range store.PendingBookkeepingValues(s.opts.DB, receiptBookkeepingKind) {
@@ -442,6 +458,13 @@ func (s *Receipts) receiptsLive(ctx context.Context, viewer int64, device string
 		}
 	}
 	for _, token := range tokens {
+		if strings.HasPrefix(token, velaReceiptPrefix) {
+			if _, _, ok := s.openReceipt(token, receiptBinding(viewer, device, protocol)); !ok {
+				return false, nil
+			}
+			verified++
+			continue
+		}
 		hash, ok := s.codec.Hash(token)
 		if !ok {
 			return false, nil
@@ -454,7 +477,7 @@ func (s *Receipts) receiptsLive(ctx context.Context, viewer int64, device string
 			}
 		}
 		if queued {
-			pending++
+			verified++
 		} else {
 			hashes = append(hashes, hash)
 		}
@@ -472,5 +495,5 @@ func (s *Receipts) receiptsLive(ctx context.Context, viewer int64, device string
 	}
 	var count int
 	err = s.opts.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM experience_receipts WHERE viewer_id=? AND device_id=? AND protocol=? AND expires>? AND hash IN (`+source+`)`, viewer, device, string(protocol), s.opts.Now().Unix(), string(b)).Scan(&count)
-	return count+pending == len(tokens), err
+	return count+verified == len(tokens), err
 }

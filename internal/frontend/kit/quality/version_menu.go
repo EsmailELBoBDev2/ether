@@ -132,8 +132,12 @@ func CompactVersionMenuLabel(v core.ReleaseVariant, language, resolutionSuffix s
 		add(VersionAudioLabel(info))
 		if size := VersionPayloadSize(v.Release.Size, v.Info); size > 0 && (showReadiness || !v.Auto) {
 			gb := strconv.FormatFloat(float64(size)/(1<<30), 'f', 1, 64)
-			format := extend.T("{size} GB").Source
-			add(rowtext.Template(format, "size", gb).Render(locale, strings.ReplaceAll(format, "{size}", gb)))
+			if gb == "0.0" {
+				add(VersionSizeLabel(size))
+			} else {
+				format := extend.T("{size} GB").Source
+				add(rowtext.Template(format, "size", gb).Render(locale, strings.ReplaceAll(format, "{size}", gb)))
+			}
 		}
 	}
 	if alt && (placeholder || source == "" && VersionAudioLabel(info) == "") {

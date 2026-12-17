@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/vault/importer"
 )
@@ -503,19 +505,51 @@ func (a *App) syncProviderScope() {
 		defer a.scopeMu.Unlock()
 		scope, _ := a.fetcher.Scope()
 		hs.SetProviderScope(scope)
-		if a.rechecker == nil {
-			if v := a.vaultVerifier(); v != nil {
-				a.rechecker = vault.NewRechecker(a.vault, v, a.fetcher.Scope, a.log)
-				a.closers = append(a.closers, a.rechecker.Close)
-			}
-		}
-		// At startup and when the providers change, Dead records seen on
-		// other providers are checked again from their stored bytes.
+		// When the providers change, Dead records seen on other providers
+		// are checked again from their stored bytes (startRechecker starts
+		// the first walk).
 		if a.rechecker != nil && (!a.scopeSynced || scope != a.syncedScope) {
 			a.rechecker.Kick()
 		}
 		a.scopeSynced, a.syncedScope = true, scope
 	}
+}
+
+// startRechecker builds the walk that checks stale Dead records again, once,
+// when the sources start, and starts its first walk. A Live TV node runs
+// none, and across a deployment only the node owning the walk checks
+// anything.
+func (a *App) startRechecker(ctx context.Context, roles config.NodeRoles) {
+	if roles.Has(config.RoleLiveTV) || a.vault == nil || a.fetcher == nil {
+		return
+	}
+	v := a.vaultVerifier()
+	if _, ok := a.vault.(vault.HealthScope); !ok || v == nil {
+		return
+	}
+	r := vault.NewRechecker(a.vault, v, a.fetcher.Scope, a.log)
+	if db := a.db; db != nil {
+		key := recheckLockKey(ctx, db)
+		r.SetOwner(func(ctx context.Context) (func(), bool, error) { return store.TrySessionLock(ctx, db, key) })
+	}
+	a.scopeMu.Lock()
+	a.rechecker = r
+	a.scopeMu.Unlock()
+	a.closers = append(a.closers, r.Close)
+	r.Kick()
+}
+
+// recheckLockKey names the deployment's one recheck walk: per schema, since
+// several deployments may share a PostgreSQL database.
+func recheckLockKey(ctx context.Context, db *sql.DB) string {
+	key := "vault:recheck"
+	if store.DialectOf(db) == store.Postgres {
+		var schema string
+		if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err == nil {
+			key += ":" + schema
+		}
+	}
+	return key
 }
 
 func (a *App) vaultVerifier() vault.Verifier {

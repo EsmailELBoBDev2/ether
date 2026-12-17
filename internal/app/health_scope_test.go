@@ -120,44 +120,87 @@ func TestOwnerVerifyScopesItsVerdict(t *testing.T) {
 	}
 }
 
-// At startup, a Dead seen on other providers is checked again from its
-// stored bytes against the configured ones, and cleared when they have it.
+// At startup, a node that builds sources checks a Dead seen on other
+// providers again from its stored bytes, and clears it when they have it;
+// a Live TV node runs no recheck and opens no Usenet connection for one.
 func TestStartupRechecksDeadSeenOnOtherProviders(t *testing.T) {
-	ctx := t.Context()
-	db := store.OpenTest(t)
-	v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: db})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := nntptest.Start(t, nntptest.Options{})
-	if _, err := srv.AddYenc("r1@x", []byte("movie bytes"), yenc.EncodeOptions{Name: "movie.mkv"}); err != nil {
-		t.Fatal(err)
-	}
-	nzb := []byte(`<nzb><file subject="Movie.2020.1080p.WEB-DL.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">r1@x</segment></segments></file></nzb>`)
-	k, err := v.Put(ctx, vault.PutRequest{NZB: nzb, Release: core.Release{IndexerID: "idx1", ID: "r1", Name: "Movie.2020.1080p.WEB-DL"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE vault_releases SET health=?,outcome_scope='elsewhere' WHERE key=?`, vault.HealthDead, k); err != nil {
-		t.Fatal(err)
-	}
-	a := &App{vault: v, fetcher: usenet.New([]config.UsenetProvider{srv.Provider("p", 2)}, usenet.Options{})}
-	defer a.fetcher.Close()
-	a.syncProviderScope()
-	defer a.rechecker.Close()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		o, err := v.(vault.OutcomeReader).Outcome(ctx, k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if o.Health == vault.HealthOK && o.Scope == "" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("not rechecked: %+v", o)
-		}
-		time.Sleep(20 * time.Millisecond)
+	for _, tc := range []struct {
+		name  string
+		roles config.NodeRoles
+		runs  bool
+	}{
+		{"full server", nil, true},
+		{"source node", config.NodeRoles{config.RoleSource}, true},
+		{"server and source", config.NodeRoles{config.RoleServer, config.RoleSource}, true},
+		{"server node", config.NodeRoles{config.RoleServer}, true},
+		{"live TV node", config.NodeRoles{config.RoleLiveTV}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: db})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := nntptest.Start(t, nntptest.Options{})
+			if _, err := srv.AddYenc("r1@x", []byte("movie bytes"), yenc.EncodeOptions{Name: "movie.mkv"}); err != nil {
+				t.Fatal(err)
+			}
+			nzb := []byte(`<nzb><file subject="Movie.2020.1080p.WEB-DL.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">r1@x</segment></segments></file></nzb>`)
+			k, err := v.Put(ctx, vault.PutRequest{NZB: nzb, Release: core.Release{IndexerID: "idx1", ID: "r1", Name: "Movie.2020.1080p.WEB-DL"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE vault_releases SET health=?,outcome_scope='elsewhere' WHERE key=?`, vault.HealthDead, k); err != nil {
+				t.Fatal(err)
+			}
+			a := &App{vault: v, db: db, fetcher: usenet.New([]config.UsenetProvider{srv.Provider("p", 2)}, usenet.Options{MinIdle: -1})}
+			defer a.fetcher.Close()
+			a.syncProviderScope()
+			a.startRechecker(ctx, tc.roles)
+			defer func() {
+				for i := len(a.closers) - 1; i >= 0; i-- {
+					a.closers[i]()
+				}
+			}()
+			if !tc.runs {
+				if a.rechecker != nil || len(a.closers) != 0 {
+					t.Fatal("a recheck was set up")
+				}
+				time.Sleep(100 * time.Millisecond)
+				if st := srv.Stats(); st.Accepted != 0 {
+					t.Fatalf("%d Usenet connections opened", st.Accepted)
+				}
+				if o, _ := v.(vault.OutcomeReader).Outcome(ctx, k); o.Health != vault.HealthDead {
+					t.Fatalf("rechecked: %+v", o)
+				}
+				return
+			}
+			if len(a.closers) != 1 {
+				t.Fatalf("%d closers registered, want one", len(a.closers))
+			}
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				o, err := v.(vault.OutcomeReader).Outcome(ctx, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if o.Health == vault.HealthOK && o.Scope == "" {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("not rechecked: %+v", o)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			// Settings reloads change nothing about the walk's setup.
+			for range 3 {
+				a.syncProviderScope()
+			}
+			if len(a.closers) != 1 {
+				t.Fatalf("%d closers after reloads, want one", len(a.closers))
+			}
+		})
 	}
 }
 

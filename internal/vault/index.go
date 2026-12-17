@@ -765,7 +765,10 @@ func (v *library) SpeedSampleKeys(ctx context.Context) ([]Key, error) {
 }
 
 func (v *library) Entry(ctx context.Context, k Key) (Entry, error) {
-	return scan(v.DB.QueryRowContext(ctx, "SELECT "+columns+" FROM vault_releases WHERE key=? AND dead=0", k))
+	var scope string
+	x, e := scanEntry(v.DB.QueryRowContext(ctx, "SELECT "+columns+",outcome_scope FROM vault_releases WHERE key=? AND dead=0", k), &scope)
+	x.Scope = scope
+	return x, e
 }
 func (v *library) entries(ctx context.Context, where string, args ...any) ([]Entry, error) {
 	return v.queryEntries(ctx, "SELECT "+columns+" FROM vault_releases WHERE dead=0 AND "+where, args...)

@@ -123,7 +123,9 @@ func (run *recheckRun) state(name string) string {
 	return fmt.Sprintf("%d/%s", h, scope)
 }
 
-// walk steps until the rechecker idles or asks to wait, and says which.
+// walk steps until the rechecker idles, pauses for a lockout or asks to
+// wait longer than the pace, and says which. It skips the pace between
+// checks without moving the clock; the loop tests cover the pace.
 func (run *recheckRun) walk() string {
 	run.t.Helper()
 	for range 50 {
@@ -131,9 +133,13 @@ func (run *recheckRun) walk() string {
 		if idle {
 			return "idle"
 		}
+		if wait == recheckLockoutPoll {
+			return "paused"
+		}
 		if wait > time.Hour/recheckPerHour {
 			return "wait " + wait.Round(time.Minute).String()
 		}
+		run.r.lastCheck = time.Time{}
 	}
 	run.t.Fatal("the walk does not end")
 	return ""
@@ -193,13 +199,18 @@ func TestRecheckAfterAProviderChange(t *testing.T) {
 		run.r.step(t.Context())
 		run.expect("after", run.state("a"), deadOn("S1"))
 	})
-	t.Run("a provider is locked out: no check", func(t *testing.T) {
+	t.Run("a provider is locked out: paused, then resumed where it stood", func(t *testing.T) {
 		run := newRecheckRun(t)
 		run.add("a", "S1", 30)
-		run.locked = true
-		run.expect("walk", run.walk(), "wait 1h0m0s")
-		run.expect("after", run.state("a"), deadOn("S1"))
-		run.expect("checks", run.v.seen(), "")
+		run.add("b", "S1", 20)
+		run.v.during = func() { run.locked = true; run.v.during = nil } // after the first check
+		run.expect("walk", run.walk(), "paused")
+		first := run.v.seen()
+		run.expect("walk while locked", run.walk(), "paused")
+		run.expect("checks while locked", run.v.seen(), first)
+		run.locked = false
+		run.expect("after the lockout", run.walk(), "wait 1h0m0s") // the first check's answer was dropped
+		run.expect("checks", run.v.seen(), run.inKeyOrder("a", "b"))
 	})
 }
 
@@ -277,12 +288,12 @@ func TestRecheckLoopPaceIdleAndProviderChange(t *testing.T) {
 	clock := run.now
 	var waits []time.Duration
 	r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
-	r.wait = func(ctx context.Context, d time.Duration) bool {
+	r.wait = func(ctx context.Context, d time.Duration, _ <-chan struct{}) (bool, bool) {
 		mu.Lock()
 		waits = append(waits, d)
 		clock = clock.Add(d)
 		mu.Unlock()
-		return ctx.Err() == nil
+		return false, ctx.Err() == nil
 	}
 	idle := make(chan struct{}, 4)
 	r.onIdle = func() { idle <- struct{}{} }
@@ -358,7 +369,7 @@ func TestRecheckDropsAResultWhenALockoutBegins(t *testing.T) {
 	run.add("a", "S1", 10)
 	run.v.answers["a@x"] = errMissing
 	run.v.during = func() { run.locked = true }
-	run.expect("walk", run.walk(), "wait 1h0m0s")
+	run.expect("walk", run.walk(), "paused")
 	run.expect("after", run.state("a"), deadOn("S1"))
 }
 
@@ -435,12 +446,12 @@ func TestRecheckChecksPluginDocumentsFromStoredBytesAtTheSamePace(t *testing.T) 
 	clock := run.now
 	var mu sync.Mutex
 	r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
-	r.wait = func(ctx context.Context, d time.Duration) bool {
+	r.wait = func(ctx context.Context, d time.Duration, _ <-chan struct{}) (bool, bool) {
 		mu.Lock()
 		waits = append(waits, d)
 		clock = clock.Add(d)
 		mu.Unlock()
-		return ctx.Err() == nil
+		return false, ctx.Err() == nil
 	}
 	idle := make(chan struct{}, 1)
 	r.onIdle = func() { idle <- struct{}{} }
@@ -463,4 +474,238 @@ func TestRecheckChecksPluginDocumentsFromStoredBytesAtTheSamePace(t *testing.T) 
 			t.Fatalf("checks closer than %v apart: %v", time.Hour/recheckPerHour, waits)
 		}
 	}
+}
+
+// A record's snapshot carries its scope, so a conditional write made from
+// it sees a scope change as a change.
+func TestEntryCarriesItsScope(t *testing.T) {
+	run := newRecheckRun(t)
+	run.add("a", "S1", 10)
+	e, err := run.lib.Entry(t.Context(), run.keys["a"])
+	if err != nil || e.Scope != "S1" {
+		t.Fatalf("entry scope %q (%v), want S1", e.Scope, err)
+	}
+	if stored, err := run.lib.MarkCheckedHealthIfUnchanged(t.Context(), e, HealthOK, run.scope); err != nil || !stored {
+		t.Fatalf("unchanged snapshot: stored=%v %v", stored, err)
+	}
+	run.add("b", "S1", 10)
+	e, _ = run.lib.Entry(t.Context(), run.keys["b"])
+	if _, err := run.db.ExecContext(t.Context(), `UPDATE vault_releases SET outcome_scope='S0' WHERE key=?`, run.keys["b"]); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := run.lib.MarkCheckedHealthIfUnchanged(t.Context(), e, HealthOK, run.scope); err != nil || stored {
+		t.Fatalf("snapshot after a scope change: stored=%v %v", stored, err)
+	}
+}
+
+// pendingWaits is a fake clock whose every wait stays pending until a kick
+// (or the end) wakes it; the test moves the clock.
+type pendingWaits struct {
+	mu    sync.Mutex
+	clock time.Time
+	waits chan time.Duration // a wait began
+}
+
+func (p *pendingWaits) now() time.Time { p.mu.Lock(); defer p.mu.Unlock(); return p.clock }
+
+func (p *pendingWaits) advance(d time.Duration) { p.mu.Lock(); p.clock = p.clock.Add(d); p.mu.Unlock() }
+
+func (p *pendingWaits) wait(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, bool) {
+	p.waits <- d
+	select {
+	case <-ctx.Done():
+		return false, false
+	case <-wake:
+		return true, true
+	}
+}
+
+// A kick wakes any wait. The walk then keeps the pace after its last check
+// however often it is woken, resumes its hour between retries when the
+// providers are the same, and starts again at once (pace allowing) when
+// they changed.
+func TestRecheckKickWakesWaitsAndKeepsThePace(t *testing.T) {
+	gap := time.Hour / recheckPerHour
+	run := newRecheckRun(t)
+	run.add("a", "S1", 10)
+	run.v.answers["a@x"] = errors.New("connection reset")
+	p := &pendingWaits{clock: run.now, waits: make(chan time.Duration, 8)}
+	r := NewRechecker(run.lib, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
+	defer r.Close()
+	r.now, r.wait = p.now, p.wait
+	idle := make(chan struct{}, 4)
+	r.onIdle = func() { idle <- struct{}{} }
+	next := func(step string) time.Duration {
+		t.Helper()
+		select {
+		case d := <-p.waits:
+			return d
+		case <-idle:
+			return 0
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the walk neither waits nor idles; checks %q", step, run.v.seen())
+		}
+		return 0
+	}
+	expectWait := func(step string, lo, hi time.Duration) {
+		t.Helper()
+		if d := next(step); d < lo || d > hi {
+			t.Fatalf("%s: waits %v, want %v to %v; checks %q", step, d, lo, hi, run.v.seen())
+		}
+	}
+	r.Kick()
+	expectWait("after the first check", gap, gap)
+	run.expect("first check", run.v.seen(), "a@x")
+	for range 3 { // woken within the pace: no check, the pace resumes
+		r.Kick()
+		expectWait("woken within the pace", gap, gap)
+	}
+	p.advance(gap)
+	r.Kick()
+	expectWait("the hour between retries", time.Hour-gap, time.Hour-gap)
+	for range 2 { // same providers: back to the hour
+		r.Kick()
+		expectWait("woken in the hour, same providers", time.Hour-gap, time.Hour-gap)
+	}
+	run.expect("checks in the hour", run.v.seen(), "a@x")
+	run.v.mu.Lock()
+	run.v.answers["a@x"] = errMissing
+	run.v.mu.Unlock()
+	run.setScope("S3")
+	r.Kick() // the providers changed: a new walk, at once
+	expectWait("after the provider change", gap, gap)
+	run.expect("checks after the change", run.v.seen(), "a@x a@x")
+	run.expect("after", run.state("a"), deadOn("S3"))
+	run.setScope("S4")
+	r.Kick() // changed again within the pace: the new walk waits for it
+	expectWait("changed within the pace", gap, gap)
+	run.expect("checks within the pace", run.v.seen(), "a@x a@x")
+	p.advance(gap)
+	r.Kick()
+	expectWait("after the pace", gap, gap)
+	run.expect("checks after the pace", run.v.seen(), "a@x a@x a@x")
+}
+
+// A walk paused by a lockout lists nothing and keeps its place; a kick does
+// not make it list either.
+func TestRecheckLockoutListsNothing(t *testing.T) {
+	run := newRecheckRun(t)
+	run.add("a", "S1", 10)
+	store := &countingStore{library: run.lib}
+	r := NewRechecker(store, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
+	r.now = func() time.Time { return run.now }
+	run.locked = true
+	for range 3 {
+		if wait, idle := r.step(t.Context()); idle || wait != recheckLockoutPoll {
+			t.Fatalf("locked step: wait %v idle %v", wait, idle)
+		}
+	}
+	run.expect("lists while locked", fmt.Sprint(store.lists.Load()), "0")
+	run.expect("checks while locked", run.v.seen(), "")
+	run.locked = false
+	if _, idle := r.step(t.Context()); idle {
+		t.Fatal("idle after the lockout")
+	}
+	run.expect("checks after the lockout", run.v.seen(), "a@x")
+}
+
+// A record removed between the listing and its check is settled; a missing
+// payload is not, since a peer may still hold it.
+func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, prep string
+		want       string
+	}{
+		{"removed", `UPDATE vault_releases SET dead=1 WHERE key=?`, "idle"},
+		{"payload missing", `UPDATE vault_releases SET len=len+1000000 WHERE key=?`, "wait 1h0m0s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := newRecheckRun(t)
+			run.add("a", "S1", 10)
+			list, err := run.lib.StaleDead(t.Context(), "", 1)
+			if err != nil || len(list) != 1 {
+				t.Fatalf("listing %v %v", list, err)
+			}
+			if _, err := run.db.ExecContext(t.Context(), tc.prep, run.keys["a"]); err != nil {
+				t.Fatal(err)
+			}
+			run.lib.DropCache()
+			run.r.pass, run.r.started = run.scope, run.now
+			got := "wait 1h0m0s"
+			if run.r.check(t.Context(), list[0], run.scope) {
+				got = "idle"
+			}
+			run.expect("after", got, tc.want)
+		})
+	}
+}
+
+// Across nodes sharing the vault only the node owning the walk checks: two
+// nodes kicked together check each stale record once between them, and when
+// the owner stops during its hour between retries the other takes over.
+// (The walk is held on a PostgreSQL session lock; a lock lost with its
+// connection is not noticed until the walk ends, a limit of the lock.)
+func TestRecheckOneWalkAcrossNodes(t *testing.T) {
+	run := newRecheckRun(t)
+	if store.DialectOf(run.db) != store.Postgres {
+		t.Skip("one node per SQLite database")
+	}
+	names := []string{"r0", "r1", "r2", "r3"}
+	for i, n := range names {
+		run.add(n, "S1", int64(10+i))
+		run.v.answers[n+"@x"] = errMissing
+	}
+	run.v.answers["r3@x"] = errors.New("connection reset") // left for the next walk
+	run.v.during = func() { time.Sleep(10 * time.Millisecond) }
+	key := "vault:recheck:test-" + fmt.Sprint(time.Now().UnixNano())
+	long := make(chan string, 8)
+	node := func(name string, s Store) *Rechecker {
+		r := NewRechecker(s, run.v, func() (string, bool) { return run.scope, run.locked }, nil)
+		r.SetOwner(func(ctx context.Context) (func(), bool, error) { return store.TrySessionLock(ctx, run.db, key) })
+		var mu sync.Mutex
+		clock := run.now
+		r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+		r.wait = func(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, bool) {
+			mu.Lock()
+			clock = clock.Add(d)
+			mu.Unlock()
+			if d > recheckOwnerRetry { // the hour between walks
+				long <- name
+				select {
+				case <-ctx.Done():
+					return false, false
+				case <-wake:
+					return true, true
+				}
+			}
+			select { // pace and retries pass quickly in this test
+			case <-ctx.Done():
+				return false, false
+			case <-time.After(time.Millisecond):
+				return false, true
+			}
+		}
+		return r
+	}
+	a, b := node("a", run.lib), node("b", run.lib) // one store: a payload any node can read
+	defer a.Close()
+	defer b.Close()
+	a.Kick()
+	b.Kick()
+	var owner string
+	select {
+	case owner = <-long: // one walk ended, waiting out its hour for r3
+	case <-time.After(20 * time.Second):
+		t.Fatalf("no walk ended; checks %q", run.v.seen())
+	}
+	run.expect("checks by the owner", run.v.seen(), run.inKeyOrder(names...))
+	map[string]*Rechecker{"a": a, "b": b}[owner].Close() // the owner stops
+	deadline := time.Now().Add(20 * time.Second)
+	for len(strings.Fields(run.v.seen())) < len(names)+1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the other node did not take over; checks %q", run.v.seen())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	run.expect("after the handover", run.v.seen(), run.inKeyOrder(names...)+" r3@x")
 }

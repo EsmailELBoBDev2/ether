@@ -1672,6 +1672,41 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	return d, err
 }
 
+// BatchSeriesDisplayTitles reads the parent facts consumed by episode and
+// season cards. Policies that need full titles retain the normal batch path.
+func (s *Service) BatchSeriesDisplayTitles(ctx context.Context, viewer *core.Viewer, keys []core.RatingKey) ([]core.Title, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if !core.PublishedAvailability(ctx) {
+		return s.BatchTitles(ctx, viewer, keys)
+	}
+	for _, key := range keys {
+		if key.Kind() != core.KindShow || key.Allocated() {
+			return s.BatchTitles(ctx, viewer, keys)
+		}
+	}
+	ctx = core.WithCatalogViewer(s.NoProviderWait(ctx), viewer)
+	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.visibilityRows(ctx, v, keys, core.FactStudios)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return s.BatchTitles(ctx, viewer, keys)
+	}
+	titles := make([]core.Title, 0, len(rows))
+	for _, key := range keys {
+		if title, ok := rows[key]; ok {
+			titles = append(titles, title)
+		}
+	}
+	return s.allowTitles(s.preparePageVisibility(ctx, v, titles), v, titles)
+}
+
 // BatchTitles authorizes and returns titles for keys in the requested order
 // using batched catalogue, plugin, availability, and parent lookups rather
 // than per-item detail enrichment, watch-state, or artwork queries. Keys that

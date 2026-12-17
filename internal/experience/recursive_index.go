@@ -184,7 +184,10 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		}
 		bq := core.BrowseQuery{
 			Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: offset, Limit: window, NoTotal: q.NoTotal,
-			ListDisplayFacts: filter.Query == "" && typ == core.TypeEpisode && ex.AvailabilityInSQL && (s.d.Protocol == "jellyfin" || s.d.Protocol == "emby"),
+			// Jellyfin's episode artwork and editions read the same page again.
+			// Keep one complete snapshot from the page hydration so those
+			// readers do not need a second cold title and facts batch.
+			ListDisplayFacts: filter.Query == "" && typ == core.TypeEpisode && ex.AvailabilityInSQL && s.d.Protocol == "emby",
 		}
 		if q.Sort.IsLastViewed() {
 			bq.Sort, bq.SortLastViewed, bq.SortViewerID = core.SortTitle, true, v.ID

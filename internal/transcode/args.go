@@ -33,8 +33,9 @@ type runSpec struct {
 	HealTimestamps      bool
 	CopyOrigin          bool // retain audio from the measured video presentation origin
 
-	qualityRejectedSpeed float64
-	toneMapQualityLift   bool
+	qualityRejectedSpeed  float64
+	toneMapQualityLift    bool
+	tryUnmeasuredSoftware bool
 
 	// CopyOriginLead is how long before its presentation the measured origin
 	// keyframe is decoded (PTS minus DTS).

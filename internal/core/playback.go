@@ -89,6 +89,9 @@ type HLSRequest struct {
 	PMSDASH bool
 	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
+	// TryUnmeasuredSoftware allows an encode at the requested quality before
+	// there is a speed sample for its software route.
+	TryUnmeasuredSoftware bool `json:",omitempty"`
 	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.
 	DASHOriginalQuality bool
 

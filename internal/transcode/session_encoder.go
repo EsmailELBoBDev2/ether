@@ -910,6 +910,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		Rate:                 rp.rate,
 		toneMapQualityLift:   toneMapQualityLift,
 	}
+	spec.tryUnmeasuredSoftware = s.tryUnmeasuredSoftware
 	if s.adaptiveHLS {
 		spec.AdaptiveHLS = true
 		spec.VelaRungSwitch = s.velaRungSwitch

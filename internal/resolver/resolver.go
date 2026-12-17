@@ -2472,14 +2472,24 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	reqLang := profileRequiredLanguage(profile)
 	requiredLangRejected := reqLang != "" && traceHasRequiredProfileLanguageRejection(&trace)
 	rescueTried, rescueSkipped := false, false
+	skipLiveRescue := func(rescueCtx context.Context, search core.SearchRequest, rows []core.Release) func() bool {
+		fallbackReq := req
+		fallbackReq.Prefer, fallbackReq.PreferredOnly = requestedPreference, preferredOnly
+		if failedPreference != "" {
+			fallbackReq.Exclude = append(slices.Clone(fallbackReq.Exclude), failedPreference)
+		}
+		return func() bool {
+			return s.fallbackHasPlayable(rescueCtx, route, fallbackReq, search, profile, rows)
+		}
+	}
 	discoverRescue := func(rescueCtx context.Context, freshBudget bool) rescueAnswer {
 		if route != nil && route.fallback && route.rescue != nil {
 			answer := *route.rescue
 			answer.elapsed = 0
 			return answer
 		}
-		answer := s.discoverRescue(rescueCtx, sreq, freshBudget)
-		if shareDiscovery {
+		answer := s.discoverRescue(rescueCtx, sreq, freshBudget, skipLiveRescue(rescueCtx, sreq, searchedRows))
+		if shareDiscovery && answer.shareable() {
 			route.rescue = &answer
 		}
 		return answer
@@ -2497,6 +2507,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// An answer with only rejected releases leaves Play with no usable
 		// copy. Try broader discovery within the remaining discovery budget.
 		answer := discoverRescue(ctx, playbackSearch(ctx))
+		rescueSkipped = answer.path == rescueSkippedPath
+		rescueTried = !rescueSkipped
 		var rejected bool
 		cands, results, rejected, err = s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates", answer)
 		clientRejected = clientRejected || rejected
@@ -2839,11 +2851,15 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueReady = answer
 		defer func() {
 			cancel()
-			if found, ok := <-answer; ok && shareDiscovery && len(found.releases) != 0 {
-				route.rescue = &found
+			if found, ok := <-answer; ok {
+				if found.path == rescueSkippedPath {
+					trace.Discovery = append(trace.Discovery, DiscoveryTrace{Path: found.path, Rescue: true})
+				} else if shareDiscovery && len(found.releases) != 0 {
+					route.rescue = &found
+				}
 			}
 		}()
-		go func(search core.SearchRequest, seen []core.Release) {
+		go func(search core.SearchRequest, seen []core.Release, skipLive func() bool) {
 			defer close(answer)
 			defer early.recoverSearchPanic("cold rescue search", func(error) {
 				answer <- rescueAnswer{path: "live-partial"}
@@ -2853,7 +2869,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			select {
 			case <-rescueCtx.Done():
 			case <-timer.C:
-				found := s.discoverRescue(rescueCtx, search, false)
+				found := s.discoverRescue(rescueCtx, search, false, skipLive)
 				if rescueCtx.Err() == nil && !pastPlayDeadlineWithUnverified(rescueCtx) {
 					// Discovery checks occupy the same slots as the initial slate.
 					// The rescue path will adopt checks for matching file targets.
@@ -2864,7 +2880,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				}
 				answer <- found
 			}
-		}(sreq, slices.Clone(results))
+		}(sreq, slices.Clone(results), skipLiveRescue(rescueCtx, sreq, slices.Clone(searchedRows)))
 	}
 	primaryUncached := false
 	for batch := cands; ; {
@@ -2964,13 +2980,22 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		} else {
 			select {
 			case answer = <-rescueReady:
-				if shareDiscovery {
+				if answer.path == rescueSkippedPath {
+					// Validation may have found more rows or invalidated the
+					// fallback's ready state while the hedge was pending.
+					answer = discoverRescue(ctx, false)
+					if answer.path != rescueSkippedPath {
+						trace.Discovery = append(trace.Discovery, DiscoveryTrace{Path: rescueSkippedPath, Rescue: true})
+					}
+				} else if shareDiscovery && answer.shareable() {
 					route.rescue = &answer
 				}
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
+		rescueSkipped = answer.path == rescueSkippedPath
+		rescueTried = !rescueSkipped
 		rescueCands, updatedResults, rejected, rerr := s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-accepted-primary", answer)
 		results = updatedResults
 		clientRejected = clientRejected || rejected
@@ -3255,6 +3280,10 @@ type rescueSearcher interface {
 }
 
 func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]core.Release, string) {
+	return s.searchRescueWithPolicy(ctx, req, nil)
+}
+
+func (s *Service) searchRescueWithPolicy(ctx context.Context, req core.SearchRequest, skipLive func() bool) ([]core.Release, string) {
 	req.Daily = req.Daily || s.dailyShows.known(req, s.now)
 	rs, ok := s.indexer.(rescueSearcher)
 	if !ok {
@@ -3283,6 +3312,9 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 			s.finishSearch(rctx, req, results, gather)
 		}
 		return results, "cache"
+	}
+	if skipLive != nil && skipLive() {
+		return nil, rescueSkippedPath
 	}
 	if core.CachedIndexerSearch(ctx) {
 		core.NoteSearchIncomplete(ctx)

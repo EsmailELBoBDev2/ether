@@ -116,3 +116,29 @@ func routedReleases(ctx context.Context, releases []core.Release) []core.Release
 		return !route.allows(rel)
 	})
 }
+
+// fallbackHasPlayable ranks the search rows Pass 2 will inherit under its
+// source filter. A torrent must already be ready to stream to save a rescue.
+func (s *Service) fallbackHasPlayable(ctx context.Context, route *usenetRouting, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, rows []core.Release) bool {
+	if route == nil || route.only || route.fallback || req.PreferredOnly || len(rows) == 0 {
+		return false
+	}
+	fallback := &usenetRouting{fallback: true, preferLocal: route.preferLocal}
+	ctx = context.WithValue(ctx, usenetRoutingKey{}, fallback)
+	ranked, _, err := s.rankCandidatesLocal(ctx, req, search, profile, rows, nil, "", false)
+	if err != nil {
+		return false
+	}
+	if autoVersion(req.Prefer) {
+		ranked = acceptableVariantAudio(clearIdentityVariants(ranked))
+	}
+	return slices.ContainsFunc(ranked, func(c candidate) bool {
+		if c.rel.OpensOnDemand() {
+			return false
+		}
+		if protocolOf(c.rel) == core.ProtocolTorrent {
+			return !s.recentlyUncachedTorrent(c.rel) && (c.verified || s.candidateKnownCached(c))
+		}
+		return c.rel.GrantedLocalFile() || c.verified
+	})
+}

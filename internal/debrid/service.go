@@ -142,7 +142,7 @@ type Service struct {
 	// pendingRemovals are deletes not sent yet, one entry per item while
 	// any of them is pending; a take-up meanwhile marks it, and no delete
 	// of the item is sent.
-	pendingRemovals map[leaseKey]*pendingRemoval
+	pendingRemovals map[removalKey]*pendingRemoval
 
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata
@@ -2797,7 +2797,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	// An existing item this acquisition adopts (found, remembered, held or
 	// named by another node's add) is taken up: a delete of it still
 	// pending here is not sent.
-	s.takeUp(account.ID, torrentID)
+	s.takeUp(e.accountFP(), torrentID)
 	readyStarted := time.Now()
 	acquire := func() (*Acquired, error) {
 		if req.Private && !req.privateChecked {
@@ -2877,7 +2877,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		if cerr == nil {
 			defer release()
 			req.TorrentID = id
-			s.takeUp(account.ID, id)
+			s.takeUp(e.accountFP(), id)
 			acq, err = acquire()
 		} else {
 			err = cerr
@@ -2887,7 +2887,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	// A pending item the provider named (found, reconciled or answered for
 	// an add of a hash it already held) is taken up as well; a trial whose
 	// own item's delete is pending names none.
-	s.takeUp(account.ID, pendingTorrent(err))
+	s.takeUp(e.accountFP(), pendingTorrent(err))
 	if errors.Is(err, errAddsPaused) {
 		// Skipped without a provider call: says nothing about the torrent.
 		return Payload{}, err

@@ -312,7 +312,7 @@ func TestRemovalClosingVetoes(t *testing.T) {
 	}{
 		{"switched off", func(*claimAttempt) (bool, func(context.Context, string) bool) { return false, nil }, true},
 		{"taken up", func(a *claimAttempt) (bool, func(context.Context, string) bool) {
-			a.scope.svc.takeUp(a.scope.providerID, "T1")
+			a.scope.svc.takeUp(a.scope.accountFP, "T1")
 			return true, nil
 		}, true},
 		{"a read cancelled", func(*claimAttempt) (bool, func(context.Context, string) bool) {

@@ -121,6 +121,37 @@ func (r AcquireRequest) enabledNow(svc *Service) bool {
 	return r.RemoveUncached && (r.Private || svc == nil || svc.Config().RemoveUncached)
 }
 
+// removalKey names an item on an account: the account's fingerprint (as
+// the claims record it), not a provider id, since two configured providers
+// can share one account's credentials.
+type removalKey struct{ account, id string }
+
+// accountOf returns the account fingerprint of a configured provider, ""
+// when it is not configured.
+func (s *Service) accountOf(providerID string) string {
+	if s == nil {
+		return ""
+	}
+	if e := s.entryByID(providerID); e != nil {
+		return e.accountFP()
+	}
+	return ""
+}
+
+// providersOn returns the configured providers on account, and also.
+func (s *Service) providersOn(account, also string) []string {
+	ids := []string{also}
+	if s == nil {
+		return ids
+	}
+	for _, e := range s.active() {
+		if id := e.config().ID; id != also && e.accountFP() == account {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // pendingRemoval is one item with deletes pending: every registration of
 // it shares the taken flag, and the entry lives until the last of them is
 // done (refs, under playTrialsMu).
@@ -137,10 +168,10 @@ func (a *claimAttempt) pend(id string) (done func()) {
 	if s.svc == nil {
 		return func() {}
 	}
-	key := leaseKey{s.providerID, id}
+	key := removalKey{s.accountFP, id}
 	s.svc.playTrialsMu.Lock()
 	if s.svc.pendingRemovals == nil {
-		s.svc.pendingRemovals = map[leaseKey]*pendingRemoval{}
+		s.svc.pendingRemovals = map[removalKey]*pendingRemoval{}
 	}
 	p := s.svc.pendingRemovals[key]
 	if p == nil {
@@ -164,36 +195,51 @@ func (a *claimAttempt) pend(id string) (done func()) {
 // takeUpLocked marks a pending delete of the item as taken up: a Play, an
 // acquisition or a queued download now uses it. The caller holds
 // playTrialsMu.
-func (s *Service) takeUpLocked(key leaseKey) {
+// An unknown account (a provider no longer configured) marks the item's
+// id on every account: keeping too much is the safe side.
+func (s *Service) takeUpLocked(key removalKey) {
+	if key.account == "" {
+		for k, p := range s.pendingRemovals {
+			if k.id == key.id {
+				p.taken.Store(true)
+			}
+		}
+		return
+	}
 	if p := s.pendingRemovals[key]; p != nil {
 		p.taken.Store(true)
 	}
 }
 
-// takeUp marks a pending delete of an existing item an acquisition adopts
-// (found on the account, remembered, held, or named by another node) as
-// taken up. It never waits for anything but the map's lock.
-func (s *Service) takeUp(provider, id string) {
+// takeUp marks a pending delete of an existing item on account that an
+// acquisition adopts (found on the account, remembered, held, or named by
+// another node) as taken up, whichever configured provider it came
+// through. It never waits for anything but the map's lock.
+func (s *Service) takeUp(account, id string) {
 	if s == nil || id == "" {
 		return
 	}
 	s.playTrialsMu.Lock()
-	s.takeUpLocked(leaseKey{provider, id})
+	s.takeUpLocked(removalKey{account, id})
 	s.playTrialsMu.Unlock()
 }
 
 // followsQueued reports a queued download on this node that follows the
-// item. It never waits: a busy lock counts as one.
-func (s *Service) followsQueued(provider, hash, id string) bool {
+// item on the account, through any configured provider. It never waits: a
+// busy lock counts as one.
+func (s *Service) followsQueued(provider, account, hash, id string) bool {
 	if s == nil {
 		return false
 	}
 	if !s.queuedMu.TryLock() {
 		return true
 	}
-	defer s.queuedMu.Unlock()
 	q, ok := s.queued[s.queuedByHash[strings.ToLower(hash)]]
-	return ok && q.provider == provider && q.torrent == id
+	s.queuedMu.Unlock()
+	if !ok || q.torrent != id {
+		return false
+	}
+	return q.provider == provider || s.accountOf(q.provider) == account
 }
 
 // itemHasher reads the info hash of one item by its id (one request); an
@@ -307,19 +353,27 @@ func (a *claimAttempt) recheck(ctx context.Context, id string, mayRemove func(co
 	return !a.othersCommitted(ctx, id) && !a.adoptionRecorded(ctx, id) && (mayRemove == nil || mayRemove(ctx, id))
 }
 
-// adoptionRecorded reports an acquisition on any node that recorded the
-// item as the hash's torrent on this provider: a queued download or a Play
-// that found the item on the account, or was handed it, writes that record
-// (setKnown) and no add claim. The trial that made the item never records
-// its id there before its delete. An unreadable answer counts as one.
+// adoptionRecorded reports, from what is committed, that an acquisition on
+// any node adopted the item on this account: a provider's recorded torrent
+// for the hash naming it (through any configured provider on the account),
+// or a pending answer for the account naming it (a private Play keeps no
+// torrent record). An unreadable answer counts as one.
 func (a *claimAttempt) adoptionRecorded(ctx context.Context, id string) bool {
 	s := a.scope
 	if s.w == nil || s.w.db == nil {
 		return true
 	}
+	providers := s.svc.providersOn(s.accountFP, s.providerID)
+	hash := strings.ToLower(s.hash)
+	q := `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_torrents WHERE provider_id IN (?` + strings.Repeat(",?", len(providers)-1) + `) AND info_hash IN (?, ?) AND torrent_id=?)
+ OR EXISTS (SELECT 1 FROM debrid_answers WHERE account=? AND info_hash=? AND file_key='' AND verdict=? AND torrent_id=? AND expires_at>?) THEN 1 ELSE 0 END`
+	args := make([]any, 0, len(providers)+8)
+	for _, p := range providers {
+		args = append(args, p)
+	}
+	args = append(args, hash, s.hash, id, s.accountFP, hash, answerPending, id, s.now().Unix())
 	var n int
-	err := s.w.db.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_torrents WHERE provider_id=? AND info_hash IN (?, ?) AND torrent_id=?) THEN 1 ELSE 0 END`,
-		s.providerID, strings.ToLower(s.hash), s.hash, id).Scan(&n)
+	err := s.w.db.QueryRowContext(ctx, q, args...).Scan(&n)
 	return err != nil || n > 0
 }
 
@@ -353,7 +407,7 @@ var errRemovalKept = errors.New("debrid: removal kept at the last check")
 func (a *claimAttempt) lastCheck(ctx context.Context, reason claimReason, id string) context.Context {
 	return context.WithValue(ctx, removeGuardKey{}, func() bool {
 		return snapshotRemoval(ctx, a, reason, id).key.Would() && !a.isTaken() &&
-			!a.scope.svc.followsQueued(a.scope.providerID, a.scope.hash, id)
+			!a.scope.svc.followsQueued(a.scope.providerID, a.scope.accountFP, a.scope.hash, id)
 	})
 }
 

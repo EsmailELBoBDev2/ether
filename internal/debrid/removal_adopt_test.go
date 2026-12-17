@@ -276,7 +276,7 @@ func TestRemovalAdoptionChecks(t *testing.T) {
 			t.Run(kind+"/"+row.name+" adopting the item marks its pending delete", func(t *testing.T) {
 				e := newAdoptEnv(t, kind, 0)
 				scope := claimTestScope(e.db, kind, true)
-				scope.svc, scope.providerID = e.a, e.a.active()[0].config().ID
+				scope.svc, scope.providerID, scope.accountFP = e.a, e.a.active()[0].config().ID, e.a.active()[0].accountFP()
 				a := takeupAttempt(t, scope, "77")
 				defer a.pend("77")()
 				e.f.listed.Store(true)
@@ -406,5 +406,95 @@ func TestRemovalStartIdentity(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Evidence of adoption is keyed by the account, not the provider id: one
+// account's credentials configured under two provider ids share it. An
+// acquisition through the other id takes the pending delete up, a queued
+// download through it stops the delete, and its committed record keeps
+// the item at the delete's re-check, as does a committed pending answer
+// for the account (a private Play keeps no torrent record).
+func TestRemovalAdoptionSameAccountTwoIDs(t *testing.T) {
+	for _, kind := range deletingKinds {
+		setup := func(t *testing.T) (*lifecycleAccount, *sql.DB, *Service, *claimAttempt) {
+			f := newLifecycle(t, kind, "cleanup")
+			db := store.OpenTest(t)
+			svc := f.serviceAs(db, nil, "account", "account2")
+			e := svc.entryByID("account")
+			scope := claimTestScope(db, kind, true)
+			scope.svc, scope.providerID, scope.accountFP, scope.now = svc, "account", e.accountFP(), f.clock.now
+			a := takeupAttempt(t, scope, "77")
+			t.Cleanup(a.pend("77"))
+			return f, db, svc, a
+		}
+		t.Run(kind+"/a Play through the other id takes it up", func(t *testing.T) {
+			f, _, svc, a := setup(t)
+			f.listed.Store(true)
+			_, err := svc.acquireOn(core.WithExplicitPlay(t.Context()), svc.entryByID("account2"), Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), TorrentID: "77"}, acquireReq(false).Choose, false, false)
+			if pendingTorrent(err) != "77" {
+				t.Fatalf("Play: %v", err)
+			}
+			if !a.isTaken() {
+				t.Fatal("the pending delete was not marked taken")
+			}
+		})
+		t.Run(kind+"/a queued download through the other id", func(t *testing.T) {
+			_, _, svc, a := setup(t)
+			for _, row := range []struct {
+				provider, item string
+				leaves         bool
+			}{{"account2", "78", true}, {"account2", "77", false}, {"elsewhere", "77", true}} {
+				svc.queuedMu.Lock()
+				svc.setQueuedLocked("title|1", queuedDownload{hash: testHash, provider: row.provider, torrent: row.item, at: claimTestNow})
+				svc.queuedMu.Unlock()
+				if got := sendsAt(a, "77"); got != row.leaves {
+					t.Fatalf("queued on %s naming %s: delete leaves %v, want %v", row.provider, row.item, got, row.leaves)
+				}
+			}
+		})
+		t.Run(kind+"/a record through the other id", func(t *testing.T) {
+			for _, row := range []struct {
+				provider string
+				kept     bool
+			}{{"account2", true}, {"elsewhere", false}} {
+				_, db, _, a := setup(t)
+				if _, err := db.Exec(`INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at) VALUES (?, ?, '77', 0, 1)`, row.provider, testHash); err != nil {
+					t.Fatal(err)
+				}
+				if got := a.adoptionRecorded(t.Context(), "77"); got != row.kept {
+					t.Fatalf("record on %s: kept %v, want %v", row.provider, got, row.kept)
+				}
+			}
+		})
+		t.Run(kind+"/a pending answer for the account", func(t *testing.T) {
+			for _, row := range []struct {
+				name    string
+				account string // "" for the trial's
+				verdict string
+				item    string
+				expires time.Duration
+				kept    bool
+			}{
+				{"names the item", "", answerPending, "77", time.Hour, true},
+				{"expired", "", answerPending, "77", -time.Hour, false},
+				{"another item", "", answerPending, "78", time.Hour, false},
+				{"not pending", "", answerCold, "77", time.Hour, false},
+				{"another account", "fp-elsewhere", answerPending, "77", time.Hour, false},
+			} {
+				f, db, _, a := setup(t)
+				account := row.account
+				if account == "" {
+					account = a.scope.accountFP
+				}
+				if _, err := db.Exec(`INSERT INTO debrid_answers (account, info_hash, file_key, verdict, torrent_id, files, expires_at) VALUES (?, ?, '', ?, ?, 'null', ?)`,
+					account, testHash, row.verdict, row.item, f.clock.now().Add(row.expires).Unix()); err != nil {
+					t.Fatal(err)
+				}
+				if got := a.adoptionRecorded(t.Context(), "77"); got != row.kept {
+					t.Fatalf("%s: kept %v, want %v", row.name, got, row.kept)
+				}
+			}
+		})
 	}
 }

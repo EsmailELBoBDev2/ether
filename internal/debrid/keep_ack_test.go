@@ -53,10 +53,19 @@ func newLifecycle(t *testing.T, kind, state string) *lifecycleAccount {
 }
 
 func (f *lifecycleAccount) service(db *sql.DB, node clusterbus.Node) *Service {
+	return f.serviceAs(db, node, "account")
+}
+
+// serviceAs configures the account under each of ids, in that order of
+// priority: one account's credentials under several provider ids.
+func (f *lifecycleAccount) serviceAs(db *sql.DB, node clusterbus.Node, ids ...string) *Service {
 	opts := fastOpts(f.url)
 	opts.Now = f.clock.now
 	opts.ReadyPolls = 1
-	cfg := config.Debrid{RemoveUncached: f.state.Load() == "cleanup", Providers: []config.DebridProvider{{ID: "account", Kind: f.kind, Enabled: true, APIKey: testKey}}}
+	cfg := config.Debrid{RemoveUncached: f.state.Load() == "cleanup"}
+	for _, id := range ids {
+		cfg.Providers = append(cfg.Providers, config.DebridProvider{ID: id, Kind: f.kind, Enabled: true, APIKey: testKey})
+	}
 	if f.kind == "debridge" {
 		cfg.Providers[0].BaseURL = f.url
 	}

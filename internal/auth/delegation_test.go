@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestDelegationExpiryRevocationAndScope(t *testing.T) {
@@ -92,5 +94,36 @@ func TestDelegationWorksAcrossNodesWithoutUpstreamValidation(t *testing.T) {
 	}
 	if _, err := peer.Authenticate(ctx, token); !errors.Is(err, core.ErrUnauthorized) {
 		t.Fatalf("peer accepted revoked viewer: %v", err)
+	}
+}
+
+func TestDelegationSurvivesLogicalRestore(t *testing.T) {
+	ctx := context.Background()
+	source, _, clock := setup(t)
+	alice, err := source.Authenticate(ctx, "alice-access")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := source.IssueDelegation(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var dump bytes.Buffer
+	if err := store.ExportLogical(ctx, source.db, &dump); err != nil {
+		t.Fatal(err)
+	}
+	target := store.OpenTest(t)
+	if err := store.ImportLogical(ctx, target, &dump); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := New(ctx, target, Options{Now: clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	got, err := restored.Authenticate(ctx, token)
+	if err != nil || got.ID != alice.ID || !got.Delegated || got.IsOwner {
+		t.Fatalf("restored delegation: %+v %v", got, err)
 	}
 }

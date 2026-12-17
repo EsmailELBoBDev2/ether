@@ -3875,6 +3875,7 @@
   "m_08376a25df9701": "Households that want adult titles to be findable in Ether.",
   "m_0838eef439d33e": "Delay",
   "m_0839005fe7c052": "App icon must be 512 KB or smaller.",
+  "m_083927cd2766a5": "Could not load cache information.",
   "m_083b6c082adaa7": "Expires soon",
   "m_083baa7c939605": "You need every byte to pass through Ether, for example to count it or to apply bandwidth limits.",
   "m_083bf2fe19505e": "More options: {title}",

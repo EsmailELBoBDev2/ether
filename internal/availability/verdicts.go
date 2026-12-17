@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -82,10 +83,11 @@ func (s *Service) judgeWithRejections(ctx context.Context, pairs []feedPair, any
 	policy := ev.Key()
 	digests := make([]string, len(pairs))
 	titles := map[core.RatingKey]string{}
+	judgedAt := s.now()
 	for i, p := range pairs {
 		td, seen := titles[p.t.Key]
 		if !seen {
-			td = titleDigest(p.t)
+			td = titleDigest(p.t, judgedAt)
 			titles[p.t.Key] = td
 		}
 		digests[i] = verdictDigest(td, p.r)
@@ -379,14 +381,18 @@ func (s *Service) storedVerdicts(ctx context.Context, policy string, titles map[
 // policy read: identity, names, year and dates, runtime (size sanity),
 // languages, genres and keywords (anime), countries and directors.
 // Popularity and artwork churn do not invalidate a verdict.
-func titleDigest(t *core.Title) string {
+func titleDigest(t *core.Title, now time.Time) string {
 	directors := make([]string, len(t.Directors))
 	for i, d := range t.Directors {
 		directors[i] = d.Name
 	}
-	b, _ := json.Marshal([]any{t.Key, t.Type, t.IDs, t.ShowKey, t.ShowIDs, t.ShowTitle, t.ShowOriginalTitle, t.ShowYear,
+	facts := []any{t.Key, t.Type, t.IDs, t.ShowKey, t.ShowIDs, t.ShowTitle, t.ShowOriginalTitle, t.ShowYear,
 		t.Season, t.Episode, t.AbsoluteEpisode, t.Title, t.OriginalTitle, t.Year, t.Released, t.PrimaryReleased, t.FirstPublicScreening, t.Runtime, t.Genres,
-		t.Keywords, t.AlternativeTitles, t.ShowAlternativeTitles, t.Countries, t.Language, directors})
+		t.Keywords, t.AlternativeTitles, t.ShowAlternativeTitles, t.Countries, t.Language, directors}
+	if t.Type == core.TypeMovie {
+		facts = append(facts, releasepolicy.MoviePublicationFor(t, now))
+	}
+	b, _ := json.Marshal(facts)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

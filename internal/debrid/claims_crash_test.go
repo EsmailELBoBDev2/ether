@@ -282,7 +282,7 @@ func TestRemovalCrashConcurrentStarts(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for _, s := range []*Service{a, b} {
-		wg.Go(func() { s.finishClaimCleanup(t.Context(), "") })
+		wg.Go(func() { c, _ := s.claimCleanup(""); s.finishClaimCleanup(t.Context(), c) })
 	}
 	wg.Wait()
 	flushClaims(t, a.claims)

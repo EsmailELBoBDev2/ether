@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"time"
 )
@@ -103,11 +104,30 @@ func (a *claimAttempt) markRemoving(ctx context.Context) bool {
 	}
 }
 
+// claimCleanup is what one startup cleanup reads from the Service, taken
+// on the caller's goroutine.
+type claimCleanup struct {
+	nodeID, install string
+	db              *sql.DB
+	w               *claimWriter
+	start           time.Time
+	now             func() time.Time
+}
+
+func (s *Service) claimCleanup(nodeID string) (claimCleanup, bool) {
+	c := claimCleanup{nodeID: nodeID, install: s.opts.InstallID, db: s.db, w: s.claims, start: s.claimsStart, now: s.now}
+	return c, c.w != nil && c.db != nil && c.install != ""
+}
+
 func (s *Service) startClaimCleanup(nodeID string) {
+	c, ok := s.claimCleanup(nodeID)
+	if !ok {
+		return
+	}
 	s.cleanups.Add(1)
 	go func() {
 		defer s.cleanups.Done()
-		s.finishClaimCleanup(context.Background(), nodeID)
+		s.finishClaimCleanup(context.Background(), c)
 	}()
 }
 
@@ -116,14 +136,11 @@ func (s *Service) startClaimCleanup(nodeID string) {
 // this installation's rows written by nodeID before this start, still
 // inside their window. A row whose delete may already have left
 // ("removing") is never sent again.
-func (s *Service) finishClaimCleanup(ctx context.Context, nodeID string) {
-	if s.claims == nil || s.db == nil || s.opts.InstallID == "" {
-		return
-	}
-	now := s.now()
-	rows, err := s.db.QueryContext(ctx, `SELECT claim_id, provider_id, provider_kind, account_fp, info_hash, item_id, item_kind, origin, proof, acked_at FROM debrid_claims
+func (s *Service) finishClaimCleanup(ctx context.Context, c claimCleanup) {
+	now := c.now()
+	rows, err := c.db.QueryContext(ctx, `SELECT claim_id, provider_id, provider_kind, account_fp, info_hash, item_id, item_kind, origin, proof, acked_at FROM debrid_claims
 WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND purpose=? AND cached_only=1 AND install_id=? AND node_id=? AND sent_at<? AND cleanup_due>=?`,
-		removeDue, claimAcked, purposeTrial, s.opts.InstallID, nodeID, s.claimsStart.UnixMilli(), now.UnixMilli())
+		removeDue, claimAcked, purposeTrial, c.install, c.nodeID, c.start.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		s.log.Debug("debrid: read unfinished claim cleanup", "err", err)
 		return
@@ -146,8 +163,8 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 		if e == nil || e.config().Kind != d.kind || e.accountFP() != d.account {
 			continue // another account now: nothing proves the item is ours there
 		}
-		scope := &claimScope{svc: s, w: s.claims, now: s.now, providerID: d.provider, kind: d.kind, accountFP: d.account,
-			installID: s.opts.InstallID, purpose: purposeTrial, cachedOnly: true}
+		scope := &claimScope{svc: s, w: c.w, now: c.now, providerID: d.provider, kind: d.kind, accountFP: d.account,
+			installID: c.install, purpose: purposeTrial, cachedOnly: true}
 		a := &claimAttempt{scope: scope, id: d.claimID, sent: true, answered: true, state: claimAcked, itemID: d.item, itemKind: d.itemKind,
 			origin: d.origin, proof: d.proof, ackedAt: time.UnixMilli(d.ackedAt), ackCommitted: true, trial: reasonUncachedTrial, deferred: true}
 		a.saved.Store(true)
@@ -164,7 +181,7 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 				p.mu.Unlock()
 			}
 			var others int
-			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_claims WHERE account_fp=? AND (item_id=? OR info_hash=?) AND claim_id<>?`, d.account, id, d.hash, d.claimID).Scan(&others); running || err != nil || others > 0 {
+			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_claims WHERE account_fp=? AND (item_id=? OR info_hash=?) AND claim_id<>?`, d.account, id, d.hash, d.claimID).Scan(&others); running || err != nil || others > 0 {
 				return false
 			}
 			lease := s.mayRemove(d.provider)

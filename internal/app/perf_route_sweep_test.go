@@ -165,7 +165,35 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 		) t WHERE u.is_owner=1`, at-60, at, at, scale.SweepFactor); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return checkRouteSweepFixture(ctx, db, scale)
+}
+
+func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.Scale) error {
+	for _, axis := range []struct {
+		name, query string
+		want        int
+	}{
+		{"catalogue items", "SELECT COUNT(*) FROM catalog_titles", scale.Rows()},
+		{"collections", "SELECT COUNT(*) FROM collections_specs", 240 * scale.SweepFactor},
+		{"collection members", "SELECT COUNT(*) FROM collections_members", 240 * 48 * scale.SweepFactor},
+		{"add-on collections", "SELECT COUNT(*) FROM collections_specs WHERE browse_group LIKE 'addon:%'", 80 * scale.SweepFactor},
+		{"playlists", "SELECT COUNT(*) FROM state_playlists", 9 * scale.SweepFactor},
+		{"plugin items", "SELECT COUNT(*) FROM plugin_items", scale.PluginItems},
+		{"viewers", "SELECT COUNT(*) FROM auth_users", 1 + scale.Viewers},
+		{"watch history", "SELECT COUNT(*) FROM state_history", 3 * scale.HistoryPerViewer * scale.SweepFactor},
+	} {
+		var got int
+		if err := db.QueryRowContext(ctx, axis.query).Scan(&got); err != nil {
+			return fmt.Errorf("route fixture %s: %w", axis.name, err)
+		}
+		if got != axis.want {
+			return fmt.Errorf("route fixture %s: got %d, want %d", axis.name, got, axis.want)
+		}
+	}
+	return nil
 }
 
 func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
@@ -536,13 +564,8 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 		`{"candidates":[{"releaseId":"fixture-release","name":"Fixture release","score":90}]}`).Scan(&historyID); err != nil {
 		return nil, err
 	}
-	if err := tx.QueryRowContext(ctx, `INSERT INTO collections_specs(spec_json,created_at,updated_at,last_built_at,item_count,build_hash)
-		VALUES(?,?,?,?,1,'route-sweep') RETURNING id`,
-		fmt.Sprintf(`{"name":"Fixture MCP collection","mediaType":"movie","sources":[{"kind":"titles","keys":[%q]}]}`, fmt.Sprint(movie)),
-		now, now, now).Scan(&collectionID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(?,0,?,1)`, collectionID, movie); err != nil {
+	// Use a collection already in the scaled library for the MCP preview.
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM collections_specs WHERE build_hash='matrix-build-1'`).Scan(&collectionID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

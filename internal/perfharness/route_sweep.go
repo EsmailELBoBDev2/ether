@@ -697,7 +697,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 			cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.key.Phase, b.key.Phase), cmp.Compare(a.key.Client, b.key.Client), cmp.Compare(a.key.Variant, b.key.Variant))
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
-	fmt.Fprintln(w, "The PMS-style reference estimates statement counts for a batched implementation. It is an estimate for review; only the observed scaling and read writes affect the verdict.")
+	fmt.Fprintln(w, "The PMS-style reference estimates statement counts for a batched implementation and is for review.")
 	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | PMS-style reference | Verdict |")
 	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 	for _, row := range rows {

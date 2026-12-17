@@ -105,6 +105,7 @@ livetv.virtualGuideCache.prepSem outside No live stream, guide or VOD work in to
 livetv.virtualGuideCache.wake outside No live stream, guide or VOD work in torrent matching.
 livetv.virtualGuideFlight.done outside No live stream, guide or VOD work in torrent matching.
 newznab.Client.identityDone quota Account identity usage writer lifecycle.
+newznab.fetchLog.idle outside The NZB download record is written after the grab, outside Keep search.
 newznab.nzbFlight.done outside NZB grabs are outside Keep search.
 newznab.paceWaiter.ready quota Required site spacing and rate limits.
 newznab.rejectedKeeper.idle outside Unplayable NZB retention is written after the grab, outside Keep search.

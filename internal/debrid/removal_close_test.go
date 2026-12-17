@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,6 +161,34 @@ SELECT 'second', provider_id, provider_kind, account_fp, ?, node_id, install_id,
 			closeWithin(t, s, time.Second) // again
 		})
 	}
+	// A deferred decision still busy at the provider when it is cancelled:
+	// Close returns only once it has returned.
+	t.Run("a deferred decision slow to return", func(t *testing.T) {
+		e := newRecheckEnv(t)
+		entered := make(chan struct{})
+		var returned atomic.Bool
+		remove := func(ctx context.Context, _ string) error {
+			close(entered)
+			<-ctx.Done()
+			time.Sleep(300 * time.Millisecond)
+			returned.Store(true)
+			return ctx.Err()
+		}
+		e.req.cleanupAdded(e.ctx, reasonUncachedTrial, true, "T1", remove)
+		e.a.settle("not-cached", "")
+		close(e.hold)
+		<-e.recording
+		close(e.record)
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the delete never left")
+		}
+		closeWithin(t, e.svc, 10*time.Second)
+		if !returned.Load() {
+			t.Fatal("Close returned before the delete did")
+		}
+	})
 	// The claim writer stalled in a statement: Close still returns within
 	// its drain budget, and the deferred decision waiting on its record
 	// ends with it.

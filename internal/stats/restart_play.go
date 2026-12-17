@@ -54,7 +54,7 @@ func (s *Service) interruptedPlay(ctx context.Context, scope restartScope, now t
 		p.bytes,p.watched_ms,p.duration_ms,p.failovers,p.down_failovers,p.buffer_events,p.buffer_ms,p.ttff_ms,
 		p.release_name,p.release_id
 		FROM stats_plays p
-		WHERE p.node_id=? AND p.user_id=? AND p.rating_key=? AND p.client_protocol=?
+		WHERE (p.node_id=? OR (?!='' AND p.id=?)) AND p.user_id=? AND p.rating_key=? AND p.client_protocol=?
 		AND (p.playback_client_id=? OR (p.playback_client_id='' AND EXISTS (
 			SELECT 1 FROM stats_device_registry d WHERE d.client_identifier=? AND d.latest_play_id=p.id)))
 		AND p.error='' AND p.completed=0 AND p.restart_closed_at>=? AND p.restart_closed_at<=?
@@ -68,7 +68,7 @@ func (s *Service) interruptedPlay(ctx context.Context, scope restartScope, now t
 		AND NOT EXISTS (SELECT 1 FROM stats_plays active WHERE active.user_id=p.user_id
 			AND active.rating_key=p.rating_key AND active.ended=0 AND active.id<>p.id
 			AND active.client_protocol=p.client_protocol AND active.playback_client_id=?)
-		LIMIT 2`, s.opts.NodeID, scope.viewer, int64(scope.key), scope.protocol, scope.client, scope.client,
+		LIMIT 2`, s.opts.NodeID, sourceID, sourceID, scope.viewer, int64(scope.key), scope.protocol, scope.client, scope.client,
 		now.Add(-restartReportWindow).UnixMilli(), now.UnixMilli(), now.Add(-restartReportIdle).UnixMilli(),
 		sourceID, position, position, now.UnixMilli(), now.UnixMilli(), releaseID, releaseID, scope.client)
 	if err != nil {
@@ -102,11 +102,6 @@ func (s *Service) interruptedPlay(ctx context.Context, scope restartScope, now t
 }
 
 func (s *Service) resumeTimeline(ctx context.Context, ev state.Event, now time.Time, position int64) error {
-	// Cluster timeline processing can precede the broker owner lookup.
-	// Only an actual source observation can attach a viewing there.
-	if s.opts.NodeID != "" {
-		return nil
-	}
 	scope := restartScope{ev.UserID, ev.Key, ev.Origin.Surface, ev.Origin.ClientID}
 	s.restartMu.Lock()
 	defer s.restartMu.Unlock()
@@ -133,6 +128,19 @@ func (s *Service) resumeTimeline(ctx context.Context, ev state.Event, now time.T
 		ps = match.session
 		ps.BytesServed = match.totals.bytes
 		ps.Watched = time.Duration(match.totals.watchedMS) * time.Millisecond
+	}
+	if s.opts.NodeID != "" {
+		if s.opts.HasRemotePlaybackOwner == nil {
+			return nil
+		}
+		remote, err := s.opts.HasRemotePlaybackOwner(ctx, scope.viewer, scope.client, scope.key, scope.protocol)
+		if err != nil {
+			return err
+		}
+		if remote {
+			delete(s.restarted, scope)
+			return nil
+		}
 	}
 	end := int64(0)
 	if ev.State == "stopped" {

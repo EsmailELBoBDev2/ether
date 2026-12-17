@@ -162,7 +162,8 @@ type Options struct {
 	// NodeID identifies this node in a cluster. Plays are tagged with it and
 	// New closes only this node's unfinished plays. Empty for a standalone
 	// server, which therefore closes every unfinished play as before.
-	NodeID string
+	NodeID                 string
+	HasRemotePlaybackOwner func(context.Context, int64, string, core.RatingKey, core.Protocol) (bool, error)
 	// NodeName optionally maps a cluster node ID to its display name; when nil
 	// or empty for a given ID, history and play details fall back to the node ID.
 	NodeName func(nodeID string) string

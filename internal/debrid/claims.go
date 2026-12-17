@@ -716,7 +716,9 @@ func (r AcquireRequest) removeTrial(ctx context.Context, att *claimAttempt, reas
 	snap, err := removeProviderItem(ctx, att, reason, id, r.RemoveUncached, inUse, remove)
 	removed := snap.key.Veto == "" && err == nil
 	if removed {
-		if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent {
+		// A delete that is only deferred may still be kept or fail: the
+		// item may stay on the account, so the send stays unresolved.
+		if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent && !snap.deferred {
 			o.noItem = true
 		}
 		if snap.deferred {

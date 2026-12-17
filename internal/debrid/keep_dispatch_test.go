@@ -163,10 +163,26 @@ func TestKeepDispatchSettlement(t *testing.T) {
 				if state == "cleanup" && f.removes.Load() != int32(boolInt(proven)) {
 					t.Fatalf("cleanup calls %d", f.removes.Load())
 				}
-				if state == "cleanup" && !proven {
+				if state == "cleanup" {
 					// A kept item may still be on the account: the send stays
-					// unresolved, as with removal switched off.
+					// unresolved, as with removal switched off. So does a
+					// delete that left after the call returned (a cluster
+					// defers it): the call could not know it would succeed.
 					f.evidence(a, start)
+					if proven {
+						// A Play of the same hash inside the send's window
+						// finds no item and waits for the window; after it,
+						// the Play adds again.
+						f.clock.add(70 * time.Second)
+						f.state.Store("ready")
+						if err := f.run(core.WithExplicitPlay(t.Context()), b); err == nil || f.adds.Load() != 1 {
+							t.Fatalf("Play inside the window: %v, sent %d", err, f.adds.Load())
+						}
+						f.clock.add(keepSendWindow)
+						if err := f.run(core.WithExplicitPlay(t.Context()), b); err != nil || f.adds.Load() != 2 {
+							t.Fatalf("Play after the window: %v, sent %d", err, f.adds.Load())
+						}
+					}
 					return
 				}
 				if adopt {

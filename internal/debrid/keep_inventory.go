@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -217,6 +218,10 @@ func (inv *KeepInventory) list(ctx context.Context, p Provider) error {
 			add(r.Hash, tbID(r.ID), classifyKeepRow(r))
 		}
 		if err != nil {
+			// A failed read ends the listing so its retry time survives.
+			if !errors.Is(err, ErrListIncomplete) {
+				return err
+			}
 			partial = err
 		}
 		// A queued transfer can exist only in getqueued. Its ID is in a

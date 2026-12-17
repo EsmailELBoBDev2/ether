@@ -195,11 +195,11 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 }
 
 type pluginSectionPaint struct {
-	scanTruncated bool
-	err           error
-	pages         []hubRender
-	layout        []frontend.NeutralHomeRow
-	served        map[string]frontend.Hub
+	uncacheable bool
+	err         error
+	pages       []hubRender
+	layout      []frontend.NeutralHomeRow
+	served      map[string]frontend.Hub
 }
 
 func (p pluginSectionPaint) rows(painted []model.Hub) []model.Hub {
@@ -232,14 +232,15 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 	if !ok || visibleCount <= 0 {
 		return pluginSectionPaint{}
 	}
-	result, _, err := s.readPluginShelfRows(ctx, pr, sec, reader, nil)
+	result, stale, err := s.readPluginShelfRows(ctx, pr, sec, reader, nil)
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return pluginSectionPaint{err: err}
 	}
 	secCopy := sec
 	vis := s.sectionVisibility(ctx, sec)
-	plan := pluginSectionPaint{scanTruncated: result.ScanTruncated, served: map[string]frontend.Hub{}}
+	uncacheable := stale || result.ScanTruncated
+	plan := pluginSectionPaint{uncacheable: uncacheable, served: map[string]frontend.Hub{}}
 	for _, row := range result.Rows {
 		rawItems := pluginShelfTitles(row)
 		if len(rawItems) == 0 {
@@ -272,7 +273,7 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 				hubType = plexTypeClip
 			}
 			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: rawItems, Promoted: true}
-			if !row.ScanTruncated {
+			if !uncacheable {
 				s.rememberHub(ctx, pr, hubSpec{Hub: fh}, hubCtx{section: sec.ID})
 			}
 			total := len(rawItems)
@@ -341,7 +342,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages, func(rows []model.Hub) {
 			partial := *mc
 			partial.Hub = stableHomeHubs(pr, plan.rows(rows))
-			publishHomeRows(ctx, homeBuild{mc: &partial, served: plan.served, section: sec.ID, pluginPartial: plan.scanTruncated})
+			publishHomeRows(ctx, homeBuild{mc: &partial, served: plan.served, section: sec.ID, skipCache: plan.uncacheable, pluginPartial: plan.uncacheable})
 		}))
 		if hub := readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
 			return s.sectionMusicVideoHub(ctx, pr, sec, visibleCount)
@@ -353,7 +354,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			err = ctx.Err()
 		}
 		mc.Hub = stableHomeHubs(pr, hubs)
-		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, pluginPartial: plan.scanTruncated}
+		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.uncacheable, pluginPartial: plan.uncacheable}
 	}
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
@@ -893,7 +894,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	outcome := homeComplete
 	var pluginErr error
-	var pluginScanTruncated bool
+	var pluginUncacheable bool
 	// Layout rules bind to producer IDs. Plex continuations keep the scoped
 	// wire IDs, which may add an @library suffix to those producer IDs.
 	layoutIDs := map[string]string{}
@@ -929,7 +930,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 			}
 			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
-			pluginScanTruncated = pluginScanTruncated || plan.scanTruncated
+			pluginUncacheable = pluginUncacheable || plan.uncacheable
 			if plan.err != nil {
 				pluginErr = plan.err
 			}
@@ -1370,7 +1371,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			buildSec = allowedSecs[0].ID
 		}
 		pluginErr := pluginErr
-		skipCache := pluginErr != nil
+		skipCache := pluginErr != nil || pluginUncacheable
 		if multiSection {
 			// The plugin read already logged its failure. Serve the other libraries
 			// and let the next request rebuild the missing rows.
@@ -1378,7 +1379,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		} else if pluginErr == nil && len(allowedSecs) == 1 && isPluginKindSection(allowedSecs[0]) {
 			pluginErr = ctx.Err()
 		}
-		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache, pluginPartial: pluginScanTruncated}
+		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache, pluginPartial: pluginUncacheable}
 	}
 	painted := s.paintHomePages(ctx, pr, pages, func(rows []model.Hub) {
 		publishHomeRows(ctx, assemble(rows))

@@ -256,9 +256,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	usedLabels := make(map[string]bool, len(versions))
 	compactLabels := make(map[string]bool, len(versions))
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
+	webCopyOnly := s.webVideoEncodeDisabled(pr, caps)
 	configuredAuto := len(versions) > 0 && versions[0].ID == frontend.KindAutoVersionID
 	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
-		(configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
+		(webCopyOnly || configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
 	// A plain Watch uses Android's own Media ranking. Expose only Auto as
 	// a delivery candidate before admission. The picker still gets each
 	// issued ID, Part key, source resolution and known source bitrate.
@@ -347,6 +348,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// need the facts to build MediaVersion. Plex Web also hides
 		// unverified alternatives, and Apple TV hides above-ceiling offers.
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
+		webPickerOnly := webCopyOnly && streams && !v.Auto && id != selected &&
+			(coldWebOffer || v.Availability == frontend.VersionUnavailable)
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
 		mobileManual := mobileAutoOnly && !v.Auto
@@ -385,7 +388,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				v.Info.Video().Codec = raw.Video().Codec
 			}
 		}
-		if manualOffer && !mobileFacts {
+		if webPickerOnly {
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
+		} else if manualOffer && !mobileFacts {
 			// The display projection already removes planning rates. Keep
 			// any independently known source rate on the picker row.
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
@@ -423,7 +428,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			m.Part[0].Bitrate = m.Bitrate
 		}
-		if mobileManual || listedChoice && !mobileFacts {
+		if webPickerOnly || mobileManual || listedChoice && !mobileFacts {
 			// buildMedia supplies a default MKV container, even for an
 			// empty estimate. A manual offer must leave it unset.
 			m.Container = ""
@@ -481,7 +486,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
 				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
 			}
-			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels)
+			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels, webPickerOnly)
 		}
 		omitUnknownVersionStreamRates(&m)
 		out = append(out, m)
@@ -507,7 +512,7 @@ func (s *Server) webVideoEncodeDisabled(pr *Request, caps frontend.ClientCaps) b
 	return caps.NoVideoTranscode || transcode.VideoTranscodingOff() || transcode.VideoEncodeBlocked()
 }
 
-func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool) {
+func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool, labelResolutionOnly bool) {
 	resolution := ""
 	if video := v.Info.Video(); !v.Info.Estimated && video != nil {
 		resolution = videoResolution(video.Width, video.Height)
@@ -526,9 +531,9 @@ func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media
 		resolution = "unknown"
 	}
 	m.VideoResolution = resolution
-	if resolution == "4k" && strings.EqualFold(pr.Product, "Plex Web") && !v.Auto &&
-		placeholderSlot(v) && v.Info.Estimated && !v.Info.HasPlayableMedia() {
-		// This slot has a search tier but no file resolution for Web to use.
+	if labelResolutionOnly || (resolution == "4k" && strings.EqualFold(pr.Product, "Plex Web") && !v.Auto &&
+		placeholderSlot(v) && v.Info.Estimated && !v.Info.HasPlayableMedia()) {
+		// Web can show the tier in the title without using it for playback.
 		m.VideoResolution = ""
 	}
 	if v.Availability == "" && v.Release.GrantedLocalFile() {

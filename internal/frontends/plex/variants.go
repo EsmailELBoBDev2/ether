@@ -398,7 +398,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 				labelVariant.Info = probed
 				labelVariant.Release.Info = probedReleaseInfo(v.Release, v.Info, probed)
 			}
-			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels)
+			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels, false)
 		}
 		omitUnknownVersionStreamRates(&m)
 		out = append(out, m)

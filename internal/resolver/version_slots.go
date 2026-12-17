@@ -555,9 +555,15 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
 	onePerResolution := s.resolverCfg().OneVersionPerResolution
+	videoOff, _ := s.transcodeSettingsFor(req.Client)
+	webCopyOnly := videoOff && req.Client.Protocol == "plex" && strings.EqualFold(req.Client.Product, "Plex Web")
+	autoHeight := auto.Info.ResolutionTier()
 	for i, slot := range slots {
 		placeholder := i >= len(picks) || picks[i].ID == ""
-		if i != 0 && placeholder && searchWarm {
+		// A compatible Auto result can leave an upper tier without a pick.
+		// Keep the configured selector for Plex Web without inventing a file.
+		keepUpperTier := webCopyOnly && autoHeight > 0 && slot.Height > autoHeight
+		if i != 0 && placeholder && searchWarm && !keepUpperTier {
 			continue
 		}
 		height := slot.placeholderHeight(profile)

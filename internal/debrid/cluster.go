@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -804,6 +805,7 @@ type keepGuard struct {
 	provision             bool
 	fresh, settled        bool
 	sentAt                int64 // the claim time of this request's sent claim (guardClaim)
+	log                   *slog.Logger
 }
 
 func clusterGuard(ctx context.Context) *keepGuard {
@@ -889,11 +891,18 @@ func (g *keepGuard) withdrawSend(ctx context.Context) {
 	if g == nil || !strings.HasPrefix(g.token, "keep/") {
 		return
 	}
-	_, _ = g.db.ExecContext(ctx, `UPDATE debrid_torrents SET
+	// The request's context may be cancelled already (a Play on this node
+	// took the hash from Keep); the withdrawal must still happen.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET
  claimed_by = CASE WHEN claimed_by=? THEN ? WHEN claimed_by LIKE 'reconcile/%' THEN substr(claimed_by, 11) ELSE '' END,
  claimed_at = CASE WHEN claimed_by=? THEN claimed_at WHEN claimed_by LIKE 'reconcile/%' THEN ? ELSE 0 END
 WHERE provider_id=? AND info_hash=? AND (claimed_by=? OR (claimed_at=? AND (claimed_by LIKE 'reconcile/%' OR claimed_by='sent/keep/pending')))`,
 		"sent/"+g.token, g.token, "sent/"+g.token, g.clock().Unix(), g.provider, g.hash, "sent/"+g.token, g.sentAt)
+	if err != nil && g.log != nil {
+		g.log.Debug("debrid: withdraw unsent Keep add claim", "err", err)
+	}
 }
 
 // unreconcile reports whether the send this request took over to reconcile

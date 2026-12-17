@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -375,6 +376,28 @@ func TestKeepTorrinConflictAnswers(t *testing.T) {
 			}
 		})
 	}
+	// Play sees both answers exactly as before: the provider error is the
+	// not-cached sentinel itself, and a Play add gets the same error text for
+	// either 409.
+	if err := torrinStatusError(http.StatusConflict, "job not complete"); err != core.ErrNotCached { //nolint:errorlint // identity with the base value is the point
+		t.Errorf("Torrin's job-not-complete answer is %v, want the not-cached sentinel", err)
+	}
+	var texts []string
+	for _, state := range []string{"conflict-not-cached", "job-not-complete"} {
+		f := newLifecycle(t, "torrin", state)
+		s := f.service(store.OpenTest(t), nil)
+		err := f.run(core.WithExplicitPlay(t.Context()), s)
+		if !errors.Is(err, core.ErrNotCached) {
+			t.Errorf("Play on %s: %v", state, err)
+		}
+		texts = append(texts, fmt.Sprint(err))
+	}
+	const base = "not cached by any debrid provider: not available yet" // Play's error for either 409 before this change
+	for _, got := range texts {
+		if got != base {
+			t.Errorf("Play's error for a Torrin 409 is %q, want %q as before", got, base)
+		}
+	}
 }
 
 // A Keep add stopped by the last check after its sent claim was written
@@ -384,7 +407,7 @@ func TestKeepTorrinConflictAnswers(t *testing.T) {
 // withdrew, and a later Play adds at once.
 func TestKeepWithdrawAfterTakeover(t *testing.T) {
 	for _, kind := range lifecycleKinds {
-		for _, when := range []string{"play-released", "play-reconciling"} {
+		for _, when := range []string{"play-released", "play-reconciling", "same-node"} {
 			t.Run(kind+"/"+when, func(t *testing.T) {
 				f := newLifecycle(t, kind, "pending")
 				a, b := f.nodes(true)
@@ -393,8 +416,15 @@ func TestKeepWithdrawAfterTakeover(t *testing.T) {
 				var playCtx context.Context
 				var release func()
 				a.keepBeforeSend = func() {
-					if when == "play-released" {
-						if err := f.run(core.WithExplicitPlay(t.Context()), b); !errors.Is(err, errKeepUnconfirmed) {
+					if when != "play-reconciling" {
+						// same-node: the Play on Keep's own node also takes the
+						// hash from Keep there, which cancels Keep's context; the
+						// withdrawal must not depend on it.
+						node := b
+						if when == "same-node" {
+							node = a
+						}
+						if err := f.run(core.WithExplicitPlay(t.Context()), node); !errors.Is(err, errKeepUnconfirmed) {
 							t.Errorf("Play during Keep's send: %v (want held)", err)
 						}
 					} else {

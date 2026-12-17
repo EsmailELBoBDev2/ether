@@ -2759,7 +2759,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
 	if s.db != nil && s.clusterNode() != nil {
-		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx) && (isDebridge || e.config().Kind == config.DebridPremiumize)})
+		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx) && (isDebridge || e.config().Kind == config.DebridPremiumize), log: s.log})
 	}
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
@@ -3253,7 +3253,7 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 			if hash == "" {
 				hash = p.TorrentID
 			}
-			ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx)})
+			ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx), log: s.log})
 			release, err := s.claimReuse(ctx, e, hash)
 			if err != nil {
 				e.release()

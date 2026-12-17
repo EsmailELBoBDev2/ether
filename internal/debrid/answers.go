@@ -342,6 +342,9 @@ type hashOwner struct {
 	sent       bool
 	addStatus  int
 	noItem     bool
+	// mayHoldItem: the add's answer may follow an item that exists
+	// (Torrin's "job not complete"); keepAddRejected keeps the record.
+	mayHoldItem bool
 }
 
 func (o *hashOwner) beginDispatch() error {
@@ -557,8 +560,7 @@ func keepAddRejected(ctx context.Context, err error) {
 	// Some providers encode refusals in successful HTTP responses.
 	// Never trust a refusal-looking body from an ambiguous server error.
 	if (o.addStatus/100 != 2 && o.addStatus/100 != 4) || o.addStatus == 408 || o.addStatus == http.StatusTooManyRequests ||
-		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) ||
-		errors.Is(err, errTorrinJobNotComplete) {
+		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) || o.mayHoldItem {
 		// Unanswered, throttled, or an answer that may follow an item that
 		// exists (a duplicate, Torrin's "job not complete"): the send stays
 		// unknown. Only Keep's sends carry this record; Play is unchanged.
@@ -574,6 +576,14 @@ func keepAddRejected(ctx context.Context, err error) {
 	o.noItem = errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadLimit) ||
 		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, ErrBlocked) ||
 		errors.Is(err, ErrAuth) || errors.Is(err, errRDAddPaused)
+}
+
+// keepAddMayHoldItem marks the send's answer in ctx as one that may follow
+// an item that exists, so it never clears the send's record.
+func keepAddMayHoldItem(ctx context.Context) {
+	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && o.sent {
+		o.mayHoldItem = true
+	}
 }
 
 // keepPluginAnswered is keepAddRejected for a plugin provider's add, which

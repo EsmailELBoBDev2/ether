@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -55,10 +56,83 @@ func (s *Server) partTitle(partID int64) (key frontend.RatingKey, releaseID stri
 	// handlePartSelect keeps the stream's own title when the part id is in
 	// the variant block and the registry did not claim it.
 	k := frontend.RatingKey(partID)
-	if k.Valid() && isPlayableKey(k) {
+	if !isUnboundVariantPart(partID) && k.Valid() && isPlayableKey(k) {
 		return k, "", true
 	}
 	return 0, "", false
+}
+
+// Reserve IDs above the allocated movie keys and below the next key kind.
+const unboundVariantPartBase int64 = 1_950_000_000_000_000
+const unboundVariantPartSpan int64 = 50_000_000_000_000
+
+func unboundVariantPartID(ref frontend.VariantRef) int64 {
+	return unboundVariantPartBase + (frontend.VariantHash(ref.Key, ref.ReleaseID)-frontend.VariantIDBase)%unboundVariantPartSpan
+}
+
+func isUnboundVariantPart(id int64) bool {
+	return id >= unboundVariantPartBase && id < unboundVariantPartBase+unboundVariantPartSpan
+}
+
+func isVersionPartID(id int64) bool {
+	return isUnboundVariantPart(id) || frontend.IsStoredVersionPartID(id) ||
+		id >= releaseHandlePartBase && id < 2*releaseHandlePartBase
+}
+
+func partItemHint(q url.Values) frontend.RatingKey {
+	for _, name := range []string{"etherItem", "ratingKey", "key"} {
+		key := keyFromPath(q.Get(name))
+		if key.Valid() && isPlayableKey(key) && !isVersionPartID(int64(key)) {
+			return key
+		}
+	}
+	return 0
+}
+
+// An unbound ID can still select a version in a menu issued to this client.
+func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key frontend.RatingKey, id int64) string {
+	if pr.User == nil || !isUnboundVariantPart(id) {
+		return ""
+	}
+	now := s.now()
+	ik := s.playIdentityFor(pr, key)
+	match := func(versions []frontend.ReleaseVariant) string {
+		for _, v := range versions {
+			selector := versionIdentity(v)
+			if !v.Auto && unboundVariantPartID(frontend.VariantRef{Key: key, ReleaseID: selector}) == id {
+				return selector
+			}
+		}
+		return ""
+	}
+	selector := match(s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants)
+	if selector != "" || !s.isExpKindKey(key) {
+		return selector
+	}
+	// A hosted folder's file identities can be reproduced from its indexed
+	// item even on a node that did not render the menu.
+	source, ok := s.svc().variants.(frontend.VersionSlots)
+	if !ok {
+		return ""
+	}
+	title, err := s.metadataTitle(ctx, pr, key)
+	if err != nil || title == nil || !s.pluginAwarePlayable(ctx, pr.User, title) {
+		return ""
+	}
+	ctx = frontend.WithColdDetail(frontend.WithLocalResponse(ctx), key)
+	versions, err := source.VersionSlots(ctx, frontend.ResolveRequest{
+		Title: title, User: pr.User, Client: s.clientCapsForKey(pr, key),
+	}, frontend.MaxVariants, true)
+	if err != nil {
+		return ""
+	}
+	return match(versions)
+}
+
+func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingKey, id int64) {
+	if s.log != nil && (s.variantIDs == nil || s.variantIDs.noteMissingPart(key, id)) {
+		s.log.InfoContext(ctx, "Plex version Part unavailable, playing Auto", "key", key, "part", id)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -450,12 +524,20 @@ func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id i
 	if id != int64(t.Key) {
 		m.ID = id
 		m.Part[0].ID = id
-		m.Part[0].Key = mediaPartKey(id, stamp, v.Info)
+		m.Part[0].Key = versionPartKey(t.Key, id, stamp, v.Info)
 	}
 	if label != "" {
 		m.Extra = []model.Attr{model.A("title", label)}
 	}
 	return m
+}
+
+func versionPartKey(key frontend.RatingKey, id, stamp int64, info frontend.MediaInfo) string {
+	path := mediaPartKey(id, stamp, info)
+	if isUnboundVariantPart(id) {
+		path += "?etherItem=" + key.String()
+	}
+	return path
 }
 
 func applyMediaEdition(m *model.Media, label, edition string) {
@@ -1015,6 +1097,9 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 // addressed, the Play Version it picked by position, or Auto.
 func (s *Server) admittedMedia(ctx context.Context, p *playRequest) (int64, error) {
 	if p.requestedPart != 0 {
+		if isUnboundVariantPart(p.requestedPart) && p.partReleaseID != "" {
+			return p.requestedPart, nil
+		}
 		if k, rel, ok := s.partTitle(p.requestedPart); ok && k == p.key {
 			if rel == "" {
 				return int64(p.key), nil

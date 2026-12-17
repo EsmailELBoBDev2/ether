@@ -4,10 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,14 +49,9 @@ type VariantIDs struct {
 	byID   map[int64]variantEntry
 	byPair map[VariantRef]int64
 	// pending holds ids whose last_seen write is queued for the flusher.
-	pending        map[int64]VariantRef
-	pendingFresh   map[VariantRef]int64
-	admissions     map[VariantRef]struct{}
-	admissionReady chan struct{}
-	admissionWake  chan struct{}
-	deferAdmission bool
-	flushMu        sync.Mutex
-	now            func() time.Time
+	pending map[int64]VariantRef
+	flushMu sync.Mutex
+	now     func() time.Time
 }
 
 func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
@@ -66,22 +59,6 @@ func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 		now = time.Now
 	}
 	r := &VariantIDs{db: db, byID: map[int64]variantEntry{}, byPair: map[VariantRef]int64{}, pending: map[int64]VariantRef{}, now: now}
-	if db != nil && store.DialectOf(db) == store.Postgres {
-		r.admissions = make(map[VariantRef]struct{})
-		r.admissionReady = make(chan struct{})
-		r.admissionWake = make(chan struct{}, 1)
-	}
-	return r
-}
-
-// Standalone SQLite has a single server owner. It can reserve a stable
-// mapping locally after checking durable and pending collisions.
-func newPlaybackVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
-	r := NewVariantIDs(db, now)
-	r.deferAdmission = db != nil && store.DialectOf(db) == store.SQLite
-	if r.deferAdmission {
-		r.pendingFresh = make(map[VariantRef]int64)
-	}
 	return r
 }
 
@@ -188,42 +165,12 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 	if len(missing) == 0 {
 		return known, nil
 	}
-	ids, err := r.releaseIDsFor(ctx, missing)
+	ids, err := r.idsFor(ctx, missing, false)
 	if err != nil {
 		return nil, err
 	}
 	maps.Copy(known, ids)
 	return known, nil
-}
-
-func (r *VariantIDs) releaseIDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
-	if r.admissions == nil {
-		return r.idsFor(ctx, refs, false)
-	}
-	if core.DetailEnrichment(ctx) {
-		if !r.mu.TryLock() {
-			return nil, core.ErrNotAvailable
-		}
-	} else {
-		r.mu.Lock()
-	}
-	ready := r.admissionReady
-	r.mu.Unlock()
-	ids, err := r.idsFor(ctx, refs, false)
-	if !errors.Is(err, core.ErrPreparing) {
-		return ids, err
-	}
-	wait, cancel := context.WithTimeout(ctx, variantWriteTimeout)
-	defer cancel()
-	select {
-	case <-wait.Done():
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, core.ErrPreparing
-	case <-ready:
-		return r.idsFor(wait, refs, false)
-	}
 }
 
 func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bool) (map[VariantRef]int64, error) {
@@ -265,39 +212,8 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 			if admitting {
 				r.touchLocked(id)
 			}
-		} else if id, ok := r.pendingFresh[ref]; ok {
-			out[ref] = id
 		} else {
 			missing[ref] = VariantHash(ref.Key, ref.ReleaseID)
-		}
-	}
-	if !admitting && r.admissions != nil && len(missing) > 0 {
-		if err := r.readPairs(ctx, slices.Collect(maps.Keys(missing)), func(id int64, e variantEntry) {
-			r.cacheLocked(id, e)
-			out[e.ref] = id
-			delete(missing, e.ref)
-		}); err != nil {
-			return nil, err
-		}
-		if len(missing) != 0 {
-			for ref := range missing {
-				if len(r.admissions) >= maxVariantTouches {
-					break
-				}
-				r.admissions[ref] = struct{}{}
-			}
-			select {
-			case r.admissionWake <- struct{}{}:
-			default:
-			}
-			// A bare numeric Part ID must resolve on every node as soon
-			// as Plex receives it. Publish only the committed mapping.
-			return nil, core.ErrPreparing
-		}
-	}
-	if admitting {
-		for ref := range out {
-			delete(r.admissions, ref)
 		}
 	}
 	for len(missing) > 0 {
@@ -315,7 +231,6 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 				delete(missing, e.ref)
 				if admitting {
 					r.touchLocked(id)
-					delete(r.admissions, e.ref)
 				}
 			})
 		}
@@ -335,29 +250,6 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 		if len(batch) == 0 {
 			continue
 		}
-		if r.deferAdmission && !admitting {
-			occupied, err := r.variantIDOccupancy(ctx, batch, missing)
-			if err != nil {
-				return nil, err
-			}
-			for _, ref := range batch {
-				id := missing[ref]
-				if _, pending := r.pending[id]; pending || occupied[id] {
-					// Resolve collisions in the next batched occupancy read.
-					missing[ref] = nextVariantID(id)
-					continue
-				}
-				if len(r.pending) >= maxVariantTouches {
-					return nil, core.ErrPreparing
-				}
-				r.pending[id] = ref
-				r.pendingFresh[ref] = id
-				r.cacheLocked(id, variantEntry{ref: ref, seen: seen})
-				out[ref] = id
-				delete(missing, ref)
-			}
-			continue
-		}
 		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?),", len(batch)), ",")
 		inserted, err := r.db.ExecContext(ctx, `INSERT INTO variants_ids(media_id,rating_key,release_id,last_seen) VALUES `+values+` ON CONFLICT DO NOTHING`, args...)
 		if err != nil {
@@ -371,9 +263,6 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 				r.cacheLocked(id, variantEntry{ref: ref, seen: seen})
 				out[ref] = id
 				delete(missing, ref)
-				if admitting {
-					delete(r.admissions, ref)
-				}
 			}
 			continue
 		}
@@ -387,33 +276,6 @@ func (r *VariantIDs) idsFor(ctx context.Context, refs []VariantRef, admitting bo
 		}
 	}
 	return out, nil
-}
-
-// variantIDOccupancy checks the first candidate for every new pair in one
-// indexed read. Only hash collisions need a lookup for a later candidate.
-func (r *VariantIDs) variantIDOccupancy(ctx context.Context, refs []VariantRef, missing map[VariantRef]int64) (map[int64]bool, error) {
-	occupied := make(map[int64]bool, len(refs))
-	args := make([]any, 0, len(refs))
-	for _, ref := range refs {
-		id := missing[ref]
-		if _, seen := occupied[id]; !seen {
-			occupied[id] = false
-			args = append(args, id)
-		}
-	}
-	rows, err := r.db.QueryContext(ctx, `SELECT media_id FROM variants_ids WHERE media_id IN (`+store.Placeholders(len(args))+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		occupied[id] = true
-	}
-	return occupied, rows.Err()
 }
 
 func (r *VariantIDs) readPairs(ctx context.Context, refs []VariantRef, visit func(int64, variantEntry)) error {

@@ -115,7 +115,7 @@ func TestPlexReleaseChoiceMergeKeepsReadyCopyAndSeparateFiles(t *testing.T) {
 	otherRelease.Release.ID, otherRelease.Release.InfoHash = "other-release", strings.Repeat("b", 40)
 	versions := []core.ReleaseVariant{{Auto: true}, alt}
 
-	out := mergePlexReleaseChoices(versions, []core.ReleaseVariant{cached, otherFile, otherRelease}, &Request{})
+	out := mergePlexReleaseChoices(versions, []core.ReleaseVariant{cached, otherFile, otherRelease}, &Request{}, false)
 	if len(out) != 4 || !out[0].Auto || out[1].ID != slot || out[1].Release.ID != cached.Release.ID ||
 		out[1].Availability != core.VersionCached || out[2].Release.ID != otherFile.Release.ID ||
 		out[3].Release.ID != otherRelease.Release.ID || versions[1].Release.ID != pack.ID {

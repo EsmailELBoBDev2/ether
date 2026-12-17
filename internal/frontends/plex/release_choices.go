@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
+	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/language"
 )
@@ -271,6 +272,11 @@ func isReleaseChoice(selector string) bool {
 	return strings.HasPrefix(selector, releaseChoicePrefix) || strings.HasPrefix(selector, releaseHandlePrefix)
 }
 
+func isVaultPackChoice(selector string) bool {
+	id, stock := strings.CutPrefix(selector, releaseChoicePrefix)
+	return stock && partids.IsVaultPack(id)
+}
+
 func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *frontend.Title, req frontend.ResolveRequest, versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
 	if len(versions) > 0 && versions[0].FixedLabel {
 		return versions
@@ -287,7 +293,7 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 	if err != nil {
 		return versions
 	}
-	out := mergePlexReleaseChoices(versions, choices, pr)
+	out := mergePlexReleaseChoices(versions, choices, pr, t.Type == frontend.TypeEpisode)
 	if pr.detailRefillRequested && !slices.ContainsFunc(choices, playableReleaseChoice) {
 		s.watchVariants(pr, t)
 	}
@@ -296,8 +302,9 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 
 // Auto and the configured choices keep their selectors. An exact listing
 // for a file already offered by an explicit slot adds no new source.
-func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request) []frontend.ReleaseVariant {
+func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request, episode bool) []frontend.ReleaseVariant {
 	out := append([]frontend.ReleaseVariant(nil), versions...)
+	var packChoices map[string]bool
 	files := map[string]int{}
 	for i, v := range out {
 		if !v.Auto && v.Release.ID != "" && !placeholderSlot(v) &&
@@ -312,7 +319,16 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 		if !playableReleaseChoice(v) {
 			continue
 		}
-		v.ID = releaseChoicePrefix + v.Release.ID
+		// The first choice from an episode's vault pack carries the pack's ID.
+		id := v.Release.ID
+		if pack := partids.VaultPack(v.Release); episode && pack != "" && !packChoices[pack] {
+			if packChoices == nil {
+				packChoices = make(map[string]bool)
+			}
+			packChoices[pack] = true
+			id = pack
+		}
+		v.ID = releaseChoicePrefix + id
 		v.Label += " · " + releaseChoiceStatus(pr, releaseChoiceCached(v))
 		keys := plexReleaseFileKeys(v.Release)
 		i := len(out)
@@ -405,9 +421,29 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 	var release frontend.Release
 	var playID string
 	if id, stock := strings.CutPrefix(selector, releaseChoicePrefix); stock {
-		release, ok = source.LookupReleaseChoice(ctx, key, id)
-		if !ok {
-			return nil, frontend.ErrVersionUnavailable
+		if offer, found := s.issuedVersion(s.playIdentityFor(pr, key), selector); partids.IsVaultPack(id) && found && partids.VaultPack(offer.Release) == id {
+			release = offer.Release
+		} else if partids.IsVaultPack(id) {
+			// Reapply the current episode numbering to the stored descriptor.
+			// A Part binding identifies the pack, while the release still
+			// carries the file target and the evidence needed to open it.
+			req := frontend.ResolveRequest{Title: t, Client: caps, User: pr.User}
+			choices, err := source.ReleaseChoices(frontend.WithLocalResponse(ctx), req, false)
+			if err != nil {
+				return nil, err
+			}
+			i := slices.IndexFunc(choices, func(v frontend.ReleaseVariant) bool {
+				return v.Availability != frontend.VersionUnavailable && partids.VaultPack(v.Release) == id
+			})
+			if i < 0 {
+				return nil, frontend.ErrVersionUnavailable
+			}
+			release = choices[i].Release
+		} else {
+			release, ok = source.LookupReleaseChoice(ctx, key, id)
+			if !ok {
+				return nil, frontend.ErrVersionUnavailable
+			}
 		}
 	} else {
 		admit := !frontend.PrerollPreparation(ctx)

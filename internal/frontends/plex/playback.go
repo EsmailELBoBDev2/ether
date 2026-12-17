@@ -712,7 +712,8 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	// also sends the item's rating key and a position from an older menu.
 	var key frontend.RatingKey
 	var partReleaseID string
-	var requestedPart int64
+	var requestedPart, missingPart int64
+	var partHint frontend.RatingKey
 	var choiceIDs []int64
 	var collection string
 	var pathMediaIndex int
@@ -724,6 +725,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 				choiceIDs = append(choiceIDs, partID)
 			}
 			pathQuery := target.Query()
+			partHint = cmp.Or(partHint, partItemHint(pathQuery))
 			collection = cmp.Or(collection, pathQuery.Get("collection"))
 			if n, err := strconv.Atoi(pathQuery.Get("mediaIndex")); err == nil && n >= 0 {
 				pathHasMediaIndex = true
@@ -740,7 +742,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 				continue
 			}
 		}
-		if id, err := strconv.ParseInt(strings.TrimPrefix(raw, "/library/metadata/"), 10, 64); err == nil && frontend.IsStoredVersionPartID(id) {
+		if id, err := strconv.ParseInt(strings.TrimPrefix(raw, "/library/metadata/"), 10, 64); err == nil && isVersionPartID(id) {
 			choiceIDs = append(choiceIDs, id)
 			continue
 		}
@@ -759,15 +761,14 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			choiceIDs = append(choiceIDs, id)
 		}
 	}
+	partHint = cmp.Or(partHint, partItemHint(q))
 	for _, id := range choiceIDs {
 		k, rel, found := s.partTitle(id)
-		if !found && frontend.IsStoredVersionPartID(id) {
-			return playRequest{}, fmt.Errorf("unknown playback part")
-		}
 		if !found && id >= releaseHandlePartBase && id < 2*releaseHandlePartBase {
 			return playRequest{}, errExpiredPlaybackHandle
 		}
 		if !found {
+			missingPart = cmp.Or(missingPart, id)
 			continue
 		}
 		if key != 0 && key != k {
@@ -779,6 +780,16 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		}
 		if partReleaseID != "" {
 			break
+		}
+	}
+	if requestedPart == 0 && missingPart != 0 {
+		key = cmp.Or(key, partHint)
+		if key != 0 && isPlayableKey(key) {
+			requestedPart = missingPart
+			partReleaseID = s.unboundPartSelector(r.Context(), pr, key, missingPart)
+			if partReleaseID == "" {
+				s.logMissingVersionPart(r.Context(), key, missingPart)
+			}
 		}
 	}
 	if key == 0 || !isPlayableKey(key) {
@@ -2393,12 +2404,16 @@ func (s *Server) decisionMedia(t *frontend.Title, ps *frontend.PlaySession, dec 
 		if p.mediaID != int64(t.Key) {
 			m.ID = p.mediaID
 			m.Part[0].ID = p.mediaID
-			m.Part[0].Key = mediaPartKey(p.mediaID, stamp, info)
+			m.Part[0].Key = versionPartKey(t.Key, p.mediaID, stamp, info)
 		}
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, s.now())
 	}
 	if ps.OriginalRevision != "" {
-		m.Part[0].Key += "?sourceRevision=" + ps.OriginalRevision
+		sep := "?"
+		if strings.Contains(m.Part[0].Key, "?") {
+			sep = "&"
+		}
+		m.Part[0].Key += sep + "sourceRevision=" + ps.OriginalRevision
 	}
 	if ps.Resolution != nil && (s.previewSource(context.Background(), ps, false, nil) || s.trickplayAvailable(frontend.TrickplayCacheKey(ps))) {
 		m.Part[0].Indexes = "sd"
@@ -4348,8 +4363,15 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	key, releaseID, found := s.partTitle(id)
 	if !found {
-		writeHTTPError(w, http.StatusNotFound)
-		return
+		key = partItemHint(r.URL.Query())
+		if key == 0 {
+			writeHTTPError(w, http.StatusNotFound)
+			return
+		}
+		releaseID = s.unboundPartSelector(ctx, pr, key, id)
+		if releaseID == "" {
+			s.logMissingVersionPart(ctx, key, id)
+		}
 	}
 	if isReleaseChoice(releaseID) && (download || !s.canChooseRelease(pr.User)) {
 		writeHTTPError(w, http.StatusForbidden)
@@ -4601,7 +4623,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		s.observeClientAdmission(pr, caps)
 		// A restart after a track change keeps the release being watched.
 		partSelector := releaseID
-		if admittedRelease != "" {
+		if admittedRelease != "" && !isVaultPackChoice(releaseID) {
 			partSelector = admittedRelease
 		}
 		partCtx := context.WithValue(ctx, partDownloadCtxKey{}, download)
@@ -4780,7 +4802,10 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve and authorize the part before interpreting either selector.
 	key, _, found := s.partTitle(rawID)
-	if !found || (!s.isExpKindKey(key) && s.catalog() == nil) {
+	if !found {
+		key = partItemHint(r.URL.Query())
+	}
+	if key == 0 || (!s.isExpKindKey(key) && s.catalog() == nil) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}

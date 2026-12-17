@@ -185,7 +185,7 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 		}
 	}
 	if len(refs) > 0 {
-		// Successful shelves share one allocation. If that fails, give each
+		// Successful shelves share one lookup. If that fails, give each
 		// affected shelf its own short attempt and error state.
 		ids, err := s.variantIDsFor(ctx, refs)
 		for i := range rows {

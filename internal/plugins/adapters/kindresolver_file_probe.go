@@ -23,6 +23,7 @@ func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.K
 		return nil
 	}
 	fk := flightKeyForItem(item.Ref, part)
+	fk.variant = "detail-files"
 	if r.detailMissActive(fk) {
 		return nil
 	}
@@ -40,6 +41,9 @@ func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.K
 	if err != nil || len(grants.Folders) == 0 || slices.Contains(grants.Revoked, "folders") {
 		return nil
 	}
+	if cached, ok := r.cachedCandidates(fk); ok {
+		return cached
+	}
 	ctx = context.WithValue(ctx, kindPriorityProbeKey{}, true)
 	ctx = context.WithValue(ctx, resolveCallCapKey{}, detailFileBudget)
 	result, err := r.resolveSourcesFlight(ctx, rec, lib, item, part, "", accept, nil)
@@ -50,7 +54,8 @@ func (r *KindResolver) resolveDetailFiles(ctx context.Context, rec pluginitems.K
 		r.noteDetailMiss(fk)
 		return nil
 	}
-	_ = r.items.SeedPartCandidates(ctx, item.Ref, part, result.sources, candidateParts(item, part, result.sources)...)
+	// Keep this list separate from the playback winner and the shared cache.
+	r.storeCandidates(fk, result.sources)
 	return result.sources
 }
 
@@ -60,6 +65,7 @@ func (r *KindResolver) probeKindFileVersion(ctx context.Context, pluginID string
 		ctx, cancel = context.WithTimeout(ctx, detailFileBudget)
 		defer cancel()
 	}
+	ctx = core.WithLocalResponse(ctx)
 	f, err := (&StreamSources{mgr: r.mgr}).openGrantedLocalFile(ctx, pluginID, path)
 	if err != nil {
 		return nil

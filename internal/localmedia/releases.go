@@ -1065,6 +1065,9 @@ func (s *Service) resolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 	if err := s.updateReviewCountTx(ctx, tx, f, m.Kind != "ignored" && f.probeFailed && f.MissingSince.IsZero()); err != nil {
 		return err
 	}
+	if err := publishLocalParts(ctx, tx, store.DialectOf(s.db), []int64{fileID}); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

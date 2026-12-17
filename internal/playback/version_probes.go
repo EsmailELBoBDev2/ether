@@ -479,9 +479,14 @@ func (m *Manager) RecordProbeByKeys(ctx context.Context, keys []string, info cor
 			unique = append(unique, key)
 		}
 	}
-	if len(unique) != 0 {
-		m.writeReleaseProbeFacts(ctx, unique, unique, facts, "")
+	if len(unique) == 0 {
+		return
 	}
+	if core.LocalResponse(ctx) {
+		m.mergeAndCacheReleaseProbe(unique, unique, facts, "")
+		return
+	}
+	m.writeReleaseProbeFacts(ctx, unique, unique, facts, "")
 }
 
 func itemProbeContentKey(key core.RatingKey) string {

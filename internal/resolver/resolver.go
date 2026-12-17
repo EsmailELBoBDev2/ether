@@ -2471,7 +2471,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	speculative := core.SpeculativeIndexerWork(ctx)
 	reqLang := profileRequiredLanguage(profile)
 	requiredLangRejected := reqLang != "" && traceHasRequiredProfileLanguageRejection(&trace)
-	rescueTried, rescueSkipped := false, false
+	rescueHandled, rescueSkipped := false, false
 	skipLiveRescue := func(rescueCtx context.Context, search core.SearchRequest, rows []core.Release) func() bool {
 		fallbackReq := req
 		fallbackReq.Prefer, fallbackReq.PreferredOnly = requestedPreference, preferredOnly
@@ -2507,7 +2507,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// copy. Try broader discovery within the remaining discovery budget.
 		answer := discoverRescue(ctx, playbackSearch(ctx))
 		rescueSkipped = answer.path == rescueSkippedPath
-		rescueTried = !rescueSkipped
+		rescueHandled = true
 		var rejected bool
 		cands, results, rejected, err = s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-ranked-candidates", answer)
 		clientRejected = clientRejected || rejected
@@ -2552,7 +2552,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	tryIDOnly := func() (*core.Resolution, error) {
 		if !sreq.AnimeEpisode() || sreq.AnimeNames() == nil || !core.IsAutoVersionSelector(requestedPreference) || preferredOnly ||
 			(s.vault != nil && skipLibrarySearch(ctx, req)) ||
-			!rescueTried || searchErr != nil || cachedIncomplete || early.partial.Load() || coverage.Incomplete() || ctx.Err() != nil {
+			!rescueHandled || searchErr != nil || cachedIncomplete || early.partial.Load() || coverage.Incomplete() || ctx.Err() != nil {
 			return nil, nil
 		}
 		return s.finalAnimeEpisode(ctx, req, sreq, profile, results, route, &trace, searchFeed)
@@ -2590,7 +2590,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			trace.Err = langErr.Error()
 			return nil, failed(fmt.Errorf("%q: %w", t.Title, langErr))
 		}
-		exhausted = !rescueSkipped && rescueTried
+		exhausted = !rescueSkipped && rescueHandled
 		if ctx.Err() != nil {
 			return nil, failed(ctx.Err())
 		}
@@ -2842,7 +2842,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// are still answering alternative queries. Start one rescue after the
 	// hedge delay. Rank its rows only if the primary slate cannot play.
 	var rescueReady <-chan rescueAnswer
-	if coldPlay(ctx) && rcfg.HealthRace != 1 && !rescueTried && searchErr == nil &&
+	if coldPlay(ctx) && rcfg.HealthRace != 1 && !rescueHandled && searchErr == nil &&
 		!core.CachedIndexerSearch(ctx) && len(cands) > 0 && len(cands) <= 2 && !cands[0].verified &&
 		protocolOf(cands[0].rel) == core.ProtocolUsenet {
 		rescueCtx, cancel := context.WithCancel(ctx)
@@ -2968,10 +2968,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 
 	var rescuePrimary []candidate
 	// Retry discovery once after the initially ranked releases failed health.
-	if !rescueTried && searchErr == nil && ctx.Err() == nil && core.SpeculativeIndexerWork(ctx) {
+	if !rescueHandled && searchErr == nil && ctx.Err() == nil && core.SpeculativeIndexerWork(ctx) {
 		rescueSkipped = true
 		core.NoteSearchIncomplete(ctx)
-	} else if !rescueTried && searchErr == nil && ctx.Err() == nil {
+	} else if !rescueHandled && searchErr == nil && ctx.Err() == nil {
 		var answer rescueAnswer
 		if rescueReady == nil {
 			answer = discoverRescue(ctx, false)
@@ -2993,7 +2993,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 		}
 		rescueSkipped = answer.path == rescueSkippedPath
-		rescueTried = !rescueSkipped
+		rescueHandled = true
 		rescueCands, updatedResults, rejected, rerr := s.rankRescue(ctx, req, sreq, profile, results, &trace, pinID, "no-accepted-primary", answer)
 		results = updatedResults
 		clientRejected = clientRejected || rejected

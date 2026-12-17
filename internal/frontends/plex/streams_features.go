@@ -472,12 +472,21 @@ func (s *Server) preloadPageStreams(ctx context.Context, pr *Request, ts []front
 		// Prime every eligible title so that transition stays in memory.
 		o.detail, o.storedOnly = true, true
 		parents := make(map[frontend.RatingKey]frontend.RatingKey)
+		var episodes []frontend.RatingKey
 		for i := range ts {
-			if key := ts[i].Key; key.Kind() == frontend.KindEpisode && key.Parent().Parent() == 0 {
-				parents[key] = titleShow(&ts[i])
+			if key := ts[i].Key; key.Kind() == frontend.KindEpisode {
+				episodes = append(episodes, key)
+				if key.Parent().Parent() == 0 {
+					parents[key] = titleShow(&ts[i])
+				}
 			}
 		}
 		ctx = context.WithValue(ctx, streamEpisodeParentsKey{}, parents)
+		if source, ok := s.host.SkipMarkers.(interface {
+			WithCachedMarkerPage(context.Context, []frontend.RatingKey) context.Context
+		}); ok {
+			ctx = source.WithCachedMarkerPage(ctx, episodes)
+		}
 	}
 	s.preloadShowLanguages(ctx, pr, ts, o, probedKeys...)
 	s.preloadTrackChoices(ctx, pr, ts, o, probedKeys...)

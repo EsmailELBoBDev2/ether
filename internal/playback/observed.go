@@ -195,7 +195,12 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 			queryOK = queryOK && rows.Err() == nil
 			rows.Close()
 		}
-		if queryOK {
+		if !queryOK && reqmemo.PageSnapshot(ctx) {
+			// The page still has live resume state. Avoid a point read for
+			// every card after the bounded storage read failed.
+			clear(records)
+		}
+		if queryOK || reqmemo.PageSnapshot(ctx) {
 			for _, k := range uniqueKeys {
 				if rec, ok := records[k]; ok {
 					cp := rec
@@ -307,7 +312,10 @@ func (m *Manager) PreloadResumes(ctx context.Context, user *core.User, keys []co
 				probeOK = probeOK && rows.Err() == nil
 				rows.Close()
 			}
-			if probeOK {
+			if !probeOK && reqmemo.PageSnapshot(ctx) {
+				clear(probes)
+			}
+			if probeOK || reqmemo.PageSnapshot(ctx) {
 				for _, c := range candidates {
 					if c.releaseID == "" || c.hash == "" || m.resume.liveProbeHash(user.ID, c.key, c.releaseID, c.hash) != nil {
 						continue

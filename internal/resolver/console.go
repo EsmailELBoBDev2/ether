@@ -1086,7 +1086,8 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	default:
 		before, locked := s.checkScope()
 		healthy, herr := core.CheckReleaseHealth(ctx, s.health, releaseID, nzb)
-		if herr == nil && rel.Protocol != core.ProtocolTorrent {
+		// Sampled articles the providers lack are an article verdict too.
+		if (herr == nil || errors.Is(herr, core.ErrArticleMissing)) && rel.Protocol != core.ProtocolTorrent {
 			checked, scope, lockedBefore = true, before, locked
 		}
 		switch {

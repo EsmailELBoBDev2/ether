@@ -1,12 +1,16 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/usenet"
+	"github.com/braedonsaunders/ether/internal/usenet/nntptest"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -32,6 +36,7 @@ func TestMissingArticleMidPlayIsTiedToTheProviders(t *testing.T) {
 		return k
 	}
 	k := put("idx1")
+	a.streamScopes.note(k, a.fetcher) // the stream opens
 	a.vaultStreamOptions(config.Config{}).OnMissing(vaultStreamPrefix + string(k))
 	scope, _ := a.fetcher.Scope()
 	if o, err := v.(vault.OutcomeReader).Outcome(ctx, k); err != nil || o.Health != vault.HealthDead || o.Scope != vault.PlaybackScopePrefix+scope {
@@ -47,5 +52,68 @@ func TestMissingArticleMidPlayIsTiedToTheProviders(t *testing.T) {
 	put("idx3")
 	if o, _ := v.(vault.OutcomeReader).Outcome(ctx, k); o.Health != vault.HealthUnknown || o.Scope != "" {
 		t.Fatalf("a store after a provider change kept it: %+v", o)
+	}
+}
+
+// A miss reported after the providers changed since the stream opened may
+// have come from the old providers: it is stored without a scope, so an
+// ordinary store clears it.
+func TestMissingArticleAfterAProviderChangeHasNoScope(t *testing.T) {
+	ctx := t.Context()
+	v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := []config.UsenetProvider{{ID: "a", Host: "127.0.0.1", Port: 1, Enabled: true, Connections: 1}}
+	a := &App{vault: v, fetcher: usenet.New(providers, usenet.Options{})}
+	defer a.fetcher.Close()
+	a.syncProviderScope()
+	nzb := []byte(`<nzb><file subject="Movie.2020.1080p.WEB-DL.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">m1@x</segment></segments></file></nzb>`)
+	k, err := v.Put(ctx, vault.PutRequest{NZB: nzb, Release: core.Release{IndexerID: "idx1", ID: "r1", Name: "Movie.2020.1080p.WEB-DL"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.streamScopes.note(k, a.fetcher) // opened on the first providers
+	providers[0].Host = "127.0.0.2"
+	a.fetcher.Update(providers)
+	a.syncProviderScope()
+	a.vaultStreamOptions(config.Config{}).OnMissing(vaultStreamPrefix + string(k))
+	if o, err := v.(vault.OutcomeReader).Outcome(ctx, k); err != nil || o.Health != vault.HealthDead || o.Scope != "" {
+		t.Fatalf("after a miss from before the change: %+v (%v)", o, err)
+	}
+}
+
+// The owner's verify in the vault page ties a missing-article result to
+// the providers it ran on.
+func TestOwnerVerifyScopesItsVerdict(t *testing.T) {
+	ctx := t.Context()
+	v, err := vault.Open(ctx, vault.Options{Dir: t.TempDir(), DB: store.OpenTest(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := nntptest.Start(t, nntptest.Options{}) // holds no articles
+	a := &App{vault: v, fetcher: usenet.New([]config.UsenetProvider{srv.Provider("p", 2)}, usenet.Options{})}
+	defer a.fetcher.Close()
+	a.syncProviderScope()
+	nzb := []byte(`<nzb><file subject="Movie.2020.1080p.WEB-DL.mkv" poster="A"><groups><group>g</group></groups><segments><segment bytes="500" number="1">m1@x</segment><segment bytes="500" number="2">m2@x</segment></segments></file></nzb>`)
+	put := func(indexer string) vault.Key {
+		k, err := v.Put(ctx, vault.PutRequest{NZB: nzb, Release: core.Release{IndexerID: indexer, ID: indexer + "-rel", Name: "Movie.2020.1080p.WEB-DL"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	k := put("idx1")
+	mux := http.NewServeMux()
+	a.registerVaultAdmin(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/vault/"+string(k)+"/check", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "dead") {
+		t.Fatalf("verify: %d %s", rec.Code, rec.Body.String())
+	}
+	scope, _ := a.fetcher.Scope()
+	put("idx2")
+	if o, err := v.(vault.OutcomeReader).Outcome(ctx, k); err != nil || o.Health != vault.HealthDead || o.Scope != scope {
+		t.Fatalf("after verify and another indexer's store: %+v (%v), scope %q", o, err, scope)
 	}
 }

@@ -35,6 +35,36 @@ func (v *scopeVerifier) VerifyArticles(context.Context, []string, []string) (boo
 	return v.alive, v.err
 }
 
+// Check answers like the stream health checker: missing sampled articles
+// are an error wrapping core.ErrArticleMissing, not a plain false.
+func (v *scopeVerifier) Check(context.Context, []byte) (bool, error) {
+	v.calls++
+	if v.during != nil {
+		v.during()
+	}
+	if v.alive {
+		return true, nil
+	}
+	return false, fmt.Errorf("stream: 1 of 3 sampled articles of movie.mkv missing: %w", core.ErrArticleMissing)
+}
+
+// consoleCheck runs the owner's console check of the stored release.
+func (run *scopeRun) consoleCheck() string {
+	run.t.Helper()
+	rel := core.Release{ID: "vault-console", IndexerID: vault.IndexerID, GUID: "vault:" + string(run.key), Name: "Movie.2020.1080p.WEB-DL", Protocol: core.ProtocolUsenet}
+	run.s.con.mu.Lock()
+	if run.s.con.recent == nil {
+		run.s.con.recent = map[string]rememberedRelease{}
+	}
+	run.s.con.recent[rel.ID] = rememberedRelease{rel: rel}
+	run.s.con.mu.Unlock()
+	res, err := run.s.CheckRelease(run.t.Context(), rel.ID, 0)
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	return fmt.Sprintf("healthy=%v/%d", res.Healthy, run.v.calls)
+}
+
 type scopeRun struct {
 	t      *testing.T
 	db     *sql.DB
@@ -63,7 +93,7 @@ func newScopeRun(t *testing.T, path string) *scopeRun {
 	}
 	run.lib = lib
 	lib.(vault.HealthScope).SetProviderScope(run.scope)
-	run.s = New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{Vault: lib, Verifier: run.v,
+	run.s = New(&fakeIndexer{}, run.v, nil, testCfg(), Options{Vault: lib, Verifier: run.v,
 		ProviderScope: func() (string, bool) { return run.scope, run.locked }})
 	t.Cleanup(func() { _ = run.s.Close() })
 	run.key, err = lib.Put(t.Context(), vault.PutRequest{NZB: []byte(scopedNZB), Release: core.Release{IndexerID: "idx1", ID: "idx1-rel", Name: "Movie.2020.1080p.WEB-DL"}})
@@ -145,7 +175,9 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			run.put("idx2", vault.PutRequest{})
 			run.expect("after another indexer", run.state(run.key), deadOn("S1"))
 			for _, h := range []vault.Health{vault.HealthOK, vault.HealthIncomplete, vault.HealthFailed} {
-				_ = run.lib.MarkHealth(t.Context(), run.key, h)
+				if err := run.lib.MarkHealth(t.Context(), run.key, h); err != nil {
+					t.Fatal(err)
+				}
 				run.expect(fmt.Sprintf("after late %d", h), run.state(run.key), deadOn("S1"))
 			}
 			run.expect("next Play", run.verify(), "rejected/1")
@@ -171,7 +203,9 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			run.locked = true
 			run.expect("check", run.verify(), "rejected/1")
 			run.expect("after check", run.state(run.key), deadOn(""))
-			_ = run.lib.MarkHealth(t.Context(), run.key, vault.HealthOK)
+			if err := run.lib.MarkHealth(t.Context(), run.key, vault.HealthOK); err != nil {
+				t.Fatal(err)
+			}
 			run.expect("after late OK", run.state(run.key), okNow) // an unproven Dead: as before
 		})
 		t.Run(path+"/dead on S, a later check finds it whole: cleared", func(t *testing.T) {
@@ -195,7 +229,9 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			run.expect("after another indexer", run.state(run.key), deadOn("p:S1"))
 			run.v.alive = true
 			run.expect("next Play", run.verify(), "rejected/0") // the sample would pass
-			_ = run.lib.MarkHealth(t.Context(), run.key, vault.HealthOK)
+			if err := run.lib.MarkHealth(t.Context(), run.key, vault.HealthOK); err != nil {
+				t.Fatal(err)
+			}
 			run.expect("after a healthy live read", run.state(run.key), okNow) // as before
 		})
 		t.Run(path+"/missing article mid-play, then a provider change and a put: cleared", func(t *testing.T) {
@@ -224,6 +260,36 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 			run.put("idx1", vault.PutRequest{})
 			run.expect("after put", run.state(run.key), deadOn("S1"))
 		})
+		t.Run(path+"/console check finds sampled articles missing on S: dead on S, a put keeps it", func(t *testing.T) {
+			run := newScopeRun(t, path)
+			run.expect("check", run.consoleCheck(), "healthy=false/1")
+			run.expect("after check", run.state(run.key), deadOn("S1"))
+			run.put("idx2", vault.PutRequest{})
+			run.expect("after another indexer", run.state(run.key), deadOn("S1"))
+		})
+		t.Run(path+"/console check while the providers change: dropped", func(t *testing.T) {
+			run := newScopeRun(t, path)
+			run.v.during = func() { run.setScope("S2") }
+			run.expect("check", run.consoleCheck(), "healthy=false/1")
+			run.expect("after check", run.state(run.key), unset)
+		})
+		t.Run(path+"/missing article mid-play during a lockout: dead without a scope, a put clears it", func(t *testing.T) {
+			run := newScopeRun(t, path)
+			if err := vault.MarkPlaybackMissing(t.Context(), run.lib, run.key, run.scope, true); err != nil {
+				t.Fatal(err)
+			}
+			run.expect("after missing", run.state(run.key), deadOn(""))
+			run.put("idx2", vault.PutRequest{})
+			run.expect("after put", run.state(run.key), unset)
+		})
+		t.Run(path+"/missing article mid-play after a check proved it dead: stays proved", func(t *testing.T) {
+			run := newScopeRun(t, path)
+			run.expect("check", run.verify(), "rejected/1")
+			if err := vault.MarkPlaybackMissing(t.Context(), run.lib, run.key, run.scope, false); err != nil {
+				t.Fatal(err)
+			}
+			run.expect("after missing", run.state(run.key), deadOn("S1"))
+		})
 		for _, clear := range []struct {
 			name string
 			req  vault.PutRequest
@@ -231,6 +297,7 @@ func TestDeadHealthFollowsTheProviderSet(t *testing.T) {
 		}{
 			{"an owner upload", vault.PutRequest{OwnerMatch: true, Release: core.Release{Name: "Movie.2020.1080p.WEB-DL"}}, ""},
 			{"an import", vault.PutRequest{Source: "import:sabnzbd", Release: core.Release{Name: "Movie.2020.1080p.WEB-DL"}}, ""},
+			{"a legacy store", vault.PutRequest{Source: "legacy:nzb", Release: core.Release{IndexerID: vault.LegacyAliasIndexer, ID: "legacy-id"}}, ""},
 			{"a password merge", vault.PutRequest{NZB: []byte(scopedPasswordNZB)}, ""},
 			{"a restored tombstone", vault.PutRequest{}, `UPDATE vault_releases SET dead=1 WHERE key=?`},
 		} {

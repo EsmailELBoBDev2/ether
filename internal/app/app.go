@@ -190,6 +190,7 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
+	streamScopes         streamScopes // provider scope per open vault stream
 	catalogueAdmission   *semaphore.Weighted
 	catalogueBulkReserve *semaphore.Weighted
 	sqliteReadGate       *store.CatalogueReadGate

@@ -511,30 +511,36 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		return out, nil
 	}
 
-	// Non-AI VibeSource path (static/test collection sources).
-	if collections {
+	// A static collection source can resolve beside the title index.
+	type vibeRead struct {
+		collection *core.Collection
+		items      []core.Title
+		handled    bool
+		err        error
+	}
+	readVibe := func(ctx context.Context) vibeRead {
 		collection, items, handled, err := s.Vibe.Find(ctx, viewer, query)
-		if err != nil {
-			return SearchResults{}, err
-		}
-		if handled {
-			keyword, err := s.Find(ctx, viewer, query, types, limit)
-			if err == nil && namesExactTitle(query, keyword) {
-				items = keyword
-			}
-			items, _ = frontend.MergeSearchTitleIdentities(nil, items)
-			return SearchResults{Collection: collection, Items: items, CollectionSearch: true}, nil
-		}
+		return vibeRead{collection, items, handled, err}
+	}
+	var vibes <-chan vibeRead
+	if collections && s.Vibe.Source != nil {
+		vibes = frontend.StartSearchRead(ctx, readVibe)
 	}
 	items, err := s.Find(ctx, viewer, query, types, limit)
-	if err == nil && len(items) == 0 && !collections {
-		collection, members, handled, vibeErr := s.Vibe.Find(ctx, viewer, query)
-		if vibeErr != nil {
-			return SearchResults{}, vibeErr
+	if vibes == nil && err == nil && len(items) == 0 && !collections && s.Vibe.Source != nil {
+		vibes = frontend.StartSearchRead(ctx, readVibe)
+	}
+	if vibes != nil {
+		vibe := frontend.ReadSearchResult(ctx, vibes)
+		if vibe.err != nil && ctx.Err() == nil {
+			return SearchResults{}, vibe.err
 		}
-		if handled {
-			members, _ = frontend.MergeSearchTitleIdentities(nil, members)
-			return SearchResults{Collection: collection, Items: members, CollectionSearch: true}, nil
+		if vibe.handled {
+			if err == nil && namesExactTitle(query, items) {
+				vibe.items = items
+			}
+			vibe.items, _ = frontend.MergeSearchTitleIdentities(nil, vibe.items)
+			return SearchResults{Collection: vibe.collection, Items: vibe.items, CollectionSearch: true}, nil
 		}
 	}
 	return SearchResults{Items: items}, err

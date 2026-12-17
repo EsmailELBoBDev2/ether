@@ -85,6 +85,8 @@ func (s *Service) SearchFor(src frontend.SearchSources, vis frontend.Visibility,
 	out := SearchFor(src, vis, unrestricted)
 	if s != nil {
 		out.gate = s.ensureSearchGate()
+		out.PrefetchParents = s.d.Search.PrefetchParents
+		out.CandidateParents = s.d.Search.CandidateParents
 		if s.d.Search.WaitBound != 0 {
 			out.WaitBound = s.d.Search.WaitBound
 		}

@@ -546,8 +546,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 	}
 	// Resolve a joined title query before fuzzy child and provider searches.
-	if core.ExplicitSearch(ctx) && !scoped && ix != nil && (wantMovie || wantTV) && year == 0 {
-		keys, scores, tail, groups := c.joinedRootTitles(ctx, query, wantMovie, wantTV, skipRelease, unfiltered, min(max(limit, 4), 20))
+	if core.ExplicitSearch(ctx) && !scoped && (wantMovie || wantTV) && year == 0 {
+		keys, scores, tail, groups := c.joinedRootTitles(ctx, query, wantMovie, wantTV, ix != nil, skipRelease, unfiltered, min(max(limit, 4), 20))
 		if len(groups) > 0 {
 			local, err := c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
 			if err != nil {
@@ -570,15 +570,17 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			// The indexes already answered this search. Skip the exact
 			// release lookup for the unsplit phrase.
 			tmdbLookupStarted = true
+			// Check policy before cutting the list, so several films of the
+			// same name cannot crowd out a different requested title.
+			pageLimit := limit
+			limit = len(out)
 			joined, err := finish(out)
+			limit = pageLimit
 			if err != nil {
 				return nil, err
 			}
 			if hasEveryJoinedTitle(joined, groups) {
-				for i := range joined {
-					joined[i].SearchExactName = strings.Join(sq.words, " ")
-				}
-				return joined, nil
+				return rankJoinedTitles(joined, groups, pageLimit, strings.Join(sq.words, " ")), nil
 			}
 			out = nil
 			clear(seen)

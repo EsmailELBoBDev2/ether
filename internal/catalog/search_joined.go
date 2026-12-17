@@ -14,7 +14,7 @@ var joinedTitleSeparator = regexp.MustCompile(`(?i)[&+,/]|\s+and\s+`)
 // joinedRootTitles checks the same local and discovery indexes as ordinary
 // search. It returns the candidate keys together so policy and detail reads
 // can use one batch across all the component titles.
-func (c *Catalog) joinedRootTitles(ctx context.Context, query string, wantMovie, wantTV, skipRelease, unfiltered bool, limit int) ([]core.RatingKey, map[core.RatingKey]float64, []core.Title, [][]core.RatingKey) {
+func (c *Catalog) joinedRootTitles(ctx context.Context, query string, wantMovie, wantTV, indexed, skipRelease, unfiltered bool, limit int) ([]core.RatingKey, map[core.RatingKey]float64, []core.Title, [][]core.RatingKey) {
 	separators := joinedTitleSeparator.FindAllStringIndex(query, 5)
 	if len(separators) == 0 || len(separators) >= 5 {
 		return nil, nil, nil, nil
@@ -31,10 +31,12 @@ func (c *Catalog) joinedRootTitles(ctx context.Context, query string, wantMovie,
 		var found matches
 		if text != "" && ctx.Err() == nil {
 			sq := parseSearchQuery(text)
-			keys, scores, names := c.searchKeys(sq, wantMovie, wantTV, limit, false)
-			for _, key := range keys {
-				if names[key] != "" || scores[key] >= 0.96 {
-					found.keys = append(found.keys, key)
+			if indexed {
+				keys, _, names := c.searchKeys(sq, wantMovie, wantTV, limit, false)
+				for _, key := range keys {
+					if names[key] != "" {
+						found.keys = append(found.keys, key)
+					}
 				}
 			}
 			exact := ExactTitleMatcher(text)
@@ -106,4 +108,29 @@ func hasEveryJoinedTitle(items []core.Title, groups [][]core.RatingKey) bool {
 		}
 	}
 	return true
+}
+
+// Reserve the best match for each component, then fill the rest of the
+// window in score order. Preserve that order among the selected results.
+func rankJoinedTitles(items []core.Title, groups [][]core.RatingKey, limit int, name string) []core.Title {
+	selected := make(map[core.RatingKey]bool, min(limit, len(items)))
+	for _, group := range groups {
+		if i := slices.IndexFunc(items, func(t core.Title) bool { return slices.Contains(group, t.Key) }); i >= 0 {
+			selected[items[i].Key] = true
+		}
+	}
+	for _, t := range items {
+		if len(selected) >= limit {
+			break
+		}
+		selected[t.Key] = true
+	}
+	out := make([]core.Title, 0, min(limit, len(items)))
+	for _, t := range items {
+		if selected[t.Key] && len(out) < limit {
+			t.SearchExactName = name
+			out = append(out, t)
+		}
+	}
+	return out
 }

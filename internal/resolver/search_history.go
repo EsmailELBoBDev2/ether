@@ -101,7 +101,11 @@ type candidateSource struct {
 }
 
 func sourceOf(rel core.Release) candidateSource {
-	return candidateSource{protocol: rel.Protocol, infoHash: rel.InfoHash, guid: rel.GUID}
+	guid := historyGUID(rel.GUIDAttr)
+	if guid == "" {
+		guid = historyGUID(rel.GUID)
+	}
+	return candidateSource{protocol: rel.Protocol, infoHash: rel.InfoHash, guid: guid}
 }
 
 // traceRanks gives each candidate the 1-based place validation was offered
@@ -195,7 +199,11 @@ func searchCandidates(tr Trace) []SearchCandidate {
 	winnerRank := 0
 	for i, c := range tr.Candidates {
 		if tr.Winner != "" && c.ReleaseID == tr.Winner {
+			// A grouped copy that played ranks where its group did.
 			winnerRank = ranks[i]
+			if winnerRank == 0 && sameAs[i] > 0 {
+				winnerRank = ranks[sameAs[i]-1]
+			}
 			break
 		}
 	}

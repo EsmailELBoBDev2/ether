@@ -707,6 +707,7 @@ func TestOptimisticRepostKeepsTheOfferedRanking(t *testing.T) {
 	idx := &firstFetchFails{fakeIndexer: fakeIndexer{releases: []core.Release{
 		rel("one", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-GRP", 8000),
 		rel("two", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-GRP", 8000),
+		rel("lower", "The.Signal.1999.720p.WEB-DL.DDP5.1.H.264-OTHER", 4000),
 	}}}
 	svc := New(idx, fakeHealth{}, db, cfg, Options{})
 	defer svc.Close()
@@ -728,7 +729,31 @@ func TestOptimisticRepostKeepsTheOfferedRanking(t *testing.T) {
 	}
 	leader, repost := byID[idx.fetched[0]], byID[idx.fetched[1]]
 	if leader.Rank != 1 || leader.Disposition != DispositionFailedGrab || repost.Disposition != DispositionPicked ||
-		repost.DuplicateOf == 0 || rows[repost.DuplicateOf-1].ReleaseID != leader.ReleaseID {
+		repost.DuplicateOf == 0 || rows[repost.DuplicateOf-1].ReleaseID != leader.ReleaseID || byID["lower"].Disposition != DispositionLowerRanked {
 		t.Fatalf("stored ranking %+v", rows)
+	}
+}
+
+// The stored GUID is one a later fetch can ask the indexer for: the bare
+// newznab guid attribute when the feed sent one, a plain <guid>, and never a
+// link. A result with only a details-page link keeps no GUID (its release id
+// still identifies it in a fresh search).
+func TestStoredGUIDIsAPlainIdentifier(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		guid, attr string
+		want       string
+	}{
+		{"permalink and attribute", "https://ix.example/details/abc123", "abc123", "abc123"},
+		{"permalink only", "https://ix.example/details/def456", "", ""},
+		{"permalink with a key", "https://ix.example/details/x?apikey=KEY", "", ""},
+		{"bare id", "ghi789", "", "ghi789"},
+		{"attribute that is a link", "jkl012", "https://ix.example/details/jkl012", "jkl012"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sourceOf(core.Release{GUID: tc.guid, GUIDAttr: tc.attr}).guid; got != tc.want {
+				t.Fatalf("stored guid %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

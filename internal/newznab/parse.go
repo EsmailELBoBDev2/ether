@@ -130,7 +130,7 @@ func (r rawItem) toRelease(indexer string) core.Release {
 		pub = usenetDate
 	}
 	rel := core.Release{
-		GUID: r.guid, Indexer: indexer, Name: name, NZBURL: nzbURL,
+		GUID: r.guid, GUIDAttr: strings.TrimSpace(r.guidAttr), Indexer: indexer, Name: name, NZBURL: nzbURL,
 		Size: r.size, EnclosureLength: length, PubDate: pub, UsenetDate: usenetDate, Poster: strings.TrimSpace(r.poster),
 		Grabs: r.grabs, Password: r.password, Category: r.category,
 		IndexerSubtitles: r.subs,

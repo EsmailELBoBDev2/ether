@@ -43,6 +43,7 @@ type neverTwiceRun struct {
 	grabs   atomic.Int64
 	server  *httptest.Server
 	body    atomic.Pointer[string] // what the indexers serve
+	dir     string                 // the vault directory
 }
 
 func newNeverTwiceRun(t *testing.T, body, path string) *neverTwiceRun {
@@ -67,7 +68,15 @@ func newNeverTwiceRun(t *testing.T, body, path string) *neverTwiceRun {
 		t.Cleanup(func() { db.Close() })
 		run.db = db
 	}
-	lib, err := vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: run.db})
+	run.dir = t.TempDir()
+	run.open()
+	return run
+}
+
+// open opens the vault and the two indexer clients, as a start does.
+func (run *neverTwiceRun) open() {
+	t := run.t
+	lib, err := vault.Open(t.Context(), vault.Options{Dir: run.dir, DB: run.db})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +87,11 @@ func newNeverTwiceRun(t *testing.T, body, path string) *neverTwiceRun {
 		t.Cleanup(c.cacheWriter.close)
 		run.clients[id] = c
 	}
-	return run
+}
+
+// manager is the indexers' manager, as the resolver's Unblock reaches it.
+func (run *neverTwiceRun) manager() *Manager {
+	return &Manager{clients: []*Client{run.clients["idx1"], run.clients["idx2"]}, opts: Options{Vault: patientVault{run.lib}}}
 }
 
 // patientVault lets every store finish however slow the machine is. The
@@ -103,6 +116,10 @@ func (v patientVault) AddAliases(ctx context.Context, key vault.Key, aliases []v
 	return v.Store.(vault.AliasOutcomes).AddAliases(ctx, key, aliases)
 }
 
+func (v patientVault) ForgetRejected(ctx context.Context, releaseID string) ([]vault.ForgottenRecord, error) {
+	return v.Store.(vault.RejectedForget).ForgetRejected(ctx, releaseID)
+}
+
 func (v patientVault) ByNZBName(ctx context.Context, name string, size int64) (vault.Key, bool, error) {
 	return v.Store.(vault.NZBIdentityLookup).ByNZBName(ctx, name, size)
 }
@@ -120,10 +137,23 @@ func (run *neverTwiceRun) release(indexer, guid, link string) core.Release {
 //	drop:<idx>:<guid>         the rejected cap drops the kept document
 //	later                     six minutes pass
 //	serve:<good|executable|sparse>  the indexers serve that document from now on
+//	unblock:<idx>:<guid>      the owner unblocks that release
+//	restart                   the server starts again on the same database and vault
 func (run *neverTwiceRun) do(op string) fetchStep {
 	t := run.t
 	parts := strings.Split(op, ":")
 	switch parts[0] {
+	case "unblock":
+		if _, err := run.manager().ForgetRejected(t.Context(), releaseID(parts[1], parts[2], "")); err != nil {
+			t.Fatal(err)
+		}
+		return fetchStep{}
+	case "restart":
+		for _, c := range run.clients {
+			waitUsageWrites(t, c)
+		}
+		run.open()
+		return fetchStep{}
 	case "serve":
 		body := map[string]string{"good": playableNZB, "executable": unplayableExecutableNZB, "sparse": unplayableSparseNZB}[parts[1]]
 		run.body.Store(&body)

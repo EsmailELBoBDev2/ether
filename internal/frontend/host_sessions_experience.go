@@ -1854,9 +1854,8 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 	// A slow lookup can leave useful rows with almost no time to render.
 	lookupCtx, cancelLookup := core.WithDetailEnrichment(ctx)
 	row := selection.Row(lookupCtx, viewer, count, seen)
-	picksReady := lookupCtx.Err() == nil && len(row.Items) > 0
 	cancelLookup()
-	if picksReady {
+	if len(row.Items) > 0 && ctx.Err() == nil {
 		renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
 		projected, ok := picks(renderCtx, row)
 		if ok && renderCtx.Err() == nil {
@@ -1869,12 +1868,11 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 	}
 	lookupCtx, cancelLookup = core.WithDetailEnrichment(ctx)
 	related, err := selection.RelatedRows(lookupCtx, viewer, count, seen)
-	relatedReady := lookupCtx.Err() == nil
 	cancelLookup()
 	if err != nil {
 		return out, err
 	}
-	if !relatedReady || len(related) == 0 {
+	if len(related) == 0 || ctx.Err() != nil {
 		return out, nil
 	}
 	renderCtx, cancelRender := core.WithDetailEnrichment(ctx)

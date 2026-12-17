@@ -95,7 +95,9 @@ func (s *Server) renderVariantIDs(ctx context.Context, pr *Request, refs []front
 	if err != nil {
 		if pr.episodeBrowse && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			pr.episodeBrowsePartial = true
-			s.log.WarnContext(ctx, "episode versions unavailable for metadata", "err", err)
+			if !pr.enrichmentOptional {
+				s.log.WarnContext(ctx, "episode versions unavailable for metadata", "err", err)
+			}
 		} else {
 			pr.versionErr = err
 		}

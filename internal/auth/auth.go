@@ -390,6 +390,7 @@ type Service struct {
 	ownerPlexID  int64
 	plexDefaults map[int64]PlexViewerDefaults
 	gen          atomic.Uint64
+	plexEpoch    atomic.Int64
 
 	activeHomeProfiles int // protected by mu and published with users
 	hasCachedHome      bool
@@ -687,6 +688,12 @@ func (s *Service) reload(ctx context.Context) error {
 	// has already published their removal and returned successfully.
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
+	// Read the epoch before taking the snapshot. If a peer commits during
+	// reload, the next request will observe its newer epoch.
+	var plexEpoch int64
+	if err := s.db.QueryRowContext(ctx, `SELECT epoch FROM auth_plex_epoch WHERE id=1`).Scan(&plexEpoch); err != nil {
+		return err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+userCols+` FROM auth_users`)
 	if err != nil {
 		return fmt.Errorf("auth: load users: %w", err)
@@ -783,6 +790,7 @@ func (s *Service) reload(ctx context.Context) error {
 	s.users, s.byPlex, s.tokens, s.serverTokens, s.ownerPlexID, s.plexDefaults = users, byPlex, tokens, serverTokens, owner, defaults
 	s.activeHomeProfiles = activeHomeProfiles
 	s.hasCachedHome = hasCachedHome
+	s.plexEpoch.Store(plexEpoch)
 	if changed {
 		s.gen.Add(1)
 	}
@@ -970,6 +978,9 @@ func (s *Service) accept(ctx context.Context, token string, ownerRead bool) (*co
 		return nil, Acceptance{}, core.ErrUnauthorized
 	}
 	h := HashToken(token)
+	if err := s.syncPlexCredential(ctx, h); err != nil {
+		return nil, Acceptance{}, err
+	}
 	now := s.o.Now()
 
 	s.mu.RLock()
@@ -1100,7 +1111,11 @@ func (s *Service) validate(ctx context.Context, token, h string) (*core.User, Ac
 func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead bool) (validation, error) {
 	// Prefer the owner-side share sync so newly learned friends retain the
 	// library limits and profile supplied by the server's share list.
-	if refresh := s.unknownTokenRefresher(); !ownerRead && refresh != nil {
+	s.mu.RLock()
+	_, previouslyAccepted := s.pos[h]
+	_, previouslyRejected := s.neg[h]
+	s.mu.RUnlock()
+	if refresh := s.unknownTokenRefresher(); !ownerRead && refresh != nil && !previouslyAccepted && !previouslyRejected {
 		_ = refresh(ctx)
 		if u, acc, matched, err := s.acceptDurable(h, s.o.Now()); matched {
 			var plexID int64
@@ -1137,6 +1152,9 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	if acct == nil || acct.ID <= 0 {
 		s.reject(h)
 		return validation{}, core.ErrUnauthorized
+	}
+	if err := s.syncPlexCredential(ctx, h); err != nil {
+		return validation{}, err
 	}
 	// Membership changes must remain available while plex.tv is slow. Only
 	// local membership decisions and writes hold this lock, never network I/O.
@@ -1177,6 +1195,9 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		s.membershipMu.Unlock()
 		ok, err := s.o.Validator.HasServer(ctx, token, acct.ID, owner)
 		s.membershipMu.Lock()
+		if epochErr := s.syncPlexCredential(ctx, h); epochErr != nil {
+			return validation{}, epochErr
+		}
 		if s.OwnerPlexID() != owner {
 			return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
 		}
@@ -1186,7 +1207,12 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		currentID := s.byPlex[acct.ID]
 		current := s.users[currentID]
 		synced := current != nil && current.Active && current.Origin == originFriend
+		inactive := current != nil && !current.Active
 		s.mu.RUnlock()
+		if inactive {
+			s.rejectNotShared(h, acct.ID)
+			return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
+		}
 		if synced {
 			localID = currentID
 			break
@@ -1205,7 +1231,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		}
 		if !ok {
 			if known {
-				if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0 WHERE id=? AND origin=? AND is_owner=0`, localID, originValidated); err != nil {
+				if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0 WHERE id=? AND origin=? AND is_owner=0 AND active=1`, localID, originValidated); err != nil {
 					return validation{}, err
 				}
 				s.gen.Add(1)

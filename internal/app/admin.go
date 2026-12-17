@@ -101,16 +101,9 @@ func (a *App) buildAdmin() http.Handler {
 			if err != nil {
 				return false
 			}
-			links, err := local.Links(ctx, owner.ID)
-			if err != nil {
-				return true
-			} // fail closed if identity storage is unavailable
-			for _, link := range links {
-				if link.Provider == "local" {
-					return true
-				}
-			}
-			return false
+			configured, err := local.HasLocalLink(ctx, owner.ID)
+			// Preserve the last available setup behavior if identity storage is unavailable.
+			return err != nil || configured
 		},
 		AuthenticatePlex: a.users.Authenticate, LinkPlex: a.users.LinkPlex, LocalIdentity: local, IdentityGrants: grants, IdentityLimiter: limiter, OwnerCredentialChanged: a.syncOwnerRecovery, PollLimiter: pollLimiter, QuickConnect: quick, RefreshViewers: a.users.RefreshViewers, OwnerConfigured: func(ctx context.Context) bool { _, err := a.users.Owner(ctx); return err == nil },
 		Config:           a.cfg,

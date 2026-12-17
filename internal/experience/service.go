@@ -2206,6 +2206,7 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 			}
 			for key, title := range local {
 				tmdbAllowed[key] = title
+				frontend.ArtworkRowsFrom(ctx).AdmitLocalMovie(v.ID, title)
 			}
 		}
 	}
@@ -2275,7 +2276,7 @@ func (s *Service) authorizeArtwork(ctx context.Context, v *core.Viewer, device c
 			return err
 		}
 		if title != nil {
-			frontend.ArtworkRowsFrom(ctx).Put(*title)
+			frontend.ArtworkRowsFrom(ctx).AdmitLocalMovie(v.ID, *title)
 			return nil
 		}
 	}

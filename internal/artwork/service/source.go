@@ -133,6 +133,9 @@ func (a Source) visible(ctx context.Context, v *core.User, t *core.Title) bool {
 	if t == nil {
 		return false
 	}
+	if frontend.LocalMovieArtworkAllowed(ctx, v, t.Key) {
+		return true
+	}
 	memo, _ := ctx.Value(visMemoKey{}).(*visMemo)
 	if memo != nil {
 		memo.mu.Lock()
@@ -369,7 +372,8 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 				ctx = context.WithValue(ctx, artworkVirtualSeasonKey{}, title)
 			}
 		}
-		if err != nil || title == nil || title.Key != req.Item || (virtualSeason == nil && !frontend.CalendarArtwork(ctx) && !title.IsReleased(s.now()) && !s.undatedSearchHit(ctx, title.Key)) || !s.visible(ctx, req.Viewer, title) {
+		if err != nil || title == nil || title.Key != req.Item || (virtualSeason == nil && !frontend.CalendarArtwork(ctx) && !title.IsReleased(s.now()) &&
+			!frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, req.Item) && !s.undatedSearchHit(ctx, title.Key)) || !s.visible(ctx, req.Viewer, title) {
 			return nil, false, core.ErrNotFound
 		}
 	}

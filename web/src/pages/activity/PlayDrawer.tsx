@@ -113,6 +113,9 @@ function levelTag(level: TimelineLevel): string {
 }
 
 function timelineMessage(entry: TimelineEntry) {
+  if (entry.kind === "picked_release") {
+    return t("Release picked");
+  }
   if (entry.kind === "provider_connection_refused") {
     const detail = entry.detail ?? "";
     const separator = detail.indexOf("|");
@@ -261,6 +264,16 @@ function timelineDetail(entry: TimelineEntry) {
     return elapsed ? `${elapsed} ms` : "";
   }
   if (entry.kind === "source_selection") {
+    switch (entry.detail) {
+      case "This release was ready while other checks were still running.":
+        return t("This release was ready while other checks were still running.");
+      case "This release can play with less video processing.":
+        return t("This release can play with less video processing.");
+      case "Higher-ranked releases did not become ready in time.":
+        return t("Higher-ranked releases did not become ready in time.");
+      case "Higher-ranked releases did not pass their playback checks.":
+        return t("Higher-ranked releases did not pass their playback checks.");
+    }
     return qualityFallback(releaseReasonLabel(entry.detail));
   }
   return entry.kind === "read_ahead_gap"

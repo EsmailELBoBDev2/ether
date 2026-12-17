@@ -609,10 +609,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					g, admitted = alt, true
 				} else {
 					m.dropGeneration(alt)
-					if !errors.Is(err, core.ErrStreamLimit) {
-						m.dropGeneration(g)
-						return nil, err
-					}
+					// The candidate's admission result applies only to that
+					// candidate. Try admitting the already-open primary.
 				}
 			}
 		}
@@ -658,9 +656,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			g.mu.Unlock()
 			m.startGenerationFills(g.ctx, g)
 		}
-		if g.res != nil && (s.caps.Protocol == "vela" || g.res.SelectionDetail != "" || len(tried) > 0) {
-			m.recordSourceSelection(s, g, profile, tried)
-		}
+		m.recordSourceSelection(s, g, profile, tried)
 		return g, nil
 	}
 	// adoptFallback plays the held fallback. settled is true only when the
@@ -704,11 +700,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		return info
 	}
 	if res != nil && preparedFallback == nil {
-		msg := "Reused prepared release " + releaseLabel(res.Release)
+		msg := "Reused prepared release " + timelineReleaseName(res.Release)
 		if replaying {
-			msg = "Selected release " + releaseLabel(res.Release)
+			msg = "Selected release " + timelineReleaseName(res.Release)
 		} else if fromResume {
-			msg = "Reused remembered release " + releaseLabel(res.Release)
+			msg = "Reused remembered release " + timelineReleaseName(res.Release)
 		}
 		m.recordTimeline(s, TimelineEvent{
 			Kind:    "resolve",
@@ -1140,7 +1136,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
-					Message: "Skipped candidate " + releaseLabel(res.Release),
+					Message: "Skipped candidate " + timelineReleaseName(res.Release),
 					Detail:  reason,
 				})
 				m.dropGeneration(g)
@@ -1242,7 +1238,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
-					Message: "Skipped candidate " + releaseLabel(res.Release),
+					Message: "Skipped candidate " + timelineReleaseName(res.Release),
 					Detail:  reason,
 				})
 				allUncached = false
@@ -1710,7 +1706,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 						Kind:    "candidate",
 						Level:   "warn",
 						Failing: true,
-						Message: "Candidate failed: " + releaseLabel(alt),
+						Message: "Candidate failed: " + timelineReleaseName(alt),
 						Detail:  OwnerError(err),
 					})
 				}
@@ -1733,7 +1729,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "resolve",
 					Level:   "info",
-					Message: "Selected alternate " + releaseLabel(alt),
+					Message: "Selected alternate " + timelineReleaseName(alt),
 					Detail:  timelineCandidateDetail(alt, len(alternates)-i-1),
 				})
 			}
@@ -1875,7 +1871,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	m.recordTimeline(s, TimelineEvent{
 		Kind:    "resolve",
 		Level:   "info",
-		Message: "Resolved " + releaseLabel(res.Release),
+		Message: "Resolved " + timelineReleaseName(res.Release),
 		Detail:  timelineCandidateDetail(res.Release, len(res.Alternates)),
 	})
 	budget.charge()
@@ -2083,7 +2079,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
-				Message: "Candidate failed: " + releaseLabel(res.Release),
+				Message: "Candidate failed: " + timelineReleaseName(res.Release),
 				Detail:  OwnerError(openErr),
 			})
 		}
@@ -2097,7 +2093,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
-				Message: "Candidate failed: " + releaseLabel(res.Release),
+				Message: "Candidate failed: " + timelineReleaseName(res.Release),
 				Detail:  OwnerError(openErr),
 			})
 		}
@@ -2128,7 +2124,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 					Kind:    "candidate",
 					Level:   "warn",
 					Failing: true,
-					Message: "Candidate failed: " + releaseLabel(res.Release),
+					Message: "Candidate failed: " + timelineReleaseName(res.Release),
 					Detail:  OwnerError(budgetErr),
 				})
 			}
@@ -2147,7 +2143,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
-				Message: "Candidate failed: " + releaseLabel(res.Release),
+				Message: "Candidate failed: " + timelineReleaseName(res.Release),
 				Detail:  OwnerError(err),
 			})
 		}
@@ -2157,7 +2153,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		m.recordTimeline(s, TimelineEvent{
 			Kind:    "candidate",
 			Level:   "info",
-			Message: "Opened candidate " + releaseLabel(res.Release),
+			Message: "Opened candidate " + timelineReleaseName(res.Release),
 			Detail:  timelineOpenedDetail(g.infoSnapshot(), res.Release, g.src.Size()),
 		})
 	}
@@ -3561,9 +3557,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	log := m.log.With("session", s.id, "key", s.ident.key, "at", at)
 	if !fo.encoder && !fo.ownerBlocked {
 		log.Warn("failing over", "release", cur.res.Release.Name, "reason", fo.reason, "down", fo.down)
-		failMsg := "Failing over from " + releaseLabel(cur.res.Release)
+		failMsg := "Failing over from " + timelineReleaseName(cur.res.Release)
 		if fo.down {
-			failMsg = "Adapting down from " + releaseLabel(cur.res.Release)
+			failMsg = "Adapting down from " + timelineReleaseName(cur.res.Release)
 		}
 		m.recordTimeline(s, TimelineEvent{
 			Kind:    "failover",
@@ -4380,7 +4376,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			m.rememberFileFailure(g, err)
 			m.recordTimeline(s, TimelineEvent{
 				Kind: "candidate", Level: "warn", Failing: true,
-				Message: "Candidate failed: " + releaseLabel(g.res.Release), Detail: OwnerError(err),
+				Message: "Candidate failed: " + timelineReleaseName(g.res.Release), Detail: OwnerError(err),
 			})
 		}
 		if permanentSourceFailure(g.sourceFailure()) {
@@ -4435,7 +4431,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if !hasHLS && (s.decision == core.DecisionDirectPlay || fo.strictDirect) && g != s.virtualGen {
 			remuxSwitch = true
 		}
-		g.historyReason, g.historyFailover = "Switched from "+releaseLabel(cur.res.Release)+": "+fo.reason, true
+		g.historyReason, g.historyFailover = "Switched from "+timelineReleaseName(cur.res.Release)+": "+fo.reason, true
 		if remuxSwitch {
 			s.requiresRemux = true
 			s.directRestartBitrate = 0
@@ -4480,7 +4476,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			Kind:    "quality",
 			Level:   "warn",
 			Failing: true,
-			Message: "Switched to lower-bitrate release " + releaseLabel(g.res.Release),
+			Message: "Switched to lower-bitrate release " + timelineReleaseName(g.res.Release),
 			Detail:  strings.TrimPrefix(fo.reason+" · "+timelineOpenedDetail(newInfo, g.res.Release, g.src.Size()), " · "),
 		})
 		m.emitSourceFailover(s, cur, g, true, fo.reason)
@@ -4497,7 +4493,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.recordTimeline(s, TimelineEvent{
 			Kind:    "failover",
 			Level:   "info",
-			Message: "Switched to " + releaseLabel(g.res.Release),
+			Message: "Switched to " + timelineReleaseName(g.res.Release),
 			Detail:  detail,
 		})
 		m.emitSourceFailover(s, cur, g, false, fo.reason)

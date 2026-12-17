@@ -541,6 +541,43 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			core.SearchPendingFrom(ctx).Mark()
 		}
 	}
+	// Resolve a joined title query before fuzzy child and provider searches.
+	if core.ExplicitSearch(ctx) && !scoped && ix != nil && (wantMovie || wantTV) && year == 0 {
+		keys, scores, tail, groups := c.joinedRootTitles(ctx, query, wantMovie, wantTV, skipRelease, unfiltered, min(max(limit, 4), 20))
+		if len(groups) > 0 {
+			local, err := c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
+			if err != nil {
+				return nil, err
+			}
+			if err := c.hydrateFacts(ctx, local, windowFacts); err != nil {
+				return nil, err
+			}
+			for i := range local {
+				local[i].SearchScore = scores[local[i].Key]
+				localKeys[local[i].Key] = true
+				partial[local[i].Key] = true
+			}
+			for _, t := range tail {
+				remoteKeys[t.Key] = true
+			}
+			add(local)
+			add(tail)
+			hydrateLocalLate = true
+			// The indexes already answered this search. Skip the exact
+			// release lookup for the unsplit phrase.
+			tmdbLookupStarted = true
+			joined, err := finish(out)
+			if err != nil || hasEveryJoinedTitle(joined, groups) {
+				return joined, err
+			}
+			out = nil
+			clear(seen)
+			clear(partial)
+			clear(localKeys)
+			clear(remoteKeys)
+			tmdbLookupStarted = false
+		}
+	}
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
 	if scoped {
 		var supplemental []core.RatingKey

@@ -266,7 +266,7 @@ func (s *Server) stampedThumbURL(t *frontend.Title, stamp string) string {
 func (s *Server) stampedThumbURLCtx(ctx context.Context, t *frontend.Title, stamp string) string {
 	poster := t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow ||
 		(t.Type == "" && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindShow))
-	if version := s.ownerArtworkVersion(t, frontend.ImagePoster); version != "" {
+	if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImagePoster); version != "" {
 		if poster {
 			version = s.posterStamp(version)
 		}
@@ -301,7 +301,11 @@ func (s *Server) artURL(t *frontend.Title) string {
 }
 
 func (s *Server) stampedArtURL(t *frontend.Title, stamp string) string {
-	if version := s.ownerArtworkVersion(t, frontend.ImageBackdrop); version != "" {
+	return s.stampedArtURLCtx(context.Background(), t, stamp)
+}
+
+func (s *Server) stampedArtURLCtx(ctx context.Context, t *frontend.Title, stamp string) string {
+	if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImageBackdrop); version != "" {
 		return "/library/metadata/" + t.Key.String() + "/art/" + s.posterStamp(version)
 	}
 	if t.BackdropPath == "" {
@@ -368,7 +372,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		Year:          t.Year,
 		ContentRating: t.ContentRating,
 		Thumb:         s.stampedThumbURLCtx(ctx, t, thumbStamp),
-		Art:           s.stampedArtURL(t, artStamp),
+		Art:           s.stampedArtURLCtx(ctx, t, artStamp),
 		AddedAt:       unixOrZero(added),
 		UpdatedAt:     unixOrZero(t.UpdatedAt),
 	}
@@ -802,7 +806,7 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 	}
 	var out []model.Image
 	if _, track := t.MusicTrack(); track {
-		if a := s.stampedArtURL(t, artStamp); a != "" {
+		if a := s.stampedArtURLCtx(ctx, t, artStamp); a != "" {
 			out = append(out, img("background", a))
 		}
 		if t.LogoPath != "" {
@@ -833,7 +837,7 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 				out = append(out, img("snapshot", th))
 			}
 		}
-		if a := s.stampedArtURL(t, artStamp); a != "" {
+		if a := s.stampedArtURLCtx(ctx, t, artStamp); a != "" {
 			out = append(out, img("background", a))
 		} else {
 			out = append(out, img("background", showPath+"/art/"+artStamp))
@@ -845,7 +849,7 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 		if th := s.stampedThumbURLCtx(ctx, t, thumbStamp); th != "" {
 			out = append(out, img("coverPoster", th))
 		}
-		if a := s.stampedArtURL(t, artStamp); a != "" {
+		if a := s.stampedArtURLCtx(ctx, t, artStamp); a != "" {
 			out = append(out, img("background", a))
 		}
 		if t.LogoPath != "" {
@@ -2395,6 +2399,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	}
 	o.spokenCounts = s.spokenAlbumCounts(ctx, pr, ts)
 	if !batched {
+		ctx = s.withOwnerArtworkPage(ctx, ts)
 		s.preloadUltraBlur(ctx, ts)
 		ctx = s.preloadPageStreams(ctx, pr, ts, o)
 	}
@@ -2994,9 +2999,6 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 	if s.state() == nil || pr.User == nil {
 		return
 	}
-	// Read all displayed containers' episode state once. This keeps the
-	// pending-write overlay (fresh progress may not be flushed yet), while
-	// avoiding a separate GetMany for each season.
 	if memo == nil {
 		memo = showEpisodes{}
 	}
@@ -3005,38 +3007,6 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		for show, l := range memo {
 			if l.err == nil {
 				coveredShows[show] = true
-			}
-		}
-	} else {
-		seen := map[frontend.RatingKey]bool{}
-		var all []frontend.Title
-		complete := true
-		for _, title := range ts {
-			if s.isExpKindKey(title.Key) || (title.Type != frontend.TypeShow && title.Type != frontend.TypeSeason) {
-				continue
-			}
-			show := titleShow(&title)
-			if seen[show] {
-				continue
-			}
-			seen[show] = true
-			episodes, err := s.episodesOfShow(ctx, pr, memo, show)
-			if err != nil {
-				complete = false
-				break
-			}
-			all = append(all, episodes...)
-		}
-		if complete {
-			if len(all) > 0 {
-				states = s.stateFor(ctx, pr, all)
-			} else {
-				states = map[frontend.RatingKey]frontend.WatchStatus{}
-			}
-			if states != nil {
-				for show := range seen {
-					coveredShows[show] = true
-				}
 			}
 		}
 	}
@@ -3053,6 +3023,15 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		}
 	}
 	bySeason := map[frontend.RatingKey]map[int][]frontend.Title{}
+	type leafPage struct {
+		item           int
+		episodes       []frontend.Title
+		regularSeasons int
+		ownedShow      bool
+		useSharedState bool
+	}
+	var pages []leafPage
+	var missingState []frontend.Title
 	for sourceIndex := range ts {
 		i, ok := byKey[ts[sourceIndex].Key.String()]
 		if !ok {
@@ -3119,11 +3098,24 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		if title.Type == frontend.TypeSeason && bySeason[showKey] == nil {
 			showCovered = false
 		}
-		var st map[frontend.RatingKey]frontend.WatchStatus
-		if states != nil && (showCovered || func() bool { _, ok := states[eps[0].Key]; return ok }()) {
+		firstEpisodeLoaded := false
+		if len(eps) > 0 {
+			_, firstEpisodeLoaded = states[eps[0].Key]
+		}
+		shared := states != nil && (showCovered || firstEpisodeLoaded)
+		if !shared {
+			missingState = append(missingState, eps...)
+		}
+		pages = append(pages, leafPage{i, eps, regularSeasons, ownedShow, shared})
+	}
+	// Grouped shows and individually scoped seasons can miss the canonical
+	// prefetch. Read their episode state together after resolving membership.
+	fallback := s.stateFor(ctx, pr, missingState)
+	for _, page := range pages {
+		i, eps := page.item, page.episodes
+		st := fallback
+		if page.useSharedState {
 			st = states
-		} else {
-			st = s.stateFor(ctx, pr, eps)
 		}
 		viewed := 0
 		for _, e := range eps {
@@ -3138,8 +3130,8 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		// or season reads as watched.
 		items[i].ViewedLeafCount = model.Ptr(viewed)
 		items[i].LeafCount = model.Ptr(len(eps))
-		if ownedShow {
-			items[i].ChildCount = model.Ptr(regularSeasons)
+		if page.ownedShow {
+			items[i].ChildCount = model.Ptr(page.regularSeasons)
 		}
 
 	}

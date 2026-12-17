@@ -73,6 +73,12 @@ type OwnerArtworkVersioner interface {
 	OwnerArtworkVersion(*Title, string) string
 }
 
+// OwnerArtworkPageVersioner lets metadata renderers share stamp lookups.
+type OwnerArtworkPageVersioner interface {
+	WithOwnerArtworkPage(context.Context, []Title) context.Context
+	OwnerArtworkVersionContext(context.Context, *Title, string) string
+}
+
 // PlaylistPosterArtwork lists and selects durable poster candidates scoped
 // to the requesting playlist owner. An empty read tag uses the selection,
 // while an empty selection tag restores the generated playlist artwork.

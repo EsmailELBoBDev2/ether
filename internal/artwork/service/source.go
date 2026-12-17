@@ -985,6 +985,7 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 			}
 		}
 	}
+	ctx = a.WithOwnerArtworkPage(ctx, catalogTitles)
 	type listedTitle struct {
 		idx     int
 		req     frontend.ArtworkRequest

@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/support"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // anonymousStreamKey marks a request the middleware admitted without a
@@ -238,6 +239,7 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 			mediaBrowserError(w, r, http.StatusNotFound)
 			return
 		}
+		perftrace.CataloguePhase(r.Context(), "authentication")
 		v, token, err := i.authenticate(r)
 		if temporaryIdentityFailure(err) {
 			w.Header().Set("Retry-After", "2")
@@ -273,6 +275,9 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 				}
 			}
 		}
-		frontend.ServeCatalogueViewer(w, r, v.ID, next)
+		frontend.ServeCatalogueViewer(w, r, v.ID, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			perftrace.CataloguePhase(r.Context(), "handler")
+			next.ServeHTTP(w, r)
+		}))
 	})
 }

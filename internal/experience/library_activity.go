@@ -454,10 +454,8 @@ func (s *Service) latestItemsWithAdded(ctx context.Context, items []core.Title) 
 }
 
 func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter core.Filter, limit int, skipSectionCheck, useAiredEpisodes bool) ([]frontend.LatestItem, error) {
-	vis := s.d.Visibility
 	if skipSectionCheck {
 		ctx = core.WithLibraryVisibilityScope(ctx, filter)
-		vis = withoutSectionCheck(vis)
 	}
 	playedOnly, filterPlayed := frontend.LatestPlayedFilter(ctx)
 	var result []frontend.LatestItem
@@ -497,7 +495,10 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 			}
 			candidates = kept
 		}
+		candidateCtx := s.preparePageVisibility(ctx, v, candidates)
+		vis := s.d.Visibility
 		if skipSectionCheck {
+			vis = withoutSectionCheck(vis)
 			// The browse query already applied this library's membership.
 			// Batch the remaining availability and inherited policy checks.
 			if s.d.ParentTitles != nil {
@@ -520,9 +521,9 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 					}
 				}
 			}
-			candidates = vis.Available(ctx, v, candidates)
+			candidates = vis.Available(candidateCtx, v, candidates)
 		} else {
-			candidates, err = s.allowTitles(ctx, v, candidates)
+			candidates, err = s.allowTitles(candidateCtx, v, candidates)
 			if err != nil {
 				return nil, err
 			}
@@ -551,7 +552,7 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 			if at.IsZero() {
 				continue
 			}
-			if skipSectionCheck && !vis.Playable(ctx, v, &candidates[i]) {
+			if skipSectionCheck && !vis.Playable(candidateCtx, v, &candidates[i]) {
 				continue
 			}
 			value := at
@@ -675,7 +676,7 @@ func (s *Service) latestFromRecent(ctx context.Context, v *core.User, library Li
 		if len(titles) == 0 {
 			break
 		}
-		visible, err := s.allowTitles(ctx, v, titles)
+		visible, err := s.allowTitles(s.preparePageVisibility(ctx, v, titles), v, titles)
 		if err != nil {
 			return nil, err
 		}

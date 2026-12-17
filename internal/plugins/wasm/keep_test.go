@@ -3,6 +3,9 @@ package wasm
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,5 +126,134 @@ func TestKeepSettingsLease(t *testing.T) {
 	}
 	if len(leased) != 3 || leased[0] || !leased[1] || leased[2] {
 		t.Fatalf("leased %v: the instance that refused its settings was reused", leased)
+	}
+}
+
+// Keep's ranking instance is built in the background, one build at a time:
+// a call while it is missing or building returns at once, and after a failed
+// build (first build or replacement) no new build starts until the retry
+// time. Play's instances are untouched.
+func TestKeepHotBuilds(t *testing.T) {
+	for _, engine := range []string{"js", "raw"} {
+		for _, entry := range []string{"rank", "condition", "condition batch"} {
+			t.Run(engine+"/"+entry, func(t *testing.T) {
+				var p *Plugin
+				if engine == "js" {
+					var err error
+					if p, err = testEngine(t).LoadJS("test.keep", "1", hotJS, nil, roomyHot()); err != nil {
+						t.Fatal(err)
+					}
+					defer p.Close()
+				} else {
+					p = loadRaw(t, testEngine(t), "rawplugin.wasm", newFakeHost(), roomyHot())
+				}
+				q := p.keepHot
+				var now atomic.Int64
+				now.Store(time.Unix(1800000000, 0).UnixNano())
+				q.clock = func() time.Time { return time.Unix(0, now.Load()) }
+				build := q.makeFn
+				var builds atomic.Int32
+				var fail atomic.Bool
+				var block atomic.Bool
+				release := make(chan struct{})
+				q.makeFn = func(ctx context.Context) (instance, error) {
+					builds.Add(1)
+					if block.Load() {
+						<-release
+					}
+					if fail.Load() {
+						return nil, errors.New("build failed")
+					}
+					return build(ctx)
+				}
+				settle := func() {
+					t.Helper()
+					for q.snapshot().Building != 0 {
+						runtime.Gosched()
+					}
+				}
+				keep := core.WithKeptBackground(t.Context())
+				c := Candidate{ReleaseID: "r", Facts: json.RawMessage(`{"group":"B"}`)}
+				ready := func(ctx context.Context) bool {
+					t.Helper()
+					switch entry {
+					case "rank":
+						_, out, err := p.RankBatch(ctx, []Candidate{c}, nil)
+						return err == nil && out.Status == StatusOK && out.SlowCandidates == 0
+					case "condition":
+						_, out, err := p.CondMatch(ctx, c, "is", json.RawMessage(`"B"`))
+						return err == nil && out.Status == StatusOK && out.SlowCandidates == 0
+					}
+					_, out, err := p.CondBatch(ctx, []Candidate{c}, "is", json.RawMessage(`"B"`))
+					return err == nil && out.SlowCandidates == 0
+				}
+				// A call starts at most one build in the background. Let it
+				// finish, or reach the gate, before counting.
+				step := func(name string, wantReady bool, wantBuilds int32) {
+					t.Helper()
+					got := ready(keep)
+					if !block.Load() {
+						settle()
+					} else {
+						for q.snapshot().Building != 0 && builds.Load() < wantBuilds {
+							runtime.Gosched()
+						}
+					}
+					if got != wantReady || builds.Load() != wantBuilds {
+						t.Fatalf("%s: ready %t, builds %d; want %t, %d", name, got, builds.Load(), wantReady, wantBuilds)
+					}
+				}
+				fail.Store(true)
+				step("cold", false, 1)
+				settle()
+				step("after a failed build", false, 1)
+				now.Add(int64(keepHotRetry))
+				fail.Store(false)
+				block.Store(true)
+				step("retry time passed", false, 2)
+				got := make(chan error, 1)
+				go func() {
+					_, _, err := p.hotInstance(keep, "rank_key", time.Hour)
+					got <- err
+				}()
+				for waited := false; !waited; {
+					select {
+					case err := <-got:
+						if err == nil {
+							t.Fatal("leased an instance still being built")
+						}
+						waited = true
+					default:
+						if q.snapshot().Waiting != 0 {
+							close(release)
+							t.Fatal("Keep queued behind its own build")
+						}
+						runtime.Gosched()
+					}
+				}
+				step("while building", false, 2)
+				block.Store(false)
+				close(release)
+				settle()
+				step("built", true, 2)
+				// An instance that failed in use is replaced in the background.
+				in, id, err := q.getForRoute(keep, "rank_key")
+				if err != nil {
+					t.Fatal(err)
+				}
+				fail.Store(true)
+				q.putLease(in, id, false)
+				settle()
+				step("after a failed replacement", false, 3)
+				now.Add(int64(keepHotRetry))
+				fail.Store(false)
+				step("replacement retried", false, 4)
+				settle()
+				step("recovered", true, 4)
+				if !ready(core.WithExplicitPlay(t.Context())) || builds.Load() != 4 {
+					t.Fatal("Play used the Keep instance")
+				}
+			})
+		}
 	}
 }

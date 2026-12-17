@@ -871,6 +871,12 @@ type pool struct {
 	onExhaustion func(route string, stats PoolStats, handoffs int)
 	nextLease    uint64
 	holders      map[uint64]poolLeaseInfo
+	// retry, when set, is how long a failed background build waits before
+	// the next one; retryAt is when it may start. Only Keep's ranking pool
+	// sets it.
+	retry   time.Duration
+	retryAt time.Time
+	clock   func() time.Time
 }
 
 func newPool(size int, makeFn func(context.Context) (instance, error)) *pool {
@@ -886,6 +892,13 @@ func newWarmPool(size int, makeFn func(context.Context) (instance, error)) *pool
 	p := newPool(size, makeFn)
 	p.warm = true
 	return p
+}
+
+func (p *pool) now() time.Time {
+	if p.clock != nil {
+		return p.clock()
+	}
+	return time.Now()
 }
 
 func (p *pool) isClosed() bool {
@@ -1232,10 +1245,11 @@ func (p *pool) fill() {
 	}
 }
 
-// refillLocked builds one replacement in the background if a slot is free.
+// refillLocked builds one replacement in the background if a slot is free
+// and no failed build is still waiting out its retry time.
 // Caller must hold p.mu.
 func (p *pool) refillLocked() {
-	if p.done || p.live >= p.size {
+	if p.done || p.live >= p.size || p.retry > 0 && p.now().Before(p.retryAt) {
 		return
 	}
 	p.live++
@@ -1246,6 +1260,9 @@ func (p *pool) refillLocked() {
 			p.mu.Lock()
 			p.building--
 			p.live--
+			if p.retry > 0 {
+				p.retryAt = p.now().Add(p.retry)
+			}
 			p.mu.Unlock()
 			return
 		}
@@ -1352,6 +1369,7 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 		return makeSvc(ctx)
 	})
 	p.keepHot = newWarmPool(1, makeHot)
+	p.keepHot.retry = keepHotRetry
 	p.svc = newPool(p.lim.PoolSize, makeSvc)
 	p.svc.onExhaustion = p.logPoolExhaustion
 	p.hot = newWarmPool(p.lim.PoolSize, makeHot)

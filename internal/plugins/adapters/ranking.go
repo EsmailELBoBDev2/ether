@@ -30,7 +30,21 @@ func (a Ranking) NewResolve(ctx context.Context, caps core.ClientCaps) resolver.
 type rankingRuntime struct {
 	hot           plugins.HotRuntime
 	conditionTime time.Duration
+	// stopped is set once the plugin left a Keep resolve without its
+	// answer. The resolve cannot settle after that, so it is not asked
+	// again in this resolve.
+	stopped bool
 }
+
+// stop leaves the plugin out of the rest of a Keep resolve. Play keeps
+// asking: each answer still orders what it plays.
+func (s *rankingSession) stop(rt *rankingRuntime) {
+	core.NoteKeepEvidenceGap(s.ctx)
+	if core.KeepWork(s.ctx) {
+		rt.stopped = true
+	}
+}
+
 type rankingSession struct {
 	ctx      context.Context
 	manager  RankingManager
@@ -107,7 +121,7 @@ func (s *rankingSession) Rank(step string, config json.RawMessage, releases []co
 		config = json.RawMessage(`{}`)
 	}
 	rt := s.runtime(id)
-	if rt == nil || !rt.hot.HasRankKey() {
+	if rt == nil || !rt.hot.HasRankKey() || rt.stopped {
 		core.NoteKeepEvidenceGap(s.ctx)
 		return nil
 	}
@@ -131,7 +145,7 @@ func (s *rankingSession) Rank(step string, config json.RawMessage, releases []co
 		if slow > 0 && (err == nil || out.Timeout()) {
 			r.Skipped++
 		}
-		core.NoteKeepEvidenceGap(s.ctx)
+		s.stop(rt)
 		return nil
 	}
 	r.Ranked++
@@ -144,7 +158,7 @@ func (s *rankingSession) Match(rel core.Release, cond core.ReleaseCondition, ver
 		return false, false
 	}
 	rt := s.runtime(id)
-	if rt == nil || !rt.hot.HasCondMatch() {
+	if rt == nil || !rt.hot.HasCondMatch() || rt.stopped {
 		core.NoteKeepEvidenceGap(s.ctx)
 		return false, true
 	}
@@ -159,7 +173,7 @@ func (s *rankingSession) Match(rel core.Release, cond core.ReleaseCondition, ver
 	remain := rt.hot.Budgets().PerBatch - rt.conditionTime
 	if remain <= 0 {
 		s.report(id).Slow++
-		core.NoteKeepEvidenceGap(s.ctx)
+		s.stop(rt)
 		return false, true
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, remain)
@@ -169,7 +183,7 @@ func (s *rankingSession) Match(rel core.Release, cond core.ReleaseCondition, ver
 	rt.conditionTime += time.Since(start)
 	if err != nil || (out.Status != "" && out.Status != "ok") || out.Slow > 0 {
 		s.report(id).Slow += max(1, out.Slow)
-		core.NoteKeepEvidenceGap(s.ctx)
+		s.stop(rt)
 		return false, true
 	}
 	s.matches[memo] = matched

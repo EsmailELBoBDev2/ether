@@ -730,10 +730,13 @@ func (s *Session) failDASHRun(r *run, err error) {
 // audio joined into one fragment when the player needs that. Audio that
 // cannot be joined keeps its fragments.
 func (s *Session) writeDASHSegment(path string, tr *dashTrack, chunks []fmp4Chunk) error {
-	if s.dash.joinAudio && tr.info.Handler == "soun" && len(chunks) > 0 {
-		media, err := joinFragments(chunks, tr.info)
+	if s.dash.joinAudio && tr.info.Handler == "soun" && (len(chunks) > 1 || (len(chunks) == 1 && len(chunks[0].parts) > 2)) {
+		header, media, err := joinFragments(chunks, tr.info)
 		if err == nil {
-			return writeSegmentFile(path, func(w io.Writer) error { return writeJoinedSegment(w, tr.init, media) })
+			return writeSegmentFile(path, func(w io.Writer) error { return writeJoinedSegment(w, tr.init, header, media) })
+		}
+		if !errors.Is(err, errNotJoinable) {
+			return err
 		}
 		s.log.Debug("audio segment keeps its fragments", "segment", filepath.Base(path), "err", err)
 	}

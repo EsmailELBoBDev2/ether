@@ -756,8 +756,8 @@ func writeSegment(w io.Writer, init []byte, chunks []fmp4Chunk) error {
 }
 
 // writeJoinedSegment is writeSegment for media joinFragments produced.
-func writeJoinedSegment(w io.Writer, init, media []byte) error {
-	for _, b := range [][]byte{init, stypBox, media} {
+func writeJoinedSegment(w io.Writer, init, header, media []byte) error {
+	for _, b := range [][]byte{init, stypBox, header, media} {
 		if _, err := w.Write(b); err != nil {
 			return err
 		}

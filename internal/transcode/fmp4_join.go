@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"os"
 )
 
 // maxJoinedSegment bounds the audio media joinFragments holds in memory.
@@ -36,42 +35,42 @@ type audioFragment struct {
 //
 // It returns errNotJoinable for any layout it does not fully understand, so
 // the caller can write the fragments unchanged.
-func joinFragments(chunks []fmp4Chunk, ti trackInit) ([]byte, error) {
+func joinFragments(chunks []fmp4Chunk, ti trackInit) ([]byte, []byte, error) {
 	if ti.Handler != "soun" || ti.Timescale == 0 {
-		return nil, errNotJoinable
+		return nil, nil, errNotJoinable
 	}
 	var total int64
 	for _, c := range chunks {
 		total += c.size
 	}
 	if total > maxJoinedSegment {
-		return nil, errNotJoinable
+		return nil, nil, errNotJoinable
 	}
 	var joined audioFragment
-	var media []byte
+	media := make([]byte, 0, total)
 	var end int64 // decode time where the joined samples end
 	// Priming clamped to zero (moofTiming) leaves the first fragment ending a
 	// frame or two after the next one starts. Carry that instead of giving a
 	// sample no duration.
 	maxCarry := int64(ti.Timescale) / 10
 	for _, c := range chunks {
-		f, err := os.Open(c.path)
+		f, err := openMuxOutput(c.path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		media, end, err = joinChunk(f, c, ti, &joined, media, end, maxCarry)
 		f.Close()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	if len(joined.samples) == 0 || int64(len(media)) > math.MaxUint32-8 {
-		return nil, errNotJoinable
+	if len(joined.samples) == 0 {
+		return nil, nil, errNotJoinable
 	}
-	out := joined.moof()
-	out = binary.BigEndian.AppendUint32(out, uint32(8+len(media)))
-	out = append(out, "mdat"...)
-	return append(out, media...), nil
+	header := joined.moof()
+	header = binary.BigEndian.AppendUint32(header, uint32(8+len(media)))
+	header = append(header, "mdat"...)
+	return header, media, nil
 }
 
 // joinChunk appends one chunk's fragments to joined and their bytes to media.
@@ -80,17 +79,26 @@ func joinChunk(f io.ReaderAt, c fmp4Chunk, ti trackInit, joined *audioFragment, 
 		return nil, 0, errNotJoinable
 	}
 	for i := 0; i < len(c.parts); i += 2 {
-		frag, err := parseAudioFragment(c.parts[i].data, ti.DefaultDuration)
+		moof, mdat := c.parts[i], c.parts[i+1]
+		if moof.off+moof.n != mdat.off {
+			return nil, 0, errNotJoinable
+		}
+		reader := io.NewSectionReader(f, mdat.off, mdat.n)
+		headerSize, err := readJoinMDATHeader(reader, mdat.n)
 		if err != nil {
 			return nil, 0, err
 		}
-		box := make([]byte, c.parts[i+1].n)
-		if _, err := f.ReadAt(box, c.parts[i+1].off); err != nil && !errors.Is(err, io.EOF) {
+		frag, err := parseAudioFragment(moof.data, ti.DefaultDuration, headerSize)
+		if err != nil {
 			return nil, 0, err
 		}
-		boxes, err := readBoxes(box, 0, len(box))
-		if err != nil || len(boxes) != 1 || boxes[0].typ != "mdat" || int64(len(boxes[0].payload(box))) != frag.bytes {
+		if frag.bytes != mdat.n-headerSize {
 			return nil, 0, errNotJoinable
+		}
+		start := len(media)
+		media = media[:start+int(frag.bytes)]
+		if _, err := io.ReadFull(reader, media[start:]); err != nil {
+			return nil, 0, err
 		}
 		if len(joined.samples) == 0 {
 			*joined = frag
@@ -113,14 +121,43 @@ func joinChunk(f io.ReaderAt, c fmp4Chunk, ti trackInit, joined *audioFragment, 
 		for _, s := range frag.samples {
 			end += int64(s.dur)
 		}
-		media = append(media, boxes[0].payload(box)...)
 	}
 	return media, end, nil
 }
 
+// readJoinMDATHeader leaves r positioned at the start of the media payload.
+func readJoinMDATHeader(r io.Reader, size int64) (int64, error) {
+	var header [8]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return 0, err
+	}
+	if string(header[4:]) != "mdat" {
+		return 0, errNotJoinable
+	}
+	headerSize := int64(len(header))
+	boxSize := int64(binary.BigEndian.Uint32(header[:4]))
+	switch boxSize {
+	case 0:
+		boxSize = size
+	case 1:
+		if size < 2*headerSize {
+			return 0, errNotJoinable
+		}
+		if _, err := io.ReadFull(r, header[:]); err != nil {
+			return 0, err
+		}
+		boxSize = int64(binary.BigEndian.Uint64(header[:]))
+		headerSize += int64(len(header))
+	}
+	if boxSize != size || boxSize < headerSize {
+		return 0, errNotJoinable
+	}
+	return headerSize, nil
+}
+
 // parseAudioFragment reads a moof holding one track fragment whose samples
 // are all alike except for duration and size, as ffmpeg writes audio.
-func parseAudioFragment(b []byte, trexDuration uint32) (audioFragment, error) {
+func parseAudioFragment(b []byte, trexDuration uint32, mdatHeader int64) (audioFragment, error) {
 	var a audioFragment
 	top, err := readBoxes(b, 0, len(b))
 	if err != nil || len(top) != 1 || top[0].typ != "moof" {
@@ -143,7 +180,7 @@ func parseAudioFragment(b []byte, trexDuration uint32) (audioFragment, error) {
 	tfhd := boxReader{b: boxes[0].payload(b)}
 	flags := tfhd.u32() & 0xffffff
 	a.track = tfhd.u32()
-	if flags&0x01 != 0 { // base_data_offset is a position in the muxer's file
+	if flags&^uint32(0x02003a) != 0 {
 		return a, errNotJoinable
 	}
 	if flags&0x02 != 0 && tfhd.u32() != 1 { // sample_description_index
@@ -161,16 +198,19 @@ func parseAudioFragment(b []byte, trexDuration uint32) (audioFragment, error) {
 	}
 
 	tfdt := boxReader{b: boxes[1].payload(b)}
-	if tfdt.u32()>>24 == 1 {
-		a.base = int64(tfdt.u32())<<32 | int64(tfdt.u32())
-	} else {
+	switch tfdt.u32() >> 24 {
+	case 0:
 		a.base = int64(tfdt.u32())
+	case 1:
+		a.base = int64(tfdt.u32())<<32 | int64(tfdt.u32())
+	default:
+		return a, errNotJoinable
 	}
 	if tfhd.short || tfdt.short || a.base < 0 {
 		return a, errNotJoinable
 	}
 
-	for _, x := range boxes[2:] {
+	for i, x := range boxes[2:] {
 		if x.typ != "trun" {
 			return a, errNotJoinable
 		}
@@ -178,12 +218,16 @@ func parseAudioFragment(b []byte, trexDuration uint32) (audioFragment, error) {
 		flags := trun.u32() & 0xffffff
 		// Only data offset, durations and sizes: per-sample flags and
 		// composition offsets do not occur in audio and have no place here.
-		if flags&^uint32(0x301) != 0 || (flags&0x200 == 0 && !hasSize) {
+		if flags&^uint32(0x301) != 0 || (flags&0x200 == 0 && !hasSize) ||
+			(flags&0x100 == 0 && defDur == 0) || (i == 0 && flags&0x01 == 0) {
 			return a, errNotJoinable
 		}
 		n := trun.u32()
 		if flags&0x01 != 0 {
-			trun.u32()
+			offset := int64(int32(trun.u32()))
+			if offset != int64(len(b))+mdatHeader+a.bytes {
+				return a, errNotJoinable
+			}
 		}
 		for ; n > 0 && !trun.short; n-- {
 			s := fragSample{dur: defDur, size: defSize}
@@ -224,7 +268,7 @@ func (a audioFragment) moof() []byte {
 	size := 8 + mfhdSize + trafSize
 
 	be := binary.BigEndian
-	b := make([]byte, 0, size)
+	b := make([]byte, 0, size+8)
 	box := func(n int, typ string) {
 		b = append(be.AppendUint32(b, uint32(n)), typ...)
 	}

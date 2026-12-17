@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -59,10 +60,11 @@ func TestJoinFragmentsTiming(t *testing.T) {
 			for i, base := range tc.bases {
 				files = append(files, testChunk(uint32(i+1), base, 1024, 2, []byte(fmt.Sprintf("<media-%d>", i))))
 			}
-			b, err := joinFragments(testAudioChunks(t, ti, files...), ti)
+			header, media, err := joinFragments(testAudioChunks(t, ti, files...), ti)
 			if err != nil {
 				t.Fatal(err)
 			}
+			b := bytes.Join([][]byte{header, media}, nil)
 			boxes, err := readBoxes(b, 0, len(b))
 			if err != nil || len(boxes) != 2 || boxes[0].typ != "moof" || boxes[1].typ != "mdat" {
 				t.Fatalf("boxes %+v %v", boxes, err)
@@ -70,7 +72,7 @@ func TestJoinFragmentsTiming(t *testing.T) {
 			if got := string(boxes[1].payload(b)); got != "<media-0><media-1><media-2>" {
 				t.Errorf("media %q", got)
 			}
-			frag, err := parseAudioFragment(b[:boxes[0].end], 0)
+			frag, err := parseAudioFragment(b[:boxes[0].end], 0, int64(boxes[1].hdr))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,9 +96,15 @@ func TestJoinFragmentsRefusesUnknownLayouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	moof := func(tfhd []byte, trunFlags uint32, entry ...[]byte) []byte {
-		trun := mkFullBox("trun", 0, trunFlags, append([][]byte{u32(1), u32(0)}, entry...)...)
-		return append(mkBox("moof", mkFullBox("mfhd", 0, 0, u32(1)), mkBox("traf", tfhd, mkFullBox("tfdt", 1, 0, u64(0)), trun)),
-			mkBox("mdat", []byte("1234"))...)
+		build := func(offset uint32) []byte {
+			fields := [][]byte{u32(1)}
+			if trunFlags&1 != 0 {
+				fields = append(fields, u32(offset))
+			}
+			trun := mkFullBox("trun", 0, trunFlags, append(fields, entry...)...)
+			return mkBox("moof", mkFullBox("mfhd", 0, 0, u32(1)), mkBox("traf", tfhd, mkFullBox("tfdt", 1, 0, u64(0)), trun))
+		}
+		return append(build(uint32(len(build(0))+8)), mkBox("mdat", []byte("1234"))...)
 	}
 	plain := mkFullBox("tfhd", 0, 0x020000, u32(1))
 	for name, files := range map[string][][]byte{
@@ -104,19 +112,37 @@ func TestJoinFragmentsRefusesUnknownLayouts(t *testing.T) {
 		"base data offset":    {moof(mkFullBox("tfhd", 0, 0x1, u32(1), u64(0)), 0x301, u32(1024), u32(4))},
 		"composition offsets": {moof(plain, 0xb01, u32(1024), u32(4), u32(0))},
 		"unknown sizes":       {moof(plain, 0x101, u32(1024))},
+		"missing data offset": {moof(plain, 0x300, u32(1024), u32(4))},
+		"unknown duration":    {moof(mkFullBox("tfhd", 0, 0x020008, u32(1), u32(0)), 0x201, u32(4))},
+		"unknown tfhd flag":   {moof(mkFullBox("tfhd", 0, 0x030000, u32(1)), 0x301, u32(1024), u32(4))},
 		"size mismatch":       {moof(plain, 0x301, u32(1024), u32(3))},
 		"truncated run":       {moof(plain, 0x301, u32(1024))},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := joinFragments(testAudioChunks(t, ti, files...), ti); !errors.Is(err, errNotJoinable) {
+			if _, _, err := joinFragments(testAudioChunks(t, ti, files...), ti); !errors.Is(err, errNotJoinable) {
 				t.Fatalf("err = %v, want errNotJoinable", err)
 			}
 		})
 	}
 	video := ti
 	video.Handler = "vide"
-	if _, err := joinFragments(testAudioChunks(t, ti, testChunk(1, 0, 1024, 2, []byte("ab"))), video); !errors.Is(err, errNotJoinable) {
+	if _, _, err := joinFragments(testAudioChunks(t, ti, testChunk(1, 0, 1024, 2, []byte("ab"))), video); !errors.Is(err, errNotJoinable) {
 		t.Fatalf("video: err = %v, want errNotJoinable", err)
+	}
+}
+
+func TestJoinFragmentsRejectsTruncatedMedia(t *testing.T) {
+	ti, err := parseInit(testAudioInit(2, 48000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testChunk(1, 0, 1024, 2, []byte("abcd"))
+	chunks := testAudioChunks(t, ti, b)
+	if err := os.Truncate(chunks[0].path, int64(len(b)-1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := joinFragments(chunks, ti); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("err = %v, want unexpected EOF", err)
 	}
 }
 

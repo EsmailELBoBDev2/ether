@@ -31,12 +31,22 @@ import (
 )
 
 func TestRouteScalingSweep(t *testing.T) {
+	path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT")
+	shard := readRouteSweepShard(t)
+	if mergeDir := os.Getenv("ETHER_ROUTE_SWEEP_MERGE"); mergeDir != "" {
+		small, large := mergeRouteSweepShards(t, mergeDir, shard.total)
+		reportRouteSweep(t, path, small, large)
+		return
+	}
 	mode := os.Getenv(PerfGateEnv)
 	if *perfGateFlag != "" {
 		mode = *perfGateFlag
 	}
 	if mode == "" || mode == "matrix" {
 		t.Skip("use -perf-gate=quick, -perf-gate=large, or -perf-gate=xlarge")
+	}
+	if shard.total > 1 && path == "" {
+		t.Fatal("ETHER_ROUTE_SWEEP_REPORT is required for a sharded sweep")
 	}
 	target := perfharness.LargeScale
 	switch {
@@ -61,7 +71,6 @@ func TestRouteScalingSweep(t *testing.T) {
 	large.Viewers = (small.Viewers+1)*10 - 1
 	large.SweepFactor = 10
 	var partial *os.File
-	path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT")
 	if path != "" {
 		var err error
 		partial, err = os.Create(path)
@@ -72,6 +81,7 @@ func TestRouteScalingSweep(t *testing.T) {
 		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Scenario | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
 		fmt.Fprintln(partial, "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	}
+	workerCount := routeSweepWorkerCount(t)
 	var reportMu sync.Mutex
 	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
 		var results perfharness.SweepResults
@@ -82,7 +92,7 @@ func TestRouteScalingSweep(t *testing.T) {
 			reportMu.Lock()
 			defer reportMu.Unlock()
 			rec := sample.Trace
-			note := strings.ReplaceAll(strings.TrimSpace(sample.Issue+" "+sample.Skip), "|", "\\|")
+			note := strings.ReplaceAll(strings.Join(strings.Fields(sample.Issue+" "+sample.Skip), " "), "|", "\\|")
 			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
 				name, key.Surface, key.Client, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"),
 				strings.ReplaceAll(sample.Shape, "|", "\\|"), key.Phase,
@@ -91,7 +101,7 @@ func TestRouteScalingSweep(t *testing.T) {
 			}
 		}
 		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, progress)
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, progress)
 		})
 		return results
 	}
@@ -106,8 +116,16 @@ func TestRouteScalingSweep(t *testing.T) {
 			l = replay(t, "large", large)
 		})
 	})
+	if shard.total > 1 {
+		writeRouteSweepShard(t, path, shard, s, l)
+	}
+	reportRouteSweep(t, path, s, l)
+}
+
+func reportRouteSweep(t *testing.T, path string, small, large perfharness.SweepResults) {
+	t.Helper()
 	var report bytes.Buffer
-	n := perfharness.CompareRouteSweep(&report, s, l)
+	n := perfharness.CompareRouteSweep(&report, small, large)
 	t.Log("\n" + report.String())
 	if path != "" {
 		if err := finishRouteSweepReport(path, report.Bytes()); err != nil {
@@ -199,7 +217,7 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 // stuck worker; queue depth and slow fixture disks are not pass criteria.
 const routeSweepHangTimeout = 5 * time.Minute
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
 		t.Fatal("route sweep requires an owner and a separate viewer")
@@ -280,7 +298,6 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		if err != nil {
 			return nil, err
 		}
-		const workerCount = 2
 		planDir := t.TempDir()
 		planURL, restorePlan, err := makeClone(planDir, workerCount)
 		if err != nil {
@@ -333,7 +350,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, nil
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, setup, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
 	if err != nil {
 		t.Error(err)
 	}
@@ -489,12 +506,13 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 	if !strings.HasPrefix(name, "ether_gate_route_") || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" {
 		return nil, fmt.Errorf("unexpected sweep database name")
 	}
-	template := name + "_pristine"
 	admin, err := sql.Open(store.PostgresDriverName, os.Getenv(PerfGatePGEnv))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+template+" TEMPLATE "+name); err != nil {
+	// The seed database is already closed. Seal it and use it directly as
+	// the template for both planning and serving replicas.
+	if err := drainRouteSweepDatabase(ctx, admin, name); err != nil {
 		admin.Close()
 		return nil, err
 	}
@@ -505,10 +523,7 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 			t.Error(err)
 		}
 	}
-	t.Cleanup(func() {
-		defer admin.Close()
-		cleanup(template)
-	})
+	t.Cleanup(func() { admin.Close() })
 	return func(_ string, replica int) (string, func() error, error) {
 		clone := fmt.Sprintf("%s_w%d", name, replica)
 		cloneURL := *u
@@ -520,7 +535,7 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 			if err := dropRouteSweepDatabase(reset, admin, clone); err != nil {
 				return err
 			}
-			if _, err := admin.ExecContext(reset, "CREATE DATABASE "+clone+" TEMPLATE "+template); err != nil {
+			if _, err := admin.ExecContext(reset, "CREATE DATABASE "+sweepQuoteIdentifier(clone)+" TEMPLATE "+sweepQuoteIdentifier(name)); err != nil {
 				return fmt.Errorf("cloning sweep database: %w", err)
 			}
 			return nil
@@ -538,8 +553,17 @@ func dropRouteSweepDatabase(ctx context.Context, admin *sql.DB, name string) err
 	if !exists {
 		return nil
 	}
-	ident := sweepQuoteIdentifier(name)
-	if _, err := admin.ExecContext(ctx, "ALTER DATABASE "+ident+" ALLOW_CONNECTIONS false"); err != nil {
+	if err := drainRouteSweepDatabase(ctx, admin, name); err != nil {
+		return err
+	}
+	if _, err := admin.ExecContext(ctx, "DROP DATABASE "+sweepQuoteIdentifier(name)+" WITH (FORCE)"); err != nil {
+		return fmt.Errorf("dropping sweep database: %w", err)
+	}
+	return nil
+}
+
+func drainRouteSweepDatabase(ctx context.Context, admin *sql.DB, name string) error {
+	if _, err := admin.ExecContext(ctx, "ALTER DATABASE "+sweepQuoteIdentifier(name)+" ALLOW_CONNECTIONS false"); err != nil {
 		return fmt.Errorf("blocking sweep database connections: %w", err)
 	}
 	ticker := time.NewTicker(25 * time.Millisecond)
@@ -547,14 +571,12 @@ func dropRouteSweepDatabase(ctx context.Context, admin *sql.DB, name string) err
 	for {
 		var remaining int
 		if err := admin.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM (
-				SELECT pg_terminate_backend(pid)
-				FROM pg_stat_activity WHERE datname = $1
-			) AS backends`, name).Scan(&remaining); err != nil {
+			SELECT COUNT(pg_terminate_backend(pid))
+			FROM pg_stat_activity WHERE datname = $1`, name).Scan(&remaining); err != nil {
 			return fmt.Errorf("terminating sweep database backends: %w", err)
 		}
 		if remaining == 0 {
-			break
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -562,10 +584,6 @@ func dropRouteSweepDatabase(ctx context.Context, admin *sql.DB, name string) err
 		case <-ticker.C:
 		}
 	}
-	if _, err := admin.ExecContext(ctx, "DROP DATABASE "+ident+" WITH (FORCE)"); err != nil {
-		return fmt.Errorf("dropping sweep database: %w", err)
-	}
-	return nil
 }
 
 func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer, fixtureURL string) (map[string]json.RawMessage, error) {

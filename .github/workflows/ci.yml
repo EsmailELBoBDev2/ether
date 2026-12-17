@@ -768,15 +768,20 @@ jobs:
       - name: Scan reachable Go vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
-  route-sweep-postgres:
-    name: Client route scaling sweep on PostgreSQL
+  route-sweep:
+    name: Client route scaling sweep (${{ matrix.backend }} / shard ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    timeout-minutes: 150
+    timeout-minutes: 50
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [postgres, sqlite]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     services:
       postgres:
-        image: postgres:16
+        image: ${{ matrix.backend == 'postgres' && 'postgres:16' || '' }}
         env:
           POSTGRES_USER: ether
           POSTGRES_PASSWORD: ether
@@ -788,6 +793,10 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+    env:
+      CGO_ENABLED: "0"
+      ETHER_ROUTE_SWEEP_SHARD: ${{ matrix.shard }}/12
+      REPORT_NAME: ${{ matrix.backend == 'postgres' && 'route-sweep-042-postgres.txt' || 'route-sweep.md' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -796,35 +805,92 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      # The PostgreSQL half of scripts/perf-route-sweep.sh: the large fixture
-      # (10x on every axis) and the real client request corpora.
-      - name: Client route scaling sweep
+      - name: Replay client requests at both library sizes
         env:
-          CGO_ENABLED: "0"
-          ETHER_PERF_GATE_PG: postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable
-          ETHER_ROUTE_SWEEP_REPORT: ${{ runner.temp }}/route-sweep/route-sweep-042-postgres.txt
+          ETHER_PERF_GATE_PG: ${{ matrix.backend == 'postgres' && 'postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable' || '' }}
+          MODE: ${{ matrix.backend == 'postgres' && 'large' || 'quick' }}
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/route-sweep"
-          bash scripts/ci/checks.sh run go test ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 135m -v -args -perf-gate=large
-      - name: Publish the sweep report
+          export ETHER_ROUTE_SWEEP_REPORT="$RUNNER_TEMP/route-sweep/$REPORT_NAME"
+          args=()
+          if [ "$MODE" = quick ]; then args+=(-short); fi
+          bash scripts/ci/checks.sh run go test "${args[@]}" ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 40m -v -args -perf-gate="$MODE"
+      - name: Remove synthetic credentials from the shard report
         if: always()
         shell: bash
         run: |
-          report="$RUNNER_TEMP/route-sweep/route-sweep-042-postgres.txt"
+          report="$RUNNER_TEMP/route-sweep/$REPORT_NAME"
           if [ -f "$report" ]; then
-            # Request columns can carry synthetic client credentials.
-            sed -E -i 's/((X-Plex-Token|X-Emby-Token|api_key|apikey|ApiKey|access_token|token|password)=)[^&|[:space:]]*/\1REDACTED/gI' "$report"
-            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            sed -E -i 's/((X-Plex-Token|X-Emby-Token|api_key|apikey|access_token|token|password)=)[^&|[:space:]]*/\1REDACTED/gI' "$report"
+          fi
+      - name: Retain shard evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: route-sweep-parts-${{ matrix.backend }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/route-sweep/
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+
+  route-sweep-report:
+    name: Client route scaling report (${{ matrix.backend }})
+    needs: [changes, route-sweep]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [postgres, sqlite]
+    env:
+      CGO_ENABLED: "0"
+      BACKEND: ${{ matrix.backend }}
+      ETHER_ROUTE_SWEEP_SHARD: 0/12
+      REPORT_NAME: ${{ matrix.backend == 'postgres' && 'route-sweep-042-postgres.txt' || 'route-sweep.md' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: route-sweep-parts-${{ matrix.backend }}-shard-*
+          path: ${{ runner.temp }}/route-sweep-downloads
+      - name: Compare the full sweep
+        shell: bash
+        run: |
+          export ETHER_ROUTE_SWEEP_MERGE="$RUNNER_TEMP/route-sweep-merge"
+          export ETHER_ROUTE_SWEEP_REPORT="$RUNNER_TEMP/$REPORT_NAME"
+          mkdir -p "$ETHER_ROUTE_SWEEP_MERGE"
+          for index in {0..11}; do
+            part="$RUNNER_TEMP/route-sweep-downloads/route-sweep-parts-$BACKEND-shard-$index"
+            if [ -d "$part" ]; then
+              mv "$part" "$ETHER_ROUTE_SWEEP_MERGE/shard-$index"
+            fi
+          done
+          bash scripts/ci/checks.sh run go test ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 2m -v
+      - name: Publish the sweep report excerpt
+        if: always()
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/$REPORT_NAME"
+          if [ -f "$report" ]; then
+            head -n 120 "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo 'Download the artifact for the full sweep report.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Retain the sweep report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: route-sweep-042-postgres-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/route-sweep/route-sweep-042-postgres.txt
+          name: route-sweep-042-${{ matrix.backend }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.REPORT_NAME }}
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: error
 
   performance:
     name: Library-scale performance gate
@@ -852,19 +918,11 @@ jobs:
           ETHER_PERF_GATE_KEEP: ${{ runner.temp }}/perf-gate-private
         shell: bash
         run: bash scripts/ci/checks.sh run go test ./internal/app -run '^TestPerformanceGate$' -count=1 -timeout 60m -v
-      - name: Client route scaling sweep
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        env:
-          CGO_ENABLED: "0"
-          ETHER_ROUTE_SWEEP_REPORT: ${{ runner.temp }}/route-sweep.md
-        shell: bash
-        run: bash scripts/ci/checks.sh run go test -short ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 35m -v -args -perf-gate=quick
       - name: Publish the gate report
         if: always()
         shell: bash
         run: |
           if [ -f "$RUNNER_TEMP/perf-gate.md" ]; then cat "$RUNNER_TEMP/perf-gate.md" >> "$GITHUB_STEP_SUMMARY"; fi
-          if [ -f "$RUNNER_TEMP/route-sweep.md" ]; then cat "$RUNNER_TEMP/route-sweep.md" >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Prepare sanitized performance evidence
         if: always()
         run: python3 scripts/perf-gate-artifacts.py "$RUNNER_TEMP"
@@ -1034,7 +1092,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, web, packaging]
+    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, route-sweep, route-sweep-report, web, packaging]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

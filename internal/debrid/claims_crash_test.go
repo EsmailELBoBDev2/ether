@@ -40,6 +40,14 @@ func startRun(t *testing.T, db *sql.DB, f *fakeRD, url string, now time.Time, no
 	return svc
 }
 
+// setBeforeWrite sets the writer's test hook under its lock: a service's
+// writer may already be running.
+func setBeforeWrite(w *claimWriter, fn func(context.Context) bool) {
+	w.mu.Lock()
+	w.beforeWrite = fn
+	w.mu.Unlock()
+}
+
 // crashDrops makes the writer lose the named statements, and every "lost"
 // follow-up, as a process stopping before them would. The first statement
 // (a marker) holds the writer until release, so the add's own writes are
@@ -49,7 +57,7 @@ func crashDrops(t *testing.T, w *claimWriter, kinds ...string) (release func()) 
 	hold := make(chan struct{})
 	entered := make(chan struct{})
 	var once sync.Once
-	w.beforeWrite = func(ctx context.Context) bool {
+	setBeforeWrite(w, func(ctx context.Context) bool {
 		kind, _ := ctx.Value(claimOpKindKey{}).(string)
 		if kind == "hold" {
 			once.Do(func() { close(entered); <-hold })
@@ -64,7 +72,7 @@ func crashDrops(t *testing.T, w *claimWriter, kinds ...string) (release func()) 
 			}
 		}
 		return true
-	}
+	})
 	w.write("hold", `SELECT 1`)
 	<-entered
 	return sync.OnceFunc(func() { close(hold) })
@@ -275,13 +283,13 @@ func TestRemovalCrashConcurrentStarts(t *testing.T) {
 	var arrived sync.WaitGroup
 	arrived.Add(2)
 	for _, s := range []*Service{a, b} {
-		s.claims.beforeWrite = func(ctx context.Context) bool {
+		setBeforeWrite(s.claims, func(ctx context.Context) bool {
 			if ctx.Value(claimOpKindKey{}) == "removing" {
 				arrived.Done()
 				arrived.Wait()
 			}
 			return true
-		}
+		})
 	}
 	var wg sync.WaitGroup
 	for _, s := range []*Service{a, b} {
@@ -405,12 +413,12 @@ func TestRemovalCrashRestartRechecksAfterRecord(t *testing.T) {
 			arm(removeDue)
 			recording, record := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			svc.claims.beforeWrite = func(ctx context.Context) bool {
+			setBeforeWrite(svc.claims, func(ctx context.Context) bool {
 				if ctx.Value(claimOpKindKey{}) == "removing" {
 					once.Do(func() { close(recording); <-record })
 				}
 				return true
-			}
+			})
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -489,7 +497,7 @@ SELECT 'two', provider_id, provider_kind, account_fp, info_hash, 'b', install_id
 			scope := a.claimScope(e, testHash, false, true)
 			hold, entered, recording, record := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var o1, o2 sync.Once
-			a.claims.beforeWrite = func(ctx context.Context) bool {
+			setBeforeWrite(a.claims, func(ctx context.Context) bool {
 				switch ctx.Value(claimOpKindKey{}) {
 				case "hold":
 					o1.Do(func() { close(entered); <-hold })
@@ -497,7 +505,7 @@ SELECT 'two', provider_id, provider_kind, account_fp, info_hash, 'b', install_id
 					o2.Do(func() { close(recording); <-record })
 				}
 				return true
-			}
+			})
 			a.claims.write("hold", `SELECT 1`)
 			<-entered
 			req := acquireReq(true)

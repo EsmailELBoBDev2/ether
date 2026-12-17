@@ -148,28 +148,27 @@ func (s *Service) accountOf(providerID string) string {
 }
 
 // adoptionScope returns the configured providers on account (with also
-// first), and every configured provider id and account (with also and
-// account). Evidence under a provider or account not configured (removed
-// or disabled) cannot be mapped to an account and counts for every one.
-// Without a Service nothing is known about the configuration: only also
-// and account are matched.
-func (s *Service) adoptionScope(account, also string) (on, ids, accounts []string, known bool) {
+// first), and every configured provider id (with also). Evidence keyed by
+// a provider id not configured (removed or disabled) cannot be mapped to
+// an account and counts for every one. Without a Service nothing is known
+// about the configuration: only also is matched.
+func (s *Service) adoptionScope(account, also string) (on, ids []string, known bool) {
 	on = []string{also}
 	if s == nil {
-		return on, nil, nil, false
+		return on, nil, false
 	}
-	ids, accounts = []string{also}, []string{account}
+	ids = []string{also}
 	for _, e := range s.active() {
-		id, fp := e.config().ID, e.accountFP()
+		id := e.config().ID
 		if id == also {
 			continue
 		}
-		ids, accounts = append(ids, id), append(accounts, fp)
-		if fp == account {
+		ids = append(ids, id)
+		if e.accountFP() == account {
 			on = append(on, id)
 		}
 	}
-	return on, ids, accounts, true
+	return on, ids, true
 }
 
 // pendingRemoval is one item with deletes pending: every registration of
@@ -381,23 +380,35 @@ func (a *claimAttempt) recheck(ctx context.Context, id string, mayRemove func(co
 // any node adopted the item on this account: a provider's recorded torrent
 // for the hash naming it (through any configured provider on the account,
 // or one no longer configured), or a pending answer naming it for the
-// account or for one no longer configured (a private Play keeps no torrent
-// record). An unreadable answer counts as one.
+// account (a private Play keeps no torrent record). Answers are keyed by
+// the account fingerprint, which a disabled or removed alias of the
+// account shares. An unreadable answer counts as one.
 func (a *claimAttempt) adoptionRecorded(ctx context.Context, id string) bool {
 	s := a.scope
 	if s.w == nil || s.w.db == nil {
 		return true
 	}
-	on, ids, accounts, known := s.svc.adoptionScope(s.accountFP, s.providerID)
+	q, args := a.adoptionQuery(id)
+	var n int
+	err := s.w.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	return err != nil || n > 0
+}
+
+// adoptionQuery is adoptionRecorded's read: two lookups, the torrents
+// searched by hash (every write that stores a torrent id sets checked_at,
+// so the partial index on the hash serves it; provider and id are
+// filters) and the answers by their primary key.
+func (a *claimAttempt) adoptionQuery(id string) (string, []any) {
+	s := a.scope
+	on, ids, known := s.svc.adoptionScope(s.accountFP, s.providerID)
 	hash := strings.ToLower(s.hash)
-	providers, owners := `provider_id IN (`+store.Placeholders(len(on))+`)`, `account=?`
+	providers := `provider_id IN (` + store.Placeholders(len(on)) + `)`
 	if known {
 		providers = `(` + providers + ` OR provider_id NOT IN (` + store.Placeholders(len(ids)) + `))`
-		owners = `(account=? OR account NOT IN (` + store.Placeholders(len(accounts)) + `))`
 	}
-	q := `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_torrents WHERE ` + providers + ` AND info_hash IN (?, ?) AND torrent_id=?)
- OR EXISTS (SELECT 1 FROM debrid_answers WHERE ` + owners + ` AND info_hash=? AND file_key='' AND verdict=? AND torrent_id=? AND expires_at>?) THEN 1 ELSE 0 END`
-	args := make([]any, 0, len(on)+len(ids)+len(accounts)+8)
+	q := `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_torrents WHERE ` + providers + ` AND info_hash IN (?, ?) AND torrent_id=? AND checked_at>0)
+ OR EXISTS (SELECT 1 FROM debrid_answers WHERE account=? AND info_hash=? AND file_key='' AND verdict=? AND torrent_id=? AND expires_at>?) THEN 1 ELSE 0 END`
+	args := make([]any, 0, len(on)+len(ids)+8)
 	for _, p := range on {
 		args = append(args, p)
 	}
@@ -406,16 +417,7 @@ func (a *claimAttempt) adoptionRecorded(ctx context.Context, id string) bool {
 			args = append(args, p)
 		}
 	}
-	args = append(args, hash, s.hash, id, s.accountFP)
-	if known {
-		for _, fp := range accounts {
-			args = append(args, fp)
-		}
-	}
-	args = append(args, hash, answerPending, id, s.now().Unix())
-	var n int
-	err := s.w.db.QueryRowContext(ctx, q, args...).Scan(&n)
-	return err != nil || n > 0
+	return q, append(args, hash, s.hash, id, s.accountFP, hash, answerPending, id, s.now().Unix())
 }
 
 // settleKept makes a decision that kept the item final: the settlement no

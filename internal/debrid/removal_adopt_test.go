@@ -596,33 +596,38 @@ func TestRemovalTakeUpUnknownAccount(t *testing.T) {
 	}
 }
 
-// Evidence whose provider is not configured (its alias disabled or removed
-// from the configuration) cannot be mapped to an account: it counts for
-// every account, in each check. Evidence under a configured provider on
-// another account does not.
+// Evidence keyed by a provider id that is not configured (its alias
+// disabled or removed from the configuration) cannot be mapped to an
+// account: a recorded torrent or a queued download counts for every
+// account. A pending answer is keyed by the account fingerprint itself,
+// which a disabled or removed alias of the same account shares: it counts
+// for that account only, and one of a different account, configured or
+// not, does not. Evidence under a configured provider on another account
+// does not count.
 func TestRemovalAdoptionUnmappedCountsEverywhere(t *testing.T) {
 	type check struct {
-		name string
-		put  func(t *testing.T, db *sql.DB, svc *Service, provider, account string)
-		kept func(a *claimAttempt) bool
+		name    string
+		put     func(t *testing.T, db *sql.DB, svc *Service, provider, account string)
+		kept    func(a *claimAttempt) bool
+		answers bool // keyed by the account fingerprint
 	}
 	checks := []check{
 		{"a recorded torrent", func(t *testing.T, db *sql.DB, _ *Service, provider, _ string) {
 			if _, err := db.Exec(`INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at) VALUES (?, ?, '77', 0, 1)`, provider, testHash); err != nil {
 				t.Fatal(err)
 			}
-		}, func(a *claimAttempt) bool { return a.adoptionRecorded(context.Background(), "77") }},
+		}, func(a *claimAttempt) bool { return a.adoptionRecorded(context.Background(), "77") }, false},
 		{"a pending answer", func(t *testing.T, db *sql.DB, _ *Service, _, account string) {
 			if _, err := db.Exec(`INSERT INTO debrid_answers (account, info_hash, file_key, verdict, torrent_id, files, expires_at) VALUES (?, ?, '', ?, '77', 'null', ?)`,
 				account, testHash, answerPending, claimTestNow.Add(time.Hour).Unix()); err != nil {
 				t.Fatal(err)
 			}
-		}, func(a *claimAttempt) bool { return a.adoptionRecorded(context.Background(), "77") }},
+		}, func(a *claimAttempt) bool { return a.adoptionRecorded(context.Background(), "77") }, true},
 		{"a queued download", func(_ *testing.T, _ *sql.DB, svc *Service, provider, _ string) {
 			svc.queuedMu.Lock()
 			svc.setQueuedLocked("title|1", queuedDownload{hash: testHash, provider: provider, torrent: "77", at: claimTestNow})
 			svc.queuedMu.Unlock()
-		}, func(a *claimAttempt) bool { return !sendsAt(a, "77") }},
+		}, func(a *claimAttempt) bool { return !sendsAt(a, "77") }, false},
 	}
 	for _, kind := range deletingKinds {
 		for _, c := range checks {
@@ -630,12 +635,18 @@ func TestRemovalAdoptionUnmappedCountsEverywhere(t *testing.T) {
 				name     string
 				ids      []string // the configuration
 				provider string   // whose evidence it is
+				account  string   // the answer's account: "" = the item's own
 				kept     bool
+				answers  bool // a row for the answers alone
 			}{
-				{"the alias disabled", []string{"account", "off:account2"}, "account2", true},
-				{"the alias removed from the configuration", []string{"account"}, "account2", true},
-				{"a configured provider on another account", []string{"account", "elsewhere"}, "elsewhere", false},
+				{"the alias disabled", []string{"account", "off:account2"}, "account2", "", true, false},
+				{"the alias removed from the configuration", []string{"account"}, "account2", "", true, false},
+				{"a configured provider on another account", []string{"account", "elsewhere"}, "elsewhere", "elsewhere", false, false},
+				{"an account not configured", []string{"account"}, "", "gone", false, true},
 			} {
+				if row.answers && !c.answers {
+					continue
+				}
 				t.Run(kind+"/"+c.name+", "+row.name, func(t *testing.T) {
 					f := newLifecycle(t, kind, "cleanup")
 					db := store.OpenTest(t)
@@ -645,11 +656,15 @@ func TestRemovalAdoptionUnmappedCountsEverywhere(t *testing.T) {
 					scope.svc, scope.providerID, scope.accountFP, scope.now = svc, "account", e.accountFP(), func() time.Time { return claimTestNow }
 					a := takeupAttempt(t, scope, "77")
 					t.Cleanup(a.pend("77"))
-					// A pending answer is keyed by account: one no longer
-					// configured, or the other account's.
-					account := accountFingerprint(kind, testKey+"-gone")
-					if row.provider == "elsewhere" {
+					// A pending answer is keyed by the account fingerprint:
+					// a disabled or removed alias of the account writes the
+					// account's own.
+					account := e.accountFP()
+					switch row.account {
+					case "elsewhere":
 						account = svc.entryByID("elsewhere").accountFP()
+					case "gone":
+						account = accountFingerprint(kind, testKey+"-gone")
 					}
 					c.put(t, db, svc, row.provider, account)
 					if got := c.kept(a); got != row.kept {

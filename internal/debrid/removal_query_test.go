@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -43,13 +44,7 @@ VALUES (?, 'rd', 'realdebrid', ?, ?, 'i', 'trial', 'acked', ?, ?, 'torrent')`, f
 				t.Fatal(err)
 			}
 		}
-		var searches []string
-		switch store.DialectOf(db) {
-		case store.Postgres:
-			searches = postgresIndexSearches(t, db, query, args)
-		default:
-			searches = sqliteIndexSearches(t, db, query, args)
-		}
+		searches := indexSearches(t, db, query, args, "debrid_claims")["debrid_claims"]
 		// The item's search must name its kind as well: an index search
 		// bounded by the account alone reads every claim of the account.
 		var item, hash bool
@@ -64,27 +59,125 @@ VALUES (?, 'rd', 'realdebrid', ?, ?, 'i', 'trial', 'acked', ?, ?, 'torrent')`, f
 	}
 }
 
-// sqliteIndexSearches returns the plan's index searches of debrid_claims
-// and fails on a scan of the table.
-func sqliteIndexSearches(t *testing.T, db *sql.DB, query string, args []any) []string {
+// The adoption check looks up a recorded torrent by its hash and a pending
+// answer by its primary key, on SQLite and PostgreSQL: with many records
+// of providers configured, disabled or removed, the plan searches the
+// torrents by hash and the answers by account, hash and file key, never
+// every record of a table and never a whole index.
+func TestRemovalAdoptionQueryUsesIndexes(t *testing.T) {
+	f := newLifecycle(t, "realdebrid", "cleanup")
+	db := store.OpenTest(t)
+	svc := f.serviceAs(db, nil, "account", "off:account2", "elsewhere")
+	ctx := t.Context()
+	own, other := svc.entryByID("account").accountFP(), svc.entryByID("elsewhere").accountFP()
+	providers := []string{"account", "account2", "elsewhere", "gone-1", "gone-2"}
+	accounts := []string{own, other, accountFingerprint("realdebrid", testKey+"-gone")}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3000 {
+		hash := fmt.Sprintf("%040x", i)
+		// Every fifth torrent is a claim's placeholder: no id, never checked.
+		id, checked := fmt.Sprintf("t%d", i), int64(i+1)
+		if i%5 == 0 {
+			id, checked = "", 0
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at) VALUES (?, ?, ?, ?, ?)`,
+			providers[i%len(providers)], hash, id, i%2, checked); err != nil {
+			t.Fatal(err)
+		}
+		file, verdict := "", answerPending
+		if i%3 == 0 {
+			file, verdict = fmt.Sprintf("f%d", i), answerCold
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO debrid_answers (account, info_hash, file_key, verdict, torrent_id, files, expires_at) VALUES (?, ?, ?, ?, ?, 'null', ?)`,
+			accounts[i%len(accounts)], hash, file, verdict, fmt.Sprintf("t%d", i), claimTestNow.Add(time.Duration(i)*time.Minute).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	scope := claimTestScope(db, "realdebrid", true)
+	scope.svc, scope.providerID, scope.accountFP, scope.hash = svc, "account", own, strings.ToUpper(fmt.Sprintf("%040x", 1500))
+	query, args := scope.begin().adoptionQuery("t1500")
+	if !strings.Contains(query, "NOT IN") {
+		t.Fatalf("query %q does not read providers no longer configured", query)
+	}
+	for _, analyzed := range []bool{false, true} {
+		if analyzed {
+			for _, table := range []string{"debrid_torrents", "debrid_answers"} {
+				if _, err := db.ExecContext(ctx, `ANALYZE `+table); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		searches := indexSearches(t, db, query, args, "debrid_torrents", "debrid_answers")
+		t.Logf("analyzed %v: %q", analyzed, searches)
+		if !bounded(searches["debrid_torrents"], "info_hash") {
+			t.Errorf("analyzed %v: torrent searches %q, want one bounded by the hash", analyzed, searches["debrid_torrents"])
+		}
+		if !bounded(searches["debrid_answers"], "account", "info_hash", "file_key") {
+			t.Errorf("analyzed %v: answer searches %q, want one on account, hash and file key", analyzed, searches["debrid_answers"])
+		}
+	}
+}
+
+// bounded reports a search whose condition names every column with an
+// equality.
+func bounded(searches []string, columns ...string) bool {
+	for _, s := range searches {
+		s = strings.NewReplacer(" ", "", "(", "", ")", "").Replace(s)
+		all := true
+		for _, c := range columns {
+			all = all && strings.Contains(s, c+"=")
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
+// indexSearches returns, per table, the conditions of the plan's index
+// searches of the tables named, and fails the test on a scan of one of
+// them: a table scan, or an index read not bounded by the index's leading
+// column.
+func indexSearches(t *testing.T, db *sql.DB, query string, args []any, tables ...string) map[string][]string {
+	t.Helper()
+	if store.DialectOf(db) == store.Postgres {
+		return postgresIndexSearches(t, db, query, args, tables)
+	}
+	return sqliteIndexSearches(t, db, query, args, tables)
+}
+
+// sqliteIndexSearches reads EXPLAIN QUERY PLAN. A SEARCH lists only the
+// index columns it is bounded by, leading column first; a skip-scan
+// (ANY) and every SCAN read the whole table or index.
+func sqliteIndexSearches(t *testing.T, db *sql.DB, query string, args []any, tables []string) map[string][]string {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	var out []string
+	out := map[string][]string{}
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
 		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
 			t.Fatal(err)
 		}
-		switch {
-		case strings.HasPrefix(detail, "SCAN debrid_claims"):
-			t.Fatalf("plan scans the claims: %q", detail)
-		case strings.HasPrefix(detail, "SEARCH debrid_claims"):
-			out = append(out, detail)
+		for _, table := range tables {
+			switch {
+			case strings.HasPrefix(detail, "SCAN "+table+" ") || detail == "SCAN "+table:
+				t.Errorf("plan scans %s: %q", table, detail)
+			case strings.HasPrefix(detail, "SEARCH "+table+" ") && strings.Contains(detail, "ANY("):
+				t.Errorf("plan skip-scans %s: %q", table, detail)
+			case strings.HasPrefix(detail, "SEARCH "+table+" "):
+				out[table] = append(out[table], detail)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -93,9 +186,11 @@ func sqliteIndexSearches(t *testing.T, db *sql.DB, query string, args []any) []s
 	return out
 }
 
-// postgresIndexSearches returns the index conditions of the plan's reads
-// of debrid_claims and fails on a sequential scan of the table.
-func postgresIndexSearches(t *testing.T, db *sql.DB, query string, args []any) []string {
+// postgresIndexSearches reads EXPLAIN (FORMAT JSON). An index read counts
+// as a search only when its condition bounds the index's leading column
+// with an equality; anything else, or a sequential scan, reads the whole
+// index or table.
+func postgresIndexSearches(t *testing.T, db *sql.DB, query string, args []any, tables []string) map[string][]string {
 	t.Helper()
 	var doc string
 	if err := db.QueryRowContext(t.Context(), `EXPLAIN (FORMAT JSON) `+query, args...).Scan(&doc); err != nil {
@@ -105,16 +200,32 @@ func postgresIndexSearches(t *testing.T, db *sql.DB, query string, args []any) [
 	if err := json.Unmarshal([]byte(doc), &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("plan %s: %v", doc, err)
 	}
-	var out []string
+	named := map[string]bool{}
+	for _, table := range tables {
+		named[table] = true
+	}
+	out := map[string][]string{}
 	var walk func(n map[string]any)
 	walk = func(n map[string]any) {
 		kind, _ := n["Node Type"].(string)
 		rel, _ := n["Relation Name"].(string)
-		if kind == "Seq Scan" && rel == "debrid_claims" {
-			t.Fatalf("plan scans the claims: %s", doc)
+		if kind == "Seq Scan" && named[rel] {
+			t.Errorf("plan scans %s: %s", rel, doc)
 		}
-		if cond, _ := n["Index Cond"].(string); cond != "" {
-			out = append(out, cond)
+		if index, _ := n["Index Name"].(string); index != "" {
+			var table, lead string
+			if err := db.QueryRowContext(t.Context(), `SELECT c.relname, a.attname FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] WHERE i.indexrelid = to_regclass(?)`, index).Scan(&table, &lead); err != nil {
+				t.Fatalf("index %s: %v", index, err)
+			}
+			cond, _ := n["Index Cond"].(string)
+			switch {
+			case !named[table]:
+			case !bounded([]string{cond}, lead):
+				t.Errorf("plan reads all of %s (%s on %s): %s", index, cond, table, doc)
+			default:
+				out[table] = append(out[table], cond)
+			}
 		}
 		children, _ := n["Plans"].([]any)
 		for _, c := range children {

@@ -319,6 +319,19 @@ func IsStoredVersionPartID(id int64) bool {
 	return core.IsConfiguredVersionPartID(id) || partids.IsReleasePart(id)
 }
 
+// ReleaseChoicePrefix identifies a selector bound to a specific release.
+const ReleaseChoicePrefix = partids.ReleaseChoicePrefix
+
+// VaultPack returns the release binding for an episode's choice of a Vault pack.
+func VaultPack(release Release) string {
+	return partids.VaultPack(release)
+}
+
+// IsVaultPack reports whether id identifies a Vault pack binding.
+func IsVaultPack(id string) bool {
+	return partids.IsVaultPack(id)
+}
+
 // IsAutoVersionSelector reports whether selector denotes the Auto slot (empty
 // or an encoded {"k":"auto"} configured selector).
 func IsAutoVersionSelector(selector string) bool {

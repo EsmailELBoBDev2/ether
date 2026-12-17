@@ -15,7 +15,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
-	"github.com/braedonsaunders/ether/internal/partids"
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/language"
 )

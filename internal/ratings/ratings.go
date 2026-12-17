@@ -366,9 +366,9 @@ func (s *Service) Cached(ctx context.Context, t *core.Title) ([]Badge, error) {
 		return nil, e
 	}
 	if snap, ok := ctx.Value(pageSnapshotKey{s}).(pageSnapshot); ok && snap.provider == cacheProvider(cfg) {
-		if source, checked := snap.checked[t.Key]; checked && source == sourceOf(t) {
-			if bs, hit := snap.badges[t.Key]; hit {
-				return append([]Badge{}, bs...), nil
+		if row, checked := snap.rows[t.Key]; checked {
+			if row.fresh(cfg, sourceOf(t), s.o.Now()) {
+				return append([]Badge{}, row.entry.Badges...), nil
 			}
 			return nil, nil
 		}
@@ -402,43 +402,41 @@ func (s *Service) CachedMany(ctx context.Context, titles []core.Title) (map[core
 		}
 		seen[title.Key] = sourceOf(&title)
 	}
+	rows, err := s.readCachePage(ctx, keys, cacheProvider(cfg))
+	if err != nil {
+		return nil, err
+	}
 	now := s.o.Now()
-	if len(keys) > 0 {
-		numeric := make([]int64, len(keys))
-		for n, k := range keys {
-			numeric[n] = int64(k)
-		}
-		data, err := json.Marshal(numeric)
-		if err != nil {
-			return nil, err
-		}
-		source := "SELECT value FROM json_each(?)"
-		if store.DialectOf(s.db) == store.Postgres {
-			source = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
-		}
-		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT item_key,value,updated FROM ratings_cache WHERE provider=? AND item_key IN (`+source+`)`, cacheProvider(cfg), string(data))
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var key, updated int64
-			var raw string
-			if err = rows.Scan(&key, &raw, &updated); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			row := decodeCache(raw, updated)
-			if row.fresh(cfg, seen[core.RatingKey(key)], now) {
-				out[core.RatingKey(key)] = row.entry.Badges
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
+	for key, row := range rows {
+		if row.fresh(cfg, seen[key], now) {
+			out[key] = row.entry.Badges
 		}
 	}
 	return out, nil
+}
+
+func (s *Service) readCachePage(ctx context.Context, keys []core.RatingKey, provider string) (map[core.RatingKey]cacheRow, error) {
+	out := make(map[core.RatingKey]cacheRow, len(keys))
+	if s.db == nil || len(keys) == 0 {
+		return out, nil
+	}
+	source, arg := store.IntegerKeyRows(store.DialectOf(s.db), keys)
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db),
+		`SELECT item_key,value,updated FROM ratings_cache WHERE provider=? AND item_key IN (`+source+`)`, provider, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var updated int64
+		var raw string
+		if err := rows.Scan(&key, &raw, &updated); err != nil {
+			return nil, err
+		}
+		out[key] = decodeCache(raw, updated)
+	}
+	return out, rows.Err()
 }
 
 // parseOMDb returns the badges and OMDb's "Rated" (IMDb's US certificate;

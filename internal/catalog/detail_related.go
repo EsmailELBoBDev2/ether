@@ -23,21 +23,6 @@ func init() {
 	);`)
 }
 
-func (c *Catalog) loadDetailList(ctx context.Context, source string, id int64) ([]core.RatingKey, time.Time, string, error) {
-	var at int64
-	var name, encoded string
-	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT fetched_at, name, items FROM catalog_detail_lists WHERE source=? AND id=?`, source, id).Scan(&at, &name, &encoded)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, time.Time{}, "", nil
-	}
-	if err != nil {
-		return nil, time.Time{}, "", err
-	}
-	var keys []core.RatingKey
-	err = json.Unmarshal([]byte(encoded), &keys)
-	return keys, time.Unix(at, 0), name, err
-}
-
 // saveDetailList publishes membership only once its summaries can be read.
 func (c *Catalog) saveDetailList(ctx context.Context, source string, id int64, name string, items []core.Title) error {
 	list := fmt.Sprintf("detail:%s:%d", source, id)
@@ -82,24 +67,33 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 // DetailCollection reads the last TMDB membership. Older mirrors can serve
 // their known members while the existing collection fill obtains the parts.
 func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
-	keys, at, name, err := c.loadDetailList(ctx, "collection", id)
+	var at sql.NullInt64
+	var name string
+	var encoded sql.NullString
+	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT d.fetched_at,d.items,COALESCE(d.name,c.name,'')
+		FROM (SELECT CAST(? AS BIGINT) AS id) k
+		LEFT JOIN catalog_detail_lists d ON d.source='collection' AND d.id=k.id
+		LEFT JOIN catalog_collections c ON d.id IS NULL AND c.tmdb_id=k.id`, id).
+		Scan(&at, &encoded, &name)
 	if err != nil {
 		return "", nil, err
 	}
+	var keys []core.RatingKey
+	if encoded.Valid {
+		if err := json.Unmarshal([]byte(encoded.String), &keys); err != nil {
+			return "", nil, err
+		}
+	}
 	refreshKey := fmt.Sprintf("collection-refresh:%d", id)
-	if c.TMDBConfigured() && c.now().Sub(at) >= collectionRefreshAfter && !c.refreshMissed(refreshKey) {
+	if c.TMDBConfigured() && (!at.Valid || c.now().Sub(time.Unix(at.Int64, 0)) >= collectionRefreshAfter) && !c.refreshMissed(refreshKey) {
 		_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
 			_, _, err := c.fetchCollection(core.WithoutCatalogViewer(bg), id, true)
 			return err
 		})
 	}
-	if !at.IsZero() {
+	if at.Valid {
 		items, err := c.readDetailListTitles(ctx, keys)
 		return name, c.visibleDetailCollection(ctx, viewer, items), err
-	}
-	err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT name FROM catalog_collections WHERE tmdb_id=?`, id).Scan(&name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", nil, err
 	}
 	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
 	if err != nil {

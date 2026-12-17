@@ -342,7 +342,8 @@ func markHomePluginRead(ctx context.Context) {
 
 func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild {
 	var read atomic.Bool
-	ctx := context.WithValue(s.exp().NoProviderWait(r.Context()), homePluginReadKey{}, &read)
+	ctx := frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context()))
+	ctx = context.WithValue(ctx, homePluginReadKey{}, &read)
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	b := build(ctx, r.WithContext(ctx))
 	b.pluginItems = read.Load()

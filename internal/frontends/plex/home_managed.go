@@ -120,7 +120,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 						defer c.work.Done()
 						defer c.activity.Done()
 						defer func() { <-homeFallbackWorkers }()
-						s.buildManagedFallback(r, input, rev)
+						s.buildManagedFallback(ctx, input, rev)
 					}()
 				default:
 				}
@@ -210,21 +210,34 @@ func (s *Server) writeManagedHomePartial(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-func (s *Server) buildManagedFallback(r *http.Request, input homeEntry, rev frontend.HomeRevision) {
-	// The flight owns its Request copy. The foreground takes another copy so
-	// optional variant failures cannot modify the background request state.
+func (s *Server) buildManagedFallback(request context.Context, input homeEntry, rev frontend.HomeRevision) {
+	// Like the full publisher, the fallback owns its read snapshot and
+	// request copy. Its lifetime ends when the waiting request goes away.
 	defer func() {
 		if err := recover(); err != nil {
 			s.log.Error("Home fallback failed", "route", input.route, "error", err)
 		}
 	}()
 	pr := input.pr
-	parent, cancel := context.WithCancel(r.Context())
+	parent, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	stop := context.AfterFunc(s.ctx, cancel)
+	stop := context.AfterFunc(request, cancel)
 	defer stop()
-	ctx, expiry, _ := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(withRequest(parent, &pr), rev))
-	r = r.WithContext(ctx)
+	if deadline, ok := request.Deadline(); ok {
+		var stopDeadline context.CancelFunc
+		parent, stopDeadline = context.WithDeadline(parent, deadline)
+		defer stopDeadline()
+	}
+	ctx := reqmemo.With(frontend.WithSectionHubScope(withRequest(parent, &pr), input.scope))
+	if input.smallHost {
+		ctx = frontend.WithSmallHostHomeRead(ctx)
+	}
+	if s.plexMetaOn() {
+		ctx = frontend.WithPlexSaferRating(ctx)
+	}
+	ctx = withHomeRowBudget(ctx)
+	ctx, expiry, _ := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
+	r := input.tmpl.WithContext(ctx)
 	b := s.buildHomeScreen(r, input.build)
 	input.until, input.checks = expiry.Until(), expiry.Checks()
 	s.saveManagedProgress(r, input, b, true)

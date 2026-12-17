@@ -20697,6 +20697,11 @@ func (l *fetchHostLimiter) acquireKey(ctx context.Context, key string) (func(), 
 	// Never queue ahead of a viewer on the shared semaphore.
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.limit <= 1 {
+		// The only slot is kept for a viewer, so Keep has none to wait for.
+		deref()
+		return nil, core.ErrWaitingForSlot
+	}
 	for g.viewers > 0 || len(g.sem) >= l.limit-1 {
 		if g.changed == nil {
 			g.changed = make(chan struct{})
@@ -43591,7 +43596,7 @@ type pool struct {
 	makeFn       func(context.Context) (instance, error)
 	size         int
 	warm         bool
-	mu           sync.Mutex // guards done, idle, live, inUse, building, waiting, waiters, holders and exhaustions
+	mu           sync.Mutex // guards done, idle, live, inUse, building, waiting, waiters, holders, exhaustions and retryAt
 	done         bool
 	idle         []instance
 	live         int // idle + lent + building + in-flight waiter handoffs (<= size)
@@ -43604,6 +43609,12 @@ type pool struct {
 	onExhaustion func(route string, stats PoolStats, handoffs int)
 	nextLease    uint64
 	holders      map[uint64]poolLeaseInfo
+	// retry, when set, is how long a failed background build waits before
+	// the next one; retryAt is when it may start. Only Keep's ranking pool
+	// sets it.
+	retry   time.Duration
+	retryAt time.Time
+	clock   func() time.Time
 }
 ``````
 
@@ -43627,6 +43638,17 @@ func newWarmPool(size int, makeFn func(context.Context) (instance, error)) *pool
 	p := newPool(size, makeFn)
 	p.warm = true
 	return p
+}
+``````
+
+## Source: internal/plugins/wasm/wasm.go#*pool.now
+
+``````
+func (p *pool) now() time.Time {
+	if p.clock != nil {
+		return p.clock()
+	}
+	return time.Now()
 }
 ``````
 
@@ -44061,10 +44083,11 @@ func (p *pool) fill() {
 ## Source: internal/plugins/wasm/wasm.go#*pool.refillLocked
 
 ``````
-// refillLocked builds one replacement in the background if a slot is free.
+// refillLocked builds one replacement in the background if a slot is free
+// and no failed build is still waiting out its retry time.
 // Caller must hold p.mu.
 func (p *pool) refillLocked() {
-	if p.done || p.live >= p.size {
+	if p.done || p.live >= p.size || p.retry > 0 && p.now().Before(p.retryAt) {
 		return
 	}
 	p.live++
@@ -44075,6 +44098,9 @@ func (p *pool) refillLocked() {
 			p.mu.Lock()
 			p.building--
 			p.live--
+			if p.retry > 0 {
+				p.retryAt = p.now().Add(p.retry)
+			}
 			p.mu.Unlock()
 			return
 		}
@@ -44183,7 +44209,7 @@ type Plugin struct {
 	caps             caps
 	svc              *pool
 	keepSvc, keepHot *pool
-	keepSettings     func(context.Context) (Request, error)
+	keepSettings     func(context.Context, bool) (Request, error)
 	settingsVersion  atomic.Uint64
 	keepVersion      uint64 // owned by the single Keep service lease
 	hot              *pool
@@ -44217,6 +44243,7 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 		return makeSvc(ctx)
 	})
 	p.keepHot = newWarmPool(1, makeHot)
+	p.keepHot.retry = keepHotRetry
 	p.svc = newPool(p.lim.PoolSize, makeSvc)
 	p.svc.onExhaustion = p.logPoolExhaustion
 	p.hot = newWarmPool(p.lim.PoolSize, makeHot)
@@ -44228,7 +44255,10 @@ func (p *Plugin) initPools(makeSvc, makeHot func(context.Context) (instance, err
 ``````
 // SetKeepSettings installs the settings reader before publishing the runtime.
 // Read settings on the first lease and after edits, without retaining secrets.
-func (p *Plugin) SetKeepSettings(read func(context.Context) (Request, error)) {
+// The reader is told whether the instance was leased before: a new instance
+// with no settings stays unconfigured, as a new runtime does, but once leased
+// it is given every committed document, an empty one too.
+func (p *Plugin) SetKeepSettings(read func(ctx context.Context, leased bool) (Request, error)) {
 	p.keepSettings = read
 	p.settingsVersion.Store(1)
 }
@@ -44252,7 +44282,7 @@ func (p *Plugin) configureKeep(ctx context.Context, in instance) error {
 	if p.keepSettings == nil || version == p.keepVersion {
 		return nil
 	}
-	req, err := p.keepSettings(ctx)
+	req, err := p.keepSettings(ctx, p.keepVersion > 0)
 	if err != nil {
 		return err
 	}

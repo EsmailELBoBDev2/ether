@@ -858,7 +858,7 @@ type pool struct {
 	makeFn       func(context.Context) (instance, error)
 	size         int
 	warm         bool
-	mu           sync.Mutex // guards done, idle, live, inUse, building, waiting, waiters, holders and exhaustions
+	mu           sync.Mutex // guards done, idle, live, inUse, building, waiting, waiters, holders, exhaustions and retryAt
 	done         bool
 	idle         []instance
 	live         int // idle + lent + building + in-flight waiter handoffs (<= size)

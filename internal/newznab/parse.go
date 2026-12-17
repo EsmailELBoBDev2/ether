@@ -143,8 +143,10 @@ func bareGUID(guid string) string {
 
 func (r rawItem) toRelease(indexer string) core.Release {
 	name := strings.TrimSpace(r.title)
-	// The refetch id is the guid attribute, else a bare <guid> element; an
-	// attribute that only stands in for a missing element below is not one.
+	// The refetch id is the guid attribute when it is bare, with or without
+	// a <guid> element; else the item's own <guid> element when it is bare;
+	// else none. An unsafe attribute with no <guid> element gives none, even
+	// though the fallback below still copies it into GUID.
 	refetch := bareGUID(r.guidAttr)
 	if refetch == "" && r.guid != "" {
 		refetch = bareGUID(r.guid)

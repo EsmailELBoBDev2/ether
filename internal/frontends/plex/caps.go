@@ -996,6 +996,7 @@ func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 		}
 		if strings.EqualFold(typ, "notMatch") {
 			if val == "8.1" || val == "8" || val == "*" || val == "" {
+				c.DV81Unsupported = true
 				c.DV81Declared = false
 			}
 			if val == "*" || val == "" {

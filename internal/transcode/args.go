@@ -549,6 +549,12 @@ func (s runSpec) copiesMP4DV8ToHLS() bool {
 	return v != nil && v.Codec == "hevc" && v.DolbyVisionProfile == 8
 }
 
+func (s runSpec) keepsCopiedDV8() bool {
+	v := s.Info.Video()
+	return s.Decision.VideoCopy && !s.Decision.StripDolbyVision && v != nil &&
+		v.Codec == "hevc" && v.DolbyVision && v.DolbyVisionProfile == 8
+}
+
 // buildCodecArgs is the input, stream mapping and codec part of a run's
 // command line, shared by HLS and DASH.
 func buildCodecArgs(s runSpec) []string {
@@ -1623,8 +1629,7 @@ func hlsMuxArgs(s runSpec) []string {
 			// from creating a new data track from copied video timecode.
 			options += ":write_tmcd=0"
 		}
-		if v := s.Info.Video(); s.Decision.VideoCopy && !s.Decision.StripDolbyVision &&
-			v != nil && v.Codec == "hevc" && v.DolbyVisionProfile == 8 {
+		if s.keepsCopiedDV8() {
 			// The child MOV muxer needs its own strictness option to write
 			// dvvC alongside hvcC, including when the source is Matroska.
 			options += ":strict=unofficial"

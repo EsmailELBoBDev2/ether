@@ -483,6 +483,10 @@ func (p playRequest) sameSettings(other playRequest) bool {
 // admitted decision already requires segmented delivery. All other controls still
 // have to match, including the right to direct-stream and the chosen tracks.
 func (p playRequest) sameHLSStartSettings(expected playRequest, entry *transcodeEntry, pr *Request, rebound bool) bool {
+	if entry != nil && (p.caps.DolbyVisionBaseOnly || p.caps.DV81Unsupported || !p.caps.DolbyVision) &&
+		appleTVDV81Remux(entry.info, entry.decision, entry.caps) {
+		return false
+	}
 	if entry != nil && (entry.decision.Kind == frontend.DecisionRemux || entry.decision.Kind == frontend.DecisionTranscode) &&
 		p.protocol == "hls" && !p.opts.DirectPlay && expected.opts.DirectPlay && p.opts.DirectStream &&
 		!p.caps.OwnerPlayback.Active() && reflect.DeepEqual(p.sourceSelectionCaps(), expected.sourceSelectionCaps()) {
@@ -2174,8 +2178,9 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	}
 	explicitHLSRemux := p.opts.PreferHLSCopyContainer != "" && dec.Kind == frontend.DecisionRemux &&
 		dec.Container == p.opts.PreferHLSCopyContainer
+	dv81HLSRemux := p.protocol == frontend.ProtocolHLS && appleTVDV81Remux(ps.Info, dec, p.caps)
 	mdeDirect := p.mde && p.opts.DirectPlay && !belowSource && !dec.StripDolbyVision && !dec.ConvertDolbyVision && !dec.BurnSubtitles && (!pm4k || dec.Kind == frontend.DecisionDirectPlay) && len(p.opts.AudioFilters) == 0 && !p.opts.ForceAudioEncode && !ownerConverts &&
-		!explicitHLSRemux && !trueHDConversion && !appleDTSConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
+		!explicitHLSRemux && !dv81HLSRemux && !trueHDConversion && !appleDTSConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
 	shown := dec
 	if mdeDirect {
 		shown = frontend.Decision{Kind: frontend.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Container: ps.Info.Container}
@@ -3270,6 +3275,11 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 					continue
 				}
 				if strings.HasSuffix(name, ".m3u8") {
+					if rungID == "base" {
+						var finish func()
+						w, finish = s.watchDV81Opening(w, r, entry, true)
+						defer finish()
+					}
 					playlistStarted := time.Now()
 					s.serveStreamManifest(w, r, id, func(w http.ResponseWriter, r *http.Request) {
 						ls.ServeRungPlaylist(w, r, rungID)
@@ -3288,6 +3298,11 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 					writeHTTPError(w, http.StatusNotFound)
 					return
 				}
+				if rungID == "base" && n != frontend.InitSegment {
+					var finish func()
+					w, finish = s.watchDV81Opening(w, r, entry, false)
+					defer finish()
+				}
 				w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 				defer finish()
 				cw := s.newCountWriter(w, r)
@@ -3298,6 +3313,8 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if strings.HasSuffix(name, ".m3u8") {
+		w, finish := s.watchDV81Opening(w, r, entry, true)
+		defer finish()
 		playlistStarted := time.Now()
 		s.serveStreamManifest(w, r, id, hs.ServePlaylist)
 		playlistWait := time.Since(playlistStarted)
@@ -3313,6 +3330,11 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		writeHTTPError(w, http.StatusNotFound)
 		return
+	}
+	if n != frontend.InitSegment {
+		var finish func()
+		w, finish = s.watchDV81Opening(w, r, entry, false)
+		defer finish()
 	}
 	w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 	defer finish()

@@ -86,6 +86,10 @@ func SupportsDVProfile(c ClientCaps, profile int) bool {
 	return transcode.SupportsDVProfile(c, profile)
 }
 
+func PlexAppleTVDV81Copy(v *StreamInfo, c ClientCaps) bool {
+	return transcode.PlexAppleTVDV81Copy(v, c)
+}
+
 func HasHDR10Base(v *StreamInfo, caps ClientCaps) bool {
 	return transcode.HasHDR10Base(v, caps)
 }

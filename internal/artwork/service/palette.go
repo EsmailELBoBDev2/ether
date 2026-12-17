@@ -60,7 +60,6 @@ const (
 	ultraBlurTimeout     = 30 * time.Second
 	ultraBlurWorkers     = 2
 	ultraBlurQueueLen    = 512
-	ultraBlurPreloadMax  = 500 // keys per batched DB lookup
 	ultraBlurDBQueryTime = 2 * time.Second
 )
 
@@ -219,7 +218,7 @@ func (c *PaletteCache) setLocked(key core.RatingKey, path string, colors *Palett
 // PaletteWant is one item a listing is about to render.
 type PaletteWant = frontend.ArtworkPaletteWant
 
-// Preload fills the memory cache from saved palettes using bounded queries
+// Preload fills the memory cache from saved palettes in one keyed read
 // under one deadline, so a listing can render them after a restart.
 func (c *PaletteCache) Preload(ctx context.Context, wants []PaletteWant) {
 	if c.db == nil || len(wants) == 0 {
@@ -227,22 +226,14 @@ func (c *PaletteCache) Preload(ctx context.Context, wants []PaletteWant) {
 	}
 	qctx, cancel := context.WithTimeout(ctx, ultraBlurDBQueryTime)
 	defer cancel()
-	for batch := range slices.Chunk(wants, ultraBlurPreloadMax) {
-		if qctx.Err() != nil {
-			return
-		}
-		if err := c.preloadBatch(qctx, batch); err != nil {
-			if ctx.Err() == nil {
-				c.log.Debug("ultrablur preload", "err", err)
-			}
-			return
-		}
+	if err := c.preloadMissing(qctx, wants); err != nil && ctx.Err() == nil {
+		c.log.Debug("ultrablur preload", "err", err)
 	}
 }
 
-func (c *PaletteCache) preloadBatch(ctx context.Context, wants []PaletteWant) error {
+func (c *PaletteCache) preloadMissing(ctx context.Context, wants []PaletteWant) error {
 	missing := make(map[PaletteWant]struct{}, len(wants))
-	args := make([]any, 0, len(wants))
+	ids := make([]core.RatingKey, 0, len(wants))
 	keys := make(map[core.RatingKey]struct{}, len(wants))
 	c.mu.Lock()
 	for _, w := range wants {
@@ -256,14 +247,15 @@ func (c *PaletteCache) preloadBatch(ctx context.Context, wants []PaletteWant) er
 		missing[w] = struct{}{}
 		if _, ok := keys[w.Key]; !ok {
 			keys[w.Key] = struct{}{}
-			args = append(args, int64(w.Key))
+			ids = append(ids, w.Key)
 		}
 	}
 	c.mu.Unlock()
-	if len(args) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT key, backdrop, top_left, top_right, bottom_right, bottom_left FROM plex_ultrablur WHERE key IN (`+placeholders(len(args))+`)`, args...)
+	source, arg := store.IntegerKeyRows(store.DialectOf(c.db), ids)
+	rows, err := c.db.QueryContext(ctx, `SELECT key, backdrop, top_left, top_right, bottom_right, bottom_left FROM plex_ultrablur WHERE key IN (`+source+`)`, arg)
 	if err != nil {
 		return err
 	}

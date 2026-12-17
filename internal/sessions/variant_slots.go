@@ -196,34 +196,32 @@ func (r *VariantIDs) configuredParts(ctx context.Context, refs []VariantRef) (ma
 		}
 		byKey[ref.Key] = append(byKey[ref.Key], ref)
 	}
-	for chunk := range store.Chunks(keys, variantTouchChunk) {
-		args := make([]any, len(chunk))
-		for i, key := range chunk {
-			args[i] = key
-		}
-		rows, err := r.db.QueryContext(ctx, `SELECT rating_key,id FROM catalog_plex_part_anchors WHERE rating_key IN (`+store.Placeholders(len(args))+`)`, args...)
-		if err != nil {
+	if len(keys) == 0 {
+		return found, nil
+	}
+	source, arg := store.IntegerKeyRows(store.DialectOf(r.db), keys)
+	rows, err := r.db.QueryContext(ctx, `SELECT rating_key,id FROM catalog_plex_part_anchors WHERE rating_key IN (`+source+`)`, arg)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var key core.RatingKey
+		var anchor int64
+		if err := rows.Scan(&key, &anchor); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		for rows.Next() {
-			var key core.RatingKey
-			var anchor int64
-			if err := rows.Scan(&key, &anchor); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if anchor >= core.ConfiguredVersionPartEnd/core.ConfiguredVersionPartStride {
-				continue
-			}
-			for _, ref := range byKey[key] {
-				found[ref] = anchor*core.ConfiguredVersionPartStride + fixedSlotOrdinal(ref.ReleaseID)
-			}
+		if anchor >= core.ConfiguredVersionPartEnd/core.ConfiguredVersionPartStride {
+			continue
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
+		for _, ref := range byKey[key] {
+			found[ref] = anchor*core.ConfiguredVersionPartStride + fixedSlotOrdinal(ref.ReleaseID)
 		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
 	}
 	return found, nil
 }

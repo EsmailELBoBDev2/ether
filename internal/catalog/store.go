@@ -343,13 +343,9 @@ func (c *Catalog) hydrateVisibilityFacts(ctx context.Context, items []core.Title
 	return c.hydrateFacts(ctx, items, core.VisibilityFacts)
 }
 
-// hydrateFacts fills facts of items, batched: one statement per 200 titles,
-// none when facts is empty. Facts it reads must not be on items already.
+// hydrateFacts fills the requested facts in one key-set read. Facts it reads
+// must not be on items already.
 func (c *Catalog) hydrateFacts(ctx context.Context, items []core.Title, facts core.TitleFacts) error {
-	return c.hydrateFactsSet(ctx, items, facts, 200)
-}
-
-func (c *Catalog) hydrateFactsSet(ctx context.Context, items []core.Title, facts core.TitleFacts, batch int) error {
 	if facts == 0 || len(items) == 0 {
 		return nil
 	}
@@ -366,12 +362,7 @@ func (c *Catalog) hydrateFactsSet(ctx context.Context, items []core.Title, facts
 			items[i].HomeReleaseFallbackAdmitted = false
 		}
 	}
-	for chunk := range store.Chunks(keys, batch) {
-		if err := c.hydrateFactBatch(ctx, items, idx, chunk, factSet(facts)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.hydrateFactBatch(ctx, items, idx, keys, factSet(facts))
 }
 
 // hydrateRankSlice is hydrateSlice for a ranking window
@@ -395,10 +386,8 @@ func (c *Catalog) hydrateRankSlice(ctx context.Context, items []core.Title, fact
 		items[i].HomeReleased = time.Time{}
 		items[i].HomeReleaseFallbackAdmitted = false
 	}
-	for chunk := range store.Chunks(keys, 200) {
-		if err := c.hydrateFactBatch(ctx, items, idx, chunk, factSet(facts|core.FactHomeRelease)|factRankCredits); err != nil {
-			return err
-		}
+	if err := c.hydrateFactBatch(ctx, items, idx, keys, factSet(facts|core.FactHomeRelease)|factRankCredits); err != nil {
+		return err
 	}
 	if err := c.hydrateShows(ctx, items); err != nil {
 		return err
@@ -426,10 +415,8 @@ func (c *Catalog) hydrateListSlice(ctx context.Context, items []core.Title) erro
 		items[i].HomeReleased = time.Time{}
 		items[i].HomeReleaseFallbackAdmitted = false
 	}
-	for chunk := range store.Chunks(keys, 200) {
-		if err := c.hydrateFactBatch(ctx, items, idx, chunk, factsList); err != nil {
-			return err
-		}
+	if err := c.hydrateFactBatch(ctx, items, idx, keys, factsList); err != nil {
+		return err
 	}
 	if err := c.hydrateShows(ctx, items); err != nil {
 		return err

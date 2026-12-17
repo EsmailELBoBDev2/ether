@@ -525,52 +525,42 @@ func (s *Service) CachedCreditsMany(ctx context.Context, keys []core.RatingKey, 
 		return nil
 	}
 	out := make(map[core.RatingKey]TitleCredits, len(want))
-	const chunk = 200
-	for start := 0; start < len(want); start += chunk {
-		part := want[start:min(start+chunk, len(want))]
-		args := make([]any, len(part))
-		ph := make([]string, len(part))
-		for i, k := range part {
-			args[i] = int64(k)
-			ph[i] = "?"
-		}
-		in := strings.Join(ph, ",")
-		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT c.rating_key, c.guid, c.catalog_stamp,
-			`+creditStamp+`,
-			c.payload
-			FROM plexguid_title_credits c
-			LEFT JOIN catalog_titles t ON t.key = c.rating_key
-			WHERE c.rating_key IN (`+in+`)`, args...)
-		noCatalog := false
+	in, arg := store.IntegerKeyRows(store.DialectOf(s.db), want)
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT c.rating_key, c.guid, c.catalog_stamp,
+		`+creditStamp+`,
+		c.payload
+		FROM plexguid_title_credits c
+		LEFT JOIN catalog_titles t ON t.key = c.rating_key
+		WHERE c.rating_key IN (`+in+`)`, arg)
+	noCatalog := false
+	if err != nil {
+		rows, err = store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rating_key, guid, 0, 0, payload FROM plexguid_title_credits WHERE rating_key IN (`+in+`)`, arg)
 		if err != nil {
-			rows, err = store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rating_key, guid, 0, 0, payload FROM plexguid_title_credits WHERE rating_key IN (`+in+`)`, args...)
-			if err != nil {
-				return out
-			}
-			noCatalog = true
+			return out
 		}
-		for rows.Next() {
-			var (
-				rk         int64
-				storedGUID string
-				stored     int64
-				cur        int64
-				payload    string
-			)
-			if rows.Scan(&rk, &storedGUID, &stored, &cur, &payload) != nil {
-				continue
-			}
-			k := core.RatingKey(rk)
-			if storedGUID != guids[k] || (!noCatalog && cur != stored) {
-				continue
-			}
-			var tc TitleCredits
-			if json.Unmarshal([]byte(payload), &tc) == nil {
-				out[k] = tc
-			}
-		}
-		rows.Close()
+		noCatalog = true
 	}
+	for rows.Next() {
+		var (
+			rk         int64
+			storedGUID string
+			stored     int64
+			cur        int64
+			payload    string
+		)
+		if rows.Scan(&rk, &storedGUID, &stored, &cur, &payload) != nil {
+			continue
+		}
+		k := core.RatingKey(rk)
+		if storedGUID != guids[k] || (!noCatalog && cur != stored) {
+			continue
+		}
+		var tc TitleCredits
+		if json.Unmarshal([]byte(payload), &tc) == nil {
+			out[k] = tc
+		}
+	}
+	rows.Close()
 	return out
 }
 

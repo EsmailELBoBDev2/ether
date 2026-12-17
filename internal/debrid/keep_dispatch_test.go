@@ -188,8 +188,9 @@ func TestKeepDispatchSettlement(t *testing.T) {
 				if state == "cleanup" {
 					// The delete left after the call returned (a cluster
 					// defers it). Once it succeeded the item is gone: the
-					// send is answered and released, and a Play of the same
-					// hash adds again at once.
+					// send is answered and released at once, so a Play of
+					// the same hash inside the three-minute send window adds
+					// again.
 					waitFor(t, "the send released", func() bool { return f.released(a) })
 					f.evidence(a, time.Time{})
 					e := a.active()[0]

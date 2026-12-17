@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,9 @@ type lifecycleAccount struct {
 	// onItem, when set, runs before an answer to a read of item 77 by its
 	// id, outside any lock.
 	onItem atomic.Value // func()
+	// itemHash, when set, is the hash a read of item 77 by its id reports
+	// ("-" for none).
+	itemHash atomic.Value // string
 }
 
 func newLifecycle(t *testing.T, kind, state string) *lifecycleAccount {
@@ -109,6 +113,10 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		(path == "/torrents/info/77" || path == "/api/jobs/77" || q.Get("id") == "77") {
 		hook()
 	}
+	h := testHash
+	if v, _ := f.itemHash.Load().(string); v != "" {
+		h = strings.TrimPrefix(v, "-")
+	}
 	if class == "info" && state == "throttle" {
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(429)
@@ -139,7 +147,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if state == "terminal" {
 			status = "dead"
 		}
-		send(`{"id":"77","hash":"%s","status":"%s","files":[{"id":1,"path":"/Film.mkv","bytes":2000000000,"selected":1}],"links":["https://rd.example/film"]}`, testHash, status)
+		send(`{"id":"77","hash":"%s","status":"%s","files":[{"id":1,"path":"/Film.mkv","bytes":2000000000,"selected":1}],"links":["https://rd.example/film"]}`, h, status)
 	case "/unrestrict/link":
 		send(`{"download":"https://cdn.example/film","filesize":2000000000}`)
 	case "/v4/magnet/upload":
@@ -155,7 +163,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			send(`{"status":"success","data":{"magnets":[]}}`)
 			return
 		}
-		send(`{"status":"success","data":{"magnets":[{"id":77,"hash":"%s","statusCode":%d}]}}`, testHash, code)
+		send(`{"status":"success","data":{"magnets":[{"id":77,"hash":"%s","statusCode":%d}]}}`, h, code)
 	case "/v4/magnet/files":
 		send(`{"status":"success","data":{"magnets":[{"id":"77","files":[{"n":"Film.mkv","s":2000000000,"l":"https://alldebrid.com/f/film"}]}]}}`)
 	case "/v4/link/unlock":
@@ -180,7 +188,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if state == "terminal" {
 			status = "removed"
 		}
-		tbOK(w, fmt.Sprintf(`{"id":77,"hash":"%s","created_at":"%s","download_state":"%s","download_present":%t,"files":[{"id":1,"name":"Film.mkv","size":2000000000}]}`, testHash, f.clock.now().UTC().Format(time.RFC3339), status, ready))
+		tbOK(w, fmt.Sprintf(`{"id":77,"hash":"%s","created_at":"%s","download_state":"%s","download_present":%t,"files":[{"id":1,"name":"Film.mkv","size":2000000000}]}`, h, f.clock.now().UTC().Format(time.RFC3339), status, ready))
 	case "/torrents/requestdl":
 		tbOK(w, `"https://cdn.example/film"`)
 	case "/seedbox/add":
@@ -262,7 +270,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if state == "invisible" || state == "failure" {
 			status = "complete"
 		}
-		send(`{"id":"77","info_hash":"%s","status":"%s"}`, testHash, status)
+		send(`{"id":"77","info_hash":"%s","status":"%s"}`, h, status)
 	case "/v1/streams":
 		if ready {
 			send(`{"files":[{"path":"Film.mkv","size":2000000000,"link":"https://cdn.example/film"}],"ttl_seconds":3600}`)

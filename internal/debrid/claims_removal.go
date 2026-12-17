@@ -182,6 +182,18 @@ type itemHasher interface {
 	itemHash(ctx context.Context, id string) (string, error)
 }
 
+// sameItem reports whether the provider's read of item id names hash: a
+// missing hash on either side, another hash, an unreadable answer or a
+// kind without the read is never a match.
+func sameItem(ctx context.Context, p Provider, id, hash string) bool {
+	h, ok := p.(itemHasher)
+	if !ok || hash == "" {
+		return false
+	}
+	got, err := h.itemHash(ctx, id)
+	return err == nil && got != "" && strings.EqualFold(got, hash)
+}
+
 // errOtherItem is an answer that is not exactly the one item asked for.
 var errOtherItem = errors.New("debrid: the answer names another item")
 
@@ -447,14 +459,8 @@ WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND p
 			a.mu.Lock()
 			issued := a.issued
 			a.mu.Unlock()
-			if issued {
-				h, ok := e.p.(itemHasher)
-				if !ok {
-					return false
-				}
-				if got, err := h.itemHash(ctx, id); err != nil || !strings.EqualFold(got, d.hash) {
-					return false
-				}
+			if issued && !sameItem(ctx, e.p, id, d.hash) {
+				return false
 			}
 			lease := s.mayRemove(d.provider)
 			return lease == nil || lease(ctx, id)

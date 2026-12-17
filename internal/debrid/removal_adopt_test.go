@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,5 +348,63 @@ func TestRemovalAdoptionChecks(t *testing.T) {
 				t.Fatal("an unreadable record let the delete leave")
 			}
 		})
+	}
+}
+
+// A start deletes an armed item only when the provider's read of that id
+// names the trial's hash: a missing hash on either side is never a match,
+// and a hash that differs only in case is the same. Every veto settles the
+// row kept.
+func TestRemovalStartIdentity(t *testing.T) {
+	for _, kind := range deletingKinds {
+		for _, row := range []struct {
+			name     string
+			recorded string // the row's hash ("-" for none)
+			reported string // the provider's ("-" for none)
+			state    string // the fixture's state at the start
+			removes  int32
+		}{
+			{"same item", "", "", "", 1},
+			{"same item, hash recorded in capitals", strings.ToUpper(testHash), "", "", 1},
+			{"no hash on either side", "-", "-", "", 0},
+			{"no hash recorded", "-", "", "", 0},
+			{"no hash reported", "", "-", "", 0},
+			{"another hash reported", "", strings.Repeat("cd", 20), "", 0},
+			{"unreadable", "", "", "failure", 0},
+		} {
+			t.Run(kind+"/"+row.name, func(t *testing.T) {
+				e := newAdoptEnv(t, kind, 0)
+				e.crashed()
+				if row.recorded != "" {
+					if _, err := e.db.Exec(`UPDATE debrid_claims SET info_hash=?`, strings.TrimPrefix(row.recorded, "-")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if row.reported != "" {
+					e.f.itemHash.Store(row.reported)
+				}
+				if row.state != "" {
+					e.f.state.Store(row.state)
+				}
+				var reads atomic.Int32
+				e.f.onItem.Store(func() { reads.Add(1) })
+				s := e.f.service(e.db, nil)
+				s.cleanups.Wait()
+				flushClaims(t, s.claims)
+				if got := e.f.removes.Load(); got != row.removes {
+					t.Fatalf("deletes %d, want %d", got, row.removes)
+				}
+				if row.recorded == "-" && reads.Load() != 0 {
+					t.Fatalf("read the item %d times with no hash recorded to compare", reads.Load())
+				}
+				var state string
+				if err := e.db.QueryRow(`SELECT remove_state FROM debrid_claims`).Scan(&state); err != nil {
+					t.Fatal(err)
+				}
+				if want := map[int32]string{0: removeKept, 1: "removed"}[row.removes]; state != want {
+					t.Fatalf("row %q, want %q", state, want)
+				}
+			})
+		}
 	}
 }

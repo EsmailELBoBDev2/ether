@@ -134,7 +134,20 @@ func (s *clusteredStore) SearchAvoided(ctx context.Context, k Key) error {
 }
 
 func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
-	r, err := s.ReplicaStore.Get(ctx, k)
+	return s.get(ctx, k, s.ReplicaStore.Get)
+}
+
+func (s *clusteredStore) GetIndexerNZB(ctx context.Context, k Key, aliasID string) (*Record, error) {
+	if reader, ok := s.ReplicaStore.(IndexerNZBReader); ok {
+		return s.get(ctx, k, func(ctx context.Context, k Key) (*Record, error) {
+			return reader.GetIndexerNZB(ctx, k, aliasID)
+		})
+	}
+	return s.Get(ctx, k)
+}
+
+func (s *clusteredStore) get(ctx context.Context, k Key, read func(context.Context, Key) (*Record, error)) (*Record, error) {
+	r, err := read(ctx, k)
 	if !errors.Is(err, ErrPayloadMissing) || s.peer == nil || s.node == nil {
 		return r, err
 	}
@@ -150,7 +163,7 @@ func (s *clusteredStore) Get(ctx context.Context, k Key) (*Record, error) {
 		}
 		frame, e := s.peer(ctx, id, k, nil)
 		if e == nil && s.InstallFrame(ctx, k, frame) == nil {
-			return s.ReplicaStore.Get(ctx, k)
+			return read(ctx, k)
 		}
 	}
 	return nil, ErrPayloadMissing

@@ -20,6 +20,11 @@ const ArrPendingSource = "import:arr-pending"
 const arrRetryLifetime = 24 * time.Hour
 
 func init() {
+	store.RegisterAfter("vault_plugin_nzb", "vault")
+	store.Register("vault_plugin_nzb", 1, `
+ALTER TABLE vault_aliases ADD COLUMN nzb_password TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault_releases ADD COLUMN plugin_nzb_owner TEXT NOT NULL DEFAULT '';
+`)
 	store.RegisterAfter("vault_arr_retention", "vault")
 	store.Register("vault_arr_retention", 1, `
 CREATE INDEX vault_arr_pending_expiry ON vault_releases(last_used,key)
@@ -81,6 +86,60 @@ func (v *library) passwords(r *Record, seal bool) error {
 	return nil
 }
 func (v *library) Get(ctx context.Context, k Key) (*Record, error) {
+	return v.getNZB(ctx, k, "", true)
+}
+
+func (v *library) GetIndexerNZB(ctx context.Context, k Key, aliasID string) (*Record, error) {
+	return v.getNZB(ctx, k, aliasID, false)
+}
+
+func (v *library) getNZB(ctx context.Context, k Key, aliasID string, libraryPlayback bool) (*Record, error) {
+	r, err := v.getRecord(ctx, k)
+	if err != nil || r.NZB == nil {
+		return r, err
+	}
+	if libraryPlayback && r.Password == "" {
+		// Library playback can use the alias that originally created the
+		// record. An alias added to a collision never becomes its owner.
+		if err := v.DB.QueryRowContext(ctx, `SELECT plugin_nzb_owner FROM vault_releases WHERE key=?`, k).Scan(&aliasID); err != nil {
+			return nil, err
+		}
+	}
+	if aliasID == "" {
+		return r, nil
+	}
+	var sealed string
+	err = v.DB.QueryRowContext(ctx, `SELECT nzb_password FROM vault_aliases WHERE indexer_id=? AND release_id=? AND key=?`, PluginNZBAliasIndexer, aliasID, k).Scan(&sealed)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && sealed == "") {
+		return r, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if v.Sealer == nil {
+		return nil, errors.New("vault: password requires credential sealer")
+	}
+	password, err := v.Sealer.Unseal(pluginNZBPasswordLabel(aliasID, k), sealed)
+	if err != nil {
+		return nil, err
+	}
+	for _, field := range passwordFields {
+		delete(r.NZB.Meta, field)
+	}
+	if r.NZB.Meta == nil {
+		r.NZB.Meta = make(map[string][]string)
+	}
+	r.Password = string(password)
+	r.NZB.Meta["password"] = []string{r.Password}
+	r.XML, _ = r.NZB.Subset(func(*nzb.File) bool { return true })
+	return r, nil
+}
+
+func pluginNZBPasswordLabel(aliasID string, k Key) string {
+	return "vault/plugin-nzb/" + aliasID + "/" + string(k)
+}
+
+func (v *library) getRecord(ctx context.Context, k Key) (*Record, error) {
 	l, e := v.loc(ctx, v.DB, k)
 	if e != nil {
 		return nil, e
@@ -222,6 +281,23 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	if p.Release.Size > 0 {
 		size = p.Release.Size
 	}
+	var pluginAlias, sealedPassword string
+	if p.PluginNZBID != "" && r.NZB != nil {
+		pluginAlias = PluginNZBAliasID(p.Release.IndexerID, p.PluginNZBID)
+		if password := r.NZB.Password(); password != "" {
+			if v.Sealer == nil {
+				return "", errors.New("vault: password requires credential sealer")
+			}
+			var err error
+			sealedPassword, err = v.Sealer.Seal(pluginNZBPasswordLabel(pluginAlias, k), []byte(password))
+			if err != nil {
+				return "", err
+			}
+		}
+		for _, field := range passwordFields {
+			delete(r.NZB.Meta, field)
+		}
+	}
 	if e := v.passwords(&r, true); e != nil {
 		return "", e
 	}
@@ -263,6 +339,27 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		season, episode = p.Season, p.Episode
 	}
 	e := v.write(ctx, func(tx *sql.Tx) error {
+		addPluginAlias := func() error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key,nzb_password)
+				VALUES(?,?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET nzb_password=excluded.nzb_password
+				WHERE vault_aliases.key=excluded.key AND vault_aliases.nzb_password=''`, PluginNZBAliasIndexer, pluginAlias, k, sealedPassword)
+			return err
+		}
+		var pluginOwner string
+		if pluginAlias != "" {
+			var existingSource string
+			err := tx.QueryRowContext(ctx, `SELECT source FROM vault_releases WHERE key=?`, k).Scan(&existingSource)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				pluginOwner = pluginAlias
+			case err != nil:
+				return err
+			case p.Release.IndexerID == "" || existingSource != p.Release.IndexerID:
+				// Check the index, including dead rows and records held on
+				// another node. The alias is the only write on a collision.
+				return addPluginAlias()
+			}
+		}
 		l, e := v.loc(ctx, tx, k)
 		write := true
 		if e == nil {
@@ -291,7 +388,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				// The same post from another indexer can carry the archive
 				// password the stored copy lacks; without it the release is
 				// unplayable, so merge it into the stored record.
-				if r.NZB != nil {
+				if r.NZB != nil && pluginAlias == "" {
 					if merged, ok := v.mergePasswords(b[12:], r.NZB.Meta); ok {
 						r = *merged
 						r.Key = k
@@ -314,10 +411,10 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			written = true
 			writtenLoc = l
 			now := v.Now().Unix()
-			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,name_sort,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,tvdb,imdb,plugin_nzb_owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 				ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,
 					size=CASE WHEN excluded.size>0 THEN excluded.size ELSE vault_releases.size END,
-					last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END`, k, r.Name, foldNameSort(r.Name), r.Kind, titleKey, binding.IDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), binding.IDs.TVDB, binding.IDs.IMDB)
+					last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END`, k, r.Name, foldNameSort(r.Name), r.Kind, titleKey, binding.IDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), binding.IDs.TVDB, binding.IDs.IMDB, pluginOwner)
 			if e != nil {
 				return e
 			}
@@ -381,11 +478,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
-		if p.PluginNZBID != "" && r.Kind == KindUsenet {
-			_, e = tx.ExecContext(ctx, `INSERT INTO vault_aliases(indexer_id,release_id,key)
-				VALUES(?,?,?) ON CONFLICT(indexer_id,release_id) DO NOTHING`, PluginNZBAliasIndexer, p.PluginNZBID, k)
-			if e != nil {
-				return e
+		if pluginAlias != "" {
+			if err := addPluginAlias(); err != nil {
+				return err
 			}
 		}
 		if p.Source == ArrPendingSource {

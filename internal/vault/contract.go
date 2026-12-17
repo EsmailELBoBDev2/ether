@@ -12,7 +12,9 @@ package vault
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"strings"
@@ -169,7 +171,7 @@ type Entry struct {
 type PutRequest struct {
 	Release core.Release // the resolved release (indexer id, guid, name, title ids)
 	NZB     []byte       // Usenet
-	// PluginNZBID identifies a plugin-supplied document retained outside the quota.
+	// PluginNZBID identifies a plugin-supplied document eligible for reserved retention.
 	PluginNZBID string
 	Aliases     []string // additional identities scoped to Release.IndexerID
 	Torrent     *Torrent // torrent (debrid)
@@ -313,8 +315,20 @@ type Migrator interface {
 // LegacyAliasIndexer is the alias namespace of migrated pre-vault NZBs.
 const LegacyAliasIndexer = "legacy:nzb"
 
-// PluginNZBAliasIndexer holds permanent plugin document identities.
+// PluginNZBAliasIndexer holds plugin document identities.
 const PluginNZBAliasIndexer = "plugin:nzb"
+
+// PluginNZBAliasID scopes a document identity to its source indexer.
+func PluginNZBAliasID(indexerID, documentID string) string {
+	sum := sha256.Sum256([]byte(indexerID + "\x00" + documentID))
+	return "v2:" + hex.EncodeToString(sum[:])
+}
+
+// IndexerNZBReader reads the shared payload with a password from the given
+// plugin alias. An empty alias reads only the shared payload.
+type IndexerNZBReader interface {
+	GetIndexerNZB(ctx context.Context, key Key, aliasID string) (*Record, error)
+}
 
 // ReplicaStore is what the cluster layer needs from a node-local vault.
 type ReplicaStore interface {
@@ -398,6 +412,9 @@ func releaseHoldIDs(r core.Release) []string {
 	}
 	if r.ContentID != "" {
 		ids = append(ids, r.ContentID)
+	}
+	if r.IndexerID != "" && r.GUID != "" {
+		ids = append(ids, PluginNZBAliasID(r.IndexerID, r.GUID))
 	}
 	if r.InfoHash != "" {
 		ids = append(ids, string(TorrentKey(strings.ToLower(r.InfoHash))))

@@ -90,9 +90,7 @@ func (s *Server) preloadHomeRowFacts(ctx context.Context, pr *Request, candidate
 }
 
 func (s *Server) prepareHomeVisibility(ctx context.Context, pr *Request, candidates []frontend.Title) context.Context {
-	if policy, ok := s.policy().(interface {
-		PrepareVisibilityEvidence(context.Context, *frontend.User, []frontend.Title) context.Context
-	}); ok && len(candidates) > 0 {
+	if policy, ok := s.policy().(frontend.VisibilityEvidencePreparer); ok && len(candidates) > 0 {
 		ctx = policy.PrepareVisibilityEvidence(ctx, pr.User, candidates)
 	}
 	return ctx

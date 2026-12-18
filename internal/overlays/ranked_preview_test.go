@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
+
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font/opentype"
 )
@@ -54,12 +56,12 @@ func TestRankedPortraitPreview(t *testing.T) {
 
 	service := New(nil, Options{CacheDir: t.TempDir()})
 	styles := []struct {
-		layout   rankedLayout
+		layout   string
 		filename string
 	}{
-		{rankedCorner, "top10-corner.png"},
-		{rankedCaption, "top10-caption.png"},
-		{rankedEdge, "top10-edge.png"},
+		{rankedstyle.Corner, "top10-corner.png"},
+		{rankedstyle.Caption, "top10-caption.png"},
+		{rankedstyle.Edge, "top10-edge.png"},
 	}
 	ranks := []int{1, 3, 10}
 	const (

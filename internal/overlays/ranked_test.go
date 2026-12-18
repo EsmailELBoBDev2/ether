@@ -7,6 +7,8 @@ import (
 	"image/color"
 	"image/png"
 	"testing"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
 )
 
 func TestRankedVariantsDurableCache(t *testing.T) {
@@ -115,7 +117,7 @@ func TestRankedLegacyInsetKeepsNumberInsidePoster(t *testing.T) {
 	}
 	s := New(nil, Options{CacheDir: t.TempDir()})
 	for _, rank := range []int{1, 10} {
-		data, _, err := s.ranked(ctx, source.Bytes(), rank, rankedInsetPoster, 240)
+		data, _, err := s.ranked(ctx, source.Bytes(), rank, rankedstyle.Inset, 240)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +139,7 @@ func TestRankedLegacyInsetKeepsNumberInsidePoster(t *testing.T) {
 		// Compare full-coverage pixels before JPEG encoding. A translucent
 		// white fill over this source is about (246, 231, 217), and the
 		// dark stroke brings the red channel from 220 down to about 30.
-		composite := rankedComposite(poster, rank, rankedInsetPoster, 500)
+		composite := rankedComposite(poster, rank, rankedstyle.Inset, 500)
 		var fill, stroke image.Rectangle
 		for y := 0; y < 750; y++ {
 			for x := 0; x < 500; x++ {

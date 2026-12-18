@@ -2,6 +2,8 @@ package resolver
 
 import (
 	"context"
+	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -23,9 +25,8 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		ctx = core.WithCompleteDetailSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeDetail))
 		search = s.searchRequest(ctx, title)
 		search.UsenetOnly = usenetOnlyConfigured(s.resolverCfg())
-		var err error
-		rows, _, err = s.searchWithNumbering(withSeasonSplit(ctx, wanted, title), &search, false)
-		if err != nil || ctx.Err() != nil {
+		rows = s.searchTitlePage(withSeasonSplit(ctx, wanted, title), &search)
+		if ctx.Err() != nil {
 			return nil
 		}
 	} else {
@@ -82,4 +83,38 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		copies = append(copies, core.ReleaseVariant{Release: c.rel, Info: s.EstimateReleaseMedia(title, c.rel, wanted)})
 	}
 	return copies
+}
+
+// Recent complete page answers take precedence over an older availability
+// verdict. Beyond this window Play's normal freshness policy applies.
+const titlePageSearchReuse = 2 * time.Minute
+
+func (s *Service) titlePageSearchAnswer(req core.SearchRequest) (searchCacheEntry, bool) {
+	entry, ok := s.searchEntryFor(req)
+	return entry, ok && entry.titlePage && s.now().Before(entry.refreshed.Add(titlePageSearchReuse))
+}
+
+func (s *Service) searchTitlePage(ctx context.Context, req *core.SearchRequest) []core.Release {
+	if entry, ok := s.titlePageSearchAnswer(*req); ok {
+		*req = withSearchEnrichment(*req, entry.req)
+		return slices.Clone(entry.results)
+	}
+	ctx, coverage := core.WithSearchCoverage(ctx)
+	ctx, gather, _ := core.WithSearchGather(ctx)
+	write := s.beginSearchWrite(*req)
+	defer s.endSearchWrite(write)
+	results, _, err := s.searchWithNumbering(ctx, req, false)
+	if err != nil || ctx.Err() != nil {
+		return nil
+	}
+	s.finishSearch(ctx, *req, results, gather)
+	incomplete, gap := s.searchCoverage(coverage, results)
+	if !incomplete && !gather.Incomplete() {
+		// Publish the whole logical answer, including rows from episode
+		// aliases or split seasons, under the same key Play reads.
+		s.storeSearchCacheEntry(searchCacheEntry{
+			req: *req, results: results, private: gather.PrivateHashes(), gapUntil: gap, titlePage: true,
+		}, write)
+	}
+	return results
 }

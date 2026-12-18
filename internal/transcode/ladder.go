@@ -641,8 +641,10 @@ func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) s
 	// delivery estimate cannot skip viable intermediate renditions.
 	if s.velaRungSwitch && previous.Bandwidth > opening.Bandwidth && budgetKbps > 0 {
 		for _, candidate := range rungs {
+			// The rebuilt ladder has already admitted the codec and range.
 			if candidate.Bandwidth < previous.Bandwidth && candidate.Bandwidth > opening.Bandwidth &&
-				candidate.Codec == previous.Codec && candidate.DynamicRange == previous.DynamicRange {
+				(previous.Width <= 0 || candidate.Width <= previous.Width) &&
+				(previous.Height <= 0 || candidate.Height <= previous.Height) {
 				opening = candidate
 				break
 			}

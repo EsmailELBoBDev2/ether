@@ -18,7 +18,7 @@ type velaRead struct {
 // The player owns rendition selection. Prepare the viable next boundary on
 // the spare slot, and keep serving the foreground while it gets there.
 func (s *Session) noteVelaReadLocked(req pullRequest, end time.Time, t, n int, d segmentDeliveryResult) int {
-	if s.velaOpening == nil || d.accepted < goodputMinBytes || d.duration < goodputMinDur ||
+	if s.velaOpening == nil || s.fixedVelaQuality() || d.accepted < goodputMinBytes || d.duration < goodputMinDur ||
 		req.epoch != s.clientPullEpoch || t != s.wantTrack || req.at.IsZero() ||
 		s.cur == nil || s.cur.track != t || s.plan == nil {
 		return 0

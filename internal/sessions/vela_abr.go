@@ -42,16 +42,11 @@ func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint 
 			policy.SeedHeight = 720
 		}
 	}
-	policy.SourceRouteKbps = b.velaSourceRouteKbps(ps)
-	policy.RouteKbps = stricterLimit(policy.RouteKbps, policy.SourceRouteKbps)
-	return policy
-}
-
-func (b *Broker) velaSourceRouteKbps(ps *core.PlaySession) int {
 	if meter, ok := b.deps.Playback.(interface{ RecentSourceRouteKbps(*core.PlaySession) int }); ok {
-		return meter.RecentSourceRouteKbps(ps)
+		policy.SourceRouteKbps = meter.RecentSourceRouteKbps(ps)
+		policy.RouteKbps = stricterLimit(policy.RouteKbps, policy.SourceRouteKbps)
 	}
-	return 0
+	return policy
 }
 
 func (b *Broker) noteVelaDelivery(key velaDeliveryKey, kbps int) {

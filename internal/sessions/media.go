@@ -616,21 +616,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			}
 		}
 	}
-	velaSourceCap := 0
-	if adaptive && s.public.Protocol == "vela" && !s.live && dec.VideoCopy {
-		// An upstream cache hit still has to feed the HLS segment peaks.
-		if route := b.velaSourceRouteKbps(ps); route >= 1000 {
-			peak := transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
-			budget := route * 5 / 6
-			if peak > budget {
-				if encoded, ok := b.budgetedHLSEncode(ps, s, dec, budget); ok {
-					encoded.ClientOpeningCopyKbps = peak
-					dec, velaSourceCap = encoded, budget
-				}
-			}
-		}
-	}
-
 	if !s.live && b.videoOff(s.caps) && decisionEncodesVideo(dec, ps.Info) {
 		return "", &frontend.NoCompatiblePathError{
 			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{reasonVideoTranscodingOff}}},
@@ -722,9 +707,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			demand = transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
 		}
 		hardCap := b.qualityBitrateCap(ctx, s, viewer, demand)
-		request.AdaptiveMaxKbps = stricterLimit(hardCap, velaSourceCap)
+		request.AdaptiveMaxKbps = hardCap
 		if req.AdaptiveMaxBitrate > 0 {
-			request.AdaptiveMaxKbps = stricterLimit(request.AdaptiveMaxKbps, max(1, req.AdaptiveMaxBitrate/1000))
+			request.AdaptiveMaxKbps = stricterLimit(hardCap, max(1, req.AdaptiveMaxBitrate/1000))
 		}
 		request.LazyStart, request.Continuous, request.QualityRungs = true, true, true
 		var base core.Decision
@@ -1162,7 +1147,7 @@ func (b *Broker) openingPath(req frontend.StreamRequest, s *brokerSession, ps *c
 		if opening, ok := hs.(interface {
 			PreferAdaptiveOpening(core.HLSRung, int) string
 		}); ok {
-			if budget <= 0 {
+			if budget <= 0 && previous.ID == "" {
 				if measured, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int }); ok {
 					budget = measured.ClientOpeningBudgetKbps(ps)
 				}

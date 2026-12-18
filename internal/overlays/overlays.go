@@ -20,7 +20,6 @@ import (
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/ratings"
 	"github.com/braedonsaunders/ether/internal/store"
-	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/opentype"
 	"image"
@@ -933,7 +932,7 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))
-	result, err := s.generated.get(ctx, s.generated.styledPosterKey(key), func(workCtx context.Context) ([]byte, error) {
+	result, err := s.generated.getVariant(ctx, s.generated.styledPosterKey(key), key, func(workCtx context.Context) ([]byte, error) {
 		return s.renderPoster(workCtx, data, labels, settings, width, marks)
 	})
 	return result, "image/jpeg", err
@@ -971,7 +970,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))
-	result, err := s.generated.get(ctx, s.generated.styledPosterKey(key), func(workCtx context.Context) ([]byte, error) {
+	result, err := s.generated.getVariant(ctx, s.generated.styledPosterKey(key), key, func(workCtx context.Context) ([]byte, error) {
 		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)
 	})
 	return result, "image/jpeg", err
@@ -1019,7 +1018,7 @@ func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	src, _, e := image.Decode(bytes.NewReader(data))
+	src, e := s.generated.decodeSource(ctx, data)
 	if e != nil {
 		return nil, e
 	}
@@ -1032,7 +1031,7 @@ func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*
 	if src.Bounds().Dx() == w && src.Bounds().Dy() == h {
 		draw.Draw(dst, dst.Bounds(), src, src.Bounds().Min, draw.Src)
 	} else {
-		xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+		scalePoster(dst, dst.Bounds(), src, src.Bounds(), draw.Src)
 	}
 	return dst, ctx.Err()
 }

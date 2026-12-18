@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -18,13 +19,20 @@ const posterBurstCount = 50
 
 // BenchmarkPosterBurst measures the renderer and its cache without a network
 // dependency. Each burst mixes distinct 1000×1500 and 2000×3000 JPEGs.
-// For process peak RSS, run individual subbenchmarks in a fresh process under
-// /usr/bin/time -l on macOS or /usr/bin/time -v on Linux.
+// For comparable process peak RSS on macOS and Linux, run individual
+// subbenchmarks in fresh processes. Peak RSS includes fixture generation.
 func BenchmarkPosterBurst(b *testing.B) {
 	var sources [posterBurstCount][]byte
+	small := image.NewRGBA(image.Rect(0, 0, 1000, 1500))
+	large := image.NewRGBA(image.Rect(0, 0, 2000, 3000))
 	for i := range sources {
-		sources[i] = burstArtwork(b, i)
+		img := small
+		if i%2 == 1 {
+			img = large
+		}
+		sources[i] = burstArtwork(b, img, i)
 	}
+	runtime.GC()
 	age := true
 	style := Settings{
 		Enabled: true, Status: true, Ratings: true, Quality: true, AgeRating: &age,
@@ -83,6 +91,9 @@ func BenchmarkPosterBurst(b *testing.B) {
 					b.ReportMetric(float64(latencies[(len(latencies)-1)*50/100].Microseconds())/1000, "p50-ms/poster")
 					b.ReportMetric(float64(latencies[(len(latencies)-1)*95/100].Microseconds())/1000, "p95-ms/poster")
 					b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N)/1000, "ms/burst")
+					if rss := posterBurstPeakRSS(); rss > 0 {
+						b.ReportMetric(float64(rss)/(1<<20), "peak-RSS-MiB")
+					}
 				})
 			}
 		}
@@ -95,14 +106,15 @@ func runPosterBurst(b *testing.B, s *Service, render func(*Service, int) error) 
 	var failures [posterBurstCount]error
 	var workers sync.WaitGroup
 	ready := make(chan struct{})
+	var start time.Time
 	for i := range posterBurstCount {
 		workers.Go(func() {
 			<-ready
-			start := time.Now()
 			failures[i] = render(s, i)
 			elapsed[i] = time.Since(start)
 		})
 	}
+	start = time.Now()
 	close(ready)
 	workers.Wait()
 	for i, err := range failures {
@@ -113,13 +125,9 @@ func runPosterBurst(b *testing.B, s *Service, render func(*Service, int) error) 
 	return elapsed
 }
 
-func burstArtwork(b *testing.B, title int) []byte {
+func burstArtwork(b *testing.B, img *image.RGBA, title int) []byte {
 	b.Helper()
-	w, h := 1000, 1500
-	if title%2 == 1 {
-		w, h = 2000, 3000
-	}
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	w, h := img.Rect.Dx(), img.Rect.Dy()
 	for y := range h {
 		row := img.Pix[y*img.Stride:]
 		for x := range w {

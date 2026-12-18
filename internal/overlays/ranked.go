@@ -15,7 +15,6 @@ import (
 	"strconv"
 
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
-	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
@@ -70,7 +69,7 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout ra
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		img, _, err := image.Decode(bytes.NewReader(source))
+		img, err := s.generated.decodeSource(ctx, source)
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +92,8 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout ra
 	} else {
 		_, _ = fmt.Fprintf(hash, "ranked-v6:anton:%d:%t:%d:jpeg88", rank, wide, width)
 	}
-	data, err := s.generated.get(ctx, versionedPosterKey(hex.EncodeToString(hash.Sum(nil)), rankedDiskVersion), render)
+	key := hex.EncodeToString(hash.Sum(nil))
+	data, err := s.generated.getVariant(ctx, versionedPosterKey(key, rankedDiskVersion), key, render)
 	return data, "image/jpeg", err
 }
 
@@ -134,7 +134,7 @@ func rankedComposite(poster image.Image, rank int, layout rankedLayout, w int) *
 		alpha := uint8(85 * float64(x-(rect.Min.X-shadow)) / float64(shadow))
 		draw.Draw(dst, image.Rect(x, rect.Min.Y, rect.Min.X, rect.Max.Y), image.NewUniform(color.NRGBA{A: alpha}), image.Point{}, draw.Over)
 	}
-	xdraw.CatmullRom.Scale(dst, rect, poster, poster.Bounds(), draw.Over, nil)
+	scalePoster(dst, rect, poster, poster.Bounds(), draw.Over)
 	return dst
 }
 
@@ -204,7 +204,7 @@ func scaleRankedCover(dst *image.RGBA, source image.Image) {
 		bounds.Min.Y += (bounds.Dy() - cropH) / 2
 		bounds.Max.Y = bounds.Min.Y + cropH
 	}
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), source, bounds, draw.Src, nil)
+	scalePoster(dst, dst.Bounds(), source, bounds, draw.Src)
 }
 
 // Heavy, right-aligned display numerals with an outer stroke and shaded fill.

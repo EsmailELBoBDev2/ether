@@ -19,6 +19,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"golang.org/x/sync/singleflight"
 )
 
 const cacheEnvelope = "ETHEROV3"
@@ -61,6 +62,9 @@ type posterCache struct {
 	mu                                         sync.Mutex
 	memory                                     *lru.Cache[string, []byte]
 	memoryLimit                                int64
+	decodedLimit                               int64
+	decoded                                    *lru.Cache[[32]byte, decodedPoster]
+	decoding                                   singleflight.Group
 	flights                                    map[string]*posterFlight
 	renderLimit                                int
 	renderActive                               int
@@ -86,7 +90,8 @@ type posterCache struct {
 }
 
 func newPosterCache(o Options) *posterCache {
-	if o.MemoryCacheBytes == 0 {
+	isAutomatic := o.MemoryCacheBytes == 0
+	if isAutomatic {
 		capacity := hoststat.ResolveMemoryCapacity("", hoststat.PhysicalMemory()).Effective()
 		// Use about 1% of usable RAM, up to 256 MiB. Where capacity is
 		// known the 4 MiB minimum still respects a 2% ceiling on tiny hosts.
@@ -102,6 +107,11 @@ func newPosterCache(o Options) *posterCache {
 		o.RenderConcurrency = max(2, runtime.GOMAXPROCS(0)/2)
 	}
 	c := &posterCache{flights: make(map[string]*posterFlight), memoryLimit: o.MemoryCacheBytes, diskLimit: o.DiskCacheBytes, renderLimit: min(o.RenderConcurrency, 16), playbackBusy: o.PlaybackBusy, renderChanged: make(chan struct{}), disk: make(map[string]*list.Element)}
+	if isAutomatic && c.memoryLimit > 0 {
+		c.decodedLimit = min(c.memoryLimit/4, 32<<20)
+		c.memoryLimit -= c.decodedLimit
+	}
+	c.decoded = newDecodedCache(c.decodedLimit)
 	c.memory = lru.New(lru.Options[string, []byte]{
 		MaxCost: c.memoryLimit, // putMemory admits nothing when the limit is not positive
 		Cost:    func(_ string, data []byte) int64 { return int64(len(data)) },
@@ -112,7 +122,7 @@ func newPosterCache(o Options) *posterCache {
 		if o.BackgroundDisk {
 			ctx, cancel := context.WithCancel(context.Background())
 			c.diskStop, c.diskDone = cancel, make(chan struct{})
-			c.diskQueue = make(chan diskJob, 32)
+			c.diskQueue = make(chan diskJob, 128)
 			go c.runDisk(ctx)
 		} else {
 			c.indexDisk(context.Background())
@@ -179,11 +189,11 @@ func (c *posterCache) stats() CacheStats {
 		MemoryEvictions:  c.memoryEvictions.Load(),
 		DiskEvictions:    c.diskEvictions.Load(),
 		DiskErrors:       c.diskErrors.Load(),
-		MemoryLimitBytes: max(int64(0), c.memoryLimit),
+		MemoryLimitBytes: max(int64(0), c.memoryLimit+c.decodedLimit),
 		DiskLimitBytes:   max(int64(0), c.diskLimit),
 	}
 	c.mu.Lock()
-	v.MemoryBytes, v.MemoryEntries, v.InFlight = c.memory.Cost(), c.memory.Len(), len(c.flights)
+	v.MemoryBytes, v.MemoryEntries, v.InFlight = c.memory.Cost()+c.decoded.Cost(), c.memory.Len(), len(c.flights)
 	c.mu.Unlock()
 	c.diskMu.Lock()
 	v.DiskBytes, v.DiskEntries = c.diskBytes, len(c.disk)
@@ -193,6 +203,7 @@ func (c *posterCache) stats() CacheStats {
 
 func (c *posterCache) clear() {
 	c.mu.Lock()
+	c.decoded.Clear()
 	c.memory = lru.New(lru.Options[string, []byte]{
 		MaxCost: c.memoryLimit,
 		Cost:    func(_ string, data []byte) int64 { return int64(len(data)) },
@@ -206,6 +217,10 @@ func (c *posterCache) clear() {
 // immediately; shared work is canceled only after its last interested caller
 // leaves. No workers or timers survive an idle cache.
 func (c *posterCache) get(ctx context.Context, key string, render func(context.Context) ([]byte, error)) ([]byte, error) {
+	return c.getVariant(ctx, key, "", render)
+}
+
+func (c *posterCache) getVariant(ctx context.Context, key, previousKey string, render func(context.Context) ([]byte, error)) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -221,7 +236,7 @@ func (c *posterCache) get(ctx context.Context, key string, render func(context.C
 		workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		flight = &posterFlight{done: make(chan struct{}), cancel: cancel}
 		c.flights[key] = flight
-		go c.run(workCtx, key, flight, render)
+		go c.run(workCtx, key, previousKey, flight, render)
 	} else {
 		c.coalesced.Add(1)
 	}
@@ -247,10 +262,13 @@ func (c *posterCache) get(ctx context.Context, key string, render func(context.C
 	}
 }
 
-func (c *posterCache) run(ctx context.Context, key string, f *posterFlight, render func(context.Context) ([]byte, error)) {
+func (c *posterCache) run(ctx context.Context, key, previousKey string, f *posterFlight, render func(context.Context) ([]byte, error)) {
 	defer f.cancel()
 	epoch := c.diskEpoch.Load()
 	data := c.readDisk(key)
+	if data == nil && previousKey != "" && previousKey != key && ctx.Err() == nil {
+		data = c.readDisk(previousKey)
+	}
 	var err error
 	if data == nil {
 		data, err = c.render(ctx, func(ctx context.Context) ([]byte, error) {

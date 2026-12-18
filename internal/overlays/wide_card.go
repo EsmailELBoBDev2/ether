@@ -38,7 +38,7 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		backdropImg, _, err := image.Decode(bytes.NewReader(backdrop))
+		backdropImg, err := s.generated.decodeSource(ctx, backdrop)
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +76,8 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 	_, _ = fmt.Fprintf(hash, "|l:%d:", len(logo))
 	_, _ = hash.Write(logo)
 	_, _ = fmt.Fprintf(hash, "|widecard-v1:%d:%s:jpeg88", width, cleanTitle)
-	data, err := s.generated.get(ctx, versionedPosterKey(hex.EncodeToString(hash.Sum(nil)), wideDiskVersion), render)
+	key := hex.EncodeToString(hash.Sum(nil))
+	data, err := s.generated.getVariant(ctx, versionedPosterKey(key, wideDiskVersion), key, render)
 	return data, "image/jpeg", err
 }
 

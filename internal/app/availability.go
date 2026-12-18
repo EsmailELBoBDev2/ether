@@ -81,7 +81,11 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 		gate := olderNodesGate(a.cluster.Self().ID, clusterLiveAfter, time.Now)
 		if err := gate(ctx, a.db, []string{"availability/14"}); err != nil {
 			if errors.Is(err, store.ErrMigrationDeferred) {
-				return availability.FeedUpgradeWaitingForPeers, nil
+				firstResults, err := availability.FirstResultFingerprintsActive(ctx, a.db)
+				if firstResults {
+					return availability.FeedUpgradeWaitingForFirstResultPeers, err
+				}
+				return availability.FeedUpgradeWaitingForPeers, err
 			}
 			return state, err
 		}

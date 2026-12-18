@@ -78,7 +78,7 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		stopMigration()
 		migration.Wait()
 	})
-	if availability.FeedUpgradeState(upgradeState.Load()) == availability.FeedUpgradeWaitingForPeers {
+	if availability.FeedUpgradeState(upgradeState.Load()).WaitingForPeers() {
 		migration.start(func() {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
@@ -94,7 +94,7 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 						}
 						return
 					}
-					if state != availability.FeedUpgradeWaitingForPeers {
+					if !state.WaitingForPeers() {
 						upgradeState.Store(uint32(state))
 						return
 					}

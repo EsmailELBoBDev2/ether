@@ -37,7 +37,7 @@ var feedUpgradeLock = store.LockHash("availability:feed-generation-upgrade")
 var errFeedGenerationMigrated = errors.New("availability feed generation changed during the upgrade")
 
 func legacyFeedWrite(f core.ReleaseFeed) bool {
-	return f.LegacyGeneration != "" && f.Generation == f.LegacyGeneration
+	return f.Generation != "" && (f.Generation == f.LegacyGeneration || f.Generation == f.FirstResultGeneration)
 }
 
 // A retiring worker can finish a fetch after the new generation is published.
@@ -103,8 +103,16 @@ ON CONFLICT(source_id,generation,release_id,rating_key) DO NOTHING`, u.Current, 
 const feedPolicyUpgradeVersion = 2
 
 func FeedPolicyMigrated(ctx context.Context, db *sql.DB) (bool, error) {
+	return hasFeedUpgradeMarker(ctx, db, feedPolicyUpgradeVersion)
+}
+
+func FirstResultFingerprintsActive(ctx context.Context, db *sql.DB) (bool, error) {
+	return hasFeedUpgradeMarker(ctx, db, 1)
+}
+
+func hasFeedUpgradeMarker(ctx context.Context, db *sql.DB, version int) (bool, error) {
 	var done bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_upgrades WHERE version=?)`, feedPolicyUpgradeVersion).Scan(&done)
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_upgrades WHERE version=?)`, version).Scan(&done)
 	return done, err
 }
 

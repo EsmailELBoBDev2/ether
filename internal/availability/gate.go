@@ -161,9 +161,16 @@ func (s *Service) feedsForUpgradeState(mode FeedUpgradeState) []core.ReleaseFeed
 	if mode != FeedUpgradeComplete {
 		if source, ok := s.d.Feeds.(interface{ FeedSourcesForUpgrade() []core.ReleaseFeed }); ok {
 			feeds := source.FeedSourcesForUpgrade()
-			if mode == FeedUpgradeWaitingForPeers {
+			if mode.WaitingForPeers() {
 				for i := range feeds {
 					feeds[i].Generation = feeds[i].LegacyGeneration
+					if mode == FeedUpgradeWaitingForFirstResultPeers {
+						feeds[i].Generation = feeds[i].FirstResultGeneration
+					}
+				}
+			} else {
+				for i := range feeds {
+					feeds[i].FirstResultGeneration = ""
 				}
 			}
 			return feeds

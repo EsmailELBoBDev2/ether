@@ -48,7 +48,12 @@ const (
 	FeedUpgradeComplete FeedUpgradeState = iota
 	FeedUpgradePolicyPending
 	FeedUpgradeWaitingForPeers
+	FeedUpgradeWaitingForFirstResultPeers
 )
+
+func (s FeedUpgradeState) WaitingForPeers() bool {
+	return s == FeedUpgradeWaitingForPeers || s == FeedUpgradeWaitingForFirstResultPeers
+}
 
 type Deps struct {
 	FeedUpgradeState func() FeedUpgradeState

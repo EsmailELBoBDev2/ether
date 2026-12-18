@@ -65,6 +65,7 @@ func (m *Manager) feedSources(upgrade bool) []core.ReleaseFeed {
 		}
 		if upgrade {
 			f.LegacyGeneration = legacyFeedGeneration(cfg)
+			f.FirstResultGeneration = resultFingerprint(cfg, true)
 		}
 		if !f.Supported {
 			f.Reason = "This source has no recent-release listing; Ether searches it for a title when needed."

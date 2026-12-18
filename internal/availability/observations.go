@@ -224,11 +224,11 @@ func (s *Service) retainFeed(ctx context.Context, f core.ReleaseFeed, rs []core.
 	if !legacyFeedWrite(f) {
 		return s.retainFeedRows(ctx, s.db, f, rs)
 	}
-	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer finish()
+	defer tx.Rollback()
 	if err := s.guardLegacyFeedWrite(ctx, tx, f); err != nil {
 		if errors.Is(err, errFeedGenerationMigrated) {
 			return nil

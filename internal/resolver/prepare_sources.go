@@ -147,12 +147,18 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		// one, so starting only below maxHealthAttempts-2 keeps every
 		// prep-checked candidate inside the budget after reordering.
 		for i := from; i < len(cands) && i < maxHealthAttempts-2; i++ {
-			if cands[i].rel.Protocol == core.ProtocolUsenet && cands[i].prepared == nil &&
-				(eligible(cands[i]) || boundDebrid && debridHasHealthyUsenetBackup(lead, cands[i])) {
-				cands[i].prepared = scope.start(ctx, s, cands[i].rel)
-				hedge, hedgeIdx = cands[i].prepared, i
-				return
+			c := &cands[i]
+			canRaceDebrid := boundDebrid && debridHasHealthyUsenetBackup(lead, *c)
+			if c.rel.Protocol != core.ProtocolUsenet || !eligible(*c) && !canRaceDebrid {
+				continue
 			}
+			if c.prepared == nil {
+				c.prepared = scope.start(ctx, s, c.rel)
+			} else if !canRaceDebrid {
+				continue
+			}
+			hedge, hedgeIdx = c.prepared, i
+			return
 		}
 	}
 	// An early check from discovery that already passed is a healthy backup
@@ -284,13 +290,11 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 				// checks. It may proceed once preparation has had the
 				// same grace ranked validation gives a preferred source.
 				if boundDebrid && (v.healthChecked || v.healthCached) && debridHasHealthyUsenetBackup(lead, cands[ready]) {
-					wait := time.Until(hedgeCheck.finished.Add(debridHealthyGrace))
-					if wait <= 0 {
-						return abandon()
-					}
-					timer = time.NewTimer(wait)
-					grace = timer.C
-				} else if canProceed(ready) {
+					// Give debrid the remaining grace in validation, where it
+					// can prove playback. Descriptor preparation cannot prove it.
+					return abandon()
+				}
+				if canProceed(ready) {
 					wait := time.Until(discoveryStart.Add(rankedSourceGrace))
 					if shortGrace && earlyFor(ready) {
 						wait = time.Until(graceFrom.Add(rankedSourceGrace))

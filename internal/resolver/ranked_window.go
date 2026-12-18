@@ -634,7 +634,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			if !boundDebrid || !(v.healthChecked || v.healthCached) || !debridHasHealthyUsenetBackup(cands[lead], cands[other]) {
 				return time.Time{}
 			}
-			if check := cands[other].prepared; check != nil {
+			if check := cands[other].prepared; check != nil && v.promoted == nil {
 				select {
 				case <-check.done:
 					if check.result.healthy && check.result.err == nil && !check.finished.IsZero() {

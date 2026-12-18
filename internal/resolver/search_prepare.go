@@ -843,7 +843,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 	audio := core.PlaybackAudioSearch(ctx)
 	elapsed := time.Since(p.first)
 	coldSlate := p.ctx.Value(autoPlayChecksKey{}) != nil && audio == nil &&
-		!p.svc.resolverCfg().SourceAlwaysFirst
+		!p.svc.resolverCfg().SourceAlwaysFirst && elapsed >= coldSlateGrace
 	var lead candidate
 	var first string
 	for _, c := range p.ranked {
@@ -868,17 +868,16 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			(screenHeight > 0 && !fitsScreen(c, screenHeight)) {
 			return nil
 		}
-		if coldSlate && !c.identityWeak && !c.audioUnverified && c.bandwidth >= 0 && c.keys.sourceBand == 0 &&
-			p.foregroundQualityEligible(c, audio) && (first == "" || sameStartupRankBand(lead, c)) {
-			if p.foregroundLeadEligible(c, audio) &&
-				(p.discoveryHandoffReady(round, c, elapsed, p.discoveryHandoffWindow()) || elapsed >= coldSlateGrace) &&
-				(elapsed >= coldSlateGrace || !p.waitForPreferredSource(c)) {
+		if coldSlate && !c.identityWeak && !c.audioUnverified && !c.localFirst && c.bandwidth >= 0 &&
+			c.keys.sourceBand == 0 && p.foregroundQualityEligible(c, audio) {
+			if p.foregroundLeadEligible(c, audio) {
 				return append([]core.Release(nil), p.all...)
 			}
-			if first == "" {
-				lead, first = c, id
-				continue
-			}
+			// A torrent without a cache verdict can stay on the slate.
+			// The next usable row lets foreground validation start, even
+			// if it occupies a different rank band. The full slate is ranked
+			// again before any candidate can win.
+			continue
 		}
 		if !p.foregroundLeadReady(c, audio) {
 			return nil

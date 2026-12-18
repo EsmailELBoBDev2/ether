@@ -92,8 +92,10 @@ func debridHasHealthyUsenetBackup(lead, backup candidate) bool {
 		!lead.rel.OpensOnDemand() && !backup.rel.OpensOnDemand() &&
 		lead.keys.addonOrder == 0 && backup.keys.addonOrder == 0 &&
 		lead.keys.sourceBand == backup.keys.sourceBand && !lead.localFirst && !backup.localFirst &&
-		!backup.fallback && !backup.belowScore && !backup.identityConflict && !backup.audioUnverified &&
-		backup.langOK && backup.bandwidth >= 0 &&
+		!backup.fallback && !backup.belowScore && !backup.identityWeak && !backup.identityConflict &&
+		!backup.audioUnverified && backup.langOK && !backup.starved && backup.bandwidth >= 0 &&
+		backup.keys.position == lead.keys.position && backup.rel.Info.ResolutionTier() == lead.rel.Info.ResolutionTier() &&
+		(!lead.preferredStereo || backup.preferredStereo) &&
 		core.SameReleaseCut(lead.rel.Info, backup.rel.Info) &&
 		releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup)
 }

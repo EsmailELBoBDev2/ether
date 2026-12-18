@@ -311,6 +311,7 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 	if s.plexMetaOn() {
 		ctx = frontend.WithPlexSaferRating(ctx)
 	}
+	ctx = frontend.WithHomeModelWait(ctx)
 	ctx = withHomeBuildRevision(withFullHomeRowBudget(ctx), &pr, rev)
 	ctx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	ctx = context.WithValue(ctx, homeProgressKey{}, func(b homeBuild) {

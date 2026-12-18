@@ -799,7 +799,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	p := core.HomePreview{GeneratedAt: e.now(), Context: hc, Rows: []core.HomeRow{}}
 	excluded, exclusionSig, exclusionErr := e.exclusions(ctx, &u)
 	if exclusionErr != nil {
-		core.ReportHomeWorkPending(ctx)
+		if core.HomeWaitsForModel(ctx) {
+			core.ReportHomeWorkPending(ctx)
+		}
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
 		return p
 	}
@@ -814,14 +816,16 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	m, chartVersion := withSharedChart(m, shared)
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
-	if m == nil && core.HomeNeedsFullRows(ctx) {
+	if m == nil && core.HomeWaitsForModel(ctx) {
 		// The page lookup already requested the models. When the local pool
 		// also has no rows, let this build join their first publication.
 		m, shared = e.waitForPageModel(ctx, &u, hc, exclusionSig)
 		m, chartVersion = withSharedChart(m, shared)
+		if m == nil {
+			core.ReportHomeWorkPending(ctx)
+		}
 	}
 	if m == nil {
-		core.ReportHomeWorkPending(ctx)
 		return p
 	}
 	stats := e.statsFor(ctx)

@@ -87,3 +87,8 @@ func FullHomeBuild(ctx context.Context) bool {
 func WithFullHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return core.WithFullHomeWorkPending(ctx, pending)
 }
+
+// WithHomeModelWait lets a full Home build join a cold recommendation model.
+func WithHomeModelWait(ctx context.Context) context.Context {
+	return core.WithHomeModelWait(ctx)
+}

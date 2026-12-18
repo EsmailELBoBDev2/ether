@@ -258,6 +258,18 @@ func HomeNeedsFullRows(ctx context.Context) bool {
 	return full
 }
 
+type homeModelWaitKey struct{}
+
+// WithHomeModelWait lets a full Home build join a cold recommendation model.
+func WithHomeModelWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, homeModelWaitKey{}, true)
+}
+
+func HomeWaitsForModel(ctx context.Context) bool {
+	wait, _ := ctx.Value(homeModelWaitKey{}).(bool)
+	return wait
+}
+
 // HomePrefersReadyRows reports whether the caller should skip slow inputs.
 func HomePrefersReadyRows(ctx context.Context) bool {
 	_, ok := ctx.Value(homeWorkPendingKey{}).(func())

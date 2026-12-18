@@ -764,8 +764,11 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	}
 	// A cold fill may publish while this read is waiting to enter its
 	// season flight. Recheck the mirror inside the flight before fetching.
-	missingOnly := !force && !strict && (lerr != nil || !stored.detail || !mirrored)
-	if err := c.refreshSeason(ctx, showID, show, season, wait, seasonRefreshOptions{missingOnly: missingOnly}); err != nil {
+	opts := seasonRefreshOptions{missingOnly: !force && !strict && (lerr != nil || !stored.detail || !mirrored)}
+	if !force && !opts.missingOnly && lerr == nil && stored.detail {
+		opts.observedDetailAt = stored.detailAt
+	}
+	if err := c.refreshSeason(ctx, showID, show, season, wait, opts); err != nil {
 		if lerr == nil && stored.detail && mirrored && !strict {
 			return &stored.t, nil
 		}
@@ -794,8 +797,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 }
 
 type seasonRefreshOptions struct {
-	missingOnly bool
-	coldFill    bool // keep a show-wide cold fill within its worker deadline
+	missingOnly      bool
+	coldFill         bool      // keep a show-wide cold fill within its worker deadline
+	observedDetailAt time.Time // freshness observed before joining the flight
 }
 
 // refreshSeason shares the same provider fetch and mirror write across title
@@ -803,8 +807,21 @@ type seasonRefreshOptions struct {
 func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, wait time.Duration, opts seasonRefreshOptions) error {
 	useFresh := !scheduleRefresh(ctx) && !opts.coldFill && activeSeason(show, season)
 	fetchSeason := func(ctx context.Context) error {
+		key := core.SeasonKey(showID, season)
+		if !opts.observedDetailAt.IsZero() {
+			// Another flight may have published and exited after the caller
+			// decided this season was stale, leaving no running job to join.
+			var detailAt int64
+			err := c.db.QueryRowContext(ctx, `SELECT detail_at FROM catalog_titles WHERE key=?`, key).Scan(&detailAt)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil && detailAt > opts.observedDetailAt.Unix() {
+				return nil
+			}
+		}
 		if opts.missingOnly {
-			ready, err := c.seasonPageReady(ctx, core.SeasonKey(showID, season))
+			ready, err := c.seasonPageReady(ctx, key)
 			if ready || err != nil {
 				return err
 			}
@@ -1685,7 +1702,7 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 	}
 	for _, season := range refresh {
 		if ctx.Err() == nil && c.TMDBConfigured() && !c.refreshMissed(seasonRefreshKey(showID, season)) {
-			_ = c.refreshSeason(ctx, showID, show, season, 0, seasonRefreshOptions{})
+			_ = c.refreshSeason(ctx, showID, show, season, 0, seasonRefreshOptions{observedDetailAt: records[season].detailAt})
 		}
 	}
 	if len(load) == 0 {

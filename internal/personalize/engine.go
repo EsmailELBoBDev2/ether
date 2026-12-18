@@ -844,8 +844,12 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if needsModel {
 		stats = e.statsFor(ctx, u.ID)
 	}
+	preview, previewing := previewKey(ctx)
+	previewing = previewing && preview == pl.key
+	// Previews fill their Continue Watching slot from live progress even
+	// when the saved layout can be assembled without a taste model.
 	var inprog []core.WatchStatus
-	if !inLibrary && (!m.generic || wait && pl.listed[KindContinue]) && e.state != nil {
+	if !inLibrary && e.state != nil && (!m.generic || (wait || previewing) && pl.listed[KindContinue]) {
 		var err error
 		inprog, err = reqmemo.Do(ctx, fmt.Sprintf("personalize:in-progress:%p:%d", e, u.ID), func() ([]core.WatchStatus, error) {
 			return e.state.InProgress(ctx, u.ID, 50)
@@ -881,7 +885,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	layoutVer := e.layoutVersion()
 	observe := core.ObserveSkippedRowTitles(ctx)
 	var variants map[string]string
-	if preview, ok := previewKey(ctx); ok && preview == pl.key {
+	if previewing {
 		variants, _ = ctx.Value(previewVariantsKey{}).(map[string]string)
 	} else {
 		observe = nil

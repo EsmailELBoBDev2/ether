@@ -36,8 +36,8 @@ func creditsSafeArea(bounds image.Rectangle, cfg Settings, elements PosterElemen
 	return safe
 }
 
-func (s *Service) paintCreditsBadge(ctx context.Context, dst *image.RGBA, label string, cfg Settings, top topZonePlan, safe image.Rectangle, tint, accent color.NRGBA, sc func(float64) int, scale float64) error {
-	face, err := s.renderFace(math.Max(11, 14*scale))
+func (s *Service) paintCreditsBadge(ctx context.Context, dst *image.RGBA, label, fallback string, cfg Settings, top topZonePlan, safe image.Rectangle, tint, accent color.NRGBA, sc func(float64) int, scale float64) error {
+	face, label, err := s.ribbonFace(math.Max(11, 14*scale), label, fallback)
 	if err != nil {
 		return err
 	}

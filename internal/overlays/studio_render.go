@@ -938,15 +938,16 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 
 	if cfg.hasCreditsLayer() && (isPreview || cfg.showsCreditsLayer()) {
-		label := elements.CreditsLabel
-		sample := label == "" && isPreview
+		scene, label := elements.CreditsScene, elements.CreditsLabel
+		sample := scene == "" && isPreview
 		if sample {
-			label = creditsLabel("post", preview.creditsLang)
+			scene = "post"
+			label = creditsLabel(scene, preview.creditsLang)
 		}
 		if label != "" {
 			safe := creditsSafeArea(dst.Bounds(), cfg, elements, sc, scale)
 			addBuiltin("credits", "credits", sample, func(target *image.RGBA) error {
-				return s.paintCreditsBadge(ctx, target, label, cfg, topPlan, safe, tint, customAccent, sc, scale)
+				return s.paintCreditsBadge(ctx, target, label, creditsLabel(scene, "en"), cfg, topPlan, safe, tint, customAccent, sc, scale)
 			})
 			layers[len(layers)-1].safeArea = safe
 		}

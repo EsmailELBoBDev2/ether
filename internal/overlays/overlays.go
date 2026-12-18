@@ -102,6 +102,7 @@ type Artwork struct {
 	PinnedBackdrop string    `json:"pinnedBackdrop,omitempty"`
 }
 type Facts struct {
+	credits     *core.CreditsEvidence
 	NewEpisode  bool
 	NewSeason   bool
 	Returning   bool

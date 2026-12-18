@@ -70,25 +70,29 @@ func (s *Service) withCreditsPage(ctx context.Context, cfg Settings, titles []co
 	return context.WithValue(ctx, creditsPageKey{}, page)
 }
 
-func creditsScene(t *core.Title, usePlayed bool) string {
-	var mid, post bool
+func creditsFromTitle(t *core.Title) core.CreditsEvidence {
+	evidence := core.CreditsEvidence{Played: t.PlayedCreditsScene}
 	for _, word := range t.Keywords {
 		switch strings.ToLower(strings.TrimSpace(word)) {
 		case "duringcreditsstinger":
-			mid = true
+			evidence.Mid = true
 		case "aftercreditsstinger":
-			post = true
+			evidence.Post = true
 		}
 	}
+	return evidence
+}
+
+func creditsScene(evidence core.CreditsEvidence, usePlayed bool) string {
 	switch {
-	case mid && post:
+	case evidence.Mid && evidence.Post:
 		return "both"
-	case mid:
+	case evidence.Mid:
 		return "mid"
-	case post:
+	case evidence.Post:
 		return "post"
 	case usePlayed:
-		return t.PlayedCreditsScene
+		return evidence.Played
 	default:
 		return ""
 	}

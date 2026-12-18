@@ -46,7 +46,9 @@ func (s *Service) InspectWithLang(ctx context.Context, u *core.User, t *core.Tit
 
 func (s *Service) inspectWithAspect(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) Presentation {
 	out := s.presentation(ctx, u, t, cfg, lang)
-	out.Layers = append(out.Layers, creditsLayerReport(t, cfg, out.Elements.CreditsLabel, lang))
+	if cfg.hasCreditsLayer() {
+		out.Layers = append(out.Layers, creditsLayerReport(t, cfg, out.Elements.CreditsLabel, lang))
+	}
 	if cfg.ArtworkMode == ArtworkModeTextless {
 		out.Layers = append(out.Layers, s.logoLayerReport(ctx, u, t, cfg, lang, landscape))
 	}
@@ -138,18 +140,11 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		regions = contentrating.PreferredRegions(lang, serverRegion)
 	}
 	now := s.o.Now()
-	credits, _ := ctx.Value(creditsPageKey{}).(map[core.RatingKey]core.CreditsEvidence)
-	if evidence, ok := credits[t.Key]; ok && evalCfg.showsCreditsLayer() {
-		copy := *t
-		copy.Keywords = append([]string(nil), t.Keywords...)
-		if evidence.Mid {
-			copy.Keywords = append(copy.Keywords, "duringcreditsstinger")
+	if evalCfg.showsCreditsLayer() {
+		page, _ := ctx.Value(creditsPageKey{}).(map[core.RatingKey]core.CreditsEvidence)
+		if evidence, ok := page[t.Key]; ok {
+			f.credits = &evidence
 		}
-		if evidence.Post {
-			copy.Keywords = append(copy.Keywords, "aftercreditsstinger")
-		}
-		copy.PlayedCreditsScene = evidence.Played
-		t = &copy
 	}
 	result := posterPlan(t, evalCfg, now, f, scores, sets, pluginLabels, lang, regions...)
 	if evalCfg.Enabled && !result.EpisodeBadgesOff && evalCfg.StatusFrame.active() {
@@ -508,7 +503,12 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			Year:               t.Year,
 		}
 		if cfg.showsCreditsLayer() && t.Type == core.TypeMovie {
-			out.Elements.CreditsScene = creditsScene(t, cfg.CreditsLocal)
+			evidence := f.credits
+			if evidence == nil {
+				local := creditsFromTitle(t)
+				evidence = &local
+			}
+			out.Elements.CreditsScene = creditsScene(*evidence, cfg.CreditsLocal)
 			out.Elements.CreditsLabel = creditsLabel(out.Elements.CreditsScene, lang)
 		}
 		if cfg.Status && cfg.RibbonTrigger == RibbonTriggerStatus {

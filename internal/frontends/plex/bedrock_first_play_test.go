@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -551,26 +552,25 @@ func TestQueuePlayIntentSharesProbeDeadline(t *testing.T) {
 	}
 }
 
-// blockedAutoPick holds the first episode's Auto pick after discovery.
+// blockedAutoPick holds the first episode's playback Auto pick after discovery.
 type blockedAutoPick struct {
 	core.Resolver
-	ready   chan struct{}
-	release chan struct{}
-	calls   atomic.Int32
+	ready     chan struct{}
+	release   chan struct{}
+	readyOnce sync.Once
+	calls     atomic.Int32
 }
 
 func (r *blockedAutoPick) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
-	if req.Title.Key != bbE1.Key {
+	if core.IndexerPurpose(ctx) != core.IndexerPurposePlayback || req.Title.Key != bbE1.Key || !core.IsAutoVersionSelector(req.Prefer) {
 		return r.Resolver.Resolve(ctx, req)
 	}
-	call := r.calls.Add(1)
+	r.calls.Add(1)
 	res, err := r.Resolver.Resolve(ctx, req)
 	if err != nil {
 		return res, err
 	}
-	if call == 1 {
-		close(r.ready)
-	}
+	r.readyOnce.Do(func() { close(r.ready) })
 	select {
 	case <-r.release:
 		return res, nil

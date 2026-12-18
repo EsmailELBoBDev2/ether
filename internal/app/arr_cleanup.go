@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"time"
@@ -30,7 +29,7 @@ func (a *App) enqueueArrCleanup(ctx context.Context, tx *sql.Tx, job arrCleanup)
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO library_arr_cleanup(id,connection_id,queued_at,payload) VALUES(?,?,?,?)`,
-		id, job.Old.ID, time.Now().UnixNano(), base64.StdEncoding.EncodeToString(sealed))
+		id, job.Old.ID, time.Now().UnixNano(), sealed)
 	return err
 }
 
@@ -90,11 +89,7 @@ func (a *App) applyNextArrCleanup(ctx context.Context, connection string) error 
 		WHERE connection_id=? ORDER BY queued_at,id LIMIT 1`, connection).Scan(&id, &payload); err != nil {
 		return err
 	}
-	sealed, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		return err
-	}
-	raw, err := a.cfg.Unseal("arr-cleanup:"+id, sealed)
+	raw, err := a.cfg.Unseal("arr-cleanup:"+id, payload)
 	if err != nil {
 		return err
 	}

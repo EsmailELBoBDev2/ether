@@ -2,9 +2,9 @@ package hoststat
 
 import (
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -263,6 +263,15 @@ func ParseMemTotal(meminfo string) uint64 {
 
 var applyMemoryLimitOnce sync.Once
 
+// MemoryTargetBytes reports the current Go memory target, or zero when unset.
+func MemoryTargetBytes() int64 {
+	limit := debug.SetMemoryLimit(-1)
+	if limit == math.MaxInt64 {
+		return 0
+	}
+	return limit
+}
+
 // ApplyMemoryLimit installs the soft limit once per process and logs the
 // choice. Explicit GOMEMLIMIT settings take precedence.
 func ApplyMemoryLimit(log *slog.Logger) {
@@ -277,18 +286,6 @@ func ApplyMemoryLimit(log *slog.Logger) {
 		}
 		groups := memoryGroups("")
 		cgroup, cgroupSource := cgroupLimit(groups)
-		if runtime.GOOS == "linux" && cgroup == 0 {
-			log.Info("No finite cgroup memory limit")
-			go watchMemoryLimit(log, false, 0)
-			return
-		}
-		if gc := os.Getenv("GOGC"); cgroup == 0 && strings.TrimSpace(gc) != "" {
-			log.Info("Go garbage collection configured by GOGC", "gogc", gc)
-			if SmallMemoryHost() {
-				go watchMemoryLimit(log, false, 0)
-			}
-			return
-		}
 		ram := PhysicalMemory()
 		swap := swapUnknown
 		if cgroup > 0 {
@@ -311,7 +308,8 @@ func ApplyMemoryLimit(log *slog.Logger) {
 				log.Info("memory limit set", "limit_bytes", limit, "limit_mib", limit>>20, "source", source,
 					"cgroup_limit_bytes", cgroup, "physical_ram_bytes", ram)
 			}
-			go watchMemoryLimit(log, true, memoryCeiling(cgroup, ram, swap))
+			// Preserve the host and video processing reserve under GC pressure.
+			go watchMemoryLimit(log, true, min(limit, memoryCeiling(cgroup, ram, swap)))
 		}
 	})
 }

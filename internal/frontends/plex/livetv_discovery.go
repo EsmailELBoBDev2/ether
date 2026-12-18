@@ -324,9 +324,7 @@ func (s *Server) buildLiveDiscovery(ctx context.Context, viewer *frontend.User) 
 func (s *Server) liveDiscoveryItems(r *http.Request, id string, limit int) ([]frontend.LiveTVProgramme, map[string]frontend.LiveTVChannel, error) {
 	viewer := FromContext(r.Context()).User
 	if id != "all" {
-		if reader, ok := s.svc().liveTV.(interface {
-			GuideShelf(context.Context, *frontend.User, time.Time, time.Time, string, int) ([]frontend.LiveTVProgramme, []frontend.LiveTVChannel, error)
-		}); ok {
+		if reader, ok := s.svc().liveTV.(frontend.LiveTVGuideShelfReader); ok {
 			now := s.now()
 			from, until := now, now.Add(26*time.Hour)
 			if id == "tonight" {

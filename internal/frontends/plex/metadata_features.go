@@ -376,9 +376,7 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 		for key := range grouped {
 			keys = append(keys, key)
 		}
-		if indexed, ok := reader.(interface {
-			HomeCardOrder(context.Context, *frontend.User, []frontend.RatingKey, []frontend.RatingKey) (map[frontend.RatingKey]frontend.HomeEpisodeGroup, error)
-		}); ok {
+		if indexed, ok := reader.(frontend.HomeEpisodeCardOrder); ok {
 			var episodes []frontend.RatingKey
 			for _, title := range ts {
 				if title.Type == frontend.TypeEpisode && grouped[titleShow(&title)] {
@@ -386,9 +384,7 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 				}
 			}
 			if source, owned := ownedLibrarySource(ctx); owned {
-				if scoped, ok := reader.(interface {
-					HomeOwnedCardOrder(context.Context, *frontend.User, []frontend.RatingKey, []frontend.RatingKey, string) (map[frontend.RatingKey]frontend.HomeEpisodeGroup, error)
-				}); ok {
+				if scoped, ok := reader.(frontend.OwnedHomeEpisodeCardOrder); ok {
 					v.homeGroups, err = scoped.HomeOwnedCardOrder(ctx, pr.User, keys, episodes, source)
 				}
 			} else {

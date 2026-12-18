@@ -2,13 +2,13 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
@@ -189,29 +189,21 @@ func playlistSearchScore(title, query string) float64 {
 	return 0
 }
 
-func (s *Server) homePlaylistCards(ctx context.Context, pr *Request, sec Section, count int) ([]model.Metadata, []core.HomePlaylistCard, bool, bool) {
-	reader, ok := s.playlists().(interface {
-		HomePlaylistCards(context.Context, int64, int, core.LibraryID, core.MediaType, string, []any, int) ([]core.HomePlaylistCard, error)
-	})
-	if !ok {
+func (s *Server) homePlaylistCards(ctx context.Context, pr *Request, sec Section, count int) ([]model.Metadata, []frontend.HomePlaylistCard, bool, bool) {
+	reader := s.getHost().HomePlaylists
+	if reader == nil {
 		return nil, nil, false, false
 	}
-	var predicate string
-	var args []any
-	if compiler, ok := s.catalog().(interface {
-		HomeMembershipWhere(core.Filter) (string, []any, error)
-	}); ok && sec.ID > 0 {
-		if scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, core.Filter{Type: sec.Type}); scoped {
-			var err error
-			predicate, args, err = compiler.HomeMembershipWhere(scope)
-			if err != nil {
-				responseexpiry.Note(ctx, s.now())
-				s.log.WarnContext(ctx, "compile Home playlist membership", "err", err)
-				return nil, nil, false, true
-			}
+	var filter *frontend.Filter
+	if sec.ID > 0 {
+		if scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); scoped {
+			filter = &scope
 		}
 	}
-	cards, err := reader.HomePlaylistCards(ctx, pr.User.ID, sec.ID, sec.LibraryID, sec.Type, predicate, args, count+1)
+	cards, err := reader.HomePlaylistCards(ctx, pr.User.ID, sec.ID, sec.LibraryID, sec.Type, filter, count+1)
+	if errors.Is(err, frontend.ErrUnsupported) {
+		return nil, nil, false, false
+	}
 	if err != nil {
 		responseexpiry.Note(ctx, s.now())
 		s.log.WarnContext(ctx, "read Home playlists", "err", err)

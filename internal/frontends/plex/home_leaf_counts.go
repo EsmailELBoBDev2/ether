@@ -3,7 +3,6 @@ package plex
 import (
 	"context"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -32,9 +31,7 @@ func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []m
 	if len(shows) > 0 {
 		var err error
 		source, owned := ownedLibrarySource(ctx)
-		if scoped, ok := reader.(interface {
-			HomeOwnedEpisodeTallies(context.Context, string, int64, []frontend.RatingKey) (map[frontend.RatingKey]frontend.AiredEpisodeTally, error)
-		}); owned && ok {
+		if scoped, ok := reader.(frontend.OwnedHomeEpisodeTallies); owned && ok {
 			canonical, err = scoped.HomeOwnedEpisodeTallies(ctx, source, pr.User.ID, shows)
 		} else {
 			canonical, err = reader.AiredEpisodeTallies(ctx, pr.User.ID, shows, s.now(), nil)
@@ -52,7 +49,7 @@ func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []m
 	for _, title := range titles {
 		md := byKey[title.Key.String()]
 		show := titleShow(&title)
-		var seasons map[int]core.EpisodeTally
+		var seasons map[int]frontend.EpisodeTally
 		if group, ok := order.homeGroups[show]; ok && order.grouped[show] {
 			seasons = group.Counts
 		} else {
@@ -61,7 +58,7 @@ func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []m
 		if md == nil || len(seasons) == 0 && !owned {
 			continue
 		}
-		count := core.EpisodeTally{}
+		count := frontend.EpisodeTally{}
 		switch title.Type {
 		case frontend.TypeSeason:
 			count = seasons[title.Season]

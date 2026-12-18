@@ -425,6 +425,32 @@ func (pl *pagePlan) onlyFixed() bool {
 	return pl != nil && pl.page.OnlyFixed != nil && *pl.page.OnlyFixed
 }
 
+// Native and stored catalogue rows have their own read paths.
+func (pl *pagePlan) needsRecommendationModel(viewer int64, hc core.HubContext) bool {
+	if !pl.saved {
+		return true
+	}
+	for _, row := range pl.rules {
+		if !row.active(viewer, hc) || isPreparedHomeTitleSource(row.Source) ||
+			strings.HasPrefix(row.Source, "plugin:") {
+			continue
+		}
+		switch row.Source {
+		case SourceCollection, SourceShelf, core.RowSourceSeasonal, KindContinue, KindUpNext,
+			KindRecentlyAdded, KindWatchlist, KindLibraryPlaylists, KindLive, KindCountry,
+			KindNewlyAvailMovies, KindNewlyAvailEpisodes:
+			continue
+		case KindTrending, KindPopular, KindTopRated, KindAiringToday, KindNewReleases, KindUpcoming:
+			// Parameterized catalogue rows have a bounded list fallback.
+			if row.Derived {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // skipHome reports whether a library page keeps Home's titles off it.
 func (pl *pagePlan) skipHome() bool {
 	return pl == nil || pl.page.SkipHome == nil || *pl.page.SkipHome

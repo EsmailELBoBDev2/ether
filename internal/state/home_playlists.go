@@ -29,6 +29,11 @@ CREATE INDEX IF NOT EXISTS state_playlist_watch_recency ON state_watch(user_id,l
 `, playlistKeyBase, playlistKeyUpper))
 }
 
+// HomePlaylistCards reads the indexed Home summaries for a viewer.
+func (s *State) HomePlaylistCards(ctx context.Context, userID int64, section int, library core.LibraryID, media core.MediaType, membership string, membershipArgs []any, limit int) ([]core.HomePlaylistCard, error) {
+	return (playlistsView{s}).HomePlaylistCards(ctx, userID, section, library, media, membership, membershipArgs, limit)
+}
+
 func (v playlistsView) HomePlaylistCards(ctx context.Context, userID int64, section int, library core.LibraryID, media core.MediaType, membership string, membershipArgs []any, limit int) ([]core.HomePlaylistCard, error) {
 	db := v.s.db
 	const order = `p.recency DESC,p.updated_at DESC,p.id DESC`

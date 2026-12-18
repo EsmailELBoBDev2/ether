@@ -138,9 +138,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		opts.EpisodeOrder = s.episodeOrder()
 	}
 	if local, ok := s.catalog().(frontend.ContinueEpisodesCatalog); ok {
-		reader, indexed := s.catalog().(interface {
-			HomeNextEpisodes(context.Context, int64, []frontend.RatingKey) (map[frontend.RatingKey]*frontend.Title, error)
-		})
+		reader, indexed := s.catalog().(frontend.HomeEpisodeSuccessors)
 		if indexed {
 			opts.IndexedHome = indexedContinue
 		} else {

@@ -697,15 +697,6 @@ func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
 		if f == completedModelFlight {
 			return context.Canceled
 		}
-		if f.err == nil && e.opts.Collections != nil {
-			// Legacy collection hosts expose only LayoutRow. Explicit
-			// rebuilds can publish their already configured Home sources.
-			if _, stored := e.opts.Collections.(publishedLayoutRows); !stored {
-				hc := core.HubContext{Now: e.now().In(e.loc)}
-				pl := e.planFor(ctx, user.ID, surfHome)
-				e.ownerRows(ctx, user, hc, "", pl, true, nil)
-			}
-		}
 		return f.err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -1401,13 +1392,37 @@ type publishedLayoutRows interface {
 // Fill cold Designer rows from the collection's own stored membership.
 // Keep the asynchronously published layout snapshot for expensive sources.
 func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc core.HubContext, placed []string, rows []core.CollectionRow, scopes map[string]core.CollectionRowScopes) ([]core.CollectionRow, bool) {
-	reader, ok := e.opts.Collections.(publishedLayoutRows)
-	if !ok || len(rows) == len(placed) {
+	if len(rows) == len(placed) {
+		return rows, false
+	}
+	reader, indexed := e.opts.Collections.(publishedLayoutRows)
+	legacy, legacyRead := e.opts.Collections.(interface {
+		HomeRowsFor(context.Context, *core.User, core.HubContext) ([]core.CollectionRow, error)
+	})
+	if !indexed && !legacyRead {
 		return rows, false
 	}
 	existing := make(map[string]core.CollectionRow, len(rows))
 	for _, row := range rows {
 		existing[row.CollectionID] = row
+	}
+	if !indexed {
+		published, err := legacy.HomeRowsFor(core.WithPublishedCollectionReads(ctx), user, hc)
+		if err != nil {
+			return rows, false
+		}
+		for _, row := range published {
+			if _, have := existing[row.CollectionID]; !have {
+				existing[row.CollectionID] = row
+			}
+		}
+		ordered := make([]core.CollectionRow, 0, len(placed))
+		for _, id := range placed {
+			if row, have := existing[id]; have {
+				ordered = append(ordered, row)
+			}
+		}
+		return ordered, len(ordered) > len(rows)
 	}
 	var result []core.CollectionRow
 	loaded := false
@@ -1546,7 +1561,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	}
 	e.mu.Lock()
 	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
-	version := int64(e.ownerVer)
+	version := int64(e.ownerVer + e.ownerProgress)
 	e.mu.Unlock()
 	if filled, loaded := e.fillPublishedOwnerRows(ctx, user, hc, placed, rows, requests); loaded {
 		rows, version = filled, -1
@@ -1672,6 +1687,7 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 		}
 	}
 	e.trimOwnerRowsLocked(key, goodPrefix, placed, scopes)
+	e.ownerVer++
 }
 
 func (e *Engine) publishOwnerRowLocked(key, goodPrefix, day string, attempt uint64, ent *ownerEntry, res fetchedOwnerRow) {
@@ -1729,7 +1745,7 @@ func (e *Engine) publishOwnerRowLocked(key, goodPrefix, day string, attempt uint
 		delete(e.ownerGood, baseKey)
 	}
 	e.ownerGood[gk] = src
-	e.ownerVer++
+	e.ownerProgress++
 }
 
 func ownerRowSourceKey(base, scope string) string {

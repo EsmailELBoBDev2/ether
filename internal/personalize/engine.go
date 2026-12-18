@@ -292,6 +292,7 @@ type Engine struct {
 	layoutVer     uint64
 	ownerVer      uint64
 	ownerAttempt  uint64
+	ownerProgress uint64
 	owner         map[string]*ownerEntry
 	ownerGood     map[string]ownerGoodEntry
 
@@ -802,20 +803,27 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
 		return p
 	}
+	pl := e.planFor(ctx, u.ID, e.sectionFor(section, hc))
 	var m, shared *userModel
-	if !wait {
-		m, shared = e.modelForPage(ctx, &u, hc, exclusionSig)
-	} else {
-		m = e.modelFor(ctx, &u, wait)
-		e.mu.Lock()
-		shared = e.models[genericID]
-		e.mu.Unlock()
+	if pl.needsRecommendationModel(u.ID, hc) {
+		if !wait {
+			m, shared = e.modelForPage(ctx, &u, hc, exclusionSig)
+		} else {
+			m = e.modelFor(ctx, &u, wait)
+			e.mu.Lock()
+			shared = e.models[genericID]
+			e.mu.Unlock()
+		}
+		if m == nil {
+			reportRecommendationPending(ctx)
+		}
 	}
 	m, chartVersion := withSharedChart(m, shared)
-	if m == nil {
-		reportRecommendationPending(ctx)
+	var libraryCandidates uint64
+	var libraryViewer string
+	if inLibrary && pl.needsRecommendationModel(u.ID, hc) {
+		m, libraryCandidates, libraryViewer = e.libraryCandidates(ctx, &u, section, hc, m)
 	}
-	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	if m == nil {
 		m = &userModel{user: u, generic: true, taste: &Taste{}}
 	}
@@ -855,7 +863,6 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		m = &model
 	}
 	layoutVer := e.layoutVersion()
-	pl := e.planFor(ctx, u.ID, e.sectionFor(section, hc))
 	observe := core.ObserveSkippedRowTitles(ctx)
 	var variants map[string]string
 	if preview, ok := previewKey(ctx); ok && preview == pl.key {

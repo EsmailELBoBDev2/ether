@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
@@ -110,9 +109,7 @@ type spokenBookPageKey struct{}
 
 // homeSpokenFacts loads a summary per visible book and offsets for visible tracks.
 func (s *Server) homeSpokenFacts(ctx context.Context, pr *Request, titles []frontend.Title) (context.Context, map[frontend.RatingKey]spokenLeafCounts) {
-	reader, ok := s.exp().(interface {
-		SpokenHomeFacts(context.Context, *frontend.User, []frontend.RatingKey, []frontend.RatingKey) (map[frontend.RatingKey]core.SpokenHomeBook, error)
-	})
+	reader, ok := s.exp().(frontend.SpokenHomeFactsReader)
 	if !ok || pr.User == nil {
 		return ctx, nil
 	}

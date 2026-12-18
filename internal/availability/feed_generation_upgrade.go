@@ -33,7 +33,6 @@ func MigrateFeedGenerations(ctx context.Context, db *sql.DB, upgrades []newznab.
 	return errors.Join(failures...)
 }
 
-var feedUpgradeLock = store.LockHash("availability:feed-generation-upgrade")
 var errFeedGenerationMigrated = errors.New("availability feed generation changed during the upgrade")
 
 func legacyFeedWrite(f core.ReleaseFeed) bool {
@@ -48,7 +47,7 @@ func (s *Service) guardLegacyFeedWrite(ctx context.Context, tx *sql.Tx, f core.R
 		return nil
 	}
 	if store.DialectOf(s.db) == store.Postgres {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(CAST(? AS BIGINT))`, feedUpgradeLock); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(CAST(? AS BIGINT))`, store.AvailabilityFeedUpgradeLock); err != nil {
 			return err
 		}
 	}
@@ -67,7 +66,7 @@ func migrateFeedGeneration(ctx context.Context, db *sql.DB, u newznab.FeedGenera
 	}
 	defer tx.Rollback()
 	if store.DialectOf(db) == store.Postgres {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(CAST(? AS BIGINT))`, feedUpgradeLock); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(CAST(? AS BIGINT))`, store.AvailabilityFeedUpgradeLock); err != nil {
 			return err
 		}
 	}
@@ -100,10 +99,8 @@ ON CONFLICT(source_id,generation,release_id,rating_key) DO NOTHING`, u.Current, 
 	return tx.Commit()
 }
 
-const feedPolicyUpgradeVersion = 2
-
 func FeedPolicyMigrated(ctx context.Context, db *sql.DB) (bool, error) {
-	return hasFeedUpgradeMarker(ctx, db, feedPolicyUpgradeVersion)
+	return hasFeedUpgradeMarker(ctx, db, store.AvailabilityPolicyVersion)
 }
 
 func FirstResultFingerprintsActive(ctx context.Context, db *sql.DB) (bool, error) {
@@ -125,7 +122,13 @@ func MigrateFeedPolicy(ctx context.Context, db *sql.DB, cfg config.Config, feeds
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `INSERT INTO availability_feed_generation_upgrades(version) VALUES(?) ON CONFLICT(version) DO NOTHING`, feedPolicyUpgradeVersion)
+	if store.DialectOf(db) == store.Postgres {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(CAST(? AS BIGINT))`, store.AvailabilityFeedUpgradeLock); err != nil {
+			return err
+		}
+	}
+
+	res, err := tx.ExecContext(ctx, `INSERT INTO availability_feed_generation_upgrades(version) VALUES(?) ON CONFLICT(version) DO NOTHING`, store.AvailabilityPolicyVersion)
 	if err != nil {
 		return err
 	}
@@ -163,4 +166,32 @@ ON CONFLICT(policy) DO NOTHING`,
 		}
 	}
 	return tx.Commit()
+}
+
+func (s *Service) beginPolicyWrite(ctx context.Context, policy string) (*sql.Tx, func(), error) {
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := store.GuardAvailabilityPolicyWrite(ctx, s.db, tx, policy); err != nil {
+		finish()
+		return nil, nil, err
+	}
+	return tx, finish, nil
+}
+
+func (s *Service) execPolicyWrite(ctx context.Context, policy, query string, args ...any) (sql.Result, error) {
+	if store.DialectOf(s.db) != store.Postgres {
+		return s.db.ExecContext(ctx, query, args...)
+	}
+	tx, finish, err := s.beginPolicyWrite(ctx, policy)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return res, tx.Commit()
 }

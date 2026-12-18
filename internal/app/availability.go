@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
-
 	"github.com/braedonsaunders/ether/internal/availability"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"

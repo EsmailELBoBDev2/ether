@@ -76,7 +76,7 @@ const gateOpeningConflict = gateReopenConflict + ` OR (availability_gate.source_
 // Window lengths, poll budgets, and upcoming-movie flags are applied in SQL at
 // read time so changing them never invalidates existing gate rows.
 func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.ReleaseFeed, indexerIDs []string) string {
-	return hashGatePolicy("gate-v4:", policy, usenet, torrent, feeds, indexerIDs, false)
+	return store.AvailabilityPolicyPrefix + hashGatePolicy(store.AvailabilityPolicyPrefix, policy, usenet, torrent, feeds, indexerIDs, false)
 }
 
 func legacyGatePolicy(policy string, usenet, torrent bool, feeds []core.ReleaseFeed, indexerIDs []string) string {
@@ -211,7 +211,7 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 			return err
 		}
 	}
-	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	tx, finish, err := s.beginPolicyWrite(ctx, policy)
 	if err != nil {
 		return err
 	}
@@ -485,7 +485,7 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 	if err := s.recordPlayableEpisodes(ctx, openKeys, input.now); err != nil {
 		return err
 	}
-	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	tx, finish, err := s.beginPolicyWrite(ctx, input.gatePolicy)
 	if err != nil {
 		return err
 	}
@@ -755,7 +755,7 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 	if len(toInsert) == 0 && len(toOpen) == 0 && len(homeKeys) == 0 {
 		return
 	}
-	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	tx, finish, err := s.beginPolicyWrite(ctx, input.gatePolicy)
 	if err != nil {
 		return
 	}

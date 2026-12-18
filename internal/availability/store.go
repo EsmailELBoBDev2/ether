@@ -322,7 +322,7 @@ func observationDigest(r core.Release) string {
 // remember records an observed release candidate without opening its gate.
 func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string) error {
 	_, err := s.rememberRevision(ctx, f, t, r, policy)
-	if errors.Is(err, errFeedGenerationMigrated) {
+	if errors.Is(err, errFeedGenerationMigrated) || errors.Is(err, store.ErrAvailabilityPolicyChanged) {
 		return nil
 	}
 	return err
@@ -348,12 +348,12 @@ func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t co
 	}
 	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, cmp.Or(r.Protocol, f.Protocol), now, now, t.Popularity, policy, digest, releaseCheckIdentity(r, f.Protocol)}, guardArgs...)
 	query := observationUpsert(1, guard) + ` RETURNING revision`
-	if legacyFeedWrite(f) {
-		tx, err := s.db.BeginTx(ctx, nil)
+	if legacyFeedWrite(f) || store.DialectOf(s.db) == store.Postgres {
+		tx, finish, err := s.beginPolicyWrite(ctx, policy)
 		if err != nil {
 			return 0, err
 		}
-		defer tx.Rollback()
+		defer finish()
 		if err := s.guardLegacyFeedWrite(ctx, tx, f); err != nil {
 			return 0, err
 		}
@@ -406,7 +406,7 @@ func (s *Service) completeObservation(ctx context.Context, q queued, state, reas
 	if c != nil {
 		at, result, scope = c.at, c.result, c.scope
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state=?,reason=?,verified_at=?,checked_id=?,
+	res, err := s.execPolicyWrite(ctx, policy, `UPDATE availability_releases SET state=?,reason=?,verified_at=?,checked_id=?,
  check_at=COALESCE(?,check_at),check_result=COALESCE(?,check_result),check_scope=COALESCE(?,check_scope),
  first_verified=CASE WHEN first_verified=0 AND ?>0 THEN ? ELSE first_verified END,
  policy=?,next_check=?,attempts=attempts+? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
@@ -539,7 +539,7 @@ func (s *Service) prune(ctx context.Context) error {
 }
 
 func benign(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, core.ErrBudgetExhausted)
+	return errors.Is(err, store.ErrAvailabilityPolicyChanged) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, core.ErrBudgetExhausted)
 }
 
 // feedState is a feed's last head release, last scheduled head poll, last
@@ -589,7 +589,7 @@ func safeReason(err error) string {
 func (s *Service) retentionCutoff() time.Time { return s.now().Add(-367 * 24 * time.Hour) }
 
 func (s *Service) deferObservation(ctx context.Context, q queued, policy string, next int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET next_check=?,policy=?
+	_, err := s.execPolicyWrite(ctx, policy, `UPDATE availability_releases SET next_check=?,policy=?
  WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, next, policy, q.id, q.key, q.source, q.generation, q.revision)
 	return err
 }

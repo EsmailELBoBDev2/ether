@@ -947,8 +947,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 					paused = true
 					continue
 				}
-				_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
-					now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
+				e := s.deferObservation(parent, q, policy, now+3600)
 				if e != nil {
 					return false, e
 				}
@@ -982,7 +981,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		}
 		t, e := s.verifyTitle(parent, q.key, s.now())
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) || (!c.Verify && !s.needsPlayableGate(*t, s.now(), c)) {
-			_, _ = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
+			_ = s.deferObservation(parent, q, policy, now+3600)
 			continue
 		}
 		if protocol == core.ProtocolHTTP {
@@ -1098,14 +1097,13 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
 	}
-	sources := snapshotSources(s.feedSources())
-	f := sources.origin(r)
-	attributable := f.ID != "" || sources.canUseProbeOrigin(r)
+	input := s.discoverySnapshot()
+	f := input.sources.origin(r)
+	attributable := f.ID != "" || input.sources.canUseProbeOrigin(r)
 	if f.ID == "" && attributable {
 		f = core.ReleaseFeed{ID: "probe", Name: cmp.Or(r.Indexer, "playback"), Generation: "probe", Protocol: r.Protocol, Supported: true}
 	}
-	policy := s.policy()
-	gp := s.currentGatePolicy()
+	policy, gp := input.policy, input.gatePolicy
 	guard, args, captureErr := s.captureObservation(ctx, f, t.Key, r.ID)
 	var revision int64
 	var descriptorSaved bool
@@ -1131,7 +1129,7 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 			// the descriptor lands, retry its downstream writes on that revision.
 			digest := observationDigest(r)[:65] + releasePolicyDigest(checked)
 			revision, err = s.writeObservation(ctx, f, *t, checked, policy, digest, guard, args...)
-			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errFeedGenerationMigrated) {
+			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errFeedGenerationMigrated) || errors.Is(err, store.ErrAvailabilityPolicyChanged) {
 				return nil // A newer descriptor or migrated generation superseded the checked one.
 			}
 			if err != nil {

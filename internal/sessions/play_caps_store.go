@@ -382,7 +382,7 @@ func (b *Broker) updateStartupVideoFailures(ctx context.Context, s *brokerSessio
 		return false
 	}
 	key := deviceKey{viewer: s.public.ViewerID, protocol: s.public.Protocol, device: s.public.Device.ID}
-	if b.deps.DB != nil {
+	if b.deps.DB != nil && create {
 		b.playCapsWriteMu.Lock()
 		defer b.playCapsWriteMu.Unlock()
 	}

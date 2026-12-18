@@ -297,12 +297,12 @@ func (s *Service) HomeRowsRevision(ctx context.Context, windows func() []HomeWin
 // row with it using the recent verified releases.
 func (s *Service) verifiedKeysSnapshot(ctx context.Context, now time.Time, policy string) []core.RatingKey {
 	keys, _ := reqmemo.Do(ctx, fmt.Sprintf("availability:verified:%p:%s", s, policy), func() ([]core.RatingKey, error) {
-		return s.loadVerifiedKeys(ctx, now, policy), nil
+		return s.loadVerifiedKeys(ctx, now, policy, nil), nil
 	})
 	return slices.Clone(keys)
 }
 
-func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string) []core.RatingKey {
+func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string, page []core.RatingKey) []core.RatingKey {
 	cutoff := now.Add(-6 * time.Hour).Unix()
 	feed := "availability_releases a"
 	if store.DialectOf(s.db) == store.SQLite {
@@ -311,13 +311,22 @@ func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy st
 	// Match MAX(first_verified) for each title, with a deterministic
 	// release tie-break. Bound the ordered seek by the oldest qualifying
 	// verification, including older releases that were checked again.
-	rows, err := s.db.QueryContext(ctx, `SELECT a.rating_key FROM `+feed+`
+	query := `SELECT a.rating_key FROM ` + feed + `
 		WHERE a.policy=? AND a.state='verified' AND a.verified_at>=?
 		AND a.first_verified>=(SELECT MIN(first_verified) FROM availability_releases WHERE policy=? AND state='verified' AND verified_at>=?)
 		AND NOT EXISTS (SELECT 1 FROM availability_releases b
 			WHERE b.policy=a.policy AND b.rating_key=a.rating_key AND b.state='verified' AND b.verified_at>=?
 			AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id) LIMIT 1 OFFSET 0)
-		ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`, policy, cutoff, policy, cutoff, cutoff)
+		ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`
+	args := []any{policy, cutoff, policy, cutoff, cutoff}
+	if page != nil {
+		// Keep the existing verification order and selection. Only the
+		// preferred titles on this shelf can affect its item order.
+		source, bound := store.IntegerKeyRows(store.DialectOf(s.db), page)
+		query = "SELECT rating_key FROM (" + query + ") preferred WHERE rating_key IN (" + source + ")"
+		args = append(args, bound)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil
 	}
@@ -337,11 +346,21 @@ func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy st
 func (s *Service) Prioritize(ctx context.Context, items []core.Title) []core.Title {
 	input := s.discoverySnapshot()
 	items = s.filterDiscoverySnapshot(ctx, items, input)
-	if !input.availability.PreferVerified {
+	if !input.availability.PreferVerified || len(items) == 0 {
 		return items
 	}
+	var keys []core.RatingKey
+	if frontend.OmitHomeAvailabilityRevision(ctx) {
+		page := make([]core.RatingKey, len(items))
+		for i, item := range items {
+			page[i] = item.Key
+		}
+		keys = s.loadVerifiedKeys(ctx, input.now, input.policy, page)
+	} else {
+		keys = s.verifiedKeysSnapshot(ctx, input.now, input.policy)
+	}
 	known := map[core.RatingKey]bool{}
-	for _, k := range s.verifiedKeysSnapshot(ctx, input.now, input.policy) {
+	for _, k := range keys {
 		known[k] = true
 	}
 	out := append([]core.Title(nil), items...)

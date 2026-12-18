@@ -28,6 +28,7 @@ func init() {
 	}
 	// The admission index is derived. A restored catalogue is served by
 	// the exact SQL policy until the next policy write publishes a generation.
+	store.RegisterViewerPurge("pluginitems", []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"}, purgeShelfAdmissionViewer)
 	store.RegisterLocalTable("plugin_shelf_admission")
 	store.RegisterLocalTable("plugin_shelf_admission_facet")
 	store.RegisterLocalTable("plugin_shelf_admission_policy")
@@ -212,18 +213,36 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 	return tx.Commit()
 }
 
+// A durable account purge removes both viewer references in its own
+// transaction. Dependency triggers check that their policy still exists.
+func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) error {
+	if err := lockShelfAdmission(ctx, tx); err != nil {
+		return err
+	}
+	for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=?", viewerID); err != nil {
+			return err
+		}
+	}
+	return pruneShelfAdmissionRows(ctx, tx)
+}
+
 func lockShelfAdmission(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "UPDATE plugin_shelf_admission_lock SET id=1 WHERE id=1")
 	return err
 }
 
 func pruneShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect) error {
+	if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
+		return err
+	}
+	return pruneShelfAdmissionDependencies(ctx, tx, d)
+}
+
+func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_shelf_admission_policy AS p
 		WHERE NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)
 		AND NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_recording_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)`); err != nil {
-		return err
-	}
-	if err := pruneShelfAdmissionDependencies(ctx, tx, d); err != nil {
 		return err
 	}
 	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet"} {

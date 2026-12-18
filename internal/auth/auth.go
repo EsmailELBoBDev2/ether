@@ -1728,7 +1728,7 @@ WHERE auth_users.origin<>'dlna_guest'`),
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM auth_users WHERE is_owner=1`).Scan(&ownerID); err != nil {
 		return err
 	}
-	if err := upsertPlexDefaultsTx(ctx, tx, ownerID, a.ID, now, defaultsFromAccount(a)); err != nil {
+	if _, err := upsertPlexDefaultsTx(ctx, tx, ownerID, a.ID, now, defaultsFromAccount(a)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1804,6 +1804,7 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 	}
 	// Read the previous share state under the membership transaction. The
 	// in-memory snapshot may lag another node's last sync.
+	shareRulesChanged := make(map[int64]bool)
 	type priorFriend struct {
 		name   string
 		shared bool
@@ -1900,8 +1901,12 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 			if f.Owned {
 				plexID = ownerPlexID
 			}
-			if err := upsertPlexDefaultsTx(ctx, tx, uid, plexID, now, defaultsFromFriend(f)); err != nil {
+			changed, err := upsertPlexDefaultsTx(ctx, tx, uid, plexID, now, defaultsFromFriend(f))
+			if err != nil {
 				return fmt.Errorf("auth: save plex defaults %d: %w", plexID, err)
+			}
+			if changed {
+				shareRulesChanged[uid] = true
 			}
 		}
 		if f.Token == "" {
@@ -1959,6 +1964,11 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 		s.mu.Unlock()
 	}
 	s.notify("")
+	if err == nil {
+		for id := range shareRulesChanged {
+			s.emitViewerEvent(ViewerEvent{Kind: "share_rules_changed", ViewerID: id, Actor: "plex"})
+		}
+	}
 	for _, ev := range joined {
 		s.emitViewerEvent(ev)
 	}

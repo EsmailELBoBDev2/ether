@@ -23,7 +23,7 @@ func (p shelfViewerPolicy) Allowed(*core.User, *core.Title) bool {
 }
 
 func (p shelfViewerPolicy) PluginTitleCataloguePolicy(*core.User) libraryfilter.PluginTitlePolicy {
-	return libraryfilter.PluginTitlePolicy{Rules: p.rules}
+	return libraryfilter.PluginTitlePolicy{Rules: p.rules, AllowOwnerIncludes: true}
 }
 
 func TestPluginShelfBatchAppliesViewerRulesAndPageExclusions(t *testing.T) {
@@ -87,23 +87,53 @@ func TestPluginShelfBatchAppliesViewerRulesAndPageExclusions(t *testing.T) {
 			return experience.LibraryPageExclusions{ExcludeGenres: []string{"Horror"}}
 		}
 	})
-	result, err := svc.PluginLibraryRows(ctx, viewer, core.Device{}, fmt.Sprint(lib.ID), "")
+	policy := (shelfViewerPolicy{rules: rules}).PluginTitleCataloguePolicy(viewer)
+	policy.RatingCap, policy.BlockedGenres = viewer.MaxContentRating, []string{"Horror"}
+	if err := h.catalog.PublishViewerShelfAdmission(ctx, lib, viewer.ID, policy); err != nil {
+		t.Fatal(err)
+	}
+	newest := func() []core.Title {
+		t.Helper()
+		result, err := svc.PluginLibraryRows(ctx, viewer, core.Device{}, fmt.Sprint(lib.ID), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range result.Rows {
+			if row.Purpose == frontend.RowRecentlyReleased {
+				if len(row.Items) != 20 {
+					t.Fatalf("newest shelf contains %d titles, want 20", len(row.Items))
+				}
+				return row.Items
+			}
+		}
+		t.Fatal("newest shelf missing")
+		return nil
+	}
+	first := newest()
+	for i, title := range first {
+		if want := fmt.Sprintf("Clip %03d", 75+i); title.Title != want {
+			t.Fatalf("newest shelf item %d = %q, want %q", i, title.Title, want)
+		}
+	}
+	ref := core.NewItemRef(pluginID, decl.Key, "clip-050")
+	stored, err := h.items.GetByRefsWithoutArt(ctx, []core.ItemRef{ref})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range result.Rows {
-		if row.Purpose != frontend.RowRecentlyReleased {
-			continue
-		}
-		if len(row.Items) != 20 {
-			t.Fatalf("newest shelf contains %d titles, want 20", len(row.Items))
-		}
-		for i, title := range row.Items {
-			if want := fmt.Sprintf("Clip %03d", 75+i); title.Title != want {
-				t.Fatalf("newest shelf item %d = %q, want %q", i, title.Title, want)
-			}
-		}
-		return
+	key := stored[ref].Item.Key
+	if key == 0 {
+		t.Fatal("owner include fixture missing")
 	}
-	t.Fatal("newest shelf missing")
+	if _, err := h.db.ExecContext(ctx, "INSERT INTO catalog_owner_includes(key) VALUES(?)", key); err != nil {
+		t.Fatal(err)
+	}
+	if got := newest()[0].Key; got != key {
+		t.Fatalf("owner include needs to update the published generation: got %v, want %v", got, key)
+	}
+	if err := h.state.SetRecordingPreference(ctx, viewer.ID, lib.ID, "fixture-recording", first[0].Key, []core.RatingKey{key}); err != nil {
+		t.Fatal(err)
+	}
+	if got := newest()[0].Key; got != first[0].Key {
+		t.Fatalf("recording preference needs to update the published generation: got %v, want %v", got, first[0].Key)
+	}
 }

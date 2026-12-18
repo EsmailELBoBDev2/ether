@@ -3,14 +3,17 @@ package availability
 import (
 	"context"
 	"sync"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type discoveryMemoKey struct{}
 
 type discoveryMemo struct {
-	mu    sync.Mutex
-	ready bool
-	snap  discoverySnapshot
+	mu       sync.Mutex
+	ready    bool
+	snap     discoverySnapshot
+	evidence *core.SearchMemo
 }
 
 // WithDiscoveryMemo shares one availability snapshot for the rest of this
@@ -23,7 +26,9 @@ func WithDiscoveryMemo(ctx context.Context) context.Context {
 	if _, ok := discoveryMemoFrom(ctx); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, discoveryMemoKey{}, &discoveryMemo{})
+	return context.WithValue(ctx, discoveryMemoKey{}, &discoveryMemo{
+		evidence: core.SearchMemoFrom(core.WithSearchMemo(context.Background())),
+	})
 }
 
 func discoveryMemoFrom(ctx context.Context) (*discoveryMemo, bool) {

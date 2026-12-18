@@ -58,12 +58,19 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 }
 
 func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
-	if memo := core.SearchMemoFrom(ctx); memo != nil && s.hasGateTable && core.PublishedAvailability(ctx) {
+	if s.hasGateTable && core.PublishedAvailability(ctx) {
 		if _, ok := s.d.Catalog.(publishedEvidenceReader); ok {
-			// Populate the request's raw evidence even when this projection
-			// has a cached decision. Later projections can then share it.
-			ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, memo)
-			return s.filterDiscovery(ctx, items, input)
+			memo := core.SearchMemoFrom(ctx)
+			if discovery, ok := discoveryMemoFrom(ctx); memo == nil && ok {
+				memo = discovery.evidence
+			}
+			if memo != nil {
+				// Raw evidence is shared by the ranking pass and the later
+				// projections of its selected rows. Reapply each title's
+				// policy against that evidence. Fresh rechecks do not use it.
+				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, memo)
+				return s.filterDiscovery(ctx, items, input)
+			}
 		}
 	}
 	now := input.now

@@ -76,6 +76,14 @@ func sweepFixtureSteps(client Client) []Step {
 	return nil
 }
 
+func sweepVelaScratchSignIn() Step {
+	step := *vela().SignIn
+	step.Name = "sweep scratch sign-in"
+	step.Body = strings.ReplaceAll(step.Body, "etherperf-vela-{username}", "etherperf-vela-{username}-scratch")
+	step.Discover = sweepDiscoverString("velaScratchAccess", "accessToken")
+	return step
+}
+
 func sweepQuickConnect() Step {
 	return Step{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate",
 		Discover: sweepDiscoverString("sweepQuickSecret", "Secret")}
@@ -122,6 +130,8 @@ func sweepSpecialPath(key MatrixRouteKey) string {
 		return "/calendar?start=2026-11-28&end=2026-12-05&timezone=UTC"
 	case "/vela/v0/libraries/{id}/jump":
 		return "/libraries/{movieLibrary}/jump?sort=title&direction=asc"
+	case "/vela/v0/collections/{id}/page":
+		return "/collections/{velaPageCollection}/page?row={velaCollectionRow}"
 	case "/vela/v0/rows/{id}":
 		return "/rows/{velaHomeRow}?limit=24"
 	}

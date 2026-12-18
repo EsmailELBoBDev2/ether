@@ -361,7 +361,10 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	if detailCollection {
 		ctx = frontend.WithDetailCollectionPolicy(ctx)
 	}
-	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
+	// Hub management lists row definitions. Its response carries no media
+	// page, so it does not need to pin a shelf generation.
+	manage, _ := ctx.Value(manageSectionHubsKey{}).(bool)
+	pinned := !manage && (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}

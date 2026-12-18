@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -476,6 +477,10 @@ func (s *Server) liveDiscoveryMetadata(r *http.Request, captured *[]frontend.Liv
 		}
 	}
 	ps, cs, err := s.liveDiscoveryItems(r, id, liveDiscoveryItemsMax)
+	if errors.Is(err, frontend.ErrNotFound) && strings.HasPrefix(id, "genre-") {
+		// A valid genre can fall out of the current guide between visits.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -25,9 +25,6 @@ func MatrixClients(live, availabilityMonitor bool) []Client {
 					if !live {
 						clients[i].Steps[j].ExpectedStatus = http.StatusNotFound
 					}
-				case "/hubs/sections/movies/manage":
-					// Ether does not implement PMS's section hub management route.
-					clients[i].Steps[j].ExpectedStatus = http.StatusNotFound
 				}
 			}
 		}

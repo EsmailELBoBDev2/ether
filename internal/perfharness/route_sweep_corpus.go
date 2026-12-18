@@ -171,11 +171,11 @@ func sweepContractSteps(client Client) []Step {
 	case "vela":
 		// Calendar, collection detail and library pagination contracts.
 		paths = []string{
-			"/calendar?timezone=America/Toronto&start=2026-12-02",
+			"/calendar?timezone=America/Toronto&start=2026-12-02&end=2026-12-09",
 			"/libraries/{movieLibrary}/collections?limit=1",
 			"/libraries/{movieLibrary}/collections?limit=100&cursor={collectionsCursor}",
 			"/libraries/{movieLibrary}/items?limit=24&sort=title&direction=asc",
-			"/collections/{velaCollection}?limit=1", "/collections/{velaCollection}/page",
+			"/collections/{velaCollection}?limit=1", "/collections/{velaPageCollection}/page?row={velaCollectionRow}",
 		}
 	}
 

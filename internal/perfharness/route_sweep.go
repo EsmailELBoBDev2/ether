@@ -252,15 +252,30 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{"))
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
 				quick := strings.HasPrefix(request.step.Path, "/QuickConnect/Connect?") && strings.Contains(request.step.Path, "{sweepQuickSecret}")
+				var velaHandle Step
+				if request.key.Surface == "vela" {
+					path, _, _ := strings.Cut(request.step.Path, "?")
+					switch {
+					case strings.Contains(request.step.Path, "cursor={collectionsCursor}"):
+						delete(s.vars, "collectionsCursor")
+						velaHandle = Step{Name: "sweep first collection page", Path: "/libraries/{movieLibrary}/collections?limit=100", Discover: discoverVelaCollectionsCursor}
+					case path == "/interactions":
+						delete(s.vars, "velaRowReceipt")
+						velaHandle = Step{Name: "sweep visible row item", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}
+					case path == "/auth/revoke" && request.key.Method == http.MethodPost:
+						delete(s.vars, "velaScratchAccess")
+						velaHandle = sweepVelaScratchSignIn()
+					}
+				}
 				_, missing, pathOK := expand(request.step.Path, s.vars)
 				var coldErr error
-				needsCold := request.skip == "" && (pathOK || queue || row || quick)
+				needsCold := request.skip == "" && (pathOK || queue || row || quick || velaHandle.Path != "")
 				if needsCold {
 					coldErr = worker.Cold(staticSweepRank(request.key) == 0)
 				}
 				if needsCold && coldErr == nil {
 					// These handles refer to memory that is lost on restart.
-					var handle Step
+					handle := velaHandle
 					switch {
 					case queue:
 						delete(s.vars, "playQueueID")
@@ -289,6 +304,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							coldErr = fmt.Errorf("%s: %w", handle.Name, err)
 						case trace.Tag == "":
 							coldErr = fmt.Errorf("%s has no database trace", handle.Name)
+						case handle.Path == "/auth/sign-in" && s.vars["velaScratchAccess"] == "":
+							coldErr = fmt.Errorf("%s did not return an access grant", handle.Name)
 						}
 					}
 					_, missing, pathOK = expand(request.step.Path, s.vars)
@@ -707,6 +724,20 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 		key.Method == http.MethodHead && method == http.MethodGet && (key.Surface == "console" || key.Surface == "vela"))
 }
 
+// Plex clients send these viewer actions as GET requests. Match the exact
+// route and method so browse routes and HEAD retain the zero-write rule.
+func sweepPlexGETAction(key SweepKey) bool {
+	if key.Surface != "plex" || key.Method != http.MethodGet {
+		return false
+	}
+	path, _, _ := strings.Cut(key.Pattern, "?")
+	switch path {
+	case "/:/timeline", "/:/rate", "/:/scrobble", "/:/unscrobble":
+		return true
+	}
+	return false
+}
+
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, scan growth, then large-library DB time.
 func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
@@ -744,7 +775,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 		if l.Issue != "" {
 			issues = append(issues, "large: "+l.Issue)
 		}
-		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && max(writes(s), writes(l)) > 0 {
+		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) && max(writes(s), writes(l)) > 0 {
 			issues = append(issues, "write on read")
 		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {

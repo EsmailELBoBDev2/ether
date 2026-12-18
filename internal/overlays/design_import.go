@@ -208,7 +208,11 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 				}
 				continue
 			}
-			add(name, name, yamlFields(fields["template_variables"]))
+			kind := name
+			if strings.HasPrefix(kind, "content_rating_") {
+				kind = "content_rating"
+			}
+			add(name, kind, yamlFields(fields["template_variables"]))
 		}
 	}
 	overlays := root["overlays"]

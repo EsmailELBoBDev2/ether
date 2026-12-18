@@ -23,6 +23,7 @@ digest except where the table records removal of an external DTD. The drawings a
 | `ca-18a.svg` | [CHVRS 18A 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_18A_2014.svg) · [rev 1107798479](https://commons.wikimedia.org/wiki/Special:PermanentLink/1107798479) | 2024-06-05T03:12:33Z | `47ad64092b6eecc6f93a278fe47258ccc3ca5975` | Public domain |
 | `ca-g.svg` | [CHVRS G 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_G_2014.svg) · [rev 1107798488](https://commons.wikimedia.org/wiki/Special:PermanentLink/1107798488) | 2024-06-05T03:13:08Z | `d01fec4f12980c2530afd19351328f02cd306b0d` | Public domain |
 | `ca-pg.svg` | [CHVRS PG 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_PG_2014.svg) · [rev 1107798500](https://commons.wikimedia.org/wiki/Special:PermanentLink/1107798500) | 2024-06-05T03:15:20Z | `37dbec64a8991096e7c206ce7d9c38da1f5920cd` | Public domain |
+| `ca-r.svg` | [CHVRS R 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_R_2014.svg) · [rev 1107798503](https://commons.wikimedia.org/wiki/Special:PermanentLink/1107798503) | 2024-06-05T03:14:57Z | `3cf686128cf97cc10d5df2bde15432a08dc11335` | Public domain |
 | `de-0.svg` | [FSK 0.svg](https://commons.wikimedia.org/wiki/File:FSK_0.svg) · [rev 1213939085](https://commons.wikimedia.org/wiki/Special:PermanentLink/1213939085) | 2009-06-18T17:25:19Z | `7a8c6c46a315a71b7e2bb3eb24ecdf4fd269ce7d` | Public domain |
 | `de-12.svg` | [FSK 12.svg](https://commons.wikimedia.org/wiki/File:FSK_12.svg) · [rev 1239947921](https://commons.wikimedia.org/wiki/Special:PermanentLink/1239947921) | 2009-06-18T17:30:14Z | `d7fbbaecc2f6f0c1fd02946d939ee51730b0e88e` | Public domain |
 | `de-16.svg` | [FSK 16.svg](https://commons.wikimedia.org/wiki/File:FSK_16.svg) · [rev 1153603013](https://commons.wikimedia.org/wiki/Special:PermanentLink/1153603013) | 2009-04-30T12:25:12Z | `f4b1548d690097f03073dd7b081f33b0b41b0eff` | Public domain |
@@ -38,8 +39,14 @@ digest except where the table records removal of an external DTD. The drawings a
 | `gb-pg.svg` | [BBFC PG 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_PG_2019.svg) · [rev 1230649315](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230649315) | 2024-11-02T13:32:29Z | `eb96e613648098e71dffc4daad6359f94d337522` | Public domain |
 | `gb-r18.svg` | [BBFC R18 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_R18_2019.svg) · [rev 1230649927](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230649927) | 2024-11-03T18:22:45Z | `3e2ce176fd277f0fccdfc30df68782afdff41930` | Public domain |
 | `gb-u.svg` | [BBFC U 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_U_2019.svg) · [rev 1230651618](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230651618) | 2024-11-05T02:28:56Z | `f7c070cf0148cef08b55f301dbb4852a79cafcdd` | Public domain |
+| `ie-12.svg` | [IFCO 12.svg](https://commons.wikimedia.org/wiki/File:IFCO_12.svg) · [rev 1126438022](https://commons.wikimedia.org/wiki/Special:PermanentLink/1126438022) | 2023-12-21T18:54:48Z | `22d63204d00770c0622a8e33e1de0a3f3b93a7f0` | Public domain; external DTD removed |
+| `ie-12a.svg` | [IFCO 12A.svg](https://commons.wikimedia.org/wiki/File:IFCO_12A.svg) · [rev 1252405678](https://commons.wikimedia.org/wiki/Special:PermanentLink/1252405678) | 2024-06-27T20:50:42Z | `f5a9f0feb3a2105f7abd7a3cb37d38105f7a9cdb` | Public domain |
+| `ie-15.svg` | [IFCO 15.svg](https://commons.wikimedia.org/wiki/File:IFCO_15.svg) · [rev 1307223131](https://commons.wikimedia.org/wiki/Special:PermanentLink/1307223131) | 2023-12-21T18:54:48Z | `c80c67bdce785654c21ea5b40e744adcd7b9a102` | Public domain; external DTD removed |
 | `ie-15a.svg` | [IFCO 15A.svg](https://commons.wikimedia.org/wiki/File:IFCO_15A.svg) · [rev 1156294180](https://commons.wikimedia.org/wiki/Special:PermanentLink/1156294180) | 2024-06-27T20:51:21Z | `dbdd76a29c6e4a854e602c9598772ce10a935a25` | Public domain |
+| `ie-16.svg` | [IFCO 16 (Cinema).svg](https://commons.wikimedia.org/wiki/File:IFCO_16_(Cinema).svg) · [rev 1307223150](https://commons.wikimedia.org/wiki/Special:PermanentLink/1307223150) | 2024-06-27T20:52:09Z | `bb206e8b44a5e2a7616dae5b1209c75cddd45c02` | Public domain |
 | `ie-18.svg` | [IFCO 18 (Cinema).svg](https://commons.wikimedia.org/wiki/File:IFCO_18_(Cinema).svg) · [rev 1192258045](https://commons.wikimedia.org/wiki/Special:PermanentLink/1192258045) | 2024-06-27T20:53:32Z | `4c6309d5985312bec339e527e92c335dc095b167` | Public domain |
+| `ie-g.svg` | [IFCO G (Cinema).svg](https://commons.wikimedia.org/wiki/File:IFCO_G_(Cinema).svg) · [rev 1307223168](https://commons.wikimedia.org/wiki/Special:PermanentLink/1307223168) | 2024-06-27T18:42:38Z | `b1bf5e6d247d2bc5beec2b33af0d56e4a8f9f4d2` | Public domain |
+| `ie-pg.svg` | [IFCO PG (Cinema).svg](https://commons.wikimedia.org/wiki/File:IFCO_PG_(Cinema).svg) · [rev 1307223181](https://commons.wikimedia.org/wiki/Special:PermanentLink/1307223181) | 2023-12-22T03:01:01Z | `fb20f340be28c53dca258dd6fa18747f2f37bbf6` | Public domain |
 | `jp-g.svg` | [Eirin Rated G.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_G.svg) · [rev 1225619553](https://commons.wikimedia.org/wiki/Special:PermanentLink/1225619553) | 2025-05-23T18:19:07Z | `7b65342d0763d749a9e214167a44a45667604a82` | Public domain |
 | `jp-pg12.svg` | [Eirin Rated PG12.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_PG12.svg) · [rev 1115701609](https://commons.wikimedia.org/wiki/Special:PermanentLink/1115701609) | 2025-05-23T18:20:12Z | `4c5b0592d7322c7db7fad000a8cdf629bc088ad9` | Public domain |
 | `jp-r15+.svg` | [Eirin Rated R15+.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_R15%2B.svg) · [rev 1225619565](https://commons.wikimedia.org/wiki/Special:PermanentLink/1225619565) | 2025-05-23T18:21:22Z | `072a3db33c35b95cc9487ac10df751f41475e775` | Public domain |
@@ -79,12 +86,5 @@ digest except where the table records removal of an external DTD. The drawings a
 
 | Rating key | Reason |
 | --- | --- |
-| `ca-r` | Commons download unavailable |
 | `fr-10` | Commons download unavailable |
-| `ie-12` | Commons download unavailable |
-| `ie-12a` | Commons download unavailable |
-| `ie-15` | Commons download unavailable |
-| `ie-16` | Commons download unavailable |
-| `ie-g` | Commons download unavailable |
-| `ie-pg` | Commons download unavailable |
 | `us-nr` | No matching free SVG found |

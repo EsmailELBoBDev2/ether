@@ -151,9 +151,10 @@ func (s *sqlTokens) skipGroup() {
 }
 
 type sqlTokens struct {
-	rest     string
-	postgres bool
-	writes   *int64
+	rest        string
+	postgres    bool
+	writes      *int64
+	fingerprint bool
 }
 
 func (s *sqlTokens) next() string {
@@ -180,6 +181,12 @@ func (s *sqlTokens) next() string {
 			}
 			s.rest = q[end:]
 			continue
+		}
+		if s.fingerprint {
+			if token, size := fingerprintSQLToken(q); size != 0 {
+				s.rest = q[size:]
+				return token
+			}
 		}
 		end := 1
 		switch c := q[0]; {

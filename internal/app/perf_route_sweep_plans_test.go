@@ -46,11 +46,25 @@ var sweepPlanSQL = regexp.MustCompile(`(?is)^\s*(?:(?:--[^\n]*\n|/\*.*?\*/)\s*)*
 var sweepSimpleLimit = regexp.MustCompile(`(?i)^\s*SELECT\s+[\w.*,\s]+\s+FROM\s+\w+\s+LIMIT\s+(?:\?\d*|\$\d+|\d+)\s*;?\s*$`)
 
 func (p *routeSweepPlans) measure(ctx context.Context, statements []store.StatementStat) (perfharness.SweepWork, error) {
+	dialect := store.DialectOf(p.db)
+	var total perfharness.SweepWork
+	fingerprints := make([]string, len(statements))
+	if len(statements) != 0 {
+		total.Statements = make(map[string]perfharness.SweepStatementWork)
+	}
+	for i, statement := range statements {
+		fingerprint, write := store.FingerprintStatement(statement.SQL, dialect)
+		fingerprints[i] = fingerprint
+		entry := total.Statements[fingerprint]
+		entry.Count += statement.Count
+		entry.Write = entry.Write || write
+		total.Statements[fingerprint] = entry
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	db := p.db
-	var total perfharness.SweepWork
-	for _, statement := range statements {
+	for i, statement := range statements {
 		query := statement.SQL
 		if !sweepPlanSQL.MatchString(query) {
 			continue
@@ -60,7 +74,7 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 		}
 		result, cached := p.work[query]
 		if !cached {
-			if store.DialectOf(db) == store.Postgres {
+			if dialect == store.Postgres {
 				result.work, result.err = p.postgres(ctx, db, query)
 			} else {
 				result.work, result.err = p.sqlite(ctx, db, query)
@@ -83,7 +97,12 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 			scanRows = min(scanRows, statement.Rows)
 		}
 		total.ScanRows += scanRows
-		total.SortRows += work.SortRows * statement.Count
+		sortRows := work.SortRows * statement.Count
+		total.SortRows += sortRows
+		entry := total.Statements[fingerprints[i]]
+		entry.ScanRows += scanRows
+		entry.SortRows += sortRows
+		total.Statements[fingerprints[i]] = entry
 	}
 	return total, nil
 }

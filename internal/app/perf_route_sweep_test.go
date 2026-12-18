@@ -138,15 +138,22 @@ func TestRouteScalingSweep(t *testing.T) {
 func reportRouteSweep(t *testing.T, path string, small, large perfharness.SweepResults) {
 	t.Helper()
 	var report bytes.Buffer
-	n := perfharness.CompareRouteSweep(&report, small, large)
+	failures := perfharness.CompareRouteSweep(&report, small, large)
 	t.Log("\n" + report.String())
 	if path != "" {
 		if err := finishRouteSweepReport(path, report.Bytes()); err != nil {
 			t.Error(err)
 		}
+		data, err := json.MarshalIndent(failures, "", "  ")
+		if err == nil {
+			err = finishRouteSweepReport(path+".failures.json", append(data, '\n'))
+		}
+		if err != nil {
+			t.Errorf("writing route sweep failures: %v", err)
+		}
 	}
-	if n != 0 {
-		t.Errorf("%d route/cache pairs failed the scaling sweep", n)
+	if len(failures) != 0 {
+		t.Errorf("%d route/cache pairs failed the scaling sweep", len(failures))
 	}
 }
 

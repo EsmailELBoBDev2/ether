@@ -29,8 +29,17 @@ type SweepSample struct {
 
 // SweepWork describes work the plan can do before returning SQL rows.
 type SweepWork struct {
+	ScanRows   int64
+	SortRows   int64
+	Statements map[string]SweepStatementWork `json:",omitempty"`
+}
+
+// SweepStatementWork combines executions of the same normalized SQL.
+type SweepStatementWork struct {
+	Count    int64
 	ScanRows int64
 	SortRows int64
+	Write    bool
 }
 
 type SweepKey struct {
@@ -756,7 +765,7 @@ func sweepPlexGETAction(key SweepKey) bool {
 
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, scan growth, then large-library DB time.
-func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
+func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 	keys := make(map[SweepKey]bool, len(small)+len(large))
 	for key := range small {
 		keys[key] = true
@@ -768,10 +777,9 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 		key    SweepKey
 		s, l   SweepSample
 		why    string
-		failed bool
+		issues []string
 	}
 	rows := make([]row, 0, len(keys))
-	failures := 0
 	for key := range keys {
 		s, sok := small[key]
 		l, lok := large[key]
@@ -792,34 +800,30 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 			issues = append(issues, "large: "+l.Issue)
 		}
 		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) && max(writes(s), writes(l)) > 0 {
-			issues = append(issues, "write on read")
+			issues = append(issues, sweepWriteVerdict)
 		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
 			if s.Trace.Queries != l.Trace.Queries {
-				issues = append(issues, "statement count differs")
+				issues = append(issues, sweepCountVerdict)
 			}
 			if l.Work.ScanRows > s.Work.ScanRows {
-				issues = append(issues, "estimated scan rows grow")
+				issues = append(issues, sweepScanVerdict)
 			}
 			if l.Work.SortRows > s.Work.SortRows {
-				issues = append(issues, "estimated temporary sort input grows")
+				issues = append(issues, sweepSortVerdict)
 			}
 		}
 		verdict := "ok"
 		if len(issues) > 0 {
 			verdict = "FAIL: " + strings.Join(issues, "; ")
-			failures++
 		} else if s.Skip != "" {
 			verdict = "skip: " + s.Skip
 		}
-		rows = append(rows, row{key, s, l, verdict, len(issues) > 0})
+		rows = append(rows, row{key, s, l, verdict, issues})
 	}
 	slices.SortFunc(rows, func(a, b row) int {
-		if a.failed != b.failed {
-			if a.failed {
-				return -1
-			}
-			return 1
+		if (len(a.issues) != 0) != (len(b.issues) != 0) {
+			return cmp.Compare(len(b.issues), len(a.issues))
 		}
 		writes := func(r row) int64 {
 			return max(r.s.Trace.Writes+r.s.Trace.WriteTransactions, r.l.Trace.Writes+r.l.Trace.WriteTransactions)
@@ -834,6 +838,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 	fmt.Fprintln(w, "The PMS-style reference estimates statement counts for a batched implementation and is for review.")
 	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | PMS-style reference | Verdict |")
 	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
+	failures := make([]SweepFailure, 0)
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
 		shape := row.s.Shape
@@ -846,6 +851,11 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows,
 			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
 			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
+		if len(row.issues) != 0 {
+			failure := newSweepFailure(row.key, shape, row.issues, row.s, row.l)
+			failure.writeStatements(w)
+			failures = append(failures, failure)
+		}
 	}
 	reportSweepClientCounts(w, small, large)
 	return failures
@@ -854,7 +864,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 var sweepReportEscaper = strings.NewReplacer("|", "\\|", "\r", " ", "\n", " ")
 
 func sweepReportText(value string) string {
-	return sweepReportEscaper.Replace(value)
+	return sweepReportEscaper.Replace(RedactSweepReportText(value))
 }
 
 func sweepPMSComparison(key SweepKey, small, large TraceRecord) string {

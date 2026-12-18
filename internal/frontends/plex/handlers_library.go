@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 )
@@ -2609,6 +2610,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 // episodes in full (tag ids, Guid, Rating, streams), with the section key on
 // the home route and the section UUID on the other routes.
 func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.Title, state map[frontend.RatingKey]frontend.WatchStatus, home bool) []model.Metadata {
+	ctx = reqmemo.WithPageSnapshot(ctx)
 	items = s.takeVisible(ctx, pr.User, items, len(items))
 	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state})
 	for i := range md {

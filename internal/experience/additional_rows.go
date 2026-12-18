@@ -97,7 +97,9 @@ func (a AdditionalRows) Rows(ctx context.Context, req frontend.RowRequest) ([]fr
 		}
 		entries, err := liveEntries(ctx, req.Viewer, a.Live, now, now.Add(24*time.Hour), nil, capN+1)
 		if err != nil {
-			if errors.Is(err, core.ErrPreparing) {
+			// Live guide sources can report an unpublished guide as unavailable.
+			// Keep Home pending so the next request retries the On Now row.
+			if errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrNotAvailable) {
 				core.ReportHomeWorkPending(ctx)
 				return rows, nil
 			}

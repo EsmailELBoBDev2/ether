@@ -89,7 +89,7 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout ra
 	hash := sha256.New()
 	_, _ = hash.Write(source)
 	if layout == rankedInsetPoster {
-		_, _ = fmt.Fprintf(hash, "ranked-inset-v3:anton:%d:%d:jpeg88", rank, width)
+		_, _ = fmt.Fprintf(hash, "ranked-inset-v4:anton:%d:%d:jpeg88", rank, width)
 	} else {
 		_, _ = fmt.Fprintf(hash, "ranked-v6:anton:%d:%t:%d:jpeg88", rank, wide, width)
 	}
@@ -185,7 +185,9 @@ func rankedInsetNumber(dst *image.RGBA, rank int, area image.Rectangle) {
 	d.DrawString(text)
 	// Clear the stroke from the interior so the white fill blends with the
 	// original artwork. The darker, more opaque edge reads on bright art.
-	draw.DrawMask(mask, area, image.Transparent, image.Point{}, inner, area.Min, draw.Src)
+	for i, coverage := range inner.Pix {
+		mask.Pix[i] = uint8(uint16(mask.Pix[i]) * uint16(255-coverage) / 255)
+	}
 	draw.DrawMask(dst, area, image.NewUniform(color.NRGBA{R: 10, G: 12, B: 18, A: 230}), image.Point{}, mask, area.Min, draw.Over)
 	draw.DrawMask(dst, area, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 192}), image.Point{}, inner, area.Min, draw.Over)
 }

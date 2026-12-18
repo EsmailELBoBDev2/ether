@@ -135,7 +135,8 @@ func TestRankedPosterKeepsNumberInsidePoster(t *testing.T) {
 		}
 
 		// Compare full-coverage pixels before JPEG encoding. A translucent
-		// white fill over this source is about (246, 231, 217).
+		// white fill over this source is about (246, 231, 217), and the
+		// dark stroke brings the red channel from 220 down to about 30.
 		composite := rankedComposite(poster, rank, rankedInsetPoster, 500)
 		var fill, stroke image.Rectangle
 		for y := 0; y < 750; y++ {
@@ -156,8 +157,8 @@ func TestRankedPosterKeepsNumberInsidePoster(t *testing.T) {
 		if rank == 10 && fill.Dx() < 140 {
 			t.Fatalf("rank 10 is missing a digit: %v", fill)
 		}
-		if stroke.Empty() || !stroke.In(safeArea) || !fill.In(stroke) {
-			t.Fatalf("rank %d stroke does not surround the fill inside the safe area: %v", rank, stroke)
+		if stroke.Empty() || !stroke.In(safeArea) || !fill.In(stroke.Inset(1)) {
+			t.Fatalf("rank %d stroke %v does not surround fill %v inside safe area %v", rank, stroke, fill, safeArea)
 		}
 	}
 }

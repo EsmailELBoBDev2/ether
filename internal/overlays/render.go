@@ -111,11 +111,12 @@ func (s *Service) renderFace(size float64) (font.Face, error) {
 	if s.fontErr != nil {
 		return nil, s.fontErr
 	}
-	face, err := opentype.NewFace(s.parsedFont, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	options := opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull}
+	face, err := opentype.NewFace(s.parsedFont, &options)
 	if err != nil {
 		return nil, err
 	}
-	return posterFace{Face: face, size: size}, nil
+	return posterFace{Face: face, source: s.parsedFont, options: options}, nil
 }
 
 func rounded(dst *image.RGBA, rect image.Rectangle, radius int, c color.NRGBA) {

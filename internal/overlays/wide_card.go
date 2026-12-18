@@ -19,6 +19,8 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
+const wideCardRendererVersion = "widecard-v2"
+
 // WideCard composites a 16:9 backdrop with a smooth bottom contrast scrim and
 // either an optional logo (preferred) or a clean bottom-left title fallback.
 // It shares the bounded, coalescing durable generated cache with other overlays.
@@ -70,7 +72,7 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 	_, _ = hash.Write(backdrop)
 	_, _ = fmt.Fprintf(hash, "|l:%d:", len(logo))
 	_, _ = hash.Write(logo)
-	_, _ = fmt.Fprintf(hash, "|widecard-v1:%d:%s:jpeg88", width, cleanTitle)
+	_, _ = fmt.Fprintf(hash, "|%s:%d:%s:jpeg88", wideCardRendererVersion, width, cleanTitle)
 	key := hex.EncodeToString(hash.Sum(nil))
 	data, err := s.generated.getVariant(ctx, versionedPosterKey(key, wideDiskVersion), key, render)
 	return data, "image/jpeg", err

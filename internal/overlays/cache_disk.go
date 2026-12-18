@@ -31,7 +31,7 @@ func diskVersion(version string) string {
 
 var (
 	rankedDiskVersion = diskVersion("ranked:" + rankedstyle.RendererVersion)
-	wideDiskVersion   = diskVersion("widecard-v1")
+	wideDiskVersion   = diskVersion(wideCardRendererVersion)
 )
 
 func versionedPosterKey(key, version string) string {

@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/lru"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -113,7 +114,8 @@ func paintRoundedRaster(dst *image.RGBA, rect image.Rectangle, radius, stroke in
 }
 
 type posterGlyphKey struct {
-	size     float64
+	source   *opentype.Font
+	options  opentype.FaceOptions
 	fraction fixed.Point26_6
 	glyph    rune
 }
@@ -134,17 +136,20 @@ var boldPosterGlyphs = newPosterRasterCache[posterGlyphKey](256<<10, func(glyph 
 
 type posterFace struct {
 	font.Face
-	size float64
+	source  *opentype.Font
+	options opentype.FaceOptions
 }
 
 func (face posterFace) Glyph(dot fixed.Point26_6, r rune) (image.Rectangle, image.Image, image.Point, fixed.Int26_6, bool) {
 	origin := image.Pt(dot.X.Floor(), dot.Y.Floor())
 	fraction := dot.Sub(fixed.P(origin.X, origin.Y))
-	key := posterGlyphKey{face.size, fraction, r}
+	key := posterGlyphKey{face.source, face.options, fraction, r}
 	glyph := boldPosterGlyphs.get(key, func() posterGlyph {
 		rect, shape, at, advance, ok := face.Face.Glyph(fraction, r)
 		entry := posterGlyph{rect: rect, advance: advance, ok: ok}
-		if ok && !rect.Empty() {
+		// OpenType can return a visible .notdef glyph with ok=false.
+		// font.Drawer draws any non-empty rectangle and uses the exact advance.
+		if !rect.Empty() {
 			entry.mask = image.NewAlpha(image.Rectangle{Max: rect.Size()})
 			draw.Draw(entry.mask, entry.mask.Rect, shape, at, draw.Src)
 		}

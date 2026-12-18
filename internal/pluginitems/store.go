@@ -351,9 +351,11 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 			schemaVer++
 		}
 		ftsVer := oldFTSVersion
+		resetReindexCursor := rebuilt
 		if rebuilt {
 			ftsVer = currentFTSVersion
 		} else if needReindex {
+			resetReindexCursor = true
 			var hasItems bool
 			if err := tx.QueryRowContext(ctx,
 				`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE plugin_id = ? AND kind_key = ?)`,
@@ -362,14 +364,17 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 			}
 			if hasItems {
 				ftsVer = 0
+			} else {
+				ftsVer = currentFTSVersion
 			}
 		}
 		// A pending version marks unfinished work, including when this
 		// registration resumes the same declaration after a restart.
 		scheduleReindex = ftsVer < currentFTSVersion
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE plugin_kinds SET library_id = ?, decl = ?, decl_hash = ?, schema_version = ?, fts_version = ? WHERE plugin_id = ? AND kind_key = ?`,
-			int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer, pluginID, decl.Key); err != nil {
+			`UPDATE plugin_kinds SET library_id = ?, decl = ?, decl_hash = ?, schema_version = ?, fts_version = ?,
+				reindex_after_ref = CASE WHEN ? THEN '' ELSE reindex_after_ref END WHERE plugin_id = ? AND kind_key = ?`,
+			int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer, resetReindexCursor, pluginID, decl.Key); err != nil {
 			return KindRecord{}, err
 		}
 		if len(lostLeafLevels) > 0 && !rebuilt {
@@ -1298,9 +1303,10 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 		return err
 	}
 	var schemaVersion, ftsVersion int64
-	err = s.db.QueryRowContext(ctx, `SELECT schema_version,fts_version FROM plugin_kinds
+	var cursor string
+	err = s.db.QueryRowContext(ctx, `SELECT schema_version,fts_version,reindex_after_ref FROM plugin_kinds
 		WHERE plugin_id = ? AND kind_key = ? AND library_id = ? AND decl = ?`,
-		pluginID, kindKey, int64(fallbackLibID), string(declJSON)).Scan(&schemaVersion, &ftsVersion)
+		pluginID, kindKey, int64(fallbackLibID), string(declJSON)).Scan(&schemaVersion, &ftsVersion, &cursor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -1331,7 +1337,6 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 	}
 	hasFieldTally := s.hasTable(ctx, dialect, "plugin_item_field_tally")
 
-	cursor := ""
 	processed := 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1356,43 +1361,12 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 			itemsTotal:  max(totalItems, processed),
 		})
 		if done {
-			break
+			return nil
 		}
 		if err := store.WaitWALBudget(ctx, s.db); err != nil {
 			return err
 		}
 	}
-
-	mu := s.kindLock(pluginID, kindKey)
-	mu.Lock()
-	defer mu.Unlock()
-	if err := active.check(ctx, s.db, false, pluginID, kindKey, fallbackLibID); err != nil {
-		if errors.Is(err, errReindexSuperseded) {
-			return nil
-		}
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := active.check(ctx, tx, isPG, pluginID, kindKey, fallbackLibID); err != nil {
-		if errors.Is(err, errReindexSuperseded) {
-			return nil
-		}
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE plugin_kinds SET fts_version = ? WHERE plugin_id = ? AND kind_key = ?`,
-		currentFTSVersion, pluginID, kindKey); err != nil {
-		return err
-	}
-	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
-		return err
-	}
-	s.syncGen.Add(1)
-	return nil
 }
 
 func (s *Service) repairFormerLeaves(ctx context.Context, isPG bool, pluginID, kindKey string, libraryID core.LibraryID, version kindReindexVersion) error {
@@ -1420,7 +1394,7 @@ func (s *Service) repairFormerLeavesChunk(ctx context.Context, isPG bool, plugin
 		return false, err
 	}
 	defer tx.Rollback()
-	if err := version.checkRegistration(ctx, tx, isPG, pluginID, kindKey, libraryID, false); err != nil {
+	if _, err := version.readCursor(ctx, tx, isPG, pluginID, kindKey, libraryID, false); err != nil {
 		return false, err
 	}
 	if err := lockFieldPresence(ctx, tx, isPG, libraryID); err != nil {
@@ -1472,13 +1446,7 @@ type reindexFTSWrite struct {
 	people    string
 }
 
-func writeReindexFTS(ctx context.Context, tx *sql.Tx, isPG bool, docs []reindexFTSWrite) error {
-	if len(docs) == 0 {
-		return nil
-	}
-	if !isPG {
-		return sqliteIndexDocuments(ctx, tx, docs)
-	}
+func postgresReindexDocuments(docs []reindexFTSWrite) (string, []any) {
 	values := make([]string, 0, len(docs))
 	args := make([]any, 0, len(docs)*7)
 	for _, doc := range docs {
@@ -1486,9 +1454,42 @@ func writeReindexFTS(ctx context.Context, tx *sql.Tx, isPG bool, docs []reindexF
 		args = append(args, doc.itemRef)
 		args = append(args, postgresSearchDocumentArgs(doc.title, doc.fields, doc.people)...)
 	}
+	return `WITH docs(item_ref,vector) AS MATERIALIZED (VALUES ` + strings.Join(values, ",") + `)`, args
+}
+
+func changedPostgresReindexDocuments(ctx context.Context, q queryer, docs []reindexFTSWrite) ([]reindexFTSWrite, error) {
+	values, args := postgresReindexDocuments(docs)
+	rows, err := q.QueryContext(ctx, values+`
+SELECT d.item_ref FROM docs d JOIN plugin_items i ON i.item_ref=d.item_ref
+WHERE i.search_tsv IS DISTINCT FROM d.vector OR i.title_fold IS NULL`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	changed := make(map[string]bool)
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		changed[ref] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(docs, func(doc reindexFTSWrite) bool { return !changed[doc.itemRef] }), nil
+}
+
+func writeReindexFTS(ctx context.Context, tx *sql.Tx, isPG bool, docs []reindexFTSWrite) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	if !isPG {
+		return sqliteIndexDocuments(ctx, tx, docs)
+	}
+	values, args := postgresReindexDocuments(docs)
 	// Changing only title_fold must not fire the search_tsv update triggers.
-	_, err := tx.ExecContext(ctx, `
-WITH docs(item_ref,vector) AS MATERIALIZED (VALUES `+strings.Join(values, ",")+`), changed AS (
+	_, err := tx.ExecContext(ctx, values+`, changed AS (
 	UPDATE plugin_items i
 	SET search_tsv=d.vector, title_fold=ether_search_lower(normalize(i.title,NFC))
 	FROM docs d WHERE i.item_ref=d.item_ref AND i.search_tsv IS DISTINCT FROM d.vector
@@ -1507,12 +1508,8 @@ type kindReindexVersion struct {
 	declJSON      string
 }
 
-func (v kindReindexVersion) check(ctx context.Context, db queryer, lock bool, pluginID, kindKey string, libraryID core.LibraryID) error {
-	return v.checkRegistration(ctx, db, lock, pluginID, kindKey, libraryID, true)
-}
-
-func (v kindReindexVersion) checkRegistration(ctx context.Context, db queryer, lock bool, pluginID, kindKey string, libraryID core.LibraryID, needsFTS bool) error {
-	query := `SELECT 1 FROM plugin_kinds WHERE plugin_id = ? AND kind_key = ?
+func (v kindReindexVersion) readCursor(ctx context.Context, db queryer, lock bool, pluginID, kindKey string, libraryID core.LibraryID, needsFTS bool) (string, error) {
+	query := `SELECT reindex_after_ref FROM plugin_kinds WHERE plugin_id = ? AND kind_key = ?
 		AND library_id = ? AND schema_version = ? AND decl = ?`
 	args := []any{pluginID, kindKey, int64(libraryID), v.schemaVersion, v.declJSON}
 	if needsFTS {
@@ -1522,34 +1519,69 @@ func (v kindReindexVersion) checkRegistration(ctx context.Context, db queryer, l
 	if lock {
 		query += " FOR UPDATE"
 	}
-	var one int
-	err := db.QueryRowContext(ctx, query, args...).Scan(&one)
+	var cursor string
+	err := db.QueryRowContext(ctx, query, args...).Scan(&cursor)
 	if errors.Is(err, sql.ErrNoRows) {
-		return errReindexSuperseded
+		return "", errReindexSuperseded
 	}
-	return err
+	return cursor, err
 }
 
 func (s *Service) reindexKindOneChunkLocked(ctx context.Context, isPG, hasFieldTally bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string, versions ...kindReindexVersion) (int, string, bool, bool, error) {
-	n, next, done, write, err := planKindReindexChunk(ctx, s.db, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, upsertChunkSize, "", nil)
-	if err != nil || write == nil {
+	trackProgress := len(versions) > 0
+	var tx *sql.Tx
+	var err error
+	var q queryer = s.db
+	if isPG && trackProgress {
+		// Validate the cursor and plan under the same locks as live writes
+		// so another node cannot advance it or change the page under us.
+		tx, err = s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return 0, cursor, false, false, err
+		}
+		defer tx.Rollback()
+		saved, err := versions[0].readCursor(ctx, tx, true, pluginID, kindKey, fallbackLibID, true)
+		if err != nil || saved != cursor {
+			return 0, saved, false, false, err
+		}
+		if err := lockFieldPresence(ctx, tx, true, fallbackLibID); err != nil {
+			return 0, cursor, false, false, err
+		}
+		q = tx
+	}
+	n, next, done, write, err := planKindReindexChunk(ctx, q, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, upsertChunkSize, "", nil)
+	if err != nil || (!trackProgress && write == nil) {
 		return n, next, done, false, err
 	}
-	if !isPG {
-		ctx = store.WithSQLiteBackgroundWriter(ctx)
+	if tx == nil {
+		if !isPG {
+			ctx = store.WithSQLiteBackgroundWriter(ctx)
+		}
+		tx, err = s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return 0, cursor, false, false, err
+		}
+		defer tx.Rollback()
+		if trackProgress {
+			saved, err := versions[0].readCursor(ctx, tx, false, pluginID, kindKey, fallbackLibID, true)
+			if err != nil || saved != cursor {
+				return 0, saved, false, false, err
+			}
+		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, cursor, false, false, err
-	}
-	defer tx.Rollback()
-	if len(versions) > 0 {
-		if err := versions[0].check(ctx, tx, isPG, pluginID, kindKey, fallbackLibID); err != nil {
+	if write != nil {
+		if err := write(ctx, tx); err != nil {
 			return 0, cursor, false, false, err
 		}
 	}
-	if err := write(ctx, tx); err != nil {
-		return 0, cursor, false, false, err
+	if trackProgress {
+		if err := saveKindReindexProgress(ctx, tx, pluginID, kindKey, next, done); err != nil {
+			return 0, cursor, false, false, err
+		}
+	}
+	if write == nil {
+		// A cursor-only commit leaves catalogue revisions and caches alone.
+		return n, next, done, false, tx.Commit()
 	}
 	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
 		return 0, cursor, false, false, err
@@ -1560,10 +1592,19 @@ func (s *Service) reindexKindOneChunkLocked(ctx context.Context, isPG, hasFieldT
 	return n, next, done, true, nil
 }
 
+func saveKindReindexProgress(ctx context.Context, tx *sql.Tx, pluginID, kindKey, cursor string, done bool) error {
+	if done {
+		_, err := tx.ExecContext(ctx, `UPDATE plugin_kinds SET fts_version = ?, reindex_after_ref = '' WHERE plugin_id = ? AND kind_key = ?`,
+			currentFTSVersion, pluginID, kindKey)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE plugin_kinds SET reindex_after_ref = ? WHERE plugin_id = ? AND kind_key = ?`, cursor, pluginID, kindKey)
+	return err
+}
+
 func planKindReindexChunk(ctx context.Context, q queryer, isPG, hasFieldTally bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string, size int, candidate string, candidateArgs []any) (int, string, bool, func(context.Context, *sql.Tx) error, error) {
-	// Read items, existing indexed fields, and existing FTS rows outside a write
-	// transaction so the SQLite write gate is never held during reads, JSON
-	// unmarshaling, or diff computation — and unchanged chunks open no write tx.
+	// The runtime SQLite caller plans outside the writer gate, including JSON
+	// unmarshaling and the projection diff.
 	rows, err := q.QueryContext(ctx, `
 SELECT item_ref, seq, library_id, level, title, fields, released, added_at, year
 FROM plugin_items
@@ -1723,6 +1764,12 @@ LIMIT ?`, append(append([]any{pluginID, kindKey, cursor}, candidateArgs...), siz
 		}
 	}
 
+	if isPG {
+		ftsWrites, err = changedPostgresReindexDocuments(ctx, q, ftsWrites)
+		if err != nil {
+			return 0, cursor, false, nil, err
+		}
+	}
 	nextCursor := batch[len(batch)-1].itemRef
 	done := len(batch) < size
 	if len(fieldDeletes) == 0 && len(fieldInserts) == 0 && len(fieldUpdates) == 0 && len(ftsWrites) == 0 {

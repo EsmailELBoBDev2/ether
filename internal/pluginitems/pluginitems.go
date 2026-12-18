@@ -25,6 +25,7 @@ import (
 )
 
 const currentFTSVersion int64 = 1
+const reindexCursorMigrationVersion = 88
 
 var pluginItemsRestoreGen atomic.Uint64
 
@@ -32,6 +33,7 @@ func init() {
 	store.Register("pluginitems", 26, `ALTER TABLE plugin_sync_state ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
 	store.Register("pluginitems", 27, `SELECT 1;`)
 	store.Register("pluginitems", 75, `ALTER TABLE plugin_resolutions ADD COLUMN winner_generation TEXT NOT NULL DEFAULT '';`)
+	store.Register("pluginitems", reindexCursorMigrationVersion, `ALTER TABLE plugin_kinds ADD COLUMN reindex_after_ref TEXT NOT NULL DEFAULT '';`)
 	store.Register("pluginitems", 31, `
 CREATE TABLE IF NOT EXISTS plugin_catalogue_revision (
     id INTEGER PRIMARY KEY CHECK (id = 1),

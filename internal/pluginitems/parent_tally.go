@@ -689,11 +689,9 @@ func backfillParentTallyTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-const parentLeafRepairTable = "plugin_kind_parent_leaf_repair"
-
 func init() {
 	const component = "plugin_parent_leaf_repair"
-	store.RegisterAfter(component, "pluginitems")
+	store.RegisterAfterVersion(component, 1, "pluginitems", 1)
 	store.Register(component, 1, `
 CREATE TABLE plugin_kind_parent_leaf_repair (
  plugin_id TEXT NOT NULL, kind_key TEXT NOT NULL, level TEXT NOT NULL, after_ref TEXT NOT NULL DEFAULT '',

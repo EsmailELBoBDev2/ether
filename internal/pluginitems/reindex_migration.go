@@ -15,7 +15,8 @@ const pluginProjectionRepair = "plugin_item_projection_repair"
 
 func init() {
 	const component = pluginProjectionRepair
-	store.RegisterAfter(component, "pluginitems", "plugin_parent_leaf_repair")
+	store.RegisterAfterVersion(component, 1, "pluginitems", reindexCursorMigrationVersion)
+	store.RegisterAfterVersion(component, 1, "plugin_parent_leaf_repair", 1)
 	store.Register(component, 1, "")
 	store.RegisterSQLiteChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		return repairPluginProjectionChunk(ctx, tx, false, cursor)
@@ -138,8 +139,7 @@ func repairPluginProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 	pos.Item = next
 	if done {
 		if version < currentFTSVersion {
-			if _, err := tx.ExecContext(ctx, `UPDATE plugin_kinds SET fts_version=? WHERE plugin_id=? AND kind_key=?`,
-				currentFTSVersion, k.pluginID, k.kindKey); err != nil {
+			if err := saveKindReindexProgress(ctx, tx, k.pluginID, k.kindKey, "", true); err != nil {
 				return cursor, false, err
 			}
 		}

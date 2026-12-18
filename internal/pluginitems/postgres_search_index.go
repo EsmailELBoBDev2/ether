@@ -35,7 +35,8 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
 $$;`+numericFacetPostgresScopedItemUpdate()+
 		store.PostgresEmptyTrigramIndexDDL("plugin_item_fields", postgresPeopleIndex, postgresPeopleIndexDefinition))
 	const component = "plugin_people_search_index"
-	store.RegisterAfter(component, pluginProjectionRepair)
+	store.RegisterAfterVersion(component, 1, pluginProjectionRepair, 1)
+	store.RegisterAfterVersion(component, 1, "pluginitems", postgresUnicodeSearchMigrationVersion)
 	store.Register(component, 1, "")
 	store.RegisterPostgresConcurrentTrigramIndex(component, 1, postgresPeopleIndex, "plugin_item_fields "+postgresPeopleIndexDefinition)
 }

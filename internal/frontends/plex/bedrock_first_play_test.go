@@ -572,15 +572,15 @@ func (r slowAutoPick) Resolve(ctx context.Context, req core.ResolveRequest) (*co
 	}
 }
 
-// Regression for #758: Plex for Linux (and other non-Bedrock direct-play Plex
-// clients) keep the pre-probe PlayQueue/metadata row for their subtitle menu
-// and initial track selection. On a cold MKV with embedded SubRip tracks and
+// Regression for #758 and #1663: desktop and Android TV Plex clients use
+// the PlayQueue/metadata row for their subtitle menu and initial track
+// selection. On a cold MKV with embedded SubRip tracks and
 // viewer subtitles set to Always on, detail browsing must stay probe-free,
 // while POST /playQueues, pre-play /library/metadata (including advancing in a
 // continuous queue), and a metadata read arriving during an active Prepare must
 // expose all embedded subtitle tracks with the Always-on track selected and
 // share the single resolve+probe flight with direct play.
-func TestDirectPlayDesktopFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testing.T) {
+func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testing.T) {
 	clients := []struct {
 		name    string
 		headers []string
@@ -603,6 +603,16 @@ func TestDirectPlayDesktopFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t 
 				"X-Plex-Device", "OSX",
 				"X-Plex-Client-Identifier", "plex-mac-758",
 				"X-Plex-Session-Identifier", "sess-mac-758",
+			},
+		},
+		{
+			name: "plex-for-android-tv-shield",
+			headers: []string{
+				"X-Plex-Product", "Plex for Android (TV)",
+				"X-Plex-Platform", "Android",
+				"X-Plex-Device", "SHIELD Android TV",
+				"X-Plex-Client-Identifier", "plex-shield-1663",
+				"X-Plex-Session-Identifier", "sess-shield-1663",
 			},
 		},
 	}
@@ -679,7 +689,7 @@ func TestDirectPlayDesktopFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t 
 				},
 			}
 			var sourceResolver core.Resolver = rs
-			if client.name == "plex-for-linux" {
+			if client.name == "plex-for-linux" || client.name == "plex-for-android-tv-shield" {
 				sourceResolver = slowAutoPick{rs}
 			}
 

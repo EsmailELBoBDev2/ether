@@ -63,8 +63,33 @@ type queueProbeKey struct {
 
 // queueProbeWaits keeps the first play-intent deadline for each item and client.
 type queueProbeWaits struct {
-	mu    sync.Mutex
-	items *lru.Cache[queueProbeKey, time.Time]
+	mu       sync.Mutex
+	items    *lru.Cache[queueProbeKey, time.Time]
+	creating map[queueProbeKey]chan struct{}
+}
+
+// beginCreation lets a metadata read join a queue that is visible before
+// its first render has registered the source selection with playback.
+func (w *queueProbeWaits) beginCreation(key queueProbeKey) func() {
+	w.mu.Lock()
+	if w.creating == nil {
+		w.creating = make(map[queueProbeKey]chan struct{})
+	}
+	done := make(chan struct{})
+	w.creating[key] = done
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		delete(w.creating, key)
+		close(done)
+		w.mu.Unlock()
+	}
+}
+
+func (w *queueProbeWaits) creationDone(key queueProbeKey) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.creating[key]
 }
 
 func (w *queueProbeWaits) deadline(key queueProbeKey, now time.Time, wait time.Duration) time.Time {
@@ -246,10 +271,20 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 			if prober, ok := s.playback().(plexPlayHeaderProber); ok {
 				// The queue owns source selection, including any explicit version.
 				// Join its preparation or the decision within the same window.
-				deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), queuePlayProbeWait)
+				key := queueProbeKey{pr.User.ID, pr.ClientID, itemID}
+				done := s.queueProbeWaits.creationDone(key)
+				deadline := s.queueProbeWaits.deadline(key, time.Now(), queuePlayProbeWait)
 				probeCtx, cancel := context.WithDeadline(reqCtx, deadline)
 				defer cancel()
-				_ = prober.ProbePlexPlayHeaders(frontend.WithQueuePlayProbe(probeCtx), pr.User, t.Key, s.clientCapsForKey(pr, t.Key), "", false)
+				probeCtx = frontend.WithQueuePlayProbe(probeCtx)
+				caps := s.clientCapsForKey(pr, t.Key)
+				if err := prober.ProbePlexPlayHeaders(probeCtx, pr.User, t.Key, caps, "", false); err != nil && done != nil {
+					select {
+					case <-done:
+						_ = prober.ProbePlexPlayHeaders(probeCtx, pr.User, t.Key, caps, "", false)
+					case <-probeCtx.Done():
+					}
+				}
 				return true
 			}
 		}

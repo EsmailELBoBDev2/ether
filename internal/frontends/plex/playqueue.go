@@ -248,6 +248,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var finishCreation func()
 	snap, err := s.queues.CreateWith(pr.User.ID, pr.ClientID, keys, s.now(), func(p *playQueue) {
 		p.SourceURI = uri
 		if len(keys) > 0 && !strings.HasPrefix(uri, "library://") {
@@ -285,7 +286,13 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			p.Selected = rand.IntN(len(p.Items))
 			frontend.ShuffleQueue(p)
 		}
+		if usesSharedSubtitleProbe(pr) && !googleTVStreamer(pr) && p.Selected >= 0 && p.Selected < len(p.Items) {
+			finishCreation = s.queueProbeWaits.beginCreation(queueProbeKey{pr.User.ID, pr.ClientID, p.Items[p.Selected].ID})
+		}
 	})
+	if finishCreation != nil {
+		defer finishCreation()
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

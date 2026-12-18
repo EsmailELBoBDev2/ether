@@ -54,7 +54,11 @@ func (b *Broker) DetailPlan(ctx context.Context, req frontend.PlanRequest) (fron
 			req.Caps = caps
 		}
 	}
-	viewer, err = b.confirm(ctx, viewer, req.Caps)
+	if frontend.QuietIdentity(ctx) {
+		viewer, err = b.confirmPreview(ctx, viewer, req.Caps, true)
+	} else {
+		viewer, err = b.confirm(ctx, viewer, req.Caps)
+	}
 	if err != nil {
 		return frontend.PlayPlan{}, err
 	}
@@ -166,7 +170,9 @@ func (b *Broker) DetailPlan(ctx context.Context, req frontend.PlanRequest) (fron
 	// Preserve cache-only admission when playback retags a resolve for
 	// normal source selection or fallback.
 	p, err := b.plan(core.WithUnattendedSearch(ctx), req, false)
-	if err == nil && p.ETag != "" && b.deps.DB != nil {
+	// Chapter requests use the planned media and never return a detail
+	// selector. Keep the probe without admitting an unused selector.
+	if err == nil && p.ETag != "" && b.deps.DB != nil && !req.Intent.ReadChapters {
 		b.mu.Lock()
 		planned, ok := b.plans[p.ID]
 		b.mu.Unlock()

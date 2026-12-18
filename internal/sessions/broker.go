@@ -811,7 +811,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
 	confirm := b.confirm
-	if req.Intent.Estimate {
+	if req.Intent.Estimate || (!play && frontend.QuietIdentity(ctx)) {
 		confirm = func(ctx context.Context, u *core.Viewer, caps core.ClientCaps) (*core.Viewer, error) {
 			return b.confirmPreview(ctx, u, caps, true)
 		}

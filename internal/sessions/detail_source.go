@@ -49,8 +49,8 @@ func normalizeDetailSource(handle string) string {
 	return normalizeVersionUUID(handle)
 }
 
-// issueDetailSource stores only an authenticated scope and the source facts
-// needed to re-open the exact release on another node. Handles are not grants.
+// issueDetailSource binds the exact release and revision to the authenticated
+// scope. Silo carries those facts in the token. Other surfaces use legacy IDs.
 func (b *Broker) issueDetailSource(ctx context.Context, req frontend.PlanRequest, ps *core.PlaySession, etag string) (string, error) {
 	if b.deps.DB == nil || req.Viewer == nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID == "" || len(ps.Resolution.Release.ID) > 512 || etag == "" {
 		return "", nil

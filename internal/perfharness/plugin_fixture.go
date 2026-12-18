@@ -48,8 +48,8 @@ func pluginFixtureDecl() plugins.MediaKindMeta {
 
 // PublishPluginShelfFixture makes the existing plugin fixture visible to
 // frontends during the scaling gate, without a plugin process or sync call.
-func PublishPluginShelfFixture(ctx context.Context, catalog *adapters.KindCatalog, root string) error {
-	_, err := catalog.RegisterHostKind(ctx, adapters.HostKind{
+func PublishPluginShelfFixture(ctx context.Context, catalog *adapters.KindCatalog, root string) (core.Library, error) {
+	return catalog.RegisterHostKind(ctx, adapters.HostKind{
 		PluginID: pluginFixturePluginID,
 		Kind:     pluginFixtureDecl(),
 		Root:     func() string { return root },
@@ -57,15 +57,14 @@ func PublishPluginShelfFixture(ctx context.Context, catalog *adapters.KindCatalo
 			return nil, core.ErrSourceUnavailable
 		},
 	})
-	return err
 }
 
 func fixtureShelfRating(i, size int) int {
 	// Place the eligible rating bands at the far end of Added and Title rows.
-	if i < size-max(1, size/125) {
-		return int(contentrating.Mature)
+	if i >= size-max(1, size/125) {
+		return int(contentrating.Parental)
 	}
-	return int(contentrating.Parental)
+	return int(contentrating.Mature)
 }
 
 func fixtureShelfStudio(i int) string {
@@ -162,7 +161,7 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		year := 1970 + (i % 55)
 		rating := float64((i % 100)) / 10
 		released := now - int64(i%365)*86400
-		if i < n/2 {
+		if i < n/2 || i >= n-max(1, n/125) && i%2 == 0 {
 			released = 0
 		}
 		if err := g.insert("plugin_items", columns, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,

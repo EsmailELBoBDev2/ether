@@ -677,16 +677,15 @@ func (i *instance) browseRoutes() error {
 				projectRowCounts(rowCounts[offset+index], item, title)
 				items = append(items, item)
 			}
-			if reporter, ok := i.host.Experience.(frontend.RowInteractionReporter); ok && len(page) > 0 {
+			if len(page) > 0 {
 				start, end := paging.Bounds(len(titles), offset, limit)
+				var handles []string
 				for _, span := range spans {
 					if span.start < end && span.end > start {
-						err := reporter.ReportRowInteraction(r.Context(), frontend.RowInteraction{Viewer: v, Device: device(r), Protocol: i.protocol, Handle: span.handle, Kind: frontend.RowImpression})
-						if err != nil && i.host.Log != nil {
-							i.host.Log.Warn("row impression failed", "error", err)
-						}
+						handles = append(handles, span.handle)
 					}
 				}
+				i.queuePersonalImpressions(v, device(r), handles)
 			}
 			if asArray {
 				i.replyItems(w, r, items)

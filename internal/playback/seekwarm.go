@@ -37,11 +37,63 @@ type warmState struct {
 	mu     sync.Mutex
 	seq    uint64
 	cancel context.CancelFunc
+	ctx    context.Context
 	gen    *generation
 	lo     int64
 	hi     int64
 	active bool
 	wake   chan struct{}
+	parts  []*warmPart
+}
+
+type warmPart struct {
+	off, end int64
+	done     chan struct{}
+	ctx      context.Context
+	data     []byte // published by closing done
+}
+
+func needsWarmBuffer(src core.MediaSource) bool {
+	if source, ok := src.(interface{ NeedsEncoderWarmBuffer() bool }); ok {
+		return source.NeedsEncoderWarmBuffer()
+	}
+	_, cached := src.(core.PrefetchReaderAt)
+	return !cached
+}
+
+// openingRead shares planned reads for HTTP sources without a provider
+// cache. A failed warm leaves the normal foreground path free to retry.
+func (g *generation) openingRead(ctx context.Context, dst []byte, off int64) (int, bool) {
+	w := &g.sess.warm
+	w.mu.Lock()
+	var part *warmPart
+	if w.gen == g {
+		for _, p := range w.parts {
+			if p.off <= off && off < p.end {
+				part = p
+				break
+			}
+		}
+	}
+	w.mu.Unlock()
+	if part == nil {
+		return 0, false
+	}
+	select {
+	case <-part.done:
+	default:
+		select {
+		case <-part.done:
+		case <-part.ctx.Done():
+			return 0, false
+		case <-ctx.Done():
+			return 0, false
+		}
+	}
+	if start := off - part.off; start < int64(len(part.data)) {
+		return copy(dst, part.data[start:]), true
+	}
+	return 0, false
 }
 
 // WarmInput prefetches the bytes an encoder run over [from, to) of the
@@ -106,11 +158,22 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		parent = m.ctx
 	}
 	s.warm.mu.Lock()
+	buffer := needsWarmBuffer(g.src)
+	appendParts := func(ctx context.Context, start, end int64) {
+		if buffer {
+			for off := start; off < end; off += warmPartBytes {
+				s.warm.parts = append(s.warm.parts, &warmPart{
+					off: off, end: min(off+warmPartBytes, end), ctx: ctx, done: make(chan struct{}),
+				})
+			}
+		}
+	}
 	if s.warm.active && s.warm.gen == g && lo >= s.warm.lo && lo <= s.warm.hi {
 		// Join the running warm instead of cancelling and restarting from 0.
 		// If the new request extends past the current upper bound (e.g.
 		// WarmInput extending past openingWarmMaxBytes), grow s.warm.hi in place.
 		if hi > s.warm.hi {
+			appendParts(s.warm.ctx, s.warm.hi, hi)
 			s.warm.hi = hi
 			if s.warm.wake != nil {
 				select {
@@ -131,6 +194,9 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 	s.warm.seq++
 	seq := s.warm.seq
 	s.warm.cancel = cancel
+	s.warm.ctx = ctx
+	s.warm.parts = nil
+	appendParts(ctx, lo, hi)
 	s.warm.gen = g
 	s.warm.lo = lo
 	s.warm.hi = hi
@@ -178,6 +244,7 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		var warmed int64
 		inFlight := 0
 		off := lo
+		nextPart := 0
 		finalHi := hi
 	parts:
 		for {
@@ -226,19 +293,25 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 				finalHi = s.warm.hi
 			}
 			targetHi = finalHi
-			if off >= targetHi || ctx.Err() != nil {
+			if off >= targetHi || ctx.Err() != nil || s.warm.seq != seq {
 				s.warm.mu.Unlock()
 				<-sem
 				continue
 			}
 			n := min(warmPartBytes, targetHi-off)
+			var part *warmPart
+			if buffer {
+				part = s.warm.parts[nextPart]
+				nextPart++
+				n = part.end - part.off
+			}
 			chunkOff := off
 			off += n
 			inFlight++
 			s.warm.mu.Unlock()
 
 			wg.Add(1)
-			go func(off, n int64) {
+			go func(off, n int64, part *warmPart) {
 				defer func() {
 					<-sem
 					s.warm.mu.Lock()
@@ -249,10 +322,14 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 				}()
 				buf := make([]byte, n)
 				got, _ := readMetadata(ctx, g, buf, off)
+				if part != nil {
+					part.data = buf[:got]
+					close(part.done)
+				}
 				mu.Lock()
 				warmed += int64(got)
 				mu.Unlock()
-			}(chunkOff, n)
+			}(chunkOff, n, part)
 		}
 		wg.Wait()
 		m.log.Debug("encoder input prefetch finished", "session", s.id, "release", g.releaseID(),

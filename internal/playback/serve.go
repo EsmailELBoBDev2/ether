@@ -996,6 +996,8 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				} else {
 					n, err = g.src.ReadAt((*bp)[:want], pos)
 				}
+			} else if got, ok := g.openingRead(ctx, (*bp)[:want], pos); ok {
+				n = got
 			} else if cr, ok := g.src.(core.ConcurrentRangeReaderAt); ok {
 				// Each HTTP response owns its producer, including overlapping
 				// direct-play Cues and mid-file seeks. The backend bounds stalls.

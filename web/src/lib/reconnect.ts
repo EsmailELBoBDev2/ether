@@ -22,12 +22,13 @@ export interface ReconnectState {
   /** When following began, and whether it is taking longer than expected. */
   since: number;
   slow: boolean;
+  stopObservedAt: number | null;
 }
 
 type ReconnectEvent =
   | { type: "reset"; baseline: string | null; waitForIdle: boolean; at: number }
-  | { type: "status"; status: StartupStatus }
-  | { type: "unreachable" }
+  | { type: "status"; status: StartupStatus; at?: number }
+  | { type: "unreachable"; at?: number }
   | { type: "tick"; at: number };
 
 /** After this long without being ready, the console says it is taking a while. */
@@ -46,6 +47,7 @@ export function reconnectInit(
     sawRestore: false,
     since: at,
     slow: false,
+    stopObservedAt: null,
   };
 }
 
@@ -61,14 +63,27 @@ export function reconnect(state: ReconnectState, event: ReconnectEvent): Reconne
         slow: !FINISHED.includes(state.step) && event.at - state.since > SLOW_AFTER_MS,
       };
     case "unreachable":
-      if (FINISHED.includes(state.step) && state.step !== "failed") return state;
+      if (state.step === "waiting" || state.step === "done") return state;
+      if (state.step === "stopping") return state;
       // Down after the new start reported in: it is still coming up.
-      return { ...state, step: state.restarted ? "starting" : "stopping" };
+      return {
+        ...state,
+        step: state.restarted ? "starting" : "stopping",
+        stopObservedAt: state.restarted ? null : (event.at ?? state.since),
+      };
     case "status": {
       const s = event.status;
       const fresh = state.baseline === null || s.started !== state.baseline;
+      if (s.phase === "stopping") {
+        return {
+          ...state,
+          step: "stopping",
+          status: s,
+          stopObservedAt: state.stopObservedAt ?? event.at ?? state.since,
+        };
+      }
       if (!fresh) {
-        if (s.phase === "stopping") return { ...state, step: "stopping" };
+        if (state.restarted || state.status?.phase === "stopping") return state;
         // The old server still runs: waiting for viewers, or about to stop.
         return { ...state, step: state.step === "waiting" ? "waiting" : "stopping" };
       }
@@ -85,15 +100,14 @@ export function reconnect(state: ReconnectState, event: ReconnectEvent): Reconne
             ? "failed"
             : restoring
               ? "restoring"
-              : s.phase === "stopping"
-                ? "stopping"
-                : "starting";
+              : "starting";
       return {
         ...state,
         step,
         restarted: true,
         status: s,
         sawRestore,
+        stopObservedAt: null,
         slow: step === "done" ? false : state.slow,
       };
     }
@@ -111,6 +125,7 @@ export function reconnectSteps(
     case "restore":
       return ["stopping", "restoring", "starting", "done"];
     case "startup":
+      if (state.step === "stopping") return ["stopping", "starting", "done"];
       return state.sawRestore || state.step === "restoring"
         ? ["restoring", "starting", "done"]
         : ["starting", "done"];

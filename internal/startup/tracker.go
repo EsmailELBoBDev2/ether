@@ -92,9 +92,10 @@ type Status struct {
 	Step      int    `json:"step,omitempty"`
 	Steps     int    `json:"steps,omitempty"`
 	// Started is when this start began; Since when the phase did.
-	Started time.Time `json:"started"`
-	Since   time.Time `json:"since"`
-	Elapsed float64   `json:"elapsedSeconds"`
+	Started         time.Time  `json:"started"`
+	Since           time.Time  `json:"since"`
+	Elapsed         float64    `json:"elapsedSeconds"`
+	StoppingStarted *time.Time `json:"stoppingStarted,omitempty"`
 	// Attempt and RetryAt while waiting for the database or after a
 	// failure (the server retries by itself).
 	Attempt  int        `json:"attempt,omitempty"`
@@ -270,7 +271,12 @@ func (t *Tracker) Snapshot() Status {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.st
-	s.Elapsed = t.now().Sub(s.Started).Seconds()
+	start := s.Started
+	if s.Phase == PhaseStopping {
+		start = s.Since
+		s.StoppingStarted = &start
+	}
+	s.Elapsed = t.now().Sub(start).Seconds()
 	if s.Database != nil {
 		db := *s.Database
 		s.Database = &db

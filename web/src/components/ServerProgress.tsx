@@ -49,9 +49,9 @@ export function useServerReconnect({
       const abort = window.setTimeout(() => ctl.abort(), 4000);
       try {
         const status = await startupStatus(ctl.signal);
-        if (live) dispatch({ type: "status", status });
+        if (live) dispatch({ type: "status", status, at: Date.now() });
       } catch {
-        if (live) dispatch({ type: "unreachable" });
+        if (live) dispatch({ type: "unreachable", at: Date.now() });
       } finally {
         window.clearTimeout(abort);
         if (live) {
@@ -161,11 +161,15 @@ export function ServerProgress({
   const now = useNow(state.step !== "done");
   const steps = reconnectSteps(kind, state);
   const status = state.status;
-  // A cold start is timed by the server (it began before this page loaded).
+  const stoppingStarted = Date.parse(status?.stoppingStarted ?? "");
   const elapsed =
-    kind === "startup" && status
-      ? Math.max(status.elapsedSeconds, (now - Date.parse(status.started)) / 1000)
-      : (now - state.since) / 1000;
+    state.step === "stopping"
+      ? Number.isFinite(stoppingStarted)
+        ? Math.max(status?.elapsedSeconds ?? 0, (now - stoppingStarted) / 1000)
+        : (now - (state.stopObservedAt ?? state.since)) / 1000
+      : status
+        ? Math.max(status.elapsedSeconds, (now - Date.parse(status.started)) / 1000)
+        : (now - state.since) / 1000;
   const migrating = status?.total ? (status.completed ?? 0) / status.total : null;
   const label =
     kind === "restore"
@@ -295,7 +299,10 @@ export function ServerProgress({
           </span>
         </p>
       ) : null}
-      {state.slow && state.step !== "failed" && state.step !== "done" ? (
+      {state.slow &&
+      state.step !== "waiting" &&
+      state.step !== "failed" &&
+      state.step !== "done" ? (
         <Alert variant="info" role="status">
           <AlertTitle>{t("This is taking longer than usual")}</AlertTitle>
           <AlertDescription>

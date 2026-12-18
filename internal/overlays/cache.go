@@ -11,7 +11,7 @@ import (
 	"image/jpeg"
 	"io"
 	"os"
- "runtime"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/lru"
- "github.com/braedonsaunders/ether/internal/hoststat"
 )
 
 const cacheEnvelope = "ETHEROV3"
@@ -64,10 +64,10 @@ type posterCache struct {
 	memory                                     *lru.Cache[string, []byte]
 	memoryLimit                                int64
 	flights                                    map[string]*posterFlight
-	renderLimit int
- renderActive int
- renderChanged chan struct{}
- playbackBusy func() bool
+	renderLimit                                int
+	renderActive                               int
+	renderChanged                              chan struct{}
+	playbackBusy                               func() bool
 	diskMu                                     sync.Mutex
 	dir                                        string
 	disk                                       map[string]*list.Element
@@ -80,15 +80,15 @@ type posterCache struct {
 func newPosterCache(o Options) *posterCache {
 	if o.MemoryCacheBytes == 0 {
 		capacity := hoststat.ResolveMemoryCapacity("", hoststat.PhysicalMemory()).Effective()
-        // Use about 1% of usable RAM, up to 256 MiB. Where capacity is
-        // known the 4 MiB minimum still respects a 2% ceiling on tiny hosts.
-        o.MemoryCacheBytes = 4 << 20
-        if capacity > 0 {
-            o.MemoryCacheBytes = int64(min(max(capacity/100, 4<<20), capacity/50, 256<<20))
-            if o.MemoryCacheBytes == 0 {
-                o.MemoryCacheBytes = -1
-            }
-        }
+		// Use about 1% of usable RAM, up to 256 MiB. Where capacity is
+		// known the 4 MiB minimum still respects a 2% ceiling on tiny hosts.
+		o.MemoryCacheBytes = 4 << 20
+		if capacity > 0 {
+			o.MemoryCacheBytes = int64(min(max(capacity/100, 4<<20), capacity/50, 256<<20))
+			if o.MemoryCacheBytes == 0 {
+				o.MemoryCacheBytes = -1
+			}
+		}
 	}
 	if o.DiskCacheBytes == 0 {
 		o.DiskCacheBytes = 256 << 20
@@ -98,41 +98,7 @@ func newPosterCache(o Options) *posterCache {
 	}
 	c := &posterCache{flights: make(map[string]*posterFlight), memoryLimit: o.MemoryCacheBytes, diskLimit: o.DiskCacheBytes, renderLimit: min(o.RenderConcurrency, 16), playbackBusy: o.PlaybackBusy, renderChanged: make(chan struct{}), disk: make(map[string]*list.Element)}
 	c.memory = lru.New(lru.Options[string, []byte]{
-		MaxCost: c.memoryLimit, // During local encoding, admit one poster render at a time. Running renders
-// finish normally and release their slots before more work is admitted.
-func (c *posterCache) render(ctx context.Context, work func(context.Context) ([]byte, error)) ([]byte, error) {
-    for ctx.Err() == nil {
-        limit := c.renderLimit
-        if c.playbackBusy != nil && c.playbackBusy() {
-            limit = 1
-        }
-        c.mu.Lock()
-        if c.renderActive < limit {
-            c.renderActive++
-            c.mu.Unlock()
-            defer func() {
-                c.mu.Lock()
-                c.renderActive--
-                close(c.renderChanged)
-                c.renderChanged = make(chan struct{})
-                c.mu.Unlock()
-            }()
-            if err := ctx.Err(); err != nil {
-                return nil, err
-            }
-            return work(ctx)
-        }
-        changed := c.renderChanged
-        c.mu.Unlock()
-        select {
-        case <-changed:
-        case <-ctx.Done():
-        }
-    }
-    return nil, ctx.Err()
-}
-
-// putMemory admits nothing when the limit is not positive
+		MaxCost: c.memoryLimit, // putMemory admits nothing when the limit is not positive
 		Cost:    func(_ string, data []byte) int64 { return int64(len(data)) },
 		OnEvict: func(string, []byte) { c.memoryEvictions.Add(1) },
 	})
@@ -329,10 +295,10 @@ func (c *posterCache) run(ctx context.Context, key string, f *posterFlight, rend
 	data := c.readDisk(key)
 	var err error
 	if data == nil {
-        data, err = c.render(ctx, func(ctx context.Context) ([]byte, error) {
-            c.renders.Add(1)
-            return render(ctx)
-        })
+		data, err = c.render(ctx, func(ctx context.Context) ([]byte, error) {
+			c.renders.Add(1)
+			return render(ctx)
+		})
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -354,6 +320,40 @@ func (c *posterCache) run(ctx context.Context, key string, f *posterFlight, rend
 	}
 	close(f.done)
 	c.mu.Unlock()
+}
+
+// During local encoding, admit one poster render at a time. Running renders
+// finish normally and release their slots before more work is admitted.
+func (c *posterCache) render(ctx context.Context, work func(context.Context) ([]byte, error)) ([]byte, error) {
+	for ctx.Err() == nil {
+		limit := c.renderLimit
+		if c.playbackBusy != nil && c.playbackBusy() {
+			limit = 1
+		}
+		c.mu.Lock()
+		if c.renderActive < limit {
+			c.renderActive++
+			c.mu.Unlock()
+			defer func() {
+				c.mu.Lock()
+				c.renderActive--
+				close(c.renderChanged)
+				c.renderChanged = make(chan struct{})
+				c.mu.Unlock()
+			}()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return work(ctx)
+		}
+		changed := c.renderChanged
+		c.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+	}
+	return nil, ctx.Err()
 }
 
 // putMemory holds mu and evicts only the least recently used entries needed to

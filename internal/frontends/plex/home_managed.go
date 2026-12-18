@@ -43,28 +43,34 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			e.flight.cancel()
 		}
 		valid := match && !e.pending && responseexpiry.Valid(e.until, s.now())
-		if valid && len(e.checks) != 0 {
+		head := r.Method == http.MethodHead
+		serveStale := !head && !live && !match && e.canServeStale(hard, now, s.now())
+		if (valid || serveStale) && len(e.checks) != 0 {
 			c.mu.Unlock()
-			valid = e.checks.Valid(ctx)
+			current := e.checks.Valid(ctx)
 			c.mu.Lock()
 			if c.entries[key] != e {
 				c.mu.Unlock()
 				continue
 			}
-			valid = valid && responseexpiry.Valid(e.until, s.now())
+			valid = valid && current && responseexpiry.Valid(e.until, s.now())
+			serveStale = serveStale && current && e.canServeStale(hard, time.Now(), s.now())
 		}
 		if live && started == nil && observed == nil && (e == nil || e.flight == nil) {
 			valid = false
 		}
 		stale := !valid || e.soft != soft || hard.volatileKindSync && e.pluginItems && e.hard.kindSync != hard.kindSync || now.Sub(e.builtAt) >= homeRefreshAfter ||
 			e.outcome == homeProvisional && now.Sub(e.builtAt) >= homeProvisionalRefresh
-		head := r.Method == http.MethodHead
 		if !head && valid && stale && e.outcome == homeEmpty {
 			valid = false
 		}
 		joined := observed != nil && observed.updated != nil && observed.hard.matches(hard, true)
 		if !c.closing && !head && !firstPaintExpired && ctx.Err() == nil && started == nil && !joined && stale && (e == nil || e.flight == nil) &&
 			(!match || !valid && e.progress == nil || now.Sub(e.failedAt) >= homeProvisionalRefresh) {
+			var previous *homeEntry
+			if serveStale {
+				previous = e
+			}
 			if !valid {
 				var progress *homeEntry
 				if match {
@@ -120,6 +126,11 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				s.buildManagedHome(parent, input, rev)
 			}()
 			c.mu.Unlock()
+			if previous != nil {
+				w.Header().Set("Cache-Control", "no-store")
+				s.writeManagedHome(w, r, previous)
+				return
+			}
 			continue
 		}
 		if valid {

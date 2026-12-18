@@ -37,6 +37,7 @@ func (i *instance) clientCompatibilityRoutes() error {
 		{"/Localization/Options", i.emptyOptionalArray},
 		{"/Localization/Cultures", i.cultures},
 		{"/System/WakeOnLanInfo", i.emptyOptionalArray},
+		{"/System/Configuration/Encoding", i.encodingOptions},
 		{"/Users/{userId}/HomeSections", i.homeSections},
 		{"/Artists", i.artists(false)}, {"/Artists/AlbumArtists", i.artists(true)},
 		{"/Artists/{name}", i.artistByName},
@@ -53,9 +54,6 @@ func (i *instance) clientCompatibilityRoutes() error {
 		}
 	}
 	if i.protocol == "jellyfin" {
-		if err := i.router.Handle("GET", "/System/Configuration/Encoding", http.HandlerFunc(i.encodingOptions)); err != nil {
-			return err
-		}
 		if err := i.router.Handle("POST", "/ClientLog/Document", http.HandlerFunc(i.clientLogDocument)); err != nil {
 			return err
 		}
@@ -85,7 +83,7 @@ func (i *instance) clientCompatibilityRoutes() error {
 	return i.router.Handle(http.MethodPost, "/Videos/ActiveEncodings/Delete", http.HandlerFunc(i.stopEncoding))
 }
 
-// encodingOptions exposes Jellyfin's encoding configuration contract with
+// encodingOptions exposes the media browsers' encoding configuration with
 // software defaults. Ether manages its encoders through its own settings.
 func (i *instance) encodingOptions(w http.ResponseWriter, r *http.Request) {
 	if v, _, err := i.viewer(r); err != nil || v == nil {

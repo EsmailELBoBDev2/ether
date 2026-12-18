@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -118,6 +119,16 @@ DELETE FROM state_completed_year_title WHERE ` + titleMatch("old") + ` AND plays
 			key + "=" + row + ".key AND title_key<>COALESCE(" + completedYearTitle(key, show) + ",0);"
 	}
 	if pg {
+		// History can arrive before or during allocation. Serialize the
+		// projection and ancestry change for that leaf so the later writer
+		// can read the earlier committed row.
+		allocated := fmt.Sprintf(`(new.rating_key>%d AND new.rating_key<%d
+ OR new.rating_key>%d AND new.rating_key<%d)`,
+			core.AllocatedEpisodeBase, core.AllocatedEpisodeBase+core.AllocatedKeyMaxSeq,
+			3_000_000_000_000_000+core.AllocatedTitleBase, 3_000_000_000_000_000+core.AllocatedTitleBase+core.AllocatedKeyMaxSeq)
+		lockKey := func(key string) string {
+			return "PERFORM pg_advisory_xact_lock(hashtextextended('state_completed_year:' || CAST(" + key + " AS TEXT),0));"
+		}
 		sql.WriteString(`
 CREATE FUNCTION state_completed_year_rollup() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -129,6 +140,7 @@ CREATE TRIGGER state_completed_year_rollup AFTER INSERT OR UPDATE OR DELETE ON s
  FOR EACH ROW EXECUTE FUNCTION state_completed_year_rollup();
 CREATE FUNCTION state_completed_year_history() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+ IF TG_OP IN ('INSERT','UPDATE') AND new.completed=1 AND ` + allocated + ` THEN ` + lockKey("new.rating_key") + ` END IF;
  IF TG_OP IN ('DELETE','UPDATE') AND old.completed=1 THEN ` + deleteEvent + ` END IF;
  IF TG_OP IN ('INSERT','UPDATE') AND new.completed=1 THEN ` + insertEvent + ` END IF;
  RETURN NULL;
@@ -137,7 +149,8 @@ CREATE TRIGGER state_completed_year_history AFTER INSERT OR DELETE OR UPDATE OF 
  FOR EACH ROW EXECUTE FUNCTION state_completed_year_history();
 CREATE FUNCTION state_completed_year_ancestry() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- IF TG_OP='DELETE' THEN ` + reparent("old", "NULL") + ` ELSE ` + reparent("new", "new.show_key") + ` END IF;
+ IF TG_OP='DELETE' THEN ` + lockKey("old.key") + reparent("old", "NULL") + `
+ ELSE ` + lockKey("new.key") + reparent("new", "new.show_key") + ` END IF;
  RETURN NULL;
 END $$;
 CREATE TRIGGER state_completed_year_ancestry AFTER INSERT OR DELETE OR UPDATE OF show_key ON catalog_allocated_child

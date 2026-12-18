@@ -726,9 +726,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	if res != nil {
 		videoCopyAlternates = res.VideoCopyAlternates
 	}
-	alternateOrder := func(a, b core.Release) int {
-		return initialAlternateOrder(s, videoCopyAlternates, a, b)
-	}
+	sequentialStartup := false
 	var cooldown core.EarliestSourceCooldown
 	openFailuresSettled := true
 	noteOpenCooldown := func(err error) {
@@ -749,30 +747,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				break
 			}
 		}
-		if videoCopyAlternates == nil {
-			alternates = s.orderFallbackQuality(alternates)
-		} else if !slices.IsSortedFunc(alternates, alternateOrder) {
-			alternates = slices.Clone(alternates)
-			slices.SortStableFunc(alternates, alternateOrder)
-		}
+		alternates = orderInitialAlternates(s, alternates, videoCopyAlternates, verifiedAlternates, auto)
 		alternateCtx := context.WithValue(openCtx, verifiedAlternatesKey{}, verifiedAlternates)
 		if videoCopyAlternates != nil {
 			alternateCtx = context.WithValue(alternateCtx, initialVideoCopyKey{}, videoCopyAlternates)
-		}
-		if len(verifiedAlternates) > 0 && auto {
-			alternates = slices.Clone(alternates)
-			slices.SortStableFunc(alternates, func(a, b core.Release) int {
-				switch {
-				case videoCopyAlternates[a.ID] != videoCopyAlternates[b.ID]:
-					return alternateOrder(a, b)
-				case len(verifiedAlternates[a.ID]) > 0 && len(verifiedAlternates[b.ID]) == 0:
-					return -1
-				case len(verifiedAlternates[a.ID]) == 0 && len(verifiedAlternates[b.ID]) > 0:
-					return 1
-				default:
-					return 0
-				}
-			})
 		}
 		if s.caps.Protocol == "plex" {
 			alternates = m.plexAudioAlternates(ctx, audioSearch, alternates)
@@ -790,7 +768,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			recheckLocalFallback = false
 		}
-		if audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
+		if !sequentialStartup && audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
 			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && (len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) {
 			maxBudget := 0
 			if m.opts.MaxAttempts > 0 {
@@ -1121,7 +1099,15 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			// the enclosing startup timeout.
 			attemptOpenCtx = renewPlayHealthDeadline(openCtx)
 		}
+		cancelOpen := func() {}
+		if auto && !pinned && !fromResume && s.offlineOriginal == nil && boundedStartup(ctx, s.caps) && res.UnverifiedPlaybackFallback && !res.HealthVerified {
+			sequentialStartup = true
+			if m.attemptAllowed(attempt + 1) {
+				attemptOpenCtx, cancelOpen = m.unverifiedLeadContext(attemptOpenCtx, s, res, tried, audioRejected, videoCopyAlternates, verifiedAlternates, capFallbackAttempted)
+			}
+		}
 		g, err := m.openInitialGeneration(attemptOpenCtx, s, res, fallback, cached)
+		cancelOpen()
 		finishOpen()
 		if transientDatabaseOpen(err) {
 			if fallbackGen != nil {
@@ -1345,10 +1331,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
 		var mismatch *runtimeMismatchError
-		if core.SourceRetryAt(err).IsZero() && !errors.Is(err, core.ErrPlaybackSourceTimeout) && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
+		if core.SourceRetryAt(err).IsZero() && !alternativeCheckInterrupted(err) && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
-		if !pinned && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {
+		if !pinned && !alternativeCheckInterrupted(err) && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {
 			m.notePreferredOpenFailure(ctx, s, res.PreferenceUsed, res.Release.ID, err)
 		}
 		tried = append(tried, res.Release.ID)
@@ -1941,6 +1927,9 @@ func (m *Manager) openGenerationRetryDatabase(ctx context.Context, s *session, r
 // marked bad. When the probe fails for another reason, fallback supplies the
 // media info.
 func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Resolution, fallback func(size int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	resetPlexHeaderProbe(ctx)
 	if s.trials != nil {
 		ctx = s.trials.Context(ctx)
@@ -2082,11 +2071,17 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
 	m.noteLiveOpen(ctx, s.id, res, time.Since(openStarted), err)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if transientDatabaseOpen(err) {
 			return nil, preparingOpen(err)
 		}
+		if alternativeCheckInterrupted(err) {
+			return nil, err
+		}
 		m.rememberOpenFailure(s, res.Release, err)
-		if !pinned && permanentSourceFailure(err) {
+		if ctx.Err() == nil && !pinned && permanentSourceFailure(err) {
 			m.markBad(res.Release.ID, "invalid source on open")
 		}
 		openErr := fmt.Errorf("open %s: %w", res.Release.Name, err)
@@ -2149,6 +2144,15 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	if transientDatabaseOpen(err) {
 		return nil, preparingOpen(err)
+	}
+	if ctx.Err() != nil {
+		if g != nil {
+			m.dropGeneration(g)
+		}
+		return nil, ctx.Err()
+	}
+	if alternativeCheckInterrupted(err) {
+		return nil, err
 	}
 	if !errors.Is(err, errRuntimeMismatchDeferred) && !errors.Is(err, frontend.ErrVersionUnavailable) {
 		m.rememberOpenFailure(s, res.Release, err)
@@ -2366,6 +2370,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if info == nil {
 		info, prober, perr = m.probeMedia(pctx, g, src, false)
 	}
+	probeErr := pctx.Err()
 	cancel()
 	probeDuration := time.Since(probeStarted)
 	if perr == nil && info != nil {
@@ -2374,31 +2379,34 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
 	switch {
+	case ctx.Err() != nil:
+		m.dropGeneration(g)
+		return nil, ctx.Err()
 	case g.sourceFailure() != nil || g.articleMissing.Load():
 		failure := g.sourceFailure()
+		if probeErr != nil {
+			failure = probeErr
+		}
 		if failure == nil {
 			failure = errSourceBroken
 		}
 		m.dropGeneration(g)
-		if !pinned && permanentSourceFailure(failure) {
+		if ctx.Err() == nil && !pinned && !alternativeCheckInterrupted(failure) && permanentSourceFailure(failure) {
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, failure
-	case isPlaybackFileFailure(perr) && ctx.Err() == nil && !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead:
+	case isPlaybackFileFailure(perr) && probeErr == nil && !alternativeCheckInterrupted(perr) && ctx.Err() == nil && !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead:
 		m.rememberFileFailure(g, perr)
 		m.dropGeneration(g)
 		return nil, perr
 	case transientDatabaseOpen(perr):
 		m.dropGeneration(g)
 		return nil, preparingOpen(perr)
-	case ctx.Err() != nil:
-		m.dropGeneration(g)
-		return nil, ctx.Err()
-	case errors.Is(perr, core.ErrSourceUnavailable) || (prober == "native" && permanentSourceFailure(perr)):
+	case probeErr == nil && !alternativeCheckInterrupted(perr) && (errors.Is(perr, core.ErrSourceUnavailable) || prober == "native" && permanentSourceFailure(perr)):
 		// The native probe read the source directly, so the loopback
 		// server never saw the failure.
 		m.dropGeneration(g)
-		if !pinned && permanentSourceFailure(perr) {
+		if ctx.Err() == nil && !pinned && permanentSourceFailure(perr) {
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, perr

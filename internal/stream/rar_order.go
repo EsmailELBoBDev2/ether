@@ -180,10 +180,7 @@ func (b *builder) readRARHead(ctx context.Context, pf *postedFile, seg0 *segData
 		}
 		if needNext && pf.file.SegmentCount() > 1 && canBudget(fetches, maxFetches, 1) {
 			seg1, err1 := b.fetchCountedSeg(ctx, pf, 1, fetches)
-			if err1 != nil {
-				return nil, err1
-			}
-			if seg1 != nil && seg1.begin == seg0.end() {
+			if err1 == nil && seg1 != nil && seg1.begin == seg0.end() {
 				head := make([]byte, len(seg0.data)+len(seg1.data))
 				copy(head, seg0.data)
 				copy(head[len(seg0.data):], seg1.data)

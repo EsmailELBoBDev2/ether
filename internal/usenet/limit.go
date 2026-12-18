@@ -116,10 +116,12 @@ type connLimit struct {
 	// local closes cannot hide a real limit. A sliding window avoids dropping
 	// recent closes when an older window rolls over, and lets hedges account
 	// for sockets the server may still be tearing down.
-	lastClose    time.Time
-	closing      int           // sockets currently executing Close/Quit before TCP teardown completes
-	closeWake    chan struct{} // closed and cleared whenever a closing socket finishes
-	recentCloses []recentClose
+	lastClose       time.Time
+	closing         int           // sockets currently executing Close/Quit before TCP teardown completes
+	closeWake       chan struct{} // signalled when a socket closes or a handshake slot frees up
+	liveDialWaiters int
+	authDialing     int
+	recentCloses    []recentClose
 
 	// Speculative hedge dial accounting (guarded by pool.mu).
 	hedgeReserved  int       // admitted hedges not yet holding or dialing a socket
@@ -439,6 +441,7 @@ func (p *pool) dialSucceeded() {
 	resized := false
 	p.mu.Lock()
 	p.limit.dialing--
+	p.signalDialLocked()
 	p.limit.dialFails = 0
 	p.limit.dialAfter = time.Time{}
 	est := p.live - p.limit.dialing

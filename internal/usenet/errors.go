@@ -111,7 +111,7 @@ func isAuthRejection(msg string) bool {
 		"authentication failed", "authentication failure", "authentication denied", "authentication rejected",
 		"failed to authenticate", "invalid password", "wrong password", "bad password", "incorrect password",
 		"password rejected", "invalid credential", "bad credential", "incorrect credential",
-		"invalid user", "unknown user", "login failed", "too many failed login attempts",
+		"invalid user", "unknown user", "login failed", "failed sign-in", "too many failed login attempts",
 	} {
 		if strings.Contains(msg, hint) {
 			return true
@@ -121,8 +121,9 @@ func isAuthRejection(msg string) bool {
 }
 
 var (
-	accountCapacity = regexp.MustCompile(`\b(?:too many (?:simultaneous |concurrent )?|no (?:more |free )?|(?:max(?:imum)?|limit of) (?:[0-9]+ |number of |allowed |active |user |simultaneous |concurrent )*)(?:connections|sessions|logins|users|clients)\b|\b(?:connections?|sessions?) (?:limits?|quota|(?:slots? )?(?:are )?full|(?:are )?in use|exceeded)\b`)
-	ipCapacity      = regexp.MustCompile(`\b(?:simultaneous|another|multiple|too many) ip address(?:es)?\b`)
+	accountCapacity = regexp.MustCompile(`\b(?:too many (?:simultaneous |concurrent )?|no (?:more |free )?|(?:max(?:imum)?|limit of) (?:[0-9]+ |number of |allowed |active |user |simultaneous |concurrent )*)(?:connections|sessions|logins|users|clients)\b` +
+		`|\b(?:connections?|sessions?) (?:limits?|quota|(?:slots? )?(?:are )?full|(?:are )?in use|exceeded)\b`)
+	ipCapacity = regexp.MustCompile(`\b(?:simultaneous|another|multiple|too many) ip address(?:es)?\b`)
 )
 
 // isConnLimitMsg recognizes explicit account capacity wording across refusal codes.

@@ -206,6 +206,8 @@ func (r *hedgeRace) wasted(n int64) {
 	}
 }
 
+var errHedgeDialSkipped = errors.New("usenet: no spare handshake slot for hedge")
+
 var errBodyRaceSettled = errors.New("usenet: another attempt delivered the article")
 
 type hedgeResult struct {
@@ -321,6 +323,12 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 				return nil, primaryErr
 			}
 			hedged = nil
+			if errors.Is(r.err, errHedgeDialSkipped) {
+				hcancel(nil)
+				hcancel = nil
+				timer.Reset(h.policy.recheck)
+				timerC = timer.C
+			}
 		case <-timerC:
 			timerC = nil
 			consider()
@@ -352,7 +360,6 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		return nil, nil
 	}
 	race.setTarget(target)
-	target.hedges.Add(1)
 	hctx, hcancel := context.WithCancelCause(ctx)
 	// A provider reload or shutdown abandons the hedge rather than waiting.
 	stop := context.AfterFunc(target.ctx, func() { hcancel(context.Cause(target.ctx)) })
@@ -363,6 +370,12 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		defer h.release(id)
 		start := debuggate.Start(hctx, f.log)
 		part, wire, err := target.hedgeBody(hctx, id, groups)
+		if errors.Is(err, errHedgeDialSkipped) {
+			race.setTarget(nil)
+			out <- hedgeResult{err: err}
+			return
+		}
+		target.hedges.Add(1)
 		target.reportPlaybackTimeout(hctx, err)
 		if err == nil {
 			err = validateArticleSlot(hctx, part)
@@ -481,7 +494,8 @@ func (p *pool) reserveHedge(minSamples int, blocksWindow bool) bool {
 	}
 	neededDials := max(0, p.limit.hedgeReserved+1-len(p.idle))
 	if neededDials > 0 {
-		if now.Before(p.limit.dialAfter) || now.Before(p.limit.hedgeDialAfter) ||
+		if p.handshakesLocked()+neededDials > maxPoolHandshakes || p.limit.liveDialWaiters > 0 ||
+			now.Before(p.limit.dialAfter) || now.Before(p.limit.hedgeDialAfter) ||
 			p.live+p.closingLocked(now)+neededDials > p.effectiveLocked() {
 			p.mu.Unlock()
 			p.sem.Release(core.PriorityLive)

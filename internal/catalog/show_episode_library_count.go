@@ -135,12 +135,17 @@ func rebuildEpisodeLibraryCount(ctx context.Context, tx *sql.Tx) error {
 func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any) (string, []any, bool) {
 	shapeFilter := show
 	shapeFilter.GateShowAired = false
+	shapeFilter.StepAsideProtocol, shapeFilter.StepAsideRevision = "", 0
 	shape, ok := c.tallyShape(shapeFilter)
 	if !ok || shape.ranked || shape.genre != "" || shape.country != "" || shape.studioNames != "" ||
 		shape.years || shape.yearSet != nil || shape.first != nil {
 		return "", nil, false
 	}
 	unsettled, unsettledArgs := c.tallyUnsettled(shape, show)
+	if show.StepAsideProtocol != "" {
+		unsettled += ` UNION ALL SELECT key FROM media_server_hidden WHERE protocol=? AND key>? AND key<?`
+		unsettledArgs = append(unsettledArgs, show.StepAsideProtocol, showKeyStart, showKeyEnd)
+	}
 	if show.GateShowAired && show.ShowGateCutoff != 0 {
 		// A settled series with an aired regular episode always passes the
 		// gate. Recheck the others using the existing summary and evidence.
@@ -161,10 +166,15 @@ func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any
 			unsettled += " UNION ALL SELECT key FROM catalog_titles WHERE key IN (" + joinInts(pins.shows) + ")"
 		}
 	}
+	// Start from the exceptions and look up both rows by primary key.
+	// Driving from the parent summary would still visit every admitted show.
+	parentLookup := " CROSS JOIN catalog_episode_library_parent a ON a.show_key=u.key"
+	if store.DialectOf(c.db) == store.Postgres {
+		parentLookup = " CROSS JOIN LATERAL (SELECT * FROM catalog_episode_library_parent WHERE show_key=u.key LIMIT 1) a"
+	}
 	query := `SELECT known + COALESCE((
 		SELECT SUM((CASE WHEN ` + where + ` THEN 1 ELSE 0 END - a.included) * a.known)
-		FROM catalog_episode_library_parent a` + c.episodeCountShowJoin("a") + `
-		WHERE a.show_key IN (` + unsettled + `)
+		FROM (SELECT DISTINCT key FROM (` + unsettled + `) candidates) u` + parentLookup + c.episodeCountShowJoin("a") + `
 	),0) FROM catalog_episode_library_total WHERE id=1`
 	return query, append(append([]any{}, args...), unsettledArgs...), true
 }

@@ -133,6 +133,7 @@ export type ReasonKind =
   | "subtitles"
   | "container"
   | "hdr"
+  | "startup_recovery"
   | "client_setting"
   | "server_delivery"
   | "mp4_interleave"

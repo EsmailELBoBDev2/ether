@@ -144,6 +144,8 @@ export function reasonPhrase(kind: ReasonKind | "", detail: string): string {
       return d ? t("the file type ({format})", { format: d }) : t("the file type");
     case "hdr":
       return t("missing HDR or Dolby Vision support");
+    case "startup_recovery":
+      return t("a change to help playback start");
     case "client_setting":
       return t("the app's own quality settings");
     case "server_delivery":

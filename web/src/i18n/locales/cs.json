@@ -6586,6 +6586,7 @@
   "m_0d73e689bad5af": "Souběžná vylepšení",
   "m_0d73fc13612620": "Odesílá oznámení o přehrávání na adresy URL webhooků uložené ve vašem účtu Plex.",
   "m_0d74d87ba972c9": "Když je v mezipaměti místo, připraví další pravděpodobná přehrání.",
+  "m_0d765883afe2a2": "změny, která pomáhá spustit přehrávání",
   "m_0d7660daf6e8de": {
     "few": "Pozice {position}, kanál #{number}; posunou se {count} následující kanály.",
     "many": "Pozice {position}, kanál #{number}; posune se {count} následujících kanálů.",

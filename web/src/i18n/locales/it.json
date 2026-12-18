@@ -6458,6 +6458,7 @@
   "m_0d73e689bad5af": "Miglioramenti simultanei",
   "m_0d73fc13612620": "Invia gli avvisi di riproduzione agli indirizzi webhook salvati nel tuo account Plex.",
   "m_0d74d87ba972c9": "Prepara altre probabili riproduzioni quando c’è spazio nella cache.",
+  "m_0d765883afe2a2": "una modifica per facilitare l’avvio della riproduzione",
   "m_0d7660daf6e8de": {
     "many": "Posizione {position}, canale n. {number}; {count} canali successivi slittano.",
     "one": "Posizione {position}, canale n. {number}; {count} canale successivo slitta.",

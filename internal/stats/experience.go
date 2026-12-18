@@ -90,6 +90,9 @@ func classifyReason(reason string) (kind, detail string) {
 }
 
 func classifySessionReason(p *core.PlaySession) (kind, detail string) {
+	if p.DeliveryDecision != nil && p.DeliveryDecision.StartupAVC {
+		return "startup_recovery", ""
+	}
 	if p.DecisionVideoCopy && !p.DecisionAudioCopy {
 		return classifyConversionReason(p.DecisionReason, true)
 	}
@@ -101,6 +104,9 @@ func classifyTimelineReason(message, reason string) (kind, detail string) {
 }
 
 func classifyConversionReason(reason string, audioOnly bool) (kind, detail string) {
+	if reason == core.StartupRecoveryReason || strings.HasPrefix(reason, core.StartupRecoveryReason+". ") {
+		return "startup_recovery", ""
+	}
 	if !audioOnly && strings.Contains(reason, core.MP4InterleaveRemuxReason) {
 		return "mp4_interleave", ""
 	}

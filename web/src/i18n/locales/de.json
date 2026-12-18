@@ -6332,6 +6332,7 @@
   "m_0d73e689bad5af": "Gleichzeitige Verbesserungen",
   "m_0d73fc13612620": "Sendet Wiedergabemeldungen an die Webhook-Adressen aus Ihrem Plex-Konto.",
   "m_0d74d87ba972c9": "Bereitet bei freiem Cache-Speicher weitere wahrscheinliche Wiedergaben vor.",
+  "m_0d765883afe2a2": "einer Änderung, die den Wiedergabestart erleichtert",
   "m_0d7660daf6e8de": {
     "one": "Position {position}, Kanal #{number}; {count} nachfolgender Kanal verschiebt sich.",
     "other": "Position {position}, Kanal #{number}; {count} nachfolgende Kanäle verschieben sich."

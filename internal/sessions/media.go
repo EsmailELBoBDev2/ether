@@ -330,7 +330,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				d = *ps.DeliveryDecision
 			}
 			retry := frontend.PlanRequest{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol, Item: s.public.Item, Caps: s.caps, Intent: frontend.PlayIntent{Options: s.opts, AllowTranscoding: s.allowTranscoding}}
-			if b.applyStartupRecovery(ctx, &retry, ps, ps.Info, d) {
+			if b.applyStartupRecovery(ctx, &retry, ps, ps.Info, d, nil) {
 				s.caps, s.opts = retry.Caps, retry.Intent.Options
 				recovering, reencode = true, true
 			}
@@ -1911,6 +1911,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			if n, ok := transcode.ParseSegmentName(tail[0]); ok {
 				w, finish := trackMedia()
 				defer finish()
+				r = frontend.ObserveStartupSegment(r, b.Playback(), s.playID, n != transcode.InitSegment)
 				hs.ServeSegment(w, r, n)
 				return
 			}
@@ -1954,6 +1955,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 							w, finish := trackMedia()
 							defer finish()
 							b.traceFirstRendition(r, live, rung)
+							r = frontend.ObserveStartupSegment(r, b.Playback(), s.playID, n != transcode.InitSegment)
 							ls.ServeRungSegment(w, r, rung, n)
 							return
 						}
@@ -1985,6 +1987,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 					w, finish := trackMedia()
 					defer finish()
 					b.traceFirstRendition(r, live, rung)
+					r = frontend.ObserveStartupSegment(r, b.Playback(), s.playID, n != transcode.InitSegment)
 					hs.ServeSegment(w, r, n)
 					return
 				}
@@ -2013,6 +2016,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 				if n, ok := transcode.ParseSegmentName(tail[3]); ok && n >= 0 {
 					w, finish := trackMedia()
 					defer finish()
+					r = frontend.ObserveStartupSegment(r, b.Playback(), s.playID, rep == 0)
 					ds.ServeMedia(w, r, rep, n)
 					return
 				}

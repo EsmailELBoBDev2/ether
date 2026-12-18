@@ -2310,6 +2310,17 @@ func (m *Manager) TrackEncodedDelivery(id string) (record func(int), finish func
 		}
 }
 
+// TrackStartupSegment binds successful segment completion to the source
+// active when the response began.
+func (m *Manager) TrackStartupSegment(id string) func() {
+	s := m.lookup(id)
+	if s == nil {
+		return func() {}
+	}
+	g := s.current()
+	return func() { s.noteStartupMedia(g, m.now()) }
+}
+
 // Record output at the shared media response boundary. A new decision or a
 // newly spawned encoder alone does not prove that its output reached a viewer.
 func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
@@ -2878,10 +2889,11 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 func (m *Manager) finishSessionStop(s *session, g *generation) {
 	id := s.id
 	s.mu.Lock()
-	neverDelivered := !s.mediaDeliveredLocked() && (s.viewerState != "playing" || s.caps.InferBuffering)
+	delivered := s.startupMediaDeliveredLocked()
+	neverDelivered := !delivered && (s.viewerState != "playing" || s.caps.InferBuffering)
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
 		(!s.exp.pausedOpen || s.inputFailureReason != "") &&
-		(neverDelivered || (!s.redirect.confirmed && (s.exp.reported || s.caps.Protocol == "jellyfin"))) && !s.caps.NoPlaybackTelemetry &&
+		(s.inputFailureReason != "" || neverDelivered || (!delivered && (s.exp.reported || s.caps.Protocol == "jellyfin"))) && !s.caps.NoPlaybackTelemetry &&
 		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
 		s.exp.failure = cmp.Or(s.inputFailureReason, AppStoppedWaiting)
 	}
@@ -2999,6 +3011,9 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 		}
 		if s.directRestartReason != "" && s.cur != nil && d.Kind == core.DecisionTranscode && d.EncodesVideo(s.cur.infoSnapshot()) {
 			d.Reason = s.directRestartReason
+			if d.StartupAVC {
+				d.Reason = core.StartupRecoveryReason + ". " + d.Reason
+			}
 		}
 		changed := s.decision != d.Kind || s.decisionReason != d.Reason
 		hasVideo := s.cur == nil || !s.cur.videoAbsent()

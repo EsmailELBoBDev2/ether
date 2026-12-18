@@ -6339,6 +6339,7 @@
   "m_0d73e689bad5af": "Simultaneous enhancements",
   "m_0d73fc13612620": "Posts playback notifications to the webhook URLs saved in your Plex account.",
   "m_0d74d87ba972c9": "Warms other likely plays when cache space is available.",
+  "m_0d765883afe2a2": "a change to help playback start",
   "m_0d7660daf6e8de": {
     "one": "Position {position}, channel #{number}; {count} following channel shifts.",
     "other": "Position {position}, channel #{number}; {count} following channels shift."

@@ -6323,6 +6323,7 @@
   "m_0d73e689bad5af": "Eşzamanlı iyileştirmeler",
   "m_0d73fc13612620": "Oynatma bildirimlerini Plex hesabınızda kayıtlı webhook adreslerine gönderir.",
   "m_0d74d87ba972c9": "Önbellekte yer varsa oynatılması muhtemel diğer içerikleri de hazırlar.",
+  "m_0d765883afe2a2": "oynatmanın başlamasına yardımcı olan bir değişiklik",
   "m_0d7660daf6e8de": {
     "one": "Konum {position}, kanal #{number}; sonraki {count} kanal kayar.",
     "other": "Konum {position}, kanal #{number}; sonraki {count} kanal kayar."

@@ -1373,7 +1373,18 @@ func (c Chapter) OnTimeline(duration time.Duration) (Chapter, bool) {
 // excludes best-effort probes whose stream list may be incomplete.
 const ProbeFactsVersion = 14
 
+// MediaByteSpan identifies the portion of the original containing startup media.
+type MediaByteSpan struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"` // exclusive
+}
+
+func (s MediaByteSpan) Overlaps(start, end int64) bool {
+	return s.End > s.Start && start < s.End && end > s.Start
+}
+
 type MediaInfo struct {
+	StartupMedia           MediaByteSpan  `json:"startupMedia,omitzero"`
 	PreferredAudioLanguage string         `json:"-"` // playback profile preference, not a container fact
 	Has64bitOffsets        *bool          `json:"has64bitOffsets,omitempty"`
 	PoorlyInterleaved      bool           `json:"poorlyInterleaved,omitempty"` // MP4 audio and video chunks are far apart

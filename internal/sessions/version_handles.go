@@ -321,7 +321,9 @@ func (v *versionHandles) resolveItemVersion(ctx context.Context, scope frontend.
 			return checked.item, checked.release, err
 		}
 		target, err := v.ResolveListed(ctx, scope, item, handle)
-		return target.Item, target.Release, err
+		if !compactVersionID(v.protocol) || !errors.Is(err, core.ErrNotFound) {
+			return target.Item, target.Release, err
+		}
 	}
 	if storedOnly {
 		return v.lookupRow(ctx, scope, handle)
@@ -362,7 +364,8 @@ func (v *versionHandles) verifyResolvedVersion(ctx context.Context, scope fronte
 }
 
 func (v *versionHandles) ResolveListedPrefix(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, prefix string) (string, frontend.VersionTarget, error) {
-	if len(prefix) != 8 || scope.Protocol != "jellyfin" || !item.IsLocalFileKey() || !frontend.InfuseJellyfin(scope.Device.Client) {
+	if len(prefix) != 8 || v.protocol != "jellyfin" || scope.Protocol != v.protocol ||
+		!item.IsLocalFileKey() || !frontend.InfuseJellyfin(scope.Device.Client) {
 		return "", frontend.VersionTarget{}, core.ErrNotFound
 	}
 	if _, err := hex.DecodeString(prefix); err != nil {
@@ -376,6 +379,9 @@ func (v *versionHandles) ResolveListedPrefix(ctx context.Context, scope frontend
 	var match, selected string
 	for claims := (versionClaims{item: item, week: versionWeek(now), listed: true}); claims.live(now); claims.week-- {
 		for release := range offered {
+			if release == "" || len(release) > 512 {
+				continue
+			}
 			claims.release = release
 			for _, listed := range []bool{true, false} {
 				claims.listed = listed

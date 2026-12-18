@@ -19,8 +19,8 @@ import (
 // shows no picker. Rows here carry the owner's configured version menu
 // (Auto, then each configured slot), the same cheap projection Plex rows
 // already carry: no search, no resolve, no per-row offer check or write. A
-// slot's MediaSource Id is the id detail and PlaybackInfo would issue for it;
-// PlaybackInfo authorizes it for the played item (resolveSourceFor).
+// slot's MediaSource Id names the same selector as detail does.
+// PlaybackInfo authorizes the listed ID with its parent (resolveSourceFor).
 
 type listVersionScopeKey struct{}
 

@@ -129,11 +129,13 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					} else {
 						selector := "local:test"
 						if kind == "listed-version" {
-							selector, target.ListedRelease = slot, "local:test"
-						}
-						target.VersionHandle, err = versionAPI.Issue(ctx, scope, item, selector)
-						if err != nil {
-							t.Fatal(err)
+							target.VersionHandle = versionAPI.(frontend.ListedVersionHandles).ListedHandle(scope, item, slot)
+							target.ListedRelease = "local:test"
+						} else {
+							target.VersionHandle, err = versionAPI.Issue(ctx, scope, item, selector)
+							if err != nil {
+								t.Fatal(err)
+							}
 						}
 					}
 					offers, err := NewSourceOffers(db, broker, "silo")
@@ -213,7 +215,8 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 						} else {
 							_, err = db.Exec(`DELETE FROM sessions_detail_sources WHERE handle=?`, target.DetailSource)
 						}
-
+					} else if change == "expiry" {
+						err = versionAPI.(frontend.VersionHandleRevoker).RevokeVersionHandle(ctx, target.VersionHandle)
 					}
 					if err != nil {
 						t.Fatal(err)

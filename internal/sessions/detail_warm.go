@@ -266,7 +266,7 @@ func (b *Broker) precheckVersion(ctx context.Context, pre core.VersionPrechecker
 			return false
 		}
 	} else {
-		item, selector, err := h.lookupRow(ctx, scope, req.Version)
+		item, selector, err := h.resolveItemVersion(ctx, scope, req.Item, req.Version, true)
 		if err != nil || item != req.Item {
 			return false
 		}

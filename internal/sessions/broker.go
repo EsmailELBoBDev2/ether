@@ -1025,7 +1025,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		item, release, err := h.resolveItemVersion(ctx, scope, req.Item, req.Version, allowListedLookup || discStart && b.deps.DiscVariants != nil)
 		if err == nil && item == req.Item && discStart && b.deps.DiscVariants != nil {
 			if core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release) {
-				item, release, err = h.resolveRecord(ctx, scope, req.Version)
+				item, release, err = h.resolveItemVersion(ctx, scope, req.Item, req.Version, false)
 			} else {
 				discAttempt.release = release
 				// Disc discovery is authoritative for concrete disc handles. The

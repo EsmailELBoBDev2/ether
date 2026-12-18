@@ -142,13 +142,6 @@ func decodeVersionClaims(key []byte, protocol frontend.Protocol, handle string) 
 	}
 }
 
-// decodeVersionToken only decodes identity. Admission must also check expiry,
-// retirement and the parent via versionOfferSelector.
-func decodeVersionToken(key []byte, protocol frontend.Protocol, handle string) (core.RatingKey, string) {
-	claims := decodeVersionClaims(key, protocol, handle)
-	return claims.item, claims.release
-}
-
 // legacyVersionID authenticates a reverse lookup from an older node.
 func legacyVersionID(key []byte, protocol frontend.Protocol, item core.RatingKey, release string) string {
 	mac := hmac.New(sha256.New, key)

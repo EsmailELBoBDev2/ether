@@ -930,40 +930,40 @@ func (b *builder) planRAROrdered(ctx context.Context, vols []*postedFile) (*plan
 		return b.rarFullScan(ctx, vols)
 	}
 
-	read := func(k int) (*archive.RARFile, error) {
+	read := func(k int) (*archive.RARFile, int, error) {
 		maxFiles := 1
 		if hasMovieHint && k == n-1 {
 			maxFiles = 0
 		}
 		v, err := archive.ReadRARVolume(b.reader(ctx, vols[k]), vols[k].Size(), b.rarOptionsFor(ctx, vols[k], maxFiles))
 		if err != nil {
-			return nil, fmt.Errorf("stream: rar volume %d (%s): %w", k+1, vols[k].Name(), err)
+			return nil, -1, fmt.Errorf("stream: rar volume %d (%s): %w", k+1, vols[k].Name(), err)
 		}
 		if err := b.checkRARVolume(v); err != nil {
-			return nil, err
+			return nil, -1, err
 		}
 		if hasMovieHint && rarVideoFileCount(v.Files) > 1 {
-			return nil, nil
+			return nil, -1, nil
 		}
 		if (k > 0 && rarVolumeClaimsFirst(v)) || (v.Number >= 0 && v.Number != k) {
-			return nil, nil
+			return nil, -1, nil
 		}
 		if v.Format != v0.Format || len(v.Files) == 0 {
-			return nil, nil
+			return nil, -1, nil
 		}
 		f := &v.Files[0]
 		if f.Name != main.Name || !f.SplitBefore || !f.Stored || f.Encrypted || f.Solid || f.Dir || f.NonRegular {
-			return nil, nil
+			return nil, -1, nil
 		}
-		return f, nil
+		return f, v.Number, nil
 	}
-	f1, err := read(1)
+	f1, num1, err := read(1)
 	if err != nil {
 		return nil, err
 	}
-	fl := f1
+	fl, numLast := f1, num1
 	if n > 2 {
-		if fl, err = read(n - 1); err != nil {
+		if fl, numLast, err = read(n - 1); err != nil {
 			return nil, err
 		}
 	}
@@ -995,10 +995,21 @@ func (b *builder) planRAROrdered(ctx context.Context, vols []*postedFile) (*plan
 	p.rarTail = n
 	p.extendRARAnchors()
 	if err := p.init(); err != nil {
+		if core.DiscNavigation(ctx) || isISOName(p.name) {
+			return b.rarFullScan(ctx, vols)
+		}
+		// Archive headers must prove the positions of both continuation
+		// anchors. Filenames and regrouped ordering cannot prove adjacency.
+		if v0.Number != 0 || num1 != 1 || numLast != n-1 {
+			if err := p.rebuildExact(ctx, verifier{e: b.e, prio: b.prio, fo: b.fo}); err != nil {
+				return nil, err
+			}
+			return p, nil
+		}
 		// Even when the middle does not fit the model, the header-proven
 		// head and tail are enough to open an ordinary video and probe it.
 		// Resolve the middle only if a read actually needs it.
-		if core.DiscNavigation(ctx) || isISOName(p.name) || !p.initRARAnchors() {
+		if !p.initRARAnchors() {
 			return b.rarFullScan(ctx, vols)
 		}
 	}

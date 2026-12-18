@@ -69,7 +69,13 @@ func (b *Broker) collectSupersededLocked(replacement *brokerSession) []*brokerSe
 			if s.public.StaticRead || s.discAuthored || replacement.discAuthored {
 				continue
 			}
-			if s.confirmedPlayback && s.playbackID != "" && replacement.playbackID != "" &&
+			// The native Apple TV app has one player per device. A fresh
+			// delivery ID can replace playback even after the old ID reported
+			// playing (for example when changing quality).
+			appleTVReplacement := s.public.Device.ID != "" && s.public.Device.ID == replacement.public.Device.ID &&
+				plexAppleTVClient(string(s.public.Protocol), s.caps) &&
+				plexAppleTVClient(string(replacement.public.Protocol), replacement.caps)
+			if !appleTVReplacement && s.confirmedPlayback && s.playbackID != "" && replacement.playbackID != "" &&
 				s.playbackID != replacement.playbackID && s.public.Protocol == replacement.public.Protocol {
 				b.owners.retainFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID)
 				if b.policy(s.public.Protocol).ExternalAdmission {

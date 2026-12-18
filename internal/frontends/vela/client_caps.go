@@ -19,12 +19,6 @@ func clientBitrateKbps(bps int) int {
 	return max(1, bps/1000)
 }
 
-// titleDecodeCaps keeps the viewport out of source ranking and decode checks.
-func (c client) titleDecodeCaps() client {
-	c.MaxHeight = 0
-	return c
-}
-
 // Detail and Play build the same declaration with current network and owner rules.
 func (i *instance) clientCapabilities(r *http.Request, v *frontend.Viewer, c client) (frontend.CapabilityResult, error) {
 	if c.AudioOutput != nil && len(c.AudioCodecs) > 0 && !slices.ContainsFunc(c.AudioCodecs, frontend.IsEAC3) &&

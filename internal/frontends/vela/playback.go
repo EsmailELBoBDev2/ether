@@ -283,16 +283,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		fail(w, e, r)
 		return
 	}
-	options := frontend.DecideOptions{MaxBitrateKbps: clientBitrateKbps(b.Client.MaxBitrate), DirectPlay: true, DirectStream: b.Client.HLS || b.Client.MSE, AudioStream: -1, SubtitleStream: -1}
-	capabilityClient := b.Client
-	if b.TitleID != "" {
-		// A title's viewport bounds video encoding. The player can scale
-		// decoded source video after direct play or remux.
-		options.EncodeMaxWidth, options.EncodeMaxHeight = max(b.Client.MaxWidth, 0), max(b.Client.MaxHeight, 0)
-		capabilityClient = b.Client.titleDecodeCaps()
-	} else {
-		options.MaxWidth, options.MaxHeight = max(b.Client.MaxWidth, 0), max(b.Client.MaxHeight, 0)
-	}
+	options := frontend.DecideOptions{MaxWidth: max(b.Client.MaxWidth, 0), MaxHeight: max(b.Client.MaxHeight, 0), MaxBitrateKbps: clientBitrateKbps(b.Client.MaxBitrate), DirectPlay: true, DirectStream: b.Client.HLS || b.Client.MSE, AudioStream: -1, SubtitleStream: -1}
 	if vp := b.SDRViewport; vp != nil && vp.MaxWidth >= 2 && vp.MaxHeight >= 2 {
 		if hdr, dv := b.Client.declaredHDR(); !hdr && !dv {
 			options.SDRViewportMaxWidth = vp.MaxWidth
@@ -329,7 +320,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		i.unavailable(w, r)
 		return
 	}
-	declared, e := i.clientCapabilities(r, v, capabilityClient)
+	declared, e := i.clientCapabilities(r, v, b.Client)
 	if e != nil {
 		fail(w, e, r)
 		return
@@ -394,7 +385,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				"handler_to_admission_ms", now.Sub(handlerAt).Milliseconds())
 		}
 	}
-	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{VelaABROpening: b.ABR != nil, StartOver: item != 0 && b.PositionSeconds != nil && *b.PositionSeconds == 0, Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
+	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{StartOver: item != 0 && b.PositionSeconds != nil && *b.PositionSeconds == 0, Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
 	if e != nil {
 		e = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: item}, i.serverNow(), e)
 		if b.VersionID != "" && errors.Is(e, frontend.ErrNotFound) {
@@ -481,12 +472,6 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 	format, transport, mime := playbackTransport(plan, audioOnly, b.Client, clientCaps.EffectiveAlwaysEncodeVideo())
-	if b.ABR != nil && !audioOnly && plan.Decision.Kind == frontend.DecisionDirectPlay && !clientCaps.EffectiveAlwaysEncodeVideo() {
-		format, transport, mime = frontend.StreamDirect, "file", sourceMIME(plan.Media.Container)
-	} else if b.ABR != nil && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" &&
-		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
-		format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
-	}
 	var abrOriginal bool
 	if b.ABR != nil && format == frontend.StreamHLS && plan.Decision.Kind == frontend.DecisionDirectPlay &&
 		plan.OriginalOverClientCap == nil {
@@ -502,10 +487,10 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	stream := frontend.StreamRequest{
 		Format: format, Position: pos, LazyStart: true, PrimeOpening: format == frontend.StreamHLS && (b.discAuthored || b.TitleID != "" && !b.Queued && !audioOnly),
-		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS, StartedDecision: &startedDecision,
+		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS,
 	}
 	if b.ABR != nil && format == frontend.StreamHLS && !audioOnly {
-		stream.VelaABR, stream.VelaOpening = b.ABR, &opening
+		stream.VelaABR, stream.VelaOpening, stream.StartedDecision = b.ABR, &opening, &startedDecision
 		languages := requestDevice(r).Language
 		stream.VelaOpeningReason = func(reason string) string { return openingVariantReason(reason, languages) }
 	}

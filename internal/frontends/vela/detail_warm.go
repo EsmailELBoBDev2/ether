@@ -106,7 +106,7 @@ func (i *instance) warmDetail(r *http.Request, v *frontend.Viewer, d frontend.It
 		if !declared {
 			c = client{Device: device{ID: dev.ID, Name: dev.DeviceName, Platform: dev.Platform, AppVersion: dev.Version}}
 		}
-		capability, err := i.clientCapabilities(r, &viewer, c.titleDecodeCaps())
+		capability, err := i.clientCapabilities(r, &viewer, c)
 		if err != nil || ctx.Err() != nil {
 			return
 		}

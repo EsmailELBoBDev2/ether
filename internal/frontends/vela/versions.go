@@ -72,7 +72,7 @@ func (i *instance) versions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, negotiated := i.negotiatedClient(r, dev)
-	declared, err := i.clientCapabilities(r, v, c.titleDecodeCaps())
+	declared, err := i.clientCapabilities(r, v, c)
 	if err != nil {
 		fail(w, err, r)
 		return
@@ -166,7 +166,7 @@ func (i *instance) clearVersionChoice(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.Title.Type != frontend.TypeShow && d.Title.Key.Kind() != frontend.KindShow {
 		c, negotiated := i.negotiatedClient(r, dev)
-		declared, err := i.clientCapabilities(r, v, c.titleDecodeCaps())
+		declared, err := i.clientCapabilities(r, v, c)
 		if err != nil {
 			fail(w, err, r)
 			return
@@ -736,7 +736,7 @@ func versionDeliveryIntent(c client, negotiated bool) *frontend.PlayIntent {
 	return &frontend.PlayIntent{
 		Options: frontend.DecideOptions{
 			DirectPlay: true, DirectStream: c.HLS || c.MSE, AudioStream: -1, SubtitleStream: -1,
-			EncodeMaxWidth: max(c.MaxWidth, 0), EncodeMaxHeight: max(c.MaxHeight, 0), MaxBitrateKbps: clientBitrateKbps(c.MaxBitrate),
+			MaxWidth: max(c.MaxWidth, 0), MaxHeight: max(c.MaxHeight, 0), MaxBitrateKbps: clientBitrateKbps(c.MaxBitrate),
 		},
 		OriginalPlayback: c.OriginalPlayback,
 	}

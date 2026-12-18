@@ -112,12 +112,13 @@ func (c *countingCatalog) Grandchildren(ctx context.Context, k core.RatingKey) (
 }
 
 type longShow struct {
-	f     *fixture
-	db    *sql.DB
-	tmdb  *longShowTMDB
-	cat   *countingCatalog
-	clock atomic.Int64 // unix nanos
-	show  core.RatingKey
+	f             *fixture
+	db            *sql.DB
+	tmdb          *longShowTMDB
+	cat           *countingCatalog
+	waitRefreshes func()
+	clock         atomic.Int64 // unix nanos
+	show          core.RatingKey
 }
 
 func newLongShow(t *testing.T, seasons int) *longShow {
@@ -137,6 +138,8 @@ func newLongShow(t *testing.T, seasons int) *longShow {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ls.waitRefreshes = c.WaitRefreshes
+	t.Cleanup(ls.waitRefreshes)
 	ls.cat = &countingCatalog{Catalog: c}
 	ls.f = newFixture(func(d *testServerDeps) { d.Catalog = ls.cat })
 	t.Cleanup(func() { ls.f.srv.Close() })
@@ -246,6 +249,7 @@ func TestLongShowPageLoadsSeasonsOnce(t *testing.T) {
 		ls.cat.children.Store(0)
 		ls.cat.grandchildren.Store(0)
 		detail, children := ls.openShowPage(t)
+		ls.waitRefreshes()
 		fetches := ls.tmdb.seasonFetches()
 		if step.fetches == nil {
 			if len(fetches) != 52 {

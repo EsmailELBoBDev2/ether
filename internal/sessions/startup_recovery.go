@@ -36,20 +36,13 @@ const (
 	startupAVCEncode      = "h264-encode" // separate copied input from the compatibility encode
 )
 
-func fireTVStartupRecovery(protocol frontend.Protocol, caps core.ClientCaps) bool {
-	return protocol == "plex" && (frontend.IsFireTV(caps.Product, caps.Device) || frontend.IsFireTV("", caps.Model))
-}
-
 func plexAppleTVClient(protocol string, caps core.ClientCaps) bool {
 	return protocol == "plex" && strings.EqualFold(caps.Product, "Plex for Apple TV")
 }
 
-// Scope recovery on these clients to the source that failed. The prefix
-// excludes legacy device-wide observations, whose source is unknown.
-func startupFailurePrefix(protocol frontend.Protocol, caps core.ClientCaps, ps *core.PlaySession) string {
-	if !fireTVStartupRecovery(protocol, caps) && !plexAppleTVClient(string(protocol), caps) {
-		return ""
-	}
+// Scope recovery to the source that failed. Legacy device-wide observations
+// have no source identity and are never applied.
+func startupFailurePrefix(ps *core.PlaySession) string {
 	if revision := sourceRevision(ps); revision != "" {
 		return "source/" + revision + "/"
 	}
@@ -120,7 +113,7 @@ func (b *Broker) NoteEncoderStartupFailure(ctx context.Context, id, input string
 func (b *Broker) recordStartupVideoFailure(ctx context.Context, s *brokerSession, ps *core.PlaySession) {
 	codec, height := deliveredStartupVideo(ps, s.decision)
 	if codec != "" && height > 0 {
-		b.rememberStartupVideoFailure(ctx, s, startupFailurePrefix(s.public.Protocol, s.caps, ps), codec, height)
+		b.rememberStartupVideoFailure(ctx, s, startupFailurePrefix(ps), codec, height)
 	}
 }
 
@@ -157,7 +150,7 @@ func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) 
 	}
 	current.startupSuccessAt = pictured
 	b.mu.Unlock()
-	b.clearStartupVideoFailure(ctx, s, startupFailurePrefix(s.public.Protocol, s.caps, ps)+codec, height, pictured)
+	b.clearStartupVideoFailure(ctx, s, startupFailurePrefix(ps)+codec, height, pictured)
 }
 
 func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, ps *core.PlaySession, info core.MediaInfo, decision core.Decision) bool {
@@ -171,7 +164,7 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 		return false
 	}
 	key := deviceKey{viewer: req.Viewer.ID, protocol: req.Protocol, device: req.Device.ID}
-	failures := b.startupVideoFailuresForVersion(ctx, key, startupFailurePrefix(req.Protocol, req.Caps, ps), req.Caps.Version)
+	failures := b.startupVideoFailuresForVersion(ctx, key, startupFailurePrefix(ps), req.Caps.Version)
 	if len(failures) == 0 {
 		return false
 	}

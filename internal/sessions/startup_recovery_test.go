@@ -43,7 +43,7 @@ func TestPlexFireTVStartupRecoveryUsesOnlyTheFailedSource(t *testing.T) {
 				t.Fatalf("legacy observation changed Original playback: %+v", req)
 			}
 
-			prefix := startupFailurePrefix("plex", caps, failedSource)
+			prefix := startupFailurePrefix(failedSource)
 			b.rememberStartupVideoFailure(ctx, binding, prefix, startupAVCEncode, 1080)
 			retry := *failedSource
 			retry.ID = "new-play"
@@ -86,7 +86,7 @@ func TestPlexFireTVLoaderTransitionDoesNotRecordStartupFailure(t *testing.T) {
 	start := frontend.PlanRequest{Protocol: "plex", Viewer: &core.Viewer{ID: 7}, Item: ps.Key, Device: device, Caps: caps,
 		Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectStream: true}}}
 	key := deviceKey{viewer: 7, protocol: "plex", device: device.ID}
-	prefix := startupFailurePrefix("plex", caps, ps)
+	prefix := startupFailurePrefix(ps)
 	b.noteClientStartupRetry(ctx, start, ps, binding.public.ID)
 	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
 		t.Fatalf("ordinary loader transition counted as a failure: %v", got)
@@ -119,9 +119,10 @@ func TestStartupFailureLifetimeAndDeclaration(t *testing.T) {
 			device := core.Device{ID: key.device}
 			caps := core.ClientCaps{Version: "8.5.12", VideoCodecs: []string{"h264", "hevc"}}
 			binding := &brokerSession{public: frontend.Session{Protocol: key.protocol, ViewerID: key.viewer, Device: device}, caps: caps}
+			ps := &core.PlaySession{ID: "play", Info: core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1920, Height: 1080}}}}
+			prefix := startupFailurePrefix(ps)
 			b.storePlayCaps(ctx, key.viewer, key.protocol, key.device, caps)
-			b.rememberStartupVideoFailure(ctx, binding, "", startupAVCEncode, 1080)
-			ps := &core.PlaySession{Info: core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1920, Height: 1080}}}}
+			b.rememberStartupVideoFailure(ctx, binding, prefix, startupAVCEncode, 1080)
 			req := frontend.PlanRequest{Viewer: viewer, Protocol: key.protocol, Device: device, Item: item, Caps: caps}
 			req.Intent.Options.UserSelectedQuality = true
 			if b.applyStartupRecovery(ctx, &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}) {
@@ -132,24 +133,24 @@ func TestStartupFailureLifetimeAndDeclaration(t *testing.T) {
 			if !b.applyStartupRecovery(ctx, &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}) {
 				t.Fatal("routine bitrate limit disabled automatic startup recovery")
 			}
-			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); got[startupAVCEncode] != 1080 {
+			if got := b.startupVideoFailuresForVersion(ctx, key, prefix, caps.Version); got[startupAVCEncode] != 1080 {
 				t.Fatalf("missing current failure: %v", got)
 			}
 			now = now.Add(24*time.Hour + time.Second)
-			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); len(got) != 0 {
+			if got := b.startupVideoFailuresForVersion(ctx, key, prefix, caps.Version); len(got) != 0 {
 				t.Fatalf("expired failure survived: %v", got)
 			}
-			b.rememberStartupVideoFailure(ctx, binding, "", startupAVCEncode, 1080)
+			b.rememberStartupVideoFailure(ctx, binding, prefix, startupAVCEncode, 1080)
 			b.refreshStartupClientVersion(ctx, key.viewer, key.protocol, key.device, "8.5.13")
-			if got := b.startupVideoFailuresForVersion(ctx, key, "", "8.5.13"); len(got) != 0 {
+			if got := b.startupVideoFailuresForVersion(ctx, key, prefix, "8.5.13"); len(got) != 0 {
 				t.Fatalf("updated app inherited a failure: %v", got)
 			}
 			caps.Version = "8.5.13"
 			binding.caps = caps
-			b.rememberStartupVideoFailure(ctx, binding, "", startupAVCEncode, 1080)
+			b.rememberStartupVideoFailure(ctx, binding, prefix, startupAVCEncode, 1080)
 			caps.VideoCodecs = []string{"h264"}
 			b.storePlayCaps(ctx, key.viewer, key.protocol, key.device, caps)
-			if got := b.startupVideoFailuresForVersion(ctx, key, "", caps.Version); len(got) != 0 {
+			if got := b.startupVideoFailuresForVersion(ctx, key, prefix, caps.Version); len(got) != 0 {
 				t.Fatalf("changed decoder declaration inherited a failure: %v", got)
 			}
 		})
@@ -223,7 +224,7 @@ func TestVelaExplicitStartupFailures(t *testing.T) {
 			} else if err := b.Report(ctx, access, session.ID, frontend.Timeline{State: "buffering", DecoderError: true}); err != nil {
 				t.Fatal(err)
 			}
-			got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "vela", device: device.ID}, "", "")
+			got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "vela", device: device.ID}, startupFailurePrefix(ps), "")
 			if (got["h264"] == 1080) != tc.want || !tc.want && len(got) != 0 {
 				t.Fatalf("startup failures = %v, want learned = %v", got, tc.want)
 			}

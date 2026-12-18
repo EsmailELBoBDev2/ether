@@ -88,7 +88,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectStream: true, MaxBitrateKbps: 6000}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); len(got) != 0 {
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, startupFailurePrefix(ps), ""); len(got) != 0 {
 			t.Fatalf("upload budget drop recorded failure: %v", got)
 		}
 
@@ -96,7 +96,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 		req.Caps.UploadBudgetCapKbps = 0
 		req.Intent.Options.MaxBitrateKbps = 4000
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); got[startupAVCEncode] != 1080 {
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, startupFailurePrefix(ps), ""); got[startupAVCEncode] != 1080 {
 			t.Fatalf("client bitrate drop missed failure: %v", got)
 		}
 	})
@@ -113,7 +113,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: false, DirectStream: true, MaxBitrateKbps: 11000}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); got["h264"] != 1080 {
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, startupFailurePrefix(ps), ""); got["h264"] != 1080 {
 			t.Fatalf("direct play drop missed failure: %v", got)
 		}
 	})
@@ -131,7 +131,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: false, DirectStream: true}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, "", ""); got["h264"] != 1080 {
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, startupFailurePrefix(ps), ""); got["h264"] != 1080 {
 			t.Fatalf("StreamDirect fallback missed failure: %v", got)
 		}
 	})
@@ -161,7 +161,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			} else {
 				b.noteStartupVideoFailure(ctx, b.sessions["sess-1"])
 			}
-			if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, "", ""); len(got) != 0 {
+			if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, startupFailurePrefix(ps), ""); len(got) != 0 {
 				t.Fatalf("unexpected remembered failure: %v", got)
 			}
 		})

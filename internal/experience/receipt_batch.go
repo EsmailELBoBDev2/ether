@@ -141,20 +141,20 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 			return nil, ErrReceipt
 		}
 	}
-	if current != nil && !current() {
-		return nil, ErrRowViewStale
-	}
 	tokens := make([]string, len(subjects))
 	viewerID := viewer.ID
-	hashes := make([]string, len(subjects))
 	expires := s.opts.Now().Add(s.opts.TTL).Unix()
-	if protocol == "vela" && s.seal != nil && frontend.QuietIdentity(ctx) {
+	if s.seal != nil {
 		binding := receiptBinding(viewerID, device.ID, protocol)
 		for i, subject := range subjects {
 			tokens[i], err = s.sealReceipt(receiptToken{expires, generation, subject.Kind, subject.ID, string(subject.Purpose), subject.Rank, snapshots[i]}, binding)
 			if err != nil {
 				return nil, err
 			}
+		}
+		// Recheck the visit after sealing and before returning the batch.
+		if current != nil && !current() {
+			return nil, ErrRowViewStale
 		}
 		if after, err := viewerpolicy.Read(ctx, s.opts.DB); err != nil || after != epoch {
 			if err != nil {
@@ -164,6 +164,10 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 		}
 		return tokens, nil
 	}
+	if current != nil && !current() {
+		return nil, ErrRowViewStale
+	}
+	hashes := make([]string, len(subjects))
 	pending := make(map[string]pendingReceipt, len(subjects))
 	millis, e := receiptExpiresMillis(expires)
 	if e != nil {

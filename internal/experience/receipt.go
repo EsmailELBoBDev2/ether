@@ -55,7 +55,7 @@ type ReceiptSubject struct {
 }
 
 type ReceiptOptions struct {
-	VelaTokenKey []byte
+	VelaTokenKey []byte // Shared receipt key, retaining the original Vela key label.
 	VelaRowKey   []byte
 	DB           *sql.DB
 	Active       func(context.Context, int64) (*core.User, error)
@@ -153,7 +153,7 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 	default:
 		return ErrReceipt
 	}
-	stateless := interaction.Protocol == "vela" && strings.HasPrefix(interaction.Handle, velaReceiptPrefix)
+	stateless := strings.HasPrefix(interaction.Handle, velaReceiptPrefix)
 	var hash string
 	var epoch int64
 	if stateless {

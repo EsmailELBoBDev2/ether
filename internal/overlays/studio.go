@@ -179,10 +179,10 @@ func Presets() []Preset {
 			ID: "release_frame", Name: "Release frame",
 			Description: "A frame for release updates and a soft strip for scores and age",
 			Override: StyleOverride{
-				Enabled: boolPtr(true), Status: boolPtr(false), Quality: boolPtr(false),
+				Enabled: boolPtr(true), Status: boolPtr(false), Quality: boolPtr(true),
 				Ratings: boolPtr(true), Details: boolPtr(false), AgeRating: boolPtr(true),
 				ArtworkMode: ArtworkModeOriginal, Vignette: VignetteNone,
-				RibbonShape: RibbonShapeOff, QualityStyle: QualityStyleOff,
+				RibbonShape: RibbonShapeOff, QualityStyle: QualityStyleEdgePill,
 				RatingStyle: "sources", RatingLayout: RatingLayoutInfoStrip,
 				RatingSourceFormat: RatingSourceIcon, AgeRatingFormat: AgeRatingCheck,
 				StatusFrame: &StatusFrame{Enabled: true, Thickness: 8, Radius: 22, Shadow: true, Banner: "top"},

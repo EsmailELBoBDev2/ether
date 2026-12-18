@@ -172,7 +172,7 @@ func pendingQueue(err error) (*queuedPending, bool) {
 func (e *pendingError) Error() string   { return e.err.Error() }
 func (e *pendingError) Unwrap() []error { return []error{e.err, ErrPending} }
 
-// pending marks err (core.ErrNotCached) as a download left on the account.
+// pending marks an acquisition error as a download left on the account.
 func pending(torrentID string, err error) error {
 	if torrentID == "" {
 		return err
@@ -274,7 +274,7 @@ func (r AcquireRequest) finishCancelledTrial(ctx context.Context, err error, id 
 }
 
 func acquireCancelled(ctx context.Context, err error) bool {
-	return ctx.Err() != nil && errors.Is(err, ctx.Err())
+	return err != nil && ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx)))
 }
 
 // recordPositionalCache leaves unanswered hashes unknown.

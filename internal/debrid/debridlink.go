@@ -370,7 +370,9 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		if t != nil && len(t.Files) > 0 && !t.IsZip {
 			var err error
 			if chosen, err = req.Choose(dlFiles(t)); err != nil {
-				cleanup(reasonFailedTrial)
+				if !acquireCancelled(ctx, err) {
+					cleanup(reasonFailedTrial)
+				}
 				return nil, err
 			}
 			if f := dlFileByID(t, chosen.ID); f != nil && f.DownloadPercent >= 100 && f.DownloadURL != "" {

@@ -309,6 +309,11 @@ func (r *bodyDrainReader) Read(p []byte) (int, error) {
 		p = p[:min(len(p), r.remaining)]
 	}
 	n, err := r.Reader.Read(p)
+	if n == 0 && err != nil && r.abandoned != nil && r.abandoned() {
+		// Cancellation caught an actual blocked read. A decoder that
+		// probes the buffer again must not restart this stalled drain.
+		return r.stop(err)
+	}
 	if r.abandoned != nil && n > 0 {
 		r.readBytes += int64(n)
 		r.lastProgress = time.Now()

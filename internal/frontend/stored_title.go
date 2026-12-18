@@ -57,6 +57,26 @@ type CachedTitleBatchReader interface {
 	CachedGetMany(context.Context, []RatingKey) (map[RatingKey]Title, error)
 }
 
+// StoredHistoryTitleReader reads local titles for a history window in batch.
+// Callers must apply viewer policy before exposing the returned titles.
+type StoredHistoryTitleReader interface {
+	StoredHistoryTitles(context.Context, []RatingKey) ([]Title, error)
+}
+
+// StoredHistoryTitles reads a history window without discovery or persistent
+// writes. The second result reports whether the catalogue supports the read.
+func (h Host) StoredHistoryTitles(ctx context.Context, keys []RatingKey) ([]Title, bool, error) {
+	if h.Experience == nil {
+		return nil, false, nil
+	}
+	reader, ok := h.Experience.CatalogSource().(StoredHistoryTitleReader)
+	if !ok {
+		return nil, false, nil
+	}
+	titles, err := reader.StoredHistoryTitles(ctx, keys)
+	return titles, true, err
+}
+
 // ContinueEpisodesCatalog resolves the next continue-watching episode per show in batch.
 type ContinueEpisodesCatalog interface {
 	ContinueEpisodes(context.Context, []RatingKey) (map[RatingKey]*Title, error)

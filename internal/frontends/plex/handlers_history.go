@@ -213,12 +213,6 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) historyTitles(ctx context.Context, keys []frontend.RatingKey) []frontend.Title {
-	reader, ok := s.catalog().(interface {
-		StoredHistoryTitles(context.Context, []frontend.RatingKey) ([]frontend.Title, error)
-	})
-	if !ok {
-		return s.getTitles(ctx, keys)
-	}
 	var catalogKeys, pluginKeys []frontend.RatingKey
 	for _, key := range keys {
 		if s.isExpKindKey(key) {
@@ -227,7 +221,10 @@ func (s *Server) historyTitles(ctx context.Context, keys []frontend.RatingKey) [
 			catalogKeys = append(catalogKeys, key)
 		}
 	}
-	titles, err := reader.StoredHistoryTitles(ctx, catalogKeys)
+	titles, supported, err := s.getHost().StoredHistoryTitles(ctx, catalogKeys)
+	if !supported {
+		return s.getTitles(ctx, keys)
+	}
 	if err != nil {
 		s.log.Debug("read stored history titles", "err", err)
 	}

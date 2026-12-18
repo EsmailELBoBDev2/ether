@@ -285,7 +285,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			data := s.replaySegments[n]
 			// Start the same continuous run at zero so the first uncached
 			// segment continues the original mux clock.
-			if s.cur == nil && !s.pendingStart && r.Method == http.MethodGet {
+			if s.cur == nil && !s.pendingStart && !s.pauseReleased && r.Method == http.MethodGet {
 				s.wantTrack = 0
 				if err := s.startRunForLocked(0, false, "replayed opening"); err != nil {
 					s.log.Warn("cannot continue replayed HLS opening", "err", err)

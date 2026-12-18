@@ -780,7 +780,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.broadcastLocked()
 		}
 	}()
-	for s.reaping != nil || s.starting != nil || s.failedInputDrain != nil {
+	for s.reaping != nil || s.starting != nil || s.failedInputDrain != nil || !s.pausedInputDrainedLocked() {
 		barrier, reason := s.reaping, "encoder cleanup"
 		switch {
 		case s.starting != nil:
@@ -789,6 +789,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			barrier, reason = s.failedInputDrain, "failed input readers"
 		case rungExit != nil && barrier == rungCleanup:
 			barrier, reason = rungExit, "previous rung process exit"
+		case barrier == nil:
+			barrier, reason = s.pauseInputDrained, "paused input readers"
 		}
 		if s.adaptiveHLS {
 			s.log.Debug("encoder start waiting", "track", s.wantTrack, "segment", seg, "run", sequence, "reason", reason)

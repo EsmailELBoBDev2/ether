@@ -16,7 +16,7 @@ func (s *Session) releasePausedResources(now time.Time, after time.Duration) {
 	at := s.pausedAt.Load()
 	if at == 0 || now.Sub(time.Unix(0, at)) < after || s.closed || s.stoppedAt.Load() != 0 ||
 		s.liveInput || s.archiveInput || s.proto != core.ProtocolHLS || s.pauseReleased ||
-		s.pendingStart || s.encoder == nil || s.encoder.isSealed() {
+		s.pendingStart || s.activitySnapshot(now).busy || s.encoder == nil || s.encoder.isSealed() {
 		return
 	}
 	if !s.encoder.encoding.Load() && s.encoder.runs.Load() == 0 {
@@ -45,8 +45,8 @@ func (s *Session) releasePausedDASHOpeningLocked() bool {
 func (s *Session) releasePausedRunLocked(reason string) {
 	s.pauseRunLocked()
 	s.resumeAt = -1
-	// A segment already waiting when release begins cannot wake the run.
-	// A player that needs more data retries through the original media URL.
+	// Fence off requests from before the release. Subsequent media demand
+	// restarts on the same representation and media clock.
 	s.movedBy = s.reqSeq + 1
 	s.runSeq++
 	s.stopRunForLocked(reason)

@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,8 +71,9 @@ type routeSweepShardRow struct {
 }
 
 type routeSweepShardReport struct {
-	Index, Total int
-	Small, Large []routeSweepShardRow
+	Index, Total  int
+	FixtureDigest string
+	Small, Large  []routeSweepShardRow
 }
 
 func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, small, large perfharness.SweepResults) {
@@ -88,11 +91,22 @@ func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, smal
 			sample.Trace.Registration = ""
 			rows = append(rows, routeSweepShardRow{Key: key, Sample: sample})
 		}
+		slices.SortFunc(rows, func(a, b routeSweepShardRow) int {
+			return cmp.Or(
+				cmp.Compare(a.Key.Surface, b.Key.Surface),
+				cmp.Compare(a.Key.Method, b.Key.Method),
+				cmp.Compare(a.Key.Pattern, b.Key.Pattern),
+				cmp.Compare(a.Key.Client, b.Key.Client),
+				cmp.Compare(a.Key.Variant, b.Key.Variant),
+				cmp.Compare(a.Key.Phase, b.Key.Phase),
+			)
+		})
 		return rows
 	}
 	report := routeSweepShardReport{
 		Index: shard.index, Total: shard.total,
-		Small: entries(small), Large: entries(large),
+		FixtureDigest: os.Getenv(routeSweepPGFixtureDigestEnv),
+		Small:         entries(small), Large: entries(large),
 	}
 	data, err := json.Marshal(report)
 	if err == nil {
@@ -109,6 +123,7 @@ func mergeRouteSweepShards(t *testing.T, dir string, total int) (perfharness.Swe
 	if path == "" {
 		t.Fatal("ETHER_ROUTE_SWEEP_REPORT is required when merging route sweep shards")
 	}
+	expectedDigest := os.Getenv(routeSweepPGFixtureDigestEnv)
 	small, large := perfharness.SweepResults{}, perfharness.SweepResults{}
 	for index := range total {
 		file := filepath.Join(dir, fmt.Sprintf("shard-%d", index), filepath.Base(path)+".json")
@@ -123,6 +138,10 @@ func mergeRouteSweepShards(t *testing.T, dir string, total int) (perfharness.Swe
 		}
 		if report.Index != index || report.Total != total {
 			t.Errorf("route sweep shard %d has the wrong index or shard count", index)
+			continue
+		}
+		if report.FixtureDigest != expectedDigest {
+			t.Errorf("route sweep shard %d fixture digest mismatch: got %q, expected %q", index, report.FixtureDigest, expectedDigest)
 			continue
 		}
 		for _, scale := range []struct {

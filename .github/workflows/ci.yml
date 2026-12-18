@@ -795,20 +795,17 @@ jobs:
       - name: Scan reachable Go vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
-  route-sweep:
-    name: Client route scaling sweep (${{ matrix.backend }} / shard ${{ matrix.shard }})
+  route-sweep-pg-fixtures:
+    name: Build PostgreSQL route sweep fixtures
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    timeout-minutes: 50
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [postgres, sqlite]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    timeout-minutes: 40
+    outputs:
+      digest: ${{ steps.dump.outputs.digest }}
     services:
       postgres:
-        image: ${{ matrix.backend == 'postgres' && 'postgres:16' || '' }}
+        image: postgres:16
         env:
           POSTGRES_USER: ether
           POSTGRES_PASSWORD: ether
@@ -820,10 +817,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
-      CGO_ENABLED: "0"
-      ETHER_ROUTE_SWEEP_SHARD: ${{ matrix.shard }}/12
-      REPORT_NAME: route-sweep-042-${{ matrix.backend }}.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -832,38 +825,59 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Replay client requests at both library sizes
+      - name: Generate both disposable databases
         env:
-          ETHER_PERF_GATE_PG: ${{ matrix.backend == 'postgres' && 'postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable' || '' }}
-          MODE: ${{ matrix.backend == 'postgres' && 'large' || 'quick' }}
+          CGO_ENABLED: "0"
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          ETHER_PERF_GATE_PG: postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable
+          ETHER_ROUTE_SWEEP_BUILD_PG_FIXTURES: "1"
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/route-sweep"
-          export ETHER_ROUTE_SWEEP_REPORT="$RUNNER_TEMP/route-sweep/$REPORT_NAME"
-          args=()
-          if [ "$MODE" = quick ]; then args+=(-short); fi
-          bash scripts/ci/checks.sh run go test "${args[@]}" ./internal/app -run '^TestRouteScalingSweep$' -count=1 -timeout 40m -v -args -perf-gate="$MODE"
-      - name: Remove synthetic credentials from the shard report
-        if: always()
+          for scale in small large; do
+            docker exec "$PG_CONTAINER" createdb -U ether "ether_gate_route_${scale}_fixture"
+          done
+          bash scripts/ci/checks.sh run go test ./internal/app -run '^TestBuildRouteSweepPostgresFixtures$' -count=1 -timeout 30m -v
+      - name: Dump and fingerprint both scales
+        id: dump
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
         shell: bash
         run: |
-          report="$RUNNER_TEMP/route-sweep/$REPORT_NAME"
-          if [ -f "$report" ]; then
-            sed -E -i 's/((X-Plex-Token|X-Emby-Token|api_key|apikey|access_token|token|password)=)[^&|[:space:]]*/\1REDACTED/gI' "$report"
-          fi
-      - name: Retain shard evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          mkdir -p "$RUNNER_TEMP/route-sweep-fixtures"
+          cd "$RUNNER_TEMP/route-sweep-fixtures"
+          for scale in small large; do
+            docker exec "$PG_CONTAINER" pg_dump -U ether -Fc --compress=1 "ether_gate_route_${scale}_fixture" > "$scale.dump"
+          done
+          sha256sum small.dump large.dump > SHA256SUMS
+          digest=$(sha256sum SHA256SUMS)
+          printf 'digest=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: route-sweep-parts-${{ matrix.backend }}-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/route-sweep/
+          name: route-sweep-pg-fixtures
+          path: ${{ runner.temp }}/route-sweep-fixtures/
+          compression-level: 0
           overwrite: true
           retention-days: 14
           if-no-files-found: error
 
+  route-sweep:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/route-sweep-shards.yml
+    with:
+      backend: sqlite
+
+  route-sweep-pg:
+    needs: [changes, route-sweep-pg-fixtures]
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/route-sweep-shards.yml
+    with:
+      backend: postgres
+      fixture-digest: ${{ needs.route-sweep-pg-fixtures.outputs.digest }}
+
   route-sweep-report:
     name: Client route scaling report (${{ matrix.backend }})
-    needs: [changes, route-sweep]
+    needs: [changes, route-sweep, route-sweep-pg, route-sweep-pg-fixtures]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
@@ -874,6 +888,7 @@ jobs:
     env:
       CGO_ENABLED: "0"
       BACKEND: ${{ matrix.backend }}
+      ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST: ${{ matrix.backend == 'postgres' && needs.route-sweep-pg-fixtures.outputs.digest || '' }}
       ETHER_ROUTE_SWEEP_SHARD: 0/12
       REPORT_NAME: route-sweep-042-${{ matrix.backend }}.txt
     steps:
@@ -891,6 +906,10 @@ jobs:
       - name: Compare the full sweep
         shell: bash
         run: |
+          if [ "$BACKEND" = postgres ] && [ -z "$ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST" ]; then
+            echo "::error::PostgreSQL fixture setup produced no digest"
+            exit 1
+          fi
           export ETHER_ROUTE_SWEEP_MERGE="$RUNNER_TEMP/route-sweep-merge"
           export ETHER_ROUTE_SWEEP_REPORT="$RUNNER_TEMP/$REPORT_NAME"
           mkdir -p "$ETHER_ROUTE_SWEEP_MERGE"
@@ -1121,7 +1140,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, route-sweep, route-sweep-report, web, packaging]
+    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, route-sweep, route-sweep-pg, route-sweep-pg-fixtures, route-sweep-report, web, packaging]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

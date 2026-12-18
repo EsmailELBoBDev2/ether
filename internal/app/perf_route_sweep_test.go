@@ -89,7 +89,7 @@ func TestRouteScalingSweep(t *testing.T) {
 		return results
 	}
 	var s, l perfharness.SweepResults
-	t.Run("scales", func(t *testing.T) {
+	scalesOK := t.Run("scales", func(t *testing.T) {
 		t.Run("small", func(t *testing.T) {
 			t.Parallel()
 			s = replay(t, "small", small)
@@ -102,7 +102,7 @@ func TestRouteScalingSweep(t *testing.T) {
 	if s == nil || l == nil {
 		return // A scale already reported its setup failure. Keep the partial report.
 	}
-	if shard.total > 1 {
+	if shard.total > 1 && scalesOK {
 		writeRouteSweepShard(t, path, shard, s, l)
 	}
 	reportRouteSweep(t, path, s, l)

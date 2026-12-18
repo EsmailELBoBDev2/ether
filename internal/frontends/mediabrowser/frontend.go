@@ -375,10 +375,16 @@ func (i *instance) Close(context.Context) error {
 		i.personal.issueTimer.Stop()
 	}
 	i.personal.mu.Unlock()
+	i.flushBackground()
+	return nil
+}
+
+// flushBackground waits for the current batch of admitted workers without
+// canceling it. Delayed credits enter the tracker when their timer fires.
+func (i *instance) flushBackground() {
 	if idle := i.work.Idle(); idle != nil {
 		<-idle
 	}
-	return nil
 }
 
 func (i *instance) BackgroundSignals() []<-chan struct{} {

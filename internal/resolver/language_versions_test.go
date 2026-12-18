@@ -229,23 +229,25 @@ func TestLanguageSlotFallsBackToUntaggedRelease(t *testing.T) {
 	pool := svc.menuAudioCandidates(ranked, []string{slot.Language}, title)
 	slots, picks := svc.menuSlotPicks(core.QualityProfile{}, req, core.MaxVariants, []string{slot.Language}, pool, dub, nil)
 	i := slices.Index(slots, slot)
-	if i < 0 || picks[i].ID != slot.id() {
-		t.Fatalf("menu should keep the English slot as a search target, got slots %v and picks %v", slots, picks)
+	if i >= 0 && picks[i].ID != "" {
+		t.Fatalf("menu should have no English pick, got %v", picks[i])
 	}
-
+	if len(pool) != 1 || pool[0].rel.ID != dub.ID {
+		t.Fatalf("shared menu pool should only contain the admitted copy, got %+v", pool)
+	}
 	// A previously listed file is still subject to today's audio evidence.
 	stalePicks := []core.Release{dub}
 	matcher := svc.newSlotMatcher(slot, 0, stalePicks, core.Release{}, title.Language)
-	got, _, _ := partitionSlotCandidates(matcher, 0, stalePicks, pool)
+	got, _, _ := partitionSlotCandidates(matcher, 0, stalePicks, pool, ranked)
 	if len(got) != 2 || got[0].rel.ID != untagged.ID || got[1].rel.ID != "second-untagged" {
 		t.Fatalf("expected only the untagged copies in ranked order, got %+v", got)
 	}
-	got, _, _ = partitionSlotCandidates(matcher, 0, stalePicks, ranked[:2])
+	got, _, _ = partitionSlotCandidates(matcher, 0, stalePicks, pool, ranked[:2])
 	if len(got) != 0 {
 		t.Fatalf("French copies must not fill the English slot, got %+v", got)
 	}
 	english := langRel("english", "english")
-	got, _, _ = partitionSlotCandidates(matcher, 0, stalePicks, append(pool, candidate{rel: english}))
+	got, _, _ = partitionSlotCandidates(matcher, 0, stalePicks, append(pool, candidate{rel: english}), ranked)
 	if len(got) != 1 || got[0].rel.ID != english.ID {
 		t.Fatalf("a match should take precedence over untagged copies, got %+v", got)
 	}

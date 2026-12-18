@@ -272,6 +272,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 	}
 	var written bool
 	var writtenLoc location
+	// Stores that bring new evidence clear a Dead seen on the current
+	// providers; the same post from another indexer brings none.
+	clears := r.Torrent != nil || p.OwnerMatch || strings.HasPrefix(source, "import:") || source == "legacy:nzb"
 	var checkedCap *quotaCap
 	var quotaUsed int64
 	var quotaCount int
@@ -328,6 +331,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 						r = *merged
 						r.Key = k
 						write = true
+						clears = true
 					}
 				}
 			}
@@ -370,10 +374,17 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
-		// Keep never revives a release whose articles or torrent were found
-		// dead. The predicate is rechecked under the row lock.
+		// A Dead seen on the current providers outlives eviction and an
+		// ordinary store; a removed record's tombstone does not.
+		keep := `(?=0 AND dead IN (0,2) AND ` + stickyDead + `)`
+		args := []any{flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP}
+		stickyArgs := v.stickyArgs()
+		for range 3 {
+			args = append(append(append(args, flag(clears)), stickyArgs...), HealthDead)
+		}
+		// Recheck under the row lock so Keep cannot revive a dead release.
 		keepGuard := ""
-		args := []any{flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, HealthDead, HealthDead, k}
+		args = append(args, k)
 		if core.KeepWork(ctx) {
 			keepGuard = " AND health<>?"
 			args = append(args, HealthDead)
@@ -381,8 +392,9 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		res, e := tx.ExecContext(ctx, `UPDATE vault_releases
 			SET private=CASE WHEN ?=1 THEN 1 ELSE private END,
 				profile_fp=CASE WHEN ?<>'' THEN ? ELSE profile_fp END,
-				health=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health END,
-				health_at=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health_at END,
+				health=CASE WHEN `+keep+` THEN health WHEN dead<>0 OR health=? THEN 0 ELSE health END,
+				health_at=CASE WHEN `+keep+` THEN health_at WHEN dead<>0 OR health=? THEN 0 ELSE health_at END,
+				outcome_scope=CASE WHEN `+keep+` THEN outcome_scope WHEN dead<>0 OR health=? THEN '' ELSE outcome_scope END,
 				dead=0
 			WHERE key=?`+keepGuard, args...)
 		if e != nil {

@@ -4084,7 +4084,7 @@ func (c *Client) testReport(ctx context.Context, report TestReport) TestReport {
 // touchVaultForRead records a vault hit without letting live playback wait 10s
 // on SQLite write contention for an optional counter update.
 func touchVaultForRead(ctx context.Context, v vault.Store, key vault.Key) {
-	if v == nil {
+	if v == nil || vault.IsUncountedRead(ctx) {
 		return
 	}
 	if core.IsPlaybackDelivery(ctx) {

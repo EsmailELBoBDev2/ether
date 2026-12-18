@@ -66,12 +66,13 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	dataDir := a.opts.DataDir
 	// Usenet, cache, stream engine. The dialer reads the live proxy policy.
 	a.applyOutbound(cfg)
-	a.fetcher = usenet.New(cfg.Usenet.Providers, usenet.Options{Logger: log.With("component", "usenet"), MinIdle: cfg.Usenet.MinIdle, Balanced: cfg.Usenet.Balanced(), PrefetchFraction: cfg.Usenet.PrefetchFraction(), TraceProtocol: os.Getenv("ETHER_USENET_TRACE") == "1", DialContext: egress.Dial, OnStateChange: a.publishDashboard, Events: a.eventBus})
+	a.fetcher = usenet.New(cfg.Usenet.Providers, usenet.Options{Logger: log.With("component", "usenet"), MinIdle: cfg.Usenet.MinIdle, Balanced: cfg.Usenet.Balanced(), PrefetchFraction: cfg.Usenet.PrefetchFraction(), TraceProtocol: os.Getenv("ETHER_USENET_TRACE") == "1", DialContext: egress.Dial, OnStateChange: a.usenetStateChanged, Events: a.eventBus})
 	a.closers = append(a.closers, func() { a.fetcher.Close() })
 	local, err := a.openStartupCache(ctx, cfg)
 	if err != nil {
 		return err
 	}
+	a.startRechecker(ctx, cfg.Server.NodeRoles)
 	a.engine = stream.New(a.fetcher, a.cache, a.vaultStreamOptions(cfg), log.With("component", "stream"))
 	a.closers = append(a.closers, func() { a.engine.Close() })
 
@@ -259,7 +260,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, a.releaseHealth.Close)
 	a.sources.SetUsenetDescriptorCheck(a.releaseHealth.CheckBlocklist)
 	a.cfg.Subscribe(func(c config.Config) { a.releaseHealth.UpdateSubscriptions(c.Usenet.ReleaseHealth) })
-	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{OfflineLocalFile: a.hasOfflineLocalFile, ReleaseHealth: a.releaseHealth, PinVisibilityChanged: a.invalidatePinVisibility, Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), ForgetRejected: a.indexers.ForgetRejected, EpisodeCrosswalk: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
+	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{OfflineLocalFile: a.hasOfflineLocalFile, ReleaseHealth: a.releaseHealth, PinVisibilityChanged: a.invalidatePinVisibility, Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), ProviderScope: a.fetcher.Scope, DeadHereKey: a.indexers.DeadHereKey, ForgetRejected: a.indexers.ForgetRejected, EpisodeCrosswalk: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
 		show := req.ArrTitleKey
 		if show.Kind() != core.KindShow && req.IDs.TMDB > 0 {
 			show = core.ShowKey(req.IDs.TMDB)

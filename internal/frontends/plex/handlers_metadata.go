@@ -473,10 +473,13 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
 			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
-			if titlePage != nil && !pr.playbackMetadata && !s.isExpKindKey(t.Key) &&
+			if pageSource && r.Method == http.MethodGet && !pr.HasPage && titlePageClient(pr) &&
+				!pr.playbackMetadata && !s.isExpKindKey(t.Key) &&
 				(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode) && s.playableTitle(ctx, pr.User, t) {
+				// A live invalidation can cause a lean re-fetch of the open item.
+				// It can read the page's facts without scheduling another search.
 				s.projectTitlePageFacts(pr, t, &md)
-				lookupPage = !pr.detailTracksKnown
+				lookupPage = titlePage != nil && !pr.detailTracksKnown
 			}
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && !pr.detailTracksKnown {

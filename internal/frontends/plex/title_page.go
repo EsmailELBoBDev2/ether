@@ -158,7 +158,11 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool, 
 			return
 		}
 		lookupCtx, stop := context.WithTimeout(ctx, 45*time.Second)
-		info, found := source.LookupTitlePage(lookupCtx, frontend.ResolveRequest{Title: &title, User: &viewer, Client: caps}, searchAll)
+		var info frontend.MediaInfo
+		var found bool
+		if lookupCtx.Err() == nil && searchAll == s.cfg().Resolver.SearchAllOnTitleOpen {
+			info, found = source.LookupTitlePage(lookupCtx, frontend.ResolveRequest{Title: &title, User: &viewer, Client: caps}, searchAll)
+		}
 		finished := lookupCtx.Err() == nil
 		stop()
 		state.mu.Lock()
@@ -236,6 +240,7 @@ func (s *Server) projectTitlePageFacts(pr *Request, t *frontend.Title, md *model
 		return
 	}
 	audio := pickAudio(info, s.audioLanguages(pr.User))
+	audioShown := false
 	video := info.Video()
 	for i := range media.Part[0].Stream {
 		stream := &media.Part[0].Stream[i]
@@ -254,7 +259,8 @@ func (s *Server) projectTitlePageFacts(pr *Request, t *frontend.Title, md *model
 				stream.ExtendedDisplayTitle = extendedTitle(*video, stream.DisplayTitle, plexCodec(video.Codec))
 			}
 		case 2:
-			if audio >= 0 && audio < len(info.Streams) && info.Streams[audio].Codec != "" {
+			if !audioShown && audio >= 0 && audio < len(info.Streams) && info.Streams[audio].Codec != "" {
+				audioShown = true
 				track := info.Streams[audio]
 				stream.Codec, stream.Channels = plexCodec(track.Codec), track.Channels
 				stream.DisplayTitle = audioDisplayTitle(track)

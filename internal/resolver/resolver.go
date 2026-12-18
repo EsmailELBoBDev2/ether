@@ -3591,6 +3591,9 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		if !entry.incomplete || core.CachedIndexerSearch(ctx) {
 			return true
 		}
+		if core.CompleteDetailSearch(ctx) {
+			return false
+		}
 		if entry.incompleteScope != "" && (early == nil || entry.incompleteScope != early.shareKey) {
 			return false
 		}

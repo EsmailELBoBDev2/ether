@@ -14,6 +14,9 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		return nil
 	}
 	ctx = core.WithCatalogViewer(ctx, req.User)
+	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(title, s.membershipFor(ctx, title)))
+	req.Client = dec.caps
+	wanted := wantedAudio(dec.profile, req.User, s.catalogLanguage())
 	var search core.SearchRequest
 	var rows []core.Release
 	if searchAll {
@@ -21,7 +24,7 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		search = s.searchRequest(ctx, title)
 		search.UsenetOnly = usenetOnlyConfigured(s.resolverCfg())
 		var err error
-		rows, _, err = s.searchWithNumbering(ctx, &search, false)
+		rows, _, err = s.searchWithNumbering(withSeasonSplit(ctx, wanted, title), &search, false)
 		if err != nil || ctx.Err() != nil {
 			return nil
 		}
@@ -37,12 +40,11 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		rows = withRelease(rows, pin.Release)
 		pinID = pin.Release.ID
 	}
-	if choice := s.viewerTitleChoiceForResolve(req, nil); choice != nil {
+	choice := s.viewerTitleChoiceForResolve(req, nil)
+	if choice != nil {
 		rows = withRelease(rows, choice.Release)
 	}
 	rows = s.menuLocalFiles(ctx, req, rows)
-	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(title, s.membershipFor(ctx, title)))
-	req.Client = dec.caps
 	ranked, _, err := s.rankCandidatesLocal(forVersionMenu(ctx), req, search, dec.profile, rows, nil, pinID, true)
 	if err != nil || ctx.Err() != nil {
 		return nil
@@ -52,9 +54,8 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 	if len(ranked) == 0 {
 		return nil
 	}
-	wanted := wantedAudio(dec.profile, req.User, s.catalogLanguage())
 	if searchAll {
-		auto, _ := s.slotAutoWithSource(req, ranked, s.viewerTitleChoiceForResolve(req, nil), s.viewerShowChoiceForResolve(req))
+		auto, _ := s.slotAutoWithSource(req, ranked, choice, s.viewerShowChoiceForResolve(req))
 		if auto.ID == "" {
 			return nil
 		}

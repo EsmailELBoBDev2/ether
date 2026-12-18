@@ -26,7 +26,8 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 	defer stop()
 	// Continue waiting for the first rows past the ordinary partial cutoff.
 	deadline := time.Now().Add(frontend.PlexHomeFirstPaintBudget)
-	if requestDeadline, ok := ctx.Deadline(); ok && requestDeadline.Before(deadline) {
+	done := ctx.Done()
+	if requestDeadline, ok := ctx.Deadline(); done != nil && ok && requestDeadline.Before(deadline) {
 		deadline = requestDeadline
 	}
 	firstPaint := time.NewTimer(time.Until(deadline) - 100*time.Millisecond)
@@ -161,7 +162,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		}
 		if progress != nil && responseexpiry.Valid(progress.until, s.now()) && progress.checks.Valid(ctx) {
 			publishHomePartial(r, progress.body)
-			if expired || firstPaintExpired || updated == nil || progress.pluginPartial {
+			if expired || firstPaintExpired || updated == nil || progress.pluginPartial || ctx.Err() != nil {
 				s.writeManagedHomePartial(w, r, progress)
 				return
 			}
@@ -181,9 +182,9 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			cutoff = nil
 		case <-firstPaint.C:
 			firstPaintExpired = true
-		case <-ctx.Done():
-			writeHomeUnavailable(w)
-			return
+		case <-done:
+			// Recheck progress in case a row was published as the request expired.
+			firstPaintExpired = true
 		}
 	}
 }

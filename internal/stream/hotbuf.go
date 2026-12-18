@@ -97,11 +97,11 @@ func (h *hotBuffer) put(k segKey, s *segData, aliases ...map[string]struct{}) {
 	}
 	limit := h.budget()
 	if limit <= 0 || int64(cap(s.data)) > limit {
-		h.trimLocked(limit)
 		// The old slot is superseded even when its replacement cannot fit.
 		if el := h.items[k]; el != nil {
 			h.remove(el)
 		}
+		h.trimLocked(limit)
 		return
 	}
 	if el, ok := h.items[k]; ok {
@@ -145,6 +145,8 @@ func (h *hotBuffer) retain(s *segData) {
 }
 
 func (h *hotBuffer) release(s *segData) {
+	// These refs count cached keys only. Readers and lent slices hold Go
+	// references of their own, so releasing a key only changes accounting.
 	if h.refs[s]--; h.refs[s] <= 0 {
 		delete(h.refs, s)
 		h.used -= int64(cap(s.data))

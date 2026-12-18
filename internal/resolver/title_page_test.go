@@ -34,6 +34,9 @@ func TestTitlePageSearchKeepsCachedAnswerFreshness(t *testing.T) {
 	// A negative Play verdict must keep its authority even after the
 	// underlying search answer expires.
 	svc.setAvailability(t.Context(), int64(title.Key), false, time.Hour)
+	if got := svc.searchTitlePage(ctx, &req); len(got) != 0 || idx.searches.Load() != 0 {
+		t.Fatal("page used a cached release after a failed Play")
+	}
 	clock.add(before.expires.Sub(clock.now()) + time.Second)
 	if got := svc.searchTitlePage(ctx, &req); len(got) != 0 || idx.searches.Load() != 0 {
 		t.Fatal("page tried to revive the failed answer")

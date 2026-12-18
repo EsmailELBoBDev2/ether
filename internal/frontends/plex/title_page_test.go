@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -16,6 +17,7 @@ type titlePageTestSource struct {
 	lookups atomic.Int64
 	refills atomic.Int64
 	run     func(context.Context, frontend.ResolveRequest)
+	info    frontend.MediaInfo
 }
 
 func (*titlePageTestSource) Variants(context.Context, frontend.ResolveRequest, int) ([]frontend.ReleaseVariant, error) {
@@ -32,7 +34,7 @@ func (s *titlePageTestSource) LookupTitlePage(ctx context.Context, req frontend.
 	if s.run != nil {
 		s.run(ctx, req)
 	}
-	return frontend.MediaInfo{}, false
+	return s.info, len(s.info.Streams) != 0
 }
 
 type titlePageTestPlayback struct {
@@ -49,6 +51,12 @@ func TestTitlePageLatestPerDevice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(func(d *testServerDeps) { d.DisableEnrichment = true })
 		defer f.srv.Close()
+		saved := f.srv.testConfig()
+		f.srv.setTestConfig(func() frontend.HostConfig {
+			cfg := saved()
+			cfg.Resolver.SearchAllOnTitleOpen = true
+			return cfg
+		})
 		type waitStep struct {
 			ctx     context.Context
 			elapsed chan struct{}
@@ -64,9 +72,13 @@ func TestTitlePageLatestPerDevice(t *testing.T) {
 				return false
 			}
 		}
-		started := make(chan context.Context, 1)
-		source := &titlePageTestSource{run: func(ctx context.Context, _ frontend.ResolveRequest) {
-			started <- ctx
+		type startedLookup struct {
+			ctx context.Context
+			key frontend.RatingKey
+		}
+		started := make(chan startedLookup, 1)
+		source := &titlePageTestSource{run: func(ctx context.Context, req frontend.ResolveRequest) {
+			started <- startedLookup{ctx: ctx, key: req.Title.Key}
 			<-ctx.Done()
 		}}
 		f.srv.setVariants(source)
@@ -92,14 +104,17 @@ func TestTitlePageLatestPerDevice(t *testing.T) {
 		}
 		close(running.elapsed)
 		synctest.Wait()
-		var runningLookup context.Context
+		var runningLookup startedLookup
 		select {
 		case runningLookup = <-started:
+			if runningLookup.key != bbE2.Key {
+				t.Fatalf("started %v, want the latest episode", runningLookup.key)
+			}
 		default:
 			t.Fatal("latest episode did not start")
 		}
 		schedule(first, &alien)
-		if runningLookup.Err() != context.Canceled || unrelated.ctx.Err() != nil || source.lookups.Load() != 1 {
+		if runningLookup.ctx.Err() != context.Canceled || unrelated.ctx.Err() != nil || source.lookups.Load() != 1 {
 			t.Fatal("replacement must cancel only the same device's running lookup")
 		}
 	})
@@ -109,10 +124,13 @@ func TestTitlePageTriggerAndLeanRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(func(d *testServerDeps) { d.DisableEnrichment = true })
 		defer f.srv.Close()
-		source := &titlePageTestSource{}
+		source := &titlePageTestSource{info: frontend.MediaInfo{Streams: []frontend.StreamInfo{
+			{Type: "video", Codec: "h264", Width: 1280, Height: 720},
+			{Type: "audio", Codec: "aac", Channels: 2},
+		}}}
 		f.srv.setVariants(source)
 		playback := &titlePageTestPlayback{fakePlayback: f.playback}
-		f.srv.setPlayback(playback)
+		f.srv.d.Playback = playback
 		f.srv.titlePages.wait = func(context.Context, time.Duration) bool { return true }
 
 		const detailOptions = "?includeExtras=1&includeRelated=1"
@@ -141,8 +159,8 @@ func TestTitlePageTriggerAndLeanRefresh(t *testing.T) {
 			t.Fatalf("page opened %d lookups, want 1", got)
 		}
 		refills, warms := source.refills.Load(), playback.warms.Load()
-		if r := f.get(t, movie, headers...); r.Code != http.StatusOK {
-			t.Fatalf("lean refresh: %d %s", r.Code, r.Body.String())
+		if r := f.get(t, movie, headers...); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `videoResolution="720"`) {
+			t.Fatalf("lean refresh did not render the looked-up facts: %d %s", r.Code, r.Body.String())
 		}
 		synctest.Wait()
 		if source.lookups.Load() != 1 || source.refills.Load() != refills || playback.warms.Load() != warms {

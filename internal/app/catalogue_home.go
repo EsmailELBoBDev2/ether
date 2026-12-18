@@ -52,7 +52,15 @@ func plexHubOverview(surface string, r *http.Request) bool {
 		return true
 	}
 	section, ok := strings.CutPrefix(r.URL.Path, "/hubs/sections/")
-	section = strings.TrimSuffix(section, "/promoted")
+	if ok {
+		section = strings.TrimSuffix(section, "/promoted")
+	} else {
+		section, ok = strings.CutPrefix(r.URL.Path, "/library/sections/")
+		if !ok {
+			return false
+		}
+		section, ok = strings.CutSuffix(section, "/recommended")
+	}
 	return ok && section != "" && !strings.Contains(section, "/")
 }
 

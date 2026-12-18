@@ -28,52 +28,64 @@ func isISOBMFF(head []byte) bool {
 }
 
 func (s *nativeSource) mp4() (*core.MediaInfo, error) {
-	var moov []byte
-	var moovStart, moovEnd, mediaEnd int64
-	mediaBeforeMoov := false
+	var info *core.MediaInfo
+	var firstVideoChunk int64
+	var media []core.MediaByteSpan
 	for off, n := int64(0), 0; off < s.size && n < 64; n++ {
 		kind, size, header, err := s.mp4BoxHeader(off, s.size)
 		if err != nil {
+			if info != nil {
+				return info, nil // the optional media bounds were not located
+			}
 			return nil, err
 		}
-		if kind == "mdat" {
-			mediaBeforeMoov = true
-			mediaEnd = off + size
-		}
-		if kind == "moov" {
-			moovStart, moovEnd = off, off+size
+		end := off + size
+		switch {
+		case kind == "mdat":
+			payload := core.MediaByteSpan{Start: off + header, End: end}
+			if info == nil {
+				media = append(media, payload)
+			} else if payload.Start <= firstVideoChunk && firstVideoChunk < payload.End {
+				info.StartupMedia = core.MediaByteSpan{Start: firstVideoChunk, End: payload.End}
+				return info, nil
+			}
+		case kind == "moov" && info == nil:
 			if size > nativeMoovLimit {
 				return nil, incomplete("moov too large")
 			}
-			if size <= int64(s.left) || off+size <= int64(len(s.head)) {
+			var moov []byte
+			if size <= int64(s.left) || end <= int64(len(s.head)) {
 				moov, err = s.read(off, int(size))
 			} else {
-				moov, err = s.mp4ProbeBoxes("moov", off+header, off+size, 0)
+				moov, err = s.mp4ProbeBoxes("moov", off+header, end, 0)
 			}
 			if err != nil {
 				return nil, err
 			}
-			break
-		}
-		off += size
-	}
-	if moov == nil {
-		return nil, incomplete("no moov")
-	}
-	info, err := mp4Info(moov, s.size)
-	if err == nil {
-		optimized := !mediaBeforeMoov
-		info.OptimizedForStreaming = &optimized
-		if start := info.StartupMedia.Start; start > 0 {
-			switch {
-			case start < moovStart && start < mediaEnd:
-				info.StartupMedia.End = mediaEnd
-			case start >= moovEnd:
-				info.StartupMedia.End = s.size
+			info, err = mp4Info(moov, s.size)
+			if err != nil {
+				return nil, err
+			}
+			optimized := len(media) == 0
+			info.OptimizedForStreaming = &optimized
+			firstVideoChunk = info.StartupMedia.Start
+			info.StartupMedia = core.MediaByteSpan{}
+			for _, payload := range media {
+				if payload.Start <= firstVideoChunk && firstVideoChunk < payload.End {
+					info.StartupMedia = core.MediaByteSpan{Start: firstVideoChunk, End: payload.End}
+					return info, nil
+				}
 			}
 		}
+		if info != nil && firstVideoChunk < end {
+			return info, nil
+		}
+		off = end
 	}
-	return info, err
+	if info == nil {
+		return nil, incomplete("no moov")
+	}
+	return info, nil
 }
 
 func (s *nativeSource) mp4BoxHeader(off, end int64) (string, int64, int64, error) {
@@ -129,18 +141,18 @@ func (s *nativeSource) mp4ProbeBoxes(kind string, off, end int64, depth int) ([]
 			data = append(data, raw...)
 		case "stco", "co64":
 			// The first chunk offset needs only the full-box fields and one entry.
-			// Use the cached head when the sparse walk did not read the table.
-			prefixEnd := off + header + 12
+			prefixSize := 12
 			if child == "co64" {
-				prefixEnd += 4
+				prefixSize = 16
 			}
-			if prefixEnd <= off+size && prefixEnd <= int64(len(s.head)) {
-				data = binary.BigEndian.AppendUint32(data, uint32(8+prefixEnd-off-header))
+			var prefix []byte
+			if int64(prefixSize) <= size-header {
+				prefix, _ = s.read(off+header, prefixSize)
+			}
+			if len(prefix) > 0 || child == "co64" {
+				data = binary.BigEndian.AppendUint32(data, uint32(8+len(prefix)))
 				data = append(data, child...)
-				data = append(data, s.head[off+header:prefixEnd]...)
-			} else if child == "co64" {
-				data = binary.BigEndian.AppendUint32(data, 8)
-				data = append(data, child...)
+				data = append(data, prefix...)
 			}
 		case "mvex", "chap", "ctts":
 			data = binary.BigEndian.AppendUint32(data, 8)

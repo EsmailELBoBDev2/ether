@@ -20,7 +20,7 @@ func (s *Session) ResumeHLSStart() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.cur
-	if !s.followsHLSRequestsLocked() || s.closed || s.startupFailed || s.inputFailed ||
+	if !s.followsHLSRequestsLocked() || s.closed || s.PlaybackStopped() || s.startupFailed || s.inputFailed ||
 		s.inputRecoveryPending || r == nil || !r.paused || r.finished || r.stopped ||
 		r.startSeg < s.encoderPlayheadLocked() || !s.segmentPublishedLocked(r.track, r.startSeg) {
 		return false

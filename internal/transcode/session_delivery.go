@@ -475,7 +475,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.wantTrack = previousTrack
 			restart = false
 		}
-		if !stale && tracked && seekSegment == n && s.followsHLSRequestsLocked() &&
+		if !stale && tracked && s.followsHLSRequestsLocked() &&
 			(!s.encoderHeadLocked(n) || s.blockedSeekLocked(n)) {
 			// A GET waiting for its fragment establishes demand even when
 			// the client cancels before publication. An older open response

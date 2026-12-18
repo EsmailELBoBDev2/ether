@@ -19,6 +19,10 @@ CREATE TABLE availability_feed_generation_sources (
  source_id TEXT NOT NULL, previous TEXT NOT NULL, current_generation TEXT NOT NULL,
  PRIMARY KEY(source_id,previous,current_generation)
 );`)
+	store.Register("availability", 15, `
+CREATE TABLE availability_home_policy_aliases (
+ current_policy TEXT PRIMARY KEY, previous_policy TEXT NOT NULL
+);`)
 }
 
 // MigrateFeedGenerations commits each source independently so a source whose
@@ -151,6 +155,13 @@ func MigrateFeedPolicy(ctx context.Context, db *sql.DB, cfg config.Config, feeds
 	previousPolicy := legacySettingsPolicy(cfg)
 	previousGate := legacyGatePolicy(previousPolicy, usenet, torrent, feeds, cfg.Availability.IndexerIDs)
 	current := computeGatePolicy(settingsPolicy(cfg), usenet, torrent, feeds, cfg.Availability.IndexerIDs)
+
+	// Home can still encounter legacy-stamped evidence after relabelling.
+	// Bind it to the exact settings and source inventory at cutover.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO availability_home_policy_aliases(current_policy,previous_policy)
+VALUES(?,?)`, current, previousPolicy); err != nil {
+		return fmt.Errorf("record previous Home policy: %w", err)
+	}
 
 	// Keep earlier gate history available to carry-over and rolling peers.
 	// Copy closures as well as openings, including gates without evidence rows.

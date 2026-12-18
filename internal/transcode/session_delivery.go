@@ -285,7 +285,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			data := s.replaySegments[n]
 			// Start the same continuous run at zero so the first uncached
 			// segment continues the original mux clock.
-			if s.cur == nil && !s.pendingStart && !s.pauseReleased && r.Method == http.MethodGet {
+			if s.cur == nil && !s.pendingStart && r.Method == http.MethodGet {
 				s.wantTrack = 0
 				if err := s.startRunForLocked(0, false, "replayed opening"); err != nil {
 					s.log.Warn("cannot continue replayed HLS opening", "err", err)
@@ -1006,6 +1006,16 @@ func (s *Session) mayMoveEncoderLocked(t, n int, tracked bool) bool {
 		return true
 	}
 	if !s.fixedVelaQuality() && !s.segmentPublishedLocked(t, n) && s.needsRestartLocked(n) && !s.encoderHeadLocked(n) {
+		return true
+	}
+	if s.proto == core.ProtocolHLS && !s.liveInput {
+		// A paused player may still have a cached response open. A missing
+		// segment can restart a retired run while that response drains.
+		for older := range s.inflight {
+			if older < n && s.fetchWaitsLocked(older) {
+				return false
+			}
+		}
 		return true
 	}
 	return n == s.oldestFetchLocked()

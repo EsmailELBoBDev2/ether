@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -147,6 +148,16 @@ func (a *App) wireProblems() {
 	if a.playback != nil {
 		a.closers = append(a.closers, a.playback.Subscribe(a.observeProblemStart))
 	}
+}
+
+func (a *App) reportHomeSourceFailure(issue frontend.HomeSourceIssue) {
+	if issue.PluginID == "" {
+		return
+	}
+	if issue.Err != nil {
+		a.log.Warn("plugin Home source unavailable", "plugin", issue.PluginID, "error_class", fmt.Sprintf("%T", issue.Err))
+	}
+	a.problemsService().ObservePluginSource(issue.PluginID, issue.Name, issue.Err)
 }
 
 // optionalStartup records a node-local feature failure without changing its settings.

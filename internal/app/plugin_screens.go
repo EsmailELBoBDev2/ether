@@ -49,6 +49,7 @@ func (a *App) buildDocRegistry(mgr *plugins.Manager) *screens.DocRegistry {
 	sync := func(ctx context.Context, r plugins.Record) {
 		if !plugins.ScreensUseDocuments(r.Manifest) {
 			reg.Remove(r.ID)
+			a.reportHomeSourceFailure(frontend.HomeSourceIssue{PluginID: r.ID, Name: r.Manifest.Name})
 			return
 		}
 		files, err := mgr.PackageFiles(ctx, r.ID)
@@ -64,13 +65,18 @@ func (a *App) buildDocRegistry(mgr *plugins.Manager) *screens.DocRegistry {
 			return mgr.ResolveText(context.Background(), id, key, locale)
 		}
 		if err := reg.Sync(r, files, text); err != nil {
-			a.log.Warn("plugin screens: documents rejected", "plugin", r.ID, "err", err)
+			frontend.ReportHomeSourceFailure(frontend.WithHomeSourceReporter(ctx, a.reportHomeSourceFailure),
+				frontend.HomeSourceIssue{PluginID: r.ID, Name: r.Manifest.Name, Err: err})
 			return
 		}
+		a.reportHomeSourceFailure(frontend.HomeSourceIssue{PluginID: r.ID, Name: r.Manifest.Name})
 		a.offerHomeRowSurfaces(ctx, reg, r.ID)
 	}
 	mgr.OnSync(sync)
-	mgr.OnRemove(func(_ context.Context, id string) { reg.Remove(id) })
+	mgr.OnRemove(func(_ context.Context, id string) {
+		reg.Remove(id)
+		a.reportHomeSourceFailure(frontend.HomeSourceIssue{PluginID: id})
+	})
 	return reg
 }
 

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1315,7 +1316,11 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	paintedRows := s.paintHomePages(ctx, pr, pages)
 	playlist, _, hasPlaylist = s.playlistsHubProjection(ctx, pr, count)
-	live = s.liveHomeRows(r.WithContext(ctx), count)
+	var err error
+	live, err = s.liveHomeRows(r.WithContext(ctx), count)
+	if err != nil {
+		return homeBuild{mc: mc, err: err}
+	}
 	return assemble(paintedRows)
 }
 
@@ -1705,7 +1710,10 @@ func (s *Server) hubPageTitles(ctx context.Context, pr *Request, items []fronten
 
 // handleHubItems is /hubs/items?identifier=...: one hub with more items.
 func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	var pending atomic.Bool
+	ctx := frontend.WithHomeSourceReporter(r.Context(), s.getHost().ReportHomeSourceFailure)
+	ctx = frontend.WithHomeWorkPending(ctx, func() { pending.Store(true) })
+	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	id := ""
@@ -1803,6 +1811,9 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	start, _ := pr.window(total)
+	if pending.Load() {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(start, total)
 	if shelfRanked(q, ranked) {

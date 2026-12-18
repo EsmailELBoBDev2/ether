@@ -94,7 +94,7 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 	})
 	if shared.pending {
 		frontend.ReportHomeWorkPending(ctx)
-		responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool { return false }})
+		responseexpiry.From(ctx).MarkPartial()
 	}
 	// Each caller gets its own slices for policy projection and painting.
 	hubs := slices.Clone(shared.hubs)

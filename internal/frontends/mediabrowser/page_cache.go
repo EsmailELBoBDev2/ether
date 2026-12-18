@@ -134,6 +134,9 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		var warmed detailWarm
 		var changingVersionMenu bool
 		ctx, expiry := host.TrackScopedBrowseExpiry(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
+		if listing != "" {
+			ctx = frontend.WithHomeWorkPending(ctx, expiry.MarkPartial)
+		}
 		if strings.HasSuffix(r.URL.Path, "/Items") {
 			expiry.TrackAvailability()
 		}

@@ -245,6 +245,7 @@ func (w *mediaHomeWriter) Write(p []byte) (int, error) {
 func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next http.HandlerFunc, e *mediaHomeEntry, f *mediaHomeFlight) {
 	c := &i.homeBuilds
 	published := false
+	var pending atomic.Bool
 	defer func() {
 		if err := recover(); err != nil && i.host.Log != nil {
 			i.host.Log.Error("Home build failed", "route", r.URL.Path, "error", err)
@@ -253,7 +254,9 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		f.cancel()
 		c.mu.Lock()
 		e.flight = nil
-		if !published && !superseded {
+		if pending.Load() {
+			e.failedAt = time.Time{}
+		} else if !published && !superseded {
 			e.failedAt = time.Now()
 		}
 		close(f.updated)
@@ -269,15 +272,14 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	}
 	defer finish()
 	ctx, expiry := i.host.TrackScopedBrowseExpiry(ctx)
-	var pending atomic.Bool
-	ctx = frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) })
+	ctx = frontend.WithFullHomeWorkPending(frontend.WithHomeSourceReporter(ctx, i.host.ReportHomeSourceFailure), func() { pending.Store(true) })
 	var deliver func(*http.Request)
 	ctx = context.WithValue(ctx, mediaHomeDeliveryKey{}, &deliver)
 	ctx = frontend.WithHomePartial(ctx, func(body []byte) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if ctx.Err() == nil && len(body) <= browseCacheMaxBody {
-			e.partial = &mediaHomePage{body: body, until: expiry.Until(), checks: expiry.Checks()}
+			e.partial = &mediaHomePage{body: body, until: expiry.Until(), checks: expiry.DeliveryChecks()}
 			close(f.updated)
 			f.updated = make(chan struct{})
 		}
@@ -285,7 +287,10 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	w := &mediaHomeWriter{header: make(http.Header)}
 	next(w, r.WithContext(ctx))
 	until, err := expiry.Resolve(ctx)
-	checks := expiry.Checks()
+	checks := expiry.DeliveryChecks()
+	if expiry.Partial() {
+		pending.Store(true)
+	}
 	if err != nil || !checks.Valid(ctx) || !responseexpiry.Valid(until, i.host.BrowseClock()) {
 		return
 	}

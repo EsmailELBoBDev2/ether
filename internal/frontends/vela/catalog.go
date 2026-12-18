@@ -833,16 +833,14 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			// The row-view service accepts at most 100 requests per batch.
 			for chunk := range slices.Chunk(reqs, 100) {
 				resolved, err := batch.ResolveRowViews(r.Context(), chunk)
-				if retryBootstrap(err) {
+				if err != nil {
+					if errors.Is(err, frontend.ErrNotFound) {
+						return nil, false, frontend.ErrRowViewStale
+					}
 					return nil, false, err
 				}
-				if err != nil || len(resolved) != len(chunk) {
-					if r.Context().Err() != nil {
-						return nil, false, r.Context().Err()
-					}
-					// Resolve these rows individually to recover the healthy ones.
-					pages = nil
-					break
+				if len(resolved) != len(chunk) {
+					return nil, false, frontend.ErrRowViewStale
 				}
 				pages = append(pages, resolved...)
 			}
@@ -862,6 +860,9 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 				}
 				if retryBootstrap(e) || (!refresh && errors.Is(e, frontend.ErrNotFound)) {
 					return nil, false, frontend.ErrRowViewStale
+				}
+				if !errors.Is(e, frontend.ErrNotFound) {
+					return nil, false, e
 				}
 				logDroppedHomeRow(r, cmp.Or(view.Layout.Present.RowID, view.Key, view.ID), "resolve", e)
 				continue
@@ -990,7 +991,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 		r = r.WithContext(context.WithValue(r.Context(), showNamesKey{}, map[frontend.RatingKey]string{}))
 	}
 	batchRequest, err := i.prepareRowCards(r, v, token, rows)
-	if err != nil && (retryBootstrap(err) || r.PathValue("id") != "" || r.Context().Err() != nil) {
+	if err != nil {
 		return nil, err
 	}
 	r = batchRequest
@@ -1020,7 +1021,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 		}
 		wire, e := i.rowWire(r, v, token, row, offset, excludedHeroes, hasViews)
 		if e != nil {
-			if retryBootstrap(e) || r.PathValue("id") != "" || r.Context().Err() != nil {
+			if !errors.Is(e, frontend.ErrNotFound) || r.PathValue("id") != "" || r.Context().Err() != nil {
 				return nil, e
 			}
 			logDroppedHomeRow(r, cmp.Or(row.Key, row.ID), "render", e)
@@ -1041,7 +1042,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 	kept := out[:0]
 	for n, wire := range out {
 		if err := errorsByShelf[n]; err != nil {
-			if retryBootstrap(err) || r.PathValue("id") != "" || r.Context().Err() != nil {
+			if !errors.Is(err, frontend.ErrNotFound) || r.PathValue("id") != "" || r.Context().Err() != nil {
 				return nil, err
 			}
 			row := wireSources[n]

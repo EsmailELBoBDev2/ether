@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	pluginShelfMaxConcurrentReads    = 4
 	pluginShelfReadTimeout           = 12 * time.Second
 	pluginShelfFallbackAfter         = 3 * time.Second
 	pluginShelfLastGoodTTL           = time.Minute
@@ -178,13 +177,10 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 		return nil, err
 	}
 	if s.pluginShelvesClosed {
-		return nil, frontend.ErrNotAvailable
+		return nil, context.Canceled
 	}
 	if read := s.pluginShelfReads[key]; read != nil {
 		return read, nil
-	}
-	if len(s.pluginShelfReads) >= pluginShelfMaxConcurrentReads {
-		return nil, frontend.ErrNotAvailable
 	}
 	read := &pluginShelfRead{done: make(chan struct{})}
 	if s.pluginShelfReads == nil {

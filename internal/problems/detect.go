@@ -582,6 +582,15 @@ func (s *Service) statusChanged(ctx context.Context, r *record) {
 
 // Resolve marks a problem fixed by the owner.
 func (s *Service) Resolve(ctx context.Context, id string) error {
+	if strings.HasPrefix(id, "home-source:") {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.sourceHealth[id]; !ok {
+			return ErrNotFound
+		}
+		delete(s.sourceHealth, id)
+		return nil
+	}
 	return s.setStatus(ctx, id, StatusResolved, "owner", "Marked fixed")
 }
 
@@ -782,11 +791,26 @@ func (s *Service) Summary(ctx context.Context) Badge {
 	if s.db != nil && s.now().UnixMilli()-s.badgeAt.Load() > badgeTTL.Milliseconds() {
 		s.refreshBadge(ctx)
 	}
-	return *s.badge.Load()
+	badge := *s.badge.Load()
+	badge.Open += len(s.sourceProblems())
+	return badge
 }
 
 // Get returns one problem with its timeline.
 func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
+	if strings.HasPrefix(id, "home-source:") {
+		for _, r := range s.sourceProblems() {
+			if r.ID == id {
+				summary := problemSummary(r)
+				return &Problem{
+					Summary: r.summary(), SummaryText: summary.english, SummaryKey: summary.key, SummaryParams: summary.params,
+					AlreadyDone: []Line{}, Fixes: s.fixesFor(r), Timeline: []TimelineEntry{}, Related: []Summary{},
+					Error: r.Facts[factRawError],
+				}, nil
+			}
+		}
+		return nil, ErrNotFound
+	}
 	r, err := s.get(ctx, s.db, id)
 	if err != nil {
 		return nil, err

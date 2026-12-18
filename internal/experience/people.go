@@ -706,7 +706,18 @@ func (s *Service) pagedPeople(ctx context.Context, viewer *core.Viewer, q fronte
 		}
 		for person, cs := range credits {
 			var best visiblePerson
+			var prev core.RatingKey
+			var position int
 			for _, cr := range cs {
+				if cr.Key != prev {
+					prev = cr.Key
+					position++
+					// Once the first proof window supplied a visible credit,
+					// later credits cannot change the selected person.
+					if position == peopleProof+1 && best.detail.ID != "" {
+						break
+					}
+				}
 				title, ok := titles[cr.Key]
 				if !ok || !available[cr.Key] || strings.TrimSpace(cr.Person.Name) == "" {
 					continue
@@ -741,24 +752,15 @@ func (s *Service) pagedPeople(ctx context.Context, viewer *core.Viewer, q fronte
 		for i, c := range page {
 			ids[i] = c.TMDB
 		}
-		visible, err := check(ids, peopleProof)
+		proofLimit := peopleProof
+		if len(terms) > 0 {
+			// The same statement supplies both proof windows, so the
+			// presence of a candidate that needs the fallback adds no read.
+			proofLimit = personCreditLimit
+		}
+		visible, err := check(ids, proofLimit)
 		if err != nil {
 			return nil, err
-		}
-		var again []int64
-		for _, id := range ids {
-			if _, ok := visible[id]; !ok {
-				again = append(again, id)
-			}
-		}
-		if len(terms) > 0 && len(again) > 0 {
-			more, err := check(again, personCreditLimit)
-			if err != nil {
-				return nil, err
-			}
-			for id, d := range more {
-				visible[id] = d
-			}
 		}
 		for _, c := range page {
 			if len(result) == q.Limit {

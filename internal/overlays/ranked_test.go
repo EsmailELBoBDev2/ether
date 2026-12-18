@@ -126,35 +126,38 @@ func TestRankedPosterKeepsNumberInsidePoster(t *testing.T) {
 		if got.Bounds() != image.Rect(0, 0, 500, 750) {
 			t.Fatal(got.Bounds())
 		}
-		// Upper and right regions remain full-bleed bright poster pixels.
-		for _, pt := range []image.Point{{250, 120}, {420, 120}, {420, 650}} {
+		// The entire top and bottom, including both left corners, stay clear.
+		for _, pt := range []image.Point{{12, 12}, {250, 120}, {420, 375}, {12, 738}, {420, 650}} {
 			r, g, b, _ := got.At(pt.X, pt.Y).RGBA()
 			if r < 195*257 || g < 135*257 || b > 130*257 {
 				t.Fatalf("rank %d altered untouched poster region at %v: rgb=(%d,%d,%d)", rank, pt, r>>8, g>>8, b>>8)
 			}
 		}
-		// Bottom-left corner is darkened by the contrast scrim.
-		cr, _, _, _ := got.At(12, 738).RGBA()
-		if cr > 100*257 {
-			t.Fatalf("rank %d missing bottom-left contrast scrim: r=%d", rank, cr>>8)
-		}
-		var whiteNumeral, darkened image.Rectangle
+
+		// Compare full-coverage pixels before JPEG encoding. A translucent
+		// white fill over this source is about (246, 231, 217).
+		composite := rankedComposite(poster, rank, rankedInsetPoster, 500)
+		var fill, stroke image.Rectangle
 		for y := 0; y < 750; y++ {
 			for x := 0; x < 500; x++ {
-				r, g, b, _ := got.At(x, y).RGBA()
-				if r > 235*257 && g > 235*257 && b > 220*257 {
-					whiteNumeral = whiteNumeral.Union(image.Rect(x, y, x+1, y+1))
+				px := composite.RGBAAt(x, y)
+				if px.R >= 244 && px.G >= 229 && px.B >= 215 && px.B <= 219 {
+					fill = fill.Union(image.Rect(x, y, x+1, y+1))
 				}
-				if r < 150*257 {
-					darkened = darkened.Union(image.Rect(x, y, x+1, y+1))
+				if px.R < 100 {
+					stroke = stroke.Union(image.Rect(x, y, x+1, y+1))
 				}
 			}
 		}
-		if whiteNumeral.Empty() || !whiteNumeral.In(image.Rect(24, 460, 236, 694)) {
-			t.Fatalf("rank %d white numeral missing or outside bottom-left safe area: %v", rank, whiteNumeral)
+		safeArea := image.Rect(28, 262, 260, 488)
+		if fill.Dy() < 140 || !fill.In(safeArea) || fill.Min.Y+fill.Max.Y < 744 || fill.Min.Y+fill.Max.Y > 756 {
+			t.Fatalf("rank %d translucent fill missing or not centered at the left: %v", rank, fill)
 		}
-		if darkened.Empty() || !darkened.In(image.Rect(0, 365, 310, 750)) {
-			t.Fatalf("rank %d scrim/stroke spilled outside lower-left quadrant: %v", rank, darkened)
+		if rank == 10 && fill.Dx() < 140 {
+			t.Fatalf("rank 10 is missing a digit: %v", fill)
+		}
+		if stroke.Empty() || !stroke.In(safeArea) || !fill.In(stroke) {
+			t.Fatalf("rank %d stroke does not surround the fill inside the safe area: %v", rank, stroke)
 		}
 	}
 }
@@ -191,24 +194,12 @@ func TestRankedPortraitMatchesRankedPosterFullBleed(t *testing.T) {
 		if got.Bounds() != image.Rect(0, 0, 500, 750) {
 			t.Fatalf("rank %d bounds=%v, want 500x750", rank, got.Bounds())
 		}
-		// Upper half must preserve full-bleed source brightness (not a darkened band).
+		// The top stays full-bleed.
 		for _, pt := range []image.Point{{60, 60}, {250, 120}, {440, 200}} {
 			r, g, b, _ := got.At(pt.X, pt.Y).RGBA()
 			if r < 205*257 || g < 150*257 || b > 135*257 {
 				t.Fatalf("rank %d upper-half not full-bleed at %v: rgb=(%d,%d,%d)", rank, pt, r>>8, g>>8, b>>8)
 			}
-		}
-		var whiteNumeral image.Rectangle
-		for y := 0; y < 750; y++ {
-			for x := 0; x < 500; x++ {
-				r, g, b, _ := got.At(x, y).RGBA()
-				if r > 235*257 && g > 235*257 && b > 220*257 {
-					whiteNumeral = whiteNumeral.Union(image.Rect(x, y, x+1, y+1))
-				}
-			}
-		}
-		if whiteNumeral.Empty() || !whiteNumeral.In(image.Rect(24, 460, 236, 694)) {
-			t.Fatalf("rank %d numeral did not fit cleanly in bottom-left safe area: %v", rank, whiteNumeral)
 		}
 	}
 }

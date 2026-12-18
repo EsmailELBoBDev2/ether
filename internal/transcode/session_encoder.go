@@ -201,6 +201,11 @@ func (s *Session) throttleLocked() {
 	// limits still pause and stop the run as before.
 	want := s.subtitleDemandLocked(r.track)
 	subtitlePending := want > r.maxDone
+	// A player can stop reading an already published segment when it
+	// pauses while its next GET is waiting on the encoder. That older
+	// response still owns the playhead. Let the missing GET wake this run
+	// without advancing the playhead or opening a new encode for a seek.
+	mediaPending := s.proto == core.ProtocolHLS && !s.liveInput && s.runHasMediaDemandLocked(r)
 
 	// SIGSTOP on the ffmpeg pid does not always stop a VideoToolbox encode.
 	// One extra segment can land after the signal; a run that keeps
@@ -218,7 +223,7 @@ func (s *Session) throttleLocked() {
 		}
 	}
 	switch {
-	case !r.paused && (((pauseAhead > limit && !subtitlePending) || backlogOver) && (!starved || backlogHard)):
+	case !r.paused && (((pauseAhead > limit && !subtitlePending && !mediaPending) || backlogOver) && (!starved || backlogHard)):
 		if !s.noPause {
 			err := r.proc.Pause()
 			if err == nil {
@@ -249,12 +254,23 @@ func (s *Session) throttleLocked() {
 		if ahead > max(2*limit, limit+8) || backlogHard {
 			s.stopForLeadLocked(r, ahead)
 		}
-	case r.paused && ((pauseAhead <= resumeLead && !backlogOver) || (starved && !backlogHard) || (subtitlePending && !backlogOver)):
+	case r.paused && ((pauseAhead <= resumeLead && !backlogOver) || (starved && !backlogHard) || ((subtitlePending || mediaPending) && !backlogOver)):
 		if err := r.proc.Resume(); err == nil {
 			r.paused = false
 			s.log.Debug("throttle: resumed ffmpeg", "ahead", ahead, "backlogBytes", r.dashBacklogBytes, "starved", starved, "subtitleWant", want)
 		}
 	}
+}
+
+func (s *Session) runHasMediaDemandLocked(r *run) bool {
+	next := r.next()
+	ahead := s.restartLimit()
+	for segment, tracks := range s.inflightTracks {
+		if tracks[r.track] > 0 && segment >= next && segment-next <= ahead && !s.segmentPublishedLocked(r.track, segment) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Session) usesPublishedLead(d core.Decision) bool {
@@ -764,7 +780,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.broadcastLocked()
 		}
 	}()
-	for s.reaping != nil || s.starting != nil || s.failedInputDrain != nil {
+	for s.reaping != nil || s.starting != nil || s.failedInputDrain != nil || !s.pausedInputDrainedLocked() {
 		barrier, reason := s.reaping, "encoder cleanup"
 		switch {
 		case s.starting != nil:
@@ -773,6 +789,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			barrier, reason = s.failedInputDrain, "failed input readers"
 		case rungExit != nil && barrier == rungCleanup:
 			barrier, reason = rungExit, "previous rung process exit"
+		case barrier == nil:
+			barrier, reason = s.pauseInputDrained, "paused input readers"
 		}
 		if s.adaptiveHLS {
 			s.log.Debug("encoder start waiting", "track", s.wantTrack, "segment", seg, "run", sequence, "reason", reason)

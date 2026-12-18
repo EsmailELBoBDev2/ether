@@ -1458,6 +1458,9 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	if !needsPostPolicy {
 		q := br.q
 		q.Offset, q.Limit = offset, size
+		if !br.windowOnly {
+			ctx = frontend.WithExactListingTotal(ctx)
+		}
 		if br.windowOnly {
 			q.NoTotal = true
 		} else if size == 0 {
@@ -1584,7 +1587,7 @@ func (s *Server) handleSectionSub(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sectionFolder(w http.ResponseWriter, r *http.Request, sec Section) {
-	ctx := r.Context()
+	ctx := frontend.WithExactListingTotal(r.Context())
 	pr := FromContext(ctx)
 	if s.exp() == nil {
 		mc := s.sectionContainer(sec)

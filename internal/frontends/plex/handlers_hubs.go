@@ -471,6 +471,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 		total = len(page)
 		start, end := pr.window(total)
+		if frozen && canonicalTotal != nil {
+			total = *canonicalTotal
+		}
 		page = page[start:end]
 	}
 	if frozen && canonicalTotal != nil && h.Key.Kind() == frontend.KindSmart && !h.Key.IsEphemeral() {
@@ -1792,6 +1795,34 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(sections) == 1 && strings.HasPrefix(rowHubID(id), "movie.toprated.genre.") {
 		ctx = frontend.WithoutHomeAvailabilityRevision(ctx)
+	}
+	if native := rowHubID(id); strings.HasPrefix(native, "movie.recentlyviewed.") || strings.HasPrefix(native, "tv.recentlyviewed.") {
+		if sec, ok := s.sectionFromHubID(ctx, native); ok && (rawDir == "" || containsInt(sections, sec.ID)) &&
+			s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
+			ctx = s.withSectionVisibilityScope(frontend.WithPublishedAvailability(ctx), sec, pr.User)
+			kind := sec.Type
+			if kind == frontend.TypeShow {
+				kind = frontend.TypeEpisode
+			}
+			br, _ := s.recentlyWatchedBrowse(ctx, pr, sec, kind)
+			page := *pr
+			if !page.HasPage {
+				page.HasPage, page.Start, page.Size = true, 0, count
+			}
+			items, total, offset, err := s.browse(ctx, &page, br)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
+			vis := s.sectionVisibility(ctx, sec)
+			mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{media: true, storedOnly: true, vis: &vis, section: &sec,
+				availabilityInSQL: sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL()})
+			mc.Size = len(mc.Metadata)
+			mc.SetPage(offset, total)
+			s.write(w, r, mc)
+			return
+		}
 	}
 	var ranked bool
 	var total int

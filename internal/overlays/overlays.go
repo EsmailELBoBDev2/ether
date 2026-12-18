@@ -131,11 +131,12 @@ func (s *Service) PosterGeneration() uint64 {
 type Options struct {
 	// CacheDir contains disposable generated variants only. Empty disables disk caching.
 	CacheDir string
-	// Zero selects defaults (16 MiB memory, 256 MiB disk); negative disables a tier.
+	// Zero selects automatic sizing; negative disables a tier.
 	MemoryCacheBytes int64
 	DiskCacheBytes   int64
-	// RenderConcurrency bounds CPU-heavy cold work (default 2, maximum 16).
+	// RenderConcurrency bounds cold work (default half the usable CPUs, 2–16).
 	RenderConcurrency  int
+	PlaybackBusy       func() bool
 	Images             ImageSource
 	Allowed            func(*core.User, *core.Title) bool
 	Facts              func(context.Context, *core.User, *core.Title) Facts
@@ -909,7 +910,9 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 		return nil, "", err
 	}
 	if kitimages.NoStore(ctx) {
-		result, err := s.renderPoster(ctx, data, labels, settings, width, marks)
+		result, err := s.generated.render(ctx, func(ctx context.Context) ([]byte, error) {
+			return s.renderPoster(ctx, data, labels, settings, width, marks)
+		})
 		return result, "image/jpeg", err
 	}
 	// Hash incrementally; never duplicate the source image on a warm request.
@@ -936,7 +939,9 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		return nil, "", err
 	}
 	if preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview); preview != nil || kitimages.NoStore(ctx) {
-		result, err := s.renderStudioPoster(ctx, data, elements, labels, logoBytes, settings, width)
+		result, err := s.generated.render(ctx, func(ctx context.Context) ([]byte, error) {
+			return s.renderStudioPoster(ctx, data, elements, labels, logoBytes, settings, width)
+		})
 		return result, "image/jpeg", err
 	}
 	hash := sha256.New()

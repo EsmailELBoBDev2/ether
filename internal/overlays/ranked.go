@@ -83,7 +83,7 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout ra
 		return out.Bytes(), err
 	}
 	if kitimages.NoStore(ctx) {
-		data, err := render(ctx)
+		data, err := s.generated.render(ctx, render)
 		return data, "image/jpeg", err
 	}
 	hash := sha256.New()

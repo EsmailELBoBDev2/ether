@@ -67,7 +67,7 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 		return out.Bytes(), nil
 	}
 	if kitimages.NoStore(ctx) {
-		data, err := render(ctx)
+		data, err := s.generated.render(ctx, render)
 		return data, "image/jpeg", err
 	}
 	hash := sha256.New()

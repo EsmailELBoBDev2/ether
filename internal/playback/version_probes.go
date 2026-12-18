@@ -1758,8 +1758,13 @@ func (m *Manager) ReadTitlePageTorrent(ctx context.Context, rel core.Release) (c
 	if budget <= 0 {
 		budget = transcode.DefaultHeaderProbeBudget
 	}
-	info, _, result := m.readVersionHeader(ctx, rel, budget, m.isShuttingDown)
-	return info, result == versionProbeProbed
+	ctx = core.WithUnattendedSearch(ctx)
+	info, payload, result := m.readVersionHeader(ctx, rel, budget, m.isShuttingDown)
+	if result != versionProbeProbed {
+		return core.MediaInfo{}, false
+	}
+	m.persistReleaseProbe(ctx, rel, payload, info)
+	return info, true
 }
 
 func (m *Manager) readVersionHeader(ctx context.Context, rel core.Release, budget int, yield func() bool) (core.MediaInfo, []byte, versionProbeResult) {

@@ -347,6 +347,7 @@ type searchCacheEntry struct {
 	incompleteScope string
 	sharedSearch    bool
 	titlePage       bool
+	pageGather      *core.SearchGather
 	refreshed       time.Time
 	results         []core.Release
 	// private holds the private copies the search saw
@@ -1213,10 +1214,6 @@ func playbackSearch(ctx context.Context) bool {
 // A remembered miss must not delay an interactive lookup. Cached candidates
 // can still be reused when there is no negative verdict.
 func (s *Service) searchNeedsRefresh(ctx context.Context, title *core.Title, req core.SearchRequest) bool {
-	if entry, ok := s.titlePageSearchAnswer(req); ok {
-		checked, unavailable := s.lastUnavailableChecked(ctx, int64(title.Key))
-		return unavailable && checked.After(entry.refreshed)
-	}
 	if known, available := s.Available(ctx, title.Key); known {
 		return !available
 	}
@@ -3875,6 +3872,9 @@ func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry
 	// Play callers can reuse the shared answer. A picker refill must confirm
 	// an empty answer against its own query before removing configured slots.
 	entry.sharedSearch = ls.sharePlay
+	if core.CompleteDetailSearch(ctx) {
+		entry.pageGather = core.SearchGatherFrom(ctx)
+	}
 	// A drawer's episode search can include rows derived from a season
 	// answer. Keep those results out of the per-episode cache.
 	if core.SeasonLookupFrom(ctx) == nil || entry.req.Type != core.TypeEpisode || entry.req.Episode <= 0 {
@@ -3902,6 +3902,11 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 	}
 	now := s.now()
 	old := s.searchCache[key]
+	if entry.pageGather != nil && !old.forgotten && now.Before(old.expires) &&
+		old.serves(entry.req) && old.pageGather != entry.pageGather {
+		s.mu.Unlock()
+		return
+	}
 	// A shared Play search can finish after the refill confirmed the empty answer.
 	if entry.emptyFromSharedSearch() && old.completeForVersionSlots() && len(old.results) == 0 && now.Before(old.expires) && old.serves(entry.req) {
 		s.mu.Unlock()

@@ -16,6 +16,9 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		return nil
 	}
 	ctx = core.WithCatalogViewer(ctx, req.User)
+	if !searchAll {
+		ctx = core.WithUnattendedSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup))
+	}
 	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(title, s.membershipFor(ctx, title)))
 	req.Client = dec.caps
 	wanted := wantedAudio(dec.profile, req.User, s.catalogLanguage())
@@ -30,8 +33,6 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 			return nil
 		}
 	} else {
-		// Use the warming policy for both the resolver and its indexers.
-		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup)
 		search = s.cachedSearchRequest(title)
 		rows, _, _ = s.searchCached(ctx, search, false)
 		rows = s.withVaultVersionSources(ctx, title, rows)
@@ -55,38 +56,21 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 	if len(ranked) == 0 {
 		return nil
 	}
-	if searchAll {
-		auto, _ := s.slotAutoWithSource(req, ranked, choice, s.viewerShowChoiceForResolve(req))
-		if auto.ID == "" {
-			return nil
-		}
-		return []core.ReleaseVariant{{Release: auto, Info: s.EstimateReleaseMedia(title, auto, wanted)}}
+	auto, _ := s.slotAutoWithSource(req, ranked, choice, s.viewerShowChoiceForResolve(req))
+	if auto.ID == "" {
+		return nil
 	}
-
-	// A bulk cache check needs only known hashes. Unknown descriptors are
-	// left for Play rather than being fetched from an indexer.
-	const maxPageCopies = 8
-	ranked = ranked[:min(maxPageCopies, len(ranked))]
-	if preparer, ok := s.indexer.(sourcePreparer); ok {
-		var torrents []core.Release
-		for _, c := range ranked {
-			if c.rel.Protocol == core.ProtocolTorrent && c.rel.InfoHash != "" {
-				torrents = append(torrents, c.rel)
-			}
-		}
-		if len(torrents) != 0 {
-			preparer.PrepareSources(ctx, torrents)
+	// Check the selected copy's known hash without fetching a descriptor.
+	if !searchAll && auto.Protocol == core.ProtocolTorrent && auto.InfoHash != "" {
+		if preparer, ok := s.indexer.(sourcePreparer); ok {
+			preparer.PrepareSources(ctx, []core.Release{auto})
 		}
 	}
-	copies := make([]core.ReleaseVariant, 0, len(ranked))
-	for _, c := range ranked {
-		copies = append(copies, core.ReleaseVariant{Release: c.rel, Info: s.EstimateReleaseMedia(title, c.rel, wanted)})
-	}
-	return copies
+	return []core.ReleaseVariant{{Auto: true, Release: auto, Info: s.EstimateReleaseMedia(title, auto, wanted)}}
 }
 
-// Recent complete page answers take precedence over an older availability
-// verdict. Beyond this window Play's normal freshness policy applies.
+// Recent complete page answers can serve Play without repeating the episode
+// numbering and split-season queries.
 const titlePageSearchReuse = 2 * time.Minute
 
 func (s *Service) titlePageSearchAnswer(req core.SearchRequest) (searchCacheEntry, bool) {
@@ -95,26 +79,48 @@ func (s *Service) titlePageSearchAnswer(req core.SearchRequest) (searchCacheEntr
 }
 
 func (s *Service) searchTitlePage(ctx context.Context, req *core.SearchRequest) []core.Release {
-	if entry, ok := s.titlePageSearchAnswer(*req); ok {
+	// Only Play may reconsider a failed playback verdict.
+	if _, unavailable := s.lastUnavailableChecked(ctx, int64(req.ItemKey)); unavailable {
+		return nil
+	}
+	*req = s.explicitNumberedRequest(ctx, *req)
+	if entry, ok := s.searchEntryFor(*req); ok {
 		*req = withSearchEnrichment(*req, entry.req)
 		return slices.Clone(entry.results)
 	}
+
 	ctx, coverage := core.WithSearchCoverage(ctx)
 	ctx, gather, _ := core.WithSearchGather(ctx)
-	write := s.beginSearchWrite(*req)
-	defer s.endSearchWrite(write)
-	results, _, err := s.searchWithNumbering(ctx, req, false)
+	s.mu.RLock()
+	old, hadOld := s.searchCache[searchCacheKey(*req)]
+	s.mu.RUnlock()
+	// An expired answer must not be revived out of an indexer's own cache.
+	fresh := hadOld && !s.now().Before(old.expires)
+	results, cached, err := s.searchWithNumbering(ctx, req, fresh)
 	if err != nil || ctx.Err() != nil {
 		return nil
 	}
 	s.finishSearch(ctx, *req, results, gather)
 	incomplete, gap := s.searchCoverage(coverage, results)
-	if !incomplete && !gather.Incomplete() {
-		// Publish the whole logical answer, including rows from episode
-		// aliases or split seasons, under the same key Play reads.
-		s.storeSearchCacheEntry(searchCacheEntry{
-			req: *req, results: results, private: gather.PrivateHashes(), gapUntil: gap, titlePage: true,
-		}, write)
+	if !cached && !incomplete && !gather.Incomplete() {
+		// Extend the candidate list of the answer this lookup fetched.
+		// Keep its original timestamps, and leave a concurrent writer's
+		// answer alone.
+		key := searchCacheKey(*req)
+		s.mu.Lock()
+		entry := s.searchCache[key]
+		if ctx.Err() == nil && entry.pageGather == gather && !entry.forgotten && s.now().Before(entry.expires) {
+			entry.req = *req
+			entry.results = slices.Clone(s.stripNativeLocalFiles(results))
+			entry.private = unionHashes(entry.private, gather.PrivateHashes())
+			if !gap.IsZero() && gap.Before(entry.expires) {
+				entry.expires, entry.gapUntil = gap, gap
+			}
+			entry.titlePage = true
+			entry.pageGather = nil
+			s.searchCache[key] = entry
+		}
+		s.mu.Unlock()
 	}
 	return results
 }

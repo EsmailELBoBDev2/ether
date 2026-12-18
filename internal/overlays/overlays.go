@@ -134,6 +134,8 @@ type Options struct {
 	// Zero selects automatic sizing; negative disables a tier.
 	MemoryCacheBytes int64
 	DiskCacheBytes   int64
+	// BackgroundDisk indexes and writes on a worker owned by Service.Close.
+	BackgroundDisk bool
 	// RenderConcurrency bounds cold work (default half the usable CPUs, 2–16).
 	RenderConcurrency  int
 	PlaybackBusy       func() bool
@@ -205,12 +207,16 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 		return v, e
 	}
 	if row == nil {
+		s.generated.observeStyle("")
 		v.RatingSourceFormat = RatingSourceIcon
 		v.AgeRatingFormat = AgeRatingBadge
 		return normalizeSettings(v), nil
 	}
 	raw := *row
 	e = json.Unmarshal([]byte(raw), &v)
+	if e == nil {
+		s.generated.observeStyle(raw)
+	}
 	return normalizeSettings(v), e
 }
 
@@ -236,8 +242,11 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 		return e
 	}
 	_, e = s.db.ExecContext(ctx, `INSERT INTO overlays_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`, string(raw))
-	if e == nil && s.settingsCache != nil {
-		s.settingsCache.Changed()
+	if e == nil {
+		s.generated.observeStyle(string(raw))
+		if s.settingsCache != nil {
+			s.settingsCache.Changed()
+		}
 	}
 	return e
 }
@@ -924,7 +933,7 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))
-	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
+	result, err := s.generated.get(ctx, s.generated.styledPosterKey(key), func(workCtx context.Context) ([]byte, error) {
 		return s.renderPoster(workCtx, data, labels, settings, width, marks)
 	})
 	return result, "image/jpeg", err
@@ -962,7 +971,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))
-	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
+	result, err := s.generated.get(ctx, s.generated.styledPosterKey(key), func(workCtx context.Context) ([]byte, error) {
 		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)
 	})
 	return result, "image/jpeg", err

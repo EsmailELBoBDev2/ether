@@ -93,7 +93,7 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout ra
 	} else {
 		_, _ = fmt.Fprintf(hash, "ranked-v6:anton:%d:%t:%d:jpeg88", rank, wide, width)
 	}
-	data, err := s.generated.get(ctx, hex.EncodeToString(hash.Sum(nil)), render)
+	data, err := s.generated.get(ctx, versionedPosterKey(hex.EncodeToString(hash.Sum(nil)), rankedDiskVersion), render)
 	return data, "image/jpeg", err
 }
 

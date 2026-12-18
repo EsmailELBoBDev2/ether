@@ -12,13 +12,11 @@ import (
 	"io"
 	"os"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/lru"
 )
@@ -68,7 +66,17 @@ type posterCache struct {
 	renderActive                               int
 	renderChanged                              chan struct{}
 	playbackBusy                               func() bool
-	diskMu                                     sync.Mutex
+	diskMu                                     sync.Mutex // guards the index only; never held across filesystem operations
+	diskIO                                     sync.Mutex // serializes mutations and volume measurements
+	diskReady                                  bool
+	diskQueue                                  chan diskJob
+	diskQueuedBytes                            atomic.Int64
+	diskEpoch                                  atomic.Uint64
+	diskStop                                   context.CancelFunc
+	diskDone                                   chan struct{}
+	diskCap                                    int64
+	diskMeasured                               time.Time
+	styleGeneration                            atomic.Pointer[styleGeneration]
 	dir                                        string
 	disk                                       map[string]*list.Element
 	diskLRU                                    list.List
@@ -90,9 +98,6 @@ func newPosterCache(o Options) *posterCache {
 			}
 		}
 	}
-	if o.DiskCacheBytes == 0 {
-		o.DiskCacheBytes = 256 << 20
-	}
 	if o.RenderConcurrency <= 0 {
 		o.RenderConcurrency = max(2, runtime.GOMAXPROCS(0)/2)
 	}
@@ -102,60 +107,16 @@ func newPosterCache(o Options) *posterCache {
 		Cost:    func(_ string, data []byte) int64 { return int64(len(data)) },
 		OnEvict: func(string, []byte) { c.memoryEvictions.Add(1) },
 	})
-	if o.CacheDir != "" && c.diskLimit > 0 {
+	if o.CacheDir != "" && c.diskLimit >= 0 {
 		c.dir = o.CacheDir
-		if err := os.MkdirAll(c.dir, 0700); err != nil {
-			c.diskErrors.Add(1)
-			c.dir = ""
-			return c
+		if o.BackgroundDisk {
+			ctx, cancel := context.WithCancel(context.Background())
+			c.diskStop, c.diskDone = cancel, make(chan struct{})
+			c.diskQueue = make(chan diskJob, 32)
+			go c.runDisk(ctx)
+		} else {
+			c.indexDisk(context.Background())
 		}
-		root, err := c.openRoot()
-		if err != nil {
-			c.diskErrors.Add(1)
-			c.dir = ""
-			return c
-		}
-		defer root.Close()
-		dir, err := root.Open(".")
-		if err != nil {
-			c.diskErrors.Add(1)
-			c.dir = ""
-			return c
-		}
-		entries, err := dir.ReadDir(-1)
-		dir.Close()
-		if err != nil {
-			c.diskErrors.Add(1)
-			c.dir = ""
-			return c
-		}
-		var existing []diskPoster
-		for _, entry := range entries {
-			if validTemporaryName(entry.Name()) {
-				info, err := entry.Info()
-				if err == nil && info.Mode().IsRegular() {
-					if err := root.Remove(entry.Name()); err != nil {
-						c.diskErrors.Add(1)
-						c.diskLimit = 0
-					}
-				}
-				continue
-			}
-			if !validCacheName(entry.Name()) {
-				continue
-			}
-			info, err := entry.Info()
-			if err != nil || !info.Mode().IsRegular() {
-				continue
-			}
-			existing = append(existing, diskPoster{key: strings.TrimSuffix(entry.Name(), ".jpg"), size: info.Size(), touched: info.ModTime()})
-		}
-		sort.Slice(existing, func(i, j int) bool { return existing[i].touched.Before(existing[j].touched) })
-		for _, e := range existing {
-			c.disk[e.key] = c.diskLRU.PushFront(e)
-			c.diskBytes += e.size
-		}
-		c.pruneDisk(root, 0)
 	}
 	return c
 }
@@ -230,20 +191,7 @@ func (c *posterCache) clear() {
 		OnEvict: func(string, []byte) { c.memoryEvictions.Add(1) },
 	})
 	c.mu.Unlock()
-	if c.dir == "" {
-		return
-	}
-	c.diskMu.Lock()
-	defer c.diskMu.Unlock()
-	if root, err := c.openRoot(); err == nil {
-		defer root.Close()
-		for key := range c.disk {
-			_ = root.Remove(key + ".jpg")
-		}
-	}
-	c.disk = make(map[string]*list.Element)
-	c.diskLRU.Init()
-	c.diskBytes = 0
+	c.clearDisk()
 }
 
 // get coalesces both disk reads and rendering. A canceled caller stops waiting
@@ -257,6 +205,7 @@ func (c *posterCache) get(ctx context.Context, key string, render func(context.C
 	if data, ok := c.memory.Get(key); ok {
 		c.mu.Unlock()
 		c.memoryHits.Add(1)
+		c.touchDisk(key)
 		return data, nil
 	}
 	flight := c.flights[key]
@@ -292,6 +241,7 @@ func (c *posterCache) get(ctx context.Context, key string, render func(context.C
 
 func (c *posterCache) run(ctx context.Context, key string, f *posterFlight, render func(context.Context) ([]byte, error)) {
 	defer f.cancel()
+	epoch := c.diskEpoch.Load()
 	data := c.readDisk(key)
 	var err error
 	if data == nil {
@@ -303,7 +253,7 @@ func (c *posterCache) run(ctx context.Context, key string, f *posterFlight, rend
 			err = ctx.Err()
 		}
 		if err == nil {
-			c.writeDisk(key, data)
+			c.publishDisk(key, data, epoch)
 		}
 	}
 	c.mu.Lock()
@@ -372,48 +322,14 @@ func (c *posterCache) forgetDisk(key string) {
 		delete(c.disk, key)
 	}
 }
-func (c *posterCache) pruneDisk(root *os.Root, incoming int64) {
-	for c.diskBytes+incoming > c.diskLimit && c.diskLRU.Len() > 0 {
-		e := c.diskLRU.Back()
-		old := e.Value.(diskPoster)
-		if err := root.Remove(old.key + ".jpg"); err != nil && !errors.Is(err, os.ErrNotExist) {
-			c.diskErrors.Add(1)
-			return
-		}
-		c.forgetDisk(old.key)
-		c.diskEvictions.Add(1)
-	}
-}
-
-// PruneCache expires disk variants and updates their LRU accounting.
-func (s *Service) PruneCache(ctx context.Context, cutoff time.Time) (int64, error) {
-	c := s.generated
-	if c.dir == "" {
-		return 0, nil
-	}
-	return artwork.SweepImageCache(ctx, c.dir, func(root *os.Root, name string) (bool, error) {
-		if !validCacheName(name) {
-			return false, nil
-		}
-		c.diskMu.Lock()
-		defer c.diskMu.Unlock()
-		removed, err := artwork.RemoveInactiveImage(root, name, cutoff)
-		if removed {
-			c.forgetDisk(strings.TrimSuffix(name, ".jpg"))
-			c.diskEvictions.Add(1)
-		}
-		return removed, err
-	})
-}
-
 func (c *posterCache) readDisk(key string) []byte {
 	if c.dir == "" || !validCacheName(key+".jpg") {
 		return nil
 	}
 	c.diskMu.Lock()
-	defer c.diskMu.Unlock()
-	entry := c.disk[key]
-	if entry == nil {
+	missing := c.diskReady && c.disk[key] == nil
+	c.diskMu.Unlock()
+	if missing {
 		return nil
 	}
 	root, err := c.openRoot()
@@ -424,13 +340,11 @@ func (c *posterCache) readDisk(key string) []byte {
 	defer root.Close()
 	name := key + ".jpg"
 	before, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil || !before.Mode().IsRegular() || before.Size() > maxCachedPoster || before.Size() < int64(cacheHeaderSize) {
 		c.diskErrors.Add(1)
-		c.forgetDisk(key)
-		// Do not touch a symlink or other unexpected file type.
-		if err == nil && before.Mode().IsRegular() {
-			_ = root.Remove(name)
-		}
 		return nil
 	}
 	f, err := root.Open(name)
@@ -453,14 +367,9 @@ func (c *posterCache) readDisk(key string) []byte {
 	data, valid := decodeCachedPoster(raw, key)
 	if err != nil || !valid {
 		c.diskErrors.Add(1)
-		f.Close()
-		_ = root.Remove(name)
-		c.forgetDisk(key)
 		return nil
 	}
-	c.diskLRU.MoveToFront(entry)
-	now := time.Now()
-	_ = root.Chtimes(name, now, now)
+	c.touchDisk(key)
 	c.diskHits.Add(1)
 	return data
 }
@@ -487,13 +396,16 @@ func decodeCachedPoster(raw []byte, key string) ([]byte, bool) {
 	return data, err == nil && cfg.Width > 0 && cfg.Width <= 4000 && cfg.Height > 0 && cfg.Height <= 4000
 }
 
-func (c *posterCache) writeDisk(key string, data []byte) {
+func (c *posterCache) writeDisk(key string, data []byte, epoch uint64) {
 	size := int64(cacheHeaderSize + len(data))
-	if c.dir == "" || !validCacheName(key+".jpg") || size > c.diskLimit || size > maxCachedPoster || len(data) == 0 {
+	if c.dir == "" || !validCacheName(key+".jpg") || (c.diskLimit > 0 && size > c.diskLimit) || size > maxCachedPoster || len(data) == 0 {
 		return
 	}
-	c.diskMu.Lock()
-	defer c.diskMu.Unlock()
+	c.diskIO.Lock()
+	defer c.diskIO.Unlock()
+	if epoch != c.diskEpoch.Load() {
+		return
+	}
 	root, err := c.openRoot()
 	if err != nil {
 		c.diskErrors.Add(1)
@@ -507,17 +419,19 @@ func (c *posterCache) writeDisk(key string, data []byte) {
 		c.diskErrors.Add(1)
 		return
 	}
-	if c.disk[key] != nil {
-		if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-			c.diskErrors.Add(1)
-			return
-		}
-		c.forgetDisk(key)
+	c.diskMu.Lock()
+	var replaced int64
+	if entry := c.disk[key]; entry != nil {
+		replaced = entry.Value.(diskPoster).size
 	}
-	c.pruneDisk(root, size)
-	if c.diskBytes+size > c.diskLimit {
+	c.diskMu.Unlock()
+	if c.diskLimit == 0 {
+		replaced = 0
+	}
+	if !c.pruneDisk(root, size-replaced, key) {
 		return
 	}
+
 	var random [12]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		c.diskErrors.Add(1)
@@ -544,6 +458,9 @@ func (c *posterCache) writeDisk(key string, data []byte) {
 		c.diskErrors.Add(1)
 		return
 	}
+	c.diskMu.Lock()
+	c.forgetDisk(key)
 	c.disk[key] = c.diskLRU.PushFront(diskPoster{key: key, size: size, touched: time.Now()})
 	c.diskBytes += size
+	c.diskMu.Unlock()
 }

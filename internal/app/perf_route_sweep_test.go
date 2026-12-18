@@ -442,7 +442,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true
-			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(appCtx, routeSweepHangTimeout) }
+			a.perf.sweepSettle = func(wait context.Context) bool { return a.waitForIdle(wait) == nil }
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = rec
 			}

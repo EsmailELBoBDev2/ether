@@ -602,7 +602,7 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 					table += "_facet"
 					value := "?"
 					if seek.cast != "" {
-						value = "CAST(CAST(? AS " + seek.cast + ") AS TEXT)"
+						value = "CAST(CAST(CAST(? AS TEXT) AS " + seek.cast + ") AS TEXT)"
 					}
 					prefix = "a.field=? AND a.kind=? AND a.value=" + value + " AND "
 					prefixArgs = append(prefixArgs, seek.field, seek.kind, seek.value)

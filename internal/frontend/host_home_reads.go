@@ -22,6 +22,7 @@ type OwnedHomeEpisodeTallies interface {
 }
 
 type HomeEpisodeCardOrder interface {
+	SupportsHomeCardOrder() bool
 	HomeCardOrder(context.Context, *User, []RatingKey, []RatingKey) (map[RatingKey]HomeEpisodeGroup, error)
 }
 

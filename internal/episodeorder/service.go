@@ -915,10 +915,7 @@ func (s *Service) canonicalChildren(ctx context.Context, k core.RatingKey, p Pre
 
 // HomeGroups presents the stored episode groups for one candidate set.
 func (s *Service) HomeGroups(ctx context.Context, u *core.User, shows []core.RatingKey) (map[core.RatingKey]frontend.HomeEpisodeGroup, error) {
-	catalog, ok := s.catalog.(interface {
-		HomeGroupEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
-	})
-	if !ok {
+	if s.catalog == nil {
 		return nil, core.ErrUnsupported
 	}
 	out := make(map[core.RatingKey]frontend.HomeEpisodeGroup, len(shows))
@@ -936,9 +933,14 @@ func (s *Service) HomeGroups(ctx context.Context, u *core.User, shows []core.Rat
 	if len(missing) == 0 {
 		return out, nil
 	}
-	episodes, err := catalog.HomeGroupEpisodes(ctx, missing)
-	if err != nil {
-		return nil, err
+	catalog, batched := s.catalog.(frontend.HomeGroupEpisodeCatalog)
+	var episodes map[core.RatingKey][]core.Title
+	if batched {
+		var err error
+		episodes, err = catalog.HomeGroupEpisodes(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctx = context.WithValue(ctx, homeOrderReadKey{}, true)
 	prefix := s.preferenceMemoPrefix(userID(u))
@@ -953,7 +955,18 @@ func (s *Service) HomeGroups(ctx context.Context, u *core.User, shows []core.Rat
 	}
 	for _, show := range missing {
 		items := episodes[show]
-		l, pref, err := s.layoutWithPref(ctx, u, show, func() ([]core.Title, error) { return items, nil })
+		load := func() ([]core.Title, error) { return items, nil }
+		if !batched {
+			// Use the same episode source as Children for catalogues without
+			// a batch reader. The layout loads it for an eligible saved group.
+			loadEpisodes := s.episodeLoader(ctx, show)
+			load = func() ([]core.Title, error) {
+				loaded, err := loadEpisodes()
+				items = loaded
+				return loaded, err
+			}
+		}
+		l, pref, err := s.layoutWithPref(ctx, u, show, load)
 		if err != nil {
 			continue
 		}

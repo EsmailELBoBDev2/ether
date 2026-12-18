@@ -103,7 +103,7 @@ func TestRankedBackdrop(t *testing.T) {
 	}
 }
 
-func TestRankedLegacyInsetKeepsNumberInsidePoster(t *testing.T) {
+func TestRankedSwellKeepsNumberInsidePoster(t *testing.T) {
 	ctx := context.Background()
 	var source bytes.Buffer
 	poster := image.NewRGBA(image.Rect(0, 0, 64, 96))
@@ -117,7 +117,7 @@ func TestRankedLegacyInsetKeepsNumberInsidePoster(t *testing.T) {
 	}
 	s := New(nil, Options{CacheDir: t.TempDir()})
 	for _, rank := range []int{1, 10} {
-		data, _, err := s.ranked(ctx, source.Bytes(), rank, rankedstyle.Inset, 240)
+		data, _, err := s.RankedPoster(ctx, source.Bytes(), rank, 240)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,31 +136,34 @@ func TestRankedLegacyInsetKeepsNumberInsidePoster(t *testing.T) {
 			}
 		}
 
-		// Compare full-coverage pixels before JPEG encoding. A translucent
-		// white fill over this source is about (246, 231, 217), and the
-		// dark stroke brings the red channel from 220 down to about 30.
-		composite := rankedComposite(poster, rank, rankedstyle.Inset, 500)
-		var fill, stroke image.Rectangle
-		for y := 0; y < 750; y++ {
-			for x := 0; x < 500; x++ {
+		// Check the source-over colors and geometry before JPEG compression.
+		composite := rankedComposite(poster, rank, rankedstyle.Portrait, 500)
+		width, center, inkWidth := 86, 37, 21
+		if rank == 10 {
+			width, center, inkWidth = 104, 48, 57
+		}
+		var fill image.Rectangle
+		for y := 241; y < 509; y++ {
+			for x := 0; x < width; x++ {
 				px := composite.RGBAAt(x, y)
-				if px.R >= 244 && px.G >= 229 && px.B >= 215 && px.B <= 219 {
+				if px.R >= 240 && px.G >= 232 && px.B >= 225 {
 					fill = fill.Union(image.Rect(x, y, x+1, y+1))
-				}
-				if px.R < 100 {
-					stroke = stroke.Union(image.Rect(x, y, x+1, y+1))
 				}
 			}
 		}
-		safeArea := image.Rect(28, 262, 260, 488)
-		if fill.Dy() < 140 || !fill.In(safeArea) || fill.Min.Y+fill.Max.Y < 744 || fill.Min.Y+fill.Max.Y > 756 {
-			t.Fatalf("rank %d translucent fill missing or not centered at the left: %v", rank, fill)
+		if fill.Dy() < 59 || fill.Dy() > 65 || fill.Dx() < inkWidth-2 || fill.Dx() > inkWidth+2 ||
+			fill.Min.X+fill.Max.X < 2*center-3 || fill.Min.X+fill.Max.X > 2*center+3 ||
+			fill.Min.Y+fill.Max.Y < 747 || fill.Min.Y+fill.Max.Y > 753 {
+			t.Fatalf("rank %d numeral bounds %v, want centered near (%d, 375)", rank, fill, center)
 		}
-		if rank == 10 && fill.Dx() < 140 {
-			t.Fatalf("rank 10 is missing a digit: %v", fill)
+		if px := composite.RGBAAt(0, 375); px.R < 63 || px.R > 71 {
+			t.Fatalf("rank %d left edge tint = %v", rank, px)
 		}
-		if stroke.Empty() || !stroke.In(safeArea) || !fill.In(stroke.Inset(1)) {
-			t.Fatalf("rank %d stroke %v does not surround fill %v inside safe area %v", rank, stroke, fill, safeArea)
+		if px := composite.RGBAAt(width, 375); px.R < 228 || px.R > 236 {
+			t.Fatalf("rank %d curve stroke = %v", rank, px)
+		}
+		if px := composite.RGBAAt(width+2, 375); px != poster.RGBAAt(width+2, 375) {
+			t.Fatalf("rank %d changed artwork outside curve: %v", rank, px)
 		}
 	}
 }

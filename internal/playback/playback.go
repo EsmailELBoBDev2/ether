@@ -3026,7 +3026,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 		}
 		s.decision, s.explicit = d.Kind, true
 		if prev := s.deliveryDecision; prev != nil && (prev.Kind != d.Kind || prev.VideoCopy != d.VideoCopy ||
-			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.MaxWidth != d.MaxWidth) {
+			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight) {
 			s.outputViewing = viewingClock{}
 		}
 		s.deliveryDecision = &d

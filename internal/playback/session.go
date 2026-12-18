@@ -362,11 +362,11 @@ type session struct {
 	startedAt             time.Time
 	startupDeadline       time.Time // guarded by mu, survives generation and encoder changes
 	startupReady          bool
+	startupRecovering     bool
+	startupFailed         bool
 
 	startupDeliveryInterrupted bool // guarded by mu
 
-	startupRecovering bool
-	startupFailed     bool
 	// kindOpen opens a non-catalogue plugin item's bytes (spec §15.1). When
 	// set, the session bypasses resolution/failover and opens this source
 	// directly, then runs the normal probe/decision pipeline.

@@ -180,7 +180,10 @@ func (b *builder) readRARHead(ctx context.Context, pf *postedFile, seg0 *segData
 		}
 		if needNext && pf.file.SegmentCount() > 1 && canBudget(fetches, maxFetches, 1) {
 			seg1, err1 := b.fetchCountedSeg(ctx, pf, 1, fetches)
-			if err1 == nil && seg1 != nil && seg1.begin == seg0.end() {
+			if err1 != nil {
+				return nil, err1
+			}
+			if seg1 != nil && seg1.begin == seg0.end() {
 				head := make([]byte, len(seg0.data)+len(seg1.data))
 				copy(head, seg0.data)
 				copy(head[len(seg0.data):], seg1.data)
@@ -250,19 +253,16 @@ func (b *builder) orderRARVolumes(ctx context.Context, vols []*postedFile, opts 
 
 	v0, err := b.readRARHead(ctx, vols[0], seg0, opts.maxFetches, &fetches)
 	if err != nil {
-		if errors.Is(err, archive.ErrEncrypted) || errors.Is(err, archive.ErrPasswordRequired) {
+		if !errors.Is(err, archive.ErrCorrupt) && !errors.Is(err, archive.ErrNotArchive) {
 			return resWith(orderRARResult{vols: vols}), err
 		}
-		if errors.Is(err, archive.ErrCorrupt) || errors.Is(err, archive.ErrNotArchive) {
-			// In unbounded Open mode, a volume with >2 segments might have a
-			// very large archive comment/service block before the first file
-			// header; let the full reader handle it instead of rejecting early.
-			if opts.maxFetches == 0 && vols[0].file.SegmentCount() > 2 {
-				return resWith(orderRARResult{vols: vols, kind: volumeOrderOK}), nil
-			}
-			return resWith(orderRARResult{vols: vols}), fmt.Errorf("stream: rar %s: %w", vols[0].Name(), errArchivePartsOutOfOrder)
+		// In unbounded Open mode, a volume with >2 segments might have a
+		// very large archive comment/service block before the first file
+		// header; let the full reader handle it instead of rejecting early.
+		if opts.maxFetches == 0 && vols[0].file.SegmentCount() > 2 {
+			return resWith(orderRARResult{vols: vols, kind: volumeOrderOK}), nil
 		}
-		return resWith(orderRARResult{vols: vols}), err
+		return resWith(orderRARResult{vols: vols}), fmt.Errorf("stream: rar %s: %w", vols[0].Name(), errArchivePartsOutOfOrder)
 	}
 
 	// Volume 0 is actually a continuation volume: try reordering by RAR volume numbers.
@@ -769,7 +769,7 @@ func (b *builder) classifyLargeContinuationSet(ctx context.Context, vols []*post
 			var err error
 			v, err = b.readRARHead(ctx, vols[idx], seg, opts.maxFetches, fetches)
 			if err != nil {
-				if errors.Is(err, archive.ErrEncrypted) || errors.Is(err, archive.ErrPasswordRequired) {
+				if !errors.Is(err, archive.ErrCorrupt) && !errors.Is(err, archive.ErrNotArchive) {
 					return resWith(orderRARResult{vols: vols, v0: v0}), err
 				}
 				return resWith(orderRARResult{vols: vols, v0: v0}), errArchivePartsOutOfOrder

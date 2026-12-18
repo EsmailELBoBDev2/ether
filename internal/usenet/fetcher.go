@@ -1178,11 +1178,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				}
 				select {
 				case <-ctx.Done():
-					if timer != nil {
-						timer.Stop()
-					}
-					close(done)
-					return ctx.Err()
+					stopped = true
 				case req := <-requests:
 					r := req.run
 					switch w := r.next(time.Now()); {
@@ -1223,6 +1219,11 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 					s.ResentWon += passWon
 					s.ResentWait = max(s.ResentWait, passWait)
 				})
+			}
+			// Keep observations from completed batches even when the pass
+			// was interrupted before the remaining workers could reply.
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			if stopped {
 				cancel()

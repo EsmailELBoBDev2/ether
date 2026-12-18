@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
@@ -154,14 +155,18 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		}
 	}
 	source := frontend.ArtworkTransform{}
-	if width > 500 {
+	sourceCtx := r.Context()
+	if !wide && width > 0 {
+		sourceCtx = artwork.WithPosterRenderSource(sourceCtx)
+		source = frontend.ArtworkTransform{Width: kitimages.PortraitCanvasWidth(sourceCtx, width)}
+	} else if width > 500 {
 		source = frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(width), Fit: true}
 	}
 	for _, img := range images {
 		if img.Kind != frontend.ImagePoster {
 			continue
 		}
-		data, _, err := art.Read(r.Context(), req, img, source)
+		data, _, err := art.Read(sourceCtx, req, img, source)
 		if err != nil {
 			continue
 		}

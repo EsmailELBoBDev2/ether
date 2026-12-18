@@ -832,6 +832,17 @@ func (s *Service) metadataImage(ctx context.Context, t *core.Title, path string,
 	return s.o.Images.Get(ctx, path, width)
 }
 
+func (s *Service) posterInput(ctx context.Context, t *core.Title, path string, width int) ([]byte, string, error) {
+	// The catalog reader recognizes absolute TMDB URLs as well as bare
+	// image paths while keeping projected plugin artwork on its own reader.
+	if images, ok := s.o.Images.(interface {
+		GetCatalogPoster(context.Context, *core.Title, string, string, int) ([]byte, string, error)
+	}); ok && artwork.IsPosterRenderSource(ctx) && !t.Key.IsPluginKey() {
+		return images.GetCatalogPoster(ctx, t, path, "", width)
+	}
+	return s.metadataImage(ctx, t, path, width)
+}
+
 // Poster decodes bounded images and uses a bounded generated-image cache.
 func (s *Service) Poster(ctx context.Context, u *core.User, t *core.Title, lang string) ([]byte, string, error) {
 	return s.PosterSized(ctx, u, t, lang, 500)
@@ -884,25 +895,31 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		}
 	}
 
+	sourceCtx, sourceWidth := ctx, width
+	if t.Type != core.TypeEpisode && evalCfg.Enabled {
+		sourceCtx = artwork.WithPosterRenderSource(ctx)
+		sourceWidth = kitimages.PortraitCanvasWidth(ctx, width)
+	}
+
 	var data []byte
 	var ct string
 	if posterIsTextless && len(logoBytes) > 0 {
-		data, ct, err = s.metadataImage(ctx, t, path, width)
+		data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 		if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
 			logoBytes = nil
 			path = art.FallbackPoster
 			if p, ok := s.o.Images.(posterSource); ok {
-				data, ct, err = p.GetPoster(ctx, t, path, width)
+				data, ct, err = p.GetPoster(sourceCtx, t, path, sourceWidth)
 			} else {
-				data, ct, err = s.metadataImage(ctx, t, path, width)
+				data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 			}
 		}
 	} else {
 		logoBytes = nil
 		if p, ok := s.o.Images.(posterSource); ok {
-			data, ct, err = p.GetPoster(ctx, t, path, width)
+			data, ct, err = p.GetPoster(sourceCtx, t, path, sourceWidth)
 		} else {
-			data, ct, err = s.metadataImage(ctx, t, path, width)
+			data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 		}
 	}
 	if err != nil {

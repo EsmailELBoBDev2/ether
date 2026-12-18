@@ -60,6 +60,8 @@ var tierTouchSources = []touchSource{
 	{table: "state_history_events", column: "rating_key"},
 	{table: "state_lifetime_events", column: "rating_key"},
 	{table: "state_history_rank", column: "rating_key"},
+	// The rollup resolves allocated child keys to their actual show keys.
+	{table: "state_completed_year_title", column: "title_key"},
 	{table: "state_continue_hidden", column: "item_key", tierA: true},
 	{table: "state_recording_pref", column: "preferred_key", tierA: true},
 	{table: "state_recording_hidden", column: "item_key", tierA: true},
@@ -218,8 +220,9 @@ var tierUntouchedTables = []string{
 	// which already keep the underlying titles.
 	"state_continue_history_candidates", "state_continue_history_leaders",
 	"state_continue_watch_candidates", "state_continue_watch_leaders",
-	// Year in Review projects completed history and its title ancestry.
-	"state_completed_year_event", "state_completed_year_title", "state_completed_year_count",
+	// Completed events and counts are covered by history and the resolved
+	// Year in Review title rollup.
+	"state_completed_year_event", "state_completed_year_count",
 	// Shelf members are cached ordinals of a generated Plex response.
 	"plex_shelf_members",
 	// Per-viewer counters track changes to watchlist_items, which holds the title keys.

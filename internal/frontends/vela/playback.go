@@ -289,7 +289,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		// A title's viewport bounds video encoding. The player can scale
 		// decoded source video after direct play or remux.
 		options.EncodeMaxWidth, options.EncodeMaxHeight = max(b.Client.MaxWidth, 0), max(b.Client.MaxHeight, 0)
-		capabilityClient.MaxHeight = 0
+		capabilityClient = b.Client.titleDecodeCaps()
 	} else {
 		options.MaxWidth, options.MaxHeight = max(b.Client.MaxWidth, 0), max(b.Client.MaxHeight, 0)
 	}

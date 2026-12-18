@@ -1361,7 +1361,11 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				}
 				if play && s.id != reuseID {
 					s.mu.Lock()
-					if s.viewerState == "paused" || s.viewerState == "stopped" || !s.stopAt.IsZero() || s.stoppedBySurface {
+					restarting := s.viewerState == "paused" || s.viewerState == "stopped" || !s.stopAt.IsZero() || s.stoppedBySurface
+					if restarting || s.preparedOnly || (s.viewerState == "" && !s.claimed) {
+						s.resetStartupDeliveryLocked()
+					}
+					if restarting {
 						// This is a new play, not another step in the old
 						// recovery chain. Proven permanent failures remain
 						// in openFailures and the resolver's bad-source store.
@@ -2581,6 +2585,9 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 	m.noteVelaReplaySurfaceLocked(s, prepared)
 	m.mu.Unlock()
 	changed := s.preparedOnly != prepared
+	if !prepared && (changed || s.stoppedBySurface || !s.stopAt.IsZero() || s.viewerState == "stopped") {
+		s.resetStartupDeliveryLocked()
+	}
 	s.preparedOnly = prepared
 	if !prepared {
 		s.switchFrom = ""
@@ -3022,6 +3029,11 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			m.reg.poke()
 		}
 		s.decision, s.explicit = d.Kind, true
+		if prev := s.deliveryDecision; prev == nil || prev.Kind != d.Kind || prev.VideoCopy != d.VideoCopy ||
+			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.BitrateKbps != d.BitrateKbps ||
+			prev.Container != d.Container {
+			s.outputViewing = outputViewingClock{}
+		}
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason
 		s.decisionVideoCopy, s.decisionAudioCopy = hasVideo && d.VideoCopy, d.AudioCopy

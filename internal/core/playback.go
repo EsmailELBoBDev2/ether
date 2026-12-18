@@ -511,9 +511,15 @@ type PlaySession struct {
 	// timeline reports: the playhead's advance between reports while
 	// playing. PlayedTo is the furthest position it reported while playing
 	// (additive).
-	Watched   time.Duration `json:"watched,omitempty"`
-	PlayedTo  time.Duration `json:"playedTo,omitempty"`
-	Failovers int           // mid-stream release swaps so far
+	Watched  time.Duration `json:"watched,omitempty"`
+	PlayedTo time.Duration `json:"playedTo,omitempty"`
+	// OutputWatched is confirmed playhead advance on the current delivery.
+	OutputWatched time.Duration `json:"-"`
+	// OutputConfirmedAt is when this delivery first reached StartupSuccessProgress.
+	OutputConfirmedAt time.Time `json:"-"`
+	Failovers         int       // mid-stream release swaps so far
+	// StartupDeliveryInterrupted records source trouble during the attempt.
+	StartupDeliveryInterrupted bool `json:"-"`
 	// Origin names where the current release streams from: "Usenet" or the
 	// debrid service, such as "Real-Debrid" (additive).
 	Origin        string `json:"origin,omitempty"`
@@ -542,6 +548,9 @@ type PlaySession struct {
 	// re-derives it (additive).
 	SegmentStart time.Duration `json:"segmentStart,omitempty"`
 }
+
+// StartupSuccessProgress is the confirmed playhead advance needed for a startup success.
+const StartupSuccessProgress = 3 * time.Second
 
 // SoftwareEncodeReason describes why delivered video was encoded on the CPU.
 type SoftwareEncodeReason string

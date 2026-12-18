@@ -1355,12 +1355,19 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			stats.ranges.Add(1)
 			bodyCtx = context.WithValue(bodyCtx, probeRangeReadsKey{}, stats)
 		}
+		s.mu.Lock()
+		startupEpoch := s.startupDeliveryEpoch
+		tracksStartup := playbackRead && !core.IsPlaybackProbe(bodyCtx) && s.tracksStartupDeliveryLocked(g)
+		s.mu.Unlock()
 		began, first := time.Now(), true
 		timed := func(n int) {
 			if first {
 				first = false
 				// ffmpeg waits on this byte at every start and seek.
 				if wait := time.Since(began); wait > 250*time.Millisecond && !background {
+					if tracksStartup && wait >= startupStallEvidence {
+						s.noteStartupDeliveryInterruption(g, startupEpoch)
+					}
 					m.log.Info("slow source start", "session", s.id, "release", g.releaseID(), "offset", start, "wait", wait)
 				}
 			}

@@ -48,7 +48,7 @@ func (s *Server) sharedDiscovery(ctx context.Context, pr *Request, hc frontend.H
 		return discovery, filter, err
 	}
 	u := pr.User
-	key := fmt.Sprintf("%d|%t|%q|%v|%q|%q|%q|%q|%q|%q|%t|%s|%d|%q", u.ID, u.IsOwner, u.MaxContentRating, u.AllowedLibraries, hc.ClientID, hc.SessionID, hc.Product, hc.Platform, hc.Device, hc.Daypart, hc.Weekend, hc.Now.Format("2006-01-02"), discoveryCount, pinned)
+	key := fmt.Sprintf("%d|%t|%q|%v|%q|%q|%q|%q|%q|%q|%t|%s|%d|%q|%d", u.ID, u.IsOwner, u.MaxContentRating, u.AllowedLibraries, hc.ClientID, hc.SessionID, hc.Product, hc.Platform, hc.Device, hc.Daypart, hc.Weekend, hc.Now.Format("2006-01-02"), discoveryCount, pinned, s.homeRecommendationRevision(u.ID))
 	now := time.Now()
 	s.homeSharedMu.Lock()
 	if s.homeShared == nil {

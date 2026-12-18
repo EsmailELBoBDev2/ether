@@ -3208,35 +3208,51 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	// Each ordered shelf reads its first page directly. The SQL adapter
 	// shares ref selection and projection across the rows where possible.
 	browseShelves := func(queries []candidateQuery) ([]core.Page, error) {
-		batch := make([]frontend.ItemQuery, len(queries))
+		batcher, canBatch := s.d.PluginLibraries.(PluginBatchBrowseLibraries)
+		pages := make([]PluginBrowsePage, len(queries))
+		var batch []frontend.ItemQuery
+		var batchSlots []int
 		for i, candidate := range queries {
-			batch[i] = candidate.q
+			// History has its own viewer-led indexed read. Keep its errors
+			// visible even for adapters that batch only catalogue orders.
+			if canBatch && !candidate.q.Sort.IsLastViewed() {
+				batch = append(batch, candidate.q)
+				batchSlots = append(batchSlots, i)
+			}
 		}
-		var pages []PluginBrowsePage
-		if batcher, ok := s.d.PluginLibraries.(PluginBatchBrowseLibraries); ok {
-			var err error
-			pages, err = batcher.BrowseBatch(readCtx, lib, batch)
+		if len(batch) > 0 {
+			results, err := batcher.BrowseBatch(readCtx, lib, batch)
 			if err != nil {
 				return nil, fmt.Errorf("browse plugin shelves: %w", err)
 			}
-			if len(pages) != len(queries) {
-				return nil, fmt.Errorf("browse plugin shelves: got %d pages for %d queries", len(pages), len(queries))
+			if len(results) != len(batch) {
+				return nil, fmt.Errorf("browse plugin shelves: got %d pages for %d queries", len(results), len(batch))
 			}
-		} else {
-			pages = make([]PluginBrowsePage, len(queries))
-			for i, q := range batch {
-				q.Filter.MaxContentRating = policy.RatingCap
-				page, err := s.d.PluginLibraries.Browse(readCtx, lib, q, "", q.Limit)
-				if err != nil {
-					return nil, fmt.Errorf("browse plugin shelf %s: %w", queries[i].id, err)
-				}
-				page.Items, err = s.filterPluginTitles(readCtx, v, page.Items, q)
+			for i, slot := range batchSlots {
+				pages[slot] = results[i]
+			}
+		}
+		for i, candidate := range queries {
+			q := candidate.q
+			if canBatch && !q.Sort.IsLastViewed() {
+				continue
+			}
+			q.Filter.MaxContentRating = policy.RatingCap
+			page, err := s.d.PluginLibraries.Browse(readCtx, lib, q, "", q.Limit)
+			if err != nil {
+				return nil, fmt.Errorf("browse plugin shelf %s: %w", candidate.id, err)
+			}
+			if !canBatch {
+				// The adapter already applied the level scope. Older
+				// projections may omit KindLevel from otherwise valid cards.
+				page.Items, err = s.filterPluginTitles(readCtx, v, page.Items, frontend.ItemQuery{})
 				if err != nil {
 					return nil, err
 				}
-				pages[i] = page
 			}
+			pages[i] = page
 		}
+
 		results := make([]core.Page, len(pages))
 		for i, page := range pages {
 			results[i] = core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}

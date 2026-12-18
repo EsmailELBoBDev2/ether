@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -93,33 +95,37 @@ func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID
 		return nil, err
 	}
 
+	if err := s.loadPlaylistEntries(ctx, db, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (s *State) loadPlaylistEntries(ctx context.Context, db playlistQuerier, p *core.Playlist) error {
 	array := s.playlistArrayAggregate()
 	var keysJSON, itemsJSON, datesJSON []byte
-	err = db.QueryRowContext(ctx, `SELECT `+array+`(rating_key ORDER BY position),`+
+	err := db.QueryRowContext(ctx, `SELECT `+array+`(rating_key ORDER BY position),`+
 		array+`(item_id ORDER BY position),`+array+`(added_at ORDER BY position)
-		FROM state_playlist_items WHERE playlist_id=?`, id).Scan(&keysJSON, &itemsJSON, &datesJSON)
+		FROM state_playlist_items WHERE playlist_id=?`, p.Key.TMDB()).Scan(&keysJSON, &itemsJSON, &datesJSON)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	p.Items = []core.RatingKey{}
 	if keysJSON == nil {
-		return p, nil
+		return nil
 	}
 	if err := json.Unmarshal(keysJSON, &p.Items); err != nil {
-		return nil, err
+		return err
 	}
 	if len(p.Items) == 0 {
-		return p, nil
+		return nil
 	}
 	if err := json.Unmarshal(itemsJSON, &p.ItemIDs); err != nil {
-		return nil, err
+		return err
 	}
 	p.ItemAddedAt, err = decodePlaylistDates(datesJSON)
-	if err != nil {
-		return nil, err
-	}
-	return p, nil
+	return err
 }
 
 func decodePlaylistDates(encoded []byte) ([]time.Time, error) {
@@ -358,119 +364,216 @@ func (s *State) Create(ctx context.Context, userID int64, title string, items []
 	return snapshot, nil
 }
 
-// rewriteItems reads, mutates and rewrites a playlist's items in one
-// transaction. Touching the playlist row first takes its row lock, so a
-// concurrent rewrite on another node waits and then reads the committed list
-// instead of overwriting it with a stale one.
-func (s *State) rewriteItems(ctx context.Context, userID int64, key core.RatingKey, mutate func([]playlistEntry) ([]playlistEntry, error)) error {
+// editPlaylistMembership holds the playlist write lock for the whole edit.
+func (s *State) editPlaylistMembership(ctx context.Context, userID int64, key core.RatingKey, edit func(*sql.Tx, int64, int64) error) error {
 	id, err := playlistID(key)
 	if err != nil {
 		return err
 	}
-	now := s.now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=? WHERE id=? AND user_id=?`, now.UnixNano(), id, userID)
-	if err != nil {
+	now := s.now().UTC().UnixNano()
+	if err := touchPlaylist(ctx, tx, userID, id, now); err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return core.ErrNotFound
-	}
-	cur, err := playlistItemsTx(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	items, err := mutate(cur)
-	if err != nil {
-		return err
-	}
-	if err := rewritePlaylistEntries(ctx, tx, id, items, now.UnixNano()); err != nil {
+	if err := edit(tx, id, now); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func rewritePlaylistEntries(ctx context.Context, tx *sql.Tx, id int64, items []playlistEntry, addedAt int64) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM state_playlist_items WHERE playlist_id=?`, id); err != nil {
-		return err
-	}
-	for i, k := range items {
-		var err error
-		if k.id == 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO state_playlist_items(playlist_id, position, rating_key, added_at) VALUES(?,?,?,?)`, id, i, int64(k.key), addedAt)
-		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO state_playlist_items(item_id,playlist_id, position, rating_key, added_at) VALUES(?,?,?,?,?)`, k.id, id, i, int64(k.key), k.added)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type playlistEntry struct {
-	key   core.RatingKey
-	id    int64
-	added int64
+	id       int64
+	position int64
 }
 
 func playlistItemsTx(ctx context.Context, tx *sql.Tx, id int64) ([]playlistEntry, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT rating_key,item_id,added_at FROM state_playlist_items WHERE playlist_id=? ORDER BY position`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT item_id,position FROM state_playlist_items WHERE playlist_id=? ORDER BY position`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []playlistEntry
 	for rows.Next() {
-		var k, itemID, added int64
-		if err := rows.Scan(&k, &itemID, &added); err != nil {
+		var entry playlistEntry
+		if err := rows.Scan(&entry.id, &entry.position); err != nil {
 			return nil, err
 		}
-		out = append(out, playlistEntry{core.RatingKey(k), itemID, added})
+		out = append(out, entry)
 	}
 	return out, rows.Err()
 }
 
 // Add appends items to a playlist.
 func (s *State) Add(ctx context.Context, userID int64, key core.RatingKey, items []core.RatingKey) error {
-	return s.rewriteItems(ctx, userID, key, func(cur []playlistEntry) ([]playlistEntry, error) {
-		for _, key := range items {
-			cur = append(cur, playlistEntry{key: key})
-		}
-		return cur, nil
+	return s.editPlaylistMembership(ctx, userID, key, func(tx *sql.Tx, id, now int64) error {
+		return appendPlaylistEntries(ctx, tx, id, items, now)
 	})
+}
+
+// touchPlaylist bumps the version and serializes membership edits on the same
+// playlist before they read any positions.
+func touchPlaylist(ctx context.Context, tx *sql.Tx, userID, id, now int64) error {
+	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=CASE WHEN updated_at>=? THEN updated_at+1 ELSE ? END WHERE id=? AND user_id=?`, now, now, id, userID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return core.ErrNotFound
+	}
+	return err
+}
+
+const playlistPositionGap int64 = 1024
+
+func appendPlaylistEntries(ctx context.Context, tx *sql.Tx, id int64, items []core.RatingKey, now int64) error {
+	if len(items) == 0 {
+		return nil
+	}
+	var position int64
+	// Keep dense playlists dense on append so paging and shuffle can still
+	// seek directly by position. Move allocates gaps when it needs them.
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT position FROM state_playlist_items WHERE playlist_id=? ORDER BY position DESC LIMIT 1),-1)`, id).Scan(&position); err != nil {
+		return err
+	}
+	for chunk := range store.Chunks(items, 200) {
+		args := make([]any, 0, 4*len(chunk))
+		for _, key := range chunk {
+			position++
+			args = append(args, id, position, int64(key), now)
+		}
+		values := strings.Repeat("(?,?,?,?),", len(chunk))
+		if _, err := tx.ExecContext(ctx, `INSERT INTO state_playlist_items(playlist_id, position, rating_key, added_at) VALUES`+strings.TrimSuffix(values, ","), args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Remove deletes the item at itemIndex (0-based).
 func (s *State) Remove(ctx context.Context, userID int64, key core.RatingKey, itemIndex int) error {
-	return s.rewriteItems(ctx, userID, key, func(cur []playlistEntry) ([]playlistEntry, error) {
-		if itemIndex < 0 || itemIndex >= len(cur) {
-			return nil, fmt.Errorf("item index %d out of range (len %d)", itemIndex, len(cur))
+	return s.editPlaylistMembership(ctx, userID, key, func(tx *sql.Tx, id, _ int64) error {
+		if itemIndex >= 0 {
+			res, err := tx.ExecContext(ctx, `DELETE FROM state_playlist_items WHERE playlist_id=? AND item_id=(
+				SELECT item_id FROM state_playlist_items WHERE playlist_id=? ORDER BY position LIMIT 1 OFFSET ?)`, id, id, itemIndex)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil || n != 0 {
+				return err
+			}
 		}
-		return append(cur[:itemIndex], cur[itemIndex+1:]...), nil
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM state_playlist_items WHERE playlist_id=?`, id).Scan(&count); err != nil {
+			return err
+		}
+		return fmt.Errorf("item index %d out of range (len %d)", itemIndex, count)
 	})
 }
 
 // Move moves the item at from so it lands at index to (both 0-based, to is
 // the final position in the resulting list).
 func (s *State) Move(ctx context.Context, userID int64, key core.RatingKey, from, to int) error {
-	return s.rewriteItems(ctx, userID, key, func(cur []playlistEntry) ([]playlistEntry, error) {
-		if from < 0 || from >= len(cur) || to < 0 || to >= len(cur) {
-			return nil, fmt.Errorf("move %d -> %d out of range (len %d)", from, to, len(cur))
+	return s.editPlaylistMembership(ctx, userID, key, func(tx *sql.Tx, id, _ int64) error {
+		entries, err := playlistItemsTx(ctx, tx, id)
+		if err != nil {
+			return err
 		}
-		item := cur[from]
-		cur = append(cur[:from], cur[from+1:]...)
-		cur = append(cur, playlistEntry{})
-		copy(cur[to+1:], cur[to:])
-		cur[to] = item
-		return cur, nil
+		if from < 0 || from >= len(entries) || to < 0 || to >= len(entries) {
+			return fmt.Errorf("move %d -> %d out of range (len %d)", from, to, len(entries))
+		}
+		if from == to {
+			return nil
+		}
+		entry := entries[from]
+		entries = slices.Insert(slices.Delete(entries, from, from+1), to, entry)
+		return placePlaylistEntry(ctx, tx, id, entries, to)
 	})
+}
+
+// placePlaylistEntry receives the desired order. Every entry except the moved
+// item still has a position consistent with that order.
+func placePlaylistEntry(ctx context.Context, tx *sql.Tx, id int64, entries []playlistEntry, to int) error {
+	entry := entries[to]
+	var position int64
+	switch {
+	case len(entries) == 1:
+		return nil
+	case to == 0:
+		position = entries[1].position - playlistPositionGap
+	case to == len(entries)-1:
+		position = entries[to-1].position + playlistPositionGap
+	default:
+		left, right := entries[to-1].position, entries[to+1].position
+		if left < entry.position && entry.position < right {
+			return nil
+		}
+		if right-left == 1 {
+			return rebalancePlaylistPositions(ctx, tx, id, entry.id, right, min(entries[0].position, entry.position, 0))
+		}
+		position = left + (right-left)/2
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE state_playlist_items SET position=? WHERE playlist_id=? AND item_id=?`, position, id, entry.id); err != nil {
+		return err
+	}
+	return nil
+}
+
+// When adjacent positions leave no room, rank the desired order in SQL.
+// Stage the ranks below the existing positions so both updates can satisfy the
+// unique position constraint regardless of which order the database updates rows.
+func rebalancePlaylistPositions(ctx context.Context, tx *sql.Tx, id, movedID, right, base int64) error {
+	if _, err := tx.ExecContext(ctx, `WITH ranked AS (
+		SELECT item_id, ROW_NUMBER() OVER (ORDER BY
+			CASE WHEN item_id=? THEN CAST(? AS BIGINT) ELSE position END,
+			CASE WHEN item_id=? THEN 0 ELSE 1 END) AS ordinal
+		FROM state_playlist_items WHERE playlist_id=?
+	) UPDATE state_playlist_items AS item
+	SET position=CAST(? AS BIGINT)-ranked.ordinal*CAST(? AS BIGINT)
+	FROM ranked WHERE item.playlist_id=? AND item.item_id=ranked.item_id`,
+		movedID, right, movedID, id, base, playlistPositionGap, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE state_playlist_items SET position=?-position WHERE playlist_id=?`, base, id)
+	return err
+}
+
+func removePlaylistEntries(ctx context.Context, tx *sql.Tx, id int64, m core.PlaylistMutation) (int, error) {
+	ids := make(map[int64]struct{}, len(m.ItemIDs)+1)
+	for _, itemID := range m.ItemIDs {
+		ids[itemID] = struct{}{}
+	}
+	if m.ItemID != 0 {
+		ids[m.ItemID] = struct{}{}
+	}
+	if len(ids) == 0 {
+		return 0, core.ErrNotFound
+	}
+	args := make([]any, 0, len(ids))
+	for itemID := range ids {
+		args = append(args, itemID)
+	}
+	for chunk := range store.Chunks(args, 400) {
+		res, err := tx.ExecContext(ctx, `DELETE FROM state_playlist_items WHERE playlist_id=? AND item_id IN (`+
+			store.Placeholders(len(chunk))+`)`, append([]any{id}, chunk...)...)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if n != int64(len(chunk)) {
+			return 0, core.ErrNotFound
+		}
+	}
+	return len(ids), nil
 }
 
 // Delete removes a playlist. Deleting another user's playlist is ErrNotFound.
@@ -572,7 +675,7 @@ func (v playlistsView) ShuffleQueueWindow(ctx context.Context, userID int64, key
 	query := `SELECT position, rating_key FROM state_playlist_items WHERE playlist_id=? AND position IN (`
 	base := first
 	if !dense {
-		// Older playlists can have sparse positions. Rank only this playlist.
+		// With sparse positions, derive ordinals within this playlist.
 		query = `SELECT ordinal, rating_key FROM (
 			SELECT ROW_NUMBER() OVER (ORDER BY position)-1 AS ordinal, rating_key
 			FROM state_playlist_items WHERE playlist_id=?) AS members WHERE ordinal IN (`
@@ -824,16 +927,8 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	}
 	defer tx.Rollback()
 	now := v.s.now().UTC().UnixNano()
-	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=CASE WHEN updated_at>=? THEN updated_at+1 ELSE ? END WHERE id=? AND user_id=?`, now, now, id, userID)
-	if err != nil {
+	if err := touchPlaylist(ctx, tx, userID, id, now); err != nil {
 		return nil, 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, 0, err
-	}
-	if n == 0 {
-		return nil, 0, core.ErrNotFound
 	}
 	pl, err := loadPlaylistHeader(ctx, tx, userID, id)
 	if err != nil {
@@ -842,25 +937,57 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	if pl.Smart {
 		return nil, 0, fmt.Errorf("immutable smart membership")
 	}
-	entries, err := playlistItemsTx(ctx, tx, id)
+	changed, err := applyPlaylistEdit(ctx, tx, id, now, m)
 	if err != nil {
 		return nil, 0, err
 	}
-	entries, changed, err := core.ApplyPlaylistMutation(entries, m,
-		func(e playlistEntry) int64 { return e.id },
-		func(key core.RatingKey) playlistEntry { return playlistEntry{key: key} })
-	if err != nil {
-		return nil, 0, err
-	}
-	if err := rewritePlaylistEntries(ctx, tx, id, entries, now); err != nil {
-		return nil, 0, err
-	}
-	pl, err = v.s.loadPlaylistFrom(ctx, tx, userID, id)
-	if err != nil {
+	if m.SkipSnapshot {
+		pl = nil
+	} else if err := v.s.loadPlaylistEntries(ctx, tx, pl); err != nil {
 		return nil, 0, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, 0, err
 	}
 	return pl, changed, nil
+}
+
+func applyPlaylistEdit(ctx context.Context, tx *sql.Tx, id, now int64, m core.PlaylistMutation) (int, error) {
+	switch m.Operation {
+	case "add":
+		if m.MaxItems > 0 && len(m.Items) > 0 {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM state_playlist_items WHERE playlist_id=?`, id).Scan(&count); err != nil {
+				return 0, err
+			}
+			if len(m.Items) > m.MaxItems-count {
+				return 0, core.ErrPlaylistTooLarge
+			}
+		}
+		return len(m.Items), appendPlaylistEntries(ctx, tx, id, m.Items, now)
+	case "clear":
+		_, err := tx.ExecContext(ctx, `DELETE FROM state_playlist_items WHERE playlist_id=?`, id)
+		return 0, err
+	case "remove":
+		return removePlaylistEntries(ctx, tx, id, m)
+	case "move":
+		entries, err := playlistItemsTx(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		match := func(e playlistEntry) bool { return e.id == m.ItemID }
+		from := slices.IndexFunc(entries, match)
+		entries, _, err = core.ApplyPlaylistMutation(entries, m,
+			func(e playlistEntry) int64 { return e.id }, nil)
+		if err != nil {
+			return 0, err
+		}
+		to := slices.IndexFunc(entries, match)
+		if from == to {
+			return 0, nil
+		}
+		return 0, placePlaylistEntry(ctx, tx, id, entries, to)
+	default:
+		return 0, fmt.Errorf("unsupported playlist operation")
+	}
 }

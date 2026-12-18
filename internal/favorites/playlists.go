@@ -569,6 +569,9 @@ func (p *Playlists) MutatePlaylist(ctx context.Context, uid int64, key core.Rati
 	if err != nil {
 		return nil, 0, err
 	}
+	if edit.SkipSnapshot {
+		return nil, len(changed), nil
+	}
 	pl, err := p.project(ctx, uid, fav)
 	return pl, len(changed), err
 }

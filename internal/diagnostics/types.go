@@ -440,6 +440,11 @@ type ViewerFacts struct {
 
 // Deps are the only inputs the archive collectors may use.
 type Deps struct {
+	ClientSourceNames func() []string
+	CheckClientRate   func(context.Context, string, time.Time) error
+	SaveClientCapture func(context.Context, string, CaptureView, []byte) (ClientReceipt, error)
+	ClientReceived    func(context.Context, ClientReceipt, ClientCaptureInfo, string, string)
+
 	Now         func() time.Time
 	Version     string
 	Commit      string

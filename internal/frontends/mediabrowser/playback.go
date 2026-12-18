@@ -1587,7 +1587,7 @@ func mediaStreams(streams []frontend.StreamInfo) []any {
 			}
 			if s.Type == "subtitle" {
 				m["IsForced"] = effective.Partial
-				m["IsHearingImpaired"] = effective.SDH
+				m["IsHearingImpaired"] = streamFlag(effective.SDH, s.HearingImpaired)
 			}
 		}
 		if s.Original != nil {

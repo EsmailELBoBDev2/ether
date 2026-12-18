@@ -127,27 +127,33 @@ func normBaseURL(raw string) string {
 }
 
 // Lookup returns cached facts for a verified file selection. Cold titles
-// are fetched by the workers.
-func (s *Service) Lookup(title *core.Title, file core.SelectedReleaseFile, viewerID int64) (core.MediaInfo, bool) {
-	return s.lookup(title, file, viewerID, true)
+// are fetched by the workers. Pending belongs to the response snapshot
+// even if the fetch finishes before the response is written.
+func (s *Service) Lookup(ctx context.Context, title *core.Title, file core.SelectedReleaseFile, viewerID int64) (core.MediaInfo, bool) {
+	info, ok, pending := s.lookup(title, file, viewerID, true)
+	if pending {
+		core.ReportDetailPending(ctx, title.Key, "versions")
+	}
+	return info, ok
 }
 
 // LookupCached reads an existing match without initiating or joining a fetch.
 func (s *Service) LookupCached(title *core.Title, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
-	return s.lookup(title, file, 0, false)
+	info, ok, _ := s.lookup(title, file, 0, false)
+	return info, ok
 }
 
-func (s *Service) lookup(title *core.Title, file core.SelectedReleaseFile, viewerID int64, fetch bool) (core.MediaInfo, bool) {
+func (s *Service) lookup(title *core.Title, file core.SelectedReleaseFile, viewerID int64, fetch bool) (core.MediaInfo, bool, bool) {
 	if s == nil || file.InfoHash == "" || file.Size <= 0 || (file.Path == "" && file.FileIndex == nil) {
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, false, false
 	}
 	cfg := s.opts.Config()
 	if !cfg.Enabled {
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, false, false
 	}
 	id := TitleID(title)
 	if id == "" {
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, false, false
 	}
 	key := lookupKey{base: normBaseURL(cfg.BaseURL), id: id}
 	s.mu.Lock()
@@ -155,11 +161,13 @@ func (s *Service) lookup(title *core.Title, file core.SelectedReleaseFile, viewe
 	if fetch && (!ok || !s.opts.Now().Before(e.expires)) {
 		s.scheduleLocked(key, DetailUpdate{ViewerID: viewerID, Item: title.Key, Kind: title.Type, Title: title.Title}, file)
 	}
+	_, pending := s.pending[key]
 	s.mu.Unlock()
 	if !ok {
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, false, pending
 	}
-	return lookupFile(e.versions, file)
+	info, matched := lookupFile(e.versions, file)
+	return info, matched, pending
 }
 
 func lookupFile(versions []Version, file core.SelectedReleaseFile) (core.MediaInfo, bool) {

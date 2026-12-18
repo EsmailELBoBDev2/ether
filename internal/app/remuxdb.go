@@ -34,7 +34,7 @@ func (a *App) newRemuxDB() func(context.Context, *core.User, *core.Title, core.S
 			}
 		}
 		if core.IsTitleTrackDetail(ctx, title.Key) {
-			return svc.Lookup(title, file, viewer.ID)
+			return svc.Lookup(ctx, title, file, viewer.ID)
 		}
 		return svc.LookupCached(title, file)
 	}

@@ -204,13 +204,17 @@ func TestServiceLooksUpInBackground(t *testing.T) {
 	title := episodeTitle()
 	title.Key = 123
 	file := core.SelectedReleaseFile{InfoHash: packHash, Path: "show/show 01 [1080p].mkv", Size: 832971127}
-	if _, ok := svc.Lookup(title, file, 5); ok || calls.Load() != 0 {
+	if _, ok := svc.Lookup(context.Background(), title, file, 5); ok || calls.Load() != 0 {
 		t.Fatalf("disabled service looked up (calls=%d)", calls.Load())
 	}
 
 	enabled.Store(true)
-	if _, ok := svc.Lookup(title, file, 5); ok {
+	ctx, pending := core.WithDetailPending(context.Background(), title.Key)
+	if _, ok := svc.Lookup(ctx, title, file, 5); ok {
 		t.Fatal("a cold title answered before its lookup finished")
+	}
+	if fields := pending.Fields(); len(fields) != 1 || fields[0] != "versions" {
+		t.Fatalf("cold detail pending = %v, want versions", fields)
 	}
 	select {
 	case updates := <-updated:
@@ -220,11 +224,15 @@ func TestServiceLooksUpInBackground(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("lookup did not finish")
 	}
-	info, ok := svc.Lookup(title, file, 5)
+	ctx, pending = core.WithDetailPending(context.Background(), title.Key)
+	info, ok := svc.Lookup(ctx, title, file, 5)
+	if fields := pending.Fields(); len(fields) != 0 {
+		t.Fatalf("completed detail still pending: %v", fields)
+	}
 	if !ok || info.Estimated || !info.ExternalProbe || len(info.Streams) != 4 {
 		t.Fatalf("lookup after fetch = %+v, %v", info, ok)
 	}
-	if _, ok := svc.Lookup(title, core.SelectedReleaseFile{InfoHash: movieHash, Path: file.Path, Size: file.Size}, 0); ok {
+	if _, ok := svc.Lookup(context.Background(), title, core.SelectedReleaseFile{InfoHash: movieHash, Path: file.Path, Size: file.Size}, 0); ok {
 		t.Fatal("a torrent RemuxDB doesn't list matched")
 	}
 	if calls.Load() != 1 {
@@ -256,18 +264,18 @@ func TestServiceKeepsFilesWhenARefreshFails(t *testing.T) {
 	defer svc.Close()
 	file := core.SelectedReleaseFile{InfoHash: packHash, Path: "show/show 01 [1080p].mkv", Size: 832971127}
 
-	svc.Lookup(episodeTitle(), file, 0)
+	svc.Lookup(context.Background(), episodeTitle(), file, 0)
 	<-updated
 	fail.Store(true)
 	mu.Lock()
 	now = now.Add(hitTTL + time.Second)
 	mu.Unlock()
 
-	if _, ok := svc.Lookup(episodeTitle(), file, 0); !ok {
+	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); !ok {
 		t.Fatal("a stale title stopped answering while it refreshes")
 	}
 	waitIdle(t, svc)
-	if _, ok := svc.Lookup(episodeTitle(), file, 0); !ok {
+	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); !ok {
 		t.Fatal("a failed refresh dropped the files found earlier")
 	}
 }
@@ -292,20 +300,25 @@ func TestServiceCacheCompactionAndBaseURLSwitch(t *testing.T) {
 	})
 	defer svc.Close()
 
-	rel := core.Release{ID: "pack", Protocol: core.ProtocolTorrent, InfoHash: packHash}
-	svc.Lookup(episodeTitle(), file, 0)
+	title := episodeTitle()
+	title.Key = 123
+	svc.Lookup(context.Background(), title, file, 0)
 	waitIdle(t, svc)
-	if _, ok := svc.Lookup(episodeTitle(), file, 0); ok {
+	ctx, pending := core.WithDetailPending(context.Background(), title.Key)
+	if _, ok := svc.Lookup(ctx, title, file, 0); ok {
 		t.Fatal("empty instance matched")
+	}
+	if fields := pending.Fields(); len(fields) != 0 {
+		t.Fatalf("completed miss still pending: %v", fields)
 	}
 
 	// Switching baseUrl invalidates the cached miss from the first instance.
 	base.Store(second.URL)
-	if _, ok := svc.Lookup(episodeTitle(), file, 0); ok {
+	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); ok {
 		t.Fatal("switched baseUrl answered before fetching")
 	}
 	<-updated
-	if _, ok := svc.Lookup(episodeTitle(), file, 0); !ok {
+	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); !ok {
 		t.Fatal("switched baseUrl did not load versions from new instance")
 	}
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,10 @@ func (a *App) cacheNodeID() string {
 // the cache opens, so the wizard does not ask for a restart to use it.
 func (a *App) adoptMountedCache(cfg config.Config) config.Config {
 	if !a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) || !admin.ShouldAdoptCacheVolume(cfg.SetupComplete, cfg.Cache.Storage, cfg.Cache.Dir, a.opts.DataDir, admin.CacheVolumeMounted()) {
+		return cfg
+	}
+	// Setup can still be incomplete on a server that has cached playback.
+	if !segcache.LocalDataEmpty(filepath.Join(a.opts.DataDir, "cache")) {
 		return cfg
 	}
 	if err := a.cfg.Update(func(c *config.Config) error {

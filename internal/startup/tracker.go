@@ -292,6 +292,10 @@ func (t *Tracker) Snapshot() Status {
 	if s.Phase == PhaseStopping {
 		start = s.Since
 		s.StoppingStarted = &start
+		if s.StopWork != nil {
+			work := *s.StopWork
+			s.StopWork = &work
+		}
 	}
 	s.Elapsed = t.now().Sub(start).Seconds()
 	if s.Database != nil {

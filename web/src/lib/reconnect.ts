@@ -57,11 +57,16 @@ export function reconnect(state: ReconnectState, event: ReconnectEvent): Reconne
   switch (event.type) {
     case "reset":
       return reconnectInit(event.baseline, event.waitForIdle, event.at);
-    case "tick":
+    case "tick": {
+      const since = state.stopObservedAt ?? state.since;
       return {
         ...state,
-        slow: !FINISHED.includes(state.step) && event.at - state.since > SLOW_AFTER_MS,
+        slow:
+          state.step !== "waiting" &&
+          !FINISHED.includes(state.step) &&
+          event.at - since > SLOW_AFTER_MS,
       };
+    }
     case "unreachable":
       if (state.step === "waiting" || state.step === "done") return state;
       if (state.step === "stopping") return state;
@@ -80,6 +85,7 @@ export function reconnect(state: ReconnectState, event: ReconnectEvent): Reconne
           step: "stopping",
           status: s,
           stopObservedAt: state.stopObservedAt ?? event.at ?? state.since,
+          slow: state.stopObservedAt !== null && state.slow,
         };
       }
       if (!fresh) {

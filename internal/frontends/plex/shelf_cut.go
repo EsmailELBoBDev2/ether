@@ -192,6 +192,13 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 			viewerRevision += fmt.Sprintf("|%d|%d", f.Catalog, f.Availability)
 		}
 	}
+	if revision == "" && hc.section == 0 {
+		// A Home rebuild can follow a peer's gate revocation while the
+		// previous pinned cut is still live. Use the admitted revision.
+		if gate := frontend.SectionHubScopeFrom(ctx); gate.SharedGate {
+			viewerRevision += "|" + gate.GateRevision
+		}
+	}
 	now := s.now()
 	if gen, cut, ok := s.liveShelfCut(ctx, identity, viewerRevision, now); ok {
 		responseexpiry.Note(ctx, cut.until)

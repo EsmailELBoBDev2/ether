@@ -765,7 +765,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	// A cold fill may publish while this read is waiting to enter its
 	// season flight. Recheck the mirror inside the flight before fetching.
 	opts := seasonRefreshOptions{missingOnly: !force && !strict && (lerr != nil || !stored.detail || !mirrored)}
-	if !force && !opts.missingOnly && lerr == nil && stored.detail {
+	if !force && !opts.missingOnly && lerr == nil && stored.detail && mirrored {
 		opts.observedDetailAt = stored.detailAt
 	}
 	if err := c.refreshSeason(ctx, showID, show, season, wait, opts); err != nil {
@@ -816,8 +816,16 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
+			// Skip only when the newer snapshot is itself fresh. One published
+			// before an air date passed is still stale and must refetch.
 			if err == nil && detailAt > opts.observedDetailAt.Unix() {
-				return nil
+				newer, loadErr := c.loadByKey(ctx, key)
+				if loadErr != nil {
+					return loadErr
+				}
+				if c.seasonFresh(newer, show) && (!activeSeason(show, season) || !c.activeSeasonDatesDue(ctx, key, newer.detailAt)) {
+					return nil
+				}
 			}
 		}
 		if opts.missingOnly {

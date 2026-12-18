@@ -120,10 +120,18 @@ func (a *App) buildLiveTV() error {
 }
 
 func (a *App) subscribeLiveTVConfig(svc *livetv.Service) {
+	initial := a.cfg.Read().LiveTV
 	var offered atomic.Bool
-	offered.Store(a.cfg.Read().LiveTV.AppsOffered())
+	var placement atomic.Value
+	offered.Store(initial.AppsOffered())
+	placement.Store(initial.NodeID)
 	a.cfg.Subscribe(func(cfg config.Config) {
-		if next := cfg.LiveTV.AppsOffered(); offered.Swap(next) != next {
+		changed := placement.Swap(cfg.LiveTV.NodeID) != cfg.LiveTV.NodeID
+		if changed {
+			svc.InvalidatePlacedGuide()
+			a.liveTVActivityAt.Store(0)
+		}
+		if offered.Swap(cfg.LiveTV.AppsOffered()) != cfg.LiveTV.AppsOffered() || changed {
 			a.frontends.notifyLiveLineup(0)
 		}
 		svc.RequestGuideRefresh()

@@ -1030,6 +1030,7 @@ func (s surfaceLiveTV) TuneWithSession(ctx context.Context, u *frontend.User, id
 	if s.appsOffered() && s.app.liveTVRemote() {
 		in := liveTVWorkFor(s.withApp(ctx), u)
 		in.ID, in.Caps, in.Session = id, liveTVClientCaps(caps), sessionID
+		in.DeferPlaylist = caps.DeferLivePlaylist
 		return callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, s.app, "tune", in)
 	}
 	h := s.host()

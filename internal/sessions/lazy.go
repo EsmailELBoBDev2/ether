@@ -51,6 +51,7 @@ type lazyStreams struct {
 	playbackLAN          func(netip.Addr) bool
 	newHeartbeat         func(time.Duration) (<-chan time.Time, func())
 	directTickets        cipher.AEAD
+	statelessLinks       bool
 	listedTicketVersions frontend.ListedVersionHandles
 }
 
@@ -159,7 +160,7 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 	// Validate policy and item without resolving a release or consuming a stream.
 	req.Viewer = viewer
 	if lineup {
-		if _, err = s.broker.confirm(ctx, viewer, req.Caps); err != nil || s.broker.deps.Live == nil {
+		if _, err = s.broker.confirmPreview(ctx, viewer, req.Caps, true); err != nil || s.broker.deps.Live == nil {
 			return "", core.ErrUnauthorized
 		}
 	} else if !stable {
@@ -233,15 +234,25 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 	if !expires.After(now) {
 		return "", core.ErrUnauthorized
 	}
-	if s.directTickets != nil && !stable && !lineup && output == nil && req.Channel == "" &&
-		(s.listedTicketVersions == nil || frontend.QuietIdentity(ctx)) {
-		ticket, err := s.sealDirectTicket(lazyDirectTicket{
+	path := lazyStreamPath(token, req, output, lineup)
+	if s.statelessLinks && (!stable || lineup) {
+		link, err := s.sealDirectTicket(lazyLinkPrefix, lazyDirectTicket{
 			Viewer: viewer.ID, Reference: ref, Request: data, Expires: expires.UnixMilli(),
 		})
 		if err != nil {
 			return "", err
 		}
-		return "/sessions/lazy/" + ticket + "/file", nil
+		return lazyStreamPath(link, req, output, lineup), nil
+	}
+	if s.directTickets != nil && !stable && !lineup && output == nil && req.Channel == "" &&
+		(s.listedTicketVersions == nil || frontend.QuietIdentity(ctx)) {
+		ticket, err := s.sealDirectTicket(lazyDirectPrefix, lazyDirectTicket{
+			Viewer: viewer.ID, Reference: ref, Request: data, Expires: expires.UnixMilli(),
+		})
+		if err != nil {
+			return "", err
+		}
+		return lazyStreamPath(ticket, req, output, lineup), nil
 	}
 	if s.queuesLazy() {
 		err = s.queueLazy(ctx, lazyWrite{surface: s, token: token, reference: ref, viewer: viewer.ID, request: req, raw: string(data), at: now, expires: expires, stable: stable, activeReuse: activeReuse})
@@ -259,16 +270,20 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 		}
 		s.broker.mu.Unlock()
 	}
+	return path, nil
+}
+
+func lazyStreamPath(token string, req frontend.PlanRequest, output *frontend.StreamRequest, lineup bool) string {
 	if lineup {
-		return "/sessions/lineup/" + token + "/", nil
+		return "/sessions/lineup/" + token + "/"
 	}
 	if req.Channel != "" {
-		return "/sessions/lazy/" + token + "/live/index.m3u8", nil
+		return "/sessions/lazy/" + token + "/live/index.m3u8"
 	}
 	if output != nil {
-		return "/sessions/lazy/" + token + "/hls/master.m3u8", nil
+		return "/sessions/lazy/" + token + "/hls/master.m3u8"
 	}
-	return "/sessions/lazy/" + token + "/file", nil
+	return "/sessions/lazy/" + token + "/file"
 }
 
 // persistLazy reserves capability capacity on issuance or first redemption.
@@ -558,6 +573,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var reference, raw string
 	var err error
 	redeem := false
+	stateless := s.statelessLinks && strings.HasPrefix(token, lazyLinkPrefix)
 	ticketed := s.directTickets != nil && !lineup && tail == "file" && strings.HasPrefix(token, lazyDirectPrefix)
 	var queued lazyWrite
 	var pending bool
@@ -565,10 +581,14 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		queued, pending = s.broker.lazyWrites.Pending(hash)
 		pending = pending && queued.surface.protocol == s.protocol && s.broker.deps.Now().Before(queued.expires)
 	}
-	if pending {
+	if stateless {
+		ticket, openErr := s.openDirectTicket(lazyLinkPrefix, token)
+		viewerID, reference, raw, expires = ticket.Viewer, ticket.Reference, string(ticket.Request), ticket.Expires
+		err = openErr
+	} else if pending {
 		viewerID, reference, raw, expires = queued.viewer, queued.reference, queued.raw, queued.expires.UnixMilli()
 	} else if ticketed {
-		ticket, openErr := s.openDirectTicket(token)
+		ticket, openErr := s.openDirectTicket(lazyDirectPrefix, token)
 		if openErr == nil {
 			viewerID, reference, raw, expires = ticket.Viewer, ticket.Reference, string(ticket.Request), ticket.Expires
 			err = s.db.QueryRowContext(ctx, `SELECT expires FROM sessions_lazy_streams WHERE hash=? AND protocol=? AND viewer_id=? AND grant_reference=?`, hash, string(s.protocol), viewerID, reference).Scan(&expires)
@@ -627,7 +647,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req.Caps.Remote = s.remote(r)
 	}
 	confirm := s.broker.confirmCurrent
-	if ticketed && r.Method == http.MethodHead {
+	if (stateless || ticketed) && r.Method == http.MethodHead {
 		confirm = func(ctx context.Context, u *core.Viewer, caps core.ClientCaps) (*core.Viewer, error) {
 			return s.broker.confirmPreview(ctx, u, caps, false)
 		}
@@ -940,6 +960,9 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		renewBinding = s.renewBindingIfDue
 	}
 	renew := func(ctx context.Context) error {
+		if stateless {
+			return nil // The signed link has a fixed lifetime and no row to renew.
+		}
 		return renewBinding(ctx, hash, binding, reference, viewerID, id)
 	}
 	if expires <= s.broker.deps.Now().UnixMilli() || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil || renew(ctx) != nil {
@@ -978,7 +1001,11 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sourceHeader := capability.Header{HeaderScope: capability.HeaderScope{Namespace: "lazy-stream", ViewerID: viewerID, Surface: string(s.protocol)}, Digest: hash, ExpiresMillis: expires}
 	targetHeader := capability.Header{HeaderScope: capability.HeaderScope{Namespace: brokerTransferNamespace, ViewerID: viewerID, Surface: string(s.protocol), DeviceID: req.Device.ID}, Digest: lazyHash(hash + "\x00" + id + "\x00" + rand.Text()), ExpiresMillis: s.broker.deps.Now().Add(2 * time.Hour).UnixMilli()}
-	endFlight, flightErr := s.broker.beginLazyFlight(ctx, id, s.db, sourceHeader, targetHeader)
+	endFlight := func() {}
+	var flightErr error
+	if !stateless {
+		endFlight, flightErr = s.broker.beginLazyFlight(ctx, id, s.db, sourceHeader, targetHeader)
+	}
 	if flightErr != nil {
 		cancelStream()
 		if !errors.Is(flightErr, errTransferCommitUnknown) {

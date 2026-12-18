@@ -1635,6 +1635,9 @@ type PlanRequest struct {
 	Multiview  *MultiviewTarget
 	Caps       core.ClientCaps
 	Intent     PlayIntent
+	// VelaClientOpening leaves the initial title rendition to the client
+	// route budget. Every rendition reads the same source bytes.
+	VelaClientOpening bool
 }
 type AutoSelectionReason = core.AutoSelectionReason
 

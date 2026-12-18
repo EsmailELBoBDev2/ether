@@ -484,15 +484,11 @@ func (s *sharedCache) flushTouches(ctx context.Context) error {
 }
 
 func (s *sharedCache) peek(id string, seg, n int) ([]byte, int64, bool) {
-	ctx, cancel := s.context()
-	defer cancel()
-	return s.peekContext(ctx, id, seg, n, true)
-}
-
-func (s *sharedCache) peekContext(ctx context.Context, id string, seg, n int, reconcile bool) ([]byte, int64, bool) {
 	if s.closed() {
 		return nil, 0, false
 	}
+	ctx, cancel := s.context()
+	defer cancel()
 	var file string
 	var size int64
 	err := s.db.QueryRowContext(ctx, `SELECT file,size FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file, &size)
@@ -501,17 +497,13 @@ func (s *sharedCache) peekContext(ctx context.Context, id string, seg, n int, re
 	}
 	f, err := s.files.OpenFile(ctx, s.path(file), os.O_RDONLY, 0)
 	if err != nil {
-		if reconcile {
-			s.reconcileDamage(ctx, id, seg, file, size, err)
-		}
+		s.reconcileDamage(ctx, id, seg, file, size, err)
 		return nil, 0, false
 	}
 	defer f.Close()
 	prefix, err := peekOpenSegment(f, size, n)
 	if err != nil {
-		if reconcile {
-			s.reconcileDamage(ctx, id, seg, file, size, err)
-		}
+		s.reconcileDamage(ctx, id, seg, file, size, err)
 		return nil, 0, false
 	}
 	return prefix, size, true

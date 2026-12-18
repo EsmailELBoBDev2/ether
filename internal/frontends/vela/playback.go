@@ -386,7 +386,8 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				"handler_to_admission_ms", now.Sub(handlerAt).Milliseconds())
 		}
 	}
-	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{StartOver: item != 0 && b.PositionSeconds != nil && *b.PositionSeconds == 0, Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
+	clientOpening := item != 0 && !b.Queued && (b.Client.HLS || b.Client.MSE)
+	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, VelaClientOpening: clientOpening, Intent: frontend.PlayIntent{StartOver: item != 0 && b.PositionSeconds != nil && *b.PositionSeconds == 0, Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
 	if e != nil {
 		e = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: item}, i.serverNow(), e)
 		if b.VersionID != "" && errors.Is(e, frontend.ErrNotFound) {
@@ -479,17 +480,17 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
 		video := plan.Media.Video()
 		auto := frontend.IsAutoVersionSelector(b.VersionID) && !options.QualityPinned
-		tryCached := auto && b.ABR != nil && !clientCaps.EffectiveAlwaysEncodeVideo()
-		webSDR4K := video != nil && b.ABR != nil && (auto || b.SDRViewport == nil) && !clientCaps.EffectiveAlwaysEncodeVideo() &&
+		tryAutoDirect := auto && b.ABR != nil && !clientCaps.EffectiveAlwaysEncodeVideo()
+		webSDR4K := video != nil && b.ABR != nil && !clientCaps.EffectiveAlwaysEncodeVideo() &&
 			strings.EqualFold(b.Client.Device.Platform, "web") && strings.EqualFold(plan.Media.Container, "mp4") &&
 			video.Codec == "h264" && !video.DolbyVision && video.ColorTransfer != "smpte2084" && video.ColorTransfer != "arib-std-b67" &&
 			frontend.ResolutionTier(video.Width, video.Height) == 2160
-		if format == frontend.StreamDirect || webSDR4K || tryCached {
+		if format == frontend.StreamDirect || webSDR4K || tryAutoDirect {
 			fits := b.ABR == nil
 			if admission, ok := i.host.Sessions.(frontend.VelaDirectOpeningAdmitter); ok {
 				fits, fileOpening = admission.VelaDirectOpeningFits(r.Context(), i.access(r, v), s.ID, b.ABR)
 			}
-			if fits && (webSDR4K || tryCached && fileOpening.SourceLocal) {
+			if fits && (webSDR4K || tryAutoDirect) {
 				format, transport, mime = frontend.StreamDirect, "file", sourceMIME(plan.Media.Container)
 			} else if !fits {
 				format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"

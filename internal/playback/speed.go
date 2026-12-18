@@ -241,24 +241,7 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
-// VelaOpeningSourceLocal reports whether the opened source can be read locally.
-func (m *Manager) VelaOpeningSourceLocal(ctx context.Context, ps *core.PlaySession) bool {
-	if ps == nil {
-		return false
-	}
-	source := ps.Source
-	if shared, ok := source.(*sharedSource); ok {
-		source = shared.inner
-	}
-	if local, ok := source.(core.LocalFileSource); ok && local.LocalFile() != nil {
-		return true
-	}
-	cached, ok := source.(core.FullyCachedSource)
-	return ok && cached.FullyCached(ctx)
-}
-
-// RecentSourceRouteKbps reports raw measured input capacity for ABR admission.
-// The caller checks local cache coverage before using this measurement.
+// RecentSourceRouteKbps reports raw measured input capacity for runtime rendition warming.
 func (m *Manager) RecentSourceRouteKbps(ps *core.PlaySession) int {
 	if remoteSourceBitrate(ps) == 0 {
 		return 0
@@ -278,7 +261,7 @@ func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps
 		return 0, 0
 	}
 	rate := measured.RecentPlaybackSourceRate(ps.Resolution.Release)
-	if rate <= 0 || rate >= need || m.VelaOpeningSourceLocal(context.Background(), ps) {
+	if rate <= 0 || rate >= need {
 		return 0, 0
 	}
 	// Leave room for segmented output peaks.
@@ -300,8 +283,7 @@ func (m *Manager) ColdCopyRateBudget(ps *core.PlaySession) (sourceKbps, outputKb
 	const coldOutputCapKbps = 30_000
 	sourceKbps = int(need * 8 / 1000)
 	video := ps.Info.Video()
-	if (video.Width >= 3800 || video.Height >= 2000) && sourceKbps >= highRateUHDKbps &&
-		!m.VelaOpeningSourceLocal(context.Background(), ps) {
+	if (video.Width >= 3800 || video.Height >= 2000) && sourceKbps >= highRateUHDKbps {
 		return sourceKbps, coldOutputCapKbps
 	}
 	return 0, 0

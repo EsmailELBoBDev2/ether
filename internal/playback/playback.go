@@ -3055,7 +3055,7 @@ func (m *Manager) SetVelaOpeningDecision(id string, d core.Decision, opening cor
 			}
 			attrs = append(attrs, "audioCopy", d.AudioCopy, "reason", d.Reason)
 			if opening.Reason != "" {
-				attrs = append(attrs, "routeKbps", opening.RouteKbps, "sourceRouteKbps", opening.SourceRouteKbps, "openingReason", opening.Reason)
+				attrs = append(attrs, "routeKbps", opening.RouteKbps, "openingReason", opening.Reason)
 			}
 			m.log.Info("playback delivery decision", attrs...)
 		}

@@ -57,16 +57,6 @@ func (b *Broker) velaSourceRouteKbps(ps *core.PlaySession) int {
 	return 0
 }
 
-func (b *Broker) velaOpeningSourceLocal(ctx context.Context, ps *core.PlaySession) bool {
-	if source, ok := b.deps.Playback.(interface {
-		VelaOpeningSourceLocal(context.Context, *core.PlaySession) bool
-	}); ok {
-		return source.VelaOpeningSourceLocal(ctx, ps)
-	}
-	local, ok := ps.Source.(core.LocalFileSource)
-	return ok && local.LocalFile() != nil
-}
-
 // VelaDirectOpeningFits checks whether the original file can open directly.
 func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.SessionAccess, id string, hint *frontend.VelaABRHint) (bool, frontend.VelaOpeningDecision) {
 	s, _, err := b.access(ctx, access, id)
@@ -92,24 +82,15 @@ func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.Sess
 		opening.Reason = "unmeasured"
 		return false, opening
 	}
-	policy.SourceRouteKbps = b.velaSourceRouteKbps(ps)
-	localSource := (!policy.Uncertain || policy.SourceRouteKbps > 0) && b.velaOpeningSourceLocal(ctx, ps)
-	if localSource {
-		policy.SourceRouteKbps = 0
-	}
-	opening.SourceRouteKbps = policy.SourceRouteKbps
 	// Clients without a hint keep their ordinary transport when there is no
-	// known limit on either the client or the upstream route.
-	if policy.Uncertain && policy.SourceRouteKbps == 0 {
+	// measured client route.
+	if policy.Uncertain {
 		opening.Reason = "no_estimate"
 		return true, opening
 	}
-	rate := transcode.HLSCopyPeakKbps(ps.Info, 0)
-	if localSource {
-		// A progressive reader can buffer across bitrate swings. The HLS
-		// segment peak includes mux overhead and is used for HLS admission.
-		rate = transcode.SourceBitrateKbps(ps.Info)
-	}
+	// A progressive file can buffer across bitrate swings. Its delivery
+	// budget covers the complete file without HLS segment and mux overhead.
+	rate := transcode.SourceBitrateKbps(ps.Info)
 	if rate <= 0 {
 		opening.Reason = "unknown_source_rate"
 		return false, opening
@@ -119,7 +100,6 @@ func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.Sess
 		return false, opening
 	}
 	opening.Reason = "direct_fits"
-	opening.SourceLocal = localSource
 	return true, opening
 }
 
@@ -148,11 +128,9 @@ func (b *Broker) noteVelaDelivery(key velaDeliveryKey, kbps int) {
 	b.velaDelivery[key] = velaDeliveryLimit{kbps, now}
 }
 
-func (b *Broker) velaOpeningSet(ctx context.Context, ps *core.PlaySession, s *brokerSession, request *core.HLSRequest, dec core.Decision, hint *frontend.VelaABRHint, hardCap int) (core.Decision, []core.QualityVariant, []core.QualityLimitation, string) {
+func (b *Broker) velaOpeningSet(ps *core.PlaySession, s *brokerSession, request *core.HLSRequest, dec core.Decision, hint *frontend.VelaABRHint, hardCap int) (core.Decision, []core.QualityVariant, []core.QualityLimitation, string) {
 	policy := b.velaOpeningPolicy(s, ps, hint)
-	if rate := b.velaSourceRouteKbps(ps); rate > 0 && !b.velaOpeningSourceLocal(ctx, ps) {
-		policy.SourceRouteKbps = rate
-	}
+	policy.SourceRouteKbps = b.velaSourceRouteKbps(ps)
 	request.VelaOpening = policy
 
 	// A viewport influences the opening encode selection. The ladder still

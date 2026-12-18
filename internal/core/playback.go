@@ -40,7 +40,7 @@ type ArchiveRangeInput struct {
 type VelaOpeningPolicy struct {
 	SustainableKbps     int
 	RouteKbps           int
-	SourceRouteKbps     int
+	SourceRouteKbps     int // Runtime rendition warming only.
 	EpisodeOffset       time.Duration
 	SeedHeight          int
 	MaxWidth, MaxHeight int
@@ -50,15 +50,13 @@ type VelaOpeningPolicy struct {
 
 // VelaOpeningDecision describes the opening policy in playback decision logs.
 type VelaOpeningDecision struct {
-	RouteKbps, SourceRouteKbps int
-	SourceLocal                bool
-	Reason                     string
+	RouteKbps int
+	Reason    string
 }
 
 func (p VelaOpeningPolicy) Fits(peakKbps int) bool {
 	return (p.SustainableKbps <= 0 || peakKbps <= p.SustainableKbps) &&
-		(p.RouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.RouteKbps)*5) &&
-		(p.SourceRouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.SourceRouteKbps)*5)
+		(p.RouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.RouteKbps)*5)
 }
 
 type HLSRequest struct {

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 const maxIndexedExclusions = 2000
@@ -195,15 +197,24 @@ func (s *Service) userStateFilter(ctx context.Context, v *core.User, filter core
 		if s.d.FavoriteTitleKeys == nil || filter.IncludeKeys != nil {
 			return filter, false, false, nil
 		}
-		keys, all, err := s.d.FavoriteTitleKeys(ctx, v, maxIndexedExclusions)
-		if err != nil || !all || len(keys) > maxIndexedExclusions {
+		type favoriteKeys struct {
+			keys []core.RatingKey
+			all  bool
+		}
+		key := fmt.Sprintf("experience:favorite-browse-keys:%p:%d", s, v.ID)
+		candidates, err := reqmemo.Do(ctx, key, func() (favoriteKeys, error) {
+			keys, all, err := s.d.FavoriteTitleKeys(ctx, v, maxIndexedExclusions)
+			return favoriteKeys{keys: keys, all: all}, err
+		})
+		keys := candidates.keys
+		if err != nil || !candidates.all || len(keys) > maxIndexedExclusions {
 			return filter, false, false, err
 		}
 		if *q.Favorite {
 			if len(keys) == 0 {
 				return filter, true, true, nil
 			}
-			filter.IncludeKeys = keys
+			filter.IncludeKeys = slices.Clone(keys)
 		} else {
 			filter.ExcludeKeys = append(filter.ExcludeKeys, keys...)
 		}

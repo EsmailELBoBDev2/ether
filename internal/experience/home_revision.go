@@ -69,14 +69,14 @@ type ViewerMembershipRevision struct {
 }
 
 func ReadViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64) (ViewerRevision, error) {
-	return readViewerRevision(ctx, db, id, pending, nil)
+	return readViewerRevision(ctx, db, id, pending, nil, nil)
 }
 
 // ReadPlexHomeRevision folds the two catalogue counters into the existing
 // viewer read, so a warm section response still needs one database query.
 func ReadPlexHomeRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, gatePolicy string, sources []string, collectionID int64) (HomeRevision, error) {
 	section := sectionHubRead{gatePolicy: gatePolicy, sources: sources, collectionID: collectionID}
-	viewer, err := readViewerRevision(ctx, db, id, pending, &section)
+	viewer, err := readViewerRevision(ctx, db, id, pending, &section, nil)
 	rev := viewer.Home()
 	rev.SectionViewer, rev.SectionGatePolicy = rev.Viewer, gatePolicy
 	rev.MovieHubs, rev.ShowHubs, rev.ScopedSectionHubs = section.media[0], section.media[1], true
@@ -94,7 +94,7 @@ type sectionHubRead struct {
 	collectionHash   string
 }
 
-func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, section *sectionHubRead) (ViewerRevision, error) {
+func readViewerRevision(ctx context.Context, db *sql.DB, id int64, pending uint64, section *sectionHubRead, layout *string) (ViewerRevision, error) {
 	rev := ViewerRevision{Watch: WatchRevision{Pending: pending}}
 	m := &rev.Membership
 	m.PendingWatch = pending
@@ -132,6 +132,17 @@ COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
 			args = append(args, section.collectionID)
 			dest = append(dest, &section.collectionHash)
 		}
+	}
+	if layout != nil {
+		// Fold the ordered layout signature into the membership read so a
+		// reader observes both revisions from the same statement snapshot.
+		pairs := "page || ':' || CAST(revision AS TEXT) || ','"
+		aggregate := "group_concat(" + pairs + ", '' ORDER BY page)"
+		if store.DialectOf(db) == store.Postgres {
+			aggregate = "string_agg(" + pairs + ", '' ORDER BY page)"
+		}
+		query += ",COALESCE((SELECT " + aggregate + " FROM personalize_pages),'')"
+		dest = append(dest, layout)
 	}
 	err := store.ScanRead(ctx, store.CatalogueReader(ctx, db), query, args, dest...)
 	return rev, err

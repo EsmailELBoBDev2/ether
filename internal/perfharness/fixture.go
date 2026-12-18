@@ -44,7 +44,26 @@ type Scale struct {
 	// SweepFactor scales historical activity and the entire fixture's
 	// activity by the same factor. The default fixture keeps its household.
 	SweepFactor int
+
+	sharedMovies, sharedShows int
 }
+
+// WithSharedCatalogue gives two scale fixtures the same household and a
+// common catalogue prefix while still generating the full library at each size.
+func (s Scale) WithSharedCatalogue(common Scale) Scale {
+	s.sharedMovies, s.sharedShows = common.Movies, common.Shows
+	return s
+}
+
+func (s Scale) HasSharedCatalogue() bool { return s.sharedMovies > 0 && s.sharedShows > 0 }
+
+// SharedFilmographyFacetID identifies a credited performer with a full
+// first page in both fixtures. The rest of the credit vocabulary still grows.
+func SharedFilmographyFacetID() string {
+	return core.FacetID("person", strconv.FormatInt(sharedFilmographyPerson, 10))
+}
+
+const sharedFilmographyPerson = 2_100_000_000
 
 // Rows is the number of catalogue rows the scale produces.
 func (s Scale) Rows() int {
@@ -117,7 +136,7 @@ func keepFixtureTrigger(name string) bool {
 func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool) error {
 	g := &generator{ctx: ctx, db: db, now: now, sweep: s.SweepFactor > 0, used: map[int32]bool{}}
 	seed := uint64(s.Rows())
-	if s.SweepFactor > 0 {
+	if s.SweepFactor > 0 || s.HasSharedCatalogue() {
 		seed = 42
 		g.creditRNG = rand.New(rand.NewPCG(42, 44))
 	}
@@ -154,7 +173,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 			return err
 		}
 	}
-	if err := g.viewers(s); err != nil {
+	if err := g.fixtureViewers(s); err != nil {
 		return fmt.Errorf("viewers: %w", err)
 	}
 	if s.PluginItems > 0 {
@@ -365,13 +384,14 @@ type generator struct {
 	seenEmbyFacets map[string]bool // set only when the catalogue triggers are suspended
 	embyFacetRefs  []string
 
-	creditRNG   *rand.Rand
-	people      personDeck
-	used        map[int32]bool // people already credited on the current title
-	keywordPool *rand.Zipf
-	studioPool  *rand.Zipf
-	franchises  int
-	franchise   map[int]string
+	creditRNG     *rand.Rand
+	sharedCredits int
+	people        personDeck
+	used          map[int32]bool // people already credited on the current title
+	keywordPool   *rand.Zipf
+	studioPool    *rand.Zipf
+	franchises    int
+	franchise     map[int]string
 }
 
 func (g *generator) resetRandom(seed uint64) {
@@ -585,11 +605,17 @@ func (g *generator) titles(s Scale) error {
 		}
 		franchise, collection := 0, ""
 		if sh.Collection {
-			pool := g.franchises
+			pool, first := g.franchises, 1
+			if s.HasSharedCatalogue() {
+				pool = max(1, s.sharedMovies/40)
+				if i > s.sharedMovies {
+					first, pool = pool+1, max(1, g.franchises-pool)
+				}
+			}
 			if sweep && i <= commonMovies {
 				pool = max(1, commonMovies/40)
 			}
-			franchise = 1 + g.rng.IntN(pool)
+			franchise = first + g.rng.IntN(pool)
 			collection = g.franchiseName(franchise)
 		}
 		if err := g.insert("catalog_titles", titleCols, int64(key), "movie", i, fmt.Sprintf("tt%07d", i), 0, 0, 0, "", "", 0, 0, title, title, sortTitle, tagline, "A synthetic film.", rel.Year(), rel.Unix(), rel.Unix(), 0, 5400+g.rng.IntN(3600), "Released", "en",
@@ -600,11 +626,22 @@ func (g *generator) titles(s Scale) error {
 		if err := g.details(key, sh, title); err != nil {
 			return err
 		}
+		if s.HasSharedCatalogue() && i <= min(s.sharedMovies, 64) {
+			if err := g.sharedFilmographyCredit(key); err != nil {
+				return err
+			}
+		}
+		if s.HasSharedCatalogue() && i == s.sharedMovies {
+			g.sharedCredits = len(g.people.dealt)
+		}
 		// The movie's home release was checked: it reached home media six
 		// weeks after the cinema.
 		if err := g.insert("catalog_home_release", "key,checked,earliest_ts,fallback_admitted,attempted_at", int64(key), 1, rel.Unix()+42*24*3600, 0, fresh); err != nil {
 			return err
 		}
+	}
+	if s.HasSharedCatalogue() {
+		g.resetRandom(43)
 	}
 	for i := 1; i <= s.Shows; i++ {
 		// One series' shape must not depend on whether earlier series
@@ -627,6 +664,11 @@ func (g *generator) titles(s Scale) error {
 		g.shows = append(g.shows, key)
 		if err := g.details(key, sh, title); err != nil {
 			return err
+		}
+		if s.HasSharedCatalogue() && i <= min(s.sharedShows, 32) {
+			if err := g.sharedFilmographyCredit(key); err != nil {
+				return err
+			}
 		}
 		day := rel
 		opened := s.EpisodeShows == 0 || i <= s.EpisodeShows
@@ -664,6 +706,11 @@ func (g *generator) titles(s Scale) error {
 	return g.flush()
 }
 
+func (g *generator) sharedFilmographyCredit(key core.RatingKey) error {
+	return g.insert("catalog_credits", "key,person_tmdb,name,role,kind,ord,thumb",
+		int64(key), int64(sharedFilmographyPerson), "Fixture Performer", "Actor", "cast", 30, "")
+}
+
 // franchiseName names franchise id, as TMDB's collection does.
 func (g *generator) franchiseName(id int) string {
 	if g.franchise == nil {
@@ -691,6 +738,20 @@ func (g *generator) franchiseRows() error {
 		}
 	}
 	return nil
+}
+
+// The library gets larger while the household's history, favorites and
+// playlists still reference the same catalogue IDs at each size.
+func (g *generator) fixtureViewers(s Scale) error {
+	if !s.HasSharedCatalogue() {
+		return g.viewers(s)
+	}
+	g.resetRandom(45)
+	g.movies = g.movies[:s.sharedMovies]
+	g.shows = g.shows[:s.sharedShows]
+	g.showEps = g.showEps[:min(len(g.showEps), s.sharedShows)]
+	g.eps = g.eps[:len(g.showEps)*s.SeasonsPerShow*s.EpisodesPerSeason]
+	return g.viewers(s)
 }
 
 func (g *generator) viewers(s Scale) error {
@@ -969,6 +1030,10 @@ func (g *generator) favorites(user int64) error {
 		return err // a test database without the favourites migration
 	}
 	now := g.now.UnixNano()
+	people := g.people.dealt
+	if g.sharedCredits > 0 {
+		people = people[:g.sharedCredits]
+	}
 	seen := map[string]bool{}
 	for i := range 55 {
 		kind, subject, role := "title", "", ""
@@ -980,8 +1045,8 @@ func (g *generator) favorites(user int64) error {
 				role = string(core.TypeShow)
 			}
 			subject = key.String()
-		} else if len(g.people.dealt) > 0 {
-			kind, subject = "person", strconv.Itoa(int(g.people.dealt[g.rng.IntN(len(g.people.dealt))]))
+		} else if len(people) > 0 {
+			kind, subject = "person", strconv.Itoa(int(people[g.rng.IntN(len(people))]))
 		}
 		if subject == "" || seen[kind+subject] {
 			continue

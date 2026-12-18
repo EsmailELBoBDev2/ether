@@ -264,7 +264,7 @@ func (s *Service) verifiedKeys(ctx context.Context) []core.RatingKey {
 
 // HomeRowsRevision tracks the evidence that feeds Newly Available shelves
 // and moves verified titles forward in discovery rows.
-func (s *Service) HomeRowsRevision(ctx context.Context, windows []HomeWindow) string {
+func (s *Service) HomeRowsRevision(ctx context.Context, windows func() []HomeWindow) string {
 	input := s.discoverySnapshot()
 	if !input.availability.NewlyAvailable && !input.availability.PreferVerified {
 		return ""
@@ -286,7 +286,7 @@ func (s *Service) HomeRowsRevision(ctx context.Context, windows []HomeWindow) st
 		writeKeys(keys)
 	}
 	if input.availability.NewlyAvailable {
-		for _, window := range windows {
+		for _, window := range windows() {
 			writeKeys(s.homeKeys(ctx, input, window))
 		}
 	}

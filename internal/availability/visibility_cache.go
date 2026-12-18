@@ -58,6 +58,14 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 }
 
 func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
+	if memo := core.SearchMemoFrom(ctx); memo != nil && s.hasGateTable && core.PublishedAvailability(ctx) {
+		if _, ok := s.d.Catalog.(publishedEvidenceReader); ok {
+			// Populate the request's raw evidence even when this projection
+			// has a cached decision. Later projections can then share it.
+			ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, memo)
+			return s.filterDiscovery(ctx, items, input)
+		}
+	}
 	now := input.now
 	allowed := map[core.RatingKey]bool{}
 	policy := fmt.Sprintf("%s:%s:%+v:%t:%t:%t:%t:%s", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), frontend.QuietIdentity(ctx), input.tvFeed, input.catalogDigital, gateRevision)
@@ -97,11 +105,7 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 		for j, i := range misses {
 			pending[j] = items[i]
 		}
-		readCtx := ctx
-		if memo := core.SearchMemoFrom(ctx); memo != nil && core.PublishedAvailability(ctx) {
-			readCtx = context.WithValue(ctx, publishedEvidenceMemoKey{}, memo)
-		}
-		for _, t := range s.filterDiscovery(readCtx, pending, input) {
+		for _, t := range s.filterDiscovery(ctx, pending, input) {
 			allowed[t.Key] = true
 		}
 		s.visibilityMu.Lock()

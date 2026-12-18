@@ -293,6 +293,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							coldErr = fmt.Errorf("%s: %w", handle.Name, err)
 						case trace.Tag == "":
 							coldErr = fmt.Errorf("%s has no database trace", handle.Name)
+						case trace.Unsettled:
+							coldErr = fmt.Errorf("%s background work did not settle", handle.Name)
 						}
 						if coldErr != nil {
 							break

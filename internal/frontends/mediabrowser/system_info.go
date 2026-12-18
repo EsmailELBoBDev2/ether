@@ -229,7 +229,7 @@ func (i *instance) systemStorage(w http.ResponseWriter, r *http.Request) {
 		cacheDir = i.host.CacheDir
 	}
 	webDir := ""
-	if i.host.ClientsDir != "" {
+	if i.protocol == "jellyfin" && i.host.ClientsDir != "" {
 		webDir = filepath.Join(i.host.ClientsDir, "jellyfin-web", webclient.Version)
 	}
 	imageCacheDir := cacheDir

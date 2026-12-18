@@ -167,11 +167,22 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 	if err := seedPerfMatrixLive(ctx, tx, perfGateNow()); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
-		SELECT key,'Sweep Studio' FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT 1`); err != nil {
+	at := perfGateNow().Unix()
+	// The first movies are seeded as upcoming. Use an eligible release so
+	// the filtered Items row exercises both the lookup and item rendering.
+	studio, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
+		SELECT key,'Sweep Studio' FROM catalog_titles
+		WHERE type='movie' AND adult=0 AND browsable=1 AND released_ts>0 AND released_ts<=?
+		  AND rating>=7.5 AND content_rating='PG-13' AND runtime_sec>=60
+		ORDER BY key LIMIT 1`, at)
+	if err != nil {
 		return err
 	}
-	at := perfGateNow().Unix()
+	if n, err := studio.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return fmt.Errorf("route sweep studio fixture needs one qualifying movie, got %d", n)
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO stats_plays
 		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,watched_ms,bytes,completed)
 		SELECT CASE WHEN t.n=1 THEN 'route-sweep-play' ELSE 'route-sweep-play-' || CAST(t.n AS TEXT) END,

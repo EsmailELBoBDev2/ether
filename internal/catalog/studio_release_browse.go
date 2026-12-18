@@ -49,7 +49,10 @@ func (c *Catalog) browseStudioChildren(ctx context.Context, q core.BrowseQuery, 
 	}
 	// Children inherit their series certification only when their own is absent.
 	certification, certArgs := c.childVisibilityCondsOn(&core.Filter{ContentRatings: officialRatings},
-		childCols{rating: alias + ".content_rating", rank: alias + ".content_rating_rank", key: alias + ".key"})
+		childCols{rating: alias + ".content_rating", rank: alias + ".content_rating_rank", collection: alias + ".collection_name", key: alias + ".key"})
+	if alias == "s" {
+		certification = append(certification, sqlBlockUncertifiedAdult(alias))
+	}
 	from := source + " CROSS JOIN catalog_titles " + alias + " CROSS JOIN catalog_titles t" +
 		" WHERE studio_matches.key=" + alias + ".key AND t.key=" + alias + ".show_key AND " +
 		where + " AND " + strings.Join(certification, " AND ")

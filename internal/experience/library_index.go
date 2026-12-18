@@ -97,6 +97,11 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 	} else {
 		checkpoint = s.libraryPageCheckpoint(v, bq)
 		page, err = s.browsePageEnd(ctx, bq, checkpoint, q.SeekOnly)
+		if q.SeekOnly && q.MediaBrowserTypes && errors.Is(err, core.ErrLibraryPageUnavailable) {
+			// Clients can open a cold StartIndex directly. Let SQL find the
+			// ordinal without hydrating any of the preceding titles.
+			page, err = s.d.Browse(ctx, bq)
+		}
 	}
 	if err != nil {
 		return core.Page{}, false, err

@@ -835,6 +835,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
 	q = useIndexedSort(q)
+	if source, args := c.studioReleaseCandidates(ctx, q); source != "" {
+		return c.browseStudioChildren(ctx, q, source, args)
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 50
@@ -1549,6 +1552,9 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		return core.Page{}, err
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
+	if source, args := c.studioReleaseCandidates(ctx, q); source != "" {
+		return c.browseStudioChildren(ctx, q, source, args)
+	}
 	if len(q.SortTerms) == 0 && !q.SortLastViewed && (q.Sort == core.SortAdded || q.Sort == core.SortReleased) {
 		q.SortTerms = []core.BrowseSortTerm{{Sort: q.Sort, Desc: q.Desc, MissingLast: q.Sort == core.SortReleased}}
 		for _, term := range q.SecondarySorts {

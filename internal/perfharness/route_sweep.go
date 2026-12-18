@@ -267,9 +267,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						velaHandle = sweepVelaScratchSignIn()
 					}
 				}
+				prerequisites := sweepMediaBrowserPrerequisites(request, s.vars)
 				_, missing, pathOK := expand(request.step.Path, s.vars)
 				var coldErr error
-				needsCold := request.skip == "" && (pathOK || queue || row || quick || velaHandle.Path != "")
+				needsCold := request.skip == "" && (pathOK || queue || row || quick || velaHandle.Path != "" || len(prerequisites) != 0)
 				if needsCold {
 					coldErr = worker.Cold(staticSweepRank(request.key) == 0)
 				}
@@ -295,10 +296,13 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						}
 					}
 					if handle.Path != "" {
+						prerequisites = append(prerequisites, handle)
+					}
+					for _, handle := range prerequisites {
 						res := r.doAt(ctx, "sweep-setup", request.client, s, handle, worker.Port)
 						trace, _, err := worker.Trace(res.Tag)
 						switch {
-						case !res.outcome().success() || res.Status >= 400:
+						case res.Skipped != "" || !res.outcome().success() || res.Status < 200 || res.Status >= 300:
 							coldErr = fmt.Errorf("%s failed (HTTP %d)", handle.Name, res.Status)
 						case err != nil:
 							coldErr = fmt.Errorf("%s: %w", handle.Name, err)
@@ -306,6 +310,11 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							coldErr = fmt.Errorf("%s has no database trace", handle.Name)
 						case handle.Path == "/auth/sign-in" && s.vars["velaScratchAccess"] == "":
 							coldErr = fmt.Errorf("%s did not return an access grant", handle.Name)
+						case trace.Unsettled:
+							coldErr = fmt.Errorf("%s background work did not settle", handle.Name)
+						}
+						if coldErr != nil {
+							break
 						}
 					}
 					_, missing, pathOK = expand(request.step.Path, s.vars)

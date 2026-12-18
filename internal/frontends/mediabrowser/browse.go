@@ -1545,7 +1545,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		if n, err := strconv.Atoi(values[0]); err == nil {
 			start = n
 		} else if errors.Is(err, strconv.ErrRange) && n > 0 {
-			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
+			i.replyItems(w, r, i.queryResult([]any{}, 0, n))
 			return
 		}
 	}
@@ -1558,7 +1558,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			(parent != "" && !unscopedLibraryRequest(r) && (err != nil || ids.PersonalView(id) || id == collectionsViewNumber || id == liveTVViewNumber || id == catchUpViewNumber)) ||
 			len(route.Query(r.URL.Query(), "Ids")) != 0 || len(parseMusicParents(r)) != 0 ||
 			requestedSpecialItems(r) != specialNone || liveChannelTypesOnly(r) {
-			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
+			i.replyItems(w, r, i.queryResult([]any{}, 0, start))
 			return
 		}
 	}
@@ -1584,7 +1584,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	q.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
 	if deep {
 		if q.Filter.Query != "" {
-			http.Error(w, frontend.ErrLibraryPageUnavailable.Error(), http.StatusRequestedRangeNotSatisfiable)
+			i.replyItems(w, r, i.queryResult([]any{}, 0, start))
 			return
 		}
 		q.Offset, q.SeekOnly = start, true
@@ -1865,7 +1865,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, frontend.ErrLibraryPageUnavailable) {
-			http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
+			i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 			return
 		}
 		if errors.Is(err, frontend.ErrNotFound) {

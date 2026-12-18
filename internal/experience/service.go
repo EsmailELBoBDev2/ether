@@ -696,6 +696,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if q.StartAt != 0 && q.AdjacentTo != 0 {
 		return core.Page{}, errors.New("experience: incompatible item anchors")
 	}
+	if indexedStudioReleaseQuery(q) {
+		ctx = core.WithNoContainerExpand(core.WithPublishedAvailability(s.NoProviderWait(ctx)))
+		q.SuppressExpand = true
+	}
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return core.Page{}, err
@@ -819,7 +823,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				!q.CountOnly && !q.SeekOnly && !q.SuppressExpand && (q.Favorite == nil || !*q.Favorite) {
 				s.queueOwnerLibraryOpen(ctx, v, lib)
 			}
-			if lib.Source == core.LibraryCollection && q.MediaBrowserTypes {
+			if q.MediaBrowserTypes && (lib.Source == core.LibraryCollection || indexedStudioReleaseQuery(q)) {
 				return s.pluginLibraryItems(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, q))
 			}
 			return s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, q))

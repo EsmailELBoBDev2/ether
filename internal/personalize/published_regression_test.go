@@ -48,7 +48,7 @@ func TestPublicationInvalidatesAndReloadsOnAnotherNode(t *testing.T) {
 		card := model.rows[0].items[0].t
 		if card.Title != title || card.LibraryID != 19 || card.ThumbPath != "/wide.jpg" || card.EnforcementRating != "PG" ||
 			card.KindPresentation == nil || card.KindPresentation.ViewerActions == nil ||
-			card.KindPresentation.DetailFacts == nil || (*card.KindPresentation.DetailFacts)[0].Value != "First" {
+			card.KindPresentation.DetailFacts == nil || len(*card.KindPresentation.DetailFacts) != 1 || (*card.KindPresentation.DetailFacts)[0].Value != "First" {
 			t.Fatalf("published title lost fields: %+v", card)
 		}
 	}

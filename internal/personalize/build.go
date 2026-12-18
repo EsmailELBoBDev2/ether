@@ -1147,15 +1147,16 @@ func candRowEmpty(r *candRow) bool {
 	if r == nil {
 		return true
 	}
-	if r.hub != nil && len(r.hub.Items) > 0 {
+	if r.hub != nil && (len(r.hub.Items) > 0 || len(r.hub.Collections) > 0) ||
+		r.scoped != nil && len(r.scoped.Titles) > 0 ||
+		len(r.items) > 0 || len(r.relaxed) > 0 {
 		return false
 	}
-	if len(r.items) > 0 {
-		return false
-	}
-	for _, list := range r.typed {
-		if len(list) > 0 {
-			return false
+	for _, groups := range []map[core.MediaType][]candItem{r.typed, r.relaxedTyped} {
+		for _, list := range groups {
+			if len(list) > 0 {
+				return false
+			}
 		}
 	}
 	return true

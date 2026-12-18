@@ -472,6 +472,16 @@ func TestColdShowPublicationFailureKeepsStoredSummary(t *testing.T) {
 				}
 				for _, suffix := range []string{"/children", "", "/allLeaves"} {
 					w := coldShowRequest(t.Context(), f.srv, show, suffix)
+					if stored && suffix == "/allLeaves" {
+						mc := readPendingDetailStatus(t, w, http.StatusServiceUnavailable).MediaContainer
+						if mc.Size != 0 || len(mc.Metadata) != 0 || len(mc.Directory) != 0 {
+							t.Fatalf("expected an empty pending episode list, got %s", w.Body)
+						}
+						continue
+					}
+					if stored && suffix == "" {
+						assertColdMetadata(t, w, []core.RatingKey{show}, []string{"Listed show"})
+					}
 					if w.Code != want {
 						t.Fatalf("%s: status=%d, want %d: %s", suffix, w.Code, want, w.Body)
 					}
@@ -514,7 +524,7 @@ func TestColdShowSummaryServesWhilePublicationIsInFlight(t *testing.T) {
 			if stored {
 				released := fixedNow.Add(-24 * time.Hour)
 				for _, title := range []core.Title{
-					{Key: season, ShowKey: show, ParentKey: show, Type: core.TypeSeason, Season: 1, Title: "Stored season", Released: released, ChildCount: 2},
+					{Key: season, ShowKey: show, ParentKey: show, Type: core.TypeSeason, Season: 1, Title: "Stored season", SeasonTitle: "Stored season", Released: released, ChildCount: 2},
 					{Key: second, ShowKey: show, ParentKey: season, Type: core.TypeEpisode, Season: 1, Episode: 2, Title: "Second episode", Released: released},
 					{Key: first, ShowKey: show, ParentKey: season, Type: core.TypeEpisode, Season: 1, Episode: 1, Title: "First episode", Released: released},
 				} {
@@ -588,12 +598,22 @@ func TestColdAllLeavesServesPublishedShowAfterSeasonFailure(t *testing.T) {
 }
 
 func TestColdShowOpenThenAllLeavesWaitsForEpisodes(t *testing.T) {
-	p := &coldDetailProvider{release: make(chan struct{}), seasonCount: 1, seasons: map[int]int{}}
+	p := &coldDetailProvider{
+		release: make(chan struct{}), seasonCount: 1, seasons: map[int]int{},
+		started: &atomic.Int64{}, firstFill: make(chan struct{}),
+	}
 	f, c, show := coldShowFixture(t, p, false)
 	release := sync.OnceFunc(func() { close(p.release) })
 	defer release()
 
 	assertColdMetadata(t, coldShowRequest(t.Context(), f.srv, show, ""), []core.RatingKey{show}, []string{"Cold Show"})
+	fillCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	select {
+	case <-p.firstFill:
+	case <-fillCtx.Done():
+		t.Fatal("cold show open did not start background season publication")
+	}
 	ctx := core.WithColdPublicationWait(t.Context(), 0)
 	pending := coldShowRequest(ctx, f.srv.router, show, "/allLeaves")
 	mc := readPendingDetailStatus(t, pending, http.StatusServiceUnavailable).MediaContainer
@@ -678,6 +698,9 @@ func coldShowFixture(t *testing.T, p *coldDetailProvider, stored bool) (*fixture
 		d.DB = db
 		d.DisableEnrichment = true
 		d.Recommender = nil
+		d.HomeCache = &testHomeCache{NoProviderWait: func(ctx context.Context) context.Context {
+			return core.WithLocalResponse(catalog.WithReadWaitBudget(ctx, 0))
+		}}
 	})
 	t.Cleanup(func() { f.srv.Close() })
 	return f, c, show

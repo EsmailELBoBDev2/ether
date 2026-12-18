@@ -16,7 +16,9 @@ type catalogueWriteGeneration struct {
 
 func (g *catalogueWriteGeneration) Load() uint64 {
 	if connected := g.connected.Load(); connected != nil && !(*connected)() {
-		return g.Add(1)
+		// Reserve a stamp that a connected read can never reuse, even
+		// if this read lands between resync and listener readiness.
+		return g.Add(2) - 1
 	}
 	return g.Uint64.Load()
 }

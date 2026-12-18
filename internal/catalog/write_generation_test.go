@@ -42,11 +42,11 @@ func TestCatalogueGenerationFollowsSharedWrites(t *testing.T) {
 
 	connected = false
 	assertUncacheable()
-	beforeReconnect := c.writeGen.Load()
 	hub.Resync("reader")
+	duringReconnect := c.writeGen.Load()
 	connected = true
-	if got := c.writeGen.Load(); got <= beforeReconnect || c.ContentGeneration() != got {
-		t.Fatalf("reconnect generation = %d, want a stable stamp beyond %d", got, beforeReconnect)
+	if got := c.writeGen.Load(); got <= duringReconnect || c.ContentGeneration() != got {
+		t.Fatalf("reconnect generation = %d, want a stable stamp beyond %d", got, duringReconnect)
 	}
 }
 

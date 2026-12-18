@@ -167,9 +167,14 @@ func (c *librariesConsole) changeArrIntegration(w http.ResponseWriter, r *http.R
 		id = uuid.NewString()
 	}
 	a.arrMu.Lock()
-	if !deleting {
-		defer a.arrMu.Unlock()
+	locked := true
+	unlockArr := func() {
+		if locked {
+			locked = false
+			a.arrMu.Unlock()
+		}
 	}
+	defer unlockArr()
 	var saved, deleted config.ArrIntegration
 	var registrations arrDeleteRegistrations
 	edit := func(cfg *config.Config) error {
@@ -251,7 +256,7 @@ func (c *librariesConsole) changeArrIntegration(w http.ResponseWriter, r *http.R
 		return err
 	})
 	if deleting {
-		a.arrMu.Unlock()
+		unlockArr()
 	}
 
 	var invalid arrEditError

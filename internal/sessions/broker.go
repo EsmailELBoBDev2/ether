@@ -355,6 +355,8 @@ type Broker struct {
 	lazyCleanupDone      chan struct{}
 	versionOffersShown   *lru.Cache[versionOfferScope, core.ReleaseVariant]
 	devices              map[deviceKey]frontend.SessionCapabilities
+	startupExpiryLogs    *lru.Cache[startupExpiryLogKey, struct{}] // guarded by mu
+	playCapsWriteMu      sync.Mutex
 	playCapsByDevice     map[deviceKey]rememberedPlayCaps
 	owners               *PlaybackOwners
 	gates                *Lifecycle

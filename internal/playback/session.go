@@ -313,57 +313,59 @@ type session struct {
 	offlineOriginal func(core.MediaInfo) bool
 	// alias is the identity a promoted preparation also answers for in
 	// byIdent (guarded by Manager.mu); ident itself never changes.
-	alias                      identity
-	hasAlias                   bool
-	sources                    *sourceLifetime
-	reserve                    reserveState
-	viewerPosition             time.Duration // guarded by mu, from authenticated Plex timeline
-	viewerAt                   time.Time
-	viewerState                string
-	viewing                    viewingClock          // guarded by mu
-	choiceStartSet             bool                  // guarded by mu; tracks real-play duration on an explicit version
-	choiceLastPos              time.Duration         // guarded by mu
-	choicePlayed               time.Duration         // guarded by mu
-	choiceRecorded             bool                  // guarded by mu
-	clientCap                  core.ClientQualityCap // guarded by mu; latest quality ceiling the client declared
-	exp                        experienceState       // guarded by mu
-	playbackInfoRead           bool                  // guarded by mu
-	clientLinkStallAt          time.Time
-	clientLinkSeekAt           time.Time
-	clientLinkStalls           int
-	clientLinkQuality          string
-	stallObserved              int // guarded by mu; timeline stalls evaluated against delivery
-	timelineEnabled            bool
-	firstMediaRequestSeen      bool
-	timelineStalls             int
-	timelineDecided            bool
-	timelineDecision           core.DecisionKind
-	timelineReason             string
-	timelineBitrate            int
-	timelineHeight             int
-	encoderRecoveryReason      string
-	inputFailureReason         string
-	deliveredOutput            *core.PlayDelivery // immutable after publication
-	deliveredOutputAt          time.Time
-	encoderRunway              *time.Duration
-	warm                       warmState // the encoder input range being prefetched
-	playbackGroup              string
-	id                         string
-	ident                      identity
-	user                       core.User
-	caps                       core.ClientCaps
-	noVideoTranscode           atomic.Int32 // 0=from caps, 1=off, 2=on
-	title                      *core.Title
-	titleName                  string
-	qualityOrder               []core.QualityItem
-	profileKey                 string // profileKey of the resolving profile
-	originalLanguage           string // catalogue language when this session was selected
-	startedAt                  time.Time
-	startupDeadline            time.Time // guarded by mu, survives generation and encoder changes
-	startupReady               bool
+	alias                 identity
+	hasAlias              bool
+	sources               *sourceLifetime
+	reserve               reserveState
+	viewerPosition        time.Duration // guarded by mu, from authenticated Plex timeline
+	viewerAt              time.Time
+	viewerState           string
+	viewing               viewingClock          // guarded by mu
+	choiceStartSet        bool                  // guarded by mu; tracks real-play duration on an explicit version
+	choiceLastPos         time.Duration         // guarded by mu
+	choicePlayed          time.Duration         // guarded by mu
+	choiceRecorded        bool                  // guarded by mu
+	clientCap             core.ClientQualityCap // guarded by mu; latest quality ceiling the client declared
+	exp                   experienceState       // guarded by mu
+	playbackInfoRead      bool                  // guarded by mu
+	clientLinkStallAt     time.Time
+	clientLinkSeekAt      time.Time
+	clientLinkStalls      int
+	clientLinkQuality     string
+	stallObserved         int // guarded by mu; timeline stalls evaluated against delivery
+	timelineEnabled       bool
+	firstMediaRequestSeen bool
+	timelineStalls        int
+	timelineDecided       bool
+	timelineDecision      core.DecisionKind
+	timelineReason        string
+	timelineBitrate       int
+	timelineHeight        int
+	encoderRecoveryReason string
+	inputFailureReason    string
+	deliveredOutput       *core.PlayDelivery // immutable after publication
+	deliveredOutputAt     time.Time
+	encoderRunway         *time.Duration
+	warm                  warmState // the encoder input range being prefetched
+	playbackGroup         string
+	id                    string
+	ident                 identity
+	user                  core.User
+	caps                  core.ClientCaps
+	noVideoTranscode      atomic.Int32 // 0=from caps, 1=off, 2=on
+	title                 *core.Title
+	titleName             string
+	qualityOrder          []core.QualityItem
+	profileKey            string // profileKey of the resolving profile
+	originalLanguage      string // catalogue language when this session was selected
+	startedAt             time.Time
+	startupDeadline       time.Time // guarded by mu, survives generation and encoder changes
+	startupReady          bool
+
 	startupDeliveryInterrupted bool // guarded by mu
-	startupRecovering          bool
-	startupFailed              bool
+
+	startupRecovering bool
+	startupFailed     bool
 	// kindOpen opens a non-catalogue plugin item's bytes (spec §15.1). When
 	// set, the session bypasses resolution/failover and opens this source
 	// directly, then runs the normal probe/decision pipeline.

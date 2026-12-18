@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -67,7 +68,7 @@ func (b *Broker) startupFailureSession(s *brokerSession) *core.PlaySession {
 // decoder-failure triggers can still supply a fallback within this attempt.
 func (b *Broker) startupDeliveryTrouble(s *brokerSession, ps *core.PlaySession) bool {
 	return ps.StartupDeliveryInterrupted || ps.Failovers > 0 ||
-		b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID)
+		(b.owners != nil && b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID))
 }
 
 func (b *Broker) noteStartupVideoFailure(ctx context.Context, s *brokerSession) *startupRetryFailure {
@@ -140,13 +141,16 @@ func deliveredStartupVideo(ps *core.PlaySession, d core.Decision) (string, int) 
 	return codec, height
 }
 
+const startupSuccessProgress = 3 * time.Second
+
 func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) {
 	if s.live || s.discAuthored || s.queued || s.outgoing || s.caps.NoPlaybackTelemetry ||
 		!startupRecoverySurface(s.public.Protocol) {
 		return
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
-	if !ok || ps == nil || ps.Experience == nil || !ps.Experience.Pictured || ps.Experience.PicturedAt.IsZero() {
+	if !ok || ps == nil || ps.Watched < startupSuccessProgress ||
+		ps.Experience == nil || !ps.Experience.Pictured || ps.Experience.PicturedAt.IsZero() {
 		return
 	}
 	codec, height := deliveredStartupVideo(ps, s.decision)
@@ -166,6 +170,19 @@ func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) 
 }
 
 func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, ps *core.PlaySession, info core.MediaInfo, decision core.Decision, retry *startupRetryFailure) bool {
+	return b.applyStartupRecoveryWith(req, ps, info, decision, retry, b.startupRecoveryFailures(ctx, req, ps))
+}
+
+// Admission can consider both direct and planned output. Share the same
+// observations across those decisions, and load only when eligible.
+func (b *Broker) startupRecoveryFailures(ctx context.Context, req *frontend.PlanRequest, ps *core.PlaySession) func() map[string]int {
+	return sync.OnceValue(func() map[string]int {
+		key := deviceKey{viewer: req.Viewer.ID, protocol: req.Protocol, device: req.Device.ID}
+		return b.startupVideoFailuresForVersion(ctx, key, startupFailurePrefix(ps), req.Caps.Version)
+	})
+}
+
+func (b *Broker) applyStartupRecoveryWith(req *frontend.PlanRequest, ps *core.PlaySession, info core.MediaInfo, decision core.Decision, retry *startupRetryFailure, load func() map[string]int) bool {
 	if req.Viewer == nil || req.Device.ID == "" || req.Item == 0 || req.Channel != "" ||
 		req.Intent.Estimate || req.Intent.Options.UserSelectedQuality || (req.Protocol == "plex" && req.Intent.Options.QualityPinned) ||
 		req.Caps.StaticRead || !startupRecoverySurface(req.Protocol) {
@@ -175,12 +192,12 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 	if codec == "" || height <= 0 {
 		return false
 	}
-	key := deviceKey{viewer: req.Viewer.ID, protocol: req.Protocol, device: req.Device.ID}
-	prefix := startupFailurePrefix(ps)
-	failures := b.startupVideoFailuresForVersion(ctx, key, prefix, req.Caps.Version)
-	if retry != nil && retry.prefix == prefix {
+	failures := load()
+	if retry != nil && retry.prefix == startupFailurePrefix(ps) {
 		if failures == nil {
 			failures = make(map[string]int)
+		} else {
+			failures = maps.Clone(failures)
 		}
 		failures[retry.codec] = stricterLimit(failures[retry.codec], retry.height)
 	}
@@ -290,11 +307,12 @@ func (b *Broker) decideStartupAVC(ps *core.PlaySession, req frontend.PlanRequest
 func (b *Broker) startupAdmission(ctx context.Context, retry *startupRetryFailure) func(*core.PlaySession, *frontend.PlanRequest) (core.Decision, error) {
 	return func(ps *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
 		candidate := *req
+		load := b.startupRecoveryFailures(ctx, req, ps)
 		if !req.Caps.StartupAVC {
-			b.applyStartupRecovery(ctx, &candidate, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, retry)
+			b.applyStartupRecoveryWith(&candidate, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, retry, load)
 		}
 		d, err := b.admitPlanDecision(ps, &candidate)
-		if err == nil && !candidate.Caps.StartupAVC && b.applyStartupRecovery(ctx, &candidate, ps, ps.Info, d, retry) {
+		if err == nil && !candidate.Caps.StartupAVC && b.applyStartupRecoveryWith(&candidate, ps, ps.Info, d, retry, load) {
 			d, err = b.admitPlanDecision(ps, &candidate)
 		}
 		*req = candidate

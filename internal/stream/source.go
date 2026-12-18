@@ -1131,9 +1131,11 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	if offset >= p.size || length <= 0 {
 		return nil
 	}
-	if length > p.size-offset {
-		length = p.size - offset
+	end := p.beforeRARGap(offset, offset+min(length, p.size-offset))
+	if end <= offset {
+		return nil
 	}
+	length = end - offset
 	fo := fetchOpts{cacheID: releaseID, noHot: e.cache != nil && releaseID != "", meter: o.meter, drain: o.drain}
 	if err := p.ensure(ctx, verifier{e: e, prio: core.PriorityPrefetch, fo: fo}, volsOf(p.fetchPieces(offset, length))); err != nil {
 		return err

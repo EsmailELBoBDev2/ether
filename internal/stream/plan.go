@@ -129,6 +129,9 @@ type plan struct {
 	pending  map[int]chan struct{}
 	exactErr error
 	exact    chan struct{} // non-nil while an exact rebuild runs
+	// Parsed headers from an interrupted exact scan. They describe volumes,
+	// but cannot verify byte positions until the full layout adds up.
+	exactInspected []*volInfo
 
 	// A uniform RAR's file offsets are confirmed from either end. Knowing
 	// one volume's header alone does not prove its position in the member.
@@ -232,6 +235,22 @@ func (p *plan) hasRARGap() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.rarGap
+}
+
+// beforeRARGap clips [from, to) to the reachable prefix. A range entirely
+// in the verified tail can still be fetched.
+func (p *plan) beforeRARGap(from, to int64) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.rarGap {
+		return to
+	}
+	// initRARAnchors places the gap immediately before the tail extent.
+	gap := p.lay.ext[len(p.lay.ext)-2]
+	if from >= gap.inner+gap.size {
+		return to
+	}
+	return min(to, max(from, gap.inner))
 }
 
 func (p *plan) buildLocked(version int) (*layout, error) {
@@ -470,6 +489,10 @@ func (p *plan) rebuildExact(ctx context.Context, v verifier) error {
 			p.mu.Unlock()
 			return err
 		}
+		if p.rarGap && v.prio != core.PriorityLive {
+			p.mu.Unlock()
+			return core.ErrSourceUnavailable
+		}
 		allVerified := true
 		for _, ok := range p.verified {
 			if !ok {
@@ -505,16 +528,23 @@ func (p *plan) rebuildExact(ctx context.Context, v verifier) error {
 		p.exact = ch
 		infos := append([]volInfo(nil), p.info...)
 		verified := append([]bool(nil), p.verified...)
+		inspected := p.exactInspected
+		if inspected == nil {
+			inspected = make([]*volInfo, len(p.vols))
+		}
 		p.mu.Unlock()
 
 		b := &builder{e: v.e, rel: p.rel, prio: v.prio, fo: v.fo}
 		err := b.parallel(ctx, len(p.vols), func(ctx context.Context, k int) error {
-			if verified[k] {
+			if inspected[k] != nil || verified[k] {
 				return nil
 			}
 			vi, err := p.inspect(ctx, v, k)
-			infos[k] = vi
-			return err
+			if err != nil {
+				return err
+			}
+			inspected[k] = &vi
+			return nil
 		})
 
 		p.mu.Lock()
@@ -526,9 +556,18 @@ func (p *plan) rebuildExact(ctx context.Context, v verifier) error {
 		if err != nil {
 			if IsRejection(err) && ctx.Err() == nil {
 				p.exactErr = err
+				p.exactInspected = nil
+			} else {
+				p.exactInspected = inspected
 			}
 			finish()
 			return err
+		}
+		p.exactInspected = nil
+		for k, vi := range inspected {
+			if vi != nil {
+				infos[k] = *vi
+			}
 		}
 		p.info = infos
 		version := 1

@@ -20,6 +20,16 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 	active := make(chan struct{}, maxInFlight)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parent := r.Context()
+		if metadataPublicationRead(r) {
+			select {
+			case active <- struct{}{}:
+				defer func() { <-active }()
+				next.ServeHTTP(w, r)
+			default:
+				writeHTTPError(w, http.StatusServiceUnavailable)
+			}
+			return
+		}
 		deadline := time.Now().Add(budget)
 		if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
 			deadline = earlier
@@ -41,6 +51,18 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 		// wait for that cleanup, so it also covers a stuck driver call.
 		handler.ServeHTTP(w, r.WithContext(context.WithoutCancel(parent)))
 	})
+}
+
+// Direct page opens can need a catalogue publication before they have
+// anything to render. Keep admission bounded and use the request's context
+// for the wait. Auxiliary metadata routes retain their short read budget.
+func metadataPublicationRead(r *http.Request) bool {
+	key := strings.TrimPrefix(r.URL.Path, "/library/metadata/")
+	if strings.HasPrefix(key, "plex:/") {
+		return true
+	}
+	_, tail, hasTail := strings.Cut(key, "/")
+	return !hasTail || tail == "children" || tail == "allLeaves" || tail == "grandchildren"
 }
 
 func isMetadataRead(r *http.Request) bool {

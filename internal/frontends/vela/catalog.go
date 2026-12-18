@@ -708,7 +708,9 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	}
 	views, hasViews := i.host.Experience.(frontend.RowViews)
 	useRowViews := hasViews && !(placement == frontend.PlacementDetail && (item.IsPluginKey() || item.IsLocalPersonalKey()))
-	viewRequest := frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Refresh: refresh}
+	// A detail listing can acquire new shelves after its background fill.
+	// Keep existing row leases usable for pagination, but rebuild new visits.
+	viewRequest := frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Refresh: refresh || placement == frontend.PlacementDetail && item != 0 && r.PathValue("id") == ""}
 	if id := r.PathValue("id"); id != "" && useRowViews {
 		cursor := rowCursor{Row: id}
 		if token := r.URL.Query().Get("cursor"); token != "" {
@@ -1564,6 +1566,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
+	if related := i.detailRelatedRows(r, v, t, d.Title.Key); len(related) > 0 {
+		out["related"] = related
+	}
 	// If detailChildren hydrated a previously unhydrated plugin container,
 	// refresh its media counts (childCount / childCounts) in one O(1) read.
 	if d.Title.Key.IsPluginKey() && len(d.Title.ChildCounts) == 0 &&
@@ -1582,6 +1587,41 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	varyLanguage(w)
 	cacheDetail(w, r, out, pending)
 }
+
+func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token string, key frontend.RatingKey) []object {
+	switch key.Kind() {
+	case frontend.KindMovie, frontend.KindShow, frontend.KindSeason, frontend.KindEpisode:
+	default:
+		return nil
+	}
+	// Use the snapshot reader so the title response never issues row receipts
+	// or publishes a paginated row visit.
+	snapshots, ok := i.host.Experience.(interface {
+		SnapshotRows(context.Context, frontend.RowRequest) ([]frontend.Row, error)
+	})
+	if !ok {
+		return nil
+	}
+	ctx := i.host.Experience.NoProviderWait(r.Context())
+	const detailLimit = 50
+	rows, err := snapshots.SnapshotRows(ctx, frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: frontend.PlacementDetail, Item: key, Limit: detailLimit})
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	assignRowKeys(rows)
+	// The title route's path id identifies the title, not a row being paged.
+	rowRequest := r.Clone(ctx)
+	rowRequest.SetPathValue("id", "")
+	wires, err := i.rowsToWire(rowRequest, v, token, rows, nil, nil, false, detailLimit)
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(wires, func(row object) bool {
+		items, _ := row["items"].([]object)
+		return len(items) == 0
+	})
+}
+
 func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 	v, t, e := i.viewer(r)
 	if e != nil {

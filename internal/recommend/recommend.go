@@ -242,6 +242,7 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 	if err != nil {
 		return nil, err
 	}
+	key = title.Key
 	seen := map[core.RatingKey]bool{key: true}
 	relType := title.Type // item type of the rows
 	if relType == core.TypeSeason || relType == core.TypeEpisode {
@@ -277,6 +278,36 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 	}
 	if err != nil {
 		r.log.Debug("recommend: related lists failed", "key", simKey, "err", err)
+	}
+	// Read and admit TMDB memberships before optional AI and credit rows.
+	var collection *core.Hub
+	if title.CollectionID != 0 {
+		load := func(ctx context.Context, id int64) (string, []core.Title, error) {
+			return r.catalog.Collection(ctx, id)
+		}
+		if stored, ok := r.catalog.(interface {
+			DetailCollection(context.Context, *core.User, int64) (string, []core.Title, error)
+		}); ok {
+			load = func(ctx context.Context, id int64) (string, []core.Title, error) {
+				return stored.DetailCollection(ctx, user, id)
+			}
+		}
+		name, items, err := load(ctx, title.CollectionID)
+		if err == nil && len(items) > 0 {
+			if !slices.ContainsFunc(items, func(item core.Title) bool { return item.Key == key }) {
+				items = append(slices.Clone(items), *title)
+			}
+			core.SortDetailCollection(items)
+			if name == "" {
+				name = title.CollectionName
+			}
+			if h, ok := makeHub(prefix+".collection", name, "hub."+prefix+".collection", title.Type, items, user, 0, nil); ok {
+				h.Key = core.CollectionKey(title.CollectionID)
+				h.More = len(h.Items) > limit
+				h.Items = core.LimitDetailCollection(h.Items, key, limit)
+				collection = &h
+			}
+		}
 	}
 	if cached, ok := r.llm.(interface {
 		CachedMoreLikeThis(context.Context, *core.Title, int) ([]core.Title, error)
@@ -382,33 +413,8 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 	}
 	addSource("morelikethis", "More Like This", r.personalOrder(ctx, user, unwatchedOnly(extra, statuses)))
 
-	if title.CollectionID != 0 {
-		load := func(ctx context.Context, id int64) (string, []core.Title, error) {
-			return r.catalog.Collection(ctx, id)
-		}
-		if stored, ok := r.catalog.(interface {
-			DetailCollection(context.Context, *core.User, int64) (string, []core.Title, error)
-		}); ok {
-			load = func(ctx context.Context, id int64) (string, []core.Title, error) {
-				return stored.DetailCollection(ctx, user, id)
-			}
-		}
-		name, items, err := load(ctx, title.CollectionID)
-		if err == nil {
-			if !slices.ContainsFunc(items, func(item core.Title) bool { return item.Key == key }) {
-				items = append(slices.Clone(items), *title)
-			}
-			core.SortDetailCollection(items)
-			if name == "" {
-				name = title.CollectionName
-			}
-			if h, ok := makeHub(prefix+".collection", name, "hub."+prefix+".collection", title.Type, items, user, 0, nil); ok {
-				h.Key = core.CollectionKey(title.CollectionID)
-				h.More = len(h.Items) > limit
-				h.Items = core.LimitDetailCollection(h.Items, key, limit)
-				hubs = append(hubs, h)
-			}
-		}
+	if collection != nil {
+		hubs = append(hubs, *collection)
 	}
 	for _, p := range people {
 		items := r.personalOrder(ctx, user, unwatchedOnly(p.items, statuses))

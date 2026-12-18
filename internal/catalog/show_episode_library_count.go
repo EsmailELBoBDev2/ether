@@ -122,7 +122,7 @@ func rebuildEpisodeLibraryCount(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_episode_library_parent"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE catalog_episode_library_total SET known=0 WHERE id=1"); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO catalog_episode_library_total(id,known) VALUES(1,0) ON CONFLICT(id) DO UPDATE SET known=0"); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, seedEpisodeParents)
@@ -172,9 +172,10 @@ func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any
 	if store.DialectOf(c.db) == store.Postgres {
 		parentLookup = " CROSS JOIN LATERAL (SELECT * FROM catalog_episode_library_parent WHERE show_key=u.key LIMIT 1) a"
 	}
-	query := `SELECT known + COALESCE((
+	query := `SELECT COALESCE((SELECT known FROM catalog_episode_library_total WHERE id=1),
+		(SELECT COALESCE(SUM(known*included),0) FROM catalog_episode_library_parent)) + COALESCE((
 		SELECT SUM((CASE WHEN ` + where + ` THEN 1 ELSE 0 END - a.included) * a.known)
 		FROM (SELECT DISTINCT key FROM (` + unsettled + `) candidates) u` + parentLookup + c.episodeCountShowJoin("a") + `
-	),0) FROM catalog_episode_library_total WHERE id=1`
+	),0)`
 	return query, append(append([]any{}, args...), unsettledArgs...), true
 }

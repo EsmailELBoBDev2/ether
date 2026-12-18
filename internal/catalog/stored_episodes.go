@@ -848,7 +848,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	limit = min(limit, maxLimit)
 	offset := max(q.Offset, 0)
-	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
+	gen, minBucket := c.tallyGeneration(), c.minuteBucket()
 	uncacheable := c.storedBrowseUncacheable(q.Filter) || len(q.SortTerms) != 0
 	ckey := "ep:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter) + responseexpiry.Partition(ctx)
 	if directBrowseEvidence(q.Filter) || otherBrowseEvidence(q.Filter) {
@@ -1214,7 +1214,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	if !uncacheable && !q.SortLastViewed && !(boundedTotal && total > itemTotalCap) {
 		c.cacheMu.Lock()
-		if c.writeGen.Load() == gen {
+		if c.tallyGeneration() == gen {
 			cachedItems := make([]core.Title, len(items))
 			for i := range items {
 				cachedItems[i] = cloneTitle(items[i])

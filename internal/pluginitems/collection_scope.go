@@ -157,6 +157,10 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 // StageCollectionPicksTx is used by the collection writer, which calls the
 // shelf maintenance hook once after all membership and label changes.
 func (s *Service) StageCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int64, picks []core.CollectionItemPick) error {
+	return stageCollectionPicksTx(ctx, tx, store.DialectOf(s.db), id, picks)
+}
+
+func stageCollectionPicksTx(ctx context.Context, tx *sql.Tx, dialect store.Dialect, id int64, picks []core.CollectionItemPick) error {
 	prior, err := collectionShelfMembers(ctx, tx, id)
 	if err != nil {
 		return err
@@ -189,7 +193,7 @@ func (s *Service) StageCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int
 		if err != nil {
 			return err
 		}
-		isPG := store.DialectOf(s.db) == store.Postgres
+		isPG := dialect == store.Postgres
 		refs := `SELECT json_extract(value,'$.ref') AS item_ref,json_extract(value,'$.key') AS part_key,
 			json_extract(value,'$.title') AS part_title,json_extract(value,'$.sort') AS part_sort,json_extract(value,'$.idx') AS part_index FROM json_each(?)`
 		if isPG {
@@ -213,14 +217,14 @@ func (s *Service) StageCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int
 		if _, err := tx.ExecContext(ctx, collectionTallyRebuildSQL+` WHERE collection_id=? AND live=1`+collectionTallyGroupSQL, id); err != nil {
 			return err
 		}
-		if err := s.rebuildCollectionTerms(ctx, tx, id); err != nil {
+		if err := rebuildCollectionTerms(ctx, tx, dialect, id); err != nil {
 			return err
 		}
 	}
-	if err := rebuildCollectionFacets(ctx, tx, store.DialectOf(s.db), true); err != nil {
+	if err := rebuildCollectionFacets(ctx, tx, dialect, true); err != nil {
 		return err
 	}
-	if err := rebuildCollectionRankBuckets(ctx, tx, store.DialectOf(s.db), id, true); err != nil {
+	if err := rebuildCollectionRankBuckets(ctx, tx, dialect, id, true); err != nil {
 		return err
 	}
 	current, err := collectionShelfMembers(ctx, tx, id)
@@ -245,7 +249,6 @@ func (s *Service) StageCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int
 		for ref := range changed {
 			keys = append(keys, core.ItemRef(ref))
 		}
-		dialect := store.DialectOf(s.db)
 		values, bind := memberRefSource(dialect == store.Postgres, keys)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
 			SELECT library_id,item_ref FROM plugin_items WHERE item_ref IN (`+values+`)

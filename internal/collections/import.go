@@ -90,15 +90,16 @@ func ImportTitlesTx(ctx context.Context, tx *sql.Tx, id, userID int64, name stri
 			}
 		}
 	}
+	d, err := store.ViewerTransactionDialect(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	if err := store.StageImportedPluginCollection(ctx, tx, d, id, memberKeys); err != nil {
+		return 0, err
+	}
 	changed := changedPluginShelfMembers(prior, memberKeys, nil)
-	if len(changed) != 0 {
-		d, err := store.ViewerTransactionDialect(ctx, tx)
-		if err != nil {
-			return 0, err
-		}
-		if err := store.MaintainPluginShelves(ctx, tx, d, changed...); err != nil {
-			return 0, err
-		}
+	if err := store.MaintainPluginShelves(ctx, tx, d, changed...); err != nil {
+		return 0, err
 	}
 	return id, nil
 }

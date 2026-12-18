@@ -21,3 +21,18 @@ func MaintainPluginShelves(ctx context.Context, tx *sql.Tx, d Dialect, keys ...c
 	}
 	return pluginShelfWrite(ctx, tx, d, keys)
 }
+
+var pluginCollectionImport func(context.Context, *sql.Tx, Dialect, int64, []core.RatingKey) error
+
+func RegisterPluginCollectionImport(fn func(context.Context, *sql.Tx, Dialect, int64, []core.RatingKey) error) {
+	pluginCollectionImport = fn
+}
+
+// StageImportedPluginCollection updates the provider's stored collection
+// entries before the import transaction publishes its membership.
+func StageImportedPluginCollection(ctx context.Context, tx *sql.Tx, d Dialect, id int64, keys []core.RatingKey) error {
+	if pluginCollectionImport == nil {
+		return nil
+	}
+	return pluginCollectionImport(ctx, tx, d, id, keys)
+}

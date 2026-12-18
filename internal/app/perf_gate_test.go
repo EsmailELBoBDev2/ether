@@ -949,21 +949,18 @@ func seedPerfPluginShelfCollection(ctx context.Context, a *App, source core.Libr
 		return core.Library{}, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT item_ref,seq FROM plugin_items
+	rows, err := tx.QueryContext(ctx, `SELECT seq FROM plugin_items
 		WHERE library_id=? AND (seq%23=0 OR seq>?) ORDER BY seq`, source.ID, size-max(1, size/125))
 	if err != nil {
 		return core.Library{}, err
 	}
-	var picks []core.CollectionItemPick
 	var keys []core.RatingKey
 	for rows.Next() {
-		var ref core.ItemRef
 		var seq int64
-		if err := rows.Scan(&ref, &seq); err != nil {
+		if err := rows.Scan(&seq); err != nil {
 			rows.Close()
 			return core.Library{}, err
 		}
-		picks = append(picks, core.CollectionItemPick{Ref: ref})
 		keys = append(keys, core.PluginKey(seq))
 	}
 	err = rows.Err()
@@ -974,9 +971,6 @@ func seedPerfPluginShelfCollection(ctx context.Context, a *App, source core.Libr
 	const name = "Field Clip Collection"
 	id, err := collections.ImportTitlesTx(ctx, tx, 0, owner, name, keys, perfGateNow())
 	if err != nil {
-		return core.Library{}, err
-	}
-	if err := a.pluginsRT.pluginitems.ReplaceCollectionPicksTx(ctx, tx, id, picks); err != nil {
 		return core.Library{}, err
 	}
 	if err := tx.Commit(); err != nil {

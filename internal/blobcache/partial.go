@@ -619,10 +619,9 @@ func (p *Partial) Reserve(total int64) error {
 		return nil
 	}
 
-	if prepare := p.n.cache.options.PrepareFileRoom; prepare != nil {
-		if err := prepare(max(0, total-max(p.fileEnd, p.reserved))); err != nil {
-			return err
-		}
+	admit, err := p.prepareRoom(max(0, total-max(p.fileEnd, p.reserved)))
+	if err != nil {
+		return err
 	}
 
 	unlock, e := p.n.cache.guard(context.Background())
@@ -677,7 +676,7 @@ func (p *Partial) Reserve(total int64) error {
 		}
 	}
 	p.n.mu.Unlock()
-	if err := p.admit(delta); err != nil {
+	if err := p.admit(admit, delta); err != nil {
 		return err
 	}
 	p.n.mu.Lock()
@@ -725,7 +724,7 @@ func (p *Partial) Reserve(total int64) error {
 
 // admitVerifiedPut converts transient staging space into the net pool charge.
 // It runs under the allocation lock after all verification has succeeded.
-func (p *Partial) admitVerifiedPut(hash string, size int64) error {
+func (p *Partial) admitVerifiedPut(prepared segcache.PreparedFileRoom, hash string, size int64) error {
 	n, c := p.n, p.n.cache
 	c.evictMu.Lock()
 	defer c.evictMu.Unlock()
@@ -752,9 +751,9 @@ func (p *Partial) admitVerifiedPut(hash string, size int64) error {
 			return ErrQuotaFull
 		}
 	}
-	if makeRoom := c.options.MakeFileRoom; makeRoom != nil {
+	if prepared != nil {
 		accounted, unwritten := c.usage()
-		err := makeRoom(accounted-credit+net, unwritten-promised, 0, func() ([]segcache.FileCandidate, error) {
+		err := prepared(false, accounted-credit+net, unwritten-promised, 0, func() ([]segcache.FileCandidate, error) {
 			return c.fileCandidatesExcept(n, hash)
 		})
 		if errors.Is(err, segcache.ErrPoolFull) {
@@ -771,27 +770,45 @@ func (p *Partial) admitVerifiedPut(hash string, size int64) error {
 	return nil
 }
 
+func (p *Partial) prepareRoom(incoming int64) (segcache.PreparedFileRoom, error) {
+	options := p.n.cache.options
+	if options.PrepareFileRoom != nil {
+		return options.PrepareFileRoom(incoming)
+	}
+	if options.MakeFileRoom == nil && options.MakeStagingRoom == nil {
+		return nil, nil
+	}
+	return func(staging bool, accounted, unwritten, additional int64, candidates segcache.FileCandidates) error {
+		makeRoom := options.MakeFileRoom
+		if staging {
+			makeRoom = options.MakeStagingRoom
+		}
+		if makeRoom == nil {
+			return nil
+		}
+		return makeRoom(accounted, unwritten, additional, candidates)
+	}, nil
+}
+
 // admit runs under the allocation lock. The disk floor charges sparse
 // ranges for unwritten holes even after a high-offset write extends the file.
-func (p *Partial) admit(delta int64) error {
+func (p *Partial) admit(prepared segcache.PreparedFileRoom, delta int64) error {
+	if prepared == nil {
+		return nil
+	}
 	c := p.n.cache
-	makeRoom := c.options.MakeFileRoom
 	candidates := c.fileCandidates
 	if p.verifiedPut {
-		makeRoom = c.options.MakeStagingRoom
 		candidates = func() ([]segcache.FileCandidate, error) {
 			return c.fileCandidatesExcept(p.n, p.expectedDigest)
 		}
 	}
-	if makeRoom != nil {
-		accounted, unwritten := c.usage()
-		err := makeRoom(accounted, unwritten, delta, candidates)
-		if errors.Is(err, segcache.ErrPoolFull) {
-			return quotaFullErrorf("%v", err)
-		}
-		return err
+	accounted, unwritten := c.usage()
+	err := prepared(p.verifiedPut, accounted, unwritten, delta, candidates)
+	if errors.Is(err, segcache.ErrPoolFull) {
+		return quotaFullErrorf("%v", err)
 	}
-	return nil
+	return err
 }
 
 func (p *Partial) ensureSpace(add int64) error {
@@ -808,10 +825,9 @@ func (p *Partial) ensureSpace(add int64) error {
 			// External processes may consume disk or the owner may change the
 			// budget while a large transfer is underway.
 			if p.sinceCapCheck >= 32<<20 {
-				if prepare := p.n.cache.options.PrepareFileRoom; prepare != nil {
-					if err := prepare(p.sinceCapCheck); err != nil {
-						return err
-					}
+				admit, err := p.prepareRoom(0)
+				if err != nil {
+					return err
 				}
 				unlock, err := p.n.cache.guard(context.Background())
 				if err != nil {
@@ -821,7 +837,7 @@ func (p *Partial) ensureSpace(add int64) error {
 				if p.reserved > p.n.cache.EffectiveSharedCap() {
 					return ErrQuotaFull
 				}
-				if err := p.admit(0); err != nil {
+				if err := p.admit(admit, 0); err != nil {
 					return err
 				}
 				p.sinceCapCheck = 0
@@ -1116,8 +1132,11 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 	if hashed != p.size {
 		return CommitResult{}, fmt.Errorf("blobcache: partial size mismatch: got %d bytes, want %d", hashed, p.size)
 	}
-	if prepare := p.n.cache.options.PrepareFileRoom; p.verifiedPut && prepare != nil {
-		if err := prepare(0); err != nil {
+	var admit segcache.PreparedFileRoom
+	var err error
+	if p.verifiedPut {
+		admit, err = p.prepareRoom(0)
+		if err != nil {
 			return CommitResult{}, err
 		}
 	}
@@ -1127,7 +1146,7 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 	}
 	defer unlock()
 	if p.verifiedPut {
-		if err := p.admitVerifiedPut(digest, hashed); err != nil {
+		if err := p.admitVerifiedPut(admit, digest, hashed); err != nil {
 			return CommitResult{}, err
 		}
 	}

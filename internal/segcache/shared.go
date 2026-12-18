@@ -56,8 +56,6 @@ CREATE INDEX segcache_files_blocked_release ON segcache_files(blocked_release,fi
 	store.Register("segcache_admission", 2, `ALTER TABLE segcache_segments ADD COLUMN touched_nanos INTEGER NOT NULL DEFAULT 0;`)
 
 	store.Register("segcache_admission", 3, `
-ALTER TABLE segcache_pool ADD COLUMN disk_cap BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE segcache_pool ADD COLUMN disk_generation BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE segcache_pool ADD COLUMN disk_removed BIGINT NOT NULL DEFAULT 0;
 `)
 
@@ -72,6 +70,8 @@ ALTER TABLE segcache_pool ADD COLUMN disk_removed BIGINT NOT NULL DEFAULT 0;
 const reclaimStale = 10 * 60 // seconds
 
 type sharedCache struct {
+	smbSpaceMu            sync.Mutex
+	smbSpace              smbDiskSample
 	localFileBudgetCharge atomic.Int64 // NAS usage sampled before entering the node-local file lock
 	beforeUnlink          func()       // tests: runs between an eviction's commit and its unlinks
 
@@ -1151,7 +1151,7 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 	defer s.c.evictMu.Unlock()
 	var floorCap int64
 	var floorOK bool
-	if need < 0 && !(expire && pooled) {
+	if need < 0 && s.smb == nil && !(expire && pooled) {
 		floorCap, floorOK = s.c.floorCap(s.sharedUsed)
 	}
 	if !blocked {

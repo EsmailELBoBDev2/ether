@@ -71,23 +71,50 @@ func (c *Cache) trimPoolWatermarked(watermarked bool) bool {
 		// Defer opportunistic eviction until accounting can rank all retained media.
 		return true
 	}
-	if err := c.PrepareFileRoom(0); err != nil {
+	owner, limit, err := c.prepareFileRoom(0, true)
+	if err != nil {
 		c.logger.Debug("media pool measurement", "err", err)
 	}
-	if c.shared != nil && c.shared.smb != nil && c.shared.localFallback() == nil {
+	if c.shared != nil && c.shared.smb != nil && owner == c {
 		// Sweep the share independently. A short local volume cannot
 		// prevent remote budget or reserve eviction.
 		if err := c.shared.trimDiskSpace(watermarked); err != nil {
 			c.logger.Debug("NAS segment sweep", "err", err)
 		}
 	}
-	err := files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
-		return c.makeRoom(accounted, unwritten, 0, candidates, roomPolicy{watermarked: watermarked})
-	})
-	if err != nil {
+	if err := owner.trimFiles(files, roomPolicy{watermarked: watermarked, disk: limit}); err != nil {
 		c.logger.Debug("media pool sweep", "err", err)
 	}
 	return true
+}
+
+func (c *Cache) trimFiles(files FilePool, policy roomPolicy) error {
+	return files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
+		return c.makeRoom(accounted, unwritten, 0, candidates, policy)
+	})
+}
+
+// TrimDiskSpace asks the existing eviction path to reclaim the reserve on
+// the given backing volume without expiring entries due to age.
+func (c *Cache) TrimDiskSpace(remote bool) error {
+	if remote {
+		if c.shared != nil && c.shared.smb != nil {
+			return c.shared.trimDiskSpace(false)
+		}
+		return nil
+	}
+	owner, limit, err := c.prepareFileRoom(0, false)
+	if err != nil {
+		return err
+	}
+	owner.mu.Lock()
+	files := owner.files
+	owner.mu.Unlock()
+	if files == nil {
+		owner.evict()
+		return nil
+	}
+	return owner.trimFiles(files, roomPolicy{staging: true, disk: limit})
 }
 
 // MakeFileRoom is called under the pool allocation lock. Playback and
@@ -106,6 +133,7 @@ type roomPolicy struct {
 	watermarked bool
 	staging     bool
 	admission   bool
+	disk        diskLimit
 }
 
 func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates FileCandidates, policy roomPolicy) error {
@@ -144,7 +172,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	if !policy.staging {
 		shortage = max(total-cap, 0)
 	}
-	_, meter, separate := c.fileVolume()
+	_, separate := c.fileVolume()
 	if policy.watermarked && !separate && cap < math.MaxInt64 && used >= highWatermark(cap) {
 		if accounted != 0 || used > cap || c.hasMultipleSegments() {
 			shortage = max(shortage, total-lowWatermark(cap))
@@ -157,8 +185,9 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	if separate {
 		physical = accounted + additional
 	}
-	diskShort := meter.shortfall(physical)
-	shortage = max(shortage, diskShort)
+	if policy.disk.valid {
+		shortage = max(shortage, physical-policy.disk.bytes)
+	}
 	if shortage <= 0 {
 		return nil
 	}
@@ -169,7 +198,6 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 			return err
 		}
 	}
-	defer func() { meter.shortfall(physical) }()
 
 	// Walk the sorted file list. At each boundary, evict only playback
 	// segments ranked older than that file. Its whole size is reclaimed
@@ -181,7 +209,6 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 				return err
 			}
 			shortage -= reclaimed
-			physical = max(physical-reclaimed, 0)
 			used -= reclaimed
 		}
 		if shortage <= 0 {
@@ -192,7 +219,6 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 			return err
 		}
 		shortage -= reclaimed
-		physical = max(physical-reclaimed, 0)
 		if shortage <= 0 {
 			return nil
 		}
@@ -203,7 +229,6 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 			return err
 		}
 		shortage -= reclaimed
-		physical = max(physical-reclaimed, 0)
 	}
 	if shortage > 0 {
 		return ErrPoolFull
@@ -297,12 +322,13 @@ func (c *Cache) reserveSegment(files FilePool, size int64) (string, error) {
 	if c.shared != nil && c.shared.smb != nil {
 		return c.shared.reserveSMBSegment(files, size)
 	}
-	if err := c.PrepareFileRoom(size); err != nil {
+	admit, err := c.PrepareFileRoom(size)
+	if err != nil {
 		return "", err
 	}
 	var lease string
-	err := files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
-		if err := c.MakeFileRoom(accounted, unwritten, size, candidates); err != nil {
+	err = files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
+		if err := admit(false, accounted, unwritten, size, candidates); err != nil {
 			return err
 		}
 		if c.shared == nil {

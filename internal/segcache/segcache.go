@@ -138,13 +138,12 @@ type Cache struct {
 	expPending map[string][]byte
 	expWriting bool
 
-	evictMu          sync.Mutex // serialises passes that free space; taken before floorMu
-	floorMu          sync.Mutex // guards diskFn and floor; taken before mu
-	diskFn           DiskUsageFunc
-	fileDiskFn       DiskUsageFunc
-	floor            floorStat
-	segmentAdmission admissionSpace
-	fileAdmission    admissionSpace
+	evictMu       sync.Mutex // serialises passes that free space; taken before floorMu
+	floorMu       sync.Mutex // guards diskFn and floor; taken before mu
+	diskFn        DiskUsageFunc
+	fileDiskFn    DiskUsageFunc
+	floor         floorStat
+	measuredFloor diskLimit // last admission sample, a hint for playback planning
 
 	protMu     sync.Mutex
 	protFn     func() map[string]bool
@@ -717,8 +716,8 @@ func (c *Cache) UsageLimit() int64 {
 	if c.policy.Mode == "off" {
 		return 0
 	}
-	if sample := c.segmentAdmission.limit.Load(); sample != nil {
-		return usageLimit(c.budget, sample.cap, true)
+	if sample := c.measuredFloor; sample.valid {
+		return usageLimit(c.budget, max(sample.bytes, 0), true)
 	}
 	return usageLimit(c.budget, floorCap, floorOK)
 }
@@ -1532,6 +1531,9 @@ func (c *Cache) evict() {
 		return
 	}
 	if c.shared != nil {
+		if c.shared.smb != nil && c.shared.localFallback() == nil {
+			c.shared.log(c.shared.trimDiskSpace(false))
+		}
 		c.shared.sweep(false)
 		return
 	}

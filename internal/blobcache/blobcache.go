@@ -129,7 +129,7 @@ type Options struct {
 	Unified         bool
 	Shared          bool
 	PoolCapacity    func() int64
-	PrepareFileRoom func(additional int64) error // runs before acquiring the allocation lock
+	PrepareFileRoom func(additional int64) (segcache.PreparedFileRoom, error) // runs before acquiring the allocation lock
 	MakeFileRoom    func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
 	MakeStagingRoom func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
 

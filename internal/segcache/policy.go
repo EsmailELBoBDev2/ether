@@ -329,9 +329,6 @@ func (c *Cache) accountLocal(ctx context.Context) {
 		}
 		return
 	}
-	// Startup can admit writes before the complete disk walk. Rebase the
-	// floor now that older files are included in the size tally.
-	c.segmentAdmission.reset()
 	c.trimPool()
 }
 

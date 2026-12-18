@@ -53,13 +53,18 @@ func (c *Cache) SetDiskUsage(fn DiskUsageFunc) {
 	c.diskFn = fn
 	c.floor = floorStat{}
 	c.mu.Lock()
+	c.measuredFloor = diskLimit{}
 	c.floorEnabled = fn != nil
 	c.floorOKSnap = false
 	c.floorCapSnap = 0
 	c.floorAtNs = 0
 	c.mu.Unlock()
 	c.floorMu.Unlock()
-	c.segmentAdmission.reset()
+	if c.shared != nil && c.shared.smb != nil {
+		c.shared.smbSpaceMu.Lock()
+		c.shared.smbSpace = smbDiskSample{}
+		c.shared.smbSpaceMu.Unlock()
+	}
 	c.evict()
 }
 
@@ -68,7 +73,6 @@ func (c *Cache) SetFileDiskUsage(fn DiskUsageFunc) {
 	c.floorMu.Lock()
 	c.fileDiskFn = fn
 	c.floorMu.Unlock()
-	c.fileAdmission.reset()
 	if c.shared != nil && c.shared.fallback != nil {
 		c.shared.fallback.SetDiskUsage(fn)
 	}

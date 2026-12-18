@@ -24,9 +24,6 @@ func TestSMBFloorReservationIsSharedAcrossNodes(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 		nodes = append(nodes, c)
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE segcache_pool SET disk_cap=100 WHERE id=1`); err != nil {
-		t.Fatal(err)
-	}
 
 	type result struct {
 		lease string
@@ -37,7 +34,7 @@ func TestSMBFloorReservationIsSharedAcrossNodes(t *testing.T) {
 	for _, c := range nodes {
 		go func() {
 			<-start
-			lease, _, _, err := c.shared.claimSMBSegment(60, 0)
+			lease, _, _, err := c.shared.claimSMBSegment(60, 0, diskLimit{bytes: 100, valid: true})
 			results <- result{lease, err}
 		}()
 	}
@@ -55,28 +52,5 @@ func TestSMBFloorReservationIsSharedAcrossNodes(t *testing.T) {
 	}
 	if reserved != 1 {
 		t.Fatalf("%d writes reserved 60 bytes each against a shared cap of 100", reserved)
-	}
-}
-
-func TestAdmissionSpaceRefreshesOnlyAfterTrafficNearTheFloor(t *testing.T) {
-	var meter admissionSpace
-	probes := 0
-	measure := func() (admissionLimit, int64, error) {
-		probes++
-		return admissionLimit{cap: 100, stride: 16}, 0, nil
-	}
-	for used := int64(4); used <= 92; used += 4 {
-		if err := meter.refresh(4, measure); err != nil {
-			t.Fatal(err)
-		}
-		if short := meter.shortfall(used); short != 0 {
-			t.Fatalf("unexpected shortfall at %d: %d", used, short)
-		}
-		if used == 80 && probes != 1 {
-			t.Fatalf("sampled %d times with ample headroom", probes)
-		}
-	}
-	if probes != 2 {
-		t.Fatalf("sampled %d times, want an initial sample and one near the floor", probes)
 	}
 }

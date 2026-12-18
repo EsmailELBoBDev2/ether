@@ -72,6 +72,11 @@ func (e *Engine) queueModel(userID int64, fresh, dirty, force bool, requestedAt 
 	e.work.Add()
 	e.flights[userID] = f
 	e.mu.Unlock()
+	e.enqueueModel(userID)
+	return f
+}
+
+func (e *Engine) enqueueModel(userID int64) {
 	select {
 	case e.queue <- userID:
 	default:
@@ -84,7 +89,6 @@ func (e *Engine) queueModel(userID int64, fresh, dirty, force bool, requestedAt 
 			}
 		}()
 	}
-	return f
 }
 
 func (e *Engine) finish(userID int64) {
@@ -121,41 +125,41 @@ func (e *Engine) worker(ctx context.Context) {
 				}
 			}
 		case id := <-e.queue:
-			for {
-				e.mu.Lock()
-				var requestedAt time.Time
-				if f := e.flights[id]; f != nil {
-					f.started, f.again = true, false
-					requestedAt = f.requestedAt
-				}
+			e.mu.Lock()
+			f := e.flights[id]
+			if f == nil {
 				e.mu.Unlock()
-				m, err := e.buildAndPublish(ctx, id, requestedAt)
-				// Decide and retire the flight under one lock: a request
-				// that lands between the check and the retirement would
-				// otherwise set again on a flight about to close, and its
-				// rebuild would be lost.
-				e.mu.Lock()
-				f := e.flights[id]
-				again := f != nil && f.again && ctx.Err() == nil
-				if err != nil || m != nil && m.degraded {
-					if e.modelRetries == nil {
-						e.modelRetries = make(map[int64]time.Time)
-					}
-					e.modelRetries[id] = time.Now().Add(modelRetryDelay)
-				} else {
-					delete(e.modelRetries, id)
+				continue
+			}
+			f.started, f.again = true, false
+			requestedAt := f.requestedAt
+			e.mu.Unlock()
+
+			m, err := e.buildAndPublish(ctx, id, requestedAt)
+			// Retire or requeue under the same lock used by invalidation.
+			e.mu.Lock()
+			again := f.again && ctx.Err() == nil
+			if err != nil || m != nil && m.degraded {
+				if e.modelRetries == nil {
+					e.modelRetries = make(map[int64]time.Time)
 				}
-				if !again {
-					delete(e.flights, id)
-				}
-				e.mu.Unlock()
-				if !again {
-					if f != nil {
-						close(f.done)
-						e.work.Done()
-					}
-					break
-				}
+				e.modelRetries[id] = time.Now().Add(modelRetryDelay)
+			} else {
+				delete(e.modelRetries, id)
+			}
+			if again {
+				f.started = false
+			} else {
+				delete(e.flights, id)
+			}
+			e.mu.Unlock()
+			if again {
+				// A busy viewer's follow-up takes its turn behind other viewers.
+				e.enqueueModel(id)
+			} else {
+				f.err = err
+				close(f.done)
+				e.work.Done()
 			}
 		}
 	}

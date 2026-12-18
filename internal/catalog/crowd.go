@@ -4,12 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/config"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -87,6 +87,10 @@ func (c *Catalog) CrowdRecommendations(ctx context.Context, key core.RatingKey, 
 		return nil, true, ferr
 	}
 	if err := c.storeCrowd(ctx, ck, fresh, pages); err != nil {
+		if keys != nil && store.IsDatabaseWriteContention(err) {
+			out, readErr := c.titlesByKeys(ctx, keys)
+			return out, true, readErr
+		}
 		return nil, true, err
 	}
 	out, err := c.titlesByKeys(ctx, keyList(fresh))
@@ -167,47 +171,19 @@ func (c *Catalog) fetchCrowd(ctx context.Context, key core.RatingKey, pages int)
 
 // storeCrowd mirrors a fetched list's titles and stores the list.
 func (c *Catalog) storeCrowd(ctx context.Context, key core.RatingKey, titles []core.Title, pages int) error {
-	seen := map[core.RatingKey]bool{key: true}
-	kept := titles[:0:0]
-	for _, t := range titles {
-		if t.Key == 0 || t.Adult || seen[t.Key] {
-			continue
-		}
-		seen[t.Key] = true
-		kept = append(kept, t)
-	}
-	var browsable, mirrorOnly []core.Title
-	for _, t := range kept {
-		if c.meetsThreshold(t) {
-			browsable = append(browsable, t)
-		} else {
-			mirrorOnly = append(mirrorOnly, t)
-		}
-	}
-	if err := c.upsertMany(ctx, browsable, upsertOpts{browsable: true}); err != nil {
-		return err
-	}
-	if err := c.upsertMany(ctx, mirrorOnly, upsertOpts{}); err != nil {
-		return err
-	}
-	parts := make([]string, len(kept))
-	for i, t := range kept {
-		parts[i] = strconv.FormatInt(int64(t.Key), 10)
-	}
-	_, err := c.db.ExecContext(ctx, `INSERT INTO catalog_crowd(key, fetched_at, pages, recs) VALUES(?,?,?,?)
-		ON CONFLICT(key) DO UPDATE SET fetched_at=excluded.fetched_at, pages=excluded.pages, recs=excluded.recs`,
-		int64(key), c.now().Unix(), pages, strings.Join(parts, ","))
-	return err
+	write := c.crowdWrite(key, titles, pages)
+	return c.upsertSummaryChunks(ctx, write.items, 0, write.after)
 }
 
-// crowdExtra is harvestCrowd as more writes of a detail write's
-// transaction: the recommended titles and the list row commit with the
-// title, instead of in three transactions of their own. Nil when a fresh
-// list with more pages is already stored (or it cannot be read).
+// crowdExtra includes recommendations in the enclosing detail transaction.
 func (c *Catalog) crowdExtra(ctx context.Context, key core.RatingKey, titles []core.Title) *detailExtra {
 	if _, at, have, err := c.loadCrowd(ctx, key, maxCrowdPages); err != nil || have && c.now().Sub(at) < c.crowdTTLOrDefault() {
 		return nil
 	}
+	return c.crowdWrite(key, titles, 1)
+}
+
+func (c *Catalog) crowdWrite(key core.RatingKey, titles []core.Title, pages int) *detailExtra {
 	seen := map[core.RatingKey]bool{key: true}
 	var items []upsertItem
 	var parts []string
@@ -223,7 +199,7 @@ func (c *Catalog) crowdExtra(ctx context.Context, key core.RatingKey, titles []c
 	return &detailExtra{items: items, after: func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO catalog_crowd(key, fetched_at, pages, recs) VALUES(?,?,?,?)
 		ON CONFLICT(key) DO UPDATE SET fetched_at=excluded.fetched_at, pages=excluded.pages, recs=excluded.recs`,
-			int64(key), at, 1, strings.Join(parts, ","))
+			int64(key), at, pages, strings.Join(parts, ","))
 		return err
 	}}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -263,9 +264,11 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	}
 	ctx = svc.NoProviderWait(ctx)
 	if key == core.PageHome && a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
-		// A preview is a single request. Join the same lineup check that a
-		// client can pick up on its next visit after the live revision changes.
-		_ = a.livetv.WaitForAppAvailability(core.WithLiveApp(ctx, string(designerProtocol)), viewer)
+		// Leave time to render the preview when a lineup check is still
+		// queued. The detached check can supply rows on the next visit.
+		wait, cancel := context.WithTimeout(ctx, time.Second)
+		_ = a.livetv.WaitForAppAvailability(core.WithLiveApp(wait, string(designerProtocol)), viewer)
+		cancel()
 	}
 	var assembled []frontend.Row
 	if pluginTab != "" {

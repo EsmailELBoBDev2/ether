@@ -192,12 +192,11 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 		return
 	}
 	pool := e.buildLibraryPool(ctx, key, refreshBuiltin)
-	current := e.libraryPoolRevision(rev.library)
-	current.input, err = homepublish.LibraryRevision(ctx, e.opts.DB)
-	if err != nil || rev != current {
-		return
-	}
-	if !pool.retryAt.IsZero() {
+	// Publish with the input stamp captured before reading. Catalogue chunks
+	// can advance the global revision between any two windows. The next
+	// visit can refresh the stale output; current membership and policy
+	// are applied when rows are served.
+	if ctx.Err() != nil || !pool.retryAt.IsZero() {
 		return
 	}
 	output := outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input,

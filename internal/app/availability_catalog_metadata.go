@@ -14,6 +14,10 @@ func (c *availabilityCatalog) AiredEpisodeTallies(ctx context.Context, userID in
 	return c.Catalog.AiredEpisodeTallies(ctx, userID, shows, settled, judge)
 }
 
+func (c *availabilityCatalog) ArrLibraryDownloadedMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	return c.Catalog.ArrLibraryDownloadedMany(ctx, keys)
+}
+
 func (c *availabilityCatalog) BrowsePlaylistInSQL() bool {
 	return c.Catalog.BrowsePlaylistInSQL()
 }
@@ -174,6 +178,10 @@ func (c *availabilityCatalog) StoredGrandchildren(ctx context.Context, shows []c
 	return c.Catalog.StoredGrandchildren(ctx, shows)
 }
 
+func (c *availabilityCatalog) StoredEpisodeCandidates(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	return c.Catalog.StoredEpisodeCandidates(ctx, shows)
+}
+
 func (c *availabilityCatalog) StoredHistoryTitles(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
 	return c.Catalog.StoredHistoryTitles(ctx, keys)
 }
@@ -182,12 +190,20 @@ func (c *availabilityCatalog) StoredTitle(ctx context.Context, key core.RatingKe
 	return c.Catalog.StoredTitle(ctx, key)
 }
 
+func (c *availabilityCatalog) StoredShowArtworkParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	return c.Catalog.StoredShowArtworkParents(ctx, keys)
+}
+
 func (c *availabilityCatalog) SupportVisibility(ctx context.Context, key core.RatingKey) (*core.Title, string, error) {
 	return c.Catalog.SupportVisibility(ctx, key)
 }
 
 func (c *availabilityCatalog) TitleOpenable(t *core.Title) bool {
 	return c.Catalog.TitleOpenable(t)
+}
+
+func (c *availabilityCatalog) TitledBackdrop(ctx context.Context, key core.RatingKey) (string, string) {
+	return c.Catalog.TitledBackdrop(ctx, key)
 }
 
 func (c *availabilityCatalog) UndatedSearchHit(ctx context.Context, key core.RatingKey) bool {

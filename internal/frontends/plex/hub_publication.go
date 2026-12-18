@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -231,6 +232,7 @@ func (s *Server) pageLocalPublishedHub(ctx context.Context, pr *Request, entry e
 		start, end := pr.window(total)
 		hs.Items, hs.listingTotal = hs.Items[start:end], &total
 	}
+	hs.Items = slices.Clone(hs.Items)
 	return hs, true, nil
 }
 

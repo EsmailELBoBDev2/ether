@@ -159,6 +159,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	a.arrMu.Lock()
 	defer a.arrMu.Unlock()
 	var saved, unregistered config.ArrIntegration
+	var urlChanged bool
 	cfg := a.cfg.Read()
 	for _, old := range cfg.ArrIntegrations {
 		if old.ID != id || slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
@@ -218,6 +219,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 			saved.Disabled = false
 			cfg.ArrIntegrations = append(cfg.ArrIntegrations, saved)
 		} else {
+			urlChanged = cfg.ArrIntegrations[i].URL != saved.URL
 			saved.Disabled = cfg.ArrIntegrations[i].Disabled
 			cfg.ArrIntegrations[i] = saved
 		}
@@ -244,6 +246,14 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		a.wakeCatalogueSync()
 		w.WriteHeader(http.StatusNoContent)
 	default:
+		if urlChanged {
+			// Older discoveries have no source URL. Discard them on edit
+			// so they cannot follow the connection to a different server.
+			ctx := context.WithoutCancel(r.Context())
+			if _, err := a.db.ExecContext(ctx, `DELETE FROM arr_node_roots WHERE connection_id=? AND arr_url=''`, id); err != nil && a.log != nil {
+				a.log.Warn("could not clear previous Arr folder mappings", "connection", id, "err", err)
+			}
+		}
 		if a.arrDownloads != nil {
 			setupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 100*time.Second)
 			defer cancel()

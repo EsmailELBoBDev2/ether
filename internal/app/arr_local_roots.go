@@ -408,7 +408,10 @@ func (a *App) discoverArrLocalRoots(ctx context.Context, row config.ArrIntegrati
 	if err != nil {
 		return disc, err
 	}
-	if err := a.storeArrLocalRoots(ctx, disc); err != nil {
+	if current, ok := a.arrConnection(row.ID); !ok || current.URL != row.URL || current.Kind != row.Kind || current.APIKey != row.APIKey {
+		return disc, nil
+	}
+	if err := a.storeArrLocalRoots(ctx, row, disc); err != nil {
 		return disc, err
 	}
 	if svc := a.localMediaService(); svc != nil {
@@ -673,7 +676,7 @@ func selectArrLocalVersion(old core.Release, candidates []core.Release) arrVersi
 	}
 }
 
-func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) error {
+func (a *App) storeArrLocalRoots(ctx context.Context, row config.ArrIntegration, disc ArrRootDiscovery) error {
 	node := a.clusterNodeID()
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -686,7 +689,7 @@ func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) err
 	// mapping. If the previous folder IS readable and failed checks, it
 	// is replaced with unseen (ether_root='').
 	prevDiscovered := map[string]string{}
-	rows, err := tx.QueryContext(ctx, `SELECT arr_root, ether_root FROM arr_node_roots WHERE connection_id=? AND node_id=? AND manual=0 AND ether_root<>''`, disc.ConnectionID, node)
+	rows, err := tx.QueryContext(ctx, `SELECT arr_root, ether_root FROM arr_node_roots WHERE connection_id=? AND node_id=? AND arr_url IN ('',?) AND manual=0 AND ether_root<>''`, disc.ConnectionID, node, row.URL)
 	if err != nil {
 		return err
 	}
@@ -712,8 +715,8 @@ func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) err
 		if m.Manual {
 			manual = 1
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,manual,updated_at) VALUES(?,?,?,?,?,?)`,
-			disc.ConnectionID, node, m.ArrRoot, m.EtherRoot, manual, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,manual,updated_at,arr_url) VALUES(?,?,?,?,?,?,?)`,
+			disc.ConnectionID, node, m.ArrRoot, m.EtherRoot, manual, now, row.URL); err != nil {
 			return err
 		}
 	}
@@ -725,8 +728,8 @@ func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) err
 				break
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,manual,updated_at) VALUES(?,?,?,?,0,?) ON CONFLICT DO NOTHING`,
-			disc.ConnectionID, node, unseen, preserved, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,manual,updated_at,arr_url) VALUES(?,?,?,?,0,?,?) ON CONFLICT DO NOTHING`,
+			disc.ConnectionID, node, unseen, preserved, now, row.URL); err != nil {
 			return err
 		}
 	}
@@ -746,7 +749,7 @@ func (a *App) arrPathMappings(ctx context.Context, row config.ArrIntegration) []
 	if a.db == nil {
 		return out
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT arr_root,ether_root,manual FROM arr_node_roots WHERE connection_id=? AND node_id=? AND ether_root<>'' ORDER BY manual DESC, LENGTH(arr_root) DESC`, row.ID, a.clusterNodeID())
+	rows, err := a.db.QueryContext(ctx, `SELECT arr_root,ether_root,manual FROM arr_node_roots WHERE connection_id=? AND node_id=? AND arr_url IN ('',?) AND ether_root<>'' ORDER BY manual DESC, LENGTH(arr_root) DESC`, row.ID, a.clusterNodeID(), row.URL)
 	if err != nil {
 		return out
 	}
@@ -814,7 +817,7 @@ func (a *App) arrFolderError(ctx context.Context, row config.ArrIntegration) str
 	if a.db == nil || row.Disabled {
 		return ""
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT arr_root FROM arr_node_roots WHERE connection_id=? AND node_id=? AND ether_root='' ORDER BY arr_root`, row.ID, a.clusterNodeID())
+	rows, err := a.db.QueryContext(ctx, `SELECT arr_root FROM arr_node_roots WHERE connection_id=? AND node_id=? AND arr_url IN ('',?) AND ether_root='' ORDER BY arr_root`, row.ID, a.clusterNodeID(), row.URL)
 	if err != nil {
 		return ""
 	}

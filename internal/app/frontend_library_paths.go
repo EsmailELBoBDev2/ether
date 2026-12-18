@@ -160,20 +160,20 @@ func (a *App) storedArrLibraryRoots(ctx context.Context, sources map[string]conf
 			roots[source] = append(roots[source], path, manualEtherRoot(sources[source], path))
 		}
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT connection_id,arr_root,ether_root,manual FROM arr_node_roots WHERE node_id=? ORDER BY connection_id,arr_root`, a.clusterNodeID())
+	rows, err := a.db.QueryContext(ctx, `SELECT connection_id,arr_url,arr_root,ether_root,manual FROM arr_node_roots WHERE node_id=? ORDER BY connection_id,arr_root`, a.clusterNodeID())
 	if err != nil {
 		return roots, errors.Join(reportErr, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, remote, local string
+		var id, url, remote, local string
 		var manual int
-		if err := rows.Scan(&id, &remote, &local, &manual); err != nil {
+		if err := rows.Scan(&id, &url, &remote, &local, &manual); err != nil {
 			return roots, errors.Join(reportErr, err)
 		}
 		source := core.ArrCatalogueSourcePrefix + id
 		row, active := sources[source]
-		if !active {
+		if !active || (url != "" && row.URL != url) {
 			continue
 		}
 		if paths, ok := reported[source]; ok && !slices.ContainsFunc(paths, func(path string) bool {

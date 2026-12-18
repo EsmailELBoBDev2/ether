@@ -3,7 +3,6 @@ package watchlist
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -36,9 +35,19 @@ CREATE INDEX watchlist_home_media_recent ON watchlist_home_items(user_id,ready,m
 func init() {
 	store.RegisterAfter("watchlist_home_page", "watchlist")
 	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
-		media := "json_extract(w.title,'$.type')"
+		media := "CASE WHEN json_valid(w.title) THEN json_extract(w.title,'$.type') END"
+		var mediaFunction string
 		if dialect == store.Postgres {
-			media = "CAST(w.title AS JSON)->>'type'"
+			media = "watchlist_home_media(w.title)"
+			// PostgreSQL 14 has no SQL/JSON validity predicate. Catch data
+			// errors from parsing and extracting the type in one place.
+			mediaFunction = `CREATE OR REPLACE FUNCTION watchlist_home_media(title TEXT) RETURNS TEXT
+ LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+BEGIN
+ RETURN CAST(title AS JSON)->>'type';
+EXCEPTION WHEN data_exception THEN
+ RETURN NULL;
+END; $$;`
 		}
 		const source = "CASE WHEN w.source_ordinal IS NOT NULL THEN w.source ELSE '' END"
 		const order = "w.added DESC," + source + ",COALESCE(w.source_ordinal,-1),w.source"
@@ -55,13 +64,18 @@ func init() {
 			return " DELETE FROM watchlist_home_items WHERE " + match + "; INSERT INTO watchlist_home_items " +
 				base + " WHERE w.user_id=" + row + ".user_id AND w.item_key=" + row + ".item_key ORDER BY " + order + " LIMIT 1;"
 		}
-		var triggers string
+		var triggers, dropTriggers string
 		if dialect == store.SQLite {
+			dropTriggers = `DROP TRIGGER watchlist_home_insert;
+DROP TRIGGER watchlist_home_delete;
+DROP TRIGGER watchlist_home_update;`
 			triggers = `CREATE TRIGGER watchlist_home_insert AFTER INSERT ON watchlist_items BEGIN ` + refresh("NEW") + ` END;
 CREATE TRIGGER watchlist_home_delete AFTER DELETE ON watchlist_items BEGIN ` + refresh("OLD") + ` END;
 CREATE TRIGGER watchlist_home_update AFTER UPDATE OF user_id,item_key,source,title,source_ordinal,added,available ON watchlist_items BEGIN ` +
 				refresh("OLD") + refresh("NEW") + ` END;`
 		} else {
+			dropTriggers = `DROP TRIGGER watchlist_home_change ON watchlist_items;
+DROP FUNCTION update_watchlist_home();`
 			triggers = `CREATE FUNCTION update_watchlist_home() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP <> 'INSERT' THEN ` + refresh("OLD") + ` END IF;
@@ -71,7 +85,8 @@ END; $$;
 CREATE TRIGGER watchlist_home_change AFTER INSERT OR DELETE OR UPDATE OF user_id,item_key,source,title,source_ordinal,added,available
  ON watchlist_items FOR EACH ROW EXECUTE FUNCTION update_watchlist_home();`
 		}
-		store.RegisterDialect("watchlist_home_page", 1, dialect, watchlistHomeSchema+backfill+triggers)
+		store.RegisterDialect("watchlist_home_page", 1, dialect, watchlistHomeSchema+mediaFunction+backfill+triggers)
+		store.RegisterDialect("watchlist_home_page", 2, dialect, mediaFunction+dropTriggers+triggers)
 	}
 }
 
@@ -138,7 +153,7 @@ func (s *Service) homeItems(ctx context.Context, viewer *core.User, limit int, r
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &item.Title); err != nil {
-			return nil, fmt.Errorf("decode saved title: %w", err)
+			continue
 		}
 		if !s.allowedForSet(viewer, &item.Title) {
 			continue

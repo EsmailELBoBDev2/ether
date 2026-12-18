@@ -430,8 +430,12 @@ type Service struct {
 	// pinRecovery holds the pin reads that failed and wait for the one
 	// recovery in flight (recoverPins).
 	pinRecovery pinRecovery
-	// onPinRecovery, when set by a test, runs before each recovery read.
-	onPinRecovery   func()
+	// onPinRecovery, when set by a test, runs before each recovery round
+	// with what it reads: these titles, or every pin.
+	onPinRecovery func(titles []core.RatingKey, all bool)
+	// afterPinRead, when set by a test, runs between a pin reload's read
+	// and its update of the cache.
+	afterPinRead    func()
 	usenetServing   func() bool
 	beginNZBOpening func(context.Context, string) (context.Context, func())
 	indexer         core.Indexer

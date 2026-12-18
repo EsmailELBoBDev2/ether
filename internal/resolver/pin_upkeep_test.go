@@ -406,7 +406,7 @@ func TestPinReloadFailureRecovers(t *testing.T) {
 		var mu sync.Mutex
 		var at []time.Duration
 		start := time.Now()
-		f.svc.onPinRecovery = func() {
+		f.svc.onPinRecovery = func([]core.RatingKey, bool) {
 			mu.Lock()
 			at = append(at, time.Since(start))
 			mu.Unlock()
@@ -549,38 +549,155 @@ func TestUnpinWakesWhenThePinIsGone(t *testing.T) {
 	})
 }
 
-// Hints that keep arriving while the database is down share one recovery:
-// one read after each of 1, 2, 4, 8 and 16 seconds, whatever the number of
-// hints and titles, then nothing.
+// Failed pin reads, however many and for however many titles, make one
+// recovery: rounds 1, 3, 7, 15 and 31 s after the first failure, each
+// reading every title still waiting, or every pin once a full reload has
+// failed; then it gives up. A later failure starts a new recovery.
 func TestPinRecoveryIsOneBoundedSequence(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	type round struct {
+		at     time.Duration
+		titles []core.RatingKey
+		all    bool
+	}
+	run := func(t *testing.T, hints func(svc *Service)) []round {
 		ctx := context.Background()
 		svc := upkeepCfgService(t, true, Options{})
 		var mu sync.Mutex
-		var at []time.Duration
+		var rounds []round
 		start := time.Now()
-		svc.onPinRecovery = func() {
+		svc.onPinRecovery = func(titles []core.RatingKey, all bool) {
 			mu.Lock()
-			at = append(at, time.Since(start))
+			rounds = append(rounds, round{time.Since(start), titles, all})
 			mu.Unlock()
 		}
 		if _, err := svc.db.ExecContext(ctx, `ALTER TABLE resolver_pins RENAME TO resolver_pins_hidden`); err != nil {
 			t.Fatal(err)
 		}
-		for i := range 20 {
-			svc.reloadPin(ctx, core.MovieKey(1+int64(i%3))) // repeated hints, three titles
-			if i == 10 {
-				svc.loadPins(ctx)
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+		hints(svc)
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		mu.Lock()
 		defer mu.Unlock()
-		want := []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, 31 * time.Second}
-		if !slices.Equal(at, want) {
-			t.Fatalf("recovery reads at %v, want %v", at, want)
-		}
+		return slices.Clone(rounds)
+	}
+	same := func(got, want []round) bool {
+		return slices.EqualFunc(got, want, func(a, b round) bool {
+			return a.at == b.at && a.all == b.all && slices.Equal(a.titles, b.titles)
+		})
+	}
+	ctx := context.Background()
+	at := []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, 31 * time.Second}
+	three := []core.RatingKey{core.MovieKey(1), core.MovieKey(2), core.MovieKey(3)}
+	t.Run("titles", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			got := run(t, func(svc *Service) {
+				for i := range 9 {
+					svc.reloadPin(ctx, three[i%3]) // repeated hints, three titles
+					time.Sleep(100 * time.Millisecond)
+				}
+			})
+			var want []round
+			for _, d := range at {
+				want = append(want, round{d, three, false})
+			}
+			if !same(got, want) {
+				t.Fatalf("rounds %v, want %v", got, want)
+			}
+		})
 	})
+	t.Run("full reload", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			got := run(t, func(svc *Service) {
+				svc.reloadPin(ctx, three[0])
+				time.Sleep(100 * time.Millisecond)
+				svc.loadPins(ctx)
+				for i := range 20 {
+					svc.reloadPin(ctx, three[i%3])
+					time.Sleep(100 * time.Millisecond)
+				}
+			})
+			if len(got) != len(at) {
+				t.Fatalf("rounds %v, want %d", got, len(at))
+			}
+			for i, r := range got {
+				if r.at != at[i] || !r.all {
+					t.Fatalf("round %d: %+v, want a full read at %v", i, r, at[i])
+				}
+			}
+		})
+	})
+	t.Run("again after giving up", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			got := run(t, func(svc *Service) {
+				svc.reloadPin(ctx, three[0])
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				svc.reloadPin(ctx, three[1])
+			})
+			var want []round
+			for _, d := range at {
+				want = append(want, round{d, three[:1], false})
+			}
+			for _, d := range at {
+				want = append(want, round{time.Minute + d, three[1:2], false})
+			}
+			if !same(got, want) {
+				t.Fatalf("rounds %v, want %v", got, want)
+			}
+		})
+	})
+}
+
+// A reload whose read began before this node changed a pin never puts the
+// old pin back: the read is discarded and read again.
+func TestPinReloadKeepsALaterLocalChange(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		for _, change := range []string{"unpin", "pin"} {
+			name := change
+			if full {
+				name += " during a full reload"
+			}
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx := context.Background()
+					key := core.MovieKey(1)
+					svc := upkeepCfgService(t, true, Options{})
+					if change == "unpin" {
+						if _, err := svc.PinWithFallback(ctx, key, "", torrentRel("a", upkeepA), "", true); err != nil {
+							t.Fatal(err)
+						}
+					}
+					once := true
+					svc.afterPinRead = func() {
+						if !once {
+							return
+						}
+						once = false
+						var err error
+						if change == "unpin" {
+							_, err = svc.Unpin(ctx, key)
+						} else {
+							_, err = svc.PinWithFallback(ctx, key, "", torrentRel("a", upkeepA), "", true)
+						}
+						if err != nil {
+							t.Error(err)
+						}
+					}
+					if full {
+						svc.loadPins(ctx)
+					} else {
+						svc.reloadPin(ctx, key)
+					}
+					if _, ok := svc.PinFor(key); ok != (change == "pin") {
+						t.Fatalf("pinned %v right after the reload, want %v", ok, change == "pin")
+					}
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					if _, ok := svc.PinFor(key); ok != (change == "pin") {
+						t.Fatalf("pinned %v after the recovery, want %v", ok, change == "pin")
+					}
+				})
+			})
+		}
+	}
 }

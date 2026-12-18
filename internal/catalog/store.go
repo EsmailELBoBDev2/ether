@@ -953,7 +953,7 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	if len(countArgs) != 0 {
 		countKeys, countBound := c.hydrationKeys(countArgs)
 		seasonCounts = "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
-			snapshot(tuple+"(s.season,s.child_count) ORDER BY s.key", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+			snapshot(tuple+"(s.season,s.child_count,s.key)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
 			" ELSE '[]' END"
 		bound = countBound
 	}
@@ -994,14 +994,19 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 		}
 		row.counted = needsSeasonCounts[key]
 		if row.counted {
-			var pairs [][2]int
-			if err = json.Unmarshal(seasons, &pairs); err != nil {
+			var seasonRows [][3]int64
+			if err = json.Unmarshal(seasons, &seasonRows); err != nil {
 				return err
 			}
-			if len(pairs) != 0 {
-				row.seasonCounts = make(map[int]int, len(pairs))
-				for _, pair := range pairs {
-					row.seasonCounts[pair[0]] = pair[1]
+			if len(seasonRows) != 0 {
+				row.seasonCounts = make(map[int]int, len(seasonRows))
+				seasonKeys := make(map[int]int64, len(seasonRows))
+				for _, values := range seasonRows {
+					season, count, key := int(values[0]), int(values[1]), values[2]
+					if previous, ok := seasonKeys[season]; !ok || key > previous {
+						seasonKeys[season] = key
+						row.seasonCounts[season] = count
+					}
 				}
 			}
 		}

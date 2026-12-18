@@ -44,6 +44,10 @@ ALTER TABLE availability_feeds ADD COLUMN catchup_front_offset INTEGER NOT NULL 
 ALTER TABLE availability_releases ADD COLUMN check_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE availability_releases ADD COLUMN check_result TEXT NOT NULL DEFAULT '';
 ALTER TABLE availability_releases ADD COLUMN check_scope TEXT NOT NULL DEFAULT '';`)
+	store.Register("availability", 17, `CREATE INDEX availability_title_attempt
+ ON availability_releases(rating_key,last_attempt_at,check_at,first_seen,attempts)
+ WHERE last_attempt_at>0 OR attempts>0 OR check_at>0;`)
+	store.Register("availability", 16, `ALTER TABLE availability_releases ADD COLUMN last_attempt_at BIGINT NOT NULL DEFAULT 0;`)
 	store.Register("availability", 12, `ALTER TABLE availability_releases ADD COLUMN check_identity TEXT NOT NULL DEFAULT '';`)
 	store.Register("availability", 8, `ALTER TABLE availability_budget ADD COLUMN last_spent BIGINT NOT NULL DEFAULT 0;`)
 
@@ -411,8 +415,9 @@ func (s *Service) completeObservation(ctx context.Context, q queued, state, reas
 	res, err := s.execPolicyWrite(ctx, policy, `UPDATE availability_releases SET state=?,reason=?,verified_at=?,checked_id=?,
  check_at=COALESCE(?,check_at),check_result=COALESCE(?,check_result),check_scope=COALESCE(?,check_scope),
  first_verified=CASE WHEN first_verified=0 AND ?>0 THEN ? ELSE first_verified END,
+ last_attempt_at=CASE WHEN ?>0 THEN ? ELSE last_attempt_at END,
  policy=?,next_check=?,attempts=attempts+? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
-		state, reason, verified, checkedID, at, result, scope, verified, verified, policy, next, attempts, q.id, q.key, q.source, q.generation, q.revision)
+		state, reason, verified, checkedID, at, result, scope, verified, verified, attempts, s.now().Unix(), policy, next, attempts, q.id, q.key, q.source, q.generation, q.revision)
 	if err != nil {
 		return false, err
 	}

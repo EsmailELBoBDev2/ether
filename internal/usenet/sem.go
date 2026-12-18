@@ -243,6 +243,23 @@ func (s *prioSem) donePrefetchBody(cancel *context.CancelCauseFunc) {
 	s.mu.Unlock()
 }
 
+// startBackgroundCommand orders the start against live waiters. An admitted
+// STAT batch keeps its slot until the whole batch has finished.
+func (s *prioSem) startBackgroundCommand(cancel *context.CancelCauseFunc, statBatch bool) bool {
+	if cancel == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiters[core.PriorityLive].Len() != 0 {
+		return false
+	}
+	if statBatch {
+		delete(s.prefetchBodies, cancel)
+	}
+	return true
+}
+
 // Acquire waits for a slot. It returns ctx.Err() if ctx ends first (no slot
 // is held in that case) and ErrPoolClosed if the semaphore is closed.
 func (s *prioSem) Acquire(ctx context.Context, prio core.Priority) error {

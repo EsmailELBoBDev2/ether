@@ -355,6 +355,9 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight,
 	if isStatBorrow(ctx) {
 		return p.borrowIdle(prio)
 	}
+	if yield == nil {
+		yield, _ = ctx.Value(commandYieldKey{}).(*context.CancelCauseFunc)
+	}
 	for try := 0; ; try++ {
 		if err := p.brk.idleAllowed(); err != nil {
 			return nil, err
@@ -1177,20 +1180,54 @@ func commandPriority(ctx context.Context) core.Priority {
 	return core.PriorityLive
 }
 
+type commandYieldKey struct{}
+
+// A verification may spend only the connection capacity left by playback.
+var errPlaybackCheckDeferred = fmt.Errorf("Usenet check yielded to playback: %w", core.ErrBudgetExhausted)
+
 // withConn runs fn on a pooled connection. A failure on a socket the server
 // already dropped is retried once on a fresh dial and does not consume the
 // fetcher's retry budget: withConn calls failed, which leaves the breaker
 // unchanged for that case.
-func (p *pool) withConn(ctx context.Context, prio core.Priority, fn func(*Conn) error) error {
+func (p *pool) withConn(ctx context.Context, prio core.Priority, statBatch bool, fn func(context.Context, *Conn) error) error {
+	slot := core.PlaybackUsenetCheckSlot(ctx)
+	if prio == core.PriorityPrefetch && core.IsBackgroundCheck(ctx) {
+		if slot != nil {
+			select {
+			case slot <- struct{}{}:
+				defer func() { <-slot }()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		ctx = context.WithValue(ctx, commandYieldKey{}, &cancel)
+		defer cancel(nil)
+	}
 	var err error
 	for try := 0; try < 2; try++ {
+		if slot != nil && p.sem.stats().Size == 1 {
+			return errPlaybackCheckDeferred
+		}
 		c, getErr := p.get(ctx, prio)
 		if getErr != nil {
+			if context.Cause(ctx) == errPrefetchYield {
+				return errPlaybackCheckDeferred
+			}
 			return getErr
+		}
+		if (slot != nil && p.sem.stats().Size == 1) || !p.sem.startBackgroundCommand(c.prefetchYield, statBatch) {
+			p.put(c, prio)
+			return errPlaybackCheckDeferred
 		}
 		reused := c.uses > 0 || !c.idleSince.IsZero()
 		c.uses++
-		err = fn(c)
+		err = fn(ctx, c)
+		if err != nil && context.Cause(ctx) == errPrefetchYield {
+			p.put(c, prio)
+			return errPlaybackCheckDeferred
+		}
 		// Before put releases a connect probe. A completed command, including
 		// a 430, is what re-opens concurrent dials; the dial alone does not.
 		if err != nil && c.recoveryProbe != 0 {
@@ -1220,7 +1257,7 @@ func (p *pool) stat(ctx context.Context, id string) (bool, error) {
 	prio := commandPriority(ctx)
 	var ok bool
 	var rtt time.Duration
-	err := p.withConn(ctx, prio, func(c *Conn) error {
+	err := p.withConn(ctx, prio, false, func(ctx context.Context, c *Conn) error {
 		var e error
 		ok, e = c.Stat(ctx, id)
 		if e == nil {
@@ -1309,20 +1346,19 @@ func isStatPipelineStallOrDrop(err error) bool {
 func (p *pool) statSequential(ctx context.Context, prio core.Priority, ids []string, result map[string]bool) (time.Duration, error) {
 	var rtt time.Duration
 	for len(ids) > 0 {
-		err := p.withConn(ctx, prio, func(c *Conn) error {
+		err := p.withConn(ctx, prio, true, func(ctx context.Context, c *Conn) error {
 			started := time.Now()
 			defer func() {
 				p.statBatches.Add(1)
 				p.statBatchTime.Add(int64(time.Since(started)))
 			}()
-			// Prefetch can hold one connection for the whole chunk when
-			// the pool has a separate slot for live BODY reads.
-			for i := 0; len(ids) > 0; i++ {
-				// Keep live validation responsive and yield to BODY on
-				// one-slot pools, including after a capacity reduction.
-				if i >= statSequentialBatchSize && (prio != core.PriorityPrefetch || p.sem.stats().Size == 1) {
-					return nil
-				}
+			// Choose the size once per acquisition. With no separate live
+			// slot, a queued BODY waits at most one eight-command batch.
+			n := len(ids)
+			if prio != core.PriorityPrefetch || p.sem.stats().Size == 1 {
+				n = min(n, statSequentialBatchSize)
+			}
+			for range n {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -1395,7 +1431,7 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 		var stalled, probeStalled, clean bool
 		var stallKind string
 		var received int
-		err := p.withConn(ctx, slotPrio, func(c *Conn) error {
+		err := p.withConn(ctx, slotPrio, true, func(ctx context.Context, c *Conn) error {
 			started := time.Now()
 			if c.recoveryProbe != 0 {
 				// Try one STAT before pipelining on an unproven connection.

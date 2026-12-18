@@ -627,6 +627,8 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		if e != nil {
 			return e
 		}
+		var wire int64
+		defer func() { settle(wire) }()
 		if serving != nil {
 			serving.Store(&bodyServing{pool: p, promoted: ctx.Value(throughputPromotionKey{}) == true})
 		}
@@ -645,10 +647,8 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		if prio == core.PriorityLive || debug {
 			start = time.Now()
 		}
-		var wire int64
 		part, wire, e = p.body(bctx, id, groups, prio, progress)
 		p.reportPlaybackTimeout(ctx, e)
-		settle(wire)
 		if e == nil {
 			e = validateArticleSlot(ctx, part)
 		}
@@ -680,63 +680,98 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 	if telemetry.Enabled() {
 		waitStart = time.Now()
 	}
-	err := p.withConn(ctx, prio, func(c *Conn) (err error) {
+	err := p.withConn(ctx, prio, false, func(ctx context.Context, c *Conn) (err error) {
 		var poolWait time.Duration
 		if !waitStart.IsZero() {
 			poolWait = time.Since(waitStart)
 			defer func() { waitStart = time.Now() }()
 		}
-		const chunk = 256 << 10
-		settle, err := core.ReserveBackground(ctx, "bytes", "usenet", chunk)
-		if err != nil {
-			return err
-		}
-		// A chunk is reserved only once the previous one is used up, so
-		// only the latest charge can have bytes to return: keep its
-		// settlement and the wire position it started at.
-		before := c.wireBytes()
-		var spendErr error
-		c.wireConn.readLimit = func(want int) (int, error) {
-			left := chunk - (c.wireBytes() - before)
-			if left == 0 {
-				var next func(int64)
-				next, spendErr = core.ReserveBackground(ctx, "bytes", "usenet", chunk)
-				if spendErr != nil {
-					return 0, spendErr
-				}
-				settle, before, left = next, c.wireBytes(), chunk
-			}
-			return min(want, int(left)), nil
-		}
-		defer func() {
-			c.wireConn.readLimit = nil
-			settle(c.wireBytes() - before)
-		}()
 		if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
 			if err := c.Group(ctx, groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {
-				if spendErr != nil {
-					_ = c.Close()
-					return spendErr
-				}
 				return err
 			}
 		}
-		wire := newBodyWire(c)
-		span := beginBodySpan(ctx, p, prio, false)
-		defer func() { span.end(ctx, &wire, part, poolWait, err) }()
-		limit := articleDecodeLimit(ctx)
-		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
-		err = articleDecodeError(err, p.o.MaxArticleSize, limit)
-		if spendErr != nil {
-			_ = c.Close()
-			return spendErr
-		}
-		return err
+		return p.readMeteredBody(ctx, c, func() (err error) {
+			wire := newBodyWire(c)
+			span := beginBodySpan(ctx, p, prio, false)
+			defer func() { span.end(ctx, &wire, part, poolWait, err) }()
+			limit := articleDecodeLimit(ctx)
+			part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
+			return articleDecodeError(err, p.o.MaxArticleSize, limit)
+		})
 	})
 	if err == nil {
 		p.brk.success()
 	}
 	return part, err
+}
+
+// readMeteredBody meters a single BODY command on an exclusively held
+// connection. Only the last chunk can have unused capacity to return.
+func (p *pool) readMeteredBody(ctx context.Context, c *Conn, read func() error) error {
+	const chunk = 256 << 10
+	settle, err := core.ReserveBackground(ctx, "bytes", "usenet", chunk)
+	if err != nil {
+		return err
+	}
+	before := c.wireBytes()
+	c.bodyStarted = false
+	var spendErr error
+	defer func() {
+		c.wireConn.readLimit = nil
+		if c.bodyStarted {
+			settle(c.wireBytes() - before)
+		} else {
+			settle(0)
+		}
+	}()
+	c.wireConn.readLimit = func(want int) (int, error) {
+		left := chunk - (c.wireBytes() - before)
+		if left == 0 {
+			settle(chunk)
+			var next func(int64)
+			next, spendErr = core.ReserveBackground(ctx, "bytes", "usenet", chunk)
+			if spendErr != nil {
+				return 0, spendErr
+			}
+			settle, before, left = next, c.wireBytes(), chunk
+		}
+		return min(want, int(left)), nil
+	}
+	if !p.sem.startBackgroundCommand(c.prefetchYield, false) {
+		return errPlaybackCheckDeferred
+	}
+	err = read()
+	if spendErr != nil {
+		_ = c.Close()
+		return spendErr
+	}
+	return err
+}
+
+// readCheckBody keeps the legacy reservation for callers that don't request
+// incremental accounting. Connection acquisition and GROUP precede the charge.
+func (p *pool) readCheckBody(ctx context.Context, c *Conn, read func() error) error {
+	if core.MeteredUsenetBody(ctx) {
+		return p.readMeteredBody(ctx, c, read)
+	}
+	settle, err := p.reserveBackgroundBody(ctx)
+	if err != nil {
+		return err
+	}
+	before := c.wireBytes()
+	c.bodyStarted = false
+	defer func() {
+		if c.bodyStarted {
+			settle(c.wireBytes() - before)
+		} else {
+			settle(0)
+		}
+	}()
+	if !p.sem.startBackgroundCommand(c.prefetchYield, false) {
+		return errPlaybackCheckDeferred
+	}
+	return read()
 }
 
 // Stat reports whether any provider has the article. A foreground health
@@ -815,6 +850,25 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 			pend[normalized] = &statPending{caller: id}
 			order = append(order, normalized)
 		}
+	}
+	if core.PlaybackUsenetCheckSlot(ctx) != nil {
+		var firstErr error
+		for _, id := range order {
+			present, err := f.Stat(ctx, id)
+			if err != nil {
+				if errors.Is(err, core.ErrBudgetExhausted) || ctx.Err() != nil {
+					return err
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if !fn(pend[id].caller, present) {
+				return nil
+			}
+		}
+		return firstErr
 	}
 	prio := commandPriority(ctx)
 	slotPrio := statSlotPriority(prio)
@@ -1995,8 +2049,9 @@ func (f *Fetcher) CheckBody(ctx context.Context, messageID string, groups []stri
 // takedown. It reads only the =ybegin/=ypart header lines (bounded, so a
 // malicious unterminated line cannot consume memory), checks them against
 // want where want is known (zero fields are unchecked), and then either
-// drains a small remainder so the connection stays reusable or closes the
-// connection so unread bytes cannot poison reuse. It returns an error
+// drains the remainder to keep the connection reusable during playback.
+// Other header checks drain small remainders and close connections with
+// larger unread articles. It returns an error
 // wrapping core.ErrArticleMissing when every provider answered 430/451,
 // and ErrCorrupt when a provider served something that is not the
 // expected yEnc part.
@@ -2006,79 +2061,23 @@ func (f *Fetcher) CheckBodyPart(ctx context.Context, messageID string, groups []
 		return err
 	}
 	return f.each(ctx, id, "body", routeReq{prio: routePriority(ctx, prio)}, func(ctx context.Context, p *pool) error {
-		if core.IsBackgroundCheck(ctx) {
-			prio = core.PriorityPrefetch
-		}
-		settle, err := p.reserveBackgroundBody(ctx)
-		if err != nil {
-			return err
-		}
-		var bodyStarted bool
-		var used int64
-		defer func() { settle(used) }()
-		err = p.withConn(ctx, prio, func(c *Conn) (err error) {
-			before := c.wireBytes()
-			defer func() { used += c.wireBytes() - before }()
-			if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
-				if err := c.Group(ctx, groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {
-					return err
-				}
-			}
-			wire := newBodyWire(c)
-			span := beginBodySpan(ctx, p, prio, false)
-			defer func() { span.end(ctx, &wire, nil, 0, err) }()
-			reader, err := c.Body(ctx, id)
-			bodyStarted = c.bodyStarted
-			if err == nil {
-				var unread int64
-				unread, err = probeBodyHeader(c, reader, p.o.MaxArticleSize, want)
-				used += unread
-			}
-			if errors.Is(err, ErrNoSuchArticle) {
-				p.bodyMisses.Add(1)
-				var pe *ProtocolError
-				if errors.As(err, &pe) && pe.Code == 451 {
-					p.bodyTakedowns.Add(1)
-				}
-			}
-			return err
-		})
-		p.statTrust.noteBodyResult(id, err, bodyStarted, ctx)
-		if err != nil {
-			return err
-		}
-		p.brk.success()
-		return nil
+		return p.checkBodyHeader(ctx, id, groups, prio, want)
 	})
 }
 
 // probeBodyHeader validates the yEnc header at the start of an open BODY
 // response and leaves the connection either drained (reusable) or closed.
-// unread bounds what the provider may still have sent for a body abandoned
-// by closing the connection: the worst-case encoding of the announced part,
-// or of the largest article when the header was never validated.
-func probeBodyHeader(c *Conn, reader *BodyReader, maxPart int64, want core.ArticlePart) (unread int64, err error) {
+func probeBodyHeader(c *Conn, reader *BodyReader, maxPart int64, want core.ArticlePart, keepWarm bool) error {
 	hdr, err := readYencHeader(c)
-	if err != nil {
-		// Not the expected article (or the wire failed): never reuse a
-		// connection whose body position is unknown.
-		_ = c.Close()
-		reader.finish(nil)
-		return maxEncodedBody(maxPart), err
+	if err == nil {
+		err = validateYencHeader(hdr, maxPart, want)
 	}
-	if err := validateYencHeader(hdr, maxPart, want); err != nil {
-		_ = c.Close()
-		reader.finish(nil)
-		return maxEncodedBody(maxPart), err
-	}
-	if hdr.PartSize() <= checkBodyDrainMax {
-		// Small remainder: drain it (bounded by a generous estimate of
-		// the encoded size) so this connection serves the next request.
-		return 0, drainBodyBounded(c, reader, maxEncodedBody(hdr.PartSize()))
+	if err == nil && (keepWarm || hdr.PartSize() <= checkBodyDrainMax) {
+		return drainBodyBounded(c, reader, maxEncodedBody(hdr.PartSize()))
 	}
 	_ = c.Close()
 	reader.finish(nil)
-	return maxEncodedBody(hdr.PartSize()), nil
+	return err
 }
 
 // maxEncodedBody bounds the wire size of a BODY reply carrying a decoded

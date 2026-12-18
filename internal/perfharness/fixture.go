@@ -605,12 +605,12 @@ func (g *generator) titles(s Scale) error {
 			return err
 		}
 	}
-	if sweep {
-		// Movies and shows use separate streams so growing the movie
-		// catalogue does not reroll the common series and episode shapes.
-		g.resetRandom(43)
-	}
 	for i := 1; i <= s.Shows; i++ {
+		// One series' shape must not depend on whether earlier series
+		// already have their episodes mirrored at this scale.
+		if sweep {
+			g.resetRandom(splitmix(uint64(i)))
+		}
 		id := int64(i)
 		key := core.ShowKey(id)
 		title := g.name(i)
@@ -881,7 +881,11 @@ func (g *generator) history(user int64, s Scale, sweepOwner bool) error {
 				at = now - int64(i+1)*int64(time.Hour)
 			}
 		}
-		if err := g.insert("state_history", "user_id,rating_key,viewed_at,completed", user, int64(key), at, 1); err != nil {
+		viewType := 1
+		if s.SweepFactor > 0 && i%4 != 3 {
+			viewType = 0 // ordinary completed playback
+		}
+		if err := g.insert("state_history", "user_id,rating_key,viewed_at,completed,view_type", user, int64(key), at, 1, viewType); err != nil {
 			return err
 		}
 		if seen[key] {

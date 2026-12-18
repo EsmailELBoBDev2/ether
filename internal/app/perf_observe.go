@@ -296,7 +296,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		finish := func() {
 			tag := r.Header.Get(PerfTagHeader)
 			unsettled := false
-			if sweepSettle != nil && isMeasuredSweepTag(tag) {
+			if sweepSettle != nil && (isMeasuredSweepTag(tag) || strings.HasPrefix(tag, "sweep-setup|")) {
 				wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), perfSweepSettleTimeout)
 				defer cancel()
 				if idle := sweepWork.Idle(); idle != nil {

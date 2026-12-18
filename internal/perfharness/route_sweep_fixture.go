@@ -60,7 +60,10 @@ func sweepFixtureSteps(client Client) []Step {
 	case "plex":
 		return []Step{
 			{Name: "sweep Plex history", Path: "/status/sessions/history/all?type=1&metadataItemID=" + core.MovieKey(SweepAnchorMovie).String() + "&X-Plex-Container-Size=1", OwnerOnly: true,
-				Discover: discoverMatrixPlexField("Metadata", "historyKey", "plexHistory")},
+				Discover: func(vars map[string]string, body []byte) {
+					delete(vars, "plexHistory")
+					discoverMatrixPlexField("Metadata", "historyKey", "plexHistory")(vars, body)
+				}},
 			sweepPlexHubDiscovery(),
 		}
 	case "vela":
@@ -85,7 +88,33 @@ func sweepVelaScratchSignIn() Step {
 
 func sweepPlexHubDiscovery() Step {
 	return Step{Name: "sweep movie hub handles", Path: "/hubs/sections/{movieSection}?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1",
-		Discover: discoverPlexHubMore}
+		Discover: func(vars map[string]string, body []byte) {
+			var response struct {
+				MediaContainer struct {
+					Hub []struct {
+						Key  string `json:"key"`
+						ID   string `json:"hubIdentifier"`
+						More bool   `json:"more"`
+					}
+				}
+			}
+			if json.Unmarshal(body, &response) != nil {
+				return
+			}
+			for _, hub := range response.MediaContainer.Hub {
+				if strings.HasPrefix(hub.ID, "movie.toprated.genre.") {
+					setOnce(vars, "movieGenreHub", url.PathEscape(hub.ID))
+				}
+				if hub.ID == "movie.recentlyadded."+vars["movieSection"] && hub.More && strings.HasPrefix(hub.Key, "/") {
+					sep := "?"
+					if strings.Contains(hub.Key, "?") {
+						sep = "&"
+					}
+					setOnce(vars, "hubMore", hub.Key+sep+"X-Plex-Container-Start=0&X-Plex-Container-Size=24")
+					setOnce(vars, "hubMoreP2", hub.Key+sep+"X-Plex-Container-Start=24&X-Plex-Container-Size=24")
+				}
+			}
+		}}
 }
 
 // Use the same producers as the client matrix, but run them immediately
@@ -108,7 +137,11 @@ func sweepClientFixtureSteps(request sweepRequest, vars map[string]string) []Ste
 			delete(vars, "hubMore")
 			delete(vars, "hubMoreP2")
 			delete(vars, "movieGenreHub")
-			return []Step{sweepPlexHubDiscovery()}
+			discover := sweepPlexHubDiscovery()
+			firstPaint := discover
+			firstPaint.Name = "sweep prime movie hubs"
+			firstPaint.Discover = nil
+			return []Step{firstPaint, discover}
 		}
 	case "vela":
 		if request.key.Method != http.MethodPost {

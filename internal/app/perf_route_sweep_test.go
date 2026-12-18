@@ -798,7 +798,7 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 }
 
 func pinRouteSweepMovieGenre(ctx context.Context, a *App) error {
-	page, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, "recommendations"))
+	page, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, "recommended"))
 	if err != nil {
 		return err
 	}

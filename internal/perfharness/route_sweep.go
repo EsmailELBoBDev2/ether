@@ -60,9 +60,10 @@ func sweepMethod(step Step) string {
 // SweepWorker owns an HTTP listener, a private database clone and its trace
 // collector. Routes within each worker are measured sequentially.
 type SweepWorker struct {
-	Port  int
-	Cold  func(reuseStatic bool) error
-	Trace func(string) (TraceRecord, SweepWork, error)
+	Port         int
+	Cold         func(reuseStatic bool) error
+	IssueWebCode func(context.Context, int64) (string, error)
+	Trace        func(string) (TraceRecord, SweepWork, error)
 }
 
 // SweepRoutes measures registered reads and every client request variant.
@@ -278,6 +279,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					switch {
 					case queue:
 						delete(s.vars, "playQueueID")
+						delete(s.vars, "playQueueItemID")
 						handle = sweepPlexQueue(s.vars)
 					case quick:
 						// Poll secrets expire against the real clock. Start the

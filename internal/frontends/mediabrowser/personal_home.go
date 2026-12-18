@@ -192,24 +192,25 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	i.personal.mu.Lock()
 	slot, ok := i.personal.items[key]
 	saved := i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
+	fresh := ok && time.Since(slot.at) < personalIdentityTTL && slot.gen == gen
+	var done <-chan struct{}
+	if !fresh {
+		done = i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
+	}
 	i.personal.mu.Unlock()
 	if !ok && len(saved) == 0 {
 		saved = i.readPersonalIdentities(r.Context(), v.ID, cfg)
 	}
-	fresh := ok && time.Since(slot.at) < personalIdentityTTL && slot.gen == gen
-	if !fresh {
-		done := i.fillPersonalShelves(key, gen, cfg, v, dev)
-		if wait > 0 && len(slot.shelves) == 0 && len(saved) == 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), wait)
-			defer cancel()
-			select {
-			case <-done:
-				i.personal.mu.Lock()
-				slot, ok = i.personal.items[key]
-				saved = i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
-				i.personal.mu.Unlock()
-			case <-ctx.Done():
-			}
+	if done != nil && wait > 0 && len(slot.shelves) == 0 && len(saved) == 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), wait)
+		defer cancel()
+		select {
+		case <-done:
+			i.personal.mu.Lock()
+			slot, ok = i.personal.items[key]
+			saved = i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
+			i.personal.mu.Unlock()
+		case <-ctx.Done():
 		}
 	}
 	if ok {
@@ -221,19 +222,18 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	return nil
 }
 
-func (i *instance) fillPersonalShelves(key string, gen personalHomeStamp, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) <-chan struct{} {
-	viewer := *v
-	i.personal.mu.Lock()
+// fillPersonalShelvesLocked joins or registers a load while the caller still
+// holds personal.mu from checking the cache.
+func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) <-chan struct{} {
+	if done := i.personal.inflight[key]; done != nil {
+		return done
+	}
 	if i.personal.inflight == nil {
 		i.personal.inflight = map[string]chan struct{}{}
 	}
-	if done := i.personal.inflight[key]; done != nil {
-		i.personal.mu.Unlock()
-		return done
-	}
+	viewer := *v
 	done := make(chan struct{})
 	i.personal.inflight[key] = done
-	i.personal.mu.Unlock()
 	if !i.startBackground(func(parent context.Context) {
 		var releaseWaiters sync.Once
 		finished := func() {
@@ -266,16 +266,15 @@ func (i *instance) fillPersonalShelves(key string, gen personalHomeStamp, cfg pe
 			return
 		}
 		save := i.rememberLoaded(key, gen, cfg, &viewer, loaded)
-		// Waiters need the list, not the disk copy: release them first.
+		// Publish both in-memory caches before releasing waiters. The disk
+		// copy can follow independently.
 		finished()
 		if save != nil {
 			i.savePersonalIdentitiesAfterPlays(parent, save)
 		}
 	}) {
-		i.personal.mu.Lock()
 		delete(i.personal.inflight, key)
 		close(done)
-		i.personal.mu.Unlock()
 	}
 	return done
 }
@@ -795,11 +794,12 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 	gen := i.personalHomeGeneration(ctx, v.ID)
 	i.personal.mu.Lock()
 	slot, ok := i.personal.loaded[key]
-	i.personal.mu.Unlock()
 	if ok && slot.gen == gen && time.Since(slot.at) < personalIdentityTTL {
+		i.personal.mu.Unlock()
 		return cloneLoaded(slot.shelves)
 	}
-	done := i.fillPersonalShelves(key, gen, cfg, v, dev)
+	done := i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
+	i.personal.mu.Unlock()
 	if ok && slot.gen == gen {
 		return cloneLoaded(slot.shelves)
 	}

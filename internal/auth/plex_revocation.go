@@ -63,9 +63,9 @@ CREATE TRIGGER auth_plex_token_changed AFTER UPDATE OF user_id,source ON auth_to
  FOR EACH ROW WHEN ((OLD.user_id,OLD.source) IS DISTINCT FROM (NEW.user_id,NEW.source))
  EXECUTE FUNCTION auth_bump_plex_epoch();`)
 	store.Register("auth", 18, `
-DROP TRIGGER auth_plex_token_added;
-DROP TRIGGER auth_plex_token_removed;
-DROP TABLE auth_removed_plex_tokens;
+DROP TRIGGER IF EXISTS auth_plex_token_added;
+DROP TRIGGER IF EXISTS auth_plex_token_removed;
+DROP TABLE IF EXISTS auth_removed_plex_tokens;
 CREATE TRIGGER auth_plex_token_added AFTER INSERT ON auth_tokens
 BEGIN UPDATE auth_plex_epoch SET epoch=epoch+1 WHERE id=1; END;
 CREATE TRIGGER auth_plex_token_removed AFTER DELETE ON auth_tokens
@@ -77,7 +77,7 @@ BEGIN
  RETURN NULL;
 END;
 $$;
-DROP TABLE auth_removed_plex_tokens;`)
+DROP TABLE IF EXISTS auth_removed_plex_tokens;`)
 
 }
 

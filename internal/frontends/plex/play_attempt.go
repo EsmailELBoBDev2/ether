@@ -80,6 +80,9 @@ func (s *Server) reportPlayResponseFailure(r *http.Request, status int, header h
 }
 
 func (s *Server) reportEarlyPlayFailure(r *http.Request, reason error) {
+	if !isPlayAttemptRequest(r) {
+		return
+	}
 	pr := FromContext(r.Context())
 	q := r.URL.Query()
 	source, _ := uriPath(q.Get("uri"))

@@ -149,19 +149,26 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		s.observeRequest(r, sr, time.Since(start))
 		s.notifyRequestLog(r, sr.Status)
 		if sr.Status == http.StatusUnauthorized {
-			peer := FromContext(r.Context()).RemoteIP
+			pr := FromContext(r.Context())
+			peer := pr.RemoteIP
 			if !peer.IsValid() {
 				peer, _ = clientnet.PeerAddr(r)
 			}
-			if failures != nil {
-				failures.Record(peer)
-			}
-			pr := FromContext(r.Context())
 			safe := func(value string) string { return plexDiagnosticField(pr.Token, value) }
-			log.InfoContext(r.Context(), "request unauthorized", "method", r.Method,
-				"route", safe(r.URL.Path), "peer", peer.String(), "client", safe(pr.ClientID),
-				"product", safe(pr.Product), "platform", safe(pr.Platform), "device", safe(pr.Device),
-				"deviceName", safe(pr.DeviceName))
+			device := requestlog.UnauthorizedDevice{
+				ClientID: safe(pr.ClientID), Product: safe(pr.Product), Platform: safe(pr.Platform),
+				Device: safe(pr.Device), DeviceName: safe(pr.DeviceName),
+			}
+			if failures != nil {
+				failures.RecordDevice(peer, device)
+			}
+			if log.Enabled(r.Context(), slog.LevelDebug) {
+				log.DebugContext(r.Context(), "request unauthorized", "method", r.Method,
+					"path", safe(r.URL.Path), "params", safe(queryParamNames(r.URL.Query())),
+					"agent", safe(r.UserAgent()), "peer", peer.String(), "client", device.ClientID,
+					"product", device.Product, "platform", device.Platform, "device", device.Device,
+					"deviceName", device.DeviceName)
+			}
 			return
 		}
 		pr := FromContext(r.Context())

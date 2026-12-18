@@ -1925,9 +1925,6 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	defer unlockOwner()
 
 	if tt := chi.URLParam(r, "ttype"); tt != "" && tt != "video" && tt != "music" && tt != "audio" {
-		if r.Method == http.MethodGet {
-			s.reportEarlyPlayFailure(r, errors.New("The app sent an invalid playback request"))
-		}
 		s.writeEmpty(w, r)
 		return
 	}

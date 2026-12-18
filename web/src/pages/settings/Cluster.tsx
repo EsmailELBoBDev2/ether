@@ -2267,13 +2267,6 @@ function NodeDrawer({
               </Select>
             </Field>
           )}
-          {effectiveRole === "livetv" && status.liveTV?.nodeId !== node.id && (
-            <p className="text-sm text-muted">
-              {t(
-                "Once this node is online as Live TV only, choose it under Live TV in the Cluster overview and save.",
-              )}
-            </p>
-          )}
         </section>
 
         <section

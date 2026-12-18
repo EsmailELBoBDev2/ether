@@ -136,6 +136,44 @@ func (a *App) liveTVWanted() (wanted, dedicated bool) {
 	return cfg.Server.NodeRoles.Has(config.RoleLiveTV) && cfg.LiveTV.NodeID == a.cluster.Self().ID, true
 }
 
+func liveTVPlacementSupported(nodes []cluster.Node) bool {
+	return !slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+		return n.ServerEligible() && !n.Caps.LiveTVPlacement
+	})
+}
+
+func liveTVPlacementCandidate(n cluster.Node) bool {
+	return n.Live && !n.Draining && n.Caps.LiveTVPlacement &&
+		n.Caps.Roles.Validate() == nil && n.Caps.Roles.Has(config.RoleLiveTV) &&
+		n.ProtocolVersion != 0 && n.InternalAddress != ""
+}
+
+// A ready specialist can fill an unset placement. The shared config update
+// checks the current database value again so two candidates cannot overwrite
+// each other or an owner's explicit selection.
+func (a *App) autoAssignLiveTV(ctx context.Context) {
+	cfg := a.cfg.Get()
+	if cfg.LiveTV.NodeID != "" || cfg.LiveTV.ServerNodes || !cfg.SetupComplete ||
+		!cfg.Server.NodeRoles.Has(config.RoleLiveTV) || a.privateProtocol() == 0 || a.dbAvail.Down() {
+		return
+	}
+	self := a.cluster.Self().ID
+	nodes, err := a.cluster.AllNodes(ctx)
+	if err != nil || !liveTVPlacementSupported(nodes) || !slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+		return n.ID == self && liveTVPlacementCandidate(n)
+	}) {
+		return
+	}
+	if err := a.cfg.Update(func(c *config.Config) error {
+		if c.LiveTV.NodeID == "" && !c.LiveTV.ServerNodes && c.SetupComplete {
+			c.LiveTV.NodeID = self
+		}
+		return nil
+	}); err != nil {
+		a.log.Warn("assign Live TV worker", "error", err)
+	}
+}
+
 // The default mode allows the existing local service on each full server. A
 // dedicated worker takes the same lock exclusively, after those workers drain.
 // Neither draining nor losing the chosen node removes the saved placement.
@@ -171,6 +209,7 @@ func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
+			a.autoAssignLiveTV(ctx)
 			wanted, dedicated := a.liveTVWanted()
 			if !wanted || a.dbAvail.Down() {
 				stop()
@@ -235,14 +274,12 @@ func (a *App) setClusterLiveTVPlacement(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "Could not check the cluster", http.StatusServiceUnavailable)
 			return
 		}
-		if slices.ContainsFunc(nodes, func(n cluster.Node) bool {
-			return n.ServerEligible() && !n.Caps.LiveTVPlacement
-		}) {
+		if !liveTVPlacementSupported(nodes) {
 			http.Error(w, "Update the other servers before placing Live TV", http.StatusConflict)
 			return
 		}
 		if !slices.ContainsFunc(nodes, func(n cluster.Node) bool {
-			return n.ID == id && n.Live && !n.Draining && n.Caps.Roles.Has(config.RoleLiveTV) && n.ProtocolVersion != 0 && n.InternalAddress != ""
+			return n.ID == id && liveTVPlacementCandidate(n)
 		}) {
 			http.Error(w, "The Live TV node is unavailable", http.StatusConflict)
 			return
@@ -250,6 +287,7 @@ func (a *App) setClusterLiveTVPlacement(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := a.cfg.Update(func(c *config.Config) error {
 		c.LiveTV.NodeID = *in.NodeID
+		c.LiveTV.ServerNodes = *in.NodeID == ""
 		return nil
 	}); err != nil {
 		http.Error(w, "Could not save Live TV placement", http.StatusServiceUnavailable)

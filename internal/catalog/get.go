@@ -1653,6 +1653,10 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 		case s.Season != latest && m.pending == 0 && r.episodes <= m.episodes:
 			continue
 		}
+		if m.episodes > 0 && !r.detailed {
+			// A stored fallback can render this season while its full mirror is pending.
+			cacheable = false
+		}
 		if (cold || complete) && r.detailed && m.episodes >= r.episodes {
 			refresh = append(refresh, s.Season)
 			continue
@@ -1696,7 +1700,7 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 					return
 				}
 				if !cold && !complete {
-					_, errs[i] = c.fetchSeason(worker, showID, season)
+					_, errs[i] = c.readSeason(worker, showID, season)
 					return
 				}
 				if !c.TMDBConfigured() {

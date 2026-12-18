@@ -555,7 +555,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 func (v Settings) UsesStudioCompositor() bool {
 	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
 		v.networkRibbon() || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
-		v.QualityStyle != "" || v.AgeStyle != "" || (v.AgeRatingFormat == AgeRatingBadge && v.ShowAgeRating() && v.Details) || v.Canvas != nil {
+		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
 		return true
 	}
 	return false

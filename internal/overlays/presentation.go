@@ -22,11 +22,12 @@ type LayerReport struct {
 	Overflow []string `json:"overflow,omitempty"`
 }
 type Presentation struct {
-	Labels           []string      `json:"labels"`
-	Layers           []LayerReport `json:"layers"`
-	EpisodeBadgesOff bool          `json:"episodeBadgesOff,omitempty"`
-	ratingStart      int
-	Elements         PosterElements `json:"elements,omitempty"`
+	Labels              []string      `json:"labels"`
+	Layers              []LayerReport `json:"layers"`
+	EpisodeBadgesOff    bool          `json:"episodeBadgesOff,omitempty"`
+	ratingStart         int
+	legacyCertification *legacyCertificationMark
+	Elements            PosterElements `json:"elements,omitempty"`
 }
 
 func (s *Service) Inspect(ctx context.Context, u *core.User, t *core.Title) (Presentation, error) {
@@ -183,13 +184,13 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	enabled := cfg.Enabled && !out.EpisodeBadgesOff
 	studio := cfg.UsesStudioCompositor()
 	age, badge := t.ContentRating, ""
-	if studio && enabled && cfg.ShowAgeRating() && cfg.AgeRatingFormat == AgeRatingBadge {
+	if enabled && cfg.ShowAgeRating() && cfg.AgeRatingFormat == AgeRatingBadge {
 		if len(regions) == 0 {
 			regions = contentrating.PreferredRegions(lang, "")
 		}
 		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
 		badge = certificationBadgeKey(country, label)
-		if label != "" {
+		if badge != "" {
 			age = label
 		}
 	}
@@ -410,7 +411,13 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			details = append(details, strings.Join(parts, " · "))
 		}
 	}
+	detailIndex := len(out.Labels)
 	add("details", cfg.Details, details, "Year, runtime and content rating from the catalogue", "No catalogue details available")
+	if !studio && badge != "" && len(out.Labels) > detailIndex {
+		out.legacyCertification = &legacyCertificationMark{
+			Index: detailIndex, Key: badge, Details: strings.Join(detailBase, " · "),
+		}
+	}
 	var allPluginLabels []string
 	for _, ps := range pluginSets {
 		if ps.RatingMark != "" {

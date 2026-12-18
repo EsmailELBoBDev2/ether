@@ -180,6 +180,11 @@ func (s *Service) paintBadgesWithRatingMarks(ctx context.Context, dst *image.RGB
 		if j := i - marks.Start; j >= 0 && j < len(marks.Icons) {
 			run = ratingRunForLabel(ctx, label, marks.Icons[j])
 		}
+		if mark := marks.Certification; mark != nil && i == mark.Index {
+			if badge := loadCertificationBadge(ctx, mark.Key); badge != nil {
+				run = ratingRun{icon: badge, text: mark.Details}
+			}
+		}
 		runes := []rune(run.text)
 		availableWidth := maxWidth - 2*padding - markerWidth
 		if run.icon != nil {
@@ -331,7 +336,7 @@ func (s *Service) SampleContext(ctx context.Context, cfg Settings) ([]byte, stri
 	if len(plan.Labels) == 0 {
 		return s.sampleData, "image/jpeg", nil
 	}
-	return s.compositeSized(ctx, s.sampleData, plan.Labels, cfg, 500, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
+	return s.compositeSized(ctx, s.sampleData, plan.Labels, cfg, 500, plan.legacyMarks())
 }
 
 func (s *Service) sampleOriginal() ([]byte, error) {

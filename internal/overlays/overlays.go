@@ -762,14 +762,14 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 		if cfg.wantsNetworkArtwork(t, false) {
 			parts = append(parts, t.PosterBrand)
 		}
-		if cfg.AgeRatingFormat == AgeRatingBadge && cfg.ShowAgeRating() {
-			parts = append(parts, cfg.AgeRatingFormat, plan.Elements.certificationBadge, t.ContentRatings)
-		}
 		if len(plan.Elements.ratingIcons) > 0 {
 			parts = append(parts, plan.Elements.ratingIcons)
 		}
 	} else if len(plan.Elements.ratingIcons) > 0 {
-		parts = append(parts, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
+		parts = append(parts, plan.legacyMarks())
+	}
+	if cfg.AgeRatingFormat == AgeRatingBadge && cfg.ShowAgeRating() {
+		parts = append(parts, cfg.AgeRatingFormat, plan.Elements.certificationBadge, t.ContentRatings)
 	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
@@ -893,7 +893,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	if len(plan.Labels) == 0 {
 		return data, ct, nil
 	}
-	return s.compositeSized(ctx, data, plan.Labels, cfg, width, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width, plan.legacyMarks())
 }
 
 func (s *Service) compositeContext(ctx context.Context, data []byte, labels []string, settings Settings) ([]byte, string, error) {
@@ -916,7 +916,7 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 	hash := sha256.New()
 	_, _ = hash.Write(data)
 	parts := []any{labels, pixelStyle(settings, len(labels) > 0), "compositor-v6", width}
-	if len(marks.Icons) > 0 {
+	if len(marks.Icons) > 0 || marks.Certification != nil {
 		parts = append(parts, marks)
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
@@ -1153,7 +1153,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if len(plan.Labels) == 0 {
 		return data, ct, nil
 	}
-	return s.compositeSized(ctx, data, plan.Labels, cfg, width, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width, plan.legacyMarks())
 }
 
 func (s *Service) Backdrop(ctx context.Context, u *core.User, t *core.Title, lang string) ([]byte, string, error) {

@@ -3,7 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -30,6 +33,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/plugins/catalogue"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -678,6 +682,46 @@ func drainRouteSweepDatabase(ctx context.Context, admin *sql.DB, name string) er
 	}
 }
 
+// Seed the persisted signed index so the listing survives cold clones and
+// never depends on a live marketplace.
+func seedRouteSweepMarketplace(ctx context.Context, a *App, pluginID string) error {
+	const indexURL = "https://route-sweep.example.invalid/index.json"
+	seed := sha256.Sum256([]byte("ether route sweep marketplace fixture"))
+	private := ed25519.NewKeyFromSeed(seed[:])
+	public := base64.StdEncoding.EncodeToString(private.Public().(ed25519.PublicKey))
+	public, err := config.MarketplacePublicKey(public)
+	if err != nil {
+		return err
+	}
+	index, err := json.Marshal(catalogue.Index{
+		Schema: 1, Name: "Fixture marketplace",
+		Entries: []catalogue.Entry{{
+			ID: pluginID, Name: "Fixture directory", Kind: "integration",
+			Summary: "Finds local fixture accounts",
+			Versions: []catalogue.Version{{
+				Version: "1.0.0", URL: "https://route-sweep.example.invalid/directory.zip",
+				SHA256: strings.Repeat("0", 64),
+			}},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	signature := catalogue.SignDetached(index, private)
+	if _, err := catalogue.ParseAndVerify(index, []byte(signature), private.Public().(ed25519.PublicKey)); err != nil {
+		return err
+	}
+	id := sha256.Sum256([]byte(indexURL + "\x00" + public))
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO plugins_marketplace_indexes (id, raw_json, signature, fetched_at)
+		VALUES (?, ?, ?, ?)`, fmt.Sprintf("%x", id), string(index), signature, perfGateNow().Unix()); err != nil {
+		return err
+	}
+	return a.cfg.Update(func(c *config.Config) error {
+		c.Plugins.Marketplaces = []config.Marketplace{{IndexURL: indexURL, PublicKey: public}}
+		return nil
+	})
+}
+
 func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer, fixtureURL string) (map[string]json.RawMessage, error) {
 	var contactID int64
 	for _, viewer := range viewers {
@@ -691,6 +735,9 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 	}
 
 	const directoryID = "community.example.matrixdirectory"
+	if err := seedRouteSweepMarketplace(ctx, a, directoryID); err != nil {
+		return nil, fmt.Errorf("seeding sweep marketplace: %w", err)
+	}
 	const directoryManifest = `{
 		"id":"community.example.matrixdirectory","name":"Fixture directory","version":"1.0.0",
 		"ether":{"protocol":1,"kind":"integration","summary":"Finds local fixture accounts",
@@ -753,20 +800,21 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 	const sportsID = "community.example.matrixsports"
 	viewSpec := json.RawMessage(`{"specVersion":1,"layout":"list","header":[{"kind":"page-header","title":"Fixture overview"}],"body":[{"kind":"stat-tile","iconKey":"check","accent":"teal","label":"Matched","value":"1"}]}`)
 	args := map[string]map[string]any{
-		"viewspec_validate":     {"spec": viewSpec},
-		"viewspec_render":       {"spec": viewSpec, "data": map[string]any{"count": 1}},
-		"viewer_contact_get":    {"viewerId": contactID},
-		"viewer_directory_find": {"pluginId": directoryID, "username": "fixture-viewer"},
-		"plugin_scaffold":       {"id": ranker.Manifest.ID, "name": ranker.Manifest.Name},
-		"plugin_check":          {"manifest": ranker.Manifest, "files": ranker.Files},
-		"plugin_replay":         {"kind": "ranking", "devInstance": map[string]any{"manifest": ranker.Manifest, "files": ranker.Files}},
-		"resolve_trace":         {"historyId": historyID},
-		"collection_preview":    {"collectionKey": fmt.Sprint(core.SmartKey(collectionID)), "limit": 10},
-		"livetv_look_draft":     {"look": json.RawMessage(`{"name":"Fixture style","scenes":[]}`)},
-		"audit_log_list":        {"limit": 10},
-		"arr_options":           {"connection": "route-sweep"},
-		"plugin_health":         {"pluginId": sportsID},
-		"plugin_shadow_report":  {"plugin": sportsID, "limit": 10},
+		"viewspec_validate":          {"spec": viewSpec},
+		"viewspec_render":            {"spec": viewSpec, "data": map[string]any{"count": 1}},
+		"viewer_contact_get":         {"viewerId": contactID},
+		"viewer_directory_find":      {"pluginId": directoryID, "username": "fixture-viewer"},
+		"marketplace_plugin_details": {"pluginId": directoryID},
+		"plugin_scaffold":            {"id": ranker.Manifest.ID, "name": ranker.Manifest.Name},
+		"plugin_check":               {"manifest": ranker.Manifest, "files": ranker.Files},
+		"plugin_replay":              {"kind": "ranking", "devInstance": map[string]any{"manifest": ranker.Manifest, "files": ranker.Files}},
+		"resolve_trace":              {"historyId": historyID},
+		"collection_preview":         {"collectionKey": fmt.Sprint(core.SmartKey(collectionID)), "limit": 10},
+		"livetv_look_draft":          {"look": json.RawMessage(`{"name":"Fixture style","scenes":[]}`)},
+		"audit_log_list":             {"limit": 10},
+		"arr_options":                {"connection": "route-sweep"},
+		"plugin_health":              {"pluginId": sportsID},
+		"plugin_shadow_report":       {"plugin": sportsID, "limit": 10},
 	}
 	out := make(map[string]json.RawMessage, len(args))
 	for tool, input := range args {
@@ -843,7 +891,7 @@ func pinRouteSweepShelves(ctx context.Context, a *App) error {
 		},
 		core.Row{
 			ID:        perfharness.SweepVelaTitleRow,
-			Source:    core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": collection}},
+			Source:    core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": fmt.Sprint(collectionID)}},
 			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 5},
 		},
 	)

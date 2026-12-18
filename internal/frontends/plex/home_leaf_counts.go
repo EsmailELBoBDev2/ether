@@ -25,6 +25,7 @@ func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []m
 		seen[show] = true
 		shows = append(shows, show)
 	}
+	_, owned := ownedLibrarySource(ctx)
 	var canonical map[frontend.RatingKey]frontend.AiredEpisodeTally
 	if len(shows) > 0 {
 		var err error
@@ -55,7 +56,7 @@ func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []m
 		} else {
 			seasons = canonical[show].Seasons
 		}
-		if md == nil || len(seasons) == 0 {
+		if md == nil || len(seasons) == 0 && !owned {
 			continue
 		}
 		count := core.EpisodeTally{}
@@ -63,11 +64,16 @@ func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []m
 		case frontend.TypeSeason:
 			count = seasons[title.Season]
 		case frontend.TypeShow:
+			var children int
 			for season, tally := range seasons {
 				if season > 0 {
+					children++
 					count.Aired += tally.Aired
 					count.Played += tally.Played
 				}
+			}
+			if owned {
+				md.ChildCount = model.Ptr(children)
 			}
 		default:
 			continue

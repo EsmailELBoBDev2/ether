@@ -1456,7 +1456,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	}
 	e.mu.Unlock()
 	_, preview := previewKey(ctx)
-	if !have && done != nil && (wait || preview) {
+	if !core.PublishedCollectionReads(ctx) && !have && done != nil && (wait || preview) {
 		delay := e.opts.OwnerRowsWait
 		if wait {
 			delay = e.opts.SourceTimeout

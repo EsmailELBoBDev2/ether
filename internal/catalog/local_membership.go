@@ -228,6 +228,12 @@ func (c *Catalog) ownedShowEpisodeSQL(source string, shows []core.RatingKey) (st
 	return query, args
 }
 
+// HomeOwnedEpisodeSource returns the same indexed source membership used by
+// the Home tallies for a caller that also needs to apply an episode order.
+func (c *Catalog) HomeOwnedEpisodeSource(source string, shows []core.RatingKey) (string, []any) {
+	return c.ownedShowEpisodeSQL(source, uniqueRatingKeys(shows))
+}
+
 func (c *Catalog) HomeOwnedEpisodeTallies(ctx context.Context, source string, uid int64, shows []core.RatingKey) (map[core.RatingKey]core.AiredEpisodeTally, error) {
 	out := make(map[core.RatingKey]core.AiredEpisodeTally, len(shows))
 	query, args := c.ownedShowEpisodeSQL(source, uniqueRatingKeys(shows))

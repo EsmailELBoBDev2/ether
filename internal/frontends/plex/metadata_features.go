@@ -385,7 +385,15 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 					episodes = append(episodes, title.Key)
 				}
 			}
-			v.homeGroups, err = indexed.HomeCardOrder(ctx, pr.User, keys, episodes)
+			if source, owned := ownedLibrarySource(ctx); owned {
+				if scoped, ok := reader.(interface {
+					HomeOwnedCardOrder(context.Context, *frontend.User, []frontend.RatingKey, []frontend.RatingKey, string) (map[frontend.RatingKey]frontend.HomeEpisodeGroup, error)
+				}); ok {
+					v.homeGroups, err = scoped.HomeOwnedCardOrder(ctx, pr.User, keys, episodes, source)
+				}
+			} else {
+				v.homeGroups, err = indexed.HomeCardOrder(ctx, pr.User, keys, episodes)
+			}
 			if err != nil {
 				s.warnEnrichment(ctx, pr, "read saved episode positions", start, err)
 				v.homeGroups = map[frontend.RatingKey]frontend.HomeEpisodeGroup{}

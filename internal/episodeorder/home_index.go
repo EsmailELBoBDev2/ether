@@ -187,6 +187,14 @@ FROM anchors a`, string(body), userID(viewer), userID(viewer), userID(viewer), n
 // HomeCardOrder returns positions for the displayed episode keys and SQL
 // counts for their displayed shows. It never loads a show's episode records.
 func (s *Service) HomeCardOrder(ctx context.Context, viewer *core.User, shows, episodes []core.RatingKey) (map[core.RatingKey]frontend.HomeEpisodeGroup, error) {
+	return s.homeCardOrder(ctx, viewer, shows, episodes, "")
+}
+
+func (s *Service) HomeOwnedCardOrder(ctx context.Context, viewer *core.User, shows, episodes []core.RatingKey, source string) (map[core.RatingKey]frontend.HomeEpisodeGroup, error) {
+	return s.homeCardOrder(ctx, viewer, shows, episodes, source)
+}
+
+func (s *Service) homeCardOrder(ctx context.Context, viewer *core.User, shows, episodes []core.RatingKey, source string) (map[core.RatingKey]frontend.HomeEpisodeGroup, error) {
 	out := make(map[core.RatingKey]frontend.HomeEpisodeGroup, len(shows))
 	if len(shows) == 0 {
 		return out, nil
@@ -195,9 +203,23 @@ func (s *Service) HomeCardOrder(ctx context.Context, viewer *core.User, shows, e
 	showKeys, showArg := store.IntegerKeyRows(dialect, shows)
 	itemKeys, itemArg := store.IntegerKeyRows(dialect, episodes)
 	now := time.Now().Unix()
+	var ownedCTE, ownedWhere string
+	args := []any{showArg, itemArg}
+	if reader, ok := s.catalog.(interface {
+		HomeOwnedEpisodeSource(string, []core.RatingKey) (string, []any)
+	}); ok && source != "" {
+		query, bind := reader.HomeOwnedEpisodeSource(source, shows)
+		if query == "" {
+			return nil, core.ErrUnsupported
+		}
+		ownedCTE = "owned(show_key,aired_season,key) AS (" + query + "),"
+		ownedWhere = " WHERE EXISTS (SELECT 1 FROM owned o WHERE o.key=numbered.key AND o.show_key=numbered.show_key)"
+		args = append(args, bind...)
+	}
+	args = append(args, userID(viewer), userID(viewer), now)
 	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `
 WITH requested(show_key) AS (`+showKeys+`), cards(key) AS (`+itemKeys+`),
- prefs AS (
+ `+ownedCTE+`prefs AS (
  SELECT r.show_key,COALESCE(u.group_id,o.group_id,'') AS group_id,COALESCE(u.specials,o.specials,'last') AS specials
  FROM requested r
  LEFT JOIN episodeorder_preferences u ON u.show_key=r.show_key AND u.user_id=?
@@ -211,7 +233,7 @@ WITH requested(show_key) AS (`+showKeys+`), cards(key) AS (`+itemKeys+`),
  LEFT JOIN episodeorder_positions coordinates ON coordinates.group_id=p.group_id AND coordinates.aired_season=e.season
    AND coordinates.aired_episode=e.episode AND (coordinates.provider_id=0 OR e.tmdb_id=0 OR coordinates.provider_id=e.tmdb_id)
  LEFT JOIN state_watch w ON w.user_id=? AND w.rating_key=e.key
- WHERE e.show_key=p.show_key AND e.type='episode' AND e.adult=0 AND e.key<5000000000000000
+ WHERE e.show_key=p.show_key AND e.type='episode' AND e.adult=0
   AND e.release_known=1 AND e.released_ts<=? AND (e.season>0 OR p.specials<>'hidden')
  ), numbered AS (
  SELECT *,CASE WHEN part IS NOT NULL THEN 9000+part WHEN aired_season=0 THEN 0 ELSE 9999 END AS season
@@ -221,11 +243,11 @@ WITH requested(show_key) AS (`+showKeys+`), cards(key) AS (`+itemKeys+`),
  FROM numbered
  )
  SELECT show_key,CAST(0 AS BIGINT),season,CAST(0 AS BIGINT),'',COUNT(*),SUM(watched)
- FROM numbered GROUP BY show_key,season
+ FROM numbered`+ownedWhere+` GROUP BY show_key,season
  UNION ALL
  SELECT p.show_key,p.key,p.season,CASE WHEN p.season=0 THEN p.aired_number ELSE p.position END,
  COALESCE(p.name,CASE WHEN p.season=0 THEN 'Specials' ELSE 'Other episodes' END),0,0
- FROM positions p JOIN cards c ON c.key=p.key`, showArg, itemArg, userID(viewer), userID(viewer), now)
+ FROM positions p JOIN cards c ON c.key=p.key`, args...)
 	if err != nil {
 		return nil, err
 	}

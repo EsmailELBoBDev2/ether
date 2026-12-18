@@ -128,7 +128,7 @@ function SegmentedToggle<T extends string>({
               title={opt.title}
               aria-pressed={active}
               onClick={() => {
-                if (opt.value !== value) onChange(opt.value);
+                if (allowReselect || opt.value !== value) onChange(opt.value);
               }}
               className={cn(
                 "flex h-7 items-center justify-center rounded-md px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
@@ -151,6 +151,7 @@ function VisualCardGrid<T extends string>({
   label,
   value,
   columns = 2,
+  allowReselect = false,
   options,
   disabled,
   onChange,
@@ -158,6 +159,7 @@ function VisualCardGrid<T extends string>({
   label: string;
   value: T;
   columns?: 2 | 3;
+  allowReselect?: boolean;
   options: ReadonlyArray<{ value: T; label: string; preview: ReactNode }>;
   disabled?: boolean;
   onChange: (value: T) => void;
@@ -307,52 +309,11 @@ function QualityStylePreview({ style }: { style: Exclude<QualityStyle, "" | "off
   );
 }
 
-function AgeStylePreview({ style }: { style: Exclude<AgeStyle, ""> }) {
+function AgeStylePreview({ src }: { src?: string }) {
   return (
-    <MiniCardCanvas>
-      {style === "shield" ? (
-        <path
-          d="M22 6 L29 8.5 V15 C29 19 25.8 22 22 23.5 C18.2 22 15 19 15 15 V8.5 Z"
-          fill="#d4a574"
-          fillOpacity="0.25"
-          stroke="#d4a574"
-          strokeWidth="1.5"
-        />
-      ) : style === "pill" ? (
-        <rect
-          x="11"
-          y="10"
-          width="22"
-          height="10"
-          rx="5"
-          fill="#d4a574"
-          fillOpacity="0.25"
-          stroke="#d4a574"
-          strokeWidth="1.4"
-        />
-      ) : (
-        <>
-          <rect
-            x="12"
-            y="13"
-            width="20"
-            height="3.5"
-            rx="1.75"
-            fill="currentColor"
-            fillOpacity="0.85"
-          />
-          <line
-            x1="15"
-            y1="20"
-            x2="29"
-            y2="20"
-            stroke="#d4a574"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-          />
-        </>
-      )}
-    </MiniCardCanvas>
+    <span className="flex h-9 w-full items-center justify-center">
+      {src ? <img src={src} alt="" className="max-h-full max-w-full object-contain" /> : null}
+    </span>
   );
 }
 
@@ -649,6 +610,7 @@ export function PosterInspector({
   settings,
   selectedId,
   measuredLayers,
+  ageStylePreviews,
   liveTransform,
   explanation,
   explanationLoading,
@@ -681,18 +643,56 @@ export function PosterInspector({
     onChange(next);
   };
 
-  const ageRatingFormatControl = (
-    <SegmentedToggle<"badge" | "text">
-      label={t("Show the age rating as")}
+  const hasAgeMarks =
+    settings.quality &&
+    (settings.qualityStyle === "age_only" || settings.qualityStyle === "quality_age");
+  const hasStandaloneAge = layers.some((layer) => layer.kind === "age");
+  const hasVisibleStandaloneAge = layers.some((layer) => layer.kind === "age" && !layer.hidden);
+  const ageStyleControl = (
+    <VisualCardGrid<"official" | Exclude<AgeStyle, "">>
+      label={t("Style")}
       disabled={disabled}
-      value={settings.ageRatingFormat ?? "text"}
+      allowReselect={!settings.ageStyleSelected}
+      value={settings.ageRatingFormat === "badge" ? "official" : settings.ageStyle || "shield"}
       options={[
-        { value: "badge", label: t("Badge") },
-        { value: "text", label: t("Text") },
+        {
+          value: "official",
+          label: t("Official mark"),
+          preview: <AgeStylePreview src={ageStylePreviews?.official} />,
+        },
+        {
+          value: "shield",
+          label: t("Shield"),
+          preview: <AgeStylePreview src={ageStylePreviews?.shield} />,
+        },
+        {
+          value: "pill",
+          label: t("Pill"),
+          preview: <AgeStylePreview src={ageStylePreviews?.pill} />,
+        },
+        {
+          value: "minimal",
+          label: t("Minimal"),
+          preview: <AgeStylePreview src={ageStylePreviews?.minimal} />,
+        },
       ]}
-      onChange={(ageRatingFormat) => commitPatch({ ageRatingFormat })}
+      onChange={(style) =>
+        commitPatch({
+          ageRatingFormat: style === "official" ? "badge" : "text",
+          ageStyle: style === "official" ? "" : style,
+          ageStyleSelected: true,
+        })
+      }
     />
   );
+  const ageShieldFallback =
+    settings.ageRating &&
+    settings.ageRatingFormat === "badge" &&
+    measuredSelected?.ageShieldFallback ? (
+      <p className="rounded-md border border-border/70 bg-bg-subtle/70 px-2.5 py-1.5 text-[11px] text-fg">
+        {t("There’s no official mark for this rating, so the poster uses a shield.")}
+      </p>
+    ) : null;
 
   if (selectedId && selectedLayer) {
     const isCustom = !isBuiltinLayerId(selectedId);
@@ -1108,6 +1108,8 @@ export function PosterInspector({
                 onChange={(qualityStyle) => commitPatch({ quality: true, qualityStyle })}
               />
 
+              {hasAgeMarks && !hasVisibleStandaloneAge ? ageStyleControl : null}
+              {ageShieldFallback}
               <LayerEvidence
                 explanation={explanation}
                 loading={explanationLoading}
@@ -1118,26 +1120,7 @@ export function PosterInspector({
 
           {selectedLayer.kind === "age" ? (
             <>
-              <VisualCardGrid<Exclude<AgeStyle, "">>
-                label={t("Style")}
-                columns={3}
-                disabled={disabled}
-                value={settings.ageStyle || "shield"}
-                options={[
-                  {
-                    value: "shield",
-                    label: t("Shield"),
-                    preview: <AgeStylePreview style="shield" />,
-                  },
-                  { value: "pill", label: t("Pill"), preview: <AgeStylePreview style="pill" /> },
-                  {
-                    value: "minimal",
-                    label: t("Minimal"),
-                    preview: <AgeStylePreview style="minimal" />,
-                  },
-                ]}
-                onChange={(ageStyle) => commitPatch({ ageStyle })}
-              />
+              {ageStyleControl}
               <SwitchRow
                 id="inspector-age-rating"
                 label={t("Show content rating")}
@@ -1145,7 +1128,7 @@ export function PosterInspector({
                 disabled={disabled}
                 onChange={(ageRating) => commitPatch({ ageRating })}
               />
-              {ageRatingFormatControl}
+              {ageShieldFallback}
             </>
           ) : null}
 
@@ -1752,7 +1735,20 @@ export function PosterInspector({
             disabled={disabled}
             onChange={(ageRating) => commitPatch({ ageRating })}
           />
-          {ageRatingFormatControl}
+          {!hasStandaloneAge && !hasAgeMarks ? (
+            <SegmentedToggle<"badge" | "text">
+              label={t("Show the age rating as")}
+              disabled={disabled}
+              value={settings.ageRatingFormat ?? "text"}
+              options={[
+                { value: "badge", label: t("Badge") },
+                { value: "text", label: t("Text") },
+              ]}
+              onChange={(ageRatingFormat) =>
+                commitPatch({ ageRatingFormat, ageStyleSelected: undefined })
+              }
+            />
+          ) : null}
           <SwitchRow
             id="overview-episode-badges"
             label={t("Badges on episodes")}

@@ -74,6 +74,7 @@ import {
   normalizeOverlays,
   resolveRuleSettings,
   snapshotAsStyleOverride,
+  type AgeStylePreviews,
   type ArtworkExplanation,
   type BuiltinLayerId,
   type CanvasElementKind,
@@ -390,6 +391,7 @@ export function ArtworkSettings() {
   const [leftTab, setLeftTab] = useState<LeftRailTab>("add");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [measuredLayers, setMeasuredLayers] = useState<CanvasLayer[]>([]);
+  const [ageStylePreviews, setAgeStylePreviews] = useState<AgeStylePreviews>();
   const [liveTransform, setLiveTransform] = useState<LiveLayerTransform | null>(null);
   const [zoom, setZoom] = useState(1);
   const [safeGuides, setSafeGuides] = useState(false);
@@ -1536,7 +1538,10 @@ export function ArtworkSettings() {
                         onZoomChange={setZoom}
                         safeGuides={safeGuides}
                         disabled={saving}
-                        onLayersMeasured={setMeasuredLayers}
+                        onLayersMeasured={(layers, previews) => {
+                          setMeasuredLayers(layers);
+                          setAgeStylePreviews(previews);
+                        }}
                       />
                     ) : (
                       <div className="metadata-studio-stage-wrap app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -1662,6 +1667,7 @@ export function ArtworkSettings() {
                   settings={draft}
                   selectedId={effectiveSelectedId}
                   measuredLayers={measuredLayers}
+                  ageStylePreviews={ageStylePreviews}
                   liveTransform={liveTransform}
                   explanation={explanationData}
                   explanationLoading={explanation.loading}

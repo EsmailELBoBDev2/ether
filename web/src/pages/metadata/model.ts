@@ -86,9 +86,13 @@ export type CanvasLayer = {
   naturalWidth: number;
   naturalHeight: number;
   sample?: boolean;
+  ageShieldFallback?: boolean;
 };
 
+export type AgeStylePreviews = Partial<Record<"official" | Exclude<AgeStyle, "">, string>>;
+
 export type CanvasPreviewResponse = {
+  ageStylePreviews?: AgeStylePreviews;
   base: string;
   width: number;
   height: number;
@@ -127,6 +131,7 @@ export type StyleOverride = {
   ribbonColor?: string;
   qualityStyle?: QualityStyle;
   ageStyle?: AgeStyle;
+  ageStyleSelected?: boolean;
   hideDenominator?: boolean;
   hideDot?: boolean;
   canvas?: CanvasDesign;
@@ -197,6 +202,7 @@ export type Overlays = {
   ribbonColor: string;
   qualityStyle: QualityStyle;
   ageStyle: AgeStyle;
+  ageStyleSelected?: boolean;
   landscape: boolean;
   ageRating: boolean;
   ageRatingFormat?: "badge" | "text";
@@ -262,7 +268,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
     ribbonText: s.ribbonText ?? "",
     ribbonColor: s.ribbonColor ?? "",
     qualityStyle: s.qualityStyle ?? "",
-    ageStyle: s.ageStyle ?? "",
+    ageStyle: s.ageStyleSelected && s.ageRatingFormat === "badge" ? "" : (s.ageStyle ?? ""),
     canvas: normalizeCanvas(s.canvas),
     rules: Array.isArray(s.rules)
       ? s.rules.map((r) => ({
@@ -577,6 +583,9 @@ export function applyStyleOverride(base: Overlays, ov: StyleOverride | undefined
       (next as Record<string, unknown>)[k] = v;
     }
   }
+  if (ov.ageRatingFormat || ov.ageStyle) {
+    next.ageStyleSelected = ov.ageStyleSelected || undefined;
+  }
   return normalizeOverlays(next);
 }
 
@@ -619,6 +628,7 @@ export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
     ribbonColor: settings.ribbonColor,
     qualityStyle: settings.qualityStyle,
     ageStyle: settings.ageStyle,
+    ageStyleSelected: settings.ageStyleSelected,
     hideDenominator: settings.hideDenominator,
     hideDot: settings.hideDot,
     ...(canvas ? { canvas } : {}),
@@ -648,6 +658,7 @@ export function applyPresetById(
     ribbonColor: "",
     qualityStyle: "",
     ageStyle: "",
+    ageStyleSelected: undefined,
     canvas: found.override.canvas ? normalizeCanvas(found.override.canvas) : undefined,
   };
   const next = applyStyleOverride(cleared, found.override);
@@ -720,6 +731,10 @@ export function resolveRuleSettings(
     }
     if (!preset?.override.ageRatingFormat || STUDIO_PRESETS.some((p) => p.id === preset.id)) {
       resolved.ageRatingFormat = base.ageRatingFormat;
+      if (STUDIO_PRESETS.some((p) => p.id === preset?.id)) {
+        resolved.ageStyle = base.ageStyle;
+        resolved.ageStyleSelected = base.ageStyleSelected;
+      }
     }
   }
   return applyStyleOverride(resolved, best.override);

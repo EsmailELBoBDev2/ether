@@ -391,8 +391,8 @@ export function PosterEditorCanvas({
 
   useEffect(() => {
     if (dragOverride) return;
-    onLayersMeasuredRef.current?.(measuredForPanels);
-  }, [measuredForPanels, dragOverride]);
+    onLayersMeasuredRef.current?.(measuredForPanels, canvas?.ageStylePreviews);
+  }, [measuredForPanels, dragOverride, canvas?.ageStylePreviews]);
 
   const canvasW = canvas?.width || 500;
   const canvasH = canvas?.height || 750;

@@ -311,7 +311,7 @@ func (c *Catalog) hasStoredShowChildren(ctx context.Context, key core.RatingKey)
 // Compare every aired, addressable season against its own committed mirror.
 func (c *Catalog) showEpisodeListState(ctx context.Context, key core.RatingKey) (ready, held, discoverSpecials bool, err error) {
 	var detailed, missing bool
-	missingSpecials := errors.Is(c.refreshMissError(seasonRefreshKey(key.TMDB(), 0)), core.ErrNotFound)
+	missingSpecials := c.specialsNotFound(key.TMDB())
 	err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT
 		COALESCE((SELECT detail FROM catalog_titles WHERE key=?), 0),
 		EXISTS (SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
@@ -326,10 +326,10 @@ func (c *Catalog) showEpisodeListState(ctx context.Context, key core.RatingKey) 
 				WHERE e.show_key=s.show_key AND e.season=s.season AND e.type='episode'
 				AND e.key<5000000000000000))),
 		EXISTS (SELECT 1 FROM catalog_titles WHERE key=? AND type='season' AND manual_type=''
-			AND released_ts=0 AND detail=0 AND child_count>0)`,
-		key, key, key, c.now().Unix(), missingSpecials, core.SeasonKey(key.TMDB(), 0)).
+			AND (released_ts=0 OR ?) AND detail=0 AND child_count>0)`,
+		key, key, key, c.now().Unix(), missingSpecials, core.SeasonKey(key.TMDB(), 0), missingSpecials).
 		Scan(&detailed, &held, &missing, &discoverSpecials)
-	return (detailed || held) && !missing, held, discoverSpecials && !missingSpecials, err
+	return (detailed || held) && !missing, held, discoverSpecials, err
 }
 
 // A title and its children share one cold wait within the response.

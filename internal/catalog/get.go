@@ -56,14 +56,24 @@ func (c *Catalog) refreshMissError(key string) error {
 	ttl := refreshMissTTL
 	// A missing Specials season can later appear, but polling for it every
 	// minute keeps otherwise warm shows doing unnecessary provider work.
-	if strings.HasPrefix(key, "season:") && strings.HasSuffix(key, ":0") && errors.Is(failure.err, core.ErrNotFound) {
+	missingSpecials := strings.HasPrefix(key, "season:") && strings.HasSuffix(key, ":0") && errors.Is(failure.err, core.ErrNotFound)
+	if missingSpecials {
 		ttl = activeSeasonTTL
 	}
 	if c.now().Sub(failure.at) >= ttl {
-		delete(c.refreshMiss, key)
+		if !missingSpecials {
+			delete(c.refreshMiss, key)
+		}
 		return nil
 	}
 	return failure.err
+}
+
+// Keep the last confirmed miss available to episode lists during revalidation.
+func (c *Catalog) specialsNotFound(showID int64) bool {
+	c.refreshMissMu.Lock()
+	defer c.refreshMissMu.Unlock()
+	return errors.Is(c.refreshMiss[seasonRefreshKey(showID, 0)].err, core.ErrNotFound)
 }
 
 func (c *Catalog) clearRefreshMiss(key string) {
@@ -799,6 +809,9 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 		}
 		if writeErr != nil {
 			return writeErr
+		}
+		if season == 0 {
+			c.clearRefreshMiss(seasonRefreshKey(showID, season))
 		}
 		signalHydrationPublication(ctx)
 		c.cacheReleaseCrosswalk(ctx, show, tmdbAired)

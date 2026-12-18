@@ -138,6 +138,7 @@ func TestEpisodeListPendingScope(t *testing.T) {
 	}{
 		{"", true},
 		{"?Season=1&StartItemId=" + ids.RatingKeyGUID(episode), false},
+		{"?AnyProviderIdEquals=Tmdb.701", false},
 	} {
 		r := httptest.NewRequest(http.MethodGet, path+tc.query, nil)
 		r.Header.Set("X-Emby-Token", "grant")

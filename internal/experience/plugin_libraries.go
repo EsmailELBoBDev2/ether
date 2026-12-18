@@ -1719,7 +1719,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 					curOffset = at
 				}
 			}
-			if q.SeekOnly && curOffset != offset {
+			if q.SeekOnly && !q.MediaBrowserTypes && curOffset != offset {
 				return core.Page{}, core.ErrLibraryPageUnavailable
 			}
 			// Advance keyset cursor up to offset without retaining skipped pages.
@@ -1740,6 +1740,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 					cursor = next
 					checkpoint(curOffset, cursor)
 				}
+			}
+			if q.SeekOnly && curOffset != offset {
+				return core.Page{}, core.ErrLibraryPageUnavailable
 			}
 			for curOffset < offset {
 				step := min(offset-curOffset, 500)

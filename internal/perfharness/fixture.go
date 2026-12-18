@@ -836,7 +836,7 @@ func (g *generator) viewers(s Scale) error {
 			return err
 		}
 		if v == RestrictedViewer {
-			if err := g.restrict(id, now); err != nil {
+			if err := g.restrict(id, now, s.PluginItems > 0); err != nil {
 				return err
 			}
 		}
@@ -953,12 +953,16 @@ func (g *generator) ratings() error {
 // share filter, so restricted listings are measured on a full library.
 const RestrictedViewer = 2
 
-func (g *generator) restrict(user, now int64) error {
+func (g *generator) restrict(user, now int64, pluginShelves bool) error {
 	if _, err := g.db.ExecContext(g.ctx, `UPDATE auth_users SET max_content_rating='TV-14' WHERE id=?`, user); err != nil {
 		return err
 	}
-	_, err := g.db.ExecContext(g.ctx, `INSERT INTO auth_plex_defaults(user_id,plex_id,payload,updated_at) VALUES(?,?,?,?)`, user, 9000+user,
-		`{"filterMovies":"contentRating!=NC-17","filterTelevision":"contentRating!=TV-MA%2CNC-17|label!=Hidden","hasSettings":true}`, now)
+	movies := "contentRating!=NC-17"
+	if pluginShelves {
+		movies += "|label=Featured%20Clips"
+	}
+	payload := fmt.Sprintf(`{"filterMovies":%q,"filterTelevision":"contentRating!=TV-MA%%2CNC-17|label!=Hidden","hasSettings":true}`, movies)
+	_, err := g.db.ExecContext(g.ctx, `INSERT INTO auth_plex_defaults(user_id,plex_id,payload,updated_at) VALUES(?,?,?,?)`, user, 9000+user, payload, now)
 	return err
 }
 

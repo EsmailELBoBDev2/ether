@@ -516,6 +516,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 
 	itemsSvc, err := pluginitems.New(ctx, a.db, pluginitems.Options{
 		DisableWriteChunkBudget: a.opts.fixtureDisablePluginWriteChunkBudget,
+		OnPushCatalogueWrite:    a.publishPluginShelfAdmissionOnFirstPush,
+		Now:                     a.fixtureClock(),
 
 		Caller:            mgr,
 		Health:            mgr,
@@ -534,6 +536,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	blobs := a.mediaFiles
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
+		OnKindPublished:   a.publishPluginShelfAdmissionForLibrary,
 		Background:        &a.background,
 		ScheduleNow:       schedules.localNow,
 		CachedAudioProbe:  a.playback.CachedItemProbe,

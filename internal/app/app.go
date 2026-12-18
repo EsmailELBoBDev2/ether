@@ -1068,7 +1068,12 @@ func (a *App) applyConfig(c config.Config) {
 	a.engine.UpdateArticlePrefix(c.Usenet.ServeArticlePrefix)
 	a.debrid.UpdateConfig(c.Debrid)
 	a.resolver.UpdateConfig(sources)
+	previousShelfPolicy := a.catalog.PluginTitleCataloguePolicy(nil)
 	a.catalog.UpdateConfig(c.Catalog)
+	if previousShelfPolicy.DigitalOnly != (c.Catalog.ReleaseMode == config.ModeDigital) ||
+		previousShelfPolicy.AllowUpcoming != c.Catalog.ShowUpcomingMovies {
+		a.republishPluginShelfPolicies(context.Background())
+	}
 	previousCache := a.runningCacheConfig()
 	a.configureCache(c.Cache)
 	c.Cache = a.runningCacheConfig()

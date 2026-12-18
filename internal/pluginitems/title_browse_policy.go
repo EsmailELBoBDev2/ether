@@ -16,6 +16,10 @@ import (
 
 type TitleRankPolicy struct {
 	Viewer           libraryfilter.PluginTitlePolicy
+	ViewerID         int64
+	LibraryPolicy    *libraryfilter.Filter
+	ScopePolicy      *libraryfilter.Filter
+	CollectionID     int64
 	Decl             plugins.MediaKindMeta
 	LevelTypes       map[core.MediaType][]string
 	ProbeGenreByItem bool
@@ -41,7 +45,7 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		genreList += " UNION ALL " + projectedTextValues(d, extraGenres)
 	}
 	fields := libraryfilter.PluginTitleProjection{
-		Key: key,
+		Key: key, Viewer: p.ViewerID,
 		Numbers: map[string]string{
 			"year": "i.year", "rating": "i.rating", "contentRating": "i.browse_display_level",
 			"popularity": "COALESCE(" + popularity + ",0)", "runtime": "COALESCE(" + duration + ",0)",

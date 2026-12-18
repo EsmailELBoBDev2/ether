@@ -31,8 +31,12 @@ func init() {
 	})
 }
 
+func shelfRecordingPredicate(key string) string {
+	return "NOT EXISTS (SELECT 1 FROM state_recording_hidden h WHERE h.user_id=? AND h.item_key=" + key + ")"
+}
+
 func withShelfRecordingAdmission(p shelfAdmissionProgram, viewer int64) shelfAdmissionProgram {
-	p.where = "(" + p.where + ") AND NOT EXISTS (SELECT 1 FROM state_recording_hidden h WHERE h.user_id=? AND h.item_key=" + pluginRatingKeySQL("i.seq") + ")"
+	p.where = "(" + p.where + ") AND " + shelfRecordingPredicate(pluginRatingKeySQL("i.seq"))
 	p.args = append(append([]any(nil), p.args...), viewer)
 	raw, _ := json.Marshal(p.args)
 	p.encoded = string(raw)

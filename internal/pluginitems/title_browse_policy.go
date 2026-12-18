@@ -57,6 +57,10 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		common = append(common, "i.rating_level>0 AND i.rating_level<=?")
 		args = append(args, int(contentrating.EnforceLevelOf(viewer.RatingCap)))
 	}
+	if viewer.RecordingViewer > 0 {
+		common = append(common, shelfRecordingPredicate(key))
+		args = append(args, viewer.RecordingViewer)
+	}
 	if len(viewer.HiddenKeys) > 0 {
 		keys, _ := json.Marshal(viewer.HiddenKeys)
 		excluded := "SELECT value FROM json_each(?)"

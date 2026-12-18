@@ -44,6 +44,7 @@ type LibraryPageExclusions struct {
 	Movie, Television              core.Filter
 	Availability                   core.Filter
 	AvailabilityInSQL              bool
+	RecordingCopiesInSQL           bool
 	Err                            error
 }
 

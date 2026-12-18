@@ -84,7 +84,7 @@ func TestPluginShelfBatchAppliesViewerRulesAndPageExclusions(t *testing.T) {
 		deps.Visibility.Policy = shelfViewerPolicy{rules: rules}
 		deps.ViewerRules = func(*core.User) (int64, bool) { return 1, true }
 		deps.PageExclusions = func(context.Context, *core.User, core.MediaType) experience.LibraryPageExclusions {
-			return experience.LibraryPageExclusions{ExcludeGenres: []string{"Horror"}}
+			return experience.LibraryPageExclusions{ExcludeGenres: []string{"Horror"}, RecordingCopiesInSQL: true}
 		}
 	})
 	policy := (shelfViewerPolicy{rules: rules}).PluginTitleCataloguePolicy(viewer)

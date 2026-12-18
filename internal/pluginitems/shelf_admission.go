@@ -125,6 +125,7 @@ type shelfAdmissionProgram struct {
 func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissionProgram {
 	viewer := &rank.Viewer
 	viewer.HiddenKeys = nil
+	viewer.RecordingViewer = 0
 	viewer.DigitalOnly, viewer.AllowUpcoming = false, false
 	viewer.ReleaseCutoff, viewer.Now = 0, 0
 	rank.ProbeGenreByItem = true
@@ -385,14 +386,14 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 	}
 	p := shelfAdmissionPredicate(store.DialectOf(s.db), rank)
 	memo, _ := ctx.Value(shelfAdmissionMemoKey{}).(map[string]bool)
-	if q.ViewerID > 0 && len(rank.Viewer.HiddenKeys) != 0 {
+	if rank.Viewer.RecordingViewer > 0 {
 		var hidden bool
 		if err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM state_recording_hidden WHERE user_id=? AND library_id=?)`, q.ViewerID, q.LibraryID).Scan(&hidden); err != nil {
+			SELECT 1 FROM state_recording_hidden WHERE user_id=? AND library_id=?)`, rank.Viewer.RecordingViewer, q.LibraryID).Scan(&hidden); err != nil {
 			return "", err
 		}
 		if hidden {
-			p = withShelfRecordingAdmission(p, q.ViewerID)
+			p = withShelfRecordingAdmission(p, rank.Viewer.RecordingViewer)
 		}
 	}
 	key := fmt.Sprintf("%d/%s", q.LibraryID, p.hash)

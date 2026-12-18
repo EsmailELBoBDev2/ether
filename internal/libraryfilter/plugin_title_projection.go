@@ -14,6 +14,7 @@ type PluginTitlePolicy struct {
 	Movie, Show              core.Filter
 	BlockedGenres            []string
 	HiddenKeys               []core.RatingKey
+	RecordingViewer          int64
 	RatingCap                string
 	UseOwnerTags             bool
 	UseOwnerCollectionLabels bool

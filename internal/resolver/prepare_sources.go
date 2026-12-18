@@ -42,6 +42,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		}
 	}
 	mode := strings.ToLower(strings.TrimSpace(s.resolverCfg().SourcePreference))
+	boundDebrid := coldPlay(ctx) && s.resolverCfg().HealthRace != 1 && !s.resolverCfg().SourceAlwaysFirst
 	if cands[0].verified && (mode != PreferDebrid || protocolOf(cands[0].rel) == core.ProtocolTorrent) && !(s.usenetBackingOff() && protocolOf(cands[0].rel) == core.ProtocolUsenet) {
 		return cands
 	}
@@ -146,7 +147,8 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		// one, so starting only below maxHealthAttempts-2 keeps every
 		// prep-checked candidate inside the budget after reordering.
 		for i := from; i < len(cands) && i < maxHealthAttempts-2; i++ {
-			if cands[i].rel.Protocol == core.ProtocolUsenet && cands[i].prepared == nil && eligible(cands[i]) {
+			if cands[i].rel.Protocol == core.ProtocolUsenet && cands[i].prepared == nil &&
+				(eligible(cands[i]) || boundDebrid && debridHasHealthyUsenetBackup(lead, cands[i])) {
 				cands[i].prepared = scope.start(ctx, s, cands[i].rel)
 				hedge, hedgeIdx = cands[i].prepared, i
 				return
@@ -158,7 +160,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	if shortGrace && core.PlaybackAudioSearch(ctx) == nil && !s.usenetBackingOff() {
 		for i := 1; i < len(cands) && i < maxHealthAttempts-2; i++ {
 			c := cands[i]
-			if c.rel.Protocol != core.ProtocolUsenet || c.prepared == nil || !eligible(c) {
+			if c.rel.Protocol != core.ProtocolUsenet || c.prepared == nil || !(eligible(c) || boundDebrid && debridHasHealthyUsenetBackup(lead, c)) {
 				continue
 			}
 			select {
@@ -281,7 +283,14 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 				// A healthy backup is in hand; spend no more speculative
 				// checks. It may proceed once preparation has had the
 				// same grace ranked validation gives a preferred source.
-				if canProceed(ready) {
+				if boundDebrid && (v.healthChecked || v.healthCached) && debridHasHealthyUsenetBackup(lead, cands[ready]) {
+					wait := time.Until(hedgeCheck.finished.Add(debridHealthyGrace))
+					if wait <= 0 {
+						return abandon()
+					}
+					timer = time.NewTimer(wait)
+					grace = timer.C
+				} else if canProceed(ready) {
 					wait := time.Until(discoveryStart.Add(rankedSourceGrace))
 					if shortGrace && earlyFor(ready) {
 						wait = time.Until(graceFrom.Add(rankedSourceGrace))

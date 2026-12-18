@@ -204,8 +204,14 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 		Rows: mapOutput(pool.rows, encodeOutputRow), Recent: mapOutput(pool.recent, encodeOutputTitle)}
 	pool.at, pool.revision = e.now(), rev
 	// Publish opens its own short transaction after encoding the artifact.
-	// Keep its place between import chunks under the engine's lifetime.
-	pool.version, err = homepublish.Publish(store.WithSQLiteWriterTurn(ctx), e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), pool.at, output)
+	// Keep its place between import chunks within the publication budget.
+	publish, cancelPublish := context.WithTimeout(store.WithSQLiteWriterTurn(ctx), e.opts.BuildTimeout)
+	defer cancelPublish()
+	err = store.RetryWrite(publish, e.opts.BuildTimeout, func(attempt context.Context) error {
+		var err error
+		pool.version, err = homepublish.Publish(attempt, e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), pool.at, output)
+		return err
+	})
 	if err != nil {
 		e.log.Debug("personalize: publish library pool", "err", err)
 		return

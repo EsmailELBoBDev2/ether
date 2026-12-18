@@ -1488,16 +1488,8 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	e.mu.Unlock()
-	_, preview := previewKey(ctx)
-	if !have && done != nil && (wait || preview) {
-		delay := e.opts.OwnerRowsWait
-		if wait {
-			delay = e.opts.SourceTimeout
-		}
-		if preview {
-			delay = min(delay, 100*time.Millisecond)
-		}
-		t := time.NewTimer(delay)
+	if !have && done != nil && wait {
+		t := time.NewTimer(e.opts.SourceTimeout)
 		select {
 		case <-done:
 		case <-t.C:

@@ -58,6 +58,12 @@ digest except where the table records removal of an external DTD. The drawings a
 | `us-pg.svg` | [RATED PG.svg](https://commons.wikimedia.org/wiki/File:RATED_PG.svg) · [rev 1158860190](https://commons.wikimedia.org/wiki/Special:PermanentLink/1158860190) | 2022-10-29T08:56:20Z | `3c286d5e8b591ee342079c1a49ce64dd7ed10418` | Public domain; external DTD removed |
 | `us-pg-13.svg` | [MPA PG-13 RATING.svg](https://commons.wikimedia.org/wiki/File:MPA_PG-13_RATING.svg) · [rev 1313775660](https://commons.wikimedia.org/wiki/Special:PermanentLink/1313775660) | 2026-12-10T04:07:56Z | `ecee10ed0cca219dd9b179e3da0ac07d2ffef3d6` | Public domain |
 | `us-r.svg` | [MPA R RATING.svg](https://commons.wikimedia.org/wiki/File:MPA_R_RATING.svg) · [rev 1313776278](https://commons.wikimedia.org/wiki/Special:PermanentLink/1313776278) | 2026-12-10T04:09:28Z | `553e548e596014fe3427b6e14a8f5eacf3cae31b` | Public domain |
+| `us-tv-14.svg` | [TV-14 icon.svg](https://commons.wikimedia.org/wiki/File:TV-14_icon.svg) · [rev 911733854](https://commons.wikimedia.org/wiki/Special:PermanentLink/911733854) | 2013-07-24T22:13:53Z | `49930f87eb1a01f670fc5b5585c5c37792760ef6` | Public domain; external DTD removed |
+| `us-tv-g.svg` | [TV-G icon.svg](https://commons.wikimedia.org/wiki/File:TV-G_icon.svg) · [rev 910797578](https://commons.wikimedia.org/wiki/Special:PermanentLink/910797578) | 2013-07-24T22:14:17Z | `cf39a2e50ce47a700184ccf12a111dee03132744` | Public domain; external DTD removed |
+| `us-tv-ma.svg` | [TV-MA icon.svg](https://commons.wikimedia.org/wiki/File:TV-MA_icon.svg) · [rev 1185649761](https://commons.wikimedia.org/wiki/Special:PermanentLink/1185649761) | 2013-07-25T03:04:49Z | `3b7d5934743bb85776917e62073f010fab4fea2f` | Public domain; external DTD removed |
+| `us-tv-pg.svg` | [TV-PG icon.svg](https://commons.wikimedia.org/wiki/File:TV-PG_icon.svg) · [rev 1264776680](https://commons.wikimedia.org/wiki/Special:PermanentLink/1264776680) | 2013-07-24T22:14:13Z | `b58b2c7eeb6c6026116bbcef3288012457c58bc0` | Public domain; external DTD removed |
+| `us-tv-y.svg` | [TV-Y icon.svg](https://commons.wikimedia.org/wiki/File:TV-Y_icon.svg) · [rev 1162351868](https://commons.wikimedia.org/wiki/Special:PermanentLink/1162351868) | 2013-07-24T22:14:30Z | `b92af56d2fe68fe6b64a3fc88618f45f451bc284` | Public domain; external DTD removed |
+| `us-tv-y7.svg` | [TV-Y7 icon.svg](https://commons.wikimedia.org/wiki/File:TV-Y7_icon.svg) · [rev 1242826360](https://commons.wikimedia.org/wiki/Special:PermanentLink/1242826360) | 2013-07-25T03:49:23Z | `e4a80910dcf83d00026fe3587a79e2d949f5ba81` | Public domain; external DTD removed |
 
 ## Ratings using text
 
@@ -81,10 +87,4 @@ digest except where the table records removal of an external DTD. The drawings a
 | `ie-pg` | Commons download unavailable |
 | `nz-r` | Commons download unavailable |
 | `us-nr` | No matching free SVG found |
-| `us-tv-14` | Commons download unavailable |
-| `us-tv-g` | Commons download unavailable |
-| `us-tv-ma` | Commons download unavailable |
-| `us-tv-pg` | Commons download unavailable |
-| `us-tv-y` | Commons download unavailable |
-| `us-tv-y7` | Commons download unavailable |
 | `us-tv-y7-fv` | Commons download unavailable |

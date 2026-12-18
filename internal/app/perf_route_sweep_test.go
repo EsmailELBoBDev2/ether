@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -957,6 +958,19 @@ func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions
 		if !pinned[kind] {
 			page.Rows = append(page.Rows, core.Row{Source: core.RowSource{Kind: kind}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: positions[kind]}})
 		}
+	}
+	if page.ListOrder {
+		// SavePage clears absolute positions for list-ordered pages. Put
+		// the fixture rows first in the persisted order before that happens.
+		position := func(row core.Row) int {
+			if row.Placement.Mode == core.PlacementPinned && row.Placement.Position > 0 {
+				return row.Placement.Position
+			}
+			return len(page.Rows) + 1
+		}
+		slices.SortStableFunc(page.Rows, func(left, right core.Row) int {
+			return cmp.Compare(position(left), position(right))
+		})
 	}
 	_, err := a.personalize.SavePage(ctx, page)
 	return err

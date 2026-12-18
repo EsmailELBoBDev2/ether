@@ -76,6 +76,7 @@ type Conn struct {
 	r                  *bufio.Reader
 	bodyInput          bodyDrainReader
 	bodyResponseWindow func() time.Duration
+	lastBodyStatus     time.Time
 	w                  *bufio.Writer
 	commandTimeout     time.Duration
 	statIdleTimeout    time.Duration
@@ -479,9 +480,19 @@ func (c *Conn) readBodyStatus() (int, string, error) {
 	if c.bodyResponseWindow == nil {
 		return c.readStatus()
 	}
-	c.paced.setResponseDeadline(time.Now().Add(c.bodyResponseWindow()))
+	window := c.bodyResponseWindow()
+	start := time.Now()
+	c.paced.setResponseDeadline(start.Add(window))
 	defer c.paced.setResponseDeadline(time.Time{})
-	return c.readStatus()
+	code, msg, err := c.readStatus()
+	if err == nil && (code == 222 || code == 430 || code == 423 || code == 451) {
+		c.lastBodyStatus = time.Now()
+	}
+	if errors.Is(err, errBodyResponseTimeout) && !c.lastBodyStatus.IsZero() &&
+		start.Sub(c.lastBodyStatus) <= window {
+		err = fmt.Errorf("nntp: slow response after a recent BODY reply: %w", err)
+	}
+	return code, msg, err
 }
 
 // readStatus reads a "NNN text" reply line.

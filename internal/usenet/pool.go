@@ -1732,11 +1732,6 @@ func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Contex
 		p.brk.releaseProbe(probe)
 		return err
 	}
-	if errors.Is(err, errBodyResponseTimeout) {
-		p.errs.Add(1)
-		p.brk.releaseProbe(probe)
-		return err
-	}
 	if !errors.Is(err, ErrInvalidMessageID) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, ErrArticleDecodeLimit) {
 		p.errs.Add(1)
 		p.brk.connFailureProbe(probe, err)
@@ -1754,7 +1749,10 @@ func (p *pool) failed(err error, reused bool, ctx context.Context) error {
 	case ctxErr(ctx) != nil:
 		return ctxErr(ctx)
 	case errors.Is(err, errBodyResponseTimeout):
+		// A recent reply can explain one slow response. A streak still
+		// pauses the provider, even when TCP and authentication succeed.
 		p.errs.Add(1)
+		p.brk.readTimeout(err)
 	case errors.Is(err, ErrNoSuchArticle):
 		// A 430 is a completed command: the connect path works. It must
 		// not clear a cooldown earned by failed BODY commands.

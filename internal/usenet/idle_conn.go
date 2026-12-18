@@ -26,7 +26,7 @@ func (c *idleReadConn) SetDeadline(t time.Time) error {
 	return c.Conn.SetDeadline(t)
 }
 
-var errBodyResponseTimeout = errors.New("nntp: slow BODY status response")
+var errBodyResponseTimeout = errors.New("nntp: BODY status response timed out")
 
 func (c *idleReadConn) setResponseDeadline(deadline time.Time) {
 	c.mu.Lock()

@@ -12,6 +12,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 )
 
@@ -50,7 +53,17 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		// Installed add-ons join the runtime indexer list after the plugin
 		// manager starts. Include them before publishing availability.
 		a.reapplyAddonIndexers()
-		if err := availability.MigrateFeedGenerations(ctx, a.db, a.indexers.FeedGenerationUpgrades()); err != nil {
+		saved := a.cfg.Read()
+		records, inventoryErr := plugins.LoadSourceUpgradeRecords(ctx, a.db, a.cfg)
+		if inventoryErr != nil {
+			a.log.Warn("Some add-on sources could not be read for the availability upgrade; they will retry on restart", "error", inventoryErr)
+		}
+		indexers := make([]config.Indexer, 0, len(saved.Indexers))
+		for _, row := range saved.Indexers {
+			indexers = append(indexers, saved.IndexerWithProwlarrKey(row))
+		}
+		indexers = adapters.OrderSourceRows(indexers, adapters.PluginSourceRows(records, saved.PluginIndexers, true))
+		if err := availability.MigrateFeedGenerations(ctx, a.db, newznab.FeedGenerationUpgrades(indexers)); err != nil {
 			step()
 			return fmt.Errorf("availability feed generation upgrade: %w", err)
 		}

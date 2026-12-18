@@ -21,11 +21,13 @@ type FeedGenerationUpgrade struct {
 	Current  string
 }
 
-func (m *Manager) FeedGenerationUpgrades() []FeedGenerationUpgrade {
-	clients := m.Clients()
-	upgrades := make([]FeedGenerationUpgrade, 0, len(clients))
-	for _, c := range clients {
-		cfg := c.Config()
+func FeedGenerationUpgrades(indexers []config.Indexer) []FeedGenerationUpgrade {
+	upgrades := make([]FeedGenerationUpgrade, 0, len(indexers))
+	for _, cfg := range indexers {
+		// Only enabled sources wrote evidence. A Prowlarr tag stop sets
+		// its own flag without changing the last synced source settings.
+		cfg.Enabled = true
+		cfg.ProwlarrTagStopped = false
 		upgrades = append(upgrades, FeedGenerationUpgrade{
 			SourceID: indexerIDFor(cfg),
 			Previous: legacyFeedGeneration(cfg),

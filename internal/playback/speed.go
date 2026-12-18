@@ -241,7 +241,7 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
-// RecentSourceRouteKbps reports raw measured input capacity for ABR admission.
+// RecentSourceRouteKbps reports raw measured input capacity for runtime rendition warming.
 func (m *Manager) RecentSourceRouteKbps(ps *core.PlaySession) int {
 	if remoteSourceBitrate(ps) == 0 {
 		return 0

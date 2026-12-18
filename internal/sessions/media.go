@@ -259,7 +259,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// The original file is what the client now plays, whatever the
 		// plan said; say so even if an encoder ran for this session before.
 		ps, _ := b.deps.Playback.Session(s.playID)
-		b.recordPlaybackDecision(s.playID, core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: ps == nil || !ps.Info.AudioOnly(), AudioCopy: true})
+		b.recordPlaybackDecision(s.playID, core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: ps == nil || !ps.Info.AudioOnly(), AudioCopy: true}, req.VelaFileOpening)
 		// The file URL is an in-memory grant. ServeMedia rechecks the viewer
 		// and the current policy on every byte. The durable delivery row is
 		// published beside that, not in front of the first byte.
@@ -704,6 +704,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	budgetedOpening := req.VelaABR != nil && proto == core.ProtocolHLS && s.public.Protocol == "vela" &&
 		!s.live && !req.PrepareOnly && s.format == "" && !s.opts.QualityPinned &&
 		!b.videoOff(s.caps) && (s.allowTranscoding == nil || *s.allowTranscoding)
+	var openingDecision core.VelaOpeningDecision
 	if req.Continuous && s.public.Protocol == "vela" && !adaptive && !budgetedOpening {
 		if err := b.addVelaQualityRungs(ctx, &request, s, viewer); err != nil {
 			return "", err
@@ -750,11 +751,18 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			if unavailable == "bitrate_limit" {
 				return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}
 			}
+			policy := request.VelaOpening
+			openingDecision = core.VelaOpeningDecision{RouteKbps: policy.RouteKbps, Reason: "measured"}
+			if policy.Uncertain {
+				openingDecision.Reason = "seed"
+			}
 		} else {
 			base, variants, limits, unavailable = b.adaptiveSet(ps, s, dec, request.AdaptiveMaxKbps)
 		}
 		switch {
 		case unavailable == "local_video_copy":
+			openingDecision.Reason = unavailable
+			request.VelaOpening = nil
 			request.AdaptiveUnavailable = unavailable
 			if err := b.addVelaQualityRungs(ctx, &request, s, viewer); err != nil {
 				return "", err
@@ -1108,7 +1116,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	b.mu.Unlock()
 	if !req.PrepareOnly || s.format != frontend.StreamDirect {
-		b.recordPlaybackDecision(s.playID, dec)
+		b.recordPlaybackDecision(s.playID, dec, openingDecision)
 	}
 	if b.deliveryWrites != nil {
 		b.queueDeliveryAuthority(s, ps)

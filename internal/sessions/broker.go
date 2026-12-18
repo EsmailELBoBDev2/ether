@@ -3323,10 +3323,12 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 		return dec
 	}
 	var sourceKbps, outputKbps int
-	if budget, ok := b.deps.Playback.(interface {
-		SourceRateBudget(*core.PlaySession) (int, int)
-	}); ok {
-		sourceKbps, outputKbps = budget.SourceRateBudget(ps)
+	if !req.VelaClientOpening {
+		if budget, ok := b.deps.Playback.(interface {
+			SourceRateBudget(*core.PlaySession) (int, int)
+		}); ok {
+			sourceKbps, outputKbps = budget.SourceRateBudget(ps)
+		}
 	}
 	clientCap, copyPeak, measuredLink := b.clientOpeningBudget(ps, req, dec)
 	// The encoder targets an average. Leave room inside the opening
@@ -3338,7 +3340,7 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 	if clientOpening {
 		sourceKbps, outputKbps = copyPeak, clientTarget
 		coldOpening = true
-	} else if outputKbps <= 0 && dec.Kind != core.DecisionDirectPlay {
+	} else if !req.VelaClientOpening && outputKbps <= 0 && dec.Kind != core.DecisionDirectPlay {
 		if cold, ok := b.deps.Playback.(interface {
 			ColdCopyRateBudget(*core.PlaySession) (int, int)
 		}); ok {

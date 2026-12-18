@@ -206,6 +206,18 @@ func TestResetReleaseHealth(t *testing.T) {
 		}
 	})
 
+	t.Run("library ID without an alias", func(t *testing.T) {
+		run := newResetRun(t)
+		k := run.put("library", core.Release{Name: "Movie.2020.1080p"}, HealthDead, "S1", 100, 0)
+		keys, err := run.lib.ResetReleaseHealth(ctx, "vault-"+string(k))
+		if err != nil || !slices.Equal(keys, []Key{k}) {
+			t.Fatalf("reset: %v %v, want %s", keys, err, k)
+		}
+		if got := run.health(k); got != resetState {
+			t.Fatalf("health: %s, want %s", got, resetState)
+		}
+	})
+
 	// A check that read the record before the reset cannot store its old
 	// verdict over it.
 	t.Run("a check that began before the reset", func(t *testing.T) {
@@ -259,6 +271,15 @@ func TestResetReleaseHealth(t *testing.T) {
 		}
 		if n := notified.Load(); n != 2 {
 			t.Fatalf("%d peer notifications after a no-op and a failure, want 2", n)
+		}
+
+		k := run.put("library", core.Release{Name: "Movie.2020.1080p"}, HealthDead, "S1", 100, 0)
+		keys, err = r.ResetReleaseHealth(ctx, "vault-"+string(k))
+		if err != nil || !slices.Equal(keys, []Key{k}) {
+			t.Fatalf("reset library ID: %v %v, want %s", keys, err, k)
+		}
+		if n := notified.Load(); n != 3 {
+			t.Fatalf("%d peer notifications after a library ID reset, want 3", n)
 		}
 	})
 }

@@ -410,6 +410,7 @@ func (s *clusteredStore) ResetReleaseHealth(ctx context.Context, releaseID strin
 	if err != nil {
 		return nil, err
 	}
+	// The store returns the keys changed by both alias and vault ID matches.
 	for _, k := range keys {
 		s.iv.Notify(string(k))
 	}

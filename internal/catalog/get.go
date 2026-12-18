@@ -696,7 +696,7 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 	}
 	refresh := seasonRefreshKey(showID, season)
 	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
-	if wait > 0 && (opts.coldFill || deferred || core.ColdDetail(ctx, core.SeasonKey(showID, season))) {
+	if wait > 0 && (opts.coldFill || deferred || core.ColdDetail(ctx, core.ShowKey(showID)) || core.ColdDetail(ctx, core.SeasonKey(showID, season))) {
 		return c.waitForPublication(ctx, refresh, fetchSeason)
 	}
 	return c.hydrate(ctx, refresh, wait, fetchSeason)
@@ -1174,6 +1174,13 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 				return nil, err
 			}
 		} else if len(seasons) > 0 || !canFallback || !srcUnavailable {
+			if !complete && noReadWait(ctx) && core.ColdDetail(ctx, key) {
+				// Read the committed order in one pass. Refresh missing provider
+				// episodes in a shared worker without making the list wait.
+				c.loadOrderedSeasonsLater(ctx, show, order, seasons)
+				page, err := c.orderedEpisodePage(ctx, show, order, -1, 0, allOrderedEpisodes, false)
+				return page.Items, err
+			}
 			seasonFailed := false
 			for _, season := range seasons {
 				if d := metadataDate(season.AirDate); !d.IsZero() && d.After(c.now()) {
@@ -1424,7 +1431,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 				}
 				if mirrored {
 					if ctx.Err() == nil {
-						_ = c.refreshSeason(worker, showID, show, season, 0, seasonRefreshOptions{})
+						_ = c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{})
 					}
 					return
 				}

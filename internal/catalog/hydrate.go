@@ -113,36 +113,34 @@ func signalHydrationPublication(ctx context.Context) {
 // free slot. It returns nil when no slot came free in time.
 func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block bool, deadline <-chan time.Time, fetch func(context.Context) (any, error)) *hydration {
 	c.hydrateMu.Lock()
-	if h := c.hydrating[refreshKey]; h != nil {
+	for {
+		if h := c.hydrating[refreshKey]; h != nil {
+			c.hydrateMu.Unlock()
+			return h
+		}
+		if len(c.hydrating) < hydrateLimit {
+			break
+		}
+		if !block {
+			c.hydrateMu.Unlock()
+			return nil
+		}
+		if c.hydrationChanged == nil {
+			c.hydrationChanged = make(chan struct{})
+		}
+		changed := c.hydrationChanged
 		c.hydrateMu.Unlock()
-		return h
-	}
-	c.hydrateMu.Unlock()
-	if block {
 		select {
-		case c.hydrateSlots <- struct{}{}:
+		case <-changed:
+			c.hydrateMu.Lock()
 		case <-deadline:
 			return nil
 		case <-ctx.Done():
 			return nil
 		}
-	} else {
-		select {
-		case c.hydrateSlots <- struct{}{}:
-		default:
-			return nil
-		}
 	}
-	c.hydrateMu.Lock()
-	if h := c.hydrating[refreshKey]; h != nil {
-		// Started by another reader while this one waited for a slot.
+	if ctx.Err() != nil || !c.beginBackground() {
 		c.hydrateMu.Unlock()
-		<-c.hydrateSlots
-		return h
-	}
-	if !c.beginBackground() {
-		c.hydrateMu.Unlock()
-		<-c.hydrateSlots
 		return nil
 	}
 	if c.hydrating == nil {
@@ -150,6 +148,7 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	}
 	h := &hydration{done: make(chan struct{}), published: make(chan struct{})}
 	c.hydrating[refreshKey] = h
+	c.signalHydrationChangeLocked()
 	c.hydrateMu.Unlock()
 	bg := context.WithoutCancel(ctx)
 	if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); deferred {
@@ -161,7 +160,9 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		bg = store.WithoutCatalogueRead(store.DetachQueryStats(bg))
 	}
 	var cancel context.CancelFunc
-	if strings.HasPrefix(refreshKey, "show:") || strings.HasPrefix(refreshKey, "season:") {
+	if strings.HasPrefix(refreshKey, "show:") || strings.HasPrefix(refreshKey, "season:") ||
+		strings.HasPrefix(refreshKey, "order-manifest:") || strings.HasPrefix(refreshKey, "order-episodes:") ||
+		strings.HasPrefix(refreshKey, "order-season:") {
 		// A required reader can join any TV flight, even one admitted by
 		// a browse. Keep its publication alive until completion or shutdown.
 		bg, cancel = c.publicationContext(ctx)
@@ -178,11 +179,18 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		}
 		c.hydrateMu.Lock()
 		delete(c.hydrating, refreshKey)
-		c.hydrateMu.Unlock()
-		<-c.hydrateSlots
 		close(h.done)
+		c.signalHydrationChangeLocked()
+		c.hydrateMu.Unlock()
 	}()
 	return h
+}
+
+func (c *Catalog) signalHydrationChangeLocked() {
+	if c.hydrationChanged != nil {
+		close(c.hydrationChanged)
+		c.hydrationChanged = nil
+	}
 }
 
 // waitBudget is what is left of one request's time to wait on TMDB.

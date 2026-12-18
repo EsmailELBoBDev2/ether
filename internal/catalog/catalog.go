@@ -324,12 +324,12 @@ type Catalog struct {
 	refreshMiss   map[string]time.Time
 
 	// hydrating holds the TMDB refreshes running behind reads (hydrate.go).
-	hydrateMu       sync.Mutex
-	hydrating       map[string]*hydration
-	hydrateSlots    chan struct{}
-	seasonLoaded    map[int64]time.Time     // hydrateMu; short discovery cooldown
-	seasonLoading   map[int64]chan struct{} // hydrateMu; orchestration never holds a provider slot
-	coldSeasonLoads map[int64]*hydration    // hydrateMu; a shared explicit fill per show
+	hydrateMu        sync.Mutex
+	hydrating        map[string]*hydration
+	hydrationChanged chan struct{}           // hydrateMu; wakes viewers queued for admission
+	seasonLoaded     map[int64]time.Time     // hydrateMu; short discovery cooldown
+	seasonLoading    map[int64]chan struct{} // hydrateMu; orchestration never holds a provider slot
+	coldSeasonLoads  map[int64]*hydration    // hydrateMu; a shared explicit fill per show
 
 	trendFlights flight.Group[string, trendSnapshot]
 	listMu       sync.Mutex
@@ -687,7 +687,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if stale <= 0 {
 		stale = 24 * time.Hour
 	}
-	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, hydrateSlots: make(chan struct{}, hydrateLimit), plannerStatsWake: make(chan struct{}, 1), sortTitleDemand: make(chan struct{}),
+	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, plannerStatsWake: make(chan struct{}, 1), sortTitleDemand: make(chan struct{}),
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},

@@ -135,15 +135,20 @@ func (c *Catalog) ensureOrderManifest(ctx context.Context, show *core.Title, ord
 	if source == nil || !source.Configured() {
 		return seasons, nil
 	}
-	// An interactive stored read can serve a stale manifest while the
-	// refresh runs. Give a cold manifest one bounded chance to arrive.
-	if !scheduleRefresh(ctx) && noReadWait(ctx) && core.PublishedAvailability(ctx) {
+	refreshKey := fmt.Sprintf("order-manifest:%d:%s:%s", show.Key, order.Source, order.Kind)
+	if !scheduleRefresh(ctx) && core.ColdDetail(ctx, show.Key) {
+		storedShow := cloneTitle(*show)
+		err = c.waitForPublication(ctx, refreshKey, func(bg context.Context) error {
+			return c.refreshOrderManifest(bg, &storedShow, order, source)
+		})
+	} else if !scheduleRefresh(ctx) && noReadWait(ctx) && core.PublishedAvailability(ctx) {
+		// An interactive stored read can serve a stale manifest while the
+		// refresh runs. A list keeps its short cold allowance.
 		wait := time.Duration(0)
 		if stamp == 0 {
 			wait = hydrateWait
 			ctx = WithReadWaitBudget(ctx, wait)
 		}
-		refreshKey := fmt.Sprintf("order-manifest:%d:%s:%s", show.Key, order.Source, order.Kind)
 		storedShow := cloneTitle(*show)
 		err = c.hydrate(ctx, refreshKey, wait, func(ctx context.Context) error {
 			return c.refreshOrderManifest(ctx, &storedShow, order, source)
@@ -352,6 +357,39 @@ func (c *Catalog) commitOrderWrite(tx *sql.Tx) error {
 	return nil
 }
 
+func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title, order core.EpisodeOrder, seasons []orderSeason) {
+	source := c.metadataSources.Get(order.Source)
+	if source == nil || !source.Configured() {
+		return
+	}
+	var pending []orderSeason
+	for _, season := range seasons {
+		if d := metadataDate(season.AirDate); !d.IsZero() && d.After(c.now()) {
+			continue
+		}
+		if !c.orderFresh(season.fetched) {
+			pending = append(pending, season)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	storedShow := cloneTitle(*show)
+	refresh := fmt.Sprintf("order-episodes:%d:%s:%s", show.Key, order.Source, order.Kind)
+	_ = c.hydrate(ctx, refresh, 0, func(bg context.Context) error {
+		for _, season := range pending {
+			if err := bg.Err(); err != nil {
+				return err
+			}
+			_ = c.ensureOrderSeason(bg, &storedShow, order, season)
+		}
+		return nil
+	})
+	if c.refreshing(refresh) {
+		core.ReportDetailPending(ctx, show.Key, "episodes")
+	}
+}
+
 func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order core.EpisodeOrder, season orderSeason) error {
 	if c.orderFresh(season.fetched) {
 		return nil
@@ -360,21 +398,32 @@ func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order
 	if source == nil || !source.Configured() {
 		return nil
 	}
-	_, err := c.orderFlights.Do(ctx, orderFetchKey{show.Key, order, season.Season}, func(ctx context.Context) (struct{}, error) {
-		if err := c.db.QueryRowContext(ctx, `SELECT season_key,provider_id,fetched_at FROM catalog_order_seasons
+	load := func(ctx context.Context) error {
+		_, err := c.orderFlights.Do(ctx, orderFetchKey{show.Key, order, season.Season}, func(ctx context.Context) (struct{}, error) {
+			if err := c.db.QueryRowContext(ctx, `SELECT season_key,provider_id,fetched_at FROM catalog_order_seasons
  WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season).
-			Scan(&season.key, &season.Ref.ID, &season.fetched); err != nil {
-			return struct{}{}, err
-		}
-		if c.orderFresh(season.fetched) {
-			return struct{}{}, nil
-		}
-		ref, err := c.providerShow(ctx, show, source)
-		if err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, c.refreshOrderSeason(ctx, show, order, season, source, ref)
-	})
+				Scan(&season.key, &season.Ref.ID, &season.fetched); err != nil {
+				return struct{}{}, err
+			}
+			if c.orderFresh(season.fetched) {
+				return struct{}{}, nil
+			}
+			ref, err := c.providerShow(ctx, show, source)
+			if err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, c.refreshOrderSeason(ctx, show, order, season, source, ref)
+		})
+		return err
+	}
+	var err error
+	if !scheduleRefresh(ctx) && (core.ColdDetail(ctx, season.key) || core.ColdDetail(ctx, show.Key)) &&
+		ctx.Value(hydrationPublicationKey{}) == nil {
+		refresh := fmt.Sprintf("order-season:%d:%s:%s:%d", show.Key, order.Source, order.Kind, season.Season)
+		err = c.waitForPublication(ctx, refresh, load)
+	} else {
+		err = load(ctx)
+	}
 	if err != nil && !scheduleRefresh(ctx) {
 		var stamp int64
 		if readErr := c.db.QueryRowContext(ctx, `SELECT fetched_at FROM catalog_order_seasons

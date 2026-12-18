@@ -50,7 +50,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		trimmed := strings.TrimSpace(queryStr)
 		r, leave := s.enterSearch(r, trimmed)
 		defer leave()
-		ctx = s.withSectionVisibilityScope(frontend.WithExactListingTotal(r.Context()), sec, pr.User)
+		ctx = s.withSectionVisibilityScope(frontend.WithExactListingTotal(frontend.WithSearchClient(r.Context(), s.searchClientID(pr))), sec, pr.User)
 		if trimmed == "" {
 			mc.SetPage(0, 0)
 			s.write(w, r, mc)

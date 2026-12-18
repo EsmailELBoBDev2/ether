@@ -1698,8 +1698,12 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				}
 			}
 		}
+		if exactTotal {
+			page, _, err := s.exactPluginSearchPage(ctx, v, lib, query, q)
+			return page.Page, err
+		}
 		page, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
-			return s.searchPluginLibraryPage(ctx, v, lib, query, q)
+			return s.readPluginSearchWindow(ctx, v, lib, query, q)
 		})
 		return page.Page, err
 	}
@@ -2193,7 +2197,7 @@ func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Contex
 	return retry, retryConfident, retryErr
 }
 
-func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
+func (s *Service) readPluginSearchWindow(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
 	if s.pluginTitlesHidden(v) {
 		return searchWindowPage(query, nil, q, false, true), false, nil
 	}

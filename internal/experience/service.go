@@ -318,13 +318,14 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	searchTurns   *core.SearchTurnTable
-	d             ServiceDeps
-	cursors       *episodeCursors
-	pluginCursors *pluginCursorCache
-	pluginCounts  *pluginCountCache
-	searchGate    *descriptiveGate
-	imports       *importJobs
+	searchTurns       *core.SearchTurnTable
+	d                 ServiceDeps
+	cursors           *episodeCursors
+	pluginCursors     *pluginCursorCache
+	pluginCounts      *pluginCountCache
+	pluginSearchPages pluginSearchPages
+	searchGate        *descriptiveGate
+	imports           *importJobs
 }
 
 func (s *Service) ensureSearchGate() *descriptiveGate {
@@ -3037,7 +3038,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		}
 		if scope.IsPluginBacked() {
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
-			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
+			return s.readPluginSearchWindow(ctx, v, scope, query, sub)
 		}
 		filter := s.libraryBrowseFilter(ctx, v, scope, core.Filter{})
 		if scope.Source == core.LibraryCollection && scope.CollectionID <= 0 {

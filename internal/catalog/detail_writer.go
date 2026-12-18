@@ -202,6 +202,24 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 	return c.upsertSeasonChunks(ctx, titles, o, nil, nil)
 }
 
+// Episode inserts lock the show before updating its step-aside version.
+// A season detail write can update that version before its first episode
+// insert. Take the show locks first so concurrent season chunks for the
+// same show cannot take those locks in opposite orders on PostgreSQL.
+func lockSeasonPublicationParents(ctx context.Context, tx *sql.Tx, items []upsertItem) error {
+	var parents []int64
+	for _, item := range items {
+		if item.o.detail && item.t.Type == core.TypeSeason && item.t.ShowKey != 0 {
+			parents = append(parents, int64(item.t.ShowKey))
+		}
+	}
+	if len(parents) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT key FROM catalog_titles WHERE type='show' AND key=ANY(?::bigint[]) ORDER BY key FOR UPDATE`, parents)
+	return err
+}
+
 // Keep the publication header with the final chunk, even when a retry splits
 // that chunk. An empty season publishes its header on its own.
 func (c *Catalog) upsertSeasonChunks(ctx context.Context, titles []core.Title, o upsertOpts, publish *upsertItem, after func(context.Context, *sql.Tx) error) error {

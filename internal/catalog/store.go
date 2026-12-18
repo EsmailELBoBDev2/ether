@@ -1361,6 +1361,11 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 	}
 	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+		if postgres {
+			if err := lockSeasonPublicationParents(ctx, tx, items); err != nil {
+				return err
+			}
+		}
 		fresh = fresh[:0]
 		clear(visible)
 		clear(outcomes)

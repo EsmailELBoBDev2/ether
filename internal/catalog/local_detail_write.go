@@ -35,6 +35,11 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	// A caller can stop waiting without rolling back the minimum page.
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
+	if postgres {
+		if err := lockSeasonPublicationParents(ctx, tx, items); err != nil {
+			return err
+		}
+	}
 	keys := make([]core.RatingKey, len(items))
 	for i, item := range items {
 		keys[i] = item.t.Key

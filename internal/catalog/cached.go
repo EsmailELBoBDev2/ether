@@ -562,7 +562,7 @@ func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64
 }
 
 // CachedGetMany applies CachedGet's visibility gates to bounded local reads.
-// Hidden titles are omitted. Missing show rows can be recovered from stored children.
+// Hidden and missing titles are omitted.
 func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	return c.cachedProjectedTitles(ctx, keys, nil)
 }

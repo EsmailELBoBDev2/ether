@@ -308,9 +308,13 @@ func seedPerfMatrixRows(ctx context.Context, a *App) error {
 func seedPerfMatrixCollectionRow(ctx context.Context, a *App) error {
 	page, _ := a.personalize.Page(ctx, core.PageHome)
 	row := core.Row{
+		ID:        perfharness.VelaCollectionPageRow,
 		Name:      "Matrix collection cards",
 		Source:    core.RowSource{Kind: personalize.SourceCollectionCards, Params: map[string]string{"match": "Fixture collection 001"}},
 		Placement: core.RowPlacement{Mode: core.PlacementAuto},
+		CollectionPage: &core.CollectionPageLayout{Rows: []core.CollectionPageRow{
+			{Source: core.RowSource{Kind: "collection-popular"}},
+		}},
 	}
 	page.Rows = append([]core.Row{row}, page.Rows...)
 	_, err := a.personalize.SavePage(ctx, page)

@@ -84,6 +84,7 @@ jobs:
           printf 'Restored and analyzed both fixtures in %ss\n' "$((SECONDS - start))"
           printf 'ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST=%s\n' "$FIXTURE_DIGEST" >> "$GITHUB_ENV"
       - name: Replay client requests at both library sizes
+        id: replay
         env:
           ETHER_PERF_GATE_PG: ${{ inputs.backend == 'postgres' && 'postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable' || '' }}
           MODE: ${{ inputs.backend == 'postgres' && 'large' || 'quick' }}
@@ -106,8 +107,19 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: route-sweep-parts-${{ inputs.backend }}-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/route-sweep/
+          name: route-sweep-evidence-${{ inputs.backend }}-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/route-sweep/${{ env.REPORT_NAME }}
+            ${{ runner.temp }}/route-sweep/${{ env.REPORT_NAME }}.failures.json
           overwrite: true
           retention-days: 14
           if-no-files-found: error
+      - name: Upload the completed merge input
+        if: ${{ !cancelled() && steps.replay.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: route-sweep-parts-${{ inputs.backend }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/route-sweep/${{ env.REPORT_NAME }}.json
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: warn

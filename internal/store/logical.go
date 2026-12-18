@@ -577,6 +577,13 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	if err != nil {
 		return err
 	}
+	var rebuildIndexes func() error
+	if bulkConn != nil {
+		rebuildIndexes, err = deferFixtureIndexes(ctx, tx, targetTables)
+		if err != nil {
+			return err
+		}
+	}
 	restored := map[string]bool{}
 	var tables int
 	var total int64
@@ -696,6 +703,11 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			if actual != expected {
 				return fmt.Errorf("verify %s: got %d rows, expected %d", table, actual, expected)
 			}
+		}
+	}
+	if rebuildIndexes != nil {
+		if err := rebuildIndexes(); err != nil {
+			return err
 		}
 	}
 	if move == nil {
@@ -888,6 +900,54 @@ func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logi
 			}
 		}
 	}
+}
+
+// deferFixtureIndexes leaves constraint, unique and replica identity indexes
+// in place. Rebuild the disposable fixture's secondary indexes before ANALYZE
+// and trigger replay, all inside the existing restore transaction.
+func deferFixtureIndexes(ctx context.Context, tx *sql.Tx, tables []string) (func() error, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT t.relname, x.relname, pg_get_indexdef(x.oid)
+		FROM pg_index i
+		JOIN pg_class x ON x.oid=i.indexrelid
+		JOIN pg_class t ON t.oid=i.indrelid
+		JOIN pg_namespace n ON n.oid=t.relnamespace
+		WHERE n.nspname=current_schema() AND t.relkind='r' AND x.relkind='i'
+		  AND i.indisvalid AND NOT (i.indisunique OR i.indisexclusion OR i.indisreplident OR i.indisclustered)
+		  AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid=x.oid)
+		  AND NOT EXISTS (SELECT 1 FROM pg_inherits p WHERE p.inhrelid=x.oid)
+		ORDER BY t.relname, x.relname`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type index struct{ name, definition string }
+	var indexes []index
+	for rows.Next() {
+		var table string
+		var ix index
+		if err := rows.Scan(&table, &ix.name, &ix.definition); err != nil {
+			return nil, err
+		}
+		if slices.Contains(tables, table) {
+			indexes = append(indexes, ix)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, ix := range indexes {
+		if _, err := tx.ExecContext(ctx, "DROP INDEX "+quoteIdent(ix.name)); err != nil {
+			return nil, fmt.Errorf("set aside fixture index %s: %w", ix.name, err)
+		}
+	}
+	return func() error {
+		for _, ix := range indexes {
+			if _, err := tx.ExecContext(ctx, ix.definition); err != nil {
+				return fmt.Errorf("rebuild fixture index %s: %w", ix.name, err)
+			}
+		}
+		return nil
+	}, nil
 }
 
 // COPY uses the same physical connection as the open database/sql transaction.

@@ -22,7 +22,7 @@ type SourceOffer struct {
 	Target    SourceOfferTarget
 }
 
-// SourceOffers maps scoped selectors to bounded, expiring numeric protocol IDs.
+// SourceOffers maps scoped selectors to opaque, expiring protocol IDs.
 // IDs are never credentials and must be resolved under current viewer policy.
 type SourceOffers interface {
 	Issue(context.Context, VersionScope, SourceOfferTarget) (SourceOffer, error)

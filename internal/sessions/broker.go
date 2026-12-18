@@ -376,10 +376,8 @@ type Broker struct {
 
 	versionKey           []byte
 	deliveryWrites       *store.Outbox[string, func(context.Context) error]
-	sourceOfferMu        sync.Mutex
 	detailSourceMu       sync.Mutex
 	detailSourceWrites   *store.Outbox[string, detailSourceWrite]
-	sourceOfferWrites    *store.Outbox[string, sourceOfferWrite]
 	lazyFlightWrites     *store.Outbox[string, lazyFlightWrite]
 	localLazyFlights     map[string]capability.Header
 	localLazyFlightsDone chan struct{}
@@ -490,11 +488,6 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 				SQLiteDB: d.DB,
 				Name:     "playback detail sources", Cap: maxDetailSources, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveDetailSource,
-			})
-			b.sourceOfferWrites = store.NewOutbox(store.OutboxOptions[string, sourceOfferWrite]{
-				SQLiteDB: d.DB,
-				Name:     "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
-				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
 			})
 		}
 	}
@@ -3185,7 +3178,7 @@ func (b *Broker) Close(ctx context.Context) {
 		b.waitLocalLazyFlights(drainCtx)
 		var drains sync.WaitGroup
 		for _, closeQueue := range []func(context.Context) error{
-			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),
+			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),
 		} {
 			if closeQueue != nil {
 				drains.Go(func() {

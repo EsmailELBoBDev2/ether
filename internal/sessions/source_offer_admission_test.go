@@ -79,7 +79,8 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					stopBookkeeping := store.TrackBookkeeping(db)
 					defer stopBookkeeping()
 					now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-					clock := func() time.Time { return now }
+					var advance atomic.Int64
+					clock := func() time.Time { return now.Add(time.Duration(advance.Load())) }
 					path := filepath.Join(t.TempDir(), "source.mp4")
 					if err := os.WriteFile(path, []byte("immutable source"), 0600); err != nil {
 						t.Fatal(err)
@@ -126,6 +127,9 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 							t.Fatal(err)
 						}
 						target.DetailSource, target.ETag = detail.DetailSource, detail.ETag
+						if change == "revocation" {
+							target.DetailSource = seedLegacySiloDetailSource(t, db, scope, item, "local:test", detail.ETag, now.Add(time.Hour))
+						}
 					} else {
 						selector := "local:test"
 						if kind == "listed-version" {
@@ -143,6 +147,14 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					offer, err := offers.Issue(ctx, scope, target)
 					if err != nil {
 						t.Fatal(err)
+					}
+					if change == "expiry" {
+						// Keep the mock clock movement below session and grant TTLs.
+						offer.ID, err = sealSourceToken(testVersionKey, sourceOfferTokenPrefix, scope,
+							sourceOfferClaims{Target: offer.Target, Expires: now.Add(time.Millisecond).UnixMilli()})
+						if err != nil {
+							t.Fatal(err)
+						}
 					}
 					if kind == "listed-version" {
 						target.ListedRelease = "local:other"
@@ -207,13 +219,10 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 						if err = offers.Revoke(ctx, scope, offer.ID); err != nil {
 							t.Fatal(err)
 						}
-					} else if kind == "detail" {
-						if change == "expiry" {
-							_, err = db.Exec(`UPDATE sessions_detail_sources SET expires=? WHERE handle=?`, now.UnixMilli(), target.DetailSource)
-						} else {
-							_, err = db.Exec(`DELETE FROM sessions_detail_sources WHERE handle=?`, target.DetailSource)
-						}
-
+					} else if change == "expiry" {
+						advance.Store(int64(time.Millisecond))
+					} else if change == "revocation" {
+						_, err = db.Exec(`DELETE FROM sessions_detail_sources WHERE handle=?`, target.DetailSource)
 					}
 					if err != nil {
 						t.Fatal(err)

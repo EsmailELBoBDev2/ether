@@ -217,7 +217,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err == nil {
-				err = fmt.Errorf("offer %q item %d version %q detail %q", b.FileID, offer.Target.Item, offer.Target.VersionHandle, offer.Target.DetailSource)
+				err = fmt.Errorf("offer for item %d has an invalid selector", offer.Target.Item)
 			}
 			i.versionUnavailable(w, err, "resolve source offer")
 			return

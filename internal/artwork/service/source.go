@@ -189,6 +189,7 @@ type frontendArtworkEntry struct {
 	element, personKind, personID string
 	subject                       string
 	discoveryKind                 string
+	discoveryContext              context.Context
 	discovery                     bool
 	remotePath                    string
 	pluginLibrary                 core.LibraryID
@@ -437,6 +438,9 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 			allowed = experience.TitleAllowed(s.Visibility.Policy, req.Viewer, title)
 		}
 		if allowed {
+			if pageViewer == nil {
+				ctx = s.Discovery.WithArtworkCredits(ctx, title)
+			}
 			selected = s.Discovery.SelectArtwork(ctx, req.Viewer, title, req.Device.Language)
 		}
 	}
@@ -549,7 +553,9 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 			kind = "logo"
 		}
 		if version != "" {
-			add(item.kind, discoveryIdentity(req.Item, version, kind, req.Device.Language), frontendArtworkEntry{discovery: true, discoveryKind: kind})
+			add(item.kind, discoveryIdentity(req.Item, version, kind, req.Device.Language), frontendArtworkEntry{
+				discovery: true, discoveryKind: kind, discoveryContext: ctx,
+			})
 			continue
 		}
 		if (err != nil || path == "" || frontend.CalendarArtwork(ctx) && !validRemoteArtwork(path)) && !generated {

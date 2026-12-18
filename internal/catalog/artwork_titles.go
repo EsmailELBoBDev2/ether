@@ -349,7 +349,7 @@ func (c *Catalog) ArtworkRows(ctx context.Context, keys []core.RatingKey, facts 
 		}
 		rows = append(rows, key)
 	}
-	facts |= core.FactKeywords | c.viewerPolicyFacts(ctx) | c.policyFacts(c.visibilityFor(ctx))
+	facts |= c.viewerPolicyFacts(ctx) | c.policyFacts(c.visibilityFor(ctx))
 	if len(rows) > 0 {
 		part := rows
 		args := make([]any, len(part))

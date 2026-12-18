@@ -46,8 +46,22 @@ func (s *Service) DetectsPlayedCredits(ctx context.Context) bool {
 
 type creditsPageKey struct{}
 
+// WithArtworkCredits prepares evidence for an authorized single-image request.
+// Grid callers prepare their movies together through WithTitlePage.
+func (s *Service) WithArtworkCredits(ctx context.Context, t *core.Title) context.Context {
+	if s.o.CreditsPage == nil || t == nil || t.Type != core.TypeMovie {
+		return ctx
+	}
+	ctx = s.WithSettingsSnapshot(ctx)
+	cfg, err := s.resolvedSettings(ctx)
+	if err != nil {
+		return ctx
+	}
+	return s.withCreditsPage(ctx, cfg, []core.Title{*t})
+}
+
 func (s *Service) withCreditsPage(ctx context.Context, cfg Settings, titles []core.Title) context.Context {
-	if s.o.CreditsPage == nil || !cfg.usesCredits(false) {
+	if s.o.CreditsPage == nil || !cfg.Enabled || !cfg.showsCreditsLayer() {
 		return ctx
 	}
 	prev, _ := ctx.Value(creditsPageKey{}).(map[core.RatingKey]core.CreditsEvidence)

@@ -73,9 +73,11 @@ func (a *App) watchesAvailabilityUpgrade() bool {
 	return a.clustered() && store.DialectOf(a.db) == store.Postgres
 }
 
+const availabilityUpgradeBackoff = time.Minute
+
 // The additive schema follows normal startup deferral. The data upgrade
 // waits separately while old full servers still use the shared evidence.
-func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUpgradeState, error) {
+func (a *App) upgradeAvailabilityFeeds(ctx context.Context, lastUnreadableWarning *time.Time) (availability.FeedUpgradeState, error) {
 	state := availability.FeedUpgradeWaitingForPeers
 	done, err := availability.FeedPolicyMigrated(ctx, a.db)
 	if err != nil {
@@ -131,10 +133,11 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 		}
 		state = availability.FeedUpgradePolicyPending
 		if unreadable != nil {
-			if a.watchesAvailabilityUpgrade() {
-				a.log.Debug("Some add-on sources could not be read for the availability upgrade", "error", unreadable)
-			} else {
+			if !a.watchesAvailabilityUpgrade() {
 				a.log.Warn("Some add-on sources could not be read for the availability upgrade; they will retry on restart", "error", unreadable)
+			} else if time.Since(*lastUnreadableWarning) >= availabilityUpgradeBackoff {
+				a.log.Warn("Some add-on sources could not be read for the availability upgrade", "error", unreadable)
+				*lastUnreadableWarning = time.Now()
 			}
 			return nil
 		}

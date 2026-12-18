@@ -48,11 +48,12 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		})
 	}
 	var upgradeState atomic.Uint32
+	var lastUnreadableWarning time.Time
 	if !a.opts.fixtureDisableAvailability {
 		// Installed add-ons join the runtime indexer list after the plugin
 		// manager starts. Include them before publishing availability.
 		a.reapplyAddonIndexers()
-		state, err := a.upgradeAvailabilityFeeds(ctx)
+		state, err := a.upgradeAvailabilityFeeds(ctx, &lastUnreadableWarning)
 		if err != nil {
 			if !a.watchesAvailabilityUpgrade() || ctx.Err() != nil {
 				step()
@@ -83,7 +84,13 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 	})
 	if a.watchesAvailabilityUpgrade() && availability.FeedUpgradeState(upgradeState.Load()) != availability.FeedUpgradeComplete {
 		migration.start(func() {
-			ticker := time.NewTicker(time.Second)
+			retryInterval := func(state availability.FeedUpgradeState) time.Duration {
+				if state == availability.FeedUpgradePolicyPending {
+					return availabilityUpgradeBackoff
+				}
+				return time.Second
+			}
+			ticker := time.NewTicker(retryInterval(availability.FeedUpgradeState(upgradeState.Load())))
 			defer ticker.Stop()
 			var lastWarning time.Time
 			for {
@@ -91,17 +98,20 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 				case <-migrationCtx.Done():
 					return
 				case <-ticker.C:
-					state, err := a.upgradeAvailabilityFeeds(migrationCtx)
+					state, err := a.upgradeAvailabilityFeeds(migrationCtx, &lastUnreadableWarning)
 					if err != nil {
-						if migrationCtx.Err() == nil && time.Since(lastWarning) >= time.Minute {
+						if migrationCtx.Err() == nil && time.Since(lastWarning) >= availabilityUpgradeBackoff {
 							a.log.Warn("Could not finish the availability upgrade; will retry", "error", err)
 							lastWarning = time.Now()
 						}
 						continue
 					}
 					previous := upgradeState.Swap(uint32(state))
-					if previous != uint32(state) && a.availability != nil {
-						a.availability.InvalidateTitleMatches()
+					if previous != uint32(state) {
+						if a.availability != nil {
+							a.availability.InvalidateTitleMatches()
+						}
+						ticker.Reset(retryInterval(state))
 					}
 					if state == availability.FeedUpgradeComplete {
 						return

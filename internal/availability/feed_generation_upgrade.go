@@ -60,17 +60,27 @@ func (s *Service) guardLegacyFeedWrite(ctx context.Context, tx *sql.Tx, f core.R
 }
 
 func migrateFeedGeneration(ctx context.Context, db *sql.DB, u newznab.FeedGenerationUpgrade) error {
+	postgres := store.DialectOf(db) == store.Postgres
+	if postgres {
+		var done bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_sources
+WHERE source_id=? AND previous=? AND current_generation=?)`, u.SourceID, u.Previous, u.Current).Scan(&done)
+		if err != nil || done {
+			return err
+		}
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if store.DialectOf(db) == store.Postgres {
+	if postgres {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(CAST(? AS BIGINT))`, store.AvailabilityFeedUpgradeLock); err != nil {
 			return err
 		}
 	}
 
+	// A peer may have committed after the preflight read.
 	res, err := tx.ExecContext(ctx, `INSERT INTO availability_feed_generation_sources(source_id,previous,current_generation) VALUES(?,?,?)
 ON CONFLICT(source_id,previous,current_generation) DO NOTHING`, u.SourceID, u.Previous, u.Current)
 	if err != nil {

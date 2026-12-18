@@ -37,9 +37,6 @@ func (l localPersonalAdapter) withApp(ctx context.Context) context.Context {
 }
 
 func personalQueryKinds(q frontend.ItemQuery) (includeFolders, includeVideos bool) {
-	if strings.EqualFold(q.Level, "video") {
-		return false, true
-	}
 	folderExcluded := false
 	videoExcluded := false
 	for _, ex := range q.ExcludedTypes {
@@ -57,6 +54,9 @@ func personalQueryKinds(q frontend.ItemQuery) (includeFolders, includeVideos boo
 				videoExcluded = true
 			}
 		}
+	}
+	if strings.EqualFold(q.Level, "video") {
+		return false, !videoExcluded
 	}
 	if strings.EqualFold(q.Level, "folder") {
 		return !folderExcluded, !videoExcluded
@@ -171,6 +171,22 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 			for _, excluded := range q.Filter.ExcludeKeys {
 				predicate += " AND " + key + "<>?"
 				bind = append(bind, excluded)
+			}
+			runtime := "0"
+			if kind == 1 {
+				runtime = "COALESCE((SELECT f.personal_runtime FROM local_files f WHERE f.id=r.entry_id),0)"
+			}
+			if q.Filter.MinRuntime > 0 {
+				predicate += " AND " + runtime + ">=?"
+				bind = append(bind, q.Filter.MinRuntime.Nanoseconds())
+			}
+			if q.Filter.MaxRuntime > 0 {
+				predicate += " AND " + runtime + "<=?"
+				bind = append(bind, q.Filter.MaxRuntime.Nanoseconds())
+			}
+			for _, excluded := range q.Filter.ExcludeRuntimes {
+				predicate += " AND " + runtime + "<>?"
+				bind = append(bind, excluded.Nanoseconds())
 			}
 			read.Visibility[kind], read.VisibilityArgs[kind] = predicate, bind
 		}

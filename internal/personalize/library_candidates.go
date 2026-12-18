@@ -357,8 +357,8 @@ func (e *Engine) readLibraryTopRated(ctx context.Context, user *core.User, secti
 		return nil, ""
 	}
 	identity := core.HomeRow{HubID: sectionPrefix(section) + ".toprated", Kind: KindTopRated}
-	rule := pl.match(identity)
-	if (rule == nil || !rule.active(user.ID, hc)) && !pl.canFillSuggestion(identity, user.ID, hc) &&
+	matchedRule := pl.match(identity)
+	if (matchedRule == nil || !matchedRule.active(user.ID, hc)) && !pl.canFillSuggestion(identity, user.ID, hc) &&
 		!slices.ContainsFunc(pl.derived, func(r *rule) bool { return r.Source == KindTopRated && r.active(user.ID, hc) }) {
 		return nil, ""
 	}

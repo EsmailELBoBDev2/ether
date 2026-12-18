@@ -23,7 +23,7 @@ var certificationAssets embed.FS
 
 const certificationArtworkVersion = "commons-certifications-v1"
 
-var certificationRasterizer = artwork.NewSVGRasterizer()
+var certificationRasterizer = artwork.NewEmbeddedSVGRasterizer()
 
 // Only embedded artwork can enter this process-wide cache.
 var certifications = func() map[string]*certificationAsset {
@@ -139,7 +139,7 @@ func certificationRasterInput(data []byte, key string) ([]byte, error) {
 			continue
 		case xml.StartElement:
 			switch {
-			case node.Name.Local == "metadata" || node.Name.Local == "namedview",
+			case node.Name.Local == "metadata" || node.Name.Local == "namedview" || node.Name.Space == "http://www.inkscape.org/namespaces/inkscape",
 				viewportClip && node.Name.Local == "clipPath":
 				if err := decoder.Skip(); err != nil {
 					return nil, err

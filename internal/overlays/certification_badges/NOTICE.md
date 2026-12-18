@@ -19,6 +19,12 @@ digest except where the table records removal of an external DTD. The drawings a
 | `br-16.svg` | [DJCTQ - 16.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_16.svg) · [rev 1160138987](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160138987) | 2024-03-26T00:42:10Z | `fa3076b349966f9518f896135c8fa285e13259a7` | Public domain |
 | `br-18.svg` | [DJCTQ - 18.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_18.svg) · [rev 1160139000](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160139000) | 2010-04-22T01:24:55Z | `699cf88dffde42e646ac468f5d5b9f61357c27f5` | Public domain |
 | `br-l.svg` | [DJCTQ - L.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_L.svg) · [rev 1160139018](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160139018) | 2024-07-09T08:43:06Z | `385423fa62e00906c1664dee5d31c2c40142f430` | Public domain |
+| `de-0.svg` | [FSK 0.svg](https://commons.wikimedia.org/wiki/File:FSK_0.svg) · [rev 1213939085](https://commons.wikimedia.org/wiki/Special:PermanentLink/1213939085) | 2009-06-18T17:25:19Z | `7a8c6c46a315a71b7e2bb3eb24ecdf4fd269ce7d` | Public domain |
+| `de-12.svg` | [FSK 12.svg](https://commons.wikimedia.org/wiki/File:FSK_12.svg) · [rev 1239947921](https://commons.wikimedia.org/wiki/Special:PermanentLink/1239947921) | 2009-06-18T17:30:14Z | `d7fbbaecc2f6f0c1fd02946d939ee51730b0e88e` | Public domain |
+| `de-16.svg` | [FSK 16.svg](https://commons.wikimedia.org/wiki/File:FSK_16.svg) · [rev 1153603013](https://commons.wikimedia.org/wiki/Special:PermanentLink/1153603013) | 2009-04-30T12:25:12Z | `f4b1548d690097f03073dd7b081f33b0b41b0eff` | Public domain |
+| `de-18.svg` | [FSK 18.svg](https://commons.wikimedia.org/wiki/File:FSK_18.svg) · [rev 1291260606](https://commons.wikimedia.org/wiki/Special:PermanentLink/1291260606) | 2009-06-18T17:32:11Z | `0f5705368926e361be42b0258bac7285f4701ffb` | Public domain |
+| `de-6.svg` | [FSK 6.svg](https://commons.wikimedia.org/wiki/File:FSK_6.svg) · [rev 967849354](https://commons.wikimedia.org/wiki/Special:PermanentLink/967849354) | 2009-06-18T17:28:10Z | `d526ff95b1116f346390e93c488c66c6558b9ae8` | Public domain |
+| `fr-16.svg` | [Moins16.svg](https://commons.wikimedia.org/wiki/File:Moins16.svg) · [rev 1105178640](https://commons.wikimedia.org/wiki/Special:PermanentLink/1105178640) | 2018-12-12T01:40:58Z | `fc1d29bb53f91157f8a2ce4fb5938a6c45a93ced` | Public domain |
 | `gb-12.svg` | [BBFC 12 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_12_2019.svg) · [rev 1230644754](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230644754) | 2024-11-03T17:54:36Z | `feea0bb821689c641001fa12afbb397984e6e1ac` | Public domain |
 | `gb-12a.svg` | [BBFC 12A 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_12A_2019.svg) · [rev 1230645019](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230645019) | 2024-11-03T17:56:02Z | `a7c877b8a0934c50d14535f55a568d3d80c174a1` | Public domain |
 | `gb-15.svg` | [BBFC 15 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_15_2019.svg) · [rev 1230645478](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230645478) | 2024-11-03T17:58:32Z | `f5109a1248f67ca6877933e574b1a2acf7ddc9ea` | Public domain |
@@ -62,14 +68,8 @@ digest except where the table records removal of an external DTD. The drawings a
 | `ca-g` | Commons download unavailable |
 | `ca-pg` | Commons download unavailable |
 | `ca-r` | Commons download unavailable |
-| `de-0` | Commons download unavailable |
-| `de-12` | Commons download unavailable |
-| `de-16` | Commons download unavailable |
-| `de-18` | Commons download unavailable |
-| `de-6` | Commons download unavailable |
 | `fr-10` | Commons download unavailable |
 | `fr-12` | Commons download unavailable |
-| `fr-16` | Commons download unavailable |
 | `fr-18` | Commons download unavailable |
 | `ie-12` | Commons download unavailable |
 | `ie-12a` | Commons download unavailable |

@@ -30,6 +30,7 @@ import (
 )
 
 const maxSVGBytes = 512 << 10
+const maxSVGPathBytes = 8192
 
 // MaxSVGBytes is the largest SVG document Rasterize accepts.
 const MaxSVGBytes = maxSVGBytes
@@ -53,13 +54,22 @@ type rasterResult struct {
 // SVGRasterizer bounds work on untrusted SVG and caches raster variants. It is
 // shared by a runtime, not global. References are never authorization tokens.
 type SVGRasterizer struct {
-	mu    sync.Mutex
-	cache *lru.Cache[string, rasterResult]
-	slots chan struct{}
+	maxPathBytes int
+	mu           sync.Mutex
+	cache        *lru.Cache[string, rasterResult]
+	slots        chan struct{}
 }
 
 func NewSVGRasterizer() *SVGRasterizer {
 	return &SVGRasterizer{slots: make(chan struct{}, 2), cache: lru.New(lru.Options[string, rasterResult]{MaxEntries: 512, MaxCost: 32 << 20, Cost: func(_ string, r rasterResult) int64 { return int64(len(r.data)) }})}
+}
+
+// NewEmbeddedSVGRasterizer allows longer individual outlines in trusted,
+// source-controlled SVGs. It keeps the same aggregate and raster size limits.
+func NewEmbeddedSVGRasterizer() *SVGRasterizer {
+	r := NewSVGRasterizer()
+	r.maxPathBytes = 16384
+	return r
 }
 
 // ValidateSVG checks that an SVG is safe to hand to the rasterizer.
@@ -70,6 +80,10 @@ func ValidateSVG(data []byte) error {
 // validateSVG rejects active content, external references, expansion and large
 // inputs before handing the bounded document to the SVG parser.
 func validateSVG(data []byte) error {
+	return validateSVGPathLimit(data, maxSVGPathBytes)
+}
+
+func validateSVGPathLimit(data []byte, maxPathBytes int) error {
 	if len(data) == 0 || len(data) > maxSVGBytes {
 		return ErrSVG
 	}
@@ -124,7 +138,7 @@ func validateSVG(data []byte) error {
 				}
 				if (name == "path" && key == "d") || key == "points" {
 					pathBytes += len(value)
-					if len(value) > 8192 || pathBytes > 32768 {
+					if len(value) > maxPathBytes || pathBytes > 32768 {
 						return ErrSVG
 					}
 				}
@@ -289,7 +303,7 @@ func rasterKey(reference string, data []byte, opts RasterOptions) string {
 
 // Rasterize validates and renders an SVG without resolving external resources.
 func (r *SVGRasterizer) Rasterize(ctx context.Context, reference string, data []byte, opts RasterOptions) ([]byte, string, error) {
-	if err := validateSVG(data); err != nil {
+	if err := validateSVGPathLimit(data, max(maxSVGPathBytes, r.maxPathBytes)); err != nil {
 		return nil, "", err
 	}
 	// A timed-out render may finish after its caller returns; it must not

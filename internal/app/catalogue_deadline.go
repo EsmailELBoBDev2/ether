@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -87,7 +88,17 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 	var homeViewers, listingViewers catalogueViewerSlots
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if surface == "plex" && plex.MetadataPublicationRead(r) {
-			next.ServeHTTP(w, r.WithContext(store.WithoutCatalogueRead(r.Context())))
+			ctx := r.Context()
+			if sqliteReadGate != nil {
+				release := sqliteReadGate.ClientRequest()
+				defer func() { release() }()
+				ctx = core.WithPublicationWaitScope(ctx, func(_ context.Context, wait func() error) error {
+					release()
+					defer func() { release = sqliteReadGate.ClientRequest() }()
+					return wait()
+				})
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		if sqliteReadGate != nil && (r.Method != http.MethodGet && r.Method != http.MethodHead || catalogueDeadlineRoute(surface, r) || mediaBrowserProgrammeList(surface, r) || (surface == "plex" && plexEnrichmentReadRoute(r))) {

@@ -73,6 +73,33 @@ func ColdPublicationWait(ctx context.Context) time.Duration {
 	return 3 * time.Second
 }
 
+type publicationWaitScopeKey struct{}
+type publicationWaitScope func(context.Context, func() error) error
+
+// WithPublicationWaitScope lets request admission yield during a synchronous
+// cold publication wait and resume before the caller reads the snapshot.
+func WithPublicationWaitScope(ctx context.Context, scope func(context.Context, func() error) error) context.Context {
+	parent, _ := ctx.Value(publicationWaitScopeKey{}).(publicationWaitScope)
+	if parent != nil {
+		inner := scope
+		scope = func(ctx context.Context, wait func() error) error {
+			return parent(ctx, func() error { return inner(ctx, wait) })
+		}
+	}
+	return context.WithValue(ctx, publicationWaitScopeKey{}, publicationWaitScope(scope))
+}
+
+func WithoutPublicationWaitScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publicationWaitScopeKey{}, nil)
+}
+
+func DuringPublicationWait(ctx context.Context, wait func() error) error {
+	if scope, ok := ctx.Value(publicationWaitScopeKey{}).(publicationWaitScope); ok {
+		return scope(ctx, wait)
+	}
+	return wait()
+}
+
 // ColdDetail reports whether key is the exact page allowed a cold fill.
 func ColdDetail(ctx context.Context, key RatingKey) bool {
 	requested, ok := ctx.Value(coldDetailKey{}).(RatingKey)

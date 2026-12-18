@@ -2,7 +2,6 @@ package plex
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
@@ -38,7 +37,7 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	if result == nil {
 		if len(s.guidResolving) >= maxGUIDResolves {
 			s.guidResolveMu.Unlock()
-			return 0, frontend.ErrDetailPending
+			return 0, frontend.ErrNotAvailable
 		}
 		result = &guidResolution{done: make(chan struct{})}
 		s.guidResolving[guid] = result
@@ -56,21 +55,33 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	} else {
 		s.guidResolveMu.Unlock()
 	}
-	wait, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
+	var key frontend.RatingKey
 	coldShow := strings.HasPrefix(guid, "plex://show/")
-	select {
-	case <-result.done:
-		if coldShow && errors.Is(result.err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return 0, frontend.ErrDetailPending
+	waitForGUID := func() error {
+		wait, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		select {
+		case <-result.done:
+		case <-wait.Done():
+			if !coldShow || ctx.Err() != nil {
+				return wait.Err()
+			}
+			select {
+			case <-result.done:
+			default:
+				return frontend.ErrDetailPending
+			}
 		}
-		return result.key, result.err
-	case <-wait.Done():
-		if coldShow && ctx.Err() == nil {
-			return 0, frontend.ErrDetailPending
-		}
-		return 0, wait.Err()
+		key = result.key
+		return result.err
 	}
+	var err error
+	if coldShow {
+		err = core.DuringPublicationWait(ctx, waitForGUID)
+	} else {
+		err = waitForGUID()
+	}
+	return key, err
 }
 
 func (s *Server) lookupGUID(parent context.Context, guidSrc frontend.LibraryGUIDs, guid string, result *guidResolution) {

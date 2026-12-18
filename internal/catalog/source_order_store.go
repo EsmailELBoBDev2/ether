@@ -149,7 +149,7 @@ func (c *Catalog) ensureOrderManifest(ctx context.Context, show *core.Title, ord
 		err = c.waitForPublication(ctx, refreshKey, func(bg context.Context) error {
 			return c.refreshOrderManifest(bg, &storedShow, order, source)
 		})
-	} else if !scheduleRefresh(ctx) && (ctx.Value(detachedOrderPublicationKey{}) == true ||
+	} else if !scheduleRefresh(ctx) && (ctx.Value(detachedOrderPublicationKey{}) == true || core.ColdDetail(ctx, show.Key) ||
 		(noReadWait(ctx) && core.PublishedAvailability(ctx))) {
 		// An interactive stored read can serve a stale manifest while the
 		// refresh runs. A list keeps its short cold allowance.
@@ -450,11 +450,11 @@ func (c *Catalog) waitOrderedSeasons(ctx context.Context, show *core.Title, orde
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if job == nil {
-		return core.ErrNotAvailable
-	}
 	for _, season := range pending {
 		if season.fetched <= 0 {
+			if job == nil {
+				return core.ErrNotAvailable
+			}
 			return waitSeasonLoad(ctx, job)
 		}
 	}
@@ -490,11 +490,12 @@ func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order
 		return err
 	}
 	var err error
-	if season.fetched <= 0 && !scheduleRefresh(ctx) && (core.ColdDetail(ctx, season.key) || core.ColdDetail(ctx, show.Key)) &&
+	cold := core.ColdDetail(ctx, season.key) || core.ColdDetail(ctx, show.Key)
+	if season.fetched <= 0 && !scheduleRefresh(ctx) && cold &&
 		ctx.Value(hydrationPublicationKey{}) == nil {
 		refresh := fmt.Sprintf("order-season:%d:%s:%s:%d", show.Key, order.Source, order.Kind, season.Season)
 		err = c.waitForPublication(ctx, refresh, load)
-	} else if !scheduleRefresh(ctx) && ctx.Value(detachedOrderPublicationKey{}) == true {
+	} else if !scheduleRefresh(ctx) && (ctx.Value(detachedOrderPublicationKey{}) == true || cold) {
 		wait := time.Duration(0)
 		if season.fetched <= 0 {
 			wait = hydrateWait

@@ -10,7 +10,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Give metadata (including authentication and rendering) a total budget.
@@ -26,7 +25,7 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 		publication := MetadataPublicationRead(r)
 		routeBudget := budget
 		if publication {
-			parent = core.WithColdPublicationWait(store.WithoutCatalogueRead(parent), 3*time.Minute)
+			parent = core.WithColdPublicationWait(parent, 3*time.Minute)
 			routeBudget = 4 * time.Minute
 		}
 		deadline := time.Now().Add(routeBudget)
@@ -34,17 +33,34 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 			deadline = earlier
 		}
 		handler := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if !publication {
-				select {
-				case active <- struct{}{}:
-					defer func() { <-active }()
-				default:
-					writeHTTPError(w, http.StatusServiceUnavailable)
-					return
-				}
+			select {
+			case active <- struct{}{}:
+			default:
+				writeHTTPError(w, http.StatusServiceUnavailable)
+				return
 			}
+			held := true
+			defer func() {
+				if held {
+					<-active
+				}
+			}()
 			ctx, cancel := context.WithDeadline(parent, deadline)
 			defer cancel()
+			if publication {
+				ctx = core.WithPublicationWaitScope(ctx, func(ctx context.Context, wait func() error) error {
+					<-active
+					held = false
+					err := wait()
+					select {
+					case active <- struct{}{}:
+						held = true
+						return err
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+			}
 			next.ServeHTTP(w, req.WithContext(ctx))
 		}), time.Until(deadline), http.StatusText(http.StatusServiceUnavailable))
 		// A disconnected client still cancels the inner handler, letting it
@@ -55,7 +71,7 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 }
 
 // MetadataPublicationRead identifies single-title opens that can wait
-// outside interactive admission for their first catalogue publication.
+// for publication without holding interactive request capacity.
 func MetadataPublicationRead(r *http.Request) bool {
 	if !isMetadataRead(r) {
 		return false

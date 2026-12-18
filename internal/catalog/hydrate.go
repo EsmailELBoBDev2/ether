@@ -92,15 +92,17 @@ func (c *Catalog) hydrateValue(ctx context.Context, refreshKey string, wait time
 
 // waitForPublication joins the flight without spending a browse allowance.
 func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fetch func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
-	defer cancel()
-	h := c.startHydration(ctx, refreshKey, true, nil, func(bg context.Context) (any, error) {
-		return nil, fetch(bg)
+	return core.DuringPublicationWait(ctx, func() error {
+		wait, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
+		defer cancel()
+		h := c.startHydration(wait, refreshKey, true, nil, func(bg context.Context) (any, error) {
+			return nil, fetch(bg)
+		})
+		if h == nil {
+			return coldPublicationError(wait.Err())
+		}
+		return waitForHydration(wait, h)
 	})
-	if h == nil {
-		return coldPublicationError(ctx.Err())
-	}
-	return waitForHydration(ctx, h)
 }
 
 // A waiter deadline is pending only while the requested job still owns work.
@@ -206,6 +208,7 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); deferred {
 		bg = ctx
 	}
+	bg = core.WithoutPublicationWaitScope(bg)
 	if !block || noReadWait(ctx) {
 		// Publish through the background hydration worker even when an
 		// explicit cold page waits briefly for its first stored snapshot.
@@ -310,13 +313,20 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 }
 
 func waitSeasonLoad(ctx context.Context, job *hydration) error {
-	wait, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
-	defer cancel()
-	err := waitForHydration(wait, job)
-	if ctx.Err() != nil {
-		return ctx.Err()
+	select {
+	case <-job.done:
+		return job.err
+	default:
 	}
-	return err
+	return core.DuringPublicationWait(ctx, func() error {
+		wait, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
+		defer cancel()
+		err := waitForHydration(wait, job)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	})
 }
 
 // WaitRefreshes blocks until no metadata refresh started by a read is still

@@ -62,12 +62,34 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 			out = append(out, item)
 		}
 	}
+	if len(out) < len(keys) {
+		core.ReportIncompleteDetailRows(ctx)
+	}
 	return out, nil
 }
 
 // DetailCollection reads the last TMDB membership. Older mirrors can serve
 // their known members while the existing collection fill obtains the parts.
 func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
+	name, items, err := c.readDetailCollection(ctx, id)
+	if err != nil {
+		return name, nil, err
+	}
+	return name, c.visibleDetailCollection(ctx, viewer, items), nil
+}
+
+// ReleasedDetailCollection reads stored franchise members under discovery policy.
+func (c *Catalog) ReleasedDetailCollection(ctx context.Context, viewer *core.User, id int64) ([]core.Title, error) {
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	_, items, err := c.readDetailCollection(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	ctx = c.PrepareVisibilityEvidence(ctx, viewer, items)
+	return c.releasedTitles(ctx, items), ctx.Err()
+}
+
+func (c *Catalog) readDetailCollection(ctx context.Context, id int64) (string, []core.Title, error) {
 	var at sql.NullInt64
 	var name string
 	var encoded sql.NullString
@@ -99,7 +121,7 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 	}
 	if !missing {
 		items, err := c.readDetailListTitles(ctx, keys)
-		return name, c.visibleDetailCollection(ctx, viewer, items), err
+		return name, items, err
 	}
 	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
 	if err != nil {
@@ -108,7 +130,7 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 	if name == "" && len(items) > 0 {
 		name = items[0].CollectionName
 	}
-	return name, c.visibleDetailCollection(ctx, viewer, items), nil
+	return name, items, nil
 }
 
 func (c *Catalog) visibleDetailCollection(ctx context.Context, viewer *core.User, items []core.Title) []core.Title {
@@ -208,7 +230,7 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 		}
 		return out
 	}
-	return selectItems(similarKeys), selectItems(recKeys), errors.Join(simErr, recErr)
+	return selectItems(similarKeys), selectItems(recKeys), errors.Join(simErr, recErr, ctx.Err())
 }
 
 // DetailPersonWorks reads the popularity window for each requested credit

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,8 +18,9 @@ import (
 // Personalized post-play "hook queue" (roadmap item #30). Instead of
 // generic TMDB related order, candidates from the similar, franchise-next
 // and because-you-watched pools are ranked per viewer. The next franchise
-// entry leads, followed by related titles (same kind first) and then
-// same-kind fallbacks. Within each group, picks are ranked by
+// entry leads, followed by other franchise titles, similar titles,
+// recommendations for the watched title, and personal picks. Within each
+// tier, picks are ranked by
 //
 //	score = tasteFactor × similarityFactor × runtimeFactor
 //
@@ -45,6 +47,7 @@ func (e *Engine) PostPlay(ctx context.Context, user *core.User, justWatched core
 	defer cancel()
 	picks, err := e.BuildPostPlay(ctx, user, justWatched, hc, limit)
 	if ctx.Err() != nil {
+		core.ReportIncompleteDetailRows(ctx)
 		return nil, nil
 	}
 	return picks, err
@@ -91,7 +94,12 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 	if m == nil {
 		m = e.readyGenericModel()
 	}
-	picks, err := e.rankPostPlay(ctx, &u, justWatched, tk, hc, limit, excluded, m)
+	rankCtx := ctx
+	incomplete := func() bool { return false }
+	if !core.DetailRowSnapshot(ctx) {
+		rankCtx, incomplete = core.WithDetailRowSnapshot(ctx)
+	}
+	picks, err := e.rankPostPlay(rankCtx, &u, justWatched, tk, hc, limit, excluded, m)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +107,8 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 		return nil, err
 	}
 	// Detail snapshots can read a published queue without replacing it.
-	// A cold client's fallback should give way to a personal queue.
-	if core.DetailRowSnapshot(ctx) || !personal && core.LocalResponse(ctx) {
+	// Incomplete lists and generic fallbacks should give way to a complete personal queue.
+	if core.DetailRowSnapshot(ctx) || incomplete() || !personal && core.LocalResponse(ctx) {
 		return picks, nil
 	}
 	hs.mu.Lock()
@@ -123,6 +131,7 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 	ctx = core.WithCatalogViewer(core.WithLocalResponse(ctx), user)
 	src, err := recommend.RelatedTitle(ctx, e.catalog, tk)
 	if err != nil {
+		core.ReportIncompleteDetailRows(ctx)
 		return nil, fmt.Errorf("postplay: just-watched title: %w", err)
 	}
 	var ts *Taste
@@ -131,71 +140,75 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 	}
 	now := hc.Now
 
-	// Candidate pools, remembering which pool vouched for each title.
+	const (
+		fallback = iota
+		relatedOtherKind
+		relatedSameKind
+		recommended
+		similar
+		franchise
+		nextInFranchise
+	)
 	type cand struct {
-		t              core.Title
-		fromSimilar    bool
-		fromCollection bool
+		t      core.Title
+		source int
 	}
-	pool := map[core.RatingKey]*cand{}
-	add := func(items []core.Title, similar, collection bool) {
+	pool := map[core.RatingKey]cand{}
+	add := func(items []core.Title, source int) {
 		for _, t := range items {
 			if t.Key == tk || t.Key == justWatched || excluded.contains(&t) {
 				continue
 			}
-			c := pool[t.Key]
-			if c == nil {
-				c = &cand{t: t}
-				pool[t.Key] = c
+			if c, ok := pool[t.Key]; !ok || source > c.source {
+				pool[t.Key] = cand{t: t, source: source}
 			}
-			c.fromSimilar = c.fromSimilar || similar
-			c.fromCollection = c.fromCollection || collection
 		}
 	}
-	loadSimilar := func() ([]core.Title, error) {
+	loadSimilar := func() ([]core.Title, []core.Title, error) {
 		if stored, ok := e.catalog.(interface {
 			DetailMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
-		}); ok && core.DetailRowSnapshot(ctx) {
-			similar, recommendations, err := stored.DetailMatches(ctx, user, tk)
-			items := make([]core.Title, 0, 40)
-			seen := make(map[core.RatingKey]bool, 40)
-			for _, source := range [][]core.Title{recommendations, similar} {
-				for _, item := range source {
-					if !seen[item.Key] && len(items) < 40 {
-						seen[item.Key] = true
-						items = append(items, item)
-					}
-				}
-			}
-			return items, err
+		}); ok {
+			return stored.DetailMatches(ctx, user, tk)
 		}
-		return e.catalog.Similar(ctx, tk, 40)
+		items, err := e.catalog.Similar(ctx, tk, 40)
+		return items, nil, err
 	}
-	items, err := loadSimilar()
+	matches, recommendations, err := loadSimilar()
 	if err == nil || core.DetailRowSnapshot(ctx) {
-		add(items, true, false)
+		add(matches[:min(len(matches), 40)], similar)
+		add(recommendations[:min(len(recommendations), 40)], recommended)
 	}
 	if err != nil {
 		core.ReportIncompleteDetailRows(ctx)
-		e.log.Debug("postplay: similar failed", "key", tk, "err", err)
+		e.log.Debug("postplay: related lists failed", "key", tk, "err", err)
 	}
-	// Franchise: the next unwatched entry of the same TMDB collection.
-	var franchiseNext core.RatingKey
+	var collection []core.Title
 	if src.CollectionID != 0 {
-		if _, items, err := e.catalog.Collection(ctx, src.CollectionID); err == nil {
-			add(items, false, true)
-			seenSelf := false
-			for _, t := range items {
-				if t.Key == tk {
-					seenSelf = true
-					continue
+		if stored, ok := e.catalog.(interface {
+			ReleasedDetailCollection(context.Context, *core.User, int64) ([]core.Title, error)
+		}); ok {
+			collection, err = stored.ReleasedDetailCollection(ctx, user, src.CollectionID)
+			// The membership may omit the watched title. Use its release date
+			// to anchor the next entry among the published parts.
+			if len(collection) > 0 {
+				collection = slices.Clone(collection)
+				if !slices.ContainsFunc(collection, func(item core.Title) bool { return item.Key == tk }) {
+					collection = append(collection, *src)
 				}
-				if seenSelf && franchiseNext == 0 && !excluded.contains(&t) && !e.postplayWatched(ctx, user, ts, &t, now) {
-					franchiseNext = t.Key
-				}
+				sort.SliceStable(collection, func(i, j int) bool {
+					return collection[i].Released.Before(collection[j].Released)
+				})
 			}
-		} else if !errors.Is(err, core.ErrNotFound) {
-			core.ReportIncompleteDetailRows(ctx)
+		} else {
+			_, collection, err = e.catalog.Collection(ctx, src.CollectionID)
+		}
+		if err == nil {
+			add(collection, franchise)
+		} else {
+			collection = nil
+			if !errors.Is(err, core.ErrNotFound) {
+				core.ReportIncompleteDetailRows(ctx)
+			}
 		}
 	}
 	// Because-you-watched and friends: the model's own fresh candidate
@@ -211,7 +224,7 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 			for _, it := range r.items {
 				items = append(items, it.t)
 			}
-			add(items, false, false)
+			add(items, fallback)
 		}
 	}
 	// Watch statuses in one batch for the watched/rewatch filter.
@@ -230,12 +243,24 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 	allowed := e.allowedFor(user)
 	budget := ts.stopBudgetMinutes(hc, now)
 
-	const (
-		fallback = iota
-		relatedOtherKind
-		relatedSameKind
-		nextInFranchise
-	)
+	// The next unwatched entry of the franchise leads its other members.
+	var franchiseNext core.RatingKey
+	seenSelf := false
+	for _, t := range collection {
+		if t.Key == tk {
+			seenSelf = true
+			continue
+		}
+		if !seenSelf || t.Key == justWatched || t.Released.After(now) || excluded.contains(&t) {
+			continue
+		}
+		if watched, rewatch := postplaySeen(ts, statuses[t.Key], &t, now); watched && !rewatch {
+			continue
+		}
+		franchiseNext = t.Key
+		break
+	}
+
 	type rankedPick struct {
 		core.PostPlayPick
 		priority int
@@ -268,18 +293,16 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		if sim > 0 {
 			sim = similarityWithYear(src, t, sim)
 		}
-		if c.fromCollection {
-			sim = math.Max(sim, 0.15)
-		}
-		if c.fromSimilar {
-			sim = math.Max(sim, 0.3)
-		}
 		sameKind := t.Type == src.Type
-		priority := fallback
+		priority := c.source
 		switch {
 		case next:
 			priority = nextInFranchise
 			sim = math.Max(sim, 0.95)
+		case c.source == franchise || c.source == recommended:
+			sim = math.Max(sim, 0.15)
+		case c.source == similar:
+			sim = math.Max(sim, 0.3)
 		case sim > 0 && sameKind:
 			priority = relatedSameKind
 		case sim > 0:
@@ -349,18 +372,6 @@ func postplaySeen(ts *Taste, ws core.WatchStatus, t *core.Title, now time.Time) 
 		return true, false
 	}
 	return false, false
-}
-
-// postplayWatched is the single-title variant used while walking a
-// franchise in order (before the batch status lookup exists).
-func (e *Engine) postplayWatched(ctx context.Context, user *core.User, ts *Taste, t *core.Title, now time.Time) bool {
-	ctx = core.WithCatalogViewer(ctx, user)
-	var ws core.WatchStatus
-	if e.state != nil {
-		ws, _ = e.state.Get(ctx, user.ID, t.Key)
-	}
-	watched, rewatch := postplaySeen(ts, ws, t, now)
-	return watched && !rewatch
 }
 
 // titleSimilarity is the feature overlap between two titles in 0..1:

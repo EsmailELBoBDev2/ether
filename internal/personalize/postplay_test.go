@@ -2,12 +2,71 @@ package personalize
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+type publishedPostPlayCatalog struct {
+	postplayCaptureCatalog
+	recommendations []core.Title
+	collection      []core.Title
+	matchesErr      error
+}
+
+func (c *publishedPostPlayCatalog) DetailMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error) {
+	return c.candidates, c.recommendations, c.matchesErr
+}
+
+func (c *publishedPostPlayCatalog) ReleasedDetailCollection(context.Context, *core.User, int64) ([]core.Title, error) {
+	return c.collection, nil
+}
+
+func TestPostPlayUsesPublishedTitleConnectionsBeforePersonalPicks(t *testing.T) {
+	src := core.Title{Key: core.MovieKey(9000), Type: core.TypeMovie, CollectionID: 7,
+		Released: testNow.AddDate(-6, 0, 0), Genres: []string{"Action"}}
+	next := core.Title{Key: core.MovieKey(9001), Type: core.TypeMovie, Released: testNow.AddDate(-4, 0, 0)}
+	later := core.Title{Key: core.MovieKey(9002), Type: core.TypeMovie, Released: testNow.AddDate(-2, 0, 0)}
+	similar := core.Title{Key: core.MovieKey(9003), Type: core.TypeMovie}
+	recommended := core.Title{Key: core.MovieKey(9004), Type: core.TypeMovie}
+	personal := core.Title{Key: core.MovieKey(9005), Type: core.TypeMovie, Genres: []string{"Action"}}
+	cat := &publishedPostPlayCatalog{
+		postplayCaptureCatalog: postplayCaptureCatalog{source: src, candidates: []core.Title{similar}},
+		recommendations:        []core.Title{similar, recommended},
+		collection:             []core.Title{later, next},
+	}
+	e := &Engine{catalog: cat}
+	model := &userModel{rows: []*candRow{{kind: KindBecause, items: []candItem{{t: personal}}}}}
+	ctx, incomplete := core.WithDetailRowSnapshot(t.Context())
+	picks, err := e.rankPostPlay(ctx, &core.User{}, src.Key, src.Key, hubContext(testNow, core.DeviceTV), 12, nil, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []core.RatingKey
+	for _, pick := range picks {
+		got = append(got, pick.Title.Key)
+	}
+	want := []core.RatingKey{next.Key, later.Key, similar.Key, recommended.Key, personal.Key}
+	if !slices.Equal(got, want) {
+		t.Fatalf("picks %v, want %v", got, want)
+	}
+	if incomplete() || len(cat.similarInputs) != 0 {
+		t.Fatalf("complete snapshot called legacy Similar or reported incomplete")
+	}
+
+	cat.matchesErr = errors.New("stored similar list unavailable")
+	cat.candidates = nil
+	e.log = slog.Default()
+	ctx, incomplete = core.WithDetailRowSnapshot(t.Context())
+	picks, err = e.rankPostPlay(ctx, &core.User{}, src.Key, src.Key, hubContext(testNow, core.DeviceTV), 12, nil, model)
+	if err != nil || !incomplete() || len(cat.similarInputs) != 0 {
+		t.Fatalf("partial snapshot picks=%v incomplete=%v legacy reads=%v err=%v", picks, incomplete(), cat.similarInputs, err)
+	}
+}
 
 func TestPostPlayRelevanceBeforeTasteAndRuntime(t *testing.T) {
 	for _, tc := range []struct {
@@ -124,9 +183,17 @@ func TestPostPlayRanking(t *testing.T) {
 	}
 	// Within each relevance tier the queue stays sorted by score. The tier
 	// order itself is covered by TestPostPlayRelevanceBeforeTasteAndRuntime.
+	linked, err := h.cat.Similar(ctx, movieKey(0, 4), 40)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tier := func(p core.PostPlayPick) int {
 		switch {
 		case p.Title.Key == movieKey(0, 5):
+			return 5
+		case p.Title.CollectionID == sagaCollection:
+			return 4
+		case slices.ContainsFunc(linked, func(t core.Title) bool { return t.Key == p.Title.Key }):
 			return 3
 		case p.Similarity > 0 && p.Title.Type == core.TypeMovie:
 			return 2

@@ -240,7 +240,7 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 		plan := make([][3]any, 0, len(alternates))
 		for _, key := range alternates {
 			order := titles[incoming[key][0]].EpisodeOrder
-			plan = append(plan, [3]any{key, order.Source, order.Kind})
+			plan = append(plan, [3]any{int64(key), order.Source, order.Kind})
 		}
 		encoded, err := json.Marshal(plan)
 		if err != nil {

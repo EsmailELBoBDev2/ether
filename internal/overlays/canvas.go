@@ -238,12 +238,12 @@ func validateCanvas(d *CanvasDesign) error {
 	switch d.CreditsIcon {
 	case "", "film", "star", "text":
 	default:
-		return errors.New("Choose a credits scene icon")
+		return errors.New("invalid poster design")
 	}
 	switch d.CreditsBackdrop {
 	case "", "filled", "none", "frosted":
 	default:
-		return errors.New("Choose a credits scene backing")
+		return errors.New("invalid poster design")
 	}
 	if !validCanvasShape(d.Shape) {
 		return errors.New("unknown poster shape")
@@ -405,21 +405,29 @@ func (v Settings) hasDesign() bool {
 type canvasPreviewKey struct{}
 
 // CanvasLayer describes one measured raster overlay layer returned by /canvas/{key}.
+type canvasLayerArea struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
 type CanvasLayer struct {
-	ID                string  `json:"id"`
-	Kind              string  `json:"kind"` // vignette, logo, network, ribbon, marks, age, ratings, text, shape
-	Name              string  `json:"name,omitempty"`
-	Src               string  `json:"src"` // data:image/png;base64,...
-	X                 float64 `json:"x"`
-	Y                 float64 `json:"y"`
-	Width             float64 `json:"width"`
-	Height            float64 `json:"height"`
-	NaturalX          float64 `json:"naturalX"`
-	NaturalY          float64 `json:"naturalY"`
-	NaturalWidth      float64 `json:"naturalWidth"`
-	NaturalHeight     float64 `json:"naturalHeight"`
-	AgeShieldFallback bool    `json:"ageShieldFallback,omitempty"`
-	Sample            bool    `json:"sample,omitempty"` // true when studio preview used representative sample text/tokens because this title lacks live facts
+	SafeArea          *canvasLayerArea `json:"safeArea,omitempty"`
+	ID                string           `json:"id"`
+	Kind              string           `json:"kind"` // vignette, logo, network, ribbon, marks, age, ratings, text, shape
+	Name              string           `json:"name,omitempty"`
+	Src               string           `json:"src"` // data:image/png;base64,...
+	X                 float64          `json:"x"`
+	Y                 float64          `json:"y"`
+	Width             float64          `json:"width"`
+	Height            float64          `json:"height"`
+	NaturalX          float64          `json:"naturalX"`
+	NaturalY          float64          `json:"naturalY"`
+	NaturalWidth      float64          `json:"naturalWidth"`
+	NaturalHeight     float64          `json:"naturalHeight"`
+	AgeShieldFallback bool             `json:"ageShieldFallback,omitempty"`
+	Sample            bool             `json:"sample,omitempty"` // true when studio preview used representative sample text/tokens because this title lacks live facts
 }
 
 type canvasPreview struct {
@@ -538,6 +546,7 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 		if layerScale <= 0 {
 			layerScale = 1
 		}
+		var safeArea *canvasLayerArea
 		placedX := natX
 		if p.X != nil {
 			placedX = *p.X
@@ -547,9 +556,15 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 			placedY = *p.Y
 		}
 		if safe := layer.safeArea; !safe.Empty() {
-			layerScale = min(layerScale, float64(safe.Dx())/float64(bounds.Dx()), float64(safe.Dy())/float64(bounds.Dy()))
-			placedX = max(float64(safe.Min.X)/float64(w), min(placedX, float64(safe.Max.X)/float64(w)-natW*layerScale))
-			placedY = max(float64(safe.Min.Y)/float64(h), min(placedY, float64(safe.Max.Y)/float64(h)-natH*layerScale))
+			safeArea = &canvasLayerArea{
+				X:      float64(safe.Min.X) / float64(w),
+				Y:      float64(safe.Min.Y) / float64(h),
+				Width:  float64(safe.Dx()) / float64(w),
+				Height: float64(safe.Dy()) / float64(h),
+			}
+			layerScale = min(layerScale, safeArea.Width/natW, safeArea.Height/natH)
+			placedX = max(safeArea.X, min(placedX, safeArea.X+safeArea.Width-natW*layerScale))
+			placedY = max(safeArea.Y, min(placedY, safeArea.Y+safeArea.Height-natH*layerScale))
 		}
 		placedW := natW * layerScale
 		placedH := natH * layerScale
@@ -562,6 +577,7 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 			}
 			preview.Layers = append(preview.Layers, CanvasLayer{
 				ID:                layer.id,
+				SafeArea:          safeArea,
 				Kind:              layer.kind,
 				Name:              layer.name,
 				Src:               canvasDataURL("image/png", data.Bytes()),

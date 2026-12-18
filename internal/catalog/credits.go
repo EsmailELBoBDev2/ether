@@ -37,11 +37,10 @@ func (c *Catalog) CreditsPage(ctx context.Context, keys []core.RatingKey) (map[c
 	if len(keys) == 0 {
 		return out, nil
 	}
-	filter, args := c.keyMembership("t.key", false, keys)
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT t.key, t.played_credits_scene, COALESCE(k.keyword,'')
-		FROM catalog_titles t LEFT JOIN catalog_keywords k ON k.key=t.key
-		AND k.keyword IN ('duringcreditsstinger','aftercreditsstinger')
-		WHERE t.type='movie' AND `+filter, args...)
+	query := keyedTitleRows(c.db, "t.key, t.played_credits_scene, COALESCE(k.keyword,'')",
+		" LEFT JOIN catalog_keywords k ON k.key=t.key AND k.keyword IN ('duringcreditsstinger','aftercreditsstinger')",
+		"t.type='movie'")
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, ratingKeyJSON(keys))
 	if err != nil {
 		return nil, err
 	}

@@ -339,10 +339,13 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 		return ctx, err
 	}
 	cfg, err := s.resolvedSettings(ctx)
-	if err != nil || !cfg.Enabled || len(titles) == 0 {
+	if err != nil || len(titles) == 0 {
 		return ctx, nil
 	}
 	ctx = s.withCreditsPage(ctx, cfg, titles)
+	if !cfg.Enabled {
+		return ctx, nil
+	}
 	ctx = s.withFrameEvidence(ctx, titles)
 	ctx = s.withPluginBadgesForTitles(ctx, cfg, titles)
 	needRatings := cfg.Ratings || (cfg.Status && cfg.RibbonTrigger == RibbonTriggerTopRated)

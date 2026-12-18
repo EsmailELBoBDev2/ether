@@ -1757,6 +1757,15 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		if p.protocol == frontend.ProtocolDASH && ps.Info.Video() != nil {
 			applyDASHAACChannelLimit(pr, &p.caps)
 		}
+		if p.mde && p.protocol == frontend.ProtocolHLS && plexAndroidTVClient(pr) && ps.Info.Video() != nil {
+			// MDE bypasses the audio limits of the legacy device profile.
+			// Apply an explicit FLAC limit without assuming one by default.
+			if channels := profileAudioChannelLimit(pr.ProfileExtra, p.protocol, "flac"); channels > 0 {
+				p.caps.AudioLimits = append(p.caps.AudioLimits, frontend.AudioLimit{
+					Codec: "flac", Name: "audio.channels", Type: "upperBound", Value: channels,
+				})
+			}
+		}
 		// A quality re-decision sends directStream=0 against the previous Media.
 		// When source selection chose a release that already fits the explicit
 		// cap, allow Decide to remux video if codec and container rules permit.

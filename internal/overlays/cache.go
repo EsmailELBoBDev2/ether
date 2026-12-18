@@ -368,7 +368,8 @@ func (c *posterCache) readDisk(key string) []byte {
 		return nil
 	}
 	c.diskMu.Lock()
-	missing := c.diskReady && c.disk[key] == nil
+	indexed := c.disk[key]
+	missing := c.diskReady && indexed == nil
 	c.diskMu.Unlock()
 	if missing {
 		return nil
@@ -382,6 +383,11 @@ func (c *posterCache) readDisk(key string) []byte {
 	name := key + ".jpg"
 	before, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
+		c.diskMu.Lock()
+		if indexed != nil && c.disk[key] == indexed {
+			c.forgetDisk(key)
+		}
+		c.diskMu.Unlock()
 		return nil
 	}
 	if err != nil || !before.Mode().IsRegular() || before.Size() > maxCachedPoster || before.Size() < int64(cacheHeaderSize) {

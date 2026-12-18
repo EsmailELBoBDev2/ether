@@ -1527,6 +1527,11 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 }
 
 func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []core.Title, joinDiscovery bool) (bool, bool, error) {
+	// A season derived from stored episodes has no provider row to refresh.
+	// With TMDB disabled, the stored episodes are the catalogue's answer.
+	if !c.TMDBConfigured() {
+		return true, false, ctx.Err()
+	}
 	showKey := core.ShowKey(showID)
 	complete := core.CompleteEpisodeList(ctx, showKey)
 	opened := complete || core.ColdDetail(ctx, showKey)

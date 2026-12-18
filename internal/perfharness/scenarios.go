@@ -128,7 +128,7 @@ func addColdHomeSteps(client *Client) {
 	case "plex-appletv":
 		matches = func(step Step) bool {
 			switch step.Name {
-			case "/hubs/promoted", "/hubs", "/hubs/promoted bare", "plugin Home", "plugin Recommended":
+			case "/hubs/promoted", "/hubs", "/hubs/promoted bare", "plugin Home", "plugin Recommended", "plugin collection Recommended":
 				return true
 			}
 			return false
@@ -161,13 +161,16 @@ func addColdHomeSteps(client *Client) {
 					if json.Unmarshal(body, &response) != nil {
 						return false
 					}
-					if step.Name == "plugin Home" || step.Name == "plugin Recommended" {
+					if strings.HasPrefix(step.Name, "plugin ") {
+						var genre, numericRange bool
 						for _, hub := range response.MediaContainer.Hubs {
-							if strings.HasPrefix(hub.ID, "plugin:") && strings.Contains(hub.ID, ":facet:") && hub.Size > 0 {
-								return true
+							if !strings.HasPrefix(hub.ID, "plugin:") || hub.Size <= 0 {
+								continue
 							}
+							genre = genre || strings.Contains(hub.ID, ":facet:genre:")
+							numericRange = numericRange || strings.Contains(hub.ID, ":facet:length:") && strings.Contains(hub.ID, "..")
 						}
-						return false
+						return genre && (step.Name == "plugin collection Recommended" || numericRange)
 					}
 					return len(response.MediaContainer.Hubs) > 0
 				}
@@ -235,6 +238,7 @@ func plexClient(name, product, platform, device string) Client {
 		{Name: "/library/onDeck", Class: classHome, Path: "/library/onDeck"},
 		{Name: "plugin Home", Class: classHome, Path: "/hubs/promoted?contentDirectoryID={pluginSection}&pinnedContentDirectoryID={pluginSection}&count=12"},
 		{Name: "plugin Recommended", Class: classHome, Path: "/hubs/sections/{pluginSection}?count=12"},
+		{Name: "plugin collection Recommended", Class: classHome, Path: "/hubs/sections/{pluginCollectionSection}?count=12"},
 		{Name: "/hubs/sections/movies", Class: classHome, Path: "/hubs/sections/{movieSection}?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1", Discover: discoverPlexHubMore},
 		{Name: "/hubs/sections/shows", Class: classHome, Path: "/hubs/sections/{showSection}?count=12&includeMeta=1&excludeFields=summary"},
 		{Name: "movies all titleSort p1", Class: classBrowse, Path: "/library/sections/{movieSection}/all?type=1&sort=titleSort&X-Plex-Container-Start=0" + page, Discover: combineDiscover(discoverPlexItem("movieKey", "movie"), discoverPlexItemBatch("movieBatch100", "movie", 100))},
@@ -284,8 +288,12 @@ func discoverPlexSections(vars map[string]string, body []byte) {
 		return
 	}
 	for _, d := range c.MediaContainer.Directory {
-		if d.Title == "Field Clips" {
+		switch d.Title {
+		case "Field Clips":
 			setOnce(vars, "pluginSection", d.Key)
+			continue
+		case "Field Clip Collection":
+			setOnce(vars, "pluginCollectionSection", d.Key)
 			continue
 		}
 		switch d.Type {

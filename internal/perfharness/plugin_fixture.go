@@ -36,8 +36,9 @@ func pluginFixtureDecl() plugins.MediaKindMeta {
 		Levels:  []plugins.KindLevel{{Key: "clip", Label: "Clip", Playable: true}},
 		Fields: []plugins.KindField{
 			{Key: "genre", Type: "string", Label: "Genre", Indexed: true},
+			{Key: "length", Type: "int", Label: "Length", Indexed: true},
 		},
-		Browse: plugins.KindBrowseDecl{Sorts: []string{"title", "year", "rating", "released"}, Facets: []string{"genre"}, Search: true},
+		Browse: plugins.KindBrowseDecl{Sorts: []string{"title", "year", "rating", "released"}, Facets: []string{"length", "genre"}, Search: true},
 		Sync:   plugins.KindSyncDecl{Mode: plugins.KindSyncPull},
 	}
 	decl.Present.Plex = &core.PlexPresentation{Base: "movie"}
@@ -187,6 +188,16 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_fields(item_ref,field,v_text,v_fold)
 		SELECT item_ref,'genre',`+genre+`,lower(`+genre+`) FROM plugin_items WHERE library_id=?`, pluginFixtureLibraryID); err != nil {
 		return fmt.Errorf("seed plugin shelf facets: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_fields(item_ref,field,v_int)
+		SELECT item_ref,'length',seq%125+1 FROM plugin_items WHERE library_id=? AND seq>?`,
+		pluginFixtureLibraryID, max(0, n-4000)); err != nil {
+		return fmt.Errorf("seed plugin numeric facet: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_owner_tags(key,tag)
+		SELECT ?+seq,'featured clips' FROM plugin_items WHERE library_id=? AND seq>?
+		ON CONFLICT DO NOTHING`, core.PluginKeyOffset, pluginFixtureLibraryID, n-max(1, n/125)); err != nil {
+		return fmt.Errorf("seed plugin share labels: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO plugin_item_field_tally(library_id,level,field,v_text,v_lower,v_fold,cnt,rep_ref)

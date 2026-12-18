@@ -229,7 +229,12 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	}
 	// A shared receipt must be claimable immediately on another node. The
 	// local capacity-recovery path also needs an exact admission response.
-	tx, err := s.opts.DB.BeginTx(ctx, nil)
+	var txOptions *sql.TxOptions
+	if store.DialectOf(s.opts.DB) == store.Postgres {
+		// The policy fence reads a fresh snapshot after taking its lock.
+		txOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := s.opts.DB.BeginTx(ctx, txOptions)
 	if err != nil {
 		return nil, err
 	}

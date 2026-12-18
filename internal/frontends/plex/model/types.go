@@ -570,6 +570,7 @@ type Hub struct {
 	Size                  int    `plex:"size"`
 	TotalSize             *int   `plex:"totalSize"`
 	MembershipSize        *int   `plex:"-"`
+	ShelfGeneration       string `plex:"-"`
 	More                  bool   `plex:"more"`
 	Style                 string `plex:"style,omitempty"`
 	Promoted              *bool  `plex:"promoted"`

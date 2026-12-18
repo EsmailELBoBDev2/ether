@@ -331,15 +331,11 @@ func (s *Server) liveShelfCut(ctx context.Context, identity, revision string, no
 		responseexpiry.Valid(cut.until, now) && cut.checks.Valid(ctx)
 }
 
-func (s *Server) shelfURL(raw, generation string) string {
-	u, err := url.Parse(raw)
-	if err != nil || generation == "" {
+func shelfURL(raw, generation string) string {
+	if generation == "" {
 		return raw
 	}
-	q := u.Query()
-	q.Set(shelfGenerationParam, generation)
-	u.RawQuery = q.Encode()
-	return u.String()
+	return composeHubKey(raw, "", url.Values{shelfGenerationParam: {generation}})
 }
 
 // shelfToken performs one query lookup without constructing url.Values. The

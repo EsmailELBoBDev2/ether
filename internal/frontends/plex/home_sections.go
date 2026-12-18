@@ -289,7 +289,7 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 				return items, shelfIdentities(items)
 			})
 			if generation != "" {
-				items, key = members, s.shelfURL(key, generation)
+				items, key = members, shelfURL(key, generation)
 			}
 		}
 		total := len(items)
@@ -551,16 +551,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					rem := h
 					rem.ID = newID
 					s.recordPresentedHub(ctx, pr, sec.ID, mc.Hub[i])
-					if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
-						_, query, _ := strings.Cut(mc.Hub[i].Key, "?")
-						if shelfToken(query) == "" {
-							mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
-						}
-						values, _ := url.ParseQuery(query)
-						for _, param := range []string{rankedShelfParam, wideShelfParam, cleanBackdropShelfParam, episodeCountShelfParam} {
-							if value := values.Get(param); value != "" {
-								mc.Hub[i].Key = shelfPresentationValue(mc.Hub[i].Key, param, value)
-							}
+					if key, err := url.Parse(mc.Hub[i].Key); err == nil && strings.HasPrefix(key.Path, "/hubs/items/") {
+						if values, err := url.ParseQuery(key.RawQuery); err == nil && !values.Has(shelfGenerationParam) {
+							mc.Hub[i].Key = composeHubKey(hubItemsKey(rem, hubCtx{section: sec.ID}), "", values)
 						}
 					}
 				}

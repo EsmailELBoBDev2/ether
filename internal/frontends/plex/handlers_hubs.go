@@ -210,31 +210,7 @@ func hubItemsKey(h frontend.Hub, hc hubCtx) string {
 	if hc.related != 0 {
 		q.Set("metadataID", hc.related.String())
 	}
-	if len(q) > 0 {
-		k += "?" + q.Encode()
-	}
-
-	return k
-}
-
-// Keep the PMS metadata subset for unpaged hubKey reads. Clients that use
-// container paging on the same URL can continue through the full-row route.
-func pageableHubKey(detail, listing string) string {
-	path, query, _ := strings.Cut(listing, "?")
-	id, ok := strings.CutPrefix(path, "/hubs/items/")
-	if !ok {
-		return detail
-	}
-	identifier, err := url.PathUnescape(id)
-	if err != nil {
-		return detail
-	}
-	q, err := url.ParseQuery(query)
-	if err != nil {
-		return detail
-	}
-	q.Set("etherHub", identifier)
-	return detail + "?" + q.Encode()
+	return composeHubKey(k, "", q)
 }
 
 func (s *Server) renderHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx) model.Hub {
@@ -558,8 +534,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if key == "" {
 			key = hubItemsKey(h, hc)
 		}
+		linkGeneration := generation
+		if hc.section == 0 && h.Key == 0 && !h.More {
+			linkGeneration = ""
+		}
 		mh := model.Hub{
-			Key:            s.shelfURL(key, generation),
+			Key:            shelfURL(key, linkGeneration),
 			Title:          h.Title,
 			Type:           typ,
 			HubIdentifier:  h.ID,
@@ -568,9 +548,10 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			More:           h.More,
 			Style:          style,
 			PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10,
-			Metadata:       md,
-			TotalSize:      canonicalTotal,
-			MembershipSize: membershipSize,
+			Metadata:        md,
+			TotalSize:       canonicalTotal,
+			MembershipSize:  membershipSize,
+			ShelfGeneration: generation,
 		}
 		if h.ID == "tv.upnext" {
 			mh.UpNext = model.Ptr(true)
@@ -579,7 +560,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			mh.Promoted = model.Ptr(h.Promoted)
 		}
 		if len(keys) > 0 {
-			mh.HubKey = s.shelfURL("/library/metadata/"+strings.Join(keys, ","), generation)
+			mh.HubKey = shelfURL("/library/metadata/"+strings.Join(keys, ","), linkGeneration)
 			if mh.More {
 				mh.HubKey = pageableHubKey(mh.HubKey, mh.Key)
 			}

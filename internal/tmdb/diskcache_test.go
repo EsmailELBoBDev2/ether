@@ -376,3 +376,54 @@ func TestBulkCatalogueResponseDoesNotFillDiskCache(t *testing.T) {
 		t.Fatalf("bulk request created the disk cache: %v", err)
 	}
 }
+
+func TestDiskCacheRenewsExpiredSeedWithoutRewritingBody(t *testing.T) {
+	d := newDiskCache(t.TempDir(), 0, 0)
+	defer d.close()
+	digest := cacheDigest("https://api.example/3/movie/550/images")
+	slot := d.slot(digest)
+	body := []byte(`{"backdrops":[]}`)
+	d.writeBatch(map[int]diskWrite{slot: {digest: digest, seed: true, entry: cacheEntry{
+		body: body, expires: time.Now().Add(-time.Hour),
+	}}})
+	if d.db == nil {
+		t.Fatal("cache database was not opened")
+	}
+	if _, err := d.db.Exec(`CREATE TRIGGER preserve_seed_body BEFORE UPDATE ON bodies
+		BEGIN SELECT RAISE(ABORT, 'body was rewritten'); END`); err != nil {
+		t.Fatal(err)
+	}
+	db := d.db
+	d.writeBatch(map[int]diskWrite{slot: {digest: digest, seed: true, entry: cacheEntry{
+		body: body, expires: time.Now().Add(time.Hour),
+	}}})
+	got, ok := d.get(digest)
+	if !ok || !bytes.Equal(got.body, body) || d.db != db {
+		t.Fatal("expired seed was not renewed in place")
+	}
+}
+
+func TestDiskCacheRebuildsAfterNonTransientReadError(t *testing.T) {
+	d := newDiskCache(t.TempDir(), 0, 0)
+	defer d.close()
+	digest := cacheDigest("https://api.example/3/movie/550")
+	batch := map[int]diskWrite{d.slot(digest): {digest: digest, entry: cacheEntry{
+		body: []byte(`{"id":550}`), expires: time.Now().Add(time.Hour),
+	}}}
+	d.writeBatch(batch)
+	if d.db == nil {
+		t.Fatal("cache database was not opened")
+	}
+	// A broken schema returns SQLITE_ERROR and is just as disposable as
+	// a database that SQLite can't open.
+	if _, err := d.db.Exec("DROP TABLE bodies"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.get(digest); ok || !d.rebuild.Load() {
+		t.Fatal("read did not mark the broken database for rebuild")
+	}
+	d.writeBatch(batch)
+	if _, ok := d.get(digest); !ok {
+		t.Fatal("write did not rebuild the broken database")
+	}
+}

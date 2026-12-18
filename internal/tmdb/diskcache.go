@@ -3,6 +3,7 @@ package tmdb
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
@@ -38,8 +40,9 @@ type diskCache struct {
 	slots    int
 	maxEntry int
 
-	dbMu sync.Mutex
-	db   *sql.DB
+	dbMu    sync.RWMutex
+	db      *sql.DB
+	rebuild atomic.Bool // readers flag the open database for the next writer
 	// A bad payload is repaired on the next write to its slot.
 	badSlots map[int][sha256.Size]byte
 
@@ -78,7 +81,8 @@ func (d *diskCache) slot(digest [sha256.Size]byte) int {
 	return int(binary.BigEndian.Uint32(digest[:4]) % uint32(d.slots))
 }
 
-// open requires dbMu. Reads do not create a database or run schema writes.
+// open requires the exclusive dbMu lock. Reads do not create a database or
+// run schema writes.
 func (d *diskCache) open(write bool) (*sql.DB, error) {
 	if d.db != nil {
 		return d.db, nil
@@ -124,25 +128,34 @@ func (d *diskCache) get(digest [sha256.Size]byte) (cacheEntry, bool) {
 	if d == nil {
 		return cacheEntry{}, false
 	}
-	d.dbMu.Lock()
+	d.dbMu.RLock()
+	if d.db == nil && !d.rebuild.Load() {
+		d.dbMu.RUnlock()
+		d.openForRead()
+		d.dbMu.RLock()
+	}
 	select {
 	case <-d.stopping:
-		d.dbMu.Unlock()
+		d.dbMu.RUnlock()
 		return cacheEntry{}, false
 	default:
 	}
-	db, err := d.open(false)
-	d.dbMu.Unlock()
-	if err != nil {
+	db := d.db
+	if db == nil || d.rebuild.Load() {
+		d.dbMu.RUnlock()
 		return cacheEntry{}, false
 	}
 	var packed, hash []byte
 	var expires int64
 	var etag string
 	slot := d.slot(digest)
-	err = db.QueryRow(`SELECT b.body, m.hash, m.expires, m.etag
+	err := db.QueryRow(`SELECT b.body, m.hash, m.expires, m.etag
 		FROM responses m JOIN bodies b USING (slot) WHERE m.slot=? AND m.digest=?`,
 		slot, digest[:]).Scan(&packed, &hash, &expires, &etag)
+	if diskCacheNeedsRebuild(err) {
+		d.rebuild.Store(true)
+	}
+	d.dbMu.RUnlock()
 	if err != nil {
 		return cacheEntry{}, false
 	}
@@ -153,14 +166,44 @@ func (d *diskCache) get(digest [sha256.Size]byte) (cacheEntry, bool) {
 	entry.body = unpackDiskBody(packed, hash, d.maxEntry)
 	if entry.body == nil {
 		d.dbMu.Lock()
-		if d.badSlots == nil {
-			d.badSlots = make(map[int][sha256.Size]byte)
+		if d.db == db {
+			if d.badSlots == nil {
+				d.badSlots = make(map[int][sha256.Size]byte)
+			}
+			d.badSlots[slot] = digest
 		}
-		d.badSlots[slot] = digest
 		d.dbMu.Unlock()
 		return cacheEntry{}, false
 	}
 	return entry, true
+}
+
+func (d *diskCache) openForRead() {
+	d.dbMu.Lock()
+	defer d.dbMu.Unlock()
+	select {
+	case <-d.stopping:
+		return
+	default:
+	}
+	if !d.rebuild.Load() {
+		if _, err := d.open(false); diskCacheNeedsRebuild(err) {
+			d.rebuild.Store(true)
+		}
+	}
+}
+
+func diskCacheNeedsRebuild(err error) bool {
+	var dbErr *sqlite.Error
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &dbErr) {
+		return false
+	}
+	switch dbErr.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT:
+		return false
+	default:
+		return true
+	}
 }
 
 func unpackDiskBody(packed, hash []byte, maxEntry int) []byte {
@@ -238,45 +281,48 @@ func (d *diskCache) drain() {
 
 func (d *diskCache) writeBatch(batch map[int]diskWrite) {
 	d.dbMu.Lock()
-	db, err := d.open(true)
-	badSlots := make(map[int][sha256.Size]byte)
-	for slot := range batch {
-		if digest, bad := d.badSlots[slot]; bad {
-			badSlots[slot] = digest
+	defer d.dbMu.Unlock()
+	// Reads only flag the database. The writer holds the exclusive lock
+	// through close, removal and reopen, including on Windows.
+	alreadyRebuilding := d.rebuild.Load()
+	if alreadyRebuilding && !d.discardDB() {
+		return
+	}
+	write := func() error {
+		db, err := d.open(true)
+		if err != nil {
+			return err
+		}
+		return d.commitBatch(db, batch, d.badSlots)
+	}
+	err := write()
+	if diskCacheNeedsRebuild(err) {
+		d.rebuild.Store(true)
+		if !alreadyRebuilding && d.discardDB() {
+			err = write()
+			d.rebuild.Store(diskCacheNeedsRebuild(err))
+		}
+	}
+	if err == nil {
+		for slot := range batch {
 			delete(d.badSlots, slot)
 		}
 	}
-	d.dbMu.Unlock()
-	if err != nil {
-		return
+}
+
+// discardDB requires the exclusive dbMu lock. Leave the rebuild flag set
+// after a failed removal so the next batch can try again.
+func (d *diskCache) discardDB() bool {
+	if d.db != nil {
+		_ = d.db.Close()
+		d.db = nil
 	}
-	err = d.commitBatch(db, batch, badSlots)
-	var dbErr *sqlite.Error
-	if errors.As(err, &dbErr) {
-		switch dbErr.Code() & 0xff {
-		case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
-			// Only the writer can discard and rebuild a corrupt cache.
-			d.dbMu.Lock()
-			_ = db.Close()
-			d.db = nil
-			if os.Remove(filepath.Join(d.dir, diskCacheFilename)) == nil {
-				db, err = d.open(true)
-			}
-			d.dbMu.Unlock()
-			if err == nil {
-				err = d.commitBatch(db, batch, nil)
-			}
-		}
+	if err := os.Remove(filepath.Join(d.dir, diskCacheFilename)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
 	}
-	if err != nil {
-		d.dbMu.Lock()
-		for slot, digest := range badSlots {
-			if _, marked := d.badSlots[slot]; !marked {
-				d.badSlots[slot] = digest
-			}
-		}
-		d.dbMu.Unlock()
-	}
+	clear(d.badSlots)
+	d.rebuild.Store(false)
+	return true
 }
 
 // The cache is optional, so I/O failures never fail a TMDB request.
@@ -324,9 +370,13 @@ func (d *diskCache) writeEntry(tx *sql.Tx, z *gzip.Writer, slot int, w diskWrite
 	}
 	sum := sha256.Sum256(entry.body)
 	sameBody := !repair && bytes.Equal(sum[:], hash)
-	if sameBody && bytes.Equal(w.digest[:], digest) &&
-		(w.seed || time.Now().UnixNano() < expires && entry.etag == etag) {
-		return nil
+	if sameBody && bytes.Equal(w.digest[:], digest) {
+		fresh := time.Now().UnixNano() < expires
+		// An artwork seed can renew an expired derived row. If TMDB
+		// supplied a validator for this payload, let its endpoint revalidate.
+		if w.seed && etag != "" || fresh && (w.seed || entry.etag == etag) {
+			return nil
+		}
 	}
 	if !sameBody {
 		var buf bytes.Buffer

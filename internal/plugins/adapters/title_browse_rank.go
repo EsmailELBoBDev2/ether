@@ -48,3 +48,13 @@ func (c *KindCatalog) PublishViewerShelfAdmission(ctx context.Context, lib core.
 	}
 	return c.items.PublishShelfAdmission(ctx, viewer, rec.LibraryID, pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy))
 }
+
+// CollectionCardRank compiles the same viewer predicates as a plugin title page.
+// Its caller probes plugin_items by the saved member's item reference.
+func (c *KindCatalog) CollectionCardRank(ctx context.Context, lib core.Library, policy libraryfilter.PluginTitlePolicy) (string, []any, error) {
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return "", nil, err
+	}
+	return c.items.CollectionCardRank(pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy))
+}

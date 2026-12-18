@@ -2051,6 +2051,7 @@ type Continue interface {
 
 // ContinueOptions configures a Continue selector.
 type ContinueOptions struct {
+	IndexedHome         func(context.Context) bool
 	PreloadRatings      func(context.Context, *core.User, []core.Title) context.Context
 	ShowOnDeck          func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
 	PrepareShowOnDeck   func(context.Context, []core.RatingKey)
@@ -2062,6 +2063,8 @@ type ContinueOptions struct {
 	Grandchildren       func(context.Context, core.RatingKey) ([]core.Title, error)
 	NextEpisode         func(context.Context, core.RatingKey) (*core.Title, error)
 	NextEpisodes        func(context.Context, []core.RatingKey) (map[core.RatingKey]*core.Title, error)
+	Listed              func(context.Context, []core.Title) []core.Title
+	PrepareVisibility   func(context.Context, *core.User, []core.Title) context.Context
 	Visible             func(context.Context, *core.User, *core.Title) bool
 	SameDayUnavailable  func(context.Context, *core.Title) bool
 	PrepareAvailability func(context.Context, []core.Title) func(*core.Title) bool

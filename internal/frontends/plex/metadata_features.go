@@ -376,6 +376,28 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 		for key := range grouped {
 			keys = append(keys, key)
 		}
+		if indexed, ok := reader.(interface {
+			HomeCardOrder(context.Context, *frontend.User, []frontend.RatingKey, []frontend.RatingKey) (map[frontend.RatingKey]frontend.HomeEpisodeGroup, error)
+		}); ok {
+			var episodes []frontend.RatingKey
+			for _, title := range ts {
+				if title.Type == frontend.TypeEpisode && grouped[titleShow(&title)] {
+					episodes = append(episodes, title.Key)
+				}
+			}
+			v.homeGroups, err = indexed.HomeCardOrder(ctx, pr.User, keys, episodes)
+			if err != nil {
+				s.warnEnrichment(ctx, pr, "read saved episode positions", start, err)
+				v.homeGroups = map[frontend.RatingKey]frontend.HomeEpisodeGroup{}
+			}
+			v.children = make(map[frontend.RatingKey]int, len(showCards))
+			for show := range showCards {
+				if layout, ok := v.homeGroups[show]; ok {
+					v.children[show] = len(layout.Counts)
+				}
+			}
+			return v
+		}
 		groups, err := reader.HomeGroups(ctx, pr.User, keys)
 		if !errors.Is(err, frontend.ErrUnsupported) {
 			v.homeGroups = groups

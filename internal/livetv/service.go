@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -3087,6 +3088,15 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	// Bulk edits share this source lock, so refresh cannot restore a stale
 	// enabled/favourite/group snapshot over an edit that already succeeded.
 	if err := s.lockSourceEdits(ctx, tx, []string{src.ID}); err != nil {
+		return src, err
+	}
+	labels := make(map[string]struct{})
+	for _, p := range g.Programmes {
+		if p.Item.Rating != "" {
+			labels[p.Item.Rating] = struct{}{}
+		}
+	}
+	if err := writeCatchUpRatings(ctx, tx, slices.Collect(maps.Keys(labels))); err != nil {
 		return src, err
 	}
 	var storage string

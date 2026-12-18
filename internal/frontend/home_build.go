@@ -11,9 +11,6 @@ import (
 
 type homeBuildKey struct{}
 
-// HomeFirstPaintBudget bounds how long a cold Home request waits for its first rows.
-const HomeFirstPaintBudget = 12 * time.Second
-
 // WithHomeResponseBudget marks routes with a separate HTTP response budget.
 func WithHomeResponseBudget(ctx context.Context, budget time.Duration) context.Context {
 	return context.WithValue(ctx, homeBuildKey{}, time.Now().Add(budget))
@@ -86,9 +83,4 @@ func FullHomeBuild(ctx context.Context) bool {
 // foreground's ready-only personalization path.
 func WithFullHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return core.WithFullHomeWorkPending(ctx, pending)
-}
-
-// WithHomeModelWait lets a full Home build join a cold recommendation model.
-func WithHomeModelWait(ctx context.Context) context.Context {
-	return core.WithHomeModelWait(ctx)
 }

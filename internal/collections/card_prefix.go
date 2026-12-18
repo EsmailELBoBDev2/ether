@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/text/cases"
 )
@@ -93,7 +96,7 @@ type cardNameCursor struct {
 	id   int64
 }
 
-func (s *Service) collectionCardPrefixBatch(ctx context.Context, prefix string, limit int, after *cardNameCursor) ([]core.RatingKey, *cardNameCursor, error) {
+func (s *Service) collectionCardPrefixBatch(ctx context.Context, prefix string, limit int, after *cardNameCursor, admission string, admittedArgs []any) ([]core.RatingKey, *cardNameCursor, error) {
 	name := cardNameOrder(store.DialectOf(s.db))
 	seek := name + ">=?"
 	args := []any{prefix}
@@ -104,6 +107,10 @@ func (s *Service) collectionCardPrefixBatch(ctx context.Context, prefix string, 
 	if after != nil {
 		seek += " AND (" + name + ",id)>(?,?)"
 		args = append(args, after.name, after.id)
+	}
+	if admission != "" {
+		seek += " AND (" + admission + ")"
+		args = append(args, admittedArgs...)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT card_name_folded,id FROM collections_specs
 		WHERE browse_mode<>0 AND owner_user_id=0 AND `+seek+` ORDER BY `+name+`,id LIMIT ?`, append(args, limit)...)
@@ -127,8 +134,97 @@ func (s *Service) FindCollectionCardKeys(ctx context.Context, prefix string, lim
 	if prefix == "" || limit <= 0 {
 		return nil, nil
 	}
-	keys, _, err := s.collectionCardPrefixBatch(ctx, foldCardName.String(prefix), min(limit, core.MaxCollectionCards), nil)
+	keys, _, err := s.collectionCardPrefixBatch(ctx, foldCardName.String(prefix), min(limit, core.MaxCollectionCards), nil, "", nil)
 	return keys, err
+}
+
+// WithPluginCardPolicy installs the indexed plugin-library viewer predicate.
+func WithPluginCardPolicy(policy func(context.Context, *core.User) (string, []any, error)) Option {
+	return func(s *Service) { s.pluginCardPolicy = policy }
+}
+
+type cardMembershipPredicate interface {
+	CollectionCardMemberExists(context.Context, core.Filter, int64) (string, []any, error)
+	CollectionCardFacetExists(context.Context, core.Filter, string, string) (string, []any, error)
+}
+
+func (s *Service) cardPrefixAdmission(ctx context.Context, viewer *core.User) (string, []any, error) {
+	source, ok := s.cat.(cardMembershipPredicate)
+	if !ok {
+		return "", nil, nil
+	}
+	d := store.DialectOf(s.db)
+	doc := func(key string) string { return store.JSONText(d, "spec_json", key) }
+	firstSource := "json_extract(spec_json,'$.sources[0].kind')"
+	rule := func(key string) string { return "json_extract(spec_json,'$.rules[0]." + key + "')" }
+	ruleString := "json_type(spec_json,'$.rules[0].value')='text'"
+	count := func(key string) string { return "COALESCE(json_array_length(spec_json,'$." + key + "'),0)" }
+	if d == store.Postgres {
+		firstSource = "(CAST(spec_json AS json)->'sources'->0->>'kind')"
+		rule = func(key string) string { return "(CAST(spec_json AS json)->'rules'->0->>'" + key + "')" }
+		ruleString = "json_typeof(CAST(spec_json AS json)->'rules'->0->'value')='string'"
+		count = func(key string) string {
+			value := "CAST(spec_json AS json)->'" + key + "'"
+			return "(CASE WHEN json_typeof(" + value + ")='array' THEN json_array_length(" + value + ") ELSE 0 END)"
+		}
+	}
+	facet := "(COALESCE(CASE WHEN CAST(" + doc("localOnly") + " AS TEXT) IN ('true','1') AND " +
+		doc("match") + "='all' AND " + doc("sort") + "='popularity' AND CAST(" + doc("sortDesc") + " AS TEXT) IN ('true','1') AND " +
+		firstSource + "='catalog' AND " + count("sources") + "=1 AND " + count("rules") + "=1 AND " +
+		count("exclude") + "=0 AND " + count("excludeKeys") + "=0 AND " + count("contentScope") + "=0 AND " +
+		doc("rotate") + " IS NULL AND COALESCE(" + doc("releaseMode") + ",'') NOT IN ('mixed','upcoming') AND " +
+		"browse_type<>'mixed' AND " + rule("field") + " IN ('genre','studio') AND " + rule("op") + " IN ('is','in') AND " +
+		ruleString + " THEN 1 ELSE 0 END,0)=1)"
+	predicates := []string{"COALESCE(" + firstSource + ",'') LIKE '" + etherRowPrefix + "%'"}
+	var args []any
+	if s.pluginCardPolicy == nil {
+		predicates = append(predicates, "EXISTS (SELECT 1 FROM collections_plugin_members p WHERE p.spec_id=collections_specs.id)")
+	} else {
+		policy, bind, err := s.pluginCardPolicy(ctx, viewer)
+		if err != nil {
+			return "", nil, err
+		}
+		mode := "COALESCE(" + doc("releaseMode") + ",'')"
+		days := "COALESCE(" + store.JSONInt(d, "spec_json", "lookaheadDays") + ",0)"
+		predicates = append(predicates, `(build_hash<>'' AND EXISTS (
+			SELECT 1 FROM collections_plugin_members p
+			JOIN plugin_items i ON i.item_ref=p.item_ref
+			JOIN collections_members cm ON cm.spec_id=p.spec_id AND cm.pos=p.pos
+			LEFT JOIN state_watch w ON w.user_id=? AND w.rating_key=cm.key
+			WHERE p.spec_id=collections_specs.id AND `+catalog.CollectionCardPersonalPredicate(d, "p.shared")+`
+			AND (`+mode+` NOT IN ('mixed','upcoming') OR (
+				(i.released>0 OR `+mode+`='mixed') AND i.released<=?+86400*`+days+` AND
+				(`+mode+`<>'upcoming' OR i.released>?)))
+			AND (`+policy+`)))`)
+		now := s.now().Unix()
+		args = append(args, viewer.ID, now, now)
+		args = append(args, bind...)
+	}
+
+	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
+		filter, fits, err := s.cardFilter(ctx, viewer, typ)
+		if err != nil {
+			return "", nil, err
+		}
+		if !fits {
+			continue
+		}
+		filter.Group = nil
+		member, bind, err := source.CollectionCardMemberExists(ctx, filter, viewer.ID)
+		if err != nil {
+			return "", nil, err
+		}
+		facetMember, facetArgs, err := source.CollectionCardFacetExists(ctx, filter, rule("field"), rule("value"))
+		if err != nil {
+			return "", nil, err
+		}
+		predicates = append(predicates, "(browse_type IN (?,'mixed') AND (("+facet+" AND "+facetMember+") OR (NOT "+facet+
+			" AND build_hash<>'' AND "+member+")))")
+		args = append(args, typ)
+		args = append(args, facetArgs...)
+		args = append(args, bind...)
+	}
+	return strings.Join(predicates, " OR "), args, nil
 }
 
 // FindCollectionCards returns ordered, viewer-visible Home cards. The cap
@@ -142,15 +238,25 @@ func (s *Service) FindCollectionCards(ctx context.Context, viewer *core.User, pr
 	}
 	prefix = foldCardName.String(prefix)
 	limit = min(limit, core.MaxCollectionCards)
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	admission, args, err := s.cardPrefixAdmission(ctx, viewer)
+	if err != nil {
+		responseexpiry.Note(ctx, s.now())
+		return nil, err
+	}
 	var cards []core.Collection
 	var after *cardNameCursor
+	// The name index bounds each read. Member admission can reject any
+	// number of names, so only admitted cards count toward the shelf limit.
 	for len(cards) < limit {
-		keys, next, err := s.collectionCardPrefixBatch(ctx, prefix, core.MaxCollectionCards, after)
+		keys, next, err := s.collectionCardPrefixBatch(ctx, prefix, limit, after, admission, args)
 		if err != nil {
+			responseexpiry.Note(ctx, s.now())
 			return nil, err
 		}
 		headers, err := s.CollectionCardHeaders(ctx, viewer, keys)
 		if err != nil {
+			responseexpiry.Note(ctx, s.now())
 			return nil, err
 		}
 		for _, key := range keys {
@@ -161,11 +267,12 @@ func (s *Service) FindCollectionCards(ctx context.Context, viewer *core.User, pr
 				}
 			}
 		}
-		if len(keys) < core.MaxCollectionCards {
+		if len(keys) < limit {
 			break
 		}
 		after = next
 	}
+
 	return cards, nil
 }
 

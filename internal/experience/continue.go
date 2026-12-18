@@ -8,11 +8,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	watchstate "github.com/braedonsaunders/ether/internal/state"
 )
 
 // Continue coordinates resume and next-episode selection using viewer-scoped dependencies.
 type Continue struct {
+	IndexedHome func(context.Context) bool
 	// ShowOnDeck provides the surface-specific selector for history-eligible shows.
 	ShowOnDeck func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
 	// PrepareShowOnDeck batches the history candidates before selection. It
@@ -153,7 +155,8 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 	if c.PrefetchTitles != nil && len(shows) > 0 {
 		c.PrefetchTitles(ctx, shows)
 	}
-	if c.ShowOnDeck != nil {
+	indexed := c.NextEpisodes != nil && c.IndexedHome != nil && c.IndexedHome(ctx)
+	if c.ShowOnDeck != nil && !indexed {
 		if c.PrepareShowOnDeck != nil {
 			c.PrepareShowOnDeck(ctx, shows)
 		}
@@ -202,7 +205,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		}
 		return titles
 	}
-	home := (frontend.FullHomeBuild(ctx) || frontend.HasHomeResponseBudget(ctx)) && c.NextEpisodes != nil
+	home := indexed || (frontend.FullHomeBuild(ctx) || frontend.HasHomeResponseBudget(ctx)) && c.NextEpisodes != nil
 	var homeOrder frontend.HomeEpisodeOrder
 	if home {
 		homeOrder, _ = c.EpisodeOrder.(frontend.HomeEpisodeOrder)
@@ -219,6 +222,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 			grouped, err = c.EpisodeOrder.Grouped(ctx, viewer, shows)
 		}
 		if err != nil {
+			responseexpiry.Note(ctx, c.Now())
 			return titles
 		}
 	}
@@ -379,19 +383,30 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 		grouped bool
 		result  *core.Title
 	}
+	saved, hasSeek := c.EpisodeOrder.(interface {
+		HomeSuccessors(context.Context, *core.User, map[core.RatingKey]core.RatingKey) (map[core.RatingKey]*core.Title, error)
+	})
 	var groups map[core.RatingKey]frontend.HomeEpisodeGroup
-	if homeOrder != nil && len(grouped) > 0 {
+	if !hasSeek && homeOrder != nil && len(grouped) > 0 {
 		shows := make([]core.RatingKey, 0, len(grouped))
 		for show := range grouped {
 			shows = append(shows, show)
 		}
-		groups, _ = homeOrder.HomeGroups(ctx, viewer, shows)
+		var err error
+		groups, err = homeOrder.HomeGroups(ctx, viewer, shows)
+		if err != nil {
+			responseexpiry.Note(ctx, c.Now())
+			if c.OnError != nil {
+				c.OnError(err)
+			}
+			return titles
+		}
 	}
 	walks := make([]walk, len(recent))
 	for i, h := range recent {
 		show := showByEpisode[h.Key]
 		walks[i].key, walks[i].grouped = h.Key, grouped[show]
-		if !grouped[show] {
+		if !grouped[show] || hasSeek {
 			continue
 		}
 		ordered := groups[show].Episodes
@@ -412,19 +427,33 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 	now := c.Now()
 	for step := 0; step < continueSuccessorLimit && ctx.Err() == nil; step++ {
 		var anchors []core.RatingKey
+		savedAnchors := make(map[core.RatingKey]core.RatingKey)
 		active := false
-		for _, w := range walks {
+		for i, w := range walks {
 			active = active || w.key != 0
 			if !w.grouped && w.key != 0 {
 				anchors = append(anchors, w.key)
+			} else if hasSeek && w.key != 0 {
+				savedAnchors[w.key] = showByEpisode[recent[i].Key]
 			}
 		}
 		if !active {
 			break
 		}
-		var next map[core.RatingKey]*core.Title
+		var next, savedNext map[core.RatingKey]*core.Title
+		var err error
 		if len(anchors) != 0 {
-			next, _ = c.NextEpisodes(ctx, anchors)
+			next, err = c.NextEpisodes(ctx, anchors)
+		}
+		if err == nil && len(savedAnchors) != 0 {
+			savedNext, err = saved.HomeSuccessors(ctx, viewer, savedAnchors)
+		}
+		if err != nil {
+			responseexpiry.Note(ctx, c.Now())
+			if c.OnError != nil {
+				c.OnError(err)
+			}
+			break
 		}
 		var candidates []core.Title
 		var keys []core.RatingKey
@@ -435,15 +464,19 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 				continue
 			}
 			candidate := next[w.key]
-			if w.grouped && step < len(w.ordered) {
-				candidate = &w.ordered[step]
+			if w.grouped {
+				if hasSeek {
+					candidate = savedNext[w.key]
+				} else if step < len(w.ordered) {
+					candidate = &w.ordered[step]
+				}
 			}
 			if candidate == nil || candidate.Key == w.key {
 				w.key = 0
 				continue
 			}
 			w.key = candidate.Key
-			if candidate.Season != 0 {
+			if candidate.Episode > 0 && (candidate.Season > 0 || w.grouped && hasSeek) {
 				byWalk[i] = candidate
 				candidates = append(candidates, *candidate)
 				keys = append(keys, candidate.Key)
@@ -459,8 +492,11 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 			}
 		}
 		visibleCtx := ctx
-		if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) {
-			visibleCtx = c.PrepareVisibility(ctx, viewer, candidates)
+		if c.PreloadRatings != nil {
+			visibleCtx = c.PreloadRatings(visibleCtx, viewer, candidates)
+		}
+		if c.PrepareVisibility != nil {
+			visibleCtx = c.PrepareVisibility(visibleCtx, viewer, candidates)
 		}
 		unavailable := func(t *core.Title) bool { return c.SameDayUnavailable(ctx, t) }
 		if c.PrepareAvailability != nil {
@@ -468,6 +504,10 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 		}
 		statuses, err := c.State.GetMany(ctx, viewer.ID, keys)
 		if err != nil {
+			responseexpiry.Note(ctx, c.Now())
+			if c.OnError != nil {
+				c.OnError(err)
+			}
 			break
 		}
 		for i, candidate := range byWalk {

@@ -170,7 +170,6 @@ type Server struct {
 	plexEncoderMu     sync.RWMutex
 	plexEncoder       SegmentedEncoder
 	homeSharedMu      sync.Mutex
-	homeShared        map[string]*homeSharedEntry
 	hubCandidateCache *lru.Cache[hubCandidateKey, hubCandidateSnapshot]
 	shelfRefMu        sync.Mutex
 	shelfRefs         map[string]shelfRef
@@ -732,8 +731,6 @@ func (s *Server) attachExperienceLocked(exp frontend.Experience, curSvc *hostSer
 		if _, hasRev, _ := exp.HomeRevision(s.ctx, nil); hasRev {
 			hc := newHomeCache()
 			s.homePtr.Store(hc)
-			s.wg.Add(1)
-			go s.homeRefresher()
 		}
 	}
 	secs := s.buildSections()
@@ -935,9 +932,6 @@ func (s *Server) Close() error {
 		s.guidResolveClosed = true
 		s.guidResolveMu.Unlock()
 		s.pauseDownloads(true)
-		if home != nil {
-			home.work.Wait()
-		}
 		s.liveDiscovery.mu.Lock()
 		s.liveDiscovery.closed = true
 		if s.liveDiscovery.idleTimer != nil {

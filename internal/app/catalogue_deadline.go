@@ -67,12 +67,9 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 	regular := withDeadline(admission, nil)
 	authenticated := withDeadline(nil, nil)
 	bulk := withDeadline(sqliteBulkAdmission, sqliteBulkRender)
-	var smallHome, plexHome http.Handler
+	var smallHome http.Handler
 	if (surface == "plex" || surface == "jellyfin" || surface == "emby") && smallCatalogueHost() {
-		smallHome = homeResponseHandler(surface, serve(nil, nil), true, false)
-	}
-	if surface == "plex" {
-		plexHome = homeResponseHandler(surface, serve(nil, nil), smallHome != nil, true)
+		smallHome = homeResponseHandler(surface, serve(nil, nil), true)
 	}
 	var reserve *semaphore.Weighted
 	if len(reserves) != 0 {
@@ -118,7 +115,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		hubOverview := plexHome != nil && plexHubOverview(surface, r)
+		hubOverview := plexHubOverview(surface, r)
 		floorHome := smallHome != nil && smallHostHomeRoute(surface, r)
 		if !hubOverview && !floorHome && !catalogueDeadlineRoute(surface, r) {
 			// Direct metadata and queue responses render viewer state outside
@@ -178,11 +175,10 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		} else if sqliteReadGate != nil {
 			ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
 		}
-		if hubOverview {
-			plexHome.ServeHTTP(w, r.WithContext(ctx))
-			return
+		if hubOverview && smallHome != nil {
+			ctx = frontend.WithSmallHostHomeRead(ctx)
 		}
-		if floorHome {
+		if floorHome && !hubOverview {
 			smallHome.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}

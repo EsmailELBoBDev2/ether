@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -102,7 +103,7 @@ func (c *Catalog) storedSuccessorDetails(ctx context.Context, keys []core.Rating
 // storedSuccessorWindows reads the eight candidates the stored successor
 // walk can consider from each anchor. The canonical window applies air-date
 // admission after taking eight, while provider orders apply it before.
-func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, uid *int64) (map[core.RatingKey][]core.RatingKey, error) {
+func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, uid *int64, allowResume bool) (map[core.RatingKey][]core.RatingKey, error) {
 	source := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
 		json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]'),json_extract(value,'$[6]') FROM json_each(?)`
 	array := "json_group_array"
@@ -116,21 +117,37 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 	args := []any{string(encoded), now.Unix(), now.UTC().Format(time.DateOnly)}
 	watched := ""
 	if uid != nil {
+		finished := continueFinishedSQL("w")
+		if allowResume {
+			finished += fmt.Sprintf(" AND NOT (w.view_offset_ns>0 AND (w.duration_ns<=0 OR w.view_offset_ns<%g*w.duration_ns))", core.WatchedThreshold)
+		}
 		watched = ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=clock.uid
-			AND w.rating_key=t.key AND ` + continueFinishedSQL("w") + ` LIMIT 1 OFFSET 0)`
+			AND w.rating_key=t.key AND ` + finished + ` LIMIT 1 OFFSET 0)`
 		args = append(args, *uid)
 	}
 	user := "0"
 	if uid != nil {
 		user = "CAST(? AS BIGINT)"
 	}
-	query := `WITH anchors(anchor_key,show_key,season,episode,provider,order_kind,air_date) AS (` + source + `),
-	clock(now_ts,today,uid) AS (SELECT CAST(? AS BIGINT),CAST(? AS TEXT),` + user + `)
+	query := `WITH requested(anchor_key,show_key,season,episode,provider,order_kind,air_date) AS (` + source + `),
+	clock(now_ts,today,uid) AS (SELECT CAST(? AS BIGINT),CAST(? AS TEXT),` + user + `),
+	resolved AS (
+		SELECT r.*, CASE WHEN r.season=0 AND clock.uid>0 THEN (
+			SELECT regular.key FROM state_continue_watch_candidates w
+			JOIN catalog_titles regular ON regular.key=w.rating_key
+			WHERE w.user_id=clock.uid AND w.series=r.show_key AND regular.season>0 AND regular.episode>0
+			ORDER BY w.stamp DESC,w.source_id DESC LIMIT 1) END AS regular_key
+		FROM requested r CROSS JOIN clock
+	), anchors AS (
+		SELECT r.anchor_key,r.show_key,COALESCE(t.season,r.season) AS season,COALESCE(t.episode,r.episode) AS episode,
+			r.provider,r.order_kind,r.air_date,COALESCE(r.regular_key,r.anchor_key) AS effective_key
+		FROM resolved r LEFT JOIN catalog_titles t ON t.key=r.regular_key
+	)
 	SELECT a.anchor_key, COALESCE(CASE WHEN a.provider='' THEN (
 		SELECT CAST(` + array + `(key ORDER BY season,episode) AS TEXT) FROM (
 			SELECT t.key,t.season,t.episode,t.adult,t.release_known,t.released_ts
 			FROM catalog_titles t` + c.indexedBy("catalog_titles_show") + `
-			WHERE t.type='episode' AND t.show_key=a.show_key AND t.season>0 AND t.key<5000000000000000
+			WHERE t.type='episode' AND t.show_key=a.show_key AND t.season>0 AND t.episode>0
 			  AND (t.season,t.episode)>(CASE WHEN a.season>0 THEN a.season ELSE 0 END, CASE WHEN a.season>0 THEN a.episode ELSE 0 END)
 			  ` + watched + `
 			ORDER BY t.season,t.episode LIMIT 8
@@ -141,9 +158,9 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 			FROM catalog_order_episodes e CROSS JOIN catalog_titles t
 			LEFT JOIN catalog_title_overrides d ON d.key=e.episode_key AND d.field='releaseDate'
 			LEFT JOIN catalog_order_episodes previous ON previous.show_key=e.show_key AND previous.provider=e.provider
-			  AND previous.order_kind=e.order_kind AND previous.episode_key=a.anchor_key
+			  AND previous.order_kind=e.order_kind AND previous.episode_key=a.effective_key
 			WHERE t.key=e.episode_key AND e.show_key=a.show_key AND e.provider=a.provider AND e.order_kind=a.order_kind
-			  AND e.season>0 AND t.adult=0
+			  AND e.season>0 AND e.episode>0 AND t.episode>0 AND t.adult=0
 			  AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=clock.today)
 			    OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.release_known=1 AND t.released_ts<=clock.now_ts))
 			  AND ((previous.episode_key IS NOT NULL AND (e.season,e.episode)>(previous.season,previous.episode))

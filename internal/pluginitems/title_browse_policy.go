@@ -249,3 +249,14 @@ func projectedTextValues(d store.Dialect, fields []string) string {
 	}
 	return "SELECT trim(v.value) AS value FROM json_each(i.fields) f CROSS JOIN json_each(CASE f.type WHEN 'array' THEN f.value WHEN 'text' THEN json_array(f.value) ELSE '[]' END) v WHERE f.key IN (" + keys + ") AND v.type='text' AND trim(v.value)<>''"
 }
+
+// CollectionCardRank applies a live browse policy to an indexed plugin item
+// reference even when this viewer has no published shelf generation yet.
+func (s *Service) CollectionCardRank(rank TitleRankPolicy) (string, []any, error) {
+	d := store.DialectOf(s.db)
+	rank.ProbeGenreByItem = true
+	predicate, args := rank.predicate(d, pluginRatingKeySQL("i.seq"),
+		positiveRankField(d == store.Postgres, []string{"popularity", "fans", "listeners"}, false),
+		positiveRankField(d == store.Postgres, rank.DurationFields(), true))
+	return predicate, args, nil
+}

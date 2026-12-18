@@ -3,7 +3,6 @@ package livetv
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"

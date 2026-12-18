@@ -1135,6 +1135,9 @@ func (a *App) runSpecialist(ctx context.Context) error {
 	}
 	stopPlacement := a.startLiveTVPlacement(ctx)
 	defer a.stopStep("live TV placement", startup.StopWork{Kind: "live_tv"}, stopPlacement)
+	if a.stats != nil {
+		background.start(func() { a.stats.Run(ctx) })
+	}
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	if !a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
 		background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })

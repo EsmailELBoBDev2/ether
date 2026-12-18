@@ -153,12 +153,15 @@ type Options struct {
 	SessionExists  func(string) bool
 	Session        func(string) (*core.PlaySession, bool)
 	LiveSessions   func() []*core.PlaySession
-	LocalityReason func(ip string, remote bool) string
-	Playback       core.Playback
-	Providers      func() []usenet.ProviderStats
-	Indexers       func(context.Context) ([]newznab.Remaining, error)
-	Logger         *slog.Logger
-	Now            func() time.Time
+	// OwnsLiveSamples prevents serving nodes from resampling sessions owned
+	// by a dedicated worker under their own history and node identity.
+	OwnsLiveSamples func() bool
+	LocalityReason  func(ip string, remote bool) string
+	Playback        core.Playback
+	Providers       func() []usenet.ProviderStats
+	Indexers        func(context.Context) ([]newznab.Remaining, error)
+	Logger          *slog.Logger
+	Now             func() time.Time
 	// NodeID identifies this node in a cluster. Plays are tagged with it and
 	// New closes only this node's unfinished plays. Empty for a standalone
 	// server, which therefore closes every unfinished play as before.
@@ -964,7 +967,7 @@ func (s *Service) samplePlays(ctx context.Context, databaseDown bool) {
 			}
 		}
 	}
-	if s.opts.LiveSessions != nil {
+	if s.opts.LiveSessions != nil && (s.opts.OwnsLiveSamples == nil || s.opts.OwnsLiveSamples()) {
 		for _, p := range s.opts.LiveSessions() {
 			if p.ViewerState != "playing" || !core.SessionActiveStream(p) {
 				continue

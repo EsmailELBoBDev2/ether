@@ -74,7 +74,7 @@ func (s *Service) Generation() uint64 {
 	return s.gen.Load()
 }
 
-var ErrForbidden = errors.New("favorites: viewer or subject unavailable")
+var ErrForbidden = fmt.Errorf("favorites: viewer or subject unavailable: %w", core.ErrForbidden)
 
 func New(o Options) (*Service, error) {
 	if o.DB == nil || o.Active == nil || o.Allowed == nil || o.Changed == nil || o.Marked == nil {

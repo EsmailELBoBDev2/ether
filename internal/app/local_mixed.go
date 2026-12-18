@@ -168,21 +168,41 @@ func (a *App) admittedLocalMovies(ctx context.Context, viewer *core.User, f core
 	return titles, nil
 }
 
-// viewerLocalMovies uses the same library admission as detail on a mounted
-// surface. Background readers can admit a movie through any published library.
+func titleProtocol(ctx context.Context) core.Protocol {
+	if protocol := core.LiveApp(ctx); protocol != "" {
+		return core.Protocol(protocol)
+	}
+	for surface := range libraryPresentations {
+		if _, mounted := frontend.MountPrefix(ctx, surface); mounted {
+			return surface
+		}
+	}
+	return ""
+}
+
+// viewerLocalMovies uses the same library admission as detail. A background
+// caller without a surface can accept a title through any surface's own policy.
 func (a *App) viewerLocalMovies(ctx context.Context, viewer *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	if a.catalog == nil || viewer == nil || !slices.ContainsFunc(keys, func(key core.RatingKey) bool {
+	if a.catalog == nil || a.safety == nil || viewer == nil || !slices.ContainsFunc(keys, func(key core.RatingKey) bool {
 		return key.Kind() == core.KindMovie
 	}) {
 		return nil, nil
 	}
-	var protocol core.Protocol
-	for surface := range libraryPresentations {
-		if _, mounted := frontend.MountPrefix(ctx, surface); mounted {
-			protocol = surface
-			break
-		}
+	if protocol := titleProtocol(ctx); protocol != "" {
+		return a.readViewerLocalMovies(ctx, protocol, viewer, keys)
 	}
+	out := make(map[core.RatingKey]core.Title)
+	for protocol := range libraryPresentations {
+		titles, err := a.readViewerLocalMovies(ctx, protocol, viewer, keys)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, titles)
+	}
+	return out, nil
+}
+
+func (a *App) readViewerLocalMovies(ctx context.Context, protocol core.Protocol, viewer *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	read, _ := reqmemo.Do(ctx, "app:localmovies:"+string(protocol), func() (func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]core.Title, error), error) {
 		return experience.BindLocalMovieTitles(a.experienceLibraryDeps(protocol)), nil
 	})

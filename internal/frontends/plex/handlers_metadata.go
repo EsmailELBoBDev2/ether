@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -2449,24 +2450,29 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 			s.write(w, r, mc)
 			return
 		}
-		all, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, 5000)
+		// The descriptive search source owns its ranked result set. Apply
+		// Plex admission to the full set before counting or taking a page.
+		all, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, math.MaxInt)
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
 		members := s.openableTitles(withStoredPolicy(ctx), pr.User, all.Items, false)
 		seen := make(map[frontend.RatingKey]bool, len(members))
-		uniq := members[:0]
+		var selected []frontend.Title
+		total := 0
 		for _, item := range members {
-			if !seen[item.Key] {
-				seen[item.Key] = true
-				uniq = append(uniq, item)
+			if seen[item.Key] {
+				continue
 			}
+			seen[item.Key] = true
+			if total >= offset && len(selected) < size {
+				selected = append(selected, item)
+			}
+			total++
 		}
-		total := len(uniq)
 		offset = min(offset, total)
-		end := offset + min(size, total-offset)
-		mc.Metadata = s.renderTitles(ctx, pr, uniq[offset:end], renderOpts{media: true, availabilityInSQL: true})
+		mc.Metadata = s.renderTitles(ctx, pr, selected, renderOpts{media: true, membershipChecked: true})
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, total)
 		if shelfRanked(r.URL.Query(), c.RankedTop10) {

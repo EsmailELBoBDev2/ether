@@ -2248,6 +2248,7 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		return nil, nil
 	}
 	if lib.Source == core.LibraryCollection {
+		q.Offset, q.NoTotal = 0, true
 		page, err := c.SearchCollectionPage(ctx, lib, query, q, "", limit)
 		return page.Items, err
 	}

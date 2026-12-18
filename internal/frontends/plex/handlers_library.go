@@ -2635,7 +2635,7 @@ func (s *Server) sectionRecentlyViewed(w http.ResponseWriter, r *http.Request, s
 }
 
 func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := frontend.WithExactListingTotal(r.Context())
 	pr := FromContext(ctx)
 	_, size := pr.pageOf(0)
 	size = min(size, 200)
@@ -2712,7 +2712,7 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 			Offset: max(pr.Start, 0),
 			Limit:  pageSize,
 		}
-		if local && pageSize == 0 {
+		if pageSize == 0 {
 			req.Limit = 1
 		}
 		kind := sec.Type
@@ -2745,9 +2745,9 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 			vis := s.sectionVisibility(ctx, sec)
 			opts.vis, opts.section = &vis, &sec
 			opts.membershipChecked = !req.Recursive
-			if pageSize == 0 {
-				page.Items = nil
-			}
+		}
+		if pageSize == 0 {
+			page.Items = nil
 		}
 		mc.Metadata = s.renderTitles(ctx, pr, page.Items, opts)
 		mc.Size = len(mc.Metadata)

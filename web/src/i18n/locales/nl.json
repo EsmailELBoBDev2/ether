@@ -6330,6 +6330,7 @@
   "m_0d73e689bad5af": "Gelijktijdige verbeteringen",
   "m_0d73fc13612620": "Stuurt afspeelmeldingen naar de webhook-URL’s die in je Plex-account zijn opgeslagen.",
   "m_0d74d87ba972c9": "Bereidt andere waarschijnlijke afspeelacties voor als er ruimte is in de cache.",
+  "m_0d765883afe2a2": "een aanpassing om het afspelen op gang te helpen",
   "m_0d7660daf6e8de": {
     "one": "Positie {position}, kanaal #{number}; {count} volgend kanaal schuift op.",
     "other": "Positie {position}, kanaal #{number}; {count} volgende kanalen schuiven op."

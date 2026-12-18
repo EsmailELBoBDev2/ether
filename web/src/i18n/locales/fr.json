@@ -6456,6 +6456,7 @@
   "m_0d73e689bad5af": "Améliorations simultanées",
   "m_0d73fc13612620": "Envoie les notifications de lecture aux adresses de webhook enregistrées dans votre compte Plex.",
   "m_0d74d87ba972c9": "Prépare d’autres lectures probables lorsque le cache a de la place.",
+  "m_0d765883afe2a2": "un changement apporté pour faciliter le démarrage de la lecture",
   "m_0d7660daf6e8de": {
     "many": "Position {position}, canal n° {number} ; {count} chaînes suivantes sont décalées.",
     "one": "Position {position}, canal n° {number} ; {count} chaîne suivante est décalée.",

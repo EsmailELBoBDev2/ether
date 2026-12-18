@@ -2,6 +2,9 @@ package core
 
 import "net/http"
 
+// StartupRecoveryReason prefixes the decision when Ether applies startup limits.
+const StartupRecoveryReason = "Used compatibility settings after a playback startup problem"
+
 // PlaybackMediaDelivered reports whether a response has written playback
 // media bytes. Callers that need a complete response check that separately.
 func PlaybackMediaDelivered(method string, media bool, status int, written int64) bool {

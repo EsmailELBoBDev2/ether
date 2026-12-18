@@ -6330,6 +6330,7 @@
   "m_0d73e689bad5af": "Samtidiga förbättringar",
   "m_0d73fc13612620": "Skickar uppspelningsmeddelanden till webhook-adresserna som sparats på ditt Plex-konto.",
   "m_0d74d87ba972c9": "Förbereder andra troliga uppspelningar när det finns plats i cachen.",
+  "m_0d765883afe2a2": "en ändring som hjälper uppspelningen att starta",
   "m_0d7660daf6e8de": {
     "one": "Position {position}, kanal #{number}; {count} efterföljande kanal flyttas.",
     "other": "Position {position}, kanal #{number}; {count} efterföljande kanaler flyttas."

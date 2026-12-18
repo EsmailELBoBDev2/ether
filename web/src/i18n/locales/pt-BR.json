@@ -6456,6 +6456,7 @@
   "m_0d73e689bad5af": "Aprimoramentos simultâneos",
   "m_0d73fc13612620": "Envia notificações de reprodução para os endereços de webhook salvos na sua conta Plex.",
   "m_0d74d87ba972c9": "Prepara outras reproduções prováveis quando há espaço no cache.",
+  "m_0d765883afe2a2": "uma mudança para facilitar o início da reprodução",
   "m_0d7660daf6e8de": {
     "many": "Posição {position}, canal #{number}; {count} canais seguintes são deslocados.",
     "one": "Posição {position}, canal #{number}; {count} canal seguinte é deslocado.",

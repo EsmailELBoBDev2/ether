@@ -6330,6 +6330,7 @@
   "m_0d73e689bad5af": "Samanaikaiset parannukset",
   "m_0d73fc13612620": "Lähettää toistoilmoitukset Plex-tilillesi tallennettuihin webhook-osoitteisiin.",
   "m_0d74d87ba972c9": "Valmistelee muitakin todennäköisiä toistoja, jos välimuistissa on tilaa.",
+  "m_0d765883afe2a2": "muutoksen, joka auttaa toistoa käynnistymään",
   "m_0d7660daf6e8de": {
     "one": "Sijainti {position}, kanava #{number}; {count} seuraava kanava siirtyy.",
     "other": "Sijainti {position}, kanava #{number}; {count} seuraavaa kanavaa siirtyy."

@@ -234,12 +234,11 @@ func (b *Broker) forceStartupAVC(req *frontend.PlanRequest) bool {
 }
 
 func markStartupAVC(d *core.Decision) {
-	const reason = "Used compatibility settings after a playback startup problem"
 	d.StartupAVC = true
 	if d.Reason == "" {
-		d.Reason = reason
-	} else if !strings.HasPrefix(d.Reason, reason) {
-		d.Reason = reason + ". " + d.Reason
+		d.Reason = core.StartupRecoveryReason
+	} else if !strings.HasPrefix(d.Reason, core.StartupRecoveryReason) {
+		d.Reason = core.StartupRecoveryReason + ". " + d.Reason
 	}
 }
 

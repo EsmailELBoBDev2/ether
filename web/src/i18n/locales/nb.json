@@ -6330,6 +6330,7 @@
   "m_0d73e689bad5af": "Samtidige forbedringer",
   "m_0d73fc13612620": "Sender avspillingsvarsler til webhook-URL-ene som er lagret på Plex-kontoen din.",
   "m_0d74d87ba972c9": "Klargjør andre sannsynlige avspillinger når det er plass i hurtiglageret.",
+  "m_0d765883afe2a2": "en endring som hjelper avspillingen i gang",
   "m_0d7660daf6e8de": {
     "one": "Posisjon {position}, kanal #{number}; {count} påfølgende kanal forskyves.",
     "other": "Posisjon {position}, kanal #{number}; {count} påfølgende kanaler forskyves."

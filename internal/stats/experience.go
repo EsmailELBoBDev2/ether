@@ -101,6 +101,9 @@ func classifyTimelineReason(message, reason string) (kind, detail string) {
 }
 
 func classifyConversionReason(reason string, audioOnly bool) (kind, detail string) {
+	if reason == core.StartupRecoveryReason || strings.HasPrefix(reason, core.StartupRecoveryReason+". ") {
+		return "startup_recovery", ""
+	}
 	parts := strings.Split(reason, "; ")
 	causes := strings.Split(strings.Join(parts[1:], ", "), ", ")
 	// A copied HDR10 base layer can be mentioned before the audio codec

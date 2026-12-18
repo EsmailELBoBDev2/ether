@@ -6584,6 +6584,7 @@
   "m_0d73e689bad5af": "Jednoczesne ulepszenia",
   "m_0d73fc13612620": "Wysyła powiadomienia o odtwarzaniu pod adresy webhooków zapisane na koncie Plex.",
   "m_0d74d87ba972c9": "Przygotowuje inne prawdopodobne odtworzenia, gdy w pamięci podręcznej jest miejsce.",
+  "m_0d765883afe2a2": "zmiany ułatwiającej rozpoczęcie odtwarzania",
   "m_0d7660daf6e8de": {
     "few": "Pozycja {position}, kanał #{number}; przesuną się {count} kolejne kanały.",
     "many": "Pozycja {position}, kanał #{number}; przesunie się {count} kolejnych kanałów.",

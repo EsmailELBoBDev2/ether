@@ -974,16 +974,17 @@ type blockFlight struct {
 // warmTransfer bounds the time a viewer waits without block progress.
 // A trickling connection cannot keep the run alive with individual bytes.
 type warmTransfer struct {
-	ctx     context.Context
-	stop    context.CancelFunc
-	blocks  atomic.Int64
-	stalled atomic.Bool
+	ctx      context.Context
+	stop     context.CancelFunc
+	started  time.Time
+	progress atomic.Int64 // monotonic nanoseconds since started
+	stalled  atomic.Bool
 }
 
 func (w *warmTransfer) watch(done <-chan struct{}) func() {
 	ctx, stop := context.WithCancel(w.ctx)
-	last := w.blocks.Load()
-	timer := time.NewTicker(warmDemandWait)
+	joined := time.Since(w.started)
+	timer := time.NewTimer(warmDemandWait)
 	go func() {
 		defer timer.Stop()
 		for {
@@ -1000,13 +1001,14 @@ func (w *warmTransfer) watch(done <-chan struct{}) func() {
 					return
 				default:
 				}
-				current := w.blocks.Load()
-				if current == last {
-					w.stalled.Store(true)
-					w.stop()
-					return
+				last := max(joined, time.Duration(w.progress.Load()))
+				if remaining := warmDemandWait - (time.Since(w.started) - last); remaining > 0 {
+					timer.Reset(remaining)
+					continue
 				}
-				last = current
+				w.stalled.Store(true)
+				w.stop()
+				return
 			}
 		}
 	}()
@@ -2037,7 +2039,7 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	var encoderWarm *warmTransfer
 	if mode == fetchPrefetch && core.IsEncoderWarm(ctx) {
 		warmCtx, stop := context.WithCancel(ctx)
-		encoderWarm = &warmTransfer{ctx: warmCtx, stop: stop}
+		encoderWarm = &warmTransfer{ctx: warmCtx, stop: stop, started: time.Now()}
 	} else if mode == fetchPrefetch && (core.HasWarmReadWindow(ctx) || core.IsSubtitleRead(ctx)) {
 		ctx, stopWarm = context.WithCancel(ctx)
 	}
@@ -2362,6 +2364,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		defer cancel()
 		stopWire = context.AfterFunc(warm.ctx, cancel)
 		defer stopWire()
+		if warm.ctx.Err() != nil {
+			cancel()
+		}
 	}
 	recoverWarm := func() bool {
 		if warm == nil || urgent || !warm.stalled.Load() || reqCtx.Err() != nil {
@@ -2531,7 +2536,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			break
 		}
 		if warm != nil {
-			warm.blocks.Add(1)
+			warm.progress.Store(int64(time.Since(warm.started)))
 		}
 		fls[i].data = buf
 		if idx == 0 {

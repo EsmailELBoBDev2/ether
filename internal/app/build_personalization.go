@@ -104,10 +104,10 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	}
 	a.notInterested, err = notinterested.New(notinterested.Options{DB: a.db, Active: a.users.ActiveUser,
 		Allowed: func(ctx context.Context, u *core.User, key core.RatingKey) bool {
-			return a.favoriteAllowed(ctx, u, favorites.Subject{Kind: favorites.KindTitle, ID: key.String()}, visibility)
+			return a.viewerTitleAllowed(ctx, u, key, visibility, false)
 		},
 		AllowedTitles: func(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-			return experience.FavoriteAllowedTitleKeys(ctx, u, keys, visibility, a.catalog.CachedGetMany)
+			return a.viewerTitleKeysCached(ctx, u, keys, visibility)
 		},
 		Changed: a.notInterestedChanged,
 	})

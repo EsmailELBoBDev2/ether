@@ -28,6 +28,11 @@ func (s *Service) localMovieLibraries(ctx context.Context, v *core.User) ([]core
 	return local, nil
 }
 
+// BindLocalMovieTitles exposes the same read-only admission used by detail and search.
+func BindLocalMovieTitles(d ServiceDeps) func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	return (&Service{d: d}).LocalMovieTitles
+}
+
 // LocalMovieTitles authorizes only the supplied keys against published local
 // libraries. A catalogue row by itself does not prove local file membership.
 func (s *Service) LocalMovieTitles(ctx context.Context, v *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {

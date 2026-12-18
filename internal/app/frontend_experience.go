@@ -699,6 +699,13 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		return result, nil
 	}, Favorites: func(ctx context.Context, u *core.User, k core.RatingKey, on bool) (bool, error) {
 		return a.favorites.Set(ctx, u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()}, on)
+	}, AdmittedTitleFlags: func(ctx context.Context, viewerID int64, key core.RatingKey) (bool, bool, error) {
+		favorite, err := a.favorites.HasAdmittedTitle(ctx, viewerID, key)
+		if err != nil {
+			return false, false, err
+		}
+		notInterested, err := a.notInterested.HasAdmittedTitle(ctx, viewerID, key)
+		return favorite, notInterested, err
 	}, IsFavorite: func(ctx context.Context, u *core.User, k core.RatingKey) (bool, error) {
 		return a.favorites.Has(ctx, u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()})
 	}, IsFavoriteMany: func(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey]bool, error) {

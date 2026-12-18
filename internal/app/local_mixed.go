@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	_ "github.com/braedonsaunders/ether/internal/localmix"
 )
@@ -164,4 +166,25 @@ func (a *App) admittedLocalMovies(ctx context.Context, viewer *core.User, f core
 		}
 	}
 	return titles, nil
+}
+
+// viewerLocalMovies uses the same library admission as detail on a mounted
+// surface. Background readers can admit a movie through any published library.
+func (a *App) viewerLocalMovies(ctx context.Context, viewer *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	if a.catalog == nil || viewer == nil || !slices.ContainsFunc(keys, func(key core.RatingKey) bool {
+		return key.Kind() == core.KindMovie
+	}) {
+		return nil, nil
+	}
+	var protocol core.Protocol
+	for surface := range libraryPresentations {
+		if _, mounted := frontend.MountPrefix(ctx, surface); mounted {
+			protocol = surface
+			break
+		}
+	}
+	read, _ := reqmemo.Do(ctx, "app:localmovies:"+string(protocol), func() (func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]core.Title, error), error) {
+		return experience.BindLocalMovieTitles(a.experienceLibraryDeps(protocol)), nil
+	})
+	return read(ctx, viewer, keys)
 }

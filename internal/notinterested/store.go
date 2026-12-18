@@ -127,8 +127,14 @@ func (s *Service) Has(ctx context.Context, v *core.User, key core.RatingKey) (bo
 	if err := s.authorize(ctx, v, key); err != nil {
 		return false, err
 	}
+	return s.HasAdmittedTitle(ctx, v.ID, key)
+}
+
+// HasAdmittedTitle reads membership after the caller has authorized this viewer
+// and title. It is read-only and must not be used for untrusted keys.
+func (s *Service) HasAdmittedTitle(ctx context.Context, viewerID int64, key core.RatingKey) (bool, error) {
 	var n int
-	err := s.o.DB.QueryRowContext(ctx, `SELECT 1 FROM notinterested_titles WHERE viewer_id=? AND title_key=?`, v.ID, key.String()).Scan(&n)
+	err := s.o.DB.QueryRowContext(ctx, `SELECT 1 FROM notinterested_titles WHERE viewer_id=? AND title_key=?`, viewerID, key.String()).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

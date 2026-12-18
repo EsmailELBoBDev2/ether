@@ -10,18 +10,17 @@ import (
 )
 
 // favoriteAllowed binds current catalogue, collection, and channel dependencies.
-// Active-viewer validation stays with the caller. The decision itself is
-// experience.FavoriteAllowed.
 func (a *App) favoriteAllowed(ctx context.Context, u *core.User, subject favorites.Subject, visibility experience.Visibility) bool {
-	if key, ok := pluginTitleSubject(subject); ok {
-		return a.pluginFavoriteAllowed(ctx, u, key)
+	if subject.Kind != favorites.KindTitle {
+		return a.favoriteNonTitleAllowed(ctx, u, subject, visibility)
 	}
-	if key, ok := a.localPersonalTitleSubject(subject); ok {
-		return a.localPersonalFavoriteAllowed(ctx, u, key)
-	}
+	key, err := core.ParseRatingKey(subject.ID)
+	return err == nil && a.viewerTitleAllowed(ctx, u, key, visibility, false)
+}
+
+func (a *App) favoriteNonTitleAllowed(ctx context.Context, u *core.User, subject favorites.Subject, visibility experience.Visibility) bool {
 	var sources experience.FavoriteSources
 	if a.catalog != nil {
-		sources.Title = a.catalog.Get
 		sources.PersonPage = a.favoritePersonPage
 	}
 	if a.collections != nil {
@@ -42,30 +41,47 @@ func (a *App) favoriteAllowed(ctx context.Context, u *core.User, subject favorit
 // catalogue mirror and does not refresh a season or show from a provider,
 // so issuing home receipts cannot wait on the network.
 func (a *App) favoriteAllowedStored(ctx context.Context, u *core.User, subject favorites.Subject, visibility experience.Visibility) bool {
-	if key, ok := pluginTitleSubject(subject); ok {
+	if subject.Kind != favorites.KindTitle {
+		if a.catalog != nil {
+			visibility.GetTitle = a.catalog.CachedGet
+		}
+		return a.favoriteNonTitleAllowed(ctx, u, subject, visibility)
+	}
+	key, err := core.ParseRatingKey(subject.ID)
+	if err != nil {
+		return false
+	}
+	return a.viewerTitleAllowed(ctx, u, key, visibility, true)
+}
+
+// viewerTitleAllowed is shared by the viewer's title flags. Local movie
+// admission uses the same file membership, library rules and safety checks as
+// detail, before falling back to the general catalogue for other titles.
+func (a *App) viewerTitleAllowed(ctx context.Context, u *core.User, key core.RatingKey, visibility experience.Visibility, stored bool) bool {
+	if u == nil {
+		return false
+	}
+	if key.IsPluginKey() {
 		return a.pluginFavoriteAllowed(ctx, u, key)
 	}
-	if key, ok := a.localPersonalTitleSubject(subject); ok {
+	if a.isPersonalLocalKey(key) {
 		return a.localPersonalFavoriteAllowed(ctx, u, key)
 	}
-	var sources experience.FavoriteSources
-	if a.catalog != nil {
-		sources.Title = a.catalog.CachedGet
-		sources.PersonPage = a.favoritePersonPage
-		visibility.GetTitle = a.catalog.CachedGet
+	if a.catalog == nil {
+		return false
 	}
-	if a.collections != nil {
-		sources.Collection = a.collections.Get
+	local, err := a.viewerLocalMovies(ctx, u, []core.RatingKey{key})
+	if _, admitted := local[key]; admitted || err != nil {
+		return err == nil && admitted
 	}
-	if a.livetv != nil && subject.Kind == favorites.KindChannel {
-		sources.ChannelAllowed = func(ctx context.Context, viewer *core.User, id string) (bool, error) {
-			return a.livetv.ChannelPermitted(ctx, viewer, id)
-		}
+	ctx = core.WithCatalogViewer(ctx, u)
+	get := a.catalog.Get
+	if stored {
+		get = a.catalog.CachedGet
+		visibility.GetTitle = get
 	}
-	if subject.Kind == favorites.KindEntity {
-		sources.EntityAllowed = a.favoriteEntityAllowed
-	}
-	return experience.FavoriteAllowed(ctx, u, experience.FavoriteSubject{Kind: experience.FavoriteKind(subject.Kind), ID: subject.ID}, visibility, sources)
+	title, err := get(ctx, key)
+	return err == nil && title != nil && title.Key == key && visibility.Visible(ctx, u, title)
 }
 
 func (a *App) favoriteEntityAllowed(ctx context.Context, viewer *core.User, rawKey string) (bool, error) {
@@ -109,9 +125,19 @@ func (a *App) favoriteListTitleKeys(ctx context.Context, u *core.User, keys []co
 	if a.catalog == nil || len(catalogue) == 0 {
 		return allowed
 	}
+	local, err := a.viewerLocalMovies(ctx, u, catalogue)
+	if err != nil {
+		return allowed
+	}
+	for key := range local {
+		allowed[key] = true
+	}
 	a.catalog.PreloadStored(ctx, catalogue)
 	titles := make([]core.Title, 0, len(catalogue))
 	for _, key := range catalogue {
+		if allowed[key] {
+			continue
+		}
 		if title, err := a.catalog.Get(ctx, key); err == nil && title != nil && title.Key == key {
 			titles = append(titles, *title)
 		}
@@ -148,24 +174,37 @@ func (a *App) favoriteTitlesCached(ctx context.Context, u *core.User, keys []cor
 	if a.catalog == nil {
 		return false, nil
 	}
-	return experience.FavoriteTitlesCached(ctx, u, catalogue, visibility, a.catalog.CachedGetMany)
+	allowed, err := a.viewerTitleKeysCached(ctx, u, catalogue, visibility)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range catalogue {
+		if !allowed[key] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
-// pluginTitleSubject is the plugin item a title favorite names, if it names one.
-func pluginTitleSubject(subject favorites.Subject) (core.RatingKey, bool) {
-	if subject.Kind != favorites.KindTitle {
-		return 0, false
+func (a *App) viewerTitleKeysCached(ctx context.Context, u *core.User, keys []core.RatingKey, visibility experience.Visibility) (map[core.RatingKey]bool, error) {
+	allowed, err := experience.FavoriteAllowedTitleKeys(ctx, u, keys, visibility, a.catalog.CachedGetMany)
+	if err != nil {
+		return nil, err
 	}
-	key, err := core.ParseRatingKey(subject.ID)
-	return key, err == nil && key.IsPluginKey()
-}
-
-func (a *App) localPersonalTitleSubject(subject favorites.Subject) (core.RatingKey, bool) {
-	if subject.Kind != favorites.KindTitle {
-		return 0, false
+	var unresolved []core.RatingKey
+	for _, key := range keys {
+		if !allowed[key] && key.Kind() == core.KindMovie {
+			unresolved = append(unresolved, key)
+		}
 	}
-	key, err := core.ParseRatingKey(subject.ID)
-	return key, err == nil && a.isPersonalLocalKey(key)
+	local, err := a.viewerLocalMovies(ctx, u, unresolved)
+	if err != nil {
+		return nil, err
+	}
+	for key := range local {
+		allowed[key] = true
+	}
+	return allowed, nil
 }
 
 // pluginFavoriteAllowed admits a plugin library's item the viewer may see. It

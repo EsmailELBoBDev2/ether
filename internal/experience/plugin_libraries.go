@@ -3338,7 +3338,16 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			if len(rows) >= maxCandidates {
 				break
 			}
-			buckets, bErr := pres.FacetBuckets(ctx, lib, facet.ID)
+			var buckets []frontend.FacetBucket
+			var bErr error
+			if index, ok := pres.(interface {
+				ShelfFacetBuckets(context.Context, core.Library, string, int) ([]frontend.FacetBucket, error)
+			}); ok {
+				// Keep the established tie-rotation input for large text facets.
+				buckets, bErr = index.ShelfFacetBuckets(ctx, lib, facet.ID, 400)
+			} else {
+				buckets, bErr = pres.FacetBuckets(ctx, lib, facet.ID)
+			}
 			if bErr != nil {
 				return frontend.PluginShelfRows{}, false, isDefaultTab, fmt.Errorf("read plugin shelf facet %s: %w", facet.ID, bErr)
 			}

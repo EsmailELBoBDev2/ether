@@ -4267,6 +4267,23 @@ func (c *KindCatalog) FacetBuckets(ctx context.Context, lib core.Library, field 
 	return c.FacetBucketsAtLevel(ctx, lib, "", field)
 }
 
+// ShelfFacetBuckets supplies the indexed pool for daily shelf rotation.
+func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, field string, limit int) ([]frontend.FacetBucket, error) {
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return nil, err
+	}
+	buckets, err := c.items.ShelfFacetBuckets(ctx, lib, rec, field, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]frontend.FacetBucket, len(buckets))
+	for i, bucket := range buckets {
+		out[i] = frontend.FacetBucket{ID: bucket.ID, Label: bucket.Label, Count: bucket.Count}
+	}
+	return out, nil
+}
+
 // FacetBucketsAtLevel implements experience.PluginLevelFacetLibraries.
 func (c *KindCatalog) FacetBucketsAtLevel(ctx context.Context, lib core.Library, level, field string) ([]frontend.FacetBucket, error) {
 	if c == nil || c.items == nil {

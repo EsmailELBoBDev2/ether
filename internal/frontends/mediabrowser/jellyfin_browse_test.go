@@ -249,8 +249,8 @@ func TestJellyfinUnindexedTitlesNameTheirFile(t *testing.T) {
 }
 
 // A detail page whose default source got a lazy stream link names the file in
-// Path, with the extension of the planned container. The link stays the
-// source's DirectStreamUrl, and PlaybackInfo still hands it out as Path.
+// Path, with the extension of the planned container. Emby can also include a
+// relative DirectStreamUrl. PlaybackInfo returns the lazy link as Path.
 func TestDetailNamesTheFileOfALazyDefaultSource(t *testing.T) {
 	movie := frontend.Title{Key: 5, Type: "movie", Title: "The Matrix", Year: 1999}
 	viewer := &frontend.Viewer{ID: 1}
@@ -260,7 +260,7 @@ func TestDetailNamesTheFileOfALazyDefaultSource(t *testing.T) {
 		directURL  string
 		authHeader string
 	}{
-		{Jellyfin{MachineID: "test"}, "", "https://ether.example/sessions/lazy/scoped/file", `MediaBrowser Client="Infuse-Direct", Device="iPhone", DeviceId="iphone", Version="8.5.9", Token="grant"`},
+		{Jellyfin{MachineID: "test"}, "", "", `MediaBrowser Client="Infuse-Direct", Device="iPhone", DeviceId="iphone", Version="8.5.9", Token="grant"`},
 		{Emby{MachineID: "test"}, "/emby", "/sessions/lazy/scoped/file", `MediaBrowser Client="Infuse-Direct", Device="iPhone", DeviceId="iphone", Version="8.5.9", Token="grant"`},
 	} {
 		inst, err := tc.front.Mount(context.Background(), frontend.Host{
@@ -288,6 +288,9 @@ func TestDetailNamesTheFileOfALazyDefaultSource(t *testing.T) {
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &doc) != nil {
 				t.Fatal(method, path, w.Code, w.Body.String())
 			}
+			if _, jellyfin := tc.front.(Jellyfin); jellyfin && method == http.MethodGet {
+				requireJellyfinSpec(t, method, path, w)
+			}
 			return doc
 		}
 		const file = "/Movies/The Matrix (1999)/The Matrix (1999).mp4"
@@ -297,8 +300,13 @@ func TestDetailNamesTheFileOfALazyDefaultSource(t *testing.T) {
 			t.Fatal(tc.prefix, detail["Path"], detail["MediaSources"])
 		}
 		source := sources[0].(map[string]any)
-		if source["Path"] != file || source["Protocol"] != "File" || source["IsRemote"] != false || source["DirectStreamUrl"] != tc.directURL {
-			t.Fatal(tc.prefix, source["Path"], source["Protocol"], source["IsRemote"], source["DirectStreamUrl"])
+		if source["Path"] != file || source["Protocol"] != "File" || source["IsRemote"] != false {
+			t.Fatal(tc.prefix, source["Path"], source["Protocol"], source["IsRemote"])
+		}
+		if directURL, present := source["DirectStreamUrl"]; tc.directURL == "" && present {
+			t.Fatal("Jellyfin detail includes DirectStreamUrl", directURL)
+		} else if tc.directURL != "" && (directURL != tc.directURL || source["AddApiKeyToDirectStreamUrl"] != false) {
+			t.Fatal("Emby direct stream URL or API key flag", directURL, source["AddApiKeyToDirectStreamUrl"])
 		}
 		info := serve("POST", "/Items/"+ids.RatingKeyGUID(movie.Key)+"/PlaybackInfo", `{"IsPlayback":false}`)
 		if path := info["MediaSources"].([]any)[0].(map[string]any)["Path"]; path != "https://ether.example"+tc.prefix+"/sessions/lazy/scoped/file" {

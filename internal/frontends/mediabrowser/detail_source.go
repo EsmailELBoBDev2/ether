@@ -78,8 +78,7 @@ func audioSource(source map[string]any, title frontend.Title) bool {
 
 // nameLazyDefaultSource names the file of a default source whose Path holds
 // its lazy stream link. Infuse and Moonfin show the last part of Path as the
-// file name; the link stays on the source as its DirectStreamUrl, and
-// PlaybackInfo issues its own.
+// file name. PlaybackInfo issues its own link.
 func nameLazyDefaultSource(source map[string]any, title frontend.Title, itemPath string) {
 	link, _ := source["Path"].(string)
 	if source["Id"] != ids.RatingKeyGUID(title.Key) || !strings.Contains(link, "/sessions/lazy/") || audioSource(source, title) {
@@ -92,7 +91,6 @@ func nameLazyDefaultSource(source map[string]any, title frontend.Title, itemPath
 	if itemPath == "" {
 		return
 	}
-	setMissing(source, "DirectStreamUrl", link)
 	source["Path"] = itemPath
 	if _, transcoding := source["TranscodingUrl"]; !transcoding {
 		source["Protocol"] = "File"

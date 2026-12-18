@@ -428,6 +428,58 @@ func checkInterrupted(err error, allowCancel bool) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
+// verifiedBeforeFallback reuses checks already owned by this resolve. Give
+// pending checks one shared grace window, without launching another check.
+func (s *Service) verifiedBeforeFallback(ctx context.Context, p *unverifiedPool, key core.RatingKey, ranked []candidate, tr *Trace) *core.Resolution {
+	wait, cancel := context.WithTimeout(ctx, readySourceBudget)
+	defer cancel()
+	for ctx.Err() == nil {
+		var pending <-chan struct{}
+		p.mu.Lock()
+		verified := maps.Clone(p.verified)
+		unsafe := maps.Clone(p.unsafeLayout)
+		p.mu.Unlock()
+		for i, c := range ranked {
+			ct := &tr.Candidates[c.trace]
+			if unsafe[c.rel.ID] || core.IsOwnerPinnedRelease(ctx, c.rel.ID) || c.rel.OpensOnDemand() ||
+				supersedesTimeout(*ct) || s.recentlyFailedRelease(c.rel) || s.isBadRelease(c.rel) {
+				continue
+			}
+			payload := verified[c.rel.ID]
+			if c.prepared != nil && len(payload) == 0 {
+				select {
+				case <-c.prepared.done:
+					v := c.prepared.result
+					if v.healthy && v.err == nil && v.healthChecked && v.stagedHealth == nil && v.rel.ID == c.rel.ID {
+						payload = v.nzb
+					} else {
+						noteValidation(ctx, c.rel, v)
+					}
+				default:
+					if pending == nil {
+						pending = c.prepared.done
+					}
+				}
+			}
+			if len(payload) == 0 || s.usenetVerdictRejected(c.rel, payload) || s.checkReleaseChoice(ctx, c.rel, payload) != nil {
+				continue
+			}
+			ct.Attempted, ct.HealthChecked, ct.Healthy, ct.reusedVerified = true, true, true, true
+			ct.Rejected, ct.err, ct.Reason, ct.stagedHealth = false, nil, "", nil
+			tr.Err = ""
+			return s.acceptResolution(ctx, key, ranked, i, payload, tr)
+		}
+		if pending == nil || wait.Err() != nil {
+			break
+		}
+		select {
+		case <-pending:
+		case <-wait.Done():
+		}
+	}
+	return nil
+}
+
 // lastResort commits to the best-ranked candidate whose checks were only
 // inconclusive, when no candidate verified. ranked is every candidate this
 // call considered, best first (a viewer's or owner's preferred release
@@ -436,7 +488,7 @@ func checkInterrupted(err error, allowCancel bool) bool {
 // Background checks (availability validation) never take it: for them an
 // unverified release is no answer.
 func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.RatingKey, ranked []candidate, tr *Trace) *core.Resolution {
-	if ctx.Err() != nil || core.IsBackgroundCheck(ctx) {
+	if p == nil || ctx.Err() != nil || core.IsBackgroundCheck(ctx) {
 		return nil
 	}
 	p.mu.Lock()
@@ -470,11 +522,19 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 		base.fallbacks = nil
 		expanded = append(expanded, base)
 		for _, fb := range c.fallbacks {
-			if len(nzbFor(fb)) > 0 {
-				fbCopy := fb
-				fbCopy.fallbacks = nil
-				expanded = append(expanded, fbCopy)
-			}
+			fb.fallbacks = nil
+			expanded = append(expanded, fb)
+		}
+	}
+	if !explicitPick && core.ExplicitPlay(ctx) && playbackSearch(ctx) &&
+		slices.ContainsFunc(expanded, func(c candidate) bool {
+			return !core.IsOwnerPinnedRelease(ctx, c.rel.ID) && len(nzbFor(c)) > 0
+		}) {
+		p.mu.Unlock()
+		res := s.verifiedBeforeFallback(ctx, p, key, expanded, tr)
+		p.mu.Lock()
+		if res != nil || ctx.Err() != nil {
+			return res
 		}
 	}
 	for _, c := range expanded {
@@ -488,6 +548,9 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 		}
 		var keep []candidate
 		for _, o := range expanded {
+			if len(nzbFor(o)) == 0 && !slices.ContainsFunc(ranked, func(k candidate) bool { return k.rel.ID == o.rel.ID }) {
+				continue
+			}
 			if !slices.ContainsFunc(keep, func(k candidate) bool { return k.rel.ID == o.rel.ID }) {
 				keep = append(keep, o)
 			}

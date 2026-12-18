@@ -1428,7 +1428,8 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 
 // ownerRows serves the last published placed rows for this viewer and page.
 // A new context can use the previous publication while it refreshes in the
-// background. The explicit Designer preview can briefly wait for output.
+// background. A Designer preview can join the first read of a source
+// that has no published membership reader.
 func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, wait bool, model *userModel) ([]*candRow, int64) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	placed := pl.placedCollections(user.ID, nil)
@@ -1529,14 +1530,13 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	e.mu.Unlock()
-	if !core.PublishedCollectionReads(ctx) && !have && done != nil && wait {
-		t := time.NewTimer(e.opts.SourceTimeout)
+	_, preview := previewKey(ctx)
+	_, indexed := e.opts.Collections.(publishedLayoutRows)
+	if !core.PublishedCollectionReads(ctx) && !have && done != nil && (wait || preview && !indexed) {
 		select {
 		case <-done:
-		case <-t.C:
 		case <-ctx.Done():
 		}
-		t.Stop()
 	}
 	e.mu.Lock()
 	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)

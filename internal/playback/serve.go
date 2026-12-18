@@ -946,7 +946,8 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		defer close(ch)
 		pos, rem := off, length
 		first := !background
-		if grant != nil && first && grant.gen == g && grant.CompareAndSwap(true, false) {
+		if grant != nil && first && grant.gen == g &&
+			!(encoderRange && g.encoderWarmPending(pos)) && grant.CompareAndSwap(true, false) {
 			if _, concurrent := g.src.(core.ConcurrentRangeReaderAt); !concurrent {
 				if src, ok := g.src.(core.ProvisionalReaderAt); ok {
 					n, proceed := m.copyArticlePrefix(ctx, g, src, ch, pool, pos, rem, meter, encoderRange, interrupt)
@@ -988,6 +989,12 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			if meter && g.sess.current() == g {
 				readFinished = g.reads.beginRange(m.now(), pos, want, interrupt)
 			}
+			var warmed int
+			if !background {
+				var limit int
+				warmed, limit = g.openingRead(ctx, (*bp)[:want], pos)
+				want = int64(limit)
+			}
 			if background {
 				if core.IsWarmExtras(ctx) {
 					n, err = warmMetadataSource{MediaSource: g.src, ctx: ctx, gen: g}.ReadMetadataAtContext(ctx, (*bp)[:want], pos)
@@ -1000,8 +1007,8 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				} else {
 					n, err = g.src.ReadAt((*bp)[:want], pos)
 				}
-			} else if got, ok := g.openingRead(ctx, (*bp)[:want], pos); ok {
-				n = got
+			} else if warmed > 0 {
+				n = warmed
 			} else if cr, ok := g.src.(core.ConcurrentRangeReaderAt); ok {
 				// Each HTTP response owns its producer, including overlapping
 				// direct-play Cues and mid-file seeks. The backend bounds stalls.

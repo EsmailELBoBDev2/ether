@@ -2440,9 +2440,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		if pl, _ := f.payload(); pl.Provider != "" {
 			f.e.stats.addProviderBytes(pl.Provider, int64(len(buf)))
 		}
-		if (mode == fetchPrefetch && !fls[i].encoderWarm) || mode == fetchDurable {
-			// Other prefetched blocks skip memory, and a checked head
-			// block must outlive the check's handle.
+		if mode == fetchPrefetch || mode == fetchDurable {
+			// Warmed blocks must outlive the read that requested them,
+			// even when the in-memory window is under pressure.
 			f.diskPut(idx, buf)
 			f.finish(idx, fls[i], mode)
 		} else {

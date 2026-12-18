@@ -374,8 +374,11 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	}
 
 	ready := fl.done
+	joinedWarm := prio == core.PriorityLive && fl.encoderWarm
 	if fo.noHot {
 		ready = fl.stored
+	} else if joinedWarm {
+		ready = fl.decoded
 	}
 	callerHold, hasCallerHold := backoffHoldDeadline(ctx)
 	for {
@@ -402,8 +405,14 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			if holdTimer != nil {
 				holdTimer.Stop()
 			}
-			if fl.err != nil && prio == core.PriorityLive && fl.encoderWarm {
-				return nil, true, fl.err // the failed warm has retired; use the live lane
+			if fl.err != nil && joinedWarm {
+				select {
+				case <-fl.done:
+					return nil, true, fl.err // use the live lane once the warm has retired
+				case <-ctx.Done():
+					detach()
+					return nil, false, ctx.Err()
+				}
 			}
 			if fl.err != nil && errors.Is(fl.err, context.Canceled) && ctx.Err() == nil && e.ctx.Err() == nil {
 				return nil, true, fl.err

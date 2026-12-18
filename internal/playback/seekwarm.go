@@ -54,6 +54,9 @@ type warmPart struct {
 }
 
 func needsWarmBuffer(src core.MediaSource) bool {
+	if _, local := src.(core.LocalFileSource); local {
+		return false
+	}
 	if source, ok := src.(interface{ NeedsEncoderWarmBuffer() bool }); ok {
 		return source.NeedsEncoderWarmBuffer()
 	}
@@ -70,21 +73,27 @@ func (g *generation) encoderWarmPending(off int64) bool {
 
 // openingRead shares planned reads for HTTP sources without a provider
 // cache. A failed warm leaves the normal foreground path free to retry.
-func (g *generation) openingRead(ctx context.Context, dst []byte, off int64) (int, bool) {
+func (g *generation) openingRead(ctx context.Context, dst []byte, off int64) (got, limit int) {
 	w := &g.sess.warm
 	w.mu.Lock()
+	limit = len(dst)
 	var part *warmPart
 	if w.gen == g {
 		for _, p := range w.parts {
-			if p.off <= off && off < p.end {
+			if off < p.off {
+				limit = int(min(int64(limit), p.off-off))
+				break
+			}
+			if off < p.end {
 				part = p
+				limit = int(min(int64(limit), p.end-off))
 				break
 			}
 		}
 	}
 	w.mu.Unlock()
 	if part == nil {
-		return 0, false
+		return 0, limit
 	}
 	select {
 	case <-part.done:
@@ -92,15 +101,15 @@ func (g *generation) openingRead(ctx context.Context, dst []byte, off int64) (in
 		select {
 		case <-part.done:
 		case <-part.ctx.Done():
-			return 0, false
+			return 0, limit
 		case <-ctx.Done():
-			return 0, false
+			return 0, limit
 		}
 	}
 	if start := off - part.off; start < int64(len(part.data)) {
-		return copy(dst, part.data[start:]), true
+		return copy(dst, part.data[start:]), limit
 	}
-	return 0, false
+	return 0, limit
 }
 
 // WarmInput prefetches the bytes an encoder run over [from, to) of the

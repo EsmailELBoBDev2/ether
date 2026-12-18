@@ -433,7 +433,7 @@ func (a *App) buildAdmin() http.Handler {
 		},
 		Images: a.images,
 		CatalogPoster: func(ctx context.Context, key core.RatingKey, width int) ([]byte, string, error) {
-			title, err := a.catalog.StoredTitle(ctx, key)
+			title, err := a.catalog.StoredPosterTitle(ctx, key)
 			if err != nil || title == nil || title.PosterPath == "" || key.IsPluginKey() ||
 				(title.Type != core.TypeMovie && title.Type != core.TypeShow) {
 				return nil, "", core.ErrNotFound

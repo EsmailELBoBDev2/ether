@@ -361,7 +361,7 @@ func TestEnsureUnicodeFoldIndexesAndRollbackSafety(t *testing.T) {
 	}
 
 	// Simulate an upgraded v0.3.33 DB where pre-existing rows have NULL *_fold
-	// columns before the background backfill runs.
+	// columns before the fold migration runs.
 	for _, spec := range sqliteUnicodeFoldColumns {
 		if _, err := db.ExecContext(ctx, `UPDATE `+spec.table+` SET `+spec.foldCol+`=NULL`); err != nil {
 			t.Fatalf("clear %s.%s: %v", spec.table, spec.foldCol, err)
@@ -382,11 +382,11 @@ func TestEnsureUnicodeFoldIndexesAndRollbackSafety(t *testing.T) {
 		t.Fatalf("pre-backfill negated unicode title match: total=%d items=%v err=%v", page.Total, page.Items, err)
 	}
 
-	// Run background backfill + plain partial index creation twice (idempotent).
-	if err := c.EnsureUnicodeFoldIndexes(ctx); err != nil {
+	// Run the one-time migration after simulating legacy rows.
+	if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component='catalog_unicode_fold' AND version=3`); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.EnsureUnicodeFoldIndexes(ctx); err != nil {
+	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 

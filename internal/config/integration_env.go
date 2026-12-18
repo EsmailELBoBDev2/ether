@@ -387,6 +387,19 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	const sourcePreferenceEnv = "ETHER_SOURCE_PREFERENCE"
+	if value := strings.ToLower(strings.TrimSpace(os.Getenv(sourcePreferenceEnv))); value != "" {
+		source, always := strings.CutSuffix(value, "-always")
+		if !ValidSourcePreference(source) || always && source != "usenet" && source != "debrid" {
+			return nil, fmt.Errorf("%s: expected auto, usenet, debrid, iptv, usenet-always or debrid-always", sourcePreferenceEnv)
+		}
+		if err := add("resolver.sourcePreference", sourcePreferenceEnv, source); err != nil {
+			return nil, err
+		}
+		if err := add("resolver.sourceAlwaysFirst", sourcePreferenceEnv, always); err != nil {
+			return nil, err
+		}
+	}
 	if source := strings.TrimSpace(os.Getenv("ETHER_CACHE_PRELOAD_SOURCE")); source != "" {
 		switch source {
 		case "smart", "popular", "recent":

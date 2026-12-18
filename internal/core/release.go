@@ -989,3 +989,11 @@ type ReleaseCacheState struct {
 func CacheComplete(bytes, size int64) bool {
 	return size > 0 && bytes >= size && bytes-size <= size/100
 }
+
+// XtreamVODIndexerID identifies the built-in IPTV video-on-demand indexer.
+const XtreamVODIndexerID = "Xtream"
+
+// IsIPTVVOD identifies an Xtream VOD release among direct HTTP links.
+func (r Release) IsIPTVVOD() bool {
+	return r.Protocol == ProtocolHTTP && r.IndexerID == XtreamVODIndexerID
+}

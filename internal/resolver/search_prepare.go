@@ -251,6 +251,10 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 }
 
 func discoveryIdentity(rel core.Release) string {
+	// Each IPTV link has its own provider and validation result.
+	if rel.IsIPTVVOD() {
+		return "iptv|" + rel.ID
+	}
 	if rel.Protocol == core.ProtocolUsenet {
 		if cid := rel.EffectiveContentID(); cid != "" {
 			return "cid|" + cid
@@ -814,7 +818,7 @@ func (p *searchPreparation) waitForPreferredSource(c candidate) bool {
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
 	return c.autoVideo <= autoVideoCopy && p.foregroundQualityEligible(c, audio) &&
-		(protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel))
+		(p.svc.preferredIPTV(c.rel) || protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel))
 }
 
 func (p *searchPreparation) foregroundQualityEligible(c candidate, audio *core.AudioSearch) bool {

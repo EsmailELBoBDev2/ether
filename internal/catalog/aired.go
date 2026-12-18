@@ -277,6 +277,15 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 	if airedHint == "" && store.DialectOf(db) != store.Postgres {
 		typeCol = "+e.type"
 	}
+	fallbackFrom := "missing CROSS JOIN catalog_titles e" + airedHint
+	fallbackMembership := "e.show_key=missing.key"
+	if airedHint != "" && store.DialectOf(db) == store.SQLite {
+		// The fallback groups old episode-only mirrors by the leading
+		// columns of the count index. Drive its ranges with the requested
+		// show keys so SQLite can stream season groups in index order.
+		fallbackFrom = "catalog_titles e" + airedHint
+		fallbackMembership = "e.show_key IN (SELECT key FROM missing)"
+	}
 	query := `WITH seasons AS MATERIALIZED (` + seasonSQL + `),
 		missing AS MATERIALIZED (
 			SELECT wanted.key FROM (` + fallbackKeys + `) wanted
@@ -285,9 +294,9 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 		SELECT show_key,season,premiere,added,eligible FROM seasons
 		UNION ALL
 		SELECT e.show_key,e.season,MIN(e.released_ts),MAX(e.released_ts),COUNT(*)
-		FROM missing CROSS JOIN catalog_titles e` + airedHint + `
+		FROM ` + fallbackFrom + `
 		WHERE ` + typeCol + `='episode' AND e.adult IS NOT NULL AND e.adult=0 AND e.release_known=1 AND e.released_ts<=?
-			AND e.show_key=missing.key
+			AND ` + fallbackMembership + `
 		GROUP BY e.show_key,e.season`
 	args := append(showArgs, ratingKeyJSON(showKeys), now.Unix())
 	rows, err := store.QueryRead(ctx, reader, query, args...)

@@ -551,9 +551,11 @@ func (c *Catalog) PersonByTMDB(ctx context.Context, person int64) (core.Person, 
 	err = c.db.QueryRowContext(ctx, `SELECT
 		COALESCE((SELECT name FROM catalog_credits WHERE person_tmdb=? AND name<>'' LIMIT 1),
 			(SELECT name FROM catalog_credits WHERE person_tmdb=? LIMIT 1), ''),
-		COALESCE((SELECT thumb FROM catalog_credits WHERE person_tmdb=? AND kind=? AND kind<>'crew' AND thumb<>'' LIMIT 1), ''),
-		COALESCE((SELECT key FROM catalog_credits WHERE person_tmdb=? AND kind=? AND kind<>'crew' AND thumb<>'' LIMIT 1), 0)`,
-		person, person, person, kinds[0], person, kinds[0]).Scan(&name, &thumb, &key)
+		COALESCE(portrait.thumb,''), COALESCE(portrait.key,0)
+		FROM (SELECT 1 AS anchor) name_lookup LEFT JOIN (
+			SELECT thumb,key FROM catalog_credits
+			WHERE person_tmdb=? AND kind=? AND kind<>'crew' AND thumb<>'' LIMIT 1
+		) portrait ON 1=1`, person, person, person, kinds[0]).Scan(&name, &thumb, &key)
 	if err != nil {
 		return core.Person{}, nil, 0, err
 	}

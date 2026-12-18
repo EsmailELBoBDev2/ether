@@ -458,7 +458,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		fullOrder := order + browseKeyOrder("t", q)
 		query = `SELECT ` + prefixedCols("t") + ` FROM (SELECT t.key AS page_key FROM catalog_titles t` +
 			keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + fullOrder + ` LIMIT ? OFFSET ?) p` +
-			` JOIN catalog_titles t ON t.key=p.page_key ORDER BY ` + fullOrder
+			c.orderedJoin() + `catalog_titles t ON t.key=p.page_key ORDER BY ` + fullOrder
 	}
 	if ratingKeyOrder {
 		if keysetHint == "" {

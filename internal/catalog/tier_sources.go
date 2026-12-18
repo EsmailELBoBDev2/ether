@@ -364,6 +364,10 @@ var tierUntouchedTables = []string{
 	"backup_", "notify_channels", "notify_once", "notify_push_keys", "notify_settings", "overlays_settings",
 	"prerolls", "prerolls_settings", "stats_costs", "stats_device_registry", "stats_device_registry_counter", "stats_indexer_days",
 	"stats_debrid_days", "stats_stream_days",
+	// Report rollups are rebuilt from stats_plays. The title rollup
+	// repeats its rating keys, so it does not independently pin titles.
+	"stats_report_viewer_hours", "stats_report_title_hours", "stats_report_breakdown_minutes",
+	"stats_report_edges", "stats_report_edge_hours", "stats_source_play_hours",
 	"stats_history_labels",   // Activity search labels are derived from stats_plays, which already pins titles.
 	"stats_live_home",        // Live watch totals keyed by channel ID.
 	"stats_history_daily",    // Per-user daily play totals; no title references.

@@ -127,6 +127,7 @@ type hostServices struct {
 // Server is the PMS API handler. It is an http.Handler; call Close on
 // shutdown to stop background work and notification streams.
 type Server struct {
+	titlePages          titlePageLookups
 	liveFavoriteJobs    *bgQueue
 	liveFavoriteRefresh sync.Map
 	watchFallbackMu     sync.Mutex

@@ -261,6 +261,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	var mc *model.MediaContainer
 	var detailProbeTitle *frontend.Title
+	var titlePage *frontend.Title
+	var lookupPage bool
 	var relatedResult <-chan *model.Related
 	pending := false
 	for _, k := range keys {
@@ -383,6 +385,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pr.episodeBrowse = t.Type == frontend.TypeEpisode
+			_, pageSource := s.svc().variants.(titlePageSource)
+			if pageSource && titlePageOpen(r, pr, q) &&
+				(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode || t.Type == frontend.TypeShow) {
+				titlePage = t
+			}
 			var warmDetail bool
 			if isPlayable(t.Type) {
 				s.recentClients.recordTitle(r, pr, t.Key, s.now())
@@ -421,7 +428,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				variants := s.svc().variants
 				policy, _ := variants.(frontend.VersionDiscoveryPolicy)
 				pr.versionDiscoveryOnPlay = policy != nil && policy.VersionDiscoveryOnPlay(ctx, pr.User, t)
-				if !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
+				if titlePage == nil && !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
 					if pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key) && variants != nil {
 						// Repeated metadata fetches while the same page is being
 						// watched must not retry a failed search on every fetch.
@@ -462,6 +469,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
 			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
+			if titlePage != nil && !pr.playbackMetadata && !s.isExpKindKey(t.Key) &&
+				(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode) && s.playableTitle(ctx, pr.User, t) {
+				s.projectTitlePageFacts(pr, t, &md)
+				lookupPage = !pr.detailTracksKnown
+			}
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && !pr.detailTracksKnown {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
@@ -494,7 +506,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	// Handle explicit checkFiles flags after the Media and Part IDs are issued.
 	// The file-check projection decides when only cached verdicts apply.
-	s.projectFileAvailability(r.WithContext(reqCtx), mc)
+	fileCheckCtx := reqCtx
+	if titlePage != nil && !pr.playbackMetadata {
+		fileCheckCtx = frontend.WithLocalResponse(fileCheckCtx)
+	}
+	s.projectFileAvailability(r.WithContext(fileCheckCtx), mc)
 	if relatedResult != nil {
 		related := <-relatedResult
 		if md := &mc.Metadata[0]; md.RatingKey != "" {
@@ -508,6 +524,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
 	}
 	s.write(w, r, mc)
+	if titlePage != nil && reqCtx.Err() == nil {
+		s.scheduleTitlePage(pr, titlePage, lookupPage && pr.versionErr == nil)
+	}
 	if detailProbeTitle != nil && reqCtx.Err() == nil && pr.versionErr == nil {
 		s.watchDetailProbe(pr, detailProbeTitle)
 	}

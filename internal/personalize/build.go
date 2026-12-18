@@ -697,6 +697,15 @@ func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
 		if f == completedModelFlight {
 			return context.Canceled
 		}
+		if f.err == nil && e.opts.Collections != nil {
+			// Legacy collection hosts expose only LayoutRow. Explicit
+			// rebuilds can publish their already configured Home sources.
+			if _, stored := e.opts.Collections.(publishedLayoutRows); !stored {
+				hc := core.HubContext{Now: e.now().In(e.loc)}
+				pl := e.planFor(ctx, user.ID, surfHome)
+				e.ownerRows(ctx, user, hc, "", pl, true, nil)
+			}
+		}
 		return f.err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -1385,6 +1394,44 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 	return core.CollectionRow{}, false
 }
 
+type publishedLayoutRows interface {
+	LayoutPublishedRow(context.Context, *core.User, core.HubContext, string) (*core.CollectionRow, error)
+}
+
+// Fill cold Designer rows from the collection's own stored membership.
+// Keep the asynchronously published layout snapshot for expensive sources.
+func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc core.HubContext, placed []string, rows []core.CollectionRow, scopes map[string]core.CollectionRowScopes) ([]core.CollectionRow, bool) {
+	reader, ok := e.opts.Collections.(publishedLayoutRows)
+	if !ok || len(rows) == len(placed) {
+		return rows, false
+	}
+	existing := make(map[string]core.CollectionRow, len(rows))
+	for _, row := range rows {
+		existing[row.CollectionID] = row
+	}
+	var result []core.CollectionRow
+	loaded := false
+	for _, id := range placed {
+		if row, have := existing[id]; have {
+			result = append(result, row)
+			continue
+		}
+		if strings.HasPrefix(id, seasonalTemplateRef) || strings.HasPrefix(id, "plugin:") {
+			continue
+		}
+		read := ctx
+		if scope := scopes[id]; scope.Select != nil {
+			read = core.WithCollectionRowScopes(read, scope)
+		}
+		row, err := reader.LayoutPublishedRow(read, user, hc, id)
+		if err == nil && row != nil {
+			result = append(result, *row)
+			loaded = true
+		}
+	}
+	return result, loaded
+}
+
 // ownerRows serves the last published placed rows for this viewer and page.
 // A new context can use the previous publication while it refreshes in the
 // background. The explicit Designer preview can briefly wait for output.
@@ -1501,6 +1548,9 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
 	version := int64(e.ownerVer)
 	e.mu.Unlock()
+	if filled, loaded := e.fillPublishedOwnerRows(ctx, user, hc, placed, rows, requests); loaded {
+		rows, version = filled, -1
+	}
 	var taste *Taste
 	if model != nil {
 		taste = model.taste
@@ -1559,8 +1609,8 @@ func (e *Engine) readOwnerRow(user *core.User, hc core.HubContext, id string, sc
 
 func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string, requests ...map[string]core.CollectionRowScopes) {
 	e.mu.Lock()
-	e.ownerVer++
-	attempt := e.ownerVer
+	e.ownerAttempt++
+	attempt := e.ownerAttempt
 	day := hc.Now.Format("2006-01-02")
 	now := e.now()
 	jobs := make(chan string, len(placed))

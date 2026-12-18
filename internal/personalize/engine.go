@@ -291,6 +291,7 @@ type Engine struct {
 	rowKinds      *RowKindRegistry
 	layoutVer     uint64
 	ownerVer      uint64
+	ownerAttempt  uint64
 	owner         map[string]*ownerEntry
 	ownerGood     map[string]ownerGoodEntry
 
@@ -829,10 +830,10 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			e.log.Debug("personalize: in progress failed", "err", err)
 		}
 	}
-	// The published recommendation model includes Up Next. The catalog
-	// assembly used without a publication store still derives its own row.
+	// Next Up follows committed watch state immediately. Plex Home already
+	// supplies its continuation from the indexed native progress path.
 	var nextUp strings.Builder
-	if e.opts.DB == nil && !inLibrary && u.ID > 0 && e.state != nil {
+	if !core.PublishedCollectionReads(ctx) && !inLibrary && u.ID > 0 && e.state != nil {
 		model := *m
 		model.rows = make([]*candRow, 0, len(m.rows)+1)
 		for _, row := range m.rows {
@@ -999,7 +1000,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	assemblyKinds := assembly{plan: pl, section: section}
 	etherSpecs := e.etherCandidateFilters(ctx, &assemblyKinds, m.rows, owner)
-	if ent, ok := e.memoGet(key); ok && !draft && observe == nil && len(etherSpecs) == 0 {
+	if ent, ok := e.memoGet(key); ok && ownerVer >= 0 && !draft && observe == nil && len(etherSpecs) == 0 {
 		e.touchPresentation(key, m.generic)
 		p.Rows, p.HomeDeduped = ent.rows, ent.deduped
 		if stableCardWindow {
@@ -1051,7 +1052,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			variants[r.HubID] = r.Title
 		}
 	}
-	if !draft && observe == nil && len(etherSpecs) == 0 {
+	if ownerVer >= 0 && !draft && observe == nil && len(etherSpecs) == 0 {
 		e.memoPut(key, memoEntry{rows: p.Rows, deduped: p.HomeDeduped})
 	}
 	if stableCardWindow {

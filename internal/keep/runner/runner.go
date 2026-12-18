@@ -357,7 +357,8 @@ type worker struct {
 // pass visits the jobs due at the database time it returns, from the start
 // of the due index, and returns how many it handled (claimed, or taken out
 // of the index) and how many its claim refused and it could not take out.
-// Those stay due. A claim or a repair the store fails on does not stop the
+// Those stay due. A job that had already left the index (Unblock's Gone) is
+// neither. A claim or a repair the store fails on does not stop the
 // walk; its error is returned with the walk's own.
 func (w worker) pass(ctx context.Context, now func() time.Time, newPass func() Step) (time.Time, int, int, error) {
 	var step Step
@@ -371,6 +372,7 @@ func (w worker) pass(ctx context.Context, now func() time.Time, newPass func() S
 		if w.wake != nil {
 			invalid = w.wake.next()
 		}
+		w.seams.note("claim")
 		leased, err := w.advance(ctx, j, claim, Result{})
 		if errors.Is(err, keep.ErrNotLeader) || ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
@@ -385,16 +387,18 @@ func (w worker) pass(ctx context.Context, now func() time.Time, newPass func() S
 				storeErr = errors.Join(storeErr, err)
 			}
 			w.seams.note("unblock")
-			ok, err := w.store.Unblock(ctx, j.ID, j.Revision)
+			found, err := w.store.Unblock(ctx, j.ID, j.Revision)
 			if errors.Is(err, keep.ErrNotLeader) {
 				return err
 			}
+			// A job that left the due index since the page was read
+			// (Unkeep, supersession) is neither: its writer woke us.
 			switch {
 			case err != nil:
 				storeErr = errors.Join(storeErr, err)
-			case ok:
+			case found == keep.Moved:
 				handled++
-			case refused:
+			case found == keep.StillDue && refused:
 				failed++
 			}
 			return nil

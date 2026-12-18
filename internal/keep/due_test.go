@@ -622,7 +622,7 @@ func testDuePlans(t *testing.T, backlog bool) {
 	}
 	must(db.ExecContext(ctx, "ANALYZE keep_jobs"))
 	must(db.ExecContext(ctx, "ANALYZE keep_bindings"))
-	lock := store.ForUpdate(store.DialectOf(db))
+	order := " ORDER BY id" + store.ForUpdate(store.DialectOf(db))
 	plans := []planRow{
 		{"due page, first", "keep_jobs_due_at", dueFirstSQL + limit(64), []any{1 << 40}},
 		{"due jobs", "keep_jobs_due_at", dueJobsSQL + limit(64), nil},
@@ -635,12 +635,16 @@ func testDuePlans(t *testing.T, backlog bool) {
 		{"deadlines, no anchors", "keep_jobs_due_at&keep_jobs_lease", deadlinesSQL("CAST(? AS BIGINT)"), []any{nowMS, nil, nil}},
 		{"expired leases", "keep_jobs_lease", requeueSQL + requeueExpired, []any{nowMS, nowMS}},
 		{"own leases", "keep_jobs_owner", requeueSQL + requeueOwn, []any{nowMS, "a"}},
-		{"release at start", "keep_jobs_parked", releaseSQL, []any{nowMS}},
-		{"release by keep", "keep_jobs_parked", releaseSQL + " AND " + releaseKeep, []any{nowMS, show.ID}},
-		{"release one", "PRIMARY KEY|keep_jobs_pkey", releaseRekey + " AND " + releaseJob, []any{nowMS, parked[1].ID}},
-		{"cancel one", "PRIMARY KEY|keep_jobs_pkey", cancelSQL, []any{nowMS, parked[1].ID}},
-		{"title park", "keep_jobs_parked", titleParkSQL + lock, []any{show.ID, parked[1].TitleKey}},
-		{"parked by hold", "keep_bindings_hold", parkedSQL + releaseHold + lock, []any{h.ID}},
+		// Several parks are locked in ID order (lockIDs): a sort of the
+		// locked set alone, read from its partial index.
+		{"lock at start", "keep_jobs_parked", parkedSQL + order, nil},
+		{"lock by keep", "keep_jobs_parked", parkedSQL + " AND " + releaseKeep + order, []any{show.ID}},
+		{"title park", "keep_jobs_parked", titleParkSQL + order, []any{show.ID, parked[1].TitleKey}},
+		{"parked by hold", "keep_bindings_hold", parkedSQL + " AND " + releaseHold + order, []any{h.ID}},
+		// The updates then change the locked IDs only.
+		{"release locked", "PRIMARY KEY|keep_jobs_pkey", releaseSQL + " IN (?,?,?)", []any{nowMS, parked[1].ID, parked[2].ID, parked[3].ID}},
+		{"release one", "PRIMARY KEY|keep_jobs_pkey", releaseRekey + " IN (?)", []any{nowMS, parked[1].ID}},
+		{"cancel one", "PRIMARY KEY|keep_jobs_pkey", cancelSQL + " IN (?)", []any{nowMS, parked[1].ID}},
 	}
 	if pg {
 		plans = append(plans, planRow{"due page, next", "keep_jobs_due_at", dueNextSQL + limit(64), []any{0, 5, 1 << 40}})
@@ -667,7 +671,7 @@ func testDuePlans(t *testing.T, backlog bool) {
 			// A release or a lock touches one keep, title, hold or job: it
 			// must not walk the show's history.
 			walks := strings.Contains(plan, "keep_jobs_keep") || strings.Contains(plan, "keep_jobs_active") || strings.Contains(plan, "SCAN keep_jobs\n")
-			sorts := strings.Contains(plan, "TEMP B-TREE") || strings.Contains(plan, "Sort")
+			sorts := (strings.Contains(plan, "TEMP B-TREE") || strings.Contains(plan, "Sort")) && !strings.HasSuffix(q.query, order)
 			if !ok || walks || sorts || strings.Contains(plan, "Seq Scan on keep_jobs") || strings.Contains(plan, "Seq Scan on keep_bindings") || strings.Contains(plan, "SCAN keep_bindings\n") {
 				t.Errorf("%s (%s) does not read %s alone, in order:\n%s", q.name, mode, q.index, plan)
 			}
@@ -782,7 +786,10 @@ func TestRecoveriesAreFenced(t *testing.T) {
 		{"requeue own", func(v *Store) (bool, error) { n, err := v.Requeue(ctx, "a"); return n > 0, err }},
 		{"requeue parked", func(v *Store) (bool, error) { n, err := v.RequeueParked(ctx); return n > 0, err }},
 		{"close invalid", func(v *Store) (bool, error) { return v.CloseInvalid(ctx, invalid.ID, invalid.Revision) }},
-		{"unblock", func(v *Store) (bool, error) { return v.Unblock(ctx, refused.ID, refused.Revision) }},
+		{"unblock", func(v *Store) (bool, error) {
+			found, err := v.Unblock(ctx, refused.ID, refused.Revision)
+			return found == Moved, err
+		}},
 	}
 	stale, current := s.AsLeader("a", 1), s.AsLeader("b", 2)
 	for _, c := range calls {

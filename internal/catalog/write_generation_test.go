@@ -1,11 +1,14 @@
 package catalog
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 func TestCatalogueGenerationFollowsSharedWrites(t *testing.T) {
@@ -16,15 +19,6 @@ func TestCatalogueGenerationFollowsSharedWrites(t *testing.T) {
 	c := &Catalog{}
 	stop := c.FollowCatalogueChanges(reader, func() bool { return connected })
 	defer stop()
-
-	assertUncacheable := func() {
-		t.Helper()
-		before := c.ContentGeneration()
-		if got := c.writeGen.Load(); got <= before {
-			t.Fatalf("disconnected cache generation = %d, must advance beyond %d", got, before)
-		}
-	}
-	assertUncacheable() // Start may return before LISTEN completes.
 
 	hub.Resync("reader")
 	connected = true
@@ -41,12 +35,66 @@ func TestCatalogueGenerationFollowsSharedWrites(t *testing.T) {
 	}
 
 	connected = false
-	assertUncacheable()
+	if err := reader.Publish(t.Context(), clusterbus.TopicDisconnected, nil); err != nil {
+		t.Fatal(err)
+	}
+	disconnected := c.writeGen.Load()
+	if disconnected <= after || c.ContentGeneration() != disconnected {
+		t.Fatalf("disconnect generation = %d, want a stable stamp beyond %d", disconnected, after)
+	}
 	hub.Resync("reader")
-	duringReconnect := c.writeGen.Load()
 	connected = true
-	if got := c.writeGen.Load(); got <= duringReconnect || c.ContentGeneration() != got {
-		t.Fatalf("reconnect generation = %d, want a stable stamp beyond %d", got, duringReconnect)
+	if got := c.writeGen.Load(); got <= disconnected || c.ContentGeneration() != got {
+		t.Fatalf("reconnect generation = %d, want a stable stamp beyond %d", got, disconnected)
+	}
+}
+
+func TestDisconnectedCatalogueGenerationStaysStableDuringFlight(t *testing.T) {
+	var g catalogueWriteGeneration
+	var revision int64 = 7
+	reads := 0
+	readRevision := func() (int64, error) {
+		reads++
+		return revision, nil
+	}
+	ctx := reqmemo.With(t.Context())
+	if err := g.refreshRevision(ctx, readRevision); err != nil {
+		t.Fatal(err)
+	}
+	start := g.Load()
+	var flights flight.Group[uint64, uint64]
+	finish, err := flights.Do(ctx, start, func(ctx context.Context) (uint64, error) {
+		revision++
+		if err := g.refreshRevision(ctx, readRevision); err != nil {
+			return 0, err
+		}
+		return g.Load(), nil
+	})
+	if err != nil || finish != start || reads != 1 {
+		t.Fatalf("one flight saw generation %d then %d with %d revision reads (err %v)", start, finish, reads, err)
+	}
+
+	if err := g.refreshRevision(reqmemo.With(t.Context()), readRevision); err != nil {
+		t.Fatal(err)
+	}
+	updated := g.Load()
+	if updated <= start || reads != 2 {
+		t.Fatalf("new request saw generation %d after %d and %d revision reads", updated, start, reads)
+	}
+
+	if err := g.refreshRevision(reqmemo.With(t.Context()), readRevision); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Load(); got != updated {
+		t.Fatalf("an unchanged revision changed generation from %d to %d", updated, got)
+	}
+
+	revision-- // A concurrent request sampled the earlier revision.
+	if err := g.refreshRevision(reqmemo.With(t.Context()), readRevision); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Load(); got != updated {
+		t.Fatalf("an older revision changed generation from %d to %d", updated, got)
 	}
 }
 

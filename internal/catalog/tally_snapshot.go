@@ -41,6 +41,35 @@ CREATE TRIGGER ether_catalog_browse_owner_tag_change AFTER INSERT OR UPDATE OR D
 	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 `)
 
+	store.Register(browseComponent, 2, "")
+	store.RegisterDialect(browseComponent, 2, store.Postgres, `
+CREATE TABLE catalog_commit_revision (
+	id BIGINT PRIMARY KEY CHECK (id=1),
+	revision BIGINT NOT NULL
+);
+INSERT INTO catalog_commit_revision VALUES (1, 0);
+CREATE TABLE catalog_commit_pending (xid BIGINT PRIMARY KEY);
+CREATE OR REPLACE FUNCTION ether_catalog_tallies_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	INSERT INTO catalog_commit_pending VALUES (txid_current()) ON CONFLICT DO NOTHING;
+	RETURN NULL;
+END $$;
+CREATE FUNCTION catalog_publish_commit_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	DELETE FROM catalog_commit_pending WHERE xid=NEW.xid;
+	UPDATE catalog_commit_revision SET revision=revision+1 WHERE id=1;
+	PERFORM pg_notify('ether_cache_invalidation', TG_TABLE_SCHEMA || chr(10) || 'catalog-tallies');
+	RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER catalog_publish_commit_revision
+	AFTER INSERT ON catalog_commit_pending DEFERRABLE INITIALLY DEFERRED
+	FOR EACH ROW EXECUTE FUNCTION catalog_publish_commit_revision();
+`)
+	// Queue once per transaction so bulk writes do not lock the counter
+	// while they are still updating catalogue rows.
+	store.RegisterLocalTable("catalog_commit_revision")
+	store.RegisterLocalTable("catalog_commit_pending")
+
 	// SQLite has no commit notification. The revision lives in the same
 	// transaction as the tallies, including direct writes and rebuilds.
 	const bump = "BEGIN UPDATE catalog_stats_revision SET revision=revision+1 WHERE id=1; END;"

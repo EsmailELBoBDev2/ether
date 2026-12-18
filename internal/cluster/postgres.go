@@ -1317,9 +1317,15 @@ func (p *Postgres) StepDown(ctx context.Context) {
 
 // ---- event bus ---------------------------------------------------------------
 
+func (p *Postgres) busDisconnected() {
+	if p.busUp.Swap(false) {
+		p.bus.deliver(TopicDisconnected, nil)
+	}
+}
+
 func (p *Postgres) listenLoop(ctx context.Context) {
 	defer p.wg.Done()
-	defer p.busUp.Store(false)
+	defer p.busDisconnected()
 	backoff := p.o.MinBackoff
 	first := true
 	sleep := func() bool {
@@ -1371,7 +1377,7 @@ func (p *Postgres) listenLoop(ctx context.Context) {
 		first = false
 		backoff = p.o.MinBackoff
 		err = p.receive(ctx, conn)
-		p.busUp.Store(false)
+		p.busDisconnected()
 		conn.Close(context.Background())
 		if ctx.Err() != nil {
 			return
@@ -1429,7 +1435,7 @@ func (p *Postgres) dispatch(raw string) {
 	if env.Inc == p.inc {
 		return // our own Publish, already delivered locally
 	}
-	if env.Topic == TopicResync {
+	if env.Topic == TopicResync || env.Topic == TopicDisconnected {
 		return // local-only
 	}
 	p.bus.deliver(env.Topic, payload)

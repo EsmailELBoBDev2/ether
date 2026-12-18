@@ -38,6 +38,8 @@ const (
 	// have been missed, so caches that rely on bus invalidations should drop
 	// everything.
 	TopicResync = "bus:resync"
+	// TopicDisconnected is delivered locally when the LISTEN connection drops.
+	TopicDisconnected = "bus:disconnected"
 )
 
 // MaxPayload is the largest event payload Publish accepts. PostgreSQL

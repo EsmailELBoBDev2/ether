@@ -66,14 +66,41 @@ func noteBootstrapDeadline(r *http.Request, expiry time.Time) {
 
 func noteBootstrapRow(r *http.Request, req frontend.RowViewPageRequest) {
 	if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
+		for n := len(lease.rows) - 1; n >= 0; n-- {
+			previous := &lease.rows[n]
+			if previous.ID != req.ID {
+				continue
+			}
+			end := req.Offset + req.Limit
+			if previous.Offset <= req.Offset && req.Offset <= previous.Offset+previous.Limit && end-previous.Offset <= 100 {
+				previous.Limit = max(previous.Limit, end-previous.Offset)
+				return
+			}
+			break
+		}
 		lease.rows = append(lease.rows, req)
 	}
 }
 
 func (i *instance) validateBootstrapRows(ctx context.Context, rows []frontend.RowViewPageRequest, expires time.Time) error {
-	if len(rows) > 0 {
-		if source, ok := i.host.Experience.(frontend.RowViewValidator); ok {
-			if err := source.ValidateRowViews(ctx, rows); err != nil {
+	if source, ok := i.host.Experience.(frontend.RowViewValidator); ok {
+		// Each validation batch can carry one page per visit. Group any
+		// backfill pages that could not fit the first request separately.
+		var batches [][]frontend.RowViewPageRequest
+		next := map[string]int{}
+		for _, req := range rows {
+			n := next[req.ID]
+			for n < len(batches) && len(batches[n]) >= 100 {
+				n++
+			}
+			if n == len(batches) {
+				batches = append(batches, nil)
+			}
+			batches[n] = append(batches[n], req)
+			next[req.ID] = n + 1
+		}
+		for _, batch := range batches {
+			if err := source.ValidateRowViews(ctx, batch); err != nil {
 				if errors.Is(err, frontend.ErrNotFound) {
 					return frontend.ErrRowViewStale
 				}

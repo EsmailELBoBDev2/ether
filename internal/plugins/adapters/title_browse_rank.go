@@ -47,5 +47,15 @@ func (c *KindCatalog) PublishViewerShelfAdmission(ctx context.Context, lib core.
 	if err != nil {
 		return err
 	}
-	return c.items.PublishShelfAdmission(ctx, viewer, rec.LibraryID, pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy))
+	source, err := c.collectionSourceLibrary(ctx, lib, rec)
+	if err != nil {
+		return err
+	}
+	libraryPolicy, err := c.items.LibraryPolicy(ctx, source)
+	if err != nil {
+		return err
+	}
+	rank := pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy)
+	rank.LibraryPolicy = libraryPolicy
+	return c.items.PublishShelfAdmission(ctx, viewer, rec.LibraryID, rank)
 }

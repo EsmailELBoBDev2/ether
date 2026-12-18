@@ -17,6 +17,7 @@ import (
 type TitleRankPolicy struct {
 	Viewer           libraryfilter.PluginTitlePolicy
 	ViewerID         int64
+	LibraryPolicy    *libraryfilter.Filter
 	Decl             plugins.MediaKindMeta
 	LevelTypes       map[core.MediaType][]string
 	ProbeGenreByItem bool

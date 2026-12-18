@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // A facet seek supplies an equality prefix to the admission order index.
@@ -77,7 +78,16 @@ func declaredShelfScopes(decl plugins.MediaKindMeta, pg bool) []shelfDeclaredSco
 	var scopes []shelfDeclaredScope
 	seen := make(map[string]bool)
 	for _, shelf := range shelves {
-		scope := declaredShelfScope(BrowseQuery{Facets: shelf.EffectiveFilters()}, decl, pg)
+		q := BrowseQuery{Facets: shelf.EffectiveFilters()}
+		if filter := shelf.EffectiveTabFilter(); filter != nil {
+			specs, fallback := filter.ToPolicy("")
+			policy, err := compileKindPolicy(decl, specs, fallback)
+			if err != nil {
+				continue // Browse reports validation failures through its normal path.
+			}
+			q.TabPolicy = policy
+		}
+		scope := declaredShelfScope(q, decl, pg)
 		if scope.Key != "" && !seen[scope.Key] {
 			scopes = append(scopes, scope)
 			seen[scope.Key] = true
@@ -93,13 +103,22 @@ func declaredShelfScope(q BrowseQuery, decl plugins.MediaKindMeta, pg bool) shel
 		types[field.Key] = field.Type
 	}
 	clauses, impossible := collectBrowseFieldClauses(q, types, declaredPeopleFields(decl))
-	if impossible || len(clauses) == 0 || len(clauses) == 1 && len(shelfFacetSeeks(clauses[0])) > 0 {
+	dialect := store.SQLite
+	if pg {
+		dialect = store.Postgres
+	}
+	tab, tabArgs := compiledKindPolicySQL(decl, q.TabPolicy.PluginShelfStatic(), dialect, false, 0)
+	if impossible || tab == "1=1" && (len(clauses) == 0 || len(clauses) == 1 && len(shelfFacetSeeks(clauses[0])) > 0) {
 		return shelfDeclaredScope{}
 	}
 	var where strings.Builder
 	var args []any
 	for _, clause := range clauses {
 		appendBrowseClauseSQL(&where, &args, clause, types, pg)
+	}
+	if tab != "1=1" {
+		where.WriteString(" AND (" + tab + ")")
+		args = append(args, tabArgs...)
 	}
 	if where.Len() == 0 {
 		return shelfDeclaredScope{}

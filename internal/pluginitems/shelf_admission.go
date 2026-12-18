@@ -154,6 +154,11 @@ func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissi
 	where, args := rank.predicate(d, pluginRatingKeySQL("i.seq"),
 		positiveRankField(d == store.Postgres, []string{"popularity", "fans", "listeners"}, false),
 		positiveRankField(d == store.Postgres, rank.DurationFields(), true))
+	library, bind := compiledKindPolicySQL(rank.Decl, rank.LibraryPolicy.PluginShelfStatic(), d, false, 0)
+	if library != "1=1" {
+		where = "(" + where + ") AND (" + library + ")"
+		args = append(args, bind...)
+	}
 	w := shelfReleaseWatermark(originalRank)
 	if w.movieSQL != "" {
 		where = "(" + where + ") AND (i.released>0 OR NOT (" + w.movieSQL + "))"

@@ -449,6 +449,9 @@ func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissH
 			if p == primary || ((p.cfg.Backfill || p.cfg.Metered) && !backfill) || slices.Contains(known, p.key) {
 				continue
 			}
+			if hint != nil && hint.LacksWholeFile(p.key) {
+				continue // the sequential fallback still asks this provider
+			}
 			if p.reserveHedge(minSamples, blocksWindow) {
 				return p
 			}

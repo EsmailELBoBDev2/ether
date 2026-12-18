@@ -87,9 +87,6 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	if current := e.models[id]; current == nil || current.version < model.version {
 		e.models[id] = model
 		delete(e.pageModels, id)
-		if id == genericID {
-			clear(e.pageModels)
-		}
 	} else {
 		model = current
 	}
@@ -148,43 +145,18 @@ const statsTTL = 10 * time.Minute
 type outputArm struct{ Shows, Reward float64 }
 
 func (e *Engine) statsFor(ctx context.Context, viewerID int64) *statsSnapshot {
+	// Model builds publish ranking statistics. Page assembly only reads the
+	// last published snapshot so a listing cannot change its own revision.
 	snapshot, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:ranking-stats:%p:%d", e, viewerID), func() (*statsSnapshot, error) {
 		var global, viewer map[string]outputArm
 		stamp, err := homepublish.ReadWithScope(ctx, e.opts.DB, statsOutputKind, modelOutputScope(viewerID), &global, &viewer)
-		if err != nil {
+		if err != nil || stamp.Invalid {
 			return nil, err
-		}
-		if stamp.Invalid {
-			e.invalidateStats()
-			return nil, nil
 		}
 		decode := func(v outputArm) arm { return arm{shows: v.Shows, reward: v.Reward} }
 		return &statsSnapshot{revision: stamp.Revision, at: stamp.At, global: mapOutputValues(global, decode),
 			users: map[int64]map[string]arm{viewerID: mapOutputValues(viewer, decode)}}, nil
 	})
-	if snapshot != nil && e.now().Sub(snapshot.at) < statsTTL {
-		return snapshot
-	}
-	e.statsMu.Lock()
-	if !e.statsLoading && !time.Now().Before(e.statsRefreshAt) {
-		e.mu.Lock()
-		if !e.closed {
-			e.statsLoading = true
-			e.work.Add()
-			e.wg.Go(func() {
-				defer e.work.Done()
-				ctx, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), e.opts.BuildTimeout)
-				defer cancel()
-				e.refreshPublishedStats(ctx)
-				e.statsMu.Lock()
-				e.statsLoading = false
-				e.statsRefreshAt = time.Now().Add(modelRetryDelay)
-				e.statsMu.Unlock()
-			})
-		}
-		e.mu.Unlock()
-	}
-	e.statsMu.Unlock()
 	if snapshot != nil {
 		return snapshot
 	}
@@ -208,7 +180,7 @@ func (e *Engine) refreshPublishedStats(ctx context.Context) {
 	e.statsMu.Lock()
 	forced := e.statsInvalidated
 	e.statsMu.Unlock()
-	if err != nil || stamp.Revision != 0 && e.now().Sub(stamp.At) < statsTTL && forced.IsZero() {
+	if err != nil || stamp.Revision != 0 && !stamp.Invalid && e.now().Sub(stamp.At) < statsTTL && forced.IsZero() {
 		return
 	}
 	snapshot, err := e.computeStats(ctx)

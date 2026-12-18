@@ -47,6 +47,10 @@ func (e *Engine) ensureModel(userID int64) *flight {
 }
 
 func (e *Engine) queueModel(userID int64, fresh, dirty, force bool, requestedAt time.Time) *flight {
+	return e.scheduleModel(userID, fresh, dirty, force, requestedAt, false)
+}
+
+func (e *Engine) scheduleModel(userID int64, fresh, dirty, force bool, requestedAt time.Time, beforeReady bool) *flight {
 	e.mu.Lock()
 	if fresh && (e.flights[userID] == nil || !e.flights[userID].fresh) {
 		delete(e.pageModels, userID)
@@ -61,6 +65,9 @@ func (e *Engine) queueModel(userID int64, fresh, dirty, force bool, requestedAt 
 			// (a watch-state change): build again when it finishes.
 			f.again = true
 		}
+		if beforeReady && !f.started && !e.closed {
+			e.startModelBeforeReady(userID)
+		}
 		e.mu.Unlock()
 		return f
 	}
@@ -71,9 +78,23 @@ func (e *Engine) queueModel(userID int64, fresh, dirty, force bool, requestedAt 
 	f := &flight{done: make(chan struct{}), fresh: fresh, requestedAt: requestedAt}
 	e.work.Add()
 	e.flights[userID] = f
+	if beforeReady {
+		e.startModelBeforeReady(userID)
+	}
 	e.mu.Unlock()
-	e.enqueueModel(userID)
+	if !beforeReady {
+		e.enqueueModel(userID)
+	}
 	return f
+}
+
+// Called with e.mu held. Explicit viewer refreshes can run before the host
+// releases background work, using the same flight as queued invalidations.
+func (e *Engine) startModelBeforeReady(userID int64) {
+	e.wg.Go(func() {
+		for e.runModelFlight(e.ctx, userID) {
+		}
+	})
 }
 
 func (e *Engine) enqueueModel(userID int64) {
@@ -94,13 +115,15 @@ func (e *Engine) enqueueModel(userID int64) {
 func (e *Engine) finish(userID int64) {
 	e.mu.Lock()
 	f := e.flights[userID]
+	if f == nil || f.started {
+		e.mu.Unlock()
+		return
+	}
 	delete(e.flights, userID)
 	e.mu.Unlock()
-	if f != nil {
-		f.err = context.Canceled
-		close(f.done)
-		e.work.Done()
-	}
+	f.err = context.Canceled
+	close(f.done)
+	e.work.Done()
 }
 
 func (e *Engine) worker(ctx context.Context) {
@@ -125,44 +148,49 @@ func (e *Engine) worker(ctx context.Context) {
 				}
 			}
 		case id := <-e.queue:
-			e.mu.Lock()
-			f := e.flights[id]
-			if f == nil {
-				e.mu.Unlock()
-				continue
-			}
-			f.started, f.again = true, false
-			requestedAt := f.requestedAt
-			e.mu.Unlock()
-
-			m, err := e.buildAndPublish(ctx, id, requestedAt)
-			// Retire or requeue under the same lock used by invalidation.
-			e.mu.Lock()
-			again := f.again && ctx.Err() == nil
-			if err != nil || m != nil && m.degraded {
-				if e.modelRetries == nil {
-					e.modelRetries = make(map[int64]time.Time)
-				}
-				e.modelRetries[id] = time.Now().Add(modelRetryDelay)
-			} else {
-				delete(e.modelRetries, id)
-			}
-			if again {
-				f.started = false
-			} else {
-				delete(e.flights, id)
-			}
-			e.mu.Unlock()
-			if again {
+			if e.runModelFlight(ctx, id) {
 				// A busy viewer's follow-up takes its turn behind other viewers.
 				e.enqueueModel(id)
-			} else {
-				f.err = err
-				close(f.done)
-				e.work.Done()
 			}
 		}
 	}
+}
+
+func (e *Engine) runModelFlight(ctx context.Context, id int64) (again bool) {
+	e.mu.Lock()
+	f := e.flights[id]
+	if f == nil || f.started {
+		e.mu.Unlock()
+		return false
+	}
+	f.started, f.again = true, false
+	requestedAt := f.requestedAt
+	e.mu.Unlock()
+
+	m, err := e.buildAndPublish(ctx, id, requestedAt)
+	// Retire or requeue under the same lock used by invalidation.
+	e.mu.Lock()
+	again = f.again && ctx.Err() == nil
+	if err != nil || m != nil && m.degraded {
+		if e.modelRetries == nil {
+			e.modelRetries = make(map[int64]time.Time)
+		}
+		e.modelRetries[id] = time.Now().Add(modelRetryDelay)
+	} else {
+		delete(e.modelRetries, id)
+	}
+	if again {
+		f.started = false
+	} else {
+		delete(e.flights, id)
+	}
+	e.mu.Unlock()
+	if !again {
+		f.err = err
+		close(f.done)
+		e.work.Done()
+	}
+	return again
 }
 
 // buildAndPublish serializes builds of one viewer across nodes. A waiting
@@ -291,9 +319,6 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 	if old := e.models[userID]; old == nil || old.version < m.version {
 		e.models[userID] = m
 		delete(e.pageModels, userID)
-		if userID == genericID {
-			clear(e.pageModels)
-		}
 	}
 	e.mu.Unlock()
 	e.log.Debug("personalize: model built", "user", userID, "rows", len(m.rows), "took", m.took,
@@ -691,7 +716,15 @@ func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
 	e.mu.Lock()
 	e.users[user.ID] = *user
 	e.mu.Unlock()
-	f := e.queueModel(user.ID, false, true, true, time.Now())
+	beforeReady := false
+	if e.opts.Ready != nil && user.ID > 0 && ctx.Err() == nil {
+		select {
+		case <-e.opts.Ready:
+		default:
+			beforeReady = true
+		}
+	}
+	f := e.scheduleModel(user.ID, false, true, true, time.Now(), beforeReady)
 	select {
 	case <-f.done:
 		if f == completedModelFlight {

@@ -320,8 +320,6 @@ type Engine struct {
 	statsMu          sync.Mutex
 	statsBuildMu     sync.Mutex
 	statsInvalidated time.Time
-	statsRefreshAt   time.Time
-	statsLoading     bool
 
 	invalMu sync.Mutex
 	inval   *clusterbus.Invalidator // nil on a standalone server

@@ -1828,7 +1828,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			}
 		}
 		id := s.assignStream(context.Background(), u, frontend.StreamBinding{
-			Key: key, PartID: partID, Index: i, Info: st, Estimated: info.Estimated,
+			Key: key, PartID: partID, Index: i, Info: st, Estimated: info.Estimated || info.ExternalProbe,
 			DistinguishSubtitleIndex: slotCounts[subtitleSlots[i]] > 1,
 		})
 		// Keep Plex's existing display of Matroska's language default.

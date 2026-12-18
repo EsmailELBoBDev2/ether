@@ -34,13 +34,17 @@ func WithVersionOffer(ctx context.Context, selector string, release Release) con
 }
 
 func WithVersionVariantOffer(ctx context.Context, selector string, variant ReleaseVariant, audioLanguage string) context.Context {
+	info := variant.PlaybackFacts()
 	return WithPlaybackVersionOffer(ctx, selector, VersionOffer{
 		Release: variant.Release, Label: variant.Label, AudioLanguage: audioLanguage,
-		Info: MediaInfo{Streams: slices.Clone(variant.Info.Streams), Estimated: variant.Info.Estimated},
+		Info: MediaInfo{Streams: slices.Clone(info.Streams), Estimated: info.Estimated},
 	})
 }
 
 func WithPlaybackVersionOffer(ctx context.Context, selector string, offer VersionOffer) context.Context {
+	if offer.Info.ExternalProbe {
+		offer.Info = MediaInfo{Estimated: true}
+	}
 	id := offer.Release.ID
 	if id == "" || IsExplicitVersionSlotSelector(id) || IsAutoVersionSelector(id) ||
 		(!IsExplicitVersionSlotSelector(selector) && !(offer.ExactChoice && selector == id)) {

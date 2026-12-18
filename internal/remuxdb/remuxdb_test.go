@@ -105,8 +105,8 @@ func TestMediaInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	info := MediaInfo(versions[0])
-	if !info.Estimated {
-		t.Fatal("RemuxDB facts must stay Estimated")
+	if info.Estimated || !info.ExternalProbe {
+		t.Fatal("RemuxDB facts must have external provenance")
 	}
 	if info.Container != "mkv" || info.Size != 832971127 || info.BitrateKbps != 4496 || info.Duration.Round(time.Millisecond) != 1482143*time.Millisecond {
 		t.Fatalf("file facts %+v", info)
@@ -200,7 +200,7 @@ func TestServiceLooksUpInBackground(t *testing.T) {
 		t.Fatal("lookup did not finish")
 	}
 	info, ok := svc.Lookup(episodeTitle(), file)
-	if !ok || !info.Estimated || len(info.Streams) != 4 {
+	if !ok || info.Estimated || !info.ExternalProbe || len(info.Streams) != 4 {
 		t.Fatalf("lookup after fetch = %+v, %v", info, ok)
 	}
 	if _, ok := svc.Lookup(episodeTitle(), core.SelectedReleaseFile{InfoHash: movieHash, Path: file.Path, Size: file.Size}); ok {

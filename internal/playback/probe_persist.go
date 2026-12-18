@@ -78,7 +78,7 @@ const (
 // credential-bearing URL that must never reach disk. Keyframes travel in
 // playback_index, not here (MediaInfo.Keyframes is `json:"-"` regardless).
 func persistedProbeFacts(info core.MediaInfo) (core.MediaInfo, bool) {
-	if info.Estimated || info.StreamListIncomplete || info.Size <= 0 || info.Duration <= 0 || len(info.Streams) == 0 {
+	if info.Estimated || info.ExternalProbe || info.StreamListIncomplete || info.Size <= 0 || info.Duration <= 0 || len(info.Streams) == 0 {
 		return core.MediaInfo{}, false
 	}
 	if len(info.Streams) > maxPersistedProbeStreams || len(info.Chapters) > maxPersistedProbeChapters {
@@ -598,6 +598,10 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 	for i := range out {
 		// Menu identity may be a logical slot; probes belong to its concrete source.
 		probeRel := releases[i]
+		if out[i].Info.ExternalProbe {
+			out[i].Info = out[i].PlaybackFacts()
+			out[i].SourceEstimate = nil
+		}
 		if probeRel.ID != "" {
 			// Prefer the viewer's selected-file probe for Auto. Other
 			// offers continue to prefer shared content and vault facts.
@@ -618,7 +622,7 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 				m.enrichVariantEstimate(ctx, user, &out[i], title, probeRel)
 			}
 			if out[i].Release.Size <= 0 {
-				out[i].Release.Size = core.VersionPayloadSize(out[i].Release.Size, out[i].Info)
+				out[i].Release.Size = core.VersionPayloadSize(out[i].Release.Size, out[i].PlaybackFacts())
 			}
 		}
 		// A per-language version's streams default to its language's
@@ -687,6 +691,10 @@ func (m *Manager) enrichVariantEstimate(ctx context.Context, user *core.User, v 
 		info.FileSize = v.Info.FileSize
 	}
 	if !info.Estimated {
+		if info.ExternalProbe {
+			estimate := v.Info
+			v.SourceEstimate = &estimate
+		}
 		v.Info = info
 		return
 	}

@@ -400,6 +400,7 @@ type App struct {
 	notifications      *notify.Service
 	livetv             *livetv.Service
 	liveTVWorker       atomic.Bool
+	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler
 	liveTVOnAirHandler http.Handler

@@ -62,7 +62,7 @@ func (l sessionLive) DirectAllowed(ctx context.Context, viewer *core.Viewer, tar
 func (l sessionLive) TuneDirect(ctx context.Context, viewer *core.Viewer, target *frontend.DirectLiveTarget, caps core.ClientCaps, clientSession string) (string, *core.MediaInfo, error) {
 	if l.app.liveTVRemote() {
 		in := liveTVWorkFor(ctx, viewer)
-		in.Direct, in.Caps, in.Session = target, caps, clientSession
+		in.Direct, in.Caps, in.Session = target, liveTVClientCaps(caps), clientSession
 		out, err := callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, l.app, "tune-direct", in)
 		return out.ID, out.MediaInfo, err
 	}

@@ -26,6 +26,7 @@ import (
 
 const liveTVWorkerPath = "/private/live-tv/"
 const liveTVRequestHeader = "Ether-Live-TV-Request"
+const liveTVPublicPathHeader = "Ether-Live-TV-Public-Path"
 const liveTVErrorHeader = "Ether-Live-TV-Error"
 
 // The serving node authenticates the client before making this call. The
@@ -307,6 +308,11 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 	})
 	defer stopWrite()
 	r = r.WithContext(ctx)
+	if publicPath := r.Header.Get(liveTVPublicPathHeader); publicPath != "" {
+		// Playlist rewriting uses the original client-facing path. Keep
+		// URL.Path private for routing this authenticated worker request.
+		r.RequestURI = publicPath
+	}
 	switch {
 	case strings.HasPrefix(path, "control/") && r.Method == http.MethodPost:
 		var input liveTVWorkRequest
@@ -327,6 +333,8 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 				if strings.HasPrefix(path, "control/tune") {
 					_ = a.livetv.Stop(context.WithoutCancel(r.Context()), info.ID, &core.User{ID: input.ViewerID})
 				}
+			} else if info, ok := value.(frontend.CatchUpInfo); ok && info.ID != "" && path == "control/catch-up" {
+				_ = a.livetv.Stop(context.WithoutCancel(r.Context()), info.ID, &core.User{ID: input.ViewerID})
 			}
 		}
 	case path == "vod/search" && r.Method == http.MethodPost:
@@ -368,6 +376,9 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	l := sessionLive{service: a.livetv, app: a, cached: a.catalog.CachedGet}
 	h := a.livetv.Frontend()
 	ctx = core.WithLiveApp(ctx, in.Surface)
+	if in.AudioShaping != nil {
+		ctx = core.WithLiveAudioShaping(ctx, in.AudioShaping)
+	}
 	in.PIN.Device = in.PINDevice
 	ctx = core.WithLivePIN(ctx, in.PIN)
 	if in.Handover {
@@ -544,7 +555,9 @@ func (a *App) receiveLiveTVMedia(w http.ResponseWriter, r *http.Request, action 
 }
 
 func (a *App) relayLiveTV(w http.ResponseWriter, r *http.Request, path, rawPath string, input *liveTVMediaRequest) error {
-	endpoint, tr, err := a.liveTVTransport(r.Context(), input != nil)
+	existing := input != nil || (strings.HasPrefix(path, liveTVWorkerPath+"owner/livetv/sessions/") &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodDelete))
+	endpoint, tr, err := a.liveTVTransport(r.Context(), existing)
 	if err != nil {
 		return err
 	}
@@ -566,6 +579,10 @@ func (a *App) relayLiveTV(w http.ResponseWriter, r *http.Request, path, rawPath 
 			p.Out.URL.Path, p.Out.URL.RawPath = path, rawPath
 			p.Out.URL.RawQuery = p.In.URL.RawQuery
 			p.Out.Header.Del(liveTVRequestHeader)
+			p.Out.Header.Del(liveTVPublicPathHeader)
+			if publicURL, err := url.ParseRequestURI(p.In.RequestURI); err == nil && strings.HasPrefix(publicURL.Path, "/") {
+				p.Out.Header.Set(liveTVPublicPathHeader, publicURL.EscapedPath())
+			}
 			p.Out.Header.Del("Authorization")
 			p.Out.Header.Del("Cookie")
 			if envelope != "" {
@@ -692,6 +709,19 @@ func (a *App) publishLiveTVNotice(kind, session string) {
 		ctx, cancel := context.WithTimeout(parent, time.Second)
 		defer cancel()
 		_ = a.cluster.Publish(ctx, liveTVNoticeTopic, raw)
+	})
+}
+
+// Serving nodes report browse demand without putting a private RPC on the
+// guide request path. The worker coalesces notifications across clients.
+func (a *App) notePlacedLiveTVActivity() {
+	last := a.liveTVActivityAt.Load()
+	now := time.Now().UnixMilli()
+	if now-last < (15*time.Second).Milliseconds() || !a.liveTVActivityAt.CompareAndSwap(last, now) {
+		return
+	}
+	a.background.Start(func(ctx context.Context) {
+		_, _ = callLiveTVWorker[any](ctx, a, "activity", liveTVWorkRequest{})
 	})
 }
 

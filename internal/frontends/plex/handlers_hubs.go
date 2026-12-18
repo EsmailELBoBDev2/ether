@@ -667,9 +667,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	var possible []frontend.Title
 	for _, page := range pages {
-		if page.admit != nil {
-			possible = append(possible, page.titles...)
-		}
+		possible = append(possible, page.titles...)
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, possible)
 	ctx = s.withRatingBatch(ctx, pr.User, possible)
@@ -695,7 +693,6 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		return context.WithValue(ctx, hubTitlePageKey{}, batch), batch
 	}
 	if len(all) > 0 {
-		ctx = s.withSeriesRows(ctx, pr.User, all)
 		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, all)
 		s.sectionsForTitles(ctx, attribution)
 		if len(ordered) > 0 {
@@ -3244,7 +3241,7 @@ func searchLimit(w http.ResponseWriter, r *http.Request, fallback, ceiling int) 
 func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx, pending := frontend.WithSearchPending(r.Context())
+	ctx, pending := frontend.WithSearchPending(reqmemo.WithPageSnapshot(r.Context()))
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query := q.Get("query")
@@ -3614,6 +3611,11 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			s.writeSearchErr(w, r, err, emptyHubSearch())
 			return
 		}
+	}
+	// Prime stored row facts across the final title window. Each hub still
+	// applies its own policy and ordering from the same request snapshot.
+	if loader, ok := s.catalog().(frontend.RowFactsLoader); ok && len(hubTitles) > 0 {
+		loader.LoadRowFacts(ctx, hubTitles)
 	}
 	for _, prepare := range prepareTitlePages {
 		prepare(hubTitles)

@@ -88,13 +88,6 @@ type playlistQuerier interface {
 func (s *State) loadPlaylist(ctx context.Context, userID, id int64) (*core.Playlist, error) {
 	return s.loadPlaylistFrom(ctx, s.db, userID, id)
 }
-func (s *State) playlistArrayAggregate() string {
-	if store.DialectOf(s.db) == store.Postgres {
-		return "json_agg"
-	}
-	return "json_group_array"
-}
-
 func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID, id int64) (*core.Playlist, error) {
 	p, err := loadPlaylistHeader(ctx, db, userID, id)
 	if err != nil {

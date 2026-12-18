@@ -1403,7 +1403,7 @@ func (s *Service) stale(h string, cause error) (*core.User, Acceptance, error) {
 	}
 	s.mu.Unlock()
 	if u != nil {
-		s.log.Warn("plex.tv unreachable; using cached token validation", "err", cause)
+		s.log.Warn("plex.tv unreachable; using cached token validation")
 		return u, acc, nil
 	}
 	return nil, Acceptance{}, fmt.Errorf("%w: %w", ErrPlexUnreachable, cause)

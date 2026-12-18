@@ -936,10 +936,7 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	snapshot := func(values, source string) string {
 		return "COALESCE(CAST((SELECT " + array + "(" + values + ") FROM " + source + ") AS TEXT),'[]')"
 	}
-	showKeys, showBound := c.hydrationKeys(showArgs)
-	if len(showArgs) <= inlineKeyLimit {
-		showKeys = "VALUES " + strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(showArgs)), ",")
-	}
+	showKeys, showBound := c.jsonHydrationKeys(showArgs)
 	// Only later episodes need sibling counts to get the absolute number.
 	var countArgs []any
 	for _, arg := range showArgs {
@@ -951,9 +948,9 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	seasonRows := "catalog_titles s" + c.indexedBy("catalog_titles_show_seasons")
 	var bound []any
 	if len(countArgs) != 0 {
-		countKeys, countBound := c.hydrationKeys(countArgs)
+		countKeys, countBound := c.jsonHydrationKeys(countArgs)
 		seasonCounts = "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
-			snapshot(tuple+"(s.season,s.child_count) ORDER BY s.key", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+			snapshot(tuple+"(s.season,s.child_count,s.key)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
 			" ELSE '[]' END"
 		bound = countBound
 	}
@@ -994,14 +991,20 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 		}
 		row.counted = needsSeasonCounts[key]
 		if row.counted {
-			var pairs [][2]int
+			var pairs [][3]int64
 			if err = json.Unmarshal(seasons, &pairs); err != nil {
 				return err
 			}
 			if len(pairs) != 0 {
 				row.seasonCounts = make(map[int]int, len(pairs))
+				// Multiple season rows can share a season number. Keep the
+				// highest key, as in the former SQL key-ordered aggregate.
+				last := make(map[int64]int64, len(pairs))
 				for _, pair := range pairs {
-					row.seasonCounts[pair[0]] = pair[1]
+					if pair[2] > last[pair[0]] {
+						last[pair[0]] = pair[2]
+						row.seasonCounts[int(pair[0])] = int(pair[1])
+					}
 				}
 			}
 		}
@@ -2453,4 +2456,12 @@ func (c *Catalog) hydrationKeys(args []any) (string, []any) {
 	}
 	where, bound := c.keyMembership("key", false, keys)
 	return strings.TrimSuffix(strings.TrimPrefix(where, "key IN ("), ")"), bound
+}
+
+func (c *Catalog) jsonHydrationKeys(args []any) (string, []any) {
+	keys := make([]core.RatingKey, len(args))
+	for i, key := range args {
+		keys[i] = core.RatingKey(key.(int64))
+	}
+	return jsonIntegerRows(c.db), []any{ratingKeyJSON(keys)}
 }

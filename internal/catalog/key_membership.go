@@ -39,6 +39,14 @@ func ratingKeyMembership(db *sql.DB, col string, not bool, keys []core.RatingKey
 	return col + op + "(SELECT value FROM json_each(?))", args
 }
 
+// jsonIntegerRows expands one bound array of integer IDs on either database.
+func jsonIntegerRows(db *sql.DB) string {
+	if store.DialectOf(db) == store.Postgres {
+		return "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+	}
+	return "SELECT value FROM json_each(?)"
+}
+
 // pgKeySource drives indexed lookups from the request's keys. A correlated
 // lookup with OFFSET 0 keeps PostgreSQL from switching to a catalogue scan.
 const pgKeySource = "(SELECT DISTINCT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))) AS keys"

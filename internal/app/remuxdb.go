@@ -5,6 +5,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/remuxdb"
 )
 
@@ -12,12 +13,8 @@ import (
 // idle until the owner turns remuxdb.enabled on.
 func (a *App) newRemuxDB() func(context.Context, *core.User, *core.Title, core.SelectedReleaseFile) (core.MediaInfo, bool) {
 	svc := remuxdb.New(remuxdb.Options{
-		Config: func() config.RemuxDB { return a.cfg.Read().RemuxDB },
-		OnUpdate: func() {
-			if a.resolver != nil {
-				a.resolver.RefreshDetailVariants()
-			}
-		},
+		Config:   func() config.RemuxDB { return a.cfg.Read().RemuxDB },
+		OnUpdate: a.notifyRemuxDBDetails,
 	})
 	a.closers = append(a.closers, svc.Close)
 	return func(ctx context.Context, viewer *core.User, title *core.Title, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
@@ -51,6 +48,26 @@ func (a *App) newRemuxDB() func(context.Context, *core.User, *core.Title, core.S
 			}
 			title = &copy
 		}
-		return svc.Lookup(title, file)
+		return svc.Lookup(title, file, viewer.ID)
+	}
+}
+
+func (a *App) notifyRemuxDBDetails(ctx context.Context, updates []remuxdb.DetailUpdate) {
+	for _, update := range updates {
+		if a.frontends != nil && a.frontends.registry != nil {
+			if inst, ok := a.frontends.registry.Instance("plex"); ok {
+				if observer, ok := inst.(frontend.DetailMediaObserver); ok {
+					observer.NotifyDetailMedia(update.Item, update.Kind, update.Title, update.ViewerID)
+				}
+			}
+		}
+		if a.sessionEvents != nil {
+			err := a.sessionEvents.Publish(ctx, frontend.Event{
+				Type: "LibraryChanged", Cause: frontend.EventCauseItemUpdated, ViewerID: update.ViewerID, Item: update.Item,
+			})
+			if err != nil && a.log != nil {
+				a.log.Debug("RemuxDB detail notification failed", "err", err)
+			}
+		}
 	}
 }

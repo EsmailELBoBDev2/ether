@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,14 +33,23 @@ type Options struct {
 	Config func() config.RemuxDB
 	// Client defaults to Ether's metadata egress client.
 	Client *http.Client
-	// OnUpdate runs when the cached file facts change, so detail pages can
-	// be rebuilt after additions, changes, and removals.
-	OnUpdate func()
+	// OnUpdate receives viewer/item pairs whose requested file facts changed.
+	OnUpdate func(context.Context, []DetailUpdate)
 	Now      func() time.Time
 }
 
+type DetailUpdate struct {
+	ViewerID int64
+	Item     core.RatingKey
+	Kind     core.MediaType
+	Title    string
+}
+
+type lookupKey struct {
+	base, id string
+}
+
 type entry struct {
-	baseURL  string
 	versions []Version
 	expires  time.Time
 }
@@ -55,9 +65,9 @@ type Service struct {
 	wg        sync.WaitGroup
 
 	mu      sync.Mutex
-	titles  *lru.Cache[string, entry]
-	pending map[string]bool
-	queue   []string
+	titles  *lru.Cache[lookupKey, entry]
+	pending map[lookupKey]map[DetailUpdate][]core.SelectedReleaseFile
+	queue   []lookupKey
 	ready   *sync.Cond
 }
 
@@ -81,12 +91,12 @@ func New(opts Options) *Service {
 		clientID: uuid.NewString(),
 		ctx:      ctx,
 		cancel:   cancel,
-		titles: lru.New(lru.Options[string, entry]{
+		titles: lru.New(lru.Options[lookupKey, entry]{
 			MaxEntries: maxTitles,
 			MaxCost:    maxCacheBytes,
 			Cost:       entryCost,
 		}),
-		pending: map[string]bool{},
+		pending: map[lookupKey]map[DetailUpdate][]core.SelectedReleaseFile{},
 	}
 	s.ready = sync.NewCond(&s.mu)
 	for range workers {
@@ -118,7 +128,7 @@ func normBaseURL(raw string) string {
 
 // Lookup returns cached facts for a verified file selection. Cold titles
 // are fetched by the workers.
-func (s *Service) Lookup(title *core.Title, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
+func (s *Service) Lookup(title *core.Title, file core.SelectedReleaseFile, viewerID int64) (core.MediaInfo, bool) {
 	if s == nil || file.InfoHash == "" || file.Size <= 0 || (file.Path == "" && file.FileIndex == nil) {
 		return core.MediaInfo{}, false
 	}
@@ -130,35 +140,46 @@ func (s *Service) Lookup(title *core.Title, file core.SelectedReleaseFile) (core
 	if id == "" {
 		return core.MediaInfo{}, false
 	}
-	base := normBaseURL(cfg.BaseURL)
+	key := lookupKey{base: normBaseURL(cfg.BaseURL), id: id}
 	s.mu.Lock()
-	e, ok := s.titles.Get(id)
-	if ok && e.baseURL != base {
-		ok = false
+	e, ok := s.titles.Get(key)
+	if !ok || !s.opts.Now().Before(e.expires) {
+		s.scheduleLocked(key, DetailUpdate{ViewerID: viewerID, Item: title.Key, Kind: title.Type, Title: title.Title}, file)
 	}
 	s.mu.Unlock()
-	if !ok || !s.opts.Now().Before(e.expires) {
-		s.schedule(id)
-	}
 	if !ok {
 		return core.MediaInfo{}, false
 	}
-	v, ok := matchSelectedFile(e.versions, file, true)
+	return lookupFile(e.versions, file)
+}
+
+func lookupFile(versions []Version, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
+	v, ok := matchSelectedFile(versions, file, true)
 	if !ok || !hasMediaFacts(v) {
 		return core.MediaInfo{}, false
 	}
 	return MediaInfo(v), true
 }
 
-func (s *Service) schedule(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ctx.Err() != nil || s.pending[id] {
+func (s *Service) scheduleLocked(key lookupKey, viewer DetailUpdate, file core.SelectedReleaseFile) {
+	if s.ctx.Err() != nil {
 		return
 	}
-	s.pending[id] = true
-	s.queue = append(s.queue, id)
-	s.ready.Signal()
+	viewers, pending := s.pending[key]
+	if !pending {
+		viewers = make(map[DetailUpdate][]core.SelectedReleaseFile)
+		s.pending[key] = viewers
+		s.queue = append(s.queue, key)
+		s.ready.Signal()
+	}
+	if viewer.ViewerID <= 0 || viewer.Item == 0 {
+		return
+	}
+	if files := viewers[viewer]; !slices.ContainsFunc(files, func(prior core.SelectedReleaseFile) bool {
+		return reflect.DeepEqual(prior, file)
+	}) {
+		viewers[viewer] = append(files, file)
+	}
 }
 
 func (s *Service) work() {
@@ -171,55 +192,72 @@ func (s *Service) work() {
 			s.mu.Unlock()
 			return
 		}
-		id := s.queue[0]
-		s.queue[0] = ""
+		key := s.queue[0]
+		s.queue[0] = lookupKey{}
 		s.queue = s.queue[1:]
 		if len(s.queue) == 0 {
 			s.queue = nil
 		}
 		s.mu.Unlock()
-		s.fetch(id)
+		s.fetch(key)
 	}
 }
 
-func (s *Service) fetch(id string) {
-	base := normBaseURL(s.opts.Config().BaseURL)
+func (s *Service) fetch(key lookupKey) {
+	cfg := s.opts.Config()
+	if !cfg.Enabled || normBaseURL(cfg.BaseURL) != key.base {
+		s.mu.Lock()
+		delete(s.pending, key)
+		s.mu.Unlock()
+		return
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, fetchTimeout)
 	defer cancel()
-	versions, err := Fetch(ctx, s.opts.Client, base, s.clientID, id)
+	versions, err := Fetch(ctx, s.opts.Client, key.base, s.clientID, key.id)
 	compact := compactVersions(versions)
 	now := s.opts.Now()
 	s.mu.Lock()
-	delete(s.pending, id)
-	prev, _ := s.titles.Peek(id)
-	next := entry{baseURL: base, versions: compact, expires: now.Add(hitTTL)}
+	viewers := s.pending[key]
+	delete(s.pending, key)
+	prev, _ := s.titles.Peek(key)
+	next := entry{versions: compact, expires: now.Add(hitTTL)}
 	switch {
 	case err != nil:
 		// Keep what an earlier lookup from the same instance found and try again soon.
-		next.versions = nil
-		if prev.baseURL == base {
-			next.versions = prev.versions
-		}
+		next.versions = prev.versions
 		next.expires = now.Add(errorTTL)
 	case len(versions) == 0:
 		next.expires = now.Add(missTTL)
 	}
-	if !s.titles.Add(id, next) {
+	if !s.titles.Add(key, next) {
 		next.versions = nil
 		next.expires = now.Add(errorTTL)
-		s.titles.Add(id, next)
+		s.titles.Add(key, next)
 	}
 	changed := err == nil && !reflect.DeepEqual(prev.versions, next.versions)
 	s.mu.Unlock()
 	if err != nil {
 		if s.ctx.Err() == nil {
-			slog.Debug("remuxdb lookup failed", "component", "remuxdb", "id", id, "err", err)
+			slog.Debug("remuxdb lookup failed", "component", "remuxdb", "id", key.id, "err", err)
 		}
 		return
 	}
-	if changed && s.opts.OnUpdate != nil {
-		s.opts.OnUpdate()
+	current := s.opts.Config()
+	if !changed || s.opts.OnUpdate == nil || s.ctx.Err() != nil || !current.Enabled || normBaseURL(current.BaseURL) != key.base {
+		return
 	}
+	var updates []DetailUpdate
+	for viewer, files := range viewers {
+		for _, file := range files {
+			before, hadFacts := lookupFile(prev.versions, file)
+			after, hasFacts := lookupFile(next.versions, file)
+			if hadFacts != hasFacts || !reflect.DeepEqual(before, after) {
+				updates = append(updates, viewer)
+				break
+			}
+		}
+	}
+	s.opts.OnUpdate(s.ctx, updates)
 }
 
 // compactVersions keeps only torrent sources and embedded media streams, so
@@ -268,8 +306,8 @@ func hasMediaFacts(v Version) bool {
 	return strings.TrimSpace(v.Container) != "" || v.Duration > 0 || v.Size > 0 || v.Bitrate > 0 || len(v.Tracks) > 0
 }
 
-func entryCost(key string, e entry) int64 {
-	cost := int64(len(key) + len(e.baseURL) + 64)
+func entryCost(key lookupKey, e entry) int64 {
+	cost := int64(len(key.id) + len(key.base) + 64)
 	for _, v := range e.versions {
 		cost += int64(len(v.ContentHash) + len(v.Container) + 64)
 		for _, src := range v.Sources {

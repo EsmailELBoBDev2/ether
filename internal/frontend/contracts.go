@@ -1886,7 +1886,13 @@ const (
 	EventCauseFavorite
 	EventCauseWatchlist
 	EventCauseNotInterested
+	EventCauseItemUpdated
 )
+
+// DetailMediaObserver notifies a viewer that the media facts of an open item changed.
+type DetailMediaObserver interface {
+	NotifyDetailMedia(RatingKey, MediaType, string, int64)
+}
 
 type Event struct {
 	Type     string

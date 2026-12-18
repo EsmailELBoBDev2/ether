@@ -156,7 +156,7 @@ func (e *revisionedPluginShelfExperience) HomeRevision(context.Context, *fronten
 	return frontend.HomeRevision{Viewer: e.revision}, true, nil
 }
 
-func TestIncompletePluginShelfStoresScreenWithoutPublishingShelfCuts(t *testing.T) {
+func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
 	const rowID = "plugin:9:shelf:featured"
 	base := testServerDeps{Catalog: &fakeCatalog{}}
 	partial := true
@@ -204,11 +204,6 @@ func TestIncompletePluginShelfStoresScreenWithoutPublishingShelfCuts(t *testing.
 			t.Fatalf("partial %s: status=%d headers=%v body=%s", path, rr.Code, rr.Header(), rr.Body.String())
 		}
 	}
-	// The truncated screen can start a refresh immediately. Let that
-	// attempt finish before changing the fake reader's state.
-	if idle := srv.homeCache().activity.Idle(); idle != nil {
-		<-idle
-	}
 	if rr := items(); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Partial Cut") {
 		t.Fatalf("partial continuation: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
 	}
@@ -227,22 +222,10 @@ func TestIncompletePluginShelfStoresScreenWithoutPublishingShelfCuts(t *testing.
 		t.Fatalf("empty timeout with no complete snapshot: status=%d headers=%v", rr.Code, rr.Header())
 	}
 	partial, readErr = false, nil
-	// A stored cut-short screen may be shown once more while it is rebuilt
-	// behind the response; the rebuilt full screen must replace it.
 	for _, path := range paths {
-		var rr *httptest.ResponseRecorder
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			rr = section(path)
-			if rr.Code == http.StatusOK && strings.Contains(rr.Body.String(), "Opening Cut") || time.Now().After(deadline) {
-				break
-			}
-		}
-		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
+		if rr := section(path); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
 			t.Fatalf("recovered %s: status=%d body=%s", path, rr.Code, rr.Body.String())
 		}
-	}
-	if idle := srv.homeCache().activity.Idle(); idle != nil {
-		<-idle
 	}
 	partial = true
 	result, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})

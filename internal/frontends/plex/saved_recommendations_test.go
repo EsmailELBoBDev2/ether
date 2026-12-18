@@ -129,11 +129,6 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	if !slices.Equal(previewTitles, want) {
 		t.Fatalf("viewer preview rows %q, want %q", previewTitles, want)
 	}
-	// The warm screen was built under the old layout. Its permissions are
-	// unchanged, so it may be shown once more while the saved layout is built
-	// behind the response.
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !slices.Equal(read(home), want); time.Sleep(20 * time.Millisecond) {
-	}
 	check(home, want...)
 	check("/hubs?includeMeta=1&count=12", want...)
 	check("/hubs/promoted?includeMeta=1&count=12", want...)

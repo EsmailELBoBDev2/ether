@@ -337,27 +337,17 @@ func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
 		if w := doAdminAPI(t, a, http.MethodPut, "/api/collections/"+id, string(raw)); w.Code != http.StatusOK {
 			t.Fatalf("save collection: %d %s", w.Code, w.Body.String())
 		}
-		// A stored screen may be shown once more while the edited one is built
-		// behind the response.
 		var body struct{ MediaContainer struct{ Hub []wireRow } }
-		var last []wireRow
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			body.MediaContainer.Hub = nil
-			read(a.Handler(), "/hubs/promoted?contentDirectoryID=1,2", &body)
-			last = nil
-			for _, row := range body.MediaContainer.Hub {
-				if row.Title == want[1] {
-					last = []wireRow{row}
+		read(a.Handler(), "/hubs/promoted?contentDirectoryID=1,2", &body)
+		for _, row := range body.MediaContainer.Hub {
+			if row.Title == want[1] {
+				if len(row.Metadata) != 1 || row.Metadata[0].Title != olderMovie.Title {
+					t.Fatalf("edited shelf: %+v", row.Metadata)
 				}
-			}
-			if len(last) == 1 && len(last[0].Metadata) == 1 && last[0].Metadata[0].Title == olderMovie.Title {
 				return
 			}
 		}
-		if len(last) == 0 {
-			t.Fatal("edited collection row is missing")
-		}
-		t.Fatalf("edited shelf: %+v", last[0].Metadata)
+		t.Fatal("edited collection row is missing")
 	})
 }
 

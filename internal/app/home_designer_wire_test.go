@@ -136,30 +136,10 @@ func TestHomeDesignerWire(t *testing.T) {
 						Hub []struct{ Title, HubIdentifier string }
 					}
 				}
-				// A stored screen is shown once more after a layout save, with
-				// the new one built behind the response: read until it lands.
-				settled := func(got []string) bool {
-					switch {
-					case strings.HasPrefix(path, "/hubs/sections/") && strings.Contains(path, "excludeContinueWatching"):
-						return slices.Equal(got, slices.DeleteFunc(slices.Clone(sectionRows), func(name string) bool { return name == names[0] }))
-					case strings.HasPrefix(path, "/hubs/sections/"):
-						return slices.Contains(got, names[0]) && !slices.Contains(got, "Popular")
-					case strings.Contains(path, "excludeContinueWatching") && !(manual && !strings.Contains(path, "contentDirectoryID")):
-						return slices.Equal(got, slices.DeleteFunc(slices.Clone(want), func(name string) bool { return name == names[0] }))
-					}
-					return slices.Equal(got, want)
-				}
+				clients["plex"](t, path, &result)
 				var got []string
-				for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-					result.MediaContainer.Hub = nil
-					clients["plex"](t, path, &result)
-					got = nil
-					for _, row := range result.MediaContainer.Hub {
-						got = append(got, row.Title)
-					}
-					if settled(got) || time.Now().After(deadline) {
-						break
-					}
+				for _, row := range result.MediaContainer.Hub {
+					got = append(got, row.Title)
 				}
 				if strings.HasPrefix(path, "/hubs/sections/") {
 					if strings.Contains(path, "excludeContinueWatching") {
@@ -302,15 +282,7 @@ func TestHomeDesignerWire(t *testing.T) {
 		var plex struct {
 			MediaContainer struct{ Hub []struct{ Title string } }
 		}
-		// A stored screen is shown once more after a layout save, with the
-		// new one built behind the response: read until it lands.
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			plex.MediaContainer.Hub = nil
-			clients["plex"](t, "/hubs", &plex)
-			if len(plex.MediaContainer.Hub) == len(want) && plex.MediaContainer.Hub[0].Title == want[0] {
-				break
-			}
-		}
+		clients["plex"](t, "/hubs", &plex)
 		var vela struct{ Rows []struct{ Name string } }
 		clients["vela"](t, "/vela/v0/bootstrap", &vela)
 		var plexNames, velaNames []string

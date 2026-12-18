@@ -281,18 +281,6 @@ func TestPlexWebAndWindowsCuratedLibraryHomeScreenRows(t *testing.T) {
 	if engine.LayoutVersion() == verBefore {
 		t.Fatal("LayoutVersion did not advance when async fetchOwnerRows completed")
 	}
-	// The permission inputs did not change, so the stored pre-ownerRows
-	// screen may be shown once more; it is rebuilt behind that response.
-	// Wait for the rebuilt screen to replace it.
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		rec := f.get(t, "/hubs/promoted?contentDirectoryID=2&includeMeta=1&count=12", webHeaders...)
-		var primed struct {
-			MediaContainer model.MediaContainer `json:"MediaContainer"`
-		}
-		if json.Unmarshal(rec.Body.Bytes(), &primed) == nil && len(primed.MediaContainer.Hub) == len(wantTitles) {
-			break
-		}
-	}
 
 	readHubs := func(t *testing.T, path string, hdrs []string) []model.Hub {
 		t.Helper()

@@ -50,34 +50,28 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			e.flight.cancel()
 		}
 		valid := match && !e.pending && responseexpiry.Valid(e.until, s.now())
-		head := r.Method == http.MethodHead
-		serveStale := !head && !live && !match && e.canServeStale(hard, now, s.now())
-		if (valid || serveStale) && len(e.checks) != 0 {
+		if valid && len(e.checks) != 0 {
 			c.mu.Unlock()
-			current := e.checks.Valid(ctx)
+			valid = e.checks.Valid(ctx)
 			c.mu.Lock()
 			if c.entries[key] != e {
 				c.mu.Unlock()
 				continue
 			}
-			valid = valid && current && responseexpiry.Valid(e.until, s.now())
-			serveStale = serveStale && current && e.canServeStale(hard, time.Now(), s.now())
+			valid = valid && responseexpiry.Valid(e.until, s.now())
 		}
 		if live && started == nil && observed == nil && (e == nil || e.flight == nil) {
 			valid = false
 		}
-		stale := !valid || e.cutShort || e.soft != soft || hard.volatileKindSync && e.pluginItems && e.hard.kindSync != hard.kindSync || now.Sub(e.builtAt) >= homeRefreshAfter ||
+		stale := !valid || e.soft != soft || hard.volatileKindSync && e.pluginItems && e.hard.kindSync != hard.kindSync || now.Sub(e.builtAt) >= homeRefreshAfter ||
 			e.outcome == homeProvisional && now.Sub(e.builtAt) >= homeProvisionalRefresh
+		head := r.Method == http.MethodHead
 		if !head && valid && stale && e.outcome == homeEmpty {
 			valid = false
 		}
 		joined := observed != nil && observed.updated != nil && observed.hard.matches(hard, true)
 		if !c.closing && !head && !firstPaintExpired && ctx.Err() == nil && started == nil && !joined && stale && (e == nil || e.flight == nil) &&
 			(!match || !valid && e.progress == nil || now.Sub(e.failedAt) >= homeProvisionalRefresh) {
-			var previous *homeEntry
-			if serveStale {
-				previous = e
-			}
 			if !valid {
 				var progress *homeEntry
 				if match {
@@ -127,18 +121,12 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			e.tmpl, e.pr, e.build, e.scope = tmpl, prc, build, input.scope
 			c.work.Add(1)
 			c.activity.Add()
-			retryCutShort := !valid
 			go func() {
 				defer c.work.Done()
 				defer c.activity.Done()
-				s.buildManagedHome(parent, input, rev, retryCutShort)
+				s.buildManagedHome(parent, input, rev)
 			}()
 			c.mu.Unlock()
-			if previous != nil {
-				w.Header().Set("Cache-Control", "no-store")
-				s.writeManagedHome(w, r, previous)
-				return
-			}
 			continue
 		}
 		if valid {
@@ -209,9 +197,6 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 }
 
 func (s *Server) writeManagedHome(w http.ResponseWriter, r *http.Request, page *homeEntry) {
-	if page.cutShort {
-		markHomePartial(w)
-	}
 	publishHomePartial(r, page.body)
 	s.writeBody(w, r, http.StatusOK, page.body, page.gz, page.offset, page.total)
 	if r.Method == http.MethodGet && r.Context().Err() == nil {
@@ -222,7 +207,8 @@ func (s *Server) writeManagedHome(w http.ResponseWriter, r *http.Request, page *
 }
 
 func (s *Server) writeManagedHomePartial(w http.ResponseWriter, r *http.Request, page *homeEntry) {
-	markHomePartial(w)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Ether-Home-Partial", "1")
 	pr := FromContext(r.Context())
 	publishHomePartial(r, page.body)
 	writePartialHomeFormat(w, r, page.body, pr.Format)
@@ -300,7 +286,7 @@ func notifyHomeFlight(f *homeFlight) {
 	f.updated = make(chan struct{})
 }
 
-func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev frontend.HomeRevision, retryCutShort bool) {
+func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev frontend.HomeRevision) {
 	c := s.homeCache()
 	f := input.flight
 	defer func() {
@@ -327,16 +313,6 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 		return
 	}
 	defer finish()
-	// The GET that produced the cut can fund one follow-up within its
-	// existing worker slot and ceiling. Subsequent retries need a new GET.
-	if s.publishManagedHome(ctx, input, rev) && retryCutShort && ctx.Err() == nil {
-		s.publishManagedHome(ctx, input, rev)
-	}
-}
-
-// publishManagedHome returns whether it stored a cut-short plugin screen.
-func (s *Server) publishManagedHome(ctx context.Context, input homeEntry, rev frontend.HomeRevision) bool {
-	c, f := s.homeCache(), input.flight
 	pr := input.pr
 	ctx = reqmemo.With(frontend.WithSectionHubScope(withRequest(ctx, &pr), input.scope))
 	if s.plexMetaOn() {
@@ -357,26 +333,25 @@ func (s *Server) publishManagedHome(ctx context.Context, input homeEntry, rev fr
 		c.mu.Lock()
 		f.err = b.err
 		c.mu.Unlock()
-		return false
+		return
 	}
 	// A complete read can yield an empty page because of visibility, layout
 	// or paging. A failed or incomplete read must never turn into that page.
-	cutShort := b.isCutShort(ctx)
-	if b.skipCache && !cutShort || b.outcome == homeFailed || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
+	if b.skipCache || b.outcome == homeFailed || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
 		s.saveManagedProgress(r, input, b)
-		return false
+		return
 	}
 	if len(b.mc.Hub) == 0 {
 		b.outcome = homeEmpty
 	}
-	if isSectionHome(input.route) && b.outcome == homeProvisional && !cutShort {
+	if isSectionHome(input.route) && b.outcome == homeProvisional {
 		s.saveManagedProgress(r, input, b)
-		return false
+		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, input)
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
-		return false
+		return
 	}
 	s.collectHomeEntryFacts(r, b, entry)
 	s.storeHome(ctx, entry)
@@ -384,13 +359,9 @@ func (s *Server) publishManagedHome(ctx context.Context, input homeEntry, rev fr
 	stored := c.entries[input.key] == entry
 	if stored && ctx.Err() == nil {
 		f.result = entry
-		if entry.cutShort {
-			notifyHomeFlight(f)
-		}
 	}
 	c.mu.Unlock()
 	if !stored {
 		s.saveManagedProgress(r, input, b)
 	}
-	return stored && entry.cutShort
 }

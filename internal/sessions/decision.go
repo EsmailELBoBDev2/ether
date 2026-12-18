@@ -165,6 +165,22 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 	return output, nil
 }
 
+func prefersMP4InterleaveRemux(ps *core.PlaySession, opts core.DecideOptions) bool {
+	if ps == nil || !ps.Info.PoorlyInterleaved || !opts.DirectPlay || !opts.DirectStream || ps.Resolution == nil {
+		return false
+	}
+	if _, local := ps.Source.(core.LocalFileSource); local {
+		return false
+	}
+	release := ps.Resolution.Release
+	// A local .strm entry points to a streamed file. A native file or a
+	// plugin folder grant can serve its bytes from disk.
+	if strings.HasSuffix(strings.ToLower(release.Name), ".strm") {
+		return true
+	}
+	return !release.GrantedLocalFile() && !strings.HasPrefix(release.ID, "local:")
+}
+
 func sourceRequiresRemux(playback core.Playback, ps *core.PlaySession) bool {
 	if ps.RequiresRemux {
 		return true

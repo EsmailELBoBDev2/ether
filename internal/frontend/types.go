@@ -143,6 +143,8 @@ const (
 	DecisionDirectPlay = core.DecisionDirectPlay
 	DecisionRemux      = core.DecisionRemux
 	DecisionTranscode  = core.DecisionTranscode
+
+	MP4InterleaveRemuxReason = core.MP4InterleaveRemuxReason
 )
 
 func IsLastViewedSort(raw string) bool { return core.IsLastViewedSort(raw) }

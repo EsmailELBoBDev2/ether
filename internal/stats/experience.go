@@ -101,6 +101,9 @@ func classifyTimelineReason(message, reason string) (kind, detail string) {
 }
 
 func classifyConversionReason(reason string, audioOnly bool) (kind, detail string) {
+	if !audioOnly && strings.Contains(reason, core.MP4InterleaveRemuxReason) {
+		return "mp4_interleave", ""
+	}
 	parts := strings.Split(reason, "; ")
 	causes := strings.Split(strings.Join(parts[1:], ", "), ", ")
 	// A copied HDR10 base layer can be mentioned before the audio codec

@@ -38,6 +38,7 @@ import { ActivityTable } from "./ActivityTable";
 import { ToneValue } from "./ExperienceDrawer";
 import {
   audioEffectsLabel,
+  mp4InterleaveRemuxLabel,
   viewerLabel,
   type HistoryTotals,
   type Play,
@@ -608,7 +609,10 @@ export function PlayHistory({
               header: t("Device"),
               mobileRole: "meta",
               cell: (p) => {
-                const explanation = softwareEncodeExplanation(p);
+                const explanation =
+                  p.reasonKind === "mp4_interleave" && p.deliveryKind === "direct-stream"
+                    ? mp4InterleaveRemuxLabel()
+                    : softwareEncodeExplanation(p);
                 return (
                   <>
                     {p.device || p.platform || t("Unknown")}

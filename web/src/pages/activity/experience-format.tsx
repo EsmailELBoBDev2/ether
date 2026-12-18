@@ -5,7 +5,12 @@ import { getLocale, t, tn, tx } from "../../i18n";
 import type { AttemptOutcome } from "./types";
 import { formatBitrate, fixed, formatPercent } from "../../lib/format";
 import { decisionErrorSummary, differentTitleReason } from "../../lib/quality-fallback";
-import type { ExperienceCause, ExperienceMetrics, ReasonKind } from "./types";
+import {
+  mp4InterleaveRemuxLabel,
+  type ExperienceCause,
+  type ExperienceMetrics,
+  type ReasonKind,
+} from "./types";
 
 /** Targets the owner approved: start ≤5 s good, ≤10 s fair; buffering <1/h good. */
 export const START_GOOD_MS = 5_000;
@@ -115,6 +120,8 @@ export function badness(m: ExperienceMetrics): number {
 export function reasonPhrase(kind: ReasonKind | "", detail: string): string {
   const d = detail.trim().toUpperCase();
   switch (kind) {
+    case "mp4_interleave":
+      return mp4InterleaveRemuxLabel();
     case "audio_codec":
       return d ? t("the audio format ({format})", { format: d }) : t("the audio format");
     case "audio_limit":

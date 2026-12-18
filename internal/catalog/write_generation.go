@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -27,37 +26,40 @@ func (g *catalogueWriteGeneration) following() bool {
 }
 
 // FollowCatalogueChanges starts post-commit folding on every PostgreSQL
-// node. A shared listener also invalidates caches and catches up pending
-// markers after reconnect. Standalone nodes pass a nil bus.
+// node. A shared listener also invalidates caches after writes and reconnects.
+// Standalone nodes pass a nil bus.
 func (c *Catalog) FollowCatalogueChanges(bus clusterbus.Bus, connected func() bool) func() {
-	wake := make(chan struct{}, 1)
+	catalogueWake := make(chan struct{}, 1)
+	policyWake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
-	queueFold := func() {
+	queueFold := func(wake chan<- struct{}) {
 		select {
 		case wake <- struct{}{}:
 		default:
 		}
 	}
-	stopLocal := store.FollowPostgresCatalogueCommits(c.db, queueFold)
+	stopLocal := store.FollowPostgresMarkerCommits(c.db,
+		func() { queueFold(catalogueWake) },
+		func() { queueFold(policyWake) },
+	)
 	var unsubscribers []func()
 	if bus != nil {
 		invalidate := func([]byte) { c.writeGen.Add(1) }
 		committed := func(payload []byte) {
 			invalidate(payload)
-			queueFold()
+			queueFold(catalogueWake)
 		}
 		unsubscribers = append(unsubscribers,
 			bus.Subscribe("catalog-tallies", committed),
-			bus.Subscribe(clusterbus.TopicResync, committed),
+			bus.Subscribe(clusterbus.TopicResync, invalidate),
 			bus.Subscribe(clusterbus.TopicDisconnected, invalidate),
 		)
 		c.writeGen.Add(1)
 		c.writeGen.connected.Store(&connected)
 	}
 	if c.db != nil && store.DialectOf(c.db) == store.Postgres {
-		go c.foldCatalogueCommits(ctx, wake, done)
-		queueFold()
+		go c.foldCommitMarkers(ctx, catalogueWake, policyWake, done)
 	} else {
 		close(done)
 	}
@@ -126,41 +128,56 @@ WITH claimed AS (
 )
 SELECT COALESCE((SELECT n FROM bumped),0)`
 
-// foldCatalogueCommits runs at startup and on post-commit or reconnect signals.
-// Each batch is a short, independent PostgreSQL autocommit statement.
-func (c *Catalog) foldCatalogueCommits(ctx context.Context, wake <-chan struct{}, done chan<- struct{}) {
+// foldCommitMarkers catches up committed markers at startup, then runs each
+// fold only on its matching commit signal.
+func (c *Catalog) foldCommitMarkers(ctx context.Context, catalogueWake, policyWake <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	const batchLimit = 512
 	db := store.BackgroundDB(c.db)
-	// Policy-only writes from external connections may not wake the local
-	// observer. Periodically pick up their markers and retry failed folds.
-	retry := time.NewTicker(time.Minute)
-	defer retry.Stop()
+	fold := func(message string, batch func() (int, error)) {
+		for ctx.Err() == nil {
+			count, err := batch()
+			if err != nil && ctx.Err() == nil {
+				c.log.Warn(message, "err", err)
+			}
+			if err != nil || count < batchLimit {
+				return
+			}
+		}
+	}
+	foldCatalogue := func() {
+		fold("catalog: fold commit revisions", func() (int, error) {
+			var count int
+			err := db.QueryRowContext(ctx, foldCatalogueCommitSQL, batchLimit).Scan(&count)
+			return count, err
+		})
+	}
+	foldPolicy := func() {
+		fold("catalog: fold viewer policy commits", func() (int, error) {
+			return viewerpolicy.FoldPendingCommits(ctx, db, batchLimit)
+		})
+	}
+
+	var cataloguePending, policyPending bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_commit_pending),
+		EXISTS (SELECT 1 FROM viewer_policy_pending)`).Scan(&cataloguePending, &policyPending)
+	if err != nil && ctx.Err() == nil {
+		c.log.Warn("catalog: check pending commit markers", "err", err)
+	}
+	if cataloguePending {
+		foldCatalogue()
+	}
+	if policyPending {
+		foldPolicy()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
-		case <-retry.C:
-		}
-		for ctx.Err() == nil {
-			var count int
-			err := db.QueryRowContext(ctx, foldCatalogueCommitSQL, batchLimit).Scan(&count)
-			if err != nil && ctx.Err() == nil {
-				c.log.Warn("catalog: fold commit revisions", "err", err)
-			}
-			if err != nil || count < batchLimit {
-				break
-			}
-		}
-		for ctx.Err() == nil {
-			count, err := viewerpolicy.FoldPendingCommits(ctx, db, batchLimit)
-			if err != nil && ctx.Err() == nil {
-				c.log.Warn("catalog: fold viewer policy commits", "err", err)
-			}
-			if err != nil || count < batchLimit {
-				break
-			}
+		case <-catalogueWake:
+			foldCatalogue()
+		case <-policyWake:
+			foldPolicy()
 		}
 	}
 }

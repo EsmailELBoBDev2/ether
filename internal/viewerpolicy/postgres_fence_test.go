@@ -195,4 +195,18 @@ func TestPostgresPolicyMarkersAllowOverlappingRepeatableRead(t *testing.T) {
 	if got := read(); got != before+2 {
 		t.Fatalf("folded epoch = %d, want %d", got, before+2)
 	}
+
+	// The empty fold must return even when receipt publication holds
+	// the epoch table against policy writes.
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if err := Fence(ctx, db, holder, before+2); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := FoldPendingCommits(ctx, db, 512); err != nil || n != 0 {
+		t.Fatalf("empty fold behind a receipt fence returned %d: %v", n, err)
+	}
 }

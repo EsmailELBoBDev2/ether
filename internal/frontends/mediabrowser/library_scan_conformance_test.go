@@ -209,6 +209,15 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			if protocol == "jellyfin" {
 				requireJellyfinSpec(t, "GET", "/Library/MediaFolders", folders)
 				requireJellyfinSpec(t, "GET", "/Library/VirtualFolders", virtual)
+				const physicalPath = "/Library/PhysicalPaths"
+				call("GET", physicalPath, "", "", http.StatusUnauthorized)
+				call("GET", physicalPath, "member-grant", "", http.StatusForbidden)
+				physical := call("GET", physicalPath, token, "", http.StatusOK)
+				var paths []string
+				if err := json.Unmarshal(physical.Body.Bytes(), &paths); err != nil || !slices.Equal(paths, []string{"/local", "/movies", "/tv"}) {
+					t.Fatalf("physical paths: %v %s", err, physical.Body.String())
+				}
+				requireJellyfinSpec(t, "GET", physicalPath, physical)
 			}
 
 			// Sonarr's GetPaths reads Path and ProviderIds from /Items.

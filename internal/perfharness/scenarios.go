@@ -128,7 +128,7 @@ func addColdHomeSteps(client *Client) {
 	case "plex-appletv":
 		matches = func(step Step) bool {
 			switch step.Name {
-			case "/hubs/promoted", "/hubs", "/hubs/promoted bare":
+			case "/hubs/promoted", "/hubs", "/hubs/promoted bare", "plugin Home", "plugin Recommended":
 				return true
 			}
 			return false
@@ -219,6 +219,8 @@ func plexClient(name, product, platform, device string) Client {
 		// The shape production logged for Apple TV and Plex Web's Home.
 		{Name: "/hubs/promoted bare", Class: classHome, Path: "/hubs/promoted?count=12"},
 		{Name: "/library/onDeck", Class: classHome, Path: "/library/onDeck"},
+		{Name: "plugin Home", Class: classHome, Path: "/hubs/promoted?contentDirectoryID={pluginSection}&pinnedContentDirectoryID={pluginSection}&count=12"},
+		{Name: "plugin Recommended", Class: classHome, Path: "/hubs/sections/{pluginSection}?count=12"},
 		{Name: "/hubs/sections/movies", Class: classHome, Path: "/hubs/sections/{movieSection}?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1", Discover: discoverPlexHubMore},
 		{Name: "/hubs/sections/shows", Class: classHome, Path: "/hubs/sections/{showSection}?count=12&includeMeta=1&excludeFields=summary"},
 		{Name: "movies all titleSort p1", Class: classBrowse, Path: "/library/sections/{movieSection}/all?type=1&sort=titleSort&X-Plex-Container-Start=0" + page, Discover: combineDiscover(discoverPlexItem("movieKey", "movie"), discoverPlexItemBatch("movieBatch100", "movie", 100))},
@@ -258,8 +260,9 @@ func discoverPlexSections(vars map[string]string, body []byte) {
 	var c struct {
 		MediaContainer struct {
 			Directory []struct {
-				Key  string `json:"key"`
-				Type string `json:"type"`
+				Key   string `json:"key"`
+				Type  string `json:"type"`
+				Title string `json:"title"`
 			} `json:"Directory"`
 		} `json:"MediaContainer"`
 	}
@@ -267,6 +270,10 @@ func discoverPlexSections(vars map[string]string, body []byte) {
 		return
 	}
 	for _, d := range c.MediaContainer.Directory {
+		if d.Title == "Field Clips" {
+			setOnce(vars, "pluginSection", d.Key)
+			continue
+		}
 		switch d.Type {
 		case "movie":
 			setOnce(vars, "movieSection", d.Key)

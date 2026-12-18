@@ -9,9 +9,8 @@ import (
 )
 
 func init() {
-	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
-		store.RegisterDialect("pluginitems", 78, d, shelfReleaseSchema(d))
-	}
+	store.Register("pluginitems", 78, shelfReleaseSchema(store.SQLite))
+	store.RegisterDialect("pluginitems", 78, store.Postgres, shelfReleaseSchema(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_text_release")
 	store.RegisterRestore("pluginitems_shelf_text_release", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
@@ -22,10 +21,10 @@ func init() {
 }
 
 func shelfReleaseInsert(predicate string) string {
-	return `INSERT INTO plugin_shelf_text_release(item_ref,library_id,level,field,value,released)
-		SELECT i.item_ref,i.library_id,i.level,f.field,f.v_text,i.released
+	return `INSERT INTO plugin_shelf_text_release(item_ref,library_id,level,field,value,position,released)
+		SELECT i.item_ref,i.library_id,i.level,f.field,f.v_text,f.v_int,i.released
 		FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
-		WHERE f.v_int=0 AND f.v_text<>''` + predicate + ";"
+		WHERE f.v_text<>''` + predicate + ";"
 }
 
 func shelfReleaseSchema(d store.Dialect) string {
@@ -36,21 +35,21 @@ func shelfReleaseSchema(d store.Dialect) string {
 	ddl := `CREATE TABLE plugin_shelf_text_release (
 		item_ref ` + refType + ` NOT NULL,
 		library_id BIGINT NOT NULL, level TEXT NOT NULL, field TEXT NOT NULL,
-		value TEXT NOT NULL, released BIGINT NOT NULL
+		value TEXT NOT NULL, position BIGINT NOT NULL, released BIGINT NOT NULL
 	);
-	CREATE UNIQUE INDEX plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,` + value + `);
+	CREATE UNIQUE INDEX plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,` + value + `,position);
 	CREATE INDEX plugin_shelf_text_release_desc ON plugin_shelf_text_release(library_id,level,field,` + value + `,released DESC,item_ref);
 	CREATE INDEX plugin_shelf_text_release_asc ON plugin_shelf_text_release(library_id,level,field,` + value + `,released,item_ref);
 	` + shelfReleaseInsert("")
-	const remove = `DELETE FROM plugin_shelf_text_release WHERE item_ref=OLD.item_ref AND field=OLD.field AND value=OLD.v_text;`
-	add := shelfReleaseInsert(" AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_text=NEW.v_text")
+	const remove = `DELETE FROM plugin_shelf_text_release WHERE item_ref=OLD.item_ref AND field=OLD.field AND value=OLD.v_text AND position=OLD.v_int;`
+	add := shelfReleaseInsert(" AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_text=NEW.v_text AND f.v_int=NEW.v_int")
 	return ddl +
-		collectionDerivedTrigger(d, "plugin_item_fields", "INSERT", "shelf_release_add", "NEW.v_int=0 AND NEW.v_text<>''", add) +
-		collectionDerivedTrigger(d, "plugin_item_fields", "DELETE", "shelf_release_remove", "OLD.v_int=0 AND OLD.v_text<>''", remove) +
+		collectionDerivedTrigger(d, "plugin_item_fields", "INSERT", "shelf_release_add", "NEW.v_text<>''", add) +
+		collectionDerivedTrigger(d, "plugin_item_fields", "DELETE", "shelf_release_remove", "OLD.v_text<>''", remove) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "UPDATE OF item_ref,field,v_text,v_int", "shelf_release_replace",
-			"((OLD.v_int=0 AND OLD.v_text<>'') OR (NEW.v_int=0 AND NEW.v_text<>'')) AND ("+triggerColumnsChanged(d == store.Postgres, "item_ref,field,v_text,v_int")+")",
-			"DELETE FROM plugin_shelf_text_release WHERE OLD.v_int=0 AND item_ref=OLD.item_ref AND field=OLD.field AND value=OLD.v_text;"+
-				shelfReleaseInsert(" AND NEW.v_int=0 AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_text=NEW.v_text")) +
+			"((OLD.v_text<>'') OR (NEW.v_text<>'')) AND ("+triggerColumnsChanged(d == store.Postgres, "item_ref,field,v_text,v_int")+")",
+			"DELETE FROM plugin_shelf_text_release WHERE item_ref=OLD.item_ref AND field=OLD.field AND value=OLD.v_text AND position=OLD.v_int;"+
+				shelfReleaseInsert(" AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_text=NEW.v_text AND f.v_int=NEW.v_int")) +
 		collectionDerivedTrigger(d, "plugin_items", "UPDATE OF library_id,level,released", "shelf_release_move",
 			triggerColumnsChanged(d == store.Postgres, "library_id,level,released"),
 			"UPDATE plugin_shelf_text_release SET library_id=NEW.library_id,level=NEW.level,released=NEW.released WHERE item_ref=NEW.item_ref;") +

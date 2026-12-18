@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -32,16 +33,23 @@ func TestProbeMetadataWaitsUntilCallerDeadline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := slowProbeHarness(t, tc.probeAt)
-			caps := defaultCaps("android")
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			if err := h.m.ProbeMetadata(ctx, owner, movieKey, caps); err != nil {
-				t.Fatalf("probe landing inside the deadline returned %v", err)
-			}
-			if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
-				t.Fatalf("probed tracks not adopted: ok=%v info=%+v", ok, info)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				h := slowProbeHarness(t, tc.probeAt)
+				// Source I/O uses the fake engine. Closing the unused
+				// listener lets the virtual clock advance.
+				if err := h.m.srv.Close(); err != nil {
+					t.Fatal(err)
+				}
+				caps := defaultCaps("android")
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := h.m.ProbeMetadata(ctx, owner, movieKey, caps); err != nil {
+					t.Fatalf("probe landing inside the deadline returned %v", err)
+				}
+				if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
+					t.Fatalf("probed tracks not adopted: ok=%v info=%+v", ok, info)
+				}
+			})
 		})
 	}
 }
@@ -441,6 +449,16 @@ func TestProbePlayMetadataCancellationKeepsFlight(t *testing.T) {
 	}
 }
 
+type warmJoinContext struct {
+	context.Context
+	onWait func()
+}
+
+func (c warmJoinContext) Done() <-chan struct{} {
+	c.onWait()
+	return c.Context.Done()
+}
+
 func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 	t.Parallel()
 	h, entered, release := gatedProbeHarness(t)
@@ -469,9 +487,18 @@ func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 	}
 	profile := h.m.selectProfile(nativeCaps, owner, movieKey)
 	takeDone := make(chan *warmEntry, 1)
+	joining := make(chan struct{})
+	ctx := warmJoinContext{Context: t.Context(), onWait: sync.OnceFunc(func() { close(joining) })}
 	go func() {
-		takeDone <- h.m.takeWarmResolution(context.Background(), nativeID, profile, nativeCaps, "", "", nil)
+		takeDone <- h.m.takeWarmResolution(ctx, nativeID, profile, nativeCaps, "", "", nil)
 	}()
+	select {
+	case <-joining:
+	case entry := <-takeDone:
+		t.Fatalf("clientless stream returned before joining the active flight: %+v", entry)
+	case <-time.After(5 * time.Second):
+		t.Fatal("clientless stream did not join the active flight")
+	}
 	release()
 
 	warm := <-takeDone

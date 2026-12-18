@@ -7565,7 +7565,7 @@ func (r *ExpandJobRunner) call(ctx context.Context, req Request) (Response, erro
 	done := make(chan result, 1)
 	go func() {
 		runtime.LockOSThread()
-		lowerJobPriority()
+		hoststat.LowerWorkerPriority()
 		response, err := r.m.Call(WithBackgroundCall(ctx), r.pluginID, req)
 		done <- result{response, err}
 	}()
@@ -8217,7 +8217,7 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 			finished := make(chan result)
 			go func() {
 				runtime.LockOSThread()
-				lowerJobPriority()
+				hoststat.LowerWorkerPriority()
 				response, err := m.Call(callCtx, pluginID, req)
 				finished <- result{response, err}
 			}()
@@ -37295,7 +37295,7 @@ func (h *host) HTTPHash(ctx context.Context, req HashRequest) (HashResult, error
 		}
 		// Waiting plugins consume a goroutine, never a dedicated OS thread.
 		runtime.LockOSThread()
-		lowerJobPriority()
+		hoststat.LowerWorkerPriority()
 		w.err = h.computeRemoteHash(workCtx, workerReq, key, e)
 		w.ended = m.now()
 		close(w.done)

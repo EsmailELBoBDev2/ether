@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -25,7 +24,7 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 		publication := MetadataPublicationRead(r)
 		routeBudget := budget
 		if publication {
-			parent = core.WithColdPublicationWait(parent, 3*time.Minute)
+			parent = frontend.WithColdPublicationWait(parent, 3*time.Minute)
 			routeBudget = 4 * time.Minute
 		}
 		deadline := time.Now().Add(routeBudget)
@@ -49,7 +48,7 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 			defer cancel()
 			if publication {
 				requestCtx := ctx
-				ctx = core.WithPublicationWaitScope(ctx, func(wait func() error) error {
+				ctx = frontend.WithPublicationWaitScope(ctx, func(wait func() error) error {
 					if err := requestCtx.Err(); err != nil {
 						return err
 					}

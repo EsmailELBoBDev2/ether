@@ -418,6 +418,21 @@ func WithColdDetail(ctx context.Context, key RatingKey) context.Context {
 	return core.WithColdDetail(ctx, key)
 }
 
+// WithColdPublicationWait caps the time a direct open can wait for publication.
+func WithColdPublicationWait(ctx context.Context, wait time.Duration) context.Context {
+	return core.WithColdPublicationWait(ctx, wait)
+}
+
+// WithPublicationWaitScope lets a request yield admission while publication runs.
+func WithPublicationWaitScope(ctx context.Context, scope func(func() error) error) context.Context {
+	return core.WithPublicationWaitScope(ctx, scope)
+}
+
+// DuringPublicationWait runs wait through the request's publication wait scope.
+func DuringPublicationWait(ctx context.Context, wait func() error) error {
+	return core.DuringPublicationWait(ctx, wait)
+}
+
 // ColdDetail reports whether key is the exact page allowed a cold fill.
 func ColdDetail(ctx context.Context, key RatingKey) bool {
 	return core.ColdDetail(ctx, key)

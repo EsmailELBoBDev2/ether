@@ -576,9 +576,18 @@ func withSectionHubGateRevision(ctx context.Context, rev frontend.HomeRevision) 
 	}
 	scope := frontend.SectionHubScopeFrom(ctx)
 	scope.SharedGate = rev.SharedSectionGate
+	movies, shows := rev.MovieHubs, rev.ShowHubs
+	if scope.SharedGate {
+		switch scope.Media {
+		case frontend.TypeMovie:
+			shows = frontend.SectionHubRevision{}
+		case frontend.TypeShow:
+			movies = frontend.SectionHubRevision{}
+		}
+	}
 	scope.GateRevision = fmt.Sprintf("%s/%d/%d/%d/%d/%d",
-		rev.SectionGatePolicy, rev.SectionGateFallback, rev.MovieHubs.Admissions, rev.MovieHubs.Revocations,
-		rev.ShowHubs.Admissions, rev.ShowHubs.Revocations)
+		rev.SectionGatePolicy, rev.SectionGateFallback, movies.Admissions, movies.Revocations,
+		shows.Admissions, shows.Revocations)
 	return frontend.WithSectionHubScope(ctx, scope)
 }
 

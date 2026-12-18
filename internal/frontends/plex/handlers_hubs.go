@@ -253,10 +253,11 @@ type hubRender struct {
 }
 
 type hubAdmission struct {
-	ctx    context.Context
-	vis    frontend.Visibility
-	titles []frontend.Title
-	apply  func([]frontend.Title) []frontend.Title
+	available bool
+	ctx       context.Context
+	vis       frontend.Visibility
+	titles    []frontend.Title
+	apply     func([]frontend.Title) []frontend.Title
 }
 
 func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
@@ -389,14 +390,20 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			}
 		}
 	}
-	if generation == "" && (pinned || generated) && (!h.More || h.PublishedItems != nil) {
+	snapshotPending := generation == "" && (pinned || generated) && (!h.More || h.PublishedItems != nil)
+	batchSnapshot := snapshotPending && h.Key == 0 && !isWatchlist && !detailCollection && !local && !hc.pageItems
+	buildSnapshotItems := func() []frontend.Title {
+		previewItems := h.Items
+		if h.PublishedItems != nil {
+			h.Items = h.PublishedItems
+		}
+		items := build()
+		h.Items = previewItems
+		return items
+	}
+	if snapshotPending && !batchSnapshot {
 		page, generation = s.shelfSnapshot(ctx, pr, shelfHub, shelfHC, func(ctx context.Context) ([]frontend.Title, []model.Metadata) {
-			previewItems := h.Items
-			if h.PublishedItems != nil {
-				h.Items = h.PublishedItems
-			}
-			sourceItems := build()
-			h.Items = previewItems
+			sourceItems := buildSnapshotItems()
 			memberCtx := withStoredPolicy(ctx)
 			if isWatchlist || detailCollection {
 				memberCtx = withShelfMembers(memberCtx, sourceItems)
@@ -405,7 +412,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			return members, shelfIdentities(members)
 		})
 	}
-	if generation == "" {
+	if batchSnapshot {
+		page = buildSnapshotItems()
+	} else if generation == "" {
 		page = build()
 	} else {
 		page = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), page), vis, pr.User, page, true)
@@ -419,7 +428,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			membershipSize = model.Ptr(len(page))
 		}
 	}
-	if preview > 0 && len(page) > preview {
+	if !batchSnapshot && preview > 0 && len(page) > preview {
 		if canonicalTotal == nil && (generation != "" || (!h.More && !related && !hc.searchIdentity)) {
 			canonicalTotal = model.Ptr(len(page))
 		}
@@ -463,7 +472,33 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		opts.availabilityInSQL = true
 	}
 	var admit func(context.Context) hubAdmission
-	if !opts.membershipChecked && !opts.availabilityInSQL && !frozen && !isWatchlist && !local {
+	if batchSnapshot {
+		admit = func(work context.Context) hubAdmission {
+			memberCtx := withStoredPolicy(withPageReadValues(work, ctx))
+			admissionCtx, candidates, finish := s.prepareOpenableTitles(memberCtx, vis, pr.User, page)
+			alreadyAvailable := shelfContainsAll(memberCtx, page)
+			return hubAdmission{ctx: admissionCtx, vis: vis, titles: candidates, available: alreadyAvailable, apply: func(available []frontend.Title) []frontend.Title {
+				members := finish(available)
+				cut, token := s.shelfSnapshot(memberCtx, pr, shelfHub, shelfHC, func(context.Context) ([]frontend.Title, []model.Metadata) {
+					return members, shelfIdentities(members)
+				})
+				page, generation = members, token
+				if generation != "" {
+					page = s.openableTitlesWith(withShelfMembers(memberCtx, cut), vis, pr.User, cut, true)
+					frozen = true
+				}
+				membershipSize = model.Ptr(len(page))
+				h.More = preview > 0 && len(page) > preview
+				if h.More {
+					canonicalTotal = membershipSize
+					page = page[:preview]
+				}
+				opts.membershipChecked, opts.availabilityInSQL = true, true
+				batchSnapshot = false
+				return page
+			}}
+		}
+	} else if !opts.membershipChecked && !opts.availabilityInSQL && !frozen && !isWatchlist && !local {
 		admit = func(ctx context.Context) hubAdmission {
 			ctx = withStoredPolicy(ctx)
 			if shelfContainsAll(ctx, page) {
@@ -481,6 +516,14 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	}
 	opts.sharedOrder = !local
 	paint := func(ctx context.Context) model.Hub {
+		if batchSnapshot {
+			admission := admit(ctx)
+			available := admission.titles
+			if !admission.available && len(available) > 0 {
+				available = admission.vis.Available(admission.ctx, pr.User, available)
+			}
+			admission.apply(available)
+		}
 		if local {
 			ctx = frontend.WithLibraryVisibilityScope(ctx, localScope)
 		}
@@ -759,6 +802,10 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 		}
 		admission := page.admit(ctx)
 		if admission.apply == nil {
+			continue
+		}
+		if admission.available {
+			pages[i].titles = admission.apply(admission.titles)
 			continue
 		}
 		admissions = append(admissions, struct {

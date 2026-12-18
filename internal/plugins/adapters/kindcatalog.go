@@ -1896,6 +1896,9 @@ func (c *KindCatalog) GrantedPlaylistChildren(ctx context.Context, parent core.R
 	}
 	query := pluginitems.BrowseQuery{LibraryID: libID, AnyLevel: true, Levels: levels, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
 		MaxContentRating: q.Filter.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.Filter.ExcludeKeys, ExcludeFacets: mapExcludeGenresToFacets(rec.Decl, q.Filter.ExcludeGenres)}
+	rule := experience.PluginProjectedPredicate(ctx, libID)
+	query.ProjectedVisibility, query.ProjectedVisibilityArgs = rule.Where, rule.Args
+	query.Offset, query.TitleFilter = q.Offset, q.PluginTitleFilter
 	if q.Sort != "" {
 		query.Sort = mapBrowseSort(q.Sort, q.Desc)
 	}
@@ -1908,7 +1911,7 @@ func (c *KindCatalog) GrantedPlaylistChildren(ctx context.Context, parent core.R
 		titles[n].ItemIndex = page.Positions[n] + 1
 		titles[n].Disc = 0
 	}
-	return experience.PluginBrowsePage{Items: titles, NextCursor: page.NextCursor}, true, nil
+	return experience.PluginBrowsePage{Items: titles, NextCursor: page.NextCursor, Total: page.Total, TotalExact: page.TotalExact}, true, nil
 }
 
 func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {
@@ -1934,6 +1937,15 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		return experience.PluginBrowsePage{}, core.ErrNotFound
 	}
 	parentLevelDecl, levelIdx, _ := rec.Decl.Level(parentItem.Level)
+	exact := core.ExactListingTotal(ctx)
+	rule := experience.PluginProjectedPredicate(ctx, libID)
+	listing := pluginitems.BrowseQuery{
+		LibraryID: libID, AnyLevel: true, ViewerID: core.CatalogViewerID(ctx), Watched: q.Watched,
+		TitleFilter: q.PluginTitleFilter, Offset: q.Offset, PersonID: q.Filter.Person,
+		MaxContentRating: q.Filter.MaxContentRating, ExcludeKeys: q.Filter.ExcludeKeys,
+		Facets: mapFilterToFacets(rec.Decl, q.Filter), ExcludeFacets: mapExcludeGenresToFacets(rec.Decl, q.Filter.ExcludeGenres),
+		ProjectedVisibility: rule.Where, ProjectedVisibilityArgs: rule.Args,
+	}
 	if parentLevelDecl.Members {
 		if q.ChildScanLimit > 0 {
 			return experience.PluginBrowsePage{}, nil
@@ -1942,9 +1954,17 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		if filtering && len(levels) == 0 {
 			return experience.PluginBrowsePage{TotalExact: true}, nil
 		}
-		page, offset, err := c.items.ReadDisplayMembers(ctx, pluginitems.DisplayMemberQuery{
+		members := pluginitems.DisplayMemberQuery{
 			ListRef: parentItem.Ref, Levels: levels, Cursor: cursor, Limit: limit,
-		})
+		}
+		if exact {
+			listing.Policy, err = c.items.LibraryPolicy(ctx, lib)
+			if err != nil {
+				return experience.PluginBrowsePage{}, err
+			}
+			members.Filter = &listing
+		}
+		page, offset, err := c.items.ReadDisplayMembers(ctx, members)
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
@@ -1981,10 +2001,15 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
-		page, err := c.items.ArtistReleases(ctx, pluginitems.BrowseQuery{
+		query := pluginitems.BrowseQuery{
 			LibraryID: lib.ID, ParentRef: parentItem.Ref, Cursor: cursor, Limit: limit, Policy: policy,
 			NoTotal: q.ChildScanLimit > 0,
-		})
+		}
+		if exact {
+			listing.ParentRef, listing.Limit, listing.Policy = parentItem.Ref, limit, policy
+			query = listing
+		}
+		page, err := c.items.ArtistReleases(ctx, query)
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
@@ -2002,13 +2027,37 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		Limit: limit, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
 		NoTotal: q.ChildScanLimit > 0, Sort: childBrowseSort(rec, lib, q),
 	}
+	if exact {
+		listing.ParentRef, listing.Levels, listing.Limit = parentItem.Ref, targetLevels, limit
+		listing.Policy, listing.Sort = policy, query.Sort
+		query = listing
+	}
 	if !recursive || !hasGrandchildLevels(rec.Decl, parentItem.Level) || (filtering && allDirect) {
 		page, err := c.items.Browse(ctx, query)
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
-		if cursor == "" && len(page.Items) == 0 && !filtering {
+		if cursor == "" && page.Total == 0 && !filtering {
 			return c.readChildParts(ctx, rec, lib, parentItem, q, cursor, limit)
+		}
+		return c.projectChildPage(ctx, rec, lib, page), nil
+	}
+	if exact {
+		kindMedia := ResolveKindMediaClass(rec.Decl, lib.Present)
+		parentMedia := rec.Decl.EffectiveLevelMedia(parentItem.Level, kindMedia)
+		var media, containers []string
+		for _, level := range rec.Decl.Levels {
+			if !filtering && rec.Decl.EffectiveLevelMedia(level.Key, kindMedia) != parentMedia {
+				continue
+			}
+			media = append(media, level.Key)
+			if rec.Decl.HasChildLevels(level.Key) {
+				containers = append(containers, level.Key)
+			}
+		}
+		page, err := c.items.DescendantPage(ctx, query, media, containers, len(rec.Decl.Levels)+1, kindMedia == core.MediaClassMusic)
+		if err != nil {
+			return experience.PluginBrowsePage{}, err
 		}
 		return c.projectChildPage(ctx, rec, lib, page), nil
 	}

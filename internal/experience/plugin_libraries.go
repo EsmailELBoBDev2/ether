@@ -1993,6 +1993,13 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		query.Filter.MaxContentRating = tightenRating(q.Filter.MaxContentRating, v.MaxContentRating)
 		viewerCtx := core.WithCatalogViewer(core.WithDiscoverabilityRules(ctx), v)
 		viewerCtx = context.WithValue(viewerCtx, pluginPlaylistPageKey{}, true)
+		if core.ExactListingTotal(ctx) {
+			viewerCtx = s.pluginProjectedBrowseContext(viewerCtx, v, piv.Library, query)
+			page, handled, err := reader.GrantedPlaylistChildren(viewerCtx, parent, grants, query, "", limit)
+			if handled || err != nil {
+				return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
+			}
+		}
 		batchSize := min(max(limit, 1), 200)
 		if q.ChildScanLimit > 0 {
 			batchSize = min(q.ChildScanLimit, 200)
@@ -2000,7 +2007,11 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		fetch := func(cursor string, lim int) (PluginBrowsePage, bool, error) {
 			return reader.GrantedPlaylistChildren(viewerCtx, parent, grants, query, cursor, lim)
 		}
-		first, handled, err := fetch("", batchSize)
+		var first PluginBrowsePage
+		var handled bool
+		if !core.ExactListingTotal(ctx) {
+			first, handled, err = fetch("", batchSize)
+		}
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -2041,7 +2052,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 						return core.Page{Items: out, Total: matched, TotalExact: true}, nil
 					}
 					checkpoint(matched, page.NextCursor)
-					if !needAll && len(out) == limit && !core.ExactListingTotal(ctx) {
+					if !needAll && len(out) == limit {
 						return core.Page{Items: out, Total: matched + 1}, nil
 					}
 					if q.ChildScanLimit > 0 && scanned >= q.ChildScanLimit {
@@ -2070,6 +2081,18 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	// Children carries no ItemQuery to the store, so its SQL page can only
 	// be trusted when no viewer predicate or type/level filter would filter it in process.
 	queryReader, hasQueryChildren := s.d.PluginLibraries.(PluginQueryChildrenLibraries)
+	if core.ExactListingTotal(ctx) {
+		if !hasQueryChildren || needsCollectionGrant {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
+		ctx = core.WithCatalogViewer(ctx, v)
+		if q.PluginTitleFilter == nil {
+			q.PluginTitleFilter, q.Filter = core.SplitPluginTitleFilter(q.Filter)
+		}
+		ctx = s.pluginProjectedBrowseContext(ctx, v, piv.Library, q)
+		page, err := queryReader.ChildrenQuery(ctx, parent, q, "", limit)
+		return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
+	}
 	filteredReader, hasFilteredChildren := s.d.PluginLibraries.(PluginFilteredChildrenLibraries)
 	fetchChildren := func(cur string, lim int) (PluginBrowsePage, error) {
 		if hasQueryChildren {

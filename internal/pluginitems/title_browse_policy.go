@@ -61,9 +61,19 @@ func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRank
 	}
 	// Use the collection-card level mapping for listings of non-video kinds.
 	rank.CollectionCard = true
-	return rank.predicate(dialect, memberKeySQL(collection),
-		positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false),
-		positiveRankField(isPG, rank.DurationFields(), true))
+	key := memberKeySQL(collection)
+	popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
+	duration := positiveRankField(isPG, rank.DurationFields(), true)
+	predicate, args := rank.predicate(dialect, key, popularity, duration)
+	passive := rank
+	passive.Viewer = libraryfilter.PluginTitlePolicy{}
+	levels, bind := passive.predicate(dialect, key, popularity, duration)
+	if predicate != "0=1" && predicate == levels && slices.EqualFunc(args, bind, func(a, b any) bool { return a == b }) {
+		// The store already selects these levels. Keep the trigger tallies
+		// available when the viewer adds no further admission predicate.
+		return "", nil
+	}
+	return predicate, args
 }
 
 func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration string) (string, []any) {

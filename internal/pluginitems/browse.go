@@ -829,6 +829,9 @@ func (s *Service) buildBrowsePlan(
 				rank.Viewer.Rules = viewer.Rules
 				rank.Viewer.AllowOwnerIncludes = viewer.AllowOwnerIncludes
 			}
+			if rank.SaferPlexRating {
+				rank.Viewer.RatingCap = viewer.RatingCap
+			}
 
 		}
 		predicate, args := rank.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)

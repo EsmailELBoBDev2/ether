@@ -119,11 +119,12 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	// Personal titles carry no rating, genre or label. The share policy
 	// applies uniformly to the items of each kind, so a denied kind can
 	// be excluded before its index is read.
-	if incFolders {
+	exact := core.ExactListingTotal(ctx)
+	if !exact && incFolders {
 		t := personalFolderTitle(localmedia.PersonalFolder{ID: 1, LibraryID: lib.ID})
 		incFolders = experience.TitleAllowed(surfaceViewerPolicy{app: l.app}, active, &t)
 	}
-	if incVideos {
+	if !exact && incVideos {
 		t := personalItemTitle(localmedia.PersonalItem{FileID: 1, LibraryID: lib.ID})
 		incVideos = experience.TitleAllowed(surfaceViewerPolicy{app: l.app}, active, &t)
 	}
@@ -149,6 +150,30 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	}
 	if q.Watched == nil {
 		read.Favorite = q.Favorite
+	}
+	if exact {
+		read.Query, read.TitleFilters, read.Favorite = q.Filter.Query, q.Filter.TitleFilters, q.Favorite
+		read.Secondary = localmedia.PersonalSecondarySort(q.Sort, q.Desc)
+		if q.Sort == core.SortAdded && q.Desc {
+			read.Secondary = 0
+		}
+		read.Resumable = q.Resumable
+		for kind, typ := range []core.MediaType{core.TypeShow, core.TypeMovie} {
+			base := core.LocalFolderKey(1) - 1
+			if kind == 1 {
+				base = core.LocalKey(1) - 1
+			}
+			key := fmt.Sprintf("(%d+r.entry_id)", base)
+			predicate, bind := l.personalAccessPredicate(active, typ, key)
+			if q.Filter.Type != "" && q.Filter.Type != typ || q.Filter.MaxContentRating != "" || q.Filter.MinContentRating != "" {
+				predicate, bind = "0=1", nil
+			}
+			for _, excluded := range q.Filter.ExcludeKeys {
+				predicate += " AND " + key + "<>?"
+				bind = append(bind, excluded)
+			}
+			read.Visibility[kind], read.VisibilityArgs[kind] = predicate, bind
+		}
 	}
 	if q.Watched != nil {
 		var keys []core.RatingKey
@@ -386,24 +411,35 @@ func (l localPersonalAdapter) PersonalRecentlyAddedRank(ctx context.Context, vie
 		}
 		return core.TitleBrowseRank{}, err
 	}
-	// Personal video projections have no certification, genres, keywords,
-	// or catalogue collection name. Their key can still carry owner tags.
-	if active.MaxContentRating != "" {
-		return core.TitleBrowseRank{}, nil
-	}
 	key := fmt.Sprintf("(%d+p.file_id)", int64(core.LocalKey(1))-1)
-	where, args := "p.library_id=?", []any{lib.ID}
+	predicate, bind := l.personalAccessPredicate(active, core.TypeMovie, key)
+	from := " FROM local_personal p JOIN local_files f ON f.id=p.file_id WHERE p.library_id=? AND (" + predicate + ")"
+	args := append([]any{lib.ID}, bind...)
+	return core.TitleBrowseRank{
+		SQL:  "SELECT " + key + " AS rating_key, NULLIF(p.mtime,0)/1000000000 AS sort_value, lower(p.title) AS sort_title" + from,
+		Args: args, CountSQL: "SELECT COUNT(*)" + from, CountArgs: args,
+	}, nil
+}
+
+func (l localPersonalAdapter) personalAccessPredicate(active *core.User, typ core.MediaType, key string) (string, []any) {
+	// A personal projection has no certification, genre, keyword or
+	// catalogue collection name. Its key can still carry owner labels.
+	if active.MaxContentRating != "" {
+		return "0=1", nil
+	}
+	where := "1=1"
+	var args []any
 	if s := l.app.safety; s != nil {
 		policy := s.ForUser(active)
 		useOwnerTags, useCollections := s.LabelSources()
 		if !useOwnerTags && len(policy.AllowedTags)+len(policy.ExcludedTags) > 0 {
-			return core.TitleBrowseRank{}, nil
+			return "0=1", nil
 		}
-		share := s.BrowseShareFilter(active, core.TypeMovie)
+		share := s.BrowseShareFilter(active, typ)
 		if share.MaxContentRating != "" || share.MinContentRating != "" ||
 			len(share.ContentRatings) > 0 && !slices.ContainsFunc(share.ContentRatings, unratedPersonalShare) ||
 			slices.ContainsFunc(share.ExcludeContentRatings, unratedPersonalShare) {
-			return core.TitleBrowseRank{}, nil
+			return "0=1", nil
 		}
 		for _, tags := range []struct {
 			values []string
@@ -439,11 +475,7 @@ func (l localPersonalAdapter) PersonalRecentlyAddedRank(ctx context.Context, vie
 			args = append(args, bind...)
 		}
 	}
-	from := " FROM local_personal p JOIN local_files f ON f.id=p.file_id WHERE " + where
-	return core.TitleBrowseRank{
-		SQL:  "SELECT " + key + " AS rating_key, NULLIF(p.mtime,0)/1000000000 AS sort_value, lower(p.title) AS sort_title" + from,
-		Args: args, CountSQL: "SELECT COUNT(*)" + from, CountArgs: args,
-	}, nil
+	return where, args
 }
 
 func (l localPersonalAdapter) PersonalRecentTitles(ctx context.Context, viewer *core.User, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {

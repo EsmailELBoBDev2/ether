@@ -80,7 +80,7 @@ func (s *Service) ArtistReleases(ctx context.Context, q BrowseQuery) (BrowsePage
 
 	order := artistReleaseOrder(store.DialectOf(s.db))
 	where, args := plan.fullWhereAndArgs()
-	offset := 0
+	offset := max(q.Offset, 0)
 	if q.Cursor != "" {
 		if legacy, err := strconv.Atoi(q.Cursor); err == nil {
 			offset = max(0, legacy)
@@ -128,6 +128,6 @@ func (s *Service) ArtistReleases(ctx context.Context, q BrowseQuery) (BrowsePage
 	if err := s.hydrateArtSlice(ctx, page.Items); err != nil {
 		return BrowsePage{}, err
 	}
-	page.Total, page.TotalExact, err = s.resolveBrowseTotal(ctx, q, plan, true, parent, tally, q.Cursor == "" && page.NextCursor == "", len(page.Items))
+	page.Total, page.TotalExact, err = s.resolveBrowseTotal(ctx, q, plan, true, parent, tally, q.Cursor == "" && q.Offset == 0 && page.NextCursor == "", len(page.Items))
 	return page, err
 }

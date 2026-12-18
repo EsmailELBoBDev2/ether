@@ -263,6 +263,9 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 	if s.d.LocalPersonal == nil {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
+	if core.ExactListingTotal(ctx) {
+		return s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, q)
+	}
 	needsPostFilter := (q.Watched != nil && (!personalPassThroughSort(q.Sort) || q.AdjacentTo != 0 || q.StartAt != 0)) || q.Favorite != nil ||
 		((q.AdjacentTo != 0 || q.StartAt != 0) && !personalPassThroughSort(q.Sort)) ||
 		(!personalPassThroughSort(q.Sort) && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
@@ -327,7 +330,7 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 	var kept []core.Title
 	// For an order already supplied by the store, stop at the requested
 	// page and one lookahead item even when a secondary filter is present.
-	early := !core.ExactListingTotal(ctx) && personalPassThroughSort(q.Sort) && q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0
+	early := personalPassThroughSort(q.Sort) && q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0
 	startAt := max(q.Offset, 0)
 	for {
 		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, batch)

@@ -26,6 +26,9 @@ type PersonalBrowse struct {
 	Pending                    map[core.RatingKey]bool
 	Query                      string
 	TitleFilters               []core.StringFilter
+	Visibility                 [2]string
+	VisibilityArgs             [2][]any
+	Resumable                  bool
 }
 
 func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, q PersonalBrowse) (PersonalDirectoryPage, error) {
@@ -34,6 +37,9 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		return page, nil
 	}
 	limit, offset := normalizePersonalPageBounds(q.Limit, q.Offset)
+	if q.Visibility[0] != "" || q.Visibility[1] != "" {
+		return s.browseFilteredPersonal(ctx, libraryID, q, limit, offset)
+	}
 	if q.Secondary > 0 {
 		return s.browseSecondary(ctx, libraryID, q, limit, offset)
 	}

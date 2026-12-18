@@ -599,11 +599,12 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	webCopyOnly := videoOff && req.Client.Protocol == "plex" && strings.EqualFold(req.Client.Product, "Plex Web")
 	autoHeight := auto.Info.ResolutionTier()
 	for i, slot := range slots {
-		placeholder := i >= len(picks) || picks[i].ID == ""
+		keepLanguage := i < len(picks) && slot.Kind == "language" && picks[i].ID == slot.id()
+		placeholder := i >= len(picks) || picks[i].ID == "" || keepLanguage
 		// A compatible Auto result can leave an upper tier without a pick.
 		// Keep the configured selector for Plex Web without inventing a file.
 		keepUpperTier := webCopyOnly && autoHeight > 0 && slot.Height > autoHeight
-		if i != 0 && placeholder && searchWarm && !keepUpperTier {
+		if i != 0 && placeholder && searchWarm && !keepUpperTier && !keepLanguage {
 			continue
 		}
 		height := slot.placeholderHeight(profile)
@@ -666,7 +667,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				v.AutoSelectionReason = autoReason
 			}
 			v.Pinned = hasOwnerPin && !placeholder && r.ID == ownerPin.Release.ID && (!ownerPin.Fallback || i == 0)
-			v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, r, placeholder, searchWarm)
+			v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, r, placeholder, searchWarm && !keepLanguage)
 		}
 		out = append(out, v)
 	}
@@ -1232,6 +1233,9 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 				covered = append(covered, s.releaseAudioLanguages(out[i], original)...)
 			}
 		}
+		hasUntagged := slices.ContainsFunc(ranked, func(c candidate) bool {
+			return untaggedLanguageCandidate(c.rel, s.probedAudioLanguagesFor(c.rel))
+		})
 		for i, slot := range slots {
 			if slot.Kind != "language" {
 				continue
@@ -1243,6 +1247,9 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 			fill(i, slot)
 			if out[i].ID != "" {
 				covered = append(covered, s.releaseAudioLanguages(out[i], original)...)
+			} else if hasUntagged {
+				// List the language as a search target, with no file facts.
+				out[i].ID = slot.id()
 			}
 		}
 	}
@@ -1259,7 +1266,7 @@ func (s *Service) slotPlanVariants(req core.ResolveRequest, profile core.Quality
 	seen := map[string]bool{}
 	plan, picks := s.menuSlotPicks(profile, req, limit, langs, pool, auto, titleVC)
 	for i, r := range picks {
-		if r.ID == "" || seen[r.ID] {
+		if r.ID == "" || core.IsExplicitVersionSlotSelector(r.ID) || seen[r.ID] {
 			continue
 		}
 		seen[r.ID] = true
@@ -1688,7 +1695,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			releases = append(releases, c.rel)
 		}
 		probeCtx := s.withProbePage(ctx, releases)
-		if len(offer.Info.Streams) == 0 {
+		if len(offer.Info.Streams) == 0 || (p.slot.Kind == "language" && offer.Info.Estimated) {
 			offer.Info, _ = s.probedMediaIn(probeCtx, shown)
 		}
 		// Use the same language evidence as the menu for untagged files.
@@ -1704,13 +1711,17 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			offer.AudioLanguage = p.slot.Language
 		}
 		equivalent := releasepolicy.NewVersionFallback(offer, want)
+		probeFor := func(rel core.Release) core.MediaInfo {
+			if rel.ID == shown.ID && !offer.Info.Estimated && len(offer.Info.Streams) > 0 {
+				return offer.Info
+			}
+			probe, _ := s.probedMediaIn(probeCtx, rel)
+			return probe
+		}
 		matchesSlot := matcher.primary
 		matcher.primary = func(c candidate) bool {
 			if p.slot.Kind == "language" {
-				probe, _ := s.probedMediaIn(probeCtx, c.rel)
-				if c.rel.ID == shown.ID && !offer.Info.Estimated && len(offer.Info.Streams) > 0 {
-					probe = offer.Info
-				}
+				probe := probeFor(c.rel)
 				langs := releasepolicy.ProbedAudioLanguages(probe.Streams)
 				if len(langs) == 0 {
 					langs = estimateAudioLanguages(c.rel.Info, original, c.rel.SourceLanguage)
@@ -1725,18 +1736,11 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		}
 		if p.slot.Kind == "language" {
 			matcher.untagged = func(c candidate) bool {
-				probe, _ := s.probedMediaIn(probeCtx, c.rel)
-				if c.rel.ID == shown.ID && !offer.Info.Estimated && len(offer.Info.Streams) > 0 {
-					probe = offer.Info
-				}
+				probe := probeFor(c.rel)
 				if !untaggedLanguageCandidate(c.rel, releasepolicy.ProbedAudioLanguages(probe.Streams)) {
 					return false
 				}
-				// Use the slot language for the comparison only, preserving
-				// the concrete offer's video and edition constraints.
-				rel := c.rel
-				rel.Info.Languages = []string{p.slot.Language}
-				return equivalent.Allows(rel, probe)
+				return equivalent.AllowsUntagged(c.rel, probe)
 			}
 		}
 	}

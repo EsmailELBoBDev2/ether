@@ -79,6 +79,10 @@ func (s *Service) menuAudioCandidates(ranked []candidate, langs []string, t *cor
 					out = append(out, candidate)
 					continue
 				}
+				if untaggedLanguageCandidate(candidate.rel, s.probedAudioLanguagesFor(candidate.rel)) {
+					out = append(out, candidate)
+					continue
+				}
 				for _, lang := range langs {
 					if languageCovered(s.releaseAudioLanguages(candidate.rel, original), lang) {
 						out = append(out, candidate)

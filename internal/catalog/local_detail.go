@@ -25,7 +25,7 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 		// Metadata can still display a season summary while its episode list
 		// is unavailable. Explicit episode reads check the same fill's result.
 		fillErr := c.ensureSeasonPage(ctx, key)
-		if errors.Is(fillErr, core.ErrDetailPending) {
+		if errors.Is(fillErr, context.Canceled) {
 			return nil, fillErr
 		}
 		if title, readErr := c.StoredTitle(ctx, key); readErr == nil || fillErr == nil {
@@ -52,8 +52,8 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if key.Kind() != core.KindShow {
 		refresh = seasonRefreshKey(key.TMDB(), key.Season())
 	}
-	var fillErr error
-	if !c.refreshMissed(refresh) {
+	fillErr := c.refreshMissError(refresh)
+	if fillErr == nil {
 		fillErr = c.waitForPublication(ctx, refresh, func(bg context.Context) error {
 			// A queued viewer may win admission just after another flight
 			// committed. Recheck the row itself before spending an API call.
@@ -98,7 +98,7 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 		return nil, ctx.Err()
 	}
 	if key.Kind() == core.KindShow {
-		title, err := c.showAfterColdWait(lookup, key)
+		title, err := c.showAfterColdWait(lookup, key, fillErr)
 		if err == nil && !core.CompleteEpisodeList(ctx, key) {
 			c.loadSeasonsLater(ctx, key.TMDB(), nil)
 		}
@@ -114,11 +114,8 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if !errors.Is(readErr, core.ErrNotFound) {
 		return nil, readErr
 	}
-	if errors.Is(fillErr, errHydrating) || errors.Is(fillErr, context.DeadlineExceeded) {
-		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
-	}
 	if fillErr != nil {
-		return nil, fillErr
+		return nil, coldPublicationError(fillErr)
 	}
 	return nil, readErr
 }
@@ -144,7 +141,7 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	// A legacy writer could commit a show without its season summaries.
 	// Repair that gap using the same publication flight as a cold open.
 	refresh := showRefreshKey(show.Key.TMDB())
-	if len(items) == 0 && show.ChildCount > 0 && !c.refreshMissed(refresh) {
+	if len(items) == 0 && show.ChildCount > 0 {
 		hasSummaries := func(readCtx context.Context) (bool, error) {
 			var stored bool
 			err := c.db.QueryRowContext(readCtx, `SELECT EXISTS(SELECT 1`+c.indexedSeasonSummaries()+`)`, show.Key).Scan(&stored)
@@ -155,17 +152,20 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 			return nil, err
 		}
 		if !stored {
-			err := c.waitForPublication(ctx, refresh, func(bg context.Context) error {
-				if stored, err := hasSummaries(bg); stored || err != nil {
-					return err
-				}
-				return c.fetchShowDetails(bg, show.Key.TMDB())
-			})
+			err := c.refreshMissError(refresh)
+			if err == nil {
+				err = c.waitForPublication(ctx, refresh, func(bg context.Context) error {
+					if stored, err := hasSummaries(bg); stored || err != nil {
+						return err
+					}
+					return c.fetchShowDetails(bg, show.Key.TMDB())
+				})
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			if err != nil {
-				core.ReportDetailPending(ctx, show.Key, "seasons", "episodes")
+				return nil, coldPublicationError(err)
 			}
 			items, err = read()
 			if err != nil {
@@ -179,15 +179,18 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	return items, nil
 }
 
-func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fillErr error) (*core.Title, error) {
 	stored, err := c.loadByKey(ctx, key)
 	if err == nil && stored.detail {
 		return &stored.t, nil
 	}
-	if err == nil || errors.Is(err, core.ErrNotFound) {
-		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return nil, err
 	}
-	return nil, err
+	if fillErr != nil {
+		return nil, coldPublicationError(fillErr)
+	}
+	return nil, core.ErrNotFound
 }
 
 func (c *Catalog) indexedSeasonSummaries() string {
@@ -268,8 +271,8 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 		return nil
 	}
 	refresh := seasonRefreshKey(key.TMDB(), key.Season())
-	if c.refreshMissed(refresh) {
-		return fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrDetailPending)
+	if miss := c.refreshMissError(refresh); miss != nil {
+		return coldPublicationError(miss)
 	}
 	// An explicit season page needs the completed local episode mirror.
 	err = c.waitForPublication(ctx, refresh, func(bg context.Context) error {
@@ -292,13 +295,7 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	if err == nil {
 		return core.ErrNotAvailable
 	}
-	if err != errHydrating && errors.Is(err, core.ErrNotFound) {
-		return err
-	}
-	if errors.Is(err, errHydrating) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrDetailPending)
-	}
-	return fmt.Errorf("%w: %v", core.ErrNotAvailable, err)
+	return coldPublicationError(err)
 }
 
 // Refresh a warm on-demand page through the same bounded flight as a cold

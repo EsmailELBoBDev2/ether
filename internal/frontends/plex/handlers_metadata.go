@@ -212,7 +212,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, frontend.ErrDetailPending) {
 			s.write(w, r, pendingDetailContainer(w))
-		} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, frontend.ErrNotAvailable) {
+		} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, context.Canceled) {
 			s.writeErr(w, r, err)
 		} else {
 			writeHTTPError(w, http.StatusNotFound)
@@ -926,7 +926,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 			renderCtx, renderRequest := withOptionalDetailRequest(ctx, pr)
 			if items := s.renderTitles(renderCtx, renderRequest, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes, true)
+					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}
@@ -1152,6 +1152,8 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, frontend.ErrDetailPending) {
 			s.write(w, r, pendingDetailContainer(w))
+		} else if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			s.writeErr(w, r, err)
 		} else {
 			writeHTTPError(w, http.StatusNotFound)
 		}
@@ -1237,7 +1239,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, pendingDetailContainer(w))
 		return
 	}
-	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+	if err != nil && (!errors.Is(err, frontend.ErrNotFound) || parent.SeasonSummaryOnly) {
 		if parent.Type == frontend.TypeShow {
 			w.Header().Set("Cache-Control", "no-store")
 			s.log.WarnContext(ctx, "show children unavailable after cold read", "show", k, "err", err)
@@ -1558,7 +1560,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, pendingDetailContainer(w))
 		return
 	}
-	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}

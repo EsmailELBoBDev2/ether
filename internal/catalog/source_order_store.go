@@ -144,7 +144,7 @@ func (c *Catalog) ensureOrderManifest(ctx context.Context, show *core.Title, ord
 		return seasons, nil
 	}
 	refreshKey := fmt.Sprintf("order-manifest:%d:%s:%s", show.Key, order.Source, order.Kind)
-	if !scheduleRefresh(ctx) && core.ColdDetail(ctx, show.Key) {
+	if stamp == 0 && !scheduleRefresh(ctx) && core.ColdDetail(ctx, show.Key) {
 		storedShow := cloneTitle(*show)
 		err = c.waitForPublication(ctx, refreshKey, func(bg context.Context) error {
 			return c.refreshOrderManifest(bg, &storedShow, order, source)
@@ -367,9 +367,15 @@ func (c *Catalog) commitOrderWrite(tx *sql.Tx) error {
 }
 
 func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title, order core.EpisodeOrder, seasons []orderSeason) {
-	if pending := c.pendingOrderedSeasons(order, seasons); len(pending) > 0 {
-		core.ReportDetailPending(ctx, show.Key, "episodes")
-		c.startOrderedSeasonLoad(ctx, show, order, pending)
+	pending := c.pendingOrderedSeasons(order, seasons)
+	if len(pending) == 0 || c.startOrderedSeasonLoad(ctx, show, order, pending) == nil {
+		return
+	}
+	for _, season := range pending {
+		if season.fetched <= 0 {
+			core.ReportDetailPending(ctx, show.Key, "episodes")
+			return
+		}
 	}
 }
 
@@ -433,15 +439,26 @@ func (c *Catalog) startOrderedSeasonLoad(ctx context.Context, show *core.Title, 
 }
 
 func (c *Catalog) waitOrderedSeasons(ctx context.Context, show *core.Title, order core.EpisodeOrder, seasons []orderSeason) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	pending := c.pendingOrderedSeasons(order, seasons)
 	if len(pending) == 0 {
 		return nil
 	}
 	job := c.startOrderedSeasonLoad(ctx, show, order, pending)
-	if job == nil {
-		return core.ErrDetailPending
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return waitSeasonLoad(ctx, job)
+	if job == nil {
+		return core.ErrNotAvailable
+	}
+	for _, season := range pending {
+		if season.fetched <= 0 {
+			return waitSeasonLoad(ctx, job)
+		}
+	}
+	return nil
 }
 
 func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order core.EpisodeOrder, season orderSeason) error {
@@ -473,7 +490,7 @@ func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order
 		return err
 	}
 	var err error
-	if !scheduleRefresh(ctx) && (core.ColdDetail(ctx, season.key) || core.ColdDetail(ctx, show.Key)) &&
+	if season.fetched <= 0 && !scheduleRefresh(ctx) && (core.ColdDetail(ctx, season.key) || core.ColdDetail(ctx, show.Key)) &&
 		ctx.Value(hydrationPublicationKey{}) == nil {
 		refresh := fmt.Sprintf("order-season:%d:%s:%s:%d", show.Key, order.Source, order.Kind, season.Season)
 		err = c.waitForPublication(ctx, refresh, load)

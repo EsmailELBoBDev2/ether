@@ -98,25 +98,44 @@ func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fet
 		return nil, fetch(bg)
 	})
 	if h == nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return errHydrating
+		return coldPublicationError(ctx.Err())
 	}
+	return waitForHydration(ctx, h)
+}
+
+// A waiter deadline is pending only while the requested job still owns work.
+func waitForHydration(ctx context.Context, h *hydration) error {
 	select {
 	case <-h.published:
 		return nil
 	case <-h.done:
-		// A fast failure in follow-up work can make both signals ready.
-		// Once the snapshot is committed, that failure belongs to the worker.
-		select {
-		case <-h.published:
-			return nil
-		default:
-		}
-		return h.err
 	case <-ctx.Done():
-		return ctx.Err()
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ctx.Err()
+		}
+		if h.isPublished() {
+			return nil
+		}
+		select {
+		case <-h.done:
+		default:
+			return fmt.Errorf("%w: %w", core.ErrDetailPending, ctx.Err())
+		}
+	}
+	if h.isPublished() {
+		return nil
+	}
+	return h.err
+}
+
+func coldPublicationError(err error) error {
+	switch {
+	case err == nil:
+		return core.ErrNotAvailable
+	case errors.Is(err, core.ErrDetailPending), errors.Is(err, core.ErrNotFound), errors.Is(err, context.Canceled), errors.Is(err, core.ErrNotAvailable):
+		return err
+	default:
+		return fmt.Errorf("%w: %w", core.ErrNotAvailable, err)
 	}
 }
 
@@ -208,8 +227,8 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		defer c.background.Done()
 		defer cancel()
 		h.val, h.err = fetch(bg)
-		if h.err != nil && bg.Err() == nil && !h.isPublished() {
-			c.noteRefreshMiss(refreshKey)
+		if h.err != nil && bg.Err() == nil && !h.isPublished() && !errors.Is(h.err, core.ErrDetailPending) {
+			c.noteRefreshMiss(refreshKey, h.err)
 		}
 		c.hydrateMu.Lock()
 		delete(c.hydrating, refreshKey)
@@ -252,16 +271,22 @@ func (c *Catalog) refreshing(refreshKey string) bool {
 // waitColdSeasonLoad shares an explicitly requested episode fill. A viewer
 // can leave while the admitted queue finishes for the next viewer.
 func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.hydrateMu.Lock()
 	job := c.coldSeasonLoads[showID]
 	if job == nil {
-		if err := ctx.Err(); err != nil {
+		job = c.seasonLoading[showID]
+	}
+	if job == nil {
+		if len(c.coldSeasonLoads) >= 2 {
 			c.hydrateMu.Unlock()
-			return err
+			return core.ErrNotAvailable
 		}
-		if len(c.coldSeasonLoads) >= 2 || !c.beginBackground() {
+		if !c.beginBackground() {
 			c.hydrateMu.Unlock()
-			return core.ErrDetailPending
+			return context.Canceled
 		}
 		if c.coldSeasonLoads == nil {
 			c.coldSeasonLoads = make(map[int64]*hydration)
@@ -287,18 +312,11 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 func waitSeasonLoad(ctx context.Context, job *hydration) error {
 	wait, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
 	defer cancel()
-	select {
-	case <-wait.Done():
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return core.ErrDetailPending
-	case <-job.done:
-		if errors.Is(job.err, context.DeadlineExceeded) || errors.Is(job.err, context.Canceled) {
-			return core.ErrDetailPending
-		}
-		return job.err
+	err := waitForHydration(wait, job)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
+	return err
 }
 
 // WaitRefreshes blocks until no metadata refresh started by a read is still
@@ -314,8 +332,8 @@ func (c *Catalog) waitHydrations() {
 			break
 		}
 		var seasonDone chan struct{}
-		for _, done := range c.seasonLoading {
-			seasonDone = done
+		for _, job := range c.seasonLoading {
+			seasonDone = job.done
 			break
 		}
 		if seasonDone == nil {
@@ -374,10 +392,10 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		return
 	}
 	if c.seasonLoading == nil {
-		c.seasonLoading = make(map[int64]chan struct{})
+		c.seasonLoading = make(map[int64]*hydration)
 	}
-	done := make(chan struct{})
-	c.seasonLoading[showID] = done
+	job := &hydration{done: make(chan struct{})}
+	c.seasonLoading[showID] = job
 	c.hydrateMu.Unlock()
 	bg, cancel := c.publicationContext(ctx)
 	go func() {
@@ -385,13 +403,19 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		defer cancel()
 		worker := core.WithColdPublicationWait(context.WithValue(context.WithValue(bg, deferAiredCountsKey{}, true), waitBudgetKey{}, struct{}{}), 2*time.Minute)
 		if len(seasons) == 0 {
-			if _, err := c.ensureShow(worker, showID); err == nil {
+			_, job.err = c.ensureShow(worker, showID)
+			if job.err == nil {
 				// Discovery must include undated summaries: their first aired
 				// episode can establish the premiere that makes them listable.
-				seasons, _ = c.scanTitleKeys(worker, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key=? ORDER BY season`, int64(core.ShowKey(showID)))
+				seasons, job.err = c.scanTitleKeys(worker, `SELECT `+titleCols+c.indexedSeasonSummaries()+` ORDER BY season`, int64(core.ShowKey(showID)))
 			}
 		}
-		_, _ = c.loadSeasons(worker, showID, seasons)
+		if job.err == nil {
+			_, job.err = c.loadSeasons(worker, showID, seasons)
+		}
+		if worker.Err() != nil {
+			job.err = worker.Err()
+		}
 		// Publish final tallies only once, after the chunked fills. Intermediate
 		// metadata loads must not recount the show after each season/chunk.
 		c.cacheMu.Lock()
@@ -412,11 +436,11 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		if c.seasonLoaded == nil || len(c.seasonLoaded) >= 256 {
 			c.seasonLoaded = map[int64]time.Time{}
 		}
-		if worker.Err() == nil {
+		if job.err == nil && worker.Err() == nil {
 			c.seasonLoaded[showID] = c.now()
 		}
 		delete(c.seasonLoading, showID)
-		close(done)
+		close(job.done)
 		c.hydrateMu.Unlock()
 	}()
 }

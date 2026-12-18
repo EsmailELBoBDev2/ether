@@ -321,14 +321,14 @@ type Catalog struct {
 	// refreshMiss remembers a failed metadata read so one library list does
 	// not repeat it for every row. A later read retries after refreshMissTTL.
 	refreshMissMu sync.Mutex
-	refreshMiss   map[string]time.Time
+	refreshMiss   map[string]refreshFailure
 
 	// hydrating holds the TMDB refreshes running behind reads (hydrate.go).
 	hydrateMu          sync.Mutex
 	hydrating          map[string]*hydration
 	hydrationChanged   chan struct{}                // hydrateMu; wakes viewers queued for admission
 	seasonLoaded       map[int64]time.Time          // hydrateMu; short discovery cooldown
-	seasonLoading      map[int64]chan struct{}      // hydrateMu; orchestration never holds a provider slot
+	seasonLoading      map[int64]*hydration         // hydrateMu; orchestration never holds a provider slot
 	orderedSeasonLoads map[orderFetchKey]*hydration // hydrateMu; alternate-order discovery
 	coldSeasonLoads    map[int64]*hydration         // hydrateMu; a shared explicit fill per show
 

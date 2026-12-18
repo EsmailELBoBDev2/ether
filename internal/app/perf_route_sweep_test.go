@@ -830,7 +830,7 @@ func pinRouteSweepShelves(ctx context.Context, a *App) error {
 }
 
 func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions map[string]int) error {
-	pinned := 0
+	pinned := map[string]bool{}
 	for i := range page.Rows {
 		position, ok := positions[page.Rows[i].Source.Kind]
 		if !ok {
@@ -838,10 +838,14 @@ func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions
 		}
 		page.Rows[i].Placement.Mode = core.PlacementPinned
 		page.Rows[i].Placement.Position = position
-		pinned++
+		pinned[page.Rows[i].Source.Kind] = true
 	}
-	if pinned != len(positions) {
-		return fmt.Errorf("page %s is missing a sweep shelf", page.Key)
+	// The default template does not carry every sweep shelf (Home has no
+	// Popular row), so add the missing ones the way an owner would.
+	for _, kind := range slices.Sorted(maps.Keys(positions)) {
+		if !pinned[kind] {
+			page.Rows = append(page.Rows, core.Row{Source: core.RowSource{Kind: kind}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: positions[kind]}})
+		}
 	}
 	_, err := a.personalize.SavePage(ctx, page)
 	return err

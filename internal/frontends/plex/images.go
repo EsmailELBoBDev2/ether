@@ -218,6 +218,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			r = r.Clone(r.Context())
 			q := r.URL.Query()
 			q.Set("collection", original.Query().Get("collection"))
+			q.Set("studio", original.Query().Get("studio"))
 			r.URL.RawQuery = q.Encode()
 		}
 	}
@@ -332,6 +333,16 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			}
 			writeHTTPError(w, http.StatusNotFound)
 			return
+		}
+		if raw != "" && r.URL.Query().Get("studio") != "" && (element == "thumb" || element == "poster") {
+			if data, ct, err := s.renderPlaceholderStudio(r, t, width); err == nil {
+				data, ct, err = s.transformPhoto(r, data, ct)
+				if err == nil {
+					w.Header().Set("Vary", "X-Plex-Token, X-Plex-Language, X-Plex-Product")
+					writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
+					return
+				}
+			}
 		}
 		path := t.PosterPath
 		if t.Type == frontend.TypeEpisode {
@@ -814,7 +825,7 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 			if inner.Has("collection") || inner.Has("ranked") || inner.Has("collectionCard") || inner.Has(wideCardImageParam) {
 				r = r.Clone(r.Context())
 				q := r.URL.Query()
-				for _, name := range []string{"collection", "ranked", "rankshape", "rv", "collectionCard", wideCardImageParam} {
+				for _, name := range []string{"collection", "ranked", "rankshape", "rv", "collectionCard", "studio", wideCardImageParam} {
 					if v := inner.Get(name); v != "" {
 						q.Set(name, v)
 					}

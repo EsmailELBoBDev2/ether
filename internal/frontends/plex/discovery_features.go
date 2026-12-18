@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"net/http"
 	"strings"
 
@@ -188,6 +189,16 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 					m.Tagline = tagline
 				}
 			}
+		}
+	}
+	if selected.ReleaseFrame {
+		now := s.now()
+		date := s.host.FutureRelease(ctx, *t, now)
+		if date.IsZero() && t.HomeReleaseChecked && t.HomeReleased.After(now) {
+			date = t.HomeReleased
+		}
+		if !date.IsZero() {
+			m.Tagline = rowtext.ReleaseDateLabel(date, now, pr.Language)
 		}
 	}
 	if selected.PosterVersion != "" {
@@ -407,6 +418,19 @@ func (s *Server) watchlistFutureTitle(ctx context.Context, pr *Request, key fron
 
 func (s *Server) watchlistArtworkAllowed(ctx context.Context, pr *Request, t *frontend.Title) bool {
 	return (s.admittedTitle(t) || s.futurePlaybackTitle(t)) && s.watchlistAllowedTitle(ctx, pr, t)
+}
+
+// The collection handler has already authorized the placeholder.
+func (s *Server) renderPlaceholderStudio(r *http.Request, t *frontend.Title, width int) ([]byte, string, error) {
+	d := s.discovery()
+	pr := FromContext(r.Context())
+	if d == nil || d.Overlays == nil || !d.SelectArtwork(r.Context(), pr.User, t, pr.Language).ReleaseFrame {
+		return nil, "", frontend.ErrNotFound
+	}
+	if width == 0 {
+		width = unsizedImageWidth(r, "poster", 500)
+	}
+	return d.RenderArtworkSized(r.Context(), pr.User, t, "poster", pr.Language, kitimages.PosterWidthBucket(width))
 }
 
 // serveDiscoveryPoster also serves Plex's photo transcode wrapper. Keep the

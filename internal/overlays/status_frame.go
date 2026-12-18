@@ -77,35 +77,6 @@ type frameMark struct {
 	Color    string
 }
 
-func messageText(source, locale string) string {
-	return rowtext.Template(source).Render(locale, source)
-}
-
-var weekdays = [...]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
-
-func releaseDateLabel(date, now time.Time, locale string) string {
-	year, month, day := now.Date()
-	today := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
-	y, m, d := date.Date()
-	releaseDay := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	if !releaseDay.Before(today) && !releaseDay.After(today.AddDate(0, 0, 7)) {
-		return messageText(weekdays[releaseDay.Weekday()], locale)
-	}
-	if locale == "en" {
-		return date.Format("Jan 2")
-	}
-	if strings.HasPrefix(locale, "zh") || locale == "ja" || locale == "ko" {
-		return date.Format("01/02")
-	}
-	return date.Format("02/01")
-}
-
-func ReleaseDateLabel(date, now time.Time, lang string) string {
-	locale := rowtext.Locale(lang)
-	return rowtext.Template("Releases {date}", "date", releaseDateLabel(date, now, locale)).
-		Render(locale, "Releases "+releaseDateLabel(date, now, "en"))
-}
-
 func (f *StatusFrame) mark(t *core.Title, now time.Time, state frameEvidence, lang string) *frameMark {
 	if !f.active() || (t.Type != core.TypeMovie && t.Type != core.TypeShow) || t.Key.IsPluginKey() {
 		return nil
@@ -115,12 +86,12 @@ func (f *StatusFrame) mark(t *core.Title, now time.Time, state frameEvidence, la
 		if configured == "" {
 			configured = standard
 		}
-		return &frameMark{messageText(source, locale), source, configured}
+		return &frameMark{rowtext.Phrase(source, locale), source, configured}
 	}
 	expected := func(date time.Time) *frameMark {
 		result := mark("Expected {date}", f.Expected, "#C62542")
-		result.Fallback = "Expected " + releaseDateLabel(date, now, "en")
-		result.Label = rowtext.Template("Expected {date}", "date", releaseDateLabel(date, now, locale)).
+		result.Fallback = "Expected " + rowtext.RelativeReleaseDate(date, now, "en")
+		result.Label = rowtext.Template("Expected {date}", "date", rowtext.RelativeReleaseDate(date, now, locale)).
 			Render(locale, result.Fallback)
 		return result
 	}

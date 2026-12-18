@@ -140,6 +140,12 @@ func shelfRevisionAddress(scope string, h frontend.Hub, hc hubCtx, revision, vie
 // A source revision pins collection membership independently of screen-cache
 // timers. The deterministic address also recovers the cut after restart/eviction.
 func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, revision string, build func(context.Context) ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
+	if manage, _ := ctx.Value(manageSectionHubsKey{}).(bool); manage {
+		// Management only identifies rows. It does not publish a browse
+		// generation or lease for media that will not be in the response.
+		titles, _, err := build(ctx)
+		return titles, "", err
+	}
 	scope, viewerRevision, ok := s.shelfScope(ctx, pr)
 	if !ok {
 		// Without the authorization revision a retained row cannot be served.

@@ -143,7 +143,8 @@ func newHomeCache() *homeCache {
 // serveHome answers a Home route from the viewer's cached screen, or builds,
 // writes and stores it.
 func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string, build homeBuildFunc) {
-	if r.Method == http.MethodGet {
+	manage, _ := r.Context().Value(manageSectionHubsKey{}).(bool)
+	if r.Method == http.MethodGet && !manage {
 		s.refreshLiveFavorites(r)
 	}
 	ctx := withHomeRowBudget(r.Context())

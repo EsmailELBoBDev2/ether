@@ -134,7 +134,7 @@ func discoverMatrixVelaMovie(vars map[string]string, body []byte) {
 }
 
 // VelaCollectionPageRow is the seeded Home row with a custom collection page.
-const VelaCollectionPageRow = "rmatrixcollection"
+const VelaCollectionPageRow = "rmatcoll0"
 
 func discoverMatrixVelaRows(vars map[string]string, body []byte) {
 	var result struct {

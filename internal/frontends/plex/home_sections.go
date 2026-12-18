@@ -151,8 +151,10 @@ func (s *Server) handlePromotedSectionHubs(w http.ResponseWriter, r *http.Reques
 	s.sectionHubs(w, r, true, false)
 }
 
+type manageSectionHubsKey struct{}
+
 func (s *Server) handleManageSectionHubs(w http.ResponseWriter, r *http.Request) {
-	s.sectionHubs(w, r, false, true)
+	s.sectionHubs(w, r.WithContext(context.WithValue(r.Context(), manageSectionHubsKey{}, true)), false, true)
 }
 
 func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnly, manage bool) {
@@ -170,6 +172,7 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 			mc.Hub = slices.Clone(mc.Hub)
 			for n := range mc.Hub {
 				row := &mc.Hub[n]
+				row.Identifier = row.HubIdentifier
 				row.PromotedToRecommended = model.Ptr(true)
 				row.PromotedToOwnHome = model.Ptr(row.Promoted != nil && *row.Promoted)
 				row.PromotedToSharedHome = row.PromotedToOwnHome
@@ -194,21 +197,27 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 	if manage {
 		route += "/manage"
 	}
-	s.serveHome(w, r, route, func(_ context.Context, r *http.Request) homeBuild {
+	s.serveHome(w, r, route, func(ctx context.Context, r *http.Request) homeBuild {
+		if manage {
+			r = r.WithContext(context.WithValue(ctx, manageSectionHubsKey{}, true))
+		}
+		finish := func(b homeBuild) homeBuild {
+			finalize(r, b.mc)
+			if manage {
+				b.served = nil
+			}
+			return b
+		}
 		if publish, ok := r.Context().Value(homeProgressKey{}).(func(homeBuild)); ok {
 			r = r.WithContext(context.WithValue(r.Context(), homeProgressKey{}, func(b homeBuild) {
-				finalize(r, b.mc)
-				publish(b)
+				publish(finish(b))
 			}))
 		}
 		if sec.ID == catchUpSectionID {
 			mc := s.catchUpSectionHubs(r, sec, promotedOnly)
-			finalize(r, mc)
-			return homeBuild{mc: mc, section: sec.ID}
+			return finish(homeBuild{mc: mc, section: sec.ID})
 		}
-		b := s.buildSectionHubs(r, sec, promotedOnly)
-		finalize(r, b.mc)
-		return b
+		return finish(s.buildSectionHubs(r, sec, promotedOnly))
 	})
 }
 

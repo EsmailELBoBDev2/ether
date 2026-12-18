@@ -30,6 +30,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/safety"
@@ -560,7 +561,7 @@ func seedPerfScale(t *testing.T, ctx context.Context, dir, name string, scale pe
 		if sweep {
 			fixtureName = fmt.Sprintf("route-sweep-v10-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		} else if scale.HasSharedCatalogue() {
-			fixtureName = fmt.Sprintf("gate-paired-v4-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
+			fixtureName = fmt.Sprintf("gate-paired-v7-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		}
 		cached = filepath.Join(fixtures, fixtureName)
 		if _, err := os.Stat(cached); err == nil {
@@ -740,10 +741,47 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	cs := gateSequence(perfharness.Only(perfharness.Clients(), clients), quick)
 	if scale.HasSharedCatalogue() {
 		for _, client := range cs {
+			if client.Surface == "plex" {
+				for n, step := range client.Steps {
+					switch step.Name {
+					case "/hubs/sections/movies":
+						client.Steps[n].Discover = perfharness.DiscoverStockedPlexHub
+					case "hub more p2":
+						client.Steps[n].Accept = func(body []byte) bool {
+							var page struct {
+								MediaContainer struct {
+									Metadata []json.RawMessage
+								}
+							}
+							return json.Unmarshal(body, &page) == nil && len(page.MediaContainer.Metadata) == 24
+						}
+					}
+				}
+			}
 			if client.Name == "infuse-jellyfin" {
 				for n, step := range client.Steps {
-					if step.Name == "movies p1 PersonIds" {
+					switch step.Name {
+					case "movies p1 PersonIds":
 						client.Steps[n].Path = strings.ReplaceAll(step.Path, "{personId}", perfharness.SharedFilmographyFacetID())
+					case "episode detail":
+						episode := ids.RatingKeyGUID(perfharness.PairedPortraitEpisode())
+						client.Steps[n].Path = strings.ReplaceAll(step.Path, "{episodeId}", episode)
+						client.Steps[n].Accept = func(body []byte) bool {
+							var item struct {
+								ID     string
+								People []struct{ PrimaryImageTag string }
+							}
+							if json.Unmarshal(body, &item) != nil || item.ID != episode {
+								return false
+							}
+							portraits := 0
+							for _, person := range item.People {
+								if person.PrimaryImageTag != "" {
+									portraits++
+								}
+							}
+							return portraits == 2
+						}
 					}
 				}
 			}

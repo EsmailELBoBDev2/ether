@@ -41,6 +41,9 @@ func (e *Engine) watchMemory() {
 		case <-e.ctx.Done():
 			return
 		case <-ticker.C:
+			if e.ctx.Err() != nil {
+				return
+			}
 			e.trimMemory()
 		}
 	}

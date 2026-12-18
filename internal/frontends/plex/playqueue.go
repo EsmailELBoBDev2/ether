@@ -144,7 +144,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err != nil {
-			s.log.Debug("play queue uri", "uri", uri, "err", err)
+			s.log.Debug("play queue source could not be read", "notFound", errors.Is(err, frontend.ErrNotFound))
 			if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrUnreleased) {
 				s.writeErr(w, r, err)
 			} else if errors.Is(err, frontend.ErrNotFound) {
@@ -296,6 +296,9 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if len(snap.Items) == 0 {
+		s.reportEarlyPlayFailure(r, frontend.ErrNotFound)
 	}
 	renderStarted := time.Now()
 	s.writePlayQueue(w, r, snap, true)

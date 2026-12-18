@@ -1381,7 +1381,8 @@ func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *play
 	if p.refuseConversion {
 		ctx = frontend.WithClientConversionDisabled(ctx)
 	}
-	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok {
+	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok && err != nil {
+		markPlayAttemptReported(ctx)
 		reporter.ReportPlaybackFailure(ctx, pr.User, p.key, title, p.caps, err)
 	}
 }
@@ -1924,6 +1925,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	defer unlockOwner()
 
 	if tt := chi.URLParam(r, "ttype"); tt != "" && tt != "video" && tt != "music" && tt != "audio" {
+		if r.Method == http.MethodGet {
+			s.reportEarlyPlayFailure(r, errors.New("The app sent an invalid playback request"))
+		}
 		s.writeEmpty(w, r)
 		return
 	}

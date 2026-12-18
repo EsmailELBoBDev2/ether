@@ -456,6 +456,7 @@ var (
 	ErrBudgetExhausted     = errors.New("indexer daily budget exhausted")
 	ErrIndexerHostBusy     = errors.New("indexer host busy")
 	ErrStreamLimit         = errors.New("stream limit reached")
+	ErrPlexSignInRejected  = errors.New("This device's Plex sign-in wasn't accepted")
 	ErrUnauthorized        = errors.New("unauthorized")
 	ErrForbidden           = errors.New("frontend: forbidden")
 	// ErrPolicyUnconfirmed means the durable policy store could not be read.

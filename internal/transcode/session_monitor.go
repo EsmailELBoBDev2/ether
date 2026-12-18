@@ -931,9 +931,10 @@ func (s *Session) finish(r *run) {
 		s.endSeg = r.maxDone
 		return
 	}
-	// A device failure belongs to the host. Retry the same input before
-	// incrementing release failure counters or scheduling source recovery.
-	if err != nil && !s.softwareToneMapOnly && (r.hardwareFailure != "" || !r.stalled && r.hardwareInit.failed(r.stderr.String())) {
+	// A timeout can be recorded before the decoder diagnostic arrives.
+	// Use the decode fallback selected by the watcher when both are present.
+	// Otherwise, retry device failures before counting failures against the release.
+	if r.decodeFallback == "" && err != nil && !s.softwareToneMapOnly && (r.hardwareFailure != "" || !r.stalled && r.hardwareInit.failed(stderr)) {
 		r.spec.Features.rejectOpenCLIfNoPlatforms(r.stderr.String())
 		if s.measuredArchive && r.produced > 0 {
 			// A measured archive cannot reopen at a nominal segment boundary.

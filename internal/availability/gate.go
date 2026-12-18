@@ -158,6 +158,9 @@ func (s *Service) feedSources() []core.ReleaseFeed {
 }
 
 func (s *Service) feedsForUpgradeState(mode FeedUpgradeState) []core.ReleaseFeed {
+	if s.d.Feeds == nil {
+		return nil
+	}
 	if mode != FeedUpgradeComplete {
 		if source, ok := s.d.Feeds.(interface{ FeedSourcesForUpgrade() []core.ReleaseFeed }); ok {
 			feeds := source.FeedSourcesForUpgrade()

@@ -110,13 +110,17 @@ func (g *generator) details(key core.RatingKey, s Shape, title string) error {
 	if s.Type == core.TypeShow {
 		writers, crew = []string{"Writer", "Teleplay", "Story"}, []string{"Creator", "Original Music Composer", "Director of Photography"}
 	}
+	creditRNG := g.creditRNG
+	if creditRNG == nil {
+		creditRNG = g.rng
+	}
 	for _, group := range []struct {
 		kind  string
 		n     int
 		roles []string
 	}{{"cast", min(s.Cast, 30), nil}, {"director", s.Directors, []string{"Director"}}, {"writer", s.Writers, writers}, {"crew", s.Crew, crew}} {
 		for ord := range group.n {
-			p := g.people.next(g.rng, g.used)
+			p := g.people.next(creditRNG, g.used)
 			g.used[p] = true
 			var role string
 			if group.roles == nil {

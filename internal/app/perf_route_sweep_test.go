@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/perfharness"
+	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -59,11 +60,17 @@ func TestRouteScalingSweep(t *testing.T) {
 		target = perfharness.SmallScale
 	}
 	small := target.Divide(10)
+	// The captured clients page as deep as 24,000 movies and 6,000
+	// episodes. Keep those windows populated even in the quick fixture.
+	small.Movies = max(small.Movies, 25_000)
+	episodesPerShow := small.SeasonsPerShow * small.EpisodesPerSeason
+	openedShows := (6_100 + episodesPerShow - 1) / episodesPerShow
+	small.Shows = max(small.Shows, openedShows)
 	small.Viewers, small.SweepFactor = 2, 1
 	small.HistoryPerViewer /= 10
 	small.InProgressPerViewer /= 10
 	if target.EpisodeShows > 0 {
-		small.EpisodeShows = target.EpisodeShows / 10
+		small.EpisodeShows = max(target.EpisodeShows/10, openedShows)
 	}
 	large := small
 	large.Movies *= 10
@@ -174,6 +181,24 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 		return err
 	}
 	at := perfGateNow().Unix()
+	firstMovie := core.MovieKey(perfharness.SweepAnchorMovie)
+	lastMovie := core.MovieKey(perfharness.SweepAnchorMovie + 95)
+	// Give both catalogues a full, eligible source for the movie genre
+	// shelf, independent of how many titles the recommendation engine ranks.
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles
+		SET rating=9.5, vote_count=25000, popularity=1000000, released_ts=?, primary_released_ts=?
+		WHERE key BETWEEN ? AND ?`, at-365*86400, at-365*86400, firstMovie, lastMovie); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_genres (key,genre)
+		SELECT key,'Drama' FROM catalog_titles WHERE key BETWEEN ? AND ?
+		ON CONFLICT DO NOTHING`, firstMovie, lastMovie); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_home_release SET earliest_ts=? WHERE key BETWEEN ? AND ?`,
+		at-300*86400, firstMovie, lastMovie); err != nil {
+		return err
+	}
 	// The first movies are seeded as upcoming. Use an eligible release so
 	// the filtered Items row exercises both the lookup and item rendering.
 	studio, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
@@ -232,7 +257,7 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 
 // The sweep advances on completion signals. This deadline only diagnoses a
 // stuck worker; queue depth and slow fixture disks are not pass criteria.
-const routeSweepHangTimeout = 5 * time.Minute
+const routeSweepHangTimeout = perfSweepSettleTimeout
 
 func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
@@ -757,6 +782,12 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
+	if err := pinRouteSweepMovieGenre(ctx, a); err != nil {
+		return err
+	}
+	if err := a.state.Scrobble(ctx, viewer.ID, core.MovieKey(perfharness.SweepAnchorMovie)); err != nil {
+		return fmt.Errorf("recording sweep history: %w", err)
+	}
 	if err := a.livetv.SaveOwnerGroups(ctx, []livetv.OwnerGroup{{
 		ID: "matrix-sports", Name: "Matrix sports",
 		Groups: []livetv.OwnerGroupSource{{SourceID: "matrix-guide", Name: "Sports"}},
@@ -764,6 +795,23 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 		return err
 	}
 	return a.registrar.RefreshOwner(ctx)
+}
+
+func pinRouteSweepMovieGenre(ctx context.Context, a *App) error {
+	page, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, "recommendations"))
+	if err != nil {
+		return err
+	}
+	for i := range page.Rows {
+		if page.Rows[i].Source.Kind == personalize.KindTopGenre {
+			page.Rows[i].Placement.Mode = core.PlacementPinned
+			// Continue Watching already occupies position 1.
+			page.Rows[i].Placement.Position = 2
+			_, err = a.personalize.SavePage(ctx, page)
+			return err
+		}
+	}
+	return fmt.Errorf("movie recommendations template has no top-rated genre row")
 }
 
 func routeSweepSkips() map[perfharness.MatrixRouteKey]string {

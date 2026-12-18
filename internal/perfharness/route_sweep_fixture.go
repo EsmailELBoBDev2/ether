@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
 func sweepDiscoverString(variable, field string) func(map[string]string, []byte) {
@@ -56,13 +59,13 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	case "plex":
 		return []Step{
-			{Name: "sweep Plex history", Path: "/status/sessions/history/all?X-Plex-Container-Start=0&X-Plex-Container-Size=24", OwnerOnly: true,
+			{Name: "sweep Plex history", Path: "/status/sessions/history/all?type=1&metadataItemID=" + core.MovieKey(SweepAnchorMovie).String() + "&X-Plex-Container-Size=1", OwnerOnly: true,
 				Discover: discoverMatrixPlexField("Metadata", "historyKey", "plexHistory")},
 			sweepPlexHubDiscovery(),
 		}
 	case "vela":
 		return []Step{
-			{Name: "sweep Vela cast", Path: "/titles/{velaMovie}", Discover: discoverMatrixVelaMovie},
+			{Name: "sweep Vela cast", Path: "/titles/" + ids.RatingKeyGUID(core.MovieKey(SweepAnchorMovie)), Discover: discoverMatrixVelaMovie},
 			{Name: "sweep playlists", Path: "/playlists?limit=24", Discover: discoverMatrixVelaID("velaPlaylist")},
 			{Name: "sweep playlist entry", Path: "/playlists/{velaPlaylist}?limit=24", Discover: discoverMatrixVelaEntry},
 			{Name: "sweep collection handle", Path: "/libraries/{movieLibrary}/collections?limit=1", Discover: discoverMatrixVelaCollection},

@@ -240,7 +240,7 @@ func installPerfMatrixVelaCatalogue(ctx context.Context, a *App, viewer perfharn
 		{ID: "track-2", Level: "track", Title: "Fixture soundtrack 2", Playable: true, Released: 1577836800, Recording: "isrc:USAAA2600001", Fields: map[string]json.RawMessage{"genre": json.RawMessage(`"Drama"`), "contentRating": json.RawMessage(`"G"`)}},
 	}
 	if len(sweepFactor) != 0 {
-		for i := 2; i < 20*sweepFactor[0]; i++ {
+		for i := 2; i < 100*sweepFactor[0]; i++ {
 			item := items[1]
 			item.ID = fmt.Sprintf("sweep-track-%04d", i)
 			item.Title = fmt.Sprintf("Sweep track %04d", i)
@@ -346,7 +346,7 @@ func installPerfMatrixMediaBrowserMusic(ctx context.Context, a *App, viewer perf
 		{ID: "song", Level: "track", ParentID: "artist", Title: "Matrix song", Playable: true, Released: 1577836800, Fields: fields},
 	}
 	if len(sweepFactor) != 0 {
-		for i := 2; i < 20*sweepFactor[0]; i++ {
+		for i := 2; i < 100*sweepFactor[0]; i++ {
 			item := items[1]
 			item.ID = fmt.Sprintf("sweep-track-%04d", i)
 			item.Title = fmt.Sprintf("Sweep track %04d", i)

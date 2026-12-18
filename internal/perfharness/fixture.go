@@ -81,6 +81,10 @@ var SmallScale = LargeScale.Divide(10)
 // pair is XLargeScale.Divide(10).
 var XLargeScale = Scale{Movies: 1_073_442, Shows: 205_326, SeasonsPerShow: 2, EpisodesPerSeason: 13, EpisodeShows: 300, Viewers: 2, HistoryPerViewer: 20_000, InProgressPerViewer: 40, PluginItems: 1_000_000}
 
+// SweepAnchorMovie has a stable, credited detail page at both sweep sizes.
+// The matrix reserves the first 100 movie IDs for upcoming titles.
+const SweepAnchorMovie = 101
+
 var fixtureGenres = []string{"Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery", "Romance", "Science Fiction", "Thriller", "War", "Western", "TV Movie"}
 
 var fixtureWords = []string{"Star", "Night", "River", "Empire", "Shadow", "Garden", "Signal", "Harbor", "Winter", "Glass", "Echo", "Stone", "Summer", "Silver", "Iron", "Paper", "Ghost", "Ocean", "Crown", "Wild"}
@@ -111,12 +115,14 @@ func keepFixtureTrigger(name string) bool {
 // generate is Generate; live keeps every trigger on instead, as production
 // writes, so a test can prove the rebuild matches it.
 func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool) error {
-	rng := rand.New(rand.NewPCG(42, uint64(s.Rows())))
-	g := &generator{ctx: ctx, db: db, rng: rng, now: now, used: map[int32]bool{}}
+	g := &generator{ctx: ctx, db: db, now: now, used: map[int32]bool{}}
+	seed := uint64(s.Rows())
+	if s.SweepFactor > 0 {
+		seed = 42
+		g.creditRNG = rand.New(rand.NewPCG(42, 44))
+	}
+	g.resetRandom(seed)
 	g.franchises = max(1, s.Movies/40)
-	// TMDB's keyword and company vocabularies, as LongTailTMDB draws them.
-	g.keywordPool = rand.NewZipf(rng, 1.05, 1, 30_000)
-	g.studioPool = rand.NewZipf(rng, 1.05, 1, 40_000)
 	restore, reindex := func() error { return nil }, func() error { return nil }
 	if !live {
 		g.seenEmbyFacets = make(map[string]bool)
@@ -358,12 +364,20 @@ type generator struct {
 	seenEmbyFacets map[string]bool // set only when the catalogue triggers are suspended
 	embyFacetRefs  []string
 
+	creditRNG   *rand.Rand
 	people      personDeck
 	used        map[int32]bool // people already credited on the current title
 	keywordPool *rand.Zipf
 	studioPool  *rand.Zipf
 	franchises  int
 	franchise   map[int]string
+}
+
+func (g *generator) resetRandom(seed uint64) {
+	g.rng = rand.New(rand.NewPCG(42, seed))
+	// TMDB's keyword and company vocabularies, as LongTailTMDB draws them.
+	g.keywordPool = rand.NewZipf(g.rng, 1.05, 1, 30_000)
+	g.studioPool = rand.NewZipf(g.rng, 1.05, 1, 40_000)
 }
 
 // Rows are written as multi-row INSERTs of fixtureRows rows, committed
@@ -533,11 +547,34 @@ func (g *generator) released() time.Time {
 
 func (g *generator) titles(s Scale) error {
 	fresh := g.now.Unix()
+	commonMovies := s.Movies / max(s.SweepFactor, 1)
+	commonShows := s.Shows / max(s.SweepFactor, 1)
+	sweep := s.SweepFactor > 0
+	// Keep the common title and date windows in front of the additional
+	// catalogue. Search still sees the generated display names and facets.
+	window := func(title string, added int64, n, common int) (string, int64) {
+		sortTitle := strings.ToLower(title)
+		if !sweep {
+			return sortTitle, added
+		}
+		if n > common {
+			sortTitle = "zzzz " + sortTitle
+		}
+		return sortTitle, fresh - int64(n)*60
+	}
 	for i := 1; i <= s.Movies; i++ {
 		key := core.MovieKey(int64(i))
 		title := g.name(i)
 		rel := g.released()
 		sh := g.shape(core.TypeMovie)
+		if sweep && i == SweepAnchorMovie {
+			sh.Cast, sh.Directors, sh.Writers, sh.Crew, sh.CrowdRecs = 8, 1, 2, 2, 12
+			title = "Aaa Sweep Feature"
+		}
+		sortTitle, added := window(title, rel.Unix(), i, commonMovies)
+		if sweep && i == SweepAnchorMovie {
+			sortTitle = "000 sweep feature"
+		}
 		tagline, logo := "", ""
 		if sh.Tier >= 0.5 {
 			tagline = "A synthetic tagline."
@@ -547,11 +584,15 @@ func (g *generator) titles(s Scale) error {
 		}
 		franchise, collection := 0, ""
 		if sh.Collection {
-			franchise = 1 + g.rng.IntN(g.franchises)
+			pool := g.franchises
+			if sweep && i <= commonMovies {
+				pool = max(1, commonMovies/40)
+			}
+			franchise = 1 + g.rng.IntN(pool)
 			collection = g.franchiseName(franchise)
 		}
-		if err := g.insert("catalog_titles", titleCols, int64(key), "movie", i, fmt.Sprintf("tt%07d", i), 0, 0, 0, "", "", 0, 0, title, title, strings.ToLower(title), tagline, "A synthetic film.", rel.Year(), rel.Unix(), rel.Unix(), 0, 5400+g.rng.IntN(3600), "Released", "en",
-			[]string{"G", "PG", "PG-13", "R"}[g.rng.IntN(4)], "tmdb:US:3", sh.Rating, sh.Votes, sh.Popularity, "/p.jpg", "/b.jpg", logo, franchise, collection, 0, 0, 1, rel.Unix(), fresh, 1, fresh, "primary"); err != nil {
+		if err := g.insert("catalog_titles", titleCols, int64(key), "movie", i, fmt.Sprintf("tt%07d", i), 0, 0, 0, "", "", 0, 0, title, title, sortTitle, tagline, "A synthetic film.", rel.Year(), rel.Unix(), rel.Unix(), 0, 5400+g.rng.IntN(3600), "Released", "en",
+			[]string{"G", "PG", "PG-13", "R"}[g.rng.IntN(4)], "tmdb:US:3", sh.Rating, sh.Votes, sh.Popularity, "/p.jpg", "/b.jpg", logo, franchise, collection, 0, 0, 1, added, fresh, 1, fresh, "primary"); err != nil {
 			return err
 		}
 		g.movies = append(g.movies, key)
@@ -564,16 +605,22 @@ func (g *generator) titles(s Scale) error {
 			return err
 		}
 	}
+	if sweep {
+		// Movies and shows use separate streams so growing the movie
+		// catalogue does not reroll the common series and episode shapes.
+		g.resetRandom(43)
+	}
 	for i := 1; i <= s.Shows; i++ {
 		id := int64(i)
 		key := core.ShowKey(id)
 		title := g.name(i)
 		rel := g.released()
 		sh := g.shape(core.TypeShow)
+		sortTitle, added := window(title, rel.Unix(), i, commonShows)
 		leaves := s.SeasonsPerShow * s.EpisodesPerSeason
 		last := rel.AddDate(0, 0, 7*max(0, leaves-1))
-		if err := g.insert("catalog_titles", titleCols, int64(key), "show", i, fmt.Sprintf("tt9%06d", i), 70000+i, 0, 0, "", "", 0, 0, title, title, strings.ToLower(title), "", "A synthetic series.", rel.Year(), rel.Unix(), 0, last.Unix(), 2700, "Ended", "en",
-			[]string{"TV-G", "TV-PG", "TV-14", "TV-MA"}[g.rng.IntN(4)], "tmdb:US", sh.Rating, sh.Votes, sh.Popularity, "/p.jpg", "/b.jpg", "", 0, "", s.SeasonsPerShow, leaves, 1, rel.Unix(), fresh, 1, fresh, ""); err != nil {
+		if err := g.insert("catalog_titles", titleCols, int64(key), "show", i, fmt.Sprintf("tt9%06d", i), 70000+i, 0, 0, "", "", 0, 0, title, title, sortTitle, "", "A synthetic series.", rel.Year(), rel.Unix(), 0, last.Unix(), 2700, "Ended", "en",
+			[]string{"TV-G", "TV-PG", "TV-14", "TV-MA"}[g.rng.IntN(4)], "tmdb:US", sh.Rating, sh.Votes, sh.Popularity, "/p.jpg", "/b.jpg", "", 0, "", s.SeasonsPerShow, leaves, 1, added, fresh, 1, fresh, ""); err != nil {
 			return err
 		}
 		g.shows = append(g.shows, key)
@@ -669,7 +716,7 @@ func (g *generator) viewers(s Scale) error {
 			history.InProgressPerViewer = sweepViewerShare(s.InProgressPerViewer, s, v)
 			playlists = sweepViewerShare(len(fixturePlaylists), s, v)
 		}
-		if err := g.history(id, history); err != nil {
+		if err := g.history(id, history, v == 0 && s.SweepFactor > 0); err != nil {
 			return err
 		}
 		if err := g.playlists(id, playlists); err != nil {
@@ -804,8 +851,16 @@ func (g *generator) taste(s Scale) (movies, eps []core.RatingKey) {
 	return movies, eps
 }
 
-func (g *generator) history(user int64, s Scale) error {
+func (g *generator) history(user int64, s Scale, sweepOwner bool) error {
 	seen := map[core.RatingKey]bool{}
+	var recent, progress []core.RatingKey
+	if sweepOwner {
+		for n := range 48 {
+			recent = append(recent, sweepMovieOrEpisodeKey(n, 200, 1))
+			progress = append(progress, sweepMovieOrEpisodeKey(n, 300, 25))
+			seen[progress[n]] = true
+		}
+	}
 	movies, eps := g.taste(s)
 	pick := func() core.RatingKey {
 		if len(eps) > 0 && g.rng.IntN(2) == 0 {
@@ -819,6 +874,13 @@ func (g *generator) history(user int64, s Scale) error {
 	for i := 0; i < s.HistoryPerViewer; i++ {
 		key := pick()
 		at := now - g.rng.Int64N(span)
+		if sweepOwner {
+			at -= int64(7 * 24 * time.Hour)
+			if i < len(recent) {
+				key = recent[i]
+				at = now - int64(i+1)*int64(time.Hour)
+			}
+		}
 		if err := g.insert("state_history", "user_id,rating_key,viewed_at,completed", user, int64(key), at, 1); err != nil {
 			return err
 		}
@@ -829,6 +891,15 @@ func (g *generator) history(user int64, s Scale) error {
 		if err := g.insert("state_watch", "user_id,rating_key,duration_ns,view_count,counted,last_viewed_at,updated_at,watch_at", user, int64(key), int64(45*time.Minute), 1, 1, at, at, at); err != nil {
 			return err
 		}
+	}
+	if sweepOwner {
+		for i, key := range progress {
+			at := now - int64(i+1)*int64(time.Minute)
+			if err := g.insert("state_watch", "user_id,rating_key,view_offset_ns,duration_ns,view_count,last_viewed_at,updated_at,watch_at", user, int64(key), int64(20*time.Minute), int64(45*time.Minute), 0, at, at, at); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	for i := 0; i < s.InProgressPerViewer; i++ {
 		key := pick()
@@ -842,6 +913,15 @@ func (g *generator) history(user int64, s Scale) error {
 		}
 	}
 	return nil
+}
+
+// Alternate movies and episodes across distinct series in the measured
+// viewer's newest history and Continue Watching windows.
+func sweepMovieOrEpisodeKey(n, movieStart, showStart int) core.RatingKey {
+	if n%2 == 0 {
+		return core.MovieKey(int64(movieStart + n/2))
+	}
+	return core.EpisodeKey(int64(showStart+n/2), 1, 1)
 }
 
 // favorites gives the viewer 50 favourite titles and 5 favourite people,

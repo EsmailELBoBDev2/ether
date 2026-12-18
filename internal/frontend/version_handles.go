@@ -18,8 +18,8 @@ type VersionScope struct {
 }
 
 // MaxVersionHandleLength fits the longest version token, including a
-// 512-byte selector, an 8-byte parent, a 16-byte tag and the format prefix.
-const MaxVersionHandleLength = 718
+// 512-byte selector, 17 bytes of claims, a 16-byte tag and the format prefix.
+const MaxVersionHandleLength = 730
 
 // VersionTarget is the authorized parent associated with an opaque handle.
 // A caller must still open playback and revalidate the selected source.
@@ -36,6 +36,12 @@ type VersionHandles interface {
 	// MatchSession verifies that a scoped handle denotes the source bound to
 	// this authenticated local playback session.
 	MatchSession(context.Context, VersionScope, string, string) error
+}
+
+// VersionHandleRevoker retires an exact ID across viewers and nodes on the
+// surface. It is for trusted host callers that have authorized retirement.
+type VersionHandleRevoker interface {
+	RevokeVersionHandle(context.Context, string) error
 }
 
 // StoredVersionLookup maps a handle without preparing a source. A compact
@@ -154,9 +160,8 @@ type VersionSwitcher interface {
 }
 
 // ListedVersionHandles names configured version slots on list rows without
-// a database write or an offer check per row. ListedHandle derives the same
-// id Issue would; ResolveListed authorizes one such id for its known parent
-// at play time (the offer check Issue skipped).
+// a database write or an offer check per row. ResolveListed authorizes the
+// named selector for the supplied parent at play time.
 type ListedVersionHandles interface {
 	ListedHandle(VersionScope, core.RatingKey, string) string
 	ResolveListed(context.Context, VersionScope, core.RatingKey, string) (VersionTarget, error)

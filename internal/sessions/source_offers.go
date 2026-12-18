@@ -138,21 +138,18 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 			return offerSelector{}, 0, core.ErrNotFound
 		}
 		handles := s.broker.versionHandles(s.protocol)
-		parent, release := decodeVersionToken(handles.key, s.protocol, reference)
-		if parent == 0 {
-			// Older Silo file offers can still reference a published UUID.
-			var err error
-			parent, release, _, err = handles.lookupLegacyVersion(ctx, reference)
-			if err != nil {
-				if errors.Is(err, core.ErrNotFound) {
-					return offerSelector{}, 0, frontend.ErrSourceGone
-				}
-				return offerSelector{}, 0, err
-			}
+		handles.db = s.db
+		release, versionExpires, err := handles.versionOfferSelector(ctx, lookup, target.Item, reference)
+		if errors.Is(err, core.ErrNotFound) {
+			return offerSelector{}, 0, frontend.ErrSourceGone
 		}
-		item = int64(parent)
-		// Version ids do not expire; the offer's own TTL bounds it.
-		expires = until
+		if err != nil {
+			return offerSelector{}, 0, err
+		}
+		item, expires = int64(target.Item), until
+		if versionExpires != 0 {
+			expires = min(expires, versionExpires)
+		}
 		if validateOffer && !allowed[release] {
 			return offerSelector{}, 0, core.ErrNotFound
 		}

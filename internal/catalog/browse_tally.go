@@ -135,7 +135,7 @@ func rebuildBrowseTally(ctx context.Context, db execer) error {
 
 // RebuildLibraryCounts recounts the trigger-kept library totals (the browse
 // and dashboard tallies and the series' episode rating histograms) from the
-// stored titles, and the vocabularies' facet identifiers (facet_ids.go),
+// stored titles and credits, including facet identifiers and people ranks,
 // for a bulk load that set the catalogue's triggers aside (the performance
 // fixture).
 func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
@@ -167,8 +167,14 @@ func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
 	if err := rebuildFacetIDs(ctx, tx); err != nil {
 		return err
 	}
-	if err := rebuildFranchiseTally(ctx, tx, store.DialectOf(db) == store.SQLite); err != nil {
+	sqlite := store.DialectOf(db) == store.SQLite
+	if err := rebuildFranchiseTally(ctx, tx, sqlite); err != nil {
 		return err
+	}
+	if sqlite {
+		if err := rebuildPersonTitleRank(ctx, tx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

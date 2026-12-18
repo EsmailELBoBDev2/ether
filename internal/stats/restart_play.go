@@ -59,8 +59,8 @@ func (s *Service) interruptedPlay(ctx context.Context, scope restartScope, now t
 			SELECT 1 FROM stats_device_registry d WHERE d.client_identifier=? AND d.latest_play_id=p.id)))
 		AND p.error='' AND p.completed=0 AND p.restart_closed_at>=? AND p.restart_closed_at<=?
 		AND (p.ended<>0 OR p.timeline>=?)
- AND p.updated*1000>=p.restart_closed_at-300000
-		AND (p.id=? OR (?>=0 AND COALESCE(NULLIF(p.timeline_position,-1),p.playback_position_ms)>=0
+		AND p.updated*1000>=p.restart_closed_at-300000
+		AND (p.id=? OR (CAST(? AS BIGINT)>=0 AND COALESCE(NULLIF(p.timeline_position,-1),p.playback_position_ms)>=0
 			AND ? BETWEEN COALESCE(NULLIF(p.timeline_position,-1),p.playback_position_ms)-10000
 			AND COALESCE(NULLIF(p.timeline_position,-1),p.playback_position_ms)+30000
 				+CASE WHEN ?>p.updated*1000 THEN ?-p.updated*1000 ELSE 0 END))
@@ -151,7 +151,7 @@ func (s *Service) resumeTimeline(ctx context.Context, ev state.Event, now time.T
 		timeline_state=CASE WHEN ended<>0 THEN ? ELSE timeline_state END,
 		timeline_position=CASE WHEN ended<>0 THEN ? ELSE timeline_position END,
 		timeline_ms=CASE WHEN ended<>0 THEN watched_ms ELSE timeline_ms END,
-		restart_closed_at=CASE WHEN ?<>0 THEN 0 ELSE restart_closed_at END
+		restart_closed_at=CASE WHEN CAST(? AS BIGINT)<>0 THEN 0 ELSE restart_closed_at END
 		WHERE id=? AND node_id=? AND restart_closed_at>0`,
 		end, now.Unix(), scope.client, now.UnixMilli(), ev.State, position, end, ps.ID, s.opts.NodeID)
 	if err != nil {

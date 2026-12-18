@@ -159,7 +159,11 @@ jobs:
           - os: ubuntu-latest
             shard: app-1
           - os: ubuntu-latest
-            shard: app-2
+            shard: app-2-gi
+          - os: ubuntu-latest
+            shard: app-2-jl
+          - os: ubuntu-latest
+            shard: app-2-mo
           - os: ubuntu-latest
             shard: app-p
           - os: ubuntu-latest
@@ -411,8 +415,15 @@ jobs:
             app-1)
               run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[A-F]'
               ;;
-            app-2)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[G-O]'
+            # The combined G–O shard timed out during the database health test.
+            app-2-gi)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[G-I]'
+              ;;
+            app-2-jl)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[J-L]'
+              ;;
+            app-2-mo)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[M-O]'
               ;;
             app-p)
               run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism|^TestPlexSectionAllQueryBudget$'

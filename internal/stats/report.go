@@ -42,7 +42,7 @@ func reportPredicate(since, until time.Time, user int64, prefix string) (string,
 func (s *Service) Report(ctx context.Context, since, until time.Time, user int64) (ViewingReport, error) {
 	out := ViewingReport{Since: since.Truncate(time.Second), Until: until.Truncate(time.Second)}
 	predicate, args := reportPredicate(since, until, user, "")
-	where := ` FROM stats_plays WHERE ` + predicate
+	period, periodArgs := reportViewers.period(since, until, user, 3600)
 	pending := s.pendingPlays()
 	var db reportReader = s.db
 	var tx *sql.Tx
@@ -59,13 +59,13 @@ func (s *Service) Report(ctx context.Context, since, until time.Time, user int64
 		defer tx.Rollback()
 		db = tx
 	}
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*),CAST(COALESCE(SUM(completed),0) AS BIGINT),
-		COUNT(DISTINCT user_id),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+where, args...).Scan(
+	err := db.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(plays),0) AS BIGINT),CAST(COALESCE(SUM(completed),0) AS BIGINT),
+		COUNT(DISTINCT user_id),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+` FROM `+period, periodArgs...).Scan(
 		&out.Plays, &out.Completed, &out.UniqueViewers, &out.WatchedMS, &out.Bytes)
 	if err != nil {
 		return out, err
 	}
-	out.Titles, err = s.titleBuckets(ctx, db, where, args)
+	out.Titles, err = s.titleBuckets(ctx, db, since, until, user)
 	if err != nil || tx == nil {
 		return out, err
 	}
@@ -157,22 +157,20 @@ func reportTitleID(channel, key, label string) [3]string {
 	return [3]string{channel, key, label}
 }
 
-func (s *Service) titleBuckets(ctx context.Context, db historyReader, where string, args []any) ([]Bucket, error) {
-	// Distinguish channels, known catalogue keys, and old rows with only a
-	// title label. Use the latest nonempty name observed in the window.
-	rows, err := db.QueryContext(ctx, `WITH period AS (
-		SELECT channel_id, CASE WHEN channel_id='' AND rating_key>0 THEN rating_key ELSE 0 END AS title_key,
-			CASE WHEN channel_id='' AND rating_key<=0 THEN title ELSE '' END AS fallback,
-			CASE WHEN channel_id<>'' THEN COALESCE(NULLIF(channel_name,''),title) ELSE title END AS label,
-			started,id,watched_ms,bytes`+where+`
-	), ranked AS (
-		SELECT *,ROW_NUMBER() OVER (PARTITION BY channel_id,title_key,fallback
-			ORDER BY CASE WHEN label='' THEN 1 ELSE 0 END,started DESC,id DESC) AS label_rank FROM period
+func (s *Service) titleBuckets(ctx context.Context, db historyReader, since, until time.Time, user int64) ([]Bucket, error) {
+	period, args := reportTitles.period(since, until, user, 3600)
+	window, windowArgs := reportPredicate(since, until, user, "p.")
+	rows, err := db.QueryContext(ctx, `WITH totals AS (
+		SELECT channel_id,title_key,fallback,MIN(NULLIF(label,'')) AS first_label,MAX(NULLIF(label,'')) AS last_label,
+			CAST(SUM(plays) AS BIGINT) AS plays,CAST(SUM(watched_ms) AS BIGINT) AS watched_ms,CAST(SUM(bytes) AS BIGINT) AS bytes
+		FROM `+period+` GROUP BY channel_id,title_key,fallback
 	)
-	SELECT MAX(CASE WHEN label_rank=1 THEN label END),channel_id,title_key,COUNT(*),
-		CAST(SUM(watched_ms) AS BIGINT),CAST(SUM(bytes) AS BIGINT)
-	FROM ranked GROUP BY channel_id,title_key,fallback
-	ORDER BY 4 DESC,5 DESC,1,2,3 LIMIT 366`, args...)
+	SELECT CASE WHEN first_label=last_label OR first_label IS NULL THEN COALESCE(first_label,'')
+		ELSE (SELECT `+reportLabel+` FROM stats_plays p WHERE `+window+`
+			AND p.channel_id=t.channel_id AND (`+reportTitleKey+`)=t.title_key AND (`+reportFallback+`)=t.fallback
+			AND (`+reportLabel+`)<>''
+			ORDER BY p.started DESC,p.id DESC LIMIT 1) END AS label,
+		channel_id,title_key,plays,watched_ms,bytes FROM totals t ORDER BY 4 DESC,5 DESC,1,2,3 LIMIT 366`, append(args, windowArgs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -192,14 +190,18 @@ func (s *Service) titleBuckets(ctx context.Context, db historyReader, where stri
 	return out, rows.Err()
 }
 
-func (s *Service) viewerBuckets(ctx context.Context, where string, args []any) ([]Bucket, error) {
-	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
-		SELECT user_id,username,watched_ms,bytes,ROW_NUMBER() OVER (PARTITION BY user_id
-			ORDER BY CASE WHEN username='' THEN 1 ELSE 0 END,started DESC,id DESC) AS label_rank`+where+`
+func (s *Service) viewerBuckets(ctx context.Context, since, until time.Time, user int64) ([]Bucket, error) {
+	period, args := reportViewers.period(since, until, user, 3600)
+	window, windowArgs := reportPredicate(since, until, user, "p.")
+	rows, err := s.db.QueryContext(ctx, `WITH totals AS (
+		SELECT user_id,MIN(NULLIF(username,'')) AS first_name,MAX(NULLIF(username,'')) AS last_name,
+			CAST(SUM(plays) AS BIGINT) AS plays,CAST(SUM(watched_ms) AS BIGINT) AS watched_ms,CAST(SUM(bytes) AS BIGINT) AS bytes
+		FROM `+period+` GROUP BY user_id
 	)
-	SELECT user_id,MAX(CASE WHEN label_rank=1 THEN username END),COUNT(*),
-		CAST(SUM(watched_ms) AS BIGINT),CAST(SUM(bytes) AS BIGINT)
-	FROM ranked GROUP BY user_id ORDER BY 3 DESC,2,1 LIMIT 366`, args...)
+	SELECT user_id,CASE WHEN first_name=last_name OR first_name IS NULL THEN COALESCE(first_name,'')
+		ELSE (SELECT p.username FROM stats_plays p WHERE `+window+`
+			AND p.user_id=t.user_id AND p.username<>'' ORDER BY p.started DESC,p.id DESC LIMIT 1) END,
+		plays,watched_ms,bytes FROM totals t ORDER BY 3 DESC,2,1 LIMIT 366`, append(args, windowArgs...)...)
 	if err != nil {
 		return nil, err
 	}

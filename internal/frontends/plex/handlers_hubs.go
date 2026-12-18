@@ -134,7 +134,7 @@ func (s *Server) hubPresentationFor(ctx context.Context, pr *Request, section in
 }
 
 func (s *Server) emittedHubKey(ctx context.Context, pr *Request, id string, section int) string {
-	scope, _, ok := s.shelfScope(ctx, pr)
+	scope, ok := s.shelfAuthorizationScope(ctx, pr)
 	if !ok {
 		return ""
 	}
@@ -159,11 +159,32 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 	if ctx.Err() != nil {
 		return
 	}
-	previous := s.emittedHubs[key]
-	if s.emittedHubs == nil || (len(s.emittedHubs) >= 512 && previous.bytes == 0) || s.emittedHubBytes-previous.bytes+len(data) > 4<<20 {
+	if s.emittedHubs == nil {
 		s.emittedHubs = map[string]emittedHub{}
-		s.emittedHubBytes = 0
-		previous.bytes = 0
+	}
+	// Keep recent continuations when an unrelated shelf fills the cache.
+	// Replacing one entry or evicting the oldest must not discard whole
+	// section screens and force their next page to rebuild Home.
+	if previous, exists := s.emittedHubs[key]; exists {
+		s.emittedHubBytes -= previous.bytes
+		delete(s.emittedHubs, key)
+	}
+	for len(s.emittedHubs) >= 512 || s.emittedHubBytes+len(data) > 4<<20 {
+		var oldestKey string
+		var oldest emittedHub
+		for id, item := range s.emittedHubs {
+			if oldestKey == "" || item.expires.Before(oldest.expires) || item.expires.Equal(oldest.expires) && id < oldestKey {
+				oldestKey, oldest = id, item
+			}
+		}
+		if oldestKey == "" {
+			// The size check above already excludes an oversized entry.
+			// Reconcile the accounting if an invalidator cleared the map.
+			s.emittedHubBytes = 0
+			break
+		}
+		delete(s.emittedHubs, oldestKey)
+		s.emittedHubBytes -= oldest.bytes
 	}
 	expires := s.now().Add(shelfRetention)
 	if expiry := responseexpiry.From(ctx); expiry != nil {
@@ -172,7 +193,7 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 		}
 	}
 	s.emittedHubs[key] = emittedHub{hs, hc.related, expires, len(data)}
-	s.emittedHubBytes += len(data) - previous.bytes
+	s.emittedHubBytes += len(data)
 }
 
 func hubItemsKey(h frontend.Hub, hc hubCtx) string {
@@ -646,9 +667,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	var possible []frontend.Title
 	for _, page := range pages {
-		if page.admit != nil {
-			possible = append(possible, page.titles...)
-		}
+		possible = append(possible, page.titles...)
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, possible)
 	ctx = s.withRatingBatch(ctx, pr.User, possible)
@@ -674,7 +693,6 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		return context.WithValue(ctx, hubTitlePageKey{}, batch), batch
 	}
 	if len(all) > 0 {
-		ctx = s.withSeriesRows(ctx, pr.User, all)
 		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, all)
 		s.sectionsForTitles(ctx, attribution)
 		if len(ordered) > 0 {
@@ -1756,6 +1774,9 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	if rawDir != "" {
 		sections = s.allowedSectionIDs(r.Context(), pr.User, sections)
 	}
+	if len(sections) == 1 && strings.HasPrefix(rowHubID(id), "movie.toprated.genre.") {
+		ctx = frontend.WithoutHomeAvailabilityRevision(ctx)
+	}
 	var ranked bool
 	var total int
 	if (rawDir == "" || len(sections) > 0) && id != "" {
@@ -1930,7 +1951,11 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if len(sections) == 1 {
 		discoverySection, _ = s.sectionByIDCtx(ctx, sections[0])
 	}
-	if discoverySection.ID == 0 || isVideoSection(discoverySection) {
+	// Top-rated genre IDs are emitted by the recommender. The discovery
+	// producers cannot supply them, and their larger continuation windows
+	// would otherwise read unrelated availability and viewing history.
+	if !strings.HasPrefix(native, "movie.toprated.genre.") &&
+		(discoverySection.ID == 0 || isVideoSection(discoverySection)) {
 		// A Home availability shelf also opens from a pinned library block.
 		// Discover it again if the original emitted snapshot has expired.
 		libraryPage := section != 0 && !strings.HasPrefix(native, "availability.")
@@ -3272,7 +3297,7 @@ func searchLimit(w http.ResponseWriter, r *http.Request, fallback, ceiling int) 
 func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx, pending := frontend.WithSearchPending(r.Context())
+	ctx, pending := frontend.WithSearchPending(reqmemo.WithPageSnapshot(r.Context()))
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query := q.Get("query")
@@ -3643,6 +3668,11 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Prime stored row facts across the final title window. Each hub still
+	// applies its own policy and ordering from the same request snapshot.
+	if loader, ok := s.catalog().(frontend.RowFactsLoader); ok && len(hubTitles) > 0 {
+		loader.LoadRowFacts(ctx, hubTitles)
+	}
 	for _, prepare := range prepareTitlePages {
 		prepare(hubTitles)
 	}
@@ -3958,14 +3988,16 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
+	// Both sets of results use the same series policy. Keep the parents
+	// available when the final flat page is rendered as well.
+	ctx = s.withSeriesRows(ctx, pr.User, res)
 	storedCtx := withStoredPolicy(ctx)
 	vis := s.visibilityCtx(storedCtx)
 	filterOpenable := func(ts []frontend.Title) []frontend.Title {
 		if len(ts) == 0 {
 			return nil
 		}
-		rowCtx := s.withSeriesRows(storedCtx, pr.User, ts)
-		return s.openableTitlesWith(rowCtx, vis, pr.User, ts, false)
+		return s.openableTitlesWith(storedCtx, vis, pr.User, ts, false)
 	}
 	type librarySearchEntry struct {
 		sr       model.SearchResult

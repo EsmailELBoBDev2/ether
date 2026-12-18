@@ -1474,7 +1474,7 @@ func (c *Catalog) NextUnwatchedStoredEpisodes(ctx context.Context, uid int64, ep
 	return c.nextStoredEpisodes(ctx, episodes, &uid, nil)
 }
 
-func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.RatingKey, uid *int64, load func(context.Context, []any) ([]core.Title, error)) (map[core.RatingKey]*core.Title, error) {
+func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.RatingKey, uid *int64, load func(context.Context, []core.RatingKey) ([]core.Title, error)) (map[core.RatingKey]*core.Title, error) {
 	out := map[core.RatingKey]*core.Title{}
 	if c == nil || c.db == nil {
 		return out, nil
@@ -1533,13 +1533,13 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 	if err != nil {
 		return nil, err
 	}
-	var wanted []any
+	var wanted []core.RatingKey
 	seen := map[core.RatingKey]bool{}
 	for _, window := range candidates {
 		for _, key := range window {
 			if !seen[key] {
 				seen[key] = true
-				wanted = append(wanted, int64(key))
+				wanted = append(wanted, key)
 			}
 		}
 	}

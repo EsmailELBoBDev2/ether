@@ -58,12 +58,20 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 }
 
 func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
-	if memo := core.SearchMemoFrom(ctx); memo != nil && s.hasGateTable && core.PublishedAvailability(ctx) {
+	var evidence *core.SearchMemo
+	if s.hasGateTable && core.PublishedAvailability(ctx) {
 		if _, ok := s.d.Catalog.(publishedEvidenceReader); ok {
-			// Populate the request's raw evidence even when this projection
-			// has a cached decision. Later projections can then share it.
-			ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, memo)
-			return s.filterDiscovery(ctx, items, input)
+			if memo := core.SearchMemoFrom(ctx); memo != nil {
+				// A search pins its evidence across projections even when
+				// the process-level admission cache has a hit.
+				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, publishedEvidenceScope{memo: memo})
+				return s.filterDiscovery(ctx, items, input)
+			}
+			if discovery, ok := discoveryMemoFrom(ctx); ok {
+				// Home can keep cached decisions for identical projections,
+				// and share raw evidence for the projections that miss.
+				evidence = &discovery.evidence
+			}
 		}
 	}
 	now := input.now
@@ -101,6 +109,10 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 	}
 	s.visibilityMu.Unlock()
 	if len(misses) > 0 {
+		if evidence != nil {
+			// The evidence and the cache write must use the same revision.
+			ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, publishedEvidenceScope{memo: evidence, revision: revision})
+		}
 		pending := make([]core.Title, len(misses))
 		for j, i := range misses {
 			pending[j] = items[i]

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"golang.org/x/sync/singleflight"
@@ -492,14 +493,25 @@ func (c *posterCache) writeDisk(key string, data []byte, epoch uint64) {
 		return
 	}
 	defer root.Remove(temporary)
+	defer f.Close()
+	if err := datafs.TryLock(f); datafs.Held(err) {
+		return
+	}
+	// Startup cleanup may have opened and removed the file before we locked it.
+	stat, err := f.Stat()
+	if err != nil {
+		c.diskErrors.Add(1)
+		return
+	}
+	if current, err := root.Lstat(temporary); err != nil || !os.SameFile(stat, current) {
+		c.diskErrors.Add(1)
+		return
+	}
 	digest := sha256.Sum256(data)
 	keyDigest, _ := hex.DecodeString(key)
 	_, err = io.Copy(f, io.MultiReader(strings.NewReader(cacheEnvelope), bytes.NewReader(keyDigest), bytes.NewReader(digest[:]), bytes.NewReader(data)))
-	closeErr := f.Close()
 	if err == nil {
-		err = closeErr
-	}
-	if err == nil {
+		// Keep the temporary file locked until the atomic rename commits it.
 		err = root.Rename(temporary, name)
 	}
 	if err != nil {

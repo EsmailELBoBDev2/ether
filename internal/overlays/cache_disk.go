@@ -153,10 +153,7 @@ func (c *posterCache) indexDisk(ctx context.Context) {
 				continue
 			}
 			if validTemporaryName(name) {
-				// A second local process may still be publishing its file.
-				if time.Since(info.ModTime()) > time.Hour {
-					_ = root.Remove(name)
-				}
+				c.removeInterruptedWrite(root, name, info)
 				continue
 			}
 			existing = append(existing, diskPoster{key: strings.TrimSuffix(name, ".jpg"), size: info.Size(), touched: info.ModTime()})
@@ -185,6 +182,32 @@ func (c *posterCache) indexDisk(ctx context.Context) {
 	c.diskMu.Unlock()
 	if c.diskLimit > 0 {
 		c.pruneDisk(root, 0, "")
+	}
+}
+
+// removeInterruptedWrite only receives regular files with cache-owned temp names.
+func (c *posterCache) removeInterruptedWrite(root *os.Root, name string, before os.FileInfo) {
+	f, err := root.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if err := datafs.TryLock(f); err != nil {
+		// Keep the age guard on filesystems that do not support this lock.
+		if datafs.Held(err) || time.Since(before.ModTime()) <= time.Hour {
+			return
+		}
+	}
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(before, opened) {
+		return
+	}
+	current, err := root.Lstat(name)
+	if err != nil || !os.SameFile(opened, current) {
+		return
+	}
+	if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		c.diskErrors.Add(1)
 	}
 }
 

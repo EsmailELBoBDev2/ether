@@ -1297,7 +1297,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 			seasonFailed := false
 			if complete || core.ColdDetail(ctx, key) {
 				if err := c.waitOrderedSeasons(ctx, show, order, seasons); err != nil {
-					if errors.Is(err, core.ErrDetailPending) || err == core.ErrNotAvailable {
+					if errors.Is(err, core.ErrDetailPending) {
 						if core.ReportPendingEpisodeList(ctx, key) {
 							page, err := c.orderedEpisodePage(ctx, show, order, -1, 0, allOrderedEpisodes, false)
 							return page.Items, err

@@ -333,9 +333,10 @@ func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, release
 	var args []any
 	if len(shows) > 0 {
 		member, keys := c.keyMembership("t.key", false, shows)
-		gate, gateArgs := c.showGateSQL("t", f, c.now().Unix())
+		now := c.now().Unix()
+		gate, gateArgs := c.showGateSQL("t", f, now)
 		if f.GateShowAired {
-			gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, c.now().Unix(), gateArgs)
+			gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, now, gateArgs)
 		}
 		if gate != "" {
 			member += " AND (" + gate + ")"

@@ -70,7 +70,7 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 		}
 		published = map[core.RatingKey]bool{}
 		if len(keys)+len(releaseKeys) > 0 {
-			if f, err := s.PagingFilter(ctx, core.Filter{Type: core.TypeShow}); err == nil {
+			if f, err := s.pagingFilterFor(ctx, core.Filter{Type: core.TypeShow}, input); err == nil {
 				if evidence, err := s.readPublishedEvidence(ctx, reader, keys, releaseKeys, f); err == nil {
 					published = evidence
 				}
@@ -87,7 +87,7 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 	} else if c, ok := s.d.Catalog.(interface {
 		PublishedDiscoveryShows(context.Context, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)
 	}); len(shows) > 0 && ok && (noTVFeed || s.hasGateTable && core.PublishedAvailability(ctx)) {
-		filter, err := s.PagingFilter(ctx, core.Filter{Type: core.TypeShow})
+		filter, err := s.pagingFilterFor(ctx, core.Filter{Type: core.TypeShow}, input)
 		if err == nil {
 			visible, _ := c.PublishedDiscoveryShows(ctx, keys, filter)
 			for _, show := range shows {

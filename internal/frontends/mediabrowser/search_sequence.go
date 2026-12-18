@@ -30,7 +30,7 @@ type searchSequencePage struct {
 }
 
 func (i *instance) writeSearchSequence(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token, term string, q frontend.ItemQuery, hints, personsEndpoint bool) {
-	r = r.WithContext(frontend.WithPublishedAvailability(r.Context()))
+	r = r.WithContext(frontend.WithSearchMemo(frontend.WithPublishedAvailability(r.Context())))
 	page, err := i.searchSequence(r, v, token, term, q, hints, personsEndpoint)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)

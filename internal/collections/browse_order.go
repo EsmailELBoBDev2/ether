@@ -21,7 +21,13 @@ func browseRank(rank int) int64 {
 func init() {
 	store.Register("collections", 15, `SELECT 1;`)
 	store.RegisterApply("collections", 15, migrateBrowseOrder)
-	store.RegisterRestore("collections_browse_order", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	store.RegisterRestore("collections_browse_order", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		// Logical copies already include the browse columns from schema 15
+		// onward. Recomputing them would rewrite every restored spec and
+		// fire its update triggers again.
+		if store.RestoreSourceVersion(ctx, "collections") >= 15 {
+			return nil, nil
+		}
 		return backfillBrowseOrder, nil
 	})
 	store.RegisterDialect("collections", 16, store.SQLite, `

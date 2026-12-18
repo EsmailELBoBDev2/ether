@@ -1381,7 +1381,8 @@ func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *play
 	if p.refuseConversion {
 		ctx = frontend.WithClientConversionDisabled(ctx)
 	}
-	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok {
+	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok && err != nil {
+		markPlayAttemptReported(ctx)
 		reporter.ReportPlaybackFailure(ctx, pr.User, p.key, title, p.caps, err)
 	}
 }

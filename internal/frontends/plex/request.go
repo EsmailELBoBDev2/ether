@@ -165,17 +165,19 @@ func withOptionalDetailRequest(ctx context.Context, pr *Request) (context.Contex
 
 // plexParam reads an X-Plex-* value from the header or the query string.
 func plexParam(r *http.Request, name string) string {
-	if v := r.Header.Get(name); v != "" {
-		return strings.TrimSpace(v)
+	if v := strings.TrimSpace(r.Header.Get(name)); v != "" {
+		return v
 	}
 	q := r.URL.Query()
-	if v := q.Get(name); v != "" {
-		return strings.TrimSpace(v)
+	if v := strings.TrimSpace(q.Get(name)); v != "" {
+		return v
 	}
 	// Some clients lower-case query parameter names.
 	for k, vs := range q {
 		if strings.EqualFold(k, name) && len(vs) > 0 {
-			return strings.TrimSpace(vs[0])
+			if value := strings.TrimSpace(vs[0]); value != "" {
+				return value
+			}
 		}
 	}
 	return ""

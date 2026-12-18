@@ -305,6 +305,9 @@ func catalogueRowSnapshotRoute(surface, path string) bool {
 		path = strings.TrimPrefix(path, "/vela/v0")
 		return path == "/bootstrap" || path == "/rows" || strings.HasPrefix(path, "/rows/") ||
 			strings.HasPrefix(path, "/libraries/") && strings.HasSuffix(path, "/rows")
+	case "stremio":
+		parts := strings.SplitN(strings.TrimPrefix(strings.TrimPrefix(path, "/stremio/"), "/"), "/", 5)
+		return len(parts) >= 4 && parts[1] == "catalog" && strings.TrimSuffix(parts[3], ".json") == "ether-continue"
 	}
 	return false
 }

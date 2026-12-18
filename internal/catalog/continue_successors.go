@@ -45,7 +45,8 @@ func (c *Catalog) ContinueSuccessorRows(ctx context.Context, episodes []core.Rat
 }
 
 // CompleteContinueSuccessors fills in the metadata of the selected candidates
-// in their existing order. A title removed since selection is omitted.
+// in their existing order. Callers share the response title set with the
+// selector so only keys it has not already hydrated need a stored batch read.
 func (c *Catalog) CompleteContinueSuccessors(ctx context.Context, items []core.Title, partial map[core.RatingKey]bool) ([]core.Title, error) {
 	var keys []core.RatingKey
 	for _, item := range items {

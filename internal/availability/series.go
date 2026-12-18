@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func (s *Service) hasPlaybackPin(key core.RatingKey) bool {
@@ -63,7 +64,7 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 	}
 	if c, ok := s.d.Catalog.(interface {
 		PublishedDiscoveryShows(context.Context, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)
-	}); len(shows) > 0 && ok && (noTVFeed || s.hasGateTable && core.PublishedAvailability(ctx)) {
+	}); len(shows) > 0 && ok && (noTVFeed || s.hasGateTable && (core.PublishedAvailability(ctx) || frontend.CalendarArtwork(ctx))) {
 		filter, err := s.PagingFilter(ctx, core.Filter{Type: core.TypeShow})
 		if err == nil {
 			visible, _ := c.PublishedDiscoveryShows(ctx, keys, filter)

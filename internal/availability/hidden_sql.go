@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -208,7 +209,8 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 		return f, nil
 	}
 	input := s.snapshotFor(ctx)
-	if _, viewerRequest := discoveryMemoFrom(ctx); viewerRequest {
+	calendar := frontend.CalendarArtwork(ctx)
+	if _, viewerRequest := discoveryMemoFrom(ctx); viewerRequest && !calendar {
 		s.noteDiscoveryDemand()
 	}
 	movieMode := input.availability.ModeFor(hiddenMovies)
@@ -226,7 +228,7 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 	}
 	if s.hasGateTable {
 		f.GatePolicy = input.gatePolicy
-		if s.requestGateSeed(input) {
+		if calendar || s.requestGateSeed(input) {
 			f.GateSeedCutoff = input.retentionCutoff().Unix()
 		}
 		f.GateNow = input.now.Unix()

@@ -60,7 +60,7 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
 	now := input.now
 	allowed := map[core.RatingKey]bool{}
-	policy := fmt.Sprintf("%s:%s:%+v:%t:%t:%t:%t:%s", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), frontend.QuietIdentity(ctx), input.tvFeed, input.catalogDigital, gateRevision)
+	policy := fmt.Sprintf("%s:%s:%+v:%t:%t:%t:%t:%t:%s", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), frontend.QuietIdentity(ctx), input.tvFeed, input.catalogDigital, frontend.CalendarArtwork(ctx), gateRevision)
 	noTVFeed := input.usesReleaseDate(core.TypeEpisode)
 	keys := make(map[core.RatingKey]visibilityKey)
 	var candidates []int

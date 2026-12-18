@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -103,7 +104,10 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 		return s.filterLegacyReleaseEvidence(ctx, items, titles, keys, input)
 	}
 
-	seeding := s.requestGateSeed(input)
+	calendar := frontend.CalendarArtwork(ctx)
+	// Calendar cards consume the published gate and its existing seed fallback.
+	// The calendar request does not start a seed or rejudge retained releases.
+	seeding := calendar || s.requestGateSeed(input)
 	movieMode := input.availability.ModeFor(hiddenMovies)
 	acceptable := map[core.RatingKey]bool{}
 	var digitalMovies []core.RatingKey
@@ -120,7 +124,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 	s.acceptDigitalMovies(ctx, digitalMovies, titles, input, acceptable)
 
 	if len(playableKeys) > 0 {
-		published := core.PublishedAvailability(ctx)
+		published := calendar || core.PublishedAvailability(ctx)
 		var open, rejected map[core.RatingKey]bool
 		if published {
 			open = s.visibleGateKeys(ctx, input.gatePolicy, playableKeys)

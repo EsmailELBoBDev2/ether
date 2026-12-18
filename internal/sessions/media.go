@@ -544,6 +544,19 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		dec, allowed = b.httpOutputDecision(ps, s.caps, opts, s.allowTranscoding, dec)
 		if !allowed {
+			if adaptive && s.public.Protocol == "vela" && !s.live && dec.VideoCopy {
+				// A read-through copy can be cached upstream yet still arrive too
+				// slowly to feed this HLS presentation at its segment peaks.
+				if route := b.velaSourceRouteKbps(ps); route > 0 {
+					budget := (route / 6) * 5
+					if transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) > budget {
+						if encoded, ok := b.budgetedHLSEncode(ps, s, dec, budget); ok {
+							encoded.ClientOpeningCopyKbps = transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
+							dec = encoded
+						}
+					}
+				}
+			}
 			if !s.live && b.videoOff(s.caps) && decisionEncodesVideo(dec, ps.Info) {
 				return "", &frontend.NoCompatiblePathError{
 					RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{reasonVideoTranscodingOff}}},
@@ -971,6 +984,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 	}
 	httpExt := ""
+	if !dec.VideoCopy && request.Decision.ClientOpeningCopyKbps > 0 {
+		dec.ClientOpeningCopyKbps = request.Decision.ClientOpeningCopyKbps
+	}
 	if req.Format == frontend.StreamHTTP {
 		httpExt = httpStreamExt(dec.Container, dec.AudioCodec)
 		if ps.Info.Video() != nil && dec.Container == transcode.ContainerFMP4 {
@@ -1026,6 +1042,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				}
 			}
 			live.qualityCapped = s.qualityCapped
+		}
+		if adaptive && dec.ClientOpeningCopyKbps > 0 {
+			live.decision.ClientOpeningCopyKbps = dec.ClientOpeningCopyKbps
 		}
 		if req.AudioStream != nil {
 			live.originalAudio = nil
@@ -2305,7 +2324,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	body.WriteString("#EXTM3U\n")
 	vela := s.public.Protocol == "vela"
 	query := r.URL.Query()
-	if vela && s.fixedQualityRung != "" && query.Get("rendition") == s.fixedQualityRung {
+	if vela && s.fixedQualityRung != "" && (query.Get("rendition") == s.fixedQualityRung || query.Get("rendition") == "") {
 		query.Set("rendition", "base")
 	}
 	rungs, fixed, err := masterRungs(hs, vela, s.adaptiveHLS, query)

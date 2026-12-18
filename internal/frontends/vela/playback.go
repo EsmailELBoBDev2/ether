@@ -502,10 +502,10 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	stream := frontend.StreamRequest{
 		Format: format, Position: pos, LazyStart: true, PrimeOpening: format == frontend.StreamHLS && (b.discAuthored || b.TitleID != "" && !b.Queued && !audioOnly),
-		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS,
+		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS, StartedDecision: &startedDecision,
 	}
 	if b.ABR != nil && format == frontend.StreamHLS && !audioOnly {
-		stream.VelaABR, stream.VelaOpening, stream.StartedDecision = b.ABR, &opening, &startedDecision
+		stream.VelaABR, stream.VelaOpening = b.ABR, &opening
 		languages := requestDevice(r).Language
 		stream.VelaOpeningReason = func(reason string) string { return openingVariantReason(reason, languages) }
 	}
@@ -516,7 +516,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		return
 	}
 	streamReady := time.Now()
-	if opening.Rung.ID != "" && startedDecision.Kind != "" {
+	if startedDecision.Kind != "" && (opening.Rung.ID != "" || startedDecision.ClientOpeningCopyKbps > 0) {
 		plan.Decision = startedDecision
 	}
 	kind := "direct"

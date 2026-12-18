@@ -2421,8 +2421,8 @@ func (s *Server) cachedListingTitles(ctx context.Context, cached frontend.Cached
 			}
 		}
 		out := make(map[frontend.RatingKey]frontend.Title, len(keys))
-		for start := 0; start < len(roots); start += 200 {
-			rows, err := reader.LocalLibraryTitles(ctx, frontend.Filter{CatalogueSources: scope.CatalogueSources}, roots[start:min(start+200, len(roots))])
+		if len(roots) > 0 {
+			rows, err := reader.LocalLibraryTitles(ctx, frontend.Filter{CatalogueSources: scope.CatalogueSources}, roots)
 			if err != nil {
 				return nil
 			}

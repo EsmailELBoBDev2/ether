@@ -220,7 +220,8 @@ func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []cor
 }
 
 func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, showKeys []core.RatingKey, indexedBy func(string) string) (airedResult, error) {
-	showFilter, showArgs := ratingKeyMembership(db, "s.show_key", false, showKeys)
+	showFilter := "s.show_key IN (" + jsonIntegerRows(db) + ")"
+	showArgs := []any{ratingKeyJSON(showKeys)}
 	var seasonHint, episodeHint, airedHint string
 	if indexedBy != nil {
 		// A date-leading SQLite index can walk almost the entire catalogue

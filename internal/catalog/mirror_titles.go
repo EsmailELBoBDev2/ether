@@ -41,8 +41,7 @@ func (m *Mirror) ArtSummary(ctx context.Context, keys []core.RatingKey) ([]core.
 		return []core.Title{}, nil
 	}
 	byKey := make(map[core.RatingKey]core.Title, len(keys))
-	member, args := ratingKeyMembership(m.db, "key", false, keys)
-	rows, err := m.db.QueryContext(ctx, `SELECT key,type,poster,backdrop,released_ts,adult FROM catalog_titles WHERE `+member, args...)
+	rows, err := m.db.QueryContext(ctx, `SELECT key,type,poster,backdrop,released_ts,adult FROM catalog_titles WHERE key IN (`+jsonIntegerRows(m.db)+`)`, ratingKeyJSON(keys))
 	if err != nil {
 		return nil, err
 	}

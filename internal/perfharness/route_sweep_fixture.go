@@ -59,6 +59,17 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	case "plex":
 		return []Step{
+			{Name: "sweep named movie collection",
+				Path: "/library/sections/{movieSection}/collection?title=Fixture+collection+001&X-Plex-Container-Size=1",
+				Discover: func(vars map[string]string, body []byte) {
+					// A directory's first entry can change with the number
+					// of built-ins, authored lists and franchises in scope.
+					// Both sides must use the same authored collection.
+					delete(vars, "collectionKey")
+					delete(vars, "collectionId")
+					discoverPlexItem("collectionKey", "collection")(vars, body)
+					setOnce(vars, "collectionId", vars["collectionKey"])
+				}},
 			sweepPlexHistoryDiscovery(core.MovieKey(SweepAnchorMovie)),
 			sweepPlexHubDiscovery(),
 		}

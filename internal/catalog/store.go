@@ -188,7 +188,7 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 	if len(missing) == 0 {
 		return out, nil
 	}
-	ph, args := c.hydrationKeys(missing)
+	ph, args := c.jsonHydrationKeys(missing)
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -303,10 +303,19 @@ func (c *Catalog) hydrateTitleFacts(ctx context.Context, items []core.Title, fac
 	if err := c.airedCounts(ctx, items); err != nil {
 		return err
 	}
-	if err := c.hydrateMetadataFacts(ctx, items, facts); err != nil {
+	now, _ := c.snapshotTimeAndGeneration(ctx)
+	if err := c.hydrateMetadataFacts(ctx, items, facts|factAirAdded); err != nil {
 		return err
 	}
-	return c.applyHydratedAdded(ctx, items)
+	for i := range items {
+		if items[i].Type == core.TypeMovie || items[i].Type == core.TypeEpisode {
+			items[i].AddedAt = time.Time{}
+			if released := items[i].Released; !released.IsZero() && !released.After(now) {
+				items[i].AddedAt = released
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Catalog) hydrateMetadataFacts(ctx context.Context, items []core.Title, facts factSet) error {
@@ -461,6 +470,7 @@ const (
 	factRankCredits
 	factTrailers
 	factEpisodeAirLoaded // episode air date was joined to the title row
+	factAirAdded         // project container dates in the same query as title facts
 )
 
 const (
@@ -477,7 +487,13 @@ const episodeAirStampSQL = "COALESCE(p.air_ts,CASE WHEN e.earliest_ts=t.released
 
 func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet) error {
 	keys := args
-	ph, args := c.hydrationKeys(args)
+	pg := store.DialectOf(c.db) == store.Postgres
+	var ph string
+	if pg {
+		ph, args = c.hydrationKeys(keys)
+	} else {
+		ph, args = c.jsonHydrationKeys(keys)
+	}
 	// The first part names the columns the outer select reads.
 	var parts []string
 	part := func(key, tag, a, b, c, d, e, f, g, extra, from string, theatrical ...string) {
@@ -491,9 +507,8 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		}
 		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+`, `+cinema+` FROM `+from)
 	}
-	pg := store.DialectOf(c.db) == store.Postgres
 	var batchKeys []core.RatingKey
-	if pg && set&(factTrailers|factSet(core.FactHomeRelease)) != 0 {
+	if pg && set&(factTrailers|factAirAdded|factSet(core.FactHomeRelease)) != 0 {
 		batchKeys = make([]core.RatingKey, len(keys))
 		for i, key := range keys {
 			batchKeys[i] = core.RatingKey(key.(int64))
@@ -508,35 +523,43 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 
 	if set&factEpisodeAirLoaded == 0 {
-		var episodes []core.RatingKey
+		joins := ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
+		stamp := "CAST(" + episodeAirStampSQL + " AS TEXT)"
 		if pg {
+			var episodes []core.RatingKey
 			for _, arg := range keys {
 				key := core.RatingKey(arg.(int64))
 				if items[idx[key][0]].Type == core.TypeEpisode {
 					episodes = append(episodes, key)
 				}
 			}
-		} else {
-			for i := range items {
-				if items[i].Type == core.TypeEpisode {
-					episodes = append(episodes, items[i].Key)
-					break
-				}
-			}
-		}
-		if len(episodes) > 0 {
-			joins := ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
-			stamp := "CAST(" + episodeAirStampSQL + " AS TEXT)"
-			if pg {
+			if len(episodes) > 0 {
 				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
 					`catalog_titles t`+joins+` WHERE t.type='episode' AND `+keyedWhere("t.key", episodes))
-			} else {
-				// With JSON-bound keys SQLite can prefer a type index and
-				// walk every episode. key is the rowid (INTEGER PRIMARY KEY).
-				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
-					`catalog_titles t NOT INDEXED`+joins+` WHERE t.type='episode' AND t.key IN (`+ph+`)`)
 			}
+		} else {
+			// Force rowid probes for the page keys. SQLite can otherwise
+			// prefer a type index and walk every episode in the catalogue.
+			part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
+				`catalog_titles t NOT INDEXED`+joins+` WHERE t.type='episode' AND t.key IN (`+ph+`)`)
 		}
+	}
+	if set&factAirAdded != 0 {
+		now, _ := c.snapshotTimeAndGeneration(ctx)
+		stamp := "COALESCE(CAST((" + c.airAddedProjection() + ") AS TEXT),'')"
+		from := `catalog_titles t NOT INDEXED WHERE t.key IN (` + ph + `)`
+		bind := args
+		if pg {
+			from = pgKeySource + ` CROSS JOIN LATERAL (
+				SELECT key, type, show_key, season, release_known, released_ts
+				FROM catalog_titles WHERE key=keys.key OFFSET 0
+			) t WHERE t.type IN ('show','season')`
+			bind = []any{ratingKeyJSON(batchKeys)}
+		} else {
+			from += ` AND t.type IN ('show','season')`
+		}
+		keyedParts[len(parts)] = append(airAddedArgs(now), bind...)
+		part("t.key", "'air_added'", stamp, "''", "''", "''", "''", "''", "''", "''", from)
 	}
 	if set&factTrailers != 0 {
 		from := `catalog_remote_trailers WHERE key IN (` + ph + `)`
@@ -646,6 +669,14 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		k := core.RatingKey(key)
 		touched[k] = true
 		switch tag {
+		case "air_added":
+			var date time.Time
+			if stamp, err := strconv.ParseInt(a, 10, 64); err == nil {
+				date = time.Unix(stamp, 0).UTC()
+			}
+			for _, i := range idx[k] {
+				items[i].AddedAt = date
+			}
 		case "episode_air":
 			stamp, _ := strconv.ParseInt(a, 10, 64)
 			var date time.Time
@@ -2458,4 +2489,12 @@ func (c *Catalog) hydrationKeys(args []any) (string, []any) {
 	}
 	where, bound := c.keyMembership("key", false, keys)
 	return strings.TrimSuffix(strings.TrimPrefix(where, "key IN ("), ")"), bound
+}
+
+func (c *Catalog) jsonHydrationKeys(args []any) (string, []any) {
+	keys := make([]core.RatingKey, len(args))
+	for i, key := range args {
+		keys[i] = core.RatingKey(key.(int64))
+	}
+	return jsonIntegerRows(c.db), []any{ratingKeyJSON(keys)}
 }

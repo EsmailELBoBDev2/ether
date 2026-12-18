@@ -1725,14 +1725,13 @@ func (s *State) WatchedEpisodesOf(ctx context.Context, userID int64, shows []int
 	encoded, _ := json.Marshal(ranges)
 	query := `SELECT w.rating_key FROM json_each(?) r CROSS JOIN state_watch w
 		WHERE w.user_id=? AND w.view_count>0
-		AND w.rating_key BETWEEN json_extract(r.value,'$[0]') AND json_extract(r.value,'$[1]')
-		ORDER BY w.rating_key`
+		AND w.rating_key BETWEEN json_extract(r.value,'$[0]') AND json_extract(r.value,'$[1]')`
 	if store.DialectOf(s.db) == store.Postgres {
 		query = `SELECT w.rating_key FROM json_array_elements(CAST(? AS JSON)) r(value)
 			CROSS JOIN LATERAL (SELECT rating_key FROM state_watch
 			WHERE user_id=? AND view_count>0
 			AND rating_key BETWEEN CAST(r.value->>0 AS BIGINT) AND CAST(r.value->>1 AS BIGINT)
-			OFFSET 0) w ORDER BY w.rating_key`
+			OFFSET 0) w`
 	}
 	rows, err := s.db.QueryContext(ctx, query, string(encoded), userID)
 	if err != nil {
@@ -1750,5 +1749,6 @@ func (s *State) WatchedEpisodesOf(ctx context.Context, userID int64, shows []int
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	slices.Sort(out)
 	return out, nil
 }

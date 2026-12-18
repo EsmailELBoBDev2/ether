@@ -703,7 +703,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 		for i, key := range part {
 			args[i] = int64(key)
 		}
-		ph, bound := c.hydrationKeys(args)
+		ph, bound := c.jsonHydrationKeys(args)
 		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, bound...)
 		if err != nil {
 			return nil, err
@@ -902,44 +902,34 @@ func (c *Catalog) CachedSeasons(ctx context.Context, shows []core.RatingKey) (ma
 		return out, nil
 	}
 	var all []core.Title
-	for start := 0; start < len(unique); start += 200 {
-		part := unique[start:min(start+200, len(unique))]
-		args := make([]any, len(part))
-		for i, k := range part {
-			args[i] = int64(k)
-		}
-		rows, err := c.db.QueryContext(ctx, `SELECT key,show_key,season,released_ts,child_count,adult FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key IN (`+placeholders(len(part))+`) ORDER BY show_key ASC, season ASC`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var key, showKey, released int64
-			var season, child, adult int
-			if err := rows.Scan(&key, &showKey, &season, &released, &child, &adult); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if adult != 0 {
-				continue
-			}
-			t := core.Title{
-				Key:        core.RatingKey(key),
-				Type:       core.TypeSeason,
-				ShowKey:    core.RatingKey(showKey),
-				Season:     season,
-				ChildCount: child,
-			}
-			if released != 0 {
-				t.Released = time.Unix(released, 0).UTC()
-			}
-			all = append(all, t)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
+	rows, err := c.db.QueryContext(ctx, `SELECT key,show_key,season,released_ts,child_count,adult
+		FROM catalog_titles`+c.indexedBy("catalog_titles_show_seasons")+`
+		WHERE type='season' AND show_key IN (`+jsonIntegerRows(c.db)+`)
+		ORDER BY show_key ASC, season ASC`, ratingKeyJSON(unique))
+	if err != nil {
+		return nil, err
 	}
+	defer rows.Close()
+	for rows.Next() {
+		var t core.Title
+		var released int64
+		var adult int
+		if err := rows.Scan(&t.Key, &t.ShowKey, &t.Season, &released, &t.ChildCount, &adult); err != nil {
+			return nil, err
+		}
+		if adult != 0 {
+			continue
+		}
+		t.Type = core.TypeSeason
+		if released != 0 {
+			t.Released = time.Unix(released, 0).UTC()
+		}
+		all = append(all, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
 	if len(all) == 0 {
 		return out, nil
 	}

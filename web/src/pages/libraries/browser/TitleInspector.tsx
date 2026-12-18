@@ -1035,22 +1035,22 @@ function ReleaseEvidence({
     try {
       const search = await releaseConsole.search(titleKey, { fresh: true }, signal);
       if (signal.aborted) return;
-      if (search.indexerStatus === "failed") {
-        toast.error(t("Search failed"));
-        return;
-      }
       const next = await apiFetch<{ code: string }>(
         `/availability/title/${encodeURIComponent(titleKey)}`,
         { signal },
       );
       if (signal.aborted) return;
       state.setData((prev) => ({ ...prev, code: next.code }));
-      if (next.code === "search" || next.code === "playable" || next.code === "digital") {
+      const available =
+        next.code === "search" || next.code === "playable" || next.code === "digital";
+      if (search.indexerStatus === "failed") {
+        toast.error(t("Search failed"));
+      } else if (available) {
         toast.success(t("Ether found a matching release"));
-        await onLibraryReload();
       } else {
         toast.info(t("No playable release found yet"));
       }
+      if (available) await onLibraryReload();
     } catch (e) {
       if (!signal.aborted) toast.error(errorMessage(e));
     } finally {

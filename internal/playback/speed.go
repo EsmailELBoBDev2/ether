@@ -246,7 +246,11 @@ func (m *Manager) VelaOpeningSourceLocal(ctx context.Context, ps *core.PlaySessi
 	if ps == nil {
 		return false
 	}
-	if _, local := ps.Source.(core.LocalFileSource); local {
+	source := ps.Source
+	if shared, ok := source.(*sharedSource); ok {
+		source = shared.inner
+	}
+	if local, ok := source.(core.LocalFileSource); ok && local.LocalFile() != nil {
 		return true
 	}
 	if ps.Resolution == nil {
@@ -257,7 +261,11 @@ func (m *Manager) VelaOpeningSourceLocal(ctx context.Context, ps *core.PlaySessi
 	}); ok {
 		id := ps.SourceReleaseID()
 		state := cache.ReleaseCacheStates(ctx, []string{id})[id]
-		return core.CacheComplete(state.Bytes, state.Size)
+		size := state.Size
+		if source != nil && source.Size() > 0 {
+			size = source.Size()
+		}
+		return core.CacheComplete(state.Bytes, size)
 	}
 	return ps.Resolution.CacheTier == 2
 }
@@ -279,11 +287,11 @@ func (m *Manager) RecentSourceRouteKbps(ps *core.PlaySession) int {
 func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
 	need := remoteSourceBitrate(ps)
 	measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 })
-	if need == 0 || !ok || m.VelaOpeningSourceLocal(context.Background(), ps) {
+	if need == 0 || !ok {
 		return 0, 0
 	}
 	rate := measured.RecentPlaybackSourceRate(ps.Resolution.Release)
-	if rate <= 0 || rate >= need {
+	if rate <= 0 || rate >= need || m.VelaOpeningSourceLocal(context.Background(), ps) {
 		return 0, 0
 	}
 	// Leave room for segmented output peaks.
@@ -294,7 +302,7 @@ func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps
 // rate has been measured. Encoding still reads the original source.
 func (m *Manager) ColdCopyRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
 	need := remoteSourceBitrate(ps)
-	if need == 0 || m.VelaOpeningSourceLocal(context.Background(), ps) {
+	if need == 0 {
 		return 0, 0
 	}
 	if measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 }); ok &&
@@ -305,7 +313,8 @@ func (m *Manager) ColdCopyRateBudget(ps *core.PlaySession) (sourceKbps, outputKb
 	const coldOutputCapKbps = 30_000
 	sourceKbps = int(need * 8 / 1000)
 	video := ps.Info.Video()
-	if (video.Width >= 3800 || video.Height >= 2000) && sourceKbps >= highRateUHDKbps {
+	if (video.Width >= 3800 || video.Height >= 2000) && sourceKbps >= highRateUHDKbps &&
+		!m.VelaOpeningSourceLocal(context.Background(), ps) {
 		return sourceKbps, coldOutputCapKbps
 	}
 	return 0, 0

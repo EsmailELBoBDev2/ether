@@ -7,7 +7,15 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func init() {
+	const component = "published_collection_seek"
+	store.RegisterAfter(component, "collections")
+	store.Register(component, 1, `CREATE INDEX collections_specs_published_seek
+		ON collections_specs((-builtin),browse_anchor,browse_rank,id) WHERE owner_user_id=0;`)
+}
 
 // PublishedCollectionIDs selects visible stored cards before resolving their
 // artwork and counts. The exception IDs have already passed serving-time rules.
@@ -45,11 +53,11 @@ func (c *Catalog) PublishedCollectionIDs(ctx context.Context, filter core.Filter
 		if err := c.db.QueryRowContext(ctx, "SELECT builtin,browse_anchor,browse_rank FROM collections_specs WHERE id=?", base.TMDB()).Scan(&builtin, &anchor, &rank); err != nil {
 			return nil, err
 		}
-		where += " AND (s.builtin<? OR (s.builtin=? AND (s.browse_anchor,s.browse_rank,s.id)>(?,?,?)))"
-		args = append(args, builtin, builtin, anchor, rank, base.TMDB())
+		where += " AND (-s.builtin,s.browse_anchor,s.browse_rank,s.id)>(?,?,?,?)"
+		args = append(args, -builtin, anchor, rank, base.TMDB())
 	}
 	rows, err := c.db.QueryContext(ctx, "SELECT s.id FROM collections_specs s"+where+
-		" ORDER BY s.builtin DESC,s.browse_anchor,s.browse_rank,s.id LIMIT ? OFFSET ?", append(args, limit, offset)...)
+		" ORDER BY -s.builtin,s.browse_anchor,s.browse_rank,s.id LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
 	}

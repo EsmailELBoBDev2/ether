@@ -137,6 +137,18 @@ func (c *Catalog) visibleDetailCollection(ctx context.Context, viewer *core.User
 // DetailMatches reads both published sources and the legacy recommendation
 // fallback together. A cold or stale shelf queues the asynchronous fill.
 func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core.RatingKey) (similar, recommendations []core.Title, err error) {
+	type matches struct {
+		similar, recommendations []core.Title
+	}
+	memoKey := fmt.Sprintf("catalog:detail-matches:%p:%p:%d", c, viewer, key)
+	result, err := reqmemo.Do(ctx, memoKey, func() (matches, error) {
+		similar, recommendations, err := c.detailMatches(ctx, viewer, key)
+		return matches{similar, recommendations}, err
+	})
+	return slices.Clone(result.similar), slices.Clone(result.recommendations), err
+}
+
+func (c *Catalog) detailMatches(ctx context.Context, viewer *core.User, key core.RatingKey) (similar, recommendations []core.Title, err error) {
 	key, ok := crowdKey(key)
 	if !ok {
 		return nil, nil, core.ErrNotFound

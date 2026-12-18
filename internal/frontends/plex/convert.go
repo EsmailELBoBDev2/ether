@@ -1288,6 +1288,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				}
 			}
 			if singleDetail && versions[0].Auto && !versions[0].Info.Estimated && versions[0].Info.HasPlayableMedia() {
+				if !pr.detailTracksKnown {
+					pr.detailTracksExternal = versions[0].Info.ExternalProbe
+				}
 				pr.detailTracksKnown = true
 			}
 			// Plex mobile can list each Media in a search hit as a

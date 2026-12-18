@@ -841,8 +841,10 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 	if audio != nil {
 		item["audio"] = audio
 	}
-	if v.Info.ExternalProbe {
-		item["media"] = mediaSummary(frontend.ItemDetail{Tracks: v.Info.Streams})
+	if probed {
+		if summary := mediaSummary(frontend.ItemDetail{Tracks: v.Info.Streams}); summary != nil {
+			item["mediaSummary"] = summary
+		}
 	}
 	if source != "" {
 		item["source"] = source

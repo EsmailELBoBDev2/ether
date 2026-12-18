@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/remuxdb"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 // newRemuxDB starts the RemuxDB lookups behind version details. They stay
@@ -18,38 +20,49 @@ func (a *App) newRemuxDB() func(context.Context, *core.User, *core.Title, core.S
 	})
 	a.closers = append(a.closers, svc.Close)
 	return func(ctx context.Context, viewer *core.User, title *core.Title, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
-		if viewer == nil || !core.IsTitleTrackDetail(ctx, title.Key) || !a.cfg.Read().RemuxDB.Enabled {
+		if viewer == nil || title == nil || !core.CanReadTitleTrackFacts(ctx, title.Key) ||
+			file.InfoHash == "" || file.Size <= 0 || (file.Path == "" && file.FileIndex == nil) ||
+			!a.cfg.Read().RemuxDB.Enabled {
 			return core.MediaInfo{}, false
 		}
 		if remuxdb.TitleID(title) == "" && a.catalog != nil {
-			copy := *title
-			key := title.Key
-			switch title.Type {
-			case core.TypeMovie:
-				if !key.IsPluginKey() && title.IDs.TMDB > 0 {
-					key = core.MovieKey(title.IDs.TMDB)
-				}
-			case core.TypeEpisode:
-				key = title.EpisodeShowKey()
-				if !key.IsPluginKey() && title.ShowIDs.TMDB > 0 {
-					key = core.ShowKey(title.ShowIDs.TMDB)
-				}
-			default:
-				return core.MediaInfo{}, false
+			resolved, _ := reqmemo.Do(ctx, "remuxdb:ids:"+strconv.FormatInt(int64(title.Key), 10), func() (*core.Title, error) {
+				return a.remuxDBTitle(ctx, title), nil
+			})
+			if resolved != nil {
+				title = resolved
 			}
-			if key != 0 {
-				if stored, err := a.catalog.CachedTitle(ctx, key); err == nil {
-					if title.Type == core.TypeEpisode {
-						copy.ShowIDs.IMDB = stored.IDs.IMDB
-					} else {
-						copy.IDs.IMDB = stored.IDs.IMDB
-					}
-				}
-			}
-			title = &copy
 		}
-		return svc.Lookup(title, file, viewer.ID)
+		if core.IsTitleTrackDetail(ctx, title.Key) {
+			return svc.Lookup(title, file, viewer.ID)
+		}
+		return svc.LookupCached(title, file)
 	}
+}
+
+// remuxDBTitle fills a missing IMDb ID from the locally stored title or series.
+func (a *App) remuxDBTitle(ctx context.Context, title *core.Title) *core.Title {
+	copy := *title
+	key, ids, kind := title.Key, title.IDs, title.Type
+	if kind == core.TypeEpisode {
+		key, ids, kind = title.EpisodeShowKey(), title.ShowIDs, core.TypeShow
+	}
+	if kind != core.TypeMovie && kind != core.TypeShow {
+		return title
+	}
+	if canonical := a.catalog.CachedMetadataMatch(ctx, kind, ids); canonical != 0 {
+		key = canonical
+	}
+	if key != 0 {
+		if stored, err := a.catalog.CachedTitle(ctx, key); err == nil && stored.Type == kind {
+			if title.Type == core.TypeEpisode {
+				copy.ShowIDs.IMDB = stored.IDs.IMDB
+			} else {
+				copy.IDs.IMDB = stored.IDs.IMDB
+			}
+		}
+	}
+	return &copy
 }
 
 func (a *App) notifyRemuxDBDetails(ctx context.Context, updates []remuxdb.DetailUpdate) {

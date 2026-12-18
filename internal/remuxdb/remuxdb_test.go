@@ -177,33 +177,38 @@ func TestServiceLooksUpInBackground(t *testing.T) {
 	defer srv.Close()
 
 	var enabled atomic.Bool
-	updated := make(chan struct{}, 1)
+	updated := make(chan []DetailUpdate, 1)
 	svc := New(Options{
 		Config:   func() config.RemuxDB { return config.RemuxDB{Enabled: enabled.Load(), BaseURL: srv.URL} },
 		Client:   srv.Client(),
-		OnUpdate: func(context.Context, []DetailUpdate) { updated <- struct{}{} },
+		OnUpdate: func(_ context.Context, updates []DetailUpdate) { updated <- updates },
 	})
 	defer svc.Close()
 
+	title := episodeTitle()
+	title.Key = 123
 	file := core.SelectedReleaseFile{InfoHash: packHash, Path: "show/show 01 [1080p].mkv", Size: 832971127}
-	if _, ok := svc.Lookup(episodeTitle(), file, 0); ok || calls.Load() != 0 {
+	if _, ok := svc.Lookup(title, file, 5); ok || calls.Load() != 0 {
 		t.Fatalf("disabled service looked up (calls=%d)", calls.Load())
 	}
 
 	enabled.Store(true)
-	if _, ok := svc.Lookup(episodeTitle(), file, 0); ok {
+	if _, ok := svc.Lookup(title, file, 5); ok {
 		t.Fatal("a cold title answered before its lookup finished")
 	}
 	select {
-	case <-updated:
+	case updates := <-updated:
+		if len(updates) != 1 || updates[0].ViewerID != 5 || updates[0].Item != title.Key {
+			t.Fatalf("unexpected detail updates: %+v", updates)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("lookup did not finish")
 	}
-	info, ok := svc.Lookup(episodeTitle(), file, 0)
+	info, ok := svc.Lookup(title, file, 5)
 	if !ok || info.Estimated || !info.ExternalProbe || len(info.Streams) != 4 {
 		t.Fatalf("lookup after fetch = %+v, %v", info, ok)
 	}
-	if _, ok := svc.Lookup(episodeTitle(), core.SelectedReleaseFile{InfoHash: movieHash, Path: file.Path, Size: file.Size}, 0); ok {
+	if _, ok := svc.Lookup(title, core.SelectedReleaseFile{InfoHash: movieHash, Path: file.Path, Size: file.Size}, 0); ok {
 		t.Fatal("a torrent RemuxDB doesn't list matched")
 	}
 	if calls.Load() != 1 {
@@ -289,7 +294,7 @@ func TestServiceCacheCompactionAndBaseURLSwitch(t *testing.T) {
 	}
 
 	svc.mu.Lock()
-	e, ok := svc.titles.Peek("tt0213338:1:1")
+	e, ok := svc.titles.Peek(lookupKey{base: second.URL, id: "tt0213338:1:1"})
 	cost := svc.titles.Cost()
 	svc.mu.Unlock()
 	if !ok || len(e.versions) != 1 || len(e.versions[0].Tracks) != 4 || cost <= 0 || cost > maxCacheBytes {

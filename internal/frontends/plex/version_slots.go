@@ -404,6 +404,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			label = quality.MoreVersionsLabel(pr.RowLocale)
 		}
 		m := buildMediaVariant(t, v, stamp, id, file, label)
+		if externalFacts.ExternalProbe {
+			m.Part[0].Size = externalFacts.FileSize
+		}
 		if !listedChoice && !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
 			// A named slot needs a resolution for the picker subtitle even
 			// when its dimensions and streams are withheld until admission.
@@ -627,7 +630,7 @@ func (p *playIdentities) issueConfiguredSlots(k playIdentityKey, vs []frontend.R
 	if e.frozen && e.configured && e.resolved {
 		return
 	}
-	e.variants = cloneVariants(vs)
+	e.variants = cloneVariants(playbackVersionRows(vs))
 	e.configured = true
 	e.resolved = true
 	e.at = now

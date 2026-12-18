@@ -478,7 +478,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
 			detailCtx := ctx
-			if !pr.playbackMetadata && pr.playIntentVersionKey != t.Key {
+			if r.Method == http.MethodGet && !pr.playbackMetadata && pr.playIntentVersionKey != t.Key {
 				detailCtx = frontend.WithTitleTrackDetail(ctx, t.Key)
 			}
 			md = s.detail(detailCtx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
@@ -490,7 +490,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				lookupPage = titlePage != nil && !pr.detailTracksKnown
 			}
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
-			if warmDetail && !pr.detailTracksKnown {
+			if warmDetail && (!pr.detailTracksKnown || pr.detailTracksExternal) {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
 				detailProbeTitle = t
 			}

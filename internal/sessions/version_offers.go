@@ -31,7 +31,10 @@ func (v *versionHandles) RememberVersionOffer(scope frontend.VersionScope, handl
 	// probe data such as keyframe tables for every rendered menu.
 	info := variant.Info
 	variant.Info = core.MediaInfo{Streams: slices.Clone(info.Streams), Estimated: info.Estimated, ExternalProbe: info.ExternalProbe}
-	variant.SourceEstimate = nil
+	if variant.SourceEstimate != nil {
+		estimate := variant.PlaybackFacts()
+		variant.SourceEstimate = &core.MediaInfo{Streams: slices.Clone(estimate.Streams), Estimated: estimate.Estimated}
+	}
 	b := v.broker
 	b.mu.Lock()
 	defer b.mu.Unlock()

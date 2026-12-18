@@ -670,17 +670,9 @@ func (m *Manager) enrichVariantEstimate(ctx context.Context, user *core.User, v 
 	if m.deps.ExternalMediaInfo != nil {
 		info, ok = m.deps.ExternalMediaInfo(title, rel, filePath)
 	}
-	if !ok && m.deps.RemuxDBMediaInfo != nil && core.IsTitleTrackDetail(ctx, title.Key) &&
+	if !ok && m.deps.RemuxDBMediaInfo != nil && core.CanReadTitleTrackFacts(ctx, title.Key) &&
 		(rel.Protocol == "" || rel.Protocol == core.ProtocolTorrent) {
-		selected := file
-		if len(rel.TorrentFiles) > 0 {
-			chosen, found := debrid.CachedReleaseFile(rel)
-			if !found || !file.MatchesPath(core.NormalizeReleaseFilePath(chosen.Path), false) || !file.MatchesSize(chosen.Size) {
-				return
-			}
-			selected, consistent = rel.ResolveSelectedFile(chosen.Path, chosen.Size)
-		}
-		if consistent {
+		if selected, found := remuxDBSelectedFile(title, rel, file); found {
 			info, ok = m.deps.RemuxDBMediaInfo(ctx, user, title, selected)
 		}
 	}
@@ -722,6 +714,39 @@ func (m *Manager) enrichVariantEstimate(ctx context.Context, user *core.User, v 
 		v.Info.SyntheticVideoCodec = info.SyntheticVideoCodec
 		v.Info.StreamListIncomplete = info.StreamListIncomplete
 	}
+}
+
+// remuxDBSelectedFile combines exact cached payload facts with the release's
+// torrent inventory, using the same selection rules as playback.
+func remuxDBSelectedFile(title *core.Title, rel core.Release, selected core.SelectedReleaseFile) (core.SelectedReleaseFile, bool) {
+	if rel.Target != nil && (rel.Target.Member != "" || rel.Target.MemberIndex != nil || rel.Target.Track != nil) {
+		return core.SelectedReleaseFile{}, false
+	}
+	if len(rel.TorrentFiles) == 0 {
+		// A pack needs a selected path or explicit file index. Episode
+		// coordinates alone identify the title, not the file in the torrent.
+		return selected, selected.Size > 0 && (selected.Path != "" || selected.FileIndex != nil)
+	}
+	var target core.ReleaseTarget
+	if rel.Target != nil {
+		target = *rel.Target
+	}
+	if target.FileIndex == nil {
+		target.FileIndex = selected.FileIndex
+	}
+	if title.Type == core.TypeEpisode && target.Episode <= 0 {
+		season, episode, scoped := rel.EpisodeScope()
+		if !scoped {
+			season, episode = title.Season, title.Episode
+		}
+		target.Season, target.Episode = season, episode
+	}
+	rel.Target = &target
+	chosen, ok := debrid.CachedReleaseFile(rel)
+	if !ok || !selected.MatchesPath(core.NormalizeReleaseFilePath(chosen.Path), true) || !selected.MatchesSize(chosen.Size) {
+		return core.SelectedReleaseFile{}, false
+	}
+	return rel.ResolveSelectedFile(chosen.Path, chosen.Size)
 }
 
 // torrentProbeIdentity deliberately excludes transport URLs, expiry and account

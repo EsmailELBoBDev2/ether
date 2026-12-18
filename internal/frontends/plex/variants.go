@@ -138,6 +138,21 @@ func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingK
 // ---------------------------------------------------------------------------
 // Rendering
 
+// playbackVersionRows retains the exact source and menu order without
+// carrying external facts into Plex's pinned playback flow.
+func playbackVersionRows(versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
+	if !slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool { return v.Info.ExternalProbe }) {
+		return versions
+	}
+	out := slices.Clone(versions)
+	for i := range out {
+		if out[i].Info.ExternalProbe {
+			out[i].Info, out[i].SourceEstimate = out[i].PlaybackFacts(), nil
+		}
+	}
+	return out
+}
+
 // refreshDetailVersionFacts overlays facts without changing the issued menu,
 // release order, or playback identities.
 func (s *Server) refreshDetailVersionFacts(ctx context.Context, pr *Request, t *frontend.Title, versions []frontend.ReleaseVariant, refreshAuto bool) []frontend.ReleaseVariant {
@@ -205,6 +220,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 				fresh := s.refreshDetailVersionFacts(ctx, pr, t, pin.variants, true)[0]
 				if fresh.Auto && !fresh.Info.Estimated && fresh.Info.HasPlayableMedia() {
 					*cachedAuto, pr.detailTracksKnown = fresh.Info, true
+					pr.detailTracksExternal = fresh.Info.ExternalProbe
 				}
 			}
 			if !live {
@@ -258,7 +274,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			if pr.versionFlowKey == t.Key {
 				mode = versionFreeze
 			}
-			snap, err := s.versionFlows.call(ctx, ik, resolved, mode, now, versionPreplayTTL)
+			snap, err := s.versionFlows.call(ctx, ik, playbackVersionRows(resolved), mode, now, versionPreplayTTL)
 			if err != nil {
 				pr.versionErr = err
 				return nil, ""
@@ -270,7 +286,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 				resolved = snap.variants
 			}
 		} else if pr.versionFlowKey == t.Key {
-			s.playIDs.installVersionFlow(ik, resolved, now.Add(versionPreplayTTL), now)
+			s.playIDs.installVersionFlow(ik, playbackVersionRows(resolved), now.Add(versionPreplayTTL), now)
 		}
 		s.playIDs.issueList(ik, resolved, live, now)
 		// Read back the winner: a hub/detail render may have issued its
@@ -279,8 +295,12 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		if pin.resolved {
 			resolved = pin.variants
 		}
+		if frontend.IsTitleTrackDetail(ctx, t.Key) && pin.resolved {
+			resolved = s.refreshDetailVersionFacts(ctx, pr, t, resolved, true)
+		}
 		if pr.versionItemKey == t.Key && len(resolved) > 0 && resolved[0].Auto && !resolved[0].Info.Estimated && resolved[0].Info.HasPlayableMedia() {
 			pr.detailTracksKnown = true
+			pr.detailTracksExternal = resolved[0].Info.ExternalProbe
 			if len(resolved) == 1 && (probed.Estimated || !probed.HasPlayableMedia()) {
 				*cachedAuto = resolved[0].Info
 			}
@@ -298,6 +318,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		vs = s.refreshDetailVersionFacts(ctx, pr, t, vs, true)
 		if vs[0].Auto && !vs[0].Info.Estimated && vs[0].Info.HasPlayableMedia() {
 			pr.detailTracksKnown = true
+			pr.detailTracksExternal = vs[0].Info.ExternalProbe
 		}
 	}
 
@@ -388,6 +409,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.Info.BitrateKbps}
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file, quality.VariantLabel(variant))
+		if externalFacts.ExternalProbe {
+			m.Part[0].Size = externalFacts.FileSize
+		}
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 		var previewSession *frontend.PlaySession
 		if ps != nil && ps.Resolution != nil && (i == playedIdx || v.Release.ID == ps.Resolution.Release.ID) {

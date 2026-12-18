@@ -313,3 +313,7 @@ func WithTitleTrackDetail(ctx context.Context, key RatingKey) context.Context {
 func IsTitleTrackDetail(ctx context.Context, key RatingKey) bool {
 	return core.IsTitleTrackDetail(ctx, key)
 }
+
+func WithCachedTitleTracks(ctx context.Context, key RatingKey) context.Context {
+	return core.WithCachedTitleTracks(ctx, key)
+}

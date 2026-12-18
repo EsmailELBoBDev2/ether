@@ -72,6 +72,7 @@ func (f SelectedReleaseFile) MatchesSize(size int64) bool {
 }
 
 type titleTrackDetailKey struct{}
+type cachedTitleTracksKey struct{}
 
 // WithTitleTrackDetail marks a viewer's open item where external track lookup is allowed.
 func WithTitleTrackDetail(ctx context.Context, key RatingKey) context.Context {
@@ -80,4 +81,13 @@ func WithTitleTrackDetail(ctx context.Context, key RatingKey) context.Context {
 
 func IsTitleTrackDetail(ctx context.Context, key RatingKey) bool {
 	return key != 0 && ctx.Value(titleTrackDetailKey{}) == key
+}
+
+// WithCachedTitleTracks allows cached display facts on a listed source.
+func WithCachedTitleTracks(ctx context.Context, key RatingKey) context.Context {
+	return context.WithValue(ctx, cachedTitleTracksKey{}, key)
+}
+
+func CanReadTitleTrackFacts(ctx context.Context, key RatingKey) bool {
+	return IsTitleTrackDetail(ctx, key) || (key != 0 && ctx.Value(cachedTitleTracksKey{}) == key)
 }

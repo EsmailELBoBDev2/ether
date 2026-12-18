@@ -129,6 +129,15 @@ func normBaseURL(raw string) string {
 // Lookup returns cached facts for a verified file selection. Cold titles
 // are fetched by the workers.
 func (s *Service) Lookup(title *core.Title, file core.SelectedReleaseFile, viewerID int64) (core.MediaInfo, bool) {
+	return s.lookup(title, file, viewerID, true)
+}
+
+// LookupCached reads an existing match without initiating or joining a fetch.
+func (s *Service) LookupCached(title *core.Title, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
+	return s.lookup(title, file, 0, false)
+}
+
+func (s *Service) lookup(title *core.Title, file core.SelectedReleaseFile, viewerID int64, fetch bool) (core.MediaInfo, bool) {
 	if s == nil || file.InfoHash == "" || file.Size <= 0 || (file.Path == "" && file.FileIndex == nil) {
 		return core.MediaInfo{}, false
 	}
@@ -143,7 +152,7 @@ func (s *Service) Lookup(title *core.Title, file core.SelectedReleaseFile, viewe
 	key := lookupKey{base: normBaseURL(cfg.BaseURL), id: id}
 	s.mu.Lock()
 	e, ok := s.titles.Get(key)
-	if !ok || !s.opts.Now().Before(e.expires) {
+	if fetch && (!ok || !s.opts.Now().Before(e.expires)) {
 		s.scheduleLocked(key, DetailUpdate{ViewerID: viewerID, Item: title.Key, Kind: title.Type, Title: title.Title}, file)
 	}
 	s.mu.Unlock()
@@ -303,7 +312,7 @@ func compactVersions(versions []Version) []Version {
 }
 
 func hasMediaFacts(v Version) bool {
-	return strings.TrimSpace(v.Container) != "" || v.Duration > 0 || v.Size > 0 || v.Bitrate > 0 || len(v.Tracks) > 0
+	return len(v.Tracks) > 0
 }
 
 func entryCost(key lookupKey, e entry) int64 {

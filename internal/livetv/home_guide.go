@@ -16,6 +16,9 @@ import (
 func init() {
 	const component = "livetv_home_guide"
 	store.RegisterAfter(component, "livetv")
+	// SQLite rebuilds these buckets from restored programmes through its insert
+	// trigger. PostgreSQL indexes the programme rows directly.
+	store.RegisterLocalTable("livetv_guide_buckets")
 	const schema = `
 CREATE TABLE livetv_guide_buckets (
  source_id TEXT NOT NULL,channel_id TEXT NOT NULL,start_ms BIGINT NOT NULL,end_ms BIGINT NOT NULL,bucket TEXT NOT NULL,

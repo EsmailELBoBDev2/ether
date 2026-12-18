@@ -8879,8 +8879,8 @@
   "m_122b0241250c97": "Não está em cache, e o debrid atingiu o limite de downloads",
   "m_122be4351f2d77": "Sem teto.",
   "m_122e936e2575b3": {
-    "many": "Pôsteres: {size} · {count} pôsteres",
     "one": "Pôsteres: {size} · {count} pôster",
+    "many": "Pôsteres: {size} · {count} pôsteres",
     "other": "Pôsteres: {size} · {count} pôsteres"
   },
   "m_122ef520c3f426": "O Ether não conseguiu ler este vídeo. Confira se é um arquivo de vídeo válido.",

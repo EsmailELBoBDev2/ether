@@ -8879,8 +8879,8 @@
   "m_122b0241250c97": "Pas en cache, et le service debrid a atteint sa limite de téléchargements",
   "m_122be4351f2d77": "Aucun plafond.",
   "m_122e936e2575b3": {
-    "many": "Affiches : {size} · {count} affiches",
     "one": "Affiches : {size} · {count} affiche",
+    "many": "Affiches : {size} · {count} affiches",
     "other": "Affiches : {size} · {count} affiches"
   },
   "m_122ef520c3f426": "Ether n’a pas pu lire cette vidéo. Vérifiez qu’il s’agit bien d’un fichier vidéo valide.",

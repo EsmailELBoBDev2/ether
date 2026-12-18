@@ -9060,9 +9060,9 @@
   "m_122b0241250c97": "Není v mezipaměti a debrid dosáhl limitu stahování",
   "m_122be4351f2d77": "Bez stropu.",
   "m_122e936e2575b3": {
+    "one": "Plakáty: {size} · {count} plakát",
     "few": "Plakáty: {size} · {count} plakáty",
     "many": "Plakáty: {size} · {count} plakátů",
-    "one": "Plakáty: {size} · {count} plakát",
     "other": "Plakáty: {size} · {count} plakátů"
   },
   "m_122ef520c3f426": "Ether toto video nedokázal přečíst. Zkontrolujte, že jde o funkční soubor s videem.",

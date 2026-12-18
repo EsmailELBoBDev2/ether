@@ -9060,9 +9060,9 @@
   "m_122b0241250c97": "Brak w pamięci podręcznej, a debrid osiągnął limit pobierania",
   "m_122be4351f2d77": "Bez pułapu.",
   "m_122e936e2575b3": {
+    "one": "Plakaty: {size} · {count} plakat",
     "few": "Plakaty: {size} · {count} plakaty",
     "many": "Plakaty: {size} · {count} plakatów",
-    "one": "Plakaty: {size} · {count} plakat",
     "other": "Plakaty: {size} · {count} plakatów"
   },
   "m_122ef520c3f426": "Ether nie mógł odczytać tego wideo. Sprawdź, czy plik wideo nie jest uszkodzony.",

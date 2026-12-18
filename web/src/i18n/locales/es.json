@@ -8879,8 +8879,8 @@
   "m_122b0241250c97": "No está en caché y debrid alcanzó su límite de descargas",
   "m_122be4351f2d77": "Sin tope.",
   "m_122e936e2575b3": {
-    "many": "Pósteres: {size} · {count} pósteres",
     "one": "Pósteres: {size} · {count} póster",
+    "many": "Pósteres: {size} · {count} pósteres",
     "other": "Pósteres: {size} · {count} pósteres"
   },
   "m_122ef520c3f426": "Ether no pudo leer este vídeo. Comprueba que sea un archivo de vídeo válido.",

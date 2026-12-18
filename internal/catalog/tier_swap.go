@@ -756,6 +756,13 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	if err := rebuildFacetTally(ctx, tx); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_show_episodes"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_show_episodes(show_key,known)
+		SELECT show_key,COUNT(*) FROM catalog_titles e WHERE `+episodeRatingsMember("e")+` GROUP BY show_key`); err != nil {
+		return err
+	}
 	if err := rebuildCollectionReleaseAfterTierSwap(ctx, tx); err != nil {
 		return err
 	}

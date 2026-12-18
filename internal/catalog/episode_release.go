@@ -82,7 +82,7 @@ func (c *Catalog) RecordPlayableEpisodes(ctx context.Context, keys []core.Rating
 		for _, key := range targets {
 			titleKeys = append(titleKeys, int64(key))
 		}
-		if err := store.LockCatalogueShows(ctx, tx, nil, titleKeys); err != nil {
+		if _, err := store.LockCatalogueShows(ctx, tx, nil, titleKeys); err != nil {
 			return err
 		}
 	}

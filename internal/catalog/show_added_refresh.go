@@ -80,7 +80,7 @@ func (c *Catalog) refreshShowAdded(ctx context.Context) (bool, error) {
 		for _, date := range batch {
 			shows = append(shows, date.show)
 		}
-		if err := store.LockCatalogueShows(ctx, tx, shows, nil); err != nil {
+		if _, err := store.LockCatalogueShows(ctx, tx, shows, nil); err != nil {
 			return false, err
 		}
 	}

@@ -258,7 +258,7 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
 	}
 	defer tx.Rollback()
 	if key.Kind() == core.KindEpisode && store.DialectOf(c.db) == store.Postgres {
-		if err := store.LockCatalogueShows(ctx, tx, nil, []int64{int64(key)}); err != nil {
+		if _, err := store.LockCatalogueShows(ctx, tx, nil, []int64{int64(key)}); err != nil {
 			return err
 		}
 	}

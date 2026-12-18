@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -204,22 +205,69 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 
 // A mixed batch must lock its show rows as well as its children's parents
 // before any statement can take a step-aside version or projection lock.
-func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, writesChildren bool) error {
+func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem) error {
+	if !slices.ContainsFunc(items, func(item upsertItem) bool {
+		return item.t.Type == core.TypeSeason || item.t.Type == core.TypeEpisode || item.writesChildren
+	}) {
+		return nil
+	}
 	var shows, children []int64
 	for _, item := range items {
 		switch item.t.Type {
 		case core.TypeShow:
 			shows = append(shows, int64(item.t.Key))
 		case core.TypeSeason, core.TypeEpisode:
-			writesChildren = true
 			shows = append(shows, int64(item.t.ShowKey))
 			children = append(children, int64(item.t.Key))
 		}
 	}
-	if !writesChildren {
+	_, err := store.LockCatalogueShows(ctx, tx, shows, children)
+	return err
+}
+
+func lockTitleBatchShows(ctx context.Context, tx *sql.Tx, keys []core.RatingKey) error {
+	if !containsChildTitle(keys) {
 		return nil
 	}
-	return store.LockCatalogueShows(ctx, tx, shows, children)
+	titleKeys := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		titleKeys = append(titleKeys, int64(key))
+	}
+	_, err := store.LockCatalogueShows(ctx, tx, nil, titleKeys)
+	return err
+}
+
+func containsChildTitle(keys []core.RatingKey) bool {
+	return slices.ContainsFunc(keys, func(key core.RatingKey) bool {
+		return key.Kind() == core.KindSeason || key.Kind() == core.KindEpisode
+	})
+}
+
+// execTitleUpdate keeps standalone updates in autocommit unless the write
+// includes children and must acquire parent locks before running its SQL.
+// shows names the parents of children selected by show_key in the update.
+func (c *Catalog) execTitleUpdate(ctx context.Context, keys []core.RatingKey, shows []int64, query string, args ...any) (sql.Result, error) {
+	db := store.WorkDB(ctx, c.db)
+	if store.DialectOf(db) != store.Postgres || (len(shows) == 0 && !containsChildTitle(keys)) {
+		return db.ExecContext(ctx, query, args...)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	titleKeys := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		titleKeys = append(titleKeys, int64(key))
+	}
+	if _, err := store.LockCatalogueShows(ctx, tx, shows, titleKeys); err != nil {
+		return nil, err
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
 }
 
 // Keep the publication header with the final chunk, even when a retry splits

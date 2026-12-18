@@ -37,7 +37,7 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
 	if postgres {
-		if err := lockUpsertShows(ctx, tx, items, false); err != nil {
+		if err := lockUpsertShows(ctx, tx, items); err != nil {
 			return err
 		}
 		items = slices.Clone(items)
@@ -117,6 +117,7 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	groups := map[string]*group{}
 	var orderedGroups []*group
 	var previousTail string
+	var previousWasShow bool
 	joins := &joinBatch{personFold: c.personFold && bulkSeason, bulk: fold, postgres: postgres}
 	region := c.config().Region
 	for _, item := range items {
@@ -139,9 +140,11 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 		if postgres {
 			// Batch only adjacent rows with the same options. A new show must
 			// exist before any of its children can update its projections.
-			if len(orderedGroups) == 0 || key != previousTail {
+			isShow := item.t.Type == core.TypeShow
+			if len(orderedGroups) == 0 || key != previousTail || isShow != previousWasShow {
 				orderedGroups = append(orderedGroups, &group{tail: row.args[columns:]})
 				previousTail = key
+				previousWasShow = isShow
 			}
 			g = orderedGroups[len(orderedGroups)-1]
 		} else {

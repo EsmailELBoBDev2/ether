@@ -1029,7 +1029,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	} else if ok {
 		return page, nil
 	}
-	if page, ok, err := s.favoriteRecursivePage(ctx, v, library, 0, q); err != nil {
+	if page, ok, err := s.favoriteRecursivePage(ctx, v, library, nil, q); err != nil {
 		return core.Page{}, err
 	} else if ok {
 		return page, nil
@@ -2667,7 +2667,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		} else if ok {
 			return page, nil
 		}
-		if page, ok, err := s.favoriteRecursivePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
+		if page, ok, err := s.favoriteRecursivePage(ctx, v, &Library{Type: core.TypeShow}, parent, q); err != nil {
 			return core.Page{}, err
 		} else if ok {
 			return page, nil

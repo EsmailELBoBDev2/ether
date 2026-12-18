@@ -83,7 +83,6 @@ func (c *posterCache) runDisk(ctx context.Context) {
 				c.writeDisk(job.key, job.data, job.epoch)
 				c.diskQueuedBytes.Add(-int64(len(job.data)))
 			}
-
 		}
 	}
 }
@@ -112,6 +111,7 @@ func (c *posterCache) publishDisk(key string, data []byte, epoch uint64) {
 func (c *posterCache) indexDisk(ctx context.Context) {
 	c.diskIO.Lock()
 	defer c.diskIO.Unlock()
+	defer c.diskRevision.Add(1)
 	if err := os.MkdirAll(c.dir, 0700); err != nil {
 		c.diskErrors.Add(1)
 		return
@@ -167,12 +167,11 @@ func (c *posterCache) indexDisk(ctx context.Context) {
 	}
 	c.diskMu.Lock()
 	c.diskReady = true
-	c.diskProbeStride = 0
 	c.diskMu.Unlock()
 	if c.diskLimit > 0 {
 		// Startup enforces the configured budget. The first write samples
 		// volume headroom after the complete index has been published.
-		c.pruneDisk(root, 0, 0, "")
+		c.pruneDisk(root, 0, 0, 0, "")
 	}
 }
 
@@ -244,44 +243,56 @@ func (c *posterCache) persistTouch(key string, epoch uint64) {
 	}
 }
 
-// Measure only at startup or after enough write traffic near the reserve.
-// Sampling is outside diskIO. Subtract files removed while stat was in
-// flight so an eviction cannot be credited twice.
-func (c *posterCache) prepareDiskSpace(incoming int64) bool {
-	c.diskSampleMu.Lock()
-	defer c.diskSampleMu.Unlock()
-	c.diskMu.Lock()
-	used, removed := c.diskBytes, c.diskRemoved
-	c.diskProbeTraffic += incoming
-	if c.diskProbeStride > 0 && (c.diskCap-used-incoming > c.diskProbeStride || c.diskProbeTraffic < c.diskProbeStride) {
-		c.diskMu.Unlock()
-		return true
+// lockDiskSpace takes a fresh stat outside diskIO. If another poster
+// operation changed the volume while we sampled, retry before admission.
+func (c *posterCache) lockDiskSpace() (int64, bool) {
+	for {
+		revision := c.diskRevision.Load()
+		total, free, err := c.diskUsage(c.dir)
+		if err != nil || total <= 0 {
+			c.diskErrors.Add(1)
+			return 0, false
+		}
+		c.diskIO.Lock()
+		if revision == c.diskRevision.Load() {
+			return min(max(free, 0), total) - segcache.MinFreeBytes(total), true
+		}
+		c.diskIO.Unlock()
 	}
-	c.diskMu.Unlock()
-	total, free, err := c.diskUsage(c.dir)
-	c.diskMu.Lock()
-	defer c.diskMu.Unlock()
-	c.diskProbeTraffic = 0
-	if err != nil || total <= 0 {
+}
+
+// TrimDiskSpace reuses write-time eviction when the volume needs the
+// reserve back even though no new posters are being generated.
+func (s *Service) TrimDiskSpace() {
+	c := s.generated
+	if c.dir == "" {
+		return
+	}
+	headroom, ok := c.lockDiskSpace()
+	if !ok {
+		return
+	}
+	defer c.diskIO.Unlock()
+	if headroom >= 0 {
+		return
+	}
+	root, err := c.openRoot()
+	if err != nil {
 		c.diskErrors.Add(1)
-		return false
+		return
 	}
-	floor := segcache.MinFreeBytes(total)
-	c.diskCap = max(used+free-floor-(c.diskRemoved-removed), 0)
-	c.diskProbeStride = min(64<<20, max(floor/4, 1))
-	return true
+	defer root.Close()
+	defer c.diskRevision.Add(1)
+	c.pruneDisk(root, headroom, 0, 0, "")
 }
 
 // pruneDisk runs with diskIO held. The budget credits a replacement, but
 // the filesystem must fit the entire temporary file before the rename.
-func (c *posterCache) pruneDisk(root *os.Root, incoming, replaced int64, keep string) bool {
+func (c *posterCache) pruneDisk(root *os.Root, headroom, incoming, replaced int64, keep string) bool {
 	c.diskMu.Lock()
-	used, cap, measured := c.diskBytes, c.diskCap, c.diskProbeStride > 0
+	used := c.diskBytes
 	c.diskMu.Unlock()
-	needed := int64(0)
-	if measured {
-		needed = used + incoming - cap
-	}
+	needed := incoming - headroom
 
 	if c.diskLimit > 0 {
 		needed = max(needed, used+incoming-replaced-c.diskLimit)
@@ -326,6 +337,7 @@ func (c *posterCache) clearDisk() {
 	c.diskEpoch.Add(1)
 	c.diskIO.Lock()
 	defer c.diskIO.Unlock()
+	defer c.diskRevision.Add(1)
 	root, err := c.openRoot()
 	if err != nil {
 		c.diskErrors.Add(1)

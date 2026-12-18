@@ -29,8 +29,8 @@ func (a *App) checkDiskSpace() {
 	type volume struct {
 		id, path string
 		usage    segcache.DiskUsageFunc
-		space    cacheDiskSpace
-		unknown  bool
+		sources  []func() (cacheDiskSpace, error)
+		trim     []func()
 		remote   bool
 	}
 	var volumes []*volume
@@ -49,42 +49,75 @@ func (a *App) checkDiskSpace() {
 	}
 	if a.cache != nil {
 		path := a.cache.Directory()
-		v := addLocal("cache", path)
-		segments, err := a.cache.SegmentDiskSpace(false)
-		v.space = cacheDiskSpace{max(segments.Retained-segments.Protected, 0), segments.Protected}
-		v.unknown = err != nil
+		attachSegments := func(v *volume, remote bool) {
+			v.sources = append(v.sources, func() (cacheDiskSpace, error) {
+				segments, err := a.cache.SegmentDiskSpace(remote)
+				return cacheDiskSpace{max(segments.Retained-segments.Protected, 0), segments.Protected}, err
+			})
+			v.trim = append(v.trim, func() { _ = a.cache.TrimDiskSpace(remote) })
+		}
+		local := addLocal("cache", path)
+		attachSegments(local, false)
 		if a.mediaFiles != nil && a.cache.HasDiskBackend() {
 			files := addLocal("cache-files", filepath.Join(path, "plugin-media"))
-			retained, protected, err := a.mediaFiles.DiskSpace()
-			files.space.reclaimable += max(retained-protected, 0)
-			files.space.protected += protected
-			files.unknown = files.unknown || err != nil
+			files.sources = append(files.sources, func() (cacheDiskSpace, error) {
+				retained, protected, err := a.mediaFiles.DiskSpace()
+				return cacheDiskSpace{max(retained-protected, 0), protected}, err
+			})
+			if files != local {
+				files.trim = append(files.trim, func() { _ = a.cache.TrimDiskSpace(false) })
+			}
 		}
 		if nasDisk := a.cache.NASDiskUsage(); nasDisk != nil {
-			segments, err := a.cache.SegmentDiskSpace(true)
-			volumes = append(volumes, &volume{
-				id: "cache-nas", path: "NAS", usage: nasDisk, unknown: err != nil, remote: true,
-				space: cacheDiskSpace{max(segments.Retained-segments.Protected, 0), segments.Protected},
-			})
+			nas := &volume{id: "cache-nas", path: "NAS", usage: nasDisk, remote: true}
+			attachSegments(nas, true)
+			volumes = append(volumes, nas)
 		}
 	}
 	if a.overlays != nil {
 		if bytes, _ := a.overlays.DiskUsage(); bytes > 0 {
 			v := addLocal("cache-posters", filepath.Join(a.localCacheRoot(), "overlays"))
-			v.space.reclaimable += bytes
+			v.sources = append(v.sources, func() (cacheDiskSpace, error) {
+				bytes, _ := a.overlays.DiskUsage()
+				return cacheDiskSpace{reclaimable: bytes}, nil
+			})
+			v.trim = append(v.trim, a.overlays.TrimDiskSpace)
 		}
+	}
+	measure := func(v *volume) (total, free int64, space cacheDiskSpace, ok bool) {
+		total, free, err := v.usage()
+		if err != nil || total <= 0 {
+			return 0, 0, space, false
+		}
+		for _, source := range v.sources {
+			part, err := source()
+			if err != nil {
+				return 0, 0, space, false
+			}
+			space.reclaimable += part.reclaimable
+			space.protected += part.protected
+		}
+		return total, free, space, true
 	}
 	checked := make(map[string]bool, len(volumes))
 	for _, v := range volumes {
 		checked[v.id] = true
-		if !v.unknown {
-			if total, free, err := v.usage(); err == nil && total > 0 {
-				a.evaluateDiskSpace(v.id, v.path, total, free, v.space)
-				continue
+		total, free, space, ok := measure(v)
+		if ok && free < segcache.MinFreeBytes(total) && space.reclaimable > 0 {
+			for _, trim := range v.trim {
+				trim()
 			}
+			// Measure both the filesystem and remaining cache bytes again.
+			// Using the old cache tally would count every eviction twice.
+			total, free, space, ok = measure(v)
 		}
-		a.setDiskProblem(v.id, v.path, 0, 0, false, false)
+		if ok {
+			a.evaluateDiskSpace(v.id, v.path, total, free, space)
+		} else {
+			a.setDiskProblem(v.id, v.path, 0, 0, false, false)
+		}
 	}
+
 	for _, id := range []string{"data", "cache", "cache-files", "cache-nas", "cache-posters"} {
 		if !checked[id] {
 			a.setDiskProblem(id, "", 0, 0, false, false)

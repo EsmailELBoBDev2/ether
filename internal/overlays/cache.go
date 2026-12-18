@@ -81,9 +81,7 @@ type posterCache struct {
 	stop                                       context.CancelFunc
 	diskDone                                   chan struct{}
 	diskUsage                                  func(string) (int64, int64, error)
-	diskSampleMu                               sync.Mutex
-	diskCap, diskProbeStride, diskProbeTraffic int64 // protected by diskMu
-	diskRemoved                                int64 // cumulative indexed bytes removed or replaced
+	diskRevision                               atomic.Uint64 // advances after a disk mutation
 	styleGeneration                            atomic.Pointer[styleGeneration]
 	dir                                        string
 	disk                                       map[string]*list.Element
@@ -362,9 +360,7 @@ func (c *posterCache) putMemory(key string, data []byte) {
 
 func (c *posterCache) forgetDisk(key string) {
 	if e := c.disk[key]; e != nil {
-		size := e.Value.(diskPoster).size
-		c.diskBytes -= size
-		c.diskRemoved += size
+		c.diskBytes -= e.Value.(diskPoster).size
 		c.diskLRU.Remove(e)
 		delete(c.disk, key)
 	}
@@ -454,11 +450,12 @@ func (c *posterCache) writeDisk(key string, data []byte, epoch uint64) {
 	if c.dir == "" || !validCacheName(key+".jpg") || (c.diskLimit > 0 && size > c.diskLimit) || size > maxCachedPoster || len(data) == 0 {
 		return
 	}
-	if !c.prepareDiskSpace(size) {
+	headroom, ok := c.lockDiskSpace()
+	if !ok {
 		return
 	}
-	c.diskIO.Lock()
 	defer c.diskIO.Unlock()
+	defer c.diskRevision.Add(1)
 	if epoch != c.diskEpoch.Load() {
 		return
 	}
@@ -481,7 +478,7 @@ func (c *posterCache) writeDisk(key string, data []byte, epoch uint64) {
 		replaced = entry.Value.(diskPoster).size
 	}
 	c.diskMu.Unlock()
-	if !c.pruneDisk(root, size, replaced, key) {
+	if !c.pruneDisk(root, headroom, size, replaced, key) {
 		return
 	}
 

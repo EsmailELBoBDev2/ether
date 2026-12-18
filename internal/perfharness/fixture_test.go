@@ -183,7 +183,7 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
-		if err := generate(ctx, db, s, now, live); err != nil {
+		if err := generate(ctx, db, s, now, live, false); err != nil {
 			t.Fatal(err)
 		}
 		return db

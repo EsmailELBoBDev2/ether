@@ -112,7 +112,14 @@ var fixtureWords = []string{"Star", "Night", "River", "Empire", "Shadow", "Garde
 // household at scale s. The output is deterministic for a given scale and
 // now.
 func Generate(ctx context.Context, db *sql.DB, s Scale, now time.Time) error {
-	return generate(ctx, db, s, now, false)
+	return generate(ctx, db, s, now, false, false)
+}
+
+// GeneratePostgresFixture writes the SQLite staging database for a disposable
+// PostgreSQL fixture. PostgreSQL rebuilds the engine-local plugin number
+// facets from the copied source rows.
+func GeneratePostgresFixture(ctx context.Context, db *sql.DB, s Scale, now time.Time) error {
+	return generate(ctx, db, s, now, false, true)
 }
 
 // fixtureTriggerTables are the tables whose per-row triggers (search
@@ -133,7 +140,7 @@ func keepFixtureTrigger(name string) bool {
 
 // generate is Generate; live keeps every trigger on instead, as production
 // writes, so a test can prove the rebuild matches it.
-func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool) error {
+func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, postgresStaging bool) error {
 	g := &generator{ctx: ctx, db: db, now: now, sweep: s.SweepFactor > 0, used: map[int32]bool{}}
 	seed := uint64(s.Rows())
 	if s.SweepFactor > 0 || s.HasSharedCatalogue() {
@@ -177,7 +184,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 		return fmt.Errorf("viewers: %w", err)
 	}
 	if s.PluginItems > 0 {
-		if err := seedPluginLibrary(ctx, db, s.PluginItems, live); err != nil {
+		if err := seedPluginLibrary(ctx, db, s.PluginItems, live, postgresStaging); err != nil {
 			return fmt.Errorf("plugin library: %w", err)
 		}
 	}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -65,7 +66,11 @@ func (f *sqliteFixtureCopy) copyRows(ctx context.Context, conn *sql.Conn, head *
 			return nil, err
 		}
 		for i, value := range values {
-			values[i] = fixtureCopyValue(value, kinds[i])
+			converted, err := fixtureCopyValue(value, kinds[i])
+			if err != nil {
+				return nil, fmt.Errorf("row %d column %s: %w", n+1, head.Columns[i], err)
+			}
+			values[i] = converted
 		}
 		n++
 		if onRows != nil && n%restoreBatchRows == 0 {
@@ -92,7 +97,7 @@ func (f *sqliteFixtureCopy) copyRows(ctx context.Context, conn *sql.Conn, head *
 
 // SQLite reports the storage type of each value, which may differ from the
 // declaration. Match the logical stream's conversions for scalar values.
-func fixtureCopyValue(value any, kind string) any {
+func fixtureCopyValue(value any, kind string) (any, error) {
 	if v, ok := value.([]byte); ok && kind != kindBlob {
 		value = string(v)
 	}
@@ -105,34 +110,34 @@ func fixtureCopyValue(value any, kind string) any {
 	case int64:
 		switch kind {
 		case kindText:
-			return strconv.FormatInt(v, 10)
+			return strconv.FormatInt(v, 10), nil
 		case kindReal:
-			return float64(v)
+			return float64(v), nil
 		}
 	case float64:
 		switch kind {
 		case kindText:
-			return strconv.FormatFloat(v, 'g', -1, 64)
+			return strconv.FormatFloat(v, 'g', -1, 64), nil
 		case kindInteger:
 			if v == math.Trunc(v) && math.Abs(v) < 1<<53 {
-				return int64(v)
+				return int64(v), nil
 			}
 		}
 	case time.Time:
-		return v.UTC().Format(time.RFC3339Nano)
+		return v.UTC().Format(time.RFC3339Nano), nil
 	case string:
 		switch kind {
 		case kindBlob:
-			return []byte(v)
+			return base64.StdEncoding.DecodeString(v)
 		case kindInteger:
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-				return n
+				return n, nil
 			}
 		case kindReal:
 			if n, err := strconv.ParseFloat(v, 64); err == nil {
-				return n
+				return n, nil
 			}
 		}
 	}
-	return value
+	return value, nil
 }

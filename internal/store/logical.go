@@ -478,8 +478,8 @@ func verifyCopyTables(source, target []string) error {
 
 type disposablePostgresCopyKey struct{}
 
-// WithDisposablePostgresCopy uses COPY and skips the commit WAL flush for a
-// disposable PostgreSQL fixture. Do not use it for durable server data.
+// WithDisposablePostgresCopy streams a SQLite snapshot into a disposable
+// PostgreSQL fixture with COPY and skips the commit WAL flush.
 func WithDisposablePostgresCopy(ctx context.Context) context.Context {
 	return context.WithValue(ctx, disposablePostgresCopyKey{}, true)
 }
@@ -937,7 +937,7 @@ func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logi
 
 // deferFixtureIndexes leaves constraint, unique and replica identity indexes
 // in place. Rebuild the disposable fixture's secondary indexes before ANALYZE
-// and trigger replay, all inside the existing restore transaction.
+// and publish them inside the existing restore transaction.
 func deferFixtureIndexes(ctx context.Context, tx *sql.Tx, tables []string) (func() error, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT t.relname, x.relname, pg_get_indexdef(x.oid)
 		FROM pg_index i

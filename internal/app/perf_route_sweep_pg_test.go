@@ -92,8 +92,14 @@ func seedRouteSweepSQLiteFixture(t *testing.T, ctx context.Context, dir string, 
 		t.Fatal(err)
 	}
 	defer db.Close()
-	generatePerfScale(t, ctx, db, scale)
-	seedPerfRouteScale(t, ctx, db, scale)
+	if err := perfharness.GeneratePostgresFixture(ctx, db, scale, perfGateNow()); err != nil {
+		t.Fatal(err)
+	}
+	// SQLite staging is consumed by COPY. The SQLite artifact path analyzes
+	// its own fully seeded database and fingerprints its planner statistics.
+	if err := seedRouteSweep(ctx, db, scale); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func openRouteSweepPGFixture(t *testing.T, ctx context.Context, dir, name string) []perfharness.Viewer {

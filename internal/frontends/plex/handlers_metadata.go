@@ -333,7 +333,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(err, frontend.ErrDetailPending) {
-				if errors.Is(err, frontend.ErrNotAvailable) {
+				if k.Kind() != frontend.KindShow && errors.Is(err, frontend.ErrNotAvailable) {
 					s.writePendingDetail(w, r, err)
 					return
 				}
@@ -1205,6 +1205,8 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, frontend.ErrDetailPending) {
 		if k.Kind() == frontend.KindShow {
 			s.log.WarnContext(ctx, "show children pending after cold read", "show", k, "err", err)
+			s.write(w, r, pendingDetailContainer(w))
+			return
 		}
 		s.writePendingDetail(w, r, err)
 		return
@@ -1594,6 +1596,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if k.Kind() == frontend.KindShow && pending() && errors.Is(err, frontend.ErrNotAvailable) {
+			s.writePendingDetail(w, r, err)
+			return
+		}
 		s.writeErr(w, r, err)
 		return
 	}

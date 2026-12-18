@@ -473,7 +473,7 @@ func TestColdShowPublicationFailureKeepsStoredSummary(t *testing.T) {
 				for _, suffix := range []string{"/children", "", "/allLeaves"} {
 					w := coldShowRequest(t.Context(), f.srv, show, suffix)
 					if stored && suffix == "/allLeaves" {
-						mc := readPendingDetailStatus(t, w, http.StatusServiceUnavailable).MediaContainer
+						mc := readPendingDetailResponse(t, w).MediaContainer
 						if mc.Size != 0 || len(mc.Metadata) != 0 || len(mc.Directory) != 0 {
 							t.Fatalf("expected an empty pending episode list, got %s", w.Body)
 						}
@@ -540,7 +540,7 @@ func TestColdShowSummaryServesWhilePublicationIsInFlight(t *testing.T) {
 			for _, suffix := range []string{"/children", "", "/allLeaves"} {
 				w := coldShowRequest(ctx, f.srv.router, show, suffix)
 				if !stored {
-					mc := readPendingDetailStatus(t, w, http.StatusServiceUnavailable).MediaContainer
+					mc := readPendingDetailResponse(t, w).MediaContainer
 					if mc.Size != 0 || len(mc.Metadata) != 0 || len(mc.Directory) != 0 {
 						t.Fatalf("%s: expected an empty pending container, got %s", suffix, w.Body)
 					}
@@ -567,9 +567,10 @@ func TestColdAllLeavesServesPublishedShowAfterSeasonFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
+		code int
 	}{
-		{"provider unavailable", errors.New("provider unavailable")},
-		{"provider not found", core.ErrNotFound},
+		{"provider unavailable", errors.New("provider unavailable"), http.StatusServiceUnavailable},
+		{"provider not found", core.ErrNotFound, http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
@@ -578,9 +579,17 @@ func TestColdAllLeavesServesPublishedShowAfterSeasonFailure(t *testing.T) {
 			f, c, show := coldShowFixture(t, p, true)
 			for range 2 {
 				w := coldShowRequest(t.Context(), f.srv, show, "/allLeaves")
-				mc := readPendingDetailStatus(t, w, http.StatusServiceUnavailable).MediaContainer
-				if mc.Size != 0 || len(mc.Metadata) != 0 || len(mc.Directory) != 0 {
-					t.Fatalf("expected an empty pending container, got %s", w.Body)
+				if w.Code != tc.code {
+					t.Fatalf("status=%d, want %d: %s", w.Code, tc.code, w.Body)
+				}
+				if tc.code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+					t.Fatal("missing Retry-After")
+				}
+				if tc.code == http.StatusServiceUnavailable {
+					mc := readPendingDetailStatus(t, w, http.StatusServiceUnavailable).MediaContainer
+					if mc.Size != 0 || len(mc.Metadata) != 0 || len(mc.Directory) != 0 {
+						t.Fatalf("expected an empty pending container, got %s", w.Body)
+					}
 				}
 				c.WaitRefreshes()
 			}
@@ -617,7 +626,7 @@ func TestColdShowOpenThenAllLeavesWaitsForEpisodes(t *testing.T) {
 	}
 	ctx := core.WithColdPublicationWait(t.Context(), 0)
 	pending := coldShowRequest(ctx, f.srv.router, show, "/allLeaves")
-	mc := readPendingDetailStatus(t, pending, http.StatusServiceUnavailable).MediaContainer
+	mc := readPendingDetailResponse(t, pending).MediaContainer
 	if mc.Size != 0 || len(mc.Metadata) != 0 {
 		t.Fatalf("expected an empty pending container, got %s", pending.Body)
 	}
@@ -650,6 +659,15 @@ func TestColdShowWithOnlyFutureSeasonsReusesSuccessfulFetch(t *testing.T) {
 		w := coldShowRequest(t.Context(), f.srv, show, "/children")
 		assertColdMetadata(t, w, nil, nil)
 		c.WaitRefreshes()
+	}
+	leaves := coldShowRequest(t.Context(), f.srv, show, "/allLeaves")
+	assertColdMetadata(t, leaves, nil, nil)
+	var response pendingDetailResponse
+	if err := json.Unmarshal(leaves.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if leaves.Header().Get("Cache-Control") == "no-store" || response.MediaContainer.Nocache {
+		t.Fatalf("upcoming show returned an uncacheable list: %s", leaves.Body)
 	}
 	if p.shows.Load() != 1 {
 		t.Fatalf("show fetched %d times with a fresh snapshot and no listable seasons", p.shows.Load())
@@ -739,5 +757,50 @@ func TestColdOrderedChildrenReturnsRetryWhenSeasonQueueIsFull(t *testing.T) {
 		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: status=%d, headers=%v, body=%s", suffix, w.Code, w.Header(), w.Body)
 		}
+	}
+}
+
+func TestColdAllLeavesDoesNotCachePartiallyPublishedShow(t *testing.T) {
+	p := &coldDetailProvider{release: make(chan struct{}), seasonCount: 2, seasons: map[int]int{}}
+	f, c, show := coldShowFixture(t, p, false)
+	defer close(p.release)
+
+	ctx := t.Context()
+	firstSeason := core.SeasonKey(show.TMDB(), 1)
+	secondSeason := core.SeasonKey(show.TMDB(), 2)
+	firstEpisode := core.EpisodeKey(show.TMDB(), 1, 1)
+	released := fixedNow.Add(-24 * time.Hour)
+	for _, title := range []core.Title{
+		{Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: show.TMDB()}, Title: "Two seasons", Released: released, ChildCount: 2},
+		{Key: firstSeason, ShowKey: show, ParentKey: show, Type: core.TypeSeason, Season: 1, Title: "Season 1", Released: released, ChildCount: 1},
+		{Key: firstEpisode, ShowKey: show, ParentKey: firstSeason, Type: core.TypeEpisode, Season: 1, Episode: 1, Title: "First episode", Released: released},
+	} {
+		if err := c.UpsertDetailedTitle(ctx, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.UpsertTitle(ctx, core.Title{
+		Key: secondSeason, ShowKey: show, ParentKey: show, Type: core.TypeSeason, Season: 2, Title: "Season 2", Released: released, ChildCount: 40,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx = core.WithColdPublicationWait(ctx, 0)
+	leaves := coldShowRequest(ctx, f.srv.router, show, "/allLeaves")
+	readPendingDetailResponse(t, leaves)
+	assertColdMetadata(t, leaves, []core.RatingKey{firstEpisode}, []string{"First episode"})
+
+	strict := core.WithCompleteEpisodeList(core.WithColdDetail(catalog.WithReadWaitBudget(ctx, 0), show), show)
+	if _, err := c.Grandchildren(strict, show); !errors.Is(err, core.ErrDetailPending) || !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("complete episode read returned %v while season 2 was pending", err)
+	}
+}
+
+func TestColdAllLeavesReturnsNotFoundForMissingShow(t *testing.T) {
+	p := &coldDetailProvider{showErr: core.ErrNotFound}
+	f, _, show := coldShowFixture(t, p, false)
+	w := coldShowRequest(t.Context(), f.srv, show, "/allLeaves")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404: %s", w.Code, w.Body)
 	}
 }

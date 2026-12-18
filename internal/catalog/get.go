@@ -1425,7 +1425,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 		return c.storedShowEpisodes(ctx, key)
 	}
 	seasons, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+c.indexedSeasonSummaries()+
-		` AND released_ts<=? AND child_count>0 ORDER BY season`, int64(key), c.now().Unix())
+		` AND released_ts<=? AND season>=0 AND season<1000 AND child_count>0 ORDER BY season`, int64(key), c.now().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -1450,6 +1450,12 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 		return nil, fillErr
 	}
 	if core.ReportPendingEpisodeList(ctx, key) {
+		// A completed provider failure still has its original response.
+		// A wait that expires while publication runs can serve the mirror.
+		if !held && errors.Is(fillErr, core.ErrNotAvailable) && fillErr != core.ErrNotAvailable &&
+			!errors.Is(fillErr, core.ErrDetailPending) {
+			return nil, fillErr
+		}
 		return c.storedShowEpisodes(ctx, key)
 	}
 	return nil, showEpisodesPending(ctx, key)
@@ -1521,7 +1527,7 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 	rows, err := c.db.QueryContext(ctx, `SELECT season,COUNT(*),COUNT(CASE WHEN release_known=0 OR released_ts>? THEN 1 END),
 		COALESCE(MAX(CASE WHEN release_known=1 AND released_ts<=? THEN released_ts END),0),
 		COALESCE(MAX(CASE WHEN release_known=1 THEN released_ts END),0)
-		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND show_key=? GROUP BY season`, c.now().Unix(), c.now().Unix(), int64(core.ShowKey(showID)))
+		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND show_key=? GROUP BY season`, c.now().Unix(), c.now().Unix(), int64(core.ShowKey(showID)))
 	if err != nil {
 		return false, false, err
 	}

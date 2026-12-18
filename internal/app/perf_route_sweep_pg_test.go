@@ -60,13 +60,27 @@ func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 			t.Logf("%s: generated %d catalogue rows in %s", name, scale.Rows(), time.Since(start).Round(time.Millisecond))
 
 			start = time.Now()
+			databaseURL := routeSweepPGFixtureURL(t, name)
 			err := clusterconfig.Init(store.WithDisposablePostgresCopy(ctx), clusterconfig.InitOptions{
-				DataDir: dir, DatabaseURL: routeSweepPGFixtureURL(t, name), RequireEmpty: true,
+				DataDir: dir, DatabaseURL: databaseURL, RequireEmpty: true,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Logf("%s: bulk loaded PostgreSQL in %s", name, time.Since(start).Round(time.Millisecond))
+
+			start = time.Now()
+			db, err := store.OpenPostgresMonitor(databaseURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			// Collect stats after COPY, index creation, restore hooks and
+			// shared settings writes have finished.
+			if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
+				t.Fatalf("analyzing built PostgreSQL fixture: %v", err)
+			}
+			t.Logf("%s: analyzed PostgreSQL in %s", name, time.Since(start).Round(time.Millisecond))
 		})
 	}
 }

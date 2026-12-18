@@ -746,7 +746,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	if move == nil {
 		WorkProgress(ctx, "restore_indexes", 0, 0)
 	}
-	if d == Postgres {
+	if d == Postgres && fixture == nil {
 		// The target was empty when the transaction began. Collect stats
 		// now so trigger replays and restore hooks plan against the load.
 		for _, table := range targetTables {

@@ -171,6 +171,7 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	}
 	if titleQuery.Limit == 0 || titleQuery.Offset >= titleWindow {
 		titleQuery.Offset, titleQuery.Limit = 0, 1
+		titleQuery.CountOnly = true
 	}
 	if resultRead == nil {
 		resultRead = startTitles(titleQuery)

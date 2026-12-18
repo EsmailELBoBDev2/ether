@@ -775,7 +775,7 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	defer a.Close()
 	a.catalog.FreezeCacheMinute()
 	if scale.PluginItems > 0 {
-		if err := perfharness.PublishPluginShelfFixture(ctx, a.pluginsRT.kindCatalog, dir); err != nil {
+		if _, err := perfharness.PublishPluginShelfFixture(ctx, a.pluginsRT.kindCatalog, dir); err != nil {
 			t.Fatal(err)
 		}
 	}

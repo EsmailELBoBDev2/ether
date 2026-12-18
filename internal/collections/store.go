@@ -18,6 +18,7 @@ import (
 )
 
 func init() {
+	store.Register("collections", 34, `CREATE INDEX collections_specs_owner ON collections_specs(owner_user_id);`)
 	store.Register("collections_studio_order", 1, `CREATE INDEX collections_specs_studio_order ON collections_specs(builtin,id);`)
 	store.Register("collections_studio_order", 2, `CREATE INDEX collections_specs_snapshot_order ON collections_specs(builtin DESC,id);`)
 	store.RegisterAfter("collections_studio_order", "collections")

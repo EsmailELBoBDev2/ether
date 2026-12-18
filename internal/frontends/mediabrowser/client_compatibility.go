@@ -265,7 +265,7 @@ func (i *instance) upcomingEpisodes(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(frontend.WithLocalResponse(r.Context()))
 	q.Sort, _ = kitsort.Order("PremiereDate")
 	q.Desc = false
-	now := time.Now().UTC().Truncate(24 * time.Hour)
+	now := i.host.BrowseClock().UTC().Truncate(24 * time.Hour)
 	q.Filter.ReleasedFilters = []frontend.DateFilter{{Op: ">=", Unix: now.AddDate(0, 0, -1).Unix()}}
 	if len(route.Query(r.URL.Query(), "Limit")) == 0 || q.Limit <= 0 {
 		q.Limit = upcomingEpisodesMax

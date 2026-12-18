@@ -107,6 +107,9 @@ func seedPerfMatrixCatalogue(ctx context.Context, db *sql.DB, live, exercisePlug
 		if strings.Contains(q, "?") {
 			at := now
 			if strings.HasPrefix(q, "UPDATE catalog_titles") {
+				if len(sweep) != 0 {
+					at = perfGateNow()
+				}
 				at = at.AddDate(0, 0, 7)
 			}
 			args = []any{at.Unix(), at.Unix()}

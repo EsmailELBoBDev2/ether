@@ -485,6 +485,8 @@ type ItemRequest struct {
 	IntroOnly bool
 	// ExtrasOnly requests the authorized title and its extras without playback or artwork enrichment.
 	ExtrasOnly bool
+	// MarkersOnly requests the authorized title and its playback markers.
+	MarkersOnly bool
 }
 
 // DateFilter is the date predicate accepted by the shared catalogue boundary.

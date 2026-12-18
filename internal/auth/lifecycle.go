@@ -317,7 +317,12 @@ func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, i
 	postCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	s.forgetViewer(fromID)
-	reloadErr := s.reload(postCtx)
+	var reloadErr error
+	if intoID == 0 {
+		s.evictRemovedViewer(fromID)
+	} else {
+		reloadErr = s.reload(postCtx)
+	}
 	s.gen.Add(1)
 	notifyViewerParticipants(postCtx, participants, change)
 	s.invalMu.Lock()
@@ -381,11 +386,50 @@ func deleteViewerRowAfterEpoch(ctx context.Context, tx *sql.Tx, viewerID int64) 
 	return nil
 }
 
-// forgetViewer drops in-memory traces of a removed viewer. reload
-// rebuilds the user and token maps and retires cached validations; the
-// pending last-seen write must not resurrect a row reference either.
+// forgetViewer drops the removed viewer's pending last-seen writes.
 func (s *Service) forgetViewer(viewerID int64) {
 	s.seenMu.Lock()
 	delete(s.seen, viewerID)
 	s.seenMu.Unlock()
+}
+
+// Removing one viewer changes their account and credentials. Serialize
+// eviction with reload so a snapshot started before commit cannot restore them.
+func (s *Service) evictRemovedViewer(viewerID int64) {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old := s.users[viewerID]; old != nil {
+		delete(s.users, viewerID)
+		if s.byPlex[old.PlexID] == viewerID {
+			delete(s.byPlex, old.PlexID)
+		}
+		if old.isActivePlexHomeProfile() {
+			s.activeHomeProfiles--
+		}
+		if !old.IsOwner && old.Home && old.PlexShared && old.PlexID > 0 && old.Origin != "dlna_guest" {
+			s.hasCachedHome = false
+			for _, user := range s.users {
+				if !user.IsOwner && user.Home && user.PlexShared && user.PlexID > 0 && user.Origin != "dlna_guest" {
+					s.hasCachedHome = true
+					break
+				}
+			}
+		}
+	}
+	for hash, id := range s.tokens {
+		if id == viewerID {
+			delete(s.tokens, hash)
+			delete(s.serverTokens, hash)
+			s.retireHashLocked(hash)
+			s.tokenGen[hash]++
+		}
+	}
+	for hash, cached := range s.pos {
+		if cached.userID == viewerID {
+			delete(s.pos, hash)
+			s.retireCacheLocked(hash)
+		}
+	}
 }

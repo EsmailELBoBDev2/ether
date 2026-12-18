@@ -844,17 +844,22 @@ const (
 	tasteShows  = 300
 )
 
-func (g *generator) taste(s Scale, sweepOwner bool) (movies, eps []core.RatingKey) {
-	movieCount, showCount := len(g.movies), len(g.showEps)
-	if sweepOwner {
-		movieCount /= s.SweepFactor
-		showCount /= s.SweepFactor
+func (g *generator) taste(s Scale) (movies, eps []core.RatingKey) {
+	moviePool, showPool := len(g.movies), len(g.showEps)
+	if s.SweepFactor > 0 {
+		// Additional catalogue rows leave the shared household's tastes
+		// intact. The number of events sampled from this pool still grows.
+		moviePool = s.Movies / s.SweepFactor
+		showPool = min(showPool, s.Shows/s.SweepFactor)
+		if s.EpisodeShows > 0 {
+			showPool = min(showPool, s.EpisodeShows/s.SweepFactor)
+		}
 	}
-	for _, i := range g.rng.Perm(movieCount)[:min(tasteMovies, movieCount)] {
+	for _, i := range g.rng.Perm(moviePool)[:min(tasteMovies, moviePool)] {
 		movies = append(movies, g.movies[i])
 	}
 	if per := s.SeasonsPerShow * s.EpisodesPerSeason; per > 0 {
-		for _, i := range g.rng.Perm(showCount)[:min(tasteShows, showCount)] {
+		for _, i := range g.rng.Perm(showPool)[:min(tasteShows, showPool)] {
 			eps = append(eps, g.eps[g.showEps[i]:g.showEps[i]+per]...)
 		}
 	}
@@ -862,6 +867,11 @@ func (g *generator) taste(s Scale, sweepOwner bool) (movies, eps []core.RatingKe
 }
 
 func (g *generator) history(user int64, s Scale, sweepOwner bool) error {
+	if s.SweepFactor > 0 {
+		// Restart the viewer's stream independently of how many movies,
+		// episodes and other viewers the generator has already processed.
+		g.resetRandom(splitmix(uint64(user)))
+	}
 	seen := map[core.RatingKey]bool{}
 	var recent, progress []core.RatingKey
 	commonEvents := s.HistoryPerViewer
@@ -877,7 +887,7 @@ func (g *generator) history(user int64, s Scale, sweepOwner bool) error {
 			seen[progress[n]] = true
 		}
 	}
-	movies, eps := g.taste(s, sweepOwner)
+	movies, eps := g.taste(s)
 	pick := func() core.RatingKey {
 		if len(eps) > 0 && g.rng.IntN(2) == 0 {
 			return eps[g.rng.IntN(len(eps))]

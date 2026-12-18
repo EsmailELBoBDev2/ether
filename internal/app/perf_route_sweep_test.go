@@ -510,6 +510,9 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			if err := a.waitForIdle(settleCtx); err != nil {
 				return fmt.Errorf("waiting for cold fixture startup: %w", err)
 			}
+			// Startup work can populate different catalogue entries at each
+			// scale. Start the measured cold route with a fresh read generation.
+			a.catalog.CatalogueSourcesChanged()
 			serving.Lock()
 			active = a
 			serving.Unlock()

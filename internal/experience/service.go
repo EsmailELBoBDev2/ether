@@ -1527,7 +1527,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
-		if req.IntroOnly {
+		if req.IntroOnly || req.MarkersOnly {
 			return s.localPersonalStoredDetail(ctx, v, req.Key)
 		}
 		return s.localPersonalDetail(ctx, v, req.Key)
@@ -1537,7 +1537,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		if req.IntroOnly || req.ExtrasOnly {
+		if req.IntroOnly || req.ExtrasOnly || req.MarkersOnly {
 			return frontend.ItemDetail{Title: piv.Title}, nil
 		}
 		canPlay, canRead := pluginPlayRead(piv)
@@ -1593,7 +1593,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		if req.IntroOnly {
+		if req.IntroOnly || req.MarkersOnly {
 			return frontend.ItemDetail{Collection: c}, nil
 		}
 		items, err := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
@@ -1619,7 +1619,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		if req.IntroOnly {
+		if req.IntroOnly || req.MarkersOnly {
 			return frontend.ItemDetail{Playlist: p}, nil
 		}
 		contents, err := s.playlistContents(ctx, v, p)
@@ -1677,7 +1677,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		}
 		d.Extras = extras
 	}
-	if req.ExtrasOnly {
+	if req.ExtrasOnly || req.MarkersOnly {
 		return d, nil
 	}
 	d.UserData, err = s.d.State.Get(ctx, v.ID, title.Key)
@@ -4093,6 +4093,11 @@ func (s *Service) Similar(ctx context.Context, viewer *core.Viewer, device core.
 	if key.IsPluginKey() || s.IsLocalPersonalKey(key) {
 		return frontend.SearchPage{Page: core.Page{Items: []core.Title{}}, TotalExact: true, Continuation: frontend.ContinuationExhausted}, nil
 	}
+	if s.d.Protocol == "jellyfin" || s.d.Protocol == "emby" {
+		// Similar is the requested page. It uses the route deadline and reads
+		// the local snapshots without the shorter inline shelf budget.
+		return s.similarPage(core.WithColdDetail(core.WithLocalResponse(ctx), 0), v, key, q)
+	}
 	ctx, cancel := core.WithDetailEnrichment(ctx)
 	defer cancel()
 	page, err := s.similarPage(ctx, v, key, q)
@@ -4204,7 +4209,12 @@ func (s *Service) similarWindow(ctx context.Context, v *core.User, q frontend.It
 func (s *Service) similarCandidates(ctx context.Context, viewer *core.User, key core.RatingKey) ([]core.Title, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if s.d.Related != nil {
-		hubs, err := (DetailRelated{Source: s.d.Related, Visibility: s.d.Visibility, Get: s.d.CachedGet}).Rows(ctx, viewer, key, 1000)
+		related := DetailRelated{Source: s.d.Related, Visibility: s.d.Visibility, Get: s.d.CachedGet}
+		rows := related.Rows
+		if s.d.Protocol == "jellyfin" || s.d.Protocol == "emby" {
+			rows = related.rows
+		}
+		hubs, err := rows(ctx, viewer, key, 1000)
 		if err != nil {
 			return nil, err
 		}

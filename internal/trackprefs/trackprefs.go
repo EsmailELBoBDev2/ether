@@ -273,7 +273,7 @@ type storedValue struct {
 }
 
 func (s *Service) storedRules(ctx context.Context, generation uint64, user int64) (Rules, bool, error) {
-	row, err := reqmemo.Do(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
+	row, err := reqmemo.Snapshot(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
 		var v storedValue
 		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rules FROM trackprefs_rules WHERE user_id=?`, []any{user}, &v.raw)
 		if errors.Is(err, sql.ErrNoRows) {

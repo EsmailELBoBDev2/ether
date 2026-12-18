@@ -263,6 +263,9 @@ func (s *Session) prepareFixedFallbackLocked(ctx context.Context, track, segment
 	}
 	warm := s.adjacentWarm
 	if warm != nil && (warm.track != track || warm.segment != segment) {
+		if warm.serving || warm.run != nil && warm.run == s.cur {
+			return core.ErrNotAvailable
+		}
 		if _, detail := s.adjacentWarmTimeLocked(true, warm); detail != "" || !s.rungWithinAdaptiveCapLocked(track) {
 			return core.ErrNotAvailable
 		}

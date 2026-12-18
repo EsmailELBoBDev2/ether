@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"context"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -47,6 +48,37 @@ func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint 
 		policy.RouteKbps = stricterLimit(policy.RouteKbps, policy.SourceRouteKbps)
 	}
 	return policy
+}
+
+// VelaDirectOpeningFits checks the progressive file against the same delivery
+// budgets used by HLS. A viewport is only an encode selection hint.
+func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.SessionAccess, id string, hint *frontend.VelaABRHint) bool {
+	s, _, err := b.access(ctx, access, id)
+	if err != nil {
+		return false
+	}
+	ps, ok := b.deps.Playback.Session(s.playID)
+	if !ok || ps == nil || ps.Info.Video() == nil {
+		return false
+	}
+	if hint == nil {
+		hint = &frontend.VelaABRHint{NetworkClass: "unmetered"}
+	}
+	policy := b.velaOpeningPolicy(s, ps, hint)
+	peak := transcode.HLSCopyPeakKbps(ps.Info, 0)
+	if !s.caps.Remote && hint.NetworkClass != "metered" {
+		policy.Uncertain, policy.SeedHeight = false, 0
+	}
+	if policy.RouteKbps == 0 && policy.SustainableKbps == 0 && hint.EstimateSource == "" {
+		return true
+	}
+	if policy.RouteKbps == 0 && policy.SustainableKbps == 0 && !policy.Uncertain {
+		return true
+	}
+	video := ps.Info.Video()
+	return peak > 0 && policy.Fits(peak) &&
+		(policy.SeedHeight == 0 || video.Height <= policy.SeedHeight && video.Width <= policy.SeedHeight*16/9) &&
+		(!policy.Uncertain || hint.NetworkClass != "metered" && (policy.RouteKbps > 0 || policy.SustainableKbps > 0))
 }
 
 func (b *Broker) noteVelaDelivery(key velaDeliveryKey, kbps int) {

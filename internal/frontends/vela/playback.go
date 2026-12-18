@@ -472,6 +472,36 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 	format, transport, mime := playbackTransport(plan, audioOnly, b.Client, clientCaps.EffectiveAlwaysEncodeVideo())
+	if plan.Decision.Kind == frontend.DecisionDirectPlay && plan.Decision.Reason != "original_runtime" &&
+		b.ChannelID == "" && !audioOnly && plan.HLS && (b.Client.HLS || b.Client.MSE) &&
+		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
+		video := plan.Media.Video()
+		webSDR4K := video != nil && b.ABR != nil && b.SDRViewport == nil &&
+			strings.EqualFold(b.Client.Device.Platform, "web") && strings.EqualFold(plan.Media.Container, "mp4") &&
+			video.Codec == "h264" && !video.DolbyVision && video.ColorTransfer != "smpte2084" && video.ColorTransfer != "arib-std-b67" &&
+			frontend.ResolutionTier(video.Width, video.Height) == 2160
+		if format == frontend.StreamDirect || webSDR4K {
+			fits := b.ABR == nil || b.ABR.NetworkClass != "metered" && b.ABR.SustainableBitrateKbps == 0
+			if admission, ok := i.host.Sessions.(interface {
+				VelaDirectOpeningFits(context.Context, frontend.SessionAccess, string, *frontend.VelaABRHint) bool
+			}); ok {
+				hint := b.ABR
+				if webSDR4K && hint.NetworkClass == "unmetered" && hint.SustainableBitrateKbps == 0 {
+					// A viewport alone says nothing about the link's capacity.
+					hint = nil
+				}
+				fits = admission.VelaDirectOpeningFits(r.Context(), i.access(r, v), s.ID, hint)
+			}
+			if fits && webSDR4K {
+				format, transport, mime = frontend.StreamDirect, "file", sourceMIME(plan.Media.Container)
+			} else if !fits {
+				format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
+				if b.ABR == nil {
+					b.ABR = &frontend.VelaABRHint{NetworkClass: "unmetered"}
+				}
+			}
+		}
+	}
 	var abrOriginal bool
 	if b.ABR != nil && format == frontend.StreamHLS && plan.Decision.Kind == frontend.DecisionDirectPlay &&
 		plan.OriginalOverClientCap == nil {
@@ -501,7 +531,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		return
 	}
 	streamReady := time.Now()
-	if startedDecision.Kind != "" && (opening.Rung.ID != "" || startedDecision.ClientOpeningCopyKbps > 0) {
+	if startedDecision.Kind != "" && (opening.Rung.ID != "" || startedDecision.ClientOpeningCopyKbps > 0 || abrOriginal && !stream.AdaptiveHLS) {
 		plan.Decision = startedDecision
 	}
 	kind := "direct"

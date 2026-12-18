@@ -382,8 +382,8 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 					if live := b.sessions[id]; live != nil {
 						live.format, live.public.MediaPath = req.Format, mediaPath
 						live.fixedQualityRung = fixedRung
-						live.adaptiveHLS = adaptive
-						live.adaptiveMaxBitrate = req.AdaptiveMaxBitrate
+						live.adaptiveHLS = false
+						live.adaptiveMaxBitrate = 0
 					}
 					b.mu.Unlock()
 					if entry, ok := b.bindings.Get(id); ok {
@@ -695,7 +695,12 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	// MediaBrowser profiles describe supported formats, but do not declare
 	// that a decoder can reconfigure inside a media playlist.
 	request.StableTSOpening = s.public.Protocol == "jellyfin" || s.public.Protocol == "emby"
-	if req.Continuous && s.public.Protocol == "vela" && !adaptive {
+	// A client that uses a single-variant master still needs a budgeted
+	// opening encode when its direct file exceeds the measured link.
+	budgetedOpening := req.VelaABR != nil && proto == core.ProtocolHLS && s.public.Protocol == "vela" &&
+		!s.live && !req.PrepareOnly && s.format == "" && !s.opts.QualityPinned &&
+		!b.videoOff(s.caps) && (s.allowTranscoding == nil || *s.allowTranscoding)
+	if req.Continuous && s.public.Protocol == "vela" && !adaptive && !budgetedOpening {
 		if err := b.addVelaQualityRungs(ctx, &request, s, viewer); err != nil {
 			return "", err
 		}
@@ -717,7 +722,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			request.FixedVelaRung = fixedRung
 		}
 	}
-	if adaptive && ps.Info.Video() != nil {
+	if (adaptive || budgetedOpening) && ps.Info.Video() != nil {
 		request.AdaptiveHLS = true
 		request.AdaptiveEncodeTop = !s.live
 		// The upload allocation is an admission-time ceiling. Budget the
@@ -736,8 +741,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		var variants []core.QualityVariant
 		var limits []core.QualityLimitation
 		var unavailable string
-		if req.VelaABR != nil && s.public.Protocol == "vela" && !s.live && !s.opts.QualityPinned &&
-			!req.PrepareOnly && s.format == "" && !b.videoOff(s.caps) && (s.allowTranscoding == nil || *s.allowTranscoding) {
+		if budgetedOpening {
 			base, variants, limits, unavailable = b.velaOpeningSet(ps, s, &request, dec, req.VelaABR, request.AdaptiveMaxKbps)
 			if unavailable == "bitrate_limit" {
 				return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}

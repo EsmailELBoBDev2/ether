@@ -549,7 +549,7 @@ func (s *Store) RemoveReason(ctx context.Context, id int64, r Reason) (bool, err
 		}
 		// Lock the rows the cascade will visit before locking any hold.
 		if store.DialectOf(s.pool) == store.Postgres {
-			if _, err := tx.ExecContext(ctx, `SELECT id FROM keep_jobs WHERE keep_id=? ORDER BY id FOR UPDATE`, id); err != nil {
+			if _, err := s.WithTx(tx).lockIDs(ctx, `SELECT id FROM keep_jobs WHERE keep_id=?`, id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `SELECT title_key FROM keep_bindings WHERE keep_id=? ORDER BY title_key FOR UPDATE`, id); err != nil {
@@ -670,12 +670,12 @@ WHERE id=? AND revision=?`, k.Slot, k.Profile, monitor, targets, ms(now), k.ID, 
 		if err := st.revisionCheck(ctx, res, `SELECT 1 FROM keep_titles WHERE id=?`, k.ID); err != nil {
 			return err
 		}
-		at, err := st.DatabaseTime(ctx)
+		// Settings come first in the lock order; then the parks they free.
+		ids, err := st.lockParked(ctx, releaseKeep, k.ID)
 		if err != nil {
 			return err
 		}
-		// Settings come first in the lock order; then the parks they free.
-		if _, err := tx.ExecContext(ctx, releaseSQL+` AND `+releaseKeep, ms(at), k.ID); err != nil {
+		if _, err := st.byIDs(ctx, releaseSQL, ids); err != nil {
 			return err
 		}
 		return s.notify(ctx, tx)

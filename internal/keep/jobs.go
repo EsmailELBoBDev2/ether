@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -618,41 +619,39 @@ func (s *Store) RequeueExpiredAt(ctx context.Context) (int, time.Time, error) {
 // finished one never comes back. Evidence waits are left as they are:
 // only evidence or a successor ends them.
 // The release* predicates pick the jobs; parkedSQL locks them first, in
-// the writers' lock order (titles, jobs, bindings, holds, routes), and both
-// read the partial index keep_jobs_parked.
+// the lock order of locks.go, and both read the partial index
+// keep_jobs_parked. The updates then change only the locked IDs (byIDs).
 const (
-	parkedSQL      = `SELECT id FROM keep_jobs WHERE status='waiting' AND park='permanent' AND `
+	parkedSQL      = `SELECT id FROM keep_jobs WHERE status='waiting' AND park='permanent'`
 	releaseSet     = `UPDATE keep_jobs SET park='',wait_until=0,due_at=retry_at,keep_revision=(SELECT revision FROM keep_titles WHERE id=keep_jobs.keep_id),`
 	releaseBinding = `binding_revision=(SELECT revision FROM keep_bindings b WHERE b.keep_id=keep_jobs.keep_id AND b.title_key=keep_jobs.title_key),`
-	releaseWhere   = `revision=revision+1,updated_at=? WHERE status='waiting' AND park='permanent'`
+	releaseWhere   = `revision=revision+1,updated_at=? WHERE status='waiting' AND park='permanent' AND id`
 	releaseSQL     = releaseSet + releaseWhere
 	releaseRekey   = releaseSet + releaseBinding + releaseWhere
 	releaseKeep    = `keep_id=?`
 	releaseHold    = `(keep_id,title_key) IN (SELECT keep_id,title_key FROM keep_bindings WHERE hold_id=?)`
-	releaseJob     = `id=?`
-	titleParkSQL   = parkedSQL + `keep_id=? AND title_key=?`
-	cancelSQL      = `UPDATE keep_jobs SET status='cancelled',park='',due_at=NULL,revision=revision+1,updated_at=? WHERE id=? AND status='waiting'`
+	titleParkSQL   = parkedSQL + ` AND keep_id=? AND title_key=?`
+	cancelSQL      = `UPDATE keep_jobs SET status='cancelled',park='',due_at=NULL,revision=revision+1,updated_at=? WHERE status='waiting' AND id`
 )
 
 // RequeueParked releases every permanent park when the runner starts
 // leading: each gets one new attempt per start.
 func (s *Store) RequeueParked(ctx context.Context) (int, error) {
 	return s.fenced(ctx, func(st *Store) (int64, error) {
-		at, err := st.DatabaseTime(ctx)
+		ids, err := st.lockParked(ctx, "")
 		if err != nil {
 			return 0, err
 		}
-		res, err := st.db.ExecContext(ctx, releaseSQL, ms(at))
-		if err != nil {
-			return 0, err
-		}
-		return res.RowsAffected()
+		return st.byIDs(ctx, releaseSQL, ids)
 	})
 }
 
-// lockParked locks the permanent parks matching where and returns their IDs
-// for releaseParked once the change's own writes are done.
+// lockParked locks the permanent parks matching where (all of them when
+// where is empty) and returns their IDs for the change's update.
 func (s *Store) lockParked(ctx context.Context, where string, args ...any) ([]int64, error) {
+	if where != "" {
+		where = " AND " + where
+	}
 	return s.lockIDs(ctx, parkedSQL+where, args...)
 }
 
@@ -661,10 +660,10 @@ func (s *Store) lockTitlePark(ctx context.Context, keepID int64, title core.Rati
 	return s.lockIDs(ctx, titleParkSQL, keepID, title)
 }
 
+// lockIDs is the one way to lock several jobs: query selects their IDs,
+// and they are locked in ascending ID order (locks.go).
 func (s *Store) lockIDs(ctx context.Context, query string, args ...any) ([]int64, error) {
-	// No order: the writer already holds the titles, so no other writer
-	// can be locking the same jobs.
-	q := query + store.ForUpdate(store.DialectOf(s.pool))
+	q := query + ` ORDER BY id` + store.ForUpdate(store.DialectOf(s.pool))
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -684,28 +683,44 @@ func (s *Store) lockIDs(ctx context.Context, query string, args ...any) ([]int64
 // releaseParked releases the parks a rekey's lockParked returned, with the
 // binding revisions the rekey wrote.
 func (s *Store) releaseParked(ctx context.Context, ids []int64) error {
-	return s.eachID(ctx, releaseRekey+` AND `+releaseJob, ids)
+	_, err := s.byIDs(ctx, releaseRekey, ids)
+	return err
 }
 
 // cancelParked cancels the parked jobs lockTitlePark returned.
 func (s *Store) cancelParked(ctx context.Context, ids []int64) error {
-	return s.eachID(ctx, cancelSQL, ids)
+	_, err := s.byIDs(ctx, cancelSQL, ids)
+	return err
 }
 
-func (s *Store) eachID(ctx context.Context, query string, ids []int64) error {
+// byIDs runs update, which ends in "id" and takes the time first, on the
+// jobs lockIDs returned, a bounded list of IDs per statement, and returns
+// how many rows it changed.
+func (s *Store) byIDs(ctx context.Context, update string, ids []int64) (int64, error) {
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
 	at, err := s.DatabaseTime(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx, query, ms(at), id); err != nil {
-			return err
+	var n int64
+	for part := range slices.Chunk(ids, 256) {
+		args := []any{ms(at)}
+		for _, id := range part {
+			args = append(args, id)
 		}
+		res, err := s.db.ExecContext(ctx, update+` IN (?`+strings.Repeat(`,?`, len(part)-1)+`)`, args...)
+		if err != nil {
+			return 0, err
+		}
+		m, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		n += m
 	}
-	return nil
+	return n, nil
 }
 
 // CloseInvalid ends a due job that no claim can accept (ErrInvalidJob) as
@@ -734,21 +749,43 @@ func (s *Store) closeInvalid(ctx context.Context, id, revision int64) (int64, er
 	return res.RowsAffected()
 }
 
+// Unblocked is what Unblock found for a due job its claim refused.
+type Unblocked uint8
+
+const (
+	// StillDue: nothing here explains the refusal, or the job changed
+	// since the walk read it and is still due (its writer woke the runner).
+	StillDue Unblocked = iota
+	// Moved: Unblock closed the job or changed its deadline.
+	Moved
+	// Gone: the job holds no deadline any more. An Unkeep removed it, or a
+	// writer finished, cancelled or parked it since the walk read it; that
+	// writer woke the runner, and nothing is left to retry.
+	Gone
+)
+
 // Unblock is the runner's answer to a due job its claim refused or failed
 // on: it takes the job out of what is due now, so the runner does not meet
 // it again without a change. A queued or waiting job that no write could
 // store (ErrInvalidJob) is closed as CloseInvalid does; a job that is not
 // queued or timed-waiting loses its deadline; any other job is given the
 // deadline its own retry and wait times state, when that is still ahead.
-// It changes only the revision the caller read and reports whether it
-// changed the job: false when the job changed since (its writer has woken
-// the runner) or when nothing here explains the refusal.
-func (s *Store) Unblock(ctx context.Context, id, revision int64) (bool, error) {
-	n, err := s.fenced(ctx, func(st *Store) (int64, error) {
-		j, err := scanJob(st.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM keep_jobs WHERE id=? AND revision=? AND due_at IS NOT NULL`+store.ForUpdate(store.DialectOf(st.pool)), id, revision))
-		if errors.Is(err, ErrNotFound) {
+// It changes only the revision the caller read.
+func (s *Store) Unblock(ctx context.Context, id, revision int64) (Unblocked, error) {
+	var found Unblocked
+	_, err := s.fenced(ctx, func(st *Store) (int64, error) {
+		found = StillDue
+		var current int64
+		var due sql.NullInt64
+		err := st.db.QueryRowContext(ctx, `SELECT revision,due_at FROM keep_jobs WHERE id=?`+store.ForUpdate(store.DialectOf(st.pool)), id).Scan(&current, &due)
+		switch {
+		case errors.Is(err, sql.ErrNoRows) || err == nil && !due.Valid:
+			found = Gone
 			return 0, nil
+		case err != nil || current != revision:
+			return 0, err
 		}
+		j, err := scanJob(st.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM keep_jobs WHERE id=?`, id))
 		if err != nil && !errors.Is(err, ErrInvalidJob) {
 			return 0, err
 		}
@@ -756,22 +793,28 @@ func (s *Store) Unblock(ctx context.Context, id, revision int64) (bool, error) {
 		if clockErr != nil {
 			return 0, clockErr
 		}
-		if j.Status == JobQueued || j.Status == JobParked {
-			if err != nil || errors.Is(validateJob(j, at, j.Adds), ErrInvalidJob) {
-				return st.closeInvalid(ctx, id, revision)
-			}
+		var n int64
+		if (j.Status == JobQueued || j.Status == JobParked) && (err != nil || errors.Is(validateJob(j, at, j.Adds), ErrInvalidJob)) {
+			n, err = st.closeInvalid(ctx, id, revision)
+		} else if d, ok := dueAt(j).(int64); !ok || d > ms(at) {
+			n, err = changedRows(st.db.ExecContext(ctx, `UPDATE keep_jobs SET due_at=? WHERE id=? AND revision=?`, dueAt(j), id, revision))
 		}
-		due := dueAt(j)
-		if d, ok := due.(int64); ok && d <= ms(at) {
-			return 0, nil
+		if n > 0 {
+			found = Moved
 		}
-		res, err := st.db.ExecContext(ctx, `UPDATE keep_jobs SET due_at=? WHERE id=? AND revision=?`, due, id, revision)
-		if err != nil {
-			return 0, err
-		}
-		return res.RowsAffected()
+		return n, err
 	})
-	return n > 0, err
+	if err != nil {
+		return StillDue, err
+	}
+	return found, nil
+}
+
+func changedRows(res sql.Result, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // requeueSQL returns running jobs to the queue; one of the requeue*

@@ -457,6 +457,9 @@ func readPlan(ctx context.Context, e *Engine, rel *release, p *plan, buf []byte,
 	v.fo.windowRead = windowRead{}
 	for attempt := 0; ; attempt++ {
 		lay := p.layout()
+		if lay == nil {
+			return 0, fmt.Errorf("stream: %s has no layout: %w", p.name, ErrCorrupt)
+		}
 		pcs := lay.pieces(off, int64(len(buf)))
 		var unverified []int
 		for _, pc := range pcs {
@@ -474,7 +477,8 @@ func readPlan(ctx context.Context, e *Engine, rel *release, p *plan, buf []byte,
 			// joined before returning, and never enter repair themselves.
 			stop := speculate(ctx, e, rel, p, pcs, prio, fo)
 			err := p.ensure(ctx, v, unverified)
-			if err != nil || p.layout().version != lay.version {
+			next := p.layout()
+			if err != nil || next == nil || next.version != lay.version {
 				stop()
 				if err != nil {
 					return 0, err

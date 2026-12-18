@@ -819,7 +819,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 	}
 }
 
-func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+func (s *Server) preloadHubRows(ctx context.Context, pr *Request, hubs []frontend.Hub, related bool) context.Context {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -836,7 +836,7 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			pre.PreloadStored(ctx, keys)
 		}
 	}
-	if hc.related != 0 {
+	if related {
 		var titles []frontend.Title
 		for _, hub := range hubs {
 			titles = append(titles, hub.Items...)
@@ -844,6 +844,11 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		ctx = s.preloadHomeRowFacts(ctx, pr, titles)
 		ctx = s.withRatingBatch(ctx, pr.User, titles)
 	}
+	return ctx
+}
+
+func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+	ctx = s.preloadHubRows(ctx, pr, hubs, hc.related != 0)
 	pages := make([]hubRender, 0, len(hubs))
 	for _, h := range hubs {
 		spec := hubSpec{Hub: h}
@@ -2283,10 +2288,8 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.postPlayHub(ctx, pr, k, row)
 			return hub, ok && pr.versionErr == nil
-		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
-			ctx, pr := withOptionalDetailRequest(ctx, pr)
-			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
-			return projected, pr.versionErr == nil
+		}, func(ctx context.Context, hubs []frontend.Hub) []model.Hub {
+			return s.renderPostPlayRelated(ctx, pr, k, hubs)
 		})
 	if err != nil {
 		s.log.Debug("postplay related hubs", "key", k, "err", err)

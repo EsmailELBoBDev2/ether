@@ -181,7 +181,8 @@ func baseMaxHeightSource(pr *Request, b baseCaps) string {
 
 func formatLimitationSource(scope, scopeName, name, val string) string {
 	sn := strings.TrimSpace(scopeName)
-	if sn != "" && sn != "*" {
+	// Preserve an explicit wildcard so the source records the codec scope the client sent.
+	if sn != "" {
 		return "X-Plex-Client-Profile-Extra add-limitation(scope=" + scope + ", scopeName=" + sn + ", " + name + "=" + val + ")"
 	}
 	return "X-Plex-Client-Profile-Extra add-limitation(scope=" + scope + ", " + name + "=" + val + ")"

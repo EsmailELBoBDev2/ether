@@ -2,7 +2,6 @@ package episodeorder
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -196,13 +195,6 @@ FROM anchors a`, args...)
 		}
 	}
 	return out, nil
-}
-
-// SupportsHomeCardOrder reports whether the indexed query can join saved
-// groups to the episode catalogue that serves children.
-func (s *Service) SupportsHomeCardOrder() bool {
-	catalog, ok := s.catalog.(interface{ UsesEpisodeOrderStore(*sql.DB) bool })
-	return ok && catalog.UsesEpisodeOrderStore(s.db)
 }
 
 // HomeCardOrder returns positions for the displayed episode keys and SQL

@@ -376,7 +376,7 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 		for key := range grouped {
 			keys = append(keys, key)
 		}
-		if indexed, ok := reader.(frontend.HomeEpisodeCardOrder); ok && indexed.SupportsHomeCardOrder() {
+		if indexed, ok := reader.(frontend.HomeEpisodeCardOrder); ok {
 			var episodes []frontend.RatingKey
 			for _, title := range ts {
 				if title.Type == frontend.TypeEpisode && grouped[titleShow(&title)] {

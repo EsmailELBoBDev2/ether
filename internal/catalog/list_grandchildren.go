@@ -300,12 +300,6 @@ func (c *Catalog) queryEpisodeCandidates(ctx context.Context, query string, args
 	return out, rows.Err()
 }
 
-// UsesEpisodeOrderStore reports whether saved groups and catalogue episodes
-// can be read together through the supplied database.
-func (c *Catalog) UsesEpisodeOrderStore(db *sql.DB) bool {
-	return c.db == db
-}
-
 // HomeGroupEpisodes reads the committed canonical tree for shows that support
 // viewer episode groups. Home can use a partial mirror without fetching seasons.
 func (c *Catalog) HomeGroupEpisodes(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.Title, error) {

@@ -1516,7 +1516,14 @@ providers:
 			slices.ContainsFunc(pools[i+1:], func(q *pool) bool {
 				return !q.cfg.Backfill && q.cfg.Priority > p.cfg.Priority
 			}) {
-			attemptCtx = context.WithValue(attemptCtx, bodyCapacitySpillKey{}, func() bool {
+			attemptCtx = context.WithValue(attemptCtx, bodyCapacitySpillKey{}, func(undo bool) bool {
+				if undo {
+					if releaseBackup != nil {
+						releaseBackup()
+						backup, releaseBackup = -1, nil
+					}
+					return false
+				}
 				if releaseBackup == nil {
 					backup, releaseBackup = claimBodySpill(ctx, p, req.prio, pools[i+1:], known)
 				}

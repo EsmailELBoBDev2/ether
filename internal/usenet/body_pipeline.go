@@ -287,7 +287,7 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 	if p.leaveTail(wait, key, f) {
 		return nil, 0, errLeaveSpeculative
 	}
-	canSpill, _ := ctx.Value(bodyCapacitySpillKey{}).(func() bool)
+	canSpill, _ := ctx.Value(bodyCapacitySpillKey{}).(func(undo bool) bool)
 	var connected <-chan struct{}
 	if canSpill != nil && key.prio == f.key.prio {
 		p.bodyMu.Lock()
@@ -303,7 +303,7 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 		var capacity <-chan struct{}
 		if connected != nil {
 			capacity = p.bodyCapacityWake()
-			if wait.Err() == nil && !f.hasSlot.Load() && p.bodyAtConnectionLimit() && canSpill() {
+			if wait.Err() == nil && !f.hasSlot.Load() && p.bodyAtConnectionLimit() && canSpill(false) {
 				p.bodyMu.Lock()
 				if !f.connected && !f.hasSlot.Load() && f.ctx.Err() == nil {
 					f.waiters--
@@ -314,6 +314,7 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 					return nil, 0, errBodyCapacitySpill
 				}
 				p.bodyMu.Unlock()
+				canSpill(true) // the flight stays here; free the backup claim now
 			}
 		}
 		select {

@@ -20,6 +20,8 @@ digest except where the table records removal of an external DTD. The drawings a
 | `br-18.svg` | [DJCTQ - 18.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_18.svg) · [rev 1160139000](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160139000) | 2010-04-22T01:24:55Z | `699cf88dffde42e646ac468f5d5b9f61357c27f5` | Public domain |
 | `br-l.svg` | [DJCTQ - L.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_L.svg) · [rev 1160139018](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160139018) | 2024-07-09T08:43:06Z | `385423fa62e00906c1664dee5d31c2c40142f430` | Public domain |
 | `ca-14a.svg` | [CHVRS 14A 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_14A_2014.svg) · [rev 1017988904](https://commons.wikimedia.org/wiki/Special:PermanentLink/1017988904) | 2024-06-05T03:14:03Z | `f25cf930b5642bf1e85d4a20013ff98223e828e0` | Public domain |
+| `ca-18a.svg` | [CHVRS 18A 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_18A_2014.svg) · [rev 1107798479](https://commons.wikimedia.org/wiki/Special:PermanentLink/1107798479) | 2024-06-05T03:12:33Z | `47ad64092b6eecc6f93a278fe47258ccc3ca5975` | Public domain |
+| `ca-g.svg` | [CHVRS G 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_G_2014.svg) · [rev 1107798488](https://commons.wikimedia.org/wiki/Special:PermanentLink/1107798488) | 2024-06-05T03:13:08Z | `d01fec4f12980c2530afd19351328f02cd306b0d` | Public domain |
 | `ca-pg.svg` | [CHVRS PG 2014.svg](https://commons.wikimedia.org/wiki/File:CHVRS_PG_2014.svg) · [rev 1107798500](https://commons.wikimedia.org/wiki/Special:PermanentLink/1107798500) | 2024-06-05T03:15:20Z | `37dbec64a8991096e7c206ce7d9c38da1f5920cd` | Public domain |
 | `de-0.svg` | [FSK 0.svg](https://commons.wikimedia.org/wiki/File:FSK_0.svg) · [rev 1213939085](https://commons.wikimedia.org/wiki/Special:PermanentLink/1213939085) | 2009-06-18T17:25:19Z | `7a8c6c46a315a71b7e2bb3eb24ecdf4fd269ce7d` | Public domain |
 | `de-12.svg` | [FSK 12.svg](https://commons.wikimedia.org/wiki/File:FSK_12.svg) · [rev 1239947921](https://commons.wikimedia.org/wiki/Special:PermanentLink/1239947921) | 2009-06-18T17:30:14Z | `d7fbbaecc2f6f0c1fd02946d939ee51730b0e88e` | Public domain |
@@ -28,6 +30,7 @@ digest except where the table records removal of an external DTD. The drawings a
 | `de-6.svg` | [FSK 6.svg](https://commons.wikimedia.org/wiki/File:FSK_6.svg) · [rev 967849354](https://commons.wikimedia.org/wiki/Special:PermanentLink/967849354) | 2009-06-18T17:28:10Z | `d526ff95b1116f346390e93c488c66c6558b9ae8` | Public domain |
 | `fr-12.svg` | [Moins12.svg](https://commons.wikimedia.org/wiki/File:Moins12.svg) · [rev 1221726331](https://commons.wikimedia.org/wiki/Special:PermanentLink/1221726331) | 2018-12-12T01:43:20Z | `be60ba997afd7e90f77a86b86bacfd51de3b1208` | Public domain |
 | `fr-16.svg` | [Moins16.svg](https://commons.wikimedia.org/wiki/File:Moins16.svg) · [rev 1105178640](https://commons.wikimedia.org/wiki/Special:PermanentLink/1105178640) | 2018-12-12T01:40:58Z | `fc1d29bb53f91157f8a2ce4fb5938a6c45a93ced` | Public domain |
+| `fr-18.svg` | [Moins18.svg](https://commons.wikimedia.org/wiki/File:Moins18.svg) · [rev 1138599256](https://commons.wikimedia.org/wiki/Special:PermanentLink/1138599256) | 2018-12-12T01:38:02Z | `b6a5f40c9795482cccbef86fa0047a70df2c9dc1` | Public domain |
 | `gb-12.svg` | [BBFC 12 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_12_2019.svg) · [rev 1230644754](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230644754) | 2024-11-03T17:54:36Z | `feea0bb821689c641001fa12afbb397984e6e1ac` | Public domain |
 | `gb-12a.svg` | [BBFC 12A 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_12A_2019.svg) · [rev 1230645019](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230645019) | 2024-11-03T17:56:02Z | `a7c877b8a0934c50d14535f55a568d3d80c174a1` | Public domain |
 | `gb-15.svg` | [BBFC 15 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_15_2019.svg) · [rev 1230645478](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230645478) | 2024-11-03T17:58:32Z | `f5109a1248f67ca6877933e574b1a2acf7ddc9ea` | Public domain |
@@ -36,6 +39,7 @@ digest except where the table records removal of an external DTD. The drawings a
 | `gb-r18.svg` | [BBFC R18 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_R18_2019.svg) · [rev 1230649927](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230649927) | 2024-11-03T18:22:45Z | `3e2ce176fd277f0fccdfc30df68782afdff41930` | Public domain |
 | `gb-u.svg` | [BBFC U 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_U_2019.svg) · [rev 1230651618](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230651618) | 2024-11-05T02:28:56Z | `f7c070cf0148cef08b55f301dbb4852a79cafcdd` | Public domain |
 | `ie-15a.svg` | [IFCO 15A.svg](https://commons.wikimedia.org/wiki/File:IFCO_15A.svg) · [rev 1156294180](https://commons.wikimedia.org/wiki/Special:PermanentLink/1156294180) | 2024-06-27T20:51:21Z | `dbdd76a29c6e4a854e602c9598772ce10a935a25` | Public domain |
+| `ie-18.svg` | [IFCO 18 (Cinema).svg](https://commons.wikimedia.org/wiki/File:IFCO_18_(Cinema).svg) · [rev 1192258045](https://commons.wikimedia.org/wiki/Special:PermanentLink/1192258045) | 2024-06-27T20:53:32Z | `4c6309d5985312bec339e527e92c335dc095b167` | Public domain |
 | `jp-g.svg` | [Eirin Rated G.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_G.svg) · [rev 1225619553](https://commons.wikimedia.org/wiki/Special:PermanentLink/1225619553) | 2025-05-23T18:19:07Z | `7b65342d0763d749a9e214167a44a45667604a82` | Public domain |
 | `jp-pg12.svg` | [Eirin Rated PG12.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_PG12.svg) · [rev 1115701609](https://commons.wikimedia.org/wiki/Special:PermanentLink/1115701609) | 2025-05-23T18:20:12Z | `4c5b0592d7322c7db7fad000a8cdf629bc088ad9` | Public domain |
 | `jp-r15+.svg` | [Eirin Rated R15+.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_R15%2B.svg) · [rev 1225619565](https://commons.wikimedia.org/wiki/Special:PermanentLink/1225619565) | 2025-05-23T18:21:22Z | `072a3db33c35b95cc9487ac10df751f41475e775` | Public domain |
@@ -75,16 +79,12 @@ digest except where the table records removal of an external DTD. The drawings a
 
 | Rating key | Reason |
 | --- | --- |
-| `ca-18a` | Commons download unavailable |
-| `ca-g` | Commons download unavailable |
 | `ca-r` | Commons download unavailable |
 | `fr-10` | Commons download unavailable |
-| `fr-18` | Commons download unavailable |
 | `ie-12` | Commons download unavailable |
 | `ie-12a` | Commons download unavailable |
 | `ie-15` | Commons download unavailable |
 | `ie-16` | Commons download unavailable |
-| `ie-18` | Commons download unavailable |
 | `ie-g` | Commons download unavailable |
 | `ie-pg` | Commons download unavailable |
 | `us-nr` | No matching free SVG found |

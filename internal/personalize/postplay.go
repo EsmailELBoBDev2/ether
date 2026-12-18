@@ -173,6 +173,10 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 	var reads sync.WaitGroup
 	reads.Go(func() {
 		if stored, ok := e.catalog.(interface {
+			PostPlayMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
+		}); ok {
+			matches, recommendations, matchesErr = stored.PostPlayMatches(listCtx, user, tk)
+		} else if stored, ok := e.catalog.(interface {
 			DetailMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
 		}); ok {
 			matches, recommendations, matchesErr = stored.DetailMatches(listCtx, user, tk)

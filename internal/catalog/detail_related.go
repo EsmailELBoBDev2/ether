@@ -51,7 +51,7 @@ func (c *Catalog) PostPlayTitle(ctx context.Context, key core.RatingKey) (*core.
 	if err != nil {
 		return nil, err
 	}
-	items, err := c.readDetailTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key=?`, int64(key))
+	items, err := c.readPostPlayTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key=?`, int64(key))
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,16 @@ func (c *Catalog) PostPlayTitle(ctx context.Context, key core.RatingKey) (*core.
 	return t, nil
 }
 
+type postPlayListsKey struct{}
+
 func (c *Catalog) readDetailTitles(ctx context.Context, query string, args ...any) ([]core.Title, error) {
+	if ctx.Value(postPlayListsKey{}) != true {
+		return c.queryTitlesUnfiltered(ctx, query, args...)
+	}
+	return c.readPostPlayTitles(ctx, query, args...)
+}
+
+func (c *Catalog) readPostPlayTitles(ctx context.Context, query string, args ...any) ([]core.Title, error) {
 	items, err := c.queryTitleRowsUnfiltered(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -81,7 +90,7 @@ func (c *Catalog) readDetailTitles(ctx context.Context, query string, args ...an
 	}
 	factsCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	if err := c.hydrateFacts(factsCtx, items, core.TitleFacts(factsFull&^factsVisibility)); err != nil {
+	if err := c.hydrateStoredFacts(factsCtx, items, factsFull&^factsVisibility); err != nil {
 		core.ReportIncompleteDetailRows(ctx)
 	}
 	return items, nil
@@ -125,7 +134,7 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 // ReleasedDetailCollection reads stored franchise members under discovery policy.
 func (c *Catalog) ReleasedDetailCollection(ctx context.Context, viewer *core.User, id int64) ([]core.Title, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	_, items, err := c.readDetailCollection(ctx, id)
+	_, items, err := c.readDetailCollection(context.WithValue(ctx, postPlayListsKey{}, true), id)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +217,11 @@ func (c *Catalog) DetailNextEpisode(ctx context.Context, key core.RatingKey) (*c
 		})
 	}
 	return nil, err
+}
+
+// PostPlayMatches retains available candidates if optional credits cannot be read.
+func (c *Catalog) PostPlayMatches(ctx context.Context, viewer *core.User, key core.RatingKey) ([]core.Title, []core.Title, error) {
+	return c.DetailMatches(context.WithValue(ctx, postPlayListsKey{}, true), viewer, key)
 }
 
 // DetailMatches reads both published sources and the legacy recommendation

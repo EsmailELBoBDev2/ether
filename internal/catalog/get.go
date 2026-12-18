@@ -517,7 +517,7 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		return c.storeShowDetails(work, t, d, crowd)
 	}
 	if cold {
-		fillErr := c.waitForPublication(ctx, showRefreshKey(id), fetch)
+		fillErr := c.waitForShowPublication(ctx, key, fetch)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -1334,23 +1334,22 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	c.cacheMu.RUnlock()
 	var seasons []core.Title
-	if !key.Allocated() && c.TMDBConfigured() && (complete || core.ColdDetail(ctx, key)) {
+	if c.TMDBConfigured() && (complete || core.ColdDetail(ctx, key)) {
 		if _, err := c.Get(ctx, key); err != nil {
 			return nil, err
 		}
-		held, err := c.hasStoredShowChildren(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		if held {
-			c.loadSeasonsLater(ctx, key.TMDB(), nil)
-			return c.storedShowEpisodes(ctx, key)
+		if !key.Allocated() {
+			held, err := c.hasStoredShowChildren(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+			if held {
+				c.loadSeasonsLater(ctx, key.TMDB(), nil)
+				return c.storedShowEpisodes(ctx, key)
+			}
 		}
 	}
 	if (complete || cold) && c.TMDBConfigured() {
-		if _, err := c.Get(ctx, key); err != nil {
-			return nil, err
-		}
 		// Unknown season premieres can be established by their first dated
 		// episode. Future seasons are outside the aired episode listing.
 		seasons, err = c.scanTitleKeys(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+

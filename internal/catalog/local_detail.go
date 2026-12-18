@@ -111,7 +111,11 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 			signalHydrationPublication(bg)
 			return nil
 		}
-		fillErr = c.waitForPublication(ctx, refresh, fetch)
+		if key.Kind() == core.KindShow {
+			fillErr = c.waitForShowPublication(ctx, key, fetch)
+		} else {
+			fillErr = c.waitForPublication(ctx, refresh, fetch)
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -262,6 +266,15 @@ func (c *Catalog) hasStoredShowChildren(ctx context.Context, key core.RatingKey)
 	})
 }
 
+// A title and its children share one cold wait within the response.
+func (c *Catalog) waitForShowPublication(ctx context.Context, key core.RatingKey, fetch func(context.Context) error) error {
+	type result struct{ err error }
+	wait, _ := reqmemo.Do(ctx, fmt.Sprintf("catalog:show-publication:%p:%d", c, key), func() (result, error) {
+		return result{err: c.waitForPublication(ctx, showRefreshKey(key.TMDB()), fetch)}, nil
+	})
+	return wait.err
+}
+
 func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fillErr error) (*core.Title, error) {
 	if errors.Is(fillErr, context.Canceled) {
 		return nil, fillErr
@@ -272,6 +285,9 @@ func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fil
 	}
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return nil, err
+	}
+	if errors.Is(fillErr, core.ErrDetailPending) {
+		return nil, core.ErrNotAvailable
 	}
 	if fillErr != nil {
 		return nil, coldPublicationError(fillErr)

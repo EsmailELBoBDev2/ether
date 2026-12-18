@@ -448,7 +448,7 @@ func TestColdShowChildrenListsSeasonAfterUndatedSpecialsNotFound(t *testing.T) {
 	}
 }
 
-func TestColdShowSummaryWithoutPublicationReturnsCompletedError(t *testing.T) {
+func TestColdShowPublicationFailureKeepsStoredSummary(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -457,28 +457,34 @@ func TestColdShowSummaryWithoutPublicationReturnsCompletedError(t *testing.T) {
 		{"provider unavailable", errors.New("provider unavailable"), http.StatusServiceUnavailable},
 		{"provider not found", core.ErrNotFound, http.StatusNotFound},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := &coldDetailProvider{showErr: tc.err}
-			f, show := coldShowSummaryFixture(t, p)
-			for _, suffix := range []string{"/children", "", "/allLeaves"} {
-				w := coldShowRequest(t.Context(), f.srv, show, suffix)
-				if w.Code != tc.code {
-					t.Fatalf("%s: status=%d, want %d: %s", suffix, w.Code, tc.code, w.Body)
+		for _, stored := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stored=%t", tc.name, stored), func(t *testing.T) {
+				p := &coldDetailProvider{showErr: tc.err}
+				f, show := coldShowFixture(t, p, stored)
+				want := tc.code
+				if stored {
+					want = http.StatusOK
 				}
-				if tc.code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
-					t.Fatalf("%s: missing Retry-After", suffix)
+				for _, suffix := range []string{"/children", "", "/allLeaves"} {
+					w := coldShowRequest(t.Context(), f.srv, show, suffix)
+					if w.Code != want {
+						t.Fatalf("%s: status=%d, want %d: %s", suffix, w.Code, want, w.Body)
+					}
+					if want == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+						t.Fatalf("%s: missing Retry-After", suffix)
+					}
 				}
-			}
-			if p.shows.Load() != 1 {
-				t.Fatalf("provider called %d times during the miss cooldown", p.shows.Load())
-			}
-		})
+				if p.shows.Load() != 1 {
+					t.Fatalf("provider called %d times during the miss cooldown", p.shows.Load())
+				}
+			})
+		}
 	}
 }
 
-func TestColdShowSummaryWithPublicationInFlightIsPending(t *testing.T) {
+func TestColdShowSummaryServesWhilePublicationIsInFlight(t *testing.T) {
 	p := &coldDetailProvider{showStarted: make(chan struct{}), showRelease: make(chan struct{})}
-	f, show := coldShowSummaryFixture(t, p)
+	f, show := coldShowFixture(t, p, true)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -498,46 +504,36 @@ func TestColdShowSummaryWithPublicationInFlightIsPending(t *testing.T) {
 	ctx := core.WithColdPublicationWait(t.Context(), 0)
 	for _, suffix := range []string{"/children", "", "/allLeaves"} {
 		w := coldShowRequest(ctx, f.srv.router, show, suffix)
-		mc := readPendingDetailResponse(t, w).MediaContainer
-		if mc.Size != 0 || len(mc.Metadata) != 0 || len(mc.Directory) != 0 {
-			t.Fatalf("%s: expected an empty pending container, got %s", suffix, w.Body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d, want 200 while the provider is held: %s", suffix, w.Code, w.Body)
 		}
 	}
 }
 
-func TestColdAllLeavesReturnsCompletedSeasonError(t *testing.T) {
+func TestColdAllLeavesServesPublishedShowAfterSeasonFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
-		code int
 	}{
-		{"provider unavailable", errors.New("provider unavailable"), http.StatusServiceUnavailable},
-		{"provider not found", core.ErrNotFound, http.StatusNotFound},
+		{"provider unavailable", errors.New("provider unavailable")},
+		{"provider not found", core.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
 			close(release)
 			p := &coldDetailProvider{release: release, seasonCount: 1, seasonErr: tc.err, seasons: map[int]int{}}
-			f, show := coldShowSummaryFixture(t, p)
+			f, show := coldShowFixture(t, p, true)
 			for range 2 {
 				w := coldShowRequest(t.Context(), f.srv, show, "/allLeaves")
-				if w.Code != tc.code {
-					t.Fatalf("status=%d, want %d: %s", w.Code, tc.code, w.Body)
+				if w.Code != http.StatusOK {
+					t.Fatalf("status=%d, want 200: %s", w.Code, w.Body)
 				}
-				if tc.code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
-					t.Fatal("missing Retry-After")
-				}
-			}
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			if p.seasons[1] != 1 {
-				t.Fatalf("season fetched %d times during the miss cooldown", p.seasons[1])
 			}
 		})
 	}
 }
 
-func coldShowSummaryFixture(t *testing.T, p *coldDetailProvider) (*fixture, core.RatingKey) {
+func coldShowFixture(t *testing.T, p *coldDetailProvider, stored bool) (*fixture, core.RatingKey) {
 	t.Helper()
 	db := store.OpenTest(t)
 	c, err := catalog.New(db, p, config.Catalog{}, nil)
@@ -546,11 +542,13 @@ func coldShowSummaryFixture(t *testing.T, p *coldDetailProvider) (*fixture, core
 	}
 	t.Cleanup(c.Close)
 	show := core.ShowKey(7331)
-	if err := c.UpsertTitle(t.Context(), core.Title{
-		Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: 7331}, Title: "Listed show",
-		Released: fixedNow.Add(-24 * time.Hour),
-	}, true); err != nil {
-		t.Fatal(err)
+	if stored {
+		if err := c.UpsertTitle(t.Context(), core.Title{
+			Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: 7331}, Title: "Listed show",
+			Released: fixedNow.Add(-24 * time.Hour),
+		}, true); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f := newFixture(func(d *testServerDeps) {
 		d.Catalog = c

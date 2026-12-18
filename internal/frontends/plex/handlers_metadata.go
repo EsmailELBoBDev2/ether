@@ -1018,7 +1018,9 @@ func (s *Server) showOnDeck(ctx context.Context, pr *Request, show frontend.Rati
 		vis := s.visibilityCtx(ctx)
 		for _, season := range seasons {
 			if season.Season > 0 && season.ChildCount > 0 && s.visibleTitleWith(seasonCtx, vis, pr.User, &season) {
-				eps, _ = s.metadataChildren(frontend.WithColdDetail(ctx, season.Key), pr, season.Key)
+				// The show already admitted its background fill. The optional
+				// On Deck block must not join a separate season publication.
+				eps, _ = s.metadataChildren(s.exp().NoProviderWait(ctx), pr, season.Key)
 				break
 			}
 		}

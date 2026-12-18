@@ -96,7 +96,7 @@ func newFrontDoorWithProxyAuth(tracker *startup.Tracker, log *slog.Logger, proxy
 		DatabaseOutage: f.dbOutage.Load,
 		WaitForOpen: func(r *http.Request) time.Duration {
 			if r.Method == http.MethodGet && plexHubOverview("plex", r) {
-				return frontend.PlexHomeFirstPaintBudget
+				return frontend.HomeFirstPaintBudget
 			}
 			return 0
 		},

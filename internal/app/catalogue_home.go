@@ -74,7 +74,7 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 	firstPaintBudget := responseBudget
 	if hub {
 		responseBudget = 1900 * time.Millisecond
-		firstPaintBudget = frontend.PlexHomeFirstPaintBudget
+		firstPaintBudget = frontend.HomeFirstPaintBudget
 	}
 	timed := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Plex viewers are admitted for the lookup. A cold first-paint

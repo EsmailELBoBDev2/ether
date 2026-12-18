@@ -25,7 +25,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 	cutoff, stop := frontend.HomeResponseCutoff(ctx)
 	defer stop()
 	// Continue waiting for the first rows past the ordinary partial cutoff.
-	deadline := time.Now().Add(frontend.PlexHomeFirstPaintBudget)
+	deadline := time.Now().Add(frontend.HomeFirstPaintBudget)
 	done := ctx.Done()
 	if requestDeadline, ok := ctx.Deadline(); done != nil && ok && requestDeadline.Before(deadline) {
 		deadline = requestDeadline

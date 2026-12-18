@@ -819,7 +819,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 	}
 }
 
-func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+func (s *Server) preloadHubRows(ctx context.Context, pr *Request, hubs []frontend.Hub, related bool) context.Context {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -836,7 +836,7 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			pre.PreloadStored(ctx, keys)
 		}
 	}
-	if hc.related != 0 {
+	if related {
 		var titles []frontend.Title
 		for _, hub := range hubs {
 			titles = append(titles, hub.Items...)
@@ -844,6 +844,11 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		ctx = s.preloadHomeRowFacts(ctx, pr, titles)
 		ctx = s.withRatingBatch(ctx, pr.User, titles)
 	}
+	return ctx
+}
+
+func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+	ctx = s.preloadHubRows(ctx, pr, hubs, hc.related != 0)
 	pages := make([]hubRender, 0, len(hubs))
 	for _, h := range hubs {
 		spec := hubSpec{Hub: h}
@@ -2140,18 +2145,40 @@ func containsInt(xs []int, x int) bool {
 // title's own credits and collection, and are not the viewer's to see when
 // the title is hidden. Non-title keys are left to their own handlers.
 func (s *Server) relatedSourceVisible(ctx context.Context, pr *Request, k frontend.RatingKey) bool {
+	_, permitted, _ := s.relatedSource(ctx, pr, k)
+	return permitted
+}
+
+// relatedSource shares the title read between authorization, the legacy
+// missing-key response, and section attribution.
+func (s *Server) relatedSource(ctx context.Context, pr *Request, k frontend.RatingKey) (*frontend.Title, bool, error) {
 	if k.IsPluginItemKey() {
 		ctx = frontend.WithNoContainerExpand(ctx)
 		title, err := s.kindItem(ctx, pr, k)
-		return err == nil && title != nil && s.plexMetaRatingAllowed(ctx, pr.User, title)
+		return title, err == nil && title != nil && s.plexMetaRatingAllowed(ctx, pr.User, title), err
 	}
-	return s.detailRelated(ctx, pr).SourceVisible(ctx, pr.User, k)
+	var title *frontend.Title
+	var lookupErr error
+	loaded := false
+	lookup := func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
+		if !loaded {
+			title, lookupErr = s.metadataTitle(ctx, pr, key)
+			loaded = true
+		}
+		return title, lookupErr
+	}
+	visible := s.newDetailRelated(ctx, lookup).SourceVisible(ctx, pr.User, k)
+	return title, visible, lookupErr
 }
 
 func (s *Server) detailRelated(ctx context.Context, pr *Request) frontend.DetailRelated {
-	return s.exp().NewDetailRelated(frontend.DetailRelatedOptions{Source: s.recommender(), Visibility: s.visibilityCtx(ctx), Get: func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
+	return s.newDetailRelated(ctx, func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
 		return s.metadataTitle(ctx, pr, key)
-	}})
+	})
+}
+
+func (s *Server) newDetailRelated(ctx context.Context, lookup func(context.Context, frontend.RatingKey) (*frontend.Title, error)) frontend.DetailRelated {
+	return s.exp().NewDetailRelated(frontend.DetailRelatedOptions{Source: s.recommender(), Visibility: s.visibilityCtx(ctx), Get: lookup})
 }
 
 func (s *Server) warnRelatedRender(ctx context.Context, err error) {
@@ -2226,21 +2253,30 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, &model.MediaContainer{})
 		return
 	}
-	sourceVisible := err == nil && s.relatedSourceVisible(ctx, pr, k)
-	if err == nil && !sourceVisible && strings.HasPrefix(r.URL.Path, "/hubs/") {
-		// Only genuinely absent catalogue identities receive the legacy empty
-		// response; authorization failures retain a refusal.
-		if _, lookupErr := s.metadataTitle(ctx, pr, k); errors.Is(lookupErr, frontend.ErrNotFound) {
+	if err != nil {
+		writeHTTPError(w, http.StatusNotFound)
+		return
+	}
+	title, visible, lookupErr := s.relatedSource(ctx, pr, k)
+	if k.IsPluginItemKey() {
+		// Keep the metadata projection's context separate from the plugin
+		// authorization lookup, which suppresses container expansion.
+		title, lookupErr = s.metadataTitle(ctx, pr, k)
+	}
+	if !visible {
+		// Legacy hubs answer with an empty container for a missing identity.
+		if errors.Is(lookupErr, frontend.ErrNotFound) && strings.HasPrefix(r.URL.Path, "/hubs/") {
 			s.write(w, r, hubContainer())
 			return
 		}
-	}
-	if !sourceVisible {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	mc := hubContainer()
-	title, lookupErr := s.metadataTitle(ctx, pr, k)
+	if !k.IsPluginItemKey() && title == nil {
+		// Non-title keys can bypass the source visibility lookup.
+		title, lookupErr = s.metadataTitle(ctx, pr, k)
+	}
 	if lookupErr == nil {
 		if sec, ok := s.sectionForTitle(ctx, title); ok {
 			mc.LibrarySectionID = model.Ptr(sec.ID)
@@ -2336,10 +2372,8 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.postPlayHub(ctx, pr, k, row)
 			return hub, ok && pr.versionErr == nil
-		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
-			ctx, pr := withOptionalDetailRequest(ctx, pr)
-			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
-			return projected, pr.versionErr == nil
+		}, func(ctx context.Context, hubs []frontend.Hub) []model.Hub {
+			return s.renderPostPlayRelated(ctx, pr, k, hubs)
 		})
 	if err != nil {
 		s.log.Debug("postplay related hubs", "key", k, "err", err)

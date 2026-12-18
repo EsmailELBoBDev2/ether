@@ -38,13 +38,6 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 	if len(queries) == 0 {
 		return nil, nil
 	}
-	if len(queries) == 1 {
-		p, err := s.Browse(ctx, queries[0])
-		if err != nil {
-			return nil, err
-		}
-		return []BrowsePage{p}, nil
-	}
 
 	out := make([]BrowsePage, len(queries))
 	libID := queries[0].LibraryID

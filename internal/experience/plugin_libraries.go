@@ -1570,7 +1570,7 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 		}
 		responseexpiry.Note(ctx, boundary)
 	}
-	page, err := s.readPluginLibraryItems(ctx, v, lib, q, nil)
+	page, err := s.readPluginLibraryItems(ctx, v, lib, q)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -1617,7 +1617,7 @@ func IndexedPluginLibraryBrowse(lib core.Library, q frontend.ItemQuery) bool {
 	}
 }
 
-func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, _ func() context.Context) (core.Page, error) {
+func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) (core.Page, error) {
 	return s.readPluginLibraryIndexedItems(ctx, v, lib, q)
 }
 

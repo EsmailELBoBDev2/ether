@@ -309,8 +309,10 @@ func (s *Service) browseViewerHistoryShelf(ctx context.Context, q BrowseQuery, p
 	if plan.viewerID <= 0 {
 		return BrowsePage{}, nil
 	}
-	rolled = strings.Replace(rolled, "w.user_id = ? AND w.last_viewed_at > 0",
-		"w.user_id = ? AND (w.last_viewed_at > 0 OR w.view_count > 0 OR w.view_offset_ns > 0)", 1)
+	rolled = strings.NewReplacer(
+		"w.user_id = ? AND w.last_viewed_at > 0", "w.user_id = ? AND (w.last_viewed_at > 0 OR w.view_count > 0 OR w.view_offset_ns > 0)",
+		"w.user_id=? AND w.last_viewed_at>0", "w.user_id=? AND (w.last_viewed_at>0 OR w.view_count>0 OR w.view_offset_ns>0)",
+	).Replace(rolled)
 	cols := prefixedItemCols("i.")
 	from := "rolled h CROSS JOIN plugin_items i"
 	where, args := plan.fullWhereAndArgs()
@@ -345,7 +347,16 @@ func (s *Service) browseViewerHistoryShelf(ctx context.Context, q BrowseQuery, p
 		item.LastViewedSortAt = viewedAt
 		items = append(items, item)
 	}
-	return BrowsePage{Items: items, Total: len(items)}, rows.Err()
+	if err := rows.Err(); err != nil {
+		return BrowsePage{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return BrowsePage{}, err
+	}
+	if err := s.hydrateArtSlice(ctx, items); err != nil {
+		return BrowsePage{}, err
+	}
+	return BrowsePage{Items: items, Total: len(items)}, nil
 }
 
 func rolledBrowseHistoryCTE(partHistory string) string {

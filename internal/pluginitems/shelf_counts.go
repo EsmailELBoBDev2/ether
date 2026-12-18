@@ -34,8 +34,12 @@ CREATE TABLE plugin_shelf_item_count (
 	kind TEXT NOT NULL, item_ref TEXT NOT NULL, total BIGINT NOT NULL,
 	PRIMARY KEY(kind,item_ref)
 );
-CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref,item_ref);
 ` + shelfCountBackfill
+	memberRef := "member_ref"
+	if d == store.Postgres {
+		memberRef += ` COLLATE "C"`
+	}
+	ddl += "CREATE INDEX plugin_item_members_reverse ON plugin_item_members(" + memberRef + ",item_ref);"
 
 	const prefix = "INSERT INTO plugin_shelf_item_count(kind,item_ref,total) "
 	const update = " ON CONFLICT(kind,item_ref) DO UPDATE SET total=plugin_shelf_item_count.total+excluded.total;"
@@ -48,9 +52,9 @@ CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref,item_
 	memberAdd := prefix + "SELECT 'member',NEW.item_ref,1 WHERE " + liveNew + update
 	memberRemove := "UPDATE plugin_shelf_item_count SET total=total-1 WHERE kind='member' AND item_ref=OLD.item_ref AND " + liveOld + ";" +
 		clear + "'member' AND item_ref=OLD.item_ref AND total=0;"
-	activate := prefix + "SELECT 'member',item_ref,COUNT(*) FROM plugin_item_members WHERE member_ref=NEW.item_ref GROUP BY item_ref" + update
-	deactivate := prefix + "SELECT 'member',item_ref,-COUNT(*) FROM plugin_item_members WHERE member_ref=OLD.item_ref GROUP BY item_ref" + update +
-		clear + "'member' AND total=0 AND item_ref IN (SELECT item_ref FROM plugin_item_members WHERE member_ref=OLD.item_ref);"
+	activate := prefix + "SELECT 'member',item_ref,COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=NEW.item_ref GROUP BY item_ref" + update
+	deactivate := prefix + "SELECT 'member',item_ref,-COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=OLD.item_ref GROUP BY item_ref" + update +
+		clear + "'member' AND total=0 AND item_ref IN (SELECT item_ref FROM plugin_item_members WHERE " + memberRef + "=OLD.item_ref);"
 
 	for _, trigger := range []struct{ table, event, name, when, body string }{
 		{"plugin_item_parts", "INSERT", "shelf_count_add", "", partAdd},

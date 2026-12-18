@@ -231,11 +231,11 @@ func TestPluginShelfAppliesViewerRestrictionsBeforeSQLLimit(t *testing.T) {
 		name          string
 		size, blocked int
 		wantItems     int
-		wantTruncated bool
 	}{
 		{name: "fills past the old window", size: 540, blocked: 520, wantItems: 20},
 		{name: "exhausts with a short shelf", size: 525, blocked: 520, wantItems: 5},
 		{name: "fills at the candidate cap", size: 5_100, blocked: 4_980, wantItems: 20},
+		{name: "all titles blocked", size: 5_100, blocked: 5_100, wantItems: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -269,19 +269,24 @@ FROM fixture`, tc.size, lib.ID, tc.blocked, int(contentrating.EnforceLevelOf("R"
 			svc.d.PageExclusions = func(context.Context, *core.User, core.MediaType) LibraryPageExclusions {
 				return LibraryPageExclusions{}
 			}
-			svc.d.ViewerRules = func(*core.User) (int64, bool) { return 1, true }
 			viewer := &core.User{ID: 1, IsOwner: true, MaxContentRating: "PG"}
 			svc.d.Active = func(context.Context, int64) (*core.User, error) { return viewer, nil }
 			rowsResult, err := svc.PluginLibraryRows(ctx, viewer, core.Device{}, "88", "")
 			rows := rowsResult.Rows
-			if err != nil || rowsResult.ScanTruncated != tc.wantTruncated {
+			if err != nil || rowsResult.ScanTruncated {
 				t.Fatalf("shelves: truncated=%v err=%v", rowsResult.ScanTruncated, err)
+			}
+			if tc.wantItems == 0 {
+				if len(rows) != 0 {
+					t.Fatalf("all titles blocked: got %d rows", len(rows))
+				}
+				return
 			}
 			if len(rows) == 0 {
 				t.Fatal("eligible shelf missing")
 			}
 			row := rows[0]
-			if len(row.Items) != tc.wantItems || row.Items[0].Key != core.PluginKey(int64(tc.blocked+1)) || row.ScanTruncated != tc.wantTruncated {
+			if len(row.Items) != tc.wantItems || row.Items[0].Key != core.PluginKey(int64(tc.blocked+1)) || row.ScanTruncated {
 				t.Fatalf("eligible shelf: items=%d truncated=%v", len(row.Items), row.ScanTruncated)
 			}
 		})

@@ -43,7 +43,7 @@ import { useTitle } from "../../lib/titles";
 import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
-import { decisionReasonLabel, networkReasonLabel } from "./types";
+import { decisionReasonLabel, mp4InterleaveRemuxLabel, networkReasonLabel } from "./types";
 import {
   activityMediaSubtitle,
   DASH,
@@ -217,6 +217,7 @@ function timelineMessage(entry: TimelineEntry) {
 }
 
 function conversionReason(kind: PlayDetail["reasonKind"] | undefined, detail = "") {
+  if (kind === "mp4_interleave") return mp4InterleaveRemuxLabel();
   const why = kind && kind !== "other" ? reasonPhrase(kind, detail) : "";
   return why ? t("Converted because of {reason}", { reason: why }) : "";
 }

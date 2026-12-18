@@ -15,6 +15,7 @@ import (
 	"strconv"
 
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -24,33 +25,26 @@ import (
 //go:embed anton.ttf
 var rankDisplayFont []byte
 
-type rankedLayout uint8
-
-const (
-	rankedInsetPoster rankedLayout = iota
-	rankedWide
-)
-
 // Ranked shares the existing bounded, coalescing durable overlay cache. It is
 // invoked only on an authorized image request, never during row construction.
 func (s *Service) Ranked(ctx context.Context, source []byte, rank int, wide bool, widths ...int) ([]byte, string, error) {
-	layout := rankedInsetPoster
+	layout := rankedstyle.Portrait
 	if wide {
-		layout = rankedWide
+		layout = rankedstyle.Wide
 	}
 	return s.ranked(ctx, source, rank, layout, widths...)
 }
 
-// RankedPoster keeps the full-bleed portrait and draws the number inside it.
+// RankedPoster draws the selected portrait rank treatment.
 func (s *Service) RankedPoster(ctx context.Context, source []byte, rank, width int) ([]byte, string, error) {
-	return s.ranked(ctx, source, rank, rankedInsetPoster, width)
+	return s.ranked(ctx, source, rank, rankedstyle.Portrait, width)
 }
 
-func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout rankedLayout, widths ...int) ([]byte, string, error) {
+func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout string, widths ...int) ([]byte, string, error) {
 	if rank < 1 || rank > 10 {
 		return nil, "", errors.New("invalid rank")
 	}
-	wide := layout == rankedWide
+	wide := layout == rankedstyle.Wide
 	baseWidth := 500
 	if wide {
 		baseWidth = 960
@@ -88,17 +82,13 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout ra
 	}
 	hash := sha256.New()
 	_, _ = hash.Write(source)
-	if layout == rankedInsetPoster {
-		_, _ = fmt.Fprintf(hash, "ranked-inset-v4:anton:%d:%d:jpeg88", rank, width)
-	} else {
-		_, _ = fmt.Fprintf(hash, "ranked-v6:anton:%d:%t:%d:jpeg88", rank, wide, width)
-	}
+	_, _ = fmt.Fprintf(hash, "ranked:%s:%s:anton:%d:%d:jpeg88", rankedstyle.RendererVersion, layout, rank, width)
 	data, err := s.generated.get(ctx, hex.EncodeToString(hash.Sum(nil)), render)
 	return data, "image/jpeg", err
 }
 
-func rankedComposite(poster image.Image, rank int, layout rankedLayout, w int) *image.RGBA {
-	wide := layout == rankedWide
+func rankedComposite(poster image.Image, rank int, layout string, w int) *image.RGBA {
+	wide := layout == rankedstyle.Wide
 	baseWidth, h := 500, w*3/2
 	if wide {
 		baseWidth, h = 960, w*9/16
@@ -108,11 +98,18 @@ func rankedComposite(poster image.Image, rank int, layout rankedLayout, w int) *
 		return image.Rect(scale(x0), scale(y0), scale(x1), scale(y1))
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	if layout == rankedInsetPoster {
+	if !wide {
 		scaleRankedCover(dst, poster)
-		// Leave the top and bottom clear for title art. The left inset and
-		// width leave room for the stroke and both digits of 10.
-		rankedInsetNumber(dst, rank, area(28, 262, 260, 488))
+		switch layout {
+		case rankedstyle.Inset:
+			rankedInsetNumber(dst, rank, area(28, 262, 260, 488))
+		case rankedstyle.Corner:
+			paintRankedCorner(dst, rank)
+		case rankedstyle.Caption:
+			paintRankedCaption(dst, rank)
+		case rankedstyle.Edge:
+			paintRankedEdge(dst, rank)
+		}
 		return dst
 	}
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{14, 15, 19, 255}), image.Point{}, draw.Src)

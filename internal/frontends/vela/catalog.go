@@ -1333,6 +1333,9 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 func rowTitleWire(presentation frontend.RowPresentation, card object, title frontend.Title) object {
 	wire := maps.Clone(card)
 	wire["name"] = title.Title
+	if presentation.Numbered {
+		versionRankedCardArtwork(wire)
+	}
 	applyRowEpisodeCount(presentation, wire, title)
 	return wire
 }

@@ -814,7 +814,7 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 			if inner.Has("collection") || inner.Has("ranked") || inner.Has("collectionCard") || inner.Has(wideCardImageParam) {
 				r = r.Clone(r.Context())
 				q := r.URL.Query()
-				for _, name := range []string{"collection", "ranked", "rankshape", "rv", "collectionCard", wideCardImageParam} {
+				for _, name := range []string{"collection", "ranked", "rankshape", rankedStyleParam, "rv", "collectionCard", wideCardImageParam} {
 					if v := inner.Get(name); v != "" {
 						q.Set(name, v)
 					}

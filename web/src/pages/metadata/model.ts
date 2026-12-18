@@ -680,6 +680,7 @@ export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
     size: settings.size,
     accent: settings.accent,
     ratingStyle: settings.ratingStyle,
+    ...(settings.ratingSources !== null ? { ratingSources: [...settings.ratingSources] } : {}),
     artworkMode: settings.artworkMode,
     logoSize: settings.logoSize,
     vignette: settings.vignette,

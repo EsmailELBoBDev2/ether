@@ -693,6 +693,7 @@ export function ArtworkSettings() {
     const normalized = withInferredEnabled(next);
     if (JSON.stringify(normalized) === JSON.stringify(draft)) return;
     history.commit(normalized);
+    return normalized;
   };
   const allPresets = [...customPresets, ...STUDIO_PRESETS];
   const overlaysActive = inferOverlaysEnabled(draft);
@@ -1752,7 +1753,12 @@ export function ArtworkSettings() {
           format={importFormat}
           onClose={() => setImportFormat(null)}
           onApply={(result) => {
-            commitDraft(importStudioDraft(draft, importFormat, result));
+            const applied = commitDraft(importStudioDraft(draft, importFormat, result));
+            if (applied) {
+              toast.success(t("Design added"), {
+                action: { label: t("Undo"), onClick: () => history.undoIfCurrent(applied) },
+              });
+            }
             setSelectedId(null);
             setImportFormat(null);
           }}

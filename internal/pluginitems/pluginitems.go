@@ -175,8 +175,8 @@ CREATE INDEX IF NOT EXISTS plugin_item_field_tally_console_count
 `
 	// Repair installations where migration 7 already ran. PostgreSQL bounds
 	// index keys for long plugin facet values using the existing count index.
-	store.Register("pluginitems", 75, consoleFacetCountIndex)
-	store.RegisterDialect("pluginitems", 75, store.Postgres, "SELECT 1;")
+	store.Register("pluginitems", 76, consoleFacetCountIndex)
+	store.RegisterDialect("pluginitems", 76, store.Postgres, "SELECT 1;")
 
 	fieldTallyMigration := func(from string) string {
 		return `

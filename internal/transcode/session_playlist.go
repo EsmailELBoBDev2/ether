@@ -14,6 +14,25 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// ResumeHLSStart reuses a published opening when an explicit start retries
+// a run that was throttled before the client reached its first fragment.
+func (s *Session) ResumeHLSStart() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.cur
+	if !s.followsHLSRequestsLocked() || s.closed || s.startupFailed || s.inputFailed ||
+		s.inputRecoveryPending || r == nil || !r.paused || r.finished || r.stopped ||
+		r.startSeg < s.encoderPlayheadLocked() || !s.segmentPublishedLocked(r.track, r.startSeg) {
+		return false
+	}
+	s.reqSeq++
+	s.movedBy = s.reqSeq
+	s.confirmPlayheadLocked(r.startSeg, s.reqSeq, true)
+	s.throttleLocked()
+	s.broadcastLocked()
+	return true
+}
+
 // WaitHLSHeaderRecovery lets the master route reuse the active encoder
 // instead of opening another source while its rendition is being replaced.
 func (s *Session) WaitHLSHeaderRecovery(ctx context.Context) (bool, error) {

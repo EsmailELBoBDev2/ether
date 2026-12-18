@@ -812,25 +812,22 @@ func (s *Service) loadPlaylistTitles(ctx context.Context, v *core.User, keys []c
 	}
 	if len(catalogKeys) > 0 {
 		if s.d.CachedGetMany != nil {
-			for start := 0; start < len(catalogKeys); start += playlistTitleBatchSize {
-				chunk := catalogKeys[start:min(start+playlistTitleBatchSize, len(catalogKeys))]
-				titles, err := s.d.CachedGetMany(ctx, chunk)
-				if err != nil {
-					return nil, err
+			titles, err := s.d.CachedGetMany(ctx, catalogKeys)
+			if err != nil {
+				return nil, err
+			}
+			loaded := make([]core.Title, 0, len(titles))
+			for _, k := range catalogKeys {
+				if t, ok := titles[k]; ok && t.Key == k {
+					loaded = append(loaded, t)
 				}
-				loaded := make([]core.Title, 0, len(titles))
-				for _, k := range chunk {
-					if t, ok := titles[k]; ok && t.Key == k {
-						loaded = append(loaded, t)
-					}
-				}
-				allowed, err := s.allowTitles(ctx, v, loaded)
-				if err != nil {
-					return nil, err
-				}
-				for _, t := range allowed {
-					out[t.Key] = t
-				}
+			}
+			allowed, err := s.allowTitles(ctx, v, loaded)
+			if err != nil {
+				return nil, err
+			}
+			for _, t := range allowed {
+				out[t.Key] = t
 			}
 		} else {
 			for _, k := range catalogKeys {

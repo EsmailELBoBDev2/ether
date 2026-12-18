@@ -219,23 +219,21 @@ func saveHomeReleases(ctx context.Context, tx *sql.Tx, t core.Title, dates *tmdb
 // TheatricalOnlyMovies requires positive cinema evidence and no dated home release.
 func (c *Catalog) TheatricalOnlyMovies(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]bool {
 	out := map[core.RatingKey]bool{}
-	for batch := range store.Chunks(keys, 500) {
-		args := make([]any, 0, len(batch))
-		for _, key := range batch {
-			args = append(args, key)
+	if len(keys) == 0 {
+		return out
+	}
+	filter, args := c.keyMembership("key", false, keys)
+	rows, err := c.db.QueryContext(ctx, `SELECT key FROM catalog_home_release
+		WHERE checked=1 AND theatrical=1 AND earliest_ts=0 AND `+filter, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err == nil {
+			out[key] = true
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT key FROM catalog_home_release
- WHERE checked=1 AND theatrical=1 AND earliest_ts=0 AND key IN (`+placeholders(len(args))+`)`, args...)
-		if err != nil {
-			return out
-		}
-		for rows.Next() {
-			var key core.RatingKey
-			if err := rows.Scan(&key); err == nil {
-				out[key] = true
-			}
-		}
-		rows.Close()
 	}
 	return out
 }

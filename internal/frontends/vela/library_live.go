@@ -86,23 +86,14 @@ func (i *instance) libraryLive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	views, err := i.host.Experience.Views(r.Context(), v)
-	if err != nil {
-		fail(w, err, r)
+	id := r.PathValue("id")
+	view, err := i.loadRowLibrary(r, v, id)
+	if errors.Is(err, frontend.ErrNotFound) {
+		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	id := r.PathValue("id")
-	var view frontend.View
-	found := false
-	for _, candidate := range views {
-		if candidate.ID == id {
-			view = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
-		problem(w, 404, "not-found", "not_found")
+	if err != nil {
+		fail(w, err, r)
 		return
 	}
 	q := r.URL.Query()
@@ -228,23 +219,14 @@ func (i *instance) libraryLivePlay(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_live_mode")
 		return
 	}
-	views, err := i.host.Experience.Views(r.Context(), v)
-	if err != nil {
-		fail(w, err, r)
+	id := r.PathValue("id")
+	view, err := i.loadRowLibrary(r, v, id)
+	if errors.Is(err, frontend.ErrNotFound) {
+		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	id := r.PathValue("id")
-	var view frontend.View
-	found := false
-	for _, candidate := range views {
-		if candidate.ID == id {
-			view = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
-		problem(w, 404, "not-found", "not_found")
+	if err != nil {
+		fail(w, err, r)
 		return
 	}
 	tab, ok := findLiveTab(view, b.Tab)

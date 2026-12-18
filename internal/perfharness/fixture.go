@@ -642,7 +642,12 @@ func (g *generator) titles(s Scale) error {
 			for ep := 1; opened && ep <= s.EpisodesPerSeason; ep++ {
 				ekey := core.EpisodeKey(id, season, ep)
 				etitle := fmt.Sprintf("Episode %d", ep)
-				if err := g.insert("catalog_titles", titleCols, int64(ekey), "episode", i, fmt.Sprintf("tt8%03d%02d%02d", i%1000, season, ep), 0, int64(key), id, title, stitle, season, ep, etitle, etitle, strings.ToLower(etitle), "", "", day.Year(), day.Unix(), 0, 0, 2700, "", "en", "", "", 0, 0, 0, "", "", "", 0, "", 0, 0, 0, day.Unix(), fresh, 1, fresh, ""); err != nil {
+				episodeAdded := day.Unix()
+				if sweep {
+					ordinal := (i-1)*leaves + (season-1)*s.EpisodesPerSeason + ep
+					episodeAdded = fresh - int64(ordinal)*60
+				}
+				if err := g.insert("catalog_titles", titleCols, int64(ekey), "episode", i, fmt.Sprintf("tt8%03d%02d%02d", i%1000, season, ep), 0, int64(key), id, title, stitle, season, ep, etitle, etitle, strings.ToLower(etitle), "", "", day.Year(), day.Unix(), 0, 0, 2700, "", "en", "", "", 0, 0, 0, "", "", "", 0, "", 0, 0, 0, episodeAdded, fresh, 1, fresh, ""); err != nil {
 					return err
 				}
 				g.eps = append(g.eps, ekey)

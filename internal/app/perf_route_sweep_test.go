@@ -790,7 +790,7 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
-	if err := pinRouteSweepMovieShelves(ctx, a); err != nil {
+	if err := pinRouteSweepShelves(ctx, a); err != nil {
 		return err
 	}
 	if err := a.state.Scrobble(ctx, viewer.ID, core.MovieKey(perfharness.SweepAnchorMovie)); err != nil {
@@ -805,30 +805,45 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	return a.registrar.RefreshOwner(ctx)
 }
 
-func pinRouteSweepMovieShelves(ctx context.Context, a *App) error {
-	page, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, "recommended"))
+func pinRouteSweepShelves(ctx context.Context, a *App) error {
+	// Anchor the top of Home on the same stocked sources at both sizes.
+	// Keep the rest of the template available to the ordinary row planner.
+	home, _ := a.personalize.Page(ctx, core.PageHome)
+	if err := pinRouteSweepPage(ctx, a, home, map[string]int{
+		personalize.KindContinue: 1, personalize.SourceCollectionCards: 2,
+		personalize.KindRecentlyAdded: 3, personalize.KindPopular: 4,
+	}); err != nil {
+		return err
+	}
+
+	tab := a.libraryRowsTab(ctx, core.LibraryMovies)
+	if tab == "" {
+		return fmt.Errorf("movie library has no recommendations tab")
+	}
+	movies, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, tab))
 	if err != nil {
 		return err
 	}
+	return pinRouteSweepPage(ctx, a, movies, map[string]int{
+		personalize.KindTopGenre: 2, personalize.KindRecentlyAdded: 3,
+	})
+}
+
+func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions map[string]int) error {
 	pinned := 0
 	for i := range page.Rows {
-		var position int
-		switch page.Rows[i].Source.Kind {
-		case personalize.KindTopGenre:
-			position = 2
-		case personalize.KindRecentlyAdded:
-			position = 3
-		default:
+		position, ok := positions[page.Rows[i].Source.Kind]
+		if !ok {
 			continue
 		}
 		page.Rows[i].Placement.Mode = core.PlacementPinned
 		page.Rows[i].Placement.Position = position
 		pinned++
 	}
-	if pinned != 2 {
-		return fmt.Errorf("movie recommendations template is missing a sweep shelf")
+	if pinned != len(positions) {
+		return fmt.Errorf("page %s is missing a sweep shelf", page.Key)
 	}
-	_, err = a.personalize.SavePage(ctx, page)
+	_, err := a.personalize.SavePage(ctx, page)
 	return err
 }
 

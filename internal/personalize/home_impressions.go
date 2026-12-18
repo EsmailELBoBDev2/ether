@@ -214,8 +214,10 @@ func (r *recorder) writeHomeWindows(ctx context.Context, keys []homeWindowKey, b
 		args = append(args, key.viewer, key.window)
 	}
 	stored := map[homeWindowKey][]homeObservation{}
+	// PostgreSQL would infer text for standalone VALUES parameters.
+	values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT),CAST(? AS BIGINT)),", len(keys)), ",")
 	rows, err := db.QueryContext(ctx, `SELECT user_id,window_id,payload FROM personalize_home_impressions
-		WHERE (user_id,window_id) IN (VALUES `+recommendationValues(len(keys), 2)+`)`, args...)
+		WHERE (user_id,window_id) IN (VALUES `+values+`)`, args...)
 	if err != nil {
 		return err
 	}

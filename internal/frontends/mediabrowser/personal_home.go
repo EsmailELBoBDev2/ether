@@ -935,7 +935,7 @@ func (i *instance) personalHomeRows(ctx context.Context, v *frontend.Viewer, dev
 	return frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 }
 
-func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, viewID string, window recommendationWindow) (rows []frontend.Row, plugin bool, err error) {
+func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, viewID string, window *recommendationWindow) (rows []frontend.Row, plugin bool, err error) {
 	if reader, ok := i.host.Experience.(frontend.PluginLibraryRowsReader); ok {
 		result, err := reader.PluginLibraryRows(ctx, v, dev, viewID, "")
 		if !errors.Is(err, frontend.ErrNotFound) {
@@ -943,9 +943,12 @@ func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, 
 		}
 	}
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementLibrary, ViewID: viewID, Limit: personalRowFetch}
-	ctx = frontend.WithRowSnapshotProjection(ctx, fmt.Sprintf("%s/%d/%d", window.media, window.categories, window.items), func(rows []frontend.Row) []frontend.Row {
-		return window.project(v, viewID, rows)
-	})
+	if window != nil {
+		projection := *window
+		ctx = frontend.WithRowSnapshotProjection(ctx, fmt.Sprintf("%s/%d/%d", projection.media, projection.categories, projection.items), func(rows []frontend.Row) []frontend.Row {
+			return projection.project(v, viewID, rows)
+		})
+	}
 	rows, err = frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 	return rows, false, err
 }
@@ -1637,7 +1640,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	if scoped {
 		ctx = frontend.WithPluginLibraryOpen(ctx)
 	}
-	rows, plugin, err := i.personalLibraryRows(ctx, v, device(r), viewID, window)
+	rows, plugin, err := i.personalLibraryRows(ctx, v, device(r), viewID, &window)
 	if errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, []any{})
 		return

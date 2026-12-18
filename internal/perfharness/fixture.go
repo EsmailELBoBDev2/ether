@@ -615,7 +615,7 @@ func (g *generator) titles(s Scale) error {
 		homeReleased := rel.AddDate(0, 0, 42)
 		if stockRecent {
 			homeReleased = g.now.Add(-time.Duration(i-SweepAnchorMovie+1) * time.Minute)
-			rel = homeReleased.AddDate(0, 0, -42)
+			rel = homeReleased.AddDate(0, 0, -1)
 		}
 		sortTitle, added := window(title, rel.Unix(), i, commonMovies)
 		if sweep && i == SweepAnchorMovie {
@@ -664,8 +664,8 @@ func (g *generator) titles(s Scale) error {
 		if s.HasSharedCatalogue() && i == s.sharedMovies {
 			g.sharedCredits = len(g.people.dealt)
 		}
-		// The movie's home release was checked: it reached home media six
-		// weeks after the cinema.
+		// The home media release was checked. Most movies reached home
+		// media six weeks after the cinema.
 		if err := g.insert("catalog_home_release", "key,checked,earliest_ts,fallback_admitted,attempted_at", int64(key), 1, homeReleased.Unix(), 0, fresh); err != nil {
 			return err
 		}

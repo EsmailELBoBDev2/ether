@@ -675,6 +675,9 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		fetchLimit = max(prefix*4, 50)
 	}
 	pool, scoped := e.scopedLibraryPool(ctx, core.LibraryID(sectionID), t, false)
+	if scoped && pool == nil {
+		return nil
+	}
 	var personal []core.Title
 	if sectionID > 0 && e.opts.PersonalRecent != nil {
 		var err error
@@ -691,9 +694,6 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
 	var titles []core.Title
 	if scoped {
-		if pool == nil {
-			return nil
-		}
 		titles = pool.recent
 	} else {
 		var page core.Page

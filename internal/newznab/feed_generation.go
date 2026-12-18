@@ -43,6 +43,11 @@ func FeedGenerationUpgrades(indexers []config.Indexer) []FeedGenerationUpgrade {
 			u.Previous = legacyFeedGeneration(cfg)
 			upgrades = append(upgrades, u)
 		}
+		// Also preserve rows written by the first result-fingerprint build.
+		if previous := resultFingerprint(cfg, true); previous != u.Current {
+			u.Previous = previous
+			upgrades = append(upgrades, u)
+		}
 	}
 	return upgrades
 }
@@ -56,6 +61,10 @@ func legacyFeedGeneration(cfg config.Indexer) string {
 }
 
 func feedGeneration(cfg config.Indexer) string {
+	return resultFingerprint(cfg, false)
+}
+
+func resultFingerprint(cfg config.Indexer, firstVersion bool) string {
 	kind := cfg.Kind
 	if kind == "" {
 		kind = config.IndexerKindNewznab
@@ -64,7 +73,7 @@ func feedGeneration(cfg config.Indexer) string {
 	switch {
 	case cfg.IsTorrent():
 		protocol = "torrent"
-	case protocol == "" && !cfg.IsBuiltin():
+	case protocol == "" && (firstVersion || !cfg.IsBuiltin()):
 		protocol = "usenet"
 	}
 	identity := struct {
@@ -75,12 +84,16 @@ func feedGeneration(cfg config.Indexer) string {
 		Definition, Plugin                 string
 		Settings                           map[string]string `json:",omitempty"`
 	}{
-		Endpoint: feedEndpoint(cfg), Kind: kind, Protocol: protocol,
+		Endpoint: feedEndpoint(cfg, firstVersion), Kind: kind, Protocol: protocol,
 		Language: langtag.CanonicalBCP47(cfg.Language), Anime: namedAnimeSource(cfg),
 	}
 	if hasRecentFeed(cfg) {
-		identity.Movies = sortedFeedCategories(cfg.MovieCategories)
-		identity.TV = sortedFeedCategories(cfg.TVCategories)
+		movies, tv := cfg.MovieCategories, cfg.TVCategories
+		if firstVersion {
+			movies, tv = recentMovieAndTVCategories(cfg)
+		}
+		identity.Movies = sortedFeedCategories(movies)
+		identity.TV = sortedFeedCategories(tv)
 	}
 	switch kind {
 	case config.IndexerKindCardigann:
@@ -88,7 +101,7 @@ func feedGeneration(cfg config.Indexer) string {
 		identity.Definition, identity.Settings = cfg.Definition, cfg.Settings
 	case config.IndexerKindAddon:
 		identity.Plugin = cfg.Plugin
-		identity.OwnLibrary = cfg.OwnLibrary
+		identity.OwnLibrary = cfg.OwnLibrary && !firstVersion
 	}
 	raw, _ := json.Marshal(identity)
 	sum := sha256.Sum256(raw)
@@ -104,9 +117,9 @@ func sortedFeedCategories(categories []int) []int {
 	return slices.Compact(out)
 }
 
-func feedEndpoint(cfg config.Indexer) string {
+func feedEndpoint(cfg config.Indexer, firstVersion bool) string {
 	raw := strings.TrimSpace(cfg.URL)
-	if cfg.IsStremio() {
+	if cfg.IsStremio() && !firstVersion {
 		if base, err := config.StremioBaseURL(raw); err == nil {
 			base.ForceQuery = false
 			base.RawFragment = ""

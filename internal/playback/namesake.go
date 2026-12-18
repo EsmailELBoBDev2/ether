@@ -443,7 +443,7 @@ type runtimeTracker struct {
 	usable       func(*generation, *core.Resolution) bool
 	votes        []runtimeVote
 	pending      []runtimePending
-	matchedCount int
+	matched      bool
 	consensus    bool
 	consensusDur time.Duration
 	fallbackGen  *generation
@@ -506,11 +506,12 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 	}
 	minDur := max(5*time.Minute, time.Duration(0.40*float64(t.Runtime)))
 	if t.Type == core.TypeEpisode {
-		if shortEpisodeRuntime(t, probed) {
-			// Require both an episode-length file and a substantial fraction
-			// of the catalogue length before a short cut can vote.
-			minDur = max(15*time.Minute, time.Duration(0.35*float64(t.Runtime)))
-		}
+		legacyFloor := max(minDur, t.Runtime/2)
+		// Newly eligible short cuts must be at least 15 minutes and 35%
+		// of the catalogue length to keep partial files out. Preserve
+		// the existing floor for programmes already eligible below 15 min.
+		shortFloor := max(15*time.Minute, time.Duration(0.35*float64(t.Runtime)))
+		minDur = min(legacyFloor, shortFloor)
 	}
 	if t.Type == core.TypeMovie && t.Runtime >= 30*time.Minute && minDur < 15*time.Minute {
 		minDur = 15 * time.Minute
@@ -538,7 +539,7 @@ func shortEpisodeRuntime(t *core.Title, probed time.Duration) bool {
 // Recheck old short-cut verdicts on the probe path. The original file still
 // has to pass all identity, pack and sample checks before it can vote.
 func withEpisodeRuntimeReprobe(ctx context.Context, t *core.Title) context.Context {
-	if t == nil || t.Type != core.TypeEpisode || t.Runtime <= 0 || runtimeVerdictsReadOnly(ctx) {
+	if t == nil || t.Type != core.TypeEpisode || t.Runtime <= 0 {
 		return ctx
 	}
 	return core.WithRuntimeReprobe(ctx, t.Key, func(r core.Release) bool {
@@ -600,7 +601,7 @@ func (rt *runtimeTracker) observeMatch() {
 	defer rt.mu.Unlock()
 	// A matching probe vetoes an override even when a mirror of the same
 	// release previously produced a different probe.
-	rt.matchedCount++
+	rt.matched = true
 }
 
 func (rt *runtimeTracker) observeMismatch(r core.Release, probed time.Duration, eligible, requiresThree bool) (runtimeDecision, time.Duration, []core.Release) {
@@ -609,7 +610,7 @@ func (rt *runtimeTracker) observeMismatch(r core.Release, probed time.Duration, 
 	if !eligible {
 		return runtimeRejectImmediate, 0, nil
 	}
-	if rt.consensus && rt.matchedCount == 0 && durationsAgree(rt.consensusDur, probed) {
+	if rt.consensus && !rt.matched && durationsAgree(rt.consensusDur, probed) {
 		return runtimeAcceptLive, rt.consensusDur, nil
 	}
 	seenPending := false
@@ -627,7 +628,7 @@ func (rt *runtimeTracker) observeMismatch(r core.Release, probed time.Duration, 
 	}
 	agree, med := rt.clusterLocked(probed)
 	total := len(rt.votes)
-	if rt.matchedCount == 0 && agree >= 3 && agree*2 > total {
+	if !rt.matched && agree >= 3 && agree*2 > total {
 		rt.consensus = true
 		rt.consensusDur = med
 		var disagree []core.Release
@@ -640,10 +641,19 @@ func (rt *runtimeTracker) observeMismatch(r core.Release, probed time.Duration, 
 		rt.pending = nil
 		return runtimeAcceptLive, med, disagree
 	}
-	if rt.matchedCount == 0 && agree >= 2 && agree*2 > total && rt.fallbackGen == nil && !rt.clusterRequiresThreeLocked(probed) {
+	if !rt.matched && agree >= 2 && agree*2 > total && rt.fallbackGen == nil && !rt.clusterRequiresThreeLocked(probed) {
 		return runtimeHoldFallback, med, nil
 	}
 	return runtimeDefer, 0, nil
+}
+
+func (rt *runtimeTracker) agreedRuntime() time.Duration {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.matched {
+		return 0
+	}
+	return rt.consensusDur
 }
 
 func (rt *runtimeTracker) clusterRequiresThreeLocked(target time.Duration) bool {
@@ -661,7 +671,7 @@ func (rt *runtimeTracker) tryStashFallback(g *generation, res *core.Resolution, 
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.closed || rt.fallbackGen != nil || rt.matchedCount > 0 || rt.consensus {
+	if rt.closed || rt.fallbackGen != nil || rt.matched || rt.consensus {
 		return false
 	}
 	rt.fallbackGen = g
@@ -673,7 +683,7 @@ func (rt *runtimeTracker) tryStashFallback(g *generation, res *core.Resolution, 
 func (rt *runtimeTracker) takeFallback() (*generation, *core.Resolution, time.Duration, []core.Release, bool) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.fallbackGen == nil || rt.matchedCount > 0 {
+	if rt.fallbackGen == nil || rt.matched {
 		return nil, nil, 0, nil, false
 	}
 	agree, med := rt.clusterLocked(rt.fallbackDur)
@@ -703,7 +713,7 @@ func (rt *runtimeTracker) commitPendingRejections(ctx context.Context, m *Manage
 	pending := rt.pending
 	consensus := rt.consensus
 	consensusDur := rt.consensusDur
-	matched := rt.matchedCount > 0
+	matched := rt.matched
 	rt.pending = nil
 	rt.mu.Unlock()
 	// Keep the existing temporary deferral for other episode runtime

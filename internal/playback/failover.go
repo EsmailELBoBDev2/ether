@@ -2501,6 +2501,13 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		singleEpisode := effTitle.Type == core.TypeEpisode && effTitle.KindLevel == "" &&
 			!namesakeTitleConflict(effTitle, res.Release) && episodeRuntimeCandidate(res.Release, src.Name())
 		if singleEpisode && !slotMismatch && !runtimeAllowed {
+			if mismatch && facts != nil && facts.consensusExpected == effTitle.Runtime &&
+				durationsAgree(facts.consensusRuntime, mi.Duration) {
+				mismatch = false
+				if !tentative {
+					m.recordConsensusRuntime(ctx, s.title, facts.consensusRuntime, true)
+				}
+			}
 			// The show's observed episode lengths can corroborate a longer
 			// cut, but cannot excuse a sample or other severe shortfall.
 			if !durationsAgree(effTitle.Runtime, mi.Duration) && !shortEpisodeRuntime(effTitle, mi.Duration) &&

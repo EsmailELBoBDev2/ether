@@ -2058,7 +2058,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	} else if playbackSearch(ctx) && (!req.PreferredOnly || pickedSlot) {
 		followingSearch := hasExclude && core.IsAutoVersionSelector(req.Prefer) && s.activeLiveSearch(searchCacheKey(sreq)) != nil
 		forceFresh = forceFresh || (!followingSearch && s.searchNeedsRefresh(ctx, t, sreq))
-	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 {
+	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 && !s.hasRuntimeReprobe(ctx, t.Key) {
 		if e, ok := s.getAvailability(ctx, int64(t.Key)); ok && !e.available {
 			// With cached-only off, a remembered unavailable answer older
 			// than unavailableRecheck may predate a download that has since

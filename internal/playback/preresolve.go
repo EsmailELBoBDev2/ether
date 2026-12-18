@@ -360,6 +360,11 @@ type probeCache struct {
 	fileScope string
 	// Set on a Play snapshot when the warm opening prefetch is still pending.
 	confirmOpening bool
+	// A read-only warm probe can pass its independently corroborated episode
+	// runtime to Play. The original runtime prevents reusing the decision
+	// after a metadata or owner edit.
+	consensusRuntime  time.Duration
+	consensusExpected time.Duration
 }
 
 // Prewarm implements core.Prewarmer: it resolves, opens, probes (including
@@ -1593,7 +1598,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					lastErr = pinnedOpenError(res.Release, err)
 					break
 				}
-				if fromResume && reason == core.PrewarmNextEpisode && !errors.Is(err, errRuntimeMismatchDeferred) && permanentSourceFailure(err) && !e.isAborted() {
+				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) && !e.isAborted() {
 					_ = m.ReplaceWarmSource(ctx, &u, key, caps, res.Release, opts.StartOffset, title.Runtime, err)
 					return
 				}
@@ -1797,6 +1802,17 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if len(facts.points) == 0 {
 			facts.points = generation.timeMapSnapshot().Points
 			facts.pointsSource = ""
+		}
+		if runtimeVerdictsReadOnly(ctx) && title.Type == core.TypeEpisode {
+			agreed := rt.agreedRuntime()
+			if shortEpisodeRuntime(title, agreed) && durationsAgree(agreed, infoSnap.Duration) {
+				facts.consensusRuntime = agreed
+				facts.consensusExpected = title.Runtime
+				if len(res.NZB) > 0 {
+					facts.nzbHash = nzbHash(res.NZB)
+				}
+				facts.fileScope = encodeFileScope(res.Release.SelectedFileScope())
+			}
 		}
 		if facts.info.Estimated || facts.info.StreamListIncomplete {
 			facts = nil

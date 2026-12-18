@@ -329,12 +329,13 @@ type ConsoleRelease struct {
 	Route string `json:"route,omitempty"`
 }
 
-// ConsoleSearch is an interactive search answer.
+// ConsoleRuntimeConsensus reports the two lengths shown in Availability.
 type ConsoleRuntimeConsensus struct {
 	ReleaseMinutes   int `json:"releaseMinutes"`
 	CatalogueMinutes int `json:"catalogueMinutes"`
 }
 
+// ConsoleSearch is an interactive search answer.
 type ConsoleSearch struct {
 	RuntimeConsensus *ConsoleRuntimeConsensus `json:"runtimeConsensus,omitempty"`
 	Outcome          core.AttemptOutcome      `json:"outcome,omitzero"`

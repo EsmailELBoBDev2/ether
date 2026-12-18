@@ -361,3 +361,28 @@ func TestShortEpisodeRuntimeConsensus(t *testing.T) {
 		}
 	})
 }
+
+func TestPlayUsesRuntimeAgreedByShortEpisodeReleases(t *testing.T) {
+	const actual = 42 * time.Minute
+	h := newHarness(t, []*fakeRelease{
+		mkv("r1", 100_000, actual-time.Second),
+		mkv("r2", 100_000, actual),
+		mkv("r3", 100_000, actual),
+	}, []string{"r1", "r2", "r3"})
+	h.catalog.titles[epKey].Runtime = 84 * time.Minute
+	for i, name := range []string{"Boundary.Bay.S01E01.1080p-GROUPA", "Boundary.Bay.S01E01.720p-GROUPB", "Boundary.Bay.S01E01.1080p-GROUPC"} {
+		h.resolver.candidates[i].Name = name
+	}
+	cat := &namesakeCatalog{fakeCatalog: h.catalog}
+	h.m.deps.Catalog = cat
+	rec := &rejectCollector{Resolver: h.resolver}
+	h.m.deps.Resolver = rec
+
+	ps := h.prepare(owner, epKey, "c1")
+	if ps.Info.Duration != actual || cat.updated[epKey] != actual {
+		t.Fatalf("played = %v, persisted = %v, want %v", ps.Info.Duration, cat.updated[epKey], actual)
+	}
+	if len(rec.rejected) != 0 {
+		t.Fatalf("agreeing releases were rejected: %v", rec.rejected)
+	}
+}

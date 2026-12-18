@@ -105,6 +105,17 @@ WHERE NOT EXISTS (SELECT 1 FROM resolver_bad b WHERE b.release_id=r.release_id A
 	return nil
 }
 
+func (s *Service) hasRuntimeReprobe(ctx context.Context, key core.RatingKey) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.rejections[key] {
+		if r.RuntimeRejection != "" && core.CanReprobeRuntime(ctx, key, r) {
+			return true
+		}
+	}
+	return false
+}
+
 type runtimeAllowanceKey struct {
 	title   core.RatingKey
 	release string

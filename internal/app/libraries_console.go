@@ -920,8 +920,6 @@ func (c *librariesConsole) handler() http.Handler {
 			return
 		}
 		if arr {
-			c.app.arrMu.Lock()
-			defer c.app.arrMu.Unlock()
 			attachFolders := attach
 			attach = func(tx *sql.Tx, lib core.Library) ([]string, error) {
 				ctx := r.Context()
@@ -974,7 +972,13 @@ func (c *librariesConsole) handler() http.Handler {
 			}
 			lib, err = c.app.libraries.CreateCollection(r.Context(), body.Name, body.CollectionID, media, present, options...)
 		} else {
+			if arr {
+				c.app.arrMu.Lock()
+			}
 			lib, err = c.app.libraries.CreateWithSources(r.Context(), body.Name, media, body.Rules, body.VisibilityDefault, present, attach, options...)
+			if arr {
+				c.app.arrMu.Unlock()
+			}
 		}
 		if err != nil {
 			if errors.Is(err, libraries.ErrSelfLibraryRule) {

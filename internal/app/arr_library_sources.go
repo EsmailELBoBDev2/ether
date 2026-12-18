@@ -87,18 +87,23 @@ func rewriteArrLibrarySources(ctx context.Context, tx *sql.Tx, dialect store.Dia
 			return err
 		}
 		next := make([]string, 0, len(current))
+		changed := false
 		for _, source := range current {
-			if core.IsArrCatalogueSource(source) {
-				source, err = rewrite(source)
-				if err != nil {
-					return err
-				}
-			}
-			if source != "" && !slices.Contains(next, source) {
+			if !core.IsArrCatalogueSource(source) {
 				next = append(next, source)
+				continue
+			}
+			replacement, err := rewrite(source)
+			if err != nil {
+				return err
+			}
+			changed = changed || replacement != source
+			if replacement == source || replacement != "" &&
+				!slices.Contains(current, replacement) && !slices.Contains(next, replacement) {
+				next = append(next, replacement)
 			}
 		}
-		if slices.Equal(current, next) {
+		if !changed {
 			continue
 		}
 		raw, err := json.Marshal(next)

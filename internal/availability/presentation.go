@@ -83,9 +83,6 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if !s.usable("") && !s.usable(core.ProtocolTorrent) && !hasHTTPPlaybackSource(s.cfg()) {
 		out.Message = "No playback provider is enabled."
 	}
-	if s.d.Active != nil && s.d.Active() && c.Verify {
-		out.Message = "Source checks are paused while playback is active; feed monitoring can continue."
-	}
 	feeds := s.d.Feeds.FeedSources()
 	feedRows, err := s.consoleFeedRows(ctx, feeds)
 	if err != nil {

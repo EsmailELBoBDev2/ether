@@ -52,8 +52,8 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 			return nil
 		}
 		live := s.cfg().Availability
-		if s.d.Active != nil && s.d.Active() && !feed {
-			return context.Canceled
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if (feed && kind != channelSearch && !live.Monitor) || (!feed && !s.checksEnabled(live)) {
 			return context.Canceled

@@ -57,6 +57,7 @@ type Deps struct {
 	// Search reads cached releases for season detail evidence.
 	Search           func(context.Context, core.SearchRequest) ([]core.Release, error)
 	Active           func() bool
+	VerifyContext    func(context.Context) (context.Context, func())
 	Now              func() time.Time
 	Logger           *slog.Logger
 	ConfigGeneration func() uint64
@@ -542,7 +543,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 			s.log.Warn("availability gate review failed", "error", err)
 		}
 	}
-	if s.checksEnabled(cfg) && (s.d.Active == nil || !s.d.Active()) {
+	if s.checksEnabled(cfg) {
 		if err := s.verify(ctx); err != nil && !benign(err) {
 			return err
 		}
@@ -569,12 +570,17 @@ const (
 )
 
 func (s *Service) verify(parent context.Context) error {
+	if s.d.VerifyContext != nil {
+		ctx, release := s.d.VerifyContext(parent)
+		defer release()
+		parent = ctx
+	}
 	freeOnly := false
 	for range maxVerifyPasses {
 		if parent.Err() != nil {
 			return parent.Err()
 		}
-		if _, cfg := s.discoverySnap(); !s.checksEnabled(cfg) || (s.d.Active != nil && s.d.Active()) {
+		if _, cfg := s.discoverySnap(); !s.checksEnabled(cfg) {
 			return nil
 		}
 		more, err := s.verifyPass(parent, freeOnly)
@@ -734,7 +740,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	retryWithoutGate := false
 	var eligible []queued
 	checkingTitle := make(map[core.RatingKey]bool)
-	hashes := []string{}
+	var cacheWork []queued
 	cacheTargets := make(map[queued]spendingTarget)
 	fileTargets := make(map[queued]*core.ReleaseTarget)
 	fresh := map[core.RatingKey]bool{}
@@ -838,7 +844,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		eligible = append(eligible, q)
 		checkingTitle[q.key] = true
 		if protocol == core.ProtocolTorrent && r.InfoHash != "" {
-			hashes = append(hashes, r.InfoHash)
+			cacheWork = append(cacheWork, q)
 			cacheTargets[q] = spendingTarget{title: *t, releaseName: r.Name}
 			fileTargets[q] = accepted.Target
 		}
@@ -847,24 +853,48 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	if len(work) == 0 {
 		return true, nil
 	}
-	if len(hashes) > 0 && s.hasTorrentCacheCheck() {
-		if _, c := s.discoverySnap(); !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
-			return false, nil
+	if len(cacheWork) > 0 && s.hasTorrentCacheCheck() {
+		type cacheResult struct {
+			cached, definitive bool
+			files              [][]debrid.File
 		}
-		opCtx, op := s.startSpending(parent, "cache", "")
-		bctx, cancel := context.WithTimeout(s.budgetContext(opCtx, verifyCheck), 15*time.Second)
-		cached, files, definitive := s.checkTorrentCache(bctx, hashes)
-		cancel()
-		var answers []spendingAnswer
-		for _, q := range work {
-			target, ok := cacheTargets[q]
-			if ok {
-				r, _ := s.decode(q.raw)
-				answers = append(answers, spendingAnswer{target: target,
-					result: cacheSpendingResult(cached[r.InfoHash] || cached[strings.ToLower(r.InfoHash)], definitive)})
+		results := make(map[queued]cacheResult, len(cacheWork))
+		for len(cacheWork) > 0 {
+			if parent.Err() != nil {
+				return false, parent.Err()
 			}
+			if _, c := s.discoverySnap(); !s.checksEnabled(c) {
+				return false, nil
+			}
+			batchSize := len(cacheWork)
+			if s.d.Active != nil && s.d.Active() {
+				batchSize = 1
+			}
+			batch := cacheWork[:batchSize]
+			cacheWork = cacheWork[batchSize:]
+			hashes := make([]string, 0, batchSize)
+			for _, q := range batch {
+				r, _ := s.decode(q.raw)
+				hashes = append(hashes, r.InfoHash)
+			}
+			opCtx, op := s.startSpending(parent, "cache", "")
+			bctx, cancel := context.WithTimeout(s.budgetContext(opCtx, verifyCheck), 15*time.Second)
+			cached, files, definitive := func() (map[string]bool, map[string][][]debrid.File, bool) {
+				defer cancel()
+				return s.checkTorrentCache(bctx, hashes)
+			}()
+			answers := make([]spendingAnswer, 0, batchSize)
+			for i, q := range batch {
+				hash := strings.ToLower(hashes[i])
+				isCached := cached[hashes[i]] || cached[hash]
+				results[q] = cacheResult{isCached, definitive, files[hash]}
+				answers = append(answers, spendingAnswer{target: cacheTargets[q], result: cacheSpendingResult(isCached, definitive)})
+			}
+			s.finishSpending(parent, op, answers)
 		}
-		s.finishSpending(parent, op, answers)
+		if parent.Err() != nil {
+			return false, parent.Err()
+		}
 		paused := false
 		kept := work[:0]
 		for _, q := range work {
@@ -875,14 +905,13 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				kept = append(kept, q)
 				continue
 			}
-			hash := strings.ToLower(r.InfoHash)
-			isCached := hash != "" && (cached[r.InfoHash] || cached[hash])
+			result := results[q]
 			var cacheRejection string
-			if isCached {
-				cacheRejection = cachedTorrentRejection(cacheTargets[q].title, fileTargets[q], files[hash], nowTime)
+			if result.cached {
+				cacheRejection = cachedTorrentRejection(cacheTargets[q].title, fileTargets[q], result.files, nowTime)
 			}
 			switch {
-			case isCached && cacheRejection == "":
+			case result.cached && cacheRejection == "":
 				verifiedTS := s.now().Unix()
 				retry := s.now().Add(6 * time.Hour).Unix()
 				applied, e := s.completeObservation(parent, q, "verified", "Cached by a configured debrid provider", r.ID, policy, verifiedTS, retry, 1, savedSourceCheck{verifiedTS, "verified", input.checkScopes.torrent})
@@ -894,7 +923,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 					r.ID = q.id
 					s.publishConsoleEvidence(parent, q.key, r, q.source, policy, 1)
 				}
-			case cacheRejection != "" || definitive:
+			case cacheRejection != "" || result.definitive:
 				reason := cmp.Or(cacheRejection, "Not cached by the configured debrid providers")
 				applied, e := s.completeObservation(parent, q, "unavailable", reason, r.ID, policy, 0, now+3600, 1, savedSourceCheck{now, "unavailable", input.checkScopes.torrent})
 				if e != nil {
@@ -906,7 +935,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				}
 				retryWithoutGate = true
 			default:
-				if _, c := s.discoverySnap(); !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
+				if _, c := s.discoverySnap(); !s.checksEnabled(c) {
 					paused = true
 					continue
 				}
@@ -928,7 +957,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		if parent.Err() != nil {
 			return false, parent.Err()
 		}
-		if !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
+		if !s.checksEnabled(c) {
 			return false, nil
 		}
 		f, ok := sources[q.source]
@@ -981,8 +1010,21 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 			}
 			opCtx, op := s.startSpending(parent, "check", f.Name)
 			ctx, stop := context.WithTimeout(s.budgetContext(opCtx, verifyCheck), 20*time.Second)
-			e = s.d.Validator.VerifyFeedCandidate(ctx, t, r)
-			stop()
+			e = func() error {
+				defer stop()
+				keepCheck := false
+				defer func() {
+					if metered && !keepCheck {
+						s.refundDay(parent, checkDay, "checks", 1)
+					}
+				}()
+				if err := parent.Err(); err != nil {
+					return err
+				}
+				err := s.d.Validator.VerifyFeedCandidate(ctx, t, r)
+				keepCheck = parent.Err() == nil && !errors.Is(err, core.ErrBudgetExhausted)
+				return err
+			}()
 			if metered && !errors.Is(e, core.ErrBudgetExhausted) {
 				op.add("check", "", 1)
 			}
@@ -997,11 +1039,6 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				checkAt, checkResult, checkScope = verified, "verified", input.checkScopes.forProtocol(protocol)
 				reason = "Source health checked for this title and quality policy"
 			case errors.Is(e, core.ErrBudgetExhausted):
-				// Refused by another allowance: no candidate was decided, so
-				// the check unit goes back for the retry.
-				if metered {
-					s.refundDay(parent, checkDay, "checks", 1)
-				}
 				state, reason = "unknown", safeReason(e)
 				retry = s.now().Add(time.Hour).Unix()
 				retryWithoutGate = true

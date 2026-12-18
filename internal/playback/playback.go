@@ -375,6 +375,8 @@ type Manager struct {
 	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
+	cancelAvailabilityVerify context.CancelFunc // guarded by mu
+
 	abandonedPrepares map[*flight]flightKey
 	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
 
@@ -1061,6 +1063,9 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 	m.reservations[id] = pending
 	m.pending[user.ID]++
 	m.pendingN++
+	if m.cancelAvailabilityVerify != nil {
+		m.cancelAvailabilityVerify()
+	}
 	m.mu.Unlock()
 	// Yield any background version header probes immediately so playback
 	// preparation never competes for connections or I/O.
@@ -2722,6 +2727,27 @@ func (m *Manager) PlayingCopies(key core.RatingKey) []core.PlayingCopy {
 		session.mu.Unlock()
 	}
 	return copies
+}
+
+// AvailabilityVerifyContext yields checks to the same pending admissions
+// that reserve capacity for new playback. The availability cycle owns the
+// registration until release, and serializes verification on its run mutex.
+func (m *Manager) AvailabilityVerifyContext(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	m.mu.Lock()
+	if m.pendingN > 0 || m.closed || m.draining {
+		m.mu.Unlock()
+		cancel()
+		return ctx, cancel
+	}
+	m.cancelAvailabilityVerify = cancel
+	m.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		m.mu.Lock()
+		m.cancelAvailabilityVerify = nil
+		m.mu.Unlock()
+	}
 }
 
 // Sessions returns snapshots of every live session, oldest first.

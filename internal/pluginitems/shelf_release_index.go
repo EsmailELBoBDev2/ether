@@ -61,19 +61,56 @@ func shelfReleaseSchema(d store.Dialect) string {
 }
 
 type shelfReleaseScope struct {
-	level, field, value string
+	level, field string
+	values       []string
+}
+
+func shelfGenresAllBlocked(values, blocked []string) bool {
+	if len(values) == 0 || len(blocked) == 0 {
+		return false
+	}
+	for _, value := range values {
+		found := false
+		for _, genre := range blocked {
+			if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(genre)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func (p browseQueryPlan) shelfReleasePage(isPG bool, cols, where string, args []any, order string, limit, band int) (string, []any) {
 	scope := p.shelfRelease
+	if len(scope.values) == 1 {
+		return p.shelfReleaseValuePage(isPG, cols, where, args, order, limit, band, scope.values[0])
+	}
+	// Each value supplies at most one page. Deduplicate after merging the
+	// windows, since a multi-value title can belong to several buckets.
+	var queries []string
+	var params []any
+	for _, value := range scope.values {
+		query, pageArgs := p.shelfReleaseValuePage(isPG, cols, where, args, order, limit, band, value)
+		queries = append(queries, "SELECT * FROM ("+query+") bucket")
+		params = append(params, pageArgs...)
+	}
+	return "SELECT DISTINCT * FROM (" + strings.Join(queries, " UNION ALL ") + ") i ORDER BY " + order + " LIMIT ?", append(params, limit)
+}
+
+func (p browseQueryPlan) shelfReleaseValuePage(isPG bool, cols, where string, args []any, order string, limit, band int, bucket string) (string, []any) {
+	scope := p.shelfRelease
 	source := "plugin_shelf_text_release s"
 	lookup := " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=s.item_ref"
 	value := "s.value=?"
-	params := []any{p.libraryID, scope.level, scope.field, scope.value}
+	params := []any{p.libraryID, scope.level, scope.field, bucket}
 	if isPG {
 		lookup = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=s.item_ref LIMIT 1) i"
 		value = "md5(s.value)=md5(CAST(? AS TEXT)) AND s.value=?"
-		params = append(params, scope.value)
+		params = append(params, bucket)
 	} else {
 		index := "plugin_shelf_text_release"
 		if band > 0 {

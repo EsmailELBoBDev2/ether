@@ -570,11 +570,19 @@ func (s *Service) buildBrowsePlan(
 			collectionClauses = clauses
 
 			driverIdx := -1
-			if q.ShelfPolicy != nil && q.CollectionID == 0 && col == "released" && level != "" &&
-				len(q.Levels) == 0 && parentRef == "" && len(clauses) == 1 {
-				clause := clauses[0]
-				if clause.kind == clauseText && !clause.negate && len(clause.vals) == 1 && isTalliedTextType(types[clause.key]) {
-					shelfRelease = &shelfReleaseScope{level: level, field: clause.key, value: clause.vals[0]}
+			if q.ShelfPolicy != nil {
+				blocked := q.ShelfPolicy.Viewer.BlockedGenres
+				for _, clause := range clauses {
+					if clause.kind != clauseText || clause.negate || !isTalliedTextType(types[clause.key]) {
+						continue
+					}
+					if slices.Contains(titleGenreAliases, clause.key) && shelfGenresAllBlocked(clause.vals, blocked) {
+						return browseQueryPlan{empty: true}, nil
+					}
+					if q.CollectionID == 0 && col == "released" && level != "" && len(q.Levels) == 0 && parentRef == "" &&
+						(shelfRelease == nil || len(clause.vals) < len(shelfRelease.values)) {
+						shelfRelease = &shelfReleaseScope{level: level, field: clause.key, values: clause.vals}
+					}
 				}
 			}
 			if parentRef == "" && shelfRelease == nil {
@@ -742,7 +750,9 @@ func (s *Service) buildBrowsePlan(
 	if q.ShelfPolicy != nil {
 		duration := positiveRankField(isPG, q.ShelfPolicy.DurationFields(), true)
 		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
-		predicate, args := q.ShelfPolicy.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)
+		rank := *q.ShelfPolicy
+		rank.ProbeGenreByItem = true
+		predicate, args := rank.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)
 		bw.WriteString(" AND (" + predicate + ")")
 		baseArgs = append(baseArgs, args...)
 	}

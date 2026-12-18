@@ -238,6 +238,8 @@ type Engine struct {
 	flights      map[flightKey]*flight
 	persisting   map[persistKey]*persisting
 	cacheWriters map[string]int
+	persistBytes int64         // decoded bytes charged to active disk writes, guarded by mu
+	persistRoom  chan struct{} // closed when a writer releases its charge, guarded by mu
 	clearingDisk map[string]chan struct{}
 	wg           sync.WaitGroup // fetch goroutines
 	closed       bool
@@ -346,6 +348,7 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 		flights:       map[flightKey]*flight{},
 		persisting:    map[persistKey]*persisting{},
 		cacheWriters:  map[string]int{},
+		persistRoom:   make(chan struct{}),
 		clearingDisk:  map[string]chan struct{}{},
 		discLayouts:   disccache.New(opts.DiscLayoutCacheDir, 256<<20),
 	}

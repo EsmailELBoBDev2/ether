@@ -757,6 +757,20 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 	// the layout or either cache.
 	// Errors are published to their own flight only.
 	write := err == nil && !fromCache && fo.cacheID != "" && e.cache != nil
+	var releaseWrite func()
+	if write {
+		release, reserveErr := e.reserveSegmentWrite(ctx, int64(cap(seg.data)))
+		if reserveErr != nil {
+			seg, err, write = nil, reserveErr, false
+		} else {
+			releaseWrite = release
+			defer func() {
+				if releaseWrite != nil {
+					releaseWrite()
+				}
+			}()
+		}
+	}
 	e.mu.Lock()
 	if fl.decodedClosed {
 		// Given another flight's article: a durable waiter is told it is
@@ -764,6 +778,10 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 		// write failed this flight writes the article itself.
 		winner, won := fl.winner, fl.seg
 		e.mu.Unlock()
+		if releaseWrite != nil {
+			releaseWrite()
+			releaseWrite = nil
+		}
 		if winner != nil {
 			if e.testHook != nil {
 				e.testHook(hookSettledWait, prio)
@@ -771,7 +789,14 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 			<-winner.stored
 			if winner.putErr != nil && won != nil && fo.cacheID != "" && e.cache != nil {
 				winner.retryPut.Do(func() {
-					winner.retryPutErr = e.putSegment(fo.cacheID, key.seg, won)
+					// Peer settlement canceled this flight's context. The
+					// retry still belongs to the engine's cache, as before.
+					release, err := e.reserveSegmentWrite(e.ctx, int64(cap(won.data)))
+					if err == nil {
+						defer release()
+						err = e.putSegment(fo.cacheID, key.seg, won)
+					}
+					winner.retryPutErr = err
 				})
 				fl.putErr = winner.retryPutErr
 			}

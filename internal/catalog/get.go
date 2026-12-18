@@ -1334,6 +1334,19 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	c.cacheMu.RUnlock()
 	var seasons []core.Title
+	if !key.Allocated() && c.TMDBConfigured() && (complete || core.ColdDetail(ctx, key)) {
+		if _, err := c.Get(ctx, key); err != nil {
+			return nil, err
+		}
+		held, err := c.hasStoredShowChildren(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			c.loadSeasonsLater(ctx, key.TMDB(), nil)
+			return c.storedShowEpisodes(ctx, key)
+		}
+	}
 	if (complete || cold) && c.TMDBConfigured() {
 		if _, err := c.Get(ctx, key); err != nil {
 			return nil, err
@@ -1363,6 +1376,11 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	cacheable, err := c.loadSeasons(ctx, key.TMDB(), seasons)
 	if err != nil {
+		// A first open can publish the show and summaries before a season
+		// fails. The published rows remain usable on that same request.
+		if (complete || cold) && len(seasons) > 0 && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			return c.storedShowEpisodes(ctx, key)
+		}
 		return nil, err
 	}
 	// One membership bind keeps statement count fixed even for a series
@@ -1393,6 +1411,17 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		c.cacheMu.Unlock()
 	}
 	return out, nil
+}
+
+// Read all canonical episodes, including Specials and episodes whose older
+// mirror has no season row. queryTitles applies the regular release gates.
+func (c *Catalog) storedShowEpisodes(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
+	items, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+
+		` WHERE type='episode' AND key<5000000000000000 AND show_key=? ORDER BY season ASC, episode ASC`, key)
+	if items == nil && err == nil {
+		items = []core.Title{}
+	}
+	return items, err
 }
 
 // seasonLoads bounds a show's concurrent season fetches.

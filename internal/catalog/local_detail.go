@@ -151,7 +151,7 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	}
 	read := func() ([]core.Title, error) {
 		items, derived, err := c.showSeasonsFromMirror(ctx, show, true)
-		if derived && !c.refreshMissed(refresh) {
+		if err == nil && (derived || len(items) == 0 && show.ChildCount > 0) && !c.refreshMissed(refresh) {
 			_ = c.hydrate(ctx, refresh, 0, repair)
 		}
 		return items, err
@@ -254,10 +254,12 @@ func (c *Catalog) seasonsFromStoredEpisodes(ctx context.Context, show core.Title
 // Use raw row presence to decide whether publication can wait. Release and
 // viewer policy are applied independently when projecting the stored page.
 func (c *Catalog) hasStoredShowChildren(ctx context.Context, key core.RatingKey) (bool, error) {
-	var held bool
-	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles`+
-		c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type IN ('season','episode') AND key<5000000000000000)`, key).Scan(&held)
-	return held, err
+	return reqmemo.Do(ctx, fmt.Sprintf("catalog:stored-show-children:%p:%d", c, key), func() (bool, error) {
+		var held bool
+		err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles`+
+			c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type IN ('season','episode') AND key<5000000000000000)`, key).Scan(&held)
+		return held, err
+	})
 }
 
 func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fillErr error) (*core.Title, error) {

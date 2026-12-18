@@ -333,7 +333,8 @@ func (e *Engine) detailedTaste(ctx context.Context, m *userModel) *Taste {
 	if m == nil || m.taste == nil {
 		return nil
 	}
-	if m.tasteComplete || e.opts.DB == nil {
+	// Only models loaded from a publication can have a separate detail record.
+	if m.tasteComplete || m.publishedInputAt.IsZero() || e.opts.DB == nil {
 		return m.taste
 	}
 	id := m.taste.UserID

@@ -364,16 +364,25 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 				ftsVer = 0
 			}
 		}
-		// Identical registrations also happen at server startup. Only a
-		// real declaration or binding change can enqueue the rebuild.
-		scheduleReindex = ftsVer < currentFTSVersion && (oldHash != declHash || oldLibID != int64(libraryID))
+		// A pending version marks unfinished work, including when this
+		// registration resumes the same declaration after a restart.
+		scheduleReindex = ftsVer < currentFTSVersion
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE plugin_kinds SET library_id = ?, decl = ?, decl_hash = ?, schema_version = ?, fts_version = ? WHERE plugin_id = ? AND kind_key = ?`,
 			int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer, pluginID, decl.Key); err != nil {
 			return KindRecord{}, err
 		}
-		if len(lostLeafLevels) > 0 && !rebuilt && hasTableTx(ctx, tx, store.DialectOf(s.db), "plugin_item_parent_tally") {
-			if err := applyKindParentLeafChangesTx(ctx, tx, pluginID, decl.Key, lostLeafLevels); err != nil {
+		if len(lostLeafLevels) > 0 && !rebuilt {
+			if err := lockFieldPresence(ctx, tx, store.DialectOf(s.db) == store.Postgres, libraryID); err != nil {
+				return KindRecord{}, err
+			}
+			if err := queueParentLeafChangesTx(ctx, tx, pluginID, decl.Key, lostLeafLevels); err != nil {
+				return KindRecord{}, err
+			}
+		}
+		if !scheduleReindex && !rebuilt {
+			scheduleReindex, err = hasPendingParentLeaves(ctx, tx, pluginID, decl.Key)
+			if err != nil {
 				return KindRecord{}, err
 			}
 		}
@@ -383,6 +392,9 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 			return KindRecord{}, err
 		}
 		if rebuilt {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_kind_parent_leaf_repair WHERE plugin_id=? AND kind_key=?`, pluginID, decl.Key); err != nil {
+				return KindRecord{}, err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_kind_rebuilds WHERE plugin_id = ? AND kind_key = ?`, pluginID, decl.Key); err != nil {
 				return KindRecord{}, err
 			}
@@ -1280,14 +1292,15 @@ func (s *Service) startKindReindex(pluginID, kindKey string, libraryID core.Libr
 // released between chunks and field tallies stay consistent incrementally
 // without a monolithic post-loop rebuild transaction (#685).
 func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta) error {
+	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	declJSON, err := json.Marshal(decl)
 	if err != nil {
 		return err
 	}
-	var schemaVersion int64
-	err = s.db.QueryRowContext(ctx, `SELECT schema_version FROM plugin_kinds
-		WHERE plugin_id = ? AND kind_key = ? AND library_id = ? AND decl = ? AND fts_version < ?`,
-		pluginID, kindKey, int64(fallbackLibID), string(declJSON), currentFTSVersion).Scan(&schemaVersion)
+	var schemaVersion, ftsVersion int64
+	err = s.db.QueryRowContext(ctx, `SELECT schema_version,fts_version FROM plugin_kinds
+		WHERE plugin_id = ? AND kind_key = ? AND library_id = ? AND decl = ?`,
+		pluginID, kindKey, int64(fallbackLibID), string(declJSON)).Scan(&schemaVersion, &ftsVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -1295,6 +1308,15 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 		return err
 	}
 	active := kindReindexVersion{schemaVersion: schemaVersion, declJSON: string(declJSON)}
+	if err := s.repairFormerLeaves(ctx, isPG, pluginID, kindKey, fallbackLibID, active); err != nil {
+		if errors.Is(err, errReindexSuperseded) {
+			return nil
+		}
+		return err
+	}
+	if ftsVersion >= currentFTSVersion {
+		return nil
+	}
 	totalItems, _ := s.countKindItems(ctx, pluginID, kindKey)
 	s.setSyncProgress(pluginID, kindKey, syncProgress{
 		running:    true,
@@ -1373,6 +1395,44 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 	return nil
 }
 
+func (s *Service) repairFormerLeaves(ctx context.Context, isPG bool, pluginID, kindKey string, libraryID core.LibraryID, version kindReindexVersion) error {
+	pending, err := hasPendingParentLeaves(ctx, s.db, pluginID, kindKey)
+	if err != nil || !pending {
+		return err
+	}
+	mu := s.kindLock(pluginID, kindKey)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		done, err := s.repairFormerLeavesChunk(ctx, isPG, pluginID, kindKey, libraryID, version)
+		mu.Unlock()
+		if err != nil || done {
+			return err
+		}
+	}
+}
+
+func (s *Service) repairFormerLeavesChunk(ctx context.Context, isPG bool, pluginID, kindKey string, libraryID core.LibraryID, version kindReindexVersion) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := version.checkRegistration(ctx, tx, isPG, pluginID, kindKey, libraryID, false); err != nil {
+		return false, err
+	}
+	if err := lockFieldPresence(ctx, tx, isPG, libraryID); err != nil {
+		return false, err
+	}
+	done, err := applyParentLeafRepairChunk(ctx, tx, pluginID, kindKey)
+	if err != nil || done {
+		return done, err
+	}
+	return false, s.commitCatalogueWrite(ctx, tx)
+}
+
 type indexedFieldPK struct {
 	field string
 	text  string
@@ -1447,16 +1507,23 @@ type kindReindexVersion struct {
 	declJSON      string
 }
 
-func (v kindReindexVersion) check(ctx context.Context, db interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, lock bool, pluginID, kindKey string, libraryID core.LibraryID) error {
+func (v kindReindexVersion) check(ctx context.Context, db queryer, lock bool, pluginID, kindKey string, libraryID core.LibraryID) error {
+	return v.checkRegistration(ctx, db, lock, pluginID, kindKey, libraryID, true)
+}
+
+func (v kindReindexVersion) checkRegistration(ctx context.Context, db queryer, lock bool, pluginID, kindKey string, libraryID core.LibraryID, needsFTS bool) error {
 	query := `SELECT 1 FROM plugin_kinds WHERE plugin_id = ? AND kind_key = ?
-		AND library_id = ? AND schema_version = ? AND decl = ? AND fts_version < ?`
+		AND library_id = ? AND schema_version = ? AND decl = ?`
+	args := []any{pluginID, kindKey, int64(libraryID), v.schemaVersion, v.declJSON}
+	if needsFTS {
+		query += " AND fts_version < ?"
+		args = append(args, currentFTSVersion)
+	}
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var one int
-	err := db.QueryRowContext(ctx, query, pluginID, kindKey, int64(libraryID), v.schemaVersion, v.declJSON, currentFTSVersion).Scan(&one)
+	err := db.QueryRowContext(ctx, query, args...).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errReindexSuperseded
 	}
@@ -2615,7 +2682,11 @@ func prepareDeleteChunk(ctx context.Context, q queryer, kind KindRecord, targets
 
 	var parentTally *parentTallyTracker
 	if levelCount > 1 && libraryID > 0 {
-		parentTally = newParentTallyTracker(q, libraryID, leafLevels, nil)
+		tracker, err := newParentTallyTracker(ctx, q, kind, leafLevels, nil)
+		if err != nil {
+			return nil, err
+		}
+		parentTally = tracker
 		skipSet := make(map[core.ItemRef]struct{}, len(allTargets))
 		for r := range allTargets {
 			skipSet[r] = struct{}{}
@@ -2634,7 +2705,7 @@ func prepareDeleteChunk(ctx context.Context, q queryer, kind KindRecord, targets
 			cutRoots = append(cutRoots, t)
 			primeParents = append(primeParents, t.parentRef)
 			primeLeaves = append(primeLeaves, t.parentRef)
-			if !leafLevels[t.level] {
+			if !parentTally.isLeaf(t.level) {
 				primeLeaves = append(primeLeaves, t.ref)
 			}
 		}
@@ -2647,14 +2718,14 @@ func prepareDeleteChunk(ctx context.Context, q queryer, kind KindRecord, targets
 			}
 			for _, t := range cutRoots {
 				var childLeaves int64
-				if !leafLevels[t.level] {
+				if !parentTally.isLeaf(t.level) {
 					var err error
 					childLeaves, err = parentTally.leafCount(ctx, t.ref)
 					if err != nil {
 						return nil, err
 					}
 				}
-				sub := parentTally.ownLeaf(t.level) + childLeaves
+				sub := parentTally.ownLeaf(t.ref, t.level) + childLeaves
 				parentTally.addChild(t.parentRef, t.level, -1)
 				if sub > 0 {
 					if err := parentTally.addLeafAncestors(ctx, t.parentRef, t.ref, t.level, -sub, skipSet); err != nil {

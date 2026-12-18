@@ -318,7 +318,7 @@ func TestUnicodeBrowseFilters(t *testing.T) {
 	}
 }
 
-func TestEnsureUnicodeFoldIndexesAndRollbackSafety(t *testing.T) {
+func TestUnicodeFoldMigrationAndRollbackSafety(t *testing.T) {
 	ctx := t.Context()
 	dbDir := t.TempDir()
 	dbPath := filepath.Join(dbDir, "ether.db")
@@ -536,8 +536,8 @@ PRAGMA integrity_check;
 		t.Fatalf("sqlite3 CLI output = %q, want %q", strings.TrimSpace(string(out)), wantOut)
 	}
 
-	// 5. Re-open with Ether after the rollback session. Before EnsureUnicodeFoldIndexes
-	// runs again, invalidation triggers must have cleared stale folds so old values
+	// 5. Re-open with Ether after the rollback session. Invalidation
+	// triggers must have cleared stale folds so old values
 	// do not match and newly mutated unfolded values match via *_unfolded indexes.
 	db2, err := store.Open(ctx, dbDir)
 	if err != nil {
@@ -594,17 +594,4 @@ PRAGMA integrity_check;
 		t.Fatalf("post-rollback stale MatchPeople(renée) = %+v, err=%v", oldPeople, err)
 	}
 
-	// 6. Calling EnsureUnicodeFoldIndexes again drains every unfolded row written during rollback.
-	if err := c2.EnsureUnicodeFoldIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, spec := range sqliteUnicodeFoldColumns {
-		var unfolded int
-		if err := db2.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+spec.table+` WHERE `+spec.foldCol+` IS NULL AND `+spec.col+` GLOB '`+store.SQLiteNonASCIIGlob+`'`).Scan(&unfolded); err != nil {
-			t.Fatal(err)
-		}
-		if unfolded != 0 {
-			t.Fatalf("after post-rollback drain, %s.%s still has %d unfolded rows", spec.table, spec.foldCol, unfolded)
-		}
-	}
 }

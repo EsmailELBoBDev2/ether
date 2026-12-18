@@ -146,6 +146,7 @@ func (c *Catalog) FillPending() int { return c.fill.pending() }
 
 // fillLoop fetches the backlog while no sync runs.
 func (c *Catalog) fillLoop(ctx context.Context) {
+	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	c.fill.mu.Lock()
 	if c.fill.wake == nil {
 		c.fill.wake = make(chan struct{}, 1)

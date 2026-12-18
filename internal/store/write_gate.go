@@ -34,6 +34,8 @@ type writeGate struct {
 	// The slot stays reserved during handoff. Waiters of the same
 	// priority run in arrival order.
 	foreground, background list.List
+	foregroundSequence     uint64
+	foregroundThrough      uint64
 	// bg is the admission slots for background chunk writers (see
 	// BackgroundWrite). Nil on a gate built without them: no limit.
 	bg chan struct{}
@@ -288,10 +290,13 @@ type sqliteBackgroundWriterKey struct{}
 // WithSQLiteBackgroundWriter queues a transaction behind foreground
 // writers. Admission never interrupts the transaction holding the slot.
 func WithSQLiteBackgroundWriter(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sqliteBackgroundWriterKey{}, true)
+	return WithSQLiteWriterTurn(context.WithValue(ctx, sqliteBackgroundWriterKey{}, true))
 }
 
-type writerWaiter struct{ ready chan struct{} }
+type writerWaiter struct {
+	ready    chan struct{}
+	sequence uint64
+}
 
 // takeSlotLocked reserves a free gate. release hands the existing slot
 // directly to a waiter before unlocking, so a new arrival cannot barge.
@@ -335,6 +340,10 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		queue = &g.background
 	}
 	waiter := writerWaiter{ready: make(chan struct{})}
+	if !lowPriority {
+		g.foregroundSequence++
+		waiter.sequence = g.foregroundSequence
+	}
 	entry := queue.PushBack(waiter)
 	prior, priorStart := g.holder, g.started
 	wait := g.queueWaitLocked()
@@ -404,12 +413,25 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 
 // handoffLocked runs after a release or a canceled reservation.
 func (g *writeGate) handoffLocked() {
-	for _, queue := range []*list.List{&g.foreground, &g.background} {
-		if first := queue.Front(); first != nil {
-			waiter := queue.Remove(first).(writerWaiter)
-			close(waiter.ready)
-			return
+	queue := &g.foreground
+	if g.background.Len() == 0 {
+		g.foregroundThrough = 0
+	} else {
+		// Only the foreground writers already waiting at the start of
+		// this round go ahead of the next background writer.
+		if g.foregroundThrough == 0 && g.foreground.Len() > 0 {
+			g.foregroundThrough = g.foreground.Back().Value.(writerWaiter).sequence
 		}
+		first := g.foreground.Front()
+		if first == nil || first.Value.(writerWaiter).sequence > g.foregroundThrough {
+			queue = &g.background
+			g.foregroundThrough = 0
+		}
+	}
+	if first := queue.Front(); first != nil {
+		waiter := queue.Remove(first).(writerWaiter)
+		close(waiter.ready)
+		return
 	}
 	<-g.slot
 }

@@ -38,7 +38,7 @@ type backgroundDBKey struct{}
 
 // WithBackgroundDB marks work that can queue independently of requests.
 func WithBackgroundDB(ctx context.Context) context.Context {
-	return context.WithValue(ctx, backgroundDBKey{}, true)
+	return WithSQLiteBackgroundWriter(context.WithValue(ctx, backgroundDBKey{}, true))
 }
 
 func WorkDB(ctx context.Context, db *sql.DB) *sql.DB {

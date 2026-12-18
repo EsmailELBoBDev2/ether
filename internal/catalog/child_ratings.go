@@ -44,18 +44,25 @@ const parentRatingChanged = `OLD.content_rating IS DISTINCT FROM NEW.content_rat
 func init() {
 	const component = "catalog_child_rating_projection"
 	store.RegisterAfter(component, "catalog")
-	store.Register(component, 1, sqliteChildRatingTriggers())
-	store.RegisterDialect(component, 1, store.Postgres, postgresChildRatingTriggers())
-	store.Register(component, 2, "")
-	store.RegisterSQLiteChunks(component, 2, migrateChildRatingChunk)
-	store.RegisterPostgresChunks(component, 2, migrateChildRatingChunk)
-	store.Register(component, 3, sqliteChildRatingTriggers())
-	store.RegisterDialect(component, 3, store.Postgres, postgresChildRatingTriggers())
-	// Backfill again for builds that recorded v2 before owner clears
-	// and orphaned children were handled by the projection.
-	store.Register(component, 4, "")
-	store.RegisterSQLiteChunks(component, 4, migrateChildRatingChunk)
-	store.RegisterPostgresChunks(component, 4, migrateChildRatingChunk)
+	store.Register(component, 1, "")
+	registerChunks := func(pg bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
+		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+			if cursor == "" {
+				ddl := sqliteChildRatingTriggers()
+				if pg {
+					ddl = postgresChildRatingTriggers()
+				}
+				_, err := tx.ExecContext(ctx, ddl)
+				return "start", false, err
+			}
+			if cursor == "start" {
+				cursor = ""
+			}
+			return migrateChildRatingChunk(ctx, tx, cursor)
+		}
+	}
+	store.RegisterSQLiteChunks(component, 1, registerChunks(false))
+	store.RegisterPostgresChunks(component, 1, registerChunks(true))
 	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return migrateChildRatingsTx, nil
 	})
@@ -145,7 +152,7 @@ func migrateChildRatingChunk(ctx context.Context, tx *sql.Tx, cursor string) (st
 		after = append(after, key)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT key,type,content_rating,enforcement_rating,content_rating_rank
- FROM catalog_titles`+where+` ORDER BY key LIMIT 500`, after...)
+ FROM catalog_titles`+where+` ORDER BY key LIMIT ?`, append(after, ratingRankBatchSize)...)
 	if err != nil {
 		return cursor, false, err
 	}

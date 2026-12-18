@@ -256,6 +256,7 @@ func (c *Catalog) publishSourceAliases(ctx context.Context, writes []sourceAlias
 // RepairSourceAliases resumes the migration-96 backfill. Each transaction
 // advances the cursor with its alias and binding writes, so retries are safe.
 func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
+	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	// Keep the SQLite writer available between batches of binding moves.
 	const batchSize = 100
 	for {

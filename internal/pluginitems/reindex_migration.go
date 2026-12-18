@@ -15,7 +15,7 @@ const pluginProjectionRepair = "plugin_item_projection_repair"
 
 func init() {
 	const component = pluginProjectionRepair
-	store.RegisterAfter(component, "pluginitems")
+	store.RegisterAfter(component, "pluginitems", "plugin_parent_leaf_repair")
 	store.Register(component, 1, "")
 	store.RegisterSQLiteChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		return repairPluginProjectionChunk(ctx, tx, false, cursor)

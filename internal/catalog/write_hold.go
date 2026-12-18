@@ -77,15 +77,6 @@ func catalogTransactionAborted(err error) bool {
 }
 
 func (c *Catalog) tryWriteChunk(ctx context.Context, opts *sql.TxOptions, write func(context.Context, *sql.Tx) error) error {
-	if ctx.Value(exportFillWriteKey{}) != nil {
-		ctx = store.WithSQLiteBackgroundWriter(store.WithSQLiteWriterTurn(ctx))
-	} else {
-		release, err := store.BackgroundWrite(ctx, c.db)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
 	tx, err := store.WorkDB(ctx, c.db).BeginTx(ctx, opts)
 	if err != nil {
 		return err

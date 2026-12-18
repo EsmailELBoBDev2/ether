@@ -171,12 +171,7 @@ func init() {
 	store.RegisterDialect("catalog_unicode_fold", 1, store.Postgres, "SELECT 1;")
 	store.RegisterSQLiteApply("catalog_unicode_fold", 1, applyCatalogUnicodeFoldSQLite)
 	store.Register("catalog_unicode_fold", 3, "")
-	store.RegisterSQLiteApply("catalog_unicode_fold", 3, func(ctx context.Context, tx *sql.Tx) error {
-		if err := migrateUnicodeFoldIndexes(ctx, tx); err != nil {
-			return err
-		}
-		return foldUnicodeShadowsTx(ctx, tx)
-	})
+	store.RegisterSQLiteChunks("catalog_unicode_fold", 3, migrateUnicodeFoldPage)
 	store.RegisterRestore("catalog_unicode_fold", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {
@@ -320,7 +315,7 @@ END`,
 
 const unicodeFoldBatchSize = 500
 
-func migrateUnicodeFoldIndexes(ctx context.Context, tx *sql.Tx) error {
+func migrateUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, spec unicodeFoldColumn, def tierIndexDef) error {
 	meta := map[string]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT k,v FROM catalog_meta WHERE k IN (?,?)`, tierMetaPhase, tierMetaIndex)
 	if err != nil {
@@ -357,179 +352,156 @@ func migrateUnicodeFoldIndexes(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	originalCount := len(saved)
-	for _, spec := range sqliteUnicodeFoldColumns {
-		for _, def := range []tierIndexDef{{Name: spec.foldIdx, SQL: spec.foldDDL}, {Name: spec.unfoldIdx, SQL: spec.unfoldDDL}} {
-			if _, err := tx.ExecContext(ctx, def.SQL); err != nil {
-				return err
-			}
-			if !pending || spec.table != "catalog_titles" {
-				continue
-			}
-			if !known[def.Name] {
-				saved = append(saved, def)
-			}
-			table := tierKeepTable
-			if phase == "cleanup" {
-				// The original name may still belong to the old table.
-				// Cleanup promotes the temporary index on the live copy.
-				var live bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=? AND tbl_name='catalog_titles')`, def.Name).Scan(&live); err != nil {
-					return err
-				}
-				if live {
-					continue
-				}
-				table = "catalog_titles"
-			} else if !keep {
-				continue // tierPrepareCopy will apply the saved definitions
-			}
-			ddl, err := retargetIndex(def.SQL, tierTempIndex+def.Name, table)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, strings.Replace(ddl, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)); err != nil {
-				return err
-			}
-		}
+	if _, err := tx.ExecContext(ctx, def.SQL); err != nil {
+		return err
 	}
-	if len(saved) > originalCount {
+	if !pending || spec.table != "catalog_titles" {
+		return nil
+	}
+	if !known[def.Name] {
+		saved = append(saved, def)
 		raw, err := json.Marshal(saved)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE catalog_meta SET v=? WHERE k=?`, string(raw), tierMetaIndex)
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_meta SET v=? WHERE k=?`, string(raw), tierMetaIndex); err != nil {
+			return err
+		}
+	}
+	table := tierKeepTable
+	if phase == "cleanup" {
+		// The original name may still belong to the old table.
+		var live bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=? AND tbl_name='catalog_titles')`, def.Name).Scan(&live); err != nil {
+			return err
+		}
+		if live {
+			return nil
+		}
+		table = "catalog_titles"
+	} else if !keep {
+		return nil // tierPrepareCopy will apply the saved definitions
+	}
+	ddl, err := retargetIndex(def.SQL, tierTempIndex+def.Name, table)
+	if err != nil {
 		return err
 	}
-	return nil
+	_, err = tx.ExecContext(ctx, strings.Replace(ddl, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1))
+	return err
 }
 
-type foldRowPending struct {
-	id  int64
-	raw string
+type unicodeFoldCursor struct {
+	Column, Index int
+	Key           int64
+	Value         string
+	Started       bool
 }
 
-func readUnicodeFoldBatch(ctx context.Context, q interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, spec unicodeFoldColumn) ([]foldRowPending, error) {
-	cols := spec.pkCol + ", " + spec.col
-	if spec.pkKind == foldPKText {
-		cols = spec.col
+func migrateUnicodeFoldPage(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	var pos unicodeFoldCursor
+	if cursor != "" {
+		if err := json.Unmarshal([]byte(cursor), &pos); err != nil {
+			return cursor, false, err
+		}
 	}
-	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s IS NULL AND %s GLOB '%s' LIMIT %d",
-		cols, spec.table, spec.foldCol, spec.col, store.SQLiteNonASCIIGlob, unicodeFoldBatchSize)
-	rows, err := q.QueryContext(ctx, query)
+	if pos.Column < len(sqliteUnicodeFoldColumns) {
+		if err := foldUnicodePage(ctx, tx, &pos); err != nil {
+			return cursor, false, err
+		}
+	} else if pos.Index < 2*len(sqliteUnicodeFoldColumns) {
+		spec := sqliteUnicodeFoldColumns[pos.Index/2]
+		def := tierIndexDef{Name: spec.foldIdx, SQL: spec.foldDDL}
+		if pos.Index%2 != 0 {
+			def = tierIndexDef{Name: spec.unfoldIdx, SQL: spec.unfoldDDL}
+		}
+		if err := migrateUnicodeFoldIndex(ctx, tx, spec, def); err != nil {
+			return cursor, false, err
+		}
+		pos.Index++
+	} else {
+		return cursor, true, nil
+	}
+	raw, err := json.Marshal(pos)
+	return string(raw), false, err
+}
+
+// Advance by physical keys, including rows that need no change, so the
+// first scan is bounded even before any of the partial indexes exist.
+func foldUnicodePage(ctx context.Context, tx *sql.Tx, pos *unicodeFoldCursor) error {
+	spec := sqliteUnicodeFoldColumns[pos.Column]
+	key, cols := spec.pkCol, spec.pkCol+","+spec.col
+	var after string
+	var args []any
+	switch spec.pkKind {
+	case foldPKText:
+		cols = spec.col
+		if pos.Started {
+			after, args = " WHERE "+key+">?", []any{pos.Value}
+		}
+	case foldPKComposite:
+		key = cols
+		if pos.Started {
+			after, args = " WHERE ("+key+")>(?,?)", []any{pos.Key, pos.Value}
+		}
+	default:
+		if pos.Started {
+			after, args = " WHERE "+key+">?", []any{pos.Key}
+		}
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+cols+","+spec.foldCol+
+		" IS NULL FROM "+spec.table+after+" ORDER BY "+key+" LIMIT ?", append(args, unicodeFoldBatchSize)...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var batch []foldRowPending
+	var values []string
+	var updates []any
+	var n int
 	for rows.Next() {
-		var p foldRowPending
+		var missing bool
 		if spec.pkKind == foldPKText {
-			err = rows.Scan(&p.raw)
+			err = rows.Scan(&pos.Value, &missing)
 		} else {
-			err = rows.Scan(&p.id, &p.raw)
+			err = rows.Scan(&pos.Key, &pos.Value, &missing)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !store.IsASCII(p.raw) {
-			batch = append(batch, p)
+		n++
+		if missing && !store.IsASCII(pos.Value) {
+			values = append(values, "(?,?,?)")
+			updates = append(updates, pos.Key, pos.Value, strings.ToLower(pos.Value))
 		}
 	}
-	return batch, rows.Err()
-}
-
-func writeUnicodeFoldBatch(ctx context.Context, tx *sql.Tx, spec unicodeFoldColumn, batch []foldRowPending) (int64, error) {
-	where := spec.col + "=?"
-	if spec.pkKind != foldPKText {
-		where += " AND " + spec.pkCol + "=?"
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	query := "UPDATE " + spec.table + " SET " + spec.foldCol + "=? WHERE " + spec.foldCol + " IS NULL AND " + where
-	stmt, err := tx.PrepareContext(ctx, query)
-	if err != nil {
-		return 0, err
-	}
-	defer stmt.Close()
-	var updated int64
-	for _, row := range batch {
-		args := []any{strings.ToLower(row.raw), row.raw}
+	rows.Close()
+	if len(values) > 0 {
+		match := "p.source=t." + spec.col
 		if spec.pkKind != foldPKText {
-			args = append(args, row.id)
+			match += " AND p.k=t." + spec.pkCol
 		}
-		res, err := stmt.ExecContext(ctx, args...)
-		if err != nil {
-			return 0, err
+		if _, err := tx.ExecContext(ctx, "WITH page(k,source,folded) AS (VALUES "+strings.Join(values, ",")+") UPDATE "+spec.table+
+			" AS t SET "+spec.foldCol+"=p.folded FROM page p WHERE "+match+" AND t."+spec.foldCol+" IS NULL", updates...); err != nil {
+			return err
 		}
-		n, _ := res.RowsAffected()
-		updated += n
 	}
-	return updated, nil
+	if n < unicodeFoldBatchSize {
+		pos.Column++
+		pos.Key, pos.Value, pos.Started = 0, "", false
+	} else {
+		pos.Started = true
+	}
+	return nil
 }
 
-// The SQLite migration and restore each own their transaction. Work in
-// bounded pages, and let the migration version record atomic completion.
 func foldUnicodeShadowsTx(ctx context.Context, tx *sql.Tx) error {
-	for _, spec := range sqliteUnicodeFoldColumns {
-		for {
-			batch, err := readUnicodeFoldBatch(ctx, tx, spec)
-			if err != nil {
-				return err
-			}
-			if len(batch) == 0 {
-				break
-			}
-			if _, err := writeUnicodeFoldBatch(ctx, tx, spec, batch); err != nil {
-				return err
-			}
+	var pos unicodeFoldCursor
+	for pos.Column < len(sqliteUnicodeFoldColumns) {
+		if err := foldUnicodePage(ctx, tx, &pos); err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-// EnsureUnicodeFoldIndexes is the explicit repair entry point for callers
-// that imported pre-fold rows. In normal operation writers populate the
-// shadow columns and the unfolded indexes cover older or external writes.
-func (c *Catalog) EnsureUnicodeFoldIndexes(ctx context.Context) error {
-	if store.DialectOf(c.db) == store.Postgres {
-		return nil
-	}
-	c.schemaWorkMu.Lock()
-	defer c.schemaWorkMu.Unlock()
-	if c.tierSchemaPending(ctx) {
-		return nil
-	}
-	for _, spec := range sqliteUnicodeFoldColumns {
-		for {
-			batch, err := readUnicodeFoldBatch(ctx, c.db, spec)
-			if err != nil {
-				return err
-			}
-			if len(batch) == 0 {
-				break
-			}
-			n, err := c.repairUnicodeFoldBatch(ctx, spec, batch)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				break
-			}
-		}
-	}
-	return nil
-}
-
-func (c *Catalog) repairUnicodeFoldBatch(ctx context.Context, spec unicodeFoldColumn, batch []foldRowPending) (int64, error) {
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	n, err := writeUnicodeFoldBatch(ctx, tx, spec, batch)
-	if err != nil {
-		return 0, err
-	}
-	return n, tx.Commit()
 }

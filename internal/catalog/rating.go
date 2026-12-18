@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -214,7 +213,7 @@ func sqlMatchRatings(ratingExpr, rankExpr string, values []string) (string, []an
 
 const (
 	// ratingLevels versions content_rating_rank's numbering (contentrating
-	// levels). Raising it re-ranks stored labels in batches at startup.
+	// levels). Raising it requires a registered rating projection migration.
 	ratingLevels = "3"
 	// ratingModel versions the background TMDB rating selection sweep.
 	ratingModel         = "1"
@@ -223,70 +222,6 @@ const (
 	ratingSweepKey      = "content_rating_sweep"
 	ratingRankBatchSize = 500
 )
-
-// rankRatings recomputes content_rating_rank from content_rating and
-// enforcement_rating for every row, once per level numbering (ratingLevels).
-func (c *Catalog) rankRatings(ctx context.Context) error {
-	if c.getMeta(ctx, ratingRankedKey) == ratingLevels {
-		return nil
-	}
-	for first := int64(math.MinInt64); ; {
-		last, count, err := c.rankRatingsBatch(ctx, first)
-		if err != nil {
-			return err
-		}
-		if count < ratingRankBatchSize || last == math.MaxInt64 {
-			return c.setMeta(ctx, ratingRankedKey, ratingLevels)
-		}
-		first = last + 1
-	}
-}
-
-// rankRatingsBatch reads at most one key range and commits only changed ranks.
-func (c *Catalog) rankRatingsBatch(ctx context.Context, first int64) (last int64, count int, err error) {
-	rows, err := store.WorkDB(ctx, c.db).QueryContext(ctx, `SELECT key, content_rating, enforcement_rating, content_rating_rank
-		FROM catalog_titles WHERE key>=? ORDER BY key LIMIT ?`, first, ratingRankBatchSize)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer rows.Close()
-	var args []any
-	var keys []core.RatingKey
-	for rows.Next() {
-		var display, enforcement string
-		var oldRank int
-		if err := rows.Scan(&last, &display, &enforcement, &oldRank); err != nil {
-			return 0, 0, err
-		}
-		count++
-		if rank := titleRatingRank(display, enforcement); rank != oldRank {
-			args = append(args, last, display, enforcement, rank)
-			keys = append(keys, core.RatingKey(last))
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return 0, 0, err
-	}
-	if len(args) == 0 {
-		return last, count, nil
-	}
-
-	// Match the labels observed by the read so a concurrent rating write
-	// keeps the rank it derived from its new labels.
-	values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS INTEGER)),", len(args)/4), ",")
-	res, err := c.execTitleUpdate(ctx, keys, nil, `WITH changed(key, display, enforcement, rank) AS (VALUES `+values+`)
-		UPDATE catalog_titles AS t SET content_rating_rank=changed.rank FROM changed
-		WHERE t.key BETWEEN ? AND ? AND t.key=changed.key
-			AND t.content_rating=changed.display AND t.enforcement_rating=changed.enforcement
-			AND t.content_rating_rank<>changed.rank`, append(args, first, last)...)
-	if err != nil {
-		return 0, 0, err
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		c.writeGen.Add(1)
-	}
-	return last, count, nil
-}
 
 // ratingsTMDB is the light TMDB surface for rating re-selection.
 // *tmdb.Client satisfies it.
@@ -355,9 +290,6 @@ func (c *Catalog) ratingsDone(ctx context.Context, tv bool) bool {
 }
 
 func (c *Catalog) refreshTypeRatings(ctx context.Context, src ratingsTMDB, tv bool, limit int) (int, error) {
-	if err := c.rankRatings(ctx); err != nil {
-		return 0, err
-	}
 	// The cursor is "model:key", so a new model starts from the beginning.
 	// A type with no cursor of its own starts from the shared one, which
 	// covered both types.

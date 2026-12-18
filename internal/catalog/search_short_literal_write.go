@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 )
 
@@ -95,40 +96,52 @@ func (index shortLiteralIndex) writeRows(ctx context.Context, tx *sql.Tx, query 
 	return len(ids), lastID, nil
 }
 
-// migrateShortLiteralIndex completes the old bootstrap cursor and any
-// invalidations already present on disk. SQLite publishes the data and the
-// migration's completion marker together, so an interrupted upgrade can retry.
-func migrateShortLiteralIndex(ctx context.Context, tx *sql.Tx) error {
+// Each transaction advances the source key cursor or consumes a keyed
+// page of invalidations. Reading existing documents keeps resume idempotent.
+func migrateShortLiteralPage(ctx context.Context, tx *sql.Tx) (string, bool, error) {
 	for _, index := range []shortLiteralIndex{shortLiteralTitle, shortLiteralAlt} {
 		var nextID sql.NullInt64
 		if err := tx.QueryRowContext(ctx, "SELECT (SELECT next_id FROM catalog_short_bootstrap WHERE kind=?)", index.kind).Scan(&nextID); err != nil {
-			return err
+			return "", false, err
 		}
-		for nextID.Valid {
-			query := "SELECT " + index.id + "," + index.fields + " FROM " + index.source + " AS src" +
-				" WHERE " + index.id + ">=? AND NOT EXISTS (SELECT 1 FROM " + index.fts + " f WHERE f.rowid=src." + index.id + ")" +
-				" ORDER BY " + index.id + " LIMIT ?"
-			n, lastID, err := index.writeRows(ctx, tx, query, nextID.Int64, shortLiteralBatch)
+		if nextID.Valid {
+			// Limit source rows before checking the FTS index, including
+			// rows indexed during the old bootstrap.
+			fields := []string{"title"}
+			if index.kind == shortLiteralTitle.kind {
+				fields = append(fields, "original_title")
+			}
+			columns := "page.id"
+			for _, column := range fields {
+				columns += ",CASE WHEN f.rowid IS NULL THEN page." + column + " END"
+			}
+			query := "WITH page AS MATERIALIZED (SELECT " + index.id + " AS id," + index.fields + " FROM " + index.source +
+				" WHERE " + index.id + ">=? ORDER BY " + index.id + " LIMIT ?) " +
+				"SELECT " + columns + " FROM page LEFT JOIN " + index.fts + " f ON f.rowid=page.id ORDER BY page.id"
+			n, last, err := index.writeRows(ctx, tx, query, nextID.Int64, shortLiteralBatch)
 			if err != nil {
-				return err
+				return "", false, err
 			}
-			if n < shortLiteralBatch || lastID == math.MaxInt64 {
-				if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_short_bootstrap WHERE kind=?", index.kind); err != nil {
-					return err
-				}
-				break
+			if n < shortLiteralBatch || last == math.MaxInt64 {
+				_, err = tx.ExecContext(ctx, "DELETE FROM catalog_short_bootstrap WHERE kind=?", index.kind)
+			} else {
+				_, err = tx.ExecContext(ctx, "UPDATE catalog_short_bootstrap SET next_id=? WHERE kind=?", last+1, index.kind)
 			}
-			nextID.Int64 = lastID + 1
+			return fmt.Sprintf("index:%d:%d", index.kind, nextID.Int64), false, err
 		}
-		for {
-			n, _, err := index.writeRows(ctx, tx, index.pendingSelect()+" ORDER BY p.id LIMIT ?", shortLiteralBatch)
-			if err != nil {
-				return err
-			}
-			if n < shortLiteralBatch {
-				break
-			}
+		n, last, err := index.writeRows(ctx, tx, index.pendingSelect()+" ORDER BY p.id LIMIT ?", shortLiteralBatch)
+		if err != nil || n > 0 {
+			return fmt.Sprintf("pending:%d:%d", index.kind, last), false, err
 		}
 	}
-	return nil
+	return "", true, nil
+}
+
+func migrateShortLiteralIndex(ctx context.Context, tx *sql.Tx) error {
+	for {
+		_, done, err := migrateShortLiteralPage(ctx, tx)
+		if done || err != nil {
+			return err
+		}
+	}
 }

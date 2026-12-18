@@ -118,7 +118,7 @@ CREATE INDEX catalog_titles_episode_global_aired ON catalog_titles(released_ts D
 	store.Register("catalog", 15, `CREATE TABLE catalog_alt_titles (key INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY(key, title));`)
 	// content_rating_source records where content_rating came from; see
 	// rating.go. content_rating_rank now holds contentrating.Level, re-ranked
-	// once at startup (rankRatings).
+	// once by the child rating projection migration.
 	store.Register("catalog", 19, `ALTER TABLE catalog_titles ADD COLUMN content_rating_source TEXT NOT NULL DEFAULT '';`)
 	// release_known is 1 when released_ts is a real Unix instant and 0 when
 	// the date is unknown. Zero stays the unknown sentinel: a date before

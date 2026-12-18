@@ -77,16 +77,49 @@ func (s *Service) ParentCountsMany(ctx context.Context, libraryID core.LibraryID
 // counts handles out-of-order inserts, reparenting, branching trees, and level
 // changes within a single chunk identically to sequential writes.
 type parentTallyTracker struct {
-	q          queryer
-	libraryID  int64
-	leafLevels map[string]bool
-	parentOf   map[core.ItemRef]core.ItemRef
-	levelOf    map[core.ItemRef]string
-	leafOf     map[core.ItemRef]int64
-	delta      map[parentTallyKey]parentTallyDelta
+	q                 queryer
+	libraryID         int64
+	leafLevels        map[string]bool
+	formerLeafThrough map[string]string
+	parentOf          map[core.ItemRef]core.ItemRef
+	levelOf           map[core.ItemRef]string
+	leafOf            map[core.ItemRef]int64
+	delta             map[parentTallyKey]parentTallyDelta
 }
 
-func newParentTallyTracker(q queryer, libraryID core.LibraryID, leafLevels map[string]bool, existing map[core.ItemRef]existingItemMeta) *parentTallyTracker {
+func newParentTallyTracker(ctx context.Context, q queryer, kind KindRecord, leafLevels map[string]bool, existing map[core.ItemRef]existingItemMeta) (*parentTallyTracker, error) {
+	rows, err := q.QueryContext(ctx, `SELECT k.schema_version,k.decl,p.level,p.after_ref FROM plugin_kinds k
+ LEFT JOIN plugin_kind_parent_leaf_repair p ON p.plugin_id=k.plugin_id AND p.kind_key=k.kind_key
+ WHERE k.plugin_id=? AND k.kind_key=?`, kind.PluginID, kind.KindKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	former := map[string]string{}
+	for rows.Next() {
+		var version int64
+		var declJSON string
+		var level, after sql.NullString
+		if err := rows.Scan(&version, &declJSON, &level, &after); err != nil {
+			return nil, err
+		}
+		// A PostgreSQL writer can fetch the registration before waiting on
+		// the presence lock. Use the declaration published by that lock.
+		if version != kind.SchemaVersion {
+			var decl plugins.MediaKindMeta
+			if err := json.Unmarshal([]byte(declJSON), &decl); err != nil {
+				return nil, err
+			}
+			leafLevels = decl.LeafLevels()
+			kind.SchemaVersion = version
+		}
+		if level.Valid {
+			former[level.String] = after.String
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	parentOf := make(map[core.ItemRef]core.ItemRef, len(existing))
 	levelOf := make(map[core.ItemRef]string, len(existing))
 	for ref, ex := range existing {
@@ -94,22 +127,24 @@ func newParentTallyTracker(q queryer, libraryID core.LibraryID, leafLevels map[s
 		levelOf[ref] = ex.level
 	}
 	return &parentTallyTracker{
-		q:          q,
-		libraryID:  int64(libraryID),
-		leafLevels: leafLevels,
-		parentOf:   parentOf,
-		levelOf:    levelOf,
-		leafOf:     make(map[core.ItemRef]int64),
-		delta:      make(map[parentTallyKey]parentTallyDelta),
-	}
+		q:                 q,
+		libraryID:         int64(kind.LibraryID),
+		leafLevels:        leafLevels,
+		formerLeafThrough: former,
+		parentOf:          parentOf,
+		levelOf:           levelOf,
+		leafOf:            make(map[core.ItemRef]int64),
+		delta:             make(map[parentTallyKey]parentTallyDelta),
+	}, nil
 }
 
 func (t *parentTallyTracker) isLeaf(level string) bool {
 	return level != "" && t.leafLevels[level]
 }
 
-func (t *parentTallyTracker) ownLeaf(level string) int64 {
-	if t.isLeaf(level) {
+func (t *parentTallyTracker) ownLeaf(ref core.ItemRef, level string) int64 {
+	after, pending := t.formerLeafThrough[level]
+	if t.isLeaf(level) || pending && string(ref) > after {
 		return 1
 	}
 	return 0
@@ -329,7 +364,7 @@ func (t *parentTallyTracker) apply(ctx context.Context, ref core.ItemRef, existe
 				return err
 			}
 		}
-		sub := t.ownLeaf(newLevel) + childLeaves
+		sub := t.ownLeaf(ref, newLevel) + childLeaves
 		t.parentOf[ref] = newParent
 		t.levelOf[ref] = newLevel
 		if newParent != "" {
@@ -354,8 +389,8 @@ func (t *parentTallyTracker) apply(ctx context.Context, ref core.ItemRef, existe
 			return err
 		}
 	}
-	oldSub := t.ownLeaf(oldLevel) + childLeaves
-	newSub := t.ownLeaf(newLevel) + childLeaves
+	oldSub := t.ownLeaf(ref, oldLevel) + childLeaves
+	newSub := t.ownLeaf(ref, newLevel) + childLeaves
 	if oldParent != "" {
 		t.addChild(oldParent, oldLevel, -1)
 		if oldSub != 0 {
@@ -654,28 +689,104 @@ func backfillParentTallyTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// Account for former leaves in place when a compatible declaration adds a
-// child level. No parent edge or direct child count has changed.
-func applyKindParentLeafChangesTx(ctx context.Context, tx *sql.Tx, pluginID, kindKey string, levels []string) error {
-	args := []any{pluginID, kindKey}
+const parentLeafRepairTable = "plugin_kind_parent_leaf_repair"
+
+func init() {
+	const component = "plugin_parent_leaf_repair"
+	store.RegisterAfter(component, "pluginitems")
+	store.Register(component, 1, `
+CREATE TABLE plugin_kind_parent_leaf_repair (
+ plugin_id TEXT NOT NULL, kind_key TEXT NOT NULL, level TEXT NOT NULL, after_ref TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(plugin_id,kind_key,level),
+ FOREIGN KEY(plugin_id,kind_key) REFERENCES plugin_kinds(plugin_id,kind_key) ON DELETE CASCADE
+);`)
+}
+
+func hasPendingParentLeaves(ctx context.Context, q queryer, pluginID, kindKey string) (bool, error) {
+	var pending bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_kind_parent_leaf_repair WHERE plugin_id=? AND kind_key=?)`, pluginID, kindKey).Scan(&pending)
+	return pending, err
+}
+
+func queueParentLeafChangesTx(ctx context.Context, tx *sql.Tx, pluginID, kindKey string, levels []string) error {
+	args := make([]any, 0, len(levels)*3)
+	rows := make([]string, 0, len(levels))
 	for _, level := range levels {
-		args = append(args, level)
+		rows = append(rows, "(?,?,?)")
+		args = append(args, pluginID, kindKey, level)
 	}
-	_, err := tx.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_kind_parent_leaf_repair(plugin_id,kind_key,level) VALUES `+
+		strings.Join(rows, ",")+` ON CONFLICT(plugin_id,kind_key,level) DO NOTHING`, args...)
+	return err
+}
+
+// Repair one keyed page of former leaves. Only their actual ancestors are
+// updated. Item mutations use the same cursor to account for each leaf until
+// this transaction subtracts its old contribution.
+func applyParentLeafRepairChunk(ctx context.Context, tx *sql.Tx, pluginID, kindKey string) (bool, error) {
+	var level, after string
+	err := tx.QueryRowContext(ctx, `SELECT level,after_ref FROM plugin_kind_parent_leaf_repair
+ WHERE plugin_id=? AND kind_key=? ORDER BY level LIMIT 1`, pluginID, kindKey).Scan(&level, &after)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	const pageSize = 64
+	prefix := string(core.NewItemRef(pluginID, kindKey, ""))
+	// The canonical prefix ends with ':'. Its exclusive bytewise upper
+	// bound has ';' in that position. Read a fixed primary-key page even
+	// if only a few items in the kind are at the affected level.
+	end := prefix[:len(prefix)-1] + ";"
+	rows, err := tx.QueryContext(ctx, `SELECT item_ref,level FROM plugin_items
+ WHERE item_ref>? AND item_ref<? ORDER BY item_ref LIMIT ?`, max(after, prefix), end, pageSize)
+	if err != nil {
+		return false, err
+	}
+	var refs []any
+	var count int
+	for rows.Next() {
+		var itemLevel string
+		if err := rows.Scan(&after, &itemLevel); err != nil {
+			rows.Close()
+			return false, err
+		}
+		count++
+		if itemLevel == level {
+			refs = append(refs, after)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(refs) > 0 {
+		_, err = tx.ExecContext(ctx, `
 WITH RECURSIVE ancestors(library_id,parent_ref,child_level,depth) AS (
  SELECT library_id,parent_ref,level,1 FROM plugin_items
- WHERE plugin_id=? AND kind_key=? AND level IN (`+store.Placeholders(len(levels))+`) AND parent_ref<>''
+ WHERE item_ref IN (`+store.Placeholders(len(refs))+`) AND parent_ref<>''
  UNION ALL
  SELECT a.library_id,i.parent_ref,i.level,a.depth+1
  FROM ancestors a JOIN plugin_items i ON i.item_ref=a.parent_ref AND i.library_id=a.library_id
  WHERE a.depth<8 AND i.parent_ref<>''
 ), delta AS (
- SELECT library_id,parent_ref,child_level,COUNT(*) AS n FROM ancestors
- GROUP BY library_id,parent_ref,child_level
+ SELECT library_id,parent_ref,child_level,COUNT(*) AS n FROM ancestors GROUP BY library_id,parent_ref,child_level
 )
 UPDATE plugin_item_parent_tally AS t
 SET leaf_count=CASE WHEN t.leaf_count>d.n THEN t.leaf_count-d.n ELSE 0 END
 FROM delta d WHERE t.library_id=d.library_id AND t.parent_ref=d.parent_ref
- AND t.child_level=d.child_level AND t.leaf_count>0`, args...)
-	return err
+ AND t.child_level=d.child_level AND t.leaf_count>0`, refs...)
+		if err != nil {
+			return false, err
+		}
+	}
+	if count < pageSize {
+		_, err = tx.ExecContext(ctx, `DELETE FROM plugin_kind_parent_leaf_repair WHERE plugin_id=? AND kind_key=? AND level=?`,
+			pluginID, kindKey, level)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE plugin_kind_parent_leaf_repair SET after_ref=? WHERE plugin_id=? AND kind_key=? AND level=?`,
+			after, pluginID, kindKey, level)
+	}
+	return false, err
 }

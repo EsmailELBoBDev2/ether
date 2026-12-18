@@ -51,7 +51,10 @@ INSERT INTO catalog_short_bootstrap SELECT 1, -9223372036854775808 WHERE EXISTS 
 CREATE INDEX catalog_title_short_search ON catalog_titles USING gin(ether_literal_prefix_grams(title), ether_literal_prefix_grams(original_title));
 CREATE INDEX catalog_alt_short_search ON catalog_alt_titles USING gin(ether_literal_prefix_grams(title));`)
 	store.Register("catalog_short_literal", 4, "")
-	store.RegisterSQLiteApply("catalog_short_literal", 4, func(ctx context.Context, tx *sql.Tx) error {
+	store.RegisterSQLiteChunks("catalog_short_literal", 4, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		if cursor != "" {
+			return migrateShortLiteralPage(ctx, tx)
+		}
 		// A deletion removes the FTS row in the writing transaction. The
 		// pending table only needs to track live rows awaiting replacement.
 		if _, err := tx.ExecContext(ctx, `
@@ -65,9 +68,9 @@ CREATE TRIGGER catalog_alt_short_delete AFTER DELETE ON catalog_alt_titles BEGIN
  DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
  DELETE FROM catalog_alt_short_pending WHERE id=old.rowid;
 END;`); err != nil {
-			return err
+			return cursor, false, err
 		}
-		return migrateShortLiteralIndex(ctx, tx)
+		return "initialized", false, nil
 	})
 	store.RegisterRestore("catalog_short_literal", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

@@ -211,3 +211,34 @@ func TestWriteGateForegroundOvertakesBackground(t *testing.T) {
 		}
 	}
 }
+
+// A foreground waiter that arrives mid-round cannot extend the round.
+func TestWriteGateCapsForegroundRound(t *testing.T) {
+	g := &writeGate{slot: make(chan struct{}, 1)}
+	g.slot <- struct{}{}
+	first := writerWaiter{ready: make(chan struct{}), sequence: 1}
+	second := writerWaiter{ready: make(chan struct{}), sequence: 2}
+	background := writerWaiter{ready: make(chan struct{})}
+	late := writerWaiter{ready: make(chan struct{}), sequence: 3}
+	g.foreground.PushBack(first)
+	g.foreground.PushBack(second)
+	g.background.PushBack(background)
+	handoff := func(want writerWaiter) {
+		t.Helper()
+		g.handoffLocked()
+		select {
+		case <-want.ready:
+		default:
+			t.Fatal("expected waiter to receive the writer slot")
+		}
+	}
+	handoff(first)
+	g.foreground.PushBack(late)
+	handoff(second)
+	handoff(background)
+	handoff(late)
+	g.handoffLocked()
+	if len(g.slot) != 0 {
+		t.Fatal("writer slot retained after the queues drained")
+	}
+}

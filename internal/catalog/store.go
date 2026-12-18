@@ -2499,6 +2499,7 @@ func (c *Catalog) requestSortTitleRepair() {
 // RunSortTitleRepair waits for title ordering or alphabet navigation to be
 // requested before scanning older sort titles.
 func (c *Catalog) RunSortTitleRepair(ctx context.Context) {
+	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	select {
 	case <-ctx.Done():
 	case <-c.sortTitleDemand:

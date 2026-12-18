@@ -351,6 +351,7 @@ func syncJobLabel(libName string, opts SyncOptions) string {
 //     aborted, plugin_sync_state records the error, OnAttention/Health is notified,
 //     and ErrDeleteGuard is returned.
 func (s *Service) SyncKind(ctx context.Context, pluginID, kindKey string, opts SyncOptions) (SyncResult, error) {
+	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	if s == nil || s.db == nil {
 		return SyncResult{}, fmt.Errorf("pluginitems: nil service")
 	}

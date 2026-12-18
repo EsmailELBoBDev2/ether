@@ -99,6 +99,13 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	inverseRuleLib, err := a.libraries.Create(ctx, "TV by exclusion", core.TypeShow, []core.LibraryExclusion{{
+		Action: "hide", MediaType: "show", Match: "all",
+		Rules: []core.CollectionRule{{Field: core.RuleFieldLibrary, Op: "isNot", Value: ref}},
+	}}, "show", core.Presentations{}, libraries.WithCatalogueSources([]string{string(core.MetadataManual)}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := a.storeArrReportedRoots(ctx, row, []string{`D:\TV`, `D:\New TV`, "relative"}, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +116,8 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 	wantArr = []string{dir, `D:\TV`, `D:\New TV`}
 	slices.Sort(wantArr)
 	if err != nil || !slices.Equal(locations[arr.ID], wantArr) || !slices.Equal(locations[ruleLib.ID], wantArr) ||
-		!slices.Equal(locations[tmdb.ID], wantArr) || len(locations[core.LibraryMovies]) != 0 {
+		!slices.Equal(locations[inverseRuleLib.ID], wantArr) || !slices.Equal(locations[tmdb.ID], wantArr) ||
+		len(locations[core.LibraryMovies]) != 0 {
 		t.Fatalf("locations after root refresh: %v, %v", locations, err)
 	}
 

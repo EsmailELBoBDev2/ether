@@ -217,18 +217,25 @@ func (s *ViewerTimes) Close(ctx context.Context) error {
 // state, so a stale node cannot assert owner access. Plex's durable last_seen
 // records real authenticated events and can contribute to the activity time.
 func (s *ViewerTimes) Get(ctx context.Context, actorID, viewerID int64) (frontend.ViewerTimes, error) {
-	out, err := s.GetMany(ctx, actorID, []int64{viewerID})
+	var login, activity, sourceSeen int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(t.last_login,0),COALESCE(t.last_activity,0),u.last_seen_at
+ FROM auth_users u LEFT JOIN identity_viewer_times t ON t.viewer_id=u.id
+ WHERE u.id=? AND u.active=1 AND EXISTS (SELECT 1 FROM auth_users a WHERE a.id=? AND a.active=1 AND (a.id=u.id OR a.is_owner=1))`, viewerID, actorID).Scan(&login, &activity, &sourceSeen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return frontend.ViewerTimes{}, core.ErrUnauthorized
+	}
 	if err != nil {
 		return frontend.ViewerTimes{}, err
 	}
-	if times, ok := out[viewerID]; ok {
-		return times, nil
-	}
-	return frontend.ViewerTimes{}, core.ErrUnauthorized
+	return s.viewerTimes(viewerID, login, activity, sourceSeen), nil
 }
 
 // GetMany applies the same durable actor and target checks as Get in one read.
 func (s *ViewerTimes) GetMany(ctx context.Context, actorID int64, viewerIDs []int64) (map[int64]frontend.ViewerTimes, error) {
+	out := make(map[int64]frontend.ViewerTimes, len(viewerIDs))
+	if len(viewerIDs) == 0 {
+		return out, nil
+	}
 	ids, err := json.Marshal(viewerIDs)
 	if err != nil {
 		return nil, err
@@ -245,7 +252,6 @@ func (s *ViewerTimes) GetMany(ctx context.Context, actorID int64, viewerIDs []in
 		return nil, err
 	}
 	defer rows.Close()
-	out := make(map[int64]frontend.ViewerTimes, len(viewerIDs))
 	for rows.Next() {
 		var id, login, activity, sourceSeen int64
 		if err := rows.Scan(&id, &login, &activity, &sourceSeen); err != nil {

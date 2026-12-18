@@ -391,7 +391,7 @@ func New(db *sql.DB, opts Options) *Service {
 	}
 	svc.restartAt = opts.Now()
 	if _, err := db.Exec(`UPDATE stats_plays SET ended=updated,
-		restart_closed_at=CASE WHEN channel_id='' AND pictured=1 AND error='' AND completed=0 THEN ? ELSE 0 END
+		restart_closed_at=CASE WHEN channel_id='' AND pictured=1 AND error='' AND completed=0 THEN CAST(? AS BIGINT) ELSE 0 END
 		WHERE ended=0 AND node_id=?`, svc.restartAt.UnixMilli(), opts.NodeID); err != nil {
 		opts.Logger.Warn("close prior playback stats", "err", err)
 	}

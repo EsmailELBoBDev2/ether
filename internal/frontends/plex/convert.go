@@ -273,7 +273,7 @@ func (s *Server) stampedThumbURLCtx(ctx context.Context, t *frontend.Title, stam
 		return "/library/metadata/" + t.Key.String() + "/thumb/" + version
 	}
 	hasPluginCover := t.Key.IsPluginKey() && (t.ThumbPath != "" ||
-		(t.BackdropPath != "" && s.isMusicCover(ctx, t, "thumb")) ||
+		(t.BackdropPath != "" && s != nil && s.isMusicCover(ctx, t, "thumb")) ||
 		len(t.CoverArtArchiveURLs()) > 0 ||
 		s.isPluginMusicAlbum(ctx, t))
 	if t.PosterPath == "" && t.StillPath == "" && !hasPluginCover {

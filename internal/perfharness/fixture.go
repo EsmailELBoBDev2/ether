@@ -65,6 +65,10 @@ func SharedFilmographyFacetID() string {
 
 const sharedFilmographyPerson = 2_100_000_000
 
+// PairedPortraitEpisode is the same aired episode with the same credited
+// portraits in each side of the scale fixture.
+func PairedPortraitEpisode() core.RatingKey { return core.EpisodeKey(1, 1, 1) }
+
 // Rows is the number of catalogue rows the scale produces.
 func (s Scale) Rows() int {
 	opened := s.Shows
@@ -728,7 +732,15 @@ func (g *generator) titles(s Scale) error {
 					return err
 				}
 				g.eps = append(g.eps, ekey)
-				if err := g.details(ekey, g.shape(core.TypeEpisode), etitle); err != nil {
+				shape := g.shape(core.TypeEpisode)
+				if s.HasSharedCatalogue() && ekey == PairedPortraitEpisode() {
+					for n, name := range []string{"Fixture Guest Actor", "Fixture Lead Actor"} {
+						if err := g.insert("catalog_credits", "key,person_tmdb,name,role,kind,ord,thumb",
+							int64(ekey), int64(sharedFilmographyPerson+2+n), name, "Actor", "cast", n, "/p.jpg"); err != nil {
+							return err
+						}
+					}
+				} else if err := g.details(ekey, shape, etitle); err != nil {
 					return err
 				}
 				day = day.AddDate(0, 0, 7)

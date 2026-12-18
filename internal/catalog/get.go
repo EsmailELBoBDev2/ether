@@ -1345,7 +1345,16 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	c.cacheMu.RUnlock()
 	var seasons []core.Title
-	if (complete || cold) && c.TMDBConfigured() {
+	if show == nil {
+		show, err = c.recoverStoredShow(ctx, key)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return nil, err
+		}
+	}
+	recovered := show != nil && show.RecoveredShow
+	if recovered {
+		seasons, _, err = c.showSeasonsFromMirror(ctx, show, false)
+	} else if (complete || cold) && c.TMDBConfigured() {
 		if _, err := c.Get(ctx, key); err != nil {
 			return nil, err
 		}
@@ -1372,9 +1381,12 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		}
 		return []core.Title{}, nil
 	}
-	cacheable, err := c.loadSeasons(ctx, key.TMDB(), seasons)
-	if err != nil {
-		return nil, err
+	cacheable := false
+	if !recovered {
+		cacheable, err = c.loadSeasons(ctx, key.TMDB(), seasons)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// One membership bind keeps statement count fixed even for a series
 	// with more seasons than SQLite's ordinary placeholder window.

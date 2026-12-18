@@ -150,6 +150,12 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 	if ctx.Value(resolvingEpisodeDefault{}) != nil {
 		return nil
 	}
+	for i := range titles {
+		t := &titles[i]
+		if t.Type == core.TypeEpisode && t.Key.Kind() == core.KindEpisode && !t.Key.Allocated() && t.ShowKey == 0 {
+			t.ShowKey = t.Key.Parent().Parent()
+		}
+	}
 	if !c.canProjectAlternateOrders() {
 		for i := range titles {
 			t := &titles[i]

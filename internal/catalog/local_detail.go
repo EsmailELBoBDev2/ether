@@ -366,6 +366,8 @@ func (c *Catalog) showFromStoredChildren(ctx context.Context, key core.RatingKey
 			return nil, err
 		}
 	}
+	show.RecoveredShow = true
+	show.LibraryID = core.CanonicalLibraryForTitle(core.TypeShow)
 	show.ContentRatings = decodeCertifications(certifications)
 	show.SortTitle = sortTitle(show.Title)
 	if released.Valid {

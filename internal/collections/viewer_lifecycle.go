@@ -52,7 +52,7 @@ func init() {
 		if err != nil {
 			return err
 		}
-		return store.MaintainPluginShelves(ctx, tx, d, keys...)
+		return store.StagePluginShelfChanges(ctx, tx, d, keys)
 	})
 	store.RegisterViewerMerge("collections", tables, func(ctx context.Context, tx *sql.Tx, fromID, intoID int64) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO collections_console_favorites (user_id,spec_id)

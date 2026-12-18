@@ -3,14 +3,17 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
 var pluginShelfWrite func(context.Context, *sql.Tx, Dialect, []core.RatingKey) error
+var pluginShelfMark func(context.Context, *sql.Tx, Dialect, []core.RatingKey) error
 
-func RegisterPluginShelfWrite(fn func(context.Context, *sql.Tx, Dialect, []core.RatingKey) error) {
-	pluginShelfWrite = fn
+func RegisterPluginShelfWrite(mark, write func(context.Context, *sql.Tx, Dialect, []core.RatingKey) error) {
+	pluginShelfMark, pluginShelfWrite = mark, write
 }
 
 // MaintainPluginShelves refreshes projections of the changed title keys in
@@ -20,6 +23,28 @@ func MaintainPluginShelves(ctx context.Context, tx *sql.Tx, d Dialect, keys ...c
 		return nil
 	}
 	return pluginShelfWrite(ctx, tx, d, keys)
+}
+
+// StagePluginShelfChanges lets viewer lifecycle hooks collect all affected
+// libraries before taking their library locks in a single ordered pass.
+func StagePluginShelfChanges(ctx context.Context, tx *sql.Tx, d Dialect, keys []core.RatingKey) error {
+	if pluginShelfMark == nil {
+		return nil
+	}
+	return pluginShelfMark(ctx, tx, d, keys)
+}
+
+func LockPluginShelfViewers(ctx context.Context, tx *sql.Tx, d Dialect, viewers ...int64) error {
+	if pluginShelfWrite == nil || d != Postgres {
+		return nil
+	}
+	slices.Sort(viewers)
+	for _, viewer := range slices.Compact(viewers) {
+		if err := LockKey(ctx, d, tx, fmt.Sprintf("plugin-shelf-viewer:%d", viewer)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var pluginCollectionImport func(context.Context, *sql.Tx, Dialect, int64, []core.RatingKey) error

@@ -210,6 +210,9 @@ func ViewerTransactionDialect(ctx context.Context, tx *sql.Tx) (Dialect, error) 
 // registrations first. The caller deletes the auth_users row itself,
 // after PurgeViewer, so ON DELETE CASCADE remains a backstop.
 func PurgeViewer(ctx context.Context, tx *sql.Tx, viewerID int64) error {
+	if err := lockViewerShelfLifecycle(ctx, tx, viewerID); err != nil {
+		return err
+	}
 	return applyViewerChanges(ctx, tx, sortedViewerChanges(&viewerPurges), "purge", viewerID, 0)
 }
 
@@ -224,8 +227,22 @@ func MergeViewerWithSealer(ctx context.Context, tx *sql.Tx, fromID, intoID int64
 	if fromID == intoID {
 		return nil
 	}
+	if err := lockViewerShelfLifecycle(ctx, tx, fromID, intoID); err != nil {
+		return err
+	}
 	ctx = context.WithValue(ctx, viewerMergeSealerKey{}, sealer)
 	return applyViewerChanges(ctx, tx, sortedViewerChanges(&viewerMerges), "merge", fromID, intoID)
+}
+
+func lockViewerShelfLifecycle(ctx context.Context, tx *sql.Tx, viewers ...int64) error {
+	if pluginShelfWrite == nil {
+		return nil
+	}
+	d, err := ViewerTransactionDialect(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return LockPluginShelfViewers(ctx, tx, d, viewers...)
 }
 
 func applyViewerChanges(ctx context.Context, tx *sql.Tx, changes []viewerChange, operation string, fromID, intoID int64) error {

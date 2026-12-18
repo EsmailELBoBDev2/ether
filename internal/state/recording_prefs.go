@@ -75,6 +75,10 @@ func (s *State) SetRecordingPreference(ctx context.Context, uid int64, library c
 		return err
 	}
 	defer tx.Rollback()
+	d := store.DialectOf(s.db)
+	if err := store.LockPluginShelfViewers(ctx, tx, d, uid); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO state_recording_pref(user_id, library_id, recording, preferred_key, updated_at) VALUES(?, ?, ?, ?, ?)
 		ON CONFLICT(user_id, library_id, recording) DO UPDATE SET preferred_key = excluded.preferred_key, updated_at = excluded.updated_at`,
 		uid, int64(library), recording, int64(preferred), time.Now().UnixNano()); err != nil {
@@ -119,7 +123,7 @@ func (s *State) SetRecordingPreference(ctx context.Context, uid int64, library c
 	for key := range changed {
 		keys = append(keys, key)
 	}
-	if err := store.MaintainRecordingShelves(ctx, tx, store.DialectOf(s.db), uid, int64(library), keys); err != nil {
+	if err := store.MaintainRecordingShelves(ctx, tx, d, uid, int64(library), keys); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

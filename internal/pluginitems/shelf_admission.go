@@ -225,6 +225,13 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib, 
 	}
 	defer tx.Rollback()
 	d := store.DialectOf(s.db)
+	if err := store.LockPluginShelfViewers(ctx, tx, d, viewer); err != nil {
+		return err
+	}
+	var viewerExists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=?)", viewer).Scan(&viewerExists); err != nil || !viewerExists {
+		return err
+	}
 	libraries, err := shelfLibraryIDs(ctx, tx, `SELECT library_id FROM plugin_shelf_admission_viewer WHERE viewer_id=? AND view_id=?`, viewer, view)
 	if err != nil {
 		return err
@@ -292,6 +299,9 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 	}
 	defer tx.Rollback()
 	d := store.DialectOf(s.db)
+	if err := store.LockPluginShelfViewers(ctx, tx, d, viewer); err != nil {
+		return err
+	}
 	libraries := []core.LibraryID{lib}
 	if lib == 0 {
 		libraries, err = viewerShelfLibraryIDs(ctx, tx, viewer)
@@ -309,11 +319,14 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 // unreferenced policies in the account deletion transaction.
 func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) error {
 	libraries, err := viewerShelfLibraryIDs(ctx, tx, viewerID)
-	if err != nil || len(libraries) == 0 {
+	if err != nil {
 		return err
 	}
 	d, err := store.ViewerTransactionDialect(ctx, tx)
 	if err != nil {
+		return err
+	}
+	if err := maintainShelfAdmissions(ctx, tx, d, libraries...); err != nil {
 		return err
 	}
 	return removeViewerShelfLibraries(ctx, tx, d, viewerID, libraries)
@@ -891,7 +904,7 @@ func markShelfAdmissionKeys(ctx context.Context, tx *sql.Tx, d store.Dialect, ke
 }
 
 func init() {
-	store.RegisterPluginShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []core.RatingKey) error {
+	store.RegisterPluginShelfWrite(markShelfAdmissionKeys, func(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []core.RatingKey) error {
 		if err := markShelfAdmissionKeys(ctx, tx, d, keys); err != nil {
 			return err
 		}
@@ -907,6 +920,9 @@ func (s *Service) PruneViewerShelfLibraries(ctx context.Context, viewer int64, a
 	}
 	defer tx.Rollback()
 	d := store.DialectOf(s.db)
+	if err := store.LockPluginShelfViewers(ctx, tx, d, viewer); err != nil {
+		return err
+	}
 	libraries, err := viewerShelfLibraryIDs(ctx, tx, viewer)
 	if err != nil {
 		return err

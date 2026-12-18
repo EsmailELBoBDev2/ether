@@ -131,75 +131,54 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			seenRef := make(map[core.ItemRef]struct{}, len(active)*8)
 			isPG := store.DialectOf(s.db) == store.Postgres
 
-			readBatch := func(active []int) error {
-				const maxUnionArms = 40
-				for start := 0; start < len(active); start += maxUnionArms {
-					chunk := active[start:min(start+maxUnionArms, len(active))]
-					arms := make([]string, len(chunk))
-					var armArgs []any
-					for armIdx, ei := range chunk {
-						e := &eligible[ei]
-						dir := "ASC"
-						if e.desc {
-							dir = "DESC"
-						}
-						tie := "ASC"
-						if e.col == "track_order" {
-							tie = dir
-						}
-						if e.col == "released" {
-							query, args := e.releaseBatchArm(isPG, ei, e.limit+1)
-							arms[armIdx] = query
-							armArgs = append(armArgs, args...)
-							continue
-						}
-						subSQL, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref, i."+e.col, e.plan.baseWhere,
+			if err := func() error {
+				var ctes, arms []string
+				var cteArgs, armArgs []any
+				for _, ei := range active {
+					e := &eligible[ei]
+					name := fmt.Sprintf("shelf%d", ei)
+					if e.col == "released" {
+						var args []any
+						ctes, args = e.appendReleaseBatchPage(ctes, name, isPG, e.limit+1)
+						cteArgs = append(cteArgs, args...)
+					} else {
+						query, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref,i."+e.col, e.plan.baseWhere,
 							e.plan.baseArgs, browseOrderBy(e.col, e.desc), e.limit+1)
-						arms[armIdx] = fmt.Sprintf(
-							`SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY sub.%s %s, sub.item_ref %s) AS pos FROM (%s) sub) arm%d`,
-							e.col, dir, tie, subSQL, armIdx,
-						)
-						armArgs = append(armArgs, ei)
-						armArgs = append(armArgs, args...)
+						ctes = append(ctes, name+" AS MATERIALIZED ("+query+")")
+						cteArgs = append(cteArgs, args...)
 					}
-					querySQL := "WITH batch AS (\n\t" + strings.Join(arms, "\n\tUNION ALL\n\t") + `
-)
-SELECT shelf_idx, item_ref, pos
-FROM batch
-ORDER BY shelf_idx ASC, pos ASC`
-
-					rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, armArgs...)
-					if err != nil {
-						return err
+					order := browseOrderBy(e.col, e.desc)
+					if e.col == "released" {
+						order = core.ReleaseDateOrderSQL("i.released", e.desc) + ", i.item_ref ASC"
 					}
-					for rows.Next() {
-						var ei int
-						var refStr string
-						var pos int
-						if err := rows.Scan(&ei, &refStr, &pos); err != nil {
-							rows.Close()
-							return err
-						}
-						if ei < 0 || ei >= len(eligible) {
-							continue
-						}
-						ref := core.ItemRef(refStr)
-						refsByEntry[ei] = append(refsByEntry[ei], ref)
-						if _, ok := seenRef[ref]; !ok {
-							seenRef[ref] = struct{}{}
-							uniqueRefs = append(uniqueRefs, ref)
-						}
-					}
-					if err := rows.Err(); err != nil {
-						rows.Close()
-						return err
-					}
-					rows.Close()
+					arms = append(arms, "SELECT CAST(? AS INTEGER) AS shelf_idx, i.item_ref, ROW_NUMBER() OVER (ORDER BY "+
+						order+") AS pos FROM "+name+" i")
+					armArgs = append(armArgs, ei)
 				}
-
-				return nil
-			}
-			if err := readBatch(active); err != nil {
+				// Keep each ordered page at the same CTE level. The compound
+				// SELECT reads only their bounded results.
+				query := "WITH " + strings.Join(ctes, ",\n") + "\n" +
+					strings.Join(arms, "\nUNION ALL\n") + "\nORDER BY shelf_idx, pos"
+				rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, append(cteArgs, armArgs...)...)
+				if err != nil {
+					return err
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var ei int
+					var ref core.ItemRef
+					var pos int
+					if err := rows.Scan(&ei, &ref, &pos); err != nil {
+						return err
+					}
+					refsByEntry[ei] = append(refsByEntry[ei], ref)
+					if _, ok := seenRef[ref]; !ok {
+						seenRef[ref] = struct{}{}
+						uniqueRefs = append(uniqueRefs, ref)
+					}
+				}
+				return rows.Err()
+			}(); err != nil {
 				return nil, err
 			}
 
@@ -268,32 +247,31 @@ ORDER BY shelf_idx ASC, pos ASC`
 }
 
 // Release dates are read in three index ranges so undated items sort last.
-func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx, limit int) (string, []any) {
+func (e *browseBatchEntry) appendReleaseBatchPage(ctes []string, shelf string, isPG bool, limit int) ([]string, []any) {
 	plan := e.plan
 	if isPG {
 		// Keep the release predicate and limit on the ordered item scan.
 		plan.matchSort = ""
 	}
-	var ctes, pages []string
+	var pages []string
+	var counts []string
 	var args []any
 	for i, span := range releaseBrowseRanges(plan, browseCursor{}, e.desc) {
-		name := fmt.Sprintf("dates%d", i)
+		name := fmt.Sprintf("%s_dates%d", shelf, i)
 		query, pageArgs := plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, browseOrderBy(e.col, e.desc), limit)
 		args = append(args, pageArgs...)
-		if len(pages) > 0 {
-			// Dated entries have priority. Once the previous arms fill
-			// the shelf this LIMIT becomes zero and no later arm is read.
-			query = "SELECT * FROM (" + query + ") dates LIMIT (SELECT ? - COUNT(*) FROM (" + strings.Join(pages, " UNION ALL ") + ") earlier)"
+		if len(counts) > 0 {
+			// Dated entries have priority. Once the previous ranges fill
+			// the shelf this LIMIT becomes zero and no later range is read.
+			query = "SELECT * FROM (" + query + ") dates LIMIT (? - " + strings.Join(counts, " - ") + ")"
 			args = append(args, limit)
 		}
 		ctes = append(ctes, name+" AS MATERIALIZED ("+query+")")
 		pages = append(pages, "SELECT item_ref,released FROM "+name)
+		counts = append(counts, "(SELECT COUNT(*) FROM "+name+")")
 	}
-	return "SELECT * FROM (WITH " + strings.Join(ctes, ",") +
-			" SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
-			core.ReleaseDateOrderSQL("sub.released", e.desc) + ", sub.item_ref ASC) AS pos FROM (" +
-			strings.Join(pages, " UNION ALL ") + ") sub) shelf",
-		append(args, shelfIdx)
+	ctes = append(ctes, shelf+" AS ("+strings.Join(pages, " UNION ALL ")+")")
+	return ctes, args
 }
 
 // resolveBrowseBatchTallies computes browseTallyInfo for every eligible batch

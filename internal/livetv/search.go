@@ -38,6 +38,11 @@ var (
 	sqliteCompactNewNumberExpr = sqliteCompactExpr(`json_extract(new.data,'$.number')`)
 )
 
+const activateEmptyGuideSearch = `
+UPDATE livetv_search_state SET active=1,ready=1 WHERE id=1
+ AND NOT EXISTS (SELECT 1 FROM livetv_channels)
+ AND NOT EXISTS (SELECT 1 FROM livetv_programmes);`
+
 func init() {
 	// FTS docids and readiness are disposable engine-local metadata. Keeping
 	// readiness in a dump without its FTS tables would skip the next backfill.
@@ -45,10 +50,20 @@ func init() {
 		store.RegisterLocalTable(table)
 	}
 	store.RegisterRestore("livetv_search", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		// Keep the migration seed for active: SQLite starts idle; PostgreSQL
-		// maintains GIN indexes unconditionally and starts active.
-		_, err := tx.ExecContext(ctx, `UPDATE livetv_search_state SET ready=0 WHERE id=1`)
-		return nil, err
+		if store.RestoreDialect(ctx) == store.Postgres {
+			// PostgreSQL maintains GIN indexes unconditionally.
+			_, err := tx.ExecContext(ctx, `UPDATE livetv_search_state SET active=1,ready=0 WHERE id=1`)
+			return nil, err
+		}
+		// Restore populated guides without building FTS. An empty guide
+		// can start ready, just as it does after migration.
+		if _, err := tx.ExecContext(ctx, `UPDATE livetv_search_state SET active=0,ready=0 WHERE id=1`); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, activateEmptyGuideSearch)
+			return err
+		}, nil
 	}, "livetv_search_channel_keys", "livetv_search_programme_keys", "livetv_search_channels", "livetv_search_channels_compact", "livetv_search_programmes")
 
 	// An empty guide already has a complete index. Activate its import
@@ -56,10 +71,7 @@ func init() {
 	// a size-dependent backfill for newly imported guides.
 	const emptyGuideSearch = "livetv_empty_guide_search"
 	store.RegisterAfter(emptyGuideSearch, "livetv")
-	store.Register(emptyGuideSearch, 1, `
-UPDATE livetv_search_state SET active=1,ready=1 WHERE id=1
- AND NOT EXISTS (SELECT 1 FROM livetv_channels)
- AND NOT EXISTS (SELECT 1 FROM livetv_programmes);`)
+	store.Register(emptyGuideSearch, 1, activateEmptyGuideSearch)
 	store.RegisterDialect(emptyGuideSearch, 1, store.Postgres, "")
 
 	// Index changes happen in the import transaction, without a worker or polling.

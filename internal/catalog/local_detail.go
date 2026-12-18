@@ -447,6 +447,13 @@ func (c *Catalog) seasonPageReady(ctx context.Context, key core.RatingKey) (bool
 	return c.seasonMirrored(ctx, key.TMDB(), key.Season(), count)
 }
 
+// A chunk may be stored before the season has been published.
+func (c *Catalog) seasonPublished(ctx context.Context, key core.RatingKey) (bool, error) {
+	var published bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles WHERE key=? AND detail=1)`, key).Scan(&published)
+	return published, err
+}
+
 func (c *Catalog) ensureSeasonPage(ctx context.Context, key core.RatingKey) error {
 	// Keep the outcome, including a pending fill, for this request.
 	// A parent metadata lookup and its children share one wait.
@@ -480,7 +487,7 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 	miss := c.refreshMissError(refresh)
 	if miss != nil || (serveStored && c.showPublicationFailed(key.TMDB())) {
 		if serveStored {
-			if available, readErr := c.seasonMirrored(ctx, key.TMDB(), key.Season(), 1); available || readErr != nil {
+			if available, readErr := c.seasonPublished(ctx, key); available || readErr != nil {
 				return readErr
 			}
 		}
@@ -504,7 +511,7 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 		return readErr
 	}
 	if serveStored {
-		if available, readErr := c.seasonMirrored(ctx, key.TMDB(), key.Season(), 1); available || readErr != nil {
+		if available, readErr := c.seasonPublished(ctx, key); available || readErr != nil {
 			return readErr
 		}
 	}

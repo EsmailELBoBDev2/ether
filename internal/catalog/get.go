@@ -704,18 +704,14 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		(!opened || !activeSeason(show, season) || !c.activeSeasonDatesDue(ctx, key, stored.detailAt)) {
 		return &stored.t, nil
 	}
-	// An incomplete mirror gets a bounded publication wait. During a
-	// cooldown or after a failed fill, keep any episodes we already hold.
+	// Only a published season can serve stored episodes during a failed
+	// or pending fill. Individual episode chunks do not publish a season.
 	storedEpisodes := func() (*core.Title, error) {
 		if !serveStored || strict {
 			return nil, nil
 		}
 		if lerr == nil {
-			available, err := c.seasonMirrored(ctx, showID, season, 1)
-			if err != nil {
-				return nil, err
-			}
-			if available {
+			if stored.detail {
 				return &stored.t, nil
 			}
 		} else if errors.Is(lerr, core.ErrNotFound) {
@@ -901,16 +897,26 @@ func (c *Catalog) storeSeasonDetails(ctx context.Context, show *core.Title, sd *
 			rows[i] = e
 		}
 	}
-	if err := c.upsertSeasonRows(ctx, rows, opts); err != nil {
-		return err
+	// An unlisted season needs a header before any partial chunks can
+	// commit so its rows are not mistaken for a legacy headerless mirror.
+	if len(rows) > 1 {
+		var headerExists bool
+		if err := c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles WHERE key=?)`, seasonT.Key).Scan(&headerExists); err != nil {
+			return err
+		}
+		if !headerExists {
+			if err := c.upsert(ctx, seasonT, upsertOpts{}); err != nil {
+				return err
+			}
+		}
 	}
-	// Publish freshness only after every episode chunk committed.
+	publish := upsertItem{t: seasonT, o: upsertOpts{detail: true, replaceMetadata: explicit}}
 	if explicit {
 		keys := make([]core.RatingKey, 0, len(rows))
 		for _, row := range rows {
 			keys = append(keys, row.Key)
 		}
-		err := c.upsertItems(ctx, []upsertItem{{t: seasonT, o: upsertOpts{detail: true, replaceMetadata: true}}}, func(ctx context.Context, tx *sql.Tx) error {
+		err := c.upsertSeasonChunks(ctx, rows, opts, &publish, func(ctx context.Context, tx *sql.Tx) error {
 			return c.removeMissingChildren(ctx, tx, show.Key, &season, keys)
 		})
 		if err == nil {
@@ -918,7 +924,7 @@ func (c *Catalog) storeSeasonDetails(ctx context.Context, show *core.Title, sd *
 		}
 		return err
 	}
-	if err := c.upsert(ctx, seasonT, upsertOpts{detail: true}); err != nil {
+	if err := c.upsertSeasonChunks(ctx, rows, opts, &publish, nil); err != nil {
 		return err
 	}
 	if credited {

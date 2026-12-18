@@ -49,6 +49,7 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 			}
 		})
 	}
+	var legacyPolicy bool
 	if !a.opts.fixtureDisableAvailability {
 		// Installed add-ons join the runtime indexer list after the plugin
 		// manager starts. Include them before publishing availability.
@@ -67,8 +68,17 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 			step()
 			return fmt.Errorf("availability feed generation upgrade: %w", err)
 		}
+		// A failed plugin host may have omitted active feeds from the old
+		// policy's input. Leave the policy marker pending until a clean boot.
+		complete := inventoryErr == nil && (a.pluginsRT != nil || len(records) == 0)
+		migrated, err := availability.MigrateFeedPolicy(ctx, a.db, saved, a.indexers.FeedSourcesForUpgrade(), complete)
+		if err != nil {
+			step()
+			return fmt.Errorf("availability policy upgrade: %w", err)
+		}
+		legacyPolicy = !migrated
 	}
-	a.optionalStartup(ctx, "availability", "Availability checks", a.buildAvailability())
+	a.optionalStartup(ctx, "availability", "Availability checks", a.buildAvailability(legacyPolicy))
 	step()
 	step = a.startupStep("assistant transcript upgrade")
 	_, err = a.migrateAssistantTranscripts(ctx)

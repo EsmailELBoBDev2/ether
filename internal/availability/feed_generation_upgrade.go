@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -64,4 +66,63 @@ ON CONFLICT(source_id,generation,release_id,rating_key) DO NOTHING`, u.Current, 
 	}
 
 	return tx.Commit()
+}
+
+// MigrateFeedPolicy atomically publishes the policy relabel for the cluster.
+// A complete source inventory is required to reconstruct the current legacy
+// gate key. Source generation progress is committed independently.
+func MigrateFeedPolicy(ctx context.Context, db *sql.DB, cfg config.Config, feeds []core.ReleaseFeed, complete bool) (bool, error) {
+	const policyVersion = 2
+	if !complete {
+		var done bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_upgrades WHERE version=?)`, policyVersion).Scan(&done)
+		return done, err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `INSERT INTO availability_feed_generation_upgrades(version) VALUES(?) ON CONFLICT(version) DO NOTHING`, policyVersion)
+	if err != nil {
+		return false, err
+	}
+	claimed, err := res.RowsAffected()
+	if err != nil || claimed == 0 {
+		return err == nil, err
+	}
+
+	usenet, torrent := settingsUsable(cfg, ""), settingsUsable(cfg, core.ProtocolTorrent)
+	previousPolicy := legacySettingsPolicy(cfg)
+	previousGate := legacyGatePolicy(previousPolicy, usenet, torrent, feeds, cfg.Availability.IndexerIDs)
+	current := computeGatePolicy(settingsPolicy(cfg), usenet, torrent, feeds, cfg.Availability.IndexerIDs)
+
+	// Keep earlier gate history available to carry-over and rolling peers.
+	// Copy closures as well as openings, including gates without evidence rows.
+	for _, query := range []string{
+		`INSERT INTO availability_gate(policy,rating_key,first_playable_at,source_id,updated_at,closed)
+SELECT ?,rating_key,first_playable_at,source_id,updated_at,closed FROM availability_gate WHERE policy=?
+ON CONFLICT(policy,rating_key) DO NOTHING`,
+		`INSERT INTO availability_gate_policy(policy,seeded_at)
+SELECT ?,seeded_at FROM availability_gate_policy WHERE policy=?
+ON CONFLICT(policy) DO NOTHING`,
+		`INSERT INTO availability_gate_seed(policy,cursor_key,scanned,admitted)
+SELECT ?,cursor_key,scanned,admitted FROM availability_gate_seed WHERE policy=?
+ON CONFLICT(policy) DO NOTHING`,
+		`UPDATE availability_title_checks SET gate_policy=? WHERE gate_policy=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, query, current, previousGate); err != nil {
+			return false, fmt.Errorf("relabel gate policy: %w", err)
+		}
+	}
+	for _, table := range []string{"availability_releases", "catalog_release_evidence", "catalog_release_audio_langs"} {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET policy=? WHERE policy=?`, current, previousPolicy); err != nil {
+			return false, fmt.Errorf("relabel %s policy: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }

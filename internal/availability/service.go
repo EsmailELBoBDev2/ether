@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +43,9 @@ type Validator interface {
 	VerifyFeedCandidate(context.Context, *core.Title, core.Release) error
 }
 type Deps struct {
+	// LegacyPolicy keeps existing policy keys when startup cannot finish
+	// reading the source inventory required by the upgrade.
+	LegacyPolicy    bool
 	DB              *sql.DB
 	Config          func() config.Config
 	Feeds           Feeds
@@ -223,13 +227,16 @@ func (s *Service) decode(raw string) (core.Release, error) {
 }
 
 func (s *Service) policy() string {
-	stamp, _ := s.discoverySnap()
-	return stamp
+	if s.d.LegacyPolicy {
+		stamp, _ := s.discoverySnap()
+		return stamp
+	}
+	return s.currentGatePolicy()
 }
 
 func (s *Service) policyForConfig(c config.Config) string {
 	if s.d.ConfigGeneration == nil {
-		return policyOf(c)
+		return s.settingsPolicy(c)
 	}
 	gen := s.d.ConfigGeneration()
 	s.snapMu.RLock()
@@ -239,7 +246,7 @@ func (s *Service) policyForConfig(c config.Config) string {
 		return stamp
 	}
 	s.snapMu.RUnlock()
-	stamp := policyOf(c)
+	stamp := s.settingsPolicy(c)
 	if s.d.ConfigGeneration() == gen {
 		s.snapMu.Lock()
 		if !(s.snap.ready && s.snap.gen == gen) {
@@ -257,7 +264,7 @@ func (s *Service) policyForConfig(c config.Config) string {
 func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) {
 	if s.d.ConfigGeneration == nil {
 		c := s.cfg()
-		return policyOf(c), c.Availability, settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
+		return s.settingsPolicy(c), c.Availability, settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
 	}
 	gen := s.d.ConfigGeneration()
 	s.snapMu.RLock()
@@ -270,9 +277,9 @@ func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) 
 	c := s.cfg()
 	u, t := settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
 	if s.d.ConfigGeneration() != gen {
-		return policyOf(c), c.Availability, u, t
+		return s.settingsPolicy(c), c.Availability, u, t
 	}
-	stamp := policyOf(c)
+	stamp := s.settingsPolicy(c)
 	s.snapMu.Lock()
 	if !(s.snap.ready && s.snap.gen == gen) {
 		s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: u, torrent: t, ready: true}
@@ -290,17 +297,39 @@ func (s *Service) discoverySnap() (string, config.Availability) {
 	return stamp, avail
 }
 
-func policyOf(c config.Config) string {
+func (s *Service) settingsPolicy(c config.Config) string {
+	if s.d.LegacyPolicy {
+		return legacySettingsPolicy(c)
+	}
 	return settingsPolicy(c)
 }
 
+func legacySettingsPolicy(c config.Config) string {
+	return hashSettings("source-suitability-v2", c.Quality, c.Resolver, c.Usenet.WithoutStreamParallelism(), c.Debrid, c.Indexers)
+}
+
 func settingsPolicy(c config.Config) string {
-	// The node-local streaming parallelism is not suitability policy (and
-	// differs between cluster nodes); without it the stamp is unchanged.
-	b, _ := json.Marshal([]any{"source-suitability-v2", c.Quality, c.Resolver, c.Usenet.WithoutStreamParallelism(), c.Debrid, c.Indexers})
+	q := c.Quality
+	q.Profiles = slices.Clone(q.Profiles)
+	for i := range q.Profiles {
+		q.Profiles[i].Import = nil
+	}
+	q.Rules = slices.Clone(q.Rules)
+	for i := range q.Rules {
+		q.Rules[i].From = nil
+	}
+	r, u, d := c.Resolver, c.Usenet, c.Debrid
+	return hashSettings("source-suitability-v3", q.Profiles, q.Rules, q.Default, q.DefaultAway, q.DefaultLimits, q.DefaultAwayLimits,
+		c.Catalog.Language, r.HardSubtitles, r.BlockedGroups, r.BlockedTerms, r.CustomFormats,
+		u.ReleaseHealth, u.Repair, u.LoadMode, u.Providers, d.Providers, d.CachedOnly, d.RealDebridSkipAddNames)
+}
+
+func hashSettings(inputs ...any) string {
+	b, _ := json.Marshal(inputs)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
+
 func (s *Service) budgets() config.Availability {
 	_, raw := s.discoverySnap()
 	var caps []config.IndexerCap

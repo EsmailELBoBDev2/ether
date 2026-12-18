@@ -73,17 +73,30 @@ const gateOpeningConflict = gateReopenConflict + ` OR (availability_gate.source_
 
 // computeGatePolicy hashes the profile, resolver, provider usability, and feed
 // source identities that govern whether an accepted release opens the gate.
-// Preserve the persisted gate-v3 hash separately from the result fingerprint.
 // Window lengths, poll budgets, and upcoming-movie flags are applied in SQL at
 // read time so changing them never invalidates existing gate rows.
 func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.ReleaseFeed, indexerIDs []string) string {
+	return hashGatePolicy("gate-v4:", policy, usenet, torrent, feeds, indexerIDs, false)
+}
+
+func legacyGatePolicy(policy string, usenet, torrent bool, feeds []core.ReleaseFeed, indexerIDs []string) string {
+	return hashGatePolicy("gate-v3:", policy, usenet, torrent, feeds, indexerIDs, true)
+}
+
+func hashGatePolicy(version, policy string, usenet, torrent bool, feeds []core.ReleaseFeed, indexerIDs []string, legacy bool) string {
+	generation := func(f core.ReleaseFeed) string {
+		if legacy {
+			return cmp.Or(f.LegacyGeneration, f.Generation)
+		}
+		return f.Generation
+	}
 	if len(indexerIDs) != 0 {
 		feeds = slices.DeleteFunc(slices.Clone(feeds), func(f core.ReleaseFeed) bool {
 			return !selected(indexerIDs, f.ID)
 		})
 	}
 	h := sha256.New()
-	h.Write([]byte("gate-v3:"))
+	h.Write([]byte(version))
 	h.Write([]byte(policy))
 	if usenet {
 		h.Write([]byte(":u1"))
@@ -100,9 +113,11 @@ func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.Release
 		h.Write([]byte{'|'})
 		h.Write([]byte(f.ID))
 		h.Write([]byte{'='})
-		h.Write([]byte(cmp.Or(f.GatePolicyGeneration, f.Generation)))
-		h.Write([]byte{'/'})
-		h.Write([]byte(f.Protocol))
+		h.Write([]byte(generation(f)))
+		if legacy {
+			h.Write([]byte{'/'})
+			h.Write([]byte(f.Protocol))
+		}
 	} else if len(feeds) > 1 {
 		order := make([]int, len(feeds))
 		for i := range order {
@@ -113,29 +128,43 @@ func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.Release
 				return feeds[order[i]].ID < feeds[order[j]].ID
 			}
 			a, b := feeds[order[i]], feeds[order[j]]
-			return cmp.Or(a.GatePolicyGeneration, a.Generation) < cmp.Or(b.GatePolicyGeneration, b.Generation)
+			return generation(a) < generation(b)
 		})
 		for _, idx := range order {
 			f := feeds[idx]
 			h.Write([]byte{'|'})
 			h.Write([]byte(f.ID))
 			h.Write([]byte{'='})
-			h.Write([]byte(cmp.Or(f.GatePolicyGeneration, f.Generation)))
-			h.Write([]byte{'/'})
-			h.Write([]byte(f.Protocol))
+			h.Write([]byte(generation(f)))
+			if legacy {
+				h.Write([]byte{'/'})
+				h.Write([]byte(f.Protocol))
+			}
 		}
 	}
 	var sum [sha256.Size]byte
 	return hex.EncodeToString(h.Sum(sum[:0]))
 }
 
+func (s *Service) policyFeeds() []core.ReleaseFeed {
+	if s.d.LegacyPolicy {
+		if feeds, ok := s.d.Feeds.(interface{ FeedSourcesForUpgrade() []core.ReleaseFeed }); ok {
+			return feeds.FeedSourcesForUpgrade()
+		}
+	}
+	return s.d.Feeds.FeedSources()
+}
+
+func (s *Service) gatePolicy(settings string, usenet, torrent bool, feeds []core.ReleaseFeed, ids []string) string {
+	if s.d.LegacyPolicy {
+		return legacyGatePolicy(settings, usenet, torrent, feeds, ids)
+	}
+	return computeGatePolicy(settings, usenet, torrent, feeds, ids)
+}
+
 func (s *Service) currentGatePolicy() string {
 	policy, cfg, usenet, torrent := s.discoverySnapFull()
-	var feeds []core.ReleaseFeed
-	if s.d.Feeds != nil {
-		feeds = s.d.Feeds.FeedSources()
-	}
-	return computeGatePolicy(policy, usenet, torrent, feeds, cfg.IndexerIDs)
+	return s.gatePolicy(policy, usenet, torrent, s.policyFeeds(), cfg.IndexerIDs)
 }
 
 type gateOpening struct {

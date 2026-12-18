@@ -19,6 +19,15 @@ const maxDailyFeedHits = 48
 // FeedSources reports capabilities without making a request. Built-in sites
 // remain searchable but are not treated as paginated feeds without that contract.
 func (m *Manager) FeedSources() []core.ReleaseFeed {
+	return m.feedSources(false)
+}
+
+// FeedSourcesForUpgrade includes the legacy hash used by the previous binary.
+func (m *Manager) FeedSourcesForUpgrade() []core.ReleaseFeed {
+	return m.feedSources(true)
+}
+
+func (m *Manager) feedSources(upgrade bool) []core.ReleaseFeed {
 	out := []core.ReleaseFeed{}
 	for _, c := range m.Clients() {
 		cfg := c.Config()
@@ -48,11 +57,14 @@ func (m *Manager) FeedSources() []core.ReleaseFeed {
 		}
 		f := core.ReleaseFeed{
 			ID: indexerIDFor(cfg), Name: indexerName(cfg), Protocol: cfg.Protocol,
-			Generation: feedGeneration(cfg), GatePolicyGeneration: legacyFeedGeneration(cfg),
+			Generation: feedGeneration(cfg),
 			Categories: categories, MediaTypes: mediaTypes, Supported: hasRecentFeed(cfg) && caps.allowsMode("search") && !anime && len(categories) > 0,
 			DailyLimit: c.DailyAPILimit(), UnlimitedDailyLimit: cfg.UnlimitedDailyLimit,
 			PageMax: page, DailyFeedLimit: feedLimit,
 			SinglePage: cfg.UsesBackend(), AnimeOnly: anime,
+		}
+		if upgrade {
+			f.LegacyGeneration = legacyFeedGeneration(cfg)
 		}
 		if !f.Supported {
 			f.Reason = "This source has no recent-release listing; Ether searches it for a title when needed."

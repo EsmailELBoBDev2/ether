@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -33,23 +32,28 @@ func TestProbeMetadataWaitsUntilCallerDeadline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				h := slowProbeHarness(t, tc.probeAt)
-				// Source I/O uses the fake engine. Closing the unused
-				// listener lets the virtual clock advance.
-				if err := h.m.srv.Close(); err != nil {
-					t.Fatal(err)
-				}
-				caps := defaultCaps("android")
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				if err := h.m.ProbeMetadata(ctx, owner, movieKey, caps); err != nil {
+			h, _, release := gatedProbeHarness(t)
+			caps := defaultCaps("android")
+			budgets := captureWarmProbeBudget(h, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- h.m.ProbeMetadata(ctx, owner, movieKey, caps) }()
+			if budget := waitWarmProbeBudget(t, budgets, done); budget <= tc.probeAt {
+				t.Fatalf("caller wait budget = %s, must allow probe at %s", budget, tc.probeAt)
+			}
+			release()
+			select {
+			case err := <-done:
+				if err != nil {
 					t.Fatalf("probe landing inside the deadline returned %v", err)
 				}
-				if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
-					t.Fatalf("probed tracks not adopted: ok=%v info=%+v", ok, info)
-				}
-			})
+			case <-ctx.Done():
+				t.Fatal("probe did not complete inside the caller deadline")
+			}
+			if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
+				t.Fatalf("probed tracks not adopted: ok=%v info=%+v", ok, info)
+			}
 		})
 	}
 }
@@ -81,6 +85,28 @@ func gatedProbeHarness(t *testing.T) (*harness, <-chan struct{}, func()) {
 	release := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(release)
 	return h, entered, release
+}
+
+func captureWarmProbeBudget(h *harness, expiry <-chan time.Time) <-chan time.Duration {
+	budgets := make(chan time.Duration, 1)
+	h.m.warmProbeTimer = func(budget time.Duration) (<-chan time.Time, func()) {
+		budgets <- budget
+		return expiry, func() {}
+	}
+	return budgets
+}
+
+func waitWarmProbeBudget(t *testing.T, budgets <-chan time.Duration, done <-chan error) time.Duration {
+	t.Helper()
+	select {
+	case budget := <-budgets:
+		return budget
+	case err := <-done:
+		t.Fatalf("metadata wait ended before arming the timer: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("metadata wait did not arm the timer")
+	}
+	return 0
 }
 
 func waitProbeSignal(t *testing.T, signal <-chan struct{}, done <-chan error) {
@@ -151,13 +177,15 @@ func TestProbeMetadataPastDeadlineStillSchedulesWarmup(t *testing.T) {
 
 func TestProbeMetadataWithoutDeadlineKeepsDefaultWait(t *testing.T) {
 	t.Parallel()
-	h, entered, release := gatedProbeHarness(t)
+	h, _, release := gatedProbeHarness(t)
 	caps := defaultCaps("desktop")
 	expire := make(chan time.Time)
-	h.m.warmProbeTimer = func(time.Duration) (<-chan time.Time, func()) { return expire, func() {} }
+	budgets := captureWarmProbeBudget(h, expire)
 	done := make(chan error, 1)
 	go func() { done <- h.m.ProbeMetadata(context.Background(), owner, movieKey, caps) }()
-	waitProbeSignal(t, entered, done)
+	if budget := waitWarmProbeBudget(t, budgets, done); budget != defaultProbeMetadataWait {
+		t.Fatalf("wait without caller deadline = %s, want default %s", budget, defaultProbeMetadataWait)
+	}
 	close(expire)
 	if err := <-done; !errors.Is(err, core.ErrPrepareSlow) {
 		t.Fatalf("probe still pending at default wait returned %v, want ErrPrepareSlow", err)
@@ -173,15 +201,22 @@ func TestProbeMetadataCancellationReturnsContextError(t *testing.T) {
 	t.Parallel()
 	h, entered, release := gatedProbeHarness(t)
 	caps := defaultCaps("android")
-	ctx, cancel := context.WithCancel(t.Context())
+	deadline, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
 	defer cancel()
 	h.m.warmProbeTimer = func(time.Duration) (<-chan time.Time, func()) { return nil, func() {} }
 	done := make(chan error, 1)
 	go func() { done <- h.m.ProbeMetadata(ctx, owner, movieKey, caps) }()
 	waitProbeSignal(t, entered, done)
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled wait returned %v, want context.Canceled", err)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled wait returned %v, want context.Canceled", err)
+		}
+	case <-deadline.Done():
+		t.Fatal("metadata wait did not return after cancellation")
 	}
 	// Cancelling the caller does not cancel the warm-up.
 	release()

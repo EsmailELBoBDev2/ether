@@ -660,16 +660,20 @@ func (s *Service) readFilterLibraries(ctx context.Context, v *core.User) ([]core
 		if err != nil {
 			return nil, err
 		}
-		var out []core.Library
-		for _, lib := range all {
-			if !lib.Hidden && (lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection && lib.CollectionID > 0) && v.AllowsLibrary(lib.ID) {
-				if _, _, ok := s.publishedLibrary(ctx, lib); ok {
-					out = append(out, lib)
-				}
+		return s.filterPublishedLibraries(ctx, v, all), nil
+	})
+}
+
+func (s *Service) filterPublishedLibraries(ctx context.Context, v *core.User, all []core.Library) []core.Library {
+	var out []core.Library
+	for _, lib := range all {
+		if !lib.Hidden && (lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection && lib.CollectionID > 0) && v.AllowsLibrary(lib.ID) {
+			if _, _, ok := s.publishedLibrary(ctx, lib); ok {
+				out = append(out, lib)
 			}
 		}
-		return out, nil
-	})
+	}
+	return out
 }
 
 func withoutSectionCheck(vis Visibility) Visibility {

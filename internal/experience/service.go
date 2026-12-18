@@ -93,6 +93,8 @@ type ServiceDeps struct {
 	// CachedGetMany reads current cached rows in bounded batches without refresh.
 	CachedGetMany func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// LocalMovieTitles reads stored movies admitted by a Local folders library.
+	// LocalMovieLibraryList lets playback supply a fresh or retained declaration set.
+	LocalMovieLibraryList       func(context.Context) ([]core.Library, error)
 	LocalMovieTitles            func(context.Context, *core.User, core.Filter, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	LocalMovieSearchMemberships func(context.Context, string, []string, int) (map[string]map[core.RatingKey]float64, error)
 	// ArtworkGet and ArtworkGetMany are CachedGet and CachedGetMany for
@@ -258,9 +260,11 @@ type ServiceDeps struct {
 	RowOffered             func(frontend.Row) bool
 	Protocol               core.Protocol
 	// Favorites manages the stable, per-viewer Favorites playlist mapping.
-	Favorites      func(context.Context, *core.User, core.RatingKey, bool) (bool, error)
-	IsFavorite     func(context.Context, *core.User, core.RatingKey) (bool, error)
-	IsFavoriteMany func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
+	Favorites  func(context.Context, *core.User, core.RatingKey, bool) (bool, error)
+	IsFavorite func(context.Context, *core.User, core.RatingKey) (bool, error)
+	// AdmittedTitleFlags reads membership after Item has authorized the title.
+	AdmittedTitleFlags func(context.Context, int64, core.RatingKey) (favorite, notInterested bool, err error)
+	IsFavoriteMany     func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	// FavoriteTitleKeys lists up to n of a viewer's favorite titles and
 	// whether that is all of them, so a favorites filter seeks those titles
 	// instead of walking the library. Optional.
@@ -1696,11 +1700,15 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	if err != nil {
 		return frontend.ItemDetail{}, err
 	}
-	if s.d.IsFavorite != nil {
-		d.UserData.IsFavorite, err = s.d.IsFavorite(ctx, v, title.Key)
-	}
-	if err == nil && s.d.IsNotInterested != nil {
-		d.UserData.IsNotInterested, err = s.d.IsNotInterested(ctx, v, title.Key)
+	if s.d.AdmittedTitleFlags != nil {
+		d.UserData.IsFavorite, d.UserData.IsNotInterested, err = s.d.AdmittedTitleFlags(ctx, v.ID, title.Key)
+	} else {
+		if s.d.IsFavorite != nil {
+			d.UserData.IsFavorite, err = s.d.IsFavorite(ctx, v, title.Key)
+		}
+		if err == nil && s.d.IsNotInterested != nil {
+			d.UserData.IsNotInterested, err = s.d.IsNotInterested(ctx, v, title.Key)
+		}
 	}
 	if err == nil && s.d.IsWatchlisted != nil {
 		d.UserData.InWatchlist, err = s.d.IsWatchlisted(ctx, v, title.Key)
@@ -3564,6 +3572,19 @@ func (s *Service) userDataAllowedKeys(ctx context.Context, v *core.User, keys []
 			}
 			for _, title := range permitted {
 				tmdbAllowed[title.Key] = true
+			}
+			var unresolved []core.RatingKey
+			for _, key := range tmdbKeys {
+				if key.Kind() == core.KindMovie && !tmdbAllowed[key] {
+					unresolved = append(unresolved, key)
+				}
+			}
+			local, err := s.localMovieTitles(ctx, v, unresolved)
+			if err != nil {
+				return nil, err
+			}
+			for key := range local {
+				tmdbAllowed[key] = true
 			}
 		} else {
 			for _, key := range tmdbKeys {

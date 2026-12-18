@@ -1537,6 +1537,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	clientTrailers := i.trailerPlaybackMode() == trailerPlaybackClient
 	d, e := i.host.Experience.Item(i.host.Experience.NoProviderWait(r.Context()), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k, IncludeClientYouTube: clientTrailers, ExtrasOnly: extrasOnly})
 	if e != nil {
+		if errors.Is(e, frontend.ErrForbidden) {
+			e = frontend.ErrNotFound
+		}
 		if k.Kind() == frontend.KindShow && (errors.Is(e, frontend.ErrNotAvailable) || errors.Is(e, frontend.ErrDetailPending)) {
 			w.Header().Set("Retry-After", "2")
 			send(w, http.StatusServiceUnavailable, object{"error": object{

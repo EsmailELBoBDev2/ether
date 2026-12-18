@@ -179,8 +179,11 @@ func (a *App) configuredLibraries() []experience.Library {
 
 func (a *App) experienceLibraryDeps(protocol core.Protocol) experience.ServiceDeps {
 	deps := experience.ServiceDeps{
-		Protocol:      protocol,
-		BuiltinNative: func(mt core.MediaType) string { return builtinNative(mt, protocol) },
+		Protocol:            protocol,
+		LocalMovieTitles:    a.admittedLocalMovies,
+		ResolveTitleAliases: a.catalog.ResolveTitleAliases,
+		StepAside:           a.newStepAsideFor(protocol),
+		BuiltinNative:       func(mt core.MediaType) string { return builtinNative(mt, protocol) },
 		LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
 			if protocol == designerProtocol {
 				return mt, string(mt), !p.AdapterOnly
@@ -236,6 +239,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return out
 	}
+	titleContext := func(ctx context.Context) context.Context {
+		return core.WithLiveApp(ctx, string(protocol))
+	}
 	libs := liveLibraries()
 	stepAside := a.newStepAsideFor(protocol)
 	filter := func(ctx context.Context, ts []core.Title) []core.Title {
@@ -269,8 +275,11 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	libraryDeps.Visibility = vis
 	vis = experience.BindLibraryTitleScope(vis, libraryDeps)
 	rowVis := vis
+	rowVis.LocalMovies = func(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+		return a.viewerLocalMovies(titleContext(ctx), u, keys)
+	}
 	source := experience.CandidateRowSource{Kind: a.personalize.SemanticRowKind, Load: func(ctx context.Context, req frontend.RowRequest) ([]experience.RankedCandidate, error) {
-		rows, err := a.productionExperienceRows(ctx, req, liveLibraries(), rowVis, stepAside)
+		rows, err := a.productionExperienceRows(titleContext(ctx), req, liveLibraries(), rowVis, stepAside)
 		if protocol == "vela" && req.Placement == frontend.PlacementDetail {
 			rows = orderVelaDetailRows(rows, req.Item)
 		}
@@ -312,7 +321,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 	}
 	entryPolicy := experience.RowEntryPolicy{Visibility: rowVis, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, Favorite: func(ctx context.Context, u *core.User, subject experience.FavoriteSubject) bool {
-		return a.favoriteAllowedStored(ctx, u, favorites.Subject{Kind: favorites.Kind(subject.Kind), ID: subject.ID}, rowVis)
+		return a.favoriteAllowedStored(titleContext(ctx), u, favorites.Subject{Kind: favorites.Kind(subject.Kind), ID: subject.ID}, rowVis)
 	}, Playlist: func(ctx context.Context, u *core.User, key core.RatingKey) bool {
 		if ex, ok := a.playlists.(interface {
 			Exists(context.Context, int64, core.RatingKey) (bool, error)
@@ -341,15 +350,19 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		_, _, published := presentLibraryForProtocol(lib.Present, protocol, catalog.RootMediaType(ctx, lib))
 		return published
 	}
-	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, PluginLibraryAllowed: pluginLibraryAllowed, ScopeLibrary: a.withArrLibraryScope, Visibility: rowVis, Get: a.cachedOrLocalPersonalGet, GetScopeTitles: a.cachedOrLocalPersonalGetMany, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
+	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, PluginLibraryAllowed: pluginLibraryAllowed, ScopeLibrary: a.withArrLibraryScope, Visibility: rowVis, Get: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+		return a.cachedOrLocalPersonalGet(titleContext(ctx), key)
+	}, GetScopeTitles: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+		return a.cachedOrLocalPersonalGetMany(titleContext(ctx), keys)
+	}, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
 		return rowViewCollectionMembers(ctx, a.collections, u, key, entries)
 	}, Impression: a.personalize.RecordNeutralImpression, EntryImpression: a.personalize.RecordNeutralEntryImpression, DetailOpen: a.personalize.RecordDetailOpen}
 	if protocol == "vela" {
-		interactions.GetMany = a.catalog.CachedGetMany
+		interactions.GetMany = interactions.GetScopeTitles
 		interactions.PluginTitlesAllowed = a.pluginReceiptTitlesAllowed
 	}
 	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, VelaTokenKey: a.cfg.DerivedKey("vela-row-receipt-v1"), VelaRowKey: a.cfg.DerivedKey("vela-row-visit-v1"), PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {
-		_, _ = a.cachedOrLocalPersonalGetMany(ctx, keys)
+		_, _ = a.cachedOrLocalPersonalGetMany(titleContext(ctx), keys)
 	}, PrepareBatch: interactions.PrepareBatch, Allowed: func(ctx context.Context, u *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject) bool {
 		return interactions.Allowed(ctx, u, subject)
 	}, AllowedAction: func(_ context.Context, _ *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject, kind frontend.RowInteractionKind) bool {
@@ -373,7 +386,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if protocol == "plex" {
 			return nil, nil
 		}
-		return a.experienceHomeFallback(ctx, req, liveLibraries(), rowVis, protocol == "jellyfin" || protocol == "emby")
+		return a.experienceHomeFallback(titleContext(ctx), req, liveLibraries(), rowVis, protocol == "jellyfin" || protocol == "emby")
 	}, Active: func(ctx context.Context, u *core.User) bool {
 		v, e := a.users.ActiveUser(ctx, u.ID)
 		return e == nil && v != nil
@@ -420,12 +433,18 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if err != nil {
 		return nil, err
 	}
-	rowViews, err := a.newRowViews(protocol, rows, receipts, vis, libs, liveLibraries)
+	rowViews, err := a.newRowViews(protocol, rows, receipts, rowVis, libs, liveLibraries)
 	if err != nil {
 		return nil, err
 	}
-	deps := experience.ServiceDeps{ResolveTitleAlias: a.catalog.ResolveTitleAlias, ResolveTitleAliases: a.catalog.ResolveTitleAliases, BuiltinNative: libraryDeps.BuiltinNative, LibraryPresentation: libraryDeps.LibraryPresentation, PluginLibraries: libraryDeps.PluginLibraries, BeginPeopleRead: a.beginPeopleRead, FavoriteKeysPage: a.favorites.TitleKeysPage, WatchlistPage: a.watchlistPage(vis), NotInterestedKeysPage: a.notInterestedKeysPage, NotInterestedEntry: a.notInterestedEntry, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
-		entries, _, err := a.notInterested.Snapshot(ctx, u)
+	deps := experience.ServiceDeps{ResolveTitleAlias: a.catalog.ResolveTitleAlias, ResolveTitleAliases: a.catalog.ResolveTitleAliases, BuiltinNative: libraryDeps.BuiltinNative, LibraryPresentation: libraryDeps.LibraryPresentation, PluginLibraries: libraryDeps.PluginLibraries, BeginPeopleRead: a.beginPeopleRead, FavoriteKeysPage: func(ctx context.Context, u *core.User, offset, limit int) ([]core.RatingKey, bool, error) {
+		return a.favorites.TitleKeysPage(titleContext(ctx), u, offset, limit)
+	}, WatchlistPage: a.watchlistPage(vis), NotInterestedKeysPage: func(ctx context.Context, u *core.User, offset, limit int) ([]core.RatingKey, bool, error) {
+		return a.notInterestedKeysPage(titleContext(ctx), u, offset, limit)
+	}, NotInterestedEntry: func(ctx context.Context, u *core.User, key core.RatingKey) (frontend.NotInterestedEntry, error) {
+		return a.notInterestedEntry(titleContext(ctx), u, key)
+	}, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
+		entries, _, err := a.notInterested.Snapshot(titleContext(ctx), u)
 		if err != nil {
 			return nil, err
 		}
@@ -688,13 +707,20 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return result, nil
 	}, Favorites: func(ctx context.Context, u *core.User, k core.RatingKey, on bool) (bool, error) {
-		return a.favorites.Set(ctx, u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()}, on)
+		return a.favorites.Set(titleContext(ctx), u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()}, on)
+	}, AdmittedTitleFlags: func(ctx context.Context, viewerID int64, key core.RatingKey) (bool, bool, error) {
+		favorite, err := a.favorites.HasAdmittedTitle(ctx, viewerID, key)
+		if err != nil {
+			return false, false, err
+		}
+		notInterested, err := a.notInterested.HasAdmittedTitle(ctx, viewerID, key)
+		return favorite, notInterested, err
 	}, IsFavorite: func(ctx context.Context, u *core.User, k core.RatingKey) (bool, error) {
-		return a.favorites.Has(ctx, u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()})
+		return a.favorites.Has(titleContext(ctx), u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()})
 	}, IsFavoriteMany: func(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-		return a.favorites.HasTitles(ctx, u, keys)
+		return a.favorites.HasTitles(titleContext(ctx), u, keys)
 	}, HistoryPlays: a.historyPlays(), RecordingPreferences: a.recordingPrefs().get, SetRecordingPreference: a.recordingPrefs().set, HiddenRecordingCopies: a.recordingPrefs().hidden, FavoritePage: func(ctx context.Context, u *core.User, role, cursor string, limit int) ([]core.RatingKey, []time.Time, string, int, error) {
-		page, err := a.favorites.Page(ctx, u, favorites.PageQuery{Role: role, Cursor: cursor, Limit: limit})
+		page, err := a.favorites.Page(titleContext(ctx), u, favorites.PageQuery{Role: role, Cursor: cursor, Limit: limit})
 		if errors.Is(err, favorites.ErrBadCursor) {
 			return nil, nil, "", 0, frontend.ErrBadFavoritesCursor
 		}
@@ -710,18 +736,20 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return keys, at, page.Next, page.Total, nil
 	}, FavoriteTitleKeys: func(ctx context.Context, u *core.User, n int) ([]core.RatingKey, bool, error) {
-		return a.favorites.TitleKeys(ctx, u, n)
+		return a.favorites.TitleKeys(titleContext(ctx), u, n)
 	}, IsNotInterestedMany: func(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-		return a.notInterested.HasMany(ctx, u, keys)
+		return a.notInterested.HasMany(titleContext(ctx), u, keys)
 	}, IsWatchlistedMany: func(ctx context.Context, userID int64, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 		if a.watchlist == nil {
 			return map[core.RatingKey]bool{}, nil
 		}
 		return a.watchlist.ContainsMany(ctx, userID, keys)
-	}, FavoriteMembership: a.favoriteMembership, IsNotInterested: func(ctx context.Context, u *core.User, k core.RatingKey) (bool, error) {
-		return a.notInterested.Has(ctx, u, k)
+	}, FavoriteMembership: func(ctx context.Context, u *core.User, key core.RatingKey) (frontend.Membership, error) {
+		return a.favoriteMembership(titleContext(ctx), u, key)
+	}, IsNotInterested: func(ctx context.Context, u *core.User, k core.RatingKey) (bool, error) {
+		return a.notInterested.Has(titleContext(ctx), u, k)
 	}, SetNotInterestedSource: func(ctx context.Context, u *core.User, k core.RatingKey, on bool) error {
-		_, err := a.notInterested.Set(ctx, u, k, on)
+		_, err := a.notInterested.Set(titleContext(ctx), u, k, on)
 		return err
 	}, IsWatchlisted: func(ctx context.Context, u *core.User, k core.RatingKey) (bool, error) {
 		if a.watchlist == nil {
@@ -762,14 +790,14 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return nil
 	}, CanFavoriteEntity: func(ctx context.Context, u *core.User, r frontend.FavoriteRef) bool {
-		return a.favoriteAllowed(ctx, u, favorites.Subject{Kind: favorites.Kind(r.Kind), ID: r.ID}, vis)
+		return a.favoriteAllowed(titleContext(ctx), u, favorites.Subject{Kind: favorites.Kind(r.Kind), ID: r.ID}, vis)
 	}, SetEntityFavoriteSource: func(ctx context.Context, u *core.User, r frontend.FavoriteRef, on bool) error {
-		_, err := a.favorites.Set(ctx, u, favorites.Subject{Kind: favorites.Kind(r.Kind), ID: r.ID}, on)
+		_, err := a.favorites.Set(titleContext(ctx), u, favorites.Subject{Kind: favorites.Kind(r.Kind), ID: r.ID}, on)
 		return err
 	}, EntityFavoritesSource: func(ctx context.Context, u *core.User, refs []frontend.FavoriteRef) (map[frontend.FavoriteRef]bool, error) {
 		out := make(map[frontend.FavoriteRef]bool, len(refs))
 		for _, r := range refs {
-			yes, err := a.favorites.Has(ctx, u, favorites.Subject{Kind: favorites.Kind(r.Kind), ID: r.ID})
+			yes, err := a.favorites.Has(titleContext(ctx), u, favorites.Subject{Kind: favorites.Kind(r.Kind), ID: r.ID})
 			if err != nil {
 				return nil, err
 			}
@@ -790,8 +818,13 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.GatedEpisodes = availableCatalog.GatedEpisodes
 		deps.FilterAvailable = filter
 		deps.JudgedOnFacts = a.availability.JudgedOnFacts
-	} else if stepAside != nil {
-		deps.FilterAvailable = filter
+	} else {
+		if protocol == "plex" {
+			cat = &plexCatalogue{Catalog: a.catalog, app: a}
+		}
+		if stepAside != nil {
+			deps.FilterAvailable = filter
+		}
 	}
 	deps.Catalog = cat
 	var discoveryPersonal *personalize.Discovery
@@ -802,14 +835,14 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.Collections = personal.ReviewCollections(a.collections)
 	}
 	deps.Recommender = a.personalize
+	deps.LocalMovieTitles = libraryDeps.LocalMovieTitles
 	if protocol == "vela" {
-		deps.LocalMovieTitles = a.admittedLocalMovies
 		deps.LocalMovieSearchMemberships = a.catalog.LocalMovieSearchMemberships
 	}
 
 	deps.ActivityScopeTitles = libraryDeps.CachedGetMany
 	deps.ContinueCandidates = func(ctx context.Context, viewer *core.User) ([]experience.ContinueCandidate, error) {
-		return a.experienceContinueCandidates(ctx, viewer, liveLibraries(), rowVis)
+		return a.experienceContinueCandidates(titleContext(ctx), viewer, liveLibraries(), rowVis)
 	}
 	deps.VibeSearch = a.collections
 	deps.SearchSources = a.searchSourcesFor(stepAside)

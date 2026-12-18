@@ -82,6 +82,7 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	if err != nil || active == nil || active.ID != viewer.ID {
 		return nil, ErrReceipt
 	}
+	ctx = core.WithCatalogViewer(ctx, active)
 	if s.opts.Prefetch != nil {
 		// The titles the subjects and their rows' entries name, plus parent
 		// shows for episodes and seasons so inherited visibility never falls

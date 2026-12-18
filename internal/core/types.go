@@ -457,6 +457,7 @@ var (
 	ErrIndexerHostBusy     = errors.New("indexer host busy")
 	ErrStreamLimit         = errors.New("stream limit reached")
 	ErrUnauthorized        = errors.New("unauthorized")
+	ErrForbidden           = errors.New("frontend: forbidden")
 	// ErrPolicyUnconfirmed means the durable policy store could not be read.
 	// Callers may keep an unrestricted cached decision. Restricted viewers fail closed.
 	ErrPolicyUnconfirmed = errors.New("policy store unavailable")

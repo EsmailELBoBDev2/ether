@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -215,7 +216,18 @@ func (i *instance) queryFilters(w http.ResponseWriter, r *http.Request) {
 		}
 		return values
 	}
-	genres, studios := read("genre"), read("studio")
+	// Start every independent facet before waiting for results. A dense
+	// first facet must not spend the budget of the later optional facets.
+	kinds := [...]string{"genre", "studio", "tag", "contentRating", "year"}
+	var values [len(kinds)][]frontend.FacetValue
+	var reads sync.WaitGroup
+	for idx, kind := range kinds {
+		reads.Go(func() {
+			values[idx] = read(kind)
+		})
+	}
+	reads.Wait()
+	genres, studios := values[0], values[1]
 	genreNames, studioNames, tags, ratings := []string{}, []string{}, []string{}, []string{}
 	genreItems, studioItems := []any{}, []any{}
 	for _, value := range genres {
@@ -226,14 +238,14 @@ func (i *instance) queryFilters(w http.ResponseWriter, r *http.Request) {
 		studioNames = append(studioNames, value.Title)
 		studioItems = append(studioItems, map[string]any{"Name": value.Title, "Id": value.ID})
 	}
-	for _, value := range read("tag") {
+	for _, value := range values[2] {
 		tags = append(tags, value.Title)
 	}
-	for _, value := range read("contentRating") {
+	for _, value := range values[3] {
 		ratings = append(ratings, contentrating.Prefixed(value.Title))
 	}
 	years := []int{}
-	for _, value := range read("year") {
+	for _, value := range values[4] {
 		if n, err := strconv.Atoi(value.Title); err == nil {
 			years = append(years, n)
 		}

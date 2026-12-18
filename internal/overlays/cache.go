@@ -303,7 +303,8 @@ func (c *posterCache) run(ctx context.Context, key, previousKey string, f *poste
 func (c *posterCache) render(ctx context.Context, work func(context.Context) ([]byte, error)) ([]byte, error) {
 	for ctx.Err() == nil {
 		limit := c.renderLimit
-		if c.playbackBusy != nil && c.playbackBusy() {
+		busy := c.playbackBusy != nil && c.playbackBusy()
+		if busy {
 			limit = 1
 		}
 		c.mu.Lock()
@@ -319,6 +320,20 @@ func (c *posterCache) render(ctx context.Context, work func(context.Context) ([]
 			}()
 			if err := ctx.Err(); err != nil {
 				return nil, err
+			}
+			// The job goroutine owns its lowered OS thread until it exits,
+			// so no unrelated Go work inherits that priority.
+			if busy {
+				var group sync.WaitGroup
+				var data []byte
+				var err error
+				group.Go(func() {
+					runtime.LockOSThread()
+					hoststat.LowerWorkerPriority()
+					data, err = work(ctx)
+				})
+				group.Wait()
+				return data, err
 			}
 			return work(ctx)
 		}

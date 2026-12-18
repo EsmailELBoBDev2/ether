@@ -168,7 +168,7 @@ func (r *Recorder) RecordClient(ctx context.Context, in ClientSubmission) (Clien
 	r.finishLocked(c, now)
 	// The grant supplies the identity. The existing ring's raw device label
 	// can have been set by a different client, so use the redacted report label.
-	c.deviceSnap = DeviceInfo{ID: devicePublicID(key), Product: "Vela", Model: info.Device, AppVersion: info.AppVersion}
+	c.deviceSnap = DeviceInfo{ID: devicePublicID(key), Product: "Vela", Model: info.Device, Version: info.AppVersion, LastSeen: now}
 	events := c.evidenceCopy(now.Add(-preRoll), now)
 	snap := finishSnap{
 		id: id, started: now, finished: now, deviceKey: key,
@@ -226,6 +226,7 @@ func decodeClientReport(body []byte, clean func(string) string) (ClientReport, [
 	if err != nil || len(wire) > 2*ClientMaxBytes {
 		return report, nil, ErrInvalidClientReport
 	}
+	report = ClientReport{}
 	dec = json.NewDecoder(bytes.NewReader(wire))
 	dec.UseNumber()
 	if err := dec.Decode(&report); err != nil {
@@ -254,7 +255,7 @@ func cleanClientValue(v any, clean func(string) string, depth int) any {
 				return -1
 			}, key)
 			if strings.Contains(normalized, "origin") ||
-				(depth > 0 && normalized != "code" && normalized != "tag" && logredact.Sensitive(key)) ||
+				(depth > 0 && (normalized == "auth" || normalized != "code" && normalized != "tag" && logredact.Sensitive(key))) ||
 				(depth > 1 && clean(key) != key) {
 				delete(x, key)
 				continue
@@ -292,13 +293,37 @@ func clientClip(s string, limit int, clean func(string) string) string {
 }
 
 var (
-	clientURL    = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s"'<>\x60]+|\bmagnet:\?[^\s"'<>\x60]+`)
-	clientQuery  = regexp.MustCompile(`[?#][^\s"'<>\x60]*`)
-	clientAuth   = regexp.MustCompile(`(?i)\b(?:proxy[-_ ]?authorization|authorization|auth|cookies?|set-cookie)\s*[:=][^\r\n]*|\b(?:basic|bearer)\s+[^\s,;"']+`)
-	clientOrigin = regexp.MustCompile(`(?i)\b(?:[a-z]+[ _-]?)?origin(?:[ _-]?(?:label|name|host|url|id))?["']?\s*[:=][^\r\n]*`)
+	clientURL        = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s"'<>\x60]+|\bmagnet:\?[^\s"'<>\x60]+`)
+	clientEncodedURL = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*%3a%2f%2f|magnet%3a%3f)[^\s"'<>\x60]+`)
+	clientQuery      = regexp.MustCompile(`[?#][^\s"'<>\x60]*`)
+	clientAuth       = regexp.MustCompile(`(?i)\b(?:proxy[-_ ]?authorization|authorization|auth|cookies?|set-cookie|[a-z0-9_-]*token|api[-_ ]?key|password|credentials?)["']?\s*[:=][^\r\n]*|\b(?:basic|bearer)\s+[^\s,;"']+`)
+	clientOrigin     = regexp.MustCompile(`(?i)\b(?:[a-z]+[ _-]?)?origin(?:[ _-]?(?:label|name|host|url|id))?["']?\s*[:=][^\r\n]*`)
+	clientSecretPath = regexp.MustCompile(`(?i)(/(?:vela/v0/(?:images|download|read|themes)|sessions/media)/)[^/\s]+`)
 )
 
+func clientPath(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return logredact.Mask
+	}
+	if u.Path == "" {
+		return "/"
+	}
+	return u.Path
+}
+
 func redactClientText(s string, names []string, uses []secretUse) string {
+	// Scrub URL credentials while the host and encoded path are still intact.
+	s = redactString(s, uses)
+	s = clientURL.ReplaceAllStringFunc(s, clientPath)
+	s = clientEncodedURL.ReplaceAllStringFunc(s, func(raw string) string {
+		decoded, err := url.PathUnescape(raw)
+		if err != nil {
+			return logredact.Mask
+		}
+		return clientPath(redactString(decoded, uses))
+	})
+	s = clientQuery.ReplaceAllString(s, "")
 	for range 3 {
 		decoded, err := url.PathUnescape(s)
 		if err != nil || decoded == s {
@@ -308,21 +333,12 @@ func redactClientText(s string, names []string, uses []secretUse) string {
 	}
 	s = clientAuth.ReplaceAllString(s, logredact.Mask)
 	s = clientOrigin.ReplaceAllString(s, logredact.Mask)
-	s = redactString(s, uses)
-	s = clientURL.ReplaceAllStringFunc(s, func(raw string) string {
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" {
-			return logredact.Mask
-		}
-		if u.Path == "" {
-			return "/"
-		}
-		return u.Path
-	})
+	s = clientURL.ReplaceAllStringFunc(redactString(s, uses), clientPath)
 	s = clientQuery.ReplaceAllString(s, "")
+	s = clientSecretPath.ReplaceAllString(s, "${1}"+logredact.Mask)
 	lower := strings.ToLower(s)
 	for _, name := range names {
-		if name != "" && strings.Contains(lower, name) {
+		if delimitedContains(lower, name) {
 			return logredact.Mask
 		}
 	}

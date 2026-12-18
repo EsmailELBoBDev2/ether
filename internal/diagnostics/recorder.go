@@ -589,7 +589,11 @@ func (r *Recorder) Expire() {
 func (r *Recorder) expireLocked() {
 	now := r.now()
 	r.history.expire(now)
-	for _, c := range r.captures {
+	for id, c := range r.captures {
+		if c.state == "finished" && !c.building && !now.Before(c.finished.Add(15*time.Minute)) {
+			delete(r.captures, id)
+			continue
+		}
 		if c.state == "recording" && !now.Before(c.deadline) {
 			r.finishLocked(c, c.deadline)
 			c.autoFinished = true

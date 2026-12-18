@@ -1008,7 +1008,7 @@ func (s *Session) mayMoveEncoderLocked(t, n int, tracked bool) bool {
 	if !s.fixedVelaQuality() && !s.segmentPublishedLocked(t, n) && s.needsRestartLocked(n) && !s.encoderHeadLocked(n) {
 		return true
 	}
-	if s.proto == core.ProtocolHLS && !s.liveInput {
+	if s.proto == core.ProtocolHLS && !s.liveInput && s.cur == nil {
 		// A paused player may still have a cached response open. A missing
 		// segment can restart a retired run while that response drains.
 		for older := range s.inflight {

@@ -154,3 +154,21 @@ func TestPausedHLSDemandResumesEncoderWithOlderDeliveryOpen(t *testing.T) {
 		t.Fatal("encoder did not yield after publishing the requested media")
 	}
 }
+
+func TestRetiredHLSRunRestartsPastCachedDelivery(t *testing.T) {
+	s := &Session{
+		proto:           core.ProtocolHLS,
+		m:               &Manager{opts: defaultOptions()},
+		sessionDelivery: sessionDelivery{done: []map[int]bool{{2: true}}},
+	}
+	s.fixedVelaTrack.Store(1)
+	s.beginFetchLocked(0, 2)
+	s.beginFetchLocked(0, 4)
+	if !s.mayMoveEncoderLocked(0, 4, true) {
+		t.Fatal("cached delivery blocked a restart on the same rendition")
+	}
+	s.beginFetchLocked(0, 3)
+	if s.mayMoveEncoderLocked(0, 4, true) {
+		t.Fatal("newer demand displaced an older request for missing media")
+	}
+}

@@ -83,11 +83,20 @@ func TestTrimDropsHotSegmentsBeforeReacquire(t *testing.T) {
 	srcA := openSource(t, e, "a", docA)
 	digestA := srcA.(*source).rel.digest
 	_ = srcA.Close()
+	// Open can return as soon as the article is decoded. Join its flight,
+	// which still owns a release reference through cache publication.
+	e.wg.Wait()
 	relB, err := e.acquire(docB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.release(relB)
+	e.mu.Lock()
+	stillRetained := e.releases[digestA] != nil
+	e.mu.Unlock()
+	if stillRetained {
+		t.Fatal("release A was not trimmed")
+	}
 	e.hot.mu.Lock()
 	defer e.hot.mu.Unlock()
 	for k := range e.hot.items {

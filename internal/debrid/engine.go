@@ -3481,19 +3481,11 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	// Count actual requests through body close, including probes and hedges.
 	// A speculative duplicate may only use a spare slot; it must never
 	// block the primary or exceed the provider's media connection budget.
-	acquire := func(wait bool) bool {
-		if !wait {
-			select {
-			case slots <- struct{}{}:
-				return true
-			default:
-				return false
-			}
-		}
+	tryFileSlot := func() bool {
 		select {
 		case slots <- struct{}{}:
 			return true
-		case <-ctx.Done():
+		default:
 			return false
 		}
 	}
@@ -3543,16 +3535,24 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 		}
 		return resp, tm, err
 	}
-	if !acquire(false) {
+fileAdmission:
+	for !tryFileSlot() {
+		var warmReleased <-chan struct{}
 		if gateUrgent(ctx) {
 			if f, _ := ctx.Value(fileWarmYieldKey{}).(*remoteFile); f != nil {
-				f.preemptWarm()
+				warmReleased = f.preemptWarm()
 			}
 			if stop, ok := e.speedChecks.Load(slots); ok {
 				stop.(context.CancelFunc)()
 			}
 		}
-		if !acquire(true) {
+		// Another reader can take the released slot first. Recheck warm
+		// admission so a different unjoined range can yield in that case.
+		select {
+		case slots <- struct{}{}:
+			break fileAdmission
+		case <-warmReleased:
+		case <-ctx.Done():
 			return nil, timing{}, ctx.Err()
 		}
 	}
@@ -3721,7 +3721,7 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 			hedged = true
 			return
 		}
-		if !acquire(false) {
+		if !tryFileSlot() {
 			if f, _ := ctx.Value(fileWarmYieldKey{}).(*remoteFile); f != nil && gateUrgent(ctx) {
 				warmReleased = f.preemptWarm()
 			}

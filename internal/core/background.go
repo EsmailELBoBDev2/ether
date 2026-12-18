@@ -218,6 +218,9 @@ type ReleaseFeed struct {
 	Protocol   string      `json:"protocol"`
 	Supported  bool        `json:"supported"`
 	Reason     string      `json:"reason,omitempty"`
+	// GatePolicyGeneration keeps the persisted gate-policy hash compatible
+	// when a source changes the fingerprint used to identify retained results.
+	GatePolicyGeneration string `json:"-"`
 	// DailyLimit is the indexer's own cap. Zero means unspecified or unlimited.
 	DailyLimit          int  `json:"dailyLimit,omitempty"`
 	UnlimitedDailyLimit bool `json:"unlimitedDailyLimit,omitempty"`

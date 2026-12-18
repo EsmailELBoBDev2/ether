@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/availability"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
@@ -24,7 +26,7 @@ type extendRuntime struct {
 // buildExtensibility constructs the registry, registers every built-in
 // descriptor and tool, then builds the console stream, the plugin host and
 // the agent, in that order: each later part may use the earlier ones.
-func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) {
+func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 	step := a.startupStep("extension descriptors and tools")
 	a.extendRT = &extendRuntime{registry: extend.New(), tools: tools.NewCatalogue()}
 	a.optionalStartup(ctx, "extension-registry", "Add-on settings", a.registerBuiltinDescriptors(a.extendRT.registry))
@@ -44,6 +46,16 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) {
 			}
 		})
 	}
+	if !a.opts.fixtureDisableAvailability {
+		// Installed add-ons join the runtime indexer list after the plugin
+		// manager starts. Include them before publishing availability.
+		a.reapplyAddonIndexers()
+		if err := availability.MigrateFeedGenerations(ctx, a.db, a.indexers.FeedGenerationUpgrades()); err != nil {
+			step()
+			return fmt.Errorf("availability feed generation upgrade: %w", err)
+		}
+	}
+	a.optionalStartup(ctx, "availability", "Availability checks", a.buildAvailability())
 	step()
 	step = a.startupStep("assistant transcript upgrade")
 	_, err = a.migrateAssistantTranscripts(ctx)
@@ -85,6 +97,7 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) {
 	a.agentRT, err = a.buildAgent(ctx, cfg)
 	a.optionalStartup(ctx, "assistant", "Ask Ether", err)
 	step()
+	return nil
 }
 
 // extensibilityHandlers mounts owner API subtrees (under /ether/api/).

@@ -72,7 +72,8 @@ const gateReopenConflict = ` ON CONFLICT(policy,rating_key) DO UPDATE SET
 const gateOpeningConflict = gateReopenConflict + ` OR (availability_gate.source_id='` + searchEvidenceSource + `' AND excluded.source_id<>'` + searchEvidenceSource + `')`
 
 // computeGatePolicy hashes the profile, resolver, provider usability, and feed
-// source generations that govern whether an accepted release opens the gate.
+// source identities that govern whether an accepted release opens the gate.
+// Preserve the persisted gate-v3 hash separately from the result fingerprint.
 // Window lengths, poll budgets, and upcoming-movie flags are applied in SQL at
 // read time so changing them never invalidates existing gate rows.
 func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.ReleaseFeed, indexerIDs []string) string {
@@ -99,7 +100,7 @@ func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.Release
 		h.Write([]byte{'|'})
 		h.Write([]byte(f.ID))
 		h.Write([]byte{'='})
-		h.Write([]byte(f.Generation))
+		h.Write([]byte(cmp.Or(f.GatePolicyGeneration, f.Generation)))
 		h.Write([]byte{'/'})
 		h.Write([]byte(f.Protocol))
 	} else if len(feeds) > 1 {
@@ -111,14 +112,15 @@ func computeGatePolicy(policy string, usenet, torrent bool, feeds []core.Release
 			if feeds[order[i]].ID != feeds[order[j]].ID {
 				return feeds[order[i]].ID < feeds[order[j]].ID
 			}
-			return feeds[order[i]].Generation < feeds[order[j]].Generation
+			a, b := feeds[order[i]], feeds[order[j]]
+			return cmp.Or(a.GatePolicyGeneration, a.Generation) < cmp.Or(b.GatePolicyGeneration, b.Generation)
 		})
 		for _, idx := range order {
 			f := feeds[idx]
 			h.Write([]byte{'|'})
 			h.Write([]byte(f.ID))
 			h.Write([]byte{'='})
-			h.Write([]byte(f.Generation))
+			h.Write([]byte(cmp.Or(f.GatePolicyGeneration, f.Generation)))
 			h.Write([]byte{'/'})
 			h.Write([]byte(f.Protocol))
 		}

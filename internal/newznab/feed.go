@@ -2,9 +2,6 @@ package newznab
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -28,8 +25,6 @@ func (m *Manager) FeedSources() []core.ReleaseFeed {
 		if !cfg.Enabled {
 			continue
 		}
-		raw, _ := json.Marshal(cfg)
-		sum := sha256.Sum256(raw)
 		c.capsMu.Lock()
 		page := 0
 		caps := c.caps
@@ -52,7 +47,8 @@ func (m *Manager) FeedSources() []core.ReleaseFeed {
 			feedLimit = 0
 		}
 		f := core.ReleaseFeed{
-			ID: c.indexerID(), Name: c.Name(), Generation: hex.EncodeToString(sum[:]), Protocol: cfg.Protocol,
+			ID: indexerIDFor(cfg), Name: indexerName(cfg), Protocol: cfg.Protocol,
+			Generation: feedGeneration(cfg), GatePolicyGeneration: legacyFeedGeneration(cfg),
 			Categories: categories, MediaTypes: mediaTypes, Supported: hasRecentFeed(cfg) && caps.allowsMode("search") && !anime && len(categories) > 0,
 			DailyLimit: c.DailyAPILimit(), UnlimitedDailyLimit: cfg.UnlimitedDailyLimit,
 			PageMax: page, DailyFeedLimit: feedLimit,

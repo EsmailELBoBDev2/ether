@@ -192,7 +192,8 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		// The request's provider allowance bounds the caller's wait. The
 		// admitted job has its own deadline and must finish queued seasons
 		// even after parallel fetches have spent the caller's allowance.
-		bg := context.WithValue(context.WithoutCancel(ctx), waitBudgetKey{}, struct{}{})
+		bg := store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(context.WithoutCancel(ctx))))
+		bg = context.WithValue(bg, waitBudgetKey{}, struct{}{})
 		worker, cancel := context.WithTimeout(bg, budget)
 		go func() {
 			defer c.background.Done()

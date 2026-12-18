@@ -1205,12 +1205,13 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	var showEpisodes []frontend.Title
 	var fillErr error
 	if parent.Type == frontend.TypeShow {
-		budget := 3 * time.Second
+		fillCtx := ctx
+		cancelFill := func() {}
 		if deadline, ok := ctx.Deadline(); ok {
-			reserve := min(250*time.Millisecond, max(0, time.Until(deadline)/4))
-			budget = min(budget, time.Until(deadline)-reserve)
+			left := time.Until(deadline)
+			reserve := min(250*time.Millisecond, max(0, left/4))
+			fillCtx, cancelFill = context.WithTimeout(ctx, left-reserve)
 		}
-		fillCtx, cancelFill := context.WithTimeout(ctx, budget)
 		showEpisodes, fillErr = s.metadataGrandchildren(fillCtx, pr, k)
 		cancelFill()
 	}
@@ -1225,7 +1226,13 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if indexedPage == nil {
-		kids, err = s.childrenForDisplay(ctx, pr, k)
+		childrenCtx := ctx
+		if fillErr != nil {
+			// Render the published season summaries with the live request
+			// context. Optional episode ordering must not wait on a second fill.
+			childrenCtx = s.exp().NoProviderWait(ctx)
+		}
+		kids, err = s.childrenForDisplay(childrenCtx, pr, k)
 	}
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		if parent.Type == frontend.TypeShow {

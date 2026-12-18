@@ -648,8 +648,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 }
 
 type seasonRefreshOptions struct {
-	missingOnly bool
-	coldFill    bool // keep a show-wide cold fill within its worker deadline
+	missingOnly   bool
+	coldFill      bool // keep a show-wide cold fill within its worker deadline
+	providerStats context.Context
 }
 
 // refreshSeason shares the same provider fetch and mirror write across title
@@ -677,7 +678,11 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 			// The transport cache can still hold the pre-air response.
 			fetch = fresh.SeasonDetailsFresh
 		}
-		details, err := fetch(ctx, showID, season)
+		fetchCtx := ctx
+		if opts.providerStats != nil && opts.providerStats.Err() == nil {
+			fetchCtx = store.CarryQueryStats(ctx, opts.providerStats)
+		}
+		details, err := fetch(fetchCtx, showID, season)
 		if err != nil {
 			return err
 		}
@@ -1420,13 +1425,9 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 					}
 					return
 				}
-				// Finish the fill within the shared job deadline. Once the
-				// original response is over, new fills have their own query memo.
-				fillCtx := worker
-				if ctx.Err() != nil {
-					fillCtx = store.DetachQueryStats(reqmemo.With(worker))
-				}
-				errs[i] = c.refreshSeason(fillCtx, showID, show, season, hydrateBudget, seasonRefreshOptions{missingOnly: true, coldFill: true})
+				errs[i] = c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{
+					missingOnly: true, coldFill: true, providerStats: ctx,
+				})
 			}()
 		}
 		wg.Wait()

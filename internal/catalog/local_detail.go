@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -113,18 +114,9 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 // give already admitted work one bounded chance to publish and read again.
 func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core.Title, error) {
 	items, err := c.seasonsOfShow(ctx, show.Key.TMDB())
-	if err != nil || len(items) > 0 {
-		return items, err
+	if err != nil {
+		return nil, err
 	}
-	budget := coldDetailWait
-	if allowance, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok && !core.LocalResponse(ctx) {
-		budget = min(budget, time.Duration(allowance.remaining.Load()))
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, max(0, time.Until(deadline)-250*time.Millisecond))
-	}
-	wait, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
 
 	refresh := showRefreshKey(show.Key.TMDB())
 	c.hydrateMu.Lock()
@@ -134,6 +126,47 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 		seasonFill = fill.done
 	}
 	c.hydrateMu.Unlock()
+	if len(items) > 0 && showFill == nil && seasonFill == nil {
+		return items, nil
+	}
+
+	// Keep unfilled summaries alongside any seasons already projected
+	// from episodes. Only a detailed season can establish that it has no
+	// aired episodes. Use one indexed read for the entire show.
+	stubs, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+
+		` WHERE type='season' AND show_key=? AND detail=0 AND adult=0 AND child_count>0
+			AND release_known=1 AND released_ts<=? ORDER BY season`, show.Key, c.now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[core.RatingKey]bool, len(items))
+	for _, item := range items {
+		listed[item.Key] = true
+	}
+	missing := slices.DeleteFunc(stubs, func(stub core.Title) bool { return listed[stub.Key] })
+	if len(missing) > 0 {
+		if err := c.hydrateShows(ctx, missing); err != nil {
+			return nil, err
+		}
+		items = append(items, missing...)
+		slices.SortFunc(items, func(a, b core.Title) int { return a.Season - b.Season })
+	}
+	if len(items) > 0 {
+		if seasonFill != nil || len(missing) > 0 {
+			core.ReportDetailPending(ctx, show.Key, "episodes")
+		}
+		return items, nil
+	}
+
+	budget := coldDetailWait
+	if allowance, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok && !core.LocalResponse(ctx) {
+		budget = min(budget, time.Duration(allowance.remaining.Load()))
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, max(0, time.Until(deadline)-250*time.Millisecond))
+	}
+	wait, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 
 	var waitErr error
 	if showFill != nil || seasonFill != nil {
@@ -160,22 +193,6 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 		}
 	}
 
-	// A season's episode chunks can commit before its detail row. Until
-	// then, retain the provider summary if the calculated aired count
-	// temporarily hides it. A future premiere stays excluded.
-	stubs, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+
-		` WHERE type='season' AND show_key=? AND detail=0 AND adult=0 AND child_count>0
-			AND release_known=1 AND released_ts<=? ORDER BY season`, show.Key, c.now().Unix())
-	if err != nil {
-		return nil, err
-	}
-	if len(stubs) > 0 {
-		if err := c.hydrateShows(ctx, stubs); err != nil {
-			return nil, err
-		}
-		core.ReportDetailPending(ctx, show.Key, "episodes")
-		return stubs, nil
-	}
 	if show.ChildCount > 0 && ctx.Err() == nil && !c.refreshMissed(refresh) {
 		// Older writes could commit a fresh show before its season summaries.
 		// Repair that gap through the same per-show flight on demand.

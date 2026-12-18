@@ -385,7 +385,7 @@ func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title,
 			case <-job.done:
 				return job.err
 			default:
-				core.ReportDetailPending(ctx, show.Key, "episodes")
+				core.ReportPendingEpisodeList(ctx, show.Key)
 				return nil
 			}
 		}

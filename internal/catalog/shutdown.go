@@ -9,8 +9,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+type publicationWriterKey struct{}
+
 // Publication is detached from any one viewer and stops with the catalogue.
 func (c *Catalog) publicationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	bg, cancel := c.publicationLifecycleContext(ctx)
+	timed, stop := context.WithTimeout(bg, 2*time.Minute)
+	return timed, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (c *Catalog) publicationLifecycleContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	c.backgroundMu.Lock()
 	if c.publicationLifecycle == nil {
 		c.publicationLifecycle, c.stopPublications = context.WithCancel(context.Background())
@@ -25,7 +36,8 @@ func (c *Catalog) publicationContext(ctx context.Context) (context.Context, cont
 	bg = core.WithoutPublicationWaitScope(bg)
 	bg = context.WithValue(bg, hydrationPublicationKey{}, nil)
 	bg = context.WithValue(bg, detachedOrderPublicationKey{}, false)
-	bg, cancel := context.WithTimeout(bg, 2*time.Minute)
+	bg = context.WithValue(bg, publicationWriterKey{}, true)
+	bg, cancel := context.WithCancel(bg)
 	stop := context.AfterFunc(lifecycle, cancel)
 	return bg, func() {
 		stop()

@@ -416,7 +416,7 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 		}
 		dsn := sqliteFileURI(path) + "?mode=rw&cache=private&_txlock=immediate"
 		return openSQLitePool(dsn, sqliteIdleConns, false,
-			"busy_timeout(10000)",
+			fmt.Sprintf("busy_timeout(%d)", writerBusyTimeout.Milliseconds()),
 			fmt.Sprintf("cache_size(%d)", -cacheKiB),
 			"foreign_keys(1)",
 			fmt.Sprintf("journal_size_limit(%d)", journalSizeLimit),

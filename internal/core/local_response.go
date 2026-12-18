@@ -236,24 +236,36 @@ func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 type pendingEpisodeListKey struct{}
 
 type pendingEpisodeList struct {
-	show    RatingKey
-	pending atomic.Bool
+	show         RatingKey
+	servePartial bool
+	pending      atomic.Bool
 }
 
 // WithPendingEpisodeList lets a list response serve committed episodes during
 // publication and tells the caller when to suppress caching.
 func WithPendingEpisodeList(ctx context.Context, show RatingKey) (context.Context, func() bool) {
+	list := &pendingEpisodeList{show: show, servePartial: true}
+	return context.WithValue(ctx, pendingEpisodeListKey{}, list), list.pending.Load
+}
+
+// TrackEpisodeList lets a cache observe partial reads while retaining the
+// caller's policy for serving a partial response.
+func TrackEpisodeList(ctx context.Context, show RatingKey) (context.Context, func() bool) {
+	if list, _ := ctx.Value(pendingEpisodeListKey{}).(*pendingEpisodeList); list != nil && list.show == show {
+		return ctx, list.pending.Load
+	}
 	list := &pendingEpisodeList{show: show}
 	return context.WithValue(ctx, pendingEpisodeListKey{}, list), list.pending.Load
 }
 
 func ReportPendingEpisodeList(ctx context.Context, show RatingKey) bool {
+	ReportDetailPending(ctx, show, "episodes")
 	list, _ := ctx.Value(pendingEpisodeListKey{}).(*pendingEpisodeList)
 	if list == nil || list.show != show {
 		return false
 	}
 	list.pending.Store(true)
-	return true
+	return list.servePartial
 }
 
 type homeWorkPendingKey struct{}

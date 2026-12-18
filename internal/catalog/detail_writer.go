@@ -118,19 +118,20 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 	}
 	// Not cancelled with any one caller: a cancelled request must not fail
 	// the others' writes. The first writer's values (its query stats) see
-	// the batch's work. Bounded like a background refresh.
+	// the batch's work.
 	ctx := context.WithoutCancel(batch[0].ctx)
 	// A batch with a show publication must let the primary commit finish.
 	// Catalogue shutdown still releases its workers and their store access.
+	var cancel context.CancelFunc
 	for _, w := range batch {
 		if w.item.t.Type == core.TypeShow && w.ctx.Value(hydrationPublicationKey{}) != nil {
-			var cancel context.CancelFunc
-			ctx, cancel = c.publicationContext(ctx)
-			defer cancel()
+			ctx, cancel = c.publicationLifecycleContext(ctx)
 			break
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	if cancel == nil {
+		ctx, cancel = context.WithTimeout(ctx, time.Minute)
+	}
 	defer cancel()
 	var flush func([]detailWrite)
 	flush = func(ws []detailWrite) {
@@ -138,8 +139,8 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 		for i, w := range ws {
 			items[i] = w.item
 		}
-		// upsertTx gives every attempt a fresh execution budget, without
-		// extending this group's original one-minute lifetime.
+		// A slow chunk splits down to individual writes, which can finish
+		// without a chunk deadline.
 		b := budget
 		if len(ws) == 1 {
 			b = 0
@@ -183,9 +184,11 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 			}
 		}
 		if len(extra) > 0 || len(after) > 0 {
-			if err := c.upsertSummaryChunks(ctx, extra, budget, after...); err != nil && ctx.Err() == nil {
+			extrasCtx, stopExtras := context.WithTimeout(ctx, time.Minute)
+			if err := c.upsertSummaryChunks(extrasCtx, extra, budget, after...); err != nil && extrasCtx.Err() == nil {
 				c.log.Debug("catalog: detail recommendations not stored", "err", err)
 			}
+			stopExtras()
 		}
 		for _, w := range ws {
 			w.done <- nil
@@ -328,7 +331,8 @@ func (c *Catalog) upsertSeasonChunks(ctx context.Context, titles []core.Title, o
 			return nil
 		})
 		c.holds.seasonRows.observe(seasonRowHold, len(titles), held)
-		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || len(titles) <= 1 {
+		canSplit := errors.Is(err, context.DeadlineExceeded) || store.PostgresWriterTimedOut(err)
+		if !canSplit || ctx.Err() != nil || len(titles) <= 1 {
 			return err
 		}
 		n := len(titles) / 2

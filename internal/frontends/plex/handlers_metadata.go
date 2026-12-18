@@ -1653,7 +1653,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		if k.Kind() == frontend.KindShow && pending() && errors.Is(err, frontend.ErrNotAvailable) {
+		if k.Kind() == frontend.KindShow && errors.Is(err, frontend.ErrNotAvailable) {
 			s.writePendingDetail(w, r, err)
 			return
 		}

@@ -157,7 +157,7 @@ func TestDiskCacheNeverWritesAPIKeyToDisk(t *testing.T) {
 	}
 
 	c.Close()
-	assertCacheOmits(t, dir, srv.URL, secretKey)
+	assertCacheOmits(t, dir, secretKey)
 }
 
 func TestDiskCacheNeverWritesBearerTokenToDisk(t *testing.T) {
@@ -178,10 +178,10 @@ func TestDiskCacheNeverWritesBearerTokenToDisk(t *testing.T) {
 		t.Fatalf("MovieDetails: %v", err)
 	}
 	c.Close()
-	assertCacheOmits(t, dir, srv.URL, secretToken)
+	assertCacheOmits(t, dir, secretToken)
 }
 
-func assertCacheOmits(t *testing.T, dir, base, secret string) {
+func assertCacheOmits(t *testing.T, dir, secret string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, diskCacheFilename))
 	if err != nil {
@@ -192,7 +192,18 @@ func assertCacheOmits(t *testing.T, dir, base, secret string) {
 	}
 	d := newDiskCache(dir, 0, 0)
 	defer d.close()
-	digest := cacheDigest(base + "/movie/550?append_to_response=credits%2Crelease_dates&language=en-US")
+	db, err := d.open(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []byte
+	if err := db.QueryRow("SELECT digest FROM responses").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	var digest [32]byte
+	if copy(digest[:], stored) != len(digest) {
+		t.Fatalf("stored digest length = %d", len(stored))
+	}
 	entry, ok := d.get(digest)
 	if !ok || len(entry.body) == 0 || bytes.Contains(entry.body, []byte(secret)) {
 		t.Fatal("expected cached response without credentials")
@@ -276,9 +287,15 @@ func TestDiskCacheBoundsEntriesAndSize(t *testing.T) {
 
 func TestDiskCacheIgnoresCorruptAndAncientEntries(t *testing.T) {
 	var sawIfNoneMatch atomic.Bool
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") != "" {
 			sawIfNoneMatch.Store(true)
+		}
+		if hits.Add(1) == 1 {
+			w.Header().Set("ETag", `"ancient"`)
+			fmt.Fprint(w, `{"id":550,"title":"Old"}`)
+			return
 		}
 		fmt.Fprint(w, `{"id":550,"title":"Fjord Harbor"}`)
 	}))
@@ -288,16 +305,11 @@ func TestDiskCacheIgnoresCorruptAndAncientEntries(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed an entry expired beyond staleRetention.
-	d := newDiskCache(dir, defaultDiskCacheSlots, defaultDiskCacheMaxEntry)
-	sanitized := srv.URL + "/movie/550?append_to_response=credits%2Crelease_dates&language=en-US"
-	dig := cacheDigest(sanitized)
-
-	d.queuePut(dig, cacheEntry{
-		body:    []byte(`{"id":550,"title":"Old"}`),
-		etag:    `"ancient"`,
-		expires: time.Now().Add(-staleRetention - time.Hour),
-	}, false)
-	d.close()
+	stale := testClient(t, srv, "k", WithCacheDir(dir), WithCacheTTL(-staleRetention-time.Hour))
+	if _, err := stale.MovieDetails(ctx, 550); err != nil {
+		t.Fatal(err)
+	}
+	stale.Close()
 
 	c1 := testClient(t, srv, "k", WithCacheDir(dir), WithCacheTTL(time.Hour))
 	got, err := c1.MovieDetails(ctx, 550)

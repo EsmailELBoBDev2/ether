@@ -3,8 +3,8 @@
 Trademarks belong to their owners. Ether uses these marks to identify catalogue age ratings.
 
 The table records the Commons file-description revision, the file upload revision (UTC), and the
-SHA-1 returned by the Commons imageinfo API for the original SVG. The embedded bytes match that
-digest except where the table records removal of an external DTD. The drawings are unchanged.
+SHA-1 returned by the Commons imageinfo API for the original SVG. The table also notes external
+DTD removal. The section below lists the artwork derived from those exact Commons revisions.
 
 | Asset | Commons file and page revision | File upload revision | Original SHA-1 | Licence and attribution |
 | --- | --- | --- | --- | --- |
@@ -82,6 +82,19 @@ digest except where the table records removal of an external DTD. The drawings a
 | `us-tv-y.svg` | [TV-Y icon.svg](https://commons.wikimedia.org/wiki/File:TV-Y_icon.svg) · [rev 1162351868](https://commons.wikimedia.org/wiki/Special:PermanentLink/1162351868) | 2013-07-24T22:14:30Z | `b92af56d2fe68fe6b64a3fc88618f45f451bc284` | Public domain; external DTD removed |
 | `us-tv-y7.svg` | [TV-Y7 icon.svg](https://commons.wikimedia.org/wiki/File:TV-Y7_icon.svg) · [rev 1242826360](https://commons.wikimedia.org/wiki/Special:PermanentLink/1242826360) | 2013-07-25T03:49:23Z | `e4a80910dcf83d00026fe3587a79e2d949f5ba81` | Public domain; external DTD removed |
 | `us-tv-y7-fv.svg` | [TV-Y7-FV icon.svg](https://commons.wikimedia.org/wiki/File:TV-Y7-FV_icon.svg) · [rev 910798546](https://commons.wikimedia.org/wiki/Special:PermanentLink/910798546) | 2013-07-25T04:02:21Z | `fde88a3a4f5f6d0e8e2d6fe1deae4e892a0076eb` | Public domain; external DTD removed |
+
+## Render-ready vectors
+
+The following files were prepared offline with PicoSVG 0.23.0 from the Commons upload revisions
+listed above. The source lettering already consists of outlines. The output uses absolute paths,
+with arcs expanded to cubic curves and compound fill rules resolved by PicoSVG.
+
+| Assets | Transform |
+| --- | --- |
+| `ie-12a`, `ie-15a`, `ie-16`, `ie-18` | Moved the original viewBox origin to zero, flattened the reflected transforms into paths, and outlined the source strokes. |
+| `nz-rp13`, `nz-rp16`, `nz-rp18` | Moved the original viewBox origin to zero and expanded the existing letter and number outlines to absolute curves. |
+| `ca-14a`, `ca-18a`, `ca-g`, `ca-pg`, `ca-r` | Flattened the source translations and expanded the circular rim's arc segments to cubic curves. |
+| `us-g`, `us-pg-13`, `us-r`, `us-nc-17` | Intersected the original clip with the existing white rating plate and flattened both clips to paths, removing the registration symbol and adjacent seal outside the plate. |
 
 ## Ratings using text
 

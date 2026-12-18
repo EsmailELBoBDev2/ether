@@ -21,7 +21,7 @@ import (
 //go:embed certification_badges/*.svg
 var certificationAssets embed.FS
 
-const certificationArtworkVersion = "commons-certifications-v2"
+const certificationArtworkVersion = "commons-certifications-v3"
 
 var certificationRasterizer = artwork.NewEmbeddedSVGRasterizer()
 
@@ -92,7 +92,7 @@ func loadCertificationBadge(ctx context.Context, key string) image.Image {
 		if err != nil {
 			return nil
 		}
-		svg, err = certificationRasterInput(svg, key)
+		svg, err = certificationRasterInput(svg)
 		if err != nil {
 			return nil
 		}
@@ -107,25 +107,13 @@ func loadCertificationBadge(ctx context.Context, key string) image.Image {
 
 var certificationClassSelector = regexp.MustCompile(`^\.[A-Za-z_][A-Za-z0-9_-]*$`)
 
-// The pinned MPA G, PG-13, R and NC-17 exports use clip #a as a rectangular
-// crop matching the root viewBox. The raster's bounds supply that same clip.
-func certificationViewportClip(key string) bool {
-	switch key {
-	case "us-g", "us-pg-13", "us-r", "us-nc-17":
-		return true
-	default:
-		return false
-	}
-}
-
-// Keep the originals in the embed. Adapt non-painting editor metadata and
-// simple class styles to the bounded SVG renderer's supported representation.
-func certificationRasterInput(data []byte, key string) ([]byte, error) {
+// Adapt non-painting editor metadata and simple class styles to the bounded
+// SVG renderer's supported representation.
+func certificationRasterInput(data []byte) ([]byte, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	var out bytes.Buffer
 	encoder := xml.NewEncoder(&out)
 	classes := make(map[string]string)
-	viewportClip := certificationViewportClip(key)
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -139,8 +127,7 @@ func certificationRasterInput(data []byte, key string) ([]byte, error) {
 			continue
 		case xml.StartElement:
 			switch {
-			case node.Name.Local == "metadata" || node.Name.Local == "namedview" || node.Name.Space == "http://www.inkscape.org/namespaces/inkscape",
-				viewportClip && node.Name.Local == "clipPath":
+			case node.Name.Local == "metadata" || node.Name.Local == "namedview" || node.Name.Space == "http://www.inkscape.org/namespaces/inkscape":
 				if err := decoder.Skip(); err != nil {
 					return nil, err
 				}
@@ -176,8 +163,6 @@ func certificationRasterInput(data []byte, key string) ([]byte, error) {
 				case attr.Name.Space == "xmlns" || name == "xmlns":
 					continue
 				case node.Name.Local == "svg" && hasViewBox && (name == "width" || name == "height"):
-					continue
-				case viewportClip && name == "clip-path" && attr.Value == "url(#a)":
 					continue
 				case name == "class":
 					for _, class := range strings.Fields(attr.Value) {

@@ -38,10 +38,11 @@ func applySourcePlayChanges(changes string) string {
 }
 
 func init() {
-	const migration = 46
+	const component = "stats_source_play_rollup"
+	store.RegisterAfter(component, "stats")
 	backfill := applySourcePlayChanges(sourcePlayChanges("stats_plays", "1"))
-	store.Register("stats", migration, sourcePlayRollupSchema+backfill+sqliteSourcePlayRollup())
-	store.RegisterDialect("stats", migration, store.Postgres, "LOCK TABLE stats_plays IN SHARE ROW EXCLUSIVE MODE;"+
+	store.Register(component, 1, sourcePlayRollupSchema+backfill+sqliteSourcePlayRollup())
+	store.RegisterDialect(component, 1, store.Postgres, "LOCK TABLE stats_plays IN SHARE ROW EXCLUSIVE MODE;"+
 		sourcePlayRollupSchema+backfill+postgresSourcePlayRollup())
 	store.RegisterLocalTable("stats_source_play_hours")
 	store.RegisterRestore("stats_source_play_hours", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {

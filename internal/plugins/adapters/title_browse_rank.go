@@ -38,3 +38,13 @@ func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q front
 	}
 	return pluginitems.TitleRankPolicy{Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes}
 }
+
+// PublishViewerShelfAdmission refreshes the stored projection for a policy
+// writer. Browse uses the same kind mapping and compiled SQL predicate.
+func (c *KindCatalog) PublishViewerShelfAdmission(ctx context.Context, lib core.Library, viewer int64, policy libraryfilter.PluginTitlePolicy) error {
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return err
+	}
+	return c.items.PublishShelfAdmission(ctx, viewer, rec.LibraryID, pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy))
+}

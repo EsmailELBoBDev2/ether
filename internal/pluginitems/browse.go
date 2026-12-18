@@ -217,25 +217,34 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
-	driver           *browseDriver
-	collectionDriver *browseDriver
-	shelfRelease     *shelfReleaseScope
-	shelfRatingBand  bool
-	shelfDigital     *shelfDigitalRelease
-	collectionID     int64
-	ratingCap        int
-	scoreFloor       int
-	libraryID        core.LibraryID
-	matchSort        string
-	keyIndex         string
-	projectedCount   bool
-	baseWhere        string
-	baseArgs         []any
-	viewerID         int64
-	empty            bool
+	driver              *browseDriver
+	collectionDriver    *browseDriver
+	shelfRelease        *shelfReleaseScope
+	shelfRatingBand     bool
+	shelfAdmissionHash  string
+	shelfAdmissionLevel string
+	shelfDigital        *shelfDigitalRelease
+	collectionID        int64
+	ratingCap           int
+	scoreFloor          int
+	libraryID           core.LibraryID
+	matchSort           string
+	keyIndex            string
+	projectedCount      bool
+	baseWhere           string
+	baseArgs            []any
+	viewerID            int64
+	empty               bool
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
+	if p.shelfAdmissionHash != "" && len(offsets) == 0 &&
+		slices.Contains(shelfRatingSorts, strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")) {
+		if p.shelfRelease != nil {
+			return p.shelfReleasePage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne, 0)
+		}
+		return p.shelfAdmissionPage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne)
+	}
 	if p.shelfRatingBand && len(offsets) == 0 && strings.Contains(orderBy, ",") &&
 		slices.Contains(shelfRatingSorts, strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")) {
 		return p.shelfRatingPage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne)
@@ -747,11 +756,28 @@ func (s *Service) buildBrowsePlan(
 			baseArgs = append(baseArgs, args...)
 		}
 	}
+	var admissionHash string
 	if q.ShelfPolicy != nil {
 		duration := positiveRankField(isPG, q.ShelfPolicy.DurationFields(), true)
 		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
 		rank := *q.ShelfPolicy
 		rank.ProbeGenreByItem = true
+		if q.NoTotal && kind != "last_viewed" && slices.Contains(shelfRatingSorts, col) {
+			var err error
+			admissionHash, err = s.shelfAdmissionForBrowse(ctx, q, rank)
+			if err != nil {
+				return browseQueryPlan{}, err
+			}
+		}
+		if admissionHash != "" {
+			// The ordered membership already proves the stable policy.
+			// Keep date and hidden-copy checks live.
+			viewer := rank.Viewer
+			rank.Viewer = libraryfilter.PluginTitlePolicy{
+				HiddenKeys: viewer.HiddenKeys, DigitalOnly: viewer.DigitalOnly, ReleaseCutoff: viewer.ReleaseCutoff,
+				AllowUpcoming: viewer.AllowUpcoming, Now: viewer.Now,
+			}
+		}
 		predicate, args := rank.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)
 		bw.WriteString(" AND (" + predicate + ")")
 		baseArgs = append(baseArgs, args...)
@@ -838,17 +864,19 @@ func (s *Service) buildBrowsePlan(
 	}
 	return browseQueryPlan{
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
-		matchSort:        matchSort,
-		keyIndex:         keyIndex,
-		projectedCount:   (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
-		driver:           driver,
-		collectionDriver: collectionDriver,
-		shelfRelease:     shelfRelease,
-		shelfRatingBand:  shelfRatingBand,
-		shelfDigital:     shelfDigital,
-		baseWhere:        bw.String(),
-		baseArgs:         baseArgs,
-		viewerID:         viewerID,
+		matchSort:           matchSort,
+		keyIndex:            keyIndex,
+		projectedCount:      (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
+		driver:              driver,
+		collectionDriver:    collectionDriver,
+		shelfRelease:        shelfRelease,
+		shelfRatingBand:     shelfRatingBand,
+		shelfAdmissionHash:  admissionHash,
+		shelfAdmissionLevel: level,
+		shelfDigital:        shelfDigital,
+		baseWhere:           bw.String(),
+		baseArgs:            baseArgs,
+		viewerID:            viewerID,
 	}, nil
 }
 

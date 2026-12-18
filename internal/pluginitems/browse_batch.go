@@ -39,6 +39,15 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 		return nil, nil
 	}
 
+	if queries[0].ShelfPolicy != nil {
+		var done func()
+		var err error
+		ctx, done, err = s.beginCatalogueRead(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+	}
 	out := make([]BrowsePage, len(queries))
 	libID := queries[0].LibraryID
 	if libID <= 0 {
@@ -165,7 +174,7 @@ SELECT shelf_idx, item_ref, pos
 FROM batch
 ORDER BY shelf_idx ASC, pos ASC`
 
-					rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, querySQL, armArgs...)
+					rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, armArgs...)
 					if err != nil {
 						return err
 					}
@@ -544,7 +553,7 @@ func (s *Service) resolveBrowseBatchTallies(ctx context.Context, libraryID core.
 					}
 					qSQL.WriteString(` AND v_text IN (` + strings.Join(ph, ",") + `)`)
 				}
-				rows, err := s.db.QueryContext(ctx, qSQL.String(), args...)
+				rows, err := s.catalogueReader(ctx).QueryContext(ctx, qSQL.String(), args...)
 				if err != nil {
 					return err
 				}
@@ -603,7 +612,7 @@ func (s *Service) resolveBrowseBatchTallies(ctx context.Context, libraryID core.
 					ph[i] = "?"
 					args = append(args, pid)
 				}
-				rows, err := s.db.QueryContext(ctx,
+				rows, err := s.catalogueReader(ctx).QueryContext(ctx,
 					`SELECT v_int, cnt FROM plugin_item_person_tally WHERE library_id = ? AND level = ? AND field = ? AND v_int IN (`+strings.Join(ph, ",")+`)`,
 					args...)
 				if err != nil {

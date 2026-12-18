@@ -109,6 +109,9 @@ func (s *Service) commitCatalogueWrite(ctx context.Context, tx *sql.Tx) error {
 }
 
 func commitCatalogueChange(ctx context.Context, tx *sql.Tx, schemaChanged bool) error {
+	if err := maintainShelfAdmissions(ctx, tx); err != nil {
+		return err
+	}
 	if err := advanceCatalogueRevision(ctx, tx, schemaChanged); err != nil {
 		return err
 	}

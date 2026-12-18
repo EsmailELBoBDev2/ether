@@ -394,7 +394,8 @@ func (l localPersonalAdapter) PersonalRecentlyAddedRank(ctx context.Context, vie
 	where, args := "p.library_id=?", []any{lib.ID}
 	if s := l.app.safety; s != nil {
 		policy := s.ForUser(active)
-		if s.OwnerTags() == nil && len(policy.AllowedTags)+len(policy.ExcludedTags) > 0 {
+		useOwnerTags, useCollections := s.LabelSources()
+		if !useOwnerTags && len(policy.AllowedTags)+len(policy.ExcludedTags) > 0 {
 			return core.TitleBrowseRank{}, nil
 		}
 		share := s.BrowseShareFilter(active, core.TypeMovie)
@@ -425,11 +426,14 @@ func (l localPersonalAdapter) PersonalRecentlyAddedRank(ctx context.Context, vie
 				continue
 			}
 			ownerKey := ""
-			_, useCollections := s.LabelSources()
 			if useCollections {
 				ownerKey = key
 			}
-			predicate, bind := sharefilter.CollectionLabelPredicateSQL(store.DialectOf(l.app.db), "''", ownerKey, labels.values, labels.deny, key)
+			var tagKeys []string
+			if useOwnerTags {
+				tagKeys = []string{key}
+			}
+			predicate, bind := sharefilter.CollectionLabelPredicateSQL(store.DialectOf(l.app.db), "''", ownerKey, labels.values, labels.deny, tagKeys...)
 			where += " AND (" + predicate + ")"
 			args = append(args, bind...)
 		}

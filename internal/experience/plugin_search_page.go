@@ -46,7 +46,19 @@ func (s *Service) exactPluginSearchPage(ctx context.Context, v *core.User, lib c
 	whole := q
 	whole.Offset, whole.Limit, whole.CountOnly = 0, -1, false
 	whole.StartAt, whole.AdjacentTo, whole.After = 0, 0, 0
-	wire, err := json.Marshal(whole)
+	var hidden []core.RatingKey
+	if s.d.HiddenRecordingCopies != nil {
+		keys, err := s.d.HiddenRecordingCopies(ctx, v.ID)
+		if err != nil {
+			return frontend.SearchPage{}, false, err
+		}
+		hidden = append(hidden, keys...)
+		slices.Sort(hidden)
+	}
+	wire, err := json.Marshal(struct {
+		Query                 frontend.ItemQuery
+		HiddenRecordingCopies []core.RatingKey
+	}{whole, hidden})
 	if err != nil {
 		return frontend.SearchPage{}, false, err
 	}

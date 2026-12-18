@@ -430,14 +430,17 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		if s.velaRungSwitch {
 			restart = restart && canSelect && !adjacentWait
 		}
-		if restart && s.pendingStart && s.pendingTrack != s.wantTrack {
-			// Let the selected rendition finish starting. A concurrent
-			// variant GET can reconsider once that run is visible.
+		if restart && s.pendingStart && (s.fixedVelaQuality || s.pendingTrack != s.wantTrack) {
+			// Let the pending launch settle before reconsidering demand.
+			// For fixed quality, even a distant slot on the same track waits.
 			restart = false
 		}
 		otherFetch := restart && !s.mayMoveEncoderLocked(t, n, tracked)
 		if otherFetch {
-			if s.isDASH() || len(s.rungs) < 2 {
+			if s.fixedVelaQuality {
+				s.wantTrack = previousTrack
+			}
+			if s.fixedVelaQuality || s.isDASH() || len(s.rungs) < 2 {
 				s.throttleLocked()
 				s.mu.Unlock()
 				w.Header().Set("Retry-After", "1")
@@ -457,9 +460,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				writeStartError(errInputExhausted)
 				return
 			}
-			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); left > 0 {
-				// Another rung's run is inside its dwell: wait it out
-				// instead of restarting the encoder now.
+			if left := max(s.fixedVelaMediaStartDelayLocked(), s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n)); left > 0 {
+				// Give the recent start time to produce output.
 				s.wantTrack = previousTrack // pending/canceled probes must not steer chaining
 				s.throttleLocked()
 				dwell = time.NewTimer(left)
@@ -475,6 +477,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 					return
 				}
 				restarts++
+				s.noteFixedVelaMediaStartLocked()
 				s.seekRampSeg = seekSegment
 				s.movedBy = seq
 				why := "fetch ahead"
@@ -505,6 +508,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		waitingRun = 0
 		if s.pendingRunCoversLocked(t, dependency) ||
 			(s.pendingStart && s.isDASH() && t == s.audioTrackLocked()) {
+			waitingRun = s.runSeq
+		} else if s.fixedVelaQuality && s.replacementCoversSegmentLocked(t, dependency) {
 			waitingRun = s.runSeq
 		}
 		if s.adaptiveHLS {
@@ -569,7 +574,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 }
 
 func (s *Session) writeMediaWaitError(w http.ResponseWriter, resource string, track, n int, err error) {
-	if errors.Is(err, errInputExhausted) {
+	if errors.Is(err, errInputExhausted) || errors.Is(err, errStartInterrupted) || errors.Is(err, errStartSuperseded) {
 		s.writeMediaStartError(w, resource, track, n, err)
 		return
 	}
@@ -1036,6 +1041,24 @@ func (s *Session) pendingRunCoversLocked(track, n int) bool {
 		n > s.pendingSegment && n-s.pendingSegment <= s.restartLimit()
 }
 
+// Share the restart interval between init and segment GETs, including retries
+// for different slots on the same track. Encoder-driven recovery has its own
+// backoff and does not consume this interval.
+const fixedVelaMediaStartInterval = time.Second
+
+func (s *Session) fixedVelaMediaStartDelayLocked() time.Duration {
+	if !s.fixedVelaQuality || s.fixedVelaMediaStartAt.IsZero() {
+		return 0
+	}
+	return max(0, fixedVelaMediaStartInterval-s.m.now().Sub(s.fixedVelaMediaStartAt))
+}
+
+func (s *Session) noteFixedVelaMediaStartLocked() {
+	if s.fixedVelaQuality {
+		s.fixedVelaMediaStartAt = s.m.now()
+	}
+}
+
 // An indexed Plex Android Matroska copy can start at the requested GOP.
 // Waiting through the usual 24 seconds of media makes a short skip buffer
 // while the old producer reads GOPs the client has already skipped.
@@ -1385,13 +1408,14 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				// has no active rendition to protect with a dwell.
 				left = 0
 			}
+			left = max(left, s.fixedVelaMediaStartDelayLocked())
 			if left > 0 {
-				// A rendition probe for another rung's init segment waits
-				// out the running rung's dwell (see rungDwellLocked).
+				// Give the recent start time to publish its init.
 				s.wantTrack = previousTrack // pending/canceled probes must not steer chaining
 				dwell = time.NewTimer(left)
 			} else {
 				restarted = true
+				s.noteFixedVelaMediaStartLocked()
 				if selectTrack {
 					s.movedBy = seq
 				}
@@ -1427,6 +1451,8 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 		}
 		waitingRun = 0
 		if s.pendingStart && (!selectTrack || t == s.pendingTrack) {
+			waitingRun = s.runSeq
+		} else if s.fixedVelaQuality && s.cur != nil && !s.cur.finished && !s.cur.stopped && s.cur.track == t {
 			waitingRun = s.runSeq
 		}
 		ch := s.changed

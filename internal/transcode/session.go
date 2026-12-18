@@ -240,6 +240,7 @@ type sessionInput struct {
 
 	qualityPinned              bool
 	fixedVelaQuality           bool
+	fixedVelaMediaStartAt      time.Time // last encoder start requested by an init or segment GET
 	autoEncodeQuality          bool
 	allowUnmeasuredH264Opening bool
 	tryUnmeasuredSoftware      bool

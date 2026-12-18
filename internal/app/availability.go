@@ -2,8 +2,9 @@ package app
 
 import (
 	"context"
-	"errors"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/admin"
 
 	"github.com/braedonsaunders/ether/internal/availability"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -69,36 +70,49 @@ func (a *App) buildAvailability(upgradeState func() availability.FeedUpgradeStat
 	return err
 }
 
+func (a *App) watchesAvailabilityUpgrade() bool {
+	return a.clustered() && store.DialectOf(a.db) == store.Postgres
+}
+
 // The additive schema follows normal startup deferral. The data upgrade
-// waits separately while old peers still read and write the shared evidence.
+// waits separately while old full servers still use the shared evidence.
 func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUpgradeState, error) {
-	state := availability.FeedUpgradeComplete
+	state := availability.FeedUpgradeWaitingForPeers
 	done, err := availability.FeedPolicyMigrated(ctx, a.db)
-	if err != nil || done {
+	if err != nil {
 		return state, err
 	}
-	if a.clustered() && store.DialectOf(a.db) == store.Postgres {
-		gate := olderNodesGate(a.cluster.Self().ID, clusterLiveAfter, time.Now)
-		if err := gate(ctx, a.db, []string{"availability/14"}); err != nil {
-			if errors.Is(err, store.ErrMigrationDeferred) {
-				firstResults, err := availability.FirstResultFingerprintsActive(ctx, a.db)
-				if firstResults {
-					return availability.FeedUpgradeWaitingForFirstResultPeers, err
-				}
-				return availability.FeedUpgradeWaitingForPeers, err
-			}
-			return state, err
-		}
+	if done {
+		return availability.FeedUpgradeComplete, nil
 	}
 	err = a.withStartupMigrationLock(ctx, func() error {
 		done, err := availability.FeedPolicyMigrated(ctx, a.db)
-		if err != nil || done {
+		if err != nil {
 			return err
 		}
+		if done {
+			state = availability.FeedUpgradeComplete
+			return nil
+		}
+		if a.watchesAvailabilityUpgrade() {
+			peers, err := a.cluster.Nodes(ctx)
+			if err != nil {
+				return err
+			}
+			for _, peer := range peers {
+				if peer.ID != a.cluster.Self().ID && peer.Caps.Roles.FullServer() && peer.Migrations["availability"] < 14 {
+					firstResults, err := availability.FirstResultFingerprintsActive(ctx, a.db)
+					if firstResults {
+						state = availability.FeedUpgradeWaitingForFirstResultPeers
+					}
+					return err
+				}
+			}
+		}
 		saved := a.cfg.Read()
-		records, inventoryErr := plugins.LoadSourceUpgradeRecords(ctx, a.db, a.cfg)
-		if inventoryErr != nil {
-			a.log.Warn("Some add-on sources could not be read for the availability upgrade; they will retry on restart", "error", inventoryErr)
+		records, unreadable, err := plugins.LoadSourceUpgradeRecords(ctx, a.db, a.cfg)
+		if err != nil {
+			return err
 		}
 		indexers := make([]config.Indexer, 0, len(saved.Indexers))
 		for _, row := range saved.Indexers {
@@ -109,14 +123,19 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 		if err := availability.MigrateFeedGenerations(ctx, a.db, newznab.FeedGenerationUpgrades(indexers)); err != nil {
 			return err
 		}
-		// A failed plugin host can omit active feeds from the old policy
-		// input even when their persisted records were readable.
-		complete := inventoryErr == nil && (a.pluginsRT != nil || len(addons) == 0)
-		if !complete {
-			state = availability.FeedUpgradePolicyPending
+		state = availability.FeedUpgradePolicyPending
+		if unreadable != nil {
+			a.log.Debug("Some add-on sources could not be read for the availability upgrade", "error", unreadable)
 			return nil
 		}
-		return availability.MigrateFeedPolicy(ctx, a.db, saved, a.indexers.FeedSourcesForUpgrade())
+
+		runtime := admin.RuntimeSourceConfig(saved)
+		runtime.Indexers = adapters.OrderSourceRows(runtime.Indexers, adapters.PluginSourceRows(records, saved.PluginIndexers, false))
+		if err := availability.MigrateFeedPolicy(ctx, a.db, saved, newznab.FeedPolicySources(runtime.EffectiveIndexers())); err != nil {
+			return err
+		}
+		state = availability.FeedUpgradeComplete
+		return nil
 	})
 	return state, err
 }

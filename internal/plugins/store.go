@@ -483,11 +483,11 @@ func (s *storage) list(ctx context.Context) ([]Record, error) {
 
 // LoadSourceUpgradeRecords reads persisted records independently of runtime
 // initialization. A broken saved record does not prevent returning the others.
-func LoadSourceUpgradeRecords(ctx context.Context, db *sql.DB, sealer config.FieldSealer) ([]Record, error) {
+func LoadSourceUpgradeRecords(ctx context.Context, db *sql.DB, sealer config.FieldSealer) (_ []Record, unreadable error, err error) {
 	s := storage{db: db, sealer: sealer}
 	rows, err := s.loadInstalled(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var records []Record
 	var failures []error
@@ -499,7 +499,7 @@ func LoadSourceUpgradeRecords(ctx context.Context, db *sql.DB, sealer config.Fie
 		}
 		records = append(records, r)
 	}
-	return records, errors.Join(failures...)
+	return records, errors.Join(failures...), nil
 }
 
 func (s *storage) loadInstalled(ctx context.Context) (installedRows, error) {

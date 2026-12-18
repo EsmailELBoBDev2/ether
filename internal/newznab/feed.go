@@ -22,9 +22,24 @@ func (m *Manager) FeedSources() []core.ReleaseFeed {
 	return m.feedSources(false)
 }
 
-// FeedSourcesForUpgrade includes the legacy hash used by the previous binary.
+// FeedSourcesForUpgrade includes fingerprints used by older binaries.
 func (m *Manager) FeedSourcesForUpgrade() []core.ReleaseFeed {
 	return m.feedSources(true)
+}
+
+// FeedPolicySources uses the saved runtime rows so the policy relabel
+// can include stream add-ons even when the plugin host could not start.
+func FeedPolicySources(rows []config.Indexer) []core.ReleaseFeed {
+	var feeds []core.ReleaseFeed
+	for _, cfg := range rows {
+		if cfg.Enabled {
+			feeds = append(feeds, core.ReleaseFeed{
+				ID: indexerIDFor(cfg), Protocol: cfg.Protocol,
+				Generation: feedGeneration(cfg), LegacyGeneration: legacyFeedGeneration(cfg),
+			})
+		}
+	}
+	return feeds
 }
 
 func (m *Manager) feedSources(upgrade bool) []core.ReleaseFeed {

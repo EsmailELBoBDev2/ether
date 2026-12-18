@@ -54,8 +54,11 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		a.reapplyAddonIndexers()
 		state, err := a.upgradeAvailabilityFeeds(ctx)
 		if err != nil {
-			step()
-			return fmt.Errorf("availability upgrade: %w", err)
+			if !a.watchesAvailabilityUpgrade() || ctx.Err() != nil {
+				step()
+				return fmt.Errorf("availability upgrade: %w", err)
+			}
+			a.log.Warn("Could not start the availability upgrade; will retry", "error", err)
 		}
 		upgradeState.Store(uint32(state))
 	}
@@ -78,10 +81,11 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		stopMigration()
 		migration.Wait()
 	})
-	if availability.FeedUpgradeState(upgradeState.Load()).WaitingForPeers() {
+	if a.watchesAvailabilityUpgrade() && availability.FeedUpgradeState(upgradeState.Load()) != availability.FeedUpgradeComplete {
 		migration.start(func() {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
+			var lastWarning time.Time
 			for {
 				select {
 				case <-migrationCtx.Done():
@@ -89,13 +93,17 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 				case <-ticker.C:
 					state, err := a.upgradeAvailabilityFeeds(migrationCtx)
 					if err != nil {
-						if migrationCtx.Err() == nil {
-							a.log.Warn("Could not finish the availability upgrade", "error", err)
+						if migrationCtx.Err() == nil && time.Since(lastWarning) >= time.Minute {
+							a.log.Warn("Could not finish the availability upgrade; will retry", "error", err)
+							lastWarning = time.Now()
 						}
-						return
+						continue
 					}
-					if !state.WaitingForPeers() {
-						upgradeState.Store(uint32(state))
+					previous := upgradeState.Swap(uint32(state))
+					if previous != uint32(state) && a.availability != nil {
+						a.availability.InvalidateTitleMatches()
+					}
+					if state == availability.FeedUpgradeComplete {
 						return
 					}
 				}

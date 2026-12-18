@@ -8,6 +8,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
+type indexedContinueKey struct{}
+
+func indexedContinue(ctx context.Context) bool {
+	_, global := ctx.Value(indexedContinueKey{}).(struct{})
+	return global || buildingHomeScreen(ctx)
+}
+
 func (s *Server) continueExperience(pr *Request) frontend.Continue {
 	return s.continueExperienceForSection(pr, Section{})
 }
@@ -66,7 +73,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		return vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps), nil
 	}
 	deck := s.exp().NewContinueDeck(deckOpts)
-	opts := frontend.ContinueOptions{IndexedHome: buildingHomeScreen, ShowOnDeck: deck.Select, PrepareShowOnDeck: deck.Prepare, State: s.state(), Now: s.now, FavoriteShows: s.favoriteShows(),
+	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, PrepareShowOnDeck: deck.Prepare, State: s.state(), Now: s.now, FavoriteShows: s.favoriteShows(),
 		Grandchildren: func(ctx context.Context, k frontend.RatingKey) ([]frontend.Title, error) {
 			return s.metadataGrandchildren(frontend.WithNoContainerExpand(ctx), pr, k)
 		},
@@ -131,12 +138,18 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		opts.EpisodeOrder = s.episodeOrder()
 	}
 	if local, ok := s.catalog().(frontend.ContinueEpisodesCatalog); ok {
+		reader, indexed := s.catalog().(interface {
+			HomeNextEpisodes(context.Context, int64, []frontend.RatingKey) (map[frontend.RatingKey]*frontend.Title, error)
+		})
+		if indexed {
+			opts.IndexedHome = indexedContinue
+		} else {
+			opts.IndexedHome = buildingHomeScreen
+		}
 		opts.NextEpisodes = func(ctx context.Context, keys []frontend.RatingKey) (map[frontend.RatingKey]*frontend.Title, error) {
 			var rows map[frontend.RatingKey]*frontend.Title
 			var err error
-			if reader, ok := s.catalog().(interface {
-				HomeNextEpisodes(context.Context, int64, []frontend.RatingKey) (map[frontend.RatingKey]*frontend.Title, error)
-			}); ok && pr.User != nil && buildingHomeScreen(ctx) {
+			if indexed && pr.User != nil && indexedContinue(ctx) {
 				rows, err = reader.HomeNextEpisodes(ctx, pr.User.ID, keys)
 			} else {
 				rows, err = local.ContinueEpisodes(ctx, keys)

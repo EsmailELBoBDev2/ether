@@ -100,8 +100,8 @@ func (c *Catalog) storedSuccessorDetails(ctx context.Context, keys []core.Rating
 	return items, nil
 }
 
-// HomeEpisodeSourcePredicate applies a section's owned source with an
-// indexed membership probe against the successor candidate alias t.
+// HomeEpisodeSourcePredicate applies the viewer's owned episode scope to the
+// successor candidate t before the ordered lookup takes its first match.
 func (c *Catalog) HomeEpisodeSourcePredicate(ctx context.Context) (string, []any) {
 	scope, _ := core.LibraryVisibilityScope(ctx)
 	if source := arrLibrarySource(scope); source != "" {
@@ -112,7 +112,30 @@ func (c *Catalog) HomeEpisodeSourcePredicate(ctx context.Context) (string, []any
 			return localChildMatched("t", core.TypeEpisode), []any{id}
 		}
 	}
-	return "", nil
+	byShow := core.HomeOwnedEpisodeSources(ctx)
+	if len(byShow) == 0 {
+		return "", nil
+	}
+	payload, _ := json.Marshal(byShow)
+	dialect := store.DialectOf(c.db)
+	path := `'$."' || CAST(t.show_key AS TEXT) || '"'`
+	unrestricted := "json_type(?, " + path + ") IS NULL"
+	sources := "SELECT value FROM json_each(?, " + path + ")"
+	if dialect == store.Postgres {
+		showSources := "(CAST(? AS JSON)->CAST(t.show_key AS TEXT))"
+		unrestricted = showSources + " IS NULL"
+		sources = "SELECT value FROM json_array_elements_text(" + showSources + ")"
+	}
+	allowed, _ := core.CatalogViewerAllowedLibraries(ctx)
+	library, bind := ownedAllowedLibraryScope(allowed)
+	arrSource, _ := c.arrLibrarySQL()
+	arr := c.arrDownloadMatchSQL(library + " AND " + arrSource + " IN (" + sources + ")")
+	local := localLibraryMatchSQL(library + " AND ('local:' || CAST(l.id AS TEXT)) IN (" + sources + ")")
+	args := append([]any{string(payload)}, bind...)
+	args = append(args, string(payload))
+	args = append(args, bind...)
+	args = append(args, string(payload))
+	return "(" + unrestricted + " OR EXISTS " + arr + " OR " + local + ")", args
 }
 
 // storedSuccessorWindows reads the eight candidates the stored successor
@@ -122,10 +145,12 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 	source := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
 		json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]'),json_extract(value,'$[6]') FROM json_each(?)`
 	array := "json_group_array"
+	regularAirDate := "strftime('%Y-%m-%d', t.released_ts, 'unixepoch')"
 	if store.DialectOf(c.db) == store.Postgres {
 		source = `SELECT CAST(value->>0 AS BIGINT),CAST(value->>1 AS BIGINT),CAST(value->>2 AS INTEGER),
 			CAST(value->>3 AS INTEGER),value->>4,value->>5,value->>6 FROM json_array_elements(CAST(? AS JSON))`
 		array = "json_agg"
+		regularAirDate = "to_char(to_timestamp(t.released_ts) AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
 	}
 	encoded, _ := json.Marshal(windows)
 	now := c.now()
@@ -162,7 +187,8 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 		FROM requested r CROSS JOIN clock
 	), anchors AS (
 		SELECT r.anchor_key,r.show_key,COALESCE(t.season,r.season) AS season,COALESCE(t.episode,r.episode) AS episode,
-			r.provider,r.order_kind,r.air_date,COALESCE(r.regular_key,r.anchor_key) AS effective_key
+			r.provider,r.order_kind,CASE WHEN t.release_known=1 THEN ` + regularAirDate + ` ELSE r.air_date END AS air_date,
+			COALESCE(r.regular_key,r.anchor_key) AS effective_key
 		FROM resolved r LEFT JOIN catalog_titles t ON t.key=r.regular_key
 	)
 	SELECT a.anchor_key, COALESCE(CASE WHEN a.provider='' THEN (
@@ -182,7 +208,7 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 			LEFT JOIN catalog_order_episodes previous ON previous.show_key=e.show_key AND previous.provider=e.provider
 			  AND previous.order_kind=e.order_kind AND previous.episode_key=a.effective_key
 			WHERE t.key=e.episode_key AND e.show_key=a.show_key AND e.provider=a.provider AND e.order_kind=a.order_kind
-			  AND e.season>0 AND e.episode>0 AND t.episode>0 AND t.adult=0
+			  AND e.season>0 AND e.episode>0 AND t.season>0 AND t.episode>0 AND t.adult=0
 			  AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=clock.today)
 			    OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.release_known=1 AND t.released_ts<=clock.now_ts))
 			  AND ((previous.episode_key IS NOT NULL AND (e.season,e.episode)>(previous.season,previous.episode))

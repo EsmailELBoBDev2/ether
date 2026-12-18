@@ -144,7 +144,7 @@ SELECT a.anchor_key,COALESCE(
      AND (canonical.tmdb_id=0 OR p.provider_id=0 OR canonical.tmdb_id=p.provider_id) LIMIT 1))
   WHERE p.group_id=a.group_id AND (p.subgroup,p.ordinal)>(COALESCE(a.subgroup,-1),COALESCE(a.ordinal,-1))
    AND (a.subgroup IS NOT NULL OR a.season=0)
-   AND t.episode>0 AND (t.season>0 OR a.specials<>'hidden') AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?`+finished+`
+   AND t.season>0 AND t.episode>0 AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?`+finished+`
   ORDER BY p.subgroup,p.ordinal LIMIT 1),
  (SELECT t.key FROM catalog_titles t WHERE t.show_key=a.show_key AND t.type='episode'
    AND t.season>0 AND t.episode>0 AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?`+finished+`

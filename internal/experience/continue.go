@@ -14,7 +14,8 @@ import (
 
 // Continue coordinates resume and next-episode selection using viewer-scoped dependencies.
 type Continue struct {
-	IndexedHome func(context.Context) bool
+	IndexedHome         func(context.Context) bool
+	ownedEpisodeSources func(context.Context, *core.Viewer, []core.RatingKey) (map[string][]core.RatingKey, error)
 	// ShowOnDeck provides the surface-specific selector for history-eligible shows.
 	ShowOnDeck func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
 	// PrepareShowOnDeck batches the history candidates before selection. It
@@ -214,6 +215,22 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		return titles
 	}
 	home := indexed || (frontend.FullHomeBuild(ctx) || frontend.HasHomeResponseBudget(ctx)) && c.NextEpisodes != nil
+	if indexed && c.ownedEpisodeSources != nil {
+		scope, _ := core.LibraryVisibilityScope(ctx)
+		ownedSection := len(scope.CatalogueSources) == 1 &&
+			(core.IsLocalCatalogueSource(scope.CatalogueSources[0]) || core.IsArrCatalogueSource(scope.CatalogueSources[0]))
+		if !ownedSection {
+			sources, err := c.ownedEpisodeSources(ctx, viewer, shows)
+			if err != nil {
+				responseexpiry.Note(ctx, c.Now())
+				if c.OnError != nil {
+					c.OnError(err)
+				}
+				return titles
+			}
+			ctx = core.WithHomeOwnedEpisodeSources(ctx, sources)
+		}
+	}
 	var homeOrder frontend.HomeEpisodeOrder
 	if home {
 		homeOrder, _ = c.EpisodeOrder.(frontend.HomeEpisodeOrder)
@@ -484,7 +501,7 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 				continue
 			}
 			w.key = candidate.Key
-			if candidate.Episode > 0 && (candidate.Season > 0 || w.grouped && hasSeek) {
+			if candidate.Season > 0 && candidate.Episode > 0 {
 				byWalk[i] = candidate
 				candidates = append(candidates, *candidate)
 				keys = append(keys, candidate.Key)

@@ -115,9 +115,9 @@ func shelfNumberBucketSeeks(c browseFacetClause) []shelfFacetSeek {
 
 func writeShelfNumberBuckets(ctx context.Context, tx *sql.Tx, library core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	query := `INSERT INTO plugin_shelf_admission_facet
-	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible)
+	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
 	SELECT a.library_id,a.policy_hash,a.item_ref,a.level,m.field,m.kind,CAST(m.bucket AS TEXT),
-	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible
+	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible,a.label_band
 	FROM plugin_shelf_admission a JOIN plugin_facet_number_member m ON m.item_ref=a.item_ref
 	WHERE a.library_id=? AND a.policy_hash=? AND m.kind IN ('date','duration','released','decade','date-decade')`
 	args := []any{library, p.hash}
@@ -199,9 +199,9 @@ func declaredShelfScope(q BrowseQuery, decl plugins.MediaKindMeta, pg bool) shel
 
 func writeDeclaredShelfScopes(ctx context.Context, tx *sql.Tx, library core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	const insert = `INSERT INTO plugin_shelf_admission_facet
-	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible)
+	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
 	SELECT a.library_id,a.policy_hash,a.item_ref,a.level,'','declared',CAST(? AS TEXT),
-	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible
+	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible,a.label_band
 	FROM plugin_shelf_admission a JOIN plugin_items i ON i.item_ref=a.item_ref
 	WHERE a.library_id=? AND a.policy_hash=? AND (`
 	for _, scope := range p.scopes {

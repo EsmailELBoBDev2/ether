@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const shelfCollectionAdmissionTable = "plugin_shelf_admission_collection"
@@ -16,7 +17,7 @@ func shelfCollectionAdmissionDDL(ref string) string {
 	item_ref ` + ref + ` NOT NULL, source_ref ` + ref + ` NOT NULL, level ` + ref + ` NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, rating DOUBLE PRECISION NOT NULL,
 	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL,
-	movie INTEGER NOT NULL, visible INTEGER NOT NULL,
+	movie INTEGER NOT NULL, visible INTEGER NOT NULL,label_band INTEGER NOT NULL,
 	PRIMARY KEY(library_id,policy_hash,collection_id,item_ref)
 );
 CREATE INDEX plugin_shelf_admission_collection_source ON plugin_shelf_admission_collection(library_id,source_ref,policy_hash);
@@ -30,7 +31,7 @@ CREATE INDEX plugin_shelf_admission_collection_scope_date ON plugin_shelf_admiss
 				tie = dir
 			}
 			ddl += "CREATE INDEX " + shelfCollectionAdmissionIndex(col, dir) +
-				" ON plugin_shelf_admission_collection(library_id,policy_hash,collection_id,level,visible," +
+				" ON plugin_shelf_admission_collection(library_id,policy_hash,collection_id,level,visible,label_band," +
 				col + " " + dir + ",item_ref " + tie + ");\n"
 		}
 	}
@@ -41,7 +42,7 @@ func shelfCollectionAdmissionIndex(col, dir string) string {
 	return "plugin_shelf_admission_collection_" + col + "_" + strings.ToLower(dir)
 }
 
-func writeShelfCollectionAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
+func writeShelfCollectionAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	w := p.watermark
 	dateProjection := ",0,1"
 	args := []any{p.hash}
@@ -53,9 +54,11 @@ func writeShelfCollectionAdmission(ctx context.Context, tx *sql.Tx, lib core.Lib
 	// The same policy applies to a collection entry. Its key can belong
 	// to a picked part instead of the parent item that owns the fields.
 	predicate := strings.ReplaceAll(p.where, pluginRatingKeySQL("i.seq"), "("+memberKeySQL(true)+")")
+	labelSQL, labelArgs := p.labels.projection(d, memberKeySQL(true))
+	args = append(args, labelArgs...)
 	query := `INSERT INTO plugin_shelf_admission_collection(library_id,policy_hash,collection_id,source_ref,` + shelfAdmissionColumns + `)
 		SELECT i.library_id,CAST(? AS TEXT),r.collection_id,i.item_ref,
-		r.item_ref,i.level,r.released,r.added_at,r.rating,r.sort_title,r.year,r.idx,r.track_order` + dateProjection +
+		r.item_ref,i.level,r.released,r.added_at,r.rating,r.sort_title,r.year,r.idx,r.track_order` + dateProjection + "," + labelSQL +
 		" FROM plugin_items i JOIN plugin_collection_items r ON r.source_ref=i.item_ref AND r.live=1 WHERE i.library_id=? AND (" + predicate + ")"
 	args = append(append(args, lib), p.args...)
 	if dirty {

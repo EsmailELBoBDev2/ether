@@ -39,7 +39,7 @@ func init() {
 			return err
 		}
 		for _, library := range libraries {
-			if err := publishShelfRecordingAdmission(ctx, tx, viewer, library); err != nil {
+			if err := publishShelfRecordingAdmission(ctx, tx, d, viewer, library); err != nil {
 				return err
 			}
 		}
@@ -59,7 +59,7 @@ func withShelfRecordingAdmission(p shelfAdmissionProgram, viewer int64) shelfAdm
 
 // Only viewers with an actual recording preference need an individual
 // profile. Everyone else continues to share the base admission generation.
-func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, viewer int64, library core.LibraryID) error {
+func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer int64, library core.LibraryID) error {
 	var hidden bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM state_recording_hidden WHERE user_id=? AND library_id=?)",
 		viewer, library).Scan(&hidden); err != nil {
@@ -87,7 +87,7 @@ func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, viewer int6
 		return err
 	}
 	p := withShelfRecordingAdmission(base, viewer)
-	if err := ensureShelfAdmissionProgram(ctx, tx, library, p); err != nil {
+	if err := ensureShelfAdmissionProgram(ctx, tx, d, library, p); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_recording_viewer VALUES(?,?,?)

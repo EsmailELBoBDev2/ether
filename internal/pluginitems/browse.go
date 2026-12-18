@@ -814,12 +814,7 @@ func (s *Service) buildBrowsePlan(
 				rank.Viewer.Rules = viewer.Rules
 				rank.Viewer.AllowOwnerIncludes = viewer.AllowOwnerIncludes
 			}
-			if viewer.UseOwnerTags {
-				rank.Viewer.UseOwnerTags = true
-				rank.Viewer.UseOwnerCollectionLabels = viewer.UseOwnerCollectionLabels
-				rank.Viewer.Movie.IncludeCollectionNames = viewer.Movie.IncludeCollectionNames
-				rank.Viewer.Show.IncludeCollectionNames = viewer.Show.IncludeCollectionNames
-			}
+
 		}
 		predicate, args := rank.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)
 		bw.WriteString(" AND (" + predicate + ")")

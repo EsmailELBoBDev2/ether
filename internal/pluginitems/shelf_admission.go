@@ -15,7 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const shelfAdmissionColumns = "item_ref,level,released,added_at,rating,sort_title,year,idx,track_order,movie,visible"
+const shelfAdmissionColumns = "item_ref,level,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band"
 const shelfAdmissionProjection = "i.item_ref,i.level,i.released,i.added_at,i.rating,i.sort_title,i.year,i.idx,i.track_order"
 
 func init() {
@@ -84,7 +84,7 @@ CREATE TABLE plugin_shelf_admission_dirty (
 CREATE TABLE plugin_shelf_admission (
 	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL, level ` + ref + ` NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, rating DOUBLE PRECISION NOT NULL,
-	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL, movie INTEGER NOT NULL, visible INTEGER NOT NULL,
+	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL, movie INTEGER NOT NULL, visible INTEGER NOT NULL, label_band INTEGER NOT NULL,
 	PRIMARY KEY(library_id,policy_hash,item_ref)
 );
 CREATE TABLE plugin_shelf_admission_facet (
@@ -92,7 +92,7 @@ CREATE TABLE plugin_shelf_admission_facet (
 	level ` + ref + ` NOT NULL, field TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, rating DOUBLE PRECISION NOT NULL,
 	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL,
-	movie INTEGER NOT NULL, visible INTEGER NOT NULL
+	movie INTEGER NOT NULL, visible INTEGER NOT NULL, label_band INTEGER NOT NULL
 );
 CREATE INDEX plugin_shelf_admission_date ON plugin_shelf_admission(library_id,policy_hash,movie,released,item_ref);
 CREATE INDEX plugin_shelf_admission_item ON plugin_shelf_admission(library_id,item_ref);
@@ -107,10 +107,10 @@ CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(l
 			if field == "track_order" {
 				tie = dir
 			}
-			ddl += "CREATE INDEX " + shelfAdmissionIndex(field, dir) + " ON plugin_shelf_admission(library_id,policy_hash,level,visible," +
+			ddl += "CREATE INDEX " + shelfAdmissionIndex(field, dir) + " ON plugin_shelf_admission(library_id,policy_hash,level,visible,label_band," +
 				field + " " + dir + ",item_ref " + tie + ");\n"
 			ddl += "CREATE INDEX " + shelfAdmissionFacetIndex(field, dir) + " ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,kind," +
-				value + ",visible," + field + " " + dir + ",item_ref " + tie + ");\n"
+				value + ",visible,label_band," + field + " " + dir + ",item_ref " + tie + ");\n"
 		}
 	}
 	old := "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) VALUES(OLD.library_id,OLD.item_ref) ON CONFLICT DO NOTHING;"
@@ -146,6 +146,7 @@ type shelfAdmissionProgram struct {
 	hash, where, encoded string
 	args                 []any
 	scopes               []shelfDeclaredScope
+	labels               shelfLabelProgram
 	watermark            shelfWatermark
 }
 
@@ -155,12 +156,9 @@ func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissi
 	originalRank := rank
 	viewer := &rank.Viewer
 	viewer.Rules = viewer.Rules.PluginShelfStatic()
-	if viewer.UseOwnerTags {
-		// Global label existence is a live share-mode switch. An owner
-		// adding the first such label must not rewrite every plugin item.
-		viewer.Movie.IncludeCollectionNames = nil
-		viewer.Show.IncludeCollectionNames = nil
-	}
+	labels := shelfLabelPolicy(rank)
+	viewer.Movie.IncludeCollectionNames = nil
+	viewer.Show.IncludeCollectionNames = nil
 	viewer.HiddenKeys = nil
 	viewer.RecordingViewer = 0
 	viewer.DigitalOnly, viewer.AllowUpcoming = false, false
@@ -178,16 +176,17 @@ func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissi
 	if w.movieSQL != "" {
 		where = "(" + where + ") AND (i.released>0 OR NOT (" + w.movieSQL + "))"
 	}
-	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), watermark: w})
+	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), labels: labels, watermark: w})
 }
 
 type shelfAdmissionArguments struct {
 	Policy []any
 	Scopes []shelfDeclaredScope
+	Labels shelfLabelProgram
 }
 
 func digestShelfAdmission(p shelfAdmissionProgram) shelfAdmissionProgram {
-	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes})
+	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes, p.labels})
 	p.encoded = string(raw)
 	w := p.watermark
 	sum := sha256.Sum256(append([]byte(fmt.Sprintf("%s\x00%s/%d/%t\x00", p.where, w.movieSQL, w.window, w.upcoming)), raw...))
@@ -216,14 +215,14 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib c
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM plugin_kinds WHERE library_id=?)", lib).Scan(&installed); err != nil || !installed {
 		return err
 	}
-	if err := ensureShelfAdmissionProgram(ctx, tx, lib, program); err != nil {
+	if err := ensureShelfAdmissionProgram(ctx, tx, d, lib, program); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_viewer VALUES(?,?,?)
 		ON CONFLICT(viewer_id,library_id) DO UPDATE SET policy_hash=excluded.policy_hash`, viewer, lib, program.hash); err != nil {
 		return err
 	}
-	if err := publishShelfRecordingAdmission(ctx, tx, viewer, lib); err != nil {
+	if err := publishShelfRecordingAdmission(ctx, tx, d, viewer, lib); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -233,7 +232,7 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib c
 	return nil
 }
 
-func ensureShelfAdmissionProgram(ctx context.Context, tx *sql.Tx, lib core.LibraryID, program shelfAdmissionProgram) error {
+func ensureShelfAdmissionProgram(ctx context.Context, tx *sql.Tx, d store.Dialect, lib core.LibraryID, program shelfAdmissionProgram) error {
 	var found bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM plugin_shelf_admission_policy WHERE library_id=? AND policy_hash=?)",
 		lib, program.hash).Scan(&found); err != nil || found {
@@ -245,7 +244,7 @@ func ensureShelfAdmissionProgram(ctx context.Context, tx *sql.Tx, lib core.Libra
 		lib, program.hash, program.where, program.encoded, w.movieSQL, w.cutoff, w.now, w.window, store.BoolInt(w.upcoming)); err != nil {
 		return err
 	}
-	if err := writeShelfAdmission(ctx, tx, lib, program, false); err != nil {
+	if err := writeShelfAdmission(ctx, tx, d, lib, program, false); err != nil {
 		return err
 	}
 	return nextShelfAdmissionTransition(ctx, tx, lib, program.hash, w)
@@ -406,17 +405,17 @@ func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx, library core.Libra
 }
 
 const shelfAdmissionFacetInsert = `INSERT INTO plugin_shelf_admission_facet
-	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible)
+	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
 	SELECT DISTINCT a.library_id,a.policy_hash,a.item_ref,a.level,f.field,k.kind,
 	CASE k.kind WHEN 'text' THEN f.v_text WHEN 'real' THEN CAST(f.v_real AS TEXT) ELSE CAST(f.v_int AS TEXT) END,
-	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible
+	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible,a.label_band
 	FROM plugin_shelf_admission a JOIN plugin_item_fields f ON f.item_ref=a.item_ref
 	CROSS JOIN (SELECT 'text' AS kind UNION ALL SELECT 'int' UNION ALL SELECT 'real') k
 	WHERE ((k.kind='text' AND f.v_text<>'')
 		OR (k.kind='int' AND (f.v_int<>0 OR f.v_text='')) OR (k.kind='real' AND f.v_text=''))
 	AND `
 
-func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
+func writeShelfAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	w := p.watermark
 	projection := shelfAdmissionProjection + ",0,1"
 	args := []any{p.hash}
@@ -425,6 +424,9 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p 
 			"CASE WHEN NOT (" + w.movieSQL + ") OR i.released<? OR (CAST(? AS INTEGER)=1 AND i.released>?) THEN 1 ELSE 0 END"
 		args = append(args, w.cutoff, store.BoolInt(w.upcoming), w.now)
 	}
+	labelSQL, labelArgs := p.labels.projection(d, pluginRatingKeySQL("i.seq"))
+	projection += "," + labelSQL
+	args = append(args, labelArgs...)
 	query := "INSERT INTO plugin_shelf_admission(library_id,policy_hash," + shelfAdmissionColumns + ") " +
 		"SELECT i.library_id,CAST(? AS TEXT)," + projection + " FROM plugin_items i WHERE i.library_id=? AND (" + p.where + ")"
 	if dirty {
@@ -452,7 +454,7 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p 
 	if err := writeDeclaredShelfScopes(ctx, tx, lib, p, dirty); err != nil {
 		return err
 	}
-	return writeShelfCollectionAdmission(ctx, tx, lib, p, dirty)
+	return writeShelfCollectionAdmission(ctx, tx, d, lib, p, dirty)
 }
 
 func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
@@ -462,7 +464,7 @@ func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
 	if err := dec.Decode(&arguments); err != nil {
 		return err
 	}
-	p.args, p.scopes = arguments.Policy, arguments.Scopes
+	p.args, p.scopes, p.labels = arguments.Policy, arguments.Scopes, arguments.Labels
 	if err := shelfAdmissionSQLNumbers(p.args); err != nil {
 		return err
 	}
@@ -560,7 +562,7 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, l
 		}
 	}
 	for _, p := range programs {
-		if err := writeShelfAdmission(ctx, tx, p.lib, p.shelfAdmissionProgram, true); err != nil {
+		if err := writeShelfAdmission(ctx, tx, d, p.lib, p.shelfAdmissionProgram, true); err != nil {
 			return fmt.Errorf("maintain shelf admission: %w", err)
 		}
 		if err := nextShelfAdmissionTransition(ctx, tx, p.lib, p.hash, p.watermark); err != nil {
@@ -576,6 +578,7 @@ type shelfAdmissionMemoKey struct{}
 type shelfAdmissionRead struct {
 	hash    string
 	scope   string
+	bands   []int
 	levels  []string
 	cutoff  int64
 	now     int64
@@ -607,6 +610,12 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 			q.LibraryID, p.hash, q.LibraryID).Scan(&read.hash, &read.cutoff, &read.now)
 		if err != nil && err != sql.ErrNoRows {
 			return shelfAdmissionRead{}, err
+		}
+		if read.hash != "" {
+			read.bands, err = s.shelfLabelBands(ctx, p.labels)
+			if err != nil {
+				return shelfAdmissionRead{}, err
+			}
 		}
 		if memo != nil {
 			memo[key] = read
@@ -716,16 +725,18 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 			} else if facet {
 				orderIndex, dateIndex = shelfAdmissionFacetIndex(field, dir), "plugin_shelf_admission_facet_date"
 			}
-			appendArm(orderIndex, "a.visible=1")
-			// The current policy predicate still checks the clock. Until the
-			// timer publishes the new watermark, seek only newly eligible dates.
-			if read.current.movieSQL != "" && read.current.cutoff > read.cutoff {
-				appendArm(dateIndex, "a.movie=1 AND a.visible=0 AND a.released>=? AND a.released<?",
-					read.cutoff, read.current.cutoff)
-			}
-			if read.current.movieSQL != "" && read.current.upcoming && read.current.now < read.now {
-				appendArm(dateIndex, "a.movie=1 AND a.visible=0 AND a.released>? AND a.released<=?",
-					read.current.now, read.now)
+			for _, band := range read.bands {
+				appendArm(orderIndex, "a.visible=1 AND a.label_band=?", band)
+				// Until the timer publishes the new watermark, seek only
+				// newly eligible dates and apply the same label band.
+				if read.current.movieSQL != "" && read.current.cutoff > read.cutoff {
+					appendArm(dateIndex, "a.movie=1 AND a.visible=0 AND a.label_band=? AND a.released>=? AND a.released<?",
+						band, read.cutoff, read.current.cutoff)
+				}
+				if read.current.movieSQL != "" && read.current.upcoming && read.current.now < read.now {
+					appendArm(dateIndex, "a.movie=1 AND a.visible=0 AND a.label_band=? AND a.released>? AND a.released<=?",
+						band, read.current.now, read.now)
+				}
 			}
 		}
 	}

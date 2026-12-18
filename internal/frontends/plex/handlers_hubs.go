@@ -159,11 +159,32 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 	if ctx.Err() != nil {
 		return
 	}
-	previous := s.emittedHubs[key]
-	if s.emittedHubs == nil || (len(s.emittedHubs) >= 512 && previous.bytes == 0) || s.emittedHubBytes-previous.bytes+len(data) > 4<<20 {
+	if s.emittedHubs == nil {
 		s.emittedHubs = map[string]emittedHub{}
-		s.emittedHubBytes = 0
-		previous.bytes = 0
+	}
+	// Keep recent continuations when an unrelated shelf fills the cache.
+	// Replacing one entry or evicting the oldest must not discard whole
+	// section screens and force their next page to rebuild Home.
+	if previous, exists := s.emittedHubs[key]; exists {
+		s.emittedHubBytes -= previous.bytes
+		delete(s.emittedHubs, key)
+	}
+	for len(s.emittedHubs) >= 512 || s.emittedHubBytes+len(data) > 4<<20 {
+		var oldestKey string
+		var oldest emittedHub
+		for id, item := range s.emittedHubs {
+			if oldestKey == "" || item.expires.Before(oldest.expires) || item.expires.Equal(oldest.expires) && id < oldestKey {
+				oldestKey, oldest = id, item
+			}
+		}
+		if oldestKey == "" {
+			// The size check above already excludes an oversized entry.
+			// Reconcile the accounting if an invalidator cleared the map.
+			s.emittedHubBytes = 0
+			break
+		}
+		delete(s.emittedHubs, oldestKey)
+		s.emittedHubBytes -= oldest.bytes
 	}
 	expires := s.now().Add(shelfRetention)
 	if expiry := responseexpiry.From(ctx); expiry != nil {
@@ -1891,7 +1912,11 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if len(sections) == 1 {
 		discoverySection, _ = s.sectionByIDCtx(ctx, sections[0])
 	}
-	if discoverySection.ID == 0 || isVideoSection(discoverySection) {
+	// Top-rated genre IDs are emitted by the recommender. The discovery
+	// producers cannot supply them, and their larger continuation windows
+	// would otherwise read unrelated availability and viewing history.
+	if !strings.HasPrefix(native, "movie.toprated.genre.") &&
+		(discoverySection.ID == 0 || isVideoSection(discoverySection)) {
 		// A Home availability shelf also opens from a pinned library block.
 		// Discover it again if the original emitted snapshot has expired.
 		libraryPage := section != 0 && !strings.HasPrefix(native, "availability.")

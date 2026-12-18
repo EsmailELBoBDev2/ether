@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/atomicfile"
-	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"modernc.org/sqlite"
 )
@@ -167,17 +166,17 @@ const preMigrateIncomplete = ".incomplete"
 // WAL. On small hosts copy in page order instead of rebuilding all indexes
 // with VACUUM INTO. The rollback image may retain free pages, so use the
 // compact path when space is tight.
-func copyUpgradeSnapshot(ctx context.Context, db *sql.DB, tmp string, compact bool) error {
+func copyUpgradeSnapshot(ctx context.Context, db *sql.DB, tmp string, compact bool) (string, error) {
 	if compact || !hoststat.SmallMemoryHost() {
 		_, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp)
-		return err
+		return "vacuum into", err
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return "sqlite backup", err
 	}
 	defer conn.Close()
-	return conn.Raw(func(raw any) (err error) {
+	return "sqlite backup", conn.Raw(func(raw any) (err error) {
 		if wrapped, ok := raw.(*stmtConn); ok {
 			raw = wrapped.inner
 		}
@@ -205,8 +204,7 @@ func copyUpgradeSnapshot(ctx context.Context, db *sql.DB, tmp string, compact bo
 }
 
 // snapshotBeforeMigrate writes a consistent copy of the SQLite database at
-// path (reading through the WAL rather than copying the live
-// file) to path+PreMigrateSuffix when an existing database has migrations
+// path to path+PreMigrateSuffix when an existing database has migrations
 // pending, so an upgrade whose migration goes wrong can be rolled back by
 // hand. files are stored next to it. Everything is written to temporary
 // names first and renamed into place; all of it is owner-only like the
@@ -241,26 +239,57 @@ func snapshotBeforeMigrate(ctx context.Context, db *sql.DB, path string, ms []mi
 	if err := os.RemoveAll(tmpFiles); err != nil {
 		return false, err
 	}
-	// A copy needs the database's size free. When the volume is short, drop
-	// the completed snapshot from the previous upgrade first so this upgrade's
-	// rollback fits.
-	compact := false
-	if st, err := os.Stat(path); err == nil {
-		if _, free, err := datafs.Usage(filepath.Dir(path)); err == nil && free < st.Size()+256<<20 {
+	report(progress, Progress{Stage: StageSnapshot, Total: pending})
+	start := time.Now()
+	method, fastErr := copyCheckpointedSnapshot(ctx, db, path, tmp)
+	if fastErr != nil {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return false, err
+		}
+		if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			cleanup()
+			return false, err
+		}
+		// Keep the previous low-space behavior for the SQLite fallback.
+		// A reflink can succeed without needing to reclaim the old copy.
+		compact := false
+		if st, err := os.Stat(path); err == nil && snapshotVolumeShort(path, st.Size()) {
 			compact = true
 			_ = os.Remove(dst)
 			_ = os.RemoveAll(dst + PreMigrateFilesSuffix)
 		}
+		// SQLite needs an absent or empty target. Create it with private
+		// permissions since it holds the same credentials as the database.
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			cleanup()
+			return false, err
+		}
+		if err := f.Close(); err != nil {
+			cleanup()
+			return false, err
+		}
+		method, err = copyUpgradeSnapshot(ctx, db, tmp, compact)
+		if err != nil {
+			cleanup()
+			return false, fmt.Errorf("snapshot into %s: %w", tmp, errors.Join(fastErr, err))
+		}
+		storeLog().Debug("store: using SQLite for pre-migrate snapshot", "err", fastErr)
 	}
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
+	now := time.Now()
+	if err := os.Chtimes(tmp, now, now); err != nil {
+		cleanup()
 		return false, err
 	}
-	f.Close()
-	report(progress, Progress{Stage: StageSnapshot, Total: pending})
-	if err := copyUpgradeSnapshot(ctx, db, tmp, compact); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY, 0)
+	if err != nil {
 		cleanup()
-		return false, fmt.Errorf("snapshot into %s: %w", tmp, err)
+		return false, err
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		cleanup()
+		return false, err
 	}
 	if len(files) > 0 {
 		if err := os.Mkdir(tmpFiles, 0o700); err != nil {
@@ -310,6 +339,8 @@ func snapshotBeforeMigrate(ctx context.Context, db *sql.DB, path string, ms []mi
 	if err := os.WriteFile(dst+preMigrateIncomplete, nil, 0o600); err != nil {
 		return true, err
 	}
+	storeLog().Info("store: wrote pre-migrate snapshot",
+		"path", dst, "method", method, "duration", time.Since(start))
 	return true, nil
 }
 

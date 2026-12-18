@@ -15,8 +15,8 @@ import (
 )
 
 type arrServer struct {
-	kind string
-	url  string
+	Kind string `json:"kind"`
+	URL  string `json:"url"`
 }
 
 func arrServerAt(kind, url string) arrServer {
@@ -26,7 +26,7 @@ func arrServerAt(kind, url string) arrServer {
 func replacementArrSource(previous arrServer, current []config.ArrIntegration) string {
 	var replacement string
 	for _, row := range current {
-		if previous.url == "" || arrServerAt(row.Kind, row.URL) != previous {
+		if previous.URL == "" || arrServerAt(row.Kind, row.URL) != previous {
 			continue
 		}
 		if replacement != "" {
@@ -112,6 +112,18 @@ func rewriteArrLibrarySources(ctx context.Context, tx *sql.Tx, dialect store.Dia
 	return nil
 }
 
+const arrServerStatePrefix = "arr-library-server:"
+
+func recordArrServer(ctx context.Context, tx *sql.Tx, row config.ArrIntegration) error {
+	raw, err := json.Marshal(arrServerAt(row.Kind, row.URL))
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO libraries_state(k,v) VALUES(?,?)
+		ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE libraries_state.v<>excluded.v`, arrServerStatePrefix+row.ID, string(raw))
+	return err
+}
+
 func (a *App) migrateArrLibrarySources(ctx context.Context) error {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -126,8 +138,17 @@ func (a *App) migrateArrLibrarySources(ctx context.Context) error {
 	if err := a.checkArrSettingsVersion(ctx, tx, version); err != nil {
 		return err
 	}
-	// Reconcile on startup after source declarations and restored settings
-	// are loaded. Only dangling IDs change; the repair is idempotent.
+	marker, err := tx.ExecContext(ctx, `INSERT INTO libraries_state(k,v)
+		VALUES('arr-library-sources-migrated','1') ON CONFLICT(k) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	migrated, err := marker.RowsAffected()
+	if err != nil {
+		return err
+	}
+	// Check after loading restored settings and operator declarations. Only
+	// the first pass needs to infer the old identity from sync snapshots.
 	repairs := make(map[string]string)
 	err = rewriteArrLibrarySources(ctx, tx, store.DialectOf(a.db), func(source string) (string, error) {
 		id := strings.TrimPrefix(source, core.ArrCatalogueSourcePrefix)
@@ -137,7 +158,7 @@ func (a *App) migrateArrLibrarySources(ctx context.Context) error {
 		if replacement, ok := repairs[source]; ok {
 			return replacement, nil
 		}
-		previous, err := previousArrServer(ctx, tx, source, id)
+		previous, err := previousArrServer(ctx, tx, source, id, migrated != 0)
 		if err != nil {
 			return "", err
 		}
@@ -147,12 +168,31 @@ func (a *App) migrateArrLibrarySources(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for _, row := range current {
+		if err := recordArrServer(ctx, tx, row); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
-func previousArrServer(ctx context.Context, tx *sql.Tx, source, id string) (arrServer, error) {
+func previousArrServer(ctx context.Context, tx *sql.Tx, source, id string, useSnapshots bool) (arrServer, error) {
+	var previous arrServer
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT v FROM libraries_state WHERE k=?`, arrServerStatePrefix+id).Scan(&raw)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &previous)
+		return previous, err
+	}
+	if err != sql.ErrNoRows {
+		return previous, err
+	}
+	if !useSnapshots {
+		return previous, nil
+	}
+
 	var kind, url string
-	err := tx.QueryRowContext(ctx, `SELECT kind,arr_url FROM arr_reported_roots WHERE connection_id=?`, id).Scan(&kind, &url)
+	err = tx.QueryRowContext(ctx, `SELECT kind,arr_url FROM arr_reported_roots WHERE connection_id=?`, id).Scan(&kind, &url)
 	if err == nil {
 		return arrServerAt(kind, url), nil
 	}

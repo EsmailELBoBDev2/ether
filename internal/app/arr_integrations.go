@@ -227,29 +227,40 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		}
 		return nil
 	}
-	var err error
-	if r.Method == http.MethodDelete {
-		_, err = a.cfg.UpdateInTransaction(r.Context(), a.db, edit, func(tx *sql.Tx) error {
-			if err := lockArrLibrarySources(r.Context(), tx); err != nil {
-				return err
+	ctx := r.Context()
+	_, err := a.cfg.UpdateInTransaction(ctx, a.db, edit, func(tx *sql.Tx) error {
+		if err := lockArrLibrarySources(ctx, tx); err != nil {
+			return err
+		}
+		cfg := a.cfg.Read()
+		if slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
+			return nil // The settings edit reports the locked connection.
+		}
+		if r.Method != http.MethodDelete {
+			row, err := arrDraft(cfg, id, draft)
+			if err != nil {
+				return arrEditError{err.Error()}
 			}
-			current := a.cfg.Read().ArrIntegrations
-			i := slices.IndexFunc(current, func(row config.ArrIntegration) bool { return row.ID == id })
-			if i < 0 {
-				return nil // The settings edit reports the missing connection.
+			return recordArrServer(ctx, tx, row)
+		}
+		current := cfg.ArrIntegrations
+		i := slices.IndexFunc(current, func(row config.ArrIntegration) bool { return row.ID == id })
+		if i < 0 {
+			return nil // The settings edit reports the missing connection.
+		}
+		old := current[i]
+		replacement := replacementArrSource(arrServerAt(old.Kind, old.URL), slices.Delete(slices.Clone(current), i, i+1))
+		if err := rewriteArrLibrarySources(ctx, tx, store.DialectOf(a.db), func(source string) (string, error) {
+			if source == core.ArrCatalogueSourcePrefix+id {
+				return replacement, nil
 			}
-			old := current[i]
-			replacement := replacementArrSource(arrServerAt(old.Kind, old.URL), slices.Delete(slices.Clone(current), i, i+1))
-			return rewriteArrLibrarySources(r.Context(), tx, store.DialectOf(a.db), func(source string) (string, error) {
-				if source == core.ArrCatalogueSourcePrefix+id {
-					return replacement, nil
-				}
-				return source, nil
-			})
-		})
-	} else {
-		err = a.cfg.Update(edit)
-	}
+			return source, nil
+		}); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM libraries_state WHERE k=?`, arrServerStatePrefix+id)
+		return err
+	})
 	if err != nil && unregistered.ID != "" {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		a.registerArrWebhook(ctx, unregistered)

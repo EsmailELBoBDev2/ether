@@ -170,11 +170,12 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	// Apple TV can also decline the original container or Dolby Vision
 	// signaling and accept the same video in a different container.
 	copyFallback := dec.VideoCopy && (opts.ForceAudioEncode || plexAppleTVClient(string(req.Protocol), caps))
+	var retry *startupRetryFailure
 	if !copyFallback {
-		b.noteClientStartupRetry(ctx, recovery, ps, req.Intent.ClientSessionID)
+		retry = b.noteClientStartupRetry(recovery, ps, req.Intent.ClientSessionID)
 	}
-	if b.applyStartupRecovery(ctx, &recovery, ps, media, directFileDecision(media, opts)) ||
-		b.applyStartupRecovery(ctx, &recovery, ps, media, dec) {
+	if b.applyStartupRecovery(ctx, &recovery, ps, media, directFileDecision(media, opts), retry) ||
+		b.applyStartupRecovery(ctx, &recovery, ps, media, dec, retry) {
 		dec, err = b.decideProfile(ps, recovery)
 		if err != nil {
 			return frontend.PlayPlan{}, err

@@ -2878,10 +2878,11 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 func (m *Manager) finishSessionStop(s *session, g *generation) {
 	id := s.id
 	s.mu.Lock()
-	neverDelivered := !s.mediaDeliveredLocked() && (s.viewerState != "playing" || s.caps.InferBuffering)
+	delivered := core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)
+	neverDelivered := !delivered && (s.viewerState != "playing" || s.caps.InferBuffering)
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
 		(!s.exp.pausedOpen || s.inputFailureReason != "") &&
-		(neverDelivered || (!s.redirect.confirmed && (s.exp.reported || s.caps.Protocol == "jellyfin"))) && !s.caps.NoPlaybackTelemetry &&
+		(s.inputFailureReason != "" || neverDelivered || (!delivered && (s.exp.reported || s.caps.Protocol == "jellyfin"))) && !s.caps.NoPlaybackTelemetry &&
 		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
 		s.exp.failure = cmp.Or(s.inputFailureReason, AppStoppedWaiting)
 	}

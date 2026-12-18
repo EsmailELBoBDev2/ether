@@ -234,6 +234,7 @@ type brokerSession struct {
 	clientID              string
 	playbackID            string
 	startupSuccessAt      time.Time
+	startupRetryFailure   *startupRetryFailure
 	startOver             bool
 	confirmedPlayback     bool // accepted playing timeline for this binding
 	playbackInfoAt        time.Time
@@ -836,7 +837,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.Item != 0 {
 		if req.Intent.DeclaredCaps {
 			b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, req.Caps)
-		} else if !req.Intent.Estimate && !req.Caps.StaticRead && startupRecoverySurface(req.Protocol) && req.Caps.Version != "" {
+		} else if play && !req.Intent.Estimate && !req.Caps.StaticRead && startupRecoverySurface(req.Protocol) && req.Caps.Version != "" {
 			b.refreshStartupClientVersion(ctx, v.ID, req.Protocol, req.Device.ID, req.Caps.Version)
 		}
 	}
@@ -1481,8 +1482,8 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	sourceChosenAt := b.deps.Now()
 	admit := b.admitPlanDecision
 	if play && !selectedDisc {
-		b.noteClientStartupRetry(ctx, req, ps, req.Intent.RetrySessionID)
-		admit = b.startupAdmission(ctx)
+		retry := b.noteClientStartupRetry(req, ps, req.Intent.RetrySessionID)
+		admit = b.startupAdmission(ctx, retry)
 	}
 	decideStarted := time.Now()
 	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, admit)
@@ -2344,7 +2345,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 	}
 	if t.StartupStalled && s.public.Protocol == "plex" && t.State == "stopped" {
-		b.observeStartupVideoFailure(ctx, s, true)
+		b.noteStartupVideoFailure(ctx, s)
 		if playback, ok := b.deps.Playback.(interface{ NoteStalledStart(string) }); ok {
 			playback.NoteStalledStart(s.playID)
 		}
@@ -2911,6 +2912,7 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 	if !ok {
 		return nil
 	}
+	b.saveStartupRetryFailure(ctx, s)
 	if s.sourcePinned {
 		if pins, ok := b.deps.Playback.(core.PlaybackRevisionPin); ok {
 			pins.UnpinSourceRevision(s.playID)

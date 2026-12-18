@@ -10,12 +10,15 @@ import (
 
 func TestPausedOpenAtResumeDoesNotFailOnClose(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		reports []string
-		failure string
+		name       string
+		reports    []string
+		bytes      int64
+		pausedOpen bool
+		failure    string
 	}{
-		{name: "paused tab", reports: []string{"buffering", "paused", "paused", "stopped"}},
-		{name: "buffering without picture", reports: []string{"buffering"}, failure: core.AppStoppedWaiting},
+		{name: "paused tab", bytes: 34 << 20, pausedOpen: true, reports: []string{"buffering", "paused", "paused", "stopped"}},
+		{name: "buffering without picture", bytes: 1024, reports: []string{"buffering"}, failure: core.AppStoppedWaiting},
+		{name: "stopped after delivery without a playing report", bytes: 30 << 20, reports: []string{"buffering", "stopped"}},
 		{name: "resume then stall", reports: []string{"paused", "buffering", "stopped"}, failure: core.AppStoppedWaiting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -23,14 +26,14 @@ func TestPausedOpenAtResumeDoesNotFailOnClose(t *testing.T) {
 			ps := h.prepare(owner, movieKey, "plex-web")
 			s := h.m.lookup(ps.ID)
 			h.m.NotePlayRequest(ps.ID, h.clock.Now())
-			s.mediaBytes.Store(34 << 20)
+			s.mediaBytes.Store(tc.bytes)
 			for _, state := range tc.reports {
 				h.clock.Advance(time.Second)
 				h.m.PlaybackSessionProgress(ps.ID, 44*time.Minute, state)
 			}
 			h.m.Stop(ps.ID)
 			exp := s.snapshot(h.clock.Now()).Experience
-			if exp == nil || exp.Pictured || exp.PausedOpen != (tc.failure == "") || exp.StartFailure != tc.failure {
+			if exp == nil || exp.Pictured || exp.PausedOpen != tc.pausedOpen || exp.StartFailure != tc.failure {
 				t.Fatalf("experience %+v, want no picture and failure %q", exp, tc.failure)
 			}
 		})

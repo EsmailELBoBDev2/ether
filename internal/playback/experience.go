@@ -315,9 +315,9 @@ func (m *Manager) NotePlayerFailure(id string) {
 		return
 	}
 	s.mu.Lock()
-	pictured := !s.exp.pictureAt.IsZero()
+	started := !s.exp.pictureAt.IsZero() || core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)
 	existing := s.exp.failure
-	if !pictured && existing == "" {
+	if !started && existing == "" {
 		s.exp.noteRequest(s.startedAt)
 	}
 	s.mu.Unlock()
@@ -325,7 +325,7 @@ func (m *Manager) NotePlayerFailure(id string) {
 		return
 	}
 	const reason = "Playback failed"
-	if pictured {
+	if started {
 		m.emitEvent("error", s, errors.New(reason))
 		return
 	}
@@ -340,7 +340,7 @@ func (m *Manager) NoteStalledStart(id string) {
 		return
 	}
 	s.mu.Lock()
-	if s.closed || s.caps.NoPlaybackTelemetry || s.viewing.watched > 0 {
+	if s.closed || s.caps.NoPlaybackTelemetry || s.viewing.watched > 0 || core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed) {
 		s.mu.Unlock()
 		return
 	}
@@ -359,7 +359,8 @@ func (m *Manager) noteFailedStart(id, message, reason string, refusal bool) {
 	if s := m.lookup(id); s != nil && reason != "" {
 		clean := OwnerError(errors.New(reason))
 		s.mu.Lock()
-		if s.closed || s.caps.NoPlaybackTelemetry || !s.exp.pictureAt.IsZero() {
+		if s.closed || s.caps.NoPlaybackTelemetry || !s.exp.pictureAt.IsZero() ||
+			(!refusal && core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)) {
 			s.mu.Unlock()
 			return
 		}

@@ -156,6 +156,7 @@ type Engine struct {
 	mu                    sync.Mutex
 	closed                bool
 	wg                    sync.WaitGroup
+	memoryDone            chan struct{} // lifetime of the cache trim loop
 	files                 map[string]*remoteFile
 	openFiles             map[string]int
 	clearingDisk          map[string]chan struct{}
@@ -328,7 +329,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 		svc.setMediaPauseHooks(e)
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
-	e.wg.Add(1)
+	e.memoryDone = make(chan struct{})
 	go e.watchMemory()
 	return e
 }
@@ -345,6 +346,9 @@ func (e *Engine) Close() error {
 	e.cancel()
 	e.leaseOnce.Do(func() {}) // no worker may start after Close
 	e.wg.Wait()
+	if e.memoryDone != nil {
+		<-e.memoryDone
+	}
 	if e.leaseDone != nil {
 		select {
 		case <-e.leaseDone:

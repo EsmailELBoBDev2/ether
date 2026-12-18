@@ -33,7 +33,7 @@ func (f *remoteFile) trimMemoryLocked(budget int64) {
 }
 
 func (e *Engine) watchMemory() {
-	defer e.wg.Done()
+	defer close(e.memoryDone)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {

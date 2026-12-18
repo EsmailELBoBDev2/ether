@@ -1289,10 +1289,9 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, b
 
 // upsertItem is one title and its write options.
 type upsertItem struct {
-	t              core.Title
-	o              upsertOpts
-	committed      func(core.Title, refreshOutcome, bool)
-	writesChildren bool // a transaction callback also writes this show's children
+	t         core.Title
+	o         upsertOpts
+	committed func(core.Title, refreshOutcome, bool)
 }
 
 // upsertItems stores items in one transaction, each with its own options,

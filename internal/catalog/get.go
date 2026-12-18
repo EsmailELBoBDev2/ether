@@ -700,6 +700,8 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	}
 	strict := scheduleRefresh(ctx)
 	opened := !strict && (core.ColdDetail(ctx, key) || core.ColdDetail(ctx, key.Parent()))
+	published := lerr == nil && stored.detail
+	servePublished := !strict && published && (serveStored || mirrored)
 	if !force && lerr == nil && mirrored && c.seasonFresh(stored, show) &&
 		(!opened || !activeSeason(show, season) || !c.activeSeasonDatesDue(ctx, key, stored.detailAt)) {
 		return &stored.t, nil
@@ -729,7 +731,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	}
 	miss := c.refreshMissError(seasonRefreshKey(showID, season))
 	if miss != nil {
-		if lerr == nil && stored.detail && mirrored && !strict {
+		if servePublished {
 			return &stored.t, nil
 		}
 		if fallback, err := legacySeason(miss); fallback != nil || err != nil {
@@ -737,30 +739,32 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		}
 		return nil, coldPublicationError(miss)
 	}
-	// A forced refresh is synchronous; a mirrored season is served while it
-	// refreshes; a season with no episodes stored waits briefly.
-	wait := c.readWait(lerr == nil && stored.detail && mirrored)
+	// A published season remains readable when a newer manifest advertises
+	// more episodes. Only a first publication needs a foreground wait.
+	wait := c.readWait(servePublished)
+	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
 	if strict {
 		wait = hydrateWait
 	}
-	if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); deferred {
+	if deferred {
 		wait = hydrateBudget
 	}
 	if force {
 		wait = hydrateBudget
 	}
+	if !force && !strict {
+		if core.LocalResponse(ctx) || servePublished {
+			wait = 0
+		} else if !deferred {
+			wait = min(wait, core.ColdPublicationWait(ctx))
+		}
+	}
 	// A cold fill may publish while this read is waiting to enter its
 	// season flight. Recheck the mirror inside the flight before fetching.
 	missingOnly := !force && !strict && (lerr != nil || !stored.detail || !mirrored)
-	options := seasonRefreshOptions{missingOnly: missingOnly}
-	if _, bounded := ctx.Value(waitBudgetKey{}).(*waitBudget); serveStored && missingOnly && !opened && !bounded {
-		// An ordinary first open needs all chunks. Yield read admission
-		// while waiting for the same publication signal as an explicit open.
-		ctx = core.WithColdPublicationWait(ctx, hydrateBudget)
-		options.waitForPublish = true
-	}
+	options := seasonRefreshOptions{missingOnly: missingOnly, initialPage: serveStored && missingOnly && !published}
 	if err := c.refreshSeason(ctx, showID, show, season, wait, options); err != nil {
-		if lerr == nil && stored.detail && mirrored && !strict {
+		if servePublished {
 			return &stored.t, nil
 		}
 		if !strict && ctx.Err() == nil && (errors.Is(err, errHydrating) || errors.Is(err, core.ErrDetailPending)) {
@@ -788,9 +792,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 }
 
 type seasonRefreshOptions struct {
-	missingOnly    bool
-	coldFill       bool // keep a show-wide cold fill within its worker deadline
-	waitForPublish bool
+	missingOnly bool
+	coldFill    bool // keep a show-wide cold fill within its worker deadline
+	initialPage bool
 }
 
 // refreshSeason shares the same provider fetch and mirror write across title
@@ -817,7 +821,9 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 			return err
 		}
 		var writeErr error
-		if opts.missingOnly && (opts.coldFill || ctx.Value(deferAiredCountsKey{}) == true) {
+		// Small first pages can publish their minimum rows in one batch.
+		// Larger ordinary fills keep the short, adaptive write chunks.
+		if opts.missingOnly && (opts.coldFill || ctx.Value(deferAiredCountsKey{}) == true || (opts.initialPage && len(details.Episodes) <= 32)) {
 			writeErr = c.storeColdSeasonDetails(store.DetachQueryStats(ctx), show, details)
 		} else {
 			writeErr = c.storeSeasonDetails(ctx, show, details, false)
@@ -834,7 +840,7 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 	}
 	refresh := seasonRefreshKey(showID, season)
 	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
-	if wait > 0 && (opts.waitForPublish || opts.coldFill || deferred || core.ColdDetail(ctx, core.ShowKey(showID)) || core.ColdDetail(ctx, core.SeasonKey(showID, season))) {
+	if wait > 0 && (opts.coldFill || deferred) {
 		return c.waitForPublication(ctx, refresh, fetchSeason)
 	}
 	return c.hydrate(ctx, refresh, wait, fetchSeason)

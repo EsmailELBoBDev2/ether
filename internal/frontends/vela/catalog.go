@@ -939,6 +939,9 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	for _, row := range out {
 		id, _ := row["id"].(string)
 		if lease, ok := rowLeases[id]; ok {
+			if deadline, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
+				deadline.wireIDs[lease.id] = id
+			}
 			noteBootstrapDeadline(r, lease.expires)
 			noteBootstrapRow(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: lease.id, Limit: lease.limit})
 			delete(rowLeases, id)
@@ -1430,6 +1433,9 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 	settings, _ := i.velaSettings()
 	if offersFeaturedBanner(settings) {
 		heroes = heroesFromRows(rows, sources)
+		if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
+			lease.heroSources = sources
+		}
 	}
 	viewer, err := i.viewerPolicyWire(r, v, requestDevice(r), avatar)
 	if err != nil {

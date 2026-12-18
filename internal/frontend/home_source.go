@@ -25,15 +25,7 @@ func HasHomeSourceReporter(ctx context.Context) bool {
 // OmitUnavailableHomeSource marks a page incomplete when an optional source
 // failed. Storage, authorization and request failures still reach the caller.
 func OmitUnavailableHomeSource(ctx context.Context, pluginID, name, stage string, err error) bool {
-	if err == nil || ctx.Err() != nil {
-		return false
-	}
-	var upstream *url.Error
-	if !errors.Is(err, ErrNotAvailable) && !errors.Is(err, ErrPreparing) &&
-		!errors.Is(err, ErrSourceUnavailable) && !errors.Is(err, ErrSourceGone) &&
-		!errors.Is(err, ErrNoSources) && !errors.Is(err, ErrLiveGuideStale) &&
-		!errors.Is(err, ErrDebridAuth) && !errors.Is(err, ErrJobsBusy) &&
-		!errors.Is(err, ErrRateLimited) && !errors.As(err, &upstream) {
+	if ctx.Err() != nil || !IsUnavailableHomeSource(err) {
 		return false
 	}
 	ReportHomeWorkPending(ctx)
@@ -42,4 +34,13 @@ func OmitUnavailableHomeSource(ctx context.Context, pluginID, name, stage string
 		report(ctx, pluginID, name, stage, err)
 	}
 	return true
+}
+
+func IsUnavailableHomeSource(err error) bool {
+	var upstream *url.Error
+	return errors.Is(err, ErrNotAvailable) || errors.Is(err, ErrPreparing) ||
+		errors.Is(err, ErrSourceUnavailable) || errors.Is(err, ErrSourceGone) ||
+		errors.Is(err, ErrNoSources) || errors.Is(err, ErrLiveGuideStale) ||
+		errors.Is(err, ErrDebridAuth) || errors.Is(err, ErrJobsBusy) ||
+		errors.Is(err, ErrRateLimited) || errors.As(err, &upstream)
 }

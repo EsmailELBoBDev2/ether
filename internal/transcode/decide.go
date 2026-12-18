@@ -913,7 +913,7 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if remoteCap > 0 && remoteCap == bitrateCap {
 		caps.QualityRuleMaxBitrateKbps = remoteCap
 	}
-	heightCap := minPositive(caps.MaxHeight, opts.MaxHeight)
+	heightCap := minPositive(caps.MaxHeight, opts.MaxHeight, SDROutputHeightLimit(v, opts, false))
 	displayWidth, displayHeight := displaySize(v)
 	if opts.MaxWidth > 0 && displayWidth > opts.MaxWidth && displayHeight > 0 {
 		heightCap = minPositive(heightCap, max(2, even(displayHeight*even(opts.MaxWidth)/displayWidth)))

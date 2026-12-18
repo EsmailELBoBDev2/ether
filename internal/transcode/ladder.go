@@ -639,7 +639,7 @@ func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) s
 	}
 	// Restarting Auto can step down from the active rendition, but a
 	// delivery estimate cannot skip viable intermediate renditions.
-	if s.velaRungSwitch && previous.Bandwidth > opening.Bandwidth {
+	if s.velaRungSwitch && budgetKbps > 0 && previous.Bandwidth > opening.Bandwidth {
 		for _, candidate := range rungs {
 			// The rebuilt ladder has already admitted the codec and range.
 			if candidate.Bandwidth < previous.Bandwidth && candidate.Bandwidth > opening.Bandwidth &&

@@ -111,6 +111,11 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && valid()
 	readKey := key
+	if !known {
+		// Without a source revision we can only establish a shared scope
+		// within this request. A device ID says nothing about source freshness.
+		readKey += fmt.Sprintf("/request:%p", pr)
+	}
 	if ownerOpen {
 		readKey += "/open"
 	}

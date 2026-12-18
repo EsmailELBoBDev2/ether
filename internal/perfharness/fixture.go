@@ -611,7 +611,6 @@ func (g *generator) titles(s Scale) error {
 		// already have their episodes mirrored at this scale.
 		if sweep {
 			g.resetRandom(splitmix(uint64(i)))
-			g.creditRNG = rand.New(rand.NewPCG(44, uint64(i)))
 		}
 		id := int64(i)
 		key := core.ShowKey(id)

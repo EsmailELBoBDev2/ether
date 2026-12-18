@@ -386,16 +386,14 @@ func deleteViewerRowAfterEpoch(ctx context.Context, tx *sql.Tx, viewerID int64) 
 	return nil
 }
 
-// forgetViewer drops in-memory traces of a removed viewer. reload
-// rebuilds the user and token maps and retires cached validations; the
-// pending last-seen write must not resurrect a row reference either.
+// forgetViewer drops the removed viewer's pending last-seen writes.
 func (s *Service) forgetViewer(viewerID int64) {
 	s.seenMu.Lock()
 	delete(s.seen, viewerID)
 	s.seenMu.Unlock()
 }
 
-// A standalone removal changes one account and its credentials. Serialize
+// Removing one viewer changes their account and credentials. Serialize
 // eviction with reload so a snapshot started before commit cannot restore them.
 func (s *Service) evictRemovedViewer(viewerID int64) {
 	s.reloadMu.Lock()

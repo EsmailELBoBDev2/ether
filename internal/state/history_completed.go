@@ -48,12 +48,16 @@ func (s *State) CompletedBetween(ctx context.Context, userID int64, from, to tim
 		return nil, nil
 	}
 	q := completedBetweenQuery
-	if store.DialectOf(s.db) == store.SQLite {
+	sqlite := store.DialectOf(s.db) == store.SQLite
+	if sqlite {
 		q += " INDEXED BY state_history_completed_home_window"
 	}
 	q += ` WHERE h.user_id=? AND h.completed=1 AND h.viewed_at>=? AND h.viewed_at<?
- AND NOT EXISTS (SELECT 1 FROM state_history newer
- WHERE newer.user_id=h.user_id AND newer.completed=1 AND newer.rating_key=h.rating_key
+ AND NOT EXISTS (SELECT 1 FROM state_history newer`
+	if sqlite {
+		q += " INDEXED BY state_history_continue_series"
+	}
+	q += ` WHERE newer.user_id=h.user_id AND newer.completed=1 AND newer.rating_key=h.rating_key
  AND newer.viewed_at<? AND (newer.viewed_at,newer.id)>(h.viewed_at,h.id))`
 	args := []any{userID, from.UnixNano(), to.UnixNano(), to.UnixNano()}
 	if len(kinds) > 0 {

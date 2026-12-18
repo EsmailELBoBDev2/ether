@@ -128,7 +128,7 @@ function SegmentedToggle<T extends string>({
               title={opt.title}
               aria-pressed={active}
               onClick={() => {
-                if (allowReselect || opt.value !== value) onChange(opt.value);
+                if (opt.value !== value) onChange(opt.value);
               }}
               className={cn(
                 "flex h-7 items-center justify-center rounded-md px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
@@ -182,7 +182,7 @@ function VisualCardGrid<T extends string>({
               aria-checked={active}
               disabled={disabled}
               onClick={() => {
-                if (opt.value !== value) onChange(opt.value);
+                if (allowReselect || opt.value !== value) onChange(opt.value);
               }}
               className={cn(
                 "flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",

@@ -490,7 +490,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if detailCollection {
 			ctx = frontend.WithDetailCollectionPolicy(ctx)
 		}
-		md := s.renderTitles(ctx, pr, page, opts)
+		var md []model.Metadata
+		if manage && frontend.SectionHubScopeFrom(ctx).Media == frontend.TypeMovie {
+			md = s.manageHubItems(ctx, pr, page, opts)
+		} else {
+			md = s.renderTitles(ctx, pr, page, opts)
+		}
 		if kindSec && !pinned && len(md) > 0 {
 			byKey := make(map[string]*frontend.Title, len(page))
 			for i := range page {
@@ -558,6 +563,36 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	}
 	return hubRender{titles: page, total: total, admit: admit, paint: paint,
 		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder, hasState: opts.state != nil}
+}
+
+// manageHubItems supplies the item identities and watch counts used to
+// arrange the rows and form their HubKey. The manage envelope drops the
+// cards, so it does not need their artwork, versions or streams.
+func (s *Server) manageHubItems(ctx context.Context, pr *Request, titles []frontend.Title, opts renderOpts) []model.Metadata {
+	if !opts.membershipChecked {
+		ctx = withStoredPolicy(ctx)
+		ctx = s.withSeriesRows(ctx, pr.User, titles)
+		titles = s.openableTitlesWith(ctx, *opts.vis, pr.User, titles, opts.availabilityInSQL || shelfContainsAll(ctx, titles))
+	}
+	state := opts.state
+	if state == nil {
+		if batch, ok := ctx.Value(hubTitlePageKey{}).(hubTitlePage); ok {
+			state = batch.state
+		}
+	}
+	if state == nil {
+		state = s.stateFor(ctx, pr, titles)
+	}
+	out := make([]model.Metadata, len(titles))
+	for i, title := range titles {
+		watch := state[title.Key]
+		out[i] = model.Metadata{
+			RatingKey: title.Key.String(), Type: s.plexTypeFor(ctx, &title),
+			ViewCount: watch.ViewCount, ViewOffset: ms(watch.ViewOffset),
+			LastViewedAt: unixOrZero(watch.LastViewedAt),
+		}
+	}
+	return out
 }
 
 // stampIncluded sets includedAt (when an item joined Continue Watching) to
@@ -634,6 +669,10 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		}
 	}
 	batch := hubTitlePage{slots: &slotMediaPage{}}
+	if manage, _ := ctx.Value(manageSectionHubsKey{}).(bool); manage && frontend.SectionHubScopeFrom(ctx).Media == frontend.TypeMovie {
+		batch.state = s.stateFor(ctx, pr, watch)
+		return context.WithValue(ctx, hubTitlePageKey{}, batch), batch
+	}
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
 		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, all)

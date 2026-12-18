@@ -226,10 +226,6 @@ func (a *App) localReleaseSidecars(ctx context.Context, guid string) []core.Stre
 }
 
 func (a *App) localVariantSidecars(ctx context.Context, variants []core.ReleaseVariant) map[string][]core.StreamInfo {
-	svc := a.localMediaService()
-	if svc == nil {
-		return nil
-	}
 	byGUID := make(map[string]int64)
 	var ids []int64
 	for _, version := range variants {
@@ -240,6 +236,10 @@ func (a *App) localVariantSidecars(ctx context.Context, variants []core.ReleaseV
 		}
 	}
 	if len(ids) == 0 {
+		return nil
+	}
+	svc := a.localMediaService()
+	if svc == nil {
 		return nil
 	}
 	tracks, err := svc.SidecarStreamsMany(ctx, ids)

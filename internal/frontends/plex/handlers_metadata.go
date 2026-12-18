@@ -1239,7 +1239,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, pendingDetailContainer(w))
 		return
 	}
-	if err != nil && (!errors.Is(err, frontend.ErrNotFound) || parent.SeasonSummaryOnly) {
+	if err != nil && (!errors.Is(err, frontend.ErrNotFound) || parent.Type == frontend.TypeSeason || (parent.Type == frontend.TypeShow && parent.ChildCount > 0)) {
 		if parent.Type == frontend.TypeShow {
 			w.Header().Set("Cache-Control", "no-store")
 			s.log.WarnContext(ctx, "show children unavailable after cold read", "show", k, "err", err)

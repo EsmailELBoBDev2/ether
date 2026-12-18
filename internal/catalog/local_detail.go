@@ -452,12 +452,12 @@ func (c *Catalog) ensureSeasonPage(ctx context.Context, key core.RatingKey) erro
 	// A parent metadata lookup and its children share one wait.
 	type result struct{ err error }
 	page, _ := reqmemo.Do(ctx, fmt.Sprintf("catalog:ensure-season-page:%p:%d", c, key), func() (result, error) {
-		return result{err: c.fillSeasonPage(ctx, key, true)}, nil
+		return result{err: c.fillSeasonPage(ctx, key)}, nil
 	})
 	return page.err
 }
 
-func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveStored bool) error {
+func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error {
 	if !c.TMDBConfigured() {
 		return nil
 	}
@@ -477,16 +477,8 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 		}
 		return c.writeSeasonPage(bg, key)
 	}
-	miss := c.refreshMissError(refresh)
-	if miss != nil || (serveStored && c.showPublicationFailed(key.TMDB())) {
-		if serveStored {
-			if available, readErr := c.seasonMirrored(ctx, key.TMDB(), key.Season(), 1); available || readErr != nil {
-				return readErr
-			}
-		}
-		if miss != nil {
-			return coldPublicationError(miss)
-		}
+	if miss := c.refreshMissError(refresh); miss != nil {
+		return coldPublicationError(miss)
 	}
 	// An explicit season page needs the completed local episode mirror.
 	err = c.waitForPublication(ctx, refresh, fetch)
@@ -502,11 +494,6 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 	ready, readErr := c.seasonPageReady(ctx, key)
 	if ready || readErr != nil {
 		return readErr
-	}
-	if serveStored {
-		if available, readErr := c.seasonMirrored(ctx, key.TMDB(), key.Season(), 1); available || readErr != nil {
-			return readErr
-		}
 	}
 	if err == nil {
 		return core.ErrNotAvailable

@@ -704,21 +704,10 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		(!opened || !activeSeason(show, season) || !c.activeSeasonDatesDue(ctx, key, stored.detailAt)) {
 		return &stored.t, nil
 	}
-	// An incomplete mirror gets a bounded publication wait. During a
-	// cooldown or after a failed fill, keep any episodes we already hold.
-	storedEpisodes := func() (*core.Title, error) {
-		if !serveStored || strict {
-			return nil, nil
-		}
-		if lerr == nil {
-			available, err := c.seasonMirrored(ctx, showID, season, 1)
-			if err != nil {
-				return nil, err
-			}
-			if available {
-				return &stored.t, nil
-			}
-		} else if errors.Is(lerr, core.ErrNotFound) {
+	// A provider miss can still leave legacy episodes with no season row.
+	// A pending fill cannot use that fallback: its chunks may be in flight.
+	legacySeason := func(fillErr error) (*core.Title, error) {
+		if serveStored && !strict && errors.Is(lerr, core.ErrNotFound) && errors.Is(fillErr, core.ErrNotFound) {
 			items, err := c.seasonsFromStoredEpisodes(ctx, *show, &season)
 			if err != nil {
 				return nil, err
@@ -733,22 +722,20 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		if lerr == nil {
 			return &stored.t, nil
 		}
-		if fallback, err := storedEpisodes(); fallback != nil || err != nil {
+		if fallback, err := legacySeason(lerr); fallback != nil || err != nil {
 			return fallback, err
 		}
 		return nil, lerr
 	}
 	miss := c.refreshMissError(seasonRefreshKey(showID, season))
-	if miss != nil || (serveStored && !strict && c.showPublicationFailed(showID)) {
+	if miss != nil {
 		if lerr == nil && stored.detail && mirrored && !strict {
 			return &stored.t, nil
 		}
-		if fallback, err := storedEpisodes(); fallback != nil || err != nil {
+		if fallback, err := legacySeason(miss); fallback != nil || err != nil {
 			return fallback, err
 		}
-		if miss != nil {
-			return nil, coldPublicationError(miss)
-		}
+		return nil, coldPublicationError(miss)
 	}
 	// A forced refresh is synchronous; a mirrored season is served while it
 	// refreshes; a season with no episodes stored waits briefly.
@@ -765,6 +752,11 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	// A cold fill may publish while this read is waiting to enter its
 	// season flight. Recheck the mirror inside the flight before fetching.
 	missingOnly := !force && !strict && (lerr != nil || !stored.detail || !mirrored)
+	if _, bounded := ctx.Value(waitBudgetKey{}).(*waitBudget); serveStored && missingOnly && !opened && !bounded {
+		// An ordinary first open needs all episode chunks. The worker's
+		// deadline still bounds the wait, and the request can cancel it.
+		wait = hydrateBudget
+	}
 	if err := c.refreshSeason(ctx, showID, show, season, wait, seasonRefreshOptions{missingOnly: missingOnly}); err != nil {
 		if lerr == nil && stored.detail && mirrored && !strict {
 			return &stored.t, nil
@@ -780,7 +772,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 			}
 		}
 		if ctx.Err() == nil {
-			if fallback, readErr := storedEpisodes(); fallback != nil || readErr != nil {
+			if fallback, readErr := legacySeason(err); fallback != nil || readErr != nil {
 				return fallback, readErr
 			}
 		}
@@ -864,6 +856,19 @@ func (c *Catalog) storeSeasonDetails(ctx context.Context, show *core.Title, sd *
 	}
 	dateSeasonFromAiredEpisodes(&seasonT, eps, c.now())
 	seasonT.ChildCount = len(eps)
+	// A season missing from the show manifest still needs an undetailed
+	// header before the first chunk, so readers can distinguish a fill
+	// from legacy episode rows that have no season header.
+	if len(eps) > 0 {
+		key := seasonT.Key
+		if _, err := c.loadStoredTitle(ctx, key, true); errors.Is(err, core.ErrNotFound) {
+			if err := c.upsert(ctx, seasonT, opts); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	}
 	// The season payload supplies episode names, artwork and credits.
 	// Keep the ordinary read's credit write behind initial publication.
 	rows := eps
@@ -924,7 +929,7 @@ func (c *Catalog) getEpisode(ctx context.Context, key core.RatingKey) (*core.Tit
 	// needs no episode count.
 	var fillErr error
 	if errors.Is(lerr, core.ErrNotFound) && core.ColdDetail(ctx, key) {
-		fillErr = c.fillSeasonPage(ctx, key.Parent(), false)
+		fillErr = c.fillSeasonPage(ctx, key.Parent())
 	} else {
 		_, fillErr = c.fetchSeasonOpts(ctx, key.TMDB(), key.Season(), false, lerr == nil, false)
 	}
@@ -1098,14 +1103,13 @@ func (c *Catalog) SeasonEpisodePage(ctx context.Context, show core.RatingKey, se
 	if err := ctx.Err(); err != nil {
 		return core.Page{}, err
 	}
-	page, err := c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
-	if err != nil || page.Total > 0 || fillErr == nil {
-		return page, err
-	}
 	if errors.Is(fillErr, core.ErrNotFound) {
 		return core.Page{Items: []core.Title{}}, nil
 	}
-	return core.Page{}, fillErr
+	if fillErr != nil {
+		return core.Page{}, fillErr
+	}
+	return c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
 }
 
 func (c *Catalog) seasonEpisodeQuery(ctx context.Context, showID int64, season, offset, limit int) (core.Page, error) {

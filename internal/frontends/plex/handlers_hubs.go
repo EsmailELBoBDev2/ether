@@ -1198,7 +1198,8 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		})...)
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
-	promoteContinue := composed && s.movedHomeContinue(ctx, pr)
+	nativeContinue := promotedOnly && plexSplitContinueTV(pr)
+	promoteContinue := composed && !nativeContinue && s.movedHomeContinue(ctx, pr)
 	candidateSelection := selected
 	if composed {
 		candidateSelection = nil
@@ -1326,6 +1327,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			}
 		} else {
 			mc.Hub = heroReadyHomeHubs(mc.Hub)
+		}
+		if nativeContinue {
+			mc.Hub = removePromotedHomeContinue(mc.Hub, served)
 		}
 		finalizeHomeHubs(pr, &mc, count, func(row model.Hub) bool {
 			return selection.keep(row.HubIdentifier)
@@ -1572,7 +1576,7 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	sec := Section{}
 	raw := s.homeContinueDirectory(r, pr)
 	q := r.URL.Query()
-	if homeContinueRequest(pr, q) && s.movedHomeContinue(ctx, pr) {
+	if !plexSplitContinueTV(pr) && homeContinueRequest(pr, q) && s.movedHomeContinue(ctx, pr) {
 		s.write(w, r, mc)
 		return
 	}

@@ -858,7 +858,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	firstSec := s.firstPinnedSectionID(ctx, pr.User, pinned)
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
-	promoteContinue := (splitHome || pinIndependentHome || !perDirectory) && composed && !shelves && firstSec != 0 && s.movedHomeContinue(ctx, pr)
+	nativeContinue := promotedOnly && plexSplitContinueTV(pr)
+	promoteContinue := !nativeContinue && (splitHome || pinIndependentHome || !perDirectory) &&
+		composed && !shelves && firstSec != 0 && s.movedHomeContinue(ctx, pr)
 	includeContinue := false
 	// A hidden progress row still claims its Designer slot, matching /hubs.
 	if (!excludeContinue || composed) && firstSec != 0 {
@@ -1391,6 +1393,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 		if promoteContinue {
 			projectMovedHomeRows(mc.Hub, served)
+		}
+		if nativeContinue {
+			mc.Hub = removePromotedHomeContinue(mc.Hub, served)
 		}
 		finalizeHomeHubs(pr, mc, count, func(row model.Hub) bool {
 			id := row.HubIdentifier

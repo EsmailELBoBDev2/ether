@@ -38,23 +38,23 @@ func (e *Engine) request(userID int64) *flight {
 }
 
 func (e *Engine) requestModel(userID int64, fresh bool) *flight {
-	return e.queueModel(userID, fresh, true)
+	return e.queueModel(userID, fresh, true, time.Now())
 }
 
 // ensureModel joins an existing build without asking it to run again.
 func (e *Engine) ensureModel(userID int64) *flight {
-	return e.queueModel(userID, false, false)
+	return e.queueModel(userID, false, false, time.Time{})
 }
 
-func (e *Engine) queueModel(userID int64, fresh, dirty bool) *flight {
+func (e *Engine) queueModel(userID int64, fresh, dirty bool, requestedAt time.Time) *flight {
 	e.mu.Lock()
 	if fresh && (e.flights[userID] == nil || !e.flights[userID].fresh) {
 		delete(e.pageModels, userID)
 	}
 	if f, ok := e.flights[userID]; ok {
 		f.fresh = f.fresh || fresh
-		if dirty {
-			f.requestedAt = time.Now()
+		if f.requestedAt.Before(requestedAt) {
+			f.requestedAt = requestedAt
 		}
 		if dirty && f.started {
 			// The running build may predate what triggered this request
@@ -68,10 +68,7 @@ func (e *Engine) queueModel(userID int64, fresh, dirty bool) *flight {
 		e.mu.Unlock()
 		return completedModelFlight
 	}
-	f := &flight{done: make(chan struct{}), fresh: fresh}
-	if dirty {
-		f.requestedAt = time.Now()
-	}
+	f := &flight{done: make(chan struct{}), fresh: fresh, requestedAt: requestedAt}
 	e.work.Add()
 	e.flights[userID] = f
 	e.mu.Unlock()
@@ -138,7 +135,7 @@ func (e *Engine) worker(ctx context.Context) {
 				// rebuild would be lost.
 				e.mu.Lock()
 				f := e.flights[id]
-				again := f != nil && f.again && ctx.Err() == nil && err == nil
+				again := f != nil && f.again && ctx.Err() == nil
 				if err != nil || m != nil && m.degraded {
 					if e.modelRetries == nil {
 						e.modelRetries = make(map[int64]time.Time)
@@ -189,6 +186,14 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 	if err != nil {
 		return nil, err
 	}
+	var watchRevision uint64
+	if userID > 0 {
+		err := store.WorkDB(bctx, e.opts.DB).QueryRowContext(bctx, `
+SELECT COALESCE((SELECT committed FROM state_watch_listing WHERE user_id = ?), 0)`, userID).Scan(&watchRevision)
+		if err != nil {
+			return nil, err
+		}
+	}
 	e.mu.Lock()
 	u, ok := e.users[userID]
 	e.mu.Unlock()
@@ -221,7 +226,7 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 			return nil, core.ErrNotFound
 		}
 	}
-	if previous != nil && previous.libraryRevision == input && !e.modelStale(previous, e.now()) && !previous.publishedInputAt.Before(requestedAt) &&
+	if previous != nil && previous.libraryRevision == input && previous.watchRevision == watchRevision && !e.modelStale(previous, e.now()) && !previous.publishedInputAt.Before(requestedAt) &&
 		(e.opts.CatalogRulesRevision == nil || previous.catalogRulesRevision == e.opts.CatalogRulesRevision(&u)) {
 		if userID == genericID || e.opts.NotInterestedSnapshot == nil {
 			return previous, nil
@@ -261,7 +266,7 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 		previous.preferenceSignature == m.preferenceSignature {
 		m.rows = mergeDegradedModelRows(m.rows, previous.rows)
 	}
-	m.publishedInputAt, m.libraryRevision = buildStart, input
+	m.publishedInputAt, m.libraryRevision, m.watchRevision = buildStart, input, watchRevision
 	m.tasteComplete = true
 	m.version, err = e.publishRecommendationModel(bctx, userID, m)
 	if err != nil {
@@ -1022,7 +1027,6 @@ const statsWindow = 90 * 24 * time.Hour
 
 func (e *Engine) invalidateStats() {
 	e.statsMu.Lock()
-	e.stats = nil
 	e.statsInvalidated = time.Now()
 	e.statsMu.Unlock()
 }

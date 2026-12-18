@@ -413,6 +413,7 @@ func decodeOutputAffinities(v *outputAffinities) *Taste {
 }
 
 type outputModel struct {
+	WatchRevision        uint64
 	LibraryRevision      uint64
 	LibrarySource        [2]uint64
 	CatalogRulesRevision int64
@@ -434,6 +435,7 @@ func encodeOutputModel(v *userModel) *outputModel {
 		return nil
 	}
 	return &outputModel{
+		WatchRevision:        v.watchRevision,
 		LibraryRevision:      v.libraryRevision,
 		LibrarySource:        encodeLibrarySource(v.librarySource),
 		CatalogRulesRevision: v.catalogRulesRevision,
@@ -455,6 +457,7 @@ func decodeOutputModel(v *outputModel) *userModel {
 		return nil
 	}
 	result := &userModel{
+		watchRevision:        v.WatchRevision,
 		libraryRevision:      v.LibraryRevision,
 		librarySource:        decodeLibrarySource(v.LibrarySource),
 		catalogRulesRevision: v.CatalogRulesRevision,
@@ -531,6 +534,7 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	}
 	model := decodeOutputModel(&output)
 	model.version, model.publishedInputAt = stamp.Revision, stamp.At
+	model.user.ID = id
 	model.librarySource = e.libraryCandidateSource()
 	e.mu.Lock()
 	if current := e.models[id]; current == nil || current.version < model.version {
@@ -584,14 +588,9 @@ type outputArm struct{ Shows, Reward float64 }
 func (e *Engine) statsFor(ctx context.Context, viewerID int64) *statsSnapshot {
 	snapshot, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:ranking-stats:%p:%d", e, viewerID), func() (*statsSnapshot, error) {
 		var global, viewer map[string]outputArm
-		stamp, err := homepublish.Read(ctx, e.opts.DB, statsOutputKind, "", 0, &global)
+		stamp, err := homepublish.ReadWithScope(ctx, e.opts.DB, statsOutputKind, modelOutputScope(viewerID), &global, &viewer)
 		if err != nil {
 			return nil, err
-		}
-		if viewerID > 0 {
-			if _, err := homepublish.Read(ctx, e.opts.DB, statsOutputKind, modelOutputScope(viewerID), 0, &viewer); err != nil {
-				return nil, err
-			}
 		}
 		decode := func(v outputArm) arm { return arm{shows: v.Shows, reward: v.Reward} }
 		return &statsSnapshot{revision: stamp.Revision, at: stamp.At, global: mapOutputValues(global, decode),
@@ -664,7 +663,6 @@ func (e *Engine) refreshPublishedStats(ctx context.Context) {
 		return
 	}
 	e.statsMu.Lock()
-	e.stats = snapshot
 	if e.statsInvalidated == forced {
 		e.statsInvalidated = time.Time{}
 	}
@@ -674,8 +672,10 @@ func (e *Engine) refreshPublishedStats(ctx context.Context) {
 const ownerOutputKind = "owner-rows-v1"
 
 type outputOwnerRows struct {
-	Day  string
-	Rows []core.CollectionRow
+	Day       string
+	NextRetry time.Time
+	Partial   bool
+	Rows      []core.CollectionRow
 }
 
 func (e *Engine) readPublishedOwner(ctx context.Context, key string, known uint64) (outputOwnerRows, homepublish.Stamp, error) {
@@ -690,8 +690,8 @@ func (e *Engine) readPublishedOwner(ctx context.Context, key string, known uint6
 
 // Caller holds e.mu.
 func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, stamp homepublish.Stamp, goodPrefix string, placed []string, scopes map[string]core.CollectionRowScopes) {
-	ent.published, ent.at, ent.rows, ent.partial = stamp.Revision, stamp.At, output.Rows, false
-	ent.nextRetry = stamp.At.Add(ownerRowsTTL)
+	ent.published, ent.at, ent.rows, ent.partial = stamp.Revision, stamp.At, output.Rows, output.Partial
+	ent.nextRetry = output.NextRetry
 	for _, id := range placed {
 		key := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
 		e.ownerGood[key] = ownerGoodEntry{gone: true, day: output.Day, nextRetry: ent.nextRetry}
@@ -745,12 +745,19 @@ func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, use
 
 	e.fetchOwnerRows(key, goodPrefix, user, hc, ent, placed, scopes)
 	e.mu.Lock()
-	at, rows, usable := ent.at, ent.rows, e.owner[key] == ent && !ent.partial
+	at, retry, partial, usable := ent.at, ent.nextRetry, ent.partial, e.owner[key] == ent
+	var rows []core.CollectionRow
+	for _, id := range placed {
+		source := e.ownerGood[ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)]
+		if !source.gone && !source.at.IsZero() {
+			rows = append(rows, source.row)
+		}
+	}
 	e.mu.Unlock()
-	if !usable {
+	if !usable || partial && len(rows) == 0 {
 		return
 	}
-	output := outputOwnerRows{Day: hc.Now.Format("2006-01-02"), Rows: rows}
+	output := outputOwnerRows{Day: hc.Now.Format("2006-01-02"), NextRetry: retry, Partial: partial, Rows: rows}
 	encoded, err := encodeOutput(output)
 	if err == nil {
 		var revision uint64

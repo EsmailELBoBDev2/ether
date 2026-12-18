@@ -102,6 +102,7 @@ func (r *candRow) candidateTitles(pool []core.Title) []core.Title {
 type userModel struct {
 	librarySource        libraryCandidateSource
 	libraryRevision      uint64
+	watchRevision        uint64
 	catalogRulesRevision int64
 	user                 core.User
 	generic              bool

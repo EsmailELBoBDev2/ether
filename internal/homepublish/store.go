@@ -80,14 +80,46 @@ FROM home_published WHERE kind = ? AND scope = ?`, known, kind, scope).Scan(&sta
 	if stamp.Revision == known {
 		return stamp, nil
 	}
-	raw, err := store.UnpackJSONText(document, decodedLimit)
-	if err != nil {
-		return Stamp{}, err
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
+	if err := decode(document, dst); err != nil {
 		return Stamp{}, err
 	}
 	return stamp, nil
+}
+
+// ReadWithScope reads an aggregate and a viewer partition from one revision.
+func ReadWithScope(ctx context.Context, db *sql.DB, kind, scope string, aggregate, viewer any) (Stamp, error) {
+	var stamp Stamp
+	var at int64
+	var base, scoped string
+	err := store.WorkDB(ctx, db).QueryRowContext(ctx, `
+SELECT base.revision, base.fetched_at, base.document, COALESCE(scoped.document, '')
+FROM home_published base
+LEFT JOIN home_published scoped ON scoped.kind = base.kind AND scoped.scope = ? AND scoped.revision = base.revision
+WHERE base.kind = ? AND base.scope = ''`, scope, kind).Scan(&stamp.Revision, &at, &base, &scoped)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Stamp{}, nil
+	}
+	if err != nil {
+		return Stamp{}, err
+	}
+	if err := decode(base, aggregate); err != nil {
+		return Stamp{}, err
+	}
+	if scoped != "" {
+		if err := decode(scoped, viewer); err != nil {
+			return Stamp{}, err
+		}
+	}
+	stamp.At = time.Unix(0, at)
+	return stamp, nil
+}
+
+func decode(document string, dst any) error {
+	raw, err := store.UnpackJSONText(document, decodedLimit)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
 }
 
 type Artifact struct {

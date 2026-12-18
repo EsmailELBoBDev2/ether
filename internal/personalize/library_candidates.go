@@ -2,7 +2,6 @@ package personalize
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -15,10 +14,9 @@ import (
 )
 
 const (
-	libraryPoolEntries     = 24
-	libraryPoolPageSize    = 240
-	libraryPoolBuildBudget = time.Second
-	libraryPoolRetryDelay  = time.Minute
+	libraryPoolEntries    = 24
+	libraryPoolPageSize   = 240
+	libraryPoolRetryDelay = time.Minute
 )
 
 type libraryPoolKey struct {
@@ -158,7 +156,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	e.work.Add()
 	e.wg.Go(func() {
 		defer e.work.Done()
-		work, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), libraryPoolBuildBudget)
+		work, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), e.opts.BuildTimeout)
 		defer cancel()
 		e.finishLibraryPool(work, key, rev, done, refreshBuiltin, pool)
 	})
@@ -168,11 +166,14 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 
 func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev libraryPoolRevision, done chan struct{}, refreshBuiltin bool, previous *libraryPool) {
 	p := &e.libraryPools
+	published := false
 	defer func() {
 		p.mu.Lock()
 		delete(p.building, key)
 		close(done)
-		p.retry.Add(key, time.Now().Add(libraryPoolRetryDelay))
+		if !published {
+			p.retry.Add(key, time.Now().Add(libraryPoolRetryDelay))
+		}
 		p.mu.Unlock()
 	}()
 	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-library:"+libraryPoolScope(key))
@@ -195,15 +196,7 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 	if err != nil || rev != current {
 		return
 	}
-	if ctx.Err() != nil || !pool.retryAt.IsZero() {
-		if previous == nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || !pool.retryAt.IsZero()) {
-			// Keep the usable windows on this node while retrying. Version
-			// zero distinguishes partial RAM output from a publication.
-			pool.revision, pool.retryAt = rev, e.now().Add(libraryPoolRetryDelay)
-			p.mu.Lock()
-			p.cache.Add(key, pool)
-			p.mu.Unlock()
-		}
+	if !pool.retryAt.IsZero() {
 		return
 	}
 	output, err := encodeOutput(outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input,
@@ -221,6 +214,7 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 	p.mu.Lock()
 	p.cache.Add(key, pool)
 	p.mu.Unlock()
+	published = true
 }
 
 type libraryWindows struct {

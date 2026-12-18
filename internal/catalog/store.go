@@ -303,10 +303,19 @@ func (c *Catalog) hydrateTitleFacts(ctx context.Context, items []core.Title, fac
 	if err := c.airedCounts(ctx, items); err != nil {
 		return err
 	}
-	if err := c.hydrateMetadataFacts(ctx, items, facts); err != nil {
+	now, _ := c.snapshotTimeAndGeneration(ctx)
+	if err := c.hydrateMetadataFacts(ctx, items, facts|factAirAdded); err != nil {
 		return err
 	}
-	return c.applyHydratedAdded(ctx, items)
+	for i := range items {
+		if items[i].Type == core.TypeMovie || items[i].Type == core.TypeEpisode {
+			items[i].AddedAt = time.Time{}
+			if released := items[i].Released; !released.IsZero() && !released.After(now) {
+				items[i].AddedAt = released
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Catalog) hydrateMetadataFacts(ctx context.Context, items []core.Title, facts factSet) error {
@@ -461,6 +470,7 @@ const (
 	factRankCredits
 	factTrailers
 	factEpisodeAirLoaded // episode air date was joined to the title row
+	factAirAdded         // project container dates in the same query as title facts
 )
 
 const (
@@ -498,7 +508,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+`, `+cinema+` FROM `+from)
 	}
 	var batchKeys []core.RatingKey
-	if pg && set&(factTrailers|factSet(core.FactHomeRelease)) != 0 {
+	if pg && set&(factTrailers|factAirAdded|factSet(core.FactHomeRelease)) != 0 {
 		batchKeys = make([]core.RatingKey, len(keys))
 		for i, key := range keys {
 			batchKeys[i] = core.RatingKey(key.(int64))
@@ -533,6 +543,23 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
 				`catalog_titles t NOT INDEXED`+joins+` WHERE t.type='episode' AND t.key IN (`+ph+`)`)
 		}
+	}
+	if set&factAirAdded != 0 {
+		now, _ := c.snapshotTimeAndGeneration(ctx)
+		stamp := "COALESCE(CAST((" + c.airAddedProjection() + ") AS TEXT),'')"
+		from := `catalog_titles t NOT INDEXED WHERE t.key IN (` + ph + `)`
+		bind := args
+		if pg {
+			from = pgKeySource + ` CROSS JOIN LATERAL (
+				SELECT key, type, show_key, season, release_known, released_ts
+				FROM catalog_titles WHERE key=keys.key OFFSET 0
+			) t WHERE t.type IN ('show','season')`
+			bind = []any{ratingKeyJSON(batchKeys)}
+		} else {
+			from += ` AND t.type IN ('show','season')`
+		}
+		keyedParts[len(parts)] = append(airAddedArgs(now), bind...)
+		part("t.key", "'air_added'", stamp, "''", "''", "''", "''", "''", "''", "''", from)
 	}
 	if set&factTrailers != 0 {
 		from := `catalog_remote_trailers WHERE key IN (` + ph + `)`
@@ -642,6 +669,14 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		k := core.RatingKey(key)
 		touched[k] = true
 		switch tag {
+		case "air_added":
+			var date time.Time
+			if stamp, err := strconv.ParseInt(a, 10, 64); err == nil {
+				date = time.Unix(stamp, 0).UTC()
+			}
+			for _, i := range idx[k] {
+				items[i].AddedAt = date
+			}
 		case "episode_air":
 			stamp, _ := strconv.ParseInt(a, 10, 64)
 			var date time.Time

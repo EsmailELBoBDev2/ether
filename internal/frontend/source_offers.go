@@ -30,3 +30,16 @@ type SourceOffers interface {
 	Resolve(context.Context, VersionScope, string) (SourceOffer, error)
 	Revoke(context.Context, VersionScope, string) error
 }
+
+type legacySourceOffersKey struct{}
+
+// WithLegacySourceOffers preserves numeric IDs for clients that cannot send
+// an opaque file ID back when starting playback.
+func WithLegacySourceOffers(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacySourceOffersKey{}, true)
+}
+
+func LegacySourceOffers(ctx context.Context) bool {
+	legacy, _ := ctx.Value(legacySourceOffersKey{}).(bool)
+	return legacy
+}

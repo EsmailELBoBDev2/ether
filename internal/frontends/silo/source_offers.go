@@ -38,6 +38,11 @@ func selectableVersions(versions []frontend.Version) []frontend.Version {
 // belongs to playback. A catalog item never plans or probes; watch and the
 // versions list do when the catalogue has no probed copy.
 func (i *instance) sourceVersions(r *http.Request, scope frontend.VersionScope, detail frontend.ItemDetail, versions []frontend.Version) ([]frontend.Version, []frontend.SourceOffer, error) {
+	// Existing Silo clients decode file IDs as integers. Only clients that
+	// can return the complete string opt into the write-free format.
+	if r.Header.Get("X-Silo-Source-Offers") != "token-v1" {
+		r = r.WithContext(frontend.WithLegacySourceOffers(r.Context()))
+	}
 	if i.host.SourceOffers == nil {
 		return nil, nil, frontend.ErrSourceGone
 	}

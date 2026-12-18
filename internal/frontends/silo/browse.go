@@ -906,6 +906,7 @@ func (i *instance) liveChannelDetail(w http.ResponseWriter, r *http.Request, v *
 }
 
 func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "X-Silo-Source-Offers")
 	v, credential, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)

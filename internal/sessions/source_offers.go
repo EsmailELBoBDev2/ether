@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const sourceOfferNamespace = "sessions.source-offer"
@@ -24,6 +25,8 @@ type sourceOffers struct {
 	db       *sql.DB
 	broker   *Broker
 	protocol frontend.Protocol
+	limits   capability.Limits
+	maxTotal int
 }
 
 type offerSelector struct{ kind, reference, revision string }
@@ -37,7 +40,7 @@ func NewSourceOffers(db *sql.DB, b *Broker, protocol frontend.Protocol) (fronten
 	if db == nil || b == nil || protocol != "silo" || len(b.versionHandles(protocol).key) < 16 {
 		return nil, errors.New("sessions: missing source offer dependency")
 	}
-	return &sourceOffers{db: db, broker: b, protocol: protocol}, nil
+	return &sourceOffers{db: db, broker: b, protocol: protocol, limits: capability.Limits{PerScope: 256, PerShard: 4096}, maxTotal: maxSourceOffers}, nil
 }
 
 func (s *sourceOffers) authorize(ctx context.Context, scope frontend.VersionScope, item core.RatingKey) (frontend.VersionScope, error) {
@@ -70,6 +73,10 @@ func (s *sourceOffers) headerScope(scope frontend.VersionScope) capability.Heade
 }
 
 func (s *sourceOffers) selector(ctx context.Context, scope frontend.VersionScope, target frontend.SourceOfferTarget, allowed map[string]bool, validateOffer bool) (offerSelector, int64, error) {
+	return s.selectOffer(ctx, nil, scope, target, allowed, validateOffer)
+}
+
+func (s *sourceOffers) selectOffer(ctx context.Context, tx *sql.Tx, scope frontend.VersionScope, target frontend.SourceOfferTarget, allowed map[string]bool, validateOffer bool) (offerSelector, int64, error) {
 	until := s.broker.deps.Now().Add(sourceOfferTTL).UnixMilli()
 	now := s.broker.deps.Now().UnixMilli()
 	if (target.VersionHandle == "") == (target.DetailSource == "") {
@@ -92,11 +99,20 @@ func (s *sourceOffers) selector(ctx context.Context, scope frontend.VersionScope
 			}
 			item, expires = int64(claims.Item), claims.Expires
 		} else {
+			var lookup interface {
+				QueryRowContext(context.Context, string, ...any) *sql.Row
+			} = s.db
 			query := `SELECT item_id,expires FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=? AND revision=? AND expires>?`
+			if tx != nil && !s.localOffers() {
+				lookup = tx
+				if store.DialectOf(s.db) == store.Postgres {
+					query += ` FOR SHARE`
+				}
+			}
 			if p, pending := s.broker.pendingDetailSource(reference, scope.Viewer.ID, s.protocol, scope.Device.ID); pending && p.revision == revision && p.expires > now {
 				item, expires = int64(p.item), p.expires
 			} else {
-				err := s.db.QueryRowContext(ctx, query, reference, scope.Viewer.ID, string(s.protocol), scope.Device.ID, revision, now).Scan(&item, &expires)
+				err := lookup.QueryRowContext(ctx, query, reference, scope.Viewer.ID, string(s.protocol), scope.Device.ID, revision, now).Scan(&item, &expires)
 				if err != nil {
 					return offerSelector{}, 0, offerLookupError(err)
 				}
@@ -183,6 +199,9 @@ func (s *sourceOffers) IssueBatch(ctx context.Context, scope frontend.VersionSco
 			break
 		}
 	}
+	if frontend.LegacySourceOffers(ctx) {
+		return s.issueLegacy(ctx, scope, targets, allowed)
+	}
 	// Batch validation is all-or-nothing. The batch limit bounds request work
 	// and there are no stored live offers to allocate or quota.
 	result := make([]frontend.SourceOffer, 0, len(targets))
@@ -246,6 +265,14 @@ func (s *sourceOffers) read(ctx context.Context, scope frontend.VersionScope, id
 			return out, header, frontend.ErrSourceGone
 		}
 		return frontend.SourceOffer{ID: id, Target: claims.Target, ExpiresAt: time.UnixMilli(claims.Expires).UTC()}, header, nil
+	}
+	if s.localOffers() {
+		if pending, found := s.broker.sourceOfferWrites.Pending(id); found {
+			if pending.revoke || pending.header.HeaderScope != s.headerScope(scope) || pending.header.ExpiresMillis <= now {
+				return out, header, frontend.ErrSourceGone
+			}
+			return pending.offer(), pending.header, nil
+		}
 	}
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || n <= 0 || n >= 1<<30 || strconv.FormatInt(n, 10) != id {
@@ -316,6 +343,11 @@ func (s *sourceOffers) Revoke(ctx context.Context, scope frontend.VersionScope, 
 		return err
 	}
 	scope.Viewer = viewer
+	legacyLocal := !strings.HasPrefix(id, sourceOfferTokenPrefix) && s.localOffers()
+	if legacyLocal {
+		s.broker.sourceOfferMu.Lock()
+		defer s.broker.sourceOfferMu.Unlock()
+	}
 	out, header, err := s.read(ctx, scope, id)
 	if err != nil {
 		return err
@@ -332,6 +364,14 @@ func (s *sourceOffers) Revoke(ctx context.Context, scope frontend.VersionScope, 
 			return frontend.ErrSourceGone
 		}
 		return err
+	}
+	if legacyLocal {
+		if !s.broker.sourceOfferWrites.Enqueue(id, sourceOfferWrite{
+			wire: id, header: header, revoke: true, cutoff: s.broker.deps.Now().UnixMilli(),
+		}) {
+			return core.ErrNotAvailable
+		}
+		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -55,7 +55,7 @@ func (b *Broker) issueDetailSource(ctx context.Context, req frontend.PlanRequest
 	if b.deps.DB == nil || req.Viewer == nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID == "" || len(ps.Resolution.Release.ID) > 512 || etag == "" {
 		return "", nil
 	}
-	if req.Protocol == "silo" {
+	if req.Protocol == "silo" && !frontend.LegacySourceOffers(ctx) {
 		scope := frontend.VersionScope{Viewer: req.Viewer, Device: req.Device, Protocol: req.Protocol}
 		return sealSourceToken(b.versionHandles(req.Protocol).key, detailSourceTokenPrefix, scope, detailSourceClaims{
 			Item: req.Item, Release: ps.Resolution.Release.ID, Revision: etag,

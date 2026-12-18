@@ -166,3 +166,37 @@ func TestHomeStampsDistinguishCatalogueChangesAndPublishedInputs(t *testing.T) {
 		t.Fatal("shared recommendation publication must invalidate the stored Home")
 	}
 }
+
+func TestSharedHomeCandidatesSkipPendingAndFollowPublication(t *testing.T) {
+	revision := uint64(1)
+	f := newFixture(func(d *testServerDeps) {
+		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+			return experience.HomeRevision{Recommendations: revision}, nil
+		}}
+	})
+	defer f.srv.Close()
+
+	pr := &Request{User: &ownerUser, ClientID: "apple-tv"}
+	var reads int
+	load := func(ctx context.Context) ([]hubSpec, error) {
+		reads++
+		if reads == 1 {
+			frontend.ReportHomeWorkPending(ctx)
+		}
+		return []hubSpec{{Hub: frontend.Hub{ID: fmt.Sprint(reads)}}}, nil
+	}
+	read := func(want string, wantPending bool) {
+		t.Helper()
+		var pending bool
+		ctx := frontend.WithFullHomeWorkPending(t.Context(), func() { pending = true })
+		rows, err := f.srv.sharedHubCandidates(ctx, pr, 0, 12, "recommendations", load)
+		if err != nil || len(rows) != 1 || rows[0].ID != want || pending != wantPending {
+			t.Fatalf("rows=%v pending=%t err=%v, want %s pending=%t", rows, pending, err, want, wantPending)
+		}
+	}
+	read("1", true)
+	read("2", false)
+	read("2", false)
+	revision++
+	read("3", false)
+}

@@ -59,11 +59,7 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	case "plex":
 		return []Step{
-			{Name: "sweep Plex history", Path: "/status/sessions/history/all?type=1&metadataItemID=" + core.MovieKey(SweepAnchorMovie).String() + "&X-Plex-Container-Size=1", OwnerOnly: true,
-				Discover: func(vars map[string]string, body []byte) {
-					delete(vars, "plexHistory")
-					discoverMatrixPlexField("Metadata", "historyKey", "plexHistory")(vars, body)
-				}},
+			sweepPlexHistoryDiscovery(core.MovieKey(SweepAnchorMovie)),
 			sweepPlexHubDiscovery(),
 		}
 	case "vela":
@@ -84,6 +80,14 @@ func sweepVelaScratchSignIn() Step {
 	step.Body = strings.ReplaceAll(step.Body, "etherperf-vela-{username}", "etherperf-vela-{username}-scratch")
 	step.Discover = discoverMatrixVelaScratchGrant
 	return step
+}
+
+func sweepPlexHistoryDiscovery(movie core.RatingKey) Step {
+	return Step{Name: "sweep Plex history", Path: "/status/sessions/history/all?type=1&metadataItemID=" + movie.String() + "&X-Plex-Container-Size=1",
+		OwnerOnly: true, Discover: func(vars map[string]string, body []byte) {
+			delete(vars, "plexHistory")
+			discoverMatrixPlexField("Metadata", "historyKey", "plexHistory")(vars, body)
+		}}
 }
 
 func sweepPlexHubDiscovery() Step {
@@ -124,6 +128,13 @@ func sweepClientFixtureSteps(request sweepRequest, vars map[string]string) []Ste
 	switch request.key.Surface {
 	case "plex":
 		switch {
+		case request.key.Method == http.MethodDelete && strings.Contains(path, "{plexHistory}"):
+			delete(vars, "plexHistory")
+			movie := core.MovieKey(SweepAnchorMovie + 1)
+			return []Step{
+				{Name: "sweep record a disposable Plex play", Path: "/:/scrobble?key=" + movie.String() + "&identifier=com.plexapp.plugins.library"},
+				sweepPlexHistoryDiscovery(movie),
+			}
 		case strings.Contains(path, "{matrixPlexPlaylist"):
 			delete(vars, "matrixPlexPlaylist")
 			delete(vars, "matrixPlexPlaylistArt")
@@ -275,6 +286,12 @@ func sweepSpecialPath(key MatrixRouteKey) string {
 		return "/viewers/{sweepContactViewer}/contact-info"
 	case "/playQueues/{pq}":
 		return "/playQueues/{playQueueID}"
+	case "/status/sessions/history/{history}":
+		return "/status/sessions/history/{plexHistory}"
+	case "/vela/v0/people/{id}":
+		return "/people/{velaPerson}"
+	case "/vela/v0/people/{id}/titles":
+		return "/people/{velaPerson}/titles?libraryId={movieLibrary}&limit=24"
 	case "/ether/api/outbound/connection":
 		return "/outbound/connection?route=metadata&host=example.invalid"
 	case "/vela/v0/calendar":

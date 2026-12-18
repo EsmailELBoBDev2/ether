@@ -193,8 +193,16 @@ func (g *generator) crowd(key core.RatingKey, s Shape) error {
 		return nil
 	}
 	var recs []string
-	for range min(s.CrowdRecs, len(pool)) {
-		recs = append(recs, strconv.FormatInt(int64(pool[g.rng.IntN(len(pool))]), 10))
+	if g.sweep && key == core.MovieKey(SweepAnchorMovie) {
+		// Use distinct, released neighbours instead of the upcoming
+		// titles preceding the anchor in insertion order.
+		for n := 1; n <= s.CrowdRecs; n++ {
+			recs = append(recs, core.MovieKey(int64(SweepAnchorMovie+n)).String())
+		}
+	} else {
+		for range min(s.CrowdRecs, len(pool)) {
+			recs = append(recs, strconv.FormatInt(int64(pool[g.rng.IntN(len(pool))]), 10))
+		}
 	}
 	return g.insert("catalog_crowd", "key,fetched_at,pages,recs", int64(key), g.now.Unix(), 1, strings.Join(recs, ","))
 }

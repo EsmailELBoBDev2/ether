@@ -195,6 +195,12 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 		ON CONFLICT DO NOTHING`, firstMovie, lastMovie); err != nil {
 		return err
 	}
+	// Pick a cast member with a complete movie page at both sizes.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb)
+		SELECT key,2000000000,'Sweep Cast Member','Lead','cast',-1,'/p.jpg'
+		FROM catalog_titles WHERE key BETWEEN ? AND ?`, firstMovie, lastMovie); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_home_release SET earliest_ts=? WHERE key BETWEEN ? AND ?`,
 		at-300*86400, firstMovie, lastMovie); err != nil {
 		return err
@@ -240,6 +246,8 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 		{"collection members", "SELECT COUNT(*) FROM collections_members", 240 * 48 * scale.SweepFactor},
 		{"add-on collections", "SELECT COUNT(*) FROM collections_specs WHERE browse_group LIKE 'addon:%'", 80 * scale.SweepFactor},
 		{"playlists", "SELECT COUNT(*) FROM state_playlists", 9 * scale.SweepFactor},
+		{"owner playlists", "SELECT COUNT(*) FROM state_playlists p JOIN auth_users u ON u.id=p.user_id WHERE u.is_owner=1", 3},
+		{"anchor person credits", "SELECT COUNT(*) FROM catalog_credits WHERE person_tmdb=2000000000 AND kind='cast'", 96},
 		{"plugin items", "SELECT COUNT(*) FROM plugin_items", scale.PluginItems},
 		{"viewers", "SELECT COUNT(*) FROM auth_users", 1 + scale.Viewers},
 		{"watch history", "SELECT COUNT(*) FROM state_history", 3 * scale.HistoryPerViewer * scale.SweepFactor},
@@ -782,7 +790,7 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
-	if err := pinRouteSweepMovieGenre(ctx, a); err != nil {
+	if err := pinRouteSweepMovieShelves(ctx, a); err != nil {
 		return err
 	}
 	if err := a.state.Scrobble(ctx, viewer.ID, core.MovieKey(perfharness.SweepAnchorMovie)); err != nil {
@@ -797,21 +805,31 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	return a.registrar.RefreshOwner(ctx)
 }
 
-func pinRouteSweepMovieGenre(ctx context.Context, a *App) error {
+func pinRouteSweepMovieShelves(ctx context.Context, a *App) error {
 	page, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, "recommended"))
 	if err != nil {
 		return err
 	}
+	pinned := 0
 	for i := range page.Rows {
-		if page.Rows[i].Source.Kind == personalize.KindTopGenre {
-			page.Rows[i].Placement.Mode = core.PlacementPinned
-			// Continue Watching already occupies position 1.
-			page.Rows[i].Placement.Position = 2
-			_, err = a.personalize.SavePage(ctx, page)
-			return err
+		var position int
+		switch page.Rows[i].Source.Kind {
+		case personalize.KindTopGenre:
+			position = 2
+		case personalize.KindRecentlyAdded:
+			position = 3
+		default:
+			continue
 		}
+		page.Rows[i].Placement.Mode = core.PlacementPinned
+		page.Rows[i].Placement.Position = position
+		pinned++
 	}
-	return fmt.Errorf("movie recommendations template has no top-rated genre row")
+	if pinned != 2 {
+		return fmt.Errorf("movie recommendations template is missing a sweep shelf")
+	}
+	_, err = a.personalize.SavePage(ctx, page)
+	return err
 }
 
 func routeSweepSkips() map[perfharness.MatrixRouteKey]string {

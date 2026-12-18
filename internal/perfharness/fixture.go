@@ -115,7 +115,7 @@ func keepFixtureTrigger(name string) bool {
 // generate is Generate; live keeps every trigger on instead, as production
 // writes, so a test can prove the rebuild matches it.
 func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool) error {
-	g := &generator{ctx: ctx, db: db, now: now, used: map[int32]bool{}}
+	g := &generator{ctx: ctx, db: db, now: now, sweep: s.SweepFactor > 0, used: map[int32]bool{}}
 	seed := uint64(s.Rows())
 	if s.SweepFactor > 0 {
 		seed = 42
@@ -346,10 +346,11 @@ func suspendSelectedTriggers(ctx context.Context, db *sql.DB, selector string, v
 }
 
 type generator struct {
-	ctx context.Context
-	db  *sql.DB
-	rng *rand.Rand
-	now time.Time
+	ctx   context.Context
+	db    *sql.DB
+	rng   *rand.Rand
+	now   time.Time
+	sweep bool
 
 	tx      *sql.Tx
 	pending int
@@ -710,16 +711,15 @@ func (g *generator) viewers(s Scale) error {
 		if err := g.recommendations(id); err != nil {
 			return err
 		}
-		history, playlists := s, len(fixturePlaylists)
+		history := s
 		if s.SweepFactor > 0 {
 			history.HistoryPerViewer = sweepViewerShare(s.HistoryPerViewer, s, v)
 			history.InProgressPerViewer = sweepViewerShare(s.InProgressPerViewer, s, v)
-			playlists = sweepViewerShare(len(fixturePlaylists), s, v)
 		}
 		if err := g.history(id, history, v == 0 && s.SweepFactor > 0); err != nil {
 			return err
 		}
-		if err := g.playlists(id, playlists); err != nil {
+		if err := g.playlists(id, s, v == 0 && g.sweep); err != nil {
 			return err
 		}
 		if err := g.favorites(id); err != nil {
@@ -965,10 +965,15 @@ func (g *generator) favorites(user int64) error {
 // marathon and one that holds a sizeable part of the library.
 var fixturePlaylists = []int{40, 600, 3000}
 
-func (g *generator) playlists(user int64, count int) error {
+func (g *generator) playlists(user int64, scale Scale, sweepOwner bool) error {
 	now := g.now.UnixNano()
-	for i := range count {
-		n := fixturePlaylists[i%len(fixturePlaylists)]
+	rng, movies, episodes := g.rng, g.movies, g.eps
+	if sweepOwner {
+		rng = rand.New(rand.NewPCG(42, 45))
+		movies = movies[SweepAnchorMovie-1 : scale.Movies/scale.SweepFactor]
+		episodes = episodes[:len(episodes)/scale.SweepFactor]
+	}
+	for i, n := range fixturePlaylists {
 		if err := g.flush(); err != nil {
 			return err
 		}
@@ -978,9 +983,9 @@ func (g *generator) playlists(user int64, count int) error {
 			return err
 		}
 		for pos := range n {
-			key := g.movies[g.rng.IntN(len(g.movies))]
-			if len(g.eps) > 0 && pos%3 == 0 {
-				key = g.eps[g.rng.IntN(len(g.eps))]
+			key := movies[rng.IntN(len(movies))]
+			if len(episodes) > 0 && pos%3 == 0 {
+				key = episodes[rng.IntN(len(episodes))]
 			}
 			if err := g.insert("state_playlist_items", "playlist_id,position,rating_key", id, pos, int64(key)); err != nil {
 				return err

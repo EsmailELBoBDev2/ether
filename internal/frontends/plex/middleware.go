@@ -313,6 +313,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				s.noteAuthenticatedClient(r, pr)
 				frontend.ServeCatalogueViewer(w, withAuthenticatedViewer(r, pr), u.ID, next)
 				return
+			case errors.Is(err, frontend.ErrPlexUnreachable):
+				writeHTTPError(w, http.StatusServiceUnavailable)
+				return
 			case err == nil, errors.Is(err, frontend.ErrUnauthorized), errors.Is(err, frontend.ErrNotFound):
 				// Stale or unknown token: playlist/segment reads may still
 				// pass with a live stream grant or minted read capability.

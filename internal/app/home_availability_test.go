@@ -432,7 +432,7 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 		// each lookup and preserve the original budget for section work.
 		var revocationReads, revocationRows int64
 		for _, statement := range stats.Statements() {
-			if strings.HasPrefix(statement.SQL, "SELECT epoch, EXISTS(SELECT 1 FROM auth_removed_plex_tokens WHERE token_hash=") {
+			if statement.SQL == "SELECT epoch FROM auth_plex_epoch WHERE id=1" {
 				revocationReads += statement.Count
 				revocationRows += statement.Rows
 			}

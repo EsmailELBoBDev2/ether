@@ -5,6 +5,7 @@
 package segcache
 
 import (
+	"database/sql"
 	"errors"
 	"math"
 	"time"
@@ -70,18 +71,17 @@ func (c *Cache) trimPoolWatermarked(watermarked bool) bool {
 		// Defer opportunistic eviction until accounting can rank all retained media.
 		return true
 	}
-	err := files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
-		// Retain the segment worker's 95%/90% hysteresis and its last-
-		// segment exception when there is no other class to compare.
-		if watermarked && accounted == 0 {
-			defer c.publishFileUsage(0)()
-			if c.shared != nil {
-				c.shared.sweepWatermarked()
-			} else {
-				c.evictLocal(true)
-			}
-			return nil
+	if err := c.PrepareFileRoom(0); err != nil {
+		c.logger.Debug("media pool measurement", "err", err)
+	}
+	if c.shared != nil && c.shared.smb != nil && c.shared.localFallback() == nil {
+		// Sweep the share independently. A short local volume cannot
+		// prevent remote budget or reserve eviction.
+		if err := c.shared.trimDiskSpace(watermarked); err != nil {
+			c.logger.Debug("NAS segment sweep", "err", err)
 		}
+	}
+	err := files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
 		return c.makeRoom(accounted, unwritten, 0, candidates, roomPolicy{watermarked: watermarked})
 	})
 	if err != nil {
@@ -105,7 +105,6 @@ func (c *Cache) MakeStagingRoom(accounted, unwritten, additional int64, candidat
 type roomPolicy struct {
 	watermarked bool
 	staging     bool
-	segment     bool
 	admission   bool
 }
 
@@ -125,7 +124,15 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	}
 	// Before accounting completes, use discovered bytes and in-flight
 	// reservations. The same volume floor applies throughout startup.
-	used, pending, err := c.segmentAllocation()
+	var used, pending int64
+	var err error
+	if c.shared != nil && c.shared.smb != nil {
+		// PrepareFileRoom obtains this snapshot before the local pool
+		// lock. SMB reservations enforce the remote floor in their DB tx.
+		used = c.shared.localFileBudgetCharge.Load()
+	} else {
+		used, pending, err = c.segmentAllocation()
+	}
 	if err != nil {
 		return err
 	}
@@ -137,118 +144,71 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	if !policy.staging {
 		shortage = max(total-cap, 0)
 	}
-	if policy.watermarked && cap > 0 && used >= highWatermark(cap) {
-		shortage = max(shortage, total-lowWatermark(cap))
-	}
-	c.floorMu.Lock()
-	fileDisk := c.fileDiskFn
-	c.floorMu.Unlock()
-	var files []FileCandidate
-	loaded := false
-	loadFiles := func() error {
-		if !loaded && accounted > 0 && candidates != nil {
-			loaded = true
-			var err error
-			files, err = candidates()
-			return err
-		}
-		return nil
-	}
-	var diskShort int64
-	if fileDisk == nil {
-		diskShort, err = c.volumeShortfall(used, unwritten, pending, additional)
-		shortage = max(shortage, diskShort)
-	} else if policy.segment {
-		// SMB segments and local plugin files share a budget, but evicting
-		// from one volume cannot make physical space on the other.
-		diskShort, err = c.volumeShortfall(used, 0, pending, additional)
-		if err == nil && diskShort > 0 {
-			var reclaimed int64
-			reclaimed, err = c.evictSegmentsBefore(diskShort, time.Time{}, policy.admission)
-			used -= reclaimed
-			shortage -= reclaimed
-			if err == nil {
-				diskShort, err = c.volumeShortfall(used, 0, pending, additional)
-			}
-		}
-	} else {
-		diskShort, err = fileVolumeShortfall(fileDisk, unwritten, additional)
-		if err == nil && diskShort > 0 {
-			if err := loadFiles(); err != nil {
-				return err
-			}
-			for len(files) > 0 && diskShort > 0 {
-				reclaimed, err := files[0].Evict()
-				if err != nil {
-					return err
-				}
-				files = files[1:]
-				diskShort -= reclaimed
-				shortage -= reclaimed
-			}
-			diskShort, err = fileVolumeShortfall(fileDisk, unwritten, additional)
+	_, meter, separate := c.fileVolume()
+	if policy.watermarked && !separate && cap < math.MaxInt64 && used >= highWatermark(cap) {
+		if accounted != 0 || used > cap || c.hasMultipleSegments() {
+			shortage = max(shortage, total-lowWatermark(cap))
 		}
 	}
+	physical, err := sumSizes(total, c.pendingSegmentUnlinks())
 	if err != nil {
 		return err
 	}
-	if fileDisk != nil && diskShort > 0 {
-		return ErrPoolFull
+	if separate {
+		physical = accounted + additional
 	}
+	diskShort := meter.shortfall(physical)
+	shortage = max(shortage, diskShort)
 	if shortage <= 0 {
 		return nil
 	}
-	if err := loadFiles(); err != nil {
-		return err
-	}
-	confirmRoom := func() error {
-		if diskShort > 0 {
-			left, err := c.volumeShortfall(used, unwritten, pending, additional)
-			if err != nil {
-				return err
-			}
-			if left > 0 {
-				return ErrPoolFull
-			}
+	var files []FileCandidate
+	if accounted > 0 && candidates != nil {
+		files, err = candidates()
+		if err != nil {
+			return err
 		}
-		return nil
 	}
+	defer func() { meter.shortfall(physical) }()
+
 	// Walk the sorted file list. At each boundary, evict only playback
 	// segments ranked older than that file. Its whole size is reclaimed
 	// only if the older eligible segments did not meet the shortfall.
 	for _, file := range files {
-		if used > 0 {
+		if used > 0 && !separate {
 			reclaimed, err := c.evictSegmentsBefore(shortage, file.LastUsed, policy.admission)
 			if err != nil {
 				return err
 			}
 			shortage -= reclaimed
+			physical = max(physical-reclaimed, 0)
 			used -= reclaimed
 		}
 		if shortage <= 0 {
-			return confirmRoom()
+			return nil
 		}
 		reclaimed, err := file.Evict()
 		if err != nil {
 			return err
 		}
 		shortage -= reclaimed
+		physical = max(physical-reclaimed, 0)
 		if shortage <= 0 {
-			return confirmRoom()
+			return nil
 		}
 	}
-	if used > 0 {
+	if used > 0 && !separate {
 		reclaimed, err := c.evictSegmentsBefore(shortage, time.Time{}, policy.admission)
 		if err != nil {
 			return err
 		}
 		shortage -= reclaimed
-		used -= reclaimed
+		physical = max(physical-reclaimed, 0)
 	}
 	if shortage > 0 {
 		return ErrPoolFull
 	}
-	return confirmRoom()
+	return nil
 }
 
 func (c *Cache) publishFileUsage(retained int64) func() {
@@ -281,54 +241,6 @@ func (c *Cache) evictSegmentsBefore(need int64, cutoff time.Time, admission bool
 	return freed, nil
 }
 
-// A fresh volume measurement is required before promising space to a writer.
-// Publish the segment headroom to the playback planners as well.
-func (c *Cache) volumeShortfall(used, unwritten, pending, additional int64) (int64, error) {
-	c.floorMu.Lock()
-	defer c.floorMu.Unlock()
-	if c.diskFn == nil {
-		return 0, nil
-	}
-	size, free, err := c.diskFn()
-	if err != nil {
-		return 0, err
-	}
-	if size <= 0 || free < 0 {
-		return 0, errors.New("cannot measure media cache volume")
-	}
-	floor := MinFreeBytes(size)
-	required, err := sumSizes(floor, unwritten, pending, additional)
-	if err != nil {
-		return 0, err
-	}
-	now := c.now()
-	headroom := free - (required - additional)
-	capacity := max(used+min(headroom, math.MaxInt64-used), 0)
-	c.floor = floorStat{ok: true, at: now, cap: capacity, floor: floor, free: free}
-	c.mu.Lock()
-	c.floorEnabled = true
-	c.floorOKSnap = true
-	c.floorCapSnap = capacity
-	c.floorAtNs = now.UnixNano()
-	c.mu.Unlock()
-	return max(required-free, 0), nil
-}
-
-func fileVolumeShortfall(disk DiskUsageFunc, unwritten, additional int64) (int64, error) {
-	total, free, err := disk()
-	if err != nil {
-		return 0, err
-	}
-	if total <= 0 || free < 0 {
-		return 0, errors.New("cannot measure media file volume")
-	}
-	required, err := sumSizes(MinFreeBytes(total), unwritten, additional)
-	if err != nil {
-		return 0, err
-	}
-	return max(required-free, 0), nil
-}
-
 func sumSizes(values ...int64) (int64, error) {
 	var total int64
 	for _, n := range values {
@@ -347,19 +259,50 @@ func (c *Cache) segmentAllocation() (used, pending int64, err error) {
 		return c.used, c.segmentReserved, nil
 	}
 	s := c.shared
-	if err = s.checkMount(); err != nil {
-		return
-	}
 	ctx, cancel := s.context()
 	defer cancel()
-	err = s.db.QueryRowContext(ctx, `SELECT used, (SELECT COALESCE(SUM(bytes),0) FROM segcache_writes WHERE expires>`+s.nowSQL()+`) FROM segcache_pool WHERE id=1`).Scan(&used, &pending)
+	err = s.db.QueryRowContext(ctx, `SELECT used, `+s.pendingWritesSQL()+` FROM segcache_pool WHERE id=1`).Scan(&used, &pending)
 	return
 }
 
+func (c *Cache) hasMultipleSegments() bool {
+	if c.shared == nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.segCount > 1
+	}
+	s := c.shared
+	ctx, cancel := s.context()
+	defer cancel()
+	var multiple bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segcache_segments LIMIT 1 OFFSET 1)`).Scan(&multiple)
+	s.log(err)
+	return multiple
+}
+
+func (c *Cache) pendingSegmentUnlinks() int64 {
+	if c.shared != nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pendingUnlinkBytes
+}
+
+func (s *sharedCache) pendingWritesSQL() string {
+	return `(SELECT COALESCE(SUM(bytes),0) FROM segcache_writes WHERE expires>` + s.nowSQL() + `)`
+}
+
 func (c *Cache) reserveSegment(files FilePool, size int64) (string, error) {
+	if c.shared != nil && c.shared.smb != nil {
+		return c.shared.reserveSMBSegment(files, size)
+	}
+	if err := c.PrepareFileRoom(size); err != nil {
+		return "", err
+	}
 	var lease string
 	err := files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
-		if err := c.makeRoom(accounted, unwritten, size, candidates, roomPolicy{admission: true, segment: true}); err != nil {
+		if err := c.MakeFileRoom(accounted, unwritten, size, candidates); err != nil {
 			return err
 		}
 		if c.shared == nil {
@@ -372,8 +315,10 @@ func (c *Cache) reserveSegment(files FilePool, size int64) (string, error) {
 		lease = randomName()
 		ctx, cancel := s.context()
 		defer cancel()
-		_, err := s.db.ExecContext(ctx, `INSERT INTO segcache_writes(id,bytes,expires) VALUES(?,?,`+s.nowSQL()+`+600)`, lease, size)
-		return err
+		return s.tx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO segcache_writes(id,bytes,expires) VALUES(?,?,`+s.nowSQL()+`+600)`, lease, size)
+			return err
+		})
 	})
 	return lease, err
 }

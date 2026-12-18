@@ -59,6 +59,7 @@ func (c *Cache) SetDiskUsage(fn DiskUsageFunc) {
 	c.floorAtNs = 0
 	c.mu.Unlock()
 	c.floorMu.Unlock()
+	c.segmentAdmission.reset()
 	c.evict()
 }
 
@@ -67,6 +68,7 @@ func (c *Cache) SetFileDiskUsage(fn DiskUsageFunc) {
 	c.floorMu.Lock()
 	c.fileDiskFn = fn
 	c.floorMu.Unlock()
+	c.fileAdmission.reset()
 	if c.shared != nil && c.shared.fallback != nil {
 		c.shared.fallback.SetDiskUsage(fn)
 	}

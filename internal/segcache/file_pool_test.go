@@ -39,7 +39,7 @@ func startTimedNode(t *testing.T, dir string, db *sql.DB, id string, fileClock f
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { seg.Close() })
-	files, err := blobcache.Open(filepath.Join(dir, "plugin-files"), blobcache.Options{Now: fileClock, Unified: true, Shared: db != nil, SweepPeriod: -1, PoolCapacity: seg.MediaFileCapacity, MakeFileRoom: seg.MakeFileRoom, CheckVolume: seg.CheckVolume})
+	files, err := blobcache.Open(filepath.Join(dir, "plugin-files"), blobcache.Options{Now: fileClock, Unified: true, Shared: db != nil, SweepPeriod: -1, PoolCapacity: seg.MediaFileCapacity, PrepareFileRoom: seg.PrepareFileRoom, MakeFileRoom: seg.MakeFileRoom, CheckVolume: seg.CheckVolume})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestMediaPoolMixedAdmission(t *testing.T) {
 func TestMediaPoolVolumeFloor(t *testing.T) {
 	node := startMediaNode(t, t.TempDir(), nil, "a")
 	var free atomic.Int64
-	free.Store(1500)
+	free.Store(1250)
 	node.seg.SetDiskUsage(func() (int64, int64, error) { return 10000, free.Load(), nil })
 	if err := node.seg.Pin("playing", "session"); err != nil {
 		t.Fatal(err)

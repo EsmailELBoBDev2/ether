@@ -138,11 +138,13 @@ type Cache struct {
 	expPending map[string][]byte
 	expWriting bool
 
-	evictMu    sync.Mutex // serialises passes that free space; taken before floorMu
-	floorMu    sync.Mutex // guards diskFn and floor; taken before mu
-	diskFn     DiskUsageFunc
-	fileDiskFn DiskUsageFunc
-	floor      floorStat
+	evictMu          sync.Mutex // serialises passes that free space; taken before floorMu
+	floorMu          sync.Mutex // guards diskFn and floor; taken before mu
+	diskFn           DiskUsageFunc
+	fileDiskFn       DiskUsageFunc
+	floor            floorStat
+	segmentAdmission admissionSpace
+	fileAdmission    admissionSpace
 
 	protMu     sync.Mutex
 	protFn     func() map[string]bool
@@ -510,7 +512,7 @@ func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error
 		}
 	}
 	lease := ""
-	if pool != nil {
+	if pool != nil || (c.shared != nil && c.shared.smb != nil) {
 		var err error
 		lease, err = c.reserveSegment(pool, size)
 		if err != nil {
@@ -1384,7 +1386,7 @@ func (c *Cache) shouldWakeEvictLocked(nowNs int64) bool {
 			return true
 		}
 	}
-	if c.floorEnabled {
+	if c.floorEnabled && c.files == nil {
 		if !c.floorOKSnap || nowNs-c.floorAtNs >= int64(floorStatEvery) {
 			return true
 		}
@@ -1409,7 +1411,7 @@ func (c *Cache) shouldWakeSharedEvict(used int64) bool {
 			return true
 		}
 	}
-	if c.floorEnabled {
+	if c.floorEnabled && c.files == nil {
 		if !c.floorOKSnap || nowNs-c.floorAtNs >= int64(floorStatEvery) {
 			return true
 		}

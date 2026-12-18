@@ -38,6 +38,7 @@ func (a *App) openMediaFiles(disk segcache.DiskUsageFunc) error {
 		Shared:          shared,
 		CheckVolume:     checkVolume,
 		PoolCapacity:    a.cache.MediaFileCapacity,
+		PrepareFileRoom: a.cache.PrepareFileRoom,
 		MakeFileRoom:    a.cache.MakeFileRoom,
 		MakeStagingRoom: a.cache.MakeStagingRoom,
 	})

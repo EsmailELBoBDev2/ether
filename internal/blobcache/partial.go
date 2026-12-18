@@ -619,6 +619,12 @@ func (p *Partial) Reserve(total int64) error {
 		return nil
 	}
 
+	if prepare := p.n.cache.options.PrepareFileRoom; prepare != nil {
+		if err := prepare(max(0, total-max(p.fileEnd, p.reserved))); err != nil {
+			return err
+		}
+	}
+
 	unlock, e := p.n.cache.guard(context.Background())
 	if e != nil {
 		return e
@@ -802,6 +808,11 @@ func (p *Partial) ensureSpace(add int64) error {
 			// External processes may consume disk or the owner may change the
 			// budget while a large transfer is underway.
 			if p.sinceCapCheck >= 32<<20 {
+				if prepare := p.n.cache.options.PrepareFileRoom; prepare != nil {
+					if err := prepare(p.sinceCapCheck); err != nil {
+						return err
+					}
+				}
 				unlock, err := p.n.cache.guard(context.Background())
 				if err != nil {
 					return err
@@ -1104,6 +1115,11 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 	hashed, digest := stat.Size, stat.SHA256
 	if hashed != p.size {
 		return CommitResult{}, fmt.Errorf("blobcache: partial size mismatch: got %d bytes, want %d", hashed, p.size)
+	}
+	if prepare := p.n.cache.options.PrepareFileRoom; p.verifiedPut && prepare != nil {
+		if err := prepare(0); err != nil {
+			return CommitResult{}, err
+		}
 	}
 	unlock, err := p.n.cache.guard(ctx)
 	if err != nil {

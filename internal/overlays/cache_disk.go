@@ -167,8 +167,11 @@ func (c *posterCache) indexDisk(ctx context.Context) {
 	}
 	c.diskMu.Lock()
 	c.diskReady = true
+	c.diskProbeStride = 0
 	c.diskMu.Unlock()
 	if c.diskLimit > 0 {
+		// Startup enforces the configured budget. The first write samples
+		// volume headroom after the complete index has been published.
 		c.pruneDisk(root, 0, 0, "")
 	}
 }
@@ -241,19 +244,45 @@ func (c *posterCache) persistTouch(key string, epoch uint64) {
 	}
 }
 
-// pruneDisk runs with diskIO held. The budget credits a replacement, but
-// the filesystem must fit the entire temporary file before the rename.
-func (c *posterCache) pruneDisk(root *os.Root, incoming, replaced int64, keep string) bool {
+// Measure only at startup or after enough write traffic near the reserve.
+// Sampling is outside diskIO. Subtract files removed while stat was in
+// flight so an eviction cannot be credited twice.
+func (c *posterCache) prepareDiskSpace(incoming int64) bool {
+	c.diskSampleMu.Lock()
+	defer c.diskSampleMu.Unlock()
 	c.diskMu.Lock()
-	used := c.diskBytes
+	used, removed := c.diskBytes, c.diskRemoved
+	c.diskProbeTraffic += incoming
+	if c.diskProbeStride > 0 && (c.diskCap-used-incoming > c.diskProbeStride || c.diskProbeTraffic < c.diskProbeStride) {
+		c.diskMu.Unlock()
+		return true
+	}
 	c.diskMu.Unlock()
 	total, free, err := c.diskUsage(c.dir)
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	c.diskProbeTraffic = 0
 	if err != nil || total <= 0 {
 		c.diskErrors.Add(1)
 		return false
 	}
-	diskShort := segcache.MinFreeBytes(total) + incoming - free
-	needed := diskShort
+	floor := segcache.MinFreeBytes(total)
+	c.diskCap = max(used+free-floor-(c.diskRemoved-removed), 0)
+	c.diskProbeStride = min(64<<20, max(floor/4, 1))
+	return true
+}
+
+// pruneDisk runs with diskIO held. The budget credits a replacement, but
+// the filesystem must fit the entire temporary file before the rename.
+func (c *posterCache) pruneDisk(root *os.Root, incoming, replaced int64, keep string) bool {
+	c.diskMu.Lock()
+	used, cap, measured := c.diskBytes, c.diskCap, c.diskProbeStride > 0
+	c.diskMu.Unlock()
+	needed := int64(0)
+	if measured {
+		needed = used + incoming - cap
+	}
+
 	if c.diskLimit > 0 {
 		needed = max(needed, used+incoming-replaced-c.diskLimit)
 	}
@@ -287,14 +316,7 @@ func (c *posterCache) pruneDisk(root *os.Root, incoming, replaced int64, keep st
 		c.diskMu.Unlock()
 		c.diskEvictions.Add(1)
 	}
-	if remaining > 0 {
-		return false
-	}
-	if diskShort > 0 {
-		total, free, err = c.diskUsage(c.dir)
-		return err == nil && total > 0 && free-incoming >= segcache.MinFreeBytes(total)
-	}
-	return true
+	return remaining <= 0
 }
 
 func (c *posterCache) clearDisk() {

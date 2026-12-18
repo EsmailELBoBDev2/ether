@@ -13,19 +13,20 @@ import (
 
 func init() {
 	const order = "plugin_shelf_projection_order"
-	store.RegisterAfter(order, "pluginitems")
+	const schemaVersion = 78
+	store.RegisterAfterVersion(order, 3, "pluginitems", schemaVersion)
 	store.Register(order, 1, "")
 	store.Register(order, 3, "")
 	store.RegisterDialect(order, 3, store.Postgres, `CREATE INDEX IF NOT EXISTS plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,(md5(value)),value_id);`)
-	store.RegisterAfter(shelfProjectionBackfill, order)
+	store.RegisterAfterVersion(shelfProjectionBackfill, 1, order, 3)
 	store.Register(shelfProjectionBackfill, 1, "")
 	store.RegisterPostgresChunks(shelfProjectionBackfill, 1, backfillShelfReleaseChunk)
 	const seek = "plugin_shelf_projection_seek"
-	store.RegisterAfter(seek, shelfProjectionBackfill)
+	store.RegisterAfterVersion(seek, 1, shelfProjectionBackfill, 1)
 	store.Register(seek, 1, shelfReleaseOrderDDL(false))
 	store.RegisterDialect(seek, 1, store.Postgres, shelfReleaseOrderDDL(true))
-	store.Register("pluginitems", 78, shelfReleaseSchema(store.SQLite))
-	store.RegisterDialect("pluginitems", 78, store.Postgres, shelfReleaseSchema(store.Postgres))
+	store.Register("pluginitems", schemaVersion, shelfReleaseSchema(store.SQLite))
+	store.RegisterDialect("pluginitems", schemaVersion, store.Postgres, shelfReleaseSchema(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_text_release")
 	store.RegisterRestore("pluginitems_shelf_text_release", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

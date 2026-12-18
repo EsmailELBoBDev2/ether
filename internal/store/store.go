@@ -50,9 +50,10 @@ type migration struct {
 }
 
 var (
-	regMu        sync.Mutex
-	migrations   []migration
-	dependencies = map[string]map[string]bool{}
+	regMu               sync.Mutex
+	migrations          []migration
+	dependencies        = map[string]map[string]bool{}
+	versionDependencies = map[migrationVersion][]migrationVersion{}
 )
 
 // RegisterAfter declares component-level migration dependencies. Every
@@ -72,6 +73,21 @@ func RegisterAfter(component string, dependsOn ...string) {
 	for _, dependency := range dependsOn {
 		dependencies[component][dependency] = true
 	}
+}
+
+type migrationVersion struct {
+	component string
+	version   int
+}
+
+// RegisterAfterVersion orders components like RegisterAfter and excludes a
+// migration from a capped schema if its prerequisite version is excluded.
+func RegisterAfterVersion(component string, version int, dependency string, requiredVersion int) {
+	RegisterAfter(component, dependency)
+	regMu.Lock()
+	defer regMu.Unlock()
+	key := migrationVersion{component, version}
+	versionDependencies[key] = append(versionDependencies[key], migrationVersion{dependency, requiredVersion})
 }
 
 // Register adds a migration written in SQLite's dialect. Versions are per
@@ -625,9 +641,22 @@ func pendingFor(ctx context.Context) []migration {
 	if ceiling == nil {
 		return ms
 	}
+	regMu.Lock()
+	defer regMu.Unlock()
 	out := ms[:0]
+	excluded := make(map[migrationVersion]bool)
 	for _, m := range ms {
-		if top, ok := ceiling[m.component]; !ok || m.version <= top {
+		key := migrationVersion{m.component, m.version}
+		if top, capped := ceiling[m.component]; capped && m.version > top {
+			excluded[key] = true
+		}
+		for _, prerequisite := range versionDependencies[key] {
+			if excluded[prerequisite] {
+				excluded[key] = true
+				break
+			}
+		}
+		if !excluded[key] {
 			out = append(out, m)
 		}
 	}

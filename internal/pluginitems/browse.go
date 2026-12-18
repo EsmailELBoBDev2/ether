@@ -385,11 +385,8 @@ CROSS JOIN LATERAL (
 ORDER BY ` + orderBy + `
 LIMIT ?`, args
 	}
-	return `WITH _drv(item_ref) AS (
-	` + p.driver.cteSQL + `
-)
-SELECT ` + cols + `
-FROM _drv _d
+	return `SELECT ` + cols + `
+FROM (` + p.driver.cteSQL + `) _d
 CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + pageWhere + `
 ORDER BY ` + orderBy + `

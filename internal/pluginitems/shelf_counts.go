@@ -22,12 +22,14 @@ const lockShelfCountRows = " ON CONFLICT(kind,item_ref) DO UPDATE SET total=plug
 func init() {
 	store.Register("plugin_shelf_projection_order", 2, "CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref,item_ref);")
 	store.RegisterDialect("plugin_shelf_projection_order", 2, store.Postgres, `CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref COLLATE "C",item_ref);`)
+	const triggerVersion = 85
+	store.RegisterAfterVersion(shelfProjectionBackfill, 2, "pluginitems", triggerVersion)
 	store.Register(shelfProjectionBackfill, 2, "")
 	store.RegisterPostgresChunks(shelfProjectionBackfill, 2, backfillShelfItemCountChunk)
 	store.Register("pluginitems", 79, shelfCountSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 79, store.Postgres, shelfCountSchema(store.Postgres))
-	store.Register("pluginitems", 85, "")
-	store.RegisterDialect("pluginitems", 85, store.Postgres, shelfCountTriggers(store.Postgres))
+	store.Register("pluginitems", triggerVersion, "")
+	store.RegisterDialect("pluginitems", triggerVersion, store.Postgres, shelfCountTriggers(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_item_count")
 	store.RegisterRestore("pluginitems_shelf_item_count", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

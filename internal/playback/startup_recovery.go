@@ -20,7 +20,7 @@ const (
 func (s *session) noteStartupDeliveryInterruption(g *generation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed && (g == nil || s.cur == g) && s.viewing.watched < 3*time.Second {
+	if !s.closed && (g == nil || s.cur == g) && s.outputViewing.watched < 3*time.Second {
 		s.startupDeliveryInterrupted = true
 	}
 }

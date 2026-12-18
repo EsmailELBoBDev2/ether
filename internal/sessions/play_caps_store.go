@@ -132,13 +132,23 @@ func (b *Broker) persistPlayCaps(ctx context.Context, key deviceKey, caps core.C
 		b.mu.Lock()
 		current, ok := b.playCapsByDevice[key]
 		b.mu.Unlock()
-		if ok && (current.failureIdentity != identity || !current.stored.Equal(at)) {
-			return nil // The queued declaration was superseded locally.
+		if ok {
+			if current.failureIdentity != identity || !current.stored.Equal(at) {
+				return nil // The queued declaration was superseded locally.
+			}
+			return b.writePlayCaps(ctx, key, current.caps, at, identity)
 		}
 		return b.writePlayCaps(ctx, key, caps, at, identity)
 	}
 	if b.deliveryWrites != nil {
-		b.deliveryWrites.Enqueue("play-caps/"+strconv.FormatInt(key.viewer, 10)+"/"+string(key.protocol)+"/"+key.device, write)
+		// Check and enqueue under the same lock so an older caller cannot
+		// replace the newer declaration in the outbox.
+		b.mu.Lock()
+		current := b.playCapsByDevice[key]
+		if current.failureIdentity == identity && current.stored.Equal(at) {
+			b.deliveryWrites.Enqueue("play-caps/"+strconv.FormatInt(key.viewer, 10)+"/"+string(key.protocol)+"/"+key.device, write)
+		}
+		b.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

@@ -321,6 +321,7 @@ type session struct {
 	viewerAt              time.Time
 	viewerState           string
 	viewing               viewingClock          // guarded by mu
+	outputViewing         viewingClock          // guarded by mu
 	choiceStartSet        bool                  // guarded by mu; tracks real-play duration on an explicit version
 	choiceLastPos         time.Duration         // guarded by mu
 	choicePlayed          time.Duration         // guarded by mu
@@ -823,6 +824,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.VersionPick = cmp.Or(s.pickedVersionSlot(), s.prefer)
 	}
 	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
+	ps.OutputWatched = s.outputViewing.watched
 	ps.PlaybackInfoRead = s.playbackInfoRead
 	if !caps.NoPlaybackTelemetry {
 		ps.Experience = s.exp.snapshot(now)

@@ -149,7 +149,7 @@ func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) 
 		return
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
-	if !ok || ps == nil || ps.Watched < startupSuccessProgress ||
+	if !ok || ps == nil || ps.OutputWatched < startupSuccessProgress ||
 		ps.Experience == nil || !ps.Experience.Pictured || ps.Experience.PicturedAt.IsZero() {
 		return
 	}
@@ -160,7 +160,7 @@ func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) 
 	pictured := ps.Experience.PicturedAt
 	b.mu.Lock()
 	current := b.sessions[s.public.ID]
-	if current == nil || current.playID != s.playID || !pictured.After(current.startupSuccessAt) {
+	if current == nil || current.playID != s.playID || current.playbackID != s.playbackID || !pictured.After(current.startupSuccessAt) {
 		b.mu.Unlock()
 		return
 	}

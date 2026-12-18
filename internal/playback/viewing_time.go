@@ -33,10 +33,12 @@ type viewingClock struct {
 func (s *session) observeViewing(now time.Time, pos time.Duration, state string, credit bool) {
 	if (!s.caps.NoPlaybackTelemetry || s.adapterReported) && s.exp.pictureAt.IsZero() {
 		s.viewing.observe(now, pos, state, false)
+		s.outputViewing.observe(now, pos, state, false)
 		s.viewing.reached = 0
 		return
 	}
 	s.viewing.observe(now, pos, state, credit)
+	s.outputViewing.observe(now, pos, state, credit)
 }
 
 // observe accounts one viewer report. The interval since the previous

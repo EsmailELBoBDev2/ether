@@ -1375,6 +1375,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						s.failovers, s.downFailovers, s.stallContinues = 0, 0, 0
 						s.inputFailureReason = ""
 						s.startupDeliveryInterrupted = false
+						s.outputViewing = viewingClock{}
 						s.deliveredOutput, s.deliveredOutputAt = nil, time.Time{}
 						if s.cur != nil {
 							s.cur.loopbackFailure.Store(nil)
@@ -3024,6 +3025,10 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			m.reg.poke()
 		}
 		s.decision, s.explicit = d.Kind, true
+		if prev := s.deliveryDecision; prev != nil && (prev.Kind != d.Kind || prev.VideoCopy != d.VideoCopy ||
+			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.MaxWidth != d.MaxWidth) {
+			s.outputViewing = viewingClock{}
+		}
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason
 		s.decisionVideoCopy, s.decisionAudioCopy = hasVideo && d.VideoCopy, d.AudioCopy

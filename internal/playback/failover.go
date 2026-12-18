@@ -3465,6 +3465,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if fo.stillNeeded != nil && !fo.stillNeeded() {
 		return cur, nil
 	}
+	if fo.ownerBlocked || fo.slowSource || fo.sourceStarved || fo.hardStall || fo.startup || fo.inputFailure || unreadable {
+		s.noteStartupDeliveryInterruption(cur)
+	}
 	if fo.ownerBlocked {
 		if direct && !s.canRestartDirectPlay() {
 			if hls, ok := m.deps.HLSLookup(s.id); !ok || hls == nil {

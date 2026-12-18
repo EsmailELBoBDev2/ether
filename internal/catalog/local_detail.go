@@ -43,7 +43,23 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return nil, err
 	}
-
+	if key.Kind() == core.KindShow && (stored == nil || !stored.detail) {
+		held, readErr := c.hasStoredShowChildren(ctx, key)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if held {
+			if stored == nil {
+				return nil, core.ErrNotFound
+			}
+			// The minimum read skipped facts needed for viewer policy.
+			title, readErr := c.StoredTitle(ctx, key)
+			if readErr == nil {
+				c.loadSeasonsLater(ctx, key.TMDB(), nil)
+			}
+			return title, readErr
+		}
+	}
 	if err == nil && (stored.detail || key.Kind() == core.KindEpisode) {
 		if !core.CompleteEpisodeList(ctx, key) {
 			c.loadSeasonsLater(ctx, key.TMDB(), nil)
@@ -145,57 +161,6 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 		return nil, err
 	}
 
-	// A legacy writer could commit a show without its season summaries.
-	// Repair that gap using the same publication flight as a cold open.
-	if len(items) == 0 {
-		hasSummaries := func(readCtx context.Context) (bool, error) {
-			var stored bool
-			err := c.db.QueryRowContext(readCtx, `SELECT EXISTS(SELECT 1`+c.indexedSeasonSummaries()+`)`, show.Key).Scan(&stored)
-			return stored, err
-		}
-		stored, err := hasSummaries(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !stored {
-			var held bool
-			err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles`+
-				c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type='episode' AND key<5000000000000000)`, show.Key).Scan(&held)
-			if err != nil {
-				return nil, err
-			}
-			if held {
-				if !c.refreshMissed(refresh) {
-					_ = c.hydrate(ctx, refresh, 0, repair)
-					core.ReportDetailPending(ctx, show.Key, "seasons", "episodes")
-				}
-				return items, ctx.Err()
-			}
-			if show.ChildCount == 0 {
-				return items, nil
-			}
-			err = c.refreshMissError(refresh)
-			if err == nil {
-				err = c.waitForPublication(ctx, refresh, func(bg context.Context) error {
-					if stored, err := hasSummaries(bg); stored || err != nil {
-						return err
-					}
-					return repair(bg)
-				})
-			}
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			var readErr error
-			items, readErr = read()
-			if readErr != nil || len(items) > 0 {
-				return items, readErr
-			}
-			if err != nil {
-				return nil, coldPublicationError(err)
-			}
-		}
-	}
 	if !core.CompleteEpisodeList(ctx, show.Key) {
 		running, loadErr := c.loadSeasonsLater(ctx, show.Key.TMDB(), nil)
 		for _, item := range items {
@@ -286,12 +251,21 @@ func (c *Catalog) seasonsFromStoredEpisodes(ctx context.Context, show core.Title
 	return items, rows.Err()
 }
 
+// Use raw row presence to decide whether publication can wait. Release and
+// viewer policy are applied independently when projecting the stored page.
+func (c *Catalog) hasStoredShowChildren(ctx context.Context, key core.RatingKey) (bool, error) {
+	var held bool
+	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles`+
+		c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type IN ('season','episode') AND key<5000000000000000)`, key).Scan(&held)
+	return held, err
+}
+
 func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fillErr error) (*core.Title, error) {
 	if errors.Is(fillErr, context.Canceled) {
 		return nil, fillErr
 	}
 	stored, err := c.loadByKey(ctx, key)
-	if err == nil && stored.detail {
+	if err == nil {
 		return &stored.t, nil
 	}
 	if err != nil && !errors.Is(err, core.ErrNotFound) {

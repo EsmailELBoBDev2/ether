@@ -451,11 +451,29 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 	if err == nil && c.showFresh(st) {
 		return &st.t, nil
 	}
-	// A list summary is a read-through fallback, never a foreground mirror.
-	summary, fromList := c.listSummary(key)
-	if errors.Is(err, core.ErrNotFound) && fromList {
-		st = &storedTitle{t: summary}
-		err = nil
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return nil, err
+	}
+	strict := scheduleRefresh(ctx)
+	held := false
+	if !strict && (st == nil || !st.detail) {
+		var readErr error
+		held, readErr = c.hasStoredShowChildren(ctx, key)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if held && st == nil {
+			return nil, core.ErrNotFound
+		}
+	}
+	// List summaries can back ordinary reads while their details refresh.
+	// An explicit open uses the persisted row or waits for publication.
+	var fromList bool
+	if st == nil && !core.ColdDetail(ctx, key) {
+		var summary core.Title
+		if summary, fromList = c.listSummary(key); fromList {
+			st, err = &storedTitle{t: summary}, nil
+		}
 	}
 	if !c.TMDBConfigured() {
 		if err != nil {
@@ -463,8 +481,7 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return &st.t, nil
 	}
-	strict := scheduleRefresh(ctx)
-	cold := !strict && core.ColdDetail(ctx, key) && (err != nil || !st.detail)
+	cold := !strict && !held && core.ColdDetail(ctx, key) && (st == nil || !st.detail)
 	if miss := c.refreshMissError(showRefreshKey(id)); miss != nil {
 		if cold {
 			return c.showAfterColdWait(ctx, key, miss)
@@ -506,7 +523,7 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return c.showAfterColdWait(ctx, key, fillErr)
 	}
-	wait := c.listReadWait(err == nil && st.detail, fromList)
+	wait := c.listReadWait(held || (st != nil && st.detail), fromList)
 	if strict {
 		wait = hydrateWait
 	}

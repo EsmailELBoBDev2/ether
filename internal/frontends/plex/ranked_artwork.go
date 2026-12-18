@@ -253,7 +253,12 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 		data, _, _ = s.renderPlaceholderStudio(r, title, width)
 	}
 	if len(data) == 0 && title.PosterPath != "" && s.svc().images != nil {
-		image, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.PosterPath, tmdbSize(kitimages.PosterWidthBucket(width))), s.now())
+		sourceCtx, sourceWidth := r.Context(), kitimages.PosterWidthBucket(width)
+		if !wide {
+			sourceCtx = artwork.WithPosterRenderSource(sourceCtx)
+			sourceWidth = kitimages.PortraitCanvasWidth(sourceCtx, sourceWidth)
+		}
+		image, err := s.svc().images.Get(sourceCtx, s.svc().imageURL(title.PosterPath, tmdbSize(sourceWidth)), s.now())
 		if err != nil {
 			return false
 		}

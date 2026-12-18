@@ -30,8 +30,17 @@ func BenchmarkPosterBurst(b *testing.B) {
 		name   string
 		width  int
 		source int
-	}{{"Web240", 240, 0}, {"Photo300", 300, 0}, {"Web480", 480, 0}, {"TV780", 780, 0}, {"Web480Stock", 480, 500}, {"Web480Working", 480, 780}} {
+	}{{"Web240", 240, 0}, {"Photo300", 300, 0}, {"Web480", 480, 0}, {"TV780", 780, 0}, {"Web480Stock", 480, 500}, {"Web480Working", 480, 780}, {"Web480Release", 480, 500}} {
 		for _, kind := range []string{"Studio", "Ranked"} {
+			if client.name == "Web480Release" && kind != "Studio" {
+				continue
+			}
+			style, elements := style, elements
+			if client.name == "Web480Release" {
+				style.Canvas = nil
+				style.StatusFrame = &StatusFrame{Enabled: true, Thickness: 8, Radius: 22, Shadow: true, Banner: "top"}
+				elements.Frame = &frameMark{Label: "Newly added", Fallback: "Newly added", Color: "#116C57"}
+			}
 			for _, state := range []string{"Cold", "Warm", "DiskWarm"} {
 				b.Run(client.name+"/"+kind+"/"+state, func(b *testing.B) {
 					sources, ok := fixtures[client.source]

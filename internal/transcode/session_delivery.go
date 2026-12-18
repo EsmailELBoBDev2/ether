@@ -100,6 +100,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	}
 	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input, epoch: s.clientPullEpoch}
 	readyAtRequest := s.done[t][n]
+	// The final segment can still gain muxer output after its first file is published.
 	_, tailAtRequest, _ := s.segmentTailLocked(t, n)
 	paced := !readyAtRequest || tailAtRequest != segmentReady
 	// An EVENT client can prefetch a little past the measured prefix while

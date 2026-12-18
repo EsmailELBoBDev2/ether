@@ -162,6 +162,9 @@ type Options struct {
 	// fixtureNow supplies a shared clock to time-sensitive fixture services.
 	fixtureNow           func() time.Time
 	fixturePerfTracePath string
+	// fixtureEphemeralFrontendPorts binds each dedicated fixture listener to
+	// an OS-assigned loopback port at startup.
+	fixtureEphemeralFrontendPorts bool
 	// fixtureDisableAvailability lets catalog-only fixtures ignore provider availability from startup.
 	fixtureDisableAvailability bool
 	// fixtureDisablePluginScheduler keeps plugin scheduling and marketplace refreshes out of response fixtures.

@@ -96,7 +96,7 @@ END $f$;
 `)
 	store.Register("viewer_policy", 15, "")
 	store.RegisterDialect("viewer_policy", 15, store.Postgres, `
-CREATE FUNCTION viewer_policy_fold_pending(batch_limit INTEGER) RETURNS INTEGER LANGUAGE plpgsql AS $f$
+CREATE OR REPLACE FUNCTION viewer_policy_fold_pending(batch_limit INTEGER) RETURNS INTEGER LANGUAGE plpgsql AS $f$
 DECLARE
  claimed BIGINT[];
 BEGIN

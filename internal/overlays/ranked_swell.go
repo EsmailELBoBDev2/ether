@@ -23,13 +23,12 @@ func paintRankedSwell(dst *image.RGBA, rank int) {
 		width, correction = 104, 1
 	}
 
-	// The cover is premultiplied RGBA. Making it opaque flattens it over
-	// black before blurring and compositing, including for transparent inputs.
-	for i := 3; i < len(dst.Pix); i += 4 {
-		dst.Pix[i] = 255
-	}
-
-	area := image.Rect(0, int(math.Floor(241*scale)), int(math.Ceil((width+1.25)*scale)), int(math.Ceil(509*scale)))
+	// Keep the 2.5 px stroke centered at the reference size. At larger
+	// sizes cap its outward extent at 1.25 output pixels, so even pixels
+	// partially covered by antialiasing stay within 2 px of the curve
+	// (measured from pixel centers).
+	innerStroke, outerStroke := 1.25*scale, min(1.25*scale, 1.25)
+	area := image.Rect(0, int(math.Floor(241*scale)), int(math.Ceil(width*scale+outerStroke)), int(math.Ceil(509*scale)))
 	points := [...]swellPoint{
 		{0, 241}, {0, 305}, {width, 292}, {width, 375},
 		{width, 458}, {0, 445}, {0, 509},
@@ -54,23 +53,24 @@ func paintRankedSwell(dst *image.RGBA, rank int) {
 		tint := image.NewUniform(color.NRGBA{R: 13, G: 17, B: 23, A: uint8(math.Round(alpha * 255))})
 		draw.Draw(blur, image.Rect(x, area.Min.Y, x+1, area.Max.Y), tint, image.Point{}, draw.Over)
 	}
+	raster.Reset(area.Dx(), area.Dy())
+	if traceSwellNumeral(raster, rank, scale, (width/2-3-correction)*scale, 375*scale-float64(area.Min.Y)) {
+		raster.Draw(blur, area, image.NewUniform(color.NRGBA{R: 255, G: 250, B: 242, A: 245}), image.Point{})
+	}
 	draw.DrawMask(dst, area, blur, area.Min, mask, area.Min, draw.Over)
 
 	raster.Reset(area.Dx(), area.Dy())
-	strokeSwellCurve(raster, points, 1.25*scale)
-	raster.Draw(dst, area, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 92}), image.Point{})
-
-	raster.Reset(area.Dx(), area.Dy())
-	if traceSwellNumeral(raster, rank, scale, (width/2-3-correction)*scale, 375*scale-float64(area.Min.Y)) {
-		raster.Draw(dst, area, image.NewUniform(color.NRGBA{R: 255, G: 250, B: 242, A: 245}), image.Point{})
-	}
+	strokeSwellCurve(raster, points, innerStroke, outerStroke)
+	stroke := image.NewAlpha(area)
+	raster.Draw(stroke, area, image.Opaque, image.Point{})
+	draw.DrawMask(dst, area, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 92}), image.Point{}, stroke, area.Min, draw.Over)
 }
 
 type swellPoint struct{ x, y float64 }
 
 // Trace the two offsets of the open cubic path. Each end joins across the
 // normal to form a butt cap, with no stroke down the poster edge.
-func strokeSwellCurve(raster *vector.Rasterizer, points [7]swellPoint, halfWidth float64) {
+func strokeSwellCurve(raster *vector.Rasterizer, points [7]swellPoint, innerWidth, outerWidth float64) {
 	const steps = 128
 	var left, right [2*steps + 1]swellPoint
 	for i := range left {
@@ -82,9 +82,10 @@ func strokeSwellCurve(raster *vector.Rasterizer, points [7]swellPoint, halfWidth
 		y := u*u*u*a.y + 3*u*u*t*b.y + 3*u*t*t*c.y + t*t*t*d.y
 		dx := u*u*(b.x-a.x) + 2*u*t*(c.x-b.x) + t*t*(d.x-c.x)
 		dy := u*u*(b.y-a.y) + 2*u*t*(c.y-b.y) + t*t*(d.y-c.y)
-		offset := halfWidth / math.Hypot(dx, dy)
-		left[i] = swellPoint{x - dy*offset, y + dx*offset}
-		right[i] = swellPoint{x + dy*offset, y - dx*offset}
+		length := math.Hypot(dx, dy)
+		nx, ny := dy/length, -dx/length
+		left[i] = swellPoint{x - nx*innerWidth, y - ny*innerWidth}
+		right[i] = swellPoint{x + nx*outerWidth, y + ny*outerWidth}
 	}
 	raster.MoveTo(float32(left[0].x), float32(left[0].y))
 	for _, p := range left[1:] {
@@ -194,6 +195,8 @@ func swellGaussian(src *image.RGBA, area image.Rectangle, scale float64) *image.
 				b += p[2] * weight
 			}
 			offset := y*out.Stride + x*4
+			// Sample premultiplied channels as opaque black-backed color
+			// for the panel without changing the cover's alpha.
 			out.Pix[offset+0] = uint8(r + 0.5)
 			out.Pix[offset+1] = uint8(g + 0.5)
 			out.Pix[offset+2] = uint8(b + 0.5)

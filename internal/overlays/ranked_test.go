@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"testing"
 
@@ -162,8 +163,29 @@ func TestRankedSwellKeepsNumberInsidePoster(t *testing.T) {
 		if px := composite.RGBAAt(width, 375); px.R < 228 || px.R > 236 {
 			t.Fatalf("rank %d curve stroke = %v", rank, px)
 		}
-		if px := composite.RGBAAt(width+2, 375); px != poster.RGBAAt(width+2, 375) {
-			t.Fatalf("rank %d changed artwork outside curve: %v", rank, px)
+		// At the widest point the centered stroke can cover the next two
+		// columns. Compare against the resized cover beyond that band.
+		cover := image.NewRGBA(composite.Bounds())
+		scaleRankedCover(cover, poster)
+		if px, want := composite.RGBAAt(width+2, 375), cover.RGBAAt(width+2, 375); px != want {
+			t.Fatalf("rank %d changed artwork outside curve: got %v, want %v", rank, px, want)
+		}
+	}
+}
+
+func TestRankedSwellPreservesCoverAlphaOutsidePanel(t *testing.T) {
+	const width = 1000
+	poster := image.NewUniform(color.RGBA{R: 95, G: 73, B: 51, A: 128})
+	cover := image.NewRGBA(image.Rect(0, 0, width, width*3/2))
+	draw.Draw(cover, cover.Bounds(), poster, image.Point{}, draw.Src)
+	original := cover.RGBAAt(0, 0)
+	paintRankedSwell(cover, 1)
+
+	// Include points inside the panel's bounding rectangle but clear of
+	// the curve, as well as the first column beyond the stroke at midline.
+	for _, pt := range []image.Point{{0, 100}, {150, 500}, {174, 750}, {150, 1000}, {0, 1400}} {
+		if px := cover.RGBAAt(pt.X, pt.Y); px != original {
+			t.Errorf("changed artwork outside curve at %v: got %v, want %v", pt, px, original)
 		}
 	}
 }

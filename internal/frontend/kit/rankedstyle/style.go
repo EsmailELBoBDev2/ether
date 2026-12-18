@@ -13,7 +13,7 @@ const (
 
 	// RendererVersion versions the generated cache. Bump it when rank
 	// rendering changes, including the landscape composite.
-	RendererVersion = "2"
+	RendererVersion = "4"
 	Version         = Portrait + "-" + RendererVersion
 	QueryParam      = "rs"
 )

@@ -237,9 +237,39 @@ func TestPostgresRareStudiosBrowsePlan(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows.Close()
-		if got := plan.String(); !strings.Contains(got, "catalog_studios_studio") ||
-			!strings.Contains(got, "catalog_titles_pkey") ||
-			strings.Contains(got, "catalog_studio_names") {
+		got := plan.String()
+		lines := strings.Split(got, "\n")
+		var studioScan, titleLookup, innerSort bool
+		for i, line := range lines {
+			node := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "->"))
+			if strings.Contains(node+" ", " using catalog_studios_studio on catalog_studios ") ||
+				node == "Bitmap Index Scan on catalog_studios_studio" {
+				studioScan = true
+			}
+			// The page sort sits above both branches. Reject a sort inside the title lookup branch.
+			if studioScan && (node == "Sort" || node == "Incremental Sort") {
+				innerSort = true
+			}
+			scan, _, onTitles := strings.Cut(node+" ", " on catalog_titles ")
+			if !onTitles {
+				continue
+			}
+			// Both title indexes lead with key.
+			index, indexed := strings.CutPrefix(scan, "Index Scan using ")
+			if !indexed {
+				index, indexed = strings.CutPrefix(scan, "Index Only Scan using ")
+			}
+			if !studioScan || innerSort || !indexed ||
+				(index != "catalog_titles_pkey" && index != "catalog_titles_console_candidate_page") {
+				t.Fatalf("%v: expected studio index followed by title key lookups:\n%s", sort, got)
+			}
+			cond := strings.TrimSpace(lines[i+1])
+			if cond != "Index Cond: (key = s.key)" && cond != "Index Cond: (key = studio_matches.key)" {
+				t.Fatalf("%v: expected title lookup by studio key:\n%s", sort, got)
+			}
+			titleLookup = true
+		}
+		if !titleLookup || strings.Contains(got, "catalog_studio_names") {
 			t.Fatalf("%v: expected studio index followed by title key lookups:\n%s", sort, got)
 		}
 	}

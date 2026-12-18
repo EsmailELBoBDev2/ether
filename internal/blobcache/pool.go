@@ -450,28 +450,36 @@ func (n *Namespace) partialDispositionLocked(id string) disposition {
 
 // ProtectedBytes counts retained files and resident bytes protected by active readers or writers.
 func (c *Cache) ProtectedBytes() int64 {
+	_, protected, _ := c.DiskSpace()
+	return protected
+}
+
+// DiskSpace counts resident bytes and the subset that eviction must preserve.
+func (c *Cache) DiskSpace() (retained, protected int64, err error) {
 	unlock, err := c.readGuard()
 	if err != nil {
-		return 0
+		return 0, 0, err
 	}
 	defer unlock()
-	var bytes int64
 	for _, n := range c.listNamespaces() {
 		n.mu.Lock()
-		bytes += n.retainedBytes
+		retained += n.used
+		protected += n.retainedBytes
 		for h := range n.busyReadersLocked() {
 			if e := n.blobs[h]; e != nil && fileDisposition(e, true) == fileReading {
-				bytes += e.Size
+				protected += e.Size
 			}
 		}
 		for id, pe := range n.partials {
+			size := pe.Size - pe.Holes
+			retained += size
 			if n.partialDispositionLocked(id) != fileIdle {
-				bytes += pe.Size - pe.Holes
+				protected += size
 			}
 		}
 		n.mu.Unlock()
 	}
-	return bytes
+	return retained, protected, nil
 }
 
 func (c *Cache) filesLocked() []FileInfo {

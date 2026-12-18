@@ -111,6 +111,8 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 
 	if pg, ok := a.cluster.(*cluster.Postgres); ok {
 		a.closers = append(a.closers, a.catalog.FollowCatalogueChanges(pg, pg.BusConnected))
+	} else if store.DialectOf(a.db) == store.Postgres {
+		a.closers = append(a.closers, a.catalog.FollowCatalogueChanges(nil, nil))
 	}
 	var stopJobs context.CancelFunc
 	a.catalogJobs, stopJobs = context.WithCancel(context.WithoutCancel(ctx))

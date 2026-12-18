@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -69,10 +70,41 @@ CREATE TRIGGER ether_catalog_home_release_change AFTER INSERT OR UPDATE OR DELET
 CREATE TRIGGER ether_catalog_collections_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_collections
 	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 `)
+	store.Register(browseComponent, 3, "")
+	store.RegisterDialect(browseComponent, 3, store.Postgres, `
+CREATE FUNCTION catalog_queue_commit(schema_name TEXT) RETURNS void LANGUAGE plpgsql
+SET client_min_messages TO notice AS $$
+BEGIN
+	IF current_setting('ether.catalog_commit_queued', true) IS DISTINCT FROM schema_name THEN
+		INSERT INTO catalog_commit_pending VALUES (txid_current()) ON CONFLICT DO NOTHING;
+		PERFORM set_config('ether.catalog_commit_queued', schema_name, true);
+		PERFORM pg_notify('ether_cache_invalidation', schema_name || chr(10) || 'catalog-tallies');
+		RAISE NOTICE USING ERRCODE = 'ET042', MESSAGE = 'Ether catalogue commit pending';
+	END IF;
+END $$;
+CREATE OR REPLACE FUNCTION ether_catalog_tallies_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	PERFORM catalog_queue_commit(TG_TABLE_SCHEMA);
+	RETURN NULL;
+END $$;
+`)
+
 	// Each writer inserts a transaction-private marker. Listeners fold
 	// committed markers separately, outside the catalogue transaction.
 	store.RegisterLocalTable("catalog_commit_revision")
 	store.RegisterLocalTable("catalog_commit_pending")
+
+	store.RegisterRestore(browseComponent, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreDialect(ctx) != store.Postgres {
+			return nil, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			// Publish one change for the restored sources. PostgreSQL's
+			// bulk restore suspended their usual statement triggers.
+			_, err := tx.ExecContext(ctx, "SELECT catalog_queue_commit(current_schema())")
+			return err
+		}, nil
+	}, "catalog_commit_revision", "catalog_commit_pending")
 
 	// SQLite has no commit notification. The revision lives in the same
 	// transaction as the tallies, including direct writes and rebuilds.

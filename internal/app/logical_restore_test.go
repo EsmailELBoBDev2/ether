@@ -106,7 +106,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 				if table == "catalog_facet_ids" || table == "catalog_facet_id_queue" {
 					continue
 				}
-				if table == "catalog_stats_revision" {
+				if table == "catalog_stats_revision" || table == "catalog_commit_revision" || table == "catalog_commit_pending" {
 					continue
 				}
 				if table != "viewer_policy_epoch" && table != "livetv_channel_epoch" && table != "vault_search_gen" && got[table] != rows {

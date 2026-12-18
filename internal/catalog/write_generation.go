@@ -24,41 +24,47 @@ func (g *catalogueWriteGeneration) following() bool {
 	return connected != nil && (*connected)()
 }
 
-// FollowCatalogueChanges ages the same generation as local writes on each
-// committed database notification and after each listener reconnect.
+// FollowCatalogueChanges starts post-commit folding on every PostgreSQL
+// node. A shared listener also invalidates caches and catches up pending
+// markers after reconnect. Standalone nodes pass a nil bus.
 func (c *Catalog) FollowCatalogueChanges(bus clusterbus.Bus, connected func() bool) func() {
-	disconnected := func() bool { return false }
-	c.writeGen.connected.Store(&disconnected)
 	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
-	invalidate := func([]byte) { c.writeGen.Add(1) }
-	committed := func(payload []byte) {
-		invalidate(payload)
+	queueFold := func() {
 		select {
 		case wake <- struct{}{}:
 		default:
 		}
 	}
-	changed := bus.Subscribe("catalog-tallies", committed)
-	resync := bus.Subscribe(clusterbus.TopicResync, committed)
-	disconnect := bus.Subscribe(clusterbus.TopicDisconnected, invalidate)
+	stopLocal := store.FollowPostgresCatalogueCommits(c.db, queueFold)
+	var unsubscribers []func()
+	if bus != nil {
+		invalidate := func([]byte) { c.writeGen.Add(1) }
+		committed := func(payload []byte) {
+			invalidate(payload)
+			queueFold()
+		}
+		unsubscribers = append(unsubscribers,
+			bus.Subscribe("catalog-tallies", committed),
+			bus.Subscribe(clusterbus.TopicResync, committed),
+			bus.Subscribe(clusterbus.TopicDisconnected, invalidate),
+		)
+		c.writeGen.Add(1)
+		c.writeGen.connected.Store(&connected)
+	}
 	if c.db != nil && store.DialectOf(c.db) == store.Postgres {
 		go c.foldCatalogueCommits(ctx, wake, done)
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
+		queueFold()
 	} else {
 		close(done)
 	}
-	c.writeGen.Add(1)
-	c.writeGen.connected.Store(&connected)
 	return func() {
-		c.writeGen.connected.Store(&disconnected)
-		changed()
-		resync()
-		disconnect()
+		stopLocal()
+		for _, unsubscribe := range unsubscribers {
+			unsubscribe()
+		}
+		c.writeGen.connected.Store(nil)
 		cancel()
 		<-done
 	}
@@ -118,7 +124,7 @@ WITH claimed AS (
 )
 SELECT COALESCE((SELECT n FROM bumped),0)`
 
-// foldCatalogueCommits runs only after a commit notification or resync.
+// foldCatalogueCommits runs at startup and on post-commit or reconnect signals.
 // Each batch is a short, independent PostgreSQL autocommit statement.
 func (c *Catalog) foldCatalogueCommits(ctx context.Context, wake <-chan struct{}, done chan<- struct{}) {
 	defer close(done)

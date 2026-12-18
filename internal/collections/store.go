@@ -19,6 +19,7 @@ import (
 
 func init() {
 	store.Register("collections_studio_order", 1, `CREATE INDEX collections_specs_studio_order ON collections_specs(builtin,id);`)
+	store.Register("collections_studio_order", 2, `CREATE INDEX collections_specs_snapshot_order ON collections_specs(builtin DESC,id);`)
 	store.RegisterAfter("collections_studio_order", "collections")
 	libraryfilter.RegisterMediaTypeMigration("collections", 9, "collections_specs", "spec_json", "id")
 	// Profile membership checks seek one title within a collection, independent of its size.

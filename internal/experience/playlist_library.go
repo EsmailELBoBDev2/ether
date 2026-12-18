@@ -699,6 +699,9 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 		case core.KindShow:
 			expansionCtx := core.WithCompleteEpisodeList(core.WithColdDetail(ctx, key), key)
 			if _, err := s.item(expansionCtx, v, key); err != nil {
+				if len(keys) > 1 && errors.Is(err, core.ErrDetailPending) {
+					continue
+				}
 				return nil, false, err
 			}
 			var eps []core.Title
@@ -706,6 +709,9 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 				var err error
 				eps, err = s.d.Grandchildren(expansionCtx, v, key)
 				if err != nil {
+					if len(keys) > 1 && errors.Is(err, core.ErrDetailPending) {
+						continue
+					}
 					return nil, false, err
 				}
 			} else if s.d.Children != nil {

@@ -2277,10 +2277,26 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	i.seriesPlayQuery(r, v, &q)
-	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), requested), v, device(r), key, q)
+	ctx := frontend.WithColdDetail(r.Context(), requested)
+	pending := func() bool { return false }
+	if requested == key && key.Kind() == frontend.KindShow {
+		ctx, pending = frontend.WithPendingEpisodeList(ctx, key)
+		if q.Season == nil && !q.FilterByProviderIDs {
+			ctx = frontend.WithCompleteEpisodeList(ctx, key)
+		}
+	}
+	page, err := i.host.Experience.Children(ctx, v, device(r), key, q)
+	if errors.Is(err, frontend.ErrDetailPending) {
+		w.Header().Set("Cache-Control", "no-store")
+		i.pageWithVersion(w, r, v, frontend.Page{}, q.Offset, q.StartAt, version)
+		return
+	}
 	if err != nil {
 		writeShowLookupError(w, r, err)
 		return
+	}
+	if pending() {
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)
 }

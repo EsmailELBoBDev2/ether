@@ -434,7 +434,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return time.Time{}
 		}
 		return a.availability.EpisodesSettledBefore(ctx)
-	}, StoredEpisodes: experience.StoredEpisodeDeps{Page: a.catalog.StoredEpisodesByKey, Count: a.catalog.CountStoredEpisodes, Unranked: a.catalog.EpisodesUnranked, Searchable: a.catalog.CanSearchStoredChildren, HiddenSpecials: func(ctx context.Context, u *core.User) ([]core.RatingKey, error) {
+	}, StoredEpisodes: experience.StoredEpisodeDeps{ShowReady: a.catalog.ShowEpisodeListReady, Page: a.catalog.StoredEpisodesByKey, Count: a.catalog.CountStoredEpisodes, Unranked: a.catalog.EpisodesUnranked, Searchable: a.catalog.CanSearchStoredChildren, HiddenSpecials: func(ctx context.Context, u *core.User) ([]core.RatingKey, error) {
 		if a.episodeorder == nil {
 			return nil, nil
 		}

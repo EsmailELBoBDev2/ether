@@ -1499,8 +1499,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx = frontend.WithColdDetail(ctx, k)
+	pending := func() bool { return false }
 	if k.Kind() == frontend.KindShow {
 		ctx = frontend.WithCompleteEpisodeList(ctx, k)
+		ctx, pending = frontend.WithPendingEpisodeList(ctx, k)
 	}
 	parent, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, k)
 	watchlistParent := false
@@ -1512,6 +1514,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
+		if k.Kind() == frontend.KindShow {
+			s.write(w, r, pendingDetailContainer(w))
+			return
+		}
 		s.writePendingDetail(w, r, err)
 		return
 	}
@@ -1580,6 +1586,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		eps = []frontend.Title{*parent}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
+		if k.Kind() == frontend.KindShow {
+			s.write(w, r, pendingDetailContainer(w))
+			return
+		}
 		s.writePendingDetail(w, r, err)
 		return
 	}
@@ -1650,6 +1660,9 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	mc.Size = len(mc.Metadata)
 	if pr.HasPage {
 		mc.SetPage(lo, len(eps))
+	}
+	if pending() {
+		markDetailPending(w, mc)
 	}
 	s.write(w, r, mc)
 }

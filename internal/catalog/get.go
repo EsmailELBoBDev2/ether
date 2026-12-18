@@ -1403,6 +1403,16 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	return out, nil
 }
 
+// ShowEpisodeListReady reports whether an indexed show page can use the
+// canonical mirror without bypassing an outstanding season publication.
+func (c *Catalog) ShowEpisodeListReady(ctx context.Context, key core.RatingKey) (bool, error) {
+	if !c.TMDBConfigured() || key.Allocated() {
+		return true, nil
+	}
+	ready, _, err := c.showEpisodeListState(ctx, key)
+	return ready, err
+}
+
 func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
 	ready, held, err := c.showEpisodeListState(ctx, key)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
+	"github.com/braedonsaunders/ether/internal/homepublish"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -1029,34 +1030,55 @@ func (e *Engine) Activity(ctx context.Context, days int) ([]core.ActivityDay, er
 // ViewerStats returns a snapshot for the requested viewers. Refreshing the
 // aggregate never queries history on this path. A cold read signals the
 // scheduler and returns the usual empty totals while the snapshot is built.
+const viewerStatsOutputKind = "viewer-stats-v1"
+
+// ViewerStats reads the last published aggregates by viewer. On first use,
+// the scheduler refreshes missing or stale statistics off the request path.
 func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]core.ViewerStats, error) {
-	if err := ctx.Err(); err != nil {
+	var present bool
+	stamp, err := homepublish.Read(ctx, e.opts.DB, viewerStatsOutputKind, "", 0, &present)
+	if err != nil {
 		return nil, err
 	}
-	e.viewerStatsMu.RLock()
-	snapshot := e.viewerStats
-	e.viewerStatsMu.RUnlock()
-	if snapshot == nil && e.viewerStatsWake != nil {
-		e.viewerStatsWakeOnce.Do(func() { close(e.viewerStatsWake) })
+	if e.viewerStatsWake != nil && (!present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery) {
+		select {
+		case e.viewerStatsWake <- struct{}{}:
+		default:
+		}
 	}
 	out := make(map[int64]core.ViewerStats, len(userIDs))
 	for _, id := range userIDs {
-		st := snapshot[id]
-		st.UserID = id
-		out[id] = st
+		var stats core.ViewerStats
+		if _, err := homepublish.Read(ctx, e.opts.DB, viewerStatsOutputKind, modelOutputScope(id), 0, &stats); err != nil {
+			return nil, err
+		}
+		stats.UserID = id
+		out[id] = stats
 	}
 	return out, nil
 }
 
 func (e *Engine) refreshViewerStats(ctx context.Context) error {
-	stats, err := e.collectViewerStats(store.WithBackgroundDB(ctx))
+	ctx = store.WithBackgroundDB(ctx)
+	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-viewer-stats")
+	if err != nil || !acquired {
+		return err
+	}
+	if unlock != nil {
+		defer unlock()
+	}
+	stats, err := e.collectViewerStats(ctx)
 	if err != nil {
 		return err
 	}
-	e.viewerStatsMu.Lock()
-	e.viewerStats = stats
-	e.viewerStatsMu.Unlock()
-	return nil
+	artifacts := make([]homepublish.Artifact, 0, len(stats)+1)
+	artifacts = append(artifacts, homepublish.Artifact{Kind: viewerStatsOutputKind, Value: true})
+	for id, snapshot := range stats {
+		artifacts = append(artifacts, homepublish.Artifact{Kind: viewerStatsOutputKind, Scope: modelOutputScope(id),
+			Value: snapshot, ViewerID: id})
+	}
+	_, err = homepublish.ReplaceKind(ctx, e.opts.DB, viewerStatsOutputKind, e.now(), artifacts...)
+	return err
 }
 
 func (e *Engine) collectViewerStats(ctx context.Context) (map[int64]core.ViewerStats, error) {

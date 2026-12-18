@@ -316,22 +316,21 @@ type Engine struct {
 	active      map[playKey]*activePlay
 	closedPlays map[playKey]closedPlay
 
-	statsMu        sync.Mutex
-	statsRefreshAt time.Time
-	statsLoading   bool
-	stats          *statsSnapshot
+	statsMu          sync.Mutex
+	statsBuildMu     sync.Mutex
+	statsInvalidated time.Time
+	statsRefreshAt   time.Time
+	statsLoading     bool
+	stats            *statsSnapshot
 
 	invalMu sync.Mutex
 	inval   *clusterbus.Invalidator // nil on a standalone server
 
-	actMu         sync.Mutex
-	actAt         time.Time
-	actRes        *activityResult
-	viewerStatsMu sync.RWMutex
-	viewerStats   map[int64]core.ViewerStats
-	// The first cold owner read can wake the scheduler for one retry.
-	viewerStatsWake     chan struct{}
-	viewerStatsWakeOnce sync.Once
+	actMu  sync.Mutex
+	actAt  time.Time
+	actRes *activityResult
+	// Buffered so the first statistics read can wake its background refresh.
+	viewerStatsWake chan struct{}
 
 	rk *rankerState // learned ranker (ranker.go); nil when disabled
 
@@ -384,7 +383,7 @@ func New(opts Options) (*Engine, error) {
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),
 	}
 	if opts.RefreshEvery > 0 {
-		e.viewerStatsWake = make(chan struct{})
+		e.viewerStatsWake = make(chan struct{}, 1)
 	}
 	e.rec = newRecorder(st, e.log, opts.ImpressionBuffer, opts.FlushEvery)
 	var err error
@@ -819,7 +818,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if m == nil {
 		m = &userModel{user: u, generic: true, taste: &Taste{}}
 	}
-	stats := e.statsFor(ctx)
+	stats := e.statsFor(ctx, u.ID)
 	var inprog []core.WatchStatus
 	if !inLibrary && !m.generic && e.state != nil {
 		var err error

@@ -413,6 +413,7 @@ func decodeOutputAffinities(v *outputAffinities) *Taste {
 }
 
 type outputModel struct {
+	LibraryRevision      uint64
 	LibrarySource        [2]uint64
 	CatalogRulesRevision int64
 	Generic              bool
@@ -433,6 +434,7 @@ func encodeOutputModel(v *userModel) *outputModel {
 		return nil
 	}
 	return &outputModel{
+		LibraryRevision:      v.libraryRevision,
 		LibrarySource:        encodeLibrarySource(v.librarySource),
 		CatalogRulesRevision: v.catalogRulesRevision,
 		Generic:              v.generic,
@@ -453,6 +455,7 @@ func decodeOutputModel(v *outputModel) *userModel {
 		return nil
 	}
 	result := &userModel{
+		libraryRevision:      v.LibraryRevision,
 		librarySource:        decodeLibrarySource(v.LibrarySource),
 		catalogRulesRevision: v.CatalogRulesRevision,
 		generic:              v.Generic,
@@ -509,6 +512,16 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	if err != nil {
 		return previous, err
 	}
+	if stamp.Revision == 0 && previous != nil && !previous.publishedInputAt.IsZero() {
+		e.mu.Lock()
+		if e.models[id] == previous {
+			delete(e.models, id)
+			delete(e.pageModels, id)
+		}
+		replacement := e.models[id]
+		e.mu.Unlock()
+		return replacement, nil
+	}
 	if stamp.Revision == known || stamp.Revision == 0 {
 		return previous, nil
 	}
@@ -518,6 +531,7 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	}
 	model := decodeOutputModel(&output)
 	model.version, model.publishedInputAt = stamp.Revision, stamp.At
+	model.librarySource = e.libraryCandidateSource()
 	e.mu.Lock()
 	if current := e.models[id]; current == nil || current.version < model.version {
 		e.models[id] = model
@@ -546,48 +560,42 @@ func (e *Engine) loadPageModels(ctx context.Context, id int64) {
 		e.readPublishedModel(ctx, id)
 	}
 	e.readPublishedModel(ctx, genericID)
+	revision, err := e.libraryInput(ctx)
+	if err != nil {
+		return
+	}
+	e.mu.Lock()
+	viewer, shared := e.models[id], e.models[genericID]
+	e.mu.Unlock()
+	if viewer != nil && viewer.libraryRevision < revision {
+		e.ensureModel(id)
+	}
+	if shared != nil && shared.libraryRevision < revision {
+		e.ensureModel(genericID)
+	}
+
 }
 
 const statsOutputKind = "ranking-stats-v1"
 const statsTTL = 10 * time.Minute
 
 type outputArm struct{ Shows, Reward float64 }
-type outputStats struct {
-	Global map[string]outputArm
-	Users  map[int64]map[string]outputArm
-}
 
-func (e *Engine) loadPublishedStats(ctx context.Context) (*statsSnapshot, error) {
-	e.statsMu.Lock()
-	snapshot := e.stats
-	e.statsMu.Unlock()
-	var known uint64
-	if snapshot != nil {
-		known = snapshot.revision
-	}
-	var output outputStats
-	stamp, err := homepublish.Read(ctx, e.opts.DB, statsOutputKind, "", known, &output)
-	if err != nil || stamp.Revision == 0 || stamp.Revision == known {
-		return snapshot, err
-	}
-	decode := func(v outputArm) arm { return arm{shows: v.Shows, reward: v.Reward} }
-	snapshot = &statsSnapshot{revision: stamp.Revision, at: stamp.At, global: mapOutputValues(output.Global, decode),
-		users: mapOutputValues(output.Users, func(values map[string]outputArm) map[string]arm {
-			return mapOutputValues(values, decode)
-		})}
-	e.statsMu.Lock()
-	if e.stats == nil || e.stats.revision < snapshot.revision {
-		e.stats = snapshot
-	} else {
-		snapshot = e.stats
-	}
-	e.statsMu.Unlock()
-	return snapshot, nil
-}
-
-func (e *Engine) statsFor(ctx context.Context) *statsSnapshot {
-	snapshot, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:ranking-stats:%p", e), func() (*statsSnapshot, error) {
-		return e.loadPublishedStats(ctx)
+func (e *Engine) statsFor(ctx context.Context, viewerID int64) *statsSnapshot {
+	snapshot, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:ranking-stats:%p:%d", e, viewerID), func() (*statsSnapshot, error) {
+		var global, viewer map[string]outputArm
+		stamp, err := homepublish.Read(ctx, e.opts.DB, statsOutputKind, "", 0, &global)
+		if err != nil {
+			return nil, err
+		}
+		if viewerID > 0 {
+			if _, err := homepublish.Read(ctx, e.opts.DB, statsOutputKind, modelOutputScope(viewerID), 0, &viewer); err != nil {
+				return nil, err
+			}
+		}
+		decode := func(v outputArm) arm { return arm{shows: v.Shows, reward: v.Reward} }
+		return &statsSnapshot{revision: stamp.Revision, at: stamp.At, global: mapOutputValues(global, decode),
+			users: map[int64]map[string]arm{viewerID: mapOutputValues(viewer, decode)}}, nil
 	})
 	if snapshot != nil && e.now().Sub(snapshot.at) < statsTTL {
 		return snapshot
@@ -619,6 +627,10 @@ func (e *Engine) statsFor(ctx context.Context) *statsSnapshot {
 }
 
 func (e *Engine) refreshPublishedStats(ctx context.Context) {
+	if !e.statsBuildMu.TryLock() {
+		return
+	}
+	defer e.statsBuildMu.Unlock()
 	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-ranking-stats")
 	if err != nil || !acquired {
 		return
@@ -626,8 +638,12 @@ func (e *Engine) refreshPublishedStats(ctx context.Context) {
 	if unlock != nil {
 		defer unlock()
 	}
-	previous, err := e.loadPublishedStats(ctx)
-	if err != nil || previous != nil && e.now().Sub(previous.at) < statsTTL {
+	var previous map[string]outputArm
+	stamp, err := homepublish.Read(ctx, e.opts.DB, statsOutputKind, "", 0, &previous)
+	e.statsMu.Lock()
+	forced := e.statsInvalidated
+	e.statsMu.Unlock()
+	if err != nil || stamp.Revision != 0 && e.now().Sub(stamp.At) < statsTTL && forced.IsZero() {
 		return
 	}
 	snapshot, err := e.computeStats(ctx)
@@ -636,18 +652,21 @@ func (e *Engine) refreshPublishedStats(ctx context.Context) {
 		return
 	}
 	encode := func(v arm) outputArm { return outputArm{Shows: v.shows, Reward: v.reward} }
-	output := outputStats{Global: mapOutputValues(snapshot.global, encode),
-		Users: mapOutputValues(snapshot.users, func(values map[string]arm) map[string]outputArm {
-			return mapOutputValues(values, encode)
-		})}
-	snapshot.revision, err = homepublish.Publish(ctx, e.opts.DB, statsOutputKind, "", snapshot.at, output)
+	artifacts := make([]homepublish.Artifact, 0, len(snapshot.users)+1)
+	artifacts = append(artifacts, homepublish.Artifact{Kind: statsOutputKind, Value: mapOutputValues(snapshot.global, encode)})
+	for id, stats := range snapshot.users {
+		artifacts = append(artifacts, homepublish.Artifact{Kind: statsOutputKind, Scope: modelOutputScope(id),
+			Value: mapOutputValues(stats, encode), ViewerID: id})
+	}
+	snapshot.revision, err = homepublish.ReplaceKind(ctx, e.opts.DB, statsOutputKind, snapshot.at, artifacts...)
 	if err != nil {
 		e.log.Debug("personalize: publish row stats", "err", err)
 		return
 	}
 	e.statsMu.Lock()
-	if e.stats == nil || e.stats.revision < snapshot.revision {
-		e.stats = snapshot
+	e.stats = snapshot
+	if e.statsInvalidated == forced {
+		e.statsInvalidated = time.Time{}
 	}
 	e.statsMu.Unlock()
 }
@@ -744,5 +763,43 @@ func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, use
 	}
 	if err != nil && ctx.Err() == nil {
 		e.log.Debug("personalize: publish owner rows", "err", err)
+	}
+}
+
+func (e *Engine) libraryInput(ctx context.Context) (uint64, error) {
+	if e.opts.DB == nil {
+		return 0, nil
+	}
+	return reqmemo.Do(ctx, fmt.Sprintf("personalize:library-input:%p", e), func() (uint64, error) {
+		return homepublish.LibraryRevision(ctx, e.opts.DB)
+	})
+}
+
+// LibraryChanged is called after library writes. It schedules only locally
+// used viewers; other viewers keep their last output until their next use.
+func (e *Engine) LibraryChanged() {
+	ctx, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), e.opts.BuildTimeout)
+	defer cancel()
+	if err := homepublish.LibraryChanged(ctx, e.opts.DB); err != nil {
+		if ctx.Err() == nil {
+			e.log.Warn("personalize: record library change", "err", err)
+		}
+		return
+	}
+	e.mu.Lock()
+	ids := make([]int64, 0, len(e.users))
+	for id := range e.users {
+		if id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	sharedUsed := e.models[genericID] != nil || e.flights[genericID] != nil
+	e.mu.Unlock()
+	for _, id := range ids {
+		// The worker checks the committed library revision before building.
+		e.ensureModel(id)
+	}
+	if sharedUsed {
+		e.ensureModel(genericID)
 	}
 }

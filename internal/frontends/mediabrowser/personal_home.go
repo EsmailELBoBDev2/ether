@@ -151,6 +151,15 @@ func (i *instance) policyGeneration(ctx context.Context) int64 {
 	return gen
 }
 
+// Personal folders and their loaded shelves both follow Home publications.
+func (i *instance) personalHomeGeneration(ctx context.Context, viewerID int64) int64 {
+	generation := i.policyGeneration(ctx)
+	if revision := i.host.RecommendationRevision; revision != nil {
+		generation += int64(revision(viewerID))
+	}
+	return generation
+}
+
 func personalCacheKey(protocol string, v *frontend.Viewer, dev frontend.Device, cfg personalHomeConfig) string {
 	return fmt.Sprintf("%s\n%d\n%q\n%q\n%q\n%q\n%q\n%s", protocol, v.ID, dev.ID, dev.Language, dev.Product, dev.Platform, dev.DeviceName, personalConfigKey(cfg))
 }
@@ -173,7 +182,7 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 		return nil
 	}
 	key := personalCacheKey(string(i.protocol), v, dev, cfg)
-	gen := i.policyGeneration(r.Context())
+	gen := i.personalHomeGeneration(r.Context(), v.ID)
 	i.personal.mu.Lock()
 	slot, ok := i.personal.items[key]
 	saved := i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
@@ -238,7 +247,7 @@ func (i *instance) fillPersonalShelves(key string, gen int64, cfg personalHomeCo
 		loaded := func() []personalShelf {
 			defer finishBuild()
 			shelves := i.loadPersonalShelves(ctx, &viewer, dev)
-			if ctx.Err() != nil || i.policyGeneration(ctx) != gen {
+			if ctx.Err() != nil || i.personalHomeGeneration(ctx, viewer.ID) != gen {
 				return nil
 			}
 			return shelves
@@ -761,7 +770,7 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 		return nil
 	}
 	key := personalCacheKey(string(i.protocol), v, dev, cfg)
-	gen := i.policyGeneration(ctx)
+	gen := i.personalHomeGeneration(ctx, v.ID)
 	i.personal.mu.Lock()
 	slot, ok := i.personal.loaded[key]
 	i.personal.mu.Unlock()
@@ -779,7 +788,7 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 		i.personal.mu.Lock()
 		slot = i.personal.loaded[key]
 		i.personal.mu.Unlock()
-		if !slot.at.IsZero() && slot.gen == gen && i.policyGeneration(ctx) == gen {
+		if !slot.at.IsZero() && slot.gen == gen && i.personalHomeGeneration(ctx, v.ID) == gen {
 			return cloneLoaded(slot.shelves)
 		}
 	case <-wait.Done():
@@ -827,7 +836,7 @@ func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf per
 func (i *instance) prependPersonalViews(r *http.Request, v *frontend.Viewer, items []any) []any {
 	ctx, dev := r.Context(), device(r)
 	key := personalCacheKey(string(i.protocol), v, dev, i.personalConfig())
-	gen := i.policyGeneration(ctx)
+	gen := i.personalHomeGeneration(ctx, v.ID)
 	i.personal.mu.Lock()
 	slot, ok := i.personal.items[key]
 	i.personal.mu.Unlock()

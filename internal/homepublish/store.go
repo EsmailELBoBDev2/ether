@@ -16,7 +16,8 @@ func init() {
 	store.Register("home_publish", 1, `
 CREATE TABLE home_publish_revision (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  revision BIGINT NOT NULL
+  revision BIGINT NOT NULL,
+  library_revision BIGINT NOT NULL DEFAULT 0
 );
 INSERT INTO home_publish_revision (id, revision) VALUES (1, 0);
 CREATE TABLE home_published (
@@ -45,6 +46,21 @@ func Revision(ctx context.Context, db *sql.DB) (uint64, error) {
 	var revision uint64
 	err := db.QueryRowContext(ctx, "SELECT revision FROM home_publish_revision WHERE id = 1").Scan(&revision)
 	return revision, err
+}
+
+func LibraryRevision(ctx context.Context, db *sql.DB) (uint64, error) {
+	var revision uint64
+	err := store.WorkDB(ctx, db).QueryRowContext(ctx, "SELECT library_revision FROM home_publish_revision WHERE id = 1").Scan(&revision)
+	return revision, err
+}
+
+// LibraryChanged marks a committed library change without replacing any
+// usable output. Every node will observe it when serving the next Home.
+func LibraryChanged(ctx context.Context, db *sql.DB) error {
+	_, err := store.WorkDB(ctx, db).ExecContext(ctx, `
+UPDATE home_publish_revision
+SET revision = revision + 1, library_revision = library_revision + 1 WHERE id = 1`)
+	return err
 }
 
 func Read(ctx context.Context, db *sql.DB, kind, scope string, known uint64, dst any) (Stamp, error) {
@@ -85,6 +101,16 @@ func Publish(ctx context.Context, db *sql.DB, kind, scope string, at time.Time, 
 }
 
 func PublishAll(ctx context.Context, db *sql.DB, at time.Time, artifacts ...Artifact) (uint64, error) {
+	return publish(ctx, db, "", at, artifacts)
+}
+
+// ReplaceKind atomically replaces an aggregate and all of its indexed
+// partitions so a viewer who dropped out of the aggregate has no old data.
+func ReplaceKind(ctx context.Context, db *sql.DB, kind string, at time.Time, artifacts ...Artifact) (uint64, error) {
+	return publish(ctx, db, kind, at, artifacts)
+}
+
+func publish(ctx context.Context, db *sql.DB, replaceKind string, at time.Time, artifacts []Artifact) (uint64, error) {
 	documents := make([]string, len(artifacts))
 	for i, artifact := range artifacts {
 		raw, err := json.Marshal(artifact.Value)
@@ -105,6 +131,11 @@ func PublishAll(ctx context.Context, db *sql.DB, at time.Time, artifacts ...Arti
 	if err := tx.QueryRowContext(ctx, `
 UPDATE home_publish_revision SET revision = revision + 1 WHERE id = 1 RETURNING revision`).Scan(&revision); err != nil {
 		return 0, err
+	}
+	if replaceKind != "" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM home_published WHERE kind = ?", replaceKind); err != nil {
+			return 0, err
+		}
 	}
 	for i, artifact := range artifacts {
 		if _, err := tx.ExecContext(ctx, `

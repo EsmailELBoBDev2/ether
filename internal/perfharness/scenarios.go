@@ -168,6 +168,15 @@ func addColdHomeSteps(client *Client) {
 						}
 						return false
 					}
+					if step.Name == "/hubs" {
+						for _, hub := range response.MediaContainer.Hubs {
+							if strings.HasPrefix(hub.ID, "home.") && hub.ID != "home.continue" &&
+								hub.ID != "home.upnext" && hub.ID != "home.playlists" {
+								return true
+							}
+						}
+						return false
+					}
 					return len(response.MediaContainer.Hubs) > 0
 				}
 			}

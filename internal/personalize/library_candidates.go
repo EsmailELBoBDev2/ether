@@ -33,6 +33,7 @@ type libraryCandidateSource struct {
 type libraryPoolRevision struct {
 	source    libraryCandidateSource
 	libraries uint64
+	input     uint64
 	library   int64
 	day       int
 }
@@ -75,6 +76,7 @@ const libraryPoolOutputKind = "library-pool-v1"
 
 type outputLibraryPool struct {
 	LibraryRevision int64
+	Input           uint64
 	Day             int
 	Rows            []*outputRow
 	Recent          []core.Title
@@ -98,7 +100,7 @@ func (e *Engine) loadPublishedPool(ctx context.Context, key libraryPoolKey, know
 	if err := decodeOutput(encoded, &output); err != nil {
 		return known, err
 	}
-	local.library, local.day = output.LibraryRevision, output.Day
+	local.library, local.day, local.input = output.LibraryRevision, output.Day, output.Input
 	return &libraryPool{revision: local, version: stamp.Revision, at: stamp.At,
 		rows: mapOutput(output.Rows, decodeOutputRow), recent: output.Recent}, nil
 }
@@ -115,6 +117,10 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	}
 	key := libraryPoolKey{id: id, media: media}
 	rev := e.libraryPoolRevision(revision)
+	rev.input, err = e.libraryInput(ctx)
+	if err != nil {
+		return nil, true
+	}
 	p := &e.libraryPools
 	p.mu.Lock()
 	if p.cache == nil {
@@ -184,7 +190,9 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 		return
 	}
 	pool := e.buildLibraryPool(ctx, key, refreshBuiltin)
-	if rev != e.libraryPoolRevision(rev.library) {
+	current := e.libraryPoolRevision(rev.library)
+	current.input, err = homepublish.LibraryRevision(ctx, e.opts.DB)
+	if err != nil || rev != current {
 		return
 	}
 	if ctx.Err() != nil || !pool.retryAt.IsZero() {
@@ -198,7 +206,7 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 		}
 		return
 	}
-	output, err := encodeOutput(outputLibraryPool{LibraryRevision: rev.library, Day: rev.day,
+	output, err := encodeOutput(outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input,
 		Rows: mapOutput(pool.rows, encodeOutputRow), Recent: pool.recent})
 	if err != nil {
 		e.log.Debug("personalize: encode library pool", "err", err)

@@ -101,6 +101,7 @@ func (r *candRow) candidateTitles(pool []core.Title) []core.Title {
 // the candidate rows. Assembly for a request context is pure CPU over it.
 type userModel struct {
 	librarySource        libraryCandidateSource
+	libraryRevision      uint64
 	catalogRulesRevision int64
 	user                 core.User
 	generic              bool

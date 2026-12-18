@@ -185,6 +185,10 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 		return nil, err
 	}
 	buildStart := time.Now()
+	input, err := homepublish.LibraryRevision(bctx, e.opts.DB)
+	if err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
 	u, ok := e.users[userID]
 	e.mu.Unlock()
@@ -193,6 +197,14 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 	}
 	if userID == genericID {
 		u = core.User{ID: genericID}
+	} else if users, supported := e.opts.Users.(interface {
+		PolicyUser(context.Context, int64) (*core.User, error)
+	}); supported {
+		current, err := users.PolicyUser(bctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		u = *current
 	} else if !ok && e.opts.Users != nil {
 		// A write can arrive before this node has served the viewer.
 		users, err := e.opts.Users.Users(bctx)
@@ -209,7 +221,7 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 			return nil, core.ErrNotFound
 		}
 	}
-	if previous != nil && !e.modelStale(previous, e.now()) && !previous.publishedInputAt.Before(requestedAt) &&
+	if previous != nil && previous.libraryRevision == input && !e.modelStale(previous, e.now()) && !previous.publishedInputAt.Before(requestedAt) &&
 		(e.opts.CatalogRulesRevision == nil || previous.catalogRulesRevision == e.opts.CatalogRulesRevision(&u)) {
 		if userID == genericID || e.opts.NotInterestedSnapshot == nil {
 			return previous, nil
@@ -249,7 +261,7 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 		previous.preferenceSignature == m.preferenceSignature {
 		m.rows = mergeDegradedModelRows(m.rows, previous.rows)
 	}
-	m.publishedInputAt = buildStart
+	m.publishedInputAt, m.libraryRevision = buildStart, input
 	m.tasteComplete = true
 	m.version, err = e.publishRecommendationModel(bctx, userID, m)
 	if err != nil {
@@ -298,12 +310,14 @@ func (e *Engine) modelStale(m *userModel, now time.Time) bool {
 // requesting a build or consulting the catalog. A cold viewer follows the
 // generic model until their own model is published.
 func (e *Engine) RecommendationRevision(viewerID int64) uint64 {
-	return e.RecommendationRevisionContext(context.Background(), viewerID)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return e.RecommendationRevisionContext(ctx, viewerID)
 }
 
 func (e *Engine) RecommendationRevisionContext(ctx context.Context, viewerID int64) uint64 {
 	if e.opts.DB != nil {
-		if revision, err := homepublish.Revision(ctx, e.opts.DB); err == nil {
+		if revision, err := homepublish.Revision(ctx, e.opts.DB); err == nil && revision != 0 {
 			return revision
 		}
 	}
@@ -338,7 +352,7 @@ type pageFallbackObserverKey struct{}
 
 func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) (*userModel, *userModel) {
 	if user.ID <= 0 {
-		e.readPublishedModel(ctx, genericID)
+		e.loadPageModels(ctx, genericID)
 		generic := e.readyGenericModel()
 		return generic, generic
 	}
@@ -663,7 +677,7 @@ func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
 	return err
 }
 
-// scheduler keeps viewer models and statistics fresh and applies retention.
+// scheduler applies retention and handles viewer statistics requested by the owner.
 func (e *Engine) scheduler(ctx context.Context) {
 	defer e.wg.Done()
 	if e.opts.Ready != nil {
@@ -693,7 +707,6 @@ func (e *Engine) scheduler(ctx context.Context) {
 				e.log.Info("personalize: retention removed old rows", "rows", n)
 			}
 		}
-		refreshStats()
 	}
 
 	wake := e.viewerStatsWake
@@ -704,11 +717,9 @@ func (e *Engine) scheduler(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-wake:
-			wake = nil
-			e.viewerStatsMu.RLock()
-			cold := e.viewerStats == nil
-			e.viewerStatsMu.RUnlock()
-			if cold {
+			var present bool
+			stamp, err := homepublish.Read(store.WithBackgroundDB(ctx), e.opts.DB, viewerStatsOutputKind, "", 0, &present)
+			if err == nil && (!present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery) {
 				refreshStats()
 			}
 		case <-timer.C:
@@ -1012,6 +1023,7 @@ const statsWindow = 90 * 24 * time.Hour
 func (e *Engine) invalidateStats() {
 	e.statsMu.Lock()
 	e.stats = nil
+	e.statsInvalidated = time.Now()
 	e.statsMu.Unlock()
 }
 

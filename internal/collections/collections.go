@@ -701,9 +701,11 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 	if err != nil {
 		return nil, err
 	}
-	if res.partialList != "" {
+	if res.partialList != "" && (!row.lastBuilt.IsZero() || len(res.keys) == 0) {
 		return nil, &partialListError{msg: res.partialList}
 	}
+	// A useful partial list can seed a collection. saveBuildWithRefs checks
+	// last_built_at in the write transaction before publishing it.
 	if res.rulesIncomplete {
 		if pluginAddonID(row.spec) == "" {
 			s.log.Warn("collections: rule lookup failed", "id", row.publicID(), "warnings", res.warnings)
@@ -739,7 +741,7 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 	}
 
 	at := s.now().UTC().Truncate(time.Second)
-	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete)
+	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete || res.partialList != "")
 	if err != nil {
 		if errors.Is(err, errIncompleteBuild) && pluginAddonID(row.spec) == "" {
 			s.log.Warn("collections: kept the saved build", "id", row.publicID(), "warnings", res.warnings)

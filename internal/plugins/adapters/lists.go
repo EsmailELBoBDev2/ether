@@ -371,12 +371,13 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 		result, readErr := addon.ReadCatalog(g.Ctx, cat, extra, limit-total, preview)
 		metas := result.Rows
 		err = readErr
+		rateLimited := false
 		switch result.Stop {
 		case stremio.CatalogPageLimit, stremio.CatalogStalled:
 			if preview {
 				g.Incomplete()
 			} else {
-				g.PartialList(extend.T("Ether could only read part of the add-on list.").Source)
+				g.PartialList(extend.T("Ether could only read part of the add-on list.").Source, result.NextOffset, string(result.Stop), nil)
 			}
 		case stremio.CatalogItemLimit:
 			if preview && limit < buildLimit {
@@ -386,10 +387,10 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 		if err != nil {
 			g.Incomplete()
 			if !preview {
-				g.PartialList(extend.T("Ether could only read part of the add-on list.").Source)
+				g.PartialList(extend.T("Ether could only read part of the add-on list.").Source, result.NextOffset, string(result.Stop), err)
 			}
 			var he *stremio.HTTPError
-			rateLimited := errors.As(err, &he) && he.RateLimited()
+			rateLimited = errors.As(err, &he) && he.RateLimited()
 			if rateLimited && k.bridge != nil {
 				k.bridge.recordRateLimit(rec.ID, he.RetryAfter)
 			}
@@ -427,6 +428,9 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 			} else {
 				unidentified++
 			}
+		}
+		if !preview && rateLimited {
+			break
 		}
 	}
 	if !read {

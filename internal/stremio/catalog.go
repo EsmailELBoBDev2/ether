@@ -68,6 +68,7 @@ func (a Addon) readCatalog(ctx context.Context, c Catalog, extra map[string]stri
 
 	seen := make(map[string]bool)
 	lookedPastDuplicate := false
+	repeatedPage := false
 	var previousPage []MetaPreview
 	expectedMore := false
 	for pages := 0; maxPages == 0 || pages < maxPages; pages++ {
@@ -120,12 +121,17 @@ func (a Addon) readCatalog(ctx context.Context, c Catalog, extra map[string]stri
 		}
 		if len(result.Rows) == before {
 			repeated := slices.EqualFunc(previousPage, page, func(a, b MetaPreview) bool { return a.ID == b.ID })
-			if maxPages == 0 && repeated || maxPages != 0 && (!explicitMore || lookedPastDuplicate) {
+			// An add-on can repeat a page at a boundary. If it explicitly
+			// advertises more rows, give the next offset a chance to advance.
+			if maxPages == 0 && repeated && (!explicitMore || repeatedPage) ||
+				maxPages != 0 && (!explicitMore || lookedPastDuplicate) {
 				result.Stop = CatalogStalled
 				return result, nil
 			}
+			repeatedPage = repeated
 			lookedPastDuplicate = true
 		} else {
+			repeatedPage = false
 			lookedPastDuplicate = false
 		}
 		previousPage = page

@@ -266,9 +266,6 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 	for i, row := range rows {
 		if _, dynamicSource := etherSource(row.spec); dynamicSource {
 			keys, ms, err := s.serveWithMembers(ctx, row, user, true)
-			if errors.Is(err, errNotBuilt) {
-				continue
-			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("collections: live row: %w", err)
 			}

@@ -925,6 +925,11 @@ func (s *Server) smartPlaylistPage(ctx context.Context, pr *Request, source brow
 	if err != nil {
 		return frontend.Page{}, offset, err
 	}
+	if len(outer.q.Filter.CatalogueSources) == 0 {
+		// Projecting playlist membership does not change which library owns
+		// the items. Keep the source when applying availability to the page.
+		outer.q.Filter.CatalogueSources = source.q.Filter.CatalogueSources
+	}
 	outer.q.PlaylistSource = &source.q
 	outer.q.PlaylistSourceLimit = source.limit
 	outer.q.PlaylistLimit = query.limit

@@ -256,7 +256,10 @@ func (s *Server) smartPlaylistRequest(ctx context.Context, pr *Request, uri stri
 		show.Group = andBrowseGroup(show.Group, s.browseState(pr.User, br))
 		br.unwatched, br.inProgress = nil, nil
 		br.lastViewedAfter, br.lastViewedBefore = 0, 0
-		episode := frontend.Filter{Type: frontend.TypeEpisode, Group: &frontend.FilterGroup{ParentOnly: true, Filter: &show}}
+		episode := frontend.Filter{
+			Type: frontend.TypeEpisode, CatalogueSources: show.CatalogueSources,
+			Group: &frontend.FilterGroup{ParentOnly: true, Filter: &show},
+		}
 		var empty bool
 		br.q.Filter, empty, err = s.plexListingFilter(ctx, pr.User, episode, frontend.TypeEpisode, true)
 		if err != nil {

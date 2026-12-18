@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/availability"
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -9,10 +10,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/experience"
 )
 
-// Keep optional catalogue contracts by embedding the concrete catalogue. The
-// admin mirror and feed matcher still use the unfiltered catalogue.
+// Expose catalogue operations deliberately so a new listing cannot inherit
+// an unfiltered read from the mirror.
 type availabilityCatalog struct {
-	*catalog.Catalog
+	Catalog      *catalog.Catalog
 	availability *availability.Service
 	// Section pages that read this catalogue directly exclude held titles in SQL.
 	stepAside *experience.StepAside
@@ -22,38 +23,94 @@ type availabilityCatalog struct {
 
 func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
 	var err error
+	q.Filter, err = c.listingFilter(ctx, q.Filter)
+	if err != nil {
+		return core.Page{}, err
+	}
 	if q.PlaylistSource != nil {
 		source := *q.PlaylistSource
-		source.Filter, err = c.availability.PagingFilter(ctx, source.Filter)
+		source.Filter, err = c.listingFilter(ctx, source.Filter)
 		if err != nil {
 			return core.Page{}, err
 		}
 		q.PlaylistSource = &source
 	}
-	q.Filter, err = c.availability.PagingFilter(ctx, q.Filter)
+	if q.Filter.Type == core.TypeEpisode || q.PlaylistSource != nil && q.PlaylistSource.Filter.Type == core.TypeEpisode {
+		ctx = core.WithPublishedAvailability(ctx)
+	}
+	return c.Catalog.Browse(ctx, q)
+}
+
+func (c *availabilityCatalog) listingFilter(ctx context.Context, f core.Filter) (core.Filter, error) {
+	f, err := c.availability.PagingFilter(ctx, f)
+	if err != nil {
+		return f, err
+	}
+	f = c.withStepAside(ctx, f)
+	if c.app == nil || (f.Type != core.TypeSeason && f.Type != core.TypeEpisode) {
+		return f, nil
+	}
+	if uid := core.CatalogViewerID(ctx); uid > 0 && c.app.episodeorder != nil {
+		hidden, err := c.app.episodeorder.HiddenSpecials(ctx, &core.User{ID: uid})
+		if err != nil {
+			return f, err
+		}
+		f.ExcludeKeys = append(append([]core.RatingKey(nil), f.ExcludeKeys...), hidden...)
+	}
+	f.IndexedSeasons, _, err = (surfaceViewerPolicy{app: c.app}).IndexedSeasonFilter(ctx)
+	return f, err
+}
+
+// The mixed surfaces have separate movie and episode predicates. Prepare
+// each one before the catalogue chooses the matching stream.
+func (c *availabilityCatalog) activityFilters(ctx context.Context, f core.Filter, movies, episodes bool) (core.Filter, error) {
+	base := f
+	base.MovieFilter, base.EpisodeFilter = nil, nil
+	add := func(typ core.MediaType, override *core.Filter) (*core.Filter, error) {
+		filter := base
+		if override != nil {
+			filter = *override
+		}
+		filter.Type = typ
+		filter.MovieFilter, filter.EpisodeFilter = nil, nil
+		filter, err := c.listingFilter(ctx, filter)
+		return &filter, err
+	}
+	var err error
+	if movies {
+		f.MovieFilter, err = add(core.TypeMovie, f.MovieFilter)
+		if err != nil {
+			return f, err
+		}
+	}
+	if episodes {
+		f.EpisodeFilter, err = add(core.TypeEpisode, f.EpisodeFilter)
+	}
+	return f, err
+}
+
+func (c *availabilityCatalog) RecentPage(ctx context.Context, q core.BrowseQuery, kinds []core.MediaType) (core.Page, error) {
+	var movies, episodes bool
+	for _, kind := range kinds {
+		movies = movies || kind == core.TypeMovie
+		episodes = episodes || kind == core.TypeEpisode
+	}
+	filter, err := c.activityFilters(ctx, q.Filter, movies, episodes)
 	if err != nil {
 		return core.Page{}, err
 	}
-	q.Filter = c.withStepAside(ctx, q.Filter)
-	if q.Filter.Type == core.TypeEpisode {
-		if uid := core.CatalogViewerID(ctx); uid > 0 && c.app != nil && c.app.episodeorder != nil {
-			hidden, err := c.app.episodeorder.HiddenSpecials(ctx, &core.User{ID: uid})
-			if err != nil {
-				return core.Page{}, err
-			}
-			q.Filter.ExcludeKeys = append(append([]core.RatingKey(nil), q.Filter.ExcludeKeys...), hidden...)
-		}
-		ctx = core.WithPublishedAvailability(ctx)
+	q.Filter = filter
+	return c.Catalog.RecentPage(core.WithPublishedAvailability(ctx), q, kinds)
+}
+
+func (c *availabilityCatalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit int, f core.Filter, episodesOnly bool, since time.Time) (core.WatchPage, error) {
+	// The catalogue tests both watch-row types when choosing each entity's
+	// anchor, even if the final deck is limited to one type.
+	f, err := c.activityFilters(ctx, f, true, true)
+	if err != nil {
+		return core.WatchPage{}, err
 	}
-	if c.app != nil && q.PlaylistSource == nil && (q.Filter.Type == core.TypeSeason || q.Filter.Type == core.TypeEpisode) {
-		policy := surfaceViewerPolicy{app: c.app}
-		indexed, _, err := policy.IndexedSeasonFilter(ctx)
-		if err != nil {
-			return core.Page{}, err
-		}
-		q.Filter.IndexedSeasons = indexed
-	}
-	return c.Catalog.Browse(ctx, q)
+	return c.Catalog.OnDeckPageSince(core.WithPublishedAvailability(ctx), uid, offset, limit, f, episodesOnly, since)
 }
 
 // withStepAside excludes titles held on matching servers while keeping what
@@ -72,13 +129,12 @@ func (c *availabilityCatalog) Facet(ctx context.Context, t core.MediaType, facet
 	return c.FacetFilter(ctx, core.Filter{Type: t}, facet)
 }
 func (c *availabilityCatalog) FacetFilter(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
-	f, err := c.availability.PagingFilter(ctx, f)
+	f, err := c.listingFilter(ctx, f)
 	if err != nil {
 		return nil, err
 	}
 	// Facet counts (the first-letter jump bar above all) must count the same
 	// titles the page lists, or Plex apps jump to the wrong offset.
-	f = c.withStepAside(ctx, f)
 	return c.Catalog.FacetFilter(ctx, f, facet)
 }
 func (c *availabilityCatalog) Children(ctx context.Context, k core.RatingKey) ([]core.Title, error) {
@@ -138,25 +194,44 @@ func (c *availabilityCatalog) PeopleTitles(ctx context.Context, viewer *core.Use
 // section episode listing before reading a canonical item page.
 func (c *availabilityCatalog) LeafPage(ctx context.Context, parent core.Title, f core.Filter, offset, limit int) (core.Page, bool, error) {
 	f.Type = core.TypeEpisode
-	f, err := c.availability.PagingFilter(ctx, f)
+	f, err := c.listingFilter(ctx, f)
 	if err != nil {
 		return core.Page{}, true, err
-	}
-	f = c.withStepAside(ctx, f)
-	if c.app != nil {
-		indexed, fallback, err := (surfaceViewerPolicy{app: c.app}).IndexedSeasonFilter(ctx)
-		if err != nil || fallback {
-			return core.Page{}, err != nil, err
-		}
-		f.IndexedSeasons = indexed
 	}
 	return c.Catalog.LeafPage(core.WithPublishedAvailability(ctx), parent, f, offset, limit)
 }
 
 func (c *availabilityCatalog) YearFacets(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
-	f, err := c.availability.PagingFilter(ctx, f)
+	f, err := c.listingFilter(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	return c.Catalog.YearFacets(ctx, c.withStepAside(ctx, f), facet)
+	return c.Catalog.YearFacets(ctx, f, facet)
+}
+
+func (c *availabilityCatalog) LibraryFacetCollections(ctx context.Context, q core.CatalogFacetCollectionsQuery) (core.CatalogFacetCollectionsPage, error) {
+	filter, err := c.listingFilter(ctx, q.Filter)
+	if err != nil {
+		return core.CatalogFacetCollectionsPage{}, err
+	}
+	q.Filter = filter
+	return c.Catalog.LibraryFacetCollections(ctx, q)
+}
+
+func (c *availabilityCatalog) LibraryFacetPeople(ctx context.Context, q core.CatalogFacetPeopleQuery) (core.CatalogFacetPeoplePage, error) {
+	filter, err := c.listingFilter(ctx, q.Filter)
+	if err != nil {
+		return core.CatalogFacetPeoplePage{}, err
+	}
+	q.Filter = filter
+	return c.Catalog.LibraryFacetPeople(ctx, q)
+}
+
+func (c *availabilityCatalog) StaticMoviePlaylistPage(ctx context.Context, userID int64, key core.RatingKey, f core.Filter, offset, limit int) (core.Page, bool, error) {
+	f.Type = core.TypeMovie
+	f, err := c.listingFilter(ctx, f)
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	return c.Catalog.StaticMoviePlaylistPage(ctx, userID, key, f, offset, limit)
 }

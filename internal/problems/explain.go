@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"io"
 	"sort"
 	"strings"
@@ -143,6 +145,18 @@ func (s *Service) WriteBundle(ctx context.Context, id string, w io.Writer) error
 	if err != nil {
 		return err
 	}
+	if p.Client != nil {
+		blob, err := s.ClientArchive(ctx, strings.TrimPrefix(p.ID, recordedProblemPrefix))
+		if errors.Is(err, diagnostics.ErrNotFound) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(blob)
+		return err
+	}
+
 	redact := s.redactor()
 	clean := func(v string) string { return Scrub(redact(v)) }
 	exported := *p

@@ -69,6 +69,10 @@ type Recorded struct {
 // problem's id. It does not group with other problems and ignores mutes:
 // the owner asked for it.
 func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error) {
+	return s.record(ctx, rec, nil)
+}
+
+func (s *Service) record(ctx context.Context, rec Recorded, client *clientRecording) (string, error) {
 	if s == nil || s.db == nil {
 		return "", errors.New("problems unavailable")
 	}
@@ -109,7 +113,7 @@ func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error)
 		first.Detail = map[string]string{"note": clip(Scrub(note), 500)}
 	}
 	last := TimelineEntry{At: rec.Finished, Kind: KindAction, Text: recordingFinished}
-	if s.opts.Logs != nil {
+	if s.opts.Logs != nil && client == nil {
 		last.Logs = s.opts.Logs(rec.Started.Add(-logsBefore), rec.Finished, MaxLogLines, nil)
 		for i := range last.Logs {
 			last.Logs[i] = scrubLine(last.Logs[i])
@@ -119,16 +123,28 @@ func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error)
 
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
-	if _, err := s.get(ctx, s.db, id); err == nil {
-		return id, nil
-	} else if !errors.Is(err, ErrNotFound) {
-		return "", err
+	if client == nil {
+		if _, err := s.get(ctx, s.db, id); err == nil {
+			return id, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return "", err
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	if client != nil {
+		if err := client.admit(ctx, tx); err != nil {
+			return "", err
+		}
+		info := client.view.Client
+		r.Facts["clientReport"] = info.ReportID
+		r.Facts["clientViewer"] = info.Viewer
+		r.Facts["clientDevice"] = info.Device
+		r.Facts["clientVersion"] = info.AppVersion
+	}
 	if err := s.insert(ctx, tx, r); err != nil {
 		return "", err
 	}
@@ -140,6 +156,11 @@ func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error)
 	}
 	if _, err := s.addSteps(ctx, tx, id, timeline); err != nil {
 		return "", err
+	}
+	if client != nil {
+		if err := client.save(ctx, tx, id, s.now()); err != nil {
+			return "", err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err

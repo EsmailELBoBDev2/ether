@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -172,6 +173,13 @@ func (r *record) summary() Summary {
 		Subject: r.Subject, Occurrences: r.Occurrences, FirstSeen: r.FirstSeen.UTC(), LastSeen: r.LastSeen.UTC(),
 		Affected: Affected{Viewers: len(r.Affected.Viewers), Devices: len(r.Affected.Devices), Plays: r.Affected.Plays},
 	}
+	if report := r.Facts["clientReport"]; r.Type == TypeRecorded && report != "" {
+		out.Client = &diagnostics.ClientCaptureInfo{
+			ReportID: report, Viewer: r.Facts["clientViewer"], Device: r.Facts["clientDevice"],
+			AppVersion: r.Facts["clientVersion"],
+		}
+	}
+
 	h := problemHeadline(r)
 	out.Headline = clip(h.english, 300)
 	out.HeadlineKey, out.HeadlineParams = h.key, h.params
@@ -731,6 +739,9 @@ func (s *Service) refreshBadge(ctx context.Context) {
 // prune drops resolved problems past Retention and the oldest resolved ones
 // beyond MaxProblems.
 func (s *Service) prune(ctx context.Context) error {
+	if err := s.pruneClientCaptures(ctx); err != nil {
+		return err
+	}
 	cutoff := s.now().Add(-Retention).UnixMilli()
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
 		return err

@@ -84,6 +84,9 @@ func (h *Handler) handleSupportGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := rec.Get(tokenFromRequest(r), id)
+	if access, _ := RequestAccess(r.Context()); access.Owner && errors.Is(err, diagnostics.ErrNotFound) {
+		view, err = rec.ClientCapture(r.Context(), id)
+	}
 	if err != nil {
 		writeSupportErr(w, err)
 		return
@@ -172,6 +175,9 @@ func (h *Handler) handleSupportArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	blob, err := rec.Archive(tokenFromRequest(r), id)
+	if access, _ := RequestAccess(r.Context()); access.Owner && errors.Is(err, diagnostics.ErrNotFound) {
+		blob, err = rec.ClientArchive(r.Context(), id)
+	}
 	if err != nil {
 		writeSupportErr(w, err)
 		return

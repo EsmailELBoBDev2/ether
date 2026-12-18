@@ -392,6 +392,10 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 	if svc == nil {
 		return "", errors.New("problems unavailable")
 	}
+	return svc.RecordOwner(ctx, recordedProblemInput(v))
+}
+
+func recordedProblemInput(v diagnostics.CaptureView) problems.Recorded {
 	rec := problems.Recorded{CaptureID: v.ID, Category: v.Category, Note: v.Note, Started: v.StartedAt}
 	if v.FinishedAt != nil {
 		rec.Finished = *v.FinishedAt
@@ -448,5 +452,5 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 		}
 		rec.Steps = append(rec.Steps, problems.TimelineEntry{At: at, Kind: problems.KindEvent, Text: h.Text})
 	}
-	return svc.RecordOwner(ctx, rec)
+	return rec
 }

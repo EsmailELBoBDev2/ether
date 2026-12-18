@@ -130,6 +130,12 @@ func TestReturningSeriesListsCountsAndNavigatesAiredEpisodesOnly(t *testing.T) {
 	c, mirror := newAiredCatalog(t, fake.server(t), clock)
 	show := core.ShowKey(700)
 
+	// The first read can serve the stored episodes while season fills are
+	// still publishing. Check aired visibility after those fills finish.
+	if _, err := c.Grandchildren(ctx, show); err != nil {
+		t.Fatal(err)
+	}
+	c.WaitRefreshes()
 	all, err := c.Grandchildren(ctx, show)
 	if err != nil {
 		t.Fatal(err)

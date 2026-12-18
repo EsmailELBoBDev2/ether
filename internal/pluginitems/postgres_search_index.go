@@ -3,13 +3,11 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/text/unicode/norm"
 )
@@ -117,72 +115,5 @@ func (s *Service) upgradePostgresSearch(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	unlock, acquired, err := store.TrySessionLock(ctx, s.db, "plugin-unicode-search")
-	if err != nil || !acquired {
-		return false, err
-	}
-	defer unlock()
-	var cursor int64
-	for {
-		next, err := s.backfillPostgresSearchBatch(ctx, cursor)
-		if err != nil || next == cursor {
-			return err == nil, err
-		}
-		cursor = next
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(reindexChunkYield):
-		}
-	}
-}
-
-// Lock only the rows in this batch while deriving their current document.
-// A canceled batch rolls back with its title key, which also marks completion.
-func (s *Service) backfillPostgresSearchBatch(ctx context.Context, cursor int64) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return cursor, err
-	}
-	defer tx.Rollback()
-	if err := store.LockKey(ctx, store.Postgres, tx, postgresFacetRebuildLock); err != nil {
-		return cursor, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT i.seq,i.item_ref,i.title,i.fields,k.decl
-		FROM plugin_items i LEFT JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
-		WHERE i.seq>? AND i.title_fold IS NULL ORDER BY i.seq LIMIT ? FOR UPDATE OF i`, cursor, upsertChunkSize)
-	if err != nil {
-		return cursor, err
-	}
-	defer rows.Close()
-	docs := make([]reindexFTSWrite, 0, upsertChunkSize)
-	next := cursor
-	for rows.Next() {
-		var doc reindexFTSWrite
-		var fields string
-		var declJSON sql.NullString
-		if err := rows.Scan(&doc.seq, &doc.itemRef, &doc.title, &fields, &declJSON); err != nil {
-			return cursor, err
-		}
-		var decl plugins.MediaKindMeta
-		if declJSON.Valid {
-			if err := json.Unmarshal([]byte(declJSON.String), &decl); err != nil {
-				return cursor, err
-			}
-			_, doc.fields, doc.people = extractIndexData(decl, fields)
-		}
-		docs = append(docs, doc)
-		next = doc.seq
-	}
-	if err := rows.Err(); err != nil || next == cursor {
-		return cursor, err
-	}
-	if err := writeReindexFTS(ctx, tx, true, docs); err != nil {
-		return cursor, err
-	}
-	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
-		return cursor, err
-	}
-	s.noteWrite()
-	return next, nil
+	return true, nil
 }

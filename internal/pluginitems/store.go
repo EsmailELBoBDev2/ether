@@ -419,8 +419,6 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 	}
 	if scheduleReindex {
 		s.startKindReindex(pluginID, decl.Key, libraryID, decl)
-	} else if !rebuilt && s.kindHasUnindexedArtistStrings(ctx, libraryID, decl) {
-		s.startKindReindex(pluginID, decl.Key, libraryID, decl)
 	}
 	return rec, nil
 }
@@ -1227,442 +1225,6 @@ WHERE NOT EXISTS (
 	return err
 }
 
-func (s *Service) reindexPendingKinds(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT plugin_id, kind_key, library_id, decl FROM plugin_kinds WHERE fts_version < ? ORDER BY plugin_id, kind_key`,
-		currentFTSVersion)
-	if err != nil {
-		return err
-	}
-	var pending []pendingKindRow
-	seen := map[string]bool{}
-	for rows.Next() {
-		var r pendingKindRow
-		var libID int64
-		if err := rows.Scan(&r.pluginID, &r.kindKey, &libID, &r.declJSON); err != nil {
-			rows.Close()
-			return err
-		}
-		r.libraryID = core.LibraryID(libID)
-		pending = append(pending, r)
-		seen[workerKey(r.pluginID, r.kindKey)] = true
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	isPG := store.DialectOf(s.db) == store.Postgres
-	extra, hasOrphans, err := s.findKindsMissingSearchIndex(ctx, isPG, seen)
-	if err != nil {
-		return err
-	}
-
-	for _, k := range pending {
-		var decl plugins.MediaKindMeta
-		if err := json.Unmarshal([]byte(k.declJSON), &decl); err != nil {
-			continue
-		}
-		if err := s.reindexKindChunked(ctx, isPG, k.pluginID, k.kindKey, k.libraryID, decl); err != nil {
-			return err
-		}
-	}
-	for _, k := range extra {
-		var decl plugins.MediaKindMeta
-		if err := json.Unmarshal([]byte(k.declJSON), &decl); err != nil {
-			continue
-		}
-		if err := s.reindexSearchIndexChunked(ctx, isPG, k.pluginID, k.kindKey, k.libraryID, decl); err != nil {
-			return err
-		}
-	}
-	if hasOrphans {
-		if err := s.reindexOrphanSearchChunked(ctx, isPG); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// reindexSearchIndexChunked recomputes only the engine-local search index
-// (PostgreSQL plugin_items.search_tsv with title A / fields B / people C
-// weighting, or SQLite plugin_item_fts) for rows missing an index entry in
-// bounded keyset batches without touching plugin_item_fields or holding a
-// full-table lock. Already-indexed rows are skipped so an interrupted run
-// resumes cleanly on the next startup.
-func (s *Service) reindexSearchIndexChunked(ctx context.Context, isPG bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta) error {
-	cursor := ""
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		mu := s.kindLock(pluginID, kindKey)
-		mu.Lock()
-		nextCursor, done, wrote, err := s.reindexSearchIndexOneChunkLocked(ctx, isPG, pluginID, kindKey, fallbackLibID, decl, cursor)
-		mu.Unlock()
-		if err != nil {
-			return err
-		}
-		cursor = nextCursor
-		if done {
-			return nil
-		}
-		if wrote {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(reindexChunkYield):
-			}
-			if err := store.WaitWALBudget(ctx, s.db); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-func (s *Service) reindexSearchIndexOneChunkLocked(ctx context.Context, isPG bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string) (string, bool, bool, error) {
-	var q string
-	if isPG {
-		q = `
-SELECT item_ref, seq, library_id, title, fields
-FROM plugin_items
-WHERE plugin_id = ? AND kind_key = ? AND item_ref > ?
-  AND search_tsv = ''::tsvector
-ORDER BY item_ref ASC
-LIMIT ?`
-	} else {
-		q = `
-SELECT p.item_ref, p.seq, p.library_id, p.title, p.fields
-FROM plugin_items p
-WHERE p.plugin_id = ? AND p.kind_key = ? AND p.item_ref > ?
-  AND NOT EXISTS (SELECT 1 FROM plugin_item_fts f WHERE f.rowid = p.seq)
-ORDER BY p.item_ref ASC
-LIMIT ?`
-	}
-	rows, err := s.db.QueryContext(ctx, q, pluginID, kindKey, cursor, upsertChunkSize)
-	if err != nil {
-		return cursor, false, false, err
-	}
-	var batch []reindexItemRow
-	for rows.Next() {
-		var r reindexItemRow
-		var libID int64
-		if err := rows.Scan(&r.itemRef, &r.seq, &libID, &r.title, &r.fieldsJSON); err != nil {
-			rows.Close()
-			return cursor, false, false, err
-		}
-		if libID > 0 {
-			r.libraryID = core.LibraryID(libID)
-		} else {
-			r.libraryID = fallbackLibID
-		}
-		batch = append(batch, r)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return cursor, false, false, err
-	}
-	rows.Close()
-	if len(batch) == 0 {
-		return cursor, true, false, nil
-	}
-
-	var ftsWrites []reindexFTSWrite
-	for _, r := range batch {
-		_, searchFields, searchPeople := extractIndexData(decl, r.fieldsJSON)
-		if !isPG && strings.TrimSpace(r.title) == "" && strings.TrimSpace(searchFields) == "" && strings.TrimSpace(searchPeople) == "" {
-			continue
-		}
-		ftsWrites = append(ftsWrites, reindexFTSWrite{
-			seq:       r.seq,
-			itemRef:   r.itemRef,
-			libraryID: r.libraryID,
-			title:     r.title,
-			fields:    searchFields,
-			people:    searchPeople,
-		})
-	}
-
-	nextCursor := batch[len(batch)-1].itemRef
-	done := len(batch) < upsertChunkSize
-	if len(ftsWrites) == 0 {
-		return nextCursor, done, false, nil
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return cursor, false, false, err
-	}
-	defer tx.Rollback()
-
-	if err := writeReindexFTS(ctx, tx, isPG, ftsWrites); err != nil {
-		return cursor, false, false, err
-	}
-	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
-		return cursor, false, false, err
-	}
-	s.noteWrite()
-	s.syncGen.Add(1)
-	return nextCursor, done, true, nil
-}
-
-// findKindsMissingSearchIndex detects restored or unindexed plugin items whose
-// kind already carries fts_version >= currentFTSVersion (for example a database
-// restored from SQLite onto PostgreSQL before the restore hook existed) as well
-// as orphan items without a plugin_kinds row.
-func (s *Service) findKindsMissingSearchIndex(ctx context.Context, isPG bool, seen map[string]bool) ([]pendingKindRow, bool, error) {
-	if isPG {
-		// Guard with to_tsvector('simple', title) <> ''::tsvector so items with
-		// punctuation-only titles (which legitimately produce an empty tsvector)
-		// do not re-trigger a rebuild on every startup.
-		rows, err := s.db.QueryContext(ctx, `
-SELECT DISTINCT plugin_id, kind_key
-FROM plugin_items
-WHERE search_tsv = ''::tsvector
-  AND title <> ''
-  AND to_tsvector('simple', title) <> ''::tsvector
-ORDER BY plugin_id, kind_key`)
-		if err != nil {
-			return nil, false, err
-		}
-		type kindPair struct{ pluginID, kindKey string }
-		var missing []kindPair
-		for rows.Next() {
-			var p kindPair
-			if err := rows.Scan(&p.pluginID, &p.kindKey); err != nil {
-				rows.Close()
-				return nil, false, err
-			}
-			if !seen[workerKey(p.pluginID, p.kindKey)] {
-				missing = append(missing, p)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, false, err
-		}
-		rows.Close()
-		if len(missing) == 0 {
-			return nil, false, nil
-		}
-		var extra []pendingKindRow
-		var hasOrphans bool
-		for _, p := range missing {
-			var r pendingKindRow
-			var libID int64
-			err := s.db.QueryRowContext(ctx,
-				`SELECT plugin_id, kind_key, library_id, decl FROM plugin_kinds WHERE plugin_id = ? AND kind_key = ?`,
-				p.pluginID, p.kindKey).Scan(&r.pluginID, &r.kindKey, &libID, &r.declJSON)
-			if errors.Is(err, sql.ErrNoRows) {
-				hasOrphans = true
-				continue
-			}
-			if err != nil {
-				return nil, false, err
-			}
-			r.libraryID = core.LibraryID(libID)
-			seen[workerKey(r.pluginID, r.kindKey)] = true
-			extra = append(extra, r)
-		}
-		return extra, hasOrphans, nil
-	}
-
-	// SQLite: O(1) probe for an empty plugin_item_fts alongside titled items
-	// (e.g. a logical restore performed before pluginitems registered a restore
-	// hook). Trim avoids re-triggering when only whitespace-only titles exist.
-	var anyItem int
-	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM plugin_items WHERE trim(title) <> '' LIMIT 1`).Scan(&anyItem); errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
-	} else if err != nil {
-		return nil, false, err
-	}
-	var anyFTS int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM plugin_item_fts LIMIT 1`).Scan(&anyFTS)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, err
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		rows, err := s.db.QueryContext(ctx,
-			`SELECT plugin_id, kind_key, library_id, decl FROM plugin_kinds ORDER BY plugin_id, kind_key`)
-		if err != nil {
-			return nil, false, err
-		}
-		var extra []pendingKindRow
-		for rows.Next() {
-			var r pendingKindRow
-			var libID int64
-			if err := rows.Scan(&r.pluginID, &r.kindKey, &libID, &r.declJSON); err != nil {
-				rows.Close()
-				return nil, false, err
-			}
-			r.libraryID = core.LibraryID(libID)
-			if !seen[workerKey(r.pluginID, r.kindKey)] {
-				seen[workerKey(r.pluginID, r.kindKey)] = true
-				extra = append(extra, r)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, false, err
-		}
-		rows.Close()
-		return extra, true, nil
-	}
-	if len(seen) > 0 {
-		var orphan int
-		err := s.db.QueryRowContext(ctx, `
-SELECT 1
-FROM plugin_items p
-WHERE trim(p.title) <> ''
-  AND NOT EXISTS (SELECT 1 FROM plugin_kinds k WHERE k.plugin_id = p.plugin_id AND k.kind_key = p.kind_key)
-  AND NOT EXISTS (SELECT 1 FROM plugin_item_fts f WHERE f.rowid = p.seq)
-LIMIT 1`).Scan(&orphan)
-		if err == nil && orphan == 1 {
-			return nil, true, nil
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, false, err
-		}
-	}
-	return nil, false, nil
-}
-
-// reindexOrphanSearchChunked rebuilds search indexes for any plugin_items rows
-// without a matching plugin_kinds entry, in bounded keyset batches using
-// title-only weight 'A' (matching reindexAllTx).
-func (s *Service) reindexOrphanSearchChunked(ctx context.Context, isPG bool) error {
-	cursor := ""
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var q string
-		if isPG {
-			q = `
-SELECT p.item_ref, p.seq, p.library_id, p.title
-FROM plugin_items p
-WHERE p.item_ref > ?
-  AND p.search_tsv = ''::tsvector
-  AND p.title <> ''
-  AND to_tsvector('simple', p.title) <> ''::tsvector
-  AND NOT EXISTS (SELECT 1 FROM plugin_kinds k WHERE k.plugin_id = p.plugin_id AND k.kind_key = p.kind_key)
-ORDER BY p.item_ref ASC
-LIMIT ?`
-		} else {
-			q = `
-SELECT p.item_ref, p.seq, p.library_id, p.title
-FROM plugin_items p
-WHERE p.item_ref > ?
-  AND trim(p.title) <> ''
-  AND NOT EXISTS (SELECT 1 FROM plugin_kinds k WHERE k.plugin_id = p.plugin_id AND k.kind_key = p.kind_key)
-  AND NOT EXISTS (SELECT 1 FROM plugin_item_fts f WHERE f.rowid = p.seq)
-ORDER BY p.item_ref ASC
-LIMIT ?`
-		}
-		rows, err := s.db.QueryContext(ctx, q, cursor, upsertChunkSize)
-		if err != nil {
-			return err
-		}
-		type orphanRow struct {
-			itemRef   string
-			seq       int64
-			libraryID core.LibraryID
-			title     string
-		}
-		var batch []orphanRow
-		for rows.Next() {
-			var r orphanRow
-			var libID int64
-			if err := rows.Scan(&r.itemRef, &r.seq, &libID, &r.title); err != nil {
-				rows.Close()
-				return err
-			}
-			r.libraryID = core.LibraryID(libID)
-			batch = append(batch, r)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		if len(batch) == 0 {
-			return nil
-		}
-
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		for _, r := range batch {
-			if isPG {
-				if err := writeReindexFTS(ctx, tx, true, []reindexFTSWrite{{title: r.title, itemRef: r.itemRef}}); err != nil {
-					tx.Rollback()
-					return err
-				}
-			} else {
-				if err := sqliteIndexFTS(ctx, tx, r.seq, core.ItemRef(r.itemRef), r.libraryID, r.title, "", ""); err != nil {
-					tx.Rollback()
-					return err
-				}
-			}
-		}
-		if err := s.commitCatalogueWrite(ctx, tx); err != nil {
-			return err
-		}
-		s.noteWrite()
-		s.syncGen.Add(1)
-
-		cursor = batch[len(batch)-1].itemRef
-		if len(batch) < upsertChunkSize {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(reindexChunkYield):
-		}
-		if err := store.WaitWALBudget(ctx, s.db); err != nil {
-			return err
-		}
-	}
-}
-
-// scheduleStaleArtistReindexes checks existing kinds that declare string-typed
-// artist fields ("artists", "album_artists", etc.) and triggers a non-blocking
-// chunked background reindex when pre-upgrade rows still have v_int = 0.
-func (s *Service) scheduleStaleArtistReindexes(ctx context.Context) {
-	if s == nil || s.db == nil {
-		return
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT plugin_id, kind_key, library_id, decl FROM plugin_kinds ORDER BY plugin_id, kind_key`)
-	if err != nil {
-		return
-	}
-	var all []pendingKindRow
-	for rows.Next() {
-		var r pendingKindRow
-		var libID int64
-		if err := rows.Scan(&r.pluginID, &r.kindKey, &libID, &r.declJSON); err != nil {
-			rows.Close()
-			return
-		}
-		r.libraryID = core.LibraryID(libID)
-		all = append(all, r)
-	}
-	rows.Close()
-	for _, k := range all {
-		var decl plugins.MediaKindMeta
-		if err := json.Unmarshal([]byte(k.declJSON), &decl); err != nil {
-			continue
-		}
-		if s.kindHasUnindexedArtistStrings(ctx, k.libraryID, decl) {
-			s.startKindReindex(k.pluginID, k.kindKey, k.libraryID, decl)
-		}
-	}
-}
-
 // ensureParentTallies verifies at startup that every multi-level plugin kind's
 // plugin_item_parent_tally child_count total matches its non-root item count
 // in plugin_item_tally (O(1) tally check per kind). Any drift (e.g. from a
@@ -1699,31 +1261,8 @@ func (s *Service) ensureParentTallies(ctx context.Context) {
 		if err := json.Unmarshal([]byte(k.declJSON), &decl); err != nil || len(decl.Levels) < 2 {
 			continue
 		}
-		// Items at a level with a parent level are the ones the tally
-		// counts as children. Levels[0] is not the only root: a members
-		// level (playlists) has no parent either, and counting it as a
-		// child made every startup see drift and rebuild the whole tally.
-		var childLevels []any
-		for _, lv := range decl.Levels {
-			if decl.LevelParent(lv.Key) != "" {
-				childLevels = append(childLevels, lv.Key)
-			}
-		}
-		if len(childLevels) == 0 {
-			continue
-		}
-		var nonRootCount, talliedChildren int64
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT COALESCE(SUM(n), 0) FROM plugin_item_tally WHERE library_id = ? AND level IN (`+store.Placeholders(len(childLevels))+`)`,
-			append([]any{int64(k.libraryID)}, childLevels...)...).Scan(&nonRootCount); err != nil {
-			continue
-		}
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT COALESCE(SUM(child_count), 0) FROM plugin_item_parent_tally WHERE library_id = ?`,
-			int64(k.libraryID)).Scan(&talliedChildren); err != nil {
-			continue
-		}
-		if nonRootCount == talliedChildren {
+		drift, err := hasParentTallyDrift(ctx, s.db, k.libraryID, decl)
+		if err != nil || !drift {
 			continue
 		}
 		// Real drift (orphaned children, a restore, an older binary) is
@@ -1736,28 +1275,6 @@ func (s *Service) ensureParentTallies(ctx context.Context) {
 		}
 		mu.Unlock()
 	}
-}
-
-func (s *Service) kindHasUnindexedArtistStrings(ctx context.Context, libraryID core.LibraryID, decl plugins.MediaKindMeta) bool {
-	if s == nil || s.db == nil || libraryID <= 0 {
-		return false
-	}
-	for _, fd := range decl.Fields {
-		if !isArtistStringField(fd) {
-			continue
-		}
-		var one int
-		err := s.db.QueryRowContext(ctx, `
-SELECT 1
-FROM plugin_item_fields f
-JOIN plugin_items i ON i.item_ref = f.item_ref
-WHERE i.library_id = ? AND f.field = ? AND f.v_text <> '' AND f.v_int = 0
-LIMIT 1`, int64(libraryID), fd.Key).Scan(&one)
-		if err == nil && one == 1 {
-			return true
-		}
-	}
-	return false
 }
 
 // startKindReindex schedules a chunked background reindex for (pluginID, kindKey)
@@ -1855,14 +1372,19 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 
 	cursor := ""
 	processed := 0
+	size := upsertChunkSize
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		mu := s.kindLock(pluginID, kindKey)
 		mu.Lock()
-		n, nextCursor, done, wrote, err := s.reindexKindOneChunkLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, active)
+		n, nextCursor, done, wrote, err := s.reindexKindChunkSizedLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, size, active)
 		mu.Unlock()
+		if errors.Is(err, errWriteChunkBudget) && size > 1 {
+			size /= 2
+			continue
+		}
 		if errors.Is(err, errReindexSuperseded) {
 			return nil
 		}
@@ -2018,17 +1540,46 @@ func (v kindReindexVersion) check(ctx context.Context, db interface {
 }
 
 func (s *Service) reindexKindOneChunkLocked(ctx context.Context, isPG, hasFieldTally bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string, versions ...kindReindexVersion) (int, string, bool, bool, error) {
+	return s.reindexKindChunkSizedLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, upsertChunkSize, versions...)
+}
+
+func (s *Service) reindexKindChunkSizedLocked(ctx context.Context, isPG, hasFieldTally bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string, size int, versions ...kindReindexVersion) (int, string, bool, bool, error) {
+	n, next, done, write, err := planKindReindexChunk(ctx, s.db, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, size, "", nil)
+	if err != nil || write == nil {
+		return n, next, done, false, err
+	}
+	if !isPG {
+		ctx = store.WithSQLiteBackgroundWriter(ctx, nil)
+	}
+	_, err = s.runWriteChunk(ctx, n > 1, func(ctx context.Context, tx *sql.Tx) error {
+		if len(versions) > 0 {
+			if err := versions[0].check(ctx, tx, isPG, pluginID, kindKey, fallbackLibID); err != nil {
+				return err
+			}
+		}
+		return write(ctx, tx)
+	})
+	if err != nil {
+		return 0, cursor, false, false, err
+	}
+	s.invalidateKindCache(pluginID, kindKey, fallbackLibID)
+	s.noteWrite()
+	s.syncGen.Add(1)
+	return n, next, done, true, nil
+}
+
+func planKindReindexChunk(ctx context.Context, q queryer, isPG, hasFieldTally bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string, size int, candidate string, candidateArgs []any) (int, string, bool, func(context.Context, *sql.Tx) error, error) {
 	// Read items, existing indexed fields, and existing FTS rows outside a write
 	// transaction so the SQLite write gate is never held during reads, JSON
 	// unmarshaling, or diff computation — and unchanged chunks open no write tx.
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 SELECT item_ref, seq, library_id, level, title, fields, released, added_at, year
 FROM plugin_items
-WHERE plugin_id = ? AND kind_key = ? AND item_ref > ?
+WHERE plugin_id = ? AND kind_key = ? AND item_ref > ?`+candidate+`
 ORDER BY item_ref ASC
-LIMIT ?`, pluginID, kindKey, cursor, upsertChunkSize)
+LIMIT ?`, append(append([]any{pluginID, kindKey, cursor}, candidateArgs...), size)...)
 	if err != nil {
-		return 0, cursor, false, false, err
+		return 0, cursor, false, nil, err
 	}
 	var batch []reindexItemRow
 	for rows.Next() {
@@ -2036,7 +1587,7 @@ LIMIT ?`, pluginID, kindKey, cursor, upsertChunkSize)
 		var libID int64
 		if err := rows.Scan(&r.itemRef, &r.seq, &libID, &r.level, &r.title, &r.fieldsJSON, &r.released, &r.addedAt, &r.year); err != nil {
 			rows.Close()
-			return 0, cursor, false, false, err
+			return 0, cursor, false, nil, err
 		}
 		if libID > 0 {
 			r.libraryID = core.LibraryID(libID)
@@ -2047,16 +1598,16 @@ LIMIT ?`, pluginID, kindKey, cursor, upsertChunkSize)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return 0, cursor, false, false, err
+		return 0, cursor, false, nil, err
 	}
 	rows.Close()
 	if len(batch) == 0 {
-		return 0, cursor, true, false, nil
+		return 0, cursor, true, nil, nil
 	}
 
-	oldFieldsByRef, err := s.lookupExistingIndexedFields(ctx, batch)
+	oldFieldsByRef, err := lookupExistingIndexedFields(ctx, q, batch)
 	if err != nil {
-		return 0, cursor, false, false, err
+		return 0, cursor, false, nil, err
 	}
 	var oldFTSBySeq map[int64]existingFTSRow
 	if !isPG {
@@ -2064,9 +1615,9 @@ LIMIT ?`, pluginID, kindKey, cursor, upsertChunkSize)
 		for i, r := range batch {
 			seqs[i] = r.seq
 		}
-		oldFTSBySeq, err = lookupExistingSQLiteFTS(ctx, s.db, seqs)
+		oldFTSBySeq, err = lookupExistingSQLiteFTS(ctx, q, seqs)
 		if err != nil {
-			return 0, cursor, false, false, err
+			return 0, cursor, false, nil, err
 		}
 	}
 
@@ -2181,125 +1732,111 @@ LIMIT ?`, pluginID, kindKey, cursor, upsertChunkSize)
 	}
 
 	nextCursor := batch[len(batch)-1].itemRef
-	done := len(batch) < upsertChunkSize
+	done := len(batch) < size
 	if len(fieldDeletes) == 0 && len(fieldInserts) == 0 && len(fieldUpdates) == 0 && len(ftsWrites) == 0 {
-		return len(batch), nextCursor, done, false, nil
+		return len(batch), nextCursor, done, nil, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, cursor, false, false, err
-	}
-	defer tx.Rollback()
-	if len(versions) > 0 {
-		if err := versions[0].check(ctx, tx, isPG, pluginID, kindKey, fallbackLibID); err != nil {
-			return 0, cursor, false, false, err
+	return len(batch), nextCursor, done, func(ctx context.Context, tx *sql.Tx) error {
+		if err := lockFieldPresence(ctx, tx, isPG, fallbackLibID); err != nil {
+			return err
 		}
-	}
-	if err := lockFieldPresence(ctx, tx, isPG, fallbackLibID); err != nil {
-		return 0, cursor, false, false, err
-	}
-	changedRefs := make(map[core.ItemRef]struct{})
-	for _, f := range fieldDeletes {
-		changedRefs[core.ItemRef(f.itemRef)] = struct{}{}
-	}
-	for _, f := range fieldInserts {
-		changedRefs[core.ItemRef(f.itemRef)] = struct{}{}
-	}
-	presenceRefs := slices.Collect(maps.Keys(changedRefs))
-	presence := fieldPresenceDelta{isPG: isPG}
-	if err := presence.collect(ctx, tx, presenceRefs, -1); err != nil {
-		return 0, cursor, false, false, err
-	}
+		changedRefs := make(map[core.ItemRef]struct{})
+		for _, f := range fieldDeletes {
+			changedRefs[core.ItemRef(f.itemRef)] = struct{}{}
+		}
+		for _, f := range fieldInserts {
+			changedRefs[core.ItemRef(f.itemRef)] = struct{}{}
+		}
+		presenceRefs := slices.Collect(maps.Keys(changedRefs))
+		presence := fieldPresenceDelta{isPG: isPG}
+		if err := presence.collect(ctx, tx, presenceRefs, -1); err != nil {
+			return err
+		}
 
-	for _, del := range fieldDeletes {
-		var err error
-		if isPG {
-			_, err = tx.ExecContext(ctx,
-				`DELETE FROM plugin_item_fields WHERE item_ref = ? AND field = ? AND md5(v_text) = ? AND v_text = ? AND v_int = ?`,
-				del.itemRef, del.pk.field, pgTextMD5(del.pk.text), del.pk.text, del.pk.intV)
-		} else {
-			_, err = tx.ExecContext(ctx,
-				`DELETE FROM plugin_item_fields WHERE item_ref = ? AND field = ? AND v_text = ? AND v_int = ?`,
-				del.itemRef, del.pk.field, del.pk.text, del.pk.intV)
-		}
-		if err != nil {
-			return 0, cursor, false, false, err
-		}
-	}
-	fieldConflictCols := `item_ref, field, v_text, v_int`
-	if isPG {
-		fieldConflictCols = `item_ref, field, md5(v_text), v_int`
-	}
-	for _, ins := range fieldInserts {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO plugin_item_fields(item_ref, field, v_text, v_int, v_real, v_fold) VALUES(?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(`+fieldConflictCols+`) DO UPDATE SET v_real = excluded.v_real, v_fold = excluded.v_fold`,
-			ins.itemRef, ins.pk.field, ins.pk.text, ins.pk.intV, ins.extra.realV, ins.extra.fold); err != nil {
-			return 0, cursor, false, false, err
-		}
-	}
-	for _, upd := range fieldUpdates {
-		var err error
-		if isPG {
-			_, err = tx.ExecContext(ctx,
-				`UPDATE plugin_item_fields SET v_real = ?, v_fold = ? WHERE item_ref = ? AND field = ? AND md5(v_text) = ? AND v_text = ? AND v_int = ?`,
-				upd.extra.realV, upd.extra.fold, upd.itemRef, upd.pk.field, pgTextMD5(upd.pk.text), upd.pk.text, upd.pk.intV)
-		} else {
-			_, err = tx.ExecContext(ctx,
-				`UPDATE plugin_item_fields SET v_real = ?, v_fold = ? WHERE item_ref = ? AND field = ? AND v_text = ? AND v_int = ?`,
-				upd.extra.realV, upd.extra.fold, upd.itemRef, upd.pk.field, upd.pk.text, upd.pk.intV)
-		}
-		if err != nil {
-			return 0, cursor, false, false, err
-		}
-	}
-	if err := writeReindexFTS(ctx, tx, isPG, ftsWrites); err != nil {
-		return 0, cursor, false, false, err
-	}
-	if err := presence.finish(ctx, tx, presenceRefs); err != nil {
-		return 0, cursor, false, false, err
-	}
-	if hasFieldTally && (len(fieldTallyLibs) > 0 || len(personTallyLibs) > 0) {
-		libSet := make(map[core.LibraryID]struct{}, len(fieldTallyLibs)+len(personTallyLibs))
-		for libID := range fieldTallyLibs {
-			libSet[libID] = struct{}{}
-		}
-		for libID := range personTallyLibs {
-			libSet[libID] = struct{}{}
-		}
-		libs := make([]core.LibraryID, 0, len(libSet))
-		for libID := range libSet {
-			libs = append(libs, libID)
-		}
-		slices.Sort(libs)
-		dialect := store.SQLite
-		if isPG {
-			dialect = store.Postgres
-		}
-		hasPersonTally := len(personTallyLibs) > 0 && hasTableTx(ctx, tx, dialect, "plugin_item_person_tally")
-		for _, libID := range libs {
-			emptied, err := applyFieldTallyDeltaTx(ctx, tx, isPG, libID, fieldTallyLibs[libID])
-			if err != nil {
-				return 0, cursor, false, false, err
+		for _, del := range fieldDeletes {
+			var err error
+			if isPG {
+				_, err = tx.ExecContext(ctx,
+					`DELETE FROM plugin_item_fields WHERE item_ref = ? AND field = ? AND md5(v_text) = ? AND v_text = ? AND v_int = ?`,
+					del.itemRef, del.pk.field, pgTextMD5(del.pk.text), del.pk.text, del.pk.intV)
+			} else {
+				_, err = tx.ExecContext(ctx,
+					`DELETE FROM plugin_item_fields WHERE item_ref = ? AND field = ? AND v_text = ? AND v_int = ?`,
+					del.itemRef, del.pk.field, del.pk.text, del.pk.intV)
 			}
-			if hasPersonTally && len(personTallyLibs[libID]) > 0 {
-				if err := applyPersonTallyDeltaTx(ctx, tx, isPG, libID, decl, personTallyLibs[libID], emptied); err != nil {
-					return 0, cursor, false, false, err
+			if err != nil {
+				return err
+			}
+		}
+		fieldConflictCols := `item_ref, field, v_text, v_int`
+		if isPG {
+			fieldConflictCols = `item_ref, field, md5(v_text), v_int`
+		}
+		for _, ins := range fieldInserts {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO plugin_item_fields(item_ref, field, v_text, v_int, v_real, v_fold) VALUES(?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(`+fieldConflictCols+`) DO UPDATE SET v_real = excluded.v_real, v_fold = excluded.v_fold`,
+				ins.itemRef, ins.pk.field, ins.pk.text, ins.pk.intV, ins.extra.realV, ins.extra.fold); err != nil {
+				return err
+			}
+		}
+		for _, upd := range fieldUpdates {
+			var err error
+			if isPG {
+				_, err = tx.ExecContext(ctx,
+					`UPDATE plugin_item_fields SET v_real = ?, v_fold = ? WHERE item_ref = ? AND field = ? AND md5(v_text) = ? AND v_text = ? AND v_int = ?`,
+					upd.extra.realV, upd.extra.fold, upd.itemRef, upd.pk.field, pgTextMD5(upd.pk.text), upd.pk.text, upd.pk.intV)
+			} else {
+				_, err = tx.ExecContext(ctx,
+					`UPDATE plugin_item_fields SET v_real = ?, v_fold = ? WHERE item_ref = ? AND field = ? AND v_text = ? AND v_int = ?`,
+					upd.extra.realV, upd.extra.fold, upd.itemRef, upd.pk.field, upd.pk.text, upd.pk.intV)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if err := writeReindexFTS(ctx, tx, isPG, ftsWrites); err != nil {
+			return err
+		}
+		if err := presence.finish(ctx, tx, presenceRefs); err != nil {
+			return err
+		}
+		if hasFieldTally && (len(fieldTallyLibs) > 0 || len(personTallyLibs) > 0) {
+			libSet := make(map[core.LibraryID]struct{}, len(fieldTallyLibs)+len(personTallyLibs))
+			for libID := range fieldTallyLibs {
+				libSet[libID] = struct{}{}
+			}
+			for libID := range personTallyLibs {
+				libSet[libID] = struct{}{}
+			}
+			libs := make([]core.LibraryID, 0, len(libSet))
+			for libID := range libSet {
+				libs = append(libs, libID)
+			}
+			slices.Sort(libs)
+			dialect := store.SQLite
+			if isPG {
+				dialect = store.Postgres
+			}
+			hasPersonTally := len(personTallyLibs) > 0 && hasTableTx(ctx, tx, dialect, "plugin_item_person_tally")
+			for _, libID := range libs {
+				emptied, err := applyFieldTallyDeltaTx(ctx, tx, isPG, libID, fieldTallyLibs[libID])
+				if err != nil {
+					return err
+				}
+				if hasPersonTally && len(personTallyLibs[libID]) > 0 {
+					if err := applyPersonTallyDeltaTx(ctx, tx, isPG, libID, decl, personTallyLibs[libID], emptied); err != nil {
+						return err
+					}
 				}
 			}
 		}
-	}
-	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
-		return 0, cursor, false, false, err
-	}
-	s.invalidateKindCache(pluginID, kindKey, fallbackLibID)
-	s.noteWrite()
-	s.syncGen.Add(1)
-	return len(batch), nextCursor, done, true, nil
+		return nil
+	}, nil
 }
 
-func (s *Service) lookupExistingIndexedFields(ctx context.Context, batch []reindexItemRow) (map[string]map[indexedFieldPK]indexedFieldExtra, error) {
+func lookupExistingIndexedFields(ctx context.Context, q queryer, batch []reindexItemRow) (map[string]map[indexedFieldPK]indexedFieldExtra, error) {
 	out := make(map[string]map[indexedFieldPK]indexedFieldExtra, len(batch))
 	if len(batch) == 0 {
 		return out, nil
@@ -2314,7 +1851,7 @@ func (s *Service) lookupExistingIndexedFields(ctx context.Context, batch []reind
 			placeholders[i] = "?"
 			args[i] = r.itemRef
 		}
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			`SELECT item_ref, field, v_text, v_int, v_real, v_fold FROM plugin_item_fields WHERE item_ref IN (`+strings.Join(placeholders, ",")+`)`,
 			args...)
 		if err != nil {

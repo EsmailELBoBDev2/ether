@@ -45,31 +45,15 @@ INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, 0) ON CONFLICT(i
 	// search_tsv exists only on PostgreSQL (SQLite searches plugin_item_fts),
 	// so a cluster's dump restored on a standalone server skips it.
 	store.RegisterLocalColumn("plugin_items", "search_tsv")
-	// Logical restores never carry SQLite's virtual plugin_item_fts table,
-	// and a SQLite backup restored onto PostgreSQL lacks plugin_items.search_tsv
-	// (which defaults to ''::tsvector). Mark affected kinds pending so startup
-	// rebuilds the engine's search index in bounded, resumable keyset batches.
+	// The physical search indexes are local to the destination engine.
+	// Repair them as part of the restore write, before the service opens.
 	store.RegisterRestore("pluginitems_search", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
+			if err := repairPluginProjectionsTx(ctx, tx, store.RestoreDialect(ctx) == store.Postgres); err != nil {
+				return err
+			}
 			pluginItemsRestoreGen.Add(1)
-			if err := advanceCatalogueRevision(ctx, tx, true); err != nil {
-				return err
-			}
-			if store.RestoreDialect(ctx) == store.Postgres {
-				_, err := tx.ExecContext(ctx, `
-UPDATE plugin_kinds
-SET fts_version = 0
-WHERE EXISTS (
-	SELECT 1
-	FROM plugin_items i
-	WHERE i.plugin_id = plugin_kinds.plugin_id
-	  AND i.kind_key = plugin_kinds.kind_key
-	  AND i.search_tsv = ''::tsvector
-)`)
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `UPDATE plugin_kinds SET fts_version = 0`)
-			return err
+			return advanceCatalogueRevision(ctx, tx, true)
 		}, nil
 	})
 	// Migration 9: persist each item's content-rating enforcement level
@@ -683,18 +667,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 
 		disableWriteChunkBudget: o.DisableWriteChunkBudget,
 	}
-	// Seed the sequence row if a test opened the table without data, and
-	// load the highest stored sync generation so PageFreshness never rewinds.
-	if _, err := db.ExecContext(ctx, `INSERT INTO plugin_items_seq(id, next) VALUES(1, 1) ON CONFLICT(id) DO NOTHING`); err != nil {
-		bgCancel()
-		return nil, fmt.Errorf("pluginitems: seed seq: %w", err)
-	}
-	if err := s.reindexPendingKinds(ctx); err != nil {
-		bgCancel()
-		return nil, fmt.Errorf("pluginitems: reindex pending kinds: %w", err)
-	}
-	s.scheduleStaleArtistReindexes(ctx)
-	s.ensureParentTallies(ctx)
+	// Load the highest stored sync generation so PageFreshness never rewinds.
 	var maxGen int64
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(generation), 0) FROM plugin_sync_state`).Scan(&maxGen); err != nil {
 		bgCancel()

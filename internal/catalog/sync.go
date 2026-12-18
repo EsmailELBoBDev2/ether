@@ -160,9 +160,6 @@ func (c *Catalog) Run(ctx context.Context) {
 	// Everything Run starts is bulk work: it yields TMDB's budget to
 	// viewer-facing requests (tmdb.Background).
 	ctx = tmdb.Background(store.WithBackgroundDB(ctx))
-	if err := c.rankRatings(ctx); err != nil && ctx.Err() == nil {
-		c.log.Error("catalog: re-rank content ratings", "err", err)
-	}
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() {
@@ -247,9 +244,6 @@ func (c *Catalog) Run(ctx context.Context) {
 // ranking are invoked by scheduled maintenance.
 func (c *Catalog) RunFeatureWorkers(ctx context.Context) {
 	ctx = tmdb.Background(store.WithBackgroundDB(ctx))
-	if err := c.rankRatings(ctx); err != nil && ctx.Err() == nil {
-		c.log.Error("catalog: re-rank content ratings", "err", err)
-	}
 	var workers sync.WaitGroup
 	c.startFeatureWorkers(ctx, &workers)
 	workers.Go(func() { c.warmCollectionDetailsLoop(ctx) })
@@ -257,11 +251,6 @@ func (c *Catalog) RunFeatureWorkers(ctx context.Context) {
 }
 
 func (c *Catalog) startFeatureWorkers(ctx context.Context, workers *sync.WaitGroup) {
-	workers.Go(func() {
-		if err := c.backfillChildRatings(ctx); err != nil && ctx.Err() == nil {
-			c.log.Warn("catalog: season and episode ratings", "err", err)
-		}
-	})
 	workers.Go(func() { c.refreshShowAddedLoop(ctx) })
 	workers.Go(func() { c.foldLibraryTalliesLoop(ctx) })
 	workers.Go(func() { c.correctMovieYears(ctx) })

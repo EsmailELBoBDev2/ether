@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
@@ -98,8 +99,10 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.ExecContext(ctx, `INSERT INTO arr_reported_roots(connection_id,arr_url,kind,paths,observed_at)
-		VALUES(?,?,?,?,1)`, row.ID, row.URL, row.Kind, `["D:\\TV","D:\\New TV","relative"]`); err != nil {
+	if err := a.storeArrReportedRoots(ctx, row, []string{`D:\TV`, `D:\New TV`, "relative"}, time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeArrReportedRoots(ctx, row, []string{`D:\More TV`}, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 	locations, err = a.Locations(ctx)

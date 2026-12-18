@@ -366,9 +366,6 @@ func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, exp
 				}
 			}
 			sub, err := expand(expandCtx, k)
-			if len(keys) > 1 && k.Kind() == frontend.KindShow && errors.Is(err, frontend.ErrDetailPending) {
-				continue
-			}
 			if err != nil {
 				return nil, err
 			}

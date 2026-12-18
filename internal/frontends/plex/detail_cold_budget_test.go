@@ -806,7 +806,9 @@ func TestColdAllLeavesReturnsNotFoundForMissingShow(t *testing.T) {
 }
 
 func TestWarmAllLeavesCachesShowWithMissingUndatedSpecials(t *testing.T) {
-	p := &coldDetailProvider{seasonCount: 1, missingSpecials: true, seasons: map[int]int{}}
+	release := make(chan struct{})
+	close(release)
+	p := &coldDetailProvider{release: release, seasonCount: 1, missingSpecials: true, seasons: map[int]int{}}
 	f, c, show := coldShowFixture(t, p, false)
 	c.SetNow(func() time.Time { return fixedNow })
 	first := coldShowRequest(t.Context(), f.srv, show, "/children")

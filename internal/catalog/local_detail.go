@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
@@ -127,7 +128,11 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 // are pending. Both row types come from the same indexed season read.
 func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core.Title, error) {
 	read := func() ([]core.Title, error) {
-		return c.seasonsOfShowMode(ctx, show.Key.TMDB(), true)
+		items, err := c.seasonsOfShowMode(ctx, show.Key.TMDB(), true)
+		if err != nil || len(items) > 0 {
+			return items, err
+		}
+		return c.seasonsFromStoredEpisodes(ctx, *show, nil)
 	}
 	items, err := read()
 	if err != nil {
@@ -160,12 +165,13 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			var readErr error
+			items, readErr = read()
+			if readErr != nil || len(items) > 0 {
+				return items, readErr
+			}
 			if err != nil {
 				return nil, coldPublicationError(err)
-			}
-			items, err = read()
-			if err != nil {
-				return nil, err
 			}
 		}
 	}
@@ -180,16 +186,53 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 				break
 			}
 			if loadErr != nil {
-				if errors.Is(loadErr, core.ErrNotFound) {
-					return items, nil
-				}
-				return nil, coldPublicationError(loadErr)
+				return items, ctx.Err()
 			}
 			// The job completed between the first read and admission.
 			return read()
 		}
 	}
 	return items, nil
+}
+
+// Legacy mirrors can have episodes without a season row. Build the missing
+// season metadata in memory, using the same release and pin gates as its
+// episode page. A stored season row remains authoritative.
+func (c *Catalog) seasonsFromStoredEpisodes(ctx context.Context, show core.Title, season *int) ([]core.Title, error) {
+	now := c.now()
+	query := `SELECT ep.season, COUNT(*), COALESCE(MIN(NULLIF(ep.season_title,'')),''),
+		MIN(CASE WHEN ep.release_known=1 AND ep.released_ts<=? THEN ep.released_ts END)
+		FROM catalog_titles AS ep` + c.indexedBy("catalog_titles_show") + `
+		WHERE ep.show_key=? AND ep.type='episode' AND ep.key<5000000000000000 AND ep.adult=0
+		AND ep.season>=0 AND ep.season<1000 AND ` + c.orPlaybackPin("ep", "(ep.release_known=1 AND ep.released_ts<=?)") + `
+		AND NOT EXISTS (SELECT 1 FROM catalog_titles s WHERE s.show_key=ep.show_key AND s.season=ep.season AND s.type='season')`
+	args := []any{now.Unix(), show.Key, now.Unix()}
+	if season != nil {
+		query += ` AND ep.season=?`
+		args = append(args, *season)
+	}
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query+` GROUP BY ep.season ORDER BY ep.season`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	show.IDs.TMDB = show.Key.TMDB()
+	var items []core.Title
+	for rows.Next() {
+		var summary tmdb.SeasonSummary
+		var released sql.NullInt64
+		if err := rows.Scan(&summary.SeasonNumber, &summary.EpisodeCount, &summary.Name, &released); err != nil {
+			return nil, err
+		}
+		title := seasonToTitle(show, summary)
+		if released.Valid {
+			title.Released = time.Unix(released.Int64, 0).UTC()
+			title.Year = title.Released.Year()
+		}
+		title.LeafCount = title.ChildCount
+		items = append(items, title)
+	}
+	return items, rows.Err()
 }
 
 func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fillErr error) (*core.Title, error) {

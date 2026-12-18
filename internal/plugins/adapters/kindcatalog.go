@@ -846,7 +846,8 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			Limit:            limit,
 		}
 		if shelf {
-			rank := pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, shelfPolicy)
+			shelfQuery := frontend.ItemQuery{Filter: core.Filter{SaferPlexRating: q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)}}
+			rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy)
 			bq.MaxContentRating = shelfPolicy.RatingCap
 			bq.ShelfPolicy = &rank
 			bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
@@ -1019,11 +1020,20 @@ func (c *KindCatalog) SearchCollectionPage(ctx context.Context, lib core.Library
 	if err != nil || !matched {
 		return experience.PluginBrowsePage{}, err
 	}
+	if lib.Source != core.LibraryCollection {
+		var ok bool
+		browse.Levels, ok = searchLevelsForQuery(rec.Decl, lib.Present, q)
+		if !ok {
+			return experience.PluginBrowsePage{TotalExact: true}, nil
+		}
+		browse.Level = ""
+	}
 	page, err := c.items.Search(ctx, pluginitems.SearchQuery{
 		LibraryID: browse.LibraryID, CollectionID: browse.CollectionID, Policy: browse.Policy.ForSearch(), ScopePolicy: browse.ScopePolicy.ForSearch(),
-		TabPolicy: browse.TabPolicy.ForSearch(), ViewerID: browse.ViewerID, Query: query, Cursor: cursor, NoTotal: true, Level: browse.Level, Levels: browse.Levels,
+		TabPolicy: browse.TabPolicy.ForSearch(), ViewerID: browse.ViewerID, Query: query, Cursor: cursor, Offset: max(q.Offset, 0), NoTotal: q.NoTotal, Level: browse.Level, Levels: browse.Levels,
 		PersonID: browse.PersonID, Facets: browse.Facets, ExcludeFacets: browse.ExcludeFacets, MaxContentRating: browse.MaxContentRating,
 		Watched: browse.Watched, ExcludeKeys: browse.ExcludeKeys, Limit: limit, Sort: browse.Sort,
+		ProjectedVisibility: browse.ProjectedVisibility, ProjectedVisibilityArgs: browse.ProjectedVisibilityArgs, TitleFilter: browse.TitleFilter,
 	})
 	if err != nil {
 		return experience.PluginBrowsePage{}, err
@@ -1088,7 +1098,8 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		Limit:            limit,
 	}
 	if shelfPolicy, shelf := experience.PluginShelfPolicy(ctx); shelf {
-		rank := pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, shelfPolicy)
+		shelfQuery := frontend.ItemQuery{Filter: core.Filter{SaferPlexRating: q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)}}
+		rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy)
 		bq.MaxContentRating = shelfPolicy.RatingCap
 		bq.ShelfPolicy = &rank
 		bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
@@ -1096,6 +1107,9 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	}
 	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
 	bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = rule.Where, rule.Args
+	if core.ExactListingTotal(ctx) && cursor == "" {
+		bq.Offset = max(q.Offset, 0)
+	}
 	bq.ProjectedReleaseOldest, bq.ProjectedReleaseUpcoming = rule.Oldest, rule.Upcoming
 	if bq.ProjectedVisibility == "1=1" {
 		bq.ProjectedVisibility = ""
@@ -2258,6 +2272,7 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		return nil, nil
 	}
 	if lib.Source == core.LibraryCollection {
+		q.Offset, q.NoTotal = 0, true
 		page, err := c.SearchCollectionPage(ctx, lib, query, q, "", limit)
 		return page.Items, err
 	}

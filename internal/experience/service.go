@@ -322,15 +322,14 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	peopleSnapshot    bool
-	searchTurns       *core.SearchTurnTable
-	d                 ServiceDeps
-	cursors           *episodeCursors
-	pluginCursors     *pluginCursorCache
-	pluginCounts      *pluginCountCache
-	pluginSearchPages *pluginSearchPages
-	searchGate        *descriptiveGate
-	imports           *importJobs
+	peopleSnapshot bool
+	searchTurns    *core.SearchTurnTable
+	d              ServiceDeps
+	cursors        *episodeCursors
+	pluginCursors  *pluginCursorCache
+	pluginCounts   *pluginCountCache
+	searchGate     *descriptiveGate
+	imports        *importJobs
 }
 
 func (s *Service) ensureSearchGate() *descriptiveGate {
@@ -364,7 +363,7 @@ func NewService(d ServiceDeps) (*Service, error) {
 		gate = newDescriptiveGate()
 		d.Search.gate = gate
 	}
-	return &Service{searchTurns: &core.SearchTurnTable{}, d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, pluginSearchPages: &pluginSearchPages{}, searchGate: gate}, nil
+	return &Service{searchTurns: &core.SearchTurnTable{}, d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}, nil
 }
 
 func (s *Service) libraries() []Library {

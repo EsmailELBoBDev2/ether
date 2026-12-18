@@ -56,6 +56,26 @@ type SearchQuery struct {
 	ExcludeKeys             []core.RatingKey
 	ProjectedVisibility     string
 	ProjectedVisibilityArgs []any
+	TitleFilter             *core.Filter
+}
+
+func (s *Service) appendSearchProjection(ctx context.Context, q SearchQuery, where *strings.Builder, args *[]any) error {
+	if q.TitleFilter != nil {
+		rec, err := s.GetKindByLibrary(ctx, q.LibraryID)
+		if err != nil {
+			return err
+		}
+		predicate, bind := pluginTitleRequestPredicate(store.DialectOf(s.db), BrowseQuery{TitleFilter: q.TitleFilter}, rec.Decl)
+		if predicate != "" {
+			where.WriteString(" AND (" + predicate + ")")
+			*args = append(*args, bind...)
+		}
+	}
+	if q.ProjectedVisibility != "" {
+		where.WriteString(" AND (" + q.ProjectedVisibility + ")")
+		*args = append(*args, q.ProjectedVisibilityArgs...)
+	}
+	return nil
 }
 
 // Search executes a library-scoped full-text search over plugin items

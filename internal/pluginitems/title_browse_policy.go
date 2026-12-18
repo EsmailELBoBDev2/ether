@@ -53,9 +53,9 @@ func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRank
 		// Apply the equivalent projected policy until every fact is indexed.
 		rank.IndexedGenreFacts, _ = reqmemo.Do(ctx, "plugin-projected-text-backfill", func() (bool, error) {
 			var indexed bool
-			err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+			err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM schema_migrations WHERE component=? AND version=1
-)`, projectedTextBackfill).Scan(&indexed)
+)`, projectedTextSeek).Scan(&indexed)
 			return indexed, err
 		})
 	}

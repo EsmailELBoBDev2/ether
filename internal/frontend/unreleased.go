@@ -12,20 +12,6 @@ import (
 
 type UnreleasedError = core.UnreleasedError
 
-type ArrReleaseDateReader interface {
-	ArrLibraryDownloaded(context.Context, RatingKey) bool
-}
-
-type ArrReleaseDateBatchReader interface {
-	ArrLibraryDownloadedMany(context.Context, []RatingKey) (map[RatingKey]bool, error)
-}
-
-// ArrReleaseDateCatalog supports release-date checks for details and listings.
-type ArrReleaseDateCatalog interface {
-	ArrReleaseDateReader
-	ArrReleaseDateBatchReader
-}
-
 type releaseSummaryPageKey struct{}
 
 type releaseSummaryPage struct {
@@ -66,7 +52,9 @@ func (h *Host) PrepareReleaseSummaryPage(ctx context.Context, titles []Title, no
 			}
 		}
 		if len(keys) > 0 {
-			batch, ok := catalog.(ArrReleaseDateBatchReader)
+			batch, ok := catalog.(interface {
+				ArrLibraryDownloadedMany(context.Context, []RatingKey) (map[RatingKey]bool, error)
+			})
 			if !ok {
 				return ctx, core.ErrNotAvailable
 			}
@@ -103,7 +91,9 @@ func (h *Host) releaseDateBypass(ctx context.Context, t Title) bool {
 		if pins, ok := source.(PlaybackPinsCatalog); ok && pins.HasPlaybackPin(t.Key) {
 			return true
 		}
-		if arr, ok := source.(ArrReleaseDateReader); ok && arr.ArrLibraryDownloaded(ctx, t.Key) {
+		if arr, ok := source.(interface {
+			ArrLibraryDownloaded(context.Context, RatingKey) bool
+		}); ok && arr.ArrLibraryDownloaded(ctx, t.Key) {
 			return true
 		}
 	}

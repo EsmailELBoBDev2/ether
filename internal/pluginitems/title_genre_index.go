@@ -14,6 +14,7 @@ import (
 var titleGenreAliases = []string{"genre", "genres", "tag", "tags"}
 
 const projectedTextBackfill = "plugin_projected_text_backfill"
+const projectedTextSeek = "plugin_projected_text_seek"
 
 func extraTitleGenreFields(decl plugins.MediaKindMeta) []string {
 	return slices.DeleteFunc(projectedGenreFields(decl), func(field string) bool {
@@ -135,6 +136,10 @@ CREATE TABLE IF NOT EXISTS plugin_projected_text_written (seq BIGINT PRIMARY KEY
 	store.Register(projectedTextBackfill, 1, "")
 	store.RegisterAfterVersion(projectedTextBackfill, 1, "pluginitems", version)
 	store.RegisterPostgresChunks(projectedTextBackfill, 1, backfillProjectedTextChunk)
+	store.RegisterAfterVersion(projectedTextSeek, 1, projectedTextBackfill, 1)
+	store.Register(projectedTextSeek, 1, "")
+	store.RegisterDialect(projectedTextSeek, 1, store.Postgres,
+		`CREATE INDEX IF NOT EXISTS plugin_projected_text_facts_item_field ON plugin_projected_text_facts(item_ref,field);`)
 	store.RegisterLocalTable(table)
 	store.RegisterRestore("pluginitems_projected_text", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
@@ -181,7 +186,6 @@ func backfillProjectedTextChunk(ctx context.Context, tx *sql.Tx, cursor string) 
 		// The finish cursor survives interruption between installing the
 		// final trigger and publishing the schema migration receipt.
 		_, err := tx.ExecContext(ctx, projectedTextPostgresTrigger(false)+`
-CREATE INDEX IF NOT EXISTS plugin_projected_text_facts_item_field ON plugin_projected_text_facts(item_ref,field);
 DROP TABLE IF EXISTS plugin_projected_text_written;`)
 		return cursor, err == nil, err
 	}

@@ -80,6 +80,7 @@ type BrowseQuery struct {
 	// ReleaseFrom filters known release dates by an inclusive Unix timestamp.
 	ReleaseFrom *int64
 	Cursor      string // opaque keyset cursor
+	Offset      int
 	Limit       int
 	seek        bool // keep the ordered item scan for an offset boundary
 }
@@ -1018,7 +1019,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	if kind == "last_viewed" {
-		return s.browseLastViewed(ctx, q, plan, hasFacets, parentRef, level, tally, desc, limit)
+		return s.browseLastViewed(ctx, q, plan, hasFacets, parentRef, level, tally, desc, limit, q.Offset)
 	}
 
 	if kind == "field" {
@@ -1026,7 +1027,10 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	var items []core.KindItem
-	if col == "released" {
+	if q.Offset > 0 {
+		querySQL, queryArgs := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, prefixedItemCols("i."), plan.baseWhere, plan.baseArgs, browseOrderBy(col, desc), limit+1, q.Offset)
+		items, err = s.queryItems(ctx, querySQL, queryArgs, false)
+	} else if col == "released" {
 		items, err = s.browseReleased(ctx, plan, parsedCursor, desc, limit+1)
 	} else if q.OrderedLibrary && q.CollectionID == 0 && (col == "added_at" || col == "sort_title") {
 		items, err = s.browseRanges(ctx, plan, libraryBrowseRanges(plan, col, kind, parsedCursor, desc), browseOrderBy(col, desc), limit+1)
@@ -1068,7 +1072,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 		}
 	}
 
-	total, totalExact, err := s.resolveBrowseTotal(ctx, q, plan, hasFacets, parentRef, tally, !hasCursor && nextCursor == "", len(items))
+	total, totalExact, err := s.resolveBrowseTotal(ctx, q, plan, hasFacets, parentRef, tally, !hasCursor && q.Offset == 0 && nextCursor == "", len(items))
 	if err != nil {
 		return BrowsePage{}, err
 	}

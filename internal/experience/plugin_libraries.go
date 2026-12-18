@@ -1653,6 +1653,25 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		}
 	}
 	if query := strings.TrimSpace(q.Filter.Query); query != "" {
+		if exactTotal {
+			reader, ok := s.d.PluginLibraries.(interface {
+				SearchCollectionPage(context.Context, core.Library, string, frontend.ItemQuery, string, int) (PluginBrowsePage, error)
+			})
+			if !ok {
+				return core.Page{}, core.ErrLibraryPageUnavailable
+			}
+			q.Filter.Query = ""
+			if q.PluginTitleFilter == nil {
+				q.PluginTitleFilter, q.Filter = core.SplitPluginTitleFilter(q.Filter)
+			}
+			searchCtx := s.pluginProjectedBrowseContext(ctx, v, lib, q)
+			sqlQ, ok := s.pluginBrowseQuery(searchCtx, v, lib, q)
+			if !ok {
+				return core.Page{}, core.ErrLibraryPageUnavailable
+			}
+			page, err := reader.SearchCollectionPage(searchCtx, lib, query, sqlQ, "", max(q.Limit, 1))
+			return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
+		}
 		if lib.Source == core.LibraryCollection {
 			if reader, ok := s.d.PluginLibraries.(interface {
 				SearchCollectionPage(context.Context, core.Library, string, frontend.ItemQuery, string, int) (PluginBrowsePage, error)
@@ -1661,10 +1680,6 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				queryShape.Filter.Query = ""
 				searchCtx := s.pluginProjectedBrowseContext(ctx, v, lib, queryShape)
 				if sqlQ, ok := s.pluginBrowseQuery(searchCtx, v, lib, queryShape); ok {
-					if exactTotal && q.Limit > 0 {
-						page, err := reader.SearchCollectionPage(searchCtx, lib, query, sqlQ, "", q.Limit)
-						return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
-					}
 					queryShape = sqlQ
 				}
 				// The remaining policies require projected title facts.
@@ -1695,16 +1710,12 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 						}
 						admitted++
 					}
-					if page.NextCursor == "" || (!exactTotal && len(out) == want) {
+					if page.NextCursor == "" || len(out) == want {
 						return core.Page{Items: out, Total: admitted, TotalExact: page.NextCursor == ""}, nil
 					}
 					cursor = page.NextCursor
 				}
 			}
-		}
-		if exactTotal {
-			page, _, err := s.exactPluginSearchPage(ctx, v, lib, query, q)
-			return page.Page, err
 		}
 		page, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
 			return s.readPluginSearchWindow(ctx, v, lib, query, q)
@@ -1716,6 +1727,19 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 200
+	}
+
+	if exactTotal {
+		if q.PluginTitleFilter == nil {
+			q.PluginTitleFilter, q.Filter = core.SplitPluginTitleFilter(q.Filter)
+		}
+		sqlCtx := s.pluginProjectedBrowseContext(ctx, v, lib, q)
+		sqlQ, ok := s.pluginBrowseQuery(sqlCtx, v, lib, q)
+		if !ok {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
+		page, err := s.d.PluginLibraries.Browse(sqlCtx, lib, sqlQ, "", limit)
+		return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
 	}
 
 	sqlCtx := s.pluginProjectedBrowseContext(ctx, v, lib, q)
@@ -1875,7 +1899,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			scanTruncated = len(permitted) < limit
 			break
 		}
-		if !needAll && len(permitted) >= limit && (q.NoTotal || countCached || (!exactTotal && lib.Source == core.LibraryCollection) || boundedTotals && totalMatched > offset+limit) {
+		if !needAll && len(permitted) >= limit && (q.NoTotal || countCached || lib.Source == core.LibraryCollection || boundedTotals && totalMatched > offset+limit) {
 			break
 		}
 		cursor = page.NextCursor

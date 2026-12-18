@@ -10,10 +10,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/experience"
 )
 
-// Expose catalogue operations deliberately so a new listing cannot inherit
-// an unfiltered read from the mirror.
 type availabilityCatalog struct {
-	Catalog      *catalog.Catalog
+	*catalog.Catalog
 	availability *availability.Service
 	// Section pages that read this catalogue directly exclude held titles in SQL.
 	stepAside *experience.StepAside

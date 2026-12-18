@@ -49,13 +49,9 @@ func (c *Catalog) indexedSeasonCoordinates(alias string, choices []core.IndexedE
 		return with + " coordinates AS (SELECT COALESCE(m.season,s.season) AS season_number,COALESCE(m.title,s.title) AS season_name" +
 			" FROM projected_order o LEFT JOIN catalog_order_seasons m ON " + byOrder("m") + " AND m.season_key=s.key AND " + layout + ") ", args, nil
 	}
-	return with + " coordinates AS (SELECT COALESCE(m.season,b.season,e.season) AS season_number,COALESCE(n.title,e.season_title) AS season_name" +
-		" FROM projected_order o LEFT JOIN catalog_order_coordinates m ON " + byOrder("m") + " AND m.episode_key=e.key AND " + layout +
-		// The original index covers shows the resumable backfill has not
-		// reached. It also preserves correctness while a logical restore
-		// recreates derived tables.
-		" LEFT JOIN catalog_order_episodes b ON m.episode_key IS NULL AND " + byOrder("b") + " AND b.episode_key=e.key AND " + layout +
-		" LEFT JOIN catalog_order_seasons n ON " + byOrder("n") + " AND n.season=COALESCE(m.season,b.season," +
+	return with + " coordinates AS (SELECT COALESCE(m.season,e.season) AS season_number,COALESCE(n.title,e.season_title) AS season_name" +
+		" FROM projected_order o LEFT JOIN catalog_order_episodes m ON " + byOrder("m") + " AND m.episode_key=e.key AND " + layout +
+		" LEFT JOIN catalog_order_seasons n ON " + byOrder("n") + " AND n.season=COALESCE(m.season," +
 		// A canonical special that does not occur in the selected provider
 		// order retains season zero and uses that order's special title.
 		"CASE WHEN o.provider<>'tmdb' AND o.tmdb_id>0 AND o.show_key<2900000000000000 AND e.season=0" +

@@ -30,6 +30,7 @@ func (s *Service) browseLastViewed(
 	if len(offsets) > 0 {
 		offset = max(0, offsets[0])
 	}
+	firstPage := offset == 0
 	viewerID := plan.viewerID
 	var cur browseCursor
 	hasCursor := strings.TrimSpace(q.Cursor) != ""
@@ -291,7 +292,7 @@ LIMIT ?`
 	if items == nil {
 		items = []core.KindItem{}
 	}
-	total, totalExact, err := s.resolveBrowseTotal(ctx, q, plan, hasFacets, parentRef, tally, !hasCursor && nextCursor == "", len(items))
+	total, totalExact, err := s.resolveBrowseTotal(ctx, q, plan, hasFacets, parentRef, tally, firstPage && !hasCursor && nextCursor == "", len(items))
 	if err != nil {
 		return BrowsePage{}, err
 	}

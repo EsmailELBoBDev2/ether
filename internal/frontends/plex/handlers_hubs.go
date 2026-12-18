@@ -63,6 +63,7 @@ type hubSpec struct {
 	uncacheablePluginShelf bool
 	renderSec              *Section
 	membershipChecked      bool
+	listingTotal           *int // query already applied the container window
 }
 
 // Retain the bounded candidate row that was actually advertised. Clients can
@@ -287,7 +288,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	if len(h.Collections) > 0 {
 		return hubRender{paint: func(ctx context.Context) model.Hub { return s.renderCollectionCardHub(ctx, pr, h) }}
 	}
-	if !hs.uncacheablePluginShelf {
+	if !hs.uncacheablePluginShelf && hs.listingTotal == nil {
 		s.rememberHub(ctx, pr, hs, hc)
 	}
 	renderSec := hc.renderSec
@@ -302,7 +303,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		ctx = s.withSectionVisibilityScope(ctx, *renderSec, pr.User)
 	}
 	localScope, local := localLibraryScope(ctx)
-	if strings.HasPrefix(h.ID, "movie.recentlyviewed.") || strings.HasPrefix(h.ID, "tv.recentlyviewed.") {
+	if hs.listingTotal == nil && (strings.HasPrefix(h.ID, "movie.recentlyviewed.") || strings.HasPrefix(h.ID, "tv.recentlyviewed.")) {
 		if sec, ok := s.sectionFromHubID(ctx, h.ID); ok {
 			count := max(len(h.Items), 1)
 			if hc.visible > 0 {
@@ -385,7 +386,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	// Hub management lists row definitions. Its response carries no media
 	// page, so it does not need to pin a shelf generation.
 	manage, _ := ctx.Value(manageSectionHubsKey{}).(bool)
-	pinned := !manage && (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
+	pinned := hs.listingTotal == nil && !manage && (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
@@ -470,11 +471,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			opts.listRender = len(page) > 1
 		}
 		total = len(page)
-		start, end := pr.window(total)
-		if frozen && canonicalTotal != nil {
-			total = *canonicalTotal
+		if hs.listingTotal != nil {
+			total = *hs.listingTotal
+		} else {
+			start, end := pr.window(total)
+			page = page[start:end]
 		}
-		page = page[start:end]
 	}
 	if frozen && canonicalTotal != nil && h.Key.Kind() == frontend.KindSmart && !h.Key.IsEphemeral() {
 		if details, err := s.collectionSelectionDetails(ctx, h.Key, page); err == nil {
@@ -1796,43 +1798,6 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	if len(sections) == 1 && strings.HasPrefix(rowHubID(id), "movie.toprated.genre.") {
 		ctx = frontend.WithoutHomeAvailabilityRevision(ctx)
 	}
-	native := rowHubID(id)
-	recentlyWatched := strings.HasPrefix(native, "movie.recentlyviewed.") || strings.HasPrefix(native, "tv.recentlyviewed.")
-	recentlyAdded := strings.HasPrefix(native, "movie.recentlyadded.") || strings.HasPrefix(native, "tv.recentlyadded.")
-	if recentlyWatched || recentlyAdded {
-		if sec, ok := s.sectionFromHubID(ctx, native); ok && (rawDir == "" || containsInt(sections, sec.ID)) &&
-			s.canSeeSectionCtx(ctx, pr.User, sec.ID) && (recentlyWatched || (!isKindSection(sec) && !sec.Mixed)) {
-			ctx = s.withSectionVisibilityScope(frontend.WithPublishedAvailability(ctx), sec, pr.User)
-			kind := sec.Type
-			var br browseRequest
-			if recentlyWatched {
-				if kind == frontend.TypeShow {
-					kind = frontend.TypeEpisode
-				}
-				br, _ = s.recentlyWatchedBrowse(ctx, pr, sec, kind)
-			} else {
-				br, _ = s.sectionBrowseRequest(ctx, sec, kind, pr.User, nil, "", "recentlyAdded")
-				br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
-			}
-			page := *pr
-			if !page.HasPage {
-				page.HasPage, page.Start, page.Size = true, 0, count
-			}
-			items, total, offset, err := s.browse(ctx, &page, br)
-			if err != nil {
-				s.writeErr(w, r, err)
-				return
-			}
-			sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
-			vis := s.sectionVisibility(ctx, sec)
-			mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{media: true, storedOnly: true, vis: &vis, section: &sec,
-				availabilityInSQL: sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL()})
-			mc.Size = len(mc.Metadata)
-			mc.SetPage(offset, total)
-			s.write(w, r, mc)
-			return
-		}
-	}
 	var ranked bool
 	var total int
 	if (rawDir == "" || len(sections) > 0) && id != "" {
@@ -1843,7 +1808,18 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			lookupCtx, cancelLookup = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
 			lookupCtx, lookupRequest = withOptionalDetailRequest(lookupCtx, pr)
 		}
-		hs, ok, err := s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
+		var hs hubSpec
+		var ok bool
+		var err error
+		native := rowHubID(id)
+		switch {
+		case strings.HasPrefix(native, "movie.recentlyviewed."), strings.HasPrefix(native, "tv.recentlyviewed."):
+			hs, ok, err = s.recentHubPage(lookupCtx, lookupRequest, id, sections, count, true)
+		case strings.HasPrefix(native, "movie.recentlyadded."), strings.HasPrefix(native, "tv.recentlyadded."):
+			hs, ok, err = s.recentHubPage(lookupCtx, lookupRequest, id, sections, count, false)
+		default:
+			hs, ok, err = s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
+		}
 		cancelLookup()
 		if err != nil {
 			writePluginShelfError(w, err)
@@ -1915,6 +1891,56 @@ func writePluginShelfError(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "1")
 	}
 	writeHTTPError(w, status)
+}
+
+// recentHubPage selects an indexed page and leaves its wire projection to
+// prepareHub, including the normal episode detail and row presentation flags.
+func (s *Server) recentHubPage(ctx context.Context, pr *Request, id string, sections []int, count int, watched bool) (hubSpec, bool, error) {
+	sec, ok := s.sectionFromHubID(ctx, rowHubID(id))
+	if !ok || (len(sections) > 0 && !containsInt(sections, sec.ID)) || !s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
+		return hubSpec{}, false, nil
+	}
+	ctx = s.withSectionVisibilityScope(frontend.WithPublishedAvailability(frontend.WithExactListingTotal(ctx)), sec, pr.User)
+	request := *pr
+	if !request.HasPage {
+		request.HasPage, request.Start, request.Size = true, 0, count
+	}
+	kind := sec.Type
+	var page frontend.Page
+	var err error
+	switch {
+	case watched:
+		if kind == frontend.TypeShow {
+			kind = frontend.TypeEpisode
+		}
+		br, _ := s.recentlyWatchedBrowse(ctx, &request, sec, kind)
+		page.Items, page.Total, _, err = s.browse(ctx, &request, br)
+	case sec.Mixed:
+		reader, ok := s.exp().(frontend.MixedRecentlyAddedPager)
+		if !ok {
+			return hubSpec{}, false, frontend.ErrNotAvailable
+		}
+		offset, size := request.pageOf(0)
+		page, err = reader.MixedRecentlyAddedPage(ctx, pr.User, plexDevice(pr), sec.IDString(), offset, size)
+	case isKindSection(sec):
+		br, _ := s.sectionBrowseRequest(ctx, sec, kind, pr.User, nil, "", "recentlyAdded")
+		query, _, size := s.browseItemQuery(&request, br)
+		_, local := localLibraryScope(ctx)
+		query.Filter.LocalFileAdded = local
+		page, err = s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
+		if size == 0 {
+			page.Items = nil
+		}
+	default:
+		br, _ := s.sectionBrowseRequest(ctx, sec, kind, pr.User, nil, "", "recentlyAdded")
+		br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+		page.Items, page.Total, _, err = s.browse(ctx, &request, br)
+	}
+	if err != nil {
+		return hubSpec{}, false, err
+	}
+	return hubSpec{Hub: frontend.Hub{ID: id, Type: kind, Items: page.Items},
+		renderSec: &sec, membershipChecked: true, listingTotal: &page.Total}, true, nil
 }
 
 // sectionFromHubID parses the trailing section id of "movie.inprogress.1".
@@ -1994,7 +2020,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	s.emittedHubMu.Unlock()
 	found = found && (remembered.related == 0 || metadataID == "") && s.now().Before(remembered.expires) && s.hubInSections(ctx, remembered.spec.Hub, sections) &&
 		(remembered.related == 0 || (metadataID == "" || metadataID == remembered.related.String()) && s.relatedSourceVisible(ctx, pr, remembered.related))
-	if found && (remembered.related != 0 || !remembered.spec.More || count <= len(remembered.spec.Items)) {
+	if found && (pr.HasPage || remembered.related != 0 || !remembered.spec.More || count <= len(remembered.spec.Items)) {
 		hs := remembered.spec
 		if pluginSec != nil {
 			hs.renderSec = pluginSec

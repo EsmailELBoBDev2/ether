@@ -31,11 +31,12 @@ func (a *App) checkDiskSpace() {
 		usage    segcache.DiskUsageFunc
 		space    cacheDiskSpace
 		unknown  bool
+		remote   bool
 	}
 	var volumes []*volume
 	addLocal := func(id, path string) *volume {
 		for _, v := range volumes {
-			if v.path == path || datafs.SameVolume(v.path, path) {
+			if !v.remote && (v.path == path || datafs.SameVolume(v.path, path)) {
 				return v
 			}
 		}
@@ -62,7 +63,7 @@ func (a *App) checkDiskSpace() {
 		if nasDisk := a.cache.NASDiskUsage(); nasDisk != nil {
 			segments, err := a.cache.SegmentDiskSpace(true)
 			volumes = append(volumes, &volume{
-				id: "cache-nas", path: "NAS", usage: nasDisk, unknown: err != nil,
+				id: "cache-nas", path: "NAS", usage: nasDisk, unknown: err != nil, remote: true,
 				space: cacheDiskSpace{max(segments.Retained-segments.Protected, 0), segments.Protected},
 			})
 		}

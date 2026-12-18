@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-func (s *sharedCache) reclaimingSQL() string {
-	return `(SELECT COALESCE(SUM(bytes),0) FROM segcache_reclaim WHERE at>` + s.nowSQL() + `-?)`
-}
-
 // refreshSMBCap measures outside both the file allocation lock and the DB
 // transaction. Subsequent admissions use the same published cap on all nodes.
 func (s *sharedCache) refreshSMBCap(incoming int64) error {
@@ -63,7 +59,12 @@ func (s *sharedCache) smbRoom(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (smbRoom, error) {
 	var room smbRoom
-	err := q.QueryRowContext(ctx, `SELECT used,`+s.pendingWritesSQL()+`,`+s.reclaimingSQL()+`,disk_cap FROM segcache_pool WHERE id=1`, reclaimStale).
+	// Expired leases may have left a file behind. Heartbeat debits the
+	// cap before dropping an expired lease or an unfinished reclaim.
+	err := q.QueryRowContext(ctx, `SELECT used,
+		(SELECT COALESCE(SUM(bytes),0) FROM segcache_writes),
+		(SELECT COALESCE(SUM(bytes),0) FROM segcache_reclaim),disk_cap
+		FROM segcache_pool WHERE id=1`).
 		Scan(&room.resident, &room.pending, &room.reclaiming, &room.cap)
 	return room, err
 }
@@ -86,18 +87,18 @@ func (s *sharedCache) claimSMBSegment(size, files int64) (lease string, diskShor
 			return err
 		}
 		s.c.segmentAdmission.headroom.Store(room.cap - physical)
-		s.localFileBudgetCharge.Store(room.resident + room.pending)
 		diskShort, budgetShort = max(physical-room.cap, 0), max(budgetUse-budget, 0)
 		if diskShort > 0 || budgetShort > 0 {
+			s.localFileBudgetCharge.Store(room.resident + room.pending)
 			return ErrPoolFull
 		}
 		lease = randomName()
 		_, err = tx.ExecContext(ctx, `INSERT INTO segcache_writes(id,bytes,expires) VALUES(?,?,`+s.nowSQL()+`+600)`, lease, size)
+		if err == nil {
+			s.localFileBudgetCharge.Store(room.resident + room.pending + size)
+		}
 		return err
 	})
-	if err == nil {
-		s.localFileBudgetCharge.Add(size)
-	}
 	return lease, diskShort, budgetShort, err
 }
 
@@ -188,9 +189,12 @@ func (c *Cache) trimRemoteBudget(files FilePool, incoming int64) error {
 	}
 	c.shared.localFileBudgetCharge.Store(used + pending)
 	if total > budget && used > 0 {
-		freed, err := c.evictSegmentsBefore(total-budget, time.Time{}, true)
+		if _, err := c.evictSegmentsBefore(total-budget, time.Time{}, true); err != nil {
+			return err
+		}
+		used, pending, err := c.segmentAllocation()
 		if err == nil {
-			c.shared.localFileBudgetCharge.Add(-freed)
+			c.shared.localFileBudgetCharge.Store(used + pending)
 		}
 		return err
 	}
@@ -214,7 +218,45 @@ func (s *sharedCache) trimDiskSpace(watermarked bool) error {
 		}
 	}
 	if shortage > 0 {
-		_, err = s.c.evictSegmentsBefore(shortage, time.Time{}, false)
+		if _, err := s.c.evictSegmentsBefore(shortage, time.Time{}, false); err != nil {
+			return err
+		}
+		room, err = s.smbRoom(ctx, s.db)
+	}
+	if err == nil && s.c.MediaFileCapacity() != math.MaxInt64 {
+		s.localFileBudgetCharge.Store(room.resident + room.pending)
 	}
 	return err
+}
+
+// Expired allocations may remain on disk after a crash. Move their charge
+// from the lease ledger into the cap in the same transaction. A later
+// volume measurement will count the actual bytes on disk again.
+func (s *sharedCache) retireSMBAllocations(ctx context.Context) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var now int64
+		if err := tx.QueryRowContext(ctx, `SELECT `+s.nowSQL()).Scan(&now); err != nil {
+			return err
+		}
+		cutoff := now - reclaimStale
+		var expired int64
+		if err := tx.QueryRowContext(ctx, `SELECT
+			(SELECT COALESCE(SUM(bytes),0) FROM segcache_writes WHERE expires<=?) +
+			(SELECT COALESCE(SUM(bytes),0) FROM segcache_reclaim WHERE at<=?)`, now, cutoff).Scan(&expired); err != nil {
+			return err
+		}
+		if expired == 0 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE segcache_pool SET
+			disk_cap=CASE WHEN disk_cap>? THEN disk_cap-? ELSE 0 END,
+			disk_generation=disk_generation+1 WHERE id=1`, expired, expired); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM segcache_writes WHERE expires<=?`, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM segcache_reclaim WHERE at<=?`, cutoff)
+		return err
+	})
 }

@@ -193,7 +193,9 @@ function TimelineStep({
   else if (entry.kind === "occurrence" && entry.detail?.cacheBlocked === "true")
     message = problemText("problems.system.disk_low.cache.headline", {}, entry.text);
   else if (entry.kind === "occurrence" && entry.detail?.volume === "data")
-    message = problemText("problems.system.disk_low.headline", { name: "Data" }, entry.text);
+    message = problemText("problems.system.disk_low.data.headline", {}, entry.text);
+  else if (entry.kind === "occurrence" && entry.detail?.volume?.startsWith("cache"))
+    message = problemText("problems.system.disk_low.headline", {}, entry.text);
   else if (entry.text === "The account is answering again")
     message = t("The account is answering again");
   else if (entry.text === "This play was affected by the account pause")

@@ -704,6 +704,11 @@ func (c *Cache) Usage() (used, budget int64) {
 // free-space floor's last measured cap when that is lower. -1 means
 // unbounded; 0 means the policy retains no media bytes (mode off).
 func (c *Cache) UsageLimit() int64 {
+	if c.shared != nil {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.UsageLimit()
+		}
+	}
 	c.floorMu.Lock()
 	floorCap, floorOK := c.floor.cap, c.floor.ok
 	c.floorMu.Unlock()
@@ -711,6 +716,9 @@ func (c *Cache) UsageLimit() int64 {
 	defer c.mu.Unlock()
 	if c.policy.Mode == "off" {
 		return 0
+	}
+	if sample := c.segmentAdmission.limit.Load(); sample != nil {
+		return usageLimit(c.budget, sample.cap, true)
 	}
 	return usageLimit(c.budget, floorCap, floorOK)
 }

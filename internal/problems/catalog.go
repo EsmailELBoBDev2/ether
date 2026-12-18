@@ -165,12 +165,15 @@ var (
 	cacheFolderSummaryOff   = def("cache.folder_unavailable.summary_off", "Ether is running without a disk cache because it couldn't open {name}. {reason}")
 	dbFolderSummary         = def("system.database_shared_folder.summary", "The shared folder ({name}) can interrupt library updates. Move Ether's data folder to a local disk for reliable storage.")
 	dockerDBFolderSummary   = def("system.database_shared_folder.summary_docker", "The shared folder ({name}) can interrupt library updates. Move /config to a named Docker volume for reliable storage.")
-	diskLowHeadline         = def("system.disk_low.headline", "{name} drive is low on space")
-	diskSummary             = def("system.disk_low.summary", "Files outside the cache use {percent}% of this drive. Move or remove files, such as old backups or recordings, to make room for Ether to save settings and library changes.")
-	diskSummaryBare         = def("system.disk_low.summary_no_percent", "Move or remove files, such as old backups or recordings, to make room for Ether to save settings and library changes.")
+	diskLowHeadline         = def("system.disk_low.headline", "The cache drive is low on space")
+	diskDataHeadline        = def("system.disk_low.data.headline", "The data drive is low on space")
+	diskSummary             = def("system.disk_low.summary", "This drive is {percent}% full after allowing for files Ether can clear. Move old backups or recordings to make room for the database and logs.")
+	diskSummaryBare         = def("system.disk_low.summary_no_percent", "Move old backups or recordings to make room for the database and logs.")
+	diskCacheOtherSummary   = def("system.disk_low.cache.other_files", "Other files on this drive are leaving too little room for the cache. Move or remove files to free up space.")
 	diskCacheHeadline       = def("system.disk_low.cache.headline", "Protected files are using the cache space Ether needs")
-	diskCacheSummary        = def("system.disk_low.cache.summary", "Wait for plays or downloads to finish. If space is still low, open Cache and remove files you marked to keep.")
+	diskCacheSummary        = def("system.disk_low.cache.summary", "Ether is keeping files for plays or downloads that are still in progress, or for later use. Let them finish or open Cache to see what you can clear.")
 	diskCacheFix            = def("system.disk_low.cache.fix", "Open cache settings")
+	diskRecordingsFix       = def("system.disk_low.fix.recordings", "Open recordings")
 	flowHeadline            = def("flows.failed.headline", "{name} keeps failing")
 	flowHeadlineOff         = def("flows.failed.headline_disabled", "{name} was turned off after failing")
 	flowSummary             = defN("flows.failed.summary", "The flow {name} didn't finish {count} time.", "The flow {name} didn't finish {count} times.")
@@ -211,7 +214,10 @@ func diskHeadline(r *record) text {
 	if r.Facts["cacheBlocked"] == "true" {
 		return diskCacheHeadline.with()
 	}
-	return diskLowHeadline.with("name", r.Subject.Name)
+	if r.Subject.ID == "data" {
+		return diskDataHeadline.with()
+	}
+	return diskLowHeadline.with()
 }
 
 // fixed is a headline or summary that only uses the subject's name.
@@ -578,13 +584,16 @@ var catalog = map[string]spec{
 			if r.Facts["cacheBlocked"] == "true" {
 				return diskCacheSummary.with()
 			}
-			if p := trimFloat(r.Facts["percent"]); p != "" && r.Subject.ID != "cache" {
+			if r.Subject.ID != "data" {
+				return diskCacheOtherSummary.with()
+			}
+			if p := trimFloat(r.Facts["percent"]); p != "" {
 				return diskSummary.with("percent", p)
 			}
 			return diskSummaryBare.with()
 		},
 		alreadyDone: []template{doneKeptRunning},
-		fixes:       []fixSpec{link(diskCacheFix, "/cache"), link(fixBackups, "/maintenance/backups")},
+		fixes:       []fixSpec{link(fixBackups, "/maintenance/backups"), link(diskRecordingsFix, "/livetv/recordings")},
 	},
 	TypeNodeLost: {severity: Critical,
 		headline:    fixed(def("cluster.node_lost.headline", "{name} went offline")),
@@ -771,6 +780,9 @@ func alreadyDoneFor(sp spec) []Line {
 // fixesFor resolves hrefs and adds the action fix when it can run.
 func (s *Service) fixesFor(r *record) []Fix {
 	sp := displayedSpec(r)
+	if r.Type == TypeDiskLow && (r.Subject.ID != "data" || r.Facts["cacheBlocked"] == "true") {
+		sp.fixes = []fixSpec{link(diskCacheFix, "/cache")}
+	}
 	if r.Subject.Kind == "cause" {
 		switch r.Facts["cause"] {
 		case "quality_profile", "required_audio_missing":

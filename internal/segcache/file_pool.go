@@ -129,7 +129,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	if c.shared != nil && c.shared.smb != nil {
 		// PrepareFileRoom obtains this snapshot before the local pool
 		// lock. SMB reservations enforce the remote floor in their DB tx.
-		used = c.shared.localFileBudgetCharge.Load()
+		used = max(c.shared.localFileBudgetCharge.Load(), 0)
 	} else {
 		used, pending, err = c.segmentAllocation()
 	}

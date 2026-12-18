@@ -1394,15 +1394,17 @@ func (s *sharedCache) flushPendingTouches() {
 
 func (s *sharedCache) heartbeat() {
 	s.flushPendingTouches()
-	ctxGC, stopGC := s.context()
-	_, gcErr := s.db.ExecContext(ctxGC, `DELETE FROM segcache_writes WHERE expires<=`+s.nowSQL())
-	stopGC()
-	s.log(gcErr)
 	ctx, cancel := s.context()
 	defer cancel()
-	// Reclaim records of a node that died mid-unlink no longer count.
-	_, err := s.db.ExecContext(ctx, `DELETE FROM segcache_reclaim WHERE at <= `+s.nowSQL()+`-?`, reclaimStale)
-	s.log(err)
+	if s.smb != nil {
+		s.log(s.retireSMBAllocations(ctx))
+	} else {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM segcache_writes WHERE expires<=`+s.nowSQL())
+		s.log(err)
+		// Reclaim records of a node that died mid-unlink no longer count.
+		_, err = s.db.ExecContext(ctx, `DELETE FROM segcache_reclaim WHERE at<=`+s.nowSQL()+`-?`, reclaimStale)
+		s.log(err)
+	}
 	s.log(s.renewPins(ctx))
 	// Immutable abandoned allocations are safe to reclaim. Never scan or delete
 	// another node's live temp files, and never recreate an unmounted NAS path.

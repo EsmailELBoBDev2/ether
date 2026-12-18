@@ -154,7 +154,6 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		} else if observed != nil && observed.hard.matches(hard, true) {
 			buildErr, result = observed.err, observed.result
 		}
-		closing := c.closing
 		c.mu.Unlock()
 		if result != nil && responseexpiry.Valid(result.until, s.now()) && result.checks.Valid(ctx) {
 			s.writeManagedHome(w, r, result)
@@ -171,7 +170,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			writePluginShelfError(w, buildErr)
 			return
 		}
-		if firstPaintExpired || updated == nil || closing || ctx.Err() != nil {
+		if firstPaintExpired || updated == nil || ctx.Err() != nil {
 			writeHomeUnavailable(w)
 			return
 		}

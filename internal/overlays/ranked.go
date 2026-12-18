@@ -101,8 +101,8 @@ func rankedComposite(poster image.Image, rank int, layout string, w int) *image.
 	if !wide {
 		scaleRankedCover(dst, poster)
 		switch layout {
-		case rankedstyle.Inset:
-			rankedInsetNumber(dst, rank, area(28, 262, 260, 488))
+		case rankedstyle.Swell, rankedstyle.Inset:
+			paintRankedSwell(dst, rank)
 		case rankedstyle.Corner:
 			paintRankedCorner(dst, rank)
 		case rankedstyle.Caption:
@@ -133,60 +133,6 @@ func rankedComposite(poster image.Image, rank int, layout string, w int) *image.
 	}
 	xdraw.CatmullRom.Scale(dst, rect, poster, poster.Bounds(), draw.Over, nil)
 	return dst
-}
-
-// rankedInsetNumber paints a left-aligned, vertically centered numeral with a
-// translucent fill and a dark outer stroke.
-func rankedInsetNumber(dst *image.RGBA, rank int, area image.Rectangle) {
-	parsed, err := opentype.Parse(rankDisplayFont)
-	if err != nil {
-		return
-	}
-	text := strconv.Itoa(rank)
-	radius := max(3, dst.Bounds().Dx()/110)
-	availW := area.Dx() - 2*radius
-	availH := area.Dy() - 2*radius
-
-	size := float64(area.Dy()) * 1.4
-	var face font.Face
-	var bounds fixed.Rectangle26_6
-	for {
-		face, err = opentype.NewFace(parsed, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
-		if err != nil {
-			return
-		}
-		bounds, _ = font.BoundString(face, text)
-		if ((bounds.Max.Y-bounds.Min.Y).Ceil() <= availH && (bounds.Max.X-bounds.Min.X).Ceil() <= availW) || size <= 8 {
-			break
-		}
-		_ = face.Close()
-		size *= .97
-	}
-	defer face.Close()
-
-	x := area.Min.X + radius - bounds.Min.X.Floor()
-	y := (fixed.I(area.Min.Y+area.Max.Y) - bounds.Min.Y - bounds.Max.Y) / 2
-	mask := image.NewAlpha(area)
-	d := font.Drawer{Dst: mask, Face: face, Src: image.White}
-	for dy := -radius; dy <= radius; dy++ {
-		for dx := -radius; dx <= radius; dx++ {
-			if dx*dx+dy*dy <= radius*radius {
-				d.Dot = fixed.Point26_6{X: fixed.I(x + dx), Y: y + fixed.I(dy)}
-				d.DrawString(text)
-			}
-		}
-	}
-	inner := image.NewAlpha(area)
-	d.Dst = inner
-	d.Dot = fixed.Point26_6{X: fixed.I(x), Y: y}
-	d.DrawString(text)
-	// Clear the stroke from the interior so the white fill blends with the
-	// original artwork. The darker, more opaque edge reads on bright art.
-	for i, coverage := range inner.Pix {
-		mask.Pix[i] = uint8(uint16(mask.Pix[i]) * uint16(255-coverage) / 255)
-	}
-	draw.DrawMask(dst, area, image.NewUniform(color.NRGBA{R: 10, G: 12, B: 18, A: 230}), image.Point{}, mask, area.Min, draw.Over)
-	draw.DrawMask(dst, area, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 192}), image.Point{}, inner, area.Min, draw.Over)
 }
 
 func scaleRankedCover(dst *image.RGBA, source image.Image) {

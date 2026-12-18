@@ -481,9 +481,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 	format, transport, mime := playbackTransport(plan, audioOnly, b.Client, clientCaps.EffectiveAlwaysEncodeVideo())
-	video := plan.Media.Video()
-	directUHD := plan.Decision.Kind == frontend.DecisionDirectPlay && video != nil && frontend.ResolutionTier(video.Width, video.Height) == 2160
-	if directUHD && !clientCaps.EffectiveAlwaysEncodeVideo() {
+	if b.ABR != nil && !audioOnly && plan.Decision.Kind == frontend.DecisionDirectPlay && !clientCaps.EffectiveAlwaysEncodeVideo() {
 		format, transport, mime = frontend.StreamDirect, "file", sourceMIME(plan.Media.Container)
 	} else if b.ABR != nil && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" &&
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
@@ -1211,7 +1209,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			cap := s.restartAdaptiveCap(path)
 			if !s.port(w, func() {
 				copyVideo := path["id"] == openingCopyPathID
-				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap, KeepAdaptiveRendition: true, RestoreVideoCopy: copyVideo, FinishHLSHandover: &finishHLSHandover})
+				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap, KeepAdaptiveRendition: true, FixedQualityRung: s.rungFor(path), RestoreVideoCopy: copyVideo, FinishHLSHandover: &finishHLSHandover})
 			}) {
 				return
 			}
@@ -1322,7 +1320,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{
 				Format: frontend.StreamHLS, Position: position, LazyStart: true, Continuous: true,
 				AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(currentPath) == "", AdaptiveMaxBitrate: cap,
-				AudioStream: audio, SubtitleStream: sub, BurnImageSubtitles: burnImage, PrimeAdaptiveBurnIn: true, KeepAdaptiveRendition: true,
+				FixedQualityRung: s.rungFor(currentPath), AudioStream: audio, SubtitleStream: sub, BurnImageSubtitles: burnImage, PrimeAdaptiveBurnIn: true, KeepAdaptiveRendition: true,
 			})
 		}) {
 			return
@@ -1700,13 +1698,14 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	}
 	origin := pos
 	copyVideo := pathID == openingCopyPathID
-	useAdaptive := !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == ""
+	fixedRung := s.rungFor(path)
+	useAdaptive := !copyVideo && s.client.Features.AdaptiveHLS && fixedRung == ""
 	if fallback, ok := s.plan["fallback"].(object); ok && fallback["state"] == "ready" && fallback["pathId"] == pathID && pathBitrate(path) == adaptiveCap {
 		if at, ok := path["timelineOriginSeconds"].(float64); ok {
 			if prepared, valid := seconds(at); valid && prepared <= pos {
 				origin = prepared
 				// The local copy session already owns the prepared fixed rung.
-				useAdaptive = useAdaptive || s.playsLocalVideoCopy()
+				useAdaptive = useAdaptive || fixedRung == "" && s.playsLocalVideoCopy()
 			}
 		}
 	}
@@ -1728,7 +1727,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{
 			Format: format, Position: origin, LazyStart: true, Continuous: true,
 			PrimeOpening: useAdaptive && pathID == adaptivePathID && !handoff,
-			AdaptiveHLS:  useAdaptive, AdaptiveMaxBitrate: adaptiveCap, PrimeAdaptiveBurnIn: true,
+			AdaptiveHLS:  useAdaptive, AdaptiveMaxBitrate: adaptiveCap, PrimeAdaptiveBurnIn: true, FixedQualityRung: fixedRung,
 			ReencodeVideo: handoff, CopyRecovery: recovery, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo, SubtitleStream: subtitle, BurnImageSubtitles: burnImage,
 		})
 	}) {

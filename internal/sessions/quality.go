@@ -324,8 +324,11 @@ const (
 func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brokerSession, caps core.ClientCaps, kbps int, mode qualityMode) ([]core.QualityVariant, []core.QualityLimitation) {
 	adaptive := mode == adaptiveQuality
 	// This ladder is for encoded alternatives. The original copy is offered separately.
-	width := stricterLimit(s.opts.MaxWidth, s.opts.EncodeMaxWidth)
-	height := stricterLimit(stricterLimit(s.opts.MaxHeight, caps.MaxHeight), s.opts.EncodeMaxHeight)
+	width, height := s.opts.MaxWidth, stricterLimit(s.opts.MaxHeight, caps.MaxHeight)
+	if mode != fixedQuality {
+		width = stricterLimit(width, s.opts.EncodeMaxWidth)
+		height = stricterLimit(height, s.opts.EncodeMaxHeight)
+	}
 	height = stricterLimit(height, transcode.SDROutputHeightLimit(info.Video(), s.opts, adaptive && dec.ToneMap))
 	if adaptive && dec.ToneMap {
 		// A speed-based starting size belongs to the base encode. The

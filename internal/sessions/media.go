@@ -79,6 +79,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		!req.ReencodeVideo || !req.AdaptiveHLS || req.PrepareOnly) {
 		return "", core.ErrNotAvailable
 	}
+	if req.FixedQualityRung != "" && (a.Protocol != "vela" || req.Format != frontend.StreamHLS ||
+		req.PrepareOnly || req.AdaptiveHLS || req.RestoreVideoCopy) {
+		return "", core.ErrNotAvailable
+	}
 	if req.PrepareOnly && (a.Protocol != "vela" || req.Format != frontend.StreamHLS) {
 		return "", core.ErrNotAvailable
 	}
@@ -239,6 +243,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if live := b.sessions[id]; live != nil {
 			live.format = req.Format
 			live.adaptiveHLS = false
+			live.fixedQualityRung = ""
 			live.adaptiveMaxBitrate = 0
 			live.streamPosition = req.Position
 			if req.Position != s.streamPosition {
@@ -347,7 +352,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		s.decision.ClientOpeningCopyKbps <= 0 || !s.opts.DirectStream || reencode) {
 		return "", core.ErrNotAvailable
 	}
-	if !tracksChanged && !reencode && s.adaptiveHLS == adaptive && s.adaptiveMaxBitrate == req.AdaptiveMaxBitrate && (s.format == req.Format || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect && req.Format == frontend.StreamHLS)) && s.streamPosition == req.Position && s.segmentDuration == req.SegmentDuration {
+	if !tracksChanged && !reencode && s.fixedQualityRung == req.FixedQualityRung && s.adaptiveHLS == adaptive && s.adaptiveMaxBitrate == req.AdaptiveMaxBitrate && (s.format == req.Format || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect && req.Format == frontend.StreamHLS)) && s.streamPosition == req.Position && s.segmentDuration == req.SegmentDuration {
 		if hs, ok := b.transcodeSession(id); ok && hs != nil && !core.OutputStopped(hs) {
 			var mediaPath string
 			if req.Format == frontend.StreamDASH {
@@ -633,6 +638,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			{Path: "hls", Reasons: []string{"source duration unavailable for seekable HLS"}},
 		}}
 	}
+	unpinnedDecision := dec
 	request := core.HLSRequest{WaitForEncoder: !req.PrepareOnly && !req.NoEncoderWait, EncoderViewer: viewer.Username, FirstSegmentAt: firstSegmentAt, LazyStart: req.LazyStart, Diagnostics: req.Continuous, Continuous: req.Continuous, RequireIndependentProof: b.policy(s.public.Protocol).DistributedBindings, SessionID: id, ReleaseID: ps.SourceReleaseID(), InputURL: b.deps.Playback.InputURL(s.playID), NoVideoTranscode: !s.live && b.videoOff(s.caps), Info: ps.Info, Decision: dec, StartOffset: startAt, SegmentDuration: req.SegmentDuration, Protocol: proto}
 	request.QualityPinned = s.opts.QualityPinned
 	request.CopyRecovery = req.CopyRecovery
@@ -645,6 +651,19 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			return "", err
 		}
 		b.addSDRFallback(&request, ps.Info, dec, s, b.qualityBitrateCap(ctx, s, viewer, ps.Info.BitrateKbps))
+		if req.FixedQualityRung != "" {
+			index := slices.IndexFunc(request.QualityVariants, func(v core.QualityVariant) bool {
+				return v.Rung.ID == req.FixedQualityRung
+			})
+			if index < 0 {
+				return "", core.ErrNotAvailable
+			}
+			// Start this rendition as track zero so both the master and the
+			// encoder commit to the same quality from the first request.
+			request.Decision = request.QualityVariants[index].Decision
+			request.QualityVariants = slices.Delete(request.QualityVariants, index, index+1)
+			request.QualityPinned = true
+		}
 	}
 	if adaptive && ps.Info.Video() != nil {
 		request.AdaptiveHLS = true
@@ -983,6 +1002,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		live.streamPosition = req.Position
 		live.segmentDuration = req.SegmentDuration
 		live.adaptiveHLS = adaptive
+		if !req.PrepareOnly {
+			live.fixedQualityRung = req.FixedQualityRung
+		}
 		live.adaptiveMaxBitrate = req.AdaptiveMaxBitrate
 		if recovering {
 			live.caps, live.opts = s.caps, s.opts
@@ -997,7 +1019,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				live.opts = s.opts
 			}
 			if !req.RestoreVideoCopy {
-				live.decision = dec
+				if req.FixedQualityRung != "" {
+					live.decision = unpinnedDecision
+				} else {
+					live.decision = dec
+				}
 			}
 			live.qualityCapped = s.qualityCapped
 		}
@@ -2279,6 +2305,9 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	body.WriteString("#EXTM3U\n")
 	vela := s.public.Protocol == "vela"
 	query := r.URL.Query()
+	if vela && s.fixedQualityRung != "" && query.Get("rendition") == s.fixedQualityRung {
+		query.Set("rendition", "base")
+	}
 	rungs, fixed, err := masterRungs(hs, vela, s.adaptiveHLS, query)
 	if errors.Is(err, core.ErrNotFound) {
 		http.NotFound(w, r)

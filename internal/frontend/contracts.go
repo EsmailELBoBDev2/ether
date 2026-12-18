@@ -1568,6 +1568,8 @@ type StreamRequest struct {
 	// RestoreVideoCopy selects the copied HLS output kept beside a temporary
 	// Vela opening. The broker rechecks normal codec and policy constraints.
 	RestoreVideoCopy bool
+	// FixedQualityRung selects a published Vela rendition for this HLS presentation.
+	FixedQualityRung string `json:",omitempty"`
 	// MaxHeight is a viewer's quality pick for a segmented stream: the video
 	// is encoded no taller than it. A pick of 0 lifts an earlier cap. Nil
 	// leaves the session's quality as it is.

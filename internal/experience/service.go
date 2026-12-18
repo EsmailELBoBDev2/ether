@@ -2973,8 +2973,9 @@ func uniqueBrowseTitles(items []core.Title) []core.Title {
 }
 
 func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
-	// Title, plugin and descriptive lookups use the local response budget.
-	ctx = core.WithLocalResponse(ctx)
+	// Client search reads the published gate. Matching and publishing new
+	// release evidence belongs to the availability workers.
+	ctx = core.WithPublishedAvailability(core.WithLocalResponse(ctx))
 	page, _, err := s.search(ctx, viewer, device, query, q, false)
 	return page, err
 }

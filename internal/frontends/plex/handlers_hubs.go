@@ -2903,7 +2903,8 @@ func (s *Server) peopleVisibilityRows(ctx context.Context, batch peopleBatchCata
 }
 
 func (s *Server) searchRequestContext(ctx context.Context) context.Context {
-	return frontend.WithExplicitSearch(frontend.WithSearchMemo(s.exp().NoProviderWait(ctx)))
+	ctx = frontend.WithPublishedAvailability(s.exp().NoProviderWait(ctx))
+	return frontend.WithExplicitSearch(frontend.WithSearchMemo(ctx))
 }
 
 // enterSearch is searchRequestContext for r, made the latest search of the

@@ -87,7 +87,7 @@ func (s *Service) readPeople(ctx context.Context, viewer *core.User, read func(*
 }
 
 func (s *Service) People(ctx context.Context, viewer *core.Viewer, device core.Device, query frontend.PeopleQuery) (result []frontend.PersonDetail, err error) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
+	ctx = core.WithPublishedAvailability(core.WithCatalogViewer(ctx, viewer))
 	ctx, cancel := context.WithTimeout(ctx, peopleReadBudget)
 	defer cancel()
 	err = s.readPeople(ctx, viewer, func(snapshot *Service) error {

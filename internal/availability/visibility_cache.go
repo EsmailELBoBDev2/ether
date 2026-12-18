@@ -178,6 +178,16 @@ func (s *Service) FilterDiscoveryCurrent(ctx context.Context, items []core.Title
 func (s *Service) JudgedOnFacts(ctx context.Context) func(core.Title) bool {
 	snap := s.snapshotFor(ctx)
 	return func(t core.Title) bool {
+		if s.hasGateTable && core.PublishedAvailability(ctx) {
+			if t.Type != core.TypeShow {
+				return false
+			}
+			if _, ok := s.d.Catalog.(interface {
+				PublishedDiscoveryShows(context.Context, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)
+			}); ok {
+				return false
+			}
+		}
 		// Digital-mode movies use indexed home-date evidence exclusively.
 		// Their genres, names and credits cannot affect this decision. Old
 		// read-only schemas still run the legacy release matcher.

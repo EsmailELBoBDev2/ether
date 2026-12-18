@@ -173,8 +173,8 @@ func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers [
 		byID[id] = i
 	}
 	keys, arg := store.IntegerKeyRows(store.DialectOf(s.db), ids)
-	rows, err := s.db.QueryContext(ctx, "SELECT p.id,"+s.playlistEntriesSQL("p.id")+
-		" FROM state_playlists p WHERE p.id IN ("+keys+") AND p.user_id=?", arg, userID)
+	rows, err := s.db.QueryContext(ctx, "WITH requested(id) AS ("+keys+") SELECT p.id,"+s.playlistEntriesSQL("p.id")+
+		" FROM requested CROSS JOIN state_playlists p WHERE p.id=requested.id AND p.user_id=?", arg, userID)
 	if err != nil {
 		return nil, err
 	}

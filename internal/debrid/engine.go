@@ -2276,9 +2276,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	// A planned warm occupies the same speculative slots as read-ahead,
 	// leaving the next per-file connection available to urgent reads.
 	if !slotHeld && (mode == fetchReadAhead || mode == fetchPrefetch || (mode == fetchMetadata && !gateUrgent(ctx))) {
-		wait := reqCtx
+		var warmStopped <-chan struct{}
 		if warm != nil {
-			wait = warm.ctx
+			warmStopped = warm.ctx.Done()
 		}
 		select {
 		case f.raSlots <- struct{}{}:
@@ -2298,9 +2298,12 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 					f.bmu.Unlock()
 				}()
 			}
-		case <-wait.Done():
-			if warm == nil || !warm.stalled.Load() {
-				fail(wait.Err())
+		case <-reqCtx.Done():
+			fail(reqCtx.Err())
+			return
+		case <-warmStopped:
+			if !warm.stalled.Load() {
+				fail(warm.ctx.Err())
 				return
 			}
 		}
@@ -2411,7 +2414,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		body, tm, served, err = f.rangeGet(wireCtx, requestStart, end, urgent)
 	}
 	if err == nil {
-		remaining.Store(end + 1 - start)
+		remaining.Store(end + 1 - requestStart)
 	}
 	if err == nil && isAnalysisRead(reqCtx) {
 		body = &analysisBody{ReadCloser: body, counters: &f.analysis, totals: &f.e.svc.analysisTotals, ctx: reqCtx}

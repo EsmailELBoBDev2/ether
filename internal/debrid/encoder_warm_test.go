@@ -3,11 +3,13 @@ package debrid
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 
@@ -165,6 +167,145 @@ func TestEncoderWarmLeavesConnectionForUnrelatedDemand(t *testing.T) {
 		cancel()
 		for _, fl := range flights {
 			<-fl.done
+		}
+	})
+}
+
+type preemptedWarmBody struct {
+	ctx    context.Context
+	prefix *strings.Reader
+	retire <-chan struct{}
+}
+
+func (b *preemptedWarmBody) Read(dst []byte) (int, error) {
+	if b.prefix.Len() > 0 {
+		return b.prefix.Read(dst)
+	}
+	<-b.ctx.Done()
+	<-b.retire
+	return 0, b.ctx.Err()
+}
+
+func (*preemptedWarmBody) Close() error { return nil }
+
+func TestPreemptedEncoderWarmRetiresBeforeJoiningDemandContinues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const prefix = "arrived"
+		const start = pluginSeekOffset
+		const suffix = start + len(prefix)
+		full := fmt.Sprintf("bytes=%d-%d", start, start+testBlock-1)
+		wantRetry := fmt.Sprintf("bytes=%d-", suffix)
+		retire := make(chan struct{})
+		var release sync.Once
+		defer release.Do(func() { close(retire) })
+		requests := make(chan string, 16)
+		src := newPluginFirstByteSource(t, false, func(req *http.Request) (io.ReadCloser, error) {
+			h := req.Header.Get("Range")
+			switch {
+			case h == full:
+				requests <- h
+				return &preemptedWarmBody{req.Context(), strings.NewReader(prefix), retire}, nil
+			case strings.HasPrefix(h, wantRetry):
+				requests <- h
+			}
+			return io.NopCloser(strings.NewReader(strings.Repeat("z", 64*testBlock))), nil
+		})
+		fl, started := src.f.startRun(core.WithEncoderWarm(t.Context()), start/testBlock, 1, fetchPrefetch, false)
+		if !started || <-requests != full {
+			t.Fatal("warm request did not start")
+		}
+		synctest.Wait()
+		admissionDone := src.f.preemptWarm()
+		if admissionDone == nil {
+			t.Fatal("running warm was not preempted")
+		}
+
+		buf := make([]byte, testBlock)
+		done := make(chan error, 1)
+		go func() {
+			// Admission can find this flight between cancellation and its
+			// retirement. It must receive the ordinary urgent result.
+			_, err := src.ReadAtContext(t.Context(), buf, start)
+			done <- err
+		}()
+		synctest.Wait()
+		if !fl.demand.Load() {
+			t.Error("reader did not join the retiring flight")
+		}
+		release.Do(func() { close(retire) })
+		<-admissionDone
+		if !errors.Is(fl.err, errRunCancelled) {
+			t.Errorf("preempted warm published %v", fl.err)
+		}
+		if err := <-done; err != nil || string(buf) != prefix+strings.Repeat("z", testBlock-len(prefix)) {
+			t.Fatalf("joined read returned incorrect bytes, error %v", err)
+		}
+		select {
+		case h := <-requests:
+			if !strings.HasPrefix(h, wantRetry) {
+				t.Fatalf("retry started at the wrong offset: %s", h)
+			}
+		default:
+			t.Fatal("demand did not request the unread suffix")
+		}
+	})
+}
+
+func TestEncoderWarmYieldsFullFileSlotToUrgentHedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(core.WithEncoderWarm(t.Context()))
+		defer cancel()
+		const seek = 48 * testBlock
+		seekPrefix := fmt.Sprintf("bytes=%d-", seek)
+		warmStarted := make(chan struct{}, 16)
+		hedgeStarted := make(chan struct{}, 1)
+		src := newPluginFirstByteSource(t, false, func(req *http.Request) (io.ReadCloser, error) {
+			if tr := httptrace.ContextClientTrace(req.Context()); tr != nil && tr.GotConn != nil {
+				tr.GotConn(httptrace.GotConnInfo{})
+			}
+			if strings.HasPrefix(req.Header.Get("Range"), seekPrefix) {
+				if req.Context().Value(hedgeDialKey{}) == true {
+					hedgeStarted <- struct{}{}
+					return io.NopCloser(strings.NewReader(strings.Repeat("h", 16*testBlock))), nil
+				}
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}
+			if core.IsEncoderWarm(req.Context()) {
+				warmStarted <- struct{}{}
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}
+			return io.NopCloser(bytes.NewReader(make([]byte, 64*testBlock))), nil
+		})
+		// Fill every speculative slot and leave one more worker queued.
+		var warms []*blockFlight
+		for i := int64(0); i <= int64(cap(src.f.raSlots)); i++ {
+			fl, started := src.f.startRun(ctx, pluginSeekOffset/testBlock+i, 1, fetchPrefetch, false)
+			if !started {
+				t.Fatal("warm flight did not register")
+			}
+			warms = append(warms, fl)
+		}
+		synctest.Wait()
+		if len(warmStarted) != cap(src.f.raSlots) {
+			t.Fatalf("started %d warm requests for %d speculative slots", len(warmStarted), cap(src.f.raSlots))
+		}
+		got := make([]byte, 1)
+		// The fake primary never sends bytes. Only an admitted hedge can
+		// complete the read before this virtual safety deadline.
+		readCtx, stop := context.WithTimeout(t.Context(), bodyStallTimeout)
+		defer stop()
+		n, err := src.ReadAtContext(readCtx, got, seek)
+		if err != nil || n != 1 || got[0] != 'h' || len(hedgeStarted) != 1 {
+			t.Fatalf("urgent hedge did not deliver: got %q, n=%d, err=%v", got, n, err)
+		}
+		cancel()
+		for _, fl := range warms {
+			<-fl.done
+			if !errors.Is(fl.err, errRunCancelled) {
+				t.Fatalf("warm yielded with %v", fl.err)
+			}
 		}
 	})
 }

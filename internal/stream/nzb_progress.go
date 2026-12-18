@@ -57,51 +57,53 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 		postedAt time.Time
 		head     *openingArticle
 	}
-	opening := make(chan article, 3)
+	mediaBody := make(chan article, 1)
+	par2Body := make(chan article, 1)
+	stat := make(chan article, 1)
 	state := &earlyNZBStats{}
 	work, cancel := context.WithTimeout(ctx, 4*time.Second)
 	ref := logredact.Fingerprint(releaseID)
 	started := time.Now()
 	var workers sync.WaitGroup
-	// One worker can already use a parsed ID while the other gets a
-	// connection ready. The prefix parser supplies at most three IDs.
-	for worker := range 2 {
-		workers.Go(func() {
-			if worker == 0 {
-				err := warm.WarmPlayConnection(work)
-				e.log.DebugContext(work, "cold Usenet connection warm", "release_ref", ref,
-					"dial_ms", time.Since(started).Milliseconds(), "outcome", logredact.ErrorKind(err))
+	workers.Go(func() {
+		err := warm.WarmPlayConnection(work)
+		e.log.DebugContext(work, "cold Usenet connection warm", "release_ref", ref,
+			"dial_ms", time.Since(started).Milliseconds(), "outcome", logredact.ErrorKind(err))
+	})
+	// Each opening request can start as soon as its ID is known. A STAT,
+	// a PAR2 read, or a connection warm-up must not occupy the media lane.
+	fetchBody := func(queue <-chan article) {
+		select {
+		case a := <-queue:
+			at := time.Now()
+			data, part, err := e.fetcher.BodyPart(core.WithPostedAt(work, a.postedAt), a.id, nil, core.PriorityReadahead)
+			if err == nil {
+				state.present.Store(a.id, struct{}{})
+				a.head.data, a.head.part = data, part
 			}
-			for {
-				select {
-				case a := <-opening:
-
-					at := time.Now()
-					if a.head != nil {
-						data, part, err := e.fetcher.BodyPart(core.WithPostedAt(work, a.postedAt), a.id, nil, core.PriorityReadahead)
-						if err == nil {
-							state.present.Store(a.id, struct{}{})
-							a.head.data, a.head.part = data, part
-						}
-						close(a.head.done)
-						e.log.DebugContext(work, "cold Usenet opening BODY", "release_ref", ref,
-							"start_ms", at.Sub(started).Milliseconds(), "body_ms", time.Since(at).Milliseconds(),
-							"outcome", logredact.ErrorKind(err))
-						continue
-					}
-					present, err := e.fetcher.Stat(core.WithPostedAt(work, a.postedAt), a.id)
-					if present && err == nil {
-						state.present.Store(a.id, struct{}{})
-					}
-					e.log.DebugContext(work, "cold Usenet opening STAT", "release_ref", ref,
-						"start_ms", at.Sub(started).Milliseconds(), "stat_ms", time.Since(at).Milliseconds(),
-						"present", present, "outcome", logredact.ErrorKind(err))
-				case <-work.Done():
-					return
-				}
-			}
-		})
+			close(a.head.done)
+			e.log.DebugContext(work, "cold Usenet opening BODY", "release_ref", ref,
+				"start_ms", at.Sub(started).Milliseconds(), "body_ms", time.Since(at).Milliseconds(),
+				"outcome", logredact.ErrorKind(err))
+		case <-work.Done():
+		}
 	}
+	workers.Go(func() { fetchBody(mediaBody) })
+	workers.Go(func() { fetchBody(par2Body) })
+	workers.Go(func() {
+		select {
+		case a := <-stat:
+			at := time.Now()
+			present, err := e.fetcher.Stat(core.WithPostedAt(work, a.postedAt), a.id)
+			if present && err == nil {
+				state.present.Store(a.id, struct{}{})
+			}
+			e.log.DebugContext(work, "cold Usenet opening STAT", "release_ref", ref,
+				"start_ms", at.Sub(started).Milliseconds(), "stat_ms", time.Since(at).Milliseconds(),
+				"present", present, "outcome", logredact.ErrorKind(err))
+		case <-work.Done():
+		}
+	})
 	ctx = context.WithValue(ctx, earlyNZBStatsKey{}, state)
 	var mediaOffered atomic.Int32
 	var par2Offered atomic.Bool
@@ -115,14 +117,19 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 			return
 		}
 		a := article{id: id, postedAt: postedAt}
+		queue := stat
 		if par2 || n == 1 {
+			queue = mediaBody
+			if par2 {
+				queue = par2Body
+			}
 			a.head = &openingArticle{id: id, done: make(chan struct{})}
 			if _, exists := state.bodies.LoadOrStore(id, a.head); exists {
 				return
 			}
 		}
 		select {
-		case opening <- a:
+		case queue <- a:
 		case <-work.Done():
 		}
 	})

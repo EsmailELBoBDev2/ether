@@ -842,7 +842,12 @@ func (s *State) Get(ctx context.Context, userID int64, key core.RatingKey) (core
 	if !reqmemo.PageSnapshot(ctx) {
 		return load()
 	}
-	return reqmemo.Snapshot(ctx, fmt.Sprintf("state:get:%p:%d:%d", s, userID, key), load)
+	status, err := reqmemo.Snapshot(ctx, fmt.Sprintf("state:get:%p:%d:%d", s, userID, key), load)
+	if status.Reading != nil {
+		reading := *status.Reading
+		status.Reading = &reading
+	}
+	return status, err
 }
 
 // GetMany returns a status for every requested key (zero when untouched).

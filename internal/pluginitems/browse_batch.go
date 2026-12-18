@@ -132,44 +132,31 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			isPG := store.DialectOf(s.db) == store.Postgres
 
 			if err := func() error {
-				var ctes, arms []string
-				var cteArgs, armArgs []any
-				for _, ei := range active {
-					e := &eligible[ei]
-					name := fmt.Sprintf("shelf%d", ei)
-					if e.col == "released" {
-						var args []any
-						ctes, args = e.appendReleaseBatchPage(ctes, name, isPG, e.limit+1)
-						cteArgs = append(cteArgs, args...)
-					} else {
-						query, args := e.plan.pageSQLAndArgs(isPG, "i.item_ref,i."+e.col, e.plan.baseWhere,
-							e.plan.baseArgs, browseOrderBy(e.col, e.desc), e.limit+1)
-						ctes = append(ctes, name+" AS MATERIALIZED ("+query+")")
-						cteArgs = append(cteArgs, args...)
-					}
-					order := browseOrderBy(e.col, e.desc)
-					if e.col == "released" {
-						order = core.ReleaseDateOrderSQL("i.released", e.desc) + ", i.item_ref ASC"
-					}
-					arms = append(arms, "SELECT CAST(? AS INTEGER) AS shelf_idx, i.item_ref, ROW_NUMBER() OVER (ORDER BY "+
-						order+") AS pos FROM "+name+" i")
-					armArgs = append(armArgs, ei)
+				var query string
+				var args []any
+				if isPG {
+					query, args = postgresBrowseBatchSQL(eligible, active)
+				} else {
+					query, args = sqliteBrowseBatchSQL(eligible, active)
 				}
-				// Keep each ordered page at the same CTE level. The compound
-				// SELECT reads only their bounded results.
-				query := "WITH " + strings.Join(ctes, ",\n") + "\n" +
-					strings.Join(arms, "\nUNION ALL\n") + "\nORDER BY shelf_idx, pos"
-				rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, append(cteArgs, armArgs...)...)
+				rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 				if err != nil {
 					return err
 				}
 				defer rows.Close()
+				var ei int
+				var ref core.ItemRef
+				var ignored [4]any
+				dest := []any{&ei, &ref, &ignored[0]}
+				if !isPG {
+					dest = append(dest, &ignored[1], &ignored[2], &ignored[3])
+				}
 				for rows.Next() {
-					var ei int
-					var ref core.ItemRef
-					var pos int
-					if err := rows.Scan(&ei, &ref, &pos); err != nil {
+					if err := rows.Scan(dest...); err != nil {
 						return err
+					}
+					if len(refsByEntry[ei]) == eligible[ei].limit+1 {
+						continue
 					}
 					refsByEntry[ei] = append(refsByEntry[ei], ref)
 					if _, ok := seenRef[ref]; !ok {
@@ -246,19 +233,79 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 	return out, nil
 }
 
-// Release dates are read in three index ranges so undated items sort last.
-func (e *browseBatchEntry) appendReleaseBatchPage(ctes []string, shelf string, isPG bool, limit int) ([]string, []any) {
-	plan := e.plan
-	if isPG {
-		// Keep the release predicate and limit on the ordered item scan.
+// Each SQLite compound member reads one bounded page. Keeping the release
+// ranges as sibling arms avoids re-expanding earlier ranges through CTE counts.
+// The caller keeps the first limit+1 refs per shelf before hydrating any items.
+func sqliteBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []any) {
+	var arms []string
+	var args []any
+	for _, ei := range active {
+		e := &entries[ei]
+		plan := e.plan
+		// The batch already selects only refs and sort keys, so it can order
+		// the matches directly without a CTE and a second item lookup.
 		plan.matchSort = ""
+		ranges := []browseRange{{where: plan.baseWhere, args: plan.baseArgs}}
+		if e.col == "released" {
+			ranges = releaseBrowseRanges(plan, browseCursor{}, e.desc)
+		}
+		sortAsc, sortDesc, refDesc := "i."+e.col, "NULL", "NULL"
+		if e.desc {
+			sortAsc, sortDesc = "NULL", sortAsc
+			if e.col == "track_order" {
+				refDesc = "i.item_ref"
+			}
+		}
+		for ri, span := range ranges {
+			page, pageArgs := plan.pageSQLAndArgs(false, "i.item_ref,i."+e.col, span.where, span.args,
+				browseOrderBy(e.col, e.desc), e.limit+1)
+			arms = append(arms, "SELECT ? AS shelf_idx, i.item_ref, ? AS range_idx, "+sortAsc+
+				" AS sort_asc, "+sortDesc+" AS sort_desc, "+refDesc+" AS ref_desc FROM ("+page+") i")
+			args = append(args, ei, ri)
+			args = append(args, pageArgs...)
+		}
 	}
+	return strings.Join(arms, "\nUNION ALL\n") +
+		"\nORDER BY shelf_idx, range_idx, sort_asc, sort_desc DESC, ref_desc DESC, item_ref", args
+}
+
+func postgresBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []any) {
+	var ctes, arms []string
+	var cteArgs, armArgs []any
+	for _, ei := range active {
+		e := &entries[ei]
+		name := fmt.Sprintf("shelf%d", ei)
+		order := browseOrderBy(e.col, e.desc)
+		if e.col == "released" {
+			var args []any
+			ctes, args = e.appendPostgresReleaseBatchPage(ctes, name, e.limit+1)
+			cteArgs = append(cteArgs, args...)
+			order = core.ReleaseDateOrderSQL("i.released", e.desc) + ", i.item_ref ASC"
+		} else {
+			query, args := e.plan.pageSQLAndArgs(true, "i.item_ref,i."+e.col, e.plan.baseWhere,
+				e.plan.baseArgs, order, e.limit+1)
+			ctes = append(ctes, name+" AS MATERIALIZED ("+query+")")
+			cteArgs = append(cteArgs, args...)
+		}
+		arms = append(arms, "SELECT CAST(? AS INTEGER) AS shelf_idx, i.item_ref, ROW_NUMBER() OVER (ORDER BY "+
+			order+") AS pos FROM "+name+" i")
+		armArgs = append(armArgs, ei)
+	}
+	return "WITH " + strings.Join(ctes, ",\n") + "\n" +
+		strings.Join(arms, "\nUNION ALL\n") + "\nORDER BY shelf_idx, pos", append(cteArgs, armArgs...)
+}
+
+// Release dates are read in three index ranges so undated items sort last.
+func (e *browseBatchEntry) appendPostgresReleaseBatchPage(ctes []string, shelf string, limit int) ([]string, []any) {
+	plan := e.plan
+	// Keep the release predicate and limit on the ordered item scan.
+	plan.matchSort = ""
 	var pages []string
 	var counts []string
 	var args []any
 	for i, span := range releaseBrowseRanges(plan, browseCursor{}, e.desc) {
 		name := fmt.Sprintf("%s_dates%d", shelf, i)
-		query, pageArgs := plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, browseOrderBy(e.col, e.desc), limit)
+		query, pageArgs := plan.pageSQLAndArgs(true, "i.item_ref,i.released", span.where, span.args, browseOrderBy(e.col, e.desc), limit)
 		args = append(args, pageArgs...)
 		if len(counts) > 0 {
 			// Dated entries have priority. Once the previous ranges fill

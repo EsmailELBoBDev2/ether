@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -50,6 +51,10 @@ func (i *instance) requireOwnerCaller(w http.ResponseWriter, r *http.Request) (*
 }
 
 func (i *instance) managedUserDTO(r *http.Request, mv *frontend.ManagedViewer, callerToken string) map[string]any {
+	return i.managedUserDTOWithTimes(r, mv, callerToken, nil)
+}
+
+func (i *instance) managedUserDTOWithTimes(r *http.Request, mv *frontend.ManagedViewer, callerToken string, pageTimes map[int64]frontend.ViewerTimes) map[string]any {
 	u := mv.User
 	dto := i.userDTO(r, &u)
 	dto["HasPassword"] = mv.HasLocalPassword
@@ -83,13 +88,15 @@ func (i *instance) managedUserDTO(r *http.Request, mv *frontend.ManagedViewer, c
 		if !frontend.IsAPIKeyCredential(callerToken) {
 			i.attachViewerAvatarTag(r, dto, &u, callerToken)
 		}
-		if times, err := i.host.Identity.ViewerTimes(i.identityContext(r), callerToken, u.ID); err == nil {
-			if !times.LastLogin.IsZero() {
-				dto["LastLoginDate"] = wireTime(times.LastLogin)
-			}
-			if !times.LastActivity.IsZero() {
-				dto["LastActivityDate"] = wireTime(times.LastActivity)
-			}
+		times := pageTimes[u.ID]
+		if pageTimes == nil {
+			times, _ = i.host.Identity.ViewerTimes(i.identityContext(r), callerToken, u.ID)
+		}
+		if !times.LastLogin.IsZero() {
+			dto["LastLoginDate"] = wireTime(times.LastLogin)
+		}
+		if !times.LastActivity.IsZero() {
+			dto["LastActivityDate"] = wireTime(times.LastActivity)
 		}
 	}
 	if _, hasAct := dto["LastActivityDate"]; !hasAct && !mv.LastSeen.IsZero() {
@@ -161,6 +168,32 @@ func (i *instance) managedUsersPage(r *http.Request, callerToken string, offset,
 	}
 	wantHidden, filterHidden := optionalQueryBool(r, "isHidden")
 	wantDisabled, filterDisabled := optionalQueryBool(r, "isDisabled")
+	var pageTimes map[int64]frontend.ViewerTimes
+	if batch, ok := i.host.Identity.(interface {
+		ViewerTimesMany(context.Context, string, []int64) (map[int64]frontend.ViewerTimes, error)
+	}); ok && callerToken != "" {
+		ids := make([]int64, 0, len(viewers))
+		for _, mv := range viewers {
+			if filterDisabled && (!mv.Active || !mv.OwnerEnabled) != wantDisabled {
+				continue
+			}
+			ids = append(ids, mv.User.ID)
+		}
+		if !filterHidden {
+			start := min(offset, len(ids))
+			end := len(ids)
+			if hasLimit {
+				end = start + min(limit, end-start)
+			}
+			ids = ids[start:end]
+		}
+		if len(ids) > 0 {
+			pageTimes, _ = batch.ViewerTimesMany(i.identityContext(r), callerToken, ids)
+		}
+		if pageTimes == nil {
+			pageTimes = make(map[int64]frontend.ViewerTimes)
+		}
+	}
 	out := make([]any, 0, len(viewers))
 	total := 0
 	for idx := range viewers {
@@ -174,7 +207,7 @@ func (i *instance) managedUsersPage(r *http.Request, callerToken string, offset,
 		// reading configuration, artwork and timestamps for the response.
 		var dto map[string]any
 		if filterHidden || inPage {
-			dto = i.managedUserDTO(r, mv, callerToken)
+			dto = i.managedUserDTOWithTimes(r, mv, callerToken, pageTimes)
 		}
 		if filterHidden {
 			policy, _ := dto["Policy"].(map[string]any)

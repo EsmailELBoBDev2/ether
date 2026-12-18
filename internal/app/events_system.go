@@ -117,6 +117,9 @@ func (a *App) wireSystemEvents() {
 	a.wireAuditLog()
 	a.wireProblems()
 
+	if a.catalog != nil {
+		a.catalog.SetOnViewerRulesWrite(a.publishViewerPluginShelfAdmission)
+	}
 	if a.users != nil {
 		a.users.SetOnViewerEvent(a.onAuthViewerEvent)
 	}
@@ -583,6 +586,15 @@ func (a *App) onAuthViewerEvent(ev auth.ViewerEvent) {
 		return
 	}
 	switch ev.Kind {
+	case "access_changed", "share_rules_changed":
+		a.publishViewerPluginShelfAdmission(context.Background(), ev.ViewerID)
+	case "deactivated":
+		a.removeViewerPluginShelfAdmission(context.Background(), ev.ViewerID)
+	case "merged":
+		a.removeViewerPluginShelfAdmission(context.Background(), ev.FromViewerID)
+		a.publishViewerPluginShelfAdmission(context.Background(), ev.IntoViewerID)
+	}
+	switch ev.Kind {
 	case "joined":
 		role := ev.Role
 		if role == "" {
@@ -644,6 +656,7 @@ func (a *App) onSafetyPolicyUpdated(userID int64, p safety.Policy) {
 	if a == nil || a.eventBus == nil {
 		return
 	}
+	a.publishViewerPluginShelfAdmission(context.Background(), userID)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	username := a.lookupUsername(ctx, userID)

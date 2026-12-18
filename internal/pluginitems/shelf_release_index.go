@@ -122,6 +122,18 @@ func (p browseQueryPlan) shelfReleaseValuePage(isPG bool, cols, where string, ar
 			source += " INDEXED BY " + index + "_asc"
 		}
 	}
+	if p.shelfAdmissionHash != "" {
+		source = "plugin_shelf_admission_facet s"
+		if !isPG {
+			index := "plugin_shelf_admission_facet_asc"
+			if strings.Contains(order, " DESC") {
+				index = "plugin_shelf_admission_facet_desc"
+			}
+			source += " INDEXED BY " + index
+		}
+		value += " AND s.policy_hash=?"
+		params = append(params, p.shelfAdmissionHash)
+	}
 	if band > 0 {
 		value += " AND s.rating_level=?"
 		params = append(params, band)

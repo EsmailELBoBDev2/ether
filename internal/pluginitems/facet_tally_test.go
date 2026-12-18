@@ -547,6 +547,12 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		{"plugin_item_members", "shelf_count_move"},
 		{"plugin_items", "shelf_count_activate"},
 		{"plugin_items", "shelf_count_deactivate"},
+		{"plugin_items", "shelf_admission_add"},
+		{"plugin_items", "shelf_admission_remove"},
+		{"plugin_items", "shelf_admission_change"},
+		{"plugin_item_fields", "shelf_admission_add"},
+		{"plugin_item_fields", "shelf_admission_remove"},
+		{"plugin_item_fields", "shelf_admission_change"},
 	} {
 		name := trigger.table + "_" + trigger.suffix
 		ddl := "DROP TRIGGER IF EXISTS " + name
@@ -562,6 +568,14 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`DROP TABLE IF EXISTS plugin_shelf_text_release`,
 		`DROP INDEX IF EXISTS plugin_item_members_reverse`,
 		`DROP TABLE IF EXISTS plugin_shelf_item_count`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_facet`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_policy`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_viewer`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_dirty`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_lock`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_dependency`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_recording_viewer`,
 		`DROP TABLE IF EXISTS plugin_item_person_tally`,
 		`DROP INDEX IF EXISTS plugin_item_field_tally_count`,
 		`DROP INDEX IF EXISTS plugin_item_field_tally_name`,

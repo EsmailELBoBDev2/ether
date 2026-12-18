@@ -67,6 +67,13 @@ func fixtureShelfRating(i int) int {
 	return int(contentrating.Parental)
 }
 
+func fixtureShelfStudio(i int) string {
+	if i%5 == 0 {
+		return "Fixture restricted cut"
+	}
+	return "Fixture original cut"
+}
+
 // seedPluginLibrary writes one plugin library with n flat, playable items and
 // its maintained tally. It mirrors the rows pluginitems.UpsertKind and the
 // pull sync would write. Use the same bounded batches as catalogue fixtures
@@ -164,7 +171,7 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		year := 1970 + (i % 55)
 		rating := float64((i % 100)) / 10
 		if err := g.insert("plugin_items", columns, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,
-			"clip", title, sortTitle, year, rating, 1, now, now, now, now-int64(i%365)*86400, fmt.Sprintf(`{"genre":%q}`, genres[i%len(genres)]), fixtureShelfRating(i), trackOrder); err != nil {
+			"clip", title, sortTitle, year, rating, 1, now, now, now, now-int64(i%365)*86400, fmt.Sprintf(`{"genre":%q,"studio":%q}`, genres[i%len(genres)], fixtureShelfStudio(i)), fixtureShelfRating(i), trackOrder); err != nil {
 			return fmt.Errorf("seed plugin item %d: %w", i, err)
 		}
 	}

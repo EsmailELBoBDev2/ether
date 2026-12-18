@@ -64,42 +64,60 @@ func OpenMemory(ctx context.Context) (*sql.DB, error) {
 }
 
 // OpenMemoryFixture limits fresh PostgreSQL fixture DDL to the selected
-// components and their registered dependencies. SQLite already copies a
-// fully migrated image and continues to use that shared image.
+// components and their connected migration dependencies. Including both
+// directions keeps triggers and foreign keys installed by other components
+// on tables in the fixture. SQLite continues to copy its full migrated image.
 func OpenMemoryFixture(ctx context.Context, selectComponent func(string) bool) (*sql.DB, error) {
 	rawURL := os.Getenv(TestPostgresEnv)
 	if rawURL == "" {
 		return OpenMemory(ctx)
 	}
 	steps := registered()
-	components := make(map[string]bool)
+	registeredComponents := make(map[string]bool)
+	selected := make(map[string]bool)
+	var queue []string
 	for _, m := range steps {
+		if registeredComponents[m.component] {
+			continue
+		}
+		registeredComponents[m.component] = true
 		if selectComponent(m.component) {
-			components[m.component] = true
+			selected[m.component] = true
+			queue = append(queue, m.component)
 		}
 	}
+	if len(queue) == 0 {
+		return nil, errors.New("store: no migrations selected for test fixture")
+	}
+
+	neighbors := make(map[string][]string)
 	regMu.Lock()
-	var includeDependencies func(string)
-	includeDependencies = func(component string) {
-		for dependency := range dependencies[component] {
-			if !components[dependency] {
-				components[dependency] = true
-				includeDependencies(dependency)
+	for component, requirements := range dependencies {
+		if !registeredComponents[component] {
+			continue
+		}
+		for requirement := range requirements {
+			if registeredComponents[requirement] {
+				neighbors[component] = append(neighbors[component], requirement)
+				neighbors[requirement] = append(neighbors[requirement], component)
 			}
 		}
 	}
-	for component := range components {
-		includeDependencies(component)
-	}
 	regMu.Unlock()
-	if len(components) == 0 {
-		return nil, errors.New("store: no migrations selected for test fixture")
+	for i := 0; i < len(queue); i++ {
+		for _, component := range neighbors[queue[i]] {
+			if !selected[component] {
+				selected[component] = true
+				queue = append(queue, component)
+			}
+		}
 	}
+
 	ceiling := make(map[string]int)
-	for _, m := range steps {
-		if !components[m.component] {
+	for component := range registeredComponents {
+		if !selected[component] {
 			// Component versions start at 1.
-			ceiling[m.component] = 0
+			ceiling[component] = 0
 		}
 	}
 	return OpenTestPostgres(WithMigrationCeiling(ctx, ceiling), rawURL)

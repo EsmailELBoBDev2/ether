@@ -58,6 +58,10 @@ var (
 // migration of a dependency is applied before any migration of component.
 // Unrelated components retain their alphabetical order. Dependencies absent
 // from a partial binary are ignored; cycles fail migration startup.
+// A migration that installs a trigger or foreign key on another component's
+// table must declare that component here, including when the SQL is generated
+// or checks for the table at runtime. Scoped fixtures follow these edges in
+// both directions to keep cross-component constraints and triggers intact.
 func RegisterAfter(component string, dependsOn ...string) {
 	regMu.Lock()
 	defer regMu.Unlock()

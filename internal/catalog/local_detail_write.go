@@ -248,6 +248,9 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 			var detailAt time.Time
 			if item.o.detail {
 				detailAt = time.Unix(now, 0)
+			} else if titles[i].Type == core.TypeSeason && titles[i].ManualType != "season" {
+				titles[i].SeasonSummaryOnly = true
+				titles[i].SeasonSummaryEpisodeCount = item.t.ChildCount
 			}
 			delete(c.titleCache, item.t.Key)
 			c.putSnapshotLocked(item.t.Key, gen, c.minuteBucket(), storedTitle{t: cloneTitle(titles[i]), detail: item.o.detail, detailAt: detailAt, fetchedAt: time.Unix(now, 0), browsable: item.o.browsable || !released[item.t.Key].IsZero(), metaKnown: true})

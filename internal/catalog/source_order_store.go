@@ -374,20 +374,40 @@ func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title,
 	if len(pending) == 0 {
 		return
 	}
-	storedShow := cloneTitle(*show)
-	refresh := fmt.Sprintf("order-episodes:%d:%s:%s", show.Key, order.Source, order.Kind)
-	_ = c.hydrate(ctx, refresh, 0, func(bg context.Context) error {
-		for _, season := range pending {
-			if err := bg.Err(); err != nil {
-				return err
-			}
-			_ = c.ensureOrderSeason(bg, &storedShow, order, season)
-		}
-		return nil
-	})
-	if c.refreshing(refresh) {
-		core.ReportDetailPending(ctx, show.Key, "episodes")
+	core.ReportDetailPending(ctx, show.Key, "episodes")
+	key := orderFetchKey{show.Key, order, -1}
+	c.hydrateMu.Lock()
+	if c.orderedSeasonLoads[key] != nil || len(c.orderedSeasonLoads) >= 2 || ctx.Err() != nil || !c.beginBackground() {
+		c.hydrateMu.Unlock()
+		return
 	}
+	if c.orderedSeasonLoads == nil {
+		c.orderedSeasonLoads = make(map[orderFetchKey]chan struct{})
+	}
+	done := make(chan struct{})
+	c.orderedSeasonLoads[key] = done
+	c.hydrateMu.Unlock()
+	storedShow := cloneTitle(*show)
+	bg, cancel := c.publicationContext(ctx)
+	go func() {
+		defer c.background.Done()
+		defer cancel()
+		defer func() {
+			c.hydrateMu.Lock()
+			delete(c.orderedSeasonLoads, key)
+			close(done)
+			c.hydrateMu.Unlock()
+		}()
+		// The orchestrator already owns a bounded background slot and can
+		// join the per-season order flight directly.
+		worker := core.WithColdDetail(bg, 0)
+		for _, season := range pending {
+			if worker.Err() != nil {
+				return
+			}
+			_ = c.ensureOrderSeason(worker, &storedShow, order, season)
+		}
+	}()
 }
 
 func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order core.EpisodeOrder, season orderSeason) error {
@@ -778,6 +798,10 @@ func orderedSeasonTitle(show *core.Title, order core.EpisodeOrder, row orderSeas
 	date := metadataDate(row.AirDate)
 	t := core.Title{Key: row.key, Type: core.TypeSeason, ShowKey: show.Key, ShowIDs: show.IDs, ShowTitle: show.Title, ParentKey: show.Key,
 		ManualArtwork: row.artwork, Season: row.Season, Title: row.Title, SeasonTitle: row.Title, Summary: row.Summary, PosterPath: row.PosterPath, Released: date, ChildCount: max(row.EpisodeCount, 0), LeafCount: max(row.EpisodeCount, 0), EpisodeOrder: order}
+	if row.fetched <= 0 {
+		t.SeasonSummaryOnly = true
+		t.SeasonSummaryEpisodeCount = t.ChildCount
+	}
 	id, _ := strconv.ParseInt(row.Ref.ID, 10, 64)
 	switch order.Source {
 	case core.MetadataTMDB:

@@ -456,16 +456,18 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		return &st.t, nil
 	}
 	strict := scheduleRefresh(ctx)
+	cold := !strict && core.ColdDetail(ctx, key) && (err != nil || !st.detail)
 	if c.refreshMissed(showRefreshKey(id)) {
+		if cold {
+			return c.showAfterColdWait(ctx, key)
+		}
 		if err == nil && !strict {
 			return &st.t, nil
 		}
 		return nil, core.ErrNotFound
 	}
 	var fetched *core.Title
-	cold := !strict && core.ColdDetail(ctx, key) && (err != nil || !st.detail)
 	fetch := func(work context.Context) error {
-		providerCtx := work
 		if cold {
 			var detailed bool
 			err := c.db.QueryRowContext(work, `SELECT detail FROM catalog_titles WHERE key=?`, key).Scan(&detailed)
@@ -475,9 +477,8 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			providerCtx = store.CarryQueryStats(work, ctx)
 		}
-		d, err := c.tmdb().TVDetails(providerCtx, id)
+		d, err := c.tmdb().TVDetails(work, id)
 		if err != nil {
 			c.emitMetadataError(key, core.TypeShow, err)
 			return err
@@ -492,7 +493,11 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 	}
 	var fillErr error
 	if cold {
-		fillErr = c.waitForPublication(ctx, showRefreshKey(id), fetch)
+		_ = c.waitForPublication(ctx, showRefreshKey(id), fetch)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return c.showAfterColdWait(ctx, key)
 	} else {
 		wait := c.listReadWait(err == nil && st.detail, fromList)
 		if strict {
@@ -501,20 +506,13 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		fillErr = c.hydrate(ctx, showRefreshKey(id), wait, fetch)
 	}
 	if fillErr != nil {
-		if err == nil && !strict && !cold && ctx.Err() == nil {
+		if err == nil && !strict && ctx.Err() == nil {
 			return &st.t, nil
 		}
 		if !strict && ctx.Err() == nil &&
 			(errors.Is(fillErr, errHydrating) || errors.Is(fillErr, context.DeadlineExceeded)) {
 			// The show can commit before its refresh finishes writing the
 			// rest of the payload. Read it with the live request context.
-			if core.ColdDetail(ctx, key) {
-				title, readErr := c.showAfterColdWait(ctx, key)
-				if err == nil && errors.Is(readErr, core.ErrDetailPending) {
-					return &st.t, nil
-				}
-				return title, readErr
-			}
 			stored, readErr := c.loadByKey(ctx, key)
 			if readErr == nil {
 				return &stored.t, nil
@@ -681,9 +679,8 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 }
 
 type seasonRefreshOptions struct {
-	missingOnly   bool
-	coldFill      bool // keep a show-wide cold fill within its worker deadline
-	providerStats context.Context
+	missingOnly bool
+	coldFill    bool // keep a show-wide cold fill within its worker deadline
 }
 
 // refreshSeason shares the same provider fetch and mirror write across title
@@ -705,11 +702,7 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 			// The transport cache can still hold the pre-air response.
 			fetch = fresh.SeasonDetailsFresh
 		}
-		fetchCtx := ctx
-		if opts.providerStats != nil && opts.providerStats.Err() == nil {
-			fetchCtx = store.CarryQueryStats(ctx, opts.providerStats)
-		}
-		details, err := fetch(fetchCtx, showID, season)
+		details, err := fetch(ctx, showID, season)
 		if err != nil {
 			return err
 		}
@@ -888,9 +881,13 @@ func (c *Catalog) loadEpisodeExternalIDs(ctx context.Context, key core.RatingKey
 // has passed and at least one episode has aired (queryTitles drops
 // unreleased rows and applies aired counts).
 func (c *Catalog) seasonsOfShow(ctx context.Context, showID int64) ([]core.Title, error) {
+	return c.seasonsOfShowMode(ctx, showID, false)
+}
+
+func (c *Catalog) seasonsOfShowMode(ctx context.Context, showID int64, includeSummaries bool) ([]core.Title, error) {
 	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
-	items, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:seasons:%p:%d:%d:%t", c, showID, c.writeGen.Load(), deferred), func() ([]core.Title, error) {
-		return c.readSeasonsOfShow(ctx, showID)
+	items, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:seasons:%p:%d:%d:%t:%t", c, showID, c.writeGen.Load(), deferred, includeSummaries), func() ([]core.Title, error) {
+		return c.readSeasonsOfShow(ctx, showID, includeSummaries)
 	})
 	out := make([]core.Title, len(items))
 	for i := range items {
@@ -899,7 +896,7 @@ func (c *Catalog) seasonsOfShow(ctx context.Context, showID int64) ([]core.Title
 	return out, err
 }
 
-func (c *Catalog) readSeasonsOfShow(ctx context.Context, showID int64) ([]core.Title, error) {
+func (c *Catalog) readSeasonsOfShow(ctx context.Context, showID int64, includeSummaries bool) ([]core.Title, error) {
 	if items, ok := c.exportChildrenFor(ctx, core.ShowKey(showID)); ok {
 		return items, nil
 	}
@@ -913,7 +910,8 @@ func (c *Catalog) readSeasonsOfShow(ctx context.Context, showID int64) ([]core.T
 	}
 	out := all[:0]
 	for i := range all {
-		if !all[i].Adult && (listableSeason(&all[i], c.now()) || c.hasPinnedChild(ctx, &all[i])) {
+		summary := includeSummaries && all[i].SeasonSummaryOnly && all[i].SeasonSummaryEpisodeCount > 0 && all[i].IsReleased(c.now())
+		if !all[i].Adult && (summary || listableSeason(&all[i], c.now()) || c.hasPinnedChild(ctx, &all[i])) {
 			out = append(out, all[i])
 		}
 	}
@@ -1274,7 +1272,8 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		}
 		return []core.Title{}, nil
 	}
-	if err := c.loadSeasons(ctx, key.TMDB(), seasons); err != nil {
+	cacheable, err := c.loadSeasons(ctx, key.TMDB(), seasons)
+	if err != nil {
 		return nil, err
 	}
 	// One membership bind keeps statement count fixed even for a series
@@ -1292,7 +1291,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	if out == nil {
 		out = []core.Title{}
 	}
-	if c.writeGen.Load() == gen {
+	if cacheable && !complete && !cold && c.writeGen.Load() == gen {
 		stored := make([]core.Title, len(out))
 		for i := range out {
 			stored[i] = cloneTitle(out[i])
@@ -1319,7 +1318,7 @@ const seasonLoads = 6
 // as mirrored until its own page or episodes are opened (fetchSeason), so a
 // long-running show does not refetch every past season once its details go
 // stale. Fetches run concurrently.
-func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.Title) error {
+func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.Title) (bool, error) {
 	showKey := core.ShowKey(showID)
 	complete := core.CompleteEpisodeList(ctx, showKey)
 	opened := complete || core.ColdDetail(ctx, showKey)
@@ -1328,7 +1327,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		// response must not re-read show/count metadata once per season, or
 		// wait for the writes made by those refreshes.
 		c.loadSeasonsLater(ctx, showID, seasons)
-		return nil
+		return false, nil
 	}
 	// Apply the same active-season TTL as direct season reads. Using fresh
 	// alone here kept watchlist Grandchildren reads stale for the general TTL.
@@ -1347,20 +1346,20 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		COALESCE(MAX(CASE WHEN release_known=1 THEN released_ts END),0)
 		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND show_key=? GROUP BY season`, c.now().Unix(), c.now().Unix(), int64(core.ShowKey(showID)))
 	if err != nil {
-		return err
+		return false, err
 	}
 	for rows.Next() {
 		var season int
 		var m mirrored
 		if err := rows.Scan(&season, &m.episodes, &m.pending, &m.lastAired, &m.lastScheduled); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		have[season] = m
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return false, err
 	}
 	type record struct {
 		detailed, fresh bool
@@ -1370,14 +1369,14 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 	records := map[int]record{}
 	rows, err = c.db.QueryContext(ctx, `SELECT season,detail,detail_at,child_count FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key=?`, int64(core.ShowKey(showID)))
 	if err != nil {
-		return err
+		return false, err
 	}
 	for rows.Next() {
 		var season, detail, child int
 		var detailAt int64
 		if err := rows.Scan(&season, &detail, &detailAt, &child); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		st := storedTitle{detail: detail != 0}
 		st.t.Season = season
@@ -1388,7 +1387,14 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return false, err
+	}
+	cacheable := true
+	for season, r := range records {
+		if !r.detailed || have[season].episodes < r.episodes {
+			cacheable = false
+			break
+		}
 	}
 	latest := 0
 	for _, s := range seasons {
@@ -1414,14 +1420,14 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		load = append(load, s.Season)
 	}
 	if len(load) == 0 {
-		return nil
+		return cacheable, nil
 	}
 	cold := core.ColdDetail(ctx, core.ShowKey(showID)) && ctx.Value(deferAiredCountsKey{}) != true
-	if !complete && (!cold || show == nil) {
+	if show == nil || (!cold && !complete) {
 		var err error
 		show, err = c.ensureShow(ctx, showID)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	run := func(worker context.Context) error {
@@ -1442,11 +1448,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 				if worker.Err() != nil {
 					return
 				}
-				if complete {
-					errs[i] = c.ensureSeasonPage(worker, core.SeasonKey(showID, season))
-					return
-				}
-				if !cold {
+				if !cold && !complete {
 					_, errs[i] = c.fetchSeason(worker, showID, season)
 					return
 				}
@@ -1462,13 +1464,13 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 					return
 				}
 				if mirrored {
-					if ctx.Err() == nil {
-						_ = c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{})
+					if worker.Err() == nil {
+						_ = c.refreshSeason(worker, showID, show, season, 0, seasonRefreshOptions{})
 					}
 					return
 				}
 				errs[i] = c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{
-					missingOnly: true, coldFill: true, providerStats: ctx,
+					missingOnly: true, coldFill: true,
 				})
 			}()
 		}
@@ -1478,10 +1480,10 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		}
 		return errors.Join(errs...)
 	}
-	if cold && !complete {
-		return c.waitColdSeasonLoad(ctx, showID, run)
+	if cold || complete {
+		return false, c.waitColdSeasonLoad(ctx, showID, run)
 	}
-	return run(ctx)
+	return cacheable, run(ctx)
 }
 
 // NextStoredEpisode is the next regular episode already in the catalogue.

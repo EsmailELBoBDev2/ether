@@ -210,7 +210,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	keys, err := s.metadataKeys(ctx, reqCtx, chi.URLParam(r, "key"))
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, frontend.ErrNotAvailable) {
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, pendingDetailContainer(w))
+		} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, frontend.ErrNotAvailable) {
 			s.writeErr(w, r, err)
 		} else {
 			writeHTTPError(w, http.StatusNotFound)
@@ -940,7 +942,7 @@ func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *fr
 	// Preserve cached clips and let the extras service fill cache misses.
 	ctx, pr, cancel := optionalDetailRequest(s.exp().NoProviderWait(ctx), pr)
 	defer cancel()
-	clips := s.extrasFor(ctx, pr, title, extraTypes)
+	clips := s.extrasFor(frontend.WithColdDetail(ctx, title.Key), pr, title, extraTypes)
 	var section Section
 	if len(clips) > 0 {
 		section, _ = s.sectionForTitle(ctx, title)
@@ -1145,7 +1147,11 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	startDetailPageWait(pr)
 	k, err := s.childrenKey(r)
 	if err != nil {
-		writeHTTPError(w, http.StatusNotFound)
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, pendingDetailContainer(w))
+		} else {
+			writeHTTPError(w, http.StatusNotFound)
+		}
 		return
 	}
 	if _, _, ok := k.PluginArtist(); ok {
@@ -1223,6 +1229,10 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	if indexedPage == nil {
 		kids, err = s.childrenForDisplay(childrenCtx, pr, k)
+	}
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, pendingDetailContainer(w))
+		return
 	}
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		if parent.Type == frontend.TypeShow {
@@ -1321,16 +1331,14 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			} else if episodeReadErr == nil {
 				states := s.stateFor(ctx, pr, showEpisodes)
 				hasUnplayed := map[int]bool{}
-				hasEpisodes := map[int]bool{}
 				for _, ep := range showEpisodes {
-					hasEpisodes[ep.Season] = true
 					if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
 						hasUnplayed[ep.Season] = true
 					}
 				}
 				filtered := kids[:0]
 				for _, season := range kids {
-					if season.Season != 0 && (hasUnplayed[season.Season] || (provisionalCounts && !hasEpisodes[season.Season] && season.ChildCount > 0)) {
+					if season.Season != 0 && (hasUnplayed[season.Season] || (provisionalCounts && season.SeasonSummaryOnly && season.SeasonSummaryEpisodeCount > 0)) {
 						filtered = append(filtered, season)
 					}
 				}
@@ -1403,12 +1411,8 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		leaves := 0
 		for _, season := range kids {
 			count := counts[season.Season]
-			if provisionalCounts {
-				// A summary can still carry the provider's provisional count.
-				// Prefer the episode mirror wherever it supplied a count.
-				if _, mirrored := counts[season.Season]; !mirrored {
-					count.aired = season.ChildCount
-				}
+			if provisionalCounts && season.SeasonSummaryOnly {
+				count.aired = max(count.aired, season.SeasonSummaryEpisodeCount)
 			}
 			bySeason[season.Key.String()] = count
 			leaves += count.aired
@@ -1489,6 +1493,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	s.revealDetail(pr, parent)
 	if s.isSpokenAlbum(ctx, parent) {
 		kids, err := s.kindChildrenForParent(ctx, pr, parent)
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, pendingDetailContainer(w))
+			return
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -1541,6 +1549,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		eps, err = s.metadataChildren(ctx, pr, k)
 	default:
 		eps = []frontend.Title{*parent}
+	}
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, pendingDetailContainer(w))
+		return
 	}
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		s.writeErr(w, r, err)

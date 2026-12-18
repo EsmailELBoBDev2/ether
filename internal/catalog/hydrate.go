@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -67,10 +68,22 @@ func (c *Catalog) hydrateValue(ctx context.Context, refreshKey string, wait time
 	if h == nil || wait <= 0 {
 		return nil, errHydrating
 	}
+	published := h.published
+	if scheduleRefresh(ctx) {
+		published = nil
+	}
 	select {
+	case <-published:
+		return nil, nil
 	case <-h.done:
+		if published != nil && h.isPublished() {
+			return nil, nil
+		}
 		return h.val, h.err
 	case <-deadline:
+		if published != nil && h.isPublished() {
+			return nil, nil
+		}
 		return nil, errHydrating
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -104,6 +117,18 @@ func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fet
 		return h.err
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+func (h *hydration) isPublished() bool {
+	if h == nil {
+		return false
+	}
+	select {
+	case <-h.published:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -183,7 +208,7 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		defer c.background.Done()
 		defer cancel()
 		h.val, h.err = fetch(bg)
-		if h.err != nil && bg.Err() == nil {
+		if h.err != nil && bg.Err() == nil && !h.isPublished() {
 			c.noteRefreshMiss(refreshKey)
 		}
 		c.hydrateMu.Lock()
@@ -234,7 +259,7 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 			c.hydrateMu.Unlock()
 			return err
 		}
-		if !c.beginBackground() {
+		if len(c.coldSeasonLoads) >= 2 || !c.beginBackground() {
 			c.hydrateMu.Unlock()
 			return core.ErrDetailPending
 		}
@@ -244,7 +269,7 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		job = &hydration{done: make(chan struct{})}
 		c.coldSeasonLoads[showID] = job
 		worker, cancel := c.publicationContext(ctx)
-		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
+		worker = core.WithColdPublicationWait(context.WithValue(worker, waitBudgetKey{}, struct{}{}), 2*time.Minute)
 		go func() {
 			defer c.background.Done()
 			defer cancel()
@@ -256,10 +281,18 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		}()
 	}
 	c.hydrateMu.Unlock()
+	wait, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
+	defer cancel()
 	select {
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-wait.Done():
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return core.ErrDetailPending
 	case <-job.done:
+		if errors.Is(job.err, context.DeadlineExceeded) || errors.Is(job.err, context.Canceled) {
+			return core.ErrDetailPending
+		}
 		return job.err
 	}
 }
@@ -280,6 +313,12 @@ func (c *Catalog) waitHydrations() {
 		for _, done := range c.seasonLoading {
 			seasonDone = done
 			break
+		}
+		if seasonDone == nil {
+			for _, done := range c.orderedSeasonLoads {
+				seasonDone = done
+				break
+			}
 		}
 		if h == nil {
 			for _, job := range c.coldSeasonLoads {
@@ -340,7 +379,7 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	go func() {
 		defer c.background.Done()
 		defer cancel()
-		worker := context.WithValue(context.WithValue(bg, deferAiredCountsKey{}, true), waitBudgetKey{}, struct{}{})
+		worker := core.WithColdPublicationWait(context.WithValue(context.WithValue(bg, deferAiredCountsKey{}, true), waitBudgetKey{}, struct{}{}), 2*time.Minute)
 		if len(seasons) == 0 {
 			if _, err := c.ensureShow(worker, showID); err == nil {
 				// Discovery must include undated summaries: their first aired
@@ -348,7 +387,7 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 				seasons, _ = c.scanTitleKeys(worker, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key=? ORDER BY season`, int64(core.ShowKey(showID)))
 			}
 		}
-		_ = c.loadSeasons(worker, showID, seasons)
+		_, _ = c.loadSeasons(worker, showID, seasons)
 		// Publish final tallies only once, after the chunked fills. Intermediate
 		// metadata loads must not recount the show after each season/chunk.
 		c.cacheMu.Lock()

@@ -5,12 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
-	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
@@ -65,9 +63,9 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 				return e
 			}
 			if key.Kind() == core.KindEpisode {
-				return c.writeSeasonPage(bg, ctx, key)
+				return c.writeSeasonPage(bg, key)
 			}
-			d, e := c.tmdb().TVDetails(store.CarryQueryStats(bg, ctx), key.TMDB())
+			d, e := c.tmdb().TVDetails(bg, key.TMDB())
 			if e != nil {
 				return e
 			}
@@ -89,15 +87,28 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 			return c.writeLocalPage(bg, items, true)
 		})
 	}
-	if !core.CompleteEpisodeList(ctx, key) {
-		c.loadSeasonsLater(ctx, key.TMDB(), nil)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if key.Kind() == core.KindShow {
+		title, err := c.showAfterColdWait(lookup, key)
+		if err == nil && !core.CompleteEpisodeList(ctx, key) {
+			c.loadSeasonsLater(ctx, key.TMDB(), nil)
+		}
+		return title, err
 	}
 	title, readErr := c.StoredTitle(lookup, key)
 	if readErr == nil {
+		if !core.CompleteEpisodeList(ctx, key) {
+			c.loadSeasonsLater(ctx, key.TMDB(), nil)
+		}
 		return title, nil
 	}
 	if !errors.Is(readErr, core.ErrNotFound) {
 		return nil, readErr
+	}
+	if errors.Is(fillErr, errHydrating) || errors.Is(fillErr, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
 	}
 	if fillErr != nil {
 		return nil, fillErr
@@ -105,37 +116,18 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	return nil, readErr
 }
 
-// coldShowSeasons returns the current mirror and leaves episode discovery
-// behind the response. Read undetailed summaries first so a season that
-// commits between the two reads can also be found by the aired-count query.
+// coldShowSeasons includes premiered summaries while their episode mirrors
+// are pending. Both row types come from the same indexed season read.
 func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core.Title, error) {
 	read := func() ([]core.Title, error) {
-		stubs, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+c.indexedSeasonSummaries()+
-			` AND detail=0 AND adult=0 AND child_count>0 AND release_known=1 AND released_ts<=? ORDER BY season`,
-			show.Key, c.now().Unix())
-		if err != nil {
-			return nil, err
-		}
-		items, err := c.seasonsOfShow(ctx, show.Key.TMDB())
-		if err != nil {
-			return nil, err
-		}
-		listed := make(map[core.RatingKey]bool, len(items))
+		items, err := c.seasonsOfShowMode(ctx, show.Key.TMDB(), true)
 		for _, item := range items {
-			listed[item.Key] = true
-		}
-		missing := slices.DeleteFunc(stubs, func(stub core.Title) bool { return listed[stub.Key] })
-		if len(stubs) > 0 {
-			core.ReportDetailPending(ctx, show.Key, "episodes")
-		}
-		if len(missing) > 0 {
-			if err := c.hydrateShows(ctx, missing); err != nil {
-				return nil, err
+			if item.SeasonSummaryOnly {
+				core.ReportDetailPending(ctx, show.Key, "episodes")
+				break
 			}
-			items = append(items, missing...)
-			slices.SortFunc(items, func(a, b core.Title) int { return a.Season - b.Season })
 		}
-		return items, nil
+		return items, err
 	}
 	items, err := read()
 	if err != nil {
@@ -182,10 +174,10 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 
 func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	stored, err := c.loadByKey(ctx, key)
-	if err == nil {
+	if err == nil && stored.detail {
 		return &stored.t, nil
 	}
-	if errors.Is(err, core.ErrNotFound) {
+	if err == nil || errors.Is(err, core.ErrNotFound) {
 		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
 	}
 	return nil, err
@@ -203,11 +195,13 @@ func (c *Catalog) reportDetailPending(ctx context.Context, key core.RatingKey) {
 	}
 	c.hydrateMu.Lock()
 	running := c.seasonLoading[key.TMDB()] != nil
-	showFlight := key.Kind() == core.KindShow && c.hydrating[showRefreshKey(key.TMDB())] != nil
-	seasonFlight := c.hydrating[seasonRefreshKey(key.TMDB(), key.Season())] != nil
+	show := c.hydrating[showRefreshKey(key.TMDB())]
+	season := c.hydrating[seasonRefreshKey(key.TMDB(), key.Season())]
+	showFlight := show != nil && !show.isPublished()
+	seasonFlight := season != nil && !season.isPublished()
 	c.hydrateMu.Unlock()
 	if key.Kind() == core.KindShow {
-		if running || showFlight {
+		if showFlight {
 			core.ReportDetailPending(ctx, key, "seasons", "episodes")
 		}
 		return
@@ -276,7 +270,7 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 		if ready || err != nil {
 			return err
 		}
-		return c.writeSeasonPage(bg, ctx, key)
+		return c.writeSeasonPage(bg, key)
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -293,6 +287,9 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	}
 	if err != errHydrating && errors.Is(err, core.ErrNotFound) {
 		return err
+	}
+	if errors.Is(err, errHydrating) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrDetailPending)
 	}
 	return fmt.Errorf("%w: %v", core.ErrNotAvailable, err)
 }
@@ -323,16 +320,12 @@ func (c *Catalog) refreshOpenSeason(ctx context.Context, key core.RatingKey) {
 	}
 }
 
-func (c *Catalog) writeSeasonPage(worker, request context.Context, key core.RatingKey) error {
-	// The open waits for this provider call. Attribute that work to the
-	// request while keeping the shared fill's lifetime and database pools.
-	// Only the worker reads and publishes the mirror.
-	ctx := store.WithoutCatalogueRead(store.DetachQueryStats(worker))
+func (c *Catalog) writeSeasonPage(ctx context.Context, key core.RatingKey) error {
 	show := core.Title{Key: core.ShowKey(key.TMDB()), Type: core.TypeShow, IDs: core.IDs{TMDB: key.TMDB()}}
 	if parent, e := c.StoredTitle(ctx, show.Key); e == nil {
 		show = *parent
 	}
-	d, e := c.tmdb().SeasonDetails(store.CarryQueryStats(ctx, request), key.TMDB(), key.Season())
+	d, e := c.tmdb().SeasonDetails(ctx, key.TMDB(), key.Season())
 	if e != nil {
 		return e
 	}

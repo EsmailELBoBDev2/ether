@@ -263,6 +263,10 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 		PosterBrand: decodePosterBrand(brandJSON), Popularity: pop, PosterPath: poster, BackdropPath: backdrop, StillPath: still, LogoPath: logo,
 		CatalogAddedAt: addedAt, CollectionID: int64(collID), CollectionName: collName, ChildCount: child, LeafCount: leaf,
 	}
+	if t.Type == core.TypeSeason && detail == 0 && t.ManualType != "season" {
+		t.SeasonSummaryOnly = true
+		t.SeasonSummaryEpisodeCount = child
+	}
 	if showTMDB != 0 {
 		t.ShowIDs.TMDB = showTMDB
 	}

@@ -250,6 +250,9 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 	case "tune", "tune-direct", "tune-preview", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import", "refresh-guide":
 		timeout = 90 * time.Second
 	}
+	// The transport defaults to the handshake budget for response headers.
+	// A cold tune or import may legitimately need longer to produce them.
+	tr.ResponseHeaderTimeout(timeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	body, err := json.Marshal(input)
@@ -569,6 +572,13 @@ func (a *App) relayLiveTV(w http.ResponseWriter, r *http.Request, path, rawPath 
 		return err
 	}
 	defer tr.CloseIdleConnections()
+	headersTimeout := 90 * time.Second
+	if input == nil && strings.HasPrefix(path, liveTVWorkerPath+"owner/livetv/sources") &&
+		(r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+		// Source edits can wait for an existing import before starting their own.
+		headersTimeout = 32 * time.Minute
+	}
+	tr.ResponseHeaderTimeout(headersTimeout)
 	var envelope string
 	if input != nil {
 		input.Path, input.RawPath = r.URL.Path, r.URL.RawPath

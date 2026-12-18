@@ -102,8 +102,8 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 	}
 	// Gob preserves server-only caps, but walks maps in random order.
 	// Put the decoder maps in the deterministic JSON portion of the key.
-	decoderMaps := []any{ck.Client.VideoProfiles, ck.Client.VideoLevels, ck.Client.VideoMaxHeights}
-	ck.Client.VideoProfiles, ck.Client.VideoLevels, ck.Client.VideoMaxHeights = nil, nil, nil
+	decoderMaps := []any{ck.Client.VideoProfiles, ck.Client.VideoLevels, ck.Client.VideoMaxHeights, ck.Client.VideoMaxBitrates}
+	ck.Client.VideoProfiles, ck.Client.VideoLevels, ck.Client.VideoMaxHeights, ck.Client.VideoMaxBitrates = nil, nil, nil, nil
 	var keyBuf bytes.Buffer
 	if err := gob.NewEncoder(&keyBuf).Encode(ck); err != nil {
 		return [32]byte{}, err

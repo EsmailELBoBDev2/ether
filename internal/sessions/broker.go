@@ -642,6 +642,7 @@ func copyRequest(r frontend.PlanRequest) frontend.PlanRequest {
 	r.Caps.DVProfileVariants = slices.Clone(r.Caps.DVProfileVariants)
 	r.Caps.VideoLevels = maps.Clone(r.Caps.VideoLevels)
 	r.Caps.VideoMaxHeights = maps.Clone(r.Caps.VideoMaxHeights)
+	r.Caps.VideoMaxBitrates = maps.Clone(r.Caps.VideoMaxBitrates)
 	r.Caps.VideoProfiles = maps.Clone(r.Caps.VideoProfiles)
 	for k, v := range r.Caps.VideoProfiles {
 		r.Caps.VideoProfiles[k] = slices.Clone(v)

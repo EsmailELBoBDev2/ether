@@ -8,7 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/sync/semaphore"
@@ -85,6 +87,20 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 	// Keep listing and home capacity separate for each authenticated viewer.
 	var homeViewers, listingViewers catalogueViewerSlots
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if surface == "plex" && plex.MetadataPublicationRead(r) {
+			ctx := r.Context()
+			if sqliteReadGate != nil {
+				release := sqliteReadGate.ClientRequest()
+				defer func() { release() }()
+				ctx = core.WithPublicationWaitScope(ctx, func(wait func() error) error {
+					release()
+					defer func() { release = sqliteReadGate.ClientRequest() }()
+					return wait()
+				})
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		if sqliteReadGate != nil && (r.Method != http.MethodGet && r.Method != http.MethodHead || catalogueDeadlineRoute(surface, r) || mediaBrowserProgrammeList(surface, r) || (surface == "plex" && plexEnrichmentReadRoute(r))) {
 			defer sqliteReadGate.ClientRequest()()
 		}
@@ -170,6 +186,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			smallHome.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
+
 		if gate != nil {
 			perftrace.CataloguePhase(ctx, "admission")
 			wait, cancel := context.WithTimeout(ctx, admissionBudget)

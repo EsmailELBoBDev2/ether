@@ -96,9 +96,13 @@ func (s *Server) metadataKeys(ctx, lookupParent context.Context, raw string) ([]
 			if err != nil {
 				if len(guids) == 1 {
 					if errors.Is(err, frontend.ErrNotFound) {
-						lookupCtx, cancel := context.WithTimeout(lookupParent, 5*time.Second)
-						k, err = s.resolveGUID(lookupCtx, guid)
-						cancel()
+						if strings.HasPrefix(guid, "plex://show/") {
+							k, err = s.resolveGUID(lookupParent, guid)
+						} else {
+							lookupCtx, cancel := context.WithTimeout(lookupParent, 5*time.Second)
+							k, err = s.resolveGUID(lookupCtx, guid)
+							cancel()
+						}
 						if err == nil {
 							return []frontend.RatingKey{k}, nil
 						}
@@ -206,7 +210,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	keys, err := s.metadataKeys(ctx, reqCtx, chi.URLParam(r, "key"))
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, frontend.ErrNotAvailable) {
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, pendingDetailContainer(w))
+		} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, context.Canceled) {
 			s.writeErr(w, r, err)
 		} else {
 			writeHTTPError(w, http.StatusNotFound)
@@ -870,6 +876,13 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 }
 
 func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
+	if extras {
+		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes, false)
+		md.Extras = ex
+		if len(ex.Metadata) > 0 {
+			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
+		}
+	}
 	// Admit missing TMDB lists before children and On Deck can spend this
 	// batch's optional read budget.
 	if related {
@@ -910,30 +923,28 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 			if noWarm, _ := ctx.Value(structuralProjectionKey{}).(bool); !noWarm {
 				s.scheduleDetailWarm(ctx, pr, ep)
 			}
-			if items := s.renderTitles(ctx, pr, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
+			renderCtx, renderRequest := withOptionalDetailRequest(ctx, pr)
+			if items := s.renderTitles(renderCtx, renderRequest, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes)
+					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}
 		}
 	}
-	if extras {
-		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes)
-		md.Extras = ex
-		if len(ex.Metadata) > 0 {
-			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
-		}
-	}
 }
 
-func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *frontend.Title, extraTypes string) *model.Extras {
+func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *frontend.Title, extraTypes string, cold bool) *model.Extras {
 	result := &model.Extras{}
 	if ctx.Err() != nil {
 		return result
 	}
-	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+	// Preserve cached clips and let the extras service fill cache misses.
+	ctx, pr, cancel := optionalDetailRequest(s.exp().NoProviderWait(ctx), pr)
 	defer cancel()
+	if cold {
+		ctx = frontend.WithColdDetail(ctx, title.Key)
+	}
 	clips := s.extrasFor(ctx, pr, title, extraTypes)
 	var section Section
 	if len(clips) > 0 {
@@ -1139,7 +1150,13 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	startDetailPageWait(pr)
 	k, err := s.childrenKey(r)
 	if err != nil {
-		writeHTTPError(w, http.StatusNotFound)
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, pendingDetailContainer(w))
+		} else if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			s.writeErr(w, r, err)
+		} else {
+			writeHTTPError(w, http.StatusNotFound)
+		}
 		return
 	}
 	if _, _, ok := k.PluginArtist(); ok {
@@ -1155,8 +1172,8 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if k.Kind() == frontend.KindShow && !s.isExpKindKey(k) {
-		// An explicit season list needs the episode mirror to render its
-		// counts. Use the request budget instead of the browse policy.
+		// The parent needs its first published catalogue snapshot before we
+		// can render the season list.
 		ctx = requestCtx
 	}
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(ctx, k), k)
@@ -1199,20 +1216,11 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pr.episodeBrowse = parent.Type == frontend.TypeSeason
-	// Fill the episode mirror before reading the season rows. A provider's
-	// summary may disagree with its episode payload, including on which
-	// seasons have aired episodes at all.
-	var showEpisodes []frontend.Title
-	var fillErr error
+	// Read the published season summaries first. Episode counts and watch
+	// state come from the mirror as it fills, without joining the fill here.
+	childrenCtx := ctx
 	if parent.Type == frontend.TypeShow {
-		budget := 3 * time.Second
-		if deadline, ok := ctx.Deadline(); ok {
-			reserve := min(250*time.Millisecond, max(0, time.Until(deadline)/4))
-			budget = min(budget, time.Until(deadline)-reserve)
-		}
-		fillCtx, cancelFill := context.WithTimeout(ctx, budget)
-		showEpisodes, fillErr = s.metadataGrandchildren(fillCtx, pr, k)
-		cancelFill()
+		childrenCtx = frontend.WithLocalResponse(s.exp().NoProviderWait(ctx))
 	}
 	var kids []frontend.Title
 	var indexedPage *frontend.Page
@@ -1225,9 +1233,13 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if indexedPage == nil {
-		kids, err = s.childrenForDisplay(ctx, pr, k)
+		kids, err = s.childrenForDisplay(childrenCtx, pr, k)
 	}
-	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, pendingDetailContainer(w))
+		return
+	}
+	if err != nil && (!errors.Is(err, frontend.ErrNotFound) || parent.Type == frontend.TypeSeason || (parent.Type == frontend.TypeShow && parent.ChildCount > 0)) {
 		if parent.Type == frontend.TypeShow {
 			w.Header().Set("Cache-Control", "no-store")
 			s.log.WarnContext(ctx, "show children unavailable after cold read", "show", k, "err", err)
@@ -1235,10 +1247,22 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	var showEpisodes []frontend.Title
+	var episodeReadErr error
+	if parent.Type == frontend.TypeShow && len(kids) > 0 {
+		showEpisodes, episodeReadErr = s.metadataGrandchildren(childrenCtx, pr, k)
+	}
+	activePending := len(pending.Fields()) != 0 || errors.Is(episodeReadErr, frontend.ErrDetailPending)
+	hasSummaryOnly := slices.ContainsFunc(kids, func(season frontend.Title) bool { return season.SeasonSummaryOnly })
+	if hasSummaryOnly && errors.Is(episodeReadErr, frontend.ErrNotAvailable) {
+		w.Header().Set("Cache-Control", "no-store")
+		s.writeErr(w, r, episodeReadErr)
+		return
+	}
+	provisionalCounts := activePending || hasSummaryOnly || episodeReadErr != nil
 	if parent.Type == frontend.TypeShow && len(kids) == 0 {
 		w.Header().Set("Cache-Control", "no-store")
-		if fillErr != nil || len(pending.Fields()) != 0 {
-			s.log.WarnContext(ctx, "show has no season children after cold fill", "show", k, "err", fillErr)
+		if activePending {
 			s.write(w, r, pendingDetailContainer(w))
 			return
 		}
@@ -1247,7 +1271,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	mc := s.titleContainer(ctx, parent)
 	mc.Key = parent.Key.String()
 	mc.Nocache = model.Ptr(true)
-	if fillErr != nil || len(pending.Fields()) != 0 {
+	if provisionalCounts {
 		markDetailPending(w, mc)
 	}
 	mc.Thumb = s.thumbURL(parent)
@@ -1316,17 +1340,18 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
 			if r.URL.Query().Get("unwatched") != "1" {
 				kids = nil
-			} else if fillErr == nil {
-				states := s.stateFor(ctx, pr, showEpisodes)
+			} else if episodeReadErr == nil {
+				eligible := s.visibleTitles(ctx, pr.User, showEpisodes)
+				states := s.stateFor(ctx, pr, eligible)
 				hasUnplayed := map[int]bool{}
-				for _, ep := range showEpisodes {
+				for _, ep := range eligible {
 					if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
 						hasUnplayed[ep.Season] = true
 					}
 				}
 				filtered := kids[:0]
 				for _, season := range kids {
-					if season.Season != 0 && hasUnplayed[season.Season] {
+					if season.Season != 0 && (hasUnplayed[season.Season] || (provisionalCounts && season.SeasonSummaryOnly && season.SeasonSummaryEpisodeCount > 0)) {
 						filtered = append(filtered, season)
 					}
 				}
@@ -1399,8 +1424,8 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		leaves := 0
 		for _, season := range kids {
 			count := counts[season.Season]
-			if fillErr != nil {
-				count.aired = season.ChildCount
+			if provisionalCounts && season.SeasonSummaryOnly {
+				count.aired = max(count.aired, season.SeasonSummaryEpisodeCount)
 			}
 			bySeason[season.Key.String()] = count
 			leaves += count.aired
@@ -1481,6 +1506,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	s.revealDetail(pr, parent)
 	if s.isSpokenAlbum(ctx, parent) {
 		kids, err := s.kindChildrenForParent(ctx, pr, parent)
+		if errors.Is(err, frontend.ErrDetailPending) {
+			s.write(w, r, pendingDetailContainer(w))
+			return
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -1534,7 +1563,11 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	default:
 		eps = []frontend.Title{*parent}
 	}
-	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+	if errors.Is(err, frontend.ErrDetailPending) {
+		s.write(w, r, pendingDetailContainer(w))
+		return
+	}
+	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}

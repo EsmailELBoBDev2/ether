@@ -1633,7 +1633,7 @@ func (c *Catalog) fetchSimilar(ctx context.Context, key core.RatingKey) ([]core.
 		recErr = c.saveDetailList(ctx, "recommendations", int64(key), "", recs)
 	}
 	if simErr != nil || recErr != nil {
-		c.noteRefreshMiss("similar:" + key.String())
+		c.noteRefreshMiss("similar:"+key.String(), errors.Join(simErr, recErr))
 		if simErr != nil && recErr != nil {
 			return nil, errors.Join(simErr, recErr)
 		}

@@ -19,6 +19,7 @@ type TitleRankPolicy struct {
 	Decl             plugins.MediaKindMeta
 	LevelTypes       map[core.MediaType][]string
 	ProbeGenreByItem bool
+	CollectionCard   bool
 }
 
 // DurationFields returns the plugin fields used by title runtime projection.
@@ -75,13 +76,24 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}
-	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode} {
+	types := []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode}
+	if p.CollectionCard {
+		var additional []core.MediaType
+		for typ := range p.LevelTypes {
+			if !slices.Contains(types, typ) {
+				additional = append(additional, typ)
+			}
+		}
+		slices.Sort(additional)
+		types = append(types, additional...)
+	}
+	for _, typ := range types {
 		levels := p.LevelTypes[typ]
 		if len(levels) == 0 {
 			continue
 		}
 		share := viewer.Movie
-		if typ != core.TypeMovie {
+		if typ != core.TypeMovie && !p.CollectionCard || typ == core.TypeShow || typ == core.TypeSeason || typ == core.TypeEpisode {
 			share = viewer.Show
 		}
 		var group []string
@@ -255,6 +267,7 @@ func projectedTextValues(d store.Dialect, fields []string) string {
 func (s *Service) CollectionCardRank(rank TitleRankPolicy) (string, []any, error) {
 	d := store.DialectOf(s.db)
 	rank.ProbeGenreByItem = true
+	rank.CollectionCard = true
 	predicate, args := rank.predicate(d, pluginRatingKeySQL("i.seq"),
 		positiveRankField(d == store.Postgres, []string{"popularity", "fans", "listeners"}, false),
 		positiveRankField(d == store.Postgres, rank.DurationFields(), true))

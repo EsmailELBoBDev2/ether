@@ -91,12 +91,7 @@ func cardNameOrder(dialect store.Dialect) string {
 	return `card_name_folded COLLATE BINARY`
 }
 
-type cardNameCursor struct {
-	name string
-	id   int64
-}
-
-func (s *Service) collectionCardPrefixBatch(ctx context.Context, prefix string, limit int, after *cardNameCursor, admission string, admittedArgs []any) ([]core.RatingKey, *cardNameCursor, error) {
+func (s *Service) collectionCardPrefixKeys(ctx context.Context, prefix string, limit int, admission string, admittedArgs []any) ([]core.RatingKey, error) {
 	name := cardNameOrder(store.DialectOf(s.db))
 	seek := name + ">=?"
 	args := []any{prefix}
@@ -104,29 +99,29 @@ func (s *Service) collectionCardPrefixBatch(ctx context.Context, prefix string, 
 		seek += " AND " + name + "<?"
 		args = append(args, upper)
 	}
-	if after != nil {
-		seek += " AND (" + name + ",id)>(?,?)"
-		args = append(args, after.name, after.id)
-	}
 	if admission != "" {
 		seek += " AND (" + admission + ")"
 		args = append(args, admittedArgs...)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT card_name_folded,id FROM collections_specs
-		WHERE browse_mode<>0 AND owner_user_id=0 AND `+seek+` ORDER BY `+name+`,id LIMIT ?`, append(args, limit)...)
+	query := "SELECT id FROM collections_specs WHERE browse_mode<>0 AND owner_user_id=0 AND " + seek + " ORDER BY " + name + ",id"
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	var keys []core.RatingKey
-	var cursor cardNameCursor
 	for rows.Next() {
-		if err := rows.Scan(&cursor.name, &cursor.id); err != nil {
-			return nil, nil, err
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
 		}
-		keys = append(keys, core.SmartKey(cursor.id))
+		keys = append(keys, core.SmartKey(id))
 	}
-	return keys, &cursor, rows.Err()
+	return keys, rows.Err()
 }
 
 // FindCollectionCardKeys returns the first batch of matching collection IDs.
@@ -134,8 +129,7 @@ func (s *Service) FindCollectionCardKeys(ctx context.Context, prefix string, lim
 	if prefix == "" || limit <= 0 {
 		return nil, nil
 	}
-	keys, _, err := s.collectionCardPrefixBatch(ctx, foldCardName.String(prefix), min(limit, core.MaxCollectionCards), nil, "", nil)
-	return keys, err
+	return s.collectionCardPrefixKeys(ctx, foldCardName.String(prefix), min(limit, core.MaxCollectionCards), "", nil)
 }
 
 // WithPluginCardPolicy installs the indexed plugin-library viewer predicate.
@@ -148,21 +142,34 @@ type cardMembershipPredicate interface {
 	CollectionCardFacetExists(context.Context, core.Filter, string, string) (string, []any, error)
 }
 
-func (s *Service) cardPrefixAdmission(ctx context.Context, viewer *core.User) (string, []any, error) {
+// Ether rows have no collection build. Resolve the authored placements once
+// before selecting the SQL page. Their number is independent of title count.
+func (s *Service) generatedPrefixCards(ctx context.Context, viewer *core.User, prefix, sourceKind string) (map[core.RatingKey]*core.Collection, error) {
+	keys, err := s.collectionCardPrefixKeys(ctx, prefix, 0, sourceKind, nil)
+	if err != nil {
+		return nil, err
+	}
+	return s.CollectionCardHeaders(ctx, viewer, keys)
+}
+
+func (s *Service) cardPrefixAdmission(ctx context.Context, viewer *core.User, generated string, firstSource string) (string, []any, error) {
 	source, ok := s.cat.(cardMembershipPredicate)
 	if !ok {
 		return "", nil, nil
 	}
 	d := store.DialectOf(s.db)
 	doc := func(key string) string { return store.JSONText(d, "spec_json", key) }
-	firstSource := "json_extract(spec_json,'$.sources[0].kind')"
 	rule := func(key string) string { return "json_extract(spec_json,'$.rules[0]." + key + "')" }
 	ruleString := "json_type(spec_json,'$.rules[0].value')='text'"
+	rotateSize := "json_extract(spec_json,'$.rotate.size')"
+	scopeRows := "json_each(spec_json,'$.contentScope')"
 	count := func(key string) string { return "COALESCE(json_array_length(spec_json,'$." + key + "'),0)" }
 	if d == store.Postgres {
-		firstSource = "(CAST(spec_json AS json)->'sources'->0->>'kind')"
 		rule = func(key string) string { return "(CAST(spec_json AS json)->'rules'->0->>'" + key + "')" }
 		ruleString = "json_typeof(CAST(spec_json AS json)->'rules'->0->'value')='string'"
+		rotateSize = "CAST(CAST(spec_json AS json)->'rotate'->>'size' AS INTEGER)"
+		scope := "CAST(spec_json AS json)->'contentScope'"
+		scopeRows = "json_array_elements_text(CASE WHEN json_typeof(" + scope + ")='array' THEN " + scope + " ELSE CAST('[]' AS json) END)"
 		count = func(key string) string {
 			value := "CAST(spec_json AS json)->'" + key + "'"
 			return "(CASE WHEN json_typeof(" + value + ")='array' THEN json_array_length(" + value + ") ELSE 0 END)"
@@ -171,11 +178,11 @@ func (s *Service) cardPrefixAdmission(ctx context.Context, viewer *core.User) (s
 	facet := "(COALESCE(CASE WHEN CAST(" + doc("localOnly") + " AS TEXT) IN ('true','1') AND " +
 		doc("match") + "='all' AND " + doc("sort") + "='popularity' AND CAST(" + doc("sortDesc") + " AS TEXT) IN ('true','1') AND " +
 		firstSource + "='catalog' AND " + count("sources") + "=1 AND " + count("rules") + "=1 AND " +
-		count("exclude") + "=0 AND " + count("excludeKeys") + "=0 AND " + count("contentScope") + "=0 AND " +
-		doc("rotate") + " IS NULL AND COALESCE(" + doc("releaseMode") + ",'') NOT IN ('mixed','upcoming') AND " +
+		count("exclude") + "=0 AND " + count("excludeKeys") + "=0 AND NOT EXISTS (SELECT 1 FROM " +
+		scopeRows + " sc WHERE sc.value LIKE 'library:%') AND COALESCE(" + rotateSize + ",0)<=0 AND COALESCE(" + doc("releaseMode") + ",'') NOT IN ('mixed','upcoming') AND " +
 		"browse_type<>'mixed' AND " + rule("field") + " IN ('genre','studio') AND " + rule("op") + " IN ('is','in') AND " +
 		ruleString + " THEN 1 ELSE 0 END,0)=1)"
-	predicates := []string{"COALESCE(" + firstSource + ",'') LIKE '" + etherRowPrefix + "%'"}
+	predicates := []string{"0=1"}
 	var args []any
 	if s.pluginCardPolicy == nil {
 		predicates = append(predicates, "EXISTS (SELECT 1 FROM collections_plugin_members p WHERE p.spec_id=collections_specs.id)")
@@ -224,7 +231,7 @@ func (s *Service) cardPrefixAdmission(ctx context.Context, viewer *core.User) (s
 		args = append(args, facetArgs...)
 		args = append(args, bind...)
 	}
-	return strings.Join(predicates, " OR "), args, nil
+	return "NOT (" + generated + ") AND (" + strings.Join(predicates, " OR ") + ")", args, nil
 }
 
 // FindCollectionCards returns ordered, viewer-visible Home cards. The cap
@@ -239,38 +246,85 @@ func (s *Service) FindCollectionCards(ctx context.Context, viewer *core.User, pr
 	prefix = foldCardName.String(prefix)
 	limit = min(limit, core.MaxCollectionCards)
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	admission, args, err := s.cardPrefixAdmission(ctx, viewer)
-	if err != nil {
+	fail := func(err error) ([]core.Collection, error) {
 		responseexpiry.Note(ctx, s.now())
 		return nil, err
 	}
-	var cards []core.Collection
-	var after *cardNameCursor
-	// The name index bounds each read. Member admission can reject any
-	// number of names, so only admitted cards count toward the shelf limit.
-	for len(cards) < limit {
-		keys, next, err := s.collectionCardPrefixBatch(ctx, prefix, limit, after, admission, args)
-		if err != nil {
-			responseexpiry.Note(ctx, s.now())
-			return nil, err
+	dialect := store.DialectOf(s.db)
+	firstSource := "json_extract(spec_json,'$.sources[0].kind')"
+	if dialect == store.Postgres {
+		firstSource = "(CAST(spec_json AS json)->'sources'->0->>'kind')"
+	}
+	generated := "COALESCE(" + firstSource + ",'') LIKE '" + etherRowPrefix + "%'"
+	generatedCards, err := s.generatedPrefixCards(ctx, viewer, prefix, generated)
+	if err != nil {
+		return fail(err)
+	}
+	admission, args, err := s.cardPrefixAdmission(ctx, viewer, generated, firstSource)
+	if err != nil {
+		return fail(err)
+	}
+	if len(generatedCards) != 0 && admission != "" {
+		ids := make([]core.RatingKey, 0, len(generatedCards))
+		for key := range generatedCards {
+			ids = append(ids, core.RatingKey(key.TMDB()))
 		}
-		headers, err := s.CollectionCardHeaders(ctx, viewer, keys)
-		if err != nil {
-			responseexpiry.Note(ctx, s.now())
-			return nil, err
+		set, bind := store.IntegerKeyRows(dialect, ids)
+		admission = "(" + admission + ") OR id IN (" + set + ")"
+		args = append(args, bind)
+	}
+	keys, err := s.collectionCardPrefixKeys(ctx, prefix, limit, admission, args)
+	if err != nil {
+		return fail(err)
+	}
+	var persisted []core.RatingKey
+	for _, key := range keys {
+		if generatedCards[key] == nil {
+			persisted = append(persisted, key)
 		}
-		for _, key := range keys {
-			if card := headers[key]; card != nil {
-				cards = append(cards, *card)
-				if len(cards) == limit {
-					return cards, nil
+	}
+	headers, err := s.CollectionCardHeaders(ctx, viewer, persisted)
+	if err != nil {
+		return fail(err)
+	}
+	// The SQL page owns admission. Header hydration can lose its artwork
+	// sample when a member changes after selection. Retain the saved card
+	// in that case; the card's item endpoint authorizes its own fresh page.
+	var ids []int64
+	if admission != "" && s.pluginCardPolicy != nil {
+		for _, key := range persisted {
+			ids = append(ids, key.TMDB())
+		}
+	}
+	if len(ids) != 0 {
+		rows, err := s.rowsByIDs(ctx, ids)
+		if err != nil {
+			return fail(err)
+		}
+		for _, row := range rows {
+			if headers[row.key()] != nil {
+				continue
+			}
+			card := s.collectionWithArt(ctx, row, "", nil, nil)
+			card.ChildCount = 1
+			if viewer.IsOwner {
+				card.ChildCount = max(1, row.itemCount)
+				if card.RankedTop10 {
+					card.ChildCount = min(card.ChildCount, 10)
 				}
 			}
+			headers[row.key()] = &card
 		}
-		if len(keys) < limit {
-			break
+	}
+	cards := make([]core.Collection, 0, len(keys))
+	for _, key := range keys {
+		card := headers[key]
+		if generated := generatedCards[key]; generated != nil {
+			card = generated
 		}
-		after = next
+		if card != nil {
+			cards = append(cards, *card)
+		}
 	}
 
 	return cards, nil

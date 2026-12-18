@@ -514,11 +514,14 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 			if candidate == nil || c.Listed != nil && !listed[candidate.Key] {
 				continue
 			}
-			if candidate.Released.After(now) || !c.Visible(visibleCtx, viewer, candidate) || unavailable(candidate) {
+			if candidate.Released.After(now) || !c.Visible(visibleCtx, viewer, candidate) {
 				walks[i].key = 0
 				continue
 			}
 			status := statuses[candidate.Key]
+			if !status.CurrentResume() && unavailable(candidate) {
+				continue
+			}
 			if watchstate.ContinueFinished(status) && !status.CurrentResume() {
 				continue
 			}

@@ -100,6 +100,21 @@ func (c *Catalog) storedSuccessorDetails(ctx context.Context, keys []core.Rating
 	return items, nil
 }
 
+// HomeEpisodeSourcePredicate applies a section's owned source with an
+// indexed membership probe against the successor candidate alias t.
+func (c *Catalog) HomeEpisodeSourcePredicate(ctx context.Context) (string, []any) {
+	scope, _ := core.LibraryVisibilityScope(ctx)
+	if source := arrLibrarySource(scope); source != "" {
+		return arrChildDownloaded("t", "?", core.TypeEpisode), []any{source}
+	}
+	if source := localLibrarySource(scope); source != "" {
+		if id, ok := parseLocalLibrarySource(source); ok {
+			return localChildMatched("t", core.TypeEpisode), []any{id}
+		}
+	}
+	return "", nil
+}
+
 // storedSuccessorWindows reads the eight candidates the stored successor
 // walk can consider from each anchor. The canonical window applies air-date
 // admission after taking eight, while provider orders apply it before.
@@ -124,6 +139,13 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 		watched = ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=clock.uid
 			AND w.rating_key=t.key AND ` + finished + ` LIMIT 1 OFFSET 0)`
 		args = append(args, *uid)
+	}
+	if allowResume {
+		if source, bind := c.HomeEpisodeSourcePredicate(ctx); source != "" {
+			watched += " AND (" + source + ")"
+			args = append(args, bind...)
+			args = append(args, bind...)
+		}
 	}
 	user := "0"
 	if uid != nil {

@@ -58,3 +58,12 @@ func (c *KindCatalog) CollectionCardRank(ctx context.Context, lib core.Library, 
 	}
 	return c.items.CollectionCardRank(pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy))
 }
+
+func (c *KindCatalog) CollectionCardLibraryPolicy(ctx context.Context, lib core.Library) (string, []any, error) {
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return "", nil, err
+	}
+	lib.ID = rec.LibraryID
+	return c.items.CollectionCardLibraryPolicy(ctx, lib)
+}

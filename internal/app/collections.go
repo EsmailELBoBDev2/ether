@@ -203,6 +203,10 @@ func (a *App) collectionCardPluginPolicy(ctx context.Context, viewer *core.User)
 		if lib.Source != core.LibraryPlugin || lib.Hidden || !adapter.IsPluginLibraryActive(ctx, lib) {
 			continue
 		}
+		libraryVisible, visibilityArgs, err := adapter.CollectionCardLibraryPolicy(ctx, lib)
+		if err != nil {
+			return "", nil, err
+		}
 		var grants []string
 		var grantArgs []any
 		if viewer.IsOwner || viewer.AllowsLibrary(lib.ID) && published(lib) {
@@ -214,7 +218,21 @@ func (a *App) collectionCardPluginPolicy(ctx context.Context, viewer *core.User)
 					!viewer.AllowsLibrary(grant.ID) || !published(grant) {
 					continue
 				}
-				grants = append(grants, "EXISTS (SELECT 1 FROM plugin_collection_items g WHERE g.collection_id=? AND g.item_ref=i.item_ref AND g.live=1)")
+				grantVisible, bind, err := adapter.CollectionCardLibraryPolicy(core.WithDiscoverabilityRules(ctx), grant)
+				if err != nil {
+					return "", nil, err
+				}
+				grants = append(grants, "("+grantVisible+` AND EXISTS (
+					WITH RECURSIVE parents(ref,parent,depth) AS (
+					 SELECT i.item_ref,i.parent_ref,0
+					 UNION ALL SELECT item.item_ref,item.parent_ref,parents.depth+1
+					 FROM parents JOIN plugin_items item ON item.item_ref=parents.parent
+					 WHERE parents.depth<5 AND item.library_id=i.library_id
+					)
+					SELECT 1 FROM collections_plugin_members gm
+					WHERE gm.spec_id=? AND gm.shared=1 AND gm.plugin_id=i.plugin_id AND gm.kind_key=i.kind_key
+					AND (gm.token=p.token OR gm.token IN (SELECT ref FROM parents))))`)
+				grantArgs = append(grantArgs, bind...)
 				grantArgs = append(grantArgs, grant.CollectionID)
 			}
 		}
@@ -225,8 +243,9 @@ func (a *App) collectionCardPluginPolicy(ctx context.Context, viewer *core.User)
 		if err != nil {
 			return "", nil, err
 		}
-		clauses = append(clauses, "(i.library_id=? AND ("+strings.Join(grants, " OR ")+") AND ("+rank+"))")
+		clauses = append(clauses, "(i.library_id=? AND ("+libraryVisible+") AND ("+strings.Join(grants, " OR ")+") AND ("+rank+"))")
 		args = append(args, lib.ID)
+		args = append(args, visibilityArgs...)
 		args = append(args, grantArgs...)
 		args = append(args, bind...)
 	}

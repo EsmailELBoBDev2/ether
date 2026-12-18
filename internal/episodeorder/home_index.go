@@ -100,6 +100,19 @@ func (s *Service) HomeSuccessors(ctx context.Context, viewer *core.User, anchors
  WHERE w.user_id=a.viewer AND w.rating_key=t.key AND
  (w.view_count>0 OR (w.duration_ns>0 AND w.view_offset_ns>=%[1]g*w.duration_ns))
  AND NOT (w.view_offset_ns>0 AND (w.duration_ns<=0 OR w.view_offset_ns<%[1]g*w.duration_ns)))`, core.WatchedThreshold)
+	args := []any{string(body), userID(viewer), userID(viewer), userID(viewer), now}
+	var sourceArgs []any
+	if source, ok := s.catalog.(interface {
+		HomeEpisodeSourcePredicate(context.Context) (string, []any)
+	}); ok {
+		if predicate, bind := source.HomeEpisodeSourcePredicate(ctx); predicate != "" {
+			finished += " AND (" + predicate + ")"
+			sourceArgs = bind
+		}
+	}
+	args = append(args, sourceArgs...)
+	args = append(args, now)
+	args = append(args, sourceArgs...)
 	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `
 WITH requested(anchor_key,show_key) AS (`+source+`),
 anchors AS (
@@ -142,7 +155,7 @@ SELECT a.anchor_key,COALESCE(
    AND NOT EXISTS(SELECT 1 FROM episodeorder_positions p WHERE p.group_id=a.group_id
      AND p.aired_season=t.season AND p.aired_episode=t.episode AND (p.provider_id=0 OR t.tmdb_id=0 OR p.provider_id=t.tmdb_id))
   ORDER BY t.season,t.episode LIMIT 1),0)
-FROM anchors a`, string(body), userID(viewer), userID(viewer), userID(viewer), now, now)
+FROM anchors a`, args...)
 	if err != nil {
 		return nil, err
 	}

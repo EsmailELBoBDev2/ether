@@ -49,11 +49,13 @@ func (c *Catalog) CalendarWindowSelected(ctx context.Context, from, until time.T
 		{c.calendarTitleWindow("episode", "catalog_titles_episode_date_asc", ""), core.TypeEpisode, false},
 		{`SELECT ` + prefixedCols("t") + `,p.air_ts FROM catalog_episode_provider_air p
 		  ` + c.calendarTitleJoin("p.key") + ` WHERE p.air_ts<>0
-		  AND p.air_ts<? AND (p.air_ts,p.key)>(?,?) AND t.type='episode' AND t.adult=0`, core.TypeEpisode, false},
+		  AND p.air_ts<? AND (p.air_ts,p.key)>(?,?) AND t.type='episode' AND t.adult=0
+		  ORDER BY p.air_ts,p.key`, core.TypeEpisode, false},
 		{c.calendarTitleWindow("season", "catalog_calendar_season_date", " AND t.season>0"), core.TypeSeason, false},
 		{`SELECT ` + prefixedCols("t") + `,h.earliest_ts FROM catalog_home_release h
 		  ` + c.calendarTitleJoin("h.key") + ` WHERE h.checked=1 AND h.earliest_ts>0
-		  AND h.earliest_ts<? AND (h.earliest_ts,h.key)>(?,?) AND t.type='movie' AND t.adult=0`, core.TypeMovie, false},
+		  AND h.earliest_ts<? AND (h.earliest_ts,h.key)>(?,?) AND t.type='movie' AND t.adult=0
+		  ORDER BY h.earliest_ts,h.key`, core.TypeMovie, false},
 	}
 	if movieFallback {
 		scans = append(scans, calendarDateScan{c.calendarTitleWindow("movie", "catalog_calendar_movies", `
@@ -162,7 +164,8 @@ func (c *Catalog) calendarWindowBatch(ctx context.Context, from, until time.Time
 func (c *Catalog) calendarTitleWindow(kind, index, filter string) string {
 	return `SELECT ` + prefixedCols("t") + `,t.released_ts FROM catalog_titles t` + c.indexedBy(index) + `
 		WHERE t.type='` + kind + `' AND t.release_known=1 AND t.adult=0
-		AND t.released_ts<? AND (t.released_ts,t.key)>(?,?)` + filter
+		AND t.released_ts<? AND (t.released_ts,t.key)>(?,?)` + filter +
+		` ORDER BY t.released_ts,t.key`
 }
 
 // Keep the date range on the outside of a title primary-key lookup.

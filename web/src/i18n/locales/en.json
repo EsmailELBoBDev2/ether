@@ -939,6 +939,7 @@
   "m_0200a95f434a49": "Checking title…",
   "m_020146dd3d3d5a": "Site",
   "m_02018945deb233": "needs a guide",
+  "m_0202821f0d7f07": "App version",
   "m_02028c63a936c8": "No decisions yet",
   "m_0202a7046bfdc2": "Title filters",
   "m_0202b8c8867ddd": "{size} protected",
@@ -2627,6 +2628,7 @@
   "m_056ad9c0570254": "Enable 16:9 landscape cards",
   "m_056b160b9ba411": "Nothing the plugin does takes effect while it is on. You turn it off later to let it act for real.",
   "m_056b42426c4a68": "When on, the owner console answers clients outside your home network, for example through your own domain or a reverse proxy. Signing in still admits only the owner's Plex account.",
+  "m_056b7f9e4e7001": "Diagnostics from this device",
   "m_056be7fc47e13f": {
     "one": "Recording {count} programme",
     "other": "Recording {count} programmes"

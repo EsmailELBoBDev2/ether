@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
@@ -96,4 +98,29 @@ func (a *App) loadClientDiagnosticArchive(ctx context.Context, id string) ([]byt
 func (a *App) logClientDiagnostic(ctx context.Context, receipt diagnostics.ClientReceipt, info diagnostics.ClientCaptureInfo, class, code string) {
 	a.log.InfoContext(ctx, "Vela sent diagnostics", "reportId", receipt.ReportID, "viewer", info.Viewer,
 		"deviceModel", info.Device, "appVersion", info.AppVersion, "errorClass", class, "errorCode", code)
+}
+
+func (a *App) clientDiagnosticsTool() tools.Tool {
+	return tools.Tool{
+		Name: "client_diagnostics", Title: "Diagnostics from this device",
+		Description: "Read a device-sent support capture by its VD report ID from Problems. Returns the summary and recent server observations with the owner archive path.",
+		Owner:       "builtin", Audience: tools.AudienceOwner, ReadOnly: true,
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"reportId":{"type":"string","pattern":"^VD-[23456789A-HJ-NP-Z]{4}$"}},"required":["reportId"]}`),
+		Execute: func(ctx context.Context, _ tools.Principal, args map[string]any) (tools.Result, error) {
+			id, _ := args["reportId"].(string)
+			id = strings.ToUpper(strings.TrimSpace(id))
+			if len(id) != 7 || !strings.HasPrefix(id, "VD-") {
+				return tools.Result{}, tools.Userf("Enter the report ID shown in Problems.")
+			}
+			view, err := a.loadClientDiagnostic(ctx, id)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			return tools.Result{Data: map[string]any{
+				"client": view.Client, "category": view.Category, "receivedAt": view.StartedAt,
+				"observations": view.Observations[max(0, len(view.Observations)-20):],
+				"archivePath":  "/api/support/captures/" + url.PathEscape(id) + "/archive",
+			}}, nil
+		},
+	}
 }

@@ -953,6 +953,7 @@
   "m_0200a95f434a49": "Comprobando título…",
   "m_020146dd3d3d5a": "Sitio",
   "m_02018945deb233": "necesita guía",
+  "m_0202821f0d7f07": "Versión de la aplicación",
   "m_02028c63a936c8": "Aún no hay decisiones",
   "m_0202a7046bfdc2": "Filtros de títulos",
   "m_0202b8c8867ddd": "{size} protegidos",
@@ -2674,6 +2675,7 @@
   "m_056ad9c0570254": "Activar tarjetas apaisadas 16:9",
   "m_056b160b9ba411": "Sus acciones no tienen efecto mientras el modo esté activado. Puedes desactivarlo más tarde para que la extensión aplique los cambios.",
   "m_056b42426c4a68": "Cuando la opción está activada, la consola del propietario responde desde fuera de la red de casa, por ejemplo mediante un dominio propio o un proxy inverso. Solo el propietario puede iniciar sesión con su cuenta de Plex.",
+  "m_056b7f9e4e7001": "Diagnóstico de este dispositivo",
   "m_056be7fc47e13f": {
     "many": "Grabando {count} programas",
     "one": "Grabando {count} programa",

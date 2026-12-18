@@ -823,6 +823,9 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	}
 	sp := displayedSpec(r)
 	summary := problemSummary(r)
+	if r.Type == TypeRecorded && r.Facts["clientReport"] != "" {
+		sp.alreadyDone = nil
+	}
 	if r.Type == TypePlaybackNeverStarted && r.Facts["otherCopiesTried"] != "true" {
 		sp.alreadyDone = slices.DeleteFunc(slices.Clone(sp.alreadyDone), func(tp template) bool {
 			return tp.key == triedOtherCopies.key

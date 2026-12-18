@@ -939,6 +939,7 @@
   "m_0200a95f434a49": "Titel controleren…",
   "m_020146dd3d3d5a": "Site",
   "m_02018945deb233": "mist gids",
+  "m_0202821f0d7f07": "Appversie",
   "m_02028c63a936c8": "Nog geen beslissingen",
   "m_0202a7046bfdc2": "Titelfilters",
   "m_0202b8c8867ddd": "{size} beschermd",
@@ -2624,6 +2625,7 @@
   "m_056ad9c0570254": "16:9 liggende kaarten inschakelen",
   "m_056b160b9ba411": "De wijzigingen van de plug-in worden niet toegepast zolang dit aanstaat. Zet het later uit om de plug-in daadwerkelijk wijzigingen te laten uitvoeren.",
   "m_056b42426c4a68": "Aan laat de eigenaarsconsole ook antwoorden buiten het thuisnetwerk, bijvoorbeeld via een eigen domein of reverse proxy. Aanmelden kan nog steeds alleen met het Plex-account van de eigenaar.",
+  "m_056b7f9e4e7001": "Diagnosegegevens van dit apparaat",
   "m_056be7fc47e13f": {
     "one": "{count} programma wordt opgenomen",
     "other": "{count} programma’s worden opgenomen"

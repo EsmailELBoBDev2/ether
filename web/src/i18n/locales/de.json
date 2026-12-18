@@ -939,6 +939,7 @@
   "m_0200a95f434a49": "Titel wird geprüft…",
   "m_020146dd3d3d5a": "Seite",
   "m_02018945deb233": "ohne Programmführer",
+  "m_0202821f0d7f07": "App-Version",
   "m_02028c63a936c8": "Noch keine Entscheidungen",
   "m_0202a7046bfdc2": "Titelfilter",
   "m_0202b8c8867ddd": "{size} geschützt",
@@ -2624,6 +2625,7 @@
   "m_056ad9c0570254": "16:9-Querformatkarten aktivieren",
   "m_056b160b9ba411": "Solange der Beobachtungsmodus aktiv ist, werden Aktionen nur aufgezeichnet. Ausschalten erlaubt dem Plugin, sie tatsächlich auszuführen.",
   "m_056b42426c4a68": "Wenn die Option aktiviert ist, antwortet die Konsole des Besitzers auch außerhalb des Heimnetzes, etwa über eine eigene Domain oder einen Reverse-Proxy. Nur der Besitzer kann sich mit seinem Plex-Konto anmelden.",
+  "m_056b7f9e4e7001": "Diagnosedaten von diesem Gerät",
   "m_056be7fc47e13f": {
     "one": "{count} Sendung wird aufgenommen",
     "other": "{count} Sendungen werden aufgenommen"

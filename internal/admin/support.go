@@ -9,6 +9,7 @@ import (
 )
 
 var supportID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var supportReportID = regexp.MustCompile(`^VD-[23456789A-HJ-NP-Z]{4}$`)
 
 type supportObservation struct {
 	diagnostics.Observation
@@ -195,7 +196,9 @@ func (h *Handler) supportCapture(w http.ResponseWriter, r *http.Request) (*diagn
 		return nil, "", false
 	}
 	id := r.PathValue("id")
-	if !supportID.MatchString(id) {
+	access, _ := RequestAccess(r.Context())
+	readReport := access.Owner && (r.Method == http.MethodGet || r.Method == http.MethodHead) && supportReportID.MatchString(id)
+	if !supportID.MatchString(id) && !readReport {
 		writeSupportErr(w, diagnostics.ErrNotFound)
 		return nil, "", false
 	}

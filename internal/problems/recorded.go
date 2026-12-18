@@ -20,8 +20,9 @@ const (
 )
 
 var (
-	recordingStarted  = extend.T("You started recording").Source
-	recordingFinished = extend.T("You finished recording").Source
+	recordingStarted       = extend.T("You started recording").Source
+	recordingFinished      = extend.T("You finished recording").Source
+	clientDiagnosticsLabel = extend.T("Diagnostics from this device").Source
 )
 
 // Add catalogue keys on read so recordings saved by earlier versions
@@ -31,7 +32,7 @@ func localizeRecordedTimeline(entries []TimelineEntry) {
 		e := &entries[i]
 		switch e.Kind {
 		case KindAction:
-			if e.Text == recordingStarted || e.Text == recordingFinished {
+			if e.Text == recordingStarted || e.Text == recordingFinished || e.Text == clientDiagnosticsLabel {
 				e.TextKey = e.Text
 			}
 		case KindEvent:
@@ -109,6 +110,9 @@ func (s *Service) record(ctx context.Context, rec Recorded, client *clientRecord
 	earlier = earlier[max(0, len(earlier)-maxRecordedEarlierSteps):]
 	steps = steps[max(0, len(steps)-(MaxTimeline-2)):]
 	first := TimelineEntry{At: rec.Started, Kind: KindAction, Text: recordingStarted}
+	if client != nil {
+		first.Text = clientDiagnosticsLabel
+	}
 	if note := strings.TrimSpace(rec.Note); note != "" {
 		first.Detail = map[string]string{"note": clip(Scrub(note), 500)}
 	}
@@ -144,13 +148,16 @@ func (s *Service) record(ctx context.Context, rec Recorded, client *clientRecord
 		r.Facts["clientViewer"] = info.Viewer
 		r.Facts["clientDevice"] = info.Device
 		r.Facts["clientVersion"] = info.AppVersion
+		r.Headline = problemHeadline(r).english
 	}
 	if err := s.insert(ctx, tx, r); err != nil {
 		return "", err
 	}
 	timeline := append([]TimelineEntry{first}, earlier...)
 	timeline = append(timeline, steps...)
-	timeline = append(timeline, last)
+	if client == nil {
+		timeline = append(timeline, last)
+	}
 	for i := range timeline {
 		timeline[i].Detail = scrubDetail(timeline[i].Detail)
 	}

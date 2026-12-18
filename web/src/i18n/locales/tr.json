@@ -939,6 +939,7 @@
   "m_0200a95f434a49": "Başlık denetleniyor…",
   "m_020146dd3d3d5a": "Site",
   "m_02018945deb233": "rehber gerekli",
+  "m_0202821f0d7f07": "Uygulama sürümü",
   "m_02028c63a936c8": "Henüz karar yok",
   "m_0202a7046bfdc2": "İçerik filtreleri",
   "m_0202b8c8867ddd": "{size} korunuyor",
@@ -2624,6 +2625,7 @@
   "m_056ad9c0570254": "16:9 yatay kartları etkinleştir",
   "m_056b160b9ba411": "Deneme modu açıkken eklentinin yaptığı işlemler uygulanmaz. Bunların uygulanması için modu daha sonra kapatabilirsiniz.",
   "m_056b42426c4a68": "Açıkken sahip konsolu, örneğin kendi alan adınız ya da ters proxy üzerinden, ev ağının dışından gelen bağlantıları kabul eder. Yalnızca sahibin Plex hesabıyla oturum açılabilir.",
+  "m_056b7f9e4e7001": "Bu cihazdan gönderilen tanılama bilgileri",
   "m_056be7fc47e13f": {
     "one": "{count} program kaydediliyor",
     "other": "{count} program kaydediliyor"

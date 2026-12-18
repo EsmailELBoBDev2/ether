@@ -218,8 +218,8 @@ func pruneClientCaptures(ctx context.Context, tx *sql.Tx, now time.Time) (int, e
 func (s *Service) ClientCapture(ctx context.Context, id string) (diagnostics.CaptureView, error) {
 	var raw string
 	var view diagnostics.CaptureView
-	err := s.db.QueryRowContext(ctx, `SELECT view_json FROM support_client_captures WHERE id=? AND received>?`,
-		id, s.now().Add(-clientCaptureRetention).UnixMilli()).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, `SELECT view_json FROM support_client_captures WHERE (id=? OR report_id=?) AND received>?`,
+		id, id, s.now().Add(-clientCaptureRetention).UnixMilli()).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return view, diagnostics.ErrNotFound
 	}
@@ -232,8 +232,8 @@ func (s *Service) ClientCapture(ctx context.Context, id string) (diagnostics.Cap
 
 func (s *Service) ClientArchive(ctx context.Context, id string) ([]byte, error) {
 	var blob []byte
-	err := s.db.QueryRowContext(ctx, `SELECT archive FROM support_client_captures WHERE id=? AND received>?`,
-		id, s.now().Add(-clientCaptureRetention).UnixMilli()).Scan(&blob)
+	err := s.db.QueryRowContext(ctx, `SELECT archive FROM support_client_captures WHERE (id=? OR report_id=?) AND received>?`,
+		id, id, s.now().Add(-clientCaptureRetention).UnixMilli()).Scan(&blob)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, diagnostics.ErrNotFound
 	}

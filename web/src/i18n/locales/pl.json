@@ -967,6 +967,7 @@
   "m_0200a95f434a49": "Sprawdzanie tytułu…",
   "m_020146dd3d3d5a": "Serwis",
   "m_02018945deb233": "brak programu",
+  "m_0202821f0d7f07": "Wersja aplikacji",
   "m_02028c63a936c8": "Brak decyzji",
   "m_0202a7046bfdc2": "Filtry tytułów",
   "m_0202b8c8867ddd": "Chronione: {size}",
@@ -2724,6 +2725,7 @@
   "m_056ad9c0570254": "Włącz karty poziome 16:9",
   "m_056b160b9ba411": "Działania wtyczki nie są wykonywane, dopóki tryb próbny jest włączony. Wyłącz go, aby działała normalnie.",
   "m_056b42426c4a68": "Po włączeniu konsola właściciela odpowiada na połączenia spoza sieci domowej, np. przez własną domenę lub odwrotny serwer proxy. Nadal można się zalogować tylko przy użyciu konta Plex właściciela.",
+  "m_056b7f9e4e7001": "Dane diagnostyczne z tego urządzenia",
   "m_056be7fc47e13f": {
     "few": "Nagrywanie {count} programów",
     "many": "Nagrywanie {count} programów",

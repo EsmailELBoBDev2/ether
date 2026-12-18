@@ -10,11 +10,14 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
 // Carry the row's rank presentation when Plex refreshes a hub by its item links.
 const rankedShelfParam = "etherRanked"
+
+const rankedStyleParam = rankedstyle.QueryParam
 
 func shelfRanked(query url.Values, sourceRanked bool) bool {
 	switch query.Get(rankedShelfParam) {
@@ -69,7 +72,11 @@ func rankedMetadataOffset(pr *Request, items []model.Metadata, offset int, wide 
 	coverArt := wide && rankedCoverArt(pr)
 	for n := range items {
 		m := &items[n]
-		q := url.Values{"ranked": {strconv.Itoa(offset + n + 1)}, "rv": {heroPosterURL(*m)}}
+		q := url.Values{
+			"ranked":         {strconv.Itoa(offset + n + 1)},
+			"rv":             {heroPosterURL(*m)},
+			rankedStyleParam: {rankedstyle.Version},
+		}
 		portrait := "/library/metadata/" + m.RatingKey + "/thumb?" + q.Encode()
 		m.Thumb = portrait
 		images := make([]model.Image, 0, len(m.Image)+2)

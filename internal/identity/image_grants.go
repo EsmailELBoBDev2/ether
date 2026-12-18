@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -607,7 +608,8 @@ func (s *ImageGrantService) writeAuthorizedImage(w http.ResponseWriter, r *http.
 	// artwork descriptors authorize a selection and can resolve to new pixels
 	// after a provider refresh. Collage grants must revalidate because their
 	// selection can become unauthorized when the viewer's policy changes.
-	immutable := recheck == nil && ((s.artwork == nil && !strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) &&
+	ranked := frontend.IsRankedArtworkPath(img.Path)
+	immutable := !ranked && recheck == nil && ((s.artwork == nil && !strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) &&
 		!strings.HasPrefix(img.Path, frontend.PluginImagePrefix) && !strings.HasPrefix(img.Path, frontend.PersonalPosterPrefix) && !strings.HasPrefix(img.Path, frontend.LibraryCollagePrefix)) ||
 		strings.HasPrefix(img.Path, frontend.ImmutableArtworkPrefix))
 	var etag string
@@ -710,7 +712,12 @@ func (s *ImageGrantService) writeAuthorizedImage(w http.ResponseWriter, r *http.
 		if etag != "" {
 			cacheControl = kitimages.Immutable
 		} else {
-			etag = kitimages.ETag(data, contentType)
+			etagType := contentType
+			if ranked {
+				// Use the current renderer version even for a legacy grant.
+				etagType += "\x00" + rankedstyle.Version
+			}
+			etag = kitimages.ETag(data, etagType)
 		}
 		h.Set("Cache-Control", cacheControl)
 		if kitimages.NotModified(w, r, etag) {

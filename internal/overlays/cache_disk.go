@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
 	"github.com/braedonsaunders/ether/internal/segcache"
 )
 
@@ -29,7 +30,7 @@ func diskVersion(version string) string {
 }
 
 var (
-	rankedDiskVersion = diskVersion("ranked-v6/inset-v4")
+	rankedDiskVersion = diskVersion("ranked:" + rankedstyle.RendererVersion)
 	wideDiskVersion   = diskVersion("widecard-v1")
 )
 

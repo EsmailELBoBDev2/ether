@@ -193,6 +193,12 @@ func (c *listRows) evictOldestLocked() {
 
 // purgeSpecs deletes the collections matching where, with their members.
 func (s *Service) purgeSpecs(ctx context.Context, where string, args ...any) error {
+	// PostgreSQL runs the statement-level revision triggers even when a
+	// DELETE matches nothing. Avoid the write on a no-op startup cleanup.
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_specs WHERE `+where+`)`, args...).Scan(&exists); err != nil || !exists {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

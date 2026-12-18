@@ -1,7 +1,6 @@
 package stremio
 
 import (
-	"context"
 	"encoding/base64"
 	"net"
 	"net/http"
@@ -69,23 +68,7 @@ func (i *instance) artwork(r *http.Request, credential string, viewer *frontend.
 		return result
 	}
 	fallback := func(window []frontend.Title) {
-		if frontend.PublishedAvailability(r.Context()) {
-			// Direct provider URLs need no artwork lookup. Prime the gate
-			// for generated posters together before List and Read recheck it.
-			if page, ok := i.host.Experience.(interface {
-				PageArtworkTitles(context.Context, *frontend.Viewer, []frontend.RatingKey) ([]frontend.Title, error)
-			}); ok {
-				var keys []frontend.RatingKey
-				for _, title := range window {
-					if directMetadataArtwork(title.PosterPath, tmdbPosterBase) == "" && frontend.NeedsGeneratedPoster(&title) {
-						keys = append(keys, title.Key)
-					}
-				}
-				if len(keys) > 0 {
-					_, _ = page.PageArtworkTitles(frontend.WithArtworkRows(r.Context()), viewer, keys)
-				}
-			}
-		}
+		i.host.PreloadGeneratedPosterPolicy(r.Context(), viewer, window)
 		for _, title := range window {
 			if poster := i.directPoster(r, viewer, device, title); poster != "" {
 				result[title.Key] = poster

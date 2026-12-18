@@ -966,6 +966,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				}
 				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending, policy, sources, collectionID)
 				revision.SectionGateFallback, revision.SectionUsesRules = fallback, usesRules
+				revision.SharedSectionGate = store.DialectOf(db) == store.Postgres
 			} else {
 				var viewerRevision experience.ViewerRevision
 				viewerRevision, err = experience.ReadViewerRevision(ctx, db, u.ID, pending)

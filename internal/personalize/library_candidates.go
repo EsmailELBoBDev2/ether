@@ -298,6 +298,7 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 	refreshBuiltin := false
 	if e.opts.LibraryCandidateGeneration != nil && core.IsBuiltinLibrary(id) {
 		source := e.libraryCandidateSource()
+		scope := frontend.SectionHubScopeFrom(ctx)
 		if model != nil && !model.generic && !model.degraded {
 			// Catalogue writes after model selection must not cause a warm
 			// page to suddenly borrow cold candidates mid-minute. Availability
@@ -309,7 +310,10 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 				source.catalogue = selected.libraryCatalogue
 			}
 		}
-		refreshBuiltin = model == nil || model.degraded || model.librarySource != source
+		// Models build independently of the request's committed gate snapshot.
+		// Use the revision-keyed pool when a peer can change that snapshot.
+		refreshBuiltin = model == nil || model.degraded || model.librarySource != source ||
+			(scope.SharedGate && scope.GateRevision != "")
 	}
 	pool, scoped := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
 	if refreshBuiltin || scoped {

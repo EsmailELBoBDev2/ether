@@ -575,6 +575,7 @@ func withSectionHubGateRevision(ctx context.Context, rev frontend.HomeRevision) 
 		return ctx
 	}
 	scope := frontend.SectionHubScopeFrom(ctx)
+	scope.SharedGate = rev.SharedSectionGate
 	scope.GateRevision = fmt.Sprintf("%s/%d/%d/%d/%d/%d",
 		rev.SectionGatePolicy, rev.SectionGateFallback, rev.MovieHubs.Admissions, rev.MovieHubs.Revocations,
 		rev.ShowHubs.Admissions, rev.ShowHubs.Revocations)

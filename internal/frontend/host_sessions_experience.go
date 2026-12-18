@@ -532,6 +532,7 @@ type HomeRevision struct {
 	SectionGateFallback                      uint64
 	MovieHubs, ShowHubs                      SectionHubRevision
 	ScopedSectionHubs, SectionUsesRules      bool
+	SharedSectionGate                        bool
 	Viewer                                   string
 	// ViewerVisibility tracks viewer rules independently of watch state and
 	// personalization. Empty means the source only provides the Viewer stamp.

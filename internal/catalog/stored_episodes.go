@@ -1105,6 +1105,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		index := "catalog_episode_count_keys"
 		if q.Filter.EpisodeShowKey != 0 {
 			index = episodeParentOrderIndex(q.Filter, "catalog_episode_key")
+		} else {
+			where += " AND e.key>? AND e.key<?"
+			args = append(args, episodeKeyStart, c.storedEpisodeKeyEnd())
 		}
 		items, err = c.indexedEpisodeWindow(ctx, index, where, args, order, skip, limit)
 	case ratingKeyOrder:

@@ -74,7 +74,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	}
 	a.startRechecker(ctx, cfg.Server.NodeRoles)
 	a.engine = stream.New(a.fetcher, a.cache, a.vaultStreamOptions(cfg), log.With("component", "stream"))
-	a.closers = append(a.closers, a.shutdownCloser("debrid engine", "services", func() { _ = a.engine.Close() }))
+	a.closers = append(a.closers, a.shutdownCloser("Usenet stream engine", "services", func() { _ = a.engine.Close() }))
 
 	legacyDir := filepath.Join(dataDir, "nzb")
 	var migrated atomic.Bool

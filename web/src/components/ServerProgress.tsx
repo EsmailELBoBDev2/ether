@@ -12,7 +12,14 @@ import {
   type ReconnectState,
   type ReconnectStep,
 } from "../lib/reconnect";
-import { clock, failureText, phaseText, stepLabel, workTitle } from "../lib/startup-text";
+import {
+  clock,
+  failureText,
+  phaseText,
+  stepLabel,
+  stopDetail,
+  workTitle,
+} from "../lib/startup-text";
 
 const POLL_MS = 1000;
 
@@ -135,7 +142,8 @@ function useNow(active = true): number {
 /** One line under the active step: what the server is doing right now. */
 function liveDetail(step: ReconnectStep, status: StartupStatus | null, now: number): string {
   if (step === "waiting") return t("Ether restarts as soon as nobody is watching.");
-  if (step === "stopping") return t("Finishing requests in progress, then stopping…");
+  if (step === "stopping")
+    return status ? stopDetail(status) : t("Finishing requests in progress, then stopping…");
   if (!status) return t("Waiting for Ether to come back…");
   return phaseText(status, now).detail;
 }
@@ -234,7 +242,9 @@ export function ServerProgress({
                             : t("(not started)")}
                     </span>
                   </p>
-                  {st === "current" && !restoreBar ? (
+                  {st === "current" &&
+                  !restoreBar &&
+                  !(kind === "startup" && step === "stopping") ? (
                     <p className="mt-0.5 text-sm text-fg-muted" role="status" aria-live="polite">
                       {step === "starting" && status && kind !== "startup"
                         ? phaseText(status, now).title

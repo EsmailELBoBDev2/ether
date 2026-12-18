@@ -750,7 +750,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			}
 			policy := request.VelaOpening
 			openingDecision = core.VelaOpeningDecision{RouteKbps: policy.RouteKbps, SourceRouteKbps: policy.SourceRouteKbps, Reason: "measured"}
-			if policy.SeedHeight > 0 {
+			if policy.Uncertain {
 				openingDecision.Reason = "seed"
 			}
 		} else {

@@ -478,18 +478,18 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		b.ChannelID == "" && !audioOnly && plan.HLS && (b.Client.HLS || b.Client.MSE) &&
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
 		video := plan.Media.Video()
-		webSDR4K := video != nil && b.ABR != nil && b.SDRViewport == nil && !clientCaps.EffectiveAlwaysEncodeVideo() &&
+		auto := frontend.IsAutoVersionSelector(b.VersionID) && !options.QualityPinned
+		tryCached := auto && b.ABR != nil && !clientCaps.EffectiveAlwaysEncodeVideo()
+		webSDR4K := video != nil && b.ABR != nil && (auto || b.SDRViewport == nil) && !clientCaps.EffectiveAlwaysEncodeVideo() &&
 			strings.EqualFold(b.Client.Device.Platform, "web") && strings.EqualFold(plan.Media.Container, "mp4") &&
 			video.Codec == "h264" && !video.DolbyVision && video.ColorTransfer != "smpte2084" && video.ColorTransfer != "arib-std-b67" &&
 			frontend.ResolutionTier(video.Width, video.Height) == 2160
-		tryLANSeed := b.ABR != nil && b.ABR.NetworkClass == "unmetered" && b.ABR.EstimateSource == "seed" &&
-			b.SDRViewport == nil && !clientCaps.EffectiveAlwaysEncodeVideo() && !options.QualityPinned
-		if format == frontend.StreamDirect || webSDR4K || tryLANSeed {
-			fits := b.ABR == nil || b.ABR.NetworkClass != "metered" && b.ABR.SustainableBitrateKbps == 0
+		if format == frontend.StreamDirect || webSDR4K || tryCached {
+			fits := b.ABR == nil
 			if admission, ok := i.host.Sessions.(frontend.VelaDirectOpeningAdmitter); ok {
 				fits, fileOpening = admission.VelaDirectOpeningFits(r.Context(), i.access(r, v), s.ID, b.ABR)
 			}
-			if fits && (webSDR4K || fileOpening.Reason == frontend.VelaLANSeedOpening) {
+			if fits && (webSDR4K || tryCached && fileOpening.SourceLocal) {
 				format, transport, mime = frontend.StreamDirect, "file", sourceMIME(plan.Media.Container)
 			} else if !fits {
 				format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"

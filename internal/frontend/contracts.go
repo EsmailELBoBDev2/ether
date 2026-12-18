@@ -1526,8 +1526,6 @@ type VelaOpeningVariant struct {
 
 type VelaOpeningDecision = core.VelaOpeningDecision
 
-const VelaLANSeedOpening = core.VelaLANSeedOpening
-
 type VelaDirectOpeningAdmitter interface {
 	VelaDirectOpeningFits(context.Context, SessionAccess, string, *VelaABRHint) (bool, VelaOpeningDecision)
 }

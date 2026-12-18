@@ -51,10 +51,9 @@ type VelaOpeningPolicy struct {
 // VelaOpeningDecision describes the opening policy in playback decision logs.
 type VelaOpeningDecision struct {
 	RouteKbps, SourceRouteKbps int
+	SourceLocal                bool
 	Reason                     string
 }
-
-const VelaLANSeedOpening = "lan_seed"
 
 func (p VelaOpeningPolicy) Fits(peakKbps int) bool {
 	return (p.SustainableKbps <= 0 || peakKbps <= p.SustainableKbps) &&

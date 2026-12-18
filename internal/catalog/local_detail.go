@@ -315,8 +315,9 @@ func (c *Catalog) showEpisodeListState(ctx context.Context, key core.RatingKey) 
 		COALESCE((SELECT detail FROM catalog_titles WHERE key=?), 0),
 		EXISTS (SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
 			WHERE show_key=? AND type='episode' AND key<5000000000000000),
-		EXISTS (SELECT 1 FROM catalog_titles s`+c.indexedBy("catalog_titles_show")+`
+		EXISTS (SELECT 1 FROM catalog_titles s`+c.indexedBy("catalog_titles_show_seasons")+`
 			WHERE s.show_key=? AND s.type='season' AND s.season>=0 AND s.season<1000
+			AND s.key<5000000000000000 AND s.manual_type=''
 			AND s.released_ts<=? AND s.child_count>0
 			AND (s.detail=0 OR s.child_count>(SELECT COUNT(*) FROM catalog_titles e`+c.indexedBy("catalog_titles_show")+`
 				WHERE e.show_key=s.show_key AND e.season=s.season AND e.type='episode'

@@ -416,6 +416,7 @@
   "m_00e5fec32664bb": "Use Durante a conversão, a menos que o logotipo precise aparecer em todas as transmissões.",
   "m_00e671231e3913": "Instalar agora mesmo assim",
   "m_00e73646b3c819": "Esconde a biblioteca de todos os aplicativos, mas mantém a biblioteca neste console. Títulos, histórico e configurações são preservados.",
+  "m_00e75bf71fe4d3": "Verificar fontes gratuitas (padrão)",
   "m_00e7746cb47eab": "Removendo…",
   "m_00e7d32aec1d49": {
     "many": "{count} entradas VOD ignoradas",
@@ -14496,6 +14497,7 @@
   "m_1ddb655183b70e": "Desatualizado",
   "m_1ddc6eb2aa3316": "Canal em branco",
   "m_1ddc7bc5f72e36": "Trilogias O Senhor dos Anéis e O Hobbit.",
+  "m_1ddc9ca76586ba": "Ao abrir a página de um título",
   "m_1ddd7135a1e9ee": "Selos de avaliação",
   "m_1ddd942303a787": "Tamanho da fonte não registrado",
   "m_1dde04f5586018": "Provedores Usenet por dados baixados",
@@ -14646,6 +14648,7 @@
   "m_1e29e15a54e224": "Clearlogo · barra fosca · entalhe superior · marcador",
   "m_1e2a20772a7563": "O Ether só prepara o download se houver uma cópia que não precise de conversão do vídeo na qualidade escolhida. O ajuste de reprodução é independente deste.",
   "m_1e2a82d12819b8": "Token de API revogado",
+  "m_1e2ac50de39849": "Pesquisar em todas as fontes",
   "m_1e2b0deba6515d": "Os aplicativos Plex mostram os dados do Plex para títulos associados. Os outros aplicativos continuam usando o TMDB.",
   "m_1e2b7d2f39a29a": "Importar fonte",
   "m_1e2d624374eb4b": "Digite um número igual ou maior que zero.",

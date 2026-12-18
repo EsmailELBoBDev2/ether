@@ -416,6 +416,7 @@
   "m_00e5fec32664bb": "Utilisez Pendant la conversion sauf si le logo doit être visible sur chaque flux.",
   "m_00e671231e3913": "Installer quand même maintenant",
   "m_00e73646b3c819": "Masque la bibliothèque dans toutes les applications et la conserve dans cette console. Les titres, l’historique et les réglages sont conservés.",
+  "m_00e75bf71fe4d3": "Vérifier les sources gratuites (par défaut)",
   "m_00e7746cb47eab": "Suppression…",
   "m_00e7d32aec1d49": {
     "many": "{count} entrées VOD ignorées",
@@ -14492,6 +14493,7 @@
   "m_1ddb655183b70e": "Non actualisé",
   "m_1ddc6eb2aa3316": "Chaîne vide",
   "m_1ddc7bc5f72e36": "Les trilogies Le Seigneur des Anneaux et Le Hobbit.",
+  "m_1ddc9ca76586ba": "À l’ouverture de la page d’un titre",
   "m_1ddd7135a1e9ee": "Badges de notes",
   "m_1ddd942303a787": "Taille de la source non enregistrée",
   "m_1dde04f5586018": "Fournisseurs Usenet par données téléchargées",
@@ -14642,6 +14644,7 @@
   "m_1e29e15a54e224": "Clearlogo · barre givrée · encoche haute · signet",
   "m_1e2a20772a7563": "Pour télécharger à la qualité choisie, Ether doit trouver une version dont l’image n’a pas besoin d’être convertie. Sinon, il ne prépare pas le téléchargement. Le réglage de lecture est indépendant.",
   "m_1e2a82d12819b8": "Jeton d’API révoqué",
+  "m_1e2ac50de39849": "Rechercher dans toutes les sources",
   "m_1e2b0deba6515d": "Les applications Plex affichent les informations de Plex pour les titres reconnus. Les autres applications continuent d’utiliser TMDB.",
   "m_1e2b7d2f39a29a": "Importer la source",
   "m_1e2d624374eb4b": "Saisissez un nombre supérieur ou égal à zéro.",

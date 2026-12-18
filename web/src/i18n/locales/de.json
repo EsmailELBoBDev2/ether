@@ -410,6 +410,7 @@
   "m_00e5fec32664bb": "Nutzen Sie Beim Umwandeln, außer wenn das Logo in jedem Stream erscheinen soll.",
   "m_00e671231e3913": "Trotzdem jetzt installieren",
   "m_00e73646b3c819": "Blendet die Mediathek in allen Apps aus und behält sie in der Konsole. Titel, Verlauf und Einstellungen bleiben erhalten.",
+  "m_00e75bf71fe4d3": "Kostenlose Quellen prüfen (Standard)",
   "m_00e7746cb47eab": "Wird entfernt…",
   "m_00e7d32aec1d49": {
     "one": "{count} VOD-Eintrag übersprungen",
@@ -14216,6 +14217,7 @@
   "m_1ddb655183b70e": "Nicht aktuell",
   "m_1ddc6eb2aa3316": "Leerer Kanal",
   "m_1ddc7bc5f72e36": "Die Trilogien „Der Herr der Ringe“ und „Der Hobbit“.",
+  "m_1ddc9ca76586ba": "Beim Öffnen einer Titelseite",
   "m_1ddd7135a1e9ee": "Bewertungsabzeichen",
   "m_1ddd942303a787": "Quellgröße nicht erfasst",
   "m_1dde04f5586018": "Usenet-Anbieter nach heruntergeladenen Daten",
@@ -14363,6 +14365,7 @@
   "m_1e29e15a54e224": "Clearlogo · matte Leiste · obere Kerbe · Lesezeichen",
   "m_1e2a20772a7563": "Ein Download ist nur möglich, wenn für die gewählte Qualität eine Kopie ohne Videoumwandlung vorliegt. Die Einstellung ist von der Wiedergabe unabhängig.",
   "m_1e2a82d12819b8": "API-Token widerrufen",
+  "m_1e2ac50de39849": "Alle Quellen durchsuchen",
   "m_1e2b0deba6515d": "Plex-Apps zeigen für zugeordnete Titel die Angaben aus Plex. Andere Apps verwenden weiterhin TMDB.",
   "m_1e2b7d2f39a29a": "Quelle importieren",
   "m_1e2d624374eb4b": "Gib eine Zahl ein, die null oder größer ist.",

@@ -629,6 +629,7 @@ export interface EtherConfig {
     refreshInterval: string;
   };
   resolver: {
+    searchAllOnTitleOpen?: boolean;
     healthSamples: number;
     searchCacheTtl: string;
     unavailableCooloff: string;

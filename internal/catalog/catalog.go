@@ -836,12 +836,12 @@ func (c *Catalog) tmdb() TMDB {
 	return ref.client
 }
 
-// WriteGeneration changes when a catalogue write drops the read caches.
+// WriteGeneration changes when local or shared catalogue writes invalidate reads.
 func (c *Catalog) WriteGeneration() uint64 {
 	if c == nil {
 		return 0
 	}
-	return c.ContentGeneration() + c.evidenceGen.Load()
+	return c.tallyGeneration() + c.evidenceGen.Load()
 }
 
 // ContentGeneration tracks catalogue writes independently of release checks.

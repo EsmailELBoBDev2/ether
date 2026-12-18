@@ -27,6 +27,18 @@ CREATE TRIGGER ether_catalog_release_boundary AFTER UPDATE OF released_ts, last_
 	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 `)
 
+	// A catalogue sync can change the library without moving any of the
+	// existing dashboard tally buckets. Notify on membership writes too.
+	const browseComponent = "catalog_browse_invalidation"
+	store.RegisterAfter(browseComponent, "catalog")
+	store.Register(browseComponent, 1, "")
+	store.RegisterDialect(browseComponent, 1, store.Postgres, `
+CREATE TRIGGER ether_catalog_browse_title_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_titles
+	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
+CREATE TRIGGER ether_catalog_browse_genre_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_genres
+	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
+`)
+
 	// SQLite has no commit notification. The revision lives in the same
 	// transaction as the tallies, including direct writes and rebuilds.
 	const bump = "BEGIN UPDATE catalog_stats_revision SET revision=revision+1 WHERE id=1; END;"

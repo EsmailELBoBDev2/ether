@@ -935,7 +935,7 @@ func (i *instance) personalHomeRows(ctx context.Context, v *frontend.Viewer, dev
 	return frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 }
 
-func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, viewID string) (rows []frontend.Row, plugin bool, err error) {
+func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, viewID string, window recommendationWindow) (rows []frontend.Row, plugin bool, err error) {
 	if reader, ok := i.host.Experience.(frontend.PluginLibraryRowsReader); ok {
 		result, err := reader.PluginLibraryRows(ctx, v, dev, viewID, "")
 		if !errors.Is(err, frontend.ErrNotFound) {
@@ -943,6 +943,9 @@ func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, 
 		}
 	}
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementLibrary, ViewID: viewID, Limit: personalRowFetch}
+	ctx = frontend.WithRowSnapshotProjection(ctx, fmt.Sprintf("%s/%d/%d", window.media, window.categories, window.items), func(rows []frontend.Row) []frontend.Row {
+		return window.project(v, viewID, rows)
+	})
 	rows, err = frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 	return rows, false, err
 }
@@ -1536,6 +1539,63 @@ func (i *instance) applyHomeSectionDefaults(r *http.Request, v *frontend.Viewer,
 	}
 }
 
+type recommendationWindow struct {
+	media             frontend.MediaType
+	categories, items int
+}
+
+type recommendationCategory struct {
+	shelf  personalShelf
+	titles []frontend.Title
+}
+
+func (window recommendationWindow) selectCategories(v *frontend.Viewer, viewID string, rows []frontend.Row, plugin bool) []recommendationCategory {
+	shelves := shelvesFromRows(v, rows, frontend.PlacementLibrary, viewID)
+	selected := make([]recommendationCategory, 0, min(max(window.categories, 0), len(shelves)))
+	for _, shelf := range shelves {
+		if len(selected) >= window.categories {
+			break
+		}
+		var titles []frontend.Title
+		for _, title := range shelf.titles {
+			if plugin || recommendationTypeMatches(window.media, title.Type) {
+				titles = append(titles, title)
+			}
+		}
+		if len(titles) == 0 {
+			continue
+		}
+		if window.items >= 0 && len(titles) > window.items {
+			titles = titles[:window.items]
+		}
+		selected = append(selected, recommendationCategory{shelf, titles})
+	}
+	return selected
+}
+
+func (window recommendationWindow) project(v *frontend.Viewer, viewID string, rows []frontend.Row) []frontend.Row {
+	// A zero-item category still needs one eligible title to establish its
+	// identity. The wire projection removes the titles from those categories.
+	if window.items == 0 {
+		window.items = 1
+	}
+	selected := window.selectCategories(v, viewID, rows, false)
+	out := make([]frontend.Row, 0, len(selected))
+	for _, category := range selected {
+		row := category.shelf.row
+		keep := make(map[frontend.RatingKey]bool, len(category.titles))
+		for _, title := range category.titles {
+			keep[title.Key] = true
+		}
+		row.Entries = slices.DeleteFunc(slices.Clone(row.Entries), func(entry frontend.RowEntry) bool {
+			return entry.Kind != frontend.RowEntryTitle || entry.Title == nil || !keep[entry.Title.Key]
+		})
+		row.Items = category.titles
+		out = append(out, row)
+	}
+	return out
+}
+
 func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want frontend.MediaType) {
 	r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
 	v, _, err := i.viewer(r)
@@ -1550,8 +1610,11 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	}
 	// Jellyfin and Emby answer five categories of eight items unless asked
 	// otherwise (categoryLimit = 5, itemLimit = 8 on both servers).
-	categoryLimit := queryInt(r, "CategoryLimit", 5)
-	itemLimit := queryInt(r, "ItemLimit", queryInt(r, "Limit", 8))
+	window := recommendationWindow{
+		media:      want,
+		categories: queryInt(r, "CategoryLimit", 5),
+		items:      queryInt(r, "ItemLimit", queryInt(r, "Limit", 8)),
+	}
 	if i.host.Experience == nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
@@ -1574,7 +1637,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	if scoped {
 		ctx = frontend.WithPluginLibraryOpen(ctx)
 	}
-	rows, plugin, err := i.personalLibraryRows(ctx, v, device(r), viewID)
+	rows, plugin, err := i.personalLibraryRows(ctx, v, device(r), viewID, window)
 	if errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, []any{})
 		return
@@ -1583,32 +1646,12 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	shelves := shelvesFromRows(v, rows, frontend.PlacementLibrary, viewID)
-	type category struct {
-		shelf  personalShelf
-		titles []frontend.Title
-	}
-	selected := make([]category, 0, min(max(categoryLimit, 0), len(shelves)))
+	selected := window.selectCategories(v, viewID, rows, plugin)
 	var allTitles, plain, wide []frontend.Title
 	var keys, genreKeys []frontend.RatingKey
 	seen := map[frontend.RatingKey]bool{}
-	for _, shelf := range shelves {
-		if len(selected) >= categoryLimit {
-			break
-		}
-		titles := make([]frontend.Title, 0, len(shelf.titles))
-		for _, title := range shelf.titles {
-			if plugin || recommendationTypeMatches(want, title.Type) {
-				titles = append(titles, title)
-			}
-		}
-		if len(titles) == 0 {
-			continue
-		}
-		if itemLimit >= 0 && len(titles) > itemLimit {
-			titles = titles[:itemLimit]
-		}
-		selected = append(selected, category{shelf, titles})
+	for _, category := range selected {
+		shelf, titles := category.shelf, category.titles
 		isWide := shelf.row.Layout.Present.Layout == frontend.RowStyleWide && !shelf.row.Layout.Present.CleanBackdrop && !shelf.row.RankedTop10 && supportsCardArtwork(r)
 		switch {
 		case isWide:

@@ -669,12 +669,26 @@ func prepareCandidateItems(ctx context.Context, user *core.User, items []candIte
 
 func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t core.MediaType, sectionID, limit int, skip map[core.RatingKey]bool, allow func(context.Context, *core.User, *core.Title) bool) []candItem {
 	ctx = core.WithCatalogViewer(ctx, user)
-	fetchLimit := limit + len(skip)
+	prefix := limit + len(skip)
+	fetchLimit := prefix
 	if sectionID > 0 && e.opts.LibraryMembers != nil {
-		fetchLimit = max(fetchLimit*4, 50)
+		fetchLimit = max(prefix*4, 50)
+	}
+	pool, scoped := e.scopedLibraryPool(ctx, core.LibraryID(sectionID), t, false)
+	var personal []core.Title
+	if sectionID > 0 && e.opts.PersonalRecent != nil {
+		var err error
+		personal, err = e.opts.PersonalRecent(ctx, user, core.LibraryID(sectionID), fetchLimit)
+		if err != nil {
+			personal = nil
+		}
+	}
+	if !scoped && allow == nil && len(personal) == 0 && prefix > 0 && e.opts.BrowsePageLibrary != nil {
+		// The catalogue already applies the library and rating predicates.
+		// Only the known Home overlaps can consume positions in this window.
+		fetchLimit = prefix
 	}
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
-	pool, scoped := e.scopedLibraryPool(ctx, core.LibraryID(sectionID), t, false)
 	var titles []core.Title
 	if scoped {
 		if pool == nil {
@@ -715,13 +729,11 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 	} else {
 		out = e.filterLibraryCandItems(ctx, sectionID, out)
 	}
-	if sectionID > 0 && e.opts.PersonalRecent != nil {
-		if personal, perr := e.opts.PersonalRecent(ctx, user, core.LibraryID(sectionID), fetchLimit); perr == nil && len(personal) > 0 {
-			for _, it := range personal {
-				out = append(out, candItem{t: it})
-			}
-			slices.SortStableFunc(out, func(a, b candItem) int { return b.t.AddedAt.Compare(a.t.AddedAt) })
+	if len(personal) > 0 {
+		for _, it := range personal {
+			out = append(out, candItem{t: it})
 		}
+		slices.SortStableFunc(out, func(a, b candItem) int { return b.t.AddedAt.Compare(a.t.AddedAt) })
 	}
 	removedOverlap := false
 	policyCtx := prepareCandidateItems(ctx, user, out)

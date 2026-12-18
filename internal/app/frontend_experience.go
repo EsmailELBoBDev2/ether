@@ -1806,6 +1806,7 @@ func (a *App) recommendationRevision(viewerID int64) uint64 {
 }
 
 type rowCacheRevision struct {
+	projection      string
 	recommendations uint64
 	layout          uint64
 	policy          int64
@@ -1892,7 +1893,11 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		return s.loadRows(ctx, req, issue)
 	}
 	key, stepAside := s.rowCacheKey(req)
-	gen := rowCacheRevision{stepAside: stepAside, recommendations: s.rowRecommendationRevision(req)}
+	projection, project := frontend.RowSnapshotProjection(ctx)
+	if project != nil {
+		key += "\nprojected"
+	}
+	gen := rowCacheRevision{projection: projection, stepAside: stepAside, recommendations: s.rowRecommendationRevision(req)}
 	var viewerID int64
 	if req.Viewer != nil {
 		viewerID = req.Viewer.ID
@@ -1936,7 +1941,12 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		slot.busy = true
 		s.rowCache[key] = slot
 		rows := cloneHomeRows(slot.rows)
-		if !s.background.Start(func(ctx context.Context) { s.refreshRows(ctx, key, gen, req, issue) }) {
+		if !s.background.Start(func(ctx context.Context) {
+			if project != nil {
+				ctx = frontend.WithRowSnapshotProjection(ctx, projection, project)
+			}
+			s.refreshRows(ctx, key, gen, req, issue)
+		}) {
 			slot.busy = false
 			s.rowCache[key] = slot
 		}

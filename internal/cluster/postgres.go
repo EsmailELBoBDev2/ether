@@ -1025,20 +1025,26 @@ func (p *Postgres) RemoveOfflineNode(ctx context.Context, id string) error {
 func (p *Postgres) checkClock(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, p.o.ProbeTimeout)
 	defer cancel()
+	// Pool waits and local guard contention are outside the database round trip.
+	conn, err := p.db.Conn(ctx)
 	var dbUS int64
 	before, monoBefore := p.o.ClockSample()
-	err := p.db.QueryRowContext(ctx, `SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000 AS BIGINT)`).Scan(&dbUS)
-	// Commit the final paired sample under the same lock as admissions. Time
-	// spent waiting for it is part of the measured uncertainty, rather than a
-	// stale observation that can rewind or starve the refreshed DB proof.
+	if err == nil {
+		defer conn.Close()
+		err = conn.QueryRowContext(ctx, `SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000 AS BIGINT)`).Scan(&dbUS)
+	}
+	_, received := p.o.ClockSample()
+
+	// Observe the current wall clock under the lock. A wall step through
+	// this point changes the offset, while time spent waiting does not.
 	p.clock.mu.Lock()
 	after, monoAfter := p.o.ClockSample()
 	previous := p.clock.status.Ready
-	status, step := p.clock.sampleLocked(before, after, monoBefore, monoAfter, time.UnixMicro(dbUS), err == nil)
+	status, step := p.clock.sampleLocked(before, after, monoBefore, monoAfter, time.UnixMicro(dbUS), received, err == nil)
 	p.clock.mu.Unlock()
 	p.logClockStep(step)
 	if previous != status.Ready {
-		p.log.Warn("cluster: clock admission changed", "ready", status.Ready, "reason", status.Reason, "skew", status.ClockSkew, "uncertainty", status.Uncertainty, "bound", status.Bound)
+		p.log.Warn("cluster: clock admission changed", "ready", status.Ready, "reason", status.AdmissionIssue(), "skew", status.ClockSkew, "uncertainty", status.Uncertainty, "bound", status.Bound)
 	}
 }
 

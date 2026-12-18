@@ -168,8 +168,8 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 }
 
-// Join an existing read before checking capacity. Distinct keys fail fast
-// under load so disconnected callers cannot leave a queue of detached reads.
+// Share one bounded read for each key. Distinct libraries can read their
+// shelves independently.
 func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func(context.Context, *pluginShelfRead)) (*pluginShelfRead, error) {
 	s.pluginShelfReadsMu.Lock()
 	defer s.pluginShelfReadsMu.Unlock()

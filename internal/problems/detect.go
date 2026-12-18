@@ -583,13 +583,9 @@ func (s *Service) statusChanged(ctx context.Context, r *record) {
 // Resolve marks a problem fixed by the owner.
 func (s *Service) Resolve(ctx context.Context, id string) error {
 	if strings.HasPrefix(id, "home-source:") {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if _, ok := s.sourceHealth[id]; !ok {
-			return ErrNotFound
-		}
-		delete(s.sourceHealth, id)
-		return nil
+		r, err := s.resolveSourceProblem(id)
+		s.statusChanged(ctx, r)
+		return err
 	}
 	return s.setStatus(ctx, id, StatusResolved, "owner", "Marked fixed")
 }
@@ -603,6 +599,7 @@ func (s *Service) ResolveAll(ctx context.Context, q Query) (int, error) {
 	s.recordMu.Lock()
 	resolved, err := s.resolveOpen(ctx, q, s.now())
 	if err == nil {
+		resolved = append(resolved, s.resolveOpenSourceProblems(q)...)
 		for _, r := range resolved {
 			s.endFocus(r)
 		}

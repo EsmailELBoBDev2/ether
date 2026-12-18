@@ -45,7 +45,7 @@ func (s *Service) ObservePluginSource(id, name string, err error) {
 		s.sourceHealth = make(map[string]record)
 	}
 	now := s.now().Truncate(time.Millisecond)
-	if !exists || now.Sub(r.LastSeen) >= sourceHealthTTL {
+	if !exists || r.Status == StatusResolved || now.Sub(r.LastSeen) >= sourceHealthTTL {
 		if !exists && len(s.sourceHealth) >= sourceHealthLimit {
 			var oldest string
 			var at time.Time
@@ -69,18 +69,32 @@ func (s *Service) ObservePluginSource(id, name string, err error) {
 }
 
 func (s *Service) sourceProblems() []*record {
-	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.sourceProblemsLocked(s.now())
+}
+
+func (s *Service) sourceProblemsLocked(now time.Time) []*record {
 	var out []*record
 	for id, r := range s.sourceHealth {
-		if r.Status != StatusMuted && now.Sub(r.LastSeen) >= sourceHealthTTL {
+		if sourceProblemExpired(r, now) {
 			delete(s.sourceHealth, id)
 		} else if !s.mutes[key(r.Type, r.Subject.ID)] {
 			out = append(out, &r)
 		}
 	}
 	return out
+}
+
+func sourceProblemExpired(r record, now time.Time) bool {
+	switch r.Status {
+	case StatusMuted:
+		return false
+	case StatusResolved:
+		return now.Sub(r.ResolvedAt) >= sourceHealthTTL
+	default:
+		return now.Sub(r.LastSeen) >= sourceHealthTTL
+	}
 }
 
 func filterSourceProblems(records []*record, q Query, facets bool) []*record {
@@ -110,6 +124,44 @@ func sourceProblemMatcher(q Query, facets bool) func(*record) bool {
 	}
 }
 
+func (s *Service) resolveSourceProblem(id string) (*record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	r, ok := s.sourceHealth[id]
+	if !ok || sourceProblemExpired(r, now) || s.mutes[key(r.Type, r.Subject.ID)] {
+		return nil, ErrNotFound
+	}
+	if r.Status == StatusResolved {
+		return nil, nil
+	}
+	s.markSourceResolvedLocked(&r, now)
+	return &r, nil
+}
+
+func (s *Service) resolveOpenSourceProblems(q Query) []*record {
+	q.Status = StatusOpen
+	matches := sourceProblemMatcher(q, false)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	var resolved []*record
+	for _, r := range s.sourceProblemsLocked(now) {
+		if matches(r) {
+			s.markSourceResolvedLocked(r, now)
+			resolved = append(resolved, r)
+		}
+	}
+	return resolved
+}
+
+func (s *Service) markSourceResolvedLocked(r *record, at time.Time) {
+	r.storedStatus = r.Status
+	r.Status, r.ResolvedAt, r.ResolvedBy = StatusResolved, at, "owner"
+	r.Headline = problemHeadline(r).english
+	s.sourceHealth[r.ID] = *r
+}
+
 func (s *Service) setSourceMute(id string, mute bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -120,6 +172,9 @@ func (s *Service) setSourceMute(id string, mute bool) error {
 	if mute {
 		r.Status, r.ResolvedAt = StatusMuted, s.now()
 	} else {
+		if r.Status == StatusResolved {
+			r.LastSeen = s.now()
+		}
 		r.Status, r.ResolvedAt = StatusOpen, time.Time{}
 	}
 	s.sourceHealth[id] = r

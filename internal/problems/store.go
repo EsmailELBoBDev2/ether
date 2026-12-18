@@ -740,6 +740,9 @@ func (s *Service) counts(ctx context.Context) (Counts, error) {
 
 // refreshBadge recounts open problems for the top bar (indexed by status).
 func (s *Service) refreshBadge(ctx context.Context) {
+	if s.db == nil {
+		return
+	}
 	var b Badge
 	rows, err := s.db.QueryContext(ctx, `SELECT severity, COUNT(*) FROM problems WHERE status=? GROUP BY severity`, StatusOpen)
 	if err != nil {

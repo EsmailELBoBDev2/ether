@@ -42,6 +42,7 @@ const (
 	maxReadAheadBytes   = 32 << 20
 	readAheadSeconds    = 10 // adaptive window: seconds of measured reader consumption
 	memBlocksPerFile    = 24 // in-memory blocks per open file (12 MiB)
+	recentStoredBlocks  = 64 // write markers when the disk cache tracks presence itself
 	defaultHedgeDelay   = 400 * time.Millisecond
 	idleFileTTL         = 15 * time.Minute
 	pinnedHeadBytes     = 4 << 20
@@ -1744,8 +1745,13 @@ func (f *remoteFile) diskPut(idx int64, data []byte) {
 		copy(buf[8:], data)
 		err = f.e.cache.Put(f.id, int(idx), buf)
 	}
-	if _, hasPresence := f.e.cache.(core.SegmentPresence); err == nil && !hasPresence {
+	if err == nil {
 		f.bmu.Lock()
+		// Keep successful writes marked without retaining one entry per
+		// block for caches that already answer presence queries.
+		if _, hasPresence := f.e.cache.(core.SegmentPresence); hasPresence && len(f.stored) >= recentStoredBlocks {
+			clear(f.stored)
+		}
 		f.stored[idx] = true
 		f.bmu.Unlock()
 	}

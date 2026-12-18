@@ -347,7 +347,10 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	var chosen File
-	ready := false
+	ready, complete := false, false
+	defer func() {
+		err = req.finishCancelledTrial(ctx, err, id, added && !ready && !complete, added, p.Remove)
+	}()
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {
 		if t == nil || polls > 0 {
 			var err error
@@ -361,6 +364,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				}
 			}
 		}
+		complete = complete || (t != nil && dlComplete(t))
 		// A torrent just added may not be listed yet, and its metadata may
 		// be incomplete at first.
 		if t != nil && len(t.Files) > 0 && !t.IsZip {

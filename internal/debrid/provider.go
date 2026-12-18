@@ -260,6 +260,23 @@ func (r AcquireRequest) cleanupAdded(ctx context.Context, reason claimReason, ad
 	return r.removeTrial(ctx, att, reason, id, r.mayRemove, remove)
 }
 
+// finishCancelledTrial settles an acknowledged, unfinished add when its caller
+// stops waiting. Preserve the cancellation and name the pending item only if
+// cleanup leaves it on the account.
+func (r AcquireRequest) finishCancelledTrial(ctx context.Context, err error, id string, added, owned bool, remove func(context.Context, string) error) error {
+	if !added || !acquireCancelled(ctx, err) {
+		return err
+	}
+	if r.cleanupAdded(ctx, reasonUncachedTrial, r.CachedOnly && owned, id, remove) {
+		return err
+	}
+	return pending(id, err)
+}
+
+func acquireCancelled(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && errors.Is(err, ctx.Err())
+}
+
 // recordPositionalCache leaves unanswered hashes unknown.
 func recordPositionalCache(out map[string]bool, hashes []string, verdict func(int) *bool) {
 	for i, hash := range hashes {

@@ -1796,15 +1796,24 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	if len(sections) == 1 && strings.HasPrefix(rowHubID(id), "movie.toprated.genre.") {
 		ctx = frontend.WithoutHomeAvailabilityRevision(ctx)
 	}
-	if native := rowHubID(id); strings.HasPrefix(native, "movie.recentlyviewed.") || strings.HasPrefix(native, "tv.recentlyviewed.") {
+	native := rowHubID(id)
+	recentlyWatched := strings.HasPrefix(native, "movie.recentlyviewed.") || strings.HasPrefix(native, "tv.recentlyviewed.")
+	recentlyAdded := strings.HasPrefix(native, "movie.recentlyadded.") || strings.HasPrefix(native, "tv.recentlyadded.")
+	if recentlyWatched || recentlyAdded {
 		if sec, ok := s.sectionFromHubID(ctx, native); ok && (rawDir == "" || containsInt(sections, sec.ID)) &&
-			s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
+			s.canSeeSectionCtx(ctx, pr.User, sec.ID) && (recentlyWatched || (!isKindSection(sec) && !sec.Mixed)) {
 			ctx = s.withSectionVisibilityScope(frontend.WithPublishedAvailability(ctx), sec, pr.User)
 			kind := sec.Type
-			if kind == frontend.TypeShow {
-				kind = frontend.TypeEpisode
+			var br browseRequest
+			if recentlyWatched {
+				if kind == frontend.TypeShow {
+					kind = frontend.TypeEpisode
+				}
+				br, _ = s.recentlyWatchedBrowse(ctx, pr, sec, kind)
+			} else {
+				br, _ = s.sectionBrowseRequest(ctx, sec, kind, pr.User, nil, "", "recentlyAdded")
+				br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
 			}
-			br, _ := s.recentlyWatchedBrowse(ctx, pr, sec, kind)
 			page := *pr
 			if !page.HasPage {
 				page.HasPage, page.Start, page.Size = true, 0, count

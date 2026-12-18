@@ -96,6 +96,7 @@ type Service struct {
 	discoveryDemand      atomic.Bool
 	discoveryReport      atomic.Int64
 	hasGateTable         bool
+	hasCatalogTitles     bool
 	hasSeasonRevealTable bool
 	revealMu             sync.Mutex
 	revealInFlight       map[core.RatingKey]bool
@@ -149,6 +150,10 @@ func New(d Deps) (*Service, error) {
 	s.episodeGateCutoff = time.Unix(cutoff, 0)
 	s.bgCtx, s.bgStop = context.WithCancel(context.Background())
 	s.verdictCtx, s.verdictStop = context.WithCancel(context.Background())
+	if rows, err := d.DB.Query(`SELECT 1 FROM catalog_titles LIMIT 0`); err == nil {
+		rows.Close()
+		s.hasCatalogTitles = true
+	}
 	if rows, err := d.DB.Query(`SELECT 1 FROM availability_gate LIMIT 0`); err == nil {
 		rows.Close()
 		s.hasGateTable = true
@@ -653,6 +658,18 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	if gateExclude != "" {
 		args = append(args, gp)
 	}
+	queuePriority := "priority"
+	if s.hasCatalogTitles {
+		// Use keyed lookups on the due queue so existing observations pick up
+		// the show's popularity and new air dates without a catalogue backfill.
+		queuePriority = `COALESCE((
+ SELECT COALESCE(show.popularity,episode.popularity) +
+ CASE WHEN episode.released_ts>? AND episode.released_ts<=? THEN 15 ELSE 0 END
+ FROM catalog_titles AS episode LEFT JOIN catalog_titles AS show ON show.key=episode.show_key
+ WHERE episode.key=candidate.rating_key AND episode.type='episode'
+ ),priority)`
+		args = append(args, input.episodeGateCutoff.Unix(), now)
+	}
 	args = append(args, verifyScanLimit, verifyScanLimit)
 	// Rank and cap recovery separately so retired or outdated rows cannot
 	// hide a current candidate for the same title or fill its scan batch.
@@ -666,14 +683,21 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
  ROW_NUMBER() OVER (PARTITION BY recovery,rating_key ORDER BY
  CASE WHEN recovery THEN 0 WHEN check_result='verified' AND check_at>? THEN 1 WHEN verified_at=0 THEN 2 ELSE 3 END,last_seen DESC,id) AS position
  FROM classified AS release WHERE recovery OR (`+normal+gateExclude+`)
+ ), ranked AS (
+ SELECT candidate.*, `+queuePriority+` AS queue_priority,
+ COALESCE((SELECT MAX(CASE WHEN last_attempt_at>0 THEN last_attempt_at
+                           WHEN check_at>0 THEN check_at ELSE first_seen END)
+ FROM availability_releases AS tried WHERE tried.rating_key=candidate.rating_key
+ AND (last_attempt_at>0 OR attempts>0 OR check_at>0)),0) AS last_title_attempt
+ FROM candidates AS candidate WHERE position=1
  ), current_batch AS (
- SELECT * FROM candidates WHERE position=1 AND NOT recovery ORDER BY priority DESC,first_seen DESC LIMIT ?
+ SELECT * FROM ranked WHERE NOT recovery ORDER BY last_title_attempt,queue_priority DESC,first_seen DESC,rating_key LIMIT ?
  ), recovery_batch AS (
- SELECT * FROM candidates WHERE position=1 AND recovery ORDER BY priority DESC,first_seen DESC LIMIT ?
+ SELECT * FROM ranked WHERE recovery ORDER BY last_title_attempt,queue_priority DESC,first_seen DESC,rating_key LIMIT ?
  )
  SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,check_at,check_result,check_scope,invalidated,recovery
  FROM (SELECT * FROM current_batch UNION ALL SELECT * FROM recovery_batch) AS work
- ORDER BY recovery,priority DESC,first_seen DESC`, args...)
+ ORDER BY recovery,last_title_attempt,queue_priority DESC,first_seen DESC,rating_key`, args...)
 	if err != nil {
 		return false, err
 	}
@@ -872,7 +896,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				}
 			case cacheRejection != "" || definitive:
 				reason := cmp.Or(cacheRejection, "Not cached by the configured debrid providers")
-				applied, e := s.completeObservation(parent, q, "unavailable", reason, r.ID, policy, 0, now+3600, 0, savedSourceCheck{now, "unavailable", input.checkScopes.torrent})
+				applied, e := s.completeObservation(parent, q, "unavailable", reason, r.ID, policy, 0, now+3600, 1, savedSourceCheck{now, "unavailable", input.checkScopes.torrent})
 				if e != nil {
 					return false, e
 				}
@@ -886,8 +910,8 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 					paused = true
 					continue
 				}
-				_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
-					now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
+				_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=?,last_attempt_at=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
+					now+3600, policy, now, q.id, q.key, q.source, q.generation, q.revision)
 				if e != nil {
 					return false, e
 				}

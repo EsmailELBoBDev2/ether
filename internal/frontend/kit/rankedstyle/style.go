@@ -3,16 +3,17 @@ package rankedstyle
 
 const (
 	Inset   = "inset"
+	Swell   = "swell"
 	Corner  = "corner"
 	Caption = "caption"
 	Edge    = "edge"
 	Wide    = "wide"
 
-	Portrait = Corner
+	Portrait = Swell
 
 	// RendererVersion versions the generated cache. Bump it when rank
 	// rendering changes, including the landscape composite.
-	RendererVersion = "1"
+	RendererVersion = "4"
 	Version         = Portrait + "-" + RendererVersion
 	QueryParam      = "rs"
 )

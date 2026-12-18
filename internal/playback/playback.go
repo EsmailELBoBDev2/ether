@@ -344,6 +344,7 @@ type Manager struct {
 	analysisBufs         sync.Pool
 	swapLatency          swapLatencyWindow
 	reserveConfigVersion atomic.Uint64
+	warmBytes            atomic.Int64
 	remoteDelivery       atomic.Pointer[func(RemoteDeliveryEvent)]
 	articlePrefix        atomic.Bool // config Usenet.ServeArticlePrefix
 
@@ -2340,7 +2341,15 @@ func (m *Manager) TrackStartupSegment(id string) func() {
 		return func() {}
 	}
 	g := s.current()
-	return func() { s.noteStartupMedia(g, m.now()) }
+	return func() {
+		s.noteStartupMedia(g, m.now())
+		s.warm.mu.Lock()
+		if s.warm.gen == g && s.warm.lo == 0 && len(s.warm.parts) > 0 {
+			s.warm.cancel()
+			s.warm.clearPartsFrom(0)
+		}
+		s.warm.mu.Unlock()
+	}
 }
 
 // Record output at the shared media response boundary. A new decision or a

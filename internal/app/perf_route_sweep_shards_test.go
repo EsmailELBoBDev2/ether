@@ -6,7 +6,6 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -60,7 +59,7 @@ func (shard routeSweepShard) includes(key perfharness.SweepKey) bool {
 		return true
 	}
 	hash := fnv.New64a()
-	fmt.Fprintln(hash, key.Surface, key.Method, sweepArtifactText(key.Pattern), key.Client, key.Variant)
+	fmt.Fprintln(hash, key.Surface, key.Method, perfharness.RedactSweepReportText(key.Pattern), key.Client, key.Variant)
 	return hash.Sum64()%uint64(shard.total) == uint64(shard.index)
 }
 
@@ -74,20 +73,14 @@ type routeSweepShardReport struct {
 	Small, Large []routeSweepShardRow
 }
 
-var sweepArtifactCredentials = regexp.MustCompile(`(?i)((?:X-Plex-Token|X-Emby-Token|api_key|apikey|access_token|token|password)=)[^&|[:space:]]+`)
-
-func sweepArtifactText(s string) string {
-	return sweepArtifactCredentials.ReplaceAllString(s, "${1}REDACTED")
-}
-
 func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, small, large perfharness.SweepResults) {
 	t.Helper()
 	entries := func(results perfharness.SweepResults) []routeSweepShardRow {
 		rows := make([]routeSweepShardRow, 0, len(results))
 		for key, sample := range results {
-			key.Pattern = sweepArtifactText(key.Pattern)
-			sample.Shape = sweepArtifactText(sample.Shape)
-			sample.Issue = sweepArtifactText(strings.Join(strings.Fields(sample.Issue), " "))
+			key.Pattern = perfharness.RedactSweepReportText(key.Pattern)
+			sample.Shape = perfharness.RedactSweepReportText(sample.Shape)
+			sample.Issue = perfharness.RedactSweepReportText(strings.Join(strings.Fields(sample.Issue), " "))
 			// The comparison only needs to know whether a trace was recorded.
 			if sample.Trace.Tag != "" {
 				sample.Trace.Tag = "measured"

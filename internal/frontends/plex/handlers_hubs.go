@@ -3935,14 +3935,16 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
+	// Both sets of results use the same series policy. Keep the parents
+	// available when the final flat page is rendered as well.
+	ctx = s.withSeriesRows(ctx, pr.User, res)
 	storedCtx := withStoredPolicy(ctx)
 	vis := s.visibilityCtx(storedCtx)
 	filterOpenable := func(ts []frontend.Title) []frontend.Title {
 		if len(ts) == 0 {
 			return nil
 		}
-		rowCtx := s.withSeriesRows(storedCtx, pr.User, ts)
-		return s.openableTitlesWith(rowCtx, vis, pr.User, ts, false)
+		return s.openableTitlesWith(storedCtx, vis, pr.User, ts, false)
 	}
 	type librarySearchEntry struct {
 		sr       model.SearchResult

@@ -74,3 +74,15 @@ func HasWarmReadWindow(ctx context.Context) bool {
 	w, _ := ctx.Value(warmReadKey{}).(*WarmReadWindow)
 	return w != nil
 }
+
+// WithEncoderWarm marks ranges planned for the next encoder fragment.
+func WithEncoderWarm(ctx context.Context) context.Context {
+	return context.WithValue(ctx, encoderWarmKey{}, true)
+}
+
+type encoderWarmKey struct{}
+
+func IsEncoderWarm(ctx context.Context) bool {
+	v, _ := ctx.Value(encoderWarmKey{}).(bool)
+	return v
+}

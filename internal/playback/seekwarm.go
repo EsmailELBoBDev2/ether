@@ -123,7 +123,7 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		g.release()
 		return false
 	}
-	ctx, cancel := context.WithTimeout(core.WithWarmReadWindow(core.WithReadOrigin(parent, origin, reason), g.warmReads), warmReadBudget)
+	ctx, cancel := context.WithTimeout(core.WithEncoderWarm(core.WithReadOrigin(parent, origin, reason)), warmReadBudget)
 	if s.warm.cancel != nil {
 		s.warm.cancel()
 	}

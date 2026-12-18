@@ -666,38 +666,46 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		(!opened || !activeSeason(show, season) || !c.activeSeasonDatesDue(ctx, key, stored.detailAt)) {
 		return &stored.t, nil
 	}
-	var fallback *core.Title
-	if serveStored && !strict {
+	// An incomplete mirror gets a bounded publication wait. During a
+	// cooldown or after a failed fill, keep any episodes we already hold.
+	storedEpisodes := func() (*core.Title, error) {
+		if !serveStored || strict {
+			return nil, nil
+		}
 		if lerr == nil {
-			fallback = &stored.t
+			available, err := c.seasonMirrored(ctx, showID, season, 1)
+			if err != nil {
+				return nil, err
+			}
+			if available {
+				return &stored.t, nil
+			}
 		} else if errors.Is(lerr, core.ErrNotFound) {
 			items, err := c.seasonsFromStoredEpisodes(ctx, *show, &season)
 			if err != nil {
 				return nil, err
 			}
 			if len(items) > 0 {
-				fallback = &items[0]
+				return &items[0], nil
 			}
 		}
+		return nil, nil
 	}
 	if !c.TMDBConfigured() {
-		if fallback != nil {
-			return fallback, nil
+		if lerr == nil {
+			return &stored.t, nil
 		}
-		if lerr != nil {
-			return nil, lerr
+		if fallback, err := storedEpisodes(); fallback != nil || err != nil {
+			return fallback, err
 		}
-		return &stored.t, nil
-	}
-	if fallback != nil {
-		if !c.refreshMissed(seasonRefreshKey(showID, season)) {
-			_ = c.refreshSeason(ctx, showID, show, season, 0, seasonRefreshOptions{})
-		}
-		return fallback, ctx.Err()
+		return nil, lerr
 	}
 	if miss := c.refreshMissError(seasonRefreshKey(showID, season)); miss != nil {
 		if lerr == nil && stored.detail && mirrored && !strict {
 			return &stored.t, nil
+		}
+		if fallback, err := storedEpisodes(); fallback != nil || err != nil {
+			return fallback, err
 		}
 		return nil, coldPublicationError(miss)
 	}
@@ -728,6 +736,11 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 			}
 			if ready {
 				return c.StoredTitle(ctx, key)
+			}
+		}
+		if ctx.Err() == nil {
+			if fallback, readErr := storedEpisodes(); fallback != nil || readErr != nil {
+				return fallback, readErr
 			}
 		}
 		return nil, err
@@ -1039,10 +1052,7 @@ func (c *Catalog) SeasonEpisodePage(ctx context.Context, show core.RatingKey, se
 		return page, err
 	}
 	_, ferr := c.readSeason(ctx, show.TMDB(), season)
-	if page.Total > 0 {
-		// Existing rows must not suppress refresh: TMDB may have added an
-		// episode or supplied its missing air date since the last visit.
-		// Keep serving this page even if the background refresh fails.
+	if ferr != nil && page.Total > 0 && ctx.Err() == nil {
 		return page, nil
 	}
 	if ferr != nil {

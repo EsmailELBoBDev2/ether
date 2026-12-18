@@ -442,26 +442,12 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 		}
 		return c.writeSeasonPage(bg, key)
 	}
-	hasStored := func() (bool, error) {
-		var available bool
-		err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
-			WHERE show_key=? AND season=? AND type IN ('season','episode') AND key<5000000000000000)`,
-			key.Parent(), key.Season()).Scan(&available)
-		return available, err
-	}
-	if serveStored {
-		available, err := hasStored()
-		if err != nil {
-			return err
-		}
-		if available {
-			if !c.refreshMissed(refresh) {
-				_ = c.hydrate(ctx, refresh, 0, fetch)
-			}
-			return nil
-		}
-	}
 	if miss := c.refreshMissError(refresh); miss != nil {
+		if serveStored {
+			if available, readErr := c.seasonMirrored(ctx, key.TMDB(), key.Season(), 1); available || readErr != nil {
+				return readErr
+			}
+		}
 		return coldPublicationError(miss)
 	}
 	// An explicit season page needs the completed local episode mirror.
@@ -480,7 +466,7 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 		return readErr
 	}
 	if serveStored {
-		if available, readErr := hasStored(); available || readErr != nil {
+		if available, readErr := c.seasonMirrored(ctx, key.TMDB(), key.Season(), 1); available || readErr != nil {
 			return readErr
 		}
 	}

@@ -138,6 +138,29 @@ func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingK
 // ---------------------------------------------------------------------------
 // Rendering
 
+// refreshDetailVersionFacts overlays facts without changing the issued menu,
+// release order, or playback identities.
+func (s *Server) refreshDetailVersionFacts(ctx context.Context, pr *Request, t *frontend.Title, versions []frontend.ReleaseVariant, refreshAuto bool) []frontend.ReleaseVariant {
+	cache, ok := s.playback().(frontend.CachedVariantPlayback)
+	if !ok {
+		return versions
+	}
+	fresh := cache.WithCachedVariantInfo(ctx, pr.User, t, versions)
+	if len(fresh) != len(versions) {
+		return versions
+	}
+	out := slices.Clone(versions)
+	for i, v := range fresh {
+		prior := versions[i]
+		if v.Info.ExternalProbe || prior.Info.ExternalProbe ||
+			(prior.Auto && refreshAuto && prior.Info.Estimated && !v.Info.Estimated && v.Info.HasPlayableMedia()) ||
+			(!prior.Auto && prior.Info.Estimated && !v.Info.Estimated && v.Info.HasPlayableMedia()) {
+			out[i].Info, out[i].SourceEstimate = v.Info, v.SourceEstimate
+		}
+	}
+	return out
+}
+
 // mediaForVariants renders versions on detail pages and queues only. It returns (nil, "") to fall back to the single virtual Media:
 // no variant resolver wired, nothing cached yet, or only Auto exists.
 // The second value is the item's editionTitle, or "".
@@ -178,6 +201,12 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	var vs []frontend.ReleaseVariant
 	if (pin.frozen || pr.versionFlowKey == t.Key) && pin.resolved {
 		if len(pin.variants) < 2 {
+			if len(pin.variants) == 1 && frontend.IsTitleTrackDetail(ctx, t.Key) {
+				fresh := s.refreshDetailVersionFacts(ctx, pr, t, pin.variants, true)[0]
+				if fresh.Auto && !fresh.Info.Estimated && fresh.Info.HasPlayableMedia() {
+					*cachedAuto, pr.detailTracksKnown = fresh.Info, true
+				}
+			}
 			if !live {
 				s.watchVariants(pr, t)
 			}
@@ -265,6 +294,13 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		vs = cloneVariants(resolved)
 	}
 
+	if frontend.IsTitleTrackDetail(ctx, t.Key) && (pin.frozen || pr.versionFlowKey == t.Key) {
+		vs = s.refreshDetailVersionFacts(ctx, pr, t, vs, true)
+		if vs[0].Auto && !vs[0].Info.Estimated && vs[0].Info.HasPlayableMedia() {
+			pr.detailTracksKnown = true
+		}
+	}
+
 	// A retired Auto session's probe belongs to its own release. Once the
 	// resolver has probed a different Auto pick, render that pick's tracks.
 	if !live && !pin.frozen && frontend.IsAutoVersionSelector(playedSelector) &&
@@ -345,9 +381,10 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// their picker label and rate. Withhold dimensions and codecs so the
 		// app's own choice stays on Auto while a viewer can still pick them.
 		variant.Info = plexVersionDisplayMedia(variant, t.Runtime)
+		externalFacts := variant.Info
 		if htmlTV {
 			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info, variant.Release.Info.Height, !v.Auto)
-		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
+		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.PlaybackFacts()) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.Info.BitrateKbps}
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file, quality.VariantLabel(variant))
@@ -366,7 +403,11 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// subtitle track, and its player settings panel then reads the id
 		// of an undefined selected subtitle and ends playback (#267).
 		{
-			info := s.withCachedSidecars(ctx, pr.User, t, variant.Info, &variant.Release)
+			facts := variant.Info
+			if externalFacts.ExternalProbe {
+				facts = externalFacts
+			}
+			info := s.withCachedSidecars(ctx, pr.User, t, facts, &variant.Release)
 			info, partSelection := subtitleInfoForPart(info, stored, m.Part[0].ID)
 			var active *frontend.PlaySession
 			if played {

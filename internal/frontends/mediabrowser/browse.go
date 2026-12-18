@@ -747,6 +747,7 @@ func (i *instance) browseRoutes() error {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
+		r = r.WithContext(frontend.WithTitleTrackDetail(r.Context(), key))
 		d, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
 		if err != nil {
 			if key.Kind() == frontend.KindShow && (errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrDetailPending)) {
@@ -824,6 +825,7 @@ func (i *instance) browseRoutes() error {
 			dto["EnableMediaSourceDisplay"] = false
 		}
 		if !mbIsBookItem(d.Title) && (len(d.Versions) > 0 || d.Title.Type == "movie" || d.Title.Type == "episode") {
+			r = r.WithContext(frontend.WithTitleTrackDetail(r.Context(), d.Title.Key))
 			sources := i.detailSources(r, v, token, &d, key, versionID, releaseID)
 			sourceDetail := d
 			if versionID != "" && i.protocol == "jellyfin" {

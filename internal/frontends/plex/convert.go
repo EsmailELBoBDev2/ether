@@ -1276,9 +1276,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 					}
 				}
 			}
-			if singleDetail && reuseMenu && !stoppedMenu && versions[0].Auto && versions[0].Info.Estimated {
-				// The pinned menu preserves Media IDs and order. Its Auto
-				// source can gain probe facts while the menu is still pinned.
+			if singleDetail && reuseMenu && frontend.IsTitleTrackDetail(ctx, t.Key) {
+				versions = s.refreshDetailVersionFacts(ctx, pr, t, versions, !stoppedMenu)
+			} else if singleDetail && reuseMenu && !stoppedMenu && versions[0].Auto && versions[0].Info.Estimated {
 				if cache, ok := s.playback().(frontend.CachedVariantPlayback); ok {
 					cached := cache.WithCachedVariantInfo(ctx, pr.User, t, versions[:1])
 					if len(cached) == 1 && !cached[0].Info.Estimated && cached[0].Info.HasPlayableMedia() {

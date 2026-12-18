@@ -356,7 +356,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 	}
 	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	versions, err := s.app.resolver.VersionSlots(ctx, req, max, labels)
-	if err == nil && labels && s.app.playback != nil {
+	if err == nil && s.app.playback != nil && (labels || req.Title != nil && core.IsTitleTrackDetail(ctx, req.Title.Key)) {
 		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
 		applyMenuResume(req, versions, resume)
 	}

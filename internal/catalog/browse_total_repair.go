@@ -38,5 +38,8 @@ func rebuildBrowseTotals(ctx context.Context, tx *sql.Tx) error {
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
 		return err
 	}
+	if err := rebuildBrowsableCount(ctx, tx); err != nil {
+		return err
+	}
 	return rebuildEpisodeLibraryCount(ctx, tx)
 }

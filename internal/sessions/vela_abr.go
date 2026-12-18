@@ -58,14 +58,18 @@ func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.Sess
 		return false
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
-	if !ok || ps == nil || ps.Info.Video() == nil {
+	if !ok || ps == nil {
+		return false
+	}
+	video := ps.Info.Video()
+	if video == nil {
 		return false
 	}
 	if hint == nil {
 		hint = &frontend.VelaABRHint{NetworkClass: "unmetered"}
 	}
 	policy := b.velaOpeningPolicy(s, ps, hint)
-	if s.caps.Remote && policy.SeedHeight > 0 && ps.Info.ResolutionTier() >= 2160 {
+	if s.caps.Remote && policy.SeedHeight > 0 && core.ResolutionTier(video.Width, video.Height) == 2160 {
 		return false
 	}
 	// Match the LAN copy policy. With no client hint, use a measured route

@@ -2543,10 +2543,7 @@ func (s *Service) publishedLibraryByViewID(ctx context.Context, v *core.User, vi
 		return core.Library{}, "", core.ErrNotFound
 	}
 	lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(idNum))
-	if err != nil {
-		return core.Library{}, "", err
-	}
-	if !v.AllowsLibrary(lib.ID) {
+	if err != nil || !v.AllowsLibrary(lib.ID) {
 		return core.Library{}, "", core.ErrNotFound
 	}
 	mt, _, ok := s.publishedLibrary(ctx, lib)
@@ -2558,10 +2555,7 @@ func (s *Service) publishedLibraryByViewID(ctx context.Context, v *core.User, vi
 
 func (s *Service) pluginLibraryByViewID(ctx context.Context, v *core.User, viewID string) (core.Library, PluginPresentationLibraries, PluginPresentation, error) {
 	lib, _, err := s.publishedLibraryByViewID(ctx, v, viewID)
-	if err != nil {
-		return core.Library{}, nil, PluginPresentation{}, err
-	}
-	if !lib.IsPluginBacked() {
+	if err != nil || !lib.IsPluginBacked() {
 		return core.Library{}, nil, PluginPresentation{}, core.ErrNotFound
 	}
 	pres, ok := s.d.PluginLibraries.(PluginPresentationLibraries)
@@ -3028,14 +3022,6 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	if lib.IsPluginBacked() && s.pluginTitlesHidden(v) {
 		return frontend.PluginShelfRows{}, false, false, nil
 	}
-	incomplete := false
-	omitSource := func(stage string, err error) bool {
-		if frontend.OmitUnavailableHomeSource(ctx, lib.PluginID, lib.Name, stage, err) {
-			incomplete = true
-			return true
-		}
-		return false
-	}
 	const (
 		maxCandidates = 16
 		rowLimit      = 20
@@ -3140,7 +3126,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		contScope.titleMedia != core.MediaClassAudiobook && contScope.titleMedia != core.MediaClassPodcast
 	if s.d.State != nil && contScope.allow {
 		sts, err := s.d.State.InProgress(ctx, v.ID, 200)
-		if err != nil && !omitSource("resume state", err) {
+		if err != nil {
 			return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume state: %w", err)
 		}
 		if len(sts) > 0 {
@@ -3152,11 +3138,8 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			if len(keys) > 0 {
 				pivs, err := s.d.PluginLibraries.ItemsMany(readCtx, keys)
-				if err != nil && !omitSource("resume items", err) {
-					return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
-				}
 				if err != nil {
-					pivs = nil
+					return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
 				}
 				// Only this shelf's library participates in authorization.
 				for key, piv := range pivs {
@@ -3202,11 +3185,11 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			rows = []frontend.Row{}
 		}
 		if deferArt {
-			if err := artwork.HydrateShelfArtwork(ctx, rows); err != nil && !omitSource("shelf artwork", err) {
+			if err := artwork.HydrateShelfArtwork(ctx, rows); err != nil {
 				return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf artwork: %w", err)
 			}
 		}
-		return frontend.PluginShelfRows{Rows: rows, Incomplete: incomplete}, declaredShelves, isDefaultTab, nil
+		return frontend.PluginShelfRows{Rows: rows}, declaredShelves, isDefaultTab, nil
 	}
 
 	// The library's own rows every page can place (Recently added, New,
@@ -3243,19 +3226,14 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 		if len(batch) > 0 {
 			results, err := batcher.BrowseBatch(readCtx, lib, batch)
-			switch {
-			case omitSource("shelf batch", err):
-				// A failed batch can contain stored shelves. Try each
-				// bounded window individually to preserve those rows.
-				canBatch = false
-			case err != nil:
+			if err != nil {
 				return nil, fmt.Errorf("browse plugin shelves: %w", err)
-			case len(results) != len(batch):
+			}
+			if len(results) != len(batch) {
 				return nil, fmt.Errorf("browse plugin shelves: got %d pages for %d queries", len(results), len(batch))
-			default:
-				for i, slot := range batchSlots {
-					pages[slot] = results[i]
-				}
+			}
+			for i, slot := range batchSlots {
+				pages[slot] = results[i]
 			}
 		}
 		for i, candidate := range queries {
@@ -3265,9 +3243,6 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			q.Filter.MaxContentRating = policy.RatingCap
 			page, err := s.d.PluginLibraries.Browse(readCtx, lib, q, "", q.Limit)
-			if omitSource(candidate.id, err) {
-				continue
-			}
 			if err != nil {
 				return nil, fmt.Errorf("browse plugin shelf %s: %w", candidate.id, err)
 			}
@@ -3393,9 +3368,6 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				buckets, bErr = index.ShelfFacetBuckets(ctx, lib, facet.ID, 400)
 			} else {
 				buckets, bErr = pres.FacetBuckets(ctx, lib, facet.ID)
-			}
-			if omitSource("shelf facet "+facet.ID, bErr) {
-				continue
 			}
 			if bErr != nil {
 				return frontend.PluginShelfRows{}, false, isDefaultTab, fmt.Errorf("read plugin shelf facet %s: %w", facet.ID, bErr)

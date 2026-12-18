@@ -3,11 +3,9 @@ package vela
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 const screenLibrarySlotRenderer = 27
@@ -32,7 +30,7 @@ func (i *instance) screenNavigation(ctx context.Context, v *frontend.Viewer, c f
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil, fmt.Errorf("%w: decode plugin navigation: %v", frontend.ErrSourceUnavailable, err)
+		return nil, err
 	}
 	if entries == nil {
 		entries = []object{}
@@ -47,14 +45,5 @@ func (i *instance) screenSurfaces(r *http.Request, v *frontend.Viewer) (json.Raw
 	if !ok || v == nil || c.Renderer == 0 {
 		return json.RawMessage("[]"), nil
 	}
-	return reqmemo.Do(r.Context(), "vela:screen-surfaces", func() (json.RawMessage, error) {
-		raw, err := ps.ScreenSurfaces(r.Context(), v, c)
-		if err == nil && !json.Valid(raw) {
-			err = fmt.Errorf("%w: decode plugin surfaces", frontend.ErrSourceUnavailable)
-		}
-		if frontend.HasHomeSourceReporter(r.Context()) && frontend.OmitUnavailableHomeSource(r.Context(), "", "Vela", "plugin surfaces", err) {
-			return json.RawMessage("[]"), nil
-		}
-		return raw, err
-	})
+	return ps.ScreenSurfaces(r.Context(), v, c)
 }

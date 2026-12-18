@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1752,13 +1751,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	}
 	var ranked bool
 	var total int
-	var pending atomic.Bool
 	if (rawDir == "" || len(sections) > 0) && id != "" {
-		if strings.HasPrefix(rowHubID(id), "plugin:") {
-			ctx = frontend.WithHomeWorkPending(frontend.WithHomeSourceReporter(ctx, s.getHost().ReportHomeSourceFailure), func() {
-				pending.Store(true)
-			})
-		}
 		optional := q.Get("metadataID") != "" && rowHubID(id) != "tv.upnext"
 		lookupCtx, lookupRequest := ctx, pr
 		cancelLookup := func() {}
@@ -1768,9 +1761,6 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		}
 		hs, ok, err := s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
 		cancelLookup()
-		if pending.Load() {
-			w.Header().Set("Cache-Control", "no-store")
-		}
 		if err != nil {
 			writePluginShelfError(w, err)
 			return
@@ -2085,9 +2075,6 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 		return hubSpec{}, false, nil
 	}
 	result, stale, err := s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
-	if frontend.OmitUnavailableHomeSource(ctx, sec.PluginID, sec.Title, "plugin shelf", err) {
-		stale, err = true, nil
-	}
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return hubSpec{}, false, err
@@ -2106,12 +2093,9 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 			visible := items[:min(count, len(items))]
 			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
 				h := frontend.Hub{ID: id, Title: row.Title, TitleMessage: row.TitleMessage, Type: sec.Type, Items: items, Promoted: true}
-				return hubSpec{Hub: h, uncacheablePluginShelf: stale || result.ScanTruncated || result.Incomplete, renderSec: &sec}, true, nil
+				return hubSpec{Hub: h, uncacheablePluginShelf: stale || result.ScanTruncated, renderSec: &sec}, true, nil
 			}
 		}
-	}
-	if stale || result.Incomplete || result.ScanTruncated {
-		frontend.ReportHomeWorkPending(ctx)
 	}
 	return hubSpec{}, false, nil
 }

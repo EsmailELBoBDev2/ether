@@ -115,7 +115,7 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		read.until, read.checks = expiry.Until(), expiry.Checks()
 		if known {
 			switch {
-			case err == nil && !result.ScanTruncated && !result.Incomplete:
+			case err == nil && !result.ScanTruncated:
 				retained := retainPluginShelfRows(result.Rows)
 				if retained != nil {
 					s.pluginShelfLastGood.store(key, pluginShelfSnapshot{
@@ -164,7 +164,7 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 				s.log.Warn("using last plugin shelf rows", "section", sec.ID, "err", read.err)
 				return useSnapshot(), true, nil
 			}
-			return read.result, false, read.err
+			return frontend.PluginShelfRows{}, false, read.err
 		}
 	}
 }

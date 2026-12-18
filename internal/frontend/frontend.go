@@ -497,9 +497,8 @@ type ViewerReports interface {
 }
 
 type Host struct {
-	HomePlaylists           HomePlaylistReader
-	ReportHomeSourceFailure HomeSourceReporter
-	ViewerReports           ViewerReports
+	HomePlaylists HomePlaylistReader
+	ViewerReports ViewerReports
 	// AwaitingDigitalRelease reads local evidence for release-date messaging.
 	AwaitingDigitalRelease  func(context.Context, Title) bool
 	AwaitingDigitalReleases func(context.Context, []Title) (map[RatingKey]bool, error)

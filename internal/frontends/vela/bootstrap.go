@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -46,55 +44,15 @@ func (i *instance) bootstrapEntryLive(entry *bootstrapEntry) bool {
 
 type bootstrapDeadlineKey struct{}
 type bootstrapDeadline struct {
-	expires     time.Time
-	rows        []frontend.RowViewPageRequest
-	wireIDs     map[string]string
-	heroSources map[string]heroSource
-	visits      map[string]time.Time
-	partial     bool
-}
-
-func (i *instance) validateBootstrapOutput(ctx context.Context, out object, lease *bootstrapDeadline) error {
-	err := i.validateBootstrapRows(ctx, lease.rows, lease.expires)
-	if !frontend.OmitUnavailableHomeSource(ctx, "", "Vela", "validate rows", err) {
-		return err
-	}
-	lease.partial = true
-	omitted := make(map[string]bool)
-	for _, row := range lease.rows {
-		if omitted[lease.wireIDs[row.ID]] {
-			continue
-		}
-		err := i.validateBootstrapRows(ctx, []frontend.RowViewPageRequest{row}, lease.expires)
-		switch {
-		case err == nil:
-		case frontend.IsUnavailableHomeSource(err):
-			omitted[lease.wireIDs[row.ID]] = true
-		default:
-			return err
-		}
-	}
-	rows, _ := out["rows"].([]object)
-	rows = slices.DeleteFunc(rows, func(row object) bool {
-		id, _ := row["id"].(string)
-		return omitted[id]
-	})
-	out["rows"] = rows
-	if lease.heroSources != nil {
-		delete(out, "heroes")
-		if heroes := heroesFromRows(rows, lease.heroSources); len(heroes) != 0 {
-			out["heroes"] = heroes
-		}
-	}
-	return nil
+	expires time.Time
+	rows    []frontend.RowViewPageRequest
+	visits  map[string]time.Time
+	partial bool
 }
 
 func logDroppedHomeRow(r *http.Request, rowID, stage string, err error) {
 	if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
 		lease.partial = true
-	}
-	if frontend.OmitUnavailableHomeSource(r.Context(), "", "Vela", stage, err) {
-		return
 	}
 	// Source errors can contain provider URLs and credentials.
 	slog.WarnContext(r.Context(), "Vela row omitted", "row", rowID, "stage", stage, "error_class", fmt.Sprintf("%T", err))
@@ -187,7 +145,6 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		// A rejected visit's authorization and catalogue reads must not
 		// survive into the replacement visit.
 		ctx := frontend.WithFreshRequestMemo(reqmemo.With(request.Context()))
-		ctx = frontend.WithHomeSourceReporter(ctx, i.host.ReportHomeSourceFailure)
 		r := request.WithContext(ctx)
 		v, token, err := i.viewer(r)
 		if err != nil {
@@ -225,7 +182,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err != nil {
-				fail(w, err, r)
+				fail(w, bootstrapTransientError(err), r)
 				return
 			}
 		}
@@ -259,8 +216,8 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 					cacheWithRevision(w, r, entry.payload, before.Viewer)
 					return
 				}
-				if err != nil && !retryBootstrap(err) && !frontend.IsUnavailableHomeSource(err) {
-					fail(w, err, r)
+				if err != nil && !retryBootstrap(err) {
+					fail(w, bootstrapTransientError(err), r)
 					return
 				}
 				i.bootstrapMu.Lock()
@@ -302,10 +259,8 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			}
 			i.bootstrapMu.Unlock()
 		}
-		lease := &bootstrapDeadline{expires: time.Now().Add(bootstrapTTL), wireIDs: make(map[string]string)}
+		lease := &bootstrapDeadline{expires: time.Now().Add(bootstrapTTL)}
 		buildCtx, expiry, temporalCacheable := i.host.TrackBrowseExpiry(r.Context())
-		var pendingWork atomic.Bool
-		buildCtx = frontend.WithFullHomeWorkPending(buildCtx, func() { pendingWork.Store(true) })
 		buildRequest := r.WithContext(context.WithValue(buildCtx, bootstrapDeadlineKey{}, lease))
 		if cacheable {
 			if source, ok := i.host.Experience.(interface {
@@ -316,6 +271,9 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 		out, buildErr := i.buildBootstrap(buildRequest, v, token, avatar, spoilerFree, refresh, plexHomeSwitchAllowed)
 		var payload json.RawMessage
+		if buildErr == nil {
+			payload, buildErr = json.Marshal(out)
+		}
 		// Playhead writes and ranking refreshes can race with assembly.
 		// If the listing and policy still match, serve the valid visit
 		// without caching it under a revision it may not reflect.
@@ -323,7 +281,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		refreshRows := retryBootstrap(buildErr)
 		// Validate with fresh request reads, independent from assembly and
 		// previous attempts. Share those reads across the revision and rows.
-		finalCtx := frontend.WithHomeSourceReporter(reqmemo.With(request.Context()), i.host.ReportHomeSourceFailure)
+		finalCtx := reqmemo.With(request.Context())
 		if buildErr == nil && cacheable {
 			after, available, revisionErr := source.HomeRevision(finalCtx, v)
 			afterSpoilerFree, sfErr := i.viewerSpoilerFree(finalCtx, v)
@@ -341,17 +299,13 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if buildErr == nil {
-			buildErr = i.validateBootstrapOutput(finalCtx, out, lease)
+			buildErr = i.validateBootstrapRows(finalCtx, lease.rows, lease.expires)
 			refreshRows = retryBootstrap(buildErr)
 		}
-		until, checks := expiry.Until(), expiry.DeliveryChecks()
-		lease.partial = lease.partial || expiry.Partial()
+		until, checks := expiry.Until(), expiry.Checks()
 		if buildErr == nil && temporalCacheable && (!responseexpiry.Valid(until, i.host.BrowseClock()) || !checks.Valid(finalCtx)) {
 			buildErr = frontend.ErrRowViewStale
 			refreshRows = true
-		}
-		if buildErr == nil {
-			payload, buildErr = json.Marshal(out)
 		}
 		if pending != nil {
 			i.bootstrapMu.Lock()
@@ -361,7 +315,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 					total += old.bytes()
 				}
 			}
-			if buildErr == nil && temporalCacheable && !lease.partial && !pendingWork.Load() && !revisionMoved && total <= bootstrapBytes {
+			if buildErr == nil && temporalCacheable && !lease.partial && !revisionMoved && total <= bootstrapBytes {
 				pending.payload = payload
 				pending.expires = lease.expires
 				pending.until = until
@@ -396,14 +350,10 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if buildErr != nil {
-			fail(w, buildErr, r)
+			fail(w, bootstrapTransientError(buildErr), r)
 			return
 		}
 		varyLanguage(w)
-		if lease.partial || pendingWork.Load() {
-			send(w, http.StatusOK, payload)
-			return
-		}
 		// Preference changes also invalidate bootstrap when the affected title
 		// was only on a library row and the Home payload is otherwise identical.
 		cacheWithRevision(w, r, payload, before.Viewer)
@@ -430,6 +380,16 @@ func sameBootstrapAccess(a, b frontend.PageFreshness) bool {
 
 func retryBootstrap(err error) bool {
 	return errors.Is(err, frontend.ErrRowViewStale) || errors.Is(err, frontend.ErrLiveGuideStale)
+}
+
+// bootstrapTransientError prevents transient unavailability during bootstrap
+// assembly from answering 409 not_available with retry.allowed: false; clients
+// receive 503 + Retry-After so they wait and recover automatically.
+func bootstrapTransientError(err error) error {
+	if errors.Is(err, frontend.ErrNotAvailable) && !errors.Is(err, frontend.ErrPreparing) {
+		return &frontend.PreparingError{RetryAfter: 2 * time.Second, Err: err}
+	}
+	return err
 }
 
 // Catalogue enrichment and plugin item sync refresh on the TTL. Libraries and

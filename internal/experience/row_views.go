@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -254,12 +253,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		// or policy revision; replace it instead of rejecting a fresh visit.
 		req.Refresh = errors.Is(err, ErrRowViewStale)
 	}
-	var incomplete atomic.Bool
-	buildCtx := frontend.WithHomeWorkPending(ctx, func() {
-		incomplete.Store(true)
-		frontend.ReportHomeWorkPending(ctx)
-	})
-	rows, err := s.o.Build(buildCtx, req)
+	rows, err := s.o.Build(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -341,9 +335,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			kept := valid[:0]
 			for _, snap := range valid {
 				if _, e := s.resolveAll(policyCtx, u, req.Device, req.Protocol, snap.Entries); e != nil {
-					if !frontend.OmitUnavailableHomeSource(buildCtx, "", "Vela", "resolve row", e) {
-						slog.Warn("experience: dropping row view", "row", snap.Row.ID, "kind", snap.Row.Kind, "reason", "entries no longer resolve")
-					}
+					slog.Warn("experience: dropping row view", "row", snap.Row.ID, "kind", snap.Row.Kind, "reason", "entries no longer resolve")
 					continue
 				}
 				kept = append(kept, snap)
@@ -372,7 +364,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		})
 	}
 	if tokenVisit {
-		return s.newVelaVisit(req, manifestScope, candidates, !incomplete.Load())
+		return s.newVelaVisit(req, manifestScope, candidates)
 	}
 	// UUIDs have no embedded visit data. Clustered clients can use a new
 	// UUID on another node immediately, so publish shared visits before reply.

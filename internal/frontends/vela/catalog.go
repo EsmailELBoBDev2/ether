@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -361,7 +360,7 @@ func grantedArtworkWire(g frontend.GrantedImage) object {
 func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title, states map[frontend.RatingKey]frontend.WatchStatus, detail bool) ([]object, error) {
 	showKeys := pageShowKeys(ts)
 	art, err := i.titleArtworkForShows(r, v, token, ts, showKeys)
-	if err != nil && !omitHomeArtwork(r.Context(), err) {
+	if err != nil {
 		return nil, err
 	}
 	pageScores := map[frontend.RatingKey][]frontend.RatingScore{}
@@ -441,10 +440,6 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 		out = append(out, item)
 	}
 	return out, nil
-}
-
-func omitHomeArtwork(ctx context.Context, err error) bool {
-	return frontend.HasHomeSourceReporter(ctx) && frontend.OmitUnavailableHomeSource(ctx, "", "Artwork", "Home artwork", err)
 }
 
 // videoShowKey resolves the parent show key for a video season or episode.
@@ -742,17 +737,6 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	// A detail listing can acquire new shelves after its background fill.
 	// Keep existing row leases usable for pagination, but rebuild new visits.
 	viewRequest := frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Refresh: refresh || placement == frontend.PlacementDetail && item != 0 && r.PathValue("id") == ""}
-	var listedViews []frontend.RowView
-	if useRowViews && r.PathValue("id") == "" {
-		var err error
-		listedViews, err = views.ListRowViews(r.Context(), viewRequest)
-		switch {
-		case placement == frontend.PlacementHome && frontend.OmitUnavailableHomeSource(r.Context(), "", "Vela", "row views", err):
-			useRowViews = false
-		case err != nil:
-			return nil, false, err
-		}
-	}
 	if id := r.PathValue("id"); id != "" && useRowViews {
 		cursor := rowCursor{Row: id}
 		if token := r.URL.Query().Get("cursor"); token != "" {
@@ -818,7 +802,10 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		}
 		rows = append(rows, row)
 	} else if useRowViews {
-		vv := listedViews
+		vv, e := views.ListRowViews(r.Context(), viewRequest)
+		if e != nil {
+			return nil, false, e
+		}
 		if !showFavorites || !showPlaylists {
 			vv = slices.DeleteFunc(slices.Clone(vv), func(view frontend.RowView) bool {
 				return hideRow(view.Kind, view.Purpose)
@@ -897,7 +884,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	} else {
 		var e error
 		rows, e = i.host.Experience.Rows(r.Context(), frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Limit: rowItemLimit(r)})
-		if e != nil && !(placement == frontend.PlacementHome && frontend.OmitUnavailableHomeSource(r.Context(), "", "Vela", "rows", e)) {
+		if e != nil {
 			return nil, false, e
 		}
 	}
@@ -939,9 +926,6 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	for _, row := range out {
 		id, _ := row["id"].(string)
 		if lease, ok := rowLeases[id]; ok {
-			if deadline, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
-				deadline.wireIDs[lease.id] = id
-			}
 			noteBootstrapDeadline(r, lease.expires)
 			noteBootstrapRow(r, frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: lease.id, Limit: lease.limit})
 			delete(rowLeases, id)
@@ -1433,9 +1417,6 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 	settings, _ := i.velaSettings()
 	if offersFeaturedBanner(settings) {
 		heroes = heroesFromRows(rows, sources)
-		if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
-			lease.heroSources = sources
-		}
 	}
 	viewer, err := i.viewerPolicyWire(r, v, requestDevice(r), avatar)
 	if err != nil {
@@ -1444,9 +1425,7 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 	viewer["spoilerFree"] = spoilerFree
 	appDoc := i.appearanceDocument().forProfile(v.DefaultVelaSkinID)
 	navigation, err := i.screenNavigation(r.Context(), v, screenClient(r))
-	if frontend.OmitUnavailableHomeSource(r.Context(), "", "Vela", "plugin navigation", err) {
-		navigation = []object{}
-	} else if err != nil {
+	if err != nil {
 		return nil, err
 	}
 	surfaces, err := i.screenSurfaces(r, v)
@@ -1474,11 +1453,6 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 func (i *instance) rows(w http.ResponseWriter, r *http.Request) {
 	varyLanguage(w)
 	r = r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
-	var partial atomic.Bool
-	if placement := r.URL.Query().Get("placement"); r.PathValue("id") == "" && (placement == "" || placement == string(frontend.PlacementHome)) {
-		ctx := frontend.WithHomeSourceReporter(r.Context(), i.host.ReportHomeSourceFailure)
-		r = r.WithContext(frontend.WithHomeWorkPending(ctx, func() { partial.Store(true) }))
-	}
 	v, t, e := i.viewer(r)
 	if e != nil {
 		fail(w, e, r)
@@ -1518,10 +1492,6 @@ func (i *instance) rows(w http.ResponseWriter, r *http.Request) {
 	out := object{"items": rows, "continuation": continuation}
 	if pending != nil {
 		cacheDetail(w, r, out, pending)
-		return
-	}
-	if partial.Load() {
-		send(w, http.StatusOK, out)
 		return
 	}
 	cache(w, r, out)

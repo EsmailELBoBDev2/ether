@@ -89,6 +89,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 	}
 	fetch := limit
 	var out []frontend.Row
+	var err error
 	for {
 		sourceReq := req
 		sourceReq.Limit = fetch
@@ -178,11 +179,9 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 	}
 	out = filterOfferedRows(out, s.d.RowOffered)
 	if req.Purpose == "" {
-		fallback, fallbackErr := s.appendHomeFallback(ctx, req, out, limit)
-		if fallbackErr == nil {
-			out = fallback
-		} else if !frontend.OmitUnavailableHomeSource(ctx, "", "Recommendations", "library rows", fallbackErr) {
-			return nil, fallbackErr
+		out, err = s.appendHomeFallback(ctx, req, out, limit)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if s.d.Layout != nil {

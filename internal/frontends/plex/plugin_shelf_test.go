@@ -28,7 +28,7 @@ func (e *pluginShelfTestExperience) PluginLibraryRows(ctx context.Context, v *fr
 	return frontend.PluginShelfRows{Rows: rows, ScanTruncated: slices.ContainsFunc(rows, func(row frontend.Row) bool { return row.ScanTruncated })}, err
 }
 
-func TestPluginShelfSourceFailureKeepsStoredRows(t *testing.T) {
+func TestPluginShelfReadFailureIsRetryable(t *testing.T) {
 	movie := frontend.Title{Key: frontend.MovieKey(100), Type: frontend.TypeMovie, Title: "Healthy Movie", Year: 2025}
 	base := testServerDeps{
 		Catalog: &fakeCatalog{titles: map[frontend.RatingKey]frontend.Title{movie.Key: movie}},
@@ -40,14 +40,13 @@ func TestPluginShelfSourceFailureKeepsStoredRows(t *testing.T) {
 		},
 	}
 	var readErr error
-	stored := []frontend.Row{{ID: "plugin:9:shelf:featured", Title: "Featured", Items: kindClipItems()}}
 	exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
 		kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
 		read: func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error) {
-			if readErr != nil && !errors.Is(readErr, frontend.ErrNotAvailable) {
+			if readErr != nil {
 				return nil, fmt.Errorf("read plugin row: %w", readErr)
 			}
-			return stored, readErr
+			return []frontend.Row{{ID: "plugin:9:shelf:featured", Title: "Featured", Items: kindClipItems()}}, nil
 		},
 	}}
 	srv := newTestServer(testServerDeps{Experience: exp})
@@ -74,7 +73,7 @@ func TestPluginShelfSourceFailureKeepsStoredRows(t *testing.T) {
 		status     int
 		retryAfter string
 	}{
-		{errors.New("database read failed"), http.StatusServiceUnavailable, "1"},
+		{frontend.ErrNotAvailable, http.StatusServiceUnavailable, "1"},
 		{frontend.ErrNotFound, http.StatusNotFound, ""},
 		{frontend.ErrForbidden, http.StatusForbidden, ""},
 		{frontend.ErrUnauthorized, http.StatusUnauthorized, ""},
@@ -89,12 +88,6 @@ func TestPluginShelfSourceFailureKeepsStoredRows(t *testing.T) {
 	}
 
 	readErr = frontend.ErrNotAvailable
-	for _, path := range []string{"/hubs/sections/9", "/hubs/items?identifier=plugin:9:shelf:featured&contentDirectoryID=9", "/hubs/promoted?contentDirectoryID=9"} {
-		rr := serve(path)
-		if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Opening Cut") {
-			t.Fatalf("partial %s: status=%d headers=%v body=%s", path, rr.Code, rr.Header(), rr.Body.String())
-		}
-	}
 	const combined = "/hubs/promoted?contentDirectoryID=1,9"
 	if rr := serve(combined); rr.Code != http.StatusOK || rr.Header().Get("Retry-After") != "" || !strings.Contains(rr.Body.String(), "Healthy Movie") {
 		t.Fatalf("combined Home: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
@@ -225,7 +218,7 @@ func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
 	}
 
 	readErr = frontend.ErrNotAvailable
-	if rr := items(); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
+	if rr := items(); rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
 		t.Fatalf("empty timeout with no complete snapshot: status=%d headers=%v", rr.Code, rr.Header())
 	}
 	partial, readErr = false, nil

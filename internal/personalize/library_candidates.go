@@ -491,5 +491,5 @@ func mergeLibraryRow(original, local *candRow, section core.MediaType) *candRow 
 
 func reportRecommendationPending(ctx context.Context) {
 	core.ReportHomeWorkPending(ctx)
-	responseexpiry.From(ctx).MarkPartial()
+	responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool { return false }})
 }

@@ -89,7 +89,7 @@ func (i *instance) playlistArtwork(r *http.Request, v *frontend.Viewer, token st
 			Titles:     titles,
 			Kinds:      kinds,
 		})
-		if err != nil && !omitHomeArtwork(r.Context(), err) {
+		if err != nil {
 			return nil, err
 		}
 		for _, item := range images {

@@ -3143,6 +3143,7 @@
   "m_0698a55b198dca": "Undo the restore",
   "m_069902f43a1308": "Replaces the public address Ether detects for itself with this name or IP, and publishes that instead.",
   "m_0699518c3e7b40": "Finishing the database",
+  "m_069a2d0196692c": "Playback was paused for more than {minutes} minutes, so it was stopped.",
   "m_069a3d1a5f8ba4": "never",
   "m_069ad8848f495a": "Preview isn't available.",
   "m_069b02f306e862": "You trust one source more than the other, or one is limited by cost or bandwidth.",

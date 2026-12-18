@@ -259,6 +259,7 @@ type Server struct {
 	// janitor drops those whose client never reports again.
 	termMu       sync.Mutex
 	terms        map[string]termination
+	pauses       map[string]pauseMark
 	decisionArms frontend.DecisionArms
 
 	// Stalled-start watches and Dolby Vision base-layer fallbacks.

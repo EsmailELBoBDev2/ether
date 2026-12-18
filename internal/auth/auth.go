@@ -2241,7 +2241,7 @@ func (s *Service) UpdateUser(ctx context.Context, u core.User) error {
 		return core.ErrNotFound
 	}
 	s.gen.Add(1)
-	err = s.reload(ctx)
+	err = s.refreshViewer(ctx, u.ID)
 	s.notify("")
 	if err == nil {
 		name := u.Username

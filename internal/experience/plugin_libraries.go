@@ -2213,7 +2213,7 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 	ctx, pending := core.WithSearchPending(ctx)
 	subQ := q
 	subQ.Filter.Query = ""
-	subQ.Offset, subQ.Limit = 0, pluginSearchWindow
+	subQ.Offset, subQ.Limit, subQ.CountOnly = 0, pluginSearchWindow, false
 	subQ.StartAt, subQ.AdjacentTo = 0, 0
 	type titleRead struct {
 		items []core.Title
@@ -2479,7 +2479,7 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 	}
 	subQ := q
 	subQ.Filter.Query = ""
-	subQ.Offset, subQ.Limit = 0, window
+	subQ.Offset, subQ.Limit, subQ.CountOnly = 0, window, false
 	subQ.StartAt, subQ.AdjacentTo = 0, 0
 	var targets []core.Library
 	for _, lib := range libs {

@@ -236,6 +236,7 @@ type ServiceDeps struct {
 	// Scheduled lists metadata-only future episodes for one season. Nil means
 	// the host has not opted in. Callers must not resolve a release from it.
 	Scheduled               func(context.Context, core.RatingKey) ([]core.Title, error)
+	ScheduledSeasonBatch    func(context.Context, core.RatingKey, []core.RatingKey) (map[core.RatingKey][]core.Title, bool, error)
 	UpcomingEpisodesEnabled func() bool
 	// Grouped reports shows whose episode order is not the canonical season
 	// tree. Future episodes stay off those shows.
@@ -3183,6 +3184,17 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		candidates, err := search.Find(findCtx, v, query, types, window)
 		if err != nil {
 			return frontend.SearchPage{}, false, err
+		}
+		if q.Filter.MinRating > 0 || q.Filter.MaxRating > 0 {
+			// These indexed facts already travelled with the ranked rows.
+			// They do not depend on the release or library authorization read.
+			candidates = slices.DeleteFunc(candidates, func(title core.Title) bool {
+				if title.Key.IsPluginKey() || s.IsLocalPersonalKey(title.Key) {
+					return false
+				}
+				return q.Filter.MinRating > 0 && title.Rating < q.Filter.MinRating ||
+					q.Filter.MaxRating > 0 && title.Rating > q.Filter.MaxRating
+			})
 		}
 		candidates, err = s.visibleCandidates(findCtx, v, candidates)
 		if err != nil {

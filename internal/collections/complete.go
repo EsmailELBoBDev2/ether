@@ -28,22 +28,30 @@ func (s *Service) ListOwnedComplete(ctx context.Context, user *core.User, typ co
 		return nil, false, err
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].builtin && !rows[j].builtin })
-	out := make([]core.Collection, 0)
-	for _, row := range rows {
-		if !visible(row, user) || !row.spec.BrowseInApps || !typeMatches(row.spec, typ) {
-			continue
-		}
-		keys, ms, err := s.serveWithMembers(ctx, row, user, true)
-		if err != nil {
-			return nil, false, fmt.Errorf("collections: complete list: %w", err)
-		}
-		if len(keys) > 0 && (row.spec.MediaType != MediaMixed || typ == "" || len(s.sectionKeysFor(ctx, keys, typ)) > 0) {
-			out = append(out, s.collectionFor(ctx, row.withMembership(ms), user, typ, keys))
-		}
+	out, err := s.completeOwnedHeaders(ctx, rows, user, typ)
+	if err != nil {
+		return nil, false, err
 	}
 	out = append(out, s.listEphemeral(user, typ)...)
 	hideFranchises := s.catCfg != nil && s.catCfg().HideFranchiseCollections
 	return out, !hideFranchises && (typ == "" || typ == core.TypeMovie), nil
+}
+
+// completeOwnedHeaders resolves shared member facts once for a complete list.
+func (s *Service) completeOwnedHeaders(ctx context.Context, rows []*specRow, user *core.User, typ core.MediaType) ([]core.Collection, error) {
+	eligible := make([]*specRow, 0, len(rows))
+	match := core.RequestedCollectionListOptions(ctx).MatchTitle
+	for _, row := range rows {
+		if visible(row, user) && row.spec.BrowseInApps && typeMatches(row.spec, typ) &&
+			(match == nil || match(row.spec.Name)) {
+			eligible = append(eligible, row)
+		}
+	}
+	headers, err := s.completeCollectionHeaders(ctx, eligible, user, typ, core.RequestedCollectionListOptions(ctx).CountOnly)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(headers, func(c core.Collection) bool { return c.ChildCount == 0 }), nil
 }
 
 // IncludesFranchises reports whether the configured listing adds franchises
@@ -132,10 +140,14 @@ func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.Medi
 }
 
 func (s *Service) collectionHeaders(ctx context.Context, rows []*specRow, user *core.User, typ core.MediaType) ([]core.Collection, error) {
+	return s.completeCollectionHeaders(ctx, rows, user, typ, true)
+}
+
+func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow, user *core.User, typ core.MediaType, allowHeads bool) ([]core.Collection, error) {
 	var coldIDs []int64
 	var remaining []*specRow
 	var remainingIndexes []int
-	useHeads := (core.PublishedCollectionReads(ctx) || s.idx.current() == nil) && s.plainMemberViewer(user)
+	useHeads := allowHeads && (core.PublishedCollectionReads(ctx) || s.idx.current() == nil) && s.plainMemberViewer(user)
 	for i, row := range rows {
 		if useHeads && s.plainPersistedMembers(row) {
 			coldIDs = append(coldIDs, row.id)
@@ -382,17 +394,22 @@ func (s *Service) listCompleteUntil(ctx context.Context, user *core.User, typ co
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].builtin && !rows[j].builtin })
 	out := make([]core.Collection, 0)
-	for _, row := range rows {
-		if !visible(row, user) || !row.spec.BrowseInApps || !typeMatches(row.spec, typ) {
-			continue
-		}
-		keys, ms, err := s.serveWithMembers(ctx, row, user, true)
+	if accept == nil {
+		out, err = s.completeOwnedHeaders(ctx, rows, user, typ)
 		if err != nil {
-			return nil, fmt.Errorf("collections: complete list: %w", err)
+			return nil, err
 		}
-		if len(keys) > 0 && (row.spec.MediaType != MediaMixed || typ == "" || len(s.sectionKeysFor(ctx, keys, typ)) > 0) {
-			c := s.collectionFor(ctx, row.withMembership(ms), user, typ, keys)
-			if accept != nil {
+	} else {
+		for _, row := range rows {
+			if !visible(row, user) || !row.spec.BrowseInApps || !typeMatches(row.spec, typ) {
+				continue
+			}
+			keys, ms, err := s.serveWithMembers(ctx, row, user, true)
+			if err != nil {
+				return nil, fmt.Errorf("collections: complete list: %w", err)
+			}
+			if len(keys) > 0 && (row.spec.MediaType != MediaMixed || typ == "" || len(s.sectionKeysFor(ctx, keys, typ)) > 0) {
+				c := s.collectionFor(ctx, row.withMembership(ms), user, typ, keys)
 				yes, e := accept(c)
 				if e != nil {
 					return nil, e
@@ -400,8 +417,6 @@ func (s *Service) listCompleteUntil(ctx context.Context, user *core.User, typ co
 				if yes {
 					return []core.Collection{c}, nil
 				}
-			} else {
-				out = append(out, c)
 			}
 		}
 	}

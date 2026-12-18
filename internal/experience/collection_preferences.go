@@ -200,6 +200,7 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 		if e != nil {
 			return frontend.CollectionPage{}, e
 		}
+		var eligible []core.Collection
 		for _, c := range collections {
 			if q.AuthoredOnly && c.Key.Kind() != core.KindSmart || q.ServerOnly && c.OwnerUserID != 0 {
 				continue
@@ -207,14 +208,17 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 			if !matchesCollectionTitle(q.MatchTitle, c) || (q.Query != "" && !strings.Contains(strings.ToLower(c.Title), strings.ToLower(q.Query))) || c.Type != typ || seenKeys[c.Key] || !s.d.Visibility.CollectionAllowed(v, &c) || (c.OwnerUserID != 0 && c.OwnerUserID != v.ID) {
 				continue
 			}
-			members, e := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
-			if e != nil {
-				return frontend.CollectionPage{}, e
-			}
-			if len(members) == 0 {
+			eligible = append(eligible, c)
+		}
+		members, e := s.collectionItemsBatch(ctx, v, eligible)
+		if e != nil {
+			return frontend.CollectionPage{}, e
+		}
+		for _, c := range eligible {
+			if seenKeys[c.Key] || len(members[c.Key]) == 0 {
 				continue
 			}
-			c.ChildCount = len(members)
+			c.ChildCount = len(members[c.Key])
 			seenKeys[c.Key] = true
 			visible = append(visible, c)
 		}
@@ -366,6 +370,7 @@ func (s *Service) viewCollections(ctx context.Context, v *core.User, q frontend.
 	var allKeys []core.RatingKey
 	seenMemberKey := map[core.RatingKey]bool{}
 	seenColKey := map[core.RatingKey]bool{}
+	var eligible []core.Collection
 	for _, c := range collections {
 		if q.AuthoredOnly && c.Key.Kind() != core.KindSmart || q.ServerOnly && c.OwnerUserID != 0 {
 			continue
@@ -373,11 +378,15 @@ func (s *Service) viewCollections(ctx context.Context, v *core.User, q frontend.
 		if !matchesCollectionTitle(q.MatchTitle, c) || (q.Query != "" && !strings.Contains(strings.ToLower(c.Title), strings.ToLower(q.Query))) || c.Type != typ || seenColKey[c.Key] || !s.d.Visibility.CollectionAllowed(v, &c) || (c.OwnerUserID != 0 && c.OwnerUserID != v.ID) {
 			continue
 		}
-		members, err := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
-		if err != nil {
-			return frontend.CollectionPage{}, err
-		}
-		if len(members) == 0 {
+		eligible = append(eligible, c)
+	}
+	batch, err := s.collectionItemsBatch(ctx, v, eligible)
+	if err != nil {
+		return frontend.CollectionPage{}, err
+	}
+	for _, c := range eligible {
+		members := batch[c.Key]
+		if seenColKey[c.Key] || len(members) == 0 {
 			continue
 		}
 		seenColKey[c.Key] = true

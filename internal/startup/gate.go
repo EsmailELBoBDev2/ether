@@ -155,7 +155,8 @@ func (g *Gate) waitForOpen(ctx context.Context) bool {
 		g.openMu.Unlock()
 		return ctx.Err() == nil
 	}
-	if phase := g.Tracker.Phase(); phase == PhaseFailed || phase == PhaseStopping {
+	phase, failed := g.Tracker.watchFailure()
+	if phase == PhaseFailed || phase == PhaseStopping {
 		g.openMu.Unlock()
 		return false
 	}
@@ -167,6 +168,8 @@ func (g *Gate) waitForOpen(ctx context.Context) bool {
 	select {
 	case <-opened:
 		return g.IsOpen() && ctx.Err() == nil
+	case <-failed:
+		return false
 	case <-ctx.Done():
 		return false
 	}

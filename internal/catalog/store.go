@@ -1273,9 +1273,10 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, b
 
 // upsertItem is one title and its write options.
 type upsertItem struct {
-	t         core.Title
-	o         upsertOpts
-	committed func(core.Title, refreshOutcome, bool)
+	t              core.Title
+	o              upsertOpts
+	committed      func(core.Title, refreshOutcome, bool)
+	writesChildren bool // a transaction callback also writes this show's children
 }
 
 // upsertItems stores items in one transaction, each with its own options,
@@ -1335,6 +1336,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	var added []bool
 	var changed []bool
 	var aliases []sourceAliasWrite
+	var aliasLocks sourceAliasLocks
 	packedKeys := packedWriteKeys(titles)
 	var txOpts *sql.TxOptions
 	const networkBatchMin = 4
@@ -1363,6 +1365,11 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 	}
 	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+		if postgres {
+			if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
+				return err
+			}
+		}
 		fresh = fresh[:0]
 		clear(visible)
 		clear(outcomes)
@@ -1480,7 +1487,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
+		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys, &aliasLocks)
 		if err != nil {
 			return err
 		}
@@ -2522,6 +2529,16 @@ func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUp
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false
+	}
+	defer tx.Rollback()
+	if store.DialectOf(c.db) == store.Postgres {
+		keys := make([]core.RatingKey, 0, len(updates))
+		for _, update := range updates {
+			keys = append(keys, core.RatingKey(update.key))
+		}
+		if err := lockTitleBatchShows(ctx, tx, keys); err != nil {
+			return false
+		}
 	}
 	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=? AND title=? AND sort_title=?`)
 	if err != nil {

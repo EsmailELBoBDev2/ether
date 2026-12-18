@@ -34,7 +34,7 @@ func (c *Catalog) refreshShowTree(ctx context.Context, client TMDB, show core.Ti
 		seasons = append(seasons, core.RatingKey(season.SeasonNumber))
 	}
 	opts := upsertOpts{browsable: c.meetsThreshold(show), detail: true, replaceMetadata: true}
-	if err := c.upsertItems(ctx, []upsertItem{{t: show, o: opts}}, func(ctx context.Context, tx *sql.Tx) error {
+	if err := c.upsertItems(ctx, []upsertItem{{t: show, o: opts, writesChildren: true}}, func(ctx context.Context, tx *sql.Tx) error {
 		return c.removeMissingChildren(ctx, tx, show.Key, nil, seasons)
 	}); err != nil {
 		return err

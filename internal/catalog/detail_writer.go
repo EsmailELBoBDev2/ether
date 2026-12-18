@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -200,6 +201,105 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 // budgeted, so a heavy episode is stored rather than retried forever.
 func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o upsertOpts) error {
 	return c.upsertSeasonChunks(ctx, titles, o, nil, nil)
+}
+
+// A mixed batch must lock its show rows as well as its children's parents
+// before any statement can take a step-aside version or projection lock.
+func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, aliases sourceAliasLocks) error {
+	if len(aliases) == 0 && !slices.ContainsFunc(items, func(item upsertItem) bool {
+		return item.t.Type == core.TypeSeason || item.t.Type == core.TypeEpisode || item.writesChildren
+	}) {
+		return nil
+	}
+	if len(aliases) > 0 {
+		if err := beginAliasLockSnapshot(ctx, tx); err != nil {
+			return err
+		}
+	}
+	var shows, children []int64
+	var identityKeys []core.RatingKey
+	keys := aliases.appendKeys(nil)
+	for _, item := range items {
+		if item.o.checkIdentity {
+			identityKeys = append(identityKeys, item.t.Key)
+		}
+		switch item.t.Type {
+		case core.TypeMovie:
+			keys = append(keys, int64(item.t.Key))
+		case core.TypeShow:
+			shows = append(shows, int64(item.t.Key))
+		case core.TypeSeason, core.TypeEpisode:
+			shows = append(shows, int64(item.t.ShowKey))
+			children = append(children, int64(item.t.Key))
+		}
+	}
+	// Match operations take their identity advisory locks before title rows.
+	slices.Sort(identityKeys)
+	for _, key := range slices.Compact(identityKeys) {
+		if err := store.LockKey(ctx, store.Postgres, tx, "title-match:"+key.String()); err != nil {
+			return err
+		}
+	}
+	_, err := store.LockCatalogueTitles(ctx, tx, keys, shows, children)
+	return err
+}
+
+func lockTitleBatchShows(ctx context.Context, tx *sql.Tx, keys []core.RatingKey) error {
+	if !containsChildTitle(keys) {
+		return nil
+	}
+	titleKeys := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		titleKeys = append(titleKeys, int64(key))
+	}
+	_, err := store.LockCatalogueShows(ctx, tx, nil, titleKeys)
+	return err
+}
+
+func containsChildTitle(keys []core.RatingKey) bool {
+	return slices.ContainsFunc(keys, func(key core.RatingKey) bool {
+		return key.Kind() == core.KindSeason || key.Kind() == core.KindEpisode
+	})
+}
+
+func containsMultipleShows(keys []core.RatingKey) bool {
+	var first core.RatingKey
+	for _, key := range keys {
+		if key.Kind() == core.KindShow {
+			if first != 0 && first != key {
+				return true
+			}
+			first = key
+		}
+	}
+	return false
+}
+
+// execTitleUpdate keeps standalone updates in autocommit unless the write
+// includes children or multiple shows and must acquire ordered show locks.
+// shows names the parents of children selected by show_key in the update.
+func (c *Catalog) execTitleUpdate(ctx context.Context, keys []core.RatingKey, shows []int64, query string, args ...any) (sql.Result, error) {
+	db := store.WorkDB(ctx, c.db)
+	if store.DialectOf(db) != store.Postgres || (len(shows) == 0 && !containsChildTitle(keys) && !containsMultipleShows(keys)) {
+		return db.ExecContext(ctx, query, args...)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	titleKeys := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		titleKeys = append(titleKeys, int64(key))
+	}
+	if _, err := store.LockCatalogueShows(ctx, tx, shows, titleKeys); err != nil {
+		return nil, err
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
 }
 
 // Keep the publication header with the final chunk, even when a retry splits

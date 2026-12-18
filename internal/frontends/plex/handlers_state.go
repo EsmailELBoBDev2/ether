@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -351,6 +353,11 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	mc.Bandwidths = s.timelineBandwidths(pr, key, tids, ps)
 	mc.TranscodeSess = s.timelineTranscodeSessions(pr, key, tids)
 	mc.Size = len(mc.Bandwidths) + len(mc.TranscodeSess)
+	if !offline {
+		if limit, over := s.pauseLimitReached(tid, key, state, received); over {
+			s.setTermination(tid, pauseLimitReason(limit))
+		}
+	}
 	if reason, killed := s.takeTermination(tid); killed {
 		mc.Extra = []model.Attr{model.A("terminationCode", 2006), model.A("terminationText", reason)}
 		state = "stopped"
@@ -936,6 +943,52 @@ func (s *Server) terminateLocal(sid, reason string) bool {
 	return false
 }
 
+// pauseMark is when a player's unbroken run of paused timelines began.
+type pauseMark struct {
+	key   frontend.RatingKey
+	since time.Time
+	seen  time.Time
+}
+
+// pauseLimitReached reports that this player has reported "paused" on the
+// same item for longer than the paused-stream retention. Playback closes the
+// source and encoder at that point, but a Plex app left on its pause screen
+// keeps reporting, and Plex Web restarts the stream when its transcode ping
+// answers 404. Ending the player with a termination on this timeline is what
+// stops it. The clock is the player's own reports, so it also covers a pause
+// that outlives a server restart or a session that already expired.
+func (s *Server) pauseLimitReached(tid string, key frontend.RatingKey, state string, now time.Time) (time.Duration, bool) {
+	s.termMu.Lock()
+	defer s.termMu.Unlock()
+	if state != "paused" {
+		delete(s.pauses, tid)
+		return 0, false
+	}
+	p, ok := s.pauses[tid]
+	if !ok || p.key != key {
+		if s.pauses == nil {
+			s.pauses = map[string]pauseMark{}
+		}
+		s.pauses[tid] = pauseMark{key: key, since: now, seen: now}
+		return 0, false
+	}
+	p.seen = now
+	s.pauses[tid] = p
+	limit := s.cfg().Server.PausedStreamRetention()
+	if limit <= 0 {
+		limit = core.PausedSessionRetention
+	}
+	if now.Sub(p.since) <= limit {
+		return 0, false
+	}
+	delete(s.pauses, tid)
+	return limit, true
+}
+
+func pauseLimitReason(limit time.Duration) string {
+	return fmt.Sprintf("This stream was paused for more than %d minutes, so it was stopped.", int(limit/time.Minute))
+}
+
 // termination is an owner stream kill awaiting the client's next timeline.
 type termination struct {
 	reason    string
@@ -994,6 +1047,11 @@ func (s *Server) expireTerminations(now time.Time, ttl time.Duration) {
 	s.decisionArms.Expire(now)
 	s.termMu.Lock()
 	defer s.termMu.Unlock()
+	for tid, p := range s.pauses {
+		if now.Sub(p.seen) > ttl {
+			delete(s.pauses, tid)
+		}
+	}
 	for tid, t := range s.terms {
 		if now.Sub(t.at) > ttl {
 			delete(s.terms, tid)

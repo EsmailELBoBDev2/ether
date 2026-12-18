@@ -378,8 +378,9 @@ func TestViewsCopyRepairedSpansAndOversizedSegments(t *testing.T) {
 			e := newTestEngine(t, fetcher, nil, Options{HotBufferBytes: maxLentSegmentBytes, ReadAheadMin: 1, ReadAheadMax: 1})
 			src := openSource(t, e, "views-cap-"+tc.name, doc).(*source)
 			pf := src.plan.vols[0]
-			// Warm slot 0 so it is lent first.
-			if _, err := src.ReadAtContext(context.Background(), make([]byte, 16), 0); err != nil {
+			// Warm only slot 0 so it is lent first and slot 1 remains
+			// available for the repaired span or oversized fetch.
+			if _, err := src.ReadMetadataAtContext(context.Background(), make([]byte, 16), 0); err != nil {
 				t.Fatal(err)
 			}
 			key := segKey{src.rel.digest, pf.cacheSlot(1)}

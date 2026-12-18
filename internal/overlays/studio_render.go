@@ -562,7 +562,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				rightW := innerGap + font.MeasureString(face, ageLabel).Ceil() + padX
 				if certificate != nil {
 					rightW = certificationWidth(certificate, height-6) + 8
-				} else if cfg.AgeStyleSelected {
+				} else if cfg.AgeStyleSelected || cfg.AgeRatingFormat == AgeRatingBadge {
 					rightW = max(height, rightW) + 4
 				}
 				width = leftW + 1 + rightW
@@ -922,12 +922,12 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		})
 	}
 
-	shieldFallback := cfg.AgeStyleSelected && cfg.AgeRatingFormat == AgeRatingBadge && elements.certificationImage == nil
+	shieldFallback := cfg.AgeRatingFormat == AgeRatingBadge && elements.certificationImage == nil
 
 	// 4. Quality & age marks layer
 	if !topPlan.qualityRect.Empty() {
 		addBuiltin("marks", "marks", topPlan.qualitySample, func(target *image.RGBA) error {
-			return s.paintPlannedQuality(target, topPlan, cfg, tint, scoreColor, posterAccent, customAccent, scale)
+			return s.paintPlannedQuality(target, topPlan, cfg, tint, scoreColor, customAccent, scale)
 		})
 		layers[len(layers)-1].ageShieldFallback = shieldFallback && topPlan.showsAge
 	}
@@ -1457,7 +1457,7 @@ func qualityChipColors(tok string, tint color.NRGBA) (fill, border, ink color.NR
 	}
 }
 
-func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Settings, tint, scoreColor, posterAccent, customAccent color.NRGBA, scale float64) error {
+func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Settings, tint, scoreColor, customAccent color.NRGBA, scale float64) error {
 	bg := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 220}
 	border := color.NRGBA{R: 255, G: 255, B: 255, A: 92}
 	ink := color.NRGBA{R: 250, G: 251, B: 253, A: 255}
@@ -1534,7 +1534,7 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 			paintCertification(dst, plan.qualityCertificate, plan.qualityRect)
 			return nil
 		}
-		return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityText, plan.qualityFont, cfg.AgeStyle, tint, scale)
+		return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityText, plan.qualityFont, cfg.studioAgeStyle(), tint, scale)
 	case QualityStyleQualityAge:
 		if plan.qualitySplitX > 0 && plan.qualityAge != "" {
 			return s.paintQualityAgeSplitPill(dst, plan, cfg, bg, border, ink, tint, scale)
@@ -1544,7 +1544,7 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 				paintCertification(dst, plan.qualityCertificate, plan.qualityRect)
 				return nil
 			}
-			return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityAge, plan.qualityFont, cfg.AgeStyle, tint, scale)
+			return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityAge, plan.qualityFont, cfg.studioAgeStyle(), tint, scale)
 		}
 		fallthrough
 	default:
@@ -1604,8 +1604,8 @@ func (s *Service) paintQualityAgeSplitPill(dst *image.RGBA, plan topZonePlan, cf
 		drawCenteredText(dst, face, fitStudioLabel(face, plan.qualityText, leftRect.Dx()-8), leftRect, ink)
 		if plan.qualityCertificate != nil {
 			paintCertification(dst, plan.qualityCertificate, rightRect.Inset(3))
-		} else if cfg.AgeStyleSelected {
-			return s.paintAgeBadgeAt(dst, rightRect.Inset(2), plan.qualityAge, plan.qualityFont, cfg.AgeStyle, tint, scale)
+		} else if cfg.AgeStyleSelected || cfg.AgeRatingFormat == AgeRatingBadge {
+			return s.paintAgeBadgeAt(dst, rightRect.Inset(2), plan.qualityAge, plan.qualityFont, cfg.studioAgeStyle(), tint, scale)
 		} else {
 			drawCenteredText(dst, face, fitStudioLabel(face, strings.ToUpper(strings.TrimSpace(plan.qualityAge)), rightRect.Dx()-6), rightRect, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
 		}
@@ -1664,7 +1664,7 @@ func (s *Service) paintStandaloneAge(dst *image.RGBA, ageText string, certificat
 		paintCertification(dst, certificate, candidate)
 		return nil
 	}
-	return s.paintAgeBadgeAt(dst, candidate, label, fs, cfg.AgeStyle, tint, scale)
+	return s.paintAgeBadgeAt(dst, candidate, label, fs, cfg.studioAgeStyle(), tint, scale)
 }
 
 // Render the card samples with the same shapes, font and artwork as the poster.
@@ -1678,16 +1678,16 @@ func (s *Service) paintAgeStylePreviews(ctx context.Context, preview *canvasPrev
 		key = certificationBadgeKey("US", "PG-13")
 	}
 	certificate := loadCertificationBadge(ctx, key)
+	face, err := s.renderFace(13.5)
+	if err != nil {
+		return err
+	}
+	width := min(108, max(33, font.MeasureString(face, strings.ToUpper(label)).Ceil()+28))
+	face.Close()
+	rect := image.Rect((112-width)/2, 2, (112+width)/2, 35)
 	preview.AgeStylePreviews = make(map[string]string, 4)
 	for _, style := range []string{"official", AgeStyleShield, AgeStylePill, AgeStyleMinimal} {
 		sample := image.NewRGBA(image.Rect(0, 0, 112, 37))
-		face, err := s.renderFace(13.5)
-		if err != nil {
-			return err
-		}
-		width := min(108, max(33, font.MeasureString(face, strings.ToUpper(label)).Ceil()+28))
-		face.Close()
-		rect := image.Rect((112-width)/2, 2, (112+width)/2, 35)
 		if style == "official" && certificate != nil {
 			paintCertification(sample, certificate, sample.Bounds().Inset(2))
 		} else if err := s.paintAgeBadgeAt(sample, rect, label, 13.5, style, tint, 1); err != nil {

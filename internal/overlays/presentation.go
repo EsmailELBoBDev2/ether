@@ -127,7 +127,7 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	}
 	regions, _ := contentrating.ViewerRegions(ctx)
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
-	if (evalCfg.AgeRatingFormat == AgeRatingBadge || preview != nil) && len(regions) == 0 {
+	if (evalCfg.AgeRatingFormat == AgeRatingBadge || evalCfg.AgeStyleSelected || preview != nil) && len(regions) == 0 {
 		var serverRegion string
 		if s.o.CatalogRegion != nil {
 			serverRegion = s.o.CatalogRegion()
@@ -140,6 +140,9 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		preview.ageBadgeKey = certificationBadgeKey(country, label)
 		preview.ageText = strings.TrimSpace(t.ContentRating)
 		preview.officialAgeText = strings.TrimSpace(label)
+		if preview.ageText == "" {
+			preview.ageText = preview.officialAgeText
+		}
 	}
 	return plan
 }
@@ -192,13 +195,15 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	enabled := cfg.Enabled && !out.EpisodeBadgesOff
 	studio := cfg.UsesStudioCompositor()
 	age, badge := t.ContentRating, ""
-	if enabled && cfg.ShowAgeRating() && cfg.AgeRatingFormat == AgeRatingBadge {
+	if enabled && cfg.ShowAgeRating() && (cfg.AgeRatingFormat == AgeRatingBadge || (cfg.AgeStyleSelected && age == "")) {
 		if len(regions) == 0 {
 			regions = contentrating.PreferredRegions(lang, "")
 		}
 		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
-		badge = certificationBadgeKey(country, label)
-		if badge != "" || (cfg.AgeStyleSelected && studio && age == "") {
+		if cfg.AgeRatingFormat == AgeRatingBadge {
+			badge = certificationBadgeKey(country, label)
+		}
+		if badge != "" || (studio && age == "") {
 			age = label
 		}
 	}

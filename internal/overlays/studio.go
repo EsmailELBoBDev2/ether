@@ -567,6 +567,14 @@ func (v Settings) UsesStudioCompositor() bool {
 	return false
 }
 
+// studioAgeStyle is the typographic style used when no artwork is painted.
+func (v Settings) studioAgeStyle() string {
+	if v.AgeRatingFormat == AgeRatingBadge {
+		return AgeStyleShield
+	}
+	return v.AgeStyle
+}
+
 // ShowAgeRating reports whether content ratings (PG-13, TV-MA, etc.) are
 // allowed in studio quality/age badges. Defaults to true when unspecified.
 func (v Settings) ShowAgeRating() bool {

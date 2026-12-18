@@ -646,7 +646,6 @@ export function PosterInspector({
   const hasAgeMarks =
     settings.quality &&
     (settings.qualityStyle === "age_only" || settings.qualityStyle === "quality_age");
-  const hasStandaloneAge = layers.some((layer) => layer.kind === "age");
   const hasVisibleStandaloneAge = layers.some((layer) => layer.kind === "age" && !layer.hidden);
   const ageStyleControl = (
     <VisualCardGrid<"official" | Exclude<AgeStyle, "">>
@@ -1735,7 +1734,7 @@ export function PosterInspector({
             disabled={disabled}
             onChange={(ageRating) => commitPatch({ ageRating })}
           />
-          {!hasStandaloneAge && !hasAgeMarks ? (
+          {!hasVisibleStandaloneAge && !hasAgeMarks ? (
             <SegmentedToggle<"badge" | "text">
               label={t("Show the age rating as")}
               disabled={disabled}

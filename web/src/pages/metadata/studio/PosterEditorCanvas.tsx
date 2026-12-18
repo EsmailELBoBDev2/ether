@@ -136,7 +136,9 @@ function stripGeometryForFetch(settings: Overlays): Overlays {
         objects[id] =
           id === "network" && srcCanvas.networkColor === "auto"
             ? { x: placement.x, y: placement.y, scale: placement.scale }
-            : {};
+            : id === "age" && placement.hidden
+              ? { hidden: true }
+              : {};
       }
     }
 

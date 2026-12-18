@@ -37,9 +37,11 @@ type certificationAsset struct {
 	img  image.Image
 }
 
+var certificationLabelDashes = strings.NewReplacer("‐", "-", "‑", "-", "–", "-", "_", "-")
+
 func certificationBadgeKey(country, label string) string {
 	label = strings.ToLower(strings.Join(strings.Fields(label), ""))
-	label = strings.NewReplacer("‐", "-", "‑", "-", "–", "-", "_", "-").Replace(label)
+	label = certificationLabelDashes.Replace(label)
 	switch country {
 	case "US", "PR", "VI":
 		country = "US"
@@ -92,7 +94,8 @@ func loadCertificationBadge(ctx context.Context, key string) image.Image {
 }
 
 func certificationWidth(img image.Image, height int) int {
-	return max(1, height*img.Bounds().Dx()/img.Bounds().Dy())
+	bounds := img.Bounds()
+	return max(1, (height*bounds.Dx()+bounds.Dy()-1)/bounds.Dy())
 }
 
 func paintCertification(dst *image.RGBA, badge image.Image, rect image.Rectangle) {

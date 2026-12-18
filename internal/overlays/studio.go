@@ -695,8 +695,8 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.RibbonText = sanitizeLabel(ov.RibbonText)
 	ov.RibbonColor = strings.ToLower(strings.TrimSpace(ov.RibbonColor))
 	ov.QualityStyle = strings.ToLower(strings.TrimSpace(ov.QualityStyle))
-	ov.AgeRatingFormat = strings.ToLower(strings.TrimSpace(v.AgeRatingFormat))
-	v.AgeStyle = strings.ToLower(strings.TrimSpace(ov.AgeStyle))
+	ov.AgeRatingFormat = strings.ToLower(strings.TrimSpace(ov.AgeRatingFormat))
+	ov.AgeStyle = strings.ToLower(strings.TrimSpace(ov.AgeStyle))
 	ov.Canvas = normalizeCanvas(ov.Canvas)
 	return ov
 }

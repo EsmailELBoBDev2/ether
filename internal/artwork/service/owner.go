@@ -66,7 +66,15 @@ func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 		t   *core.Title
 		err error
 	)
-	if a.isPersonalKey(req.Item) {
+	if req.Item.IsPluginKey() {
+		if a.PluginItem == nil {
+			return core.ErrNotFound
+		}
+		t, _, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
+		if err != nil || t == nil || t.Key != req.Item {
+			return core.ErrNotFound
+		}
+	} else if a.isPersonalKey(req.Item) {
 		t, err = a.PersonalItem(ctx, req.Viewer, req.Device, req.Item)
 		if err != nil || t == nil {
 			return core.ErrNotFound

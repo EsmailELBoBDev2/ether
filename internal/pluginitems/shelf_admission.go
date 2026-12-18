@@ -29,7 +29,9 @@ func init() {
 	}
 	// The admission index is derived. A restored catalogue is served by
 	// the exact SQL policy until the next policy write publishes a generation.
-	store.RegisterViewerPurge("pluginitems", []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"}, purgeShelfAdmissionViewer)
+	viewerTables := []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"}
+	store.RegisterViewerPurge("pluginitems", viewerTables, purgeShelfAdmissionViewer)
+	store.RegisterViewerMerge("pluginitems", viewerTables, mergeShelfAdmissionViewer)
 	store.RegisterLocalTable("plugin_shelf_admission")
 	store.RegisterLocalTable("plugin_shelf_admission_facet")
 	store.RegisterLocalTable(shelfCollectionAdmissionTable)
@@ -285,6 +287,26 @@ func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) 
 		return err
 	}
 	return removeViewerShelfLibraries(ctx, tx, d, viewerID, libraries)
+}
+
+func mergeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, from, into int64) error {
+	fromLibraries, err := viewerShelfLibraryIDs(ctx, tx, from)
+	if err != nil {
+		return err
+	}
+	libraries, err := shelfLibraryIDs(ctx, tx, `SELECT DISTINCT library_id FROM state_recording_hidden
+		WHERE user_id IN (?,?) ORDER BY library_id`, from, into)
+	if err != nil {
+		return err
+	}
+	d, err := store.ViewerTransactionDialect(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := lockShelfLibraries(ctx, tx, d, append(libraries, fromLibraries...)); err != nil {
+		return err
+	}
+	return removeViewerShelfLibraries(ctx, tx, d, from, fromLibraries)
 }
 
 func viewerShelfLibraryIDs(ctx context.Context, tx *sql.Tx, viewer int64) ([]core.LibraryID, error) {
@@ -721,6 +743,11 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 func markShelfAdmissionKeys(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []core.RatingKey) error {
 	var seqs []int64
 	for _, key := range keys {
+		if parent, _, part := key.PluginPart(); part {
+			key = parent
+		} else if parent, _, chapter := key.PluginChapter(); chapter {
+			key = parent
+		}
 		if seq := key.PluginSeq(); seq > 0 {
 			seqs = append(seqs, seq)
 		}
@@ -731,7 +758,9 @@ func markShelfAdmissionKeys(ctx context.Context, tx *sql.Tx, d store.Dialect, ke
 	set, bind := numberSet(d == store.Postgres, seqs)
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
 		SELECT library_id,item_ref FROM plugin_items WHERE seq IN (`+set+`)
-		ORDER BY library_id,item_ref ON CONFLICT DO NOTHING`, bind)
+		UNION SELECT i.library_id,i.item_ref FROM plugin_item_parts p JOIN plugin_items i ON i.item_ref=p.item_ref
+			WHERE p.seq IN (`+set+`)
+		ORDER BY library_id,item_ref ON CONFLICT DO NOTHING`, bind, bind)
 	return err
 }
 

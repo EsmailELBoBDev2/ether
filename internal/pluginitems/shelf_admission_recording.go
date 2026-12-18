@@ -20,17 +20,30 @@ CREATE INDEX plugin_shelf_admission_recording_policy ON plugin_shelf_admission_r
 func init() {
 	store.RegisterAfter("pluginitems", "state_recording_prefs")
 	store.RegisterLocalTable("plugin_shelf_admission_recording_viewer")
-	store.RegisterRecordingShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer, library int64, changed []core.RatingKey) error {
-		if len(changed) == 0 {
+	store.RegisterRecordingShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer int64, changed map[int64][]core.RatingKey) error {
+		var libraries []core.LibraryID
+		var keys []core.RatingKey
+		for library, affected := range changed {
+			if len(affected) != 0 {
+				libraries = append(libraries, core.LibraryID(library))
+				keys = append(keys, affected...)
+			}
+		}
+		if len(libraries) == 0 {
 			return nil
 		}
-		if err := markShelfAdmissionKeys(ctx, tx, d, changed); err != nil {
+		if err := markShelfAdmissionKeys(ctx, tx, d, keys); err != nil {
 			return err
 		}
-		if err := maintainShelfAdmissions(ctx, tx, d, core.LibraryID(library)); err != nil {
+		if err := maintainShelfAdmissions(ctx, tx, d, libraries...); err != nil {
 			return err
 		}
-		return publishShelfRecordingAdmission(ctx, tx, viewer, core.LibraryID(library))
+		for _, library := range libraries {
+			if err := publishShelfRecordingAdmission(ctx, tx, viewer, library); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +25,46 @@ CREATE TABLE state_recording_pref(user_id INTEGER NOT NULL, library_id INTEGER N
 CREATE TABLE state_recording_hidden(user_id INTEGER NOT NULL, item_key INTEGER NOT NULL, library_id INTEGER NOT NULL, recording TEXT NOT NULL, PRIMARY KEY(user_id, item_key));
 CREATE INDEX state_recording_hidden_recording ON state_recording_hidden(user_id, library_id, recording);`)
 	store.RegisterViewerTable("state", "state_recording_pref", "user_id", store.ViewerMergeMove, "library_id", "recording")
-	store.RegisterViewerTable("state", "state_recording_hidden", "user_id", store.ViewerMergeMove, "item_key")
+	store.RegisterViewerPurge("state", []string{"state_recording_hidden"}, func(ctx context.Context, tx *sql.Tx, id int64) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM state_recording_hidden WHERE user_id=?", id)
+		return err
+	})
+	store.RegisterViewerMerge("state", []string{"state_recording_hidden"}, mergeRecordingHides)
+}
+
+func mergeRecordingHides(ctx context.Context, tx *sql.Tx, from, into int64) error {
+	rows, err := tx.QueryContext(ctx, `INSERT INTO state_recording_hidden(user_id,item_key,library_id,recording)
+		SELECT ?,item_key,library_id,recording FROM state_recording_hidden WHERE user_id=?
+		ON CONFLICT(user_id,item_key) DO NOTHING RETURNING library_id,item_key`, into, from)
+	if err != nil {
+		return err
+	}
+	changed := make(map[int64][]core.RatingKey)
+	for rows.Next() {
+		var library int64
+		var key core.RatingKey
+		if err := rows.Scan(&library, &key); err != nil {
+			rows.Close()
+			return err
+		}
+		changed[library] = append(changed[library], key)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM state_recording_hidden WHERE user_id=?", from); err != nil {
+		return err
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	d, err := store.ViewerTransactionDialect(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return store.MaintainRecordingShelfLibraries(ctx, tx, d, into, changed)
 }
 
 // SetRecordingPreference records a viewer's preferred release of a recording

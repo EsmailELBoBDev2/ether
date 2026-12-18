@@ -107,11 +107,6 @@ type personalIdentitySlot struct {
 	shelves []personalShelf
 }
 
-type personalLoad struct {
-	done    chan struct{}
-	shelves []personalShelf
-}
-
 type personalCredit struct {
 	viewer    frontend.Viewer
 	device    frontend.Device
@@ -126,7 +121,6 @@ type personalIdentityCache struct {
 	items        map[string]personalIdentitySlot
 	saved        map[string][]personalShelf
 	loaded       map[string]personalIdentitySlot
-	loading      map[string]*personalLoad
 	inflight     map[string]chan struct{}
 	pending      []personalCredit
 	issueTimer   *time.Timer
@@ -140,8 +134,6 @@ type personalIdentityCache struct {
 // library list waits for foreground play preparations to finish. After it
 // the save runs anyway.
 const personalSaveDeferLimit = 10 * time.Second
-
-var personalWarmDevice = frontend.Device{ID: "ether-personal-home-web", Client: "Ether", Platform: "Web"}
 
 type policyGeneration interface {
 	PolicyGeneration(context.Context) (int64, error)
@@ -235,21 +227,20 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 			})
 		}
 		defer finished()
-		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-		defer cancel()
-		loaded := i.loadPersonalShelves(ctx, &viewer, dev)
-		if loaded == nil {
+		ctx, finish, admitted := frontend.StartHomeBuild(parent, func(stage string) {
+			if i.host.Log != nil {
+				i.host.Log.Warn("Personal shelves took too long to load", "protocol", i.protocol, "stage", stage)
+			}
+		})
+		if !admitted {
 			return
 		}
-		identities := make([]personalShelf, len(loaded))
-		for n, shelf := range loaded {
-			shelf.titles = nil
-			shelf.row.Entries = nil
-			shelf.row.Items = nil
-			shelf.row.Handle = ""
-			identities[n] = shelf
+		defer finish()
+		loaded := i.loadPersonalShelves(ctx, &viewer, dev)
+		if loaded == nil || ctx.Err() != nil || i.policyGeneration(ctx) != gen {
+			return
 		}
-		save := i.cachePersonalIdentities(key, gen, cfg, &viewer, identities)
+		save := i.rememberLoaded(key, gen, cfg, &viewer, loaded)
 		// Waiters need the list, not the disk copy: release them first.
 		finished()
 		if save != nil {
@@ -471,7 +462,7 @@ func (i *instance) savePersonalIdentities(save *personalHomeSave) {
 }
 
 // PreparePersonalHomes loads the last saved library list before the listener
-// accepts clients, then refreshes each viewer without waiting for a model.
+// accepts clients. Live shelves load when a viewer opens Home.
 func (i *instance) PreparePersonalHomes(ctx context.Context) {
 	if i.host.PersonalHomes == nil {
 		return
@@ -480,11 +471,6 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 	users, err := i.host.PersonalHomes.PersonalHomeViewers(ctx)
 	if err != nil {
 		return
-	}
-	var gen int64
-	demandOnly := frontend.SmallHostHomeRead(ctx)
-	if !demandOnly {
-		gen = i.policyGeneration(ctx)
 	}
 	for _, user := range users {
 		body, err := i.host.PersonalHomes.LoadPersonalHome(ctx, string(i.protocol), user.ID, personalConfigKey(cfg))
@@ -501,38 +487,13 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 		}
 		i.personal.saved[personalSavedKey(string(i.protocol), user.ID, cfg)] = shelves
 		i.personal.mu.Unlock()
-		if !demandOnly {
-			i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
-		}
 	}
 }
 
-// RefreshPersonalHome rebuilds one viewer's libraries after a model lands.
-// It does not wait for the build that just finished.
+// RefreshPersonalHome marks a viewer's shelves for refresh on their next visit.
 func (i *instance) RefreshPersonalHome(userID int64) {
-	if i.host.PersonalHomes == nil || userID == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(i.life, 2*time.Second)
-	defer cancel()
-	users, err := i.host.PersonalHomes.PersonalHomeViewers(ctx)
-	if err != nil {
-		return
-	}
-	cfg := i.personalConfig()
-	i.InvalidatePersonalHome(userID)
-	for _, user := range users {
-		if user.ID != userID {
-			continue
-		}
-		gen := i.policyGeneration(ctx)
-		i.personal.mu.Lock()
-		_, active := i.personal.saved[personalSavedKey(string(i.protocol), user.ID, cfg)]
-		i.personal.mu.Unlock()
-		if active {
-			i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
-		}
-		return
+	if userID != 0 {
+		i.InvalidatePersonalHome(userID)
 	}
 }
 
@@ -787,8 +748,7 @@ func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number 
 	return personalShelf{}, false
 }
 
-// loadedPersonalShelves reads home once for a burst of Latest calls. Swiftfin
-// asks for every view at once; each call used to rebuild and authorize home.
+// loadedPersonalShelves shares one detached build between Home and shelf reads.
 func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) []personalShelf {
 	cfg := i.personalConfig()
 	if v == nil || i.host.Experience == nil || dev.ID == "" {
@@ -797,44 +757,31 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 	key := personalCacheKey(string(i.protocol), v, dev, cfg)
 	gen := i.policyGeneration(ctx)
 	i.personal.mu.Lock()
-	if i.personal.loaded != nil {
-		if slot, ok := i.personal.loaded[key]; ok && slot.gen == gen && time.Since(slot.at) < personalIdentityTTL {
-			shelves := cloneLoaded(slot.shelves)
-			i.personal.mu.Unlock()
-			return shelves
-		}
-	}
-	if i.personal.loading != nil {
-		if call, ok := i.personal.loading[key]; ok {
-			i.personal.mu.Unlock()
-			select {
-			case <-call.done:
-				return cloneLoaded(call.shelves)
-			case <-ctx.Done():
-				return nil
-			}
-		}
-	}
-	call := &personalLoad{done: make(chan struct{})}
-	if i.personal.loading == nil {
-		i.personal.loading = map[string]*personalLoad{}
-	}
-	i.personal.loading[key] = call
+	slot, ok := i.personal.loaded[key]
 	i.personal.mu.Unlock()
-
-	loaded := i.loadPersonalShelves(ctx, v, dev)
-	if loaded != nil {
-		i.rememberLoaded(key, gen, cfg, v, loaded)
+	if ok && slot.gen == gen && time.Since(slot.at) < personalIdentityTTL {
+		return cloneLoaded(slot.shelves)
 	}
-	call.shelves = loaded
-	close(call.done)
-	i.personal.mu.Lock()
-	delete(i.personal.loading, key)
-	i.personal.mu.Unlock()
-	return cloneLoaded(loaded)
+	done := i.warmPersonalIdentities(key, gen, cfg, v, dev)
+	if ok && slot.gen == gen {
+		return cloneLoaded(slot.shelves)
+	}
+	wait, cancel := context.WithTimeout(ctx, personalConfigurationWait)
+	defer cancel()
+	select {
+	case <-done:
+		i.personal.mu.Lock()
+		slot = i.personal.loaded[key]
+		i.personal.mu.Unlock()
+		if slot.gen == gen && i.policyGeneration(ctx) == gen {
+			return cloneLoaded(slot.shelves)
+		}
+	case <-wait.Done():
+	}
+	return nil
 }
 
-func (i *instance) rememberLoaded(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, loaded []personalShelf) {
+func (i *instance) rememberLoaded(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, loaded []personalShelf) *personalHomeSave {
 	i.personal.mu.Lock()
 	if i.personal.loaded == nil {
 		i.personal.loaded = map[string]personalIdentitySlot{}
@@ -849,7 +796,7 @@ func (i *instance) rememberLoaded(key string, gen int64, cfg personalHomeConfig,
 		shelf.row.Handle = ""
 		identities[n] = shelf
 	}
-	i.storePersonalIdentities(key, gen, cfg, v, identities)
+	return i.cachePersonalIdentities(key, gen, cfg, v, identities)
 }
 
 func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf personalShelf) map[string]any {
@@ -1199,6 +1146,7 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 		// view folder with SortBy=SortName). Real Jellyfin answers an unknown
 		// parent with an empty page, never 404, and the Latest/Resume paths
 		// below already do this; do the same here so the folder still opens.
+		w.Header().Set("Cache-Control", "no-store")
 		offset := queryInt(r, "StartIndex", 0)
 		i.replyItems(w, r, i.queryResult([]any{}, 0, offset))
 		return

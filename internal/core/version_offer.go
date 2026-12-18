@@ -25,7 +25,7 @@ type versionOffer struct {
 }
 
 // ErrVersionLanguageMissing reports that a language slot has no matching release.
-var ErrVersionLanguageMissing = fmt.Errorf("no release matches the version's audio language: %w", ErrNotAvailable)
+var ErrVersionLanguageMissing = fmt.Errorf("no release matches the version's audio language: %w", ErrVersionUnavailable)
 
 // WithVersionOffer carries the concrete release shown for a logical slot.
 // The resolver still checks current policy and availability before opening it.

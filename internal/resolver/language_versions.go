@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -59,7 +60,7 @@ func (s *Service) releaseAudioLanguages(rel core.Release, original string) []str
 // A source language or a known audio track is evidence about the release itself.
 func untaggedLanguageCandidate(rel core.Release, probed []string) bool {
 	return len(rel.Info.Languages) == 0 && len(probed) == 0 &&
-		len(estimateAudioLanguages(rel.Info, "", rel.SourceLanguage)) == 0
+		strings.TrimSpace(rel.SourceLanguage) == ""
 }
 
 // menuAudioCandidates is acceptableVariantAudio plus the releases a

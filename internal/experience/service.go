@@ -1679,7 +1679,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		}
 		d.Extras = extras
 	}
-	if req.ExtrasOnly || req.MarkersOnly {
+	if req.ExtrasOnly || req.MarkersOnly || req.VersionsOnly {
 		return d, nil
 	}
 	d.UserData, err = s.d.State.Get(ctx, v.ID, title.Key)

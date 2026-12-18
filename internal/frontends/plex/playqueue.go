@@ -286,7 +286,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			p.Selected = rand.IntN(len(p.Items))
 			frontend.ShuffleQueue(p)
 		}
-		if usesSharedSubtitleProbe(pr) && !googleTVStreamer(pr) && p.Selected >= 0 && p.Selected < len(p.Items) {
+		if usesSharedSubtitleProbe(pr) && p.Selected >= 0 && p.Selected < len(p.Items) {
 			finishCreation = s.queueProbeWaits.beginCreation(queueProbeKey{pr.User.ID, pr.ClientID, p.Items[p.Selected].ID})
 		}
 	})

@@ -31,11 +31,11 @@ const (
 
 const (
 	queuePlayProbeWait       = 8 * time.Second
-	fireTVQueuePlayProbeWait = time.Second
+	coldTVQueuePlayProbeWait = time.Second
 )
 
 func usesSharedSubtitleProbe(pr *Request) bool {
-	return plexMobileOrTVBedrockClient(pr) && !plexFireTV(pr)
+	return plexMobileOrTVBedrockClient(pr) && !plexFireTV(pr) && !googleTVStreamer(pr)
 }
 
 func plexFireTV(pr *Request) bool {
@@ -156,8 +156,8 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	if !sharedTracks && plexMobileOrTVBedrockClient(pr) {
 		wait = playIntentProbeWait
 	}
-	if !exact && plexFireTV(pr) {
-		wait = fireTVQueuePlayProbeWait
+	if !exact && (plexFireTV(pr) || googleTVStreamer(pr)) {
+		wait = coldTVQueuePlayProbeWait
 	}
 	deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), wait)
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)

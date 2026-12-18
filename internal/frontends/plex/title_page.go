@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -30,6 +31,7 @@ type titlePageDevice struct {
 }
 
 type titlePageLookup struct {
+	order     uint64
 	title     frontend.RatingKey
 	searchAll bool
 	cancel    context.CancelFunc
@@ -38,7 +40,9 @@ type titlePageLookup struct {
 }
 
 type titlePageLookups struct {
+	order      atomic.Uint64
 	mu         sync.Mutex
+	closed     bool
 	pages      map[titlePageDevice]*titlePageLookup
 	nextSearch map[int64]time.Time
 	// Tests can advance the debounce without waiting for a wall-clock timer.
@@ -65,6 +69,8 @@ func titlePageClient(pr *Request) bool {
 		case "plex for android", "plex for android (mobile)", "plex for android (tv)", "plex for fire tv",
 			"plex for ios", "plex for apple tv", "plex for roku", "plex for lg", "plex for samsung",
 			"plex for smart tvs", "plex for vizio", "plex for xbox", "plex for playstation",
+			"plex for vidaa", "plex for hisense", "plex for playstation 4", "plex for playstation 5",
+			"plex for fetch tv", "plex for x1",
 			"plex web", "plex for windows", "plex for mac", "plex for linux", "plex htpc":
 			return true
 		}
@@ -76,7 +82,7 @@ func titlePageClient(pr *Request) bool {
 }
 
 func titlePageOpen(r *http.Request, pr *Request, q url.Values) bool {
-	return r.Method == http.MethodGet && !pr.HasPage && !pr.excludeMedia && titlePageClient(pr) &&
+	return r.Method == http.MethodGet && titlePageClient(pr) && !pr.HasPage && !pr.excludeMedia &&
 		(metadataOptionOn(q.Get("includeExtras")) || metadataOptionOn(q.Get("includeRelated")))
 }
 
@@ -84,7 +90,7 @@ func titlePageDeviceFor(pr *Request) titlePageDevice {
 	return titlePageDevice{viewer: pr.User.ID, device: pr.wireIdentity().ClientID}
 }
 
-func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool) {
+func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool, order uint64) {
 	source, ok := s.svc().variants.(titlePageSource)
 	if !ok {
 		return
@@ -94,18 +100,23 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool) 
 	state := &s.titlePages
 	now := s.now()
 	state.mu.Lock()
+	if state.closed || s.ctx.Err() != nil {
+		state.mu.Unlock()
+		return
+	}
 	if prev := state.pages[device]; prev != nil {
+		if prev.order > order {
+			state.mu.Unlock()
+			return
+		}
 		if lookup && prev.title == t.Key && prev.searchAll == searchAll &&
 			(prev.expires.IsZero() || now.Before(prev.expires)) {
+			prev.order = order
 			state.mu.Unlock()
 			return
 		}
 		prev.cancel()
 		delete(state.pages, device)
-	}
-	if !lookup || s.ctx.Err() != nil {
-		state.mu.Unlock()
-		return
 	}
 	for key, page := range state.pages {
 		if !page.expires.IsZero() && !now.Before(page.expires) {
@@ -120,8 +131,15 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool) 
 		state.pages = make(map[titlePageDevice]*titlePageLookup)
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	page := &titlePageLookup{title: t.Key, searchAll: searchAll, cancel: cancel}
+	page := &titlePageLookup{order: order, title: t.Key, searchAll: searchAll, cancel: cancel}
 	state.pages[device] = page
+	if !lookup {
+		page.expires = now.Add(titlePageMissTTL)
+		cancel()
+		state.mu.Unlock()
+		return
+	}
+	s.wg.Add(1)
 	wait := state.wait
 	state.mu.Unlock()
 	if wait == nil {
@@ -130,37 +148,15 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool) 
 	viewer := *pr.User
 	title := *t
 	caps := s.clientCapsForKey(pr, t.Key)
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
 		if !wait(ctx, titlePageDelay) || ctx.Err() != nil {
 			return
 		}
-		state.mu.Lock()
-		if state.pages[device] != page || ctx.Err() != nil {
-			state.mu.Unlock()
+		if searchAll && !s.waitForTitlePageSearch(ctx, device.viewer, wait) {
 			return
 		}
-		now := s.now()
-		if searchAll {
-			if now.Before(state.nextSearch[device.viewer]) {
-				// Another device or page already used this viewer's turn.
-				page.expires = state.nextSearch[device.viewer]
-				state.mu.Unlock()
-				return
-			}
-			for viewer, next := range state.nextSearch {
-				if !now.Before(next) {
-					delete(state.nextSearch, viewer)
-				}
-			}
-			if state.nextSearch == nil {
-				state.nextSearch = make(map[int64]time.Time)
-			}
-			state.nextSearch[device.viewer] = now.Add(titlePageSearchGap)
-		}
-		state.mu.Unlock()
 		lookupCtx, stop := context.WithTimeout(ctx, 45*time.Second)
 		info, found := source.LookupTitlePage(lookupCtx, frontend.ResolveRequest{Title: &title, User: &viewer, Client: caps}, searchAll)
 		finished := lookupCtx.Err() == nil
@@ -180,6 +176,33 @@ func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool) 
 			s.notifyDetailMedia(title.Key, title.Type, title.Title, viewer.ID)
 		}
 	}()
+}
+
+func (s *Server) waitForTitlePageSearch(ctx context.Context, viewer int64, wait func(context.Context, time.Duration) bool) bool {
+	state := &s.titlePages
+	for ctx.Err() == nil {
+		now := s.now()
+		state.mu.Lock()
+		delay := state.nextSearch[viewer].Sub(now)
+		if delay <= 0 && ctx.Err() == nil {
+			for id, next := range state.nextSearch {
+				if !now.Before(next) {
+					delete(state.nextSearch, id)
+				}
+			}
+			if state.nextSearch == nil {
+				state.nextSearch = make(map[int64]time.Time)
+			}
+			state.nextSearch[viewer] = now.Add(titlePageSearchGap)
+			state.mu.Unlock()
+			return true
+		}
+		state.mu.Unlock()
+		if !wait(ctx, delay) {
+			return false
+		}
+	}
+	return false
 }
 
 // Apply only the facts shown on the page. The issued Media, Part and stream

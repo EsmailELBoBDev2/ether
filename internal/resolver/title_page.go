@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"context"
-	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -18,8 +17,9 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 	var search core.SearchRequest
 	var rows []core.Release
 	if searchAll {
-		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeDetail)
+		ctx = core.WithCompleteDetailSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeDetail))
 		search = s.searchRequest(ctx, title)
+		search.UsenetOnly = usenetOnlyConfigured(s.resolverCfg())
 		var err error
 		rows, _, err = s.searchWithNumbering(ctx, &search, false)
 		if err != nil || ctx.Err() != nil {
@@ -48,7 +48,7 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		return nil
 	}
 	ranked = s.autoVersionCandidates(req.Client, dec.profile, clearIdentityVariants(ranked))
-	ranked = s.routeSources(ranked, title, nil)
+	ranked = s.routeSources(ranked, title, &Trace{})
 	if len(ranked) == 0 {
 		return nil
 	}
@@ -76,11 +76,9 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 			preparer.PrepareSources(ctx, torrents)
 		}
 	}
-	return slices.Collect(func(yield func(core.ReleaseVariant) bool) {
-		for _, c := range ranked {
-			if !yield(core.ReleaseVariant{Release: c.rel, Info: s.EstimateReleaseMedia(title, c.rel, wanted)}) {
-				return
-			}
-		}
-	})
+	copies := make([]core.ReleaseVariant, 0, len(ranked))
+	for _, c := range ranked {
+		copies = append(copies, core.ReleaseVariant{Release: c.rel, Info: s.EstimateReleaseMedia(title, c.rel, wanted)})
+	}
+	return copies
 }

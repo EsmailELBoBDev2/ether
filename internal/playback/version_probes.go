@@ -1751,10 +1751,14 @@ func (m *Manager) probeOneVersionHeaderWithYield(ctx context.Context, key core.R
 // ReadTitlePageTorrent reads only a cached torrent's header. It shares the
 // version probe reader and never opens the Usenet path.
 func (m *Manager) ReadTitlePageTorrent(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
-	if rel.Protocol != core.ProtocolTorrent || m.deps.HeaderProbeBudget <= 0 {
+	if rel.Protocol != core.ProtocolTorrent {
 		return core.MediaInfo{}, false
 	}
-	info, _, result := m.readVersionHeader(ctx, rel, m.deps.HeaderProbeBudget, m.isShuttingDown)
+	budget := m.deps.HeaderProbeBudget
+	if budget <= 0 {
+		budget = transcode.DefaultHeaderProbeBudget
+	}
+	info, _, result := m.readVersionHeader(ctx, rel, budget, m.isShuttingDown)
 	return info, result == versionProbeProbed
 }
 

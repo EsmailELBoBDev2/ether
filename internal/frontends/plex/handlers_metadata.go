@@ -262,8 +262,13 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	var mc *model.MediaContainer
 	var detailProbeTitle *frontend.Title
 	var titlePage *frontend.Title
+	var pageOrder uint64
 	var lookupPage bool
 	var relatedResult <-chan *model.Related
+	_, pageSource := s.svc().variants.(titlePageSource)
+	if pageSource && titlePageOpen(r, pr, q) {
+		pageOrder = s.titlePages.order.Add(1)
+	}
 	pending := false
 	for _, k := range keys {
 		var md model.Metadata
@@ -385,8 +390,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pr.episodeBrowse = t.Type == frontend.TypeEpisode
-			_, pageSource := s.svc().variants.(titlePageSource)
-			if pageSource && titlePageOpen(r, pr, q) &&
+			if pageOrder != 0 &&
 				(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode || t.Type == frontend.TypeShow) {
 				titlePage = t
 			}
@@ -525,7 +529,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	s.write(w, r, mc)
 	if titlePage != nil && reqCtx.Err() == nil {
-		s.scheduleTitlePage(pr, titlePage, lookupPage && pr.versionErr == nil)
+		s.scheduleTitlePage(pr, titlePage, lookupPage && pr.versionErr == nil, pageOrder)
 	}
 	if detailProbeTitle != nil && reqCtx.Err() == nil && pr.versionErr == nil {
 		s.watchDetailProbe(pr, detailProbeTitle)

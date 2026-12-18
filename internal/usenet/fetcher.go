@@ -627,6 +627,8 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		if e != nil {
 			return e
 		}
+		var wire int64
+		defer func() { settle(wire) }()
 		if serving != nil {
 			serving.Store(&bodyServing{pool: p, promoted: ctx.Value(throughputPromotionKey{}) == true})
 		}
@@ -645,10 +647,8 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		if prio == core.PriorityLive || debug {
 			start = time.Now()
 		}
-		var wire int64
 		part, wire, e = p.body(bctx, id, groups, prio, progress)
 		p.reportPlaybackTimeout(ctx, e)
-		settle(wire)
 		if e == nil {
 			e = validateArticleSlot(ctx, part)
 		}
@@ -686,19 +686,23 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 			poolWait = time.Since(waitStart)
 			defer func() { waitStart = time.Now() }()
 		}
+		if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
+			if err := c.Group(ctx, groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {
+				return err
+			}
+		}
 		const chunk = 256 << 10
 		settle, err := core.ReserveBackground(ctx, "bytes", "usenet", chunk)
 		if err != nil {
 			return err
 		}
-		// A chunk is reserved only once the previous one is used up, so
-		// only the latest charge can have bytes to return: keep its
-		// settlement and the wire position it started at.
 		before := c.wireBytes()
+		c.bodyStarted = false
 		var spendErr error
 		c.wireConn.readLimit = func(want int) (int, error) {
 			left := chunk - (c.wireBytes() - before)
 			if left == 0 {
+				settle(chunk)
 				var next func(int64)
 				next, spendErr = core.ReserveBackground(ctx, "bytes", "usenet", chunk)
 				if spendErr != nil {
@@ -710,17 +714,12 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 		}
 		defer func() {
 			c.wireConn.readLimit = nil
-			settle(c.wireBytes() - before)
-		}()
-		if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
-			if err := c.Group(ctx, groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {
-				if spendErr != nil {
-					_ = c.Close()
-					return spendErr
-				}
-				return err
+			if c.bodyStarted {
+				settle(c.wireBytes() - before)
+			} else {
+				settle(0)
 			}
-		}
+		}()
 		wire := newBodyWire(c)
 		span := beginBodySpan(ctx, p, prio, false)
 		defer func() { span.end(ctx, &wire, part, poolWait, err) }()
@@ -1946,79 +1945,23 @@ func (f *Fetcher) CheckBodyPart(ctx context.Context, messageID string, groups []
 		return err
 	}
 	return f.each(ctx, id, "body", routeReq{prio: routePriority(ctx, prio)}, func(ctx context.Context, p *pool) error {
-		if core.IsBackgroundCheck(ctx) {
-			prio = core.PriorityPrefetch
-		}
-		settle, err := p.reserveBackgroundBody(ctx)
-		if err != nil {
-			return err
-		}
-		var bodyStarted bool
-		var used int64
-		defer func() { settle(used) }()
-		err = p.withConn(ctx, prio, func(c *Conn) (err error) {
-			before := c.wireBytes()
-			defer func() { used += c.wireBytes() - before }()
-			if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
-				if err := c.Group(ctx, groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {
-					return err
-				}
-			}
-			wire := newBodyWire(c)
-			span := beginBodySpan(ctx, p, prio, false)
-			defer func() { span.end(ctx, &wire, nil, 0, err) }()
-			reader, err := c.Body(ctx, id)
-			bodyStarted = c.bodyStarted
-			if err == nil {
-				var unread int64
-				unread, err = probeBodyHeader(c, reader, p.o.MaxArticleSize, want)
-				used += unread
-			}
-			if errors.Is(err, ErrNoSuchArticle) {
-				p.bodyMisses.Add(1)
-				var pe *ProtocolError
-				if errors.As(err, &pe) && pe.Code == 451 {
-					p.bodyTakedowns.Add(1)
-				}
-			}
-			return err
-		})
-		p.statTrust.noteBodyResult(id, err, bodyStarted, ctx)
-		if err != nil {
-			return err
-		}
-		p.brk.success()
-		return nil
+		return p.checkBodyHeader(ctx, id, groups, prio, want)
 	})
 }
 
 // probeBodyHeader validates the yEnc header at the start of an open BODY
 // response and leaves the connection either drained (reusable) or closed.
-// unread bounds what the provider may still have sent for a body abandoned
-// by closing the connection: the worst-case encoding of the announced part,
-// or of the largest article when the header was never validated.
-func probeBodyHeader(c *Conn, reader *BodyReader, maxPart int64, want core.ArticlePart) (unread int64, err error) {
+func probeBodyHeader(c *Conn, reader *BodyReader, maxPart int64, want core.ArticlePart) error {
 	hdr, err := readYencHeader(c)
-	if err != nil {
-		// Not the expected article (or the wire failed): never reuse a
-		// connection whose body position is unknown.
-		_ = c.Close()
-		reader.finish(nil)
-		return maxEncodedBody(maxPart), err
+	if err == nil {
+		err = validateYencHeader(hdr, maxPart, want)
 	}
-	if err := validateYencHeader(hdr, maxPart, want); err != nil {
-		_ = c.Close()
-		reader.finish(nil)
-		return maxEncodedBody(maxPart), err
-	}
-	if hdr.PartSize() <= checkBodyDrainMax {
-		// Small remainder: drain it (bounded by a generous estimate of
-		// the encoded size) so this connection serves the next request.
-		return 0, drainBodyBounded(c, reader, maxEncodedBody(hdr.PartSize()))
+	if err == nil && hdr.PartSize() <= checkBodyDrainMax {
+		return drainBodyBounded(c, reader, maxEncodedBody(hdr.PartSize()))
 	}
 	_ = c.Close()
 	reader.finish(nil)
-	return maxEncodedBody(hdr.PartSize()), nil
+	return err
 }
 
 // maxEncodedBody bounds the wire size of a BODY reply carrying a decoded

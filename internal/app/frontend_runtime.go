@@ -528,6 +528,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}, TitleEditor: a, AudioOrder: trackprefs.AudioOrder, PickAudio: experiencepkg.PickAudio, PersonalHomes: a.personalHomeDisk(), CacheDir: a.frontendCacheDir(id), ClientsDir: a.frontendClientsDir(), ClientsDirReadOnly: a.clientsDirReadOnly()}
 	})
 	r.control = newFrontendControl(r.registry, a.cfg)
+	r.control.listeners.ephemeralPorts = a.opts.fixtureEphemeralFrontendPorts
 	r.control.db = a.db
 	r.control.plexViewer = a.users.PolicyUser
 	r.control.portChanged = func() {

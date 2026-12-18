@@ -9,12 +9,14 @@ import (
 	"image"
 	"image/jpeg"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -116,6 +118,9 @@ func TestRouteScalingSweep(t *testing.T) {
 			l = replay(t, "large", large)
 		})
 	})
+	if s == nil || l == nil {
+		return // A scale already reported its setup failure. Keep the partial report.
+	}
 	if shard.total > 1 {
 		writeRouteSweepShard(t, path, shard, s, l)
 	}
@@ -263,9 +268,22 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	defer runner.Close()
 	runner.SetRequestTime(perfGateNow())
 	runner.SetTimeout(routeSweepHangTimeout)
-	inventory := perfMatrixInventory(t, initial, map[string]bool{
+	surfaces := map[string]bool{
 		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true,
-	}, nil, true)
+	}
+	inventory := perfMatrixInventory(t, initial, surfaces, nil, true)
+	checkReplicaRoutes := func(a *App) error {
+		routes, err := perfMountedFrontendRoutes(a, surfaces)
+		if err != nil {
+			return err
+		}
+		for _, surface := range slices.Sorted(maps.Keys(routes)) {
+			if !slices.Equal(routes[surface], inventory[surface]) {
+				return fmt.Errorf("%s frontend routes differ from the scale's fixture inventory", surface)
+			}
+		}
+		return nil
+	}
 	if initial.extendRT == nil || initial.extendRT.tools == nil {
 		t.Fatal("MCP tools are unavailable")
 	}
@@ -345,17 +363,15 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			if err != nil {
 				return nil, err
 			}
-			ports := freePorts(t, 3)
 			err = cfg.Update(func(c *config.Config) error {
 				c.Database.URL = databaseURL
-				c.FrontendPorts = map[string]int{"jellyfin": ports[0], "emby": ports[1], "silo": ports[2]}
 				return nil
 			})
 			cfg.Close()
 			if err != nil {
 				return nil, err
 			}
-			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans)
+			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans, checkReplicaRoutes)
 			workers = append(workers, worker)
 			closeWorkers = append(closeWorkers, closeWorker)
 		}
@@ -371,7 +387,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	return results
 }
 
-func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans) (perfharness.SweepWorker, func()) {
+func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans, checkRoutes func(*App) error) (perfharness.SweepWorker, func()) {
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -418,6 +434,10 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			current, stopApp = a, stop
 			a.catalog.FreezeCacheMinute()
 			a.frontends.start(appCtx, server.Listener.Addr())
+			if err := checkRoutes(a); err != nil {
+				closeApp()
+				return fmt.Errorf("cold fixture route inventory: %w", err)
+			}
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true

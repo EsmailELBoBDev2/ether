@@ -516,11 +516,16 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	ports := freePorts(t, 3)
+	var ports []int
+	if !sweep {
+		ports = freePorts(t, 3)
+	}
 	if err = cfg.Update(func(c *config.Config) error {
 		c.SetupComplete = true
 		c.Frontends = map[string]config.Frontend{"plex": {Enabled: true}, "jellyfin": {Enabled: true}, "emby": {Enabled: true}, "silo": {Enabled: true}, "vela": {Enabled: true}, "stremio": {Enabled: true}, "xtream": {Enabled: true}}
-		c.FrontendPorts = map[string]int{"jellyfin": ports[0], "emby": ports[1], "silo": ports[2]}
+		if !sweep {
+			c.FrontendPorts = map[string]int{"jellyfin": ports[0], "emby": ports[1], "silo": ports[2]}
+		}
 		c.Transcode.FFmpegPath = "/not-installed/ffmpeg"
 		c.Server.BindAddress = "127.0.0.1"
 		if sweep {
@@ -628,6 +633,7 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			options.fixturePerfTracePath = trace
 		}
 		options.fixtureDisablePluginScheduler = true
+		options.fixtureEphemeralFrontendPorts = true
 	}
 	a, err := New(ctx, options)
 	if err != nil {

@@ -313,6 +313,8 @@ func TestOnlyPresentedRowsReportImpressions(t *testing.T) {
 	r.Header.Set("X-Emby-Token", "grant")
 	inst.Handler().ServeHTTP(w, r)
 	inst.(*instance).flushBackground()
+	mu.Lock()
+	defer mu.Unlock()
 	if w.Code != 200 || len(impressions) != 1 {
 		t.Fatalf("status=%d impressions=%+v", w.Code, impressions)
 	}

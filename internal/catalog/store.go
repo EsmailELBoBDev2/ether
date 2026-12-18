@@ -949,16 +949,11 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 			countKeys = append(countKeys, key)
 		}
 	}
-	seasonCounts := "'[]'"
+	countSource, countBound := store.IntegerKeyRows(dialect, countKeys)
 	seasonRows := "catalog_titles s" + c.indexedBy("catalog_titles_show_seasons")
-	var bound []any
-	if len(countKeys) != 0 {
-		countSource, countBound := store.IntegerKeyRows(dialect, countKeys)
-		seasonCounts = "CASE WHEN wanted.key IN (" + countSource + ") THEN " +
-			snapshot(tuple+"(s.key,s.season,s.child_count)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
-			" ELSE '[]' END"
-		bound = []any{countBound}
-	}
+	seasonCounts := "CASE WHEN wanted.key IN (" + countSource + ") THEN " +
+		snapshot(tuple+"(s.key,s.season,s.child_count)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+		" ELSE '[]' END"
 	// Recover a show's total episodes from its canonical season rows when
 	// leaf_count is 0 (e.g. wiped by an earlier non-TMDB provider refresh),
 	// ignoring allocated alternate-order seasons and zero-count TVDB manifest
@@ -973,7 +968,7 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
 		snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
 		" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, append([]any{showBound}, bound...)...)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, showBound, countBound)
 	if err != nil {
 		return err
 	}

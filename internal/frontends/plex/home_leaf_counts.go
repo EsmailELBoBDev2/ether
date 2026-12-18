@@ -9,6 +9,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
+type homeLeafOrderKey struct{}
+
 func (s *Server) applyHomeLeafCounts(ctx context.Context, pr *Request, items []model.Metadata, titles []frontend.Title) bool {
 	reader, ok := s.catalog().(frontend.AiredEpisodeTallyReader)
 	if !ok {

@@ -2,7 +2,6 @@ package plex
 
 import (
 	"cmp"
-	"context"
 	"math"
 	"net/http"
 	"net/url"

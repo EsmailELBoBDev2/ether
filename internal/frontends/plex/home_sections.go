@@ -265,7 +265,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 			items = items[:visibleCount]
 		}
 		plan.layout = append(plan.layout, frontend.NeutralHomeRow{Present: row.Layout.Present})
-		plan.pages = append(plan.pages, hubRender{homeID: row.ID, titles: items, paint: func(ctx context.Context) model.Hub {
+		plan.pages = append(plan.pages, hubRender{titles: items, paint: func(ctx context.Context) model.Hub {
 			byKey := make(map[string]*frontend.Title, len(items))
 			for i := range items {
 				byKey[items[i].Key.String()] = &items[i]

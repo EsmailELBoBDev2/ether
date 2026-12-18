@@ -101,6 +101,30 @@ func (s *Server) readShelfScope(ctx context.Context, pr *Request) (string, strin
 	return s.shelfScopeHash(pr, rev), rev.Viewer, true
 }
 
+// shelfAuthorizationScope checks the same identity as shelfScope for
+// continuations that already name a generation. Home evidence is needed to
+// build a new generation, but cannot change the authorization of that link.
+func (s *Server) shelfAuthorizationScope(ctx context.Context, pr *Request) (string, bool) {
+	source, ok := s.exp().(interface {
+		ShelfAuthorizationRevision(context.Context) (int64, error)
+	})
+	if !ok {
+		scope, _, ok := s.shelfScope(ctx, pr)
+		return scope, ok
+	}
+	var rev frontend.HomeRevision
+	if s.viewerRestricted(pr.User) {
+		var err error
+		rev.Policy, err = reqmemo.Do(ctx, fmt.Sprintf("plex:shelf-policy:%p", s), func() (int64, error) {
+			return source.ShelfAuthorizationRevision(ctx)
+		})
+		if err != nil {
+			return "", false
+		}
+	}
+	return s.shelfScopeHash(pr, rev), true
+}
+
 func (s *Server) shelfScopeHash(pr *Request, rev frontend.HomeRevision) string {
 	user, _ := json.Marshal(pr.User)
 	var policy int64
@@ -501,7 +525,7 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 			return true
 		}
 	}
-	scope, _, valid := s.shelfScope(r.Context(), pr)
+	scope, valid := s.shelfAuthorizationScope(r.Context(), pr)
 	if !valid || g.scope != scope {
 		writeHTTPError(w, http.StatusNotFound)
 		return true

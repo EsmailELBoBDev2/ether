@@ -1023,7 +1023,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return
 		}
 		a.playback.RevealDetail(&core.User{ID: viewer.ID}, device.ID, key)
-	}, detail: detail, generation: func(ctx context.Context) (int64, error) {
+	}, detail: detail, shelfPolicyGeneration: func(ctx context.Context) (int64, error) {
+		return viewerpolicy.Read(ctx, a.db)
+	}, generation: func(ctx context.Context) (int64, error) {
 		gen, err := viewerpolicy.Read(ctx, a.db)
 		return rowPolicyVersion(gen), err
 	}, rowRevision: func(ctx context.Context, id int64) (int64, experience.WatchRevision, experience.WatchlistRevision, error) {
@@ -1125,9 +1127,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 }
 
 type surfaceExperience struct {
-	pickLibraryTitles   func(context.Context, core.Library, []core.RatingKey) error
-	rememberHomeArtwork func(context.Context, []frontend.Row)
-	background          *appWork
+	shelfPolicyGeneration func(context.Context) (int64, error)
+	pickLibraryTitles     func(context.Context, core.Library, []core.RatingKey) error
+	rememberHomeArtwork   func(context.Context, []frontend.Row)
+	background            *appWork
 	*experience.Service
 	preloadArtworkTitles  func(context.Context, []core.RatingKey)
 	prepareExportChildren func(context.Context, *core.Viewer, []core.Title) (context.Context, error)
@@ -1199,6 +1202,15 @@ type collageSlot struct {
 	img   frontend.Image
 	ready bool
 	busy  bool
+}
+
+// ShelfAuthorizationRevision returns the epoch used in a retained Plex
+// shelf's scope hash. The caller already holds the authenticated viewer.
+func (s *surfaceExperience) ShelfAuthorizationRevision(ctx context.Context) (int64, error) {
+	if s.shelfPolicyGeneration == nil {
+		return 0, core.ErrNotAvailable
+	}
+	return s.shelfPolicyGeneration(ctx)
 }
 
 // PolicyGeneration is the viewer-policy epoch. Personal-view caches drop

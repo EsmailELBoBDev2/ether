@@ -134,7 +134,7 @@ func (s *Server) hubPresentationFor(ctx context.Context, pr *Request, section in
 }
 
 func (s *Server) emittedHubKey(ctx context.Context, pr *Request, id string, section int) string {
-	scope, _, ok := s.shelfScope(ctx, pr)
+	scope, ok := s.shelfAuthorizationScope(ctx, pr)
 	if !ok {
 		return ""
 	}

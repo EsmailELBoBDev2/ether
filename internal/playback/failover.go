@@ -2568,7 +2568,8 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			return nil, &runtimeMismatchError{reason: runtimeReason, cause: core.ErrReleaseRejected}
 		}
 		if !mismatch {
-			if rt != nil && !tentative && !runtimeAllowed && (effTitle.Type != core.TypeEpisode || singleEpisode) {
+			if rt != nil && !tentative && !runtimeAllowed && (effTitle.Type != core.TypeEpisode || singleEpisode ||
+				(!implicitPair && durationsAgree(effTitle.Runtime, mi.Duration) && episodeRuntimeMatchInPack(effTitle, res.Release, src.Name()))) {
 				rt.observeMatch()
 			}
 		} else if rt != nil {

@@ -48,23 +48,28 @@ type namesakeAnswer struct {
 	at    time.Time
 }
 
-func (m *Manager) probedRuntimeLookup(key core.RatingKey) (time.Duration, bool) {
+type probedRuntime struct {
+	duration         time.Duration
+	releaseConsensus bool
+}
+
+func (m *Manager) probedRuntimeLookup(key core.RatingKey) (probedRuntime, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	d, ok := m.probedRuntimes[key]
-	return d, ok
+	runtime, ok := m.probedRuntimes[key]
+	return runtime, ok
 }
 
 func (m *Manager) titleWithEffectiveRuntime(t *core.Title) *core.Title {
 	if t == nil || t.KindLevel != "" || t.Key == 0 {
 		return t
 	}
-	d, ok := m.probedRuntimeLookup(t.Key)
-	if !ok || d <= 0 || d == t.Runtime {
+	runtime, ok := m.probedRuntimeLookup(t.Key)
+	if !ok || runtime.duration <= 0 || runtime.duration == t.Runtime {
 		return t
 	}
 	cp := *t
-	cp.Runtime = d
+	cp.Runtime = runtime.duration
 	return &cp
 }
 
@@ -78,12 +83,12 @@ func (m *Manager) recordConsensusRuntime(ctx context.Context, t *core.Title, d t
 	}
 	m.mu.Lock()
 	if m.probedRuntimes == nil {
-		m.probedRuntimes = map[core.RatingKey]time.Duration{}
+		m.probedRuntimes = make(map[core.RatingKey]probedRuntime)
 	}
 	if len(m.probedRuntimes) >= maxProbedRuntimes {
 		clear(m.probedRuntimes)
 	}
-	m.probedRuntimes[t.Key] = rounded
+	m.probedRuntimes[t.Key] = probedRuntime{duration: rounded, releaseConsensus: releaseConsensus}
 	m.mu.Unlock()
 	if t.Type == core.TypeEpisode {
 		m.observeEpisodeRuntime(t, rounded)
@@ -127,7 +132,8 @@ func (m *Manager) rejectRuntimeRelease(ctx context.Context, s *session, release 
 	}
 	title := s.title
 	write := func(ctx context.Context) error {
-		if corrected, ok := m.probedRuntimeLookup(title.Key); ok && durationsAgree(release.RuntimeRejectionDuration, corrected) {
+		if corrected, ok := m.probedRuntimeLookup(title.Key); ok && corrected.releaseConsensus &&
+			durationsAgree(release.RuntimeRejectionDuration, corrected.duration) {
 			return nil
 		}
 		if reject, ok := m.deps.Resolver.(interface {
@@ -529,6 +535,25 @@ func episodeRuntimeCandidate(r core.Release, filename string) bool {
 		!fileKind.Sample && !releaseKind.Sample && !fileKind.Extra && !releaseKind.Extra &&
 		len(file.Episodes) <= 1 && len(release.Episodes) <= 1 && len(r.Info.Episodes) <= 1 &&
 		len(file.AbsoluteEpisodes) <= 1 && len(release.AbsoluteEpisodes) <= 1 && len(r.Info.AbsoluteEpisodes) <= 1
+}
+
+// An individually named episode can confirm the expected runtime even if the
+// surrounding pack is ineligible to vote for a different runtime.
+func episodeRuntimeMatchInPack(t *core.Title, r core.Release, filename string) bool {
+	if t.KindLevel != "" || r.GrantedLocalFile() || namesakeTitleConflict(t, r) {
+		return false
+	}
+	file := releaseparse.Parse(filename)
+	fileKind, releaseKind := nzb.Classify(filename), nzb.Classify(r.Name)
+	if file.FullSeason || len(file.Episodes) != 1 || len(file.AbsoluteEpisodes) > 1 ||
+		fileKind.Sample || fileKind.Extra || releaseKind.Sample || releaseKind.Extra {
+		return false
+	}
+	want := t.Episode
+	if r.Target != nil && r.Target.Episode > 0 {
+		want = r.Target.Episode
+	}
+	return file.Episodes[0] == want
 }
 
 // Treat small encode differences around the half-length boundary alike.

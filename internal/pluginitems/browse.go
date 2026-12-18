@@ -796,7 +796,7 @@ func (s *Service) buildBrowsePlan(
 				break
 			}
 		}
-		if !viewerLed && q.NoTotal && kind != "last_viewed" && slices.Contains(shelfRatingSorts, col) {
+		if !viewerLed && q.NoTotal && kind != "last_viewed" && (kind == "field" || slices.Contains(shelfRatingSorts, col)) {
 			var err error
 			admission, err = s.shelfAdmissionForBrowse(ctx, q, rank)
 			if err != nil {

@@ -93,8 +93,9 @@ CREATE TABLE plugin_shelf_admission_facet (
 	level ` + ref + ` NOT NULL, field TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, rating DOUBLE PRECISION NOT NULL,
 	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL,
-	movie INTEGER NOT NULL, visible INTEGER NOT NULL, label_band INTEGER NOT NULL
+	movie INTEGER NOT NULL, visible INTEGER NOT NULL, label_band INTEGER NOT NULL, order_num BIGINT NOT NULL DEFAULT 0
 );
+CREATE INDEX plugin_shelf_admission_field_order ON plugin_shelf_admission_facet(library_id,policy_hash,collection_id,level,field,kind,` + value + `,visible,label_band,order_num,item_ref);
 CREATE INDEX plugin_shelf_admission_date ON plugin_shelf_admission(library_id,policy_hash,movie,released,item_ref);
 CREATE INDEX plugin_shelf_admission_item ON plugin_shelf_admission(library_id,item_ref);
 CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,source_ref);
@@ -151,6 +152,8 @@ type shelfAdmissionProgram struct {
 	hash, where, encoded string
 	args                 []any
 	scopes               []shelfDeclaredScope
+	rangeKinds           []string
+	sorts                []shelfCustomSort
 	labels               shelfLabelProgram
 	collectionID         int64
 	watermark            shelfWatermark
@@ -187,18 +190,20 @@ func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissi
 	if w.movieSQL != "" {
 		where = "(" + where + ") AND (i.released>0 OR NOT (" + w.movieSQL + "))"
 	}
-	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), labels: labels, collectionID: rank.CollectionID, watermark: w})
+	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), labels: labels, rangeKinds: declaredShelfRangeKinds(rank.Decl), sorts: declaredShelfSorts(rank.Decl), collectionID: rank.CollectionID, watermark: w})
 }
 
 type shelfAdmissionArguments struct {
 	Policy       []any
 	Scopes       []shelfDeclaredScope
+	RangeKinds   []string
+	Sorts        []shelfCustomSort
 	Labels       shelfLabelProgram
 	CollectionID int64
 }
 
 func digestShelfAdmission(p shelfAdmissionProgram) shelfAdmissionProgram {
-	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes, p.labels, p.collectionID})
+	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes, p.rangeKinds, p.sorts, p.labels, p.collectionID})
 	p.encoded = string(raw)
 	w := p.watermark
 	sum := sha256.Sum256(append([]byte(fmt.Sprintf("%s\x00%s/%d/%t\x00", p.where, w.movieSQL, w.window, w.upcoming)), raw...))
@@ -494,7 +499,13 @@ func writeShelfFacetProjections(ctx context.Context, tx *sql.Tx, lib core.Librar
 	if err := writeShelfNumberBuckets(ctx, tx, lib, p, dirty); err != nil {
 		return err
 	}
-	return writeDeclaredShelfScopes(ctx, tx, lib, p, dirty)
+	if err := writeShelfRangePostings(ctx, tx, lib, p, dirty); err != nil {
+		return err
+	}
+	if err := writeDeclaredShelfScopes(ctx, tx, lib, p, dirty); err != nil {
+		return err
+	}
+	return writeShelfCustomSorts(ctx, tx, lib, p, dirty)
 }
 
 func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
@@ -504,7 +515,7 @@ func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
 	if err := dec.Decode(&arguments); err != nil {
 		return err
 	}
-	p.args, p.scopes, p.labels, p.collectionID = arguments.Policy, arguments.Scopes, arguments.Labels, arguments.CollectionID
+	p.args, p.scopes, p.rangeKinds, p.sorts, p.labels, p.collectionID = arguments.Policy, arguments.Scopes, arguments.RangeKinds, arguments.Sorts, arguments.Labels, arguments.CollectionID
 	if err := shelfAdmissionSQLNumbers(p.args); err != nil {
 		return err
 	}
@@ -616,13 +627,14 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, l
 type shelfAdmissionMemoKey struct{}
 
 type shelfAdmissionRead struct {
-	hash    string
-	scope   string
-	bands   []int
-	levels  []string
-	cutoff  int64
-	now     int64
-	current shelfWatermark
+	hash       string
+	scope      string
+	bands      []int
+	rangeKinds []string
+	levels     []string
+	cutoff     int64
+	now        int64
+	current    shelfWatermark
 }
 
 func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, rank TitleRankPolicy) (shelfAdmissionRead, error) {
@@ -662,6 +674,7 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 		}
 	}
 	read.current = p.watermark
+	read.rangeKinds = p.rangeKinds
 	if len(p.scopes) != 0 {
 		scope := declaredShelfScope(q, rank.Decl, store.DialectOf(s.db) == store.Postgres)
 		if scope.Key != "" && slices.ContainsFunc(p.scopes, func(s shelfDeclaredScope) bool { return s.Key == scope.Key }) {
@@ -692,6 +705,10 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	if pg {
 		lookup = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=a.item_ref LIMIT 1) i"
 	}
+	outerColumns := prefixedItemCols("i.")
+	if field == "order_num" {
+		outerColumns += ",i.order_num"
+	}
 	if p.collectionID > 0 {
 		lookup = " JOIN plugin_collection_items r ON r.collection_id=a.collection_id AND r.item_ref=a.item_ref AND r.live=1"
 		lookup = collectionEntryJoin(pg, lookup)
@@ -706,6 +723,7 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 		where += p.driver.existsSQL
 		args = append(append([]any(nil), args...), p.driver.existsArgs...)
 	}
+	cols = strings.ReplaceAll(cols, "i.order_num", "a.order_num")
 	where = strings.NewReplacer("i.released", "a.released", "r.released", "a.released").Replace(where)
 	if p.collectionID > 0 && field != "released" && dir == "DESC" {
 		order = strings.Replace(order, "i.item_ref ASC", "i.item_ref DESC", 1)
@@ -717,6 +735,12 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	seeks := p.shelfFacet
 	if read.scope != "" {
 		seeks = []shelfFacetSeek{{kind: "declared", value: read.scope}}
+	}
+	for _, seek := range seeks {
+		if kind, ranged := strings.CutPrefix(seek.kind, "range-"); ranged && !slices.Contains(read.rangeKinds, kind+"\x00"+seek.field) {
+			seeks = nil
+			break
+		}
 	}
 	if len(seeks) == 0 {
 		seeks = []shelfFacetSeek{{}}
@@ -770,8 +794,8 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 				orderIndex, dateIndex = shelfCollectionAdmissionIndex(field, dir), "plugin_shelf_admission_collection_scope_date"
 			}
 			if facet {
-				orderIndex, dateIndex = shelfAdmissionFacetIndex(field, dir), "plugin_shelf_admission_facet_date"
-				if p.collectionID > 0 && dir == "DESC" && field != "released" && field != "track_order" {
+				orderIndex, dateIndex = shelfFacetIndexForOrder(field, dir), "plugin_shelf_admission_facet_date"
+				if p.collectionID > 0 && dir == "DESC" && field != "released" && field != "track_order" && field != "order_num" {
 					orderIndex += "_collection"
 				}
 			}
@@ -790,9 +814,16 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 			}
 		}
 	}
+	if len(arms) > 40 {
+		var grouped []string
+		for start := 0; start < len(arms); start += 40 {
+			grouped = append(grouped, "SELECT * FROM ("+strings.Join(arms[start:min(start+40, len(arms))], " UNION ALL ")+") seeks")
+		}
+		arms = grouped
+	}
 	if p.collectionID > 0 {
 		outerOrder := strings.ReplaceAll(order, "i.item_ref", "i.shelf_token")
-		return "SELECT " + prefixedItemCols("i.") + " FROM (SELECT DISTINCT * FROM (" +
+		return "SELECT " + outerColumns + " FROM (SELECT DISTINCT * FROM (" +
 			strings.Join(arms, " UNION ALL ") + ") collection_arms) i ORDER BY " + outerOrder + " LIMIT ?", append(params, limit)
 	}
 	if len(arms) == 1 {

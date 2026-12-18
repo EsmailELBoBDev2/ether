@@ -30,8 +30,8 @@ func shelfFacetSeeks(c browseFacetClause) []shelfFacetSeek {
 	if numeric := shelfNumberBucketSeeks(c); len(numeric) > 0 {
 		return numeric
 	}
-	if c.isRange {
-		return nil
+	if c.isRange || c.kind == clauseEnvelope {
+		return shelfRangeSeeks(c)
 	}
 	var out []shelfFacetSeek
 	switch c.kind {
@@ -177,7 +177,7 @@ func declaredShelfScope(q BrowseQuery, decl plugins.MediaKindMeta, pg bool) shel
 		dialect = store.Postgres
 	}
 	tab, tabArgs := compiledKindPolicySQL(decl, q.TabPolicy.PluginShelfStatic(), dialect, false, 0)
-	if impossible || tab == "1=1" && (len(clauses) == 0 || len(clauses) == 1 && len(shelfFacetSeeks(clauses[0])) > 0) {
+	if impossible || tab == "1=1" && (len(clauses) == 0 || len(clauses) == 1 && !clauses[0].isRange && clauses[0].kind != clauseEnvelope && len(shelfFacetSeeks(clauses[0])) > 0) {
 		return shelfDeclaredScope{}
 	}
 	var where strings.Builder

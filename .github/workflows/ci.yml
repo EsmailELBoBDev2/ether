@@ -795,6 +795,65 @@ jobs:
       - name: Scan reachable Go vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
+  route-sweep-plan:
+    name: Plan route sweep shards
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      shard-count: ${{ steps.plan.outputs.shard-count }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          shard_count=12
+          matrix=$(jq -cn --argjson count "$shard_count" '{shard: [range($count)], total: [$count]}')
+          printf 'matrix=%s\nshard-count=%s\n' "$matrix" "$shard_count" >> "$GITHUB_OUTPUT"
+
+  route-sweep-sqlite-fixtures:
+    name: Build SQLite route sweep fixtures
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      digest: ${{ steps.fingerprint.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Generate both self-contained SQLite databases
+        env:
+          CGO_ENABLED: "0"
+          ETHER_ROUTE_SWEEP_BUILD_SQLITE_FIXTURES: ${{ runner.temp }}/route-sweep-fixtures
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test -short ./internal/app -run '^TestBuildRouteSweepSQLiteFixtures$' -count=1 -timeout 35m -v
+      - name: Fingerprint both scales
+        id: fingerprint
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/route-sweep-fixtures"
+          sha256sum small.db large.db > SHA256SUMS
+          digest=$(sha256sum SHA256SUMS)
+          printf 'digest=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: route-sweep-sqlite-fixtures
+          path: |
+            ${{ runner.temp }}/route-sweep-fixtures/small.db
+            ${{ runner.temp }}/route-sweep-fixtures/large.db
+            ${{ runner.temp }}/route-sweep-fixtures/SHA256SUMS
+          compression-level: 1
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+
   route-sweep-pg-fixtures:
     name: Build PostgreSQL route sweep fixtures
     needs: changes
@@ -861,23 +920,26 @@ jobs:
           if-no-files-found: error
 
   route-sweep:
-    needs: changes
+    needs: [changes, route-sweep-plan, route-sweep-sqlite-fixtures]
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/route-sweep-shards.yml
     with:
       backend: sqlite
+      fixture-digest: ${{ needs.route-sweep-sqlite-fixtures.outputs.digest }}
+      shard-matrix: ${{ needs.route-sweep-plan.outputs.matrix }}
 
   route-sweep-pg:
-    needs: [changes, route-sweep-pg-fixtures]
+    needs: [changes, route-sweep-plan, route-sweep-pg-fixtures]
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/route-sweep-shards.yml
     with:
       backend: postgres
       fixture-digest: ${{ needs.route-sweep-pg-fixtures.outputs.digest }}
+      shard-matrix: ${{ needs.route-sweep-plan.outputs.matrix }}
 
   route-sweep-report:
     name: Client route scaling report (${{ matrix.backend }})
-    needs: [changes, route-sweep, route-sweep-pg, route-sweep-pg-fixtures]
+    needs: [changes, route-sweep-plan, route-sweep, route-sweep-pg, route-sweep-sqlite-fixtures, route-sweep-pg-fixtures]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
     timeout-minutes: 20
     runs-on: ubuntu-latest
@@ -889,7 +951,9 @@ jobs:
       CGO_ENABLED: "0"
       BACKEND: ${{ matrix.backend }}
       ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST: ${{ matrix.backend == 'postgres' && needs.route-sweep-pg-fixtures.outputs.digest || '' }}
-      ETHER_ROUTE_SWEEP_SHARD: 0/12
+      ETHER_ROUTE_SWEEP_SQLITE_FIXTURE_DIGEST: ${{ matrix.backend == 'sqlite' && needs.route-sweep-sqlite-fixtures.outputs.digest || '' }}
+      SHARD_COUNT: ${{ needs.route-sweep-plan.outputs.shard-count }}
+      ETHER_ROUTE_SWEEP_SHARD: 0/${{ needs.route-sweep-plan.outputs.shard-count }}
       REPORT_NAME: route-sweep-042-${{ matrix.backend }}.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -906,14 +970,18 @@ jobs:
       - name: Compare the full sweep
         shell: bash
         run: |
-          if [ "$BACKEND" = postgres ] && [ -z "$ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST" ]; then
-            echo "::error::PostgreSQL fixture setup produced no digest"
+          if [ -z "$ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST$ETHER_ROUTE_SWEEP_SQLITE_FIXTURE_DIGEST" ]; then
+            echo "::error::Fixture setup produced no digest for $BACKEND"
+            exit 1
+          fi
+          if [ -z "$SHARD_COUNT" ]; then
+            echo "::error::Route sweep plan produced no shard count"
             exit 1
           fi
           export ETHER_ROUTE_SWEEP_MERGE="$RUNNER_TEMP/route-sweep-merge"
           export ETHER_ROUTE_SWEEP_REPORT="$RUNNER_TEMP/$REPORT_NAME"
           mkdir -p "$ETHER_ROUTE_SWEEP_MERGE"
-          for index in {0..11}; do
+          for ((index=0; index<SHARD_COUNT; index++)); do
             part="$RUNNER_TEMP/route-sweep-downloads/route-sweep-parts-$BACKEND-shard-$index"
             if [ -d "$part" ]; then
               mv "$part" "$ETHER_ROUTE_SWEEP_MERGE/shard-$index"
@@ -1140,7 +1208,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, route-sweep, route-sweep-pg, route-sweep-pg-fixtures, route-sweep-report, web, packaging]
+    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, route-sweep-plan, route-sweep, route-sweep-pg, route-sweep-sqlite-fixtures, route-sweep-pg-fixtures, route-sweep-report, web, packaging]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

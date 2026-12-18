@@ -170,7 +170,7 @@ BEGIN
  RETURN NULL;
 END $$;
 
-DROP TRIGGER catalog_person_names_credit_rename ON catalog_credits;
+DROP TRIGGER IF EXISTS catalog_person_names_credit_rename ON catalog_credits;
 CREATE TRIGGER catalog_person_names_credit_rename AFTER UPDATE OF name ON catalog_credits
  FOR EACH ROW WHEN (NEW.person_tmdb>0 AND NEW.name COLLATE "C"<>'' AND OLD.name COLLATE "C" IS DISTINCT FROM NEW.name)
  EXECUTE FUNCTION catalog_person_names_credit_fn();

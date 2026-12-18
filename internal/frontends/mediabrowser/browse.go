@@ -1461,6 +1461,7 @@ func writeShowLookupError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrDetailPending) {
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Retry-After", "2")
 	}
 	http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -2278,11 +2279,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 	i.seriesPlayQuery(r, v, &q)
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), requested), v, device(r), key, q)
 	if err != nil {
-		if errors.Is(err, frontend.ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		http.Error(w, "Unavailable", 503)
+		writeShowLookupError(w, r, err)
 		return
 	}
 	i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)

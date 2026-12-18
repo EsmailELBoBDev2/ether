@@ -1334,12 +1334,15 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	c.cacheMu.RUnlock()
 	var seasons []core.Title
+	episodePublication := false
 	if c.TMDBConfigured() && (complete || core.ColdDetail(ctx, key)) {
-		if _, err := c.Get(ctx, key); err != nil {
+		title, err := c.Get(ctx, key)
+		if err != nil {
 			return nil, err
 		}
-		if !key.Allocated() {
-			held, err := c.hasStoredShowChildren(ctx, key)
+		episodePublication = !key.Allocated() && title.ManualType == ""
+		if episodePublication {
+			held, err := c.hasStoredShowEpisodes(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -1361,6 +1364,9 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		return nil, err
 	}
 	if len(seasons) == 0 {
+		if episodePublication {
+			return c.showEpisodesAfterColdWait(ctx, key)
+		}
 		if !c.TMDBConfigured() {
 			var seasonRows int
 			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key=?`, int64(key)).Scan(&seasonRows); err == nil && seasonRows == 0 {
@@ -1374,12 +1380,27 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		return []core.Title{}, nil
 	}
 	cacheable, err := c.loadSeasons(ctx, key.TMDB(), seasons)
-	if err != nil {
-		// A first open can publish the show and summaries before a season
-		// fails. The published rows remain usable on that same request.
-		if (complete || cold) && len(seasons) > 0 && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
-			return c.storedShowEpisodes(ctx, key)
+	if episodePublication {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
+		if errors.Is(err, context.Canceled) {
+			return nil, err
+		}
+		// Read the mirror again even if a season failed or the wait expired:
+		// another season may already have published usable episodes.
+		if err != nil {
+			return c.showEpisodesAfterColdWait(ctx, key)
+		}
+		held, err := c.hasStoredShowEpisodes(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if !held {
+			return nil, showEpisodesPending(ctx, key)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	// One membership bind keeps statement count fixed even for a series
@@ -1410,6 +1431,24 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		c.cacheMu.Unlock()
 	}
 	return out, nil
+}
+
+func (c *Catalog) showEpisodesAfterColdWait(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
+	held, err := c.hasStoredShowEpisodes(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, showEpisodesPending(ctx, key)
+	}
+	return c.storedShowEpisodes(ctx, key)
+}
+
+func showEpisodesPending(ctx context.Context, key core.RatingKey) error {
+	if core.CompleteEpisodeList(ctx, key) {
+		return errors.Join(core.ErrNotAvailable, core.ErrDetailPending)
+	}
+	return core.ErrDetailPending
 }
 
 // Read all canonical episodes, including Specials and episodes whose older

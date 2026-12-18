@@ -145,6 +145,16 @@ func pendingDetailContainer(w http.ResponseWriter) *model.MediaContainer {
 	return mc
 }
 
+func (s *Server) writePendingDetail(w http.ResponseWriter, r *http.Request, err error) {
+	mc := pendingDetailContainer(w)
+	if errors.Is(err, frontend.ErrNotAvailable) {
+		w.Header().Set("Retry-After", notAvailableRetryAfter)
+		s.writeStatus(w, r, http.StatusServiceUnavailable, mc)
+		return
+	}
+	s.write(w, r, mc)
+}
+
 // handleMetadataGUIDPath handles canonical Plex GUIDs whose slashes keep
 // them off the numeric metadata routes.
 func (s *Server) handleMetadataGUIDPath(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +333,10 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(err, frontend.ErrDetailPending) {
+				if errors.Is(err, frontend.ErrNotAvailable) {
+					s.writePendingDetail(w, r, err)
+					return
+				}
 				pending = true
 				continue
 			}
@@ -1192,7 +1206,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		if k.Kind() == frontend.KindShow {
 			s.log.WarnContext(ctx, "show children pending after cold read", "show", k, "err", err)
 		}
-		s.write(w, r, pendingDetailContainer(w))
+		s.writePendingDetail(w, r, err)
 		return
 	}
 	if err != nil {
@@ -1498,7 +1512,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		s.write(w, r, pendingDetailContainer(w))
+		s.writePendingDetail(w, r, err)
 		return
 	}
 	if err != nil {
@@ -1566,7 +1580,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		eps = []frontend.Title{*parent}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		s.write(w, r, pendingDetailContainer(w))
+		s.writePendingDetail(w, r, err)
 		return
 	}
 	if err != nil {

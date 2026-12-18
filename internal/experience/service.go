@@ -2666,7 +2666,8 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	} else if page, handled, pageErr := s.pagedSeason(ctx, v, key, q); handled || pageErr != nil {
 		// pageErr, not err: the branches below assign the outer err.
 		return page, pageErr
-	} else if page, ok, pageErr := s.indexedParentEpisodes(ctx, v, parent, q); ok || pageErr != nil {
+	} else if page, ok, pageErr := s.indexedParentEpisodes(ctx, v, parent, q); pageErr != nil ||
+		(ok && (!core.CompleteEpisodeList(ctx, key) || page.Total > 0 || len(page.Items) > 0)) {
 		return page, pageErr
 	} else if q.Recursive && key.Kind() == core.KindShow {
 		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {

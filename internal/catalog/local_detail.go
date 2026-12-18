@@ -266,6 +266,15 @@ func (c *Catalog) hasStoredShowChildren(ctx context.Context, key core.RatingKey)
 	})
 }
 
+// Episode lists can only use the held path once an episode has committed.
+// Read current rows because this request may have just waited for publication.
+func (c *Catalog) hasStoredShowEpisodes(ctx context.Context, key core.RatingKey) (bool, error) {
+	var held bool
+	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles`+
+		c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type='episode' AND key<5000000000000000)`, key).Scan(&held)
+	return held, err
+}
+
 // A title and its children share one cold wait within the response.
 func (c *Catalog) waitForShowPublication(ctx context.Context, key core.RatingKey, fetch func(context.Context) error) error {
 	type result struct{ err error }
@@ -287,7 +296,7 @@ func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fil
 		return nil, err
 	}
 	if errors.Is(fillErr, core.ErrDetailPending) {
-		return nil, core.ErrNotAvailable
+		return nil, errors.Join(core.ErrNotAvailable, fillErr)
 	}
 	if fillErr != nil {
 		return nil, coldPublicationError(fillErr)

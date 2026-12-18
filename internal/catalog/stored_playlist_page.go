@@ -53,8 +53,7 @@ func (c *Catalog) StoredPlaylistPage(ctx context.Context, userID int64, key core
 	if offset >= total {
 		return page, true, tx.Commit()
 	}
-	// Mutation writes dense positions. Legacy gaps still use the position
-	// index to locate the requested window.
+	// Dense positions allow a direct seek. With gaps, page by ordinal.
 	query := "SELECT m.rating_key,m.item_id,(SELECT COUNT(*) FROM state_playlist_items prior WHERE prior.playlist_id=m.playlist_id AND prior.rating_key=m.rating_key AND prior.position<m.position)" + membership
 	if first == 0 && last == total-1 {
 		query += " AND m.position>=? ORDER BY m.position LIMIT ?"

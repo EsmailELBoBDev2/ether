@@ -66,9 +66,11 @@ func (b *offerAdmissionBroker) StartStream(ctx context.Context, access frontend.
 
 func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 	for _, kind := range []string{"detail", "version", "listed-version"} {
-		for _, change := range []string{"expiry", "revocation", "offer-revocation", "source-replacement", "request-cancel"} {
+		for _, change := range []string{"expiry", "detail-expiry", "version-expiry", "revocation", "offer-revocation", "source-replacement", "request-cancel"} {
 			for _, boundary := range []string{"before-plan", "before-match", "before-publication", "after-publication"} {
-				if (change == "revocation" && kind != "detail") || (change == "source-replacement" && (kind != "detail" || boundary == "after-publication")) || (change == "request-cancel" && boundary == "after-publication") {
+				if (change == "detail-expiry" && kind != "detail") || (change == "version-expiry" && kind == "detail") ||
+					(change == "source-replacement" && (kind != "detail" || boundary == "after-publication")) ||
+					(change == "request-cancel" && boundary == "after-publication") {
 					continue
 				}
 				t.Run(kind+"/"+change+"/"+boundary, func(t *testing.T) {
@@ -79,6 +81,11 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					stopBookkeeping := store.TrackBookkeeping(db)
 					defer stopBookkeeping()
 					now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+					versionIssued := now
+					versionExpires := (versionClaims{week: versionWeek(versionIssued)}).expires()
+					if change == "version-expiry" {
+						now = versionExpires.Add(-time.Millisecond)
+					}
 					var advance atomic.Int64
 					clock := func() time.Time { return now.Add(time.Duration(advance.Load())) }
 					path := filepath.Join(t.TempDir(), "source.mp4")
@@ -127,18 +134,24 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 							t.Fatal(err)
 						}
 						target.DetailSource, target.ETag = detail.DetailSource, detail.ETag
-						if change == "revocation" {
+						if change == "revocation" || change == "detail-expiry" {
 							target.DetailSource = seedLegacySiloDetailSource(t, db, scope, item, "local:test", detail.ETag, now.Add(time.Hour))
 						}
 					} else {
+						if change == "version-expiry" {
+							advance.Store(int64(versionIssued.Sub(now)))
+						}
 						selector := "local:test"
 						if kind == "listed-version" {
-							selector, target.ListedRelease = slot, "local:test"
+							target.VersionHandle = versionAPI.(frontend.ListedVersionHandles).ListedHandle(scope, item, slot)
+							target.ListedRelease = "local:test"
+						} else {
+							target.VersionHandle, err = versionAPI.Issue(ctx, scope, item, selector)
+							if err != nil {
+								t.Fatal(err)
+							}
 						}
-						target.VersionHandle, err = versionAPI.Issue(ctx, scope, item, selector)
-						if err != nil {
-							t.Fatal(err)
-						}
+						advance.Store(0)
 					}
 					offers, err := NewSourceOffers(db, broker, "silo")
 					if err != nil {
@@ -148,7 +161,17 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if change == "expiry" {
+					if change == "version-expiry" {
+						if !offer.ExpiresAt.Equal(versionExpires) {
+							t.Fatalf("offer expires at %v, want version expiry %v", offer.ExpiresAt, versionExpires)
+						}
+						// Exercise selector expiry even for an offer carrying a later expiry.
+						offer.ID, err = sealSourceToken(testVersionKey, sourceOfferTokenPrefix, scope,
+							sourceOfferClaims{Target: offer.Target, Expires: now.Add(time.Hour).UnixMilli()})
+						if err != nil {
+							t.Fatal(err)
+						}
+					} else if change == "expiry" {
 						// Keep the mock clock movement below session and grant TTLs.
 						offer.ID, err = sealSourceToken(testVersionKey, sourceOfferTokenPrefix, scope,
 							sourceOfferClaims{Target: offer.Target, Expires: now.Add(time.Millisecond).UnixMilli()})
@@ -219,10 +242,16 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 						if err = offers.Revoke(ctx, scope, offer.ID); err != nil {
 							t.Fatal(err)
 						}
-					} else if change == "expiry" {
+					} else if change == "expiry" || change == "version-expiry" {
 						advance.Store(int64(time.Millisecond))
+					} else if change == "detail-expiry" {
+						_, err = db.Exec(`UPDATE sessions_detail_sources SET expires=? WHERE handle=?`, now.UnixMilli(), target.DetailSource)
 					} else if change == "revocation" {
-						_, err = db.Exec(`DELETE FROM sessions_detail_sources WHERE handle=?`, target.DetailSource)
+						if kind == "detail" {
+							_, err = db.Exec(`DELETE FROM sessions_detail_sources WHERE handle=?`, target.DetailSource)
+						} else {
+							err = versionAPI.(frontend.VersionHandleRevoker).RevokeVersionHandle(ctx, target.VersionHandle)
+						}
 					}
 					if err != nil {
 						t.Fatal(err)

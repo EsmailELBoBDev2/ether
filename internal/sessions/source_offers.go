@@ -84,6 +84,10 @@ func (s *sourceOffers) selectOffer(ctx context.Context, tx *sql.Tx, scope fronte
 	}
 	kind, reference, revision := "version", normalizeVersionHandle(target.VersionHandle), ""
 	var item, expires int64
+	var lookup versionRowReader = s.db
+	if tx != nil && !s.localOffers() {
+		lookup = tx
+	}
 	if target.DetailSource != "" {
 		kind, reference, revision = "detail", normalizeDetailSource(target.DetailSource), target.ETag
 		if reference == "" || revision == "" || len(revision) > 512 || target.ListedRelease != "" {
@@ -99,15 +103,9 @@ func (s *sourceOffers) selectOffer(ctx context.Context, tx *sql.Tx, scope fronte
 			}
 			item, expires = int64(claims.Item), claims.Expires
 		} else {
-			var lookup interface {
-				QueryRowContext(context.Context, string, ...any) *sql.Row
-			} = s.db
 			query := `SELECT item_id,expires FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=? AND revision=? AND expires>?`
-			if tx != nil && !s.localOffers() {
-				lookup = tx
-				if store.DialectOf(s.db) == store.Postgres {
-					query += ` FOR SHARE`
-				}
+			if tx != nil && !s.localOffers() && store.DialectOf(s.db) == store.Postgres {
+				query += ` FOR SHARE`
 			}
 			if p, pending := s.broker.pendingDetailSource(reference, scope.Viewer.ID, s.protocol, scope.Device.ID); pending && p.revision == revision && p.expires > now {
 				item, expires = int64(p.item), p.expires
@@ -123,21 +121,18 @@ func (s *sourceOffers) selectOffer(ctx context.Context, tx *sql.Tx, scope fronte
 			return offerSelector{}, 0, core.ErrNotFound
 		}
 		handles := s.broker.versionHandles(s.protocol)
-		parent, release := decodeVersionToken(handles.key, s.protocol, reference)
-		if parent == 0 {
-			// Older Silo file offers can still reference a published UUID.
-			var err error
-			parent, release, _, err = handles.lookupLegacyVersion(ctx, reference)
-			if err != nil {
-				if errors.Is(err, core.ErrNotFound) {
-					return offerSelector{}, 0, frontend.ErrSourceGone
-				}
-				return offerSelector{}, 0, err
-			}
+		handles.db = s.db
+		release, versionExpires, err := handles.versionOfferSelector(ctx, lookup, target.Item, reference)
+		if errors.Is(err, core.ErrNotFound) {
+			return offerSelector{}, 0, frontend.ErrSourceGone
 		}
-		item = int64(parent)
-		// Version ids do not expire; the offer's own TTL bounds it.
-		expires = until
+		if err != nil {
+			return offerSelector{}, 0, err
+		}
+		item, expires = int64(target.Item), until
+		if versionExpires != 0 {
+			expires = min(expires, versionExpires)
+		}
 		if validateOffer && !allowed[release] {
 			return offerSelector{}, 0, core.ErrNotFound
 		}
@@ -145,8 +140,7 @@ func (s *sourceOffers) selectOffer(ctx context.Context, tx *sql.Tx, scope fronte
 			if s.protocol != "silo" || len(target.ListedRelease) > 512 || core.IsAutoVersionSelector(target.ListedRelease) || core.IsExplicitVersionSlotSelector(target.ListedRelease) {
 				return offerSelector{}, 0, core.ErrNotFound
 			}
-			// Include the
-			// advertised release in its identity so reranking issues a new ID
+			// Include the advertised release in the identity so reranking issues a new ID
 			// and leaves the previous offer usable until it expires.
 			reference += "|" + target.ListedRelease
 		}

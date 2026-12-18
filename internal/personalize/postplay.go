@@ -169,7 +169,9 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		return e.catalog.Similar(ctx, tk, 40)
 	}
 	items, err := loadSimilar()
-	add(items, true)
+	if err == nil || core.DetailRowSnapshot(ctx) {
+		add(items, true)
+	}
 	if err != nil {
 		core.ReportIncompleteDetailRows(ctx)
 		e.log.Debug("postplay: similar failed", "key", tk, "err", err)

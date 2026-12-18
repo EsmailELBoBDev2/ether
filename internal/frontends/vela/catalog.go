@@ -1624,6 +1624,8 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	ctx, incomplete := frontend.WithDetailRowSnapshot(i.host.Experience.NoProviderWait(r.Context()))
 	const detailLimit = 50
 	rows, err := snapshots.SnapshotRows(ctx, frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: frontend.PlacementDetail, Item: key, Limit: detailLimit})
+	// Omitting related lets Vela request the detail rows separately while
+	// their sources are filling or recovering.
 	if err != nil || ctx.Err() != nil || incomplete() || len(rows) == 0 {
 		return nil
 	}
@@ -1632,7 +1634,7 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	rowRequest := r.Clone(ctx)
 	rowRequest.SetPathValue("id", "")
 	wires, err := i.rowsToWire(rowRequest, v, token, rows, nil, nil, false, detailLimit)
-	if err != nil || len(wires) != len(rows) {
+	if err != nil || ctx.Err() != nil || incomplete() || len(wires) != len(rows) {
 		return nil
 	}
 	return slices.DeleteFunc(wires, func(row object) bool {

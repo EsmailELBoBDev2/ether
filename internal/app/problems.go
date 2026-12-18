@@ -175,7 +175,10 @@ func (a *App) checkLibrarySources(ctx context.Context, svc *problems.Service) {
 	if err != nil {
 		return
 	}
-	connections := a.cfg.Read().ArrIntegrations
+	connections, err := a.currentArrIdentities(ctx)
+	if err != nil {
+		return
+	}
 	missing := make(map[string]string)
 	for _, lib := range libs {
 		for _, source := range lib.Sources {

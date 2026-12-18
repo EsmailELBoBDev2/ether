@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -129,101 +132,144 @@ func recordArrServer(ctx context.Context, tx *sql.Tx, row config.ArrIntegration)
 	return err
 }
 
-func (a *App) migrateArrLibrarySources(ctx context.Context) error {
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
+// Run inside the schema migration transaction, after libraries and shared
+// settings exist. On PostgreSQL the settings row is read under a write lock,
+// so the migration never needs a version from a node's cached settings.
+type arrMigrationDirectory struct{}
+
+const arrCleanupSchema = `CREATE TABLE library_arr_cleanup (
+	id TEXT PRIMARY KEY, connection_id TEXT NOT NULL,
+	queued_at BIGINT NOT NULL, payload TEXT NOT NULL
+);`
+
+func init() {
+	const component = "arr_library_sources"
+	store.RegisterAfter(component, "libraries", "clusterconfig")
+	store.Register(component, 1, arrCleanupSchema)
+	store.RegisterSQLiteApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
+		return migrateArrLibrarySources(ctx, tx, store.SQLite)
+	})
+	store.RegisterPostgresApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
+		return migrateArrLibrarySources(ctx, tx, store.Postgres)
+	})
+}
+
+func migrateArrLibrarySources(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	if _, err := tx.ExecContext(ctx, arrCleanupSchema); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if err := lockArrLibrarySources(ctx, tx); err != nil {
-		return err
+	var current []config.ArrIntegration
+	var previous []config.ArrIntegration
+	if dialect == store.Postgres {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT doc FROM clusterconfig_shared WHERE id=1 FOR UPDATE`).Scan(&raw)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil // New cluster, with no shared Arr settings yet.
+		case err != nil:
+			return err
+		}
+		current, err = arrIdentities([]byte(raw))
+		if err != nil {
+			return err
+		}
+	} else {
+		dir, _ := ctx.Value(arrMigrationDirectory{}).(string)
+		if dir == "" {
+			return nil
+		}
+		var err error
+		current, err = readArrIdentities(filepath.Join(dir, "config.json"))
+		if err != nil {
+			return err
+		}
+		previous, err = readArrIdentities(filepath.Join(dir, "config.previous.json"))
+		if err != nil {
+			// A damaged settings backup cannot establish a match.
+			previous = nil
+		}
 	}
-	version := a.cfg.SharedVersion()
-	current := a.cfg.Read().ArrIntegrations
-	if err := a.checkArrSettingsVersion(ctx, tx, version); err != nil {
-		return err
+	if len(current) == 0 {
+		return nil
 	}
-	marker, err := tx.ExecContext(ctx, `INSERT INTO libraries_state(k,v)
-		VALUES('arr-library-sources-migrated','1') ON CONFLICT(k) DO NOTHING`)
-	if err != nil {
-		return err
-	}
-	migrated, err := marker.RowsAffected()
-	if err != nil {
-		return err
-	}
-	// Check after loading restored settings and operator declarations. Only
-	// the first pass needs to infer the old identity from sync snapshots.
-	repairs := make(map[string]string)
-	err = rewriteArrLibrarySources(ctx, tx, store.DialectOf(a.db), func(source string) (string, error) {
+	return rewriteArrLibrarySources(ctx, tx, dialect, func(source string) (string, error) {
 		id := strings.TrimPrefix(source, core.ArrCatalogueSourcePrefix)
 		if slices.ContainsFunc(current, func(row config.ArrIntegration) bool { return row.ID == id }) {
 			return source, nil
 		}
-		if replacement, ok := repairs[source]; ok {
+		var prior arrServer
+		for _, row := range previous {
+			if row.ID == id {
+				prior = arrServerAt(row.Kind, row.URL)
+				break
+			}
+		}
+		if prior.URL == "" {
+			var raw string
+			err := tx.QueryRowContext(ctx, `SELECT v FROM libraries_state WHERE k=?`, arrServerStatePrefix+id).Scan(&raw)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if err == nil && json.Unmarshal([]byte(raw), &prior) != nil {
+				return source, nil
+			}
+		}
+		if replacement := replacementArrSource(prior, current); replacement != "" {
 			return replacement, nil
 		}
-		previous, err := previousArrServer(ctx, tx, source, id, migrated != 0)
-		if err != nil {
-			return "", err
-		}
-		repairs[source] = replacementArrSource(previous, current)
-		return repairs[source], nil
+		return source, nil
 	})
-	if err != nil {
-		return err
-	}
-	for _, row := range current {
-		if err := recordArrServer(ctx, tx, row); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
-func previousArrServer(ctx context.Context, tx *sql.Tx, source, id string, useSnapshots bool) (arrServer, error) {
-	var previous arrServer
-	var raw string
-	err := tx.QueryRowContext(ctx, `SELECT v FROM libraries_state WHERE k=?`, arrServerStatePrefix+id).Scan(&raw)
-	if err == nil {
-		err = json.Unmarshal([]byte(raw), &previous)
-		return previous, err
+func readArrIdentities(path string) ([]config.ArrIntegration, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	if err != sql.ErrNoRows {
-		return previous, err
-	}
-	if !useSnapshots {
-		return previous, nil
-	}
-
-	var kind, url string
-	err = tx.QueryRowContext(ctx, `SELECT kind,arr_url FROM arr_reported_roots WHERE connection_id=?`, id).Scan(&kind, &url)
-	if err == nil {
-		return arrServerAt(kind, url), nil
-	}
-	if err != sql.ErrNoRows {
-		return arrServer{}, err
-	}
-
-	// Catalogue snapshots also remember the server URL. Accept them only
-	// when all stored titles identify one server and one content kind.
-	var firstURL, lastURL sql.NullString
-	var firstKey, lastKey sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT MIN(arr_url),MAX(arr_url),MIN(key),MAX(key) FROM arr_titles WHERE source_id=?`, source).
-		Scan(&firstURL, &lastURL, &firstKey, &lastKey)
 	if err != nil {
-		return arrServer{}, err
+		return nil, err
 	}
-	firstKind, lastKind := core.RatingKey(firstKey.Int64).Kind(), core.RatingKey(lastKey.Int64).Kind()
-	if firstURL != lastURL || !firstKey.Valid || firstKind != lastKind {
-		return arrServer{}, nil
+	return arrIdentities(raw)
+}
+
+// Credentials are sealed independently. Read only the public identity fields.
+func arrIdentities(raw []byte) ([]config.ArrIntegration, error) {
+	var doc struct {
+		ArrIntegrations []struct {
+			ID, Kind, URL string
+		} `json:"arrIntegrations"`
 	}
-	switch firstKind {
-	case core.KindMovie:
-		return arrServerAt("radarr", firstURL.String), nil
-	case core.KindShow:
-		return arrServerAt("sonarr", firstURL.String), nil
-	default:
-		return arrServer{}, nil
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
 	}
+	result := make([]config.ArrIntegration, 0, len(doc.ArrIntegrations))
+	for _, row := range doc.ArrIntegrations {
+		result = append(result, config.ArrIntegration{ID: row.ID, Kind: row.Kind, URL: row.URL})
+	}
+	return result, nil
+}
+
+func (a *App) currentArrIdentities(ctx context.Context) ([]config.ArrIntegration, error) {
+	effective := a.cfg.Read()
+	if !a.clustered() {
+		return effective.ArrIntegrations, nil
+	}
+	doc, found, err := clusterconfig.NewShared(a.db).LoadShared(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, config.ErrSharedMissing
+	}
+	current, err := arrIdentities([]byte(doc.Doc))
+	if err != nil {
+		return nil, err
+	}
+	declared := effective.SourceFileLocks().ArrIntegrations
+	for _, row := range effective.ArrIntegrations {
+		if slices.Contains(declared, row.ID) {
+			current = append(current, row)
+		}
+	}
+	return current, nil
 }

@@ -98,14 +98,15 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 	if !live {
 		// Build ordered menu and browse indexes over the completed source set
 		// instead of maintaining each one on every synthetic insert.
-		reindexItems, err := setAsideIndexes(ctx, db, "plugin_items")
+		var reindexItems, resume func() error
+		reindexItems, err = setAsideIndexes(ctx, db, "plugin_items")
 		if err != nil {
 			return err
 		}
 		defer func() { err = errors.Join(err, reindexItems()) }()
 		// Keep every other plugin trigger active. The numeric projection
 		// and its secondary indexes can be built after the source load.
-		resume, err := suspendMatchingTriggers(ctx, db, "name", []string{
+		resume, err = suspendMatchingTriggers(ctx, db, "name", []string{
 			"plugin_facet_number_item_insert", "plugin_facet_number_field_insert",
 		})
 		if err != nil {
@@ -113,7 +114,8 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		}
 		defer func() { err = errors.Join(err, resume()) }()
 		if !postgresStaging {
-			reindex, err := setAsideIndexes(ctx, db, "plugin_facet_number_member", "plugin_facet_number_count")
+			var reindex func() error
+			reindex, err = setAsideIndexes(ctx, db, "plugin_facet_number_member", "plugin_facet_number_count")
 			if err != nil {
 				return err
 			}

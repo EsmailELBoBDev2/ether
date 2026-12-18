@@ -19,6 +19,52 @@ import (
 //go:embed credits_icons/*.svg
 var creditsIcons embed.FS
 
+type creditsGlyphKey struct {
+	icon   string
+	height int
+}
+
+var creditsGlyphs = newPosterRasterCache[creditsGlyphKey](8<<20, func(glyph *image.Alpha) int64 {
+	return int64(len(glyph.Pix))
+})
+
+func loadCreditsGlyph(ctx context.Context, icon string, height int) image.Image {
+	switch icon {
+	case "":
+		icon = "film"
+	case "film", "star":
+	default:
+		return nil
+	}
+	if height > artwork.MaxRasterDimension {
+		return nil
+	}
+
+	key := creditsGlyphKey{icon, height}
+	creditsGlyphs.mu.Lock()
+	defer creditsGlyphs.mu.Unlock()
+	if glyph, ok := creditsGlyphs.items.Get(key); ok {
+		return glyph
+	}
+	svg, err := creditsIcons.ReadFile("credits_icons/" + icon + ".svg")
+	if err != nil {
+		return nil
+	}
+	data, _, err := ratingIconRasterizer.Rasterize(ctx, "", svg, artwork.RasterOptions{Height: height, Format: "png"})
+	if err != nil {
+		return nil
+	}
+	decoded, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	// The glyph is only used as a mask. Keep just the decoded alpha channel.
+	glyph := image.NewAlpha(decoded.Bounds())
+	draw.Draw(glyph, glyph.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+	creditsGlyphs.items.Add(key, glyph)
+	return glyph
+}
+
 func creditsSafeArea(bounds image.Rectangle, cfg Settings, elements PosterElements, sc func(float64) int, scale float64) image.Rectangle {
 	p := cfg.Canvas.objectPlacement("status-frame")
 	if elements.Frame == nil || !cfg.StatusFrame.active() || p.Hidden || (p.Opacity != nil && *p.Opacity <= 0) {
@@ -43,17 +89,7 @@ func (s *Service) paintCreditsBadge(ctx context.Context, dst *image.RGBA, label,
 	}
 	defer face.Close()
 
-	icon := cfg.Canvas.CreditsIcon
-	if icon == "" {
-		icon = "film"
-	}
-	var glyph image.Image
-	if icon != "text" {
-		svg, _ := creditsIcons.ReadFile("credits_icons/" + icon + ".svg")
-		if data, _, err := ratingIconRasterizer.Rasterize(ctx, "", svg, artwork.RasterOptions{Height: max(12, sc(18)), Format: "png"}); err == nil {
-			glyph, _ = png.Decode(bytes.NewReader(data))
-		}
-	}
+	glyph := loadCreditsGlyph(ctx, cfg.Canvas.CreditsIcon, max(12, sc(18)))
 	padX, padY, gap := sc(11), sc(7), sc(6)
 	iconWidth, height := 0, face.Metrics().Height.Ceil()
 	if glyph != nil {

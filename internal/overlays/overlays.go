@@ -73,6 +73,7 @@ type Settings struct {
 	QualityStyle      string        `json:"qualityStyle,omitempty"`
 	AgeRatingFormat   string        `json:"ageRatingFormat,omitempty"`
 	AgeStyle          string        `json:"ageStyle,omitempty"`
+	AgeStyleSelected  bool          `json:"ageStyleSelected,omitempty"`
 	Landscape         bool          `json:"landscape,omitempty"`
 	AgeRating         *bool         `json:"ageRating,omitempty"`
 	Canvas            *CanvasDesign `json:"canvas,omitempty"`
@@ -758,7 +759,7 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	// Viewer identity and unrelated catalogue updates do not change pixels.
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v6"}
 	if cfg.UsesStudioCompositor() {
-		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v6")
+		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v7")
 		if cfg.wantsNetworkArtwork(t, false) {
 			parts = append(parts, t.PosterBrand)
 		}
@@ -945,7 +946,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		logoSum := sha256.Sum256(logoBytes)
 		_, _ = hash.Write(logoSum[:])
 	}
-	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v6", width}
+	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v7", width}
 	if elements.networkImage != nil {
 		parts = append(parts, elements.networkDigest)
 	}
@@ -986,7 +987,9 @@ func studioPixelStyle(v Settings) []any {
 		v.RibbonText,
 		v.RibbonColor,
 		v.QualityStyle,
+		v.AgeRatingFormat,
 		v.AgeStyle,
+		v.AgeStyleSelected,
 		v.Style,
 		v.Position,
 		v.Size,

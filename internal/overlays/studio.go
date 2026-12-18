@@ -112,36 +112,37 @@ func ScopeFromContext(ctx context.Context) Scope {
 // StyleOverride holds optional field-level overrides applied by a Preset or
 // StyleRule on top of the server's base Settings.
 type StyleOverride struct {
-	Enabled         *bool         `json:"enabled,omitempty"`
-	Status          *bool         `json:"status,omitempty"`
-	Quality         *bool         `json:"quality,omitempty"`
-	Ratings         *bool         `json:"ratings,omitempty"`
-	Details         *bool         `json:"details,omitempty"`
-	EpisodeBadges   *bool         `json:"episodeBadges,omitempty"`
-	Landscape       *bool         `json:"landscape,omitempty"`
-	AgeRating       *bool         `json:"ageRating,omitempty"`
-	Style           string        `json:"style,omitempty"`
-	Position        string        `json:"position,omitempty"`
-	Size            string        `json:"size,omitempty"`
-	Accent          string        `json:"accent,omitempty"`
-	RatingStyle     string        `json:"ratingStyle,omitempty"`
-	ArtworkMode     string        `json:"artworkMode,omitempty"`
-	LogoSize        string        `json:"logoSize,omitempty"`
-	Vignette        string        `json:"vignette,omitempty"`
-	RatingLayout    string        `json:"ratingLayout,omitempty"`
-	RatingPalette   string        `json:"ratingPalette,omitempty"`
-	RibbonShape     string        `json:"ribbonShape,omitempty"`
-	RibbonFinish    string        `json:"ribbonFinish,omitempty"`
-	RibbonTrigger   string        `json:"ribbonTrigger,omitempty"`
-	RibbonContent   string        `json:"ribbonContent,omitempty"`
-	RibbonText      string        `json:"ribbonText,omitempty"`
-	RibbonColor     string        `json:"ribbonColor,omitempty"`
-	QualityStyle    string        `json:"qualityStyle,omitempty"`
-	AgeRatingFormat string        `json:"ageRatingFormat,omitempty"`
-	AgeStyle        string        `json:"ageStyle,omitempty"`
-	Canvas          *CanvasDesign `json:"canvas,omitempty"`
-	HideDenominator *bool         `json:"hideDenominator,omitempty"`
-	HideDot         *bool         `json:"hideDot,omitempty"`
+	Enabled          *bool         `json:"enabled,omitempty"`
+	Status           *bool         `json:"status,omitempty"`
+	Quality          *bool         `json:"quality,omitempty"`
+	Ratings          *bool         `json:"ratings,omitempty"`
+	Details          *bool         `json:"details,omitempty"`
+	EpisodeBadges    *bool         `json:"episodeBadges,omitempty"`
+	Landscape        *bool         `json:"landscape,omitempty"`
+	AgeRating        *bool         `json:"ageRating,omitempty"`
+	Style            string        `json:"style,omitempty"`
+	Position         string        `json:"position,omitempty"`
+	Size             string        `json:"size,omitempty"`
+	Accent           string        `json:"accent,omitempty"`
+	RatingStyle      string        `json:"ratingStyle,omitempty"`
+	ArtworkMode      string        `json:"artworkMode,omitempty"`
+	LogoSize         string        `json:"logoSize,omitempty"`
+	Vignette         string        `json:"vignette,omitempty"`
+	RatingLayout     string        `json:"ratingLayout,omitempty"`
+	RatingPalette    string        `json:"ratingPalette,omitempty"`
+	RibbonShape      string        `json:"ribbonShape,omitempty"`
+	RibbonFinish     string        `json:"ribbonFinish,omitempty"`
+	RibbonTrigger    string        `json:"ribbonTrigger,omitempty"`
+	RibbonContent    string        `json:"ribbonContent,omitempty"`
+	RibbonText       string        `json:"ribbonText,omitempty"`
+	RibbonColor      string        `json:"ribbonColor,omitempty"`
+	QualityStyle     string        `json:"qualityStyle,omitempty"`
+	AgeRatingFormat  string        `json:"ageRatingFormat,omitempty"`
+	AgeStyle         string        `json:"ageStyle,omitempty"`
+	AgeStyleSelected bool          `json:"ageStyleSelected,omitempty"`
+	Canvas           *CanvasDesign `json:"canvas,omitempty"`
+	HideDenominator  *bool         `json:"hideDenominator,omitempty"`
+	HideDot          *bool         `json:"hideDot,omitempty"`
 
 	RatingSourceFormat string `json:"ratingSourceFormat,omitempty"`
 }
@@ -459,6 +460,9 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	if ov.QualityStyle != "" {
 		out.QualityStyle = ov.QualityStyle
 	}
+	if ov.AgeRatingFormat != "" || ov.AgeStyle != "" {
+		out.AgeStyleSelected = ov.AgeStyleSelected
+	}
 	if ov.AgeRatingFormat != "" {
 		out.AgeRatingFormat = ov.AgeRatingFormat
 	}
@@ -536,6 +540,8 @@ func ResolveSettings(base Settings, library, client string) Settings {
 			// Rules inherit the saved design style unless they explicitly override it.
 			applied.RatingSourceFormat = resolved.RatingSourceFormat
 			applied.AgeRatingFormat = resolved.AgeRatingFormat
+			applied.AgeStyle = resolved.AgeStyle
+			applied.AgeStyleSelected = resolved.AgeStyleSelected
 			resolved = applied
 		} else {
 			for _, cp := range base.CustomPresets {
@@ -641,6 +647,16 @@ func normalizeStudioSettings(v Settings) Settings {
 	v.QualityStyle = strings.ToLower(strings.TrimSpace(v.QualityStyle))
 	v.AgeRatingFormat = strings.ToLower(strings.TrimSpace(v.AgeRatingFormat))
 	v.AgeStyle = strings.ToLower(strings.TrimSpace(v.AgeStyle))
+	if v.AgeStyleSelected {
+		if v.AgeRatingFormat == AgeRatingBadge {
+			v.AgeStyle = ""
+		} else {
+			v.AgeRatingFormat = AgeRatingText
+			if v.AgeStyle == "" {
+				v.AgeStyle = AgeStyleShield
+			}
+		}
+	}
 	v.Canvas = normalizeCanvas(v.Canvas)
 	if len(v.Rules) > 0 {
 		clean := make([]StyleRule, len(v.Rules))

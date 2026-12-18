@@ -126,14 +126,22 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		scores = s.posterRatings(ctx, t, evalCfg.RatingSources, sets, pluginLabels)
 	}
 	regions, _ := contentrating.ViewerRegions(ctx)
-	if evalCfg.AgeRatingFormat == AgeRatingBadge && len(regions) == 0 {
+	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
+	if (evalCfg.AgeRatingFormat == AgeRatingBadge || preview != nil) && len(regions) == 0 {
 		var serverRegion string
 		if s.o.CatalogRegion != nil {
 			serverRegion = s.o.CatalogRegion()
 		}
 		regions = contentrating.PreferredRegions(lang, serverRegion)
 	}
-	return posterPlan(t, evalCfg, s.o.Now(), f, scores, sets, pluginLabels, lang, regions...)
+	plan := posterPlan(t, evalCfg, s.o.Now(), f, scores, sets, pluginLabels, lang, regions...)
+	if preview != nil {
+		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
+		preview.ageBadgeKey = certificationBadgeKey(country, label)
+		preview.ageText = strings.TrimSpace(t.ContentRating)
+		preview.officialAgeText = strings.TrimSpace(label)
+	}
+	return plan
 }
 
 func firstEnabledPluginLabel(cfg Settings, pluginSets []PluginBadgeSet, pluginLabels map[string][]string) string {
@@ -190,7 +198,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
 		badge = certificationBadgeKey(country, label)
-		if badge != "" {
+		if badge != "" || (cfg.AgeStyleSelected && studio && age == "") {
 			age = label
 		}
 	}

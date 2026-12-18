@@ -20,8 +20,14 @@ CREATE INDEX plugin_shelf_admission_recording_policy ON plugin_shelf_admission_r
 func init() {
 	store.RegisterAfter("pluginitems", "state_recording_prefs")
 	store.RegisterLocalTable("plugin_shelf_admission_recording_viewer")
-	store.RegisterRecordingShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer, library int64) error {
-		if err := lockShelfLibrary(ctx, tx, d, core.LibraryID(library)); err != nil {
+	store.RegisterRecordingShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer, library int64, changed []core.RatingKey) error {
+		if len(changed) == 0 {
+			return nil
+		}
+		if err := markShelfAdmissionKeys(ctx, tx, d, changed); err != nil {
+			return err
+		}
+		if err := maintainShelfAdmissions(ctx, tx, d, core.LibraryID(library)); err != nil {
 			return err
 		}
 		return publishShelfRecordingAdmission(ctx, tx, viewer, core.LibraryID(library))

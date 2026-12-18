@@ -449,7 +449,7 @@ type shelfAdmissionRead struct {
 }
 
 func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, rank TitleRankPolicy) (shelfAdmissionRead, error) {
-	if q.CollectionID > 0 || q.ParentRef != "" {
+	if q.CollectionID > 0 || q.ParentRef != "" || q.MemberRefs != nil {
 		return shelfAdmissionRead{}, nil
 	}
 	p := shelfAdmissionPredicate(store.DialectOf(s.db), rank)
@@ -573,20 +573,29 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	return "SELECT DISTINCT * FROM (" + strings.Join(arms, " UNION ALL ") + ") i ORDER BY " + order + " LIMIT ?", append(params, limit)
 }
 
+func markShelfAdmissionKeys(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []core.RatingKey) error {
+	var seqs []int64
+	for _, key := range keys {
+		if seq := key.PluginSeq(); seq > 0 {
+			seqs = append(seqs, seq)
+		}
+	}
+	if len(seqs) == 0 {
+		return nil
+	}
+	set, bind := numberSet(d == store.Postgres, seqs)
+	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
+		SELECT library_id,item_ref FROM plugin_items WHERE seq IN (`+set+`)
+		ORDER BY library_id,item_ref ON CONFLICT DO NOTHING`, bind)
+	return err
+}
+
 func init() {
 	store.RegisterPluginShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []core.RatingKey) error {
-		var seqs []int64
-		for _, key := range keys {
-			if seq := key.PluginSeq(); seq > 0 {
-				seqs = append(seqs, seq)
-			}
-		}
-		if len(seqs) == 0 {
+		if len(keys) == 0 {
 			return nil
 		}
-		set, bind := numberSet(d == store.Postgres, seqs)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
-			SELECT library_id,item_ref FROM plugin_items WHERE seq IN (`+set+`) ON CONFLICT DO NOTHING`, bind); err != nil {
+		if err := markShelfAdmissionKeys(ctx, tx, d, keys); err != nil {
 			return err
 		}
 		return maintainShelfAdmissions(ctx, tx, d)

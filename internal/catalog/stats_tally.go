@@ -192,7 +192,7 @@ CREATE TRIGGER catalog_stats_tally_collection AFTER INSERT OR DELETE ON catalog_
 		}
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {
-				// The tally statement triggers publish one coalesced notification on commit.
+				// The catalogue commit restore hook publishes the invalidation.
 				_, err := tx.ExecContext(ctx, "TRUNCATE catalog_stats_tally, catalog_stats_tally_delta;"+statsBackfill(store.Postgres))
 				return err
 			}
@@ -283,7 +283,7 @@ func (c *Catalog) tallyStats(ctx context.Context, s *Stats) (int, error) {
 		return 0, err
 	}
 	c.cacheMu.Lock()
-	if cacheable && c.tallyGeneration() == generation.local {
+	if cacheable && c.writeGen.Load() == generation.local {
 		c.dashboardTallies = dashboardTallies{stats, generation, now, next, pending, true}
 	}
 	c.cacheMu.Unlock()

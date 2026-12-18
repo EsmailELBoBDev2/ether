@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/dburl"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // minServerVersion is PostgreSQL 14 (server_version_num).
@@ -55,10 +56,10 @@ func BackgroundDB(db *sql.DB) *sql.DB {
 	return db
 }
 
-func postgresAuxPool(cfg *pgx.ConnConfig, name string, capacity int) *sql.DB {
+func postgresAuxPool(cfg *pgx.ConnConfig, name string, capacity int, opts ...stdlib.OptionOpenDB) *sql.DB {
 	cfg = cfg.Copy()
 	cfg.RuntimeParams["application_name"] += "-" + name
-	db := sql.OpenDB(newPGConnector(cfg, nil))
+	db := sql.OpenDB(newPGConnector(cfg, nil, opts...))
 	db.SetMaxOpenConns(capacity)
 	db.SetMaxIdleConns(capacity)
 	db.SetConnMaxIdleTime(5 * time.Minute)
@@ -186,17 +187,20 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	if cfg.RuntimeParams["application_name"] == "" {
 		cfg.RuntimeParams["application_name"] = "ether"
 	}
-	reader := postgresAuxPool(cfg, "catalogue", PostgresCatalogueCapacity)
+	commits := &postgresCatalogueCommitObserver{}
+	watchCommit := stdlib.OptionBeforeConnect(commits.configure)
+	reader := postgresAuxPool(cfg, "catalogue", PostgresCatalogueCapacity, watchCommit)
 	workers := postgresWorkPools{
-		background: postgresAuxPool(cfg, "background", 4),
-		locks:      postgresAuxPool(cfg, "session-lock", 4),
+		background: postgresAuxPool(cfg, "background", 4, watchCommit),
+		locks:      postgresAuxPool(cfg, "session-lock", 4, watchCommit),
 	}
 	var db *sql.DB
 	db = sql.OpenDB(newPGConnector(cfg, func() error {
 		postgresCatalogueReaders.Delete(db)
 		postgresWorkers.Delete(db)
+		postgresCatalogueCommitObservers.Delete(db)
 		return errors.Join(reader.Close(), workers.background.Close(), workers.locks.Close())
-	}))
+	}, watchCommit))
 	db.SetMaxOpenConns(16 - PostgresCatalogueCapacity)
 	db.SetMaxIdleConns(8)
 	db.SetConnMaxIdleTime(5 * time.Minute)
@@ -206,6 +210,7 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	}
 	postgresCatalogueReaders.Store(db, reader)
 	postgresWorkers.Store(db, workers)
+	postgresCatalogueCommitObservers.Store(db, commits)
 	return db, nil
 }
 

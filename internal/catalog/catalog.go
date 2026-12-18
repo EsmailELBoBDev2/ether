@@ -247,8 +247,6 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
-	tallyGen              atomic.Uint64
-	tallyFollowing        atomic.Bool
 	dashboardTallies      dashboardTallies // guarded by cacheMu
 	tallySnapshot         tallySnapshot    // guarded by cacheMu
 	localMediaNodeID      string
@@ -377,7 +375,7 @@ type Catalog struct {
 	tail    tailState // the long-tail search index (tail_index.go)
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
-	writeGen            atomic.Uint64
+	writeGen            catalogueWriteGeneration
 	evidenceGen         atomic.Uint64
 	plannerStatsWake    chan struct{}
 	plannerStatsRows    atomic.Uint64
@@ -836,7 +834,7 @@ func (c *Catalog) tmdb() TMDB {
 	return ref.client
 }
 
-// WriteGeneration changes when a catalogue write drops the read caches.
+// WriteGeneration changes when local or shared catalogue writes invalidate reads.
 func (c *Catalog) WriteGeneration() uint64 {
 	if c == nil {
 		return 0

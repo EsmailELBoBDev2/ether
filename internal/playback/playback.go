@@ -735,6 +735,10 @@ func (m *Manager) Close() error {
 	}
 	m.closed = true
 	m.cancel()
+	inputs := make([]*encoderInputScope, 0, len(m.encoderInputs))
+	for _, scope := range m.encoderInputs {
+		inputs = append(inputs, scope)
+	}
 	for f := range m.abandonedPrepares {
 		if f.abandonTimer != nil {
 			f.abandonTimer.Stop()
@@ -756,6 +760,11 @@ func (m *Manager) Close() error {
 	m.mu.Unlock()
 	for _, f := range flights {
 		f.cancel()
+	}
+	// No new inputs can be reserved after closed is set. Revoke existing
+	// inputs outside m.mu because draining removes them from the registry.
+	for _, scope := range inputs {
+		scope.SealInput()
 	}
 	for _, id := range ids {
 		m.Stop(id)

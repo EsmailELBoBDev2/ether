@@ -34,6 +34,13 @@ func (f stepFunc) Run(ctx context.Context, j keep.Job) Result { return f(ctx, j)
 
 var reason = keep.Reason{Reason: "owner", Source: "1"}
 
+// endWaits ends every timed wait as if its deadline passed, keeping the
+// stored deadline (due_at) in step with the job's wait.
+func endWaits(t *testing.T, db *sql.DB, where string) {
+	t.Helper()
+	must(db.ExecContext(t.Context(), `UPDATE keep_jobs SET park='',wait_until=0,due_at=retry_at WHERE status='waiting'`+where))
+}
+
 func seed(t *testing.T, s *keep.Store) keep.Job {
 	ctx := t.Context()
 	k := must(s.Add(ctx, keep.Keep{TitleKey: core.MovieKey(1)}, reason))
@@ -242,7 +249,7 @@ func TestPublishFence(t *testing.T) {
 	if b.HoldID == 0 || j.BindingRevision != b.Revision || j.Status != keep.JobParked || j.Outcome != keep.JobDownloading {
 		t.Fatal(b, j)
 	}
-	must(db.ExecContext(ctx, `UPDATE keep_jobs SET wait_until=0`))
+	endWaits(t, db, "")
 	j = must(w.advance(ctx, j, claim, Result{}))
 	check(t, s.Unbind(ctx, b))
 	j = must(w.advance(ctx, j, finish, r))
@@ -259,7 +266,7 @@ func TestParkAndResume(t *testing.T) {
 	j := seed(t, s)
 	const pick = `{"v":1,"source":"index","release":"wanted"}`
 	for _, v := range []Verdict{Picked, AccountUnreadable, AwaitingAdd, Matched} {
-		must(db.ExecContext(ctx, `UPDATE keep_jobs SET wait_until=0`))
+		endWaits(t, db, "")
 		check(t, w.pass(ctx, time.Now, func() Step {
 			return stepFunc(func(_ context.Context, in keep.Job) Result {
 				choice := "substitute"
@@ -361,7 +368,7 @@ func TestPassRechecksCannotStarveWish(t *testing.T) {
 		}
 		// Simulate previous downloads becoming due again during the pass.
 		if len(seen)%64 == 0 {
-			must(db.ExecContext(ctx, `UPDATE keep_jobs SET wait_until=0 WHERE status='waiting'`))
+			endWaits(t, db, "")
 		}
 		if later.ID == 0 {
 			k := must(s.Add(ctx, keep.Keep{TitleKey: core.MovieKey(2)}, reason))
@@ -428,7 +435,7 @@ func TestReloadDuringPublish(t *testing.T) {
 	if next.OwnerNode != "" || !next.LeaseUntil.IsZero() || next.Status != keep.JobParked || next.Outcome != keep.JobWaiting {
 		t.Fatal("stale lease", next)
 	}
-	must(db.ExecContext(ctx, "UPDATE keep_jobs SET wait_until=0"))
+	endWaits(t, db, "")
 	next = must(w.advance(ctx, next, claim, Result{}))
 	check(t, w.run(ctx, next, stepFunc(func(context.Context, keep.Job) Result { return Result{Verdict: Matched} }), nil, nil))
 	if got := must(s.Job(ctx, j.ID)); got.Status != keep.JobDone {

@@ -86,7 +86,7 @@ func (w worker) pass(ctx context.Context, now func() time.Time, newPass func() S
 	}
 	var step Step
 	var refresh time.Time
-	return w.store.WalkDueJobs(ctx, 64, func(j keep.Job) error {
+	_, err := w.store.WalkDueJobs(ctx, 64, func(j keep.Job) error {
 		leased, err := w.advance(ctx, j, claim, Result{})
 		if err != nil {
 			report(ctx, err)
@@ -107,6 +107,7 @@ func (w worker) pass(ctx context.Context, now func() time.Time, newPass func() S
 		report(ctx, w.run(ctx, leased, step, poll.C, heartbeat.C))
 		return ctx.Err()
 	})
+	return err
 }
 
 func (w worker) advance(ctx context.Context, j keep.Job, a action, r Result) (keep.Job, error) {

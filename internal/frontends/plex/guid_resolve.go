@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -54,9 +55,13 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 }
 
 func (s *Server) lookupGUID(guidSrc frontend.LibraryGUIDs, guid string, result *guidResolution) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx := s.ctx
+	if !strings.HasPrefix(guid, "plex://show/") {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+	}
 	key, err := guidSrc.Lookup(ctx, guid)
-	cancel()
 	if err != nil {
 		s.log.Debug("plex identity unresolved", "guid", guid, "err", err)
 	}

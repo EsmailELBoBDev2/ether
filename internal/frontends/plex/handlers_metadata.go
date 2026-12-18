@@ -96,9 +96,13 @@ func (s *Server) metadataKeys(ctx, lookupParent context.Context, raw string) ([]
 			if err != nil {
 				if len(guids) == 1 {
 					if errors.Is(err, frontend.ErrNotFound) {
-						lookupCtx, cancel := context.WithTimeout(lookupParent, 5*time.Second)
-						k, err = s.resolveGUID(lookupCtx, guid)
-						cancel()
+						if strings.HasPrefix(guid, "plex://show/") {
+							k, err = s.resolveGUID(lookupParent, guid)
+						} else {
+							lookupCtx, cancel := context.WithTimeout(lookupParent, 5*time.Second)
+							k, err = s.resolveGUID(lookupCtx, guid)
+							cancel()
+						}
 						if err == nil {
 							return []frontend.RatingKey{k}, nil
 						}

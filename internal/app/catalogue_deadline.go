@@ -170,6 +170,19 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			smallHome.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
+		// Plex children and allLeaves retain catalogue admission and the
+		// reader pool, but publication is bounded by the viewer's request.
+		// The other Plex routes in this middleware are section and hub lists.
+		if surface == "plex" && strings.HasPrefix(r.URL.Path, "/library/metadata/") {
+			if gate != nil {
+				perftrace.CataloguePhase(ctx, "admission")
+				if err := gate.Acquire(ctx, 1); err != nil {
+					return
+				}
+			}
+			serve(gate, nil).ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		if gate != nil {
 			perftrace.CataloguePhase(ctx, "admission")
 			wait, cancel := context.WithTimeout(ctx, admissionBudget)

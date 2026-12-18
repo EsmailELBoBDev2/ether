@@ -283,7 +283,16 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		fail(w, e, r)
 		return
 	}
-	options := frontend.DecideOptions{MaxWidth: max(b.Client.MaxWidth, 0), MaxHeight: max(b.Client.MaxHeight, 0), MaxBitrateKbps: clientBitrateKbps(b.Client.MaxBitrate), DirectPlay: true, DirectStream: b.Client.HLS || b.Client.MSE, AudioStream: -1, SubtitleStream: -1}
+	options := frontend.DecideOptions{MaxBitrateKbps: clientBitrateKbps(b.Client.MaxBitrate), DirectPlay: true, DirectStream: b.Client.HLS || b.Client.MSE, AudioStream: -1, SubtitleStream: -1}
+	capabilityClient := b.Client
+	if b.TitleID != "" {
+		// A title's viewport bounds video encoding. The player can scale
+		// decoded source video after direct play or remux.
+		options.EncodeMaxWidth, options.EncodeMaxHeight = max(b.Client.MaxWidth, 0), max(b.Client.MaxHeight, 0)
+		capabilityClient.MaxHeight = 0
+	} else {
+		options.MaxWidth, options.MaxHeight = max(b.Client.MaxWidth, 0), max(b.Client.MaxHeight, 0)
+	}
 	if vp := b.SDRViewport; vp != nil && vp.MaxWidth >= 2 && vp.MaxHeight >= 2 {
 		if hdr, dv := b.Client.declaredHDR(); !hdr && !dv {
 			options.SDRViewportMaxWidth = vp.MaxWidth
@@ -320,7 +329,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		i.unavailable(w, r)
 		return
 	}
-	declared, e := i.clientCapabilities(r, v, b.Client)
+	declared, e := i.clientCapabilities(r, v, capabilityClient)
 	if e != nil {
 		fail(w, e, r)
 		return
@@ -472,7 +481,11 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 	format, transport, mime := playbackTransport(plan, audioOnly, b.Client, clientCaps.EffectiveAlwaysEncodeVideo())
-	if b.ABR != nil && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" &&
+	video := plan.Media.Video()
+	directUHD := plan.Decision.Kind == frontend.DecisionDirectPlay && video != nil && frontend.ResolutionTier(video.Width, video.Height) == 2160
+	if directUHD && !clientCaps.EffectiveAlwaysEncodeVideo() {
+		format, transport, mime = frontend.StreamDirect, "file", sourceMIME(plan.Media.Container)
+	} else if b.ABR != nil && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" &&
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
 		format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
 	}

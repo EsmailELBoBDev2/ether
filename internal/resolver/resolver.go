@@ -3023,7 +3023,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	// If a primary check timed out, let the remaining eligible tiers
 	// validate within the existing Play budget before settling the timeout.
-	deferTimeout := hasUnverified(ctx) && !errors.Is(primaryErr, errOnDemandForeground) && !errors.Is(primaryErr, errHealthBudget)
+	deferTimeout := preferCheckedTimeoutFallback(ctx, &trace) && hasUnverified(ctx) && !errors.Is(primaryErr, errOnDemandForeground) && !errors.Is(primaryErr, errHealthBudget)
 	if primaryErr != nil && !deferTimeout {
 		if ctx.Err() == nil && !errors.Is(primaryErr, errOnDemandForeground) && onlyUncachedOrDead(primary, &trace) {
 			primaryUncached = true

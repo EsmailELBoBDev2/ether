@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -428,13 +429,18 @@ func checkInterrupted(err error, allowCancel bool) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
+func preferCheckedTimeoutFallback(ctx context.Context, tr *Trace) bool {
+	return !manualHealthFallback(ctx) && playbackSearch(ctx) && (core.ExplicitPlay(ctx) || tr.Failover) &&
+		!core.IsBackgroundCheck(ctx) && !core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx)
+}
+
 // verifiedBeforeFallback reuses checks already owned by this resolve. Give
 // pending checks one shared grace window, without launching another check.
 func (s *Service) verifiedBeforeFallback(ctx context.Context, p *unverifiedPool, key core.RatingKey, ranked []candidate, tr *Trace) *core.Resolution {
 	wait, cancel := context.WithTimeout(ctx, readySourceBudget)
 	defer cancel()
 	for ctx.Err() == nil {
-		var pending <-chan struct{}
+		pending := []reflect.SelectCase{{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(wait.Done())}}
 		p.mu.Lock()
 		verified := maps.Clone(p.verified)
 		unsafe := maps.Clone(p.unsafeLayout)
@@ -452,13 +458,21 @@ func (s *Service) verifiedBeforeFallback(ctx context.Context, p *unverifiedPool,
 					v := c.prepared.result
 					if v.healthy && v.err == nil && v.healthChecked && v.stagedHealth == nil && v.rel.ID == c.rel.ID {
 						payload = v.nzb
+					} else if (v.healthChecked && v.err == nil && !v.healthy) || permanentFailure(v.err) {
+						// This check settled a timeout with a confirmed failure.
+						ct.Attempted, ct.HealthChecked, ct.Rejected, ct.err = true, v.healthChecked, true, v.err
+						ct.Reason = "health: unhealthy"
+						if v.err != nil {
+							ct.Reason = candidateErrorReason(v.err)
+						}
+						p.mu.Lock()
+						delete(p.nzbs, c.rel.ID)
+						p.mu.Unlock()
 					} else {
 						noteValidation(ctx, c.rel, v)
 					}
 				default:
-					if pending == nil {
-						pending = c.prepared.done
-					}
+					pending = append(pending, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(c.prepared.done)})
 				}
 			}
 			if len(payload) == 0 || s.usenetVerdictRejected(c.rel, payload) || s.checkReleaseChoice(ctx, c.rel, payload) != nil {
@@ -469,13 +483,10 @@ func (s *Service) verifiedBeforeFallback(ctx context.Context, p *unverifiedPool,
 			tr.Err = ""
 			return s.acceptResolution(ctx, key, ranked, i, payload, tr)
 		}
-		if pending == nil || wait.Err() != nil {
+		if len(pending) == 1 || wait.Err() != nil {
 			break
 		}
-		select {
-		case <-pending:
-		case <-wait.Done():
-		}
+		reflect.Select(pending)
 	}
 	return nil
 }
@@ -495,7 +506,7 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 	defer p.mu.Unlock()
 	explicitPick := manualHealthFallback(ctx)
 	nzbFor := func(c candidate) []byte {
-		if p.unsafeLayout[c.rel.ID] {
+		if p.unsafeLayout[c.rel.ID] || supersedesTimeout(tr.Candidates[c.trace]) {
 			return nil
 		}
 		if nzb := p.nzbs[c.rel.ID]; len(nzb) > 0 {
@@ -526,10 +537,9 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 			expanded = append(expanded, fb)
 		}
 	}
-	if !explicitPick && core.ExplicitPlay(ctx) && playbackSearch(ctx) &&
-		slices.ContainsFunc(expanded, func(c candidate) bool {
-			return !core.IsOwnerPinnedRelease(ctx, c.rel.ID) && len(nzbFor(c)) > 0
-		}) {
+	if preferCheckedTimeoutFallback(ctx, tr) && slices.ContainsFunc(expanded, func(c candidate) bool {
+		return !core.IsOwnerPinnedRelease(ctx, c.rel.ID) && len(nzbFor(c)) > 0
+	}) {
 		p.mu.Unlock()
 		res := s.verifiedBeforeFallback(ctx, p, key, expanded, tr)
 		p.mu.Lock()

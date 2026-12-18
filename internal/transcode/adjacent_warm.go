@@ -262,6 +262,22 @@ func (s *Session) prepareFixedFallbackLocked(ctx context.Context, track, segment
 		return nil
 	}
 	warm := s.adjacentWarm
+	if warm != nil && (warm.track != track || warm.segment != segment) {
+		if _, detail := s.adjacentWarmTimeLocked(true, warm); detail != "" || !s.rungWithinAdaptiveCapLocked(track) {
+			return core.ErrNotAvailable
+		}
+		s.warmReplacementDraining = true
+		s.cancelAdjacentWarmLocked()
+		drained := s.waitRungWarmDrainLocked(ctx, warm.done)
+		s.warmReplacementDraining = false
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !drained {
+			return core.ErrNotAvailable
+		}
+		warm = s.adjacentWarm
+	}
 	if warm == nil {
 		now, detail := s.adjacentWarmTimeLocked(true, nil)
 		if detail != "" || !s.rungWithinAdaptiveCapLocked(track) {

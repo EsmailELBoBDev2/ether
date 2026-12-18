@@ -372,14 +372,31 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				if req.PrepareOnly {
 					return path + "master.m3u8", nil
 				}
-				if pin, ok := hs.(interface{ SetFixedVelaRung(string) bool }); ok && pin.SetFixedVelaRung(fixedRung) {
+				if pin, ok := hs.(interface {
+					SetFixedVelaRung(string) bool
+					Decision() core.Decision
+				}); ok && pin.SetFixedVelaRung(fixedRung) {
+					decision := pin.Decision()
 					mediaPath := path + "master.m3u8"
 					b.mu.Lock()
 					if live := b.sessions[id]; live != nil {
 						live.format, live.public.MediaPath = req.Format, mediaPath
 						live.fixedQualityRung = fixedRung
+						live.adaptiveHLS = adaptive
+						live.adaptiveMaxBitrate = req.AdaptiveMaxBitrate
 					}
 					b.mu.Unlock()
+					if entry, ok := b.bindings.Get(id); ok {
+						entry.Started = true
+						entry.Decision = decision
+						entry.Offset = req.Position
+						entry.UpdatedAt = b.deps.Now()
+						b.bindings.Put(entry)
+					}
+					b.recordPlaybackDecision(s.playID, decision)
+					if req.StartedDecision != nil {
+						*req.StartedDecision = decision
+					}
 					return mediaPath, nil
 				}
 			}

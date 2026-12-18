@@ -699,6 +699,9 @@ func (s *Session) PlaybackState(state string) {
 func (s *Session) Decision() core.Decision {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if track := s.fixedVelaTrack.Load(); track > 0 && int(track) <= len(s.rungs) {
+		return s.rungs[track-1].decision
+	}
 	return s.decision
 }
 

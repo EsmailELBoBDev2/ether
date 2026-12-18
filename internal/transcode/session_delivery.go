@@ -1118,7 +1118,7 @@ func (s *Session) adaptiveFloorOpeningLocked(primed, requested, n int) bool {
 // of video starves the player just as surely as holding a downshift.
 func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 	r := s.cur
-	if r == nil || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
+	if s.fixedVelaQuality() || r == nil || r.stopped || r.err != nil || r.track == s.wantTrack || s.m.opts.rungDwell <= 0 {
 		return 0
 	}
 	// A ready adjacent run can serve the requested rung without restarting.

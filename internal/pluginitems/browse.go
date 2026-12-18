@@ -36,6 +36,7 @@ type BrowseQuery struct {
 	ProjectedReleaseOldest   time.Time
 	ProjectedReleaseUpcoming time.Time
 	TitleFilter              *core.Filter
+	ShelfPolicy              *TitleRankPolicy
 	Policy                   *libraryfilter.Filter
 	TabPolicy                *libraryfilter.Filter
 	ViewerID                 int64
@@ -710,6 +711,13 @@ func (s *Service) buildBrowsePlan(
 			baseArgs = append(baseArgs, args...)
 		}
 	}
+	if q.ShelfPolicy != nil {
+		duration := positiveRankField(isPG, q.ShelfPolicy.DurationFields(), true)
+		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
+		predicate, args := q.ShelfPolicy.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)
+		bw.WriteString(" AND (" + predicate + ")")
+		baseArgs = append(baseArgs, args...)
+	}
 	if q.ProjectedVisibility != "" {
 		bw.WriteString(" AND (" + q.ProjectedVisibility + ")")
 		baseArgs = append(baseArgs, q.ProjectedVisibilityArgs...)
@@ -808,16 +816,6 @@ func (s *Service) buildBrowsePlan(
 // child-scoped totals execute an exact COUNT(*) with the same WHERE clauses,
 // so a filtered total is never a capped count presented as the total.
 func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error) {
-	return s.browse(ctx, q, MaxBrowseLimit)
-}
-
-// BrowseShelfWindow reads an existing candidate scan window in one pass.
-// The caller supplies the shelf scan limit, which can exceed a public page.
-func (s *Service) BrowseShelfWindow(ctx context.Context, q BrowseQuery) (BrowsePage, error) {
-	return s.browse(ctx, q, q.Limit)
-}
-
-func (s *Service) browse(ctx context.Context, q BrowseQuery, maxLimit int) (BrowsePage, error) {
 	if s == nil || s.db == nil {
 		return BrowsePage{}, fmt.Errorf("pluginitems: nil service")
 	}
@@ -833,8 +831,8 @@ func (s *Service) browse(ctx context.Context, q BrowseQuery, maxLimit int) (Brow
 	if limit <= 0 {
 		limit = DefaultBrowseLimit
 	}
-	if maxLimit > 0 && limit > maxLimit {
-		limit = maxLimit
+	if limit > MaxBrowseLimit {
+		limit = MaxBrowseLimit
 	}
 
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
@@ -864,7 +862,7 @@ func (s *Service) browse(ctx context.Context, q BrowseQuery, maxLimit int) (Brow
 			return BrowsePage{}, errInvalidPageCursor
 		}
 	}
-	hasFacets := q.TitleFilter != nil || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) || !q.Policy.Passive() || !q.TabPolicy.Passive() || q.Hidden || q.PersonID > 0 || len(q.Levels) > 0 || q.AnyLevel || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil
+	hasFacets := q.ShelfPolicy != nil || q.TitleFilter != nil || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) || !q.Policy.Passive() || !q.TabPolicy.Passive() || q.Hidden || q.PersonID > 0 || len(q.Levels) > 0 || q.AnyLevel || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil
 
 	// Probe O(1) item/field tallies before building the page query so single
 	// tallied facets answer totals without COUNT(*), empty buckets return

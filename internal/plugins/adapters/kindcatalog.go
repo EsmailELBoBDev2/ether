@@ -801,7 +801,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 	bqIdx := make([]int, 0, len(queries))
 	flatFlags := make([]bool, 0, len(queries))
 	viewerID := core.CatalogViewerID(ctx)
-	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
+	shelfPolicy, shelf := experience.PluginShelfPolicy(ctx)
 
 	for i, q := range queries {
 		if q.Filter.Person != 0 && !core.IsPluginPersonID(q.Filter.Person) {
@@ -835,10 +835,10 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			ExcludeKeys:      q.Filter.ExcludeKeys,
 			Limit:            limit,
 		}
-		bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = rule.Where, rule.Args
-		bq.ProjectedReleaseOldest, bq.ProjectedReleaseUpcoming = rule.Oldest, rule.Upcoming
-		if bq.ProjectedVisibility == "1=1" {
-			bq.ProjectedVisibility = ""
+		if shelf {
+			rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
+			bq.ShelfPolicy = &rank
+			bq.OrderedLibrary = true
 		}
 		if len(q.Filter.TabRules) > 0 || q.Filter.TabFallback != "" {
 			tp, tpErr := c.items.CompilePolicy(ctx, lib.ID, q.Filter.TabRules, q.Filter.TabFallback)
@@ -918,16 +918,6 @@ func (c *KindCatalog) QueueLibraryOpen(ctx context.Context, lib core.Library) {
 // Browse implements experience.PluginLibraries. It reads strictly from the
 // pluginitems store and never invokes the plugin runtime.
 func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {
-	return c.browse(ctx, lib, q, cursor, limit, false)
-}
-
-// BrowseShelfWindow is used for a background Home row that has a host policy
-// to apply to its already bounded candidate window.
-func (c *KindCatalog) BrowseShelfWindow(ctx context.Context, lib core.Library, q frontend.ItemQuery) (experience.PluginBrowsePage, error) {
-	return c.browse(ctx, lib, q, "", q.PluginScanLimit, true)
-}
-
-func (c *KindCatalog) browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int, shelfWindow bool) (experience.PluginBrowsePage, error) {
 	if experience.PluginShelfCandidates(ctx) {
 		ctx = pluginitems.WithDeferredArtwork(ctx)
 	}
@@ -944,11 +934,7 @@ func (c *KindCatalog) browse(ctx context.Context, lib core.Library, q frontend.I
 	if !matched {
 		return experience.PluginBrowsePage{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	browse := c.items.Browse
-	if shelfWindow {
-		browse = c.items.BrowseShelfWindow
-	}
-	page, err := browse(ctx, bq)
+	page, err := c.items.Browse(ctx, bq)
 	if err != nil {
 		return experience.PluginBrowsePage{}, err
 	}
@@ -1088,6 +1074,11 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		ExcludeKeys:      q.Filter.ExcludeKeys,
 		Cursor:           cursor,
 		Limit:            limit,
+	}
+	if shelfPolicy, shelf := experience.PluginShelfPolicy(ctx); shelf {
+		rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
+		bq.ShelfPolicy = &rank
+		bq.OrderedLibrary = lib.Source == core.LibraryPlugin
 	}
 	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
 	bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = rule.Where, rule.Args

@@ -1235,7 +1235,8 @@ func (a Source) fallbackParents(ctx context.Context, titles []core.Title) []core
 	var out []core.RatingKey
 	for i := range titles {
 		t := &titles[i]
-		if !t.Key.IsTitleKey() || (t.Type != core.TypeEpisode && t.Type != core.TypeSeason) {
+		if (t.Key.Kind() != core.KindEpisode || t.Type != core.TypeEpisode) &&
+			(t.Key.Kind() != core.KindSeason || t.Type != core.TypeSeason) {
 			continue
 		}
 		ownPoster := t.PosterPath != "" || (t.Type == core.TypeEpisode && t.StillPath != "")

@@ -264,13 +264,11 @@ func (s *Server) visibleHistory(ctx context.Context, pr *Request, dir *plexAccou
 	ctx = s.withRatingBatch(ctx, pr.User, attributed)
 	vis := s.visibilityCtx(ctx)
 	ctx = frontend.WithCatalogViewer(ctx, pr.User)
-	if policy, ok := vis.Policy.(frontend.VisibilityEvidencePreparer); ok && len(attributed) > 0 {
-		ctx = policy.PrepareVisibilityEvidence(ctx, pr.User, attributed)
-	}
+	ctx = s.withSeriesRows(ctx, pr.User, attributed)
 	if vis.PrepareTitleChecks != nil {
 		ctx = vis.PrepareTitleChecks(ctx, pr.User, attributed)
 	}
-	visible := map[frontend.RatingKey]bool{}
+	visible := s.visibleCreditTitles(ctx, vis, pr.User, titles)
 	var rows []visibleHistoryRow
 	for _, h := range hist {
 		if q.Has("accountID") && h.UserID != accountUser {
@@ -298,12 +296,9 @@ func (s *Server) visibleHistory(ctx context.Context, pr *Request, dir *plexAccou
 			}
 			t = h.Snapshot
 		}
-		v, seen := visible[t.Key]
-		if !seen || !ok {
+		v := visible[t.Key]
+		if !ok {
 			v = s.visibleTitleWith(ctx, vis, pr.User, t)
-			if ok {
-				visible[t.Key] = v
-			}
 		}
 		if !v {
 			continue

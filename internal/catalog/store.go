@@ -940,16 +940,11 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 			countArgs = append(countArgs, arg)
 		}
 	}
-	seasonCounts := "'[]'"
 	seasonRows := "catalog_titles s" + c.indexedBy("catalog_titles_show_seasons")
-	var bound []any
-	if len(countArgs) != 0 {
-		countKeys, countBound := c.jsonHydrationKeys(countArgs)
-		seasonCounts = "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
-			snapshot(tuple+"(s.season,s.child_count,s.key)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
-			" ELSE '[]' END"
-		bound = countBound
-	}
+	countKeys, bound := c.jsonHydrationKeys(countArgs)
+	seasonCounts := "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
+		snapshot(tuple+"(s.season,s.child_count,s.key)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+		" ELSE '[]' END"
 	// Recover a show's total episodes from its canonical season rows when
 	// leaf_count is 0 (e.g. wiped by an earlier non-TMDB provider refresh),
 	// ignoring allocated alternate-order seasons and zero-count TVDB manifest

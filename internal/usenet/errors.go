@@ -121,9 +121,9 @@ func isAuthRejection(msg string) bool {
 }
 
 var (
-	accountCapacity = regexp.MustCompile(`\b(?:too many (?:simultaneous |concurrent )?|no (?:more |free )?|(?:max(?:imum)?|limit of) (?:[0-9]+ |number of |allowed |active |user |simultaneous |concurrent )*)(?:connections|sessions|logins|users|clients)\b` +
+	accountCapacity = regexp.MustCompile(`\b(?:too many (?:active |open |user |simultaneous |concurrent )?|no (?:more |free |available )?|(?:max(?:imum)?|limit of) (?:[0-9]+ |number of |allowed |active |user |simultaneous |concurrent )*)(?:connections|sessions|logins|users|clients)\b` +
 		`|\b(?:connections?|sessions?) (?:limits?|quota|(?:slots? )?(?:are )?full|(?:are )?in use|exceeded)\b`)
-	ipCapacity = regexp.MustCompile(`\b(?:simultaneous|another|multiple|too many) ip address(?:es)?\b`)
+	ipCapacity = regexp.MustCompile(`\b(?:simultaneous|another|multiple|too many|max(?:imum)?|different) ip address(?:es)?\b|\bip address(?:es)? limits?\b`)
 )
 
 // isConnLimitMsg recognizes explicit account capacity wording across refusal codes.

@@ -239,7 +239,7 @@ func (p *pool) setGlobalMinIdle(global int) {
 }
 
 func providerLabel(cfg config.UsenetProvider) string {
-	return cmp.Or(cfg.Name, cfg.ID)
+	return cmp.Or(cfg.Name, cfg.ID, "Usenet provider")
 }
 
 type dialAttempt struct {

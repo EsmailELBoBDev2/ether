@@ -25,7 +25,9 @@ func (p *pool) recordAccountCooldown(err error) error {
 	switch reply.Code {
 	case http.StatusTooManyRequests:
 	case 400, 481, 482, 502:
-		if errors.Is(reply, ErrConnectionLimit) || !isRateLimitReply(strings.ToLower(reply.Msg)) {
+		msg := strings.ToLower(reply.Msg)
+		// Maintenance replies can give a retry time for the service outage.
+		if errors.Is(reply, ErrConnectionLimit) || strings.Contains(msg, "maintenance") || !isRateLimitReply(msg) {
 			return nil
 		}
 	default:
@@ -49,7 +51,7 @@ func (p *pool) recordAccountCooldown(err error) error {
 	name := providerLabel(p.cfg)
 	cooldown, started := p.brk.pauseAccount(name, now.Add(delay))
 	if started {
-		p.log.Warn("Usenet account asked Ether to slow down", "provider", name, "retry_at", cooldown.Until)
+		p.log.Warn("Usenet account asked Ether to slow down", "retry_at", cooldown.Until)
 		if p.o != nil && p.o.Events != nil {
 			_ = p.o.Events.PublishTyped(events.EventProviderQuotaExhausted, events.ProviderQuotaExhaustedPayload{
 				ProviderID: p.key, ProviderName: name, Kind: "usenet",

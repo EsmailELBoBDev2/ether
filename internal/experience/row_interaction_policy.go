@@ -323,7 +323,7 @@ func (p RowInteractionPolicy) allowedImpression(ctx context.Context, u *core.Use
 		if imp.Item == 0 {
 			return false
 		}
-		t, err := p.Get(ctx, imp.Item)
+		t, err := p.Get(core.WithCatalogViewer(ctx, u), imp.Item)
 		if err != nil || !p.Visibility.Visible(ctx, u, t) {
 			return false
 		}
@@ -471,7 +471,7 @@ func (p RowInteractionPolicy) Record(ctx context.Context, u *core.User, subject 
 		if err != nil {
 			return err
 		}
-		title, err := p.Get(ctx, key)
+		title, err := p.Get(core.WithCatalogViewer(ctx, u), key)
 		if err != nil || !p.Visibility.Visible(ctx, u, title) {
 			return ErrReceipt
 		}

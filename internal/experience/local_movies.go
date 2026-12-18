@@ -18,9 +18,11 @@ func (s *Service) localMovieLibraries(ctx context.Context, v *core.User) ([]core
 		return nil, err
 	}
 	var local []core.Library
+	scope, scoped := core.LibraryVisibilityScope(ctx)
 	for _, lib := range libs {
 		sources := lib.BrowseSources()
 		if lib.FolderOnly() && len(sources) == 1 && core.IsLocalCatalogueSource(sources[0]) &&
+			(!scoped || slices.Contains(scope.CatalogueSources, sources[0])) &&
 			searchScopeType(filterMediaType(lib), core.TypeMovie) && !lib.RulesBroken {
 			local = append(local, lib)
 		}

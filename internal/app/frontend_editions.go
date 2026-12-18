@@ -19,11 +19,18 @@ type surfaceEditions struct {
 	surface string
 }
 
-func (s surfaceEditions) Editions(ctx context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) ([]frontend.Version, error) {
+func (s surfaceEditions) editionContext(ctx context.Context) context.Context {
+	if s.surface != "" {
+		return core.WithLiveApp(ctx, s.surface)
+	}
+	return ctx
+}
+
+func (s surfaceEditions) Editions(ctx context.Context, viewer *core.Viewer, _ core.Device, key core.RatingKey) ([]frontend.Version, error) {
 	if !localEditionsEnabled || s.app == nil {
 		return nil, nil
 	}
-	title, err := s.app.catalog.CachedGet(ctx, key)
+	title, err := s.app.cachedViewerTitle(s.editionContext(ctx), viewer, key)
 	if err != nil || title == nil {
 		return nil, nil
 	}
@@ -56,12 +63,12 @@ func probedFileName(label string) string {
 	}
 }
 
-func (s surfaceEditions) EditionsMany(ctx context.Context, _ *core.Viewer, _ core.Device, keys []core.RatingKey) (map[core.RatingKey][]frontend.Version, error) {
+func (s surfaceEditions) EditionsMany(ctx context.Context, viewer *core.Viewer, _ core.Device, keys []core.RatingKey) (map[core.RatingKey][]frontend.Version, error) {
 	out := map[core.RatingKey][]frontend.Version{}
 	if !localEditionsEnabled || s.app == nil || s.app.catalog == nil || len(keys) == 0 {
 		return out, nil
 	}
-	titles, err := s.app.catalog.CachedGetMany(ctx, keys)
+	titles, err := s.app.cachedViewerTitles(s.editionContext(ctx), viewer, keys)
 	if err != nil {
 		return nil, err
 	}

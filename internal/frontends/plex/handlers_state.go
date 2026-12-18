@@ -119,7 +119,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 				writeHTTPError(w, http.StatusNotFound)
 				return
 			}
-			title, err := s.catalog().Get(ctx, e.ParentKey)
+			title, err := s.metadataTitle(ctx, pr, e.ParentKey)
 			if err != nil || !s.visibleOrWatchlistTitle(ctx, pr, title) {
 				writeHTTPError(w, http.StatusNotFound)
 				return
@@ -525,12 +525,13 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			pluginTitle, e = s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, key)
 			known = e == nil && pluginTitle != nil && s.canSeePluginTitle(ctx, pr.User, pluginTitle)
 		} else if s.catalog() != nil {
-			var title *frontend.Title
-			var e error
-			if stored, ok := s.catalog().(frontend.StoredTitleLookup); ok {
-				title, e = stored.StoredTitle(ctx, key)
-			} else {
-				title, e = s.catalog().Get(ctx, key)
+			title, e := s.localMetadataTitle(ctx, pr, key)
+			if e == nil && title == nil {
+				if stored, ok := s.catalog().(frontend.StoredTitleLookup); ok {
+					title, e = stored.StoredTitle(ctx, key)
+				} else {
+					title, e = s.catalog().Get(ctx, key)
+				}
 			}
 			known = e == nil && title != nil && s.titleVisible(ctx, pr.User, title)
 			if known && key.Allocated() {

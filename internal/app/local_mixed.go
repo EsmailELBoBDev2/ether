@@ -208,3 +208,40 @@ func (a *App) readViewerLocalMovies(ctx context.Context, protocol core.Protocol,
 	})
 	return read(ctx, viewer, keys)
 }
+
+// cachedViewerTitle resolves the local admission before the catalogue's
+// general release policy. The fallback retains the caller's catalogue checks.
+func (a *App) cachedViewerTitle(ctx context.Context, viewer *core.User, key core.RatingKey) (*core.Title, error) {
+	local, err := a.viewerLocalMovies(ctx, viewer, []core.RatingKey{key})
+	if err != nil {
+		return nil, err
+	}
+	if title, ok := local[key]; ok {
+		return &title, nil
+	}
+	return a.catalog.CachedGet(ctx, key)
+}
+
+func (a *App) cachedViewerTitles(ctx context.Context, viewer *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	local, err := a.viewerLocalMovies(ctx, viewer, keys)
+	if err != nil {
+		return nil, err
+	}
+	if len(local) == 0 {
+		return a.catalog.CachedGetMany(ctx, keys)
+	}
+	var other []core.RatingKey
+	for _, key := range keys {
+		if _, ok := local[key]; !ok {
+			other = append(other, key)
+		}
+	}
+	titles, err := a.catalog.CachedGetMany(ctx, other)
+	if err != nil {
+		return nil, err
+	}
+	for key, title := range titles {
+		local[key] = title
+	}
+	return local, nil
+}

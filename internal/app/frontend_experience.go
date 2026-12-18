@@ -273,6 +273,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	libraryDeps.Visibility = vis
 	vis = experience.BindLibraryTitleScope(vis, libraryDeps)
 	rowVis := vis
+	rowVis.LocalMovies = func(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+		return a.viewerLocalMovies(titleContext(ctx), u, keys)
+	}
 	source := experience.CandidateRowSource{Kind: a.personalize.SemanticRowKind, Load: func(ctx context.Context, req frontend.RowRequest) ([]experience.RankedCandidate, error) {
 		rows, err := a.productionExperienceRows(titleContext(ctx), req, liveLibraries(), rowVis, stepAside)
 		if protocol == "vela" && req.Placement == frontend.PlacementDetail {
@@ -345,15 +348,19 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		_, _, published := presentLibraryForProtocol(lib.Present, protocol, catalog.RootMediaType(ctx, lib))
 		return published
 	}
-	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, PluginLibraryAllowed: pluginLibraryAllowed, ScopeLibrary: a.withArrLibraryScope, Visibility: rowVis, Get: a.cachedOrLocalPersonalGet, GetScopeTitles: a.cachedOrLocalPersonalGetMany, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
+	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, PluginLibraryAllowed: pluginLibraryAllowed, ScopeLibrary: a.withArrLibraryScope, Visibility: rowVis, Get: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+		return a.cachedOrLocalPersonalGet(titleContext(ctx), key)
+	}, GetScopeTitles: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+		return a.cachedOrLocalPersonalGetMany(titleContext(ctx), keys)
+	}, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
 		return rowViewCollectionMembers(ctx, a.collections, u, key, entries)
 	}, Impression: a.personalize.RecordNeutralImpression, EntryImpression: a.personalize.RecordNeutralEntryImpression, DetailOpen: a.personalize.RecordDetailOpen}
 	if protocol == "vela" {
-		interactions.GetMany = a.catalog.CachedGetMany
+		interactions.GetMany = interactions.GetScopeTitles
 		interactions.PluginTitlesAllowed = a.pluginReceiptTitlesAllowed
 	}
 	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, VelaTokenKey: a.cfg.DerivedKey("vela-row-receipt-v1"), VelaRowKey: a.cfg.DerivedKey("vela-row-visit-v1"), PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {
-		_, _ = a.cachedOrLocalPersonalGetMany(ctx, keys)
+		_, _ = a.cachedOrLocalPersonalGetMany(titleContext(ctx), keys)
 	}, PrepareBatch: interactions.PrepareBatch, Allowed: func(ctx context.Context, u *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject) bool {
 		return interactions.Allowed(ctx, u, subject)
 	}, AllowedAction: func(_ context.Context, _ *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject, kind frontend.RowInteractionKind) bool {
@@ -377,7 +384,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if protocol == "plex" {
 			return nil, nil
 		}
-		return a.experienceHomeFallback(ctx, req, liveLibraries(), rowVis, protocol == "jellyfin" || protocol == "emby")
+		return a.experienceHomeFallback(titleContext(ctx), req, liveLibraries(), rowVis, protocol == "jellyfin" || protocol == "emby")
 	}, Active: func(ctx context.Context, u *core.User) bool {
 		v, e := a.users.ActiveUser(ctx, u.ID)
 		return e == nil && v != nil
@@ -424,7 +431,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if err != nil {
 		return nil, err
 	}
-	rowViews, err := a.newRowViews(protocol, rows, receipts, vis, libs, liveLibraries)
+	rowViews, err := a.newRowViews(protocol, rows, receipts, rowVis, libs, liveLibraries)
 	if err != nil {
 		return nil, err
 	}

@@ -410,7 +410,7 @@ func (s *Server) handleExtraPlayback(w http.ResponseWriter, r *http.Request) boo
 		writeHTTPError(w, http.StatusNotFound)
 		return true
 	}
-	parent, err := s.catalog().Get(ctx, e.ParentKey)
+	parent, err := s.metadataTitle(ctx, pr, e.ParentKey)
 	if err != nil || !s.visibleOrWatchlistTitle(ctx, pr, parent) {
 		writeHTTPError(w, http.StatusNotFound)
 		return true
@@ -828,7 +828,7 @@ func (s *Server) handleExtraPart(w http.ResponseWriter, r *http.Request) bool {
 		writeHTTPError(w, http.StatusNotFound)
 		return true
 	}
-	parent, err := s.catalog().Get(ctx, e.ParentKey)
+	parent, err := s.metadataTitle(ctx, pr, e.ParentKey)
 	if err != nil || !s.visibleOrWatchlistTitle(ctx, pr, parent) {
 		writeHTTPError(w, http.StatusNotFound)
 		return true

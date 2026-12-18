@@ -391,6 +391,13 @@ func (a *App) librarySessionTitle(ctx context.Context, v *core.Viewer, key core.
 	if a.libraries == nil || (a.spikeLibrary != nil && key.Kind() == core.KindLocal) {
 		return a.sessionTitle(ctx, v, key, visibility, cached)
 	}
+	local, err := a.viewerLocalMovies(ctx, v, []core.RatingKey{key})
+	if err != nil {
+		return nil, err
+	}
+	if title, ok := local[key]; ok {
+		return &title, nil
+	}
 	visibility.SectionFor = nil
 	if a.safety != nil {
 		visibility.Policy = sessionSafetyPolicy{a}

@@ -19,7 +19,11 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 	if len(live) > 0 {
 		liveFn = live[0]
 	}
-	d := experience.RuntimeRowViews{DB: a.db, PendingWatch: a.state.PendingWatchRevision, Protocol: protocol, Receipts: receipts, Visibility: visibility, Libraries: libraries, LiveLibraries: liveFn, Active: a.users.PolicyUser, CachedGet: a.cachedOrLocalPersonalGet, CachedGetMany: a.cachedOrLocalPersonalGetMany, Playlists: a.playlists, Situation: situationFor, ScopeLibrary: a.withArrLibraryScope,
+	d := experience.RuntimeRowViews{DB: a.db, PendingWatch: a.state.PendingWatchRevision, Protocol: protocol, Receipts: receipts, Visibility: visibility, Libraries: libraries, LiveLibraries: liveFn, Active: a.users.PolicyUser, CachedGet: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+		return a.cachedOrLocalPersonalGet(core.WithLiveApp(ctx, string(protocol)), key)
+	}, CachedGetMany: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+		return a.cachedOrLocalPersonalGetMany(core.WithLiveApp(ctx, string(protocol)), keys)
+	}, Playlists: a.playlists, Situation: situationFor, ScopeLibrary: a.withArrLibraryScope,
 		Snapshot: func(ctx context.Context, request frontend.RowRequest, situation core.HomeSituation) ([]frontend.Row, error) {
 			result, err := snapshotRowCandidates(ctx, rows, request, situation, protocol)
 			if err == nil && request.Placement == frontend.PlacementHome {

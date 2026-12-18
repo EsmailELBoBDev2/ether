@@ -128,6 +128,7 @@ type hostServices struct {
 // shutdown to stop background work and notification streams.
 type Server struct {
 	titlePages          titlePageLookups
+	detailBursts        frontend.DetailBurstTracker
 	liveFavoriteJobs    *bgQueue
 	liveFavoriteRefresh sync.Map
 	watchFallbackMu     sync.Mutex

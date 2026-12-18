@@ -6,6 +6,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+type DetailBurstTracker = core.DetailBurstTracker
+
 // DetailBurst reports a client reading detail pages faster than a person
 // could (a library sync). Such clients get no speculative detail work.
 func DetailBurst(userID int64, clientID string, key RatingKey) bool {

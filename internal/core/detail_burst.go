@@ -34,6 +34,14 @@ type detailBursts struct {
 	by map[detailBurstKey]*detailBurstState
 }
 
+// DetailBurstTracker scopes the detail-read limiter to a playback runtime.
+// The zero value is ready to use.
+type DetailBurstTracker struct{ detailBursts }
+
+func (b *DetailBurstTracker) Record(userID int64, clientID string, key RatingKey) bool {
+	return b.note(time.Now(), userID, clientID, key)
+}
+
 var bursts detailBursts
 
 // DetailBurst records a detail read of key by this client and reports

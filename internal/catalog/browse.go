@@ -35,6 +35,8 @@ func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 	}
 }
 
+func (*Catalog) BrowsePolicyInSQL() bool { return true }
+
 // Browse queries the browsable mirror entirely in SQL, with generation-stamped
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.

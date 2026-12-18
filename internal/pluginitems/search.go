@@ -22,7 +22,7 @@ type SearchQuery struct {
 	// NoTotal skips exact full-text COUNT(*) scans when total is not needed.
 	NoTotal bool
 	// CheapTotal, paired with NoTotal, still populates TotalExact when the
-	// result fits on one page or is already cached for the current generation.
+	// result fits on one page or the current window proves its end.
 	CheapTotal   bool
 	Policy       *libraryfilter.Filter
 	TabPolicy    *libraryfilter.Filter
@@ -244,7 +244,7 @@ func (s *Service) pageSearch(ctx context.Context, q SearchQuery, limit int, orde
 	if err := s.hydrateArtSlice(ctx, page.Items); err != nil {
 		return BrowsePage{}, err
 	}
-	page.Total, page.TotalExact, err = s.resolveSearchTotal(ctx, q, countSQL, where, args, hasMore, len(page.Items), offset)
+	page.Total, page.TotalExact, err = s.resolveSearchTotal(ctx, q, countSQL, args, hasMore, len(page.Items), offset)
 	return page, err
 }
 
@@ -312,47 +312,21 @@ func (s *Service) resolveSearchTotal(
 	ctx context.Context,
 	q SearchQuery,
 	countSQL string,
-	whereKey string,
 	args []any,
 	hasMore bool,
 	itemCount int,
 	offset int,
 ) (int, bool, error) {
-	if q.NoTotal && !q.CheapTotal {
-		return itemCount, false, nil
-	}
-	if !hasMore && (offset == 0 || itemCount > 0) {
+	if (!q.NoTotal || q.CheapTotal) && !hasMore && (offset == 0 || itemCount > 0) {
 		return offset + itemCount, true, nil
 	}
-
-	cacheable := q.Watched == nil && !strings.Contains(whereKey, "state_watch")
-	var (
-		ckey   string
-		gen    uint64
-		minute int64
-	)
-	if cacheable {
-		rev, err := s.catalogueRevision(ctx)
-		if err != nil {
-			return 0, false, err
-		}
-		gen = rev.data
-		minute = s.countMinuteBucket()
-		ckey = browseCountCacheKey("search", whereKey, args)
-		if cached, ok := s.countCacheGet(ckey, gen, minute); ok {
-			return cached, true, nil
-		}
-	}
-	if q.NoTotal && q.CheapTotal {
+	if q.NoTotal {
 		return itemCount, false, nil
 	}
 
 	var total int
 	if err := s.catalogueReader(ctx).QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return 0, false, err
-	}
-	if cacheable {
-		s.countCachePut(ckey, total, gen, minute)
 	}
 	return total, true, nil
 }

@@ -2,6 +2,8 @@ package localmedia
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -127,6 +129,9 @@ func (s *Service) browseFilteredPersonal(ctx context.Context, library core.Libra
 		}
 		var at int
 		err := tx.QueryRowContext(ctx, "SELECT pos FROM (SELECT entry_id,kind,ROW_NUMBER() OVER (ORDER BY "+order+")-1 AS pos"+from+") ranked WHERE kind=? AND entry_id=?", append(slices.Clone(args), kind, id)...).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return page, ErrNotFound
+		}
 		if err != nil {
 			return page, err
 		}

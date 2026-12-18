@@ -554,6 +554,7 @@ type browseRequest struct {
 	invalidSort      bool
 	invalidFilter    bool
 	policyErr        error
+	policyDeclared   bool
 	lastViewedAfter  int64
 	lastViewedBefore int64
 	limit            int  // "limit" param; 0 = none
@@ -824,6 +825,7 @@ func (s *Server) parseBrowse(ctx context.Context, sec Section, t frontend.MediaT
 	mixedRoots := local && sec.Mixed && typeFromParam(q.Get("type")) == ""
 	var empty bool
 	f, empty, br.policyErr = s.plexListingFilter(ctx, u, f, t, !mixedRoots)
+	br.policyDeclared = true
 	br.none = br.none || empty
 	br.q.Filter = f
 	br.limit, _ = strconv.Atoi(strings.TrimSpace(q.Get("limit")))
@@ -1467,6 +1469,10 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	if br.invalidSort || br.invalidFilter {
 		return nil, 0, offset, fmt.Errorf("plex: unknown sort")
 	}
+	ctx = frontend.WithCatalogViewer(ctx, pr.User)
+	if !br.policyDeclared && !br.none && br.policyErr == nil {
+		br.q.Filter, br.none, br.policyErr = s.plexListingFilter(ctx, pr.User, br.q.Filter, br.q.Filter.Type, true)
+	}
 	if br.none && br.policyErr == nil {
 		return nil, 0, offset, nil
 	}
@@ -1491,7 +1497,23 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		ctx = frontend.WithExactListingTotal(ctx)
 		q.Limit = max(size, 1)
 	}
-	page, err := s.catalog().Browse(ctx, q)
+	catalog := s.catalog()
+	sqlPolicy, _ := catalog.(frontend.SQLBrowsePolicyCatalog)
+	var page frontend.Page
+	if s.viewerRestricted(pr.User) && (sqlPolicy == nil || !sqlPolicy.BrowsePolicyInSQL()) {
+		// Alternate catalogue readers may return candidates without applying
+		// viewer policy. Count admitted rows across their entire listing.
+		vis := s.visibilityCtx(ctx)
+		page, err = frontend.PageFilteredChildren(ctx, q, catalog.Browse, func(ctx context.Context, items []frontend.Title) ([]frontend.Title, error) {
+			ctx = s.withRatingBatch(ctx, pr.User, items)
+			visible := slices.DeleteFunc(slices.Clone(items), func(t frontend.Title) bool {
+				return !s.visibleTitleWith(ctx, vis, pr.User, &t)
+			})
+			return visible, ctx.Err()
+		})
+	} else {
+		page, err = catalog.Browse(ctx, q)
+	}
 	if err != nil {
 		return nil, 0, offset, err
 	}

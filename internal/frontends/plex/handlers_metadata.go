@@ -1674,13 +1674,14 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 			query := frontend.ItemQuery{Recursive: parent.Type == frontend.TypeShow, Offset: offset, Limit: max(size, 1),
 				Filter: frontend.Filter{SaferPlexRating: s.plexMetaOn()}}
 			if q.Has("unwatched") {
-				switch q.Get("unwatched") {
-				case "1":
-					query.Watched = model.Ptr(false)
-				case "0":
-				default:
+				raw := q.Get("unwatched")
+				n, err := strconv.ParseInt(raw, 10, 32)
+				if err != nil || n < 0 || n > 1 || strings.HasPrefix(raw, "-") {
 					writeHTTPError(w, http.StatusBadRequest)
 					return
+				}
+				if n == 1 {
+					query.Watched = model.Ptr(false)
 				}
 			}
 			page, err := s.exp().Children(frontend.WithExactListingTotal(ctx), pr.User, plexDevice(pr), k, query)
@@ -2869,9 +2870,17 @@ func (s *Server) detailSearchAllowed(pr *Request) bool {
 
 // detailBurst reports a client reading detail pages faster than a person
 // could (a library sync such as Tracearr). Such a client gets no detail
-// searches or warm-ups; see playback.Manager.DetailBurst.
+// searches or warm-ups. Share the admission history with playback.
 func (s *Server) detailBurst(pr *Request, key frontend.RatingKey) bool {
-	return pr.User != nil && frontend.DetailBurst(pr.User.ID, pr.ClientID, key)
+	if pr.User == nil {
+		return false
+	}
+	if tracker, ok := s.playback().(interface {
+		DetailBurst(int64, string, frontend.RatingKey) bool
+	}); ok {
+		return tracker.DetailBurst(pr.User.ID, pr.ClientID, key)
+	}
+	return s.detailBursts.Record(pr.User.ID, pr.ClientID, key)
 }
 
 // An ordinary single-item read can schedule background preparation. Play

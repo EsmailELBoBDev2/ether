@@ -390,12 +390,18 @@ func (m *Manager) PrewarmWithOutcome(ctx context.Context, user *core.User, key c
 	return m.prewarm(ctx, user, key, caps, opts, opts.MetadataOnly, false, report)
 }
 
+// DetailBurst shares the same admission history between HTTP detail reads
+// and the warm-up they may request from this manager.
+func (m *Manager) DetailBurst(userID int64, clientID string, key core.RatingKey) bool {
+	return m.detailBursts.Record(userID, clientID, key)
+}
+
 // RevealDetail looks for cached season evidence on a non-burst detail open.
 func (m *Manager) RevealDetail(user *core.User, clientID string, key core.RatingKey) {
 	if m == nil || m.deps.SeasonRevealer == nil || user == nil || !isTVDetailKey(key) {
 		return
 	}
-	if core.DetailBurst(user.ID, clientID, key) {
+	if m.DetailBurst(user.ID, clientID, key) {
 		return
 	}
 	m.deps.SeasonRevealer(key)
@@ -560,7 +566,7 @@ func (m *Manager) ProbeMetadata(ctx context.Context, user *core.User, key core.R
 		m.scheduleVersionProbes(user, key, caps)
 		return nil
 	}
-	if user != nil && core.DetailBurst(user.ID, caps.ClientID, key) {
+	if user != nil && m.DetailBurst(user.ID, caps.ClientID, key) {
 		return core.ErrPrepareSlow
 	}
 	if user != nil && m.deps.SeasonRevealer != nil && isTVDetailKey(key) {
@@ -959,7 +965,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		reason = core.PrewarmDetail
 	}
 	if !playProbe && reason == core.PrewarmDetail && !opts.DuringPlayback {
-		if core.DetailBurst(user.ID, caps.ClientID, key) {
+		if m.DetailBurst(user.ID, caps.ClientID, key) {
 			return core.PrewarmDeferred
 		}
 		if m.deps.SeasonRevealer != nil && isTVDetailKey(key) {

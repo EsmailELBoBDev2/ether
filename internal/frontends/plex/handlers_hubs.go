@@ -2107,9 +2107,6 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			return h, true, nil
 		}
 	}
-	if s.recommender() == nil {
-		return hubSpec{}, false, nil
-	}
 	if k, err := frontend.ParseRatingKey(metadataID); err == nil {
 		if !s.relatedSourceVisible(ctx, pr, k) {
 			return hubSpec{}, false, nil
@@ -2123,7 +2120,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		}
 		return hubSpec{}, false, nil
 	}
-	if len(sections) == 0 {
+	if len(sections) == 0 && s.recommender() != nil {
 		hubs, err := s.sharedRecommendationCandidates(ctx, pr, Section{}, count, false)
 		if err == nil {
 			for _, h := range hubs {
@@ -2144,7 +2141,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			}
 			continue
 		}
-		if !isVideoSection(sec) {
+		if !isVideoSection(sec) || s.recommender() == nil {
 			continue
 		}
 		if hubs, err := s.sharedRecommendationCandidates(ctx, pr, sec, count, false); err == nil {
@@ -2157,6 +2154,9 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 				}
 			}
 		}
+	}
+	if s.recommender() == nil {
+		return hubSpec{}, false, nil
 	}
 	// A direct identifier for a scoped Home row needs that row's Home producer.
 	homeScoped := false

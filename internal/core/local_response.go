@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,6 +49,34 @@ func WithDetailEnrichmentBudget(ctx context.Context, budget time.Duration) (cont
 func DetailEnrichment(ctx context.Context) bool {
 	optional, _ := ctx.Value(detailEnrichmentKey{}).(bool)
 	return optional
+}
+
+type detailRowSnapshotKey struct{}
+
+// WithDetailRowSnapshot reads published shelves on the request's deadline.
+// The caller can omit its embedded rows if a source only had a partial snapshot.
+func WithDetailRowSnapshot(ctx context.Context) (context.Context, func() bool) {
+	incomplete := new(atomic.Bool)
+	ctx = context.WithValue(WithColdDetail(WithLocalResponse(ctx), 0), detailRowSnapshotKey{}, incomplete)
+	return ctx, incomplete.Load
+}
+
+func DetailRowSnapshot(ctx context.Context) bool {
+	return ctx.Value(detailRowSnapshotKey{}) != nil
+}
+
+func ReportIncompleteDetailRows(ctx context.Context) {
+	if incomplete, ok := ctx.Value(detailRowSnapshotKey{}).(*atomic.Bool); ok {
+		incomplete.Store(true)
+	}
+}
+
+// WithDetailRowRead preserves the optional deadline for other protocols.
+func WithDetailRowRead(ctx context.Context) (context.Context, context.CancelFunc) {
+	if DetailRowSnapshot(ctx) {
+		return context.WithCancel(ctx)
+	}
+	return WithDetailEnrichment(ctx)
 }
 
 // WithColdDetail permits one bounded provider payload for this exact page's

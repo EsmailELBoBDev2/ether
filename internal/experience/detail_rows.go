@@ -24,7 +24,7 @@ func DetailRows(ctx context.Context, viewer *core.User, key core.RatingKey, limi
 		}
 	}
 	if postPlay != nil {
-		pickCtx, cancel := core.WithDetailEnrichment(ctx)
+		pickCtx, cancel := core.WithDetailRowRead(ctx)
 		row := LoadPostPlay(pickCtx, viewer, visibility, limit, seen, postPlay)
 		cancel()
 		if len(row.Items) > 0 {
@@ -40,7 +40,7 @@ func DetailRows(ctx context.Context, viewer *core.User, key core.RatingKey, limi
 	}
 	// Post-play has its own local read allowance. Its deadline must not
 	// prevent the related read from admitting a missing TMDB list fill.
-	ctx, cancel := core.WithDetailEnrichment(ctx)
+	ctx, cancel := core.WithDetailRowRead(ctx)
 	defer cancel()
 	var candidates []RankedCandidate
 	rows, err := LoadRelated(ctx, viewer, visibility, limit, seen, func(ctx context.Context, fetch int) ([]RelatedCandidate, error) {
@@ -56,6 +56,7 @@ func DetailRows(ctx context.Context, viewer *core.User, key core.RatingKey, limi
 		return rows, nil
 	})
 	if err != nil {
+		core.ReportIncompleteDetailRows(ctx)
 		return out, nil
 	}
 	for _, row := range rows {

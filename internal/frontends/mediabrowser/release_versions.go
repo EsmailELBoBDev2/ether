@@ -778,6 +778,26 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			projectedHandles, _ = projected.IssueProjectedVersions(i.identityContext(r), scope, key, selectors)
 		}
 	}
+	var admittedHandles map[string]string
+	admittedBatch := false
+	if source, ok := i.host.VersionHandles.(frontend.AvailableVersionHandles); ok && scopeErr == nil {
+		var selectors []string
+		for n, version := range d.Versions {
+			chosen := keepMenu && !frontend.IsAutoVersionSelector(version.ID) && (version.ID == releaseID || version.ReleaseID == releaseID)
+			if chosen || !fullMenu && version.ID != releaseID && version.ReleaseID != releaseID ||
+				n == 0 && fullMenu && strings.HasPrefix(version.ID, frontend.VersionSelectorPrefix) {
+				continue
+			}
+			selector := detailVersionSelector(version)
+			if projectedHandles[selector] == "" {
+				selectors = append(selectors, selector)
+			}
+		}
+		if len(selectors) > 0 {
+			admittedBatch = true
+			admittedHandles, _ = source.IssueAvailableVersions(i.identityContext(r), scope, key, selectors)
+		}
+	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0
 	// autoListed is set once the Auto slot is listed: it is the item's
 	// default source, so a version whose handle cannot be issued must not
@@ -834,10 +854,16 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		if chosen {
 			handle = versionID
 		}
-		if handle == "" {
-			handle = i.detailVersionHandle(r, scope, key, selector)
-		} else {
+		if handle == "" && admittedBatch {
+			handle = admittedHandles[selector]
+			if scope.Protocol == "jellyfin" && key.IsLocalFileKey() && frontend.InfuseJellyfin(scope.Device.Client) {
+				handle = strings.ReplaceAll(handle, "-", "")
+			}
+		}
+		if handle != "" {
 			i.listed.remember(scope, handle, key)
+		} else if !admittedBatch {
+			handle = i.detailVersionHandle(r, scope, key, selector)
 		}
 		if handle == "" {
 			needDefault = true

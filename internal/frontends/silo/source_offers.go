@@ -1,7 +1,6 @@
 package silo
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -84,10 +83,12 @@ func (i *instance) issueListedSourceOffers(r *http.Request, scope frontend.Versi
 		ctx := frontend.WithQuietIdentity(r.Context())
 		var handles map[string]string
 		var err error
-		if source, ok := i.host.VersionHandles.(interface {
-			IssueAvailableVersions(context.Context, frontend.VersionScope, frontend.RatingKey, []string) (map[string]string, error)
-		}); ok {
+		if source, ok := i.host.VersionHandles.(frontend.AvailableVersionHandles); ok {
 			handles, err = source.IssueAvailableVersions(ctx, scope, key, releases)
+			if errors.Is(err, frontend.ErrNotFound) {
+				// The former point fallback also admitted no versions.
+				err = nil
+			}
 		} else {
 			handles, err = batch.IssueBatch(ctx, scope, key, releases)
 			if errors.Is(err, frontend.ErrNotFound) {

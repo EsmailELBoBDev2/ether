@@ -598,8 +598,10 @@ type Service struct {
 	syncLocksMu sync.Mutex
 	syncLocks   map[string]*sync.Mutex
 
-	bgCtx    context.Context
-	bgCancel context.CancelFunc
+	bgCtx          context.Context
+	bgCancel       context.CancelFunc
+	shelfClockWake chan struct{}
+	shelfClockDone chan struct{}
 
 	personRepairGate chan struct{}
 	personRepairs    map[core.LibraryID]*syncWorker
@@ -661,6 +663,8 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		syncLocks:         map[string]*sync.Mutex{},
 		bgCtx:             bgCtx,
 		bgCancel:          bgCancel,
+		shelfClockWake:    make(chan struct{}, 1),
+		shelfClockDone:    make(chan struct{}),
 		personRepairGate:  make(chan struct{}, 1),
 		workers:           map[string]*syncWorker{},
 		manualSyncs:       map[string]*syncWorker{},
@@ -705,6 +709,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	}
 	s.playlistOrderDone = make(chan struct{})
 	go s.backfillPlaylistOrder()
+	go s.runShelfAdmissionClock()
 	return s, nil
 }
 

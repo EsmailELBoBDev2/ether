@@ -2,10 +2,7 @@ package pluginitems
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -38,11 +35,7 @@ func shelfRecordingPredicate(key string) string {
 func withShelfRecordingAdmission(p shelfAdmissionProgram, viewer int64) shelfAdmissionProgram {
 	p.where = "(" + p.where + ") AND " + shelfRecordingPredicate(pluginRatingKeySQL("i.seq"))
 	p.args = append(append([]any(nil), p.args...), viewer)
-	raw, _ := json.Marshal(p.args)
-	p.encoded = string(raw)
-	sum := sha256.Sum256(append([]byte(p.where+"\x00"), raw...))
-	p.hash = hex.EncodeToString(sum[:])
-	return p
+	return digestShelfAdmission(p)
 }
 
 // Only viewers with an actual recording preference need an individual
@@ -60,9 +53,9 @@ func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, viewer int6
 		return pruneShelfAdmissionRows(ctx, tx)
 	}
 	var base shelfAdmissionProgram
-	err := tx.QueryRowContext(ctx, `SELECT p.policy_hash,p.predicate,p.arguments FROM plugin_shelf_admission_policy p
+	err := tx.QueryRowContext(ctx, `SELECT p.policy_hash,p.predicate,p.arguments,p.movie_sql,p.cutoff_ts,p.now_ts,p.window_seconds,p.allow_upcoming FROM plugin_shelf_admission_policy p
 		JOIN plugin_shelf_admission_viewer v ON v.library_id=p.library_id AND v.policy_hash=p.policy_hash
-		WHERE v.viewer_id=? AND v.library_id=?`, viewer, library).Scan(&base.hash, &base.where, &base.encoded)
+		WHERE v.viewer_id=? AND v.library_id=?`, viewer, library).Scan(&base.hash, &base.where, &base.encoded, &base.watermark.movieSQL, &base.watermark.cutoff, &base.watermark.now, &base.watermark.window, &base.watermark.upcoming)
 	if errors.Is(err, sql.ErrNoRows) {
 		// An upgraded viewer's first policy write will register the base
 		// policy. Until then their original exact SQL browse remains valid.

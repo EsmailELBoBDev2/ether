@@ -217,28 +217,27 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
-	driver              *browseDriver
-	collectionDriver    *browseDriver
-	shelfRelease        *shelfReleaseScope
-	shelfRatingBand     bool
-	shelfAdmissionHash  string
-	shelfAdmissionLevel string
-	shelfDigital        *shelfDigitalRelease
-	collectionID        int64
-	ratingCap           int
-	scoreFloor          int
-	libraryID           core.LibraryID
-	matchSort           string
-	keyIndex            string
-	projectedCount      bool
-	baseWhere           string
-	baseArgs            []any
-	viewerID            int64
-	empty               bool
+	driver           *browseDriver
+	collectionDriver *browseDriver
+	shelfRelease     *shelfReleaseScope
+	shelfRatingBand  bool
+	shelfAdmission   shelfAdmissionRead
+	shelfDigital     *shelfDigitalRelease
+	collectionID     int64
+	ratingCap        int
+	scoreFloor       int
+	libraryID        core.LibraryID
+	matchSort        string
+	keyIndex         string
+	projectedCount   bool
+	baseWhere        string
+	baseArgs         []any
+	viewerID         int64
+	empty            bool
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
-	if p.shelfAdmissionHash != "" && len(offsets) == 0 &&
+	if p.shelfAdmission.hash != "" && len(p.shelfAdmission.levels) != 0 && len(offsets) == 0 &&
 		slices.Contains(shelfRatingSorts, strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")) {
 		if p.shelfRelease != nil {
 			return p.shelfReleasePage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne, 0)
@@ -756,7 +755,7 @@ func (s *Service) buildBrowsePlan(
 			baseArgs = append(baseArgs, args...)
 		}
 	}
-	var admissionHash string
+	var admission shelfAdmissionRead
 	if q.ShelfPolicy != nil {
 		duration := positiveRankField(isPG, q.ShelfPolicy.DurationFields(), true)
 		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
@@ -764,12 +763,12 @@ func (s *Service) buildBrowsePlan(
 		rank.ProbeGenreByItem = true
 		if q.NoTotal && kind != "last_viewed" && slices.Contains(shelfRatingSorts, col) {
 			var err error
-			admissionHash, err = s.shelfAdmissionForBrowse(ctx, q, rank)
+			admission, err = s.shelfAdmissionForBrowse(ctx, q, rank)
 			if err != nil {
 				return browseQueryPlan{}, err
 			}
 		}
-		if admissionHash != "" {
+		if admission.hash != "" && len(admission.levels) != 0 {
 			// The ordered membership already proves the stable policy.
 			// Keep date and hidden-copy checks live.
 			viewer := rank.Viewer
@@ -874,19 +873,18 @@ func (s *Service) buildBrowsePlan(
 	}
 	return browseQueryPlan{
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
-		matchSort:           matchSort,
-		keyIndex:            keyIndex,
-		projectedCount:      (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
-		driver:              driver,
-		collectionDriver:    collectionDriver,
-		shelfRelease:        shelfRelease,
-		shelfRatingBand:     shelfRatingBand,
-		shelfAdmissionHash:  admissionHash,
-		shelfAdmissionLevel: level,
-		shelfDigital:        shelfDigital,
-		baseWhere:           bw.String(),
-		baseArgs:            baseArgs,
-		viewerID:            viewerID,
+		matchSort:        matchSort,
+		keyIndex:         keyIndex,
+		projectedCount:   (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
+		driver:           driver,
+		collectionDriver: collectionDriver,
+		shelfRelease:     shelfRelease,
+		shelfRatingBand:  shelfRatingBand,
+		shelfAdmission:   admission,
+		shelfDigital:     shelfDigital,
+		baseWhere:        bw.String(),
+		baseArgs:         baseArgs,
+		viewerID:         viewerID,
 	}, nil
 }
 

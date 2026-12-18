@@ -105,7 +105,11 @@ ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`, rev)
 }
 
 func (s *Service) commitCatalogueWrite(ctx context.Context, tx *sql.Tx) error {
-	return commitCatalogueChange(ctx, tx, store.DialectOf(s.db), false)
+	if err := commitCatalogueChange(ctx, tx, store.DialectOf(s.db), false); err != nil {
+		return err
+	}
+	s.wakeShelfAdmissionClock()
+	return nil
 }
 
 func commitCatalogueChange(ctx context.Context, tx *sql.Tx, d store.Dialect, schemaChanged bool) error {

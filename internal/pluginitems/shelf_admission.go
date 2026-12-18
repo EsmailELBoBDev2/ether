@@ -37,6 +37,13 @@ func init() {
 	store.RegisterLocalTable("plugin_shelf_admission_viewer")
 	store.RegisterLocalTable("plugin_shelf_admission_dirty")
 	store.RegisterRestore("pluginitems_shelf_admission", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		libraries, err := shelfLibraryIDs(ctx, tx, "SELECT DISTINCT library_id FROM plugin_shelf_admission_policy ORDER BY library_id")
+		if err != nil {
+			return nil, err
+		}
+		if err := lockShelfLibraries(ctx, tx, store.RestoreDialect(ctx), libraries); err != nil {
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_viewer; DELETE FROM plugin_shelf_admission_recording_viewer;"); err != nil {
 			return nil, err
 		}
@@ -197,6 +204,10 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib c
 	if err := maintainShelfAdmissions(ctx, tx, d, lib); err != nil {
 		return err
 	}
+	var installed bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM plugin_kinds WHERE library_id=?)", lib).Scan(&installed); err != nil || !installed {
+		return err
+	}
 	if err := ensureShelfAdmissionProgram(ctx, tx, lib, program); err != nil {
 		return err
 	}
@@ -242,18 +253,15 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 		return err
 	}
 	defer tx.Rollback()
-	query, args := "DELETE FROM plugin_shelf_admission_viewer WHERE viewer_id=?", []any{viewer}
-	if lib > 0 {
-		query += " AND library_id=?"
-		args = append(args, lib)
+	d := store.DialectOf(s.db)
+	libraries := []core.LibraryID{lib}
+	if lib == 0 {
+		libraries, err = viewerShelfLibraryIDs(ctx, tx, viewer)
+		if err != nil {
+			return err
+		}
 	}
-	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, strings.Replace(query, "plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer", 1), args...); err != nil {
-		return err
-	}
-	if err := pruneShelfAdmissionRows(ctx, tx, lib); err != nil {
+	if err := removeViewerShelfLibraries(ctx, tx, d, viewer, libraries); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -262,12 +270,64 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 // A durable account purge removes both viewer references and prunes
 // unreferenced policies in the account deletion transaction.
 func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) error {
-	for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=?", viewerID); err != nil {
+	libraries, err := viewerShelfLibraryIDs(ctx, tx, viewerID)
+	if err != nil || len(libraries) == 0 {
+		return err
+	}
+	d, err := store.ViewerTransactionDialect(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return removeViewerShelfLibraries(ctx, tx, d, viewerID, libraries)
+}
+
+func viewerShelfLibraryIDs(ctx context.Context, tx *sql.Tx, viewer int64) ([]core.LibraryID, error) {
+	return shelfLibraryIDs(ctx, tx, `SELECT library_id FROM plugin_shelf_admission_viewer WHERE viewer_id=?
+		UNION SELECT library_id FROM plugin_shelf_admission_recording_viewer WHERE viewer_id=? ORDER BY library_id`, viewer, viewer)
+}
+
+func removeViewerShelfLibraries(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer int64, libraries []core.LibraryID) error {
+	if err := lockShelfLibraries(ctx, tx, d, libraries); err != nil {
+		return err
+	}
+	for _, library := range libraries {
+		for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=? AND library_id=?", viewer, library); err != nil {
+				return err
+			}
+		}
+		if err := pruneShelfAdmissionRows(ctx, tx, library); err != nil {
 			return err
 		}
 	}
-	return pruneShelfAdmissionRows(ctx, tx, 0)
+	return nil
+}
+
+func shelfLibraryIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]core.LibraryID, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var libraries []core.LibraryID
+	for rows.Next() {
+		var library core.LibraryID
+		if err := rows.Scan(&library); err != nil {
+			return nil, err
+		}
+		libraries = append(libraries, library)
+	}
+	return libraries, rows.Err()
+}
+
+func lockShelfLibraries(ctx context.Context, tx *sql.Tx, d store.Dialect, libraries []core.LibraryID) error {
+	slices.Sort(libraries)
+	for _, library := range slices.Compact(libraries) {
+		if err := lockShelfLibrary(ctx, tx, d, library); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Writers touching more than one library take these locks in library ID
@@ -427,11 +487,8 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, l
 		return err
 	}
 	rows.Close()
-	slices.Sort(lockLibraries)
-	for _, library := range slices.Compact(lockLibraries) {
-		if err := lockShelfLibrary(ctx, tx, d, library); err != nil {
-			return err
-		}
+	if err := lockShelfLibraries(ctx, tx, d, lockLibraries); err != nil {
+		return err
 	}
 	if len(dirtyLibraries) == 0 {
 		return nil
@@ -683,22 +740,17 @@ func init() {
 
 // PruneViewerShelfLibraries drops profile references after a grant is revoked.
 func (s *Service) PruneViewerShelfLibraries(ctx context.Context, viewer int64, allowed []core.LibraryID) error {
-	ids := make([]int64, 0, len(allowed))
-	for _, id := range allowed {
-		ids = append(ids, int64(id))
-	}
-	set, bind := numberSet(store.DialectOf(s.db) == store.Postgres, ids)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=? AND library_id NOT IN ("+set+")", viewer, bind); err != nil {
-			return err
-		}
+	libraries, err := viewerShelfLibraryIDs(ctx, tx, viewer)
+	if err != nil {
+		return err
 	}
-	if err := pruneShelfAdmissionRows(ctx, tx, 0); err != nil {
+	revoked := slices.DeleteFunc(libraries, func(id core.LibraryID) bool { return slices.Contains(allowed, id) })
+	if err := removeViewerShelfLibraries(ctx, tx, store.DialectOf(s.db), viewer, revoked); err != nil {
 		return err
 	}
 	return tx.Commit()

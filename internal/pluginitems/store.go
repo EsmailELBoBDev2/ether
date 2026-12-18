@@ -3663,6 +3663,21 @@ func (s *Service) PurgePlugin(ctx context.Context, pluginID string) error {
 	}
 	defer tx.Rollback()
 
+	d := store.DialectOf(s.db)
+	libraries, err := shelfLibraryIDs(ctx, tx, `SELECT library_id FROM plugin_kinds WHERE plugin_id=?
+		UNION SELECT library_id FROM plugin_items WHERE plugin_id=? ORDER BY library_id`, pluginID, pluginID)
+	if err != nil {
+		return err
+	}
+	for _, library := range libraries {
+		if err := lockFieldPresence(ctx, tx, d == store.Postgres, library); err != nil {
+			return err
+		}
+	}
+	if err := lockShelfLibraries(ctx, tx, d, libraries); err != nil {
+		return err
+	}
+
 	for _, k := range kinds {
 		if err := s.purgeKindTx(ctx, tx, pluginID, k.KindKey, k.LibraryID); err != nil {
 			return err
@@ -3700,13 +3715,22 @@ func (s *Service) purgeKindTx(ctx context.Context, tx *sql.Tx, pluginID, kindKey
 		args = []any{pluginID}
 	}
 
-	for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE library_id IN (SELECT library_id FROM plugin_kinds WHERE "+whereItems+")", args...); err != nil {
+	libraries, err := shelfLibraryIDs(ctx, tx, "SELECT library_id FROM plugin_kinds WHERE "+whereItems+" ORDER BY library_id", args...)
+	if err != nil {
+		return err
+	}
+	if err := lockShelfLibraries(ctx, tx, store.DialectOf(s.db), libraries); err != nil {
+		return err
+	}
+	for _, library := range libraries {
+		for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE library_id=?", library); err != nil {
+				return err
+			}
+		}
+		if err := pruneShelfAdmissionRows(ctx, tx, library); err != nil {
 			return err
 		}
-	}
-	if err := pruneShelfAdmissionRows(ctx, tx, libraryID); err != nil {
-		return err
 	}
 
 	// Delete watch-state rows for the plugin's RatingKeys by seq range when

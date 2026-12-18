@@ -193,6 +193,19 @@ func sortedViewerChanges(registry *[]viewerChange) []viewerChange {
 	return out
 }
 
+// ViewerTransactionDialect identifies the engine for lifecycle hooks that
+// receive the caller's transaction without a database handle.
+func ViewerTransactionDialect(ctx context.Context, tx *sql.Tx) (Dialect, error) {
+	var truth string
+	if err := tx.QueryRowContext(ctx, "SELECT CAST(TRUE AS TEXT)").Scan(&truth); err != nil {
+		return "", err
+	}
+	if truth == "true" {
+		return Postgres, nil
+	}
+	return SQLite, nil
+}
+
 // PurgeViewer runs every registered purge for viewerID inside tx, early
 // registrations first. The caller deletes the auth_users row itself,
 // after PurgeViewer, so ON DELETE CASCADE remains a backstop.

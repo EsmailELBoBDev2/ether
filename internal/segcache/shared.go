@@ -1637,9 +1637,6 @@ func (s *sharedCache) segmentDiskSpace(protected map[string]bool) (space Segment
 	if err = s.checkMount(); err != nil {
 		return space, err
 	}
-	s.c.mu.Lock()
-	space.Budget = s.c.budget
-	s.c.mu.Unlock()
 	// The write outbox can still hold pins that are active in this process.
 	local := make(map[string]bool, len(protected))
 	for id := range protected {

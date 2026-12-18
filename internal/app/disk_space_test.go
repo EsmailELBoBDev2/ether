@@ -46,19 +46,21 @@ func TestDiskProblemsSeparateReclaimableCacheAndDataPressure(t *testing.T) {
 	h := a.ensureSystemEvents()
 	free := int64(150)
 	h.diskFunc = func(string) (int64, int64, error) { return 4000, free, nil }
-	check := func(data, cache bool) {
+	check := func(low, protected bool) {
 		t.Helper()
 		a.checkDiskSpace()
-		if h.diskLow["data"] != data || h.diskLow["cache"] != cache {
-			t.Fatalf("disk problems = %v, want data=%t cache=%t", h.diskLow, data, cache)
+		if h.diskLow["data"] != low || h.diskProtected["data"] != protected || h.diskLow["cache"] {
+			t.Fatalf("disk problems = %v, protected = %v, want one data state low=%t protected=%t", h.diskLow, h.diskProtected, low, protected)
 		}
 	}
 	check(false, false)
 	if err := cache.Pin("release", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	check(false, true)
+	check(true, true)
 	free = 50
+	check(true, false)
+	free = 210 // Above the 200-byte floor, within the recovery margin.
 	check(true, false)
 	free = 300
 	check(false, false)

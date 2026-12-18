@@ -158,7 +158,6 @@ func (s *sharedCache) sharedUsed() (int64, error) {
 // SegmentSpace describes the resident segments on a single volume.
 type SegmentSpace struct {
 	Retained, Protected int64
-	Budget              int64 // zero means unlimited
 }
 
 // SegmentDiskSpace reports segments and their protection on the requested
@@ -179,7 +178,7 @@ func (c *Cache) SegmentDiskSpace(remote bool) (space SegmentSpace, err error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	space.Retained, space.Budget = c.used, c.budget
+	space.Retained = c.used
 	for id, r := range c.rels {
 		if c.pinnedLocked(id) || prot[id] {
 			space.Protected += r.bytes

@@ -56,9 +56,10 @@ type systemEventHooks struct {
 	reachMu     sync.Mutex
 	reachStates map[string]string
 
-	diskMu   sync.Mutex
-	diskLow  map[string]bool
-	diskFunc func(string) (int64, int64, error)
+	diskMu        sync.Mutex
+	diskLow       map[string]bool
+	diskProtected map[string]bool
+	diskFunc      func(string) (int64, int64, error)
 
 	dbMu          sync.Mutex
 	dbDown        bool
@@ -91,6 +92,7 @@ func (a *App) ensureSystemEvents() *systemEventHooks {
 		seenDevices:    make(map[string]struct{}),
 		reachStates:    make(map[string]string),
 		diskLow:        make(map[string]bool),
+		diskProtected:  make(map[string]bool),
 		diskFunc:       datafs.Usage,
 		clusterMembers: make(map[string]cluster.Node),
 	}

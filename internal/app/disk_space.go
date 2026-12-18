@@ -14,18 +14,8 @@ type cacheDiskSpace struct {
 	reclaimable, protected int64
 }
 
-func (s cacheDiskSpace) afterEviction(total, free int64) int64 {
+func (s cacheDiskSpace) available(total, free int64) int64 {
 	return free + min(s.reclaimable, total-free)
-}
-
-func (s cacheDiskSpace) withoutCache(total, free int64) int64 {
-	available := s.afterEviction(total, free)
-	return available + min(s.protected, total-available)
-}
-
-func (s cacheDiskSpace) blocksReserve(total, free int64) bool {
-	reserve := segcache.MinFreeBytes(total)
-	return s.afterEviction(total, free) < reserve && s.withoutCache(total, free) >= reserve
 }
 
 func (a *App) checkDiskSpace() {
@@ -36,105 +26,102 @@ func (a *App) checkDiskSpace() {
 	if h.diskFunc == nil {
 		return
 	}
-	dataPath := a.opts.DataDir
-	var data, local, remote cacheDiskSpace
-	var cachePath string
-	var nasDisk segcache.DiskUsageFunc
-	var budgetBlocked bool
-	localKnown, remoteKnown := true, true
+	type volume struct {
+		id, path string
+		usage    segcache.DiskUsageFunc
+		space    cacheDiskSpace
+		unknown  bool
+	}
+	var volumes []*volume
+	addLocal := func(id, path string) *volume {
+		for _, v := range volumes {
+			if v.path == path || datafs.SameVolume(v.path, path) {
+				return v
+			}
+		}
+		v := &volume{id: id, path: path, usage: func() (int64, int64, error) { return h.diskFunc(path) }}
+		volumes = append(volumes, v)
+		return v
+	}
+	if a.opts.DataDir != "" {
+		addLocal("data", a.opts.DataDir)
+	}
 	if a.cache != nil {
-		cachePath = a.cache.Directory()
-		nasDisk = a.cache.NASDiskUsage()
-		segments, segmentErr := a.cache.SegmentDiskSpace(false)
-		var retained, protected int64
-		var fileErr error
+		path := a.cache.Directory()
+		v := addLocal("cache", path)
+		segments, err := a.cache.SegmentDiskSpace(false)
+		v.space = cacheDiskSpace{max(segments.Retained-segments.Protected, 0), segments.Protected}
+		v.unknown = err != nil
 		if a.mediaFiles != nil && a.cache.HasDiskBackend() {
-			retained, protected, fileErr = a.mediaFiles.DiskSpace()
+			files := addLocal("cache-files", filepath.Join(path, "plugin-media"))
+			retained, protected, err := a.mediaFiles.DiskSpace()
+			files.space.reclaimable += max(retained-protected, 0)
+			files.space.protected += protected
+			files.unknown = files.unknown || err != nil
 		}
-		localKnown = segmentErr == nil && fileErr == nil
-		local.protected = segments.Protected + protected
-		local.reclaimable = max(segments.Retained-segments.Protected, 0) + max(retained-protected, 0)
-		if nasDisk != nil {
-			shared, err := a.cache.SegmentDiskSpace(true)
-			remoteKnown = err == nil
-			remote = cacheDiskSpace{reclaimable: max(shared.Retained-shared.Protected, 0), protected: shared.Protected}
-			budgetBlocked = remoteKnown && localKnown && shared.Budget > 0 && shared.Protected+protected > shared.Budget
-		}
-		budgetBlocked = budgetBlocked || (localKnown && segments.Budget > 0 && local.protected > segments.Budget)
-	}
-
-	onDataVolume := cachePath != "" && dataPath != "" && datafs.SameVolume(cachePath, dataPath)
-	if onDataVolume {
-		data = local
-	}
-	if a.overlays != nil && dataPath != "" && datafs.SameVolume(filepath.Join(a.localCacheRoot(), "overlays"), dataPath) {
-		bytes, _ := a.overlays.DiskUsage()
-		data.reclaimable += bytes
-	}
-
-	cacheBlocked := budgetBlocked
-	cacheKnown := localKnown && remoteKnown
-	blockedPath := cachePath
-	var blockedTotal, blockedFree int64
-	checkCache := func(path string, total, free int64, s cacheDiskSpace, budgetBlocked bool) {
-		if s.blocksReserve(total, free) || budgetBlocked {
-			cacheBlocked = true
-			blockedPath, blockedTotal, blockedFree = path, total, s.afterEviction(total, free)
+		if nasDisk := a.cache.NASDiskUsage(); nasDisk != nil {
+			segments, err := a.cache.SegmentDiskSpace(true)
+			volumes = append(volumes, &volume{
+				id: "cache-nas", path: "NAS", usage: nasDisk, unknown: err != nil,
+				space: cacheDiskSpace{max(segments.Retained-segments.Protected, 0), segments.Protected},
+			})
 		}
 	}
-	if dataPath != "" {
-		total, free, err := h.diskFunc(dataPath)
-		if err == nil && total > 0 {
-			free = min(max(free, 0), total)
-			if !onDataVolume || localKnown {
-				a.evaluateDiskVolume("data", dataPath, total, data.withoutCache(total, free))
+	if a.overlays != nil {
+		if bytes, _ := a.overlays.DiskUsage(); bytes > 0 {
+			v := addLocal("cache-posters", filepath.Join(a.localCacheRoot(), "overlays"))
+			v.space.reclaimable += bytes
+		}
+	}
+	checked := make(map[string]bool, len(volumes))
+	for _, v := range volumes {
+		checked[v.id] = true
+		if !v.unknown {
+			if total, free, err := v.usage(); err == nil && total > 0 {
+				a.evaluateDiskSpace(v.id, v.path, total, free, v.space)
+				continue
 			}
-			if onDataVolume && localKnown {
-				checkCache(cachePath, total, free, data, budgetBlocked)
-			}
-		} else if onDataVolume {
-			cacheKnown = false
 		}
+		a.setDiskProblem(v.id, v.path, 0, 0, false, false)
 	}
-	if cachePath != "" && !onDataVolume && localKnown {
-		total, free, err := h.diskFunc(cachePath)
-		if err == nil && total > 0 {
-			checkCache(cachePath, total, min(max(free, 0), total), local, budgetBlocked)
-		} else {
-			cacheKnown = false
+	for _, id := range []string{"data", "cache", "cache-files", "cache-nas", "cache-posters"} {
+		if !checked[id] {
+			a.setDiskProblem(id, "", 0, 0, false, false)
 		}
-	}
-	if nasDisk != nil && remoteKnown {
-		total, free, err := nasDisk()
-		if err == nil && total > 0 {
-			checkCache("NAS", total, min(max(free, 0), total), remote, budgetBlocked)
-		} else {
-			cacheKnown = false
-		}
-	}
-	if cacheBlocked && blockedTotal > 0 {
-		a.setDiskProblem("cache", blockedPath, blockedTotal, blockedFree, true)
-	} else if cacheKnown && !cacheBlocked {
-		a.setDiskProblem("cache", cachePath, 0, 0, false)
 	}
 }
 
 func (a *App) evaluateDiskVolume(volume, path string, total, free int64) {
+	a.evaluateDiskSpace(volume, path, total, free, cacheDiskSpace{})
+}
+
+func (a *App) evaluateDiskSpace(volume, path string, total, free int64, space cacheDiskSpace) {
 	if total <= 0 {
 		return
 	}
-	free = min(max(free, 0), total)
-	a.setDiskProblem(volume, path, total, free, free < segcache.MinFreeBytes(total))
+	available := space.available(total, min(max(free, 0), total))
+	floor := segcache.MinFreeBytes(total)
+	// Attribute pressure to protected cache when freeing that space would
+	// restore the reserve. A data-volume warning stays open in either case.
+	protected := space.protected > 0 && space.protected >= floor-available
+	switch {
+	case available < floor:
+		a.setDiskProblem(volume, path, total, available, true, protected)
+	case available >= floor+min(256<<20, floor/4):
+		a.setDiskProblem(volume, path, total, available, false, false)
+	}
 }
 
-func (a *App) setDiskProblem(volume, path string, total, free int64, low bool) {
+func (a *App) setDiskProblem(volume, path string, total, free int64, low, protected bool) {
 	if a == nil || a.eventBus == nil {
 		return
 	}
 	h := a.ensureSystemEvents()
 	h.diskMu.Lock()
 	wasLow := h.diskLow[volume]
+	wasProtected := h.diskProtected[volume]
 	h.diskLow[volume] = low
+	h.diskProtected[volume] = protected
 	h.diskMu.Unlock()
 
 	component := "disk:" + volume
@@ -143,10 +130,10 @@ func (a *App) setDiskProblem(volume, path string, total, free int64, low bool) {
 		svc.Recover(context.Background(), problems.TypeHealth, component, "")
 	}
 	if low {
-		if !wasLow {
+		if !wasLow || protected != wasProtected {
 			a.publishEvent(events.EventSystemDiskLow, events.SystemDiskLowPayload{
 				Volume: volume, Path: path, FreeBytes: free, TotalBytes: total,
-				CacheBlocked: volume == "cache",
+				CacheBlocked: protected,
 				PercentUsed:  float64(total-free) / float64(total) * 100,
 			}, events.WithSource("disk"))
 			a.observeSystemHealth(component, "degraded", "available disk space below threshold")

@@ -308,13 +308,20 @@ func (c *Catalog) hasStoredShowChildren(ctx context.Context, key core.RatingKey)
 	})
 }
 
-// Episode lists can only use the held path once an episode has committed.
-// Read current rows because this request may have just waited for publication.
-func (c *Catalog) hasStoredShowEpisodes(ctx context.Context, key core.RatingKey) (bool, error) {
-	var held bool
-	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles`+
-		c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type='episode' AND key<5000000000000000)`, key).Scan(&held)
-	return held, err
+// Compare every aired, addressable season against its own committed mirror.
+func (c *Catalog) showEpisodeListState(ctx context.Context, key core.RatingKey) (ready, held bool, err error) {
+	var detailed, missing bool
+	err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT
+		COALESCE((SELECT detail FROM catalog_titles WHERE key=?), 0),
+		EXISTS (SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
+			WHERE show_key=? AND type='episode' AND key<5000000000000000),
+		EXISTS (SELECT 1 FROM catalog_titles s`+c.indexedBy("catalog_titles_show")+`
+			WHERE s.show_key=? AND s.type='season' AND s.season>=0 AND s.season<1000
+			AND s.released_ts<=? AND s.child_count>0
+			AND (s.detail=0 OR s.child_count>(SELECT COUNT(*) FROM catalog_titles e`+c.indexedBy("catalog_titles_show")+`
+				WHERE e.show_key=s.show_key AND e.season=s.season AND e.type='episode'
+				AND e.key<5000000000000000)))`, key, key, key, c.now().Unix()).Scan(&detailed, &held, &missing)
+	return (detailed || held) && !missing, held, err
 }
 
 // A title and its children share one cold wait within the response.

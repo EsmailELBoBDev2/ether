@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -173,6 +174,29 @@ func WithCompleteEpisodeList(ctx context.Context, show RatingKey) context.Contex
 func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	requested, ok := ctx.Value(completeEpisodeListKey{}).(RatingKey)
 	return ok && requested == show
+}
+
+type pendingEpisodeListKey struct{}
+
+type pendingEpisodeList struct {
+	show    RatingKey
+	pending atomic.Bool
+}
+
+// WithPendingEpisodeList lets a list response serve committed episodes during
+// publication and tells the caller when to suppress caching.
+func WithPendingEpisodeList(ctx context.Context, show RatingKey) (context.Context, func() bool) {
+	list := &pendingEpisodeList{show: show}
+	return context.WithValue(ctx, pendingEpisodeListKey{}, list), list.pending.Load
+}
+
+func ReportPendingEpisodeList(ctx context.Context, show RatingKey) bool {
+	list, _ := ctx.Value(pendingEpisodeListKey{}).(*pendingEpisodeList)
+	if list == nil || list.show != show {
+		return false
+	}
+	list.pending.Store(true)
+	return true
 }
 
 type homeWorkPendingKey struct{}

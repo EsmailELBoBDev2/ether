@@ -461,6 +461,10 @@ func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	return core.CompleteEpisodeList(ctx, show)
 }
 
+func WithPendingEpisodeList(ctx context.Context, show RatingKey) (context.Context, func() bool) {
+	return core.WithPendingEpisodeList(ctx, show)
+}
+
 // IsFireTV reports whether a product or device identifies Amazon Fire TV.
 func IsFireTV(product, device string) bool { return core.IsFireTV(product, device) }
 

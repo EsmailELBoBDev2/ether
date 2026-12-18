@@ -106,30 +106,37 @@ func (c *Catalog) localStoredChildCondition(alias string, f core.Filter, kind co
 		[]any{libID, storageKey, showKeyStart, showKeyEnd}, true
 }
 
+// localLibraryMatchSQL probes files by the requested title or show key.
+// Each OFFSET keeps PostgreSQL from flattening the correlated lookup into
+// a join that can start with all libraries, roots, or episode mappings.
 func localLibraryMatchSQL(libraryScope string) string {
-	const matched = `(
-		(t.type IN ('movie','show') AND EXISTS (
-			SELECT 1 FROM local_roots lr
-			JOIN local_files lf ON lf.root_id=lr.id
-			WHERE lr.library_id=l.id AND lf.match_state='matched' AND lf.title_key<>0 AND lf.title_key=t.key
-		)) OR (t.type='season' AND EXISTS (
-			SELECT 1 FROM local_roots lr
-			JOIN local_files lf ON lf.root_id=lr.id
-			JOIN local_file_episodes lfe ON lfe.file_id=lf.id
-			WHERE lr.library_id=l.id AND lf.match_state='matched' AND lf.title_key<>0 AND lf.title_key=t.show_key AND lfe.season=t.season
-		)) OR (t.type='episode' AND EXISTS (
-			SELECT 1 FROM local_roots lr
-			JOIN local_files lf ON lf.root_id=lr.id
-			JOIN local_file_episodes lfe ON lfe.file_id=lf.id
-			WHERE lr.library_id=l.id AND lf.match_state='matched' AND lf.title_key<>0 AND lf.title_key=t.show_key AND lfe.season=t.season AND lfe.episode=t.episode
-		))
-	)`
-	return "(SELECT 1 FROM libraries l WHERE l.deleted=0 AND EXISTS(SELECT 1 FROM local_roots lr WHERE lr.library_id=l.id)" + libraryScope + " AND " + matched + ")"
+	return `(t.type IN ('movie','show','season','episode') AND EXISTS (
+		SELECT 1 FROM local_files lf
+		WHERE lf.match_state='matched' AND lf.title_key<>0
+		AND lf.title_key=CASE WHEN t.type IN ('season','episode') THEN t.show_key ELSE t.key END
+		AND CASE
+			WHEN t.type='season' THEN EXISTS (
+				SELECT 1 FROM local_file_episodes lfe WHERE lfe.file_id=lf.id AND lfe.season=t.season
+				LIMIT 1 OFFSET 0
+			)
+			WHEN t.type='episode' THEN EXISTS (
+				SELECT 1 FROM local_file_episodes lfe WHERE lfe.file_id=lf.id AND lfe.season=t.season AND lfe.episode=t.episode
+				LIMIT 1 OFFSET 0
+			)
+			ELSE TRUE
+		END
+		AND EXISTS (
+			SELECT 1 FROM local_roots lr WHERE lr.id=lf.root_id AND EXISTS (
+				SELECT 1 FROM libraries l WHERE l.id=lr.library_id AND l.deleted=0` + libraryScope + `
+				LIMIT 1 OFFSET 0
+			) LIMIT 1 OFFSET 0
+		) LIMIT 1 OFFSET 0
+	))`
 }
 
 func (c *Catalog) localLibraryMatched(ctx context.Context, key core.RatingKey, libraryScope string, args []any) bool {
 	var one int
-	q := "SELECT 1 FROM catalog_titles t WHERE t.key=? AND t.adult=0 AND EXISTS " + localLibraryMatchSQL(libraryScope)
+	q := "SELECT 1 FROM catalog_titles t WHERE t.key=? AND t.adult=0 AND " + localLibraryMatchSQL(libraryScope)
 	return c.db.QueryRowContext(ctx, q, append([]any{key}, args...)...).Scan(&one) == nil
 }
 

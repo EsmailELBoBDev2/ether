@@ -184,7 +184,7 @@ type Options struct {
 	OwnerRowsWait time.Duration // how long a request may wait for owner rows it has never fetched (default 1.5s)
 	SourceTimeout time.Duration // Trakt and owner collection calls (default 16s)
 	LLMTimeout    time.Duration // LLM themed rows during a build (default 60s)
-	BuildTimeout  time.Duration // one model build (default 3m)
+	BuildTimeout  time.Duration // per model build stage (default 3m)
 	// MinRowItems is the fewest titles an engine row may show (default 12;
 	// negative disables the floor). Continue Watching, Up Next and owner
 	// collections are exempt; Top 10 and smaller requested pages use their cap.
@@ -347,6 +347,7 @@ type Engine struct {
 
 type flight struct {
 	done chan struct{}
+	err  error // read after done closes
 	// started: a worker is building; again: a request arrived after the
 	// build read its inputs, so it must run once more (guarded by e.mu).
 	started, again bool

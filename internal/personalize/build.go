@@ -38,15 +38,15 @@ func (e *Engine) request(userID int64) *flight {
 }
 
 func (e *Engine) requestModel(userID int64, fresh bool) *flight {
-	return e.queueModel(userID, fresh, true, time.Now())
+	return e.queueModel(userID, fresh, true, false, time.Now())
 }
 
 // ensureModel joins an existing build without asking it to run again.
 func (e *Engine) ensureModel(userID int64) *flight {
-	return e.queueModel(userID, false, false, time.Time{})
+	return e.queueModel(userID, false, false, false, time.Time{})
 }
 
-func (e *Engine) queueModel(userID int64, fresh, dirty bool, requestedAt time.Time) *flight {
+func (e *Engine) queueModel(userID int64, fresh, dirty, force bool, requestedAt time.Time) *flight {
 	e.mu.Lock()
 	if fresh && (e.flights[userID] == nil || !e.flights[userID].fresh) {
 		delete(e.pageModels, userID)
@@ -64,7 +64,7 @@ func (e *Engine) queueModel(userID int64, fresh, dirty bool, requestedAt time.Ti
 		e.mu.Unlock()
 		return f
 	}
-	if e.closed || (!fresh && time.Now().Before(e.modelRetries[userID])) {
+	if e.closed || (!fresh && !force && time.Now().Before(e.modelRetries[userID])) {
 		e.mu.Unlock()
 		return completedModelFlight
 	}
@@ -93,6 +93,7 @@ func (e *Engine) finish(userID int64) {
 	delete(e.flights, userID)
 	e.mu.Unlock()
 	if f != nil {
+		f.err = context.Canceled
 		close(f.done)
 		e.work.Done()
 	}
@@ -168,15 +169,18 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 
 func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt time.Time) (*userModel, error) {
 	start := time.Now()
-	bctx, cancel := context.WithTimeout(store.WithBackgroundDB(ctx), e.opts.BuildTimeout)
-	defer cancel()
-	unlock, err := store.SessionLock(bctx, e.opts.DB, "home-model:"+modelOutputScope(userID))
+	ctx = store.WithBackgroundDB(ctx)
+	lockCtx, cancelLock := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	unlock, err := store.SessionLock(lockCtx, e.opts.DB, "home-model:"+modelOutputScope(userID))
+	cancelLock()
 	if err != nil {
 		return nil, err
 	}
 	if unlock != nil {
 		defer unlock()
 	}
+	bctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	defer cancel()
 	previous, err := e.loadPublishedModel(bctx, userID)
 	if err != nil {
 		return nil, err
@@ -244,19 +248,22 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 			return previous, nil
 		}
 	}
-	m, err := e.buildModel(bctx, u, userID == genericID)
+	cancel()
+	m, err := e.buildModel(ctx, u, userID == genericID)
 	if err != nil {
 		if ctx.Err() == nil {
 			e.log.Warn("personalize: model build failed", "user", userID, "err", err,
-				"elapsed", time.Since(start), "budget", e.opts.BuildTimeout, "build_deadline", errors.Is(bctx.Err(), context.DeadlineExceeded))
+				"elapsed", time.Since(start), "stage_timeout", errors.Is(err, context.DeadlineExceeded))
 		}
 		return nil, err
 	}
+	pctx, cancelPublish := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	defer cancelPublish()
 	if !m.generic && e.opts.CatalogRulesRevision != nil && m.catalogRulesRevision != e.opts.CatalogRulesRevision(&u) {
 		return nil, fmt.Errorf("personalize: catalogue rules changed during build")
 	}
 	if !m.generic && e.opts.NotInterestedSnapshot != nil {
-		signals, revision, err := e.opts.NotInterestedSnapshot(bctx, &u)
+		signals, revision, err := e.opts.NotInterestedSnapshot(pctx, &u)
 		if err != nil {
 			return nil, err
 		}
@@ -269,8 +276,11 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 	m.publishedInputAt, m.libraryRevision, m.watchRevision = buildStart, input, watchRevision
 	m.watchMembership, m.playUpdatedAt, m.lastPlayID = watchMembership, playUpdatedAt, lastPlayID
 	m.tasteComplete = true
-	m.version, err = e.publishRecommendationModel(bctx, userID, m, previous)
+	m.version, err = e.publishRecommendationModel(pctx, userID, m, previous)
 	if err != nil {
+		if ctx.Err() == nil {
+			e.log.Warn("personalize: publish model failed", "user", userID, "err", err)
+		}
 		return nil, err
 	}
 	e.mu.Lock()
@@ -287,8 +297,8 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 	// Warm the shared ranking statistics before the build finishes. Publish
 	// the model first so startup reads can already use its rows while the
 	// statistics load.
-	if bctx.Err() == nil {
-		e.refreshPublishedStats(bctx)
+	if pctx.Err() == nil {
+		e.refreshPublishedStats(pctx)
 	}
 	if e.opts.OnBuilt != nil && userID != genericID {
 		e.mu.Lock()
@@ -671,15 +681,24 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 // Rebuild builds a viewer's model now and waits for it (owner refresh,
 // tests).
 func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
-	ctx = core.WithCatalogViewer(ctx, user)
 	if user == nil {
 		return fmt.Errorf("personalize: no user")
 	}
 	e.mu.Lock()
 	e.users[user.ID] = *user
 	e.mu.Unlock()
-	_, err := e.buildAndStore(ctx, user.ID)
-	return err
+	f := e.queueModel(user.ID, false, true, true, time.Now())
+	select {
+	case <-f.done:
+		if f == completedModelFlight {
+			return context.Canceled
+		}
+		return f.err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.ctx.Done():
+		return e.ctx.Err()
+	}
 }
 
 // scheduler applies retention and handles viewer statistics requested by the owner.
@@ -758,7 +777,9 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 	if generic {
 		b.taste = buildTaste(tasteInput{userID: user.ID, now: start, loc: e.loc})
 	} else {
-		in, touched, err := e.gatherTaste(ctx, user)
+		evidence, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
+		in, touched, err := e.gatherTaste(evidence, user)
+		cancel()
 		if err != nil {
 			return nil, err
 		}
@@ -777,10 +798,18 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		stage, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
+		b.ctx = stage
 		rows = append(rows, e.runGenerator(g, b)...)
+		b.sourceFailed = b.sourceFailed || stage.Err() != nil
+		cancel()
 	}
+	features, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	defer cancel()
+	b.ctx = features
+	crowd, buzz := b.crowd().features(), b.buzz().scores()
 	m := &userModel{librarySource: librarySource, catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
-		degraded: b.sourceFailed, crowd: b.crowd().features(), buzz: b.buzz().scores()}
+		degraded: b.sourceFailed || features.Err() != nil, crowd: crowd, buzz: buzz}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

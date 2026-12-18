@@ -3111,6 +3111,14 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		types = filtered
 	}
 	window := searchWindowLimit
+	if q.NoTotal && q.SearchView == "" && q.Sort == "" && reflect.DeepEqual(q.Filter, core.Filter{}) &&
+		q.Watched == nil && !q.Resumable && q.Favorite == nil && !q.FilterByProviderIDs &&
+		q.Level == "" && q.Role == "" && q.Season == nil && !q.RegularEpisodesOnly {
+		// Relevance-only pages without a total need the requested prefix
+		// and one result to distinguish a next page from exhaustion.
+		_, end := paging.Bounds(searchWindowLimit, q.Offset, q.Limit)
+		window = min(searchWindowLimit, end+1)
+	}
 	if core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) {
 		window = 100 // The local typeahead generation reserves a few extra candidates.
 		if core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {

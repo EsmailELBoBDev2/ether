@@ -2240,7 +2240,29 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		if listDisplay {
 			facts = displayFacts
 		}
-		if err := c.hydrateTitleFacts(ctx, need, facts); err != nil {
+		var err error
+		if listDisplay && core.SearchSummaryFacts(ctx) {
+			// Summary cards need a season premiere and inherited policy,
+			// but do not display a series' absolute episode numbering.
+			var seasons []*core.Title
+			for i := range need {
+				if need[i].Type == core.TypeSeason {
+					seasons = append(seasons, &need[i])
+				}
+			}
+			if len(seasons) > 0 {
+				err = applyAiredCounts(ctx, c.db, c.now(), seasons, c, gen)
+			}
+			if err == nil {
+				err = c.hydrateFacts(ctx, need, core.TitleFacts(facts))
+			}
+			if err == nil {
+				err = c.hydrateShowPolicy(ctx, need)
+			}
+		} else {
+			err = c.hydrateTitleFacts(ctx, need, facts)
+		}
+		if err != nil {
 			return nil, err
 		}
 		for j, i := range needAt {

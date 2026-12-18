@@ -440,7 +440,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		var stored []core.Title
 		var at []int
 		for i, t := range items {
-			if t.Type != core.TypeMovie && localKeys[t.Key] {
+			if t.Type != core.TypeMovie && localKeys[t.Key] &&
+				(t.Type != core.TypeShow || !core.SearchSummaryFacts(ctx)) {
 				stored = append(stored, t)
 				at = append(at, i)
 			}
@@ -1158,7 +1159,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		columns += ", " + storedEnforcementSQL("catalog_titles") + " AS _stored_enforcement"
 	}
 	if dialect == store.SQLite && !bounded && !shortSQLite && year == 0 && (!walk || core.SearchMemoFrom(ctx) != nil || core.ExplicitSearch(ctx)) {
-		q, args = searchLiteralSQLiteRanked(query, types, columns, adult, gateWhere, gateArgs, n)
+		q, args = searchLiteralSQLiteRanked(query, types, columns, gateWhere, gateArgs, n)
 	} else if dialect == store.Postgres && !bounded && !shortPostgres {
 		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings, folded)
 	} else {
@@ -1170,6 +1171,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 			match, matchArgs = postgresShortLiteralMatch("catalog_titles.", query, folded)
 		}
 		if bounded {
+			match, matchArgs = titleMatchRow(dialect, "catalog_titles.", query, folded)
 			match = "catalog_titles.key IN (" + placeholders(len(keys)) + ") AND " + match
 			keyArgs := make([]any, 0, len(keys)+len(matchArgs))
 			for _, key := range keys {
@@ -1206,7 +1208,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 // Intersect individual trigrams because upgraded SQLite indexes may use
 // detail=column, which cannot match a multi-trigram phrase. The LIKE
 // predicates still check the literal substring and its existing case rules.
-func searchLiteralSQLiteRanked(query, types, columns, adult, gateWhere string, gateArgs []any, limit int) (string, []any) {
+func searchLiteralSQLiteRanked(query, types, columns, gateWhere string, gateArgs []any, limit int) (string, []any) {
 	runes := []rune(query)
 	grams := make([]string, 0, len(runes)-2)
 	for i := 0; i+3 <= len(runes); i++ {
@@ -1217,7 +1219,7 @@ func searchLiteralSQLiteRanked(query, types, columns, adult, gateWhere string, g
 	}
 	match := strings.Join(grams, " AND ")
 	like := "%" + escapeLike(query) + "%"
-	eligible := adult + "type IN (" + types + ") AND " + searchWithoutAlias("catalog_titles.key") + gateWhere
+	eligible := "adult=0 AND type IN (" + types + ") AND " + searchWithoutAlias("catalog_titles.key") + gateWhere
 	primary := `SELECT catalog_titles.key AS key FROM catalog_titles_fts f
 		CROSS JOIN catalog_titles NOT INDEXED ON catalog_titles.key=f.rowid
 		WHERE catalog_titles_fts MATCH ? AND (catalog_titles.title LIKE ? OR catalog_titles.original_title LIKE ?)

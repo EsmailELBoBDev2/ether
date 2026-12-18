@@ -88,6 +88,12 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			sqlite := store.DialectOf(dst) == store.SQLite
+			var beforePending int
+			if !sqlite {
+				if err := dst.QueryRowContext(ctx, "SELECT COUNT(*) FROM catalog_commit_pending").Scan(&beforePending); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if sqlite {
 				if _, err := dst.ExecContext(ctx, `UPDATE catalog_stats_revision SET revision=42 WHERE id=1`); err != nil {
 					t.Fatal(err)
@@ -98,8 +104,8 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 			}
 			if !sqlite {
 				var pending int
-				if err := dst.QueryRowContext(ctx, "SELECT COUNT(*) FROM catalog_commit_pending").Scan(&pending); err != nil || pending != 1 {
-					t.Fatalf("restore queued %d catalogue commits, want 1: %v", pending, err)
+				if err := dst.QueryRowContext(ctx, "SELECT COUNT(*) FROM catalog_commit_pending").Scan(&pending); err != nil || pending != beforePending+1 {
+					t.Fatalf("restore changed queued catalogue commits from %d to %d, want one addition: %v", beforePending, pending, err)
 				}
 			}
 			got := tableContents(t, dst)

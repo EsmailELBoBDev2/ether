@@ -108,6 +108,9 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		writeHTTPError(w, 404)
 		return true
 	}
+	if !wide {
+		r = r.WithContext(portraitPhotoCanvas(r))
+	}
 	width := min(4000, photoCanvasWidth(r, wide))
 	if width == 0 && !wide {
 		width = unsizedImageWidth(r, "poster", 500)

@@ -910,6 +910,7 @@ func (s *Service) compositeContext(ctx context.Context, data []byte, labels []st
 }
 
 func (s *Service) compositeSized(ctx context.Context, data []byte, labels []string, settings Settings, width int, marks legacyRatingMarks) ([]byte, string, error) {
+	width = kitimages.PortraitCanvasWidth(ctx, width)
 	settings = normalizeSettings(settings)
 	if err := validateSettings(settings); err != nil {
 		return nil, "", err
@@ -939,6 +940,7 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 }
 
 func (s *Service) compositeStudioSized(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, string, error) {
+	width = kitimages.PortraitCanvasWidth(ctx, width)
 	settings = normalizeSettings(settings)
 	if err := validateSettings(settings); err != nil {
 		return nil, "", err

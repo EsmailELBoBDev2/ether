@@ -60,7 +60,7 @@ func BenchmarkPosterBurst(b *testing.B) {
 				}
 				b.Run(client.name+"/"+kind+"/"+state, func(b *testing.B) {
 					render := func(s *Service, title int) error {
-						ctx := context.Background()
+						ctx := kitimages.WithPortraitCanvasWidth(context.Background(), client.width)
 						if kind == "Ranked" {
 							_, _, err := s.RankedPoster(ctx, sources[title], title%10+1, client.width)
 							return err

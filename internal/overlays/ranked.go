@@ -61,6 +61,9 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout ra
 			width = min(width, 2666)
 		}
 	}
+	if !wide {
+		width = kitimages.PortraitCanvasWidth(ctx, width)
+	}
 	render := func(ctx context.Context) ([]byte, error) {
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(source))
 		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 20_000_000 {

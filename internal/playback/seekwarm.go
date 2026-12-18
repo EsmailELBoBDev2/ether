@@ -61,6 +61,13 @@ func needsWarmBuffer(src core.MediaSource) bool {
 	return !cached
 }
 
+func (g *generation) encoderWarmPending(off int64) bool {
+	w := &g.sess.warm
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.gen == g && w.active && w.ctx.Err() == nil && w.lo <= off && off < w.hi
+}
+
 // openingRead shares planned reads for HTTP sources without a provider
 // cache. A failed warm leaves the normal foreground path free to retry.
 func (g *generation) openingRead(ctx context.Context, dst []byte, off int64) (int, bool) {
@@ -105,13 +112,16 @@ func (m *Manager) WarmInput(inputURL string, from, to time.Duration) {
 		return
 	}
 	lo, hi := g.warmSpan(from, to)
+	if from == 0 {
+		lo = 0 // include the container header and initial stream analysis
+	}
 	m.startWarmRange(g, "playback.seekwarm", "encoder GOP", from, to, lo, hi)
 }
 
 // warmGenerationOpening prefetches a bounded opening byte span starting at
 // offset 0 as soon as a generation is adopted for interactive playback,
 // overlapping segment 0 retrieval with the decision -> start.m3u8 round trip.
-// It shares s.warm with WarmInput so a subsequent seek warm cancels it at once.
+// WarmInput can extend this range or replace it after a seek.
 func (m *Manager) warmGenerationOpening(g *generation) {
 	hi := g.openingWarmSpan()
 	if hi <= 0 {
@@ -168,7 +178,8 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 			}
 		}
 	}
-	if s.warm.active && s.warm.gen == g && lo >= s.warm.lo && lo <= s.warm.hi {
+	overlaps := s.warm.gen == g && lo >= s.warm.lo && lo <= s.warm.hi
+	if s.warm.active && overlaps && s.warm.ctx.Err() == nil {
 		// Join the running warm instead of cancelling and restarting from 0.
 		// If the new request extends past the current upper bound (e.g.
 		// WarmInput extending past openingWarmMaxBytes), grow s.warm.hi in place.
@@ -186,6 +197,30 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		g.release()
 		return false
 	}
+	// Keep completed HTTP parts when the encoder extends the opening after
+	// the initial warm has finished. Retry from the first incomplete part.
+	start, nextPart := lo, 0
+	if buffer && overlaps && !s.warm.active {
+		start = s.warm.lo
+		for _, part := range s.warm.parts {
+			select {
+			case <-part.done:
+				if int64(len(part.data)) == part.end-part.off {
+					start = part.end
+					nextPart++
+					continue
+				}
+			default:
+			}
+			break
+		}
+		if start >= hi {
+			s.warm.mu.Unlock()
+			g.release()
+			return false
+		}
+		lo = s.warm.lo
+	}
 	ctx, cancel := context.WithTimeout(core.WithEncoderWarm(core.WithReadOrigin(parent, origin, reason)), warmReadBudget)
 	if s.warm.cancel != nil {
 		s.warm.cancel()
@@ -195,8 +230,8 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 	seq := s.warm.seq
 	s.warm.cancel = cancel
 	s.warm.ctx = ctx
-	s.warm.parts = nil
-	appendParts(ctx, lo, hi)
+	s.warm.parts = s.warm.parts[:nextPart:nextPart]
+	appendParts(ctx, start, hi)
 	s.warm.gen = g
 	s.warm.lo = lo
 	s.warm.hi = hi
@@ -243,8 +278,7 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		var mu sync.Mutex
 		var warmed int64
 		inFlight := 0
-		off := lo
-		nextPart := 0
+		off := start
 		finalHi := hi
 	parts:
 		for {
@@ -333,10 +367,10 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		}
 		wg.Wait()
 		m.log.Debug("encoder input prefetch finished", "session", s.id, "release", g.releaseID(),
-			"origin", origin, "from", from, "to", to, "offset", lo, "bytes", finalHi-lo, "warmed", warmed,
+			"origin", origin, "from", from, "to", to, "offset", start, "bytes", finalHi-start, "warmed", warmed,
 			"prefetch_ms", time.Since(started).Milliseconds(), "cancelled", ctx.Err() != nil)
 		if m.opts.TracePlayback {
-			m.log.Info("seek warm", "session", s.id, "origin", origin, "from", from, "offset", lo, "bytes", finalHi-lo, "warmed", warmed, "took", time.Since(started), "cancelled", ctx.Err() != nil)
+			m.log.Info("seek warm", "session", s.id, "origin", origin, "from", from, "offset", start, "bytes", finalHi-start, "warmed", warmed, "took", time.Since(started), "cancelled", ctx.Err() != nil)
 		}
 	}()
 	return true
@@ -401,8 +435,8 @@ func (m *Manager) generationFor(inputURL string) *generation {
 // readMetadata reads without counting as the viewer's sequential position,
 // so warming never disturbs read-ahead or seek detection.
 func readMetadata(ctx context.Context, g *generation, p []byte, off int64) (int, error) {
-	// Prefetch priority so a live encoder Range can steal the connection
-	// instead of waiting behind a 48 MiB warm of the GOP at the seek.
+	// Providers can join overlapping demand with this prefetch while
+	// preserving their own admission limits and seek tracking.
 	if pr, ok := g.src.(core.PrefetchReaderAt); ok {
 		return pr.ReadAtPrefetchContext(ctx, p, off)
 	}

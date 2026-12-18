@@ -2440,9 +2440,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		if pl, _ := f.payload(); pl.Provider != "" {
 			f.e.stats.addProviderBytes(pl.Provider, int64(len(buf)))
 		}
-		if mode == fetchPrefetch || mode == fetchDurable {
-			// Publish only once on disk: prefetched blocks skip memory, and
-			// a checked head block must outlive the check's handle.
+		if (mode == fetchPrefetch && !fls[i].encoderWarm) || mode == fetchDurable {
+			// Other prefetched blocks skip memory, and a checked head
+			// block must outlive the check's handle.
 			f.diskPut(idx, buf)
 			f.finish(idx, fls[i], mode)
 		} else {
@@ -4568,7 +4568,7 @@ type refillBatchKey struct{}
 func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	f := s.f
 	maxRun, _, fixed := f.e.tuning()
-	if fixed < 0 || f.isRateLimited() {
+	if fixed < 0 || core.EncoderWarmPending(caller) || f.isRateLimited() {
 		return
 	}
 	s.mu.Lock()

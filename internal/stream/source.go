@@ -351,7 +351,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	if rem := size - off; int64(len(want)) > rem {
 		want = want[:rem]
 	}
-	ahead = ahead && !core.IsPlaybackProbe(parent) && core.UsenetReadAheadAllowed(parent) && !s.isTailProbe(off, int64(len(want)), size)
+	ahead = ahead && !core.EncoderWarmPending(parent) && !core.IsPlaybackProbe(parent) && core.UsenetReadAheadAllowed(parent) && !s.isTailProbe(off, int64(len(want)), size)
 	var cur *cursor
 	var afterJump bool
 	if ahead {

@@ -981,6 +981,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			var views [][]byte
 			readAt := time.Now()
 			var readFinished func()
+			sourceCtx := ctx
+			if encoderRange && !background && g.encoderWarmPending(pos) {
+				sourceCtx = core.WithEncoderWarmPending(ctx)
+			}
 			if meter && g.sess.current() == g {
 				readFinished = g.reads.beginRange(m.now(), pos, want, interrupt)
 			}
@@ -1002,13 +1006,13 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				// Each HTTP response owns its producer, including overlapping
 				// direct-play Cues and mid-file seeks. The backend bounds stalls.
 				// Do not retire its remaining blocks with a per-chunk context.
-				n, err = cr.ReadAtConcurrentContext(ctx, (*bp)[:want], pos)
+				n, err = cr.ReadAtConcurrentContext(sourceCtx, (*bp)[:want], pos)
 			} else if cr, ok := g.src.(core.ContextReaderAt); ok {
-				readCtx := ctx
+				readCtx := sourceCtx
 				cancelRead := func() {}
 				if retry, ok := g.src.(core.DirectPlayRetrier); ok && retry.RetryDirectPlay() {
 					if budget, ok := ctx.Value(directReadBudgetKey{}).(time.Duration); ok && budget > 0 {
-						readCtx, cancelRead = context.WithTimeout(ctx, budget)
+						readCtx, cancelRead = context.WithTimeout(sourceCtx, budget)
 					}
 				}
 				if vr, ok := g.src.(core.ViewReaderAt); ok && !copyOnlyViews {

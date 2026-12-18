@@ -1404,7 +1404,24 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	openArchiveRange := s.openArchiveRange
 	hint := s.m.opts.onRunStart
 	hintEnd := spec.Start + 2*s.segDur
-	if s.openingNote.shortened && seg == s.startupSegment {
+	if spec.Start == 0 && spec.Decision.VideoCopy && !spec.LiveInput {
+		// The first copy fragment follows the authored cut or the measured
+		// Matroska threshold. Playback expands this through the source GOP
+		// that contains the cut, including interleaved audio.
+		hintEnd = s.segStart(seg + 1)
+		if s.measuredMKV && seg >= len(s.measuredMKVCuts) {
+			hintEnd = spec.Start + s.measuredMatroskaCutDuration(seg)
+			for _, keyframe := range s.info.Keyframes {
+				if keyframe.Time >= hintEnd-matroskaCutTolerance {
+					hintEnd = keyframe.Time
+					break
+				}
+			}
+		}
+		if hintEnd <= spec.Start {
+			hintEnd = spec.Start + s.segDur
+		}
+	} else if s.openingNote.shortened && seg == s.startupSegment {
 		// Fetch the opening GOPs before competing for provider connections
 		// with bytes beyond the shortened opening.
 		if next := s.segStart(seg + 2); next > spec.Start {
@@ -1502,10 +1519,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		err = os.MkdirAll(spec.ChunkDir, 0o755)
 	}
 	if err == nil && hint != nil {
-		go func() {
-			defer hintWork.finish()
-			hint(rawInput, spec.Start, hintEnd)
-		}()
+		// Register the warm window before the process can open its first
+		// Range. The callback queues the reads and returns immediately.
+		hint(rawInput, spec.Start, hintEnd)
+		hintWork.finish()
 	} else {
 		hintWork.finish()
 	}

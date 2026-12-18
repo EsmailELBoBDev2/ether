@@ -108,6 +108,10 @@ func (g *Gather) Warn(format string, args ...any) {
 	g.Res.warnings = append(g.Res.warnings, fmt.Sprintf(format, args...))
 }
 
+// AddonListReadTimeout bounds paging so a collection build still has time
+// to match the titles it read and save them.
+const AddonListReadTimeout = 2 * time.Minute
+
 type previewContextKey struct{}
 
 // IsPreview reports whether a gather belongs to an owner-initiated preview.

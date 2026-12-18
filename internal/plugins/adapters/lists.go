@@ -356,6 +356,12 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 	metadata := rec.Manifest.HasCapability(plugins.CapMetadata)
 	stremioManifest := rec.Manifest.Stremio()
 	foreignStremio := rec.Manifest.SpeaksStremio()
+	readCtx := g.Ctx
+	if !preview {
+		var cancel context.CancelFunc
+		readCtx, cancel = context.WithTimeout(g.Ctx, collections.AddonListReadTimeout)
+		defer cancel()
+	}
 	var refs []collections.ExternalRef
 	read, total, unidentified := false, 0, 0
 	for _, cat := range k.catalogs(g.Kinds) {
@@ -368,7 +374,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 		fetcher := &healthFetcher{inner: k.mgr.Fetcher(rec.ID)}
 		addon := k.mgr.Addon(rec)
 		addon.Fetcher = fetcher
-		result, readErr := addon.ReadCatalog(g.Ctx, cat, extra, limit-total, preview)
+		result, readErr := addon.ReadCatalog(readCtx, cat, extra, limit-total, preview)
 		metas := result.Rows
 		err = readErr
 		rateLimited := false
@@ -398,7 +404,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 				g.Fail(fmt.Errorf("plugin list preview timed out: %w", err))
 				return
 			}
-			if !fetcher.recorded {
+			if !fetcher.recorded && readCtx.Err() == nil {
 				k.mgr.RecordFailure(g.Ctx, rec.ID, fmt.Sprintf("catalog %s/%s: %v", cat.Type, cat.ID, err))
 			}
 			// If earlier pages already yielded items, keep them and warn instead
@@ -429,7 +435,7 @@ func (k *listSourceKind) Gather(g *collections.Gather) {
 				unidentified++
 			}
 		}
-		if !preview && rateLimited {
+		if !preview && (rateLimited || err != nil && readCtx.Err() != nil) {
 			break
 		}
 	}

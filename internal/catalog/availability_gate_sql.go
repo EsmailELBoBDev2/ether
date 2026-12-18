@@ -50,6 +50,7 @@ func clearGateFields(f *core.Filter) {
 	f.GateNow = 0
 	f.GateUpcomingMovies = false
 	f.GateRev = 0
+	f.SharedGateRevision = ""
 	f.GateSeedCutoff = 0
 }
 

@@ -54,6 +54,10 @@ func (s *Service) FilterDiscoveryAtRevision(ctx context.Context, items []core.Ti
 }
 
 func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Title, input discoverySnapshot) []core.Title {
+	scope := frontend.SectionHubScopeFrom(ctx)
+	if scope.SharedGate {
+		return s.filterDiscoverySnapshotAtRevision(ctx, items, input, scope.GateRevision)
+	}
 	return s.filterDiscoverySnapshotAtRevision(ctx, items, input, "")
 }
 

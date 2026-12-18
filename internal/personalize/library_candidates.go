@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
@@ -31,6 +32,7 @@ type libraryCandidateSource struct {
 
 type libraryPoolRevision struct {
 	source    libraryCandidateSource
+	gate      string
 	libraries uint64
 	library   int64
 	day       int
@@ -61,8 +63,8 @@ func (e *Engine) libraryCandidateSource() libraryCandidateSource {
 	return source
 }
 
-func (e *Engine) libraryPoolRevision(library int64) libraryPoolRevision {
-	rev := libraryPoolRevision{source: e.libraryCandidateSource(), library: library, day: dayOf(e.now(), e.loc)}
+func (e *Engine) libraryPoolRevision(library int64, gate string) libraryPoolRevision {
+	rev := libraryPoolRevision{source: e.libraryCandidateSource(), gate: gate, library: library, day: dayOf(e.now(), e.loc)}
 	if e.opts.LibraryGeneration != nil {
 		rev.libraries = e.opts.LibraryGeneration()
 	}
@@ -81,7 +83,11 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 		return nil, false
 	}
 	key := libraryPoolKey{id: id, media: media}
-	rev := e.libraryPoolRevision(revision)
+	scope := frontend.SectionHubScopeFrom(ctx)
+	// The pool is filtered by availability when it reads its candidate
+	// windows. A peer's gate publication can change those windows without
+	// advancing this process's source counters.
+	rev := e.libraryPoolRevision(revision, scope.GateRevision)
 	full := core.HomeNeedsFullRows(ctx)
 	if !full {
 		var cancel context.CancelFunc
@@ -114,7 +120,8 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 			case <-done:
 				// The revision may have changed while we waited. The next
 				// request will build it; avoid rebuilding twice in this one.
-				if rev != e.libraryPoolRevision(revision) {
+				if rev != e.libraryPoolRevision(revision, scope.GateRevision) {
+					core.ReportHomeWorkPending(ctx)
 					return nil, true
 				}
 			case <-ctx.Done():
@@ -165,7 +172,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 				defer e.wg.Done()
 				work, cancel := context.WithTimeout(e.ctx, libraryPoolBuildBudget)
 				defer cancel()
-				e.finishLibraryPool(work, key, rev, done, refreshBuiltin)
+				e.finishLibraryPool(frontend.WithSectionHubScope(work, scope), key, rev, done, refreshBuiltin)
 			}()
 			return nil, true
 		}
@@ -185,7 +192,7 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 	defer p.mu.Unlock()
 	delete(p.building, key)
 	close(done)
-	if rev != e.libraryPoolRevision(rev.library) {
+	if rev != e.libraryPoolRevision(rev.library, rev.gate) {
 		return nil
 	}
 	p.version++
@@ -291,6 +298,7 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 	refreshBuiltin := false
 	if e.opts.LibraryCandidateGeneration != nil && core.IsBuiltinLibrary(id) {
 		source := e.libraryCandidateSource()
+		scope := frontend.SectionHubScopeFrom(ctx)
 		if model != nil && !model.generic && !model.degraded {
 			// Catalogue writes after model selection must not cause a warm
 			// page to suddenly borrow cold candidates mid-minute. Availability
@@ -302,7 +310,10 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 				source.catalogue = selected.libraryCatalogue
 			}
 		}
-		refreshBuiltin = model == nil || model.degraded || model.librarySource != source
+		// Models build independently of the request's committed gate snapshot.
+		// Use the revision-keyed pool when a peer can change that snapshot.
+		refreshBuiltin = model == nil || model.degraded || model.librarySource != source ||
+			(scope.SharedGate && scope.GateRevision != "")
 	}
 	pool, scoped := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
 	if refreshBuiltin || scoped {

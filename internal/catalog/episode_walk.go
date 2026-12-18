@@ -31,6 +31,7 @@ func storedEpisodeWalkKey(scope string, f core.Filter, offset int) episodeWalkKe
 		f.GateNow = 0
 	}
 	f.GateRev = 0
+	f.SharedGateRevision = ""
 	return episodeWalkKey{
 		scope: sha256.Sum256([]byte(scope)), filter: sha256.Sum256([]byte(browseFilterKey(f))),
 		viewer: f.CatalogViewerID, offset: offset,

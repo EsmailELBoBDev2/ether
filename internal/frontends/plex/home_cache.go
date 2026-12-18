@@ -507,23 +507,26 @@ func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev fronte
 	}
 	section := isSectionHome(route)
 	viewer := rev.Viewer
-	var sectionHard string
+	var gateHard string
 	soft := strconv.FormatUint(catalog, 36)
-	if section && rev.ScopedSectionHubs {
+	if rev.ScopedSectionHubs {
 		scope := frontend.SectionHubScopeFrom(ctx)
 		selected := []frontend.SectionHubRevision{rev.MovieHubs, rev.ShowHubs}
-		switch scope.Media {
-		case frontend.TypeMovie:
-			selected = selected[:1]
-		case frontend.TypeShow:
-			selected = selected[1:]
+		gateHard = fmt.Sprintf("|%q|%d", rev.SectionGatePolicy, rev.SectionGateFallback)
+		if section {
+			switch scope.Media {
+			case frontend.TypeMovie:
+				selected = selected[:1]
+			case frontend.TypeShow:
+				selected = selected[1:]
+			}
+			restricted = restricted || rev.SectionUsesRules
+			viewer, availability, soft = rev.SectionViewer, rev.SectionGateFallback, rev.Viewer
+			gateHard += fmt.Sprintf("|%d|%d|%q", pins, rev.SectionMembershipLoss, rev.SectionCollectionHash)
+			soft += fmt.Sprintf("|%d", rev.SectionMembership)
 		}
-		restricted = restricted || rev.SectionUsesRules
-		viewer, availability, soft = rev.SectionViewer, rev.SectionGateFallback, rev.Viewer
-		sectionHard = fmt.Sprintf("|%q|%d|%d|%q", rev.SectionGatePolicy, pins, rev.SectionMembershipLoss, rev.SectionCollectionHash)
-		soft += fmt.Sprintf("|%d", rev.SectionMembership)
 		for _, revisions := range selected {
-			sectionHard += fmt.Sprintf("|%d|%d", revisions.Visibility, revisions.Revocations)
+			gateHard += fmt.Sprintf("|%d|%d", revisions.Visibility, revisions.Revocations)
 			soft += fmt.Sprintf("|%d|%d", revisions.Generation, revisions.Admissions)
 		}
 	}
@@ -542,7 +545,7 @@ func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev fronte
 		soft += "|" + rev.Viewer
 		viewer = rev.ViewerVisibility
 	}
-	hard := viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON) + sectionHard
+	hard := viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON) + gateHard
 	if serveStale {
 		hard += fmt.Sprintf("|%d|%d|%d", grants, accounts, safety)
 	}
@@ -576,9 +579,19 @@ func withSectionHubGateRevision(ctx context.Context, rev frontend.HomeRevision) 
 		return ctx
 	}
 	scope := frontend.SectionHubScopeFrom(ctx)
+	scope.SharedGate = rev.SharedSectionGate
+	movies, shows := rev.MovieHubs, rev.ShowHubs
+	if scope.SharedGate {
+		switch scope.Media {
+		case frontend.TypeMovie:
+			shows = frontend.SectionHubRevision{}
+		case frontend.TypeShow:
+			movies = frontend.SectionHubRevision{}
+		}
+	}
 	scope.GateRevision = fmt.Sprintf("%s/%d/%d/%d/%d/%d",
-		rev.SectionGatePolicy, rev.SectionGateFallback, rev.MovieHubs.Admissions, rev.MovieHubs.Revocations,
-		rev.ShowHubs.Admissions, rev.ShowHubs.Revocations)
+		rev.SectionGatePolicy, rev.SectionGateFallback, movies.Admissions, movies.Revocations,
+		shows.Admissions, shows.Revocations)
 	return frontend.WithSectionHubScope(ctx, scope)
 }
 

@@ -14,15 +14,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// ResumeHLSStart reuses a published opening when an explicit start retries
-// a run that was throttled before the client reached its first fragment.
+// ResumeHLSStart reuses a published seek opening and wakes its run if the
+// encoder was throttled before the client reached the first fragment.
 func (s *Session) ResumeHLSStart() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.cur
 	if !s.followsHLSRequestsLocked() || s.closed || s.PlaybackStopped() || s.startupFailed || s.inputFailed ||
-		s.inputRecoveryPending || r == nil || !r.paused || r.finished || r.stopped ||
-		r.startSeg < s.encoderPlayheadLocked() || !s.segmentPublishedLocked(r.track, r.startSeg) {
+		s.inputRecoveryPending || r == nil || r.finished || r.stopped || !s.segmentPublishedLocked(r.track, r.startSeg) {
+		return false
+	}
+	playhead := s.encoderPlayheadLocked()
+	if !r.paused {
+		// A canceled seek GET can leave the encoder running. Its published
+		// opening can also answer the retry without reopening the source.
+		return r.startSeg == playhead && r.startSeg != s.startupSegment
+	}
+	if r.startSeg < playhead {
 		return false
 	}
 	s.reqSeq++

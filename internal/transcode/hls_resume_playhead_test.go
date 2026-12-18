@@ -68,6 +68,13 @@ func TestCancelledHLSSeekKeepsRequestedPlayhead(t *testing.T) {
 	if got := s.encoderPlayheadLocked(); got != hlsResumeSegment {
 		t.Fatalf("playhead = %d after cancellation and late delivery, want %d", got, hlsResumeSegment)
 	}
+	if s.ResumeHLSStart() {
+		t.Fatal("start retry reused an opening before publication")
+	}
+	s.done[0][hlsResumeSegment] = true
+	if !s.ResumeHLSStart() {
+		t.Fatal("start retry could not reuse the running seek's published opening")
+	}
 }
 
 func TestHLSStartRetryResumesAtPublishedRunStart(t *testing.T) {

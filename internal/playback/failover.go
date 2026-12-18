@@ -1103,7 +1103,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if auto && !pinned && !fromResume && s.offlineOriginal == nil && boundedStartup(ctx, s.caps) && res.UnverifiedPlaybackFallback && !res.HealthVerified {
 			sequentialStartup = true
 			if m.attemptAllowed(attempt + 1) {
-				attemptOpenCtx, cancelOpen = m.unverifiedLeadContext(attemptOpenCtx, s, res, tried, audioRejected, videoCopyAlternates, verifiedAlternates, capFallbackAttempted)
+				attemptOpenCtx, cancelOpen = m.unverifiedLeadContext(attemptOpenCtx, s, res, tried, audioRejected, videoCopyAlternates, verifiedAlternates, capFallbackAttempted, wanted, fallbackLanguage, original)
 			}
 		}
 		g, err := m.openInitialGeneration(attemptOpenCtx, s, res, fallback, cached)

@@ -1531,6 +1531,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(reqmemo.WithPageSnapshot(r.Context()), k), k)
 	r = r.WithContext(ctx)
 	extrasOnly := strings.HasSuffix(r.URL.Path, "/extras")
+	if !extrasOnly {
+		r = r.WithContext(frontend.WithTitleTrackDetail(r.Context(), k))
+	}
 	clientTrailers := i.trailerPlaybackMode() == trailerPlaybackClient
 	d, e := i.host.Experience.Item(i.host.Experience.NoProviderWait(r.Context()), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k, IncludeClientYouTube: clientTrailers, ExtrasOnly: extrasOnly})
 	if e != nil {

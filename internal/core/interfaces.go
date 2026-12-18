@@ -1409,6 +1409,7 @@ type MediaInfo struct {
 	SyntheticBitrate       bool           `json:"syntheticBitrate,omitempty"`    // a planning rate, superseded by known bytes and runtime
 	SyntheticVideoCodec    bool           `json:"syntheticVideoCodec,omitempty"` // a planning codec, without release or probe evidence
 	Streams                []StreamInfo   `json:"streams"`
+	ExternalProbe          bool           `json:"externalProbe,omitempty"`        // exact-file facts reported by another server
 	Estimated              bool           `json:"estimated"`                      // derived from release name, not probed
 	StreamListIncomplete   bool           `json:"streamListIncomplete,omitempty"` // best-effort probe, unsafe for rejecting missing tracks
 

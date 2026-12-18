@@ -66,6 +66,7 @@ type Request struct {
 	detailRefillRequested bool
 	detailRefill          <-chan struct{}
 	detailTracksKnown     bool
+	detailTracksExternal  bool
 	detailWaitUntil       time.Time // shared Android TV detail probe/version wait budget
 	metadataRenderUntil   time.Time // shared budget for optional single-item metadata reads
 

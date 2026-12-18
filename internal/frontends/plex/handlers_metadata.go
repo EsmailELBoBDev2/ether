@@ -477,7 +477,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				}()
 			}
 			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
-			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
+			detailCtx := ctx
+			if r.Method == http.MethodGet && !pr.playbackMetadata && pr.playIntentVersionKey != t.Key {
+				detailCtx = frontend.WithTitleTrackDetail(ctx, t.Key)
+			}
+			md = s.detail(detailCtx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
 			if pageHandled && !pr.playbackMetadata && !s.isExpKindKey(t.Key) &&
 				(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode) && s.playableTitle(ctx, pr.User, t) {
 				// A live invalidation can cause a lean re-fetch of the open item.
@@ -486,7 +490,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				lookupPage = titlePage != nil && !pr.detailTracksKnown
 			}
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
-			if warmDetail && !pr.detailTracksKnown {
+			if warmDetail && (!pr.detailTracksKnown || pr.detailTracksExternal) {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
 				detailProbeTitle = t
 			}

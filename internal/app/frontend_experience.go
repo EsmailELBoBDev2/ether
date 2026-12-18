@@ -612,6 +612,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			}
 		}
 		if a.resolver != nil {
+			if title.Key != req.Key && core.IsTitleTrackDetail(ctx, req.Key) {
+				core.RebindDetailPending(ctx, req.Key, title.Key)
+				ctx = core.WithTitleTrackDetail(ctx, title.Key)
+			}
 			versions, err := scorecardVariants(ctx, a, u, title, caps)
 			if err != nil {
 				return frontend.ItemDetail{}, err

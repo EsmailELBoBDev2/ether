@@ -176,7 +176,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if ps == nil && hasResumed && !pin.frozen && frontend.IsAutoVersionSelector(resumedSelector) &&
 		(savedMedia == 0 || savedMedia == int64(t.Key)) &&
 		len(versions) > 0 && versions[0].Release.ID != resumedRel.ID &&
-		!versions[0].Info.Estimated && versions[0].Info.HasPlayableMedia() {
+		detailTrackRank(versions[0].Info) == detailTracksVerified {
 		hasResumed = false
 		info = frontend.MediaInfo{Estimated: true}
 		slotInfo = info
@@ -229,10 +229,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 					infoTarget = int64(t.Key)
 				}
 			}
-		} else if !info.Estimated && info.HasPlayableMedia() && len(versions) > 0 {
+		} else if detailTrackRank(info) == detailTracksVerified && len(versions) > 0 {
 			auto := versions[0]
 			placeholder := auto.Release.ID == "" || strings.HasPrefix(auto.Release.ID, frontend.VersionSelectorPrefix)
-			if (placeholder || auto.Release.ID == warmRelease) && (auto.Info.Estimated || !auto.Info.HasPlayableMedia()) {
+			if (placeholder || auto.Release.ID == warmRelease) && detailTrackRank(auto.Info) < detailTracksVerified {
 				infoTarget = int64(t.Key)
 			}
 		}
@@ -279,7 +279,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	} else if hasResumed {
 		probedRelease = resumedRel.ID
 	}
-	probed := !slotInfo.Estimated && slotInfo.HasPlayableMedia()
+	probed := detailTrackRank(slotInfo) == detailTracksVerified
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		// Home can expose an alternate only after its ID has been published.
@@ -347,11 +347,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// resolution and bitrate supplied separately. HTML TV apps
 		// need the facts to build MediaVersion. Plex Web also hides
 		// unverified alternatives, and Apple TV hides above-ceiling offers.
-		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
+		playbackFacts := v.PlaybackFacts()
+		coldWebOffer := plexWeb && (playbackFacts.Estimated || !playbackFacts.HasPlayableMedia())
 		webPickerOnly := webCopyOnly && streams && !v.Auto && id != selected &&
 			(coldWebOffer || v.Availability == frontend.VersionUnavailable)
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
-			(!htmlTV && manualOnlyOffer(v, v.Info))))
+			(!htmlTV && manualOnlyOffer(v, playbackFacts))))
 		mobileManual := mobileAutoOnly && !v.Auto
 		manualOffer = manualOffer || mobileManual
 		// ReleaseChoiceSource appends the extra picker offers after the
@@ -388,6 +389,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				v.Info.Video().Codec = raw.Video().Codec
 			}
 		}
+		externalFacts := v.Info
 		if webPickerOnly {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
 		} else if manualOffer && !mobileFacts {
@@ -402,6 +404,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			label = quality.MoreVersionsLabel(pr.RowLocale)
 		}
 		m := buildMediaVariant(t, v, stamp, id, file, label)
+		if externalFacts.ExternalProbe {
+			m.Part[0].Size = externalFacts.FileSize
+		}
 		if !listedChoice && !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
 			// A named slot needs a resolution for the picker subtitle even
 			// when its dimensions and streams are withheld until admission.
@@ -442,8 +447,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 			}
 		}
-		if mobileFacts || !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto)) {
+		if mobileFacts || streams && externalFacts.ExternalProbe || !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto)) {
 			facts := v.Info
+			if externalFacts.ExternalProbe {
+				facts = variantInfoForClient(externalFacts, caps)
+			}
 			if streams && (!manualOffer || !facts.Estimated) {
 				facts = s.withCachedSidecars(ctx, pr.User, t, facts, &v.Release)
 			}
@@ -471,7 +479,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				ik = playIdentityKey{}
 			}
 			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, facts, sel, pr, catalogueDetail, firstPlaceholderIndex, mobileFacts && facts.Estimated)
-			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
+			if !externalFacts.ExternalProbe || !manualOffer {
+				projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
+			}
 		}
 		if id == selected {
 			m.Selected = model.Ptr(true)
@@ -620,7 +630,7 @@ func (p *playIdentities) issueConfiguredSlots(k playIdentityKey, vs []frontend.R
 	if e.frozen && e.configured && e.resolved {
 		return
 	}
-	e.variants = cloneVariants(vs)
+	e.variants = cloneVariants(playbackVersionRows(vs))
 	e.configured = true
 	e.resolved = true
 	e.at = now

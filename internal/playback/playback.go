@@ -118,10 +118,10 @@ type Deps struct {
 	// DebridFileMeta returns already-fetched debrid file path and size from
 	// memory without any database or API calls.
 	DebridFileMeta func(rel core.Release) (path string, size int64, ok bool)
-	// ExternalMediaInfo returns another server's probe of the file rel stands
-	// for (RemuxDB), from memory. It fills only versions Ether has not
-	// probed, and the facts stay Estimated.
+	// ExternalMediaInfo returns indexed facts for native local files.
 	ExternalMediaInfo func(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool)
+	// RemuxDBMediaInfo supplies display facts for a selected torrent file.
+	RemuxDBMediaInfo func(context.Context, *core.User, *core.Title, core.SelectedReleaseFile) (core.MediaInfo, bool)
 	// ArrPlaybackFacts returns indexed stream facts and whether a recording
 	// is Arr-managed, including when its import has yet to fill in facts.
 	ArrPlaybackFacts func(context.Context, core.Release) (core.MediaInfo, bool)

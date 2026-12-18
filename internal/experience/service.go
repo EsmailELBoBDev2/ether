@@ -1528,8 +1528,14 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	if err != nil {
 		return frontend.ItemDetail{}, err
 	}
-	if key != req.Key && core.ColdDetail(ctx, req.Key) {
-		ctx = core.WithColdDetail(ctx, key)
+	if key != req.Key {
+		core.RebindDetailPending(ctx, req.Key, key)
+		if core.ColdDetail(ctx, req.Key) {
+			ctx = core.WithColdDetail(ctx, key)
+		}
+		if core.IsTitleTrackDetail(ctx, req.Key) {
+			ctx = core.WithTitleTrackDetail(ctx, key)
+		}
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {

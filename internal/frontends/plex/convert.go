@@ -1276,19 +1276,19 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 					}
 				}
 			}
-			if singleDetail && reuseMenu && !stoppedMenu && versions[0].Auto && versions[0].Info.Estimated {
-				// The pinned menu preserves Media IDs and order. Its Auto
-				// source can gain probe facts while the menu is still pinned.
+			if singleDetail && reuseMenu && frontend.IsTitleTrackDetail(ctx, t.Key) {
+				versions = s.refreshDetailVersionFacts(ctx, pr, t, versions, !stoppedMenu)
+			} else if singleDetail && reuseMenu && !stoppedMenu && versions[0].Auto && detailTrackRank(versions[0].Info) < detailTracksVerified {
 				if cache, ok := s.playback().(frontend.CachedVariantPlayback); ok {
 					cached := cache.WithCachedVariantInfo(ctx, pr.User, t, versions[:1])
-					if len(cached) == 1 && !cached[0].Info.Estimated && cached[0].Info.HasPlayableMedia() {
+					if len(cached) == 1 && detailTrackRank(cached[0].Info) == detailTracksVerified {
 						versions = slices.Clone(versions)
 						versions[0] = cached[0]
 					}
 				}
 			}
-			if singleDetail && versions[0].Auto && !versions[0].Info.Estimated && versions[0].Info.HasPlayableMedia() {
-				pr.detailTracksKnown = true
+			if singleDetail && versions[0].Auto {
+				pr.noteDetailTracks(versions[0].Info)
 			}
 			// Plex mobile can list each Media in a search hit as a
 			// separate server choice. Search advertises the default
@@ -1331,14 +1331,14 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				relCopy := ps.Resolution.Release
 				playedRec = &relCopy
 			}
-			if !info.Estimated && info.HasPlayableMedia() {
+			if detailTrackRank(info) == detailTracksVerified {
 				probed = info
 			}
 		} else if resumed.ok {
 			probed, probedRelease, playedSelector, info = resumed.info, resumed.rel.ID, resumed.selector, resumed.info
 			relCopy := resumed.rel
 			playedRec = &relCopy
-		} else if !info.Estimated && info.HasPlayableMedia() {
+		} else if detailTrackRank(info) == detailTracksVerified {
 			probed = info
 		}
 		var cachedAuto frontend.MediaInfo
@@ -1348,7 +1348,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			}
 			return media, edition, info
 		}
-		if cachedAuto.HasPlayableMedia() {
+		if detailTrackRank(cachedAuto) > detailTrackRank(info) {
 			info, probedSource = cachedAuto, true
 		}
 	}
@@ -1828,7 +1828,7 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			}
 		}
 		id := s.assignStream(context.Background(), u, frontend.StreamBinding{
-			Key: key, PartID: partID, Index: i, Info: st, Estimated: info.Estimated,
+			Key: key, PartID: partID, Index: i, Info: st, Estimated: info.Estimated || info.ExternalProbe,
 			DistinguishSubtitleIndex: slotCounts[subtitleSlots[i]] > 1,
 		})
 		// Keep Plex's existing display of Matroska's language default.

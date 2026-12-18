@@ -7,15 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 )
-
-func init() {
-	const component = "published_collection_seek"
-	store.RegisterAfter(component, "collections")
-	store.Register(component, 1, `CREATE INDEX collections_specs_published_seek
-		ON collections_specs((-builtin),browse_anchor,browse_rank,id) WHERE owner_user_id=0;`)
-}
 
 // PublishedCollectionIDs selects visible stored cards before resolving their
 // artwork and counts. The exception IDs have already passed serving-time rules.

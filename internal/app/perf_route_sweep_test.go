@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -456,6 +457,13 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			serving.Unlock()
 			staticClean = reuseStatic
 			return nil
+		},
+		IssueWebCode: func(ctx context.Context, viewerID int64) (string, error) {
+			grants, err := identity.NewGrants(current.db, current.users, time.Hour, nil, current.cfg)
+			if err != nil {
+				return "", err
+			}
+			return grants.IssueWebCode(ctx, viewerID)
 		},
 		Trace: func(tag string) (perfharness.TraceRecord, perfharness.SweepWork, error) {
 			current.perf.waitTraces()

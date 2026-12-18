@@ -249,7 +249,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				}
 				prepared := r.session(owner, request.client)
 				s := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
-				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{"))
+				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{") || strings.Contains(request.step.Path, "{playQueueItemID}"))
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
 				quick := strings.HasPrefix(request.step.Path, "/QuickConnect/Connect?") && strings.Contains(request.step.Path, "{sweepQuickSecret}")
 				var velaHandle Step
@@ -262,15 +262,13 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					case path == "/interactions":
 						delete(s.vars, "velaRowReceipt")
 						velaHandle = Step{Name: "sweep visible row item", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows}
-					case path == "/auth/revoke" && request.key.Method == http.MethodPost:
-						delete(s.vars, "velaScratchAccess")
-						velaHandle = sweepVelaScratchSignIn()
 					}
 				}
-				prerequisites := sweepMediaBrowserPrerequisites(request, s.vars)
+				prerequisites := sweepClientFixtureSteps(request, s.vars)
+				webCode := strings.Contains(request.step.Body, "{mbWebCode}")
 				_, missing, pathOK := expand(request.step.Path, s.vars)
 				var coldErr error
-				needsCold := request.skip == "" && (pathOK || queue || row || quick || velaHandle.Path != "" || len(prerequisites) != 0)
+				needsCold := request.skip == "" && (pathOK || queue || row || quick || webCode || velaHandle.Path != "" || len(prerequisites) != 0)
 				if needsCold {
 					coldErr = worker.Cold(staticSweepRank(request.key) == 0)
 				}
@@ -315,6 +313,13 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						}
 						if coldErr != nil {
 							break
+						}
+					}
+					if coldErr == nil && webCode {
+						if worker.IssueWebCode == nil {
+							coldErr = errors.New("worker has no web sign-in code issuer")
+						} else {
+							s.vars["mbWebCode"], coldErr = worker.IssueWebCode(ctx, s.Viewer.ID)
 						}
 					}
 					_, missing, pathOK = expand(request.step.Path, s.vars)
@@ -526,7 +531,7 @@ func sweepPathValue(key MatrixRouteKey, name string, vars map[string]string) str
 		case "category":
 			return "sports"
 		case "history":
-			return vars["sweepHistory"]
+			return vars["plexHistory"]
 		case "dvr":
 			return "1"
 		case "row":

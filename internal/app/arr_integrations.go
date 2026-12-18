@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
@@ -168,6 +167,9 @@ func (c *librariesConsole) changeArrIntegration(w http.ResponseWriter, r *http.R
 		id = uuid.NewString()
 	}
 	a.arrMu.Lock()
+	if !deleting {
+		defer a.arrMu.Unlock()
+	}
 	var saved, deleted config.ArrIntegration
 	var registrations arrDeleteRegistrations
 	edit := func(cfg *config.Config) error {
@@ -248,7 +250,9 @@ func (c *librariesConsole) changeArrIntegration(w http.ResponseWriter, r *http.R
 		_, err := tx.ExecContext(ctx, `DELETE FROM arr_node_roots WHERE connection_id=?`, id)
 		return err
 	})
-	a.arrMu.Unlock()
+	if deleting {
+		a.arrMu.Unlock()
+	}
 
 	var invalid arrEditError
 	switch {

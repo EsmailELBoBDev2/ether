@@ -680,7 +680,7 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, 
 	var t *tbTorrent
 	defer func() {
 		ready := t != nil && (t.DownloadPresent || t.DownloadFinished)
-		err = req.finishCancelledTrial(ctx, err, id, added && !ready, created, p.Remove)
+		err = req.finishCancelledTrial(ctx, err, id, added && !ready, cleanup)
 	}()
 	proved := !added
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {

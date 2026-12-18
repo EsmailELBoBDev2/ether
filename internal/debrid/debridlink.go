@@ -349,7 +349,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	var chosen File
 	ready, complete := false, false
 	defer func() {
-		err = req.finishCancelledTrial(ctx, err, id, added && !ready && !complete, added, p.Remove)
+		err = req.finishCancelledTrial(ctx, err, id, added && !ready && !complete, cleanup)
 	}()
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {
 		if t == nil || polls > 0 {

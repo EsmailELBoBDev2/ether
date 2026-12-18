@@ -334,7 +334,7 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	defer func() {
-		err = req.finishCancelledTrial(ctx, err, id, added && state != "downloaded", added, p.Remove)
+		err = req.finishCancelledTrial(ctx, err, id, added && state != "downloaded", cleanup)
 	}()
 	for polls := 0; state != "downloaded" && polls < p.opts.ReadyPolls; polls++ {
 		if polls > 0 || state == "" {

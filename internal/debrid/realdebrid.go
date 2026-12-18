@@ -784,7 +784,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	ready := false
 	defer func() {
 		if added && !ready && acquireCancelled(ctx, err) {
-			err = req.finishCancelledTrial(ctx, err, id, added, added, p.Remove)
+			err = req.finishCancelledTrial(ctx, err, id, true, cleanup)
 			return
 		}
 		if err != nil && added && !removed && pendingTorrent(err) == "" && !errors.Is(err, ErrBlockedHash) {

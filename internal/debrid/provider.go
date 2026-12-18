@@ -262,12 +262,15 @@ func (r AcquireRequest) cleanupAdded(ctx context.Context, reason claimReason, ad
 
 // finishCancelledTrial settles an acknowledged, unfinished add when its caller
 // stops waiting. Preserve the cancellation and name the pending item only if
-// cleanup leaves it on the account.
-func (r AcquireRequest) finishCancelledTrial(ctx context.Context, err error, id string, added, owned bool, remove func(context.Context, string) error) error {
-	if !added || !acquireCancelled(ctx, err) {
+// cleanup leaves it on the account. Use the provider's regular cleanup so
+// the removal gate has the same ownership checks and detached context.
+func (r AcquireRequest) finishCancelledTrial(ctx context.Context, err error, id string, unfinishedAdd bool, cleanup func(claimReason) bool) error {
+	if !unfinishedAdd || !acquireCancelled(ctx, err) {
 		return err
 	}
-	if r.cleanupAdded(ctx, reasonUncachedTrial, r.CachedOnly && owned, id, remove) {
+	if !r.CachedOnly {
+		r.claims.attemptFor(id).noteTrial(reasonUncachedTrial)
+	} else if cleanup(reasonUncachedTrial) {
 		return err
 	}
 	return pending(id, err)

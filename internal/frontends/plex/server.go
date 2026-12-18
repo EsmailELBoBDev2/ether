@@ -149,13 +149,14 @@ type Server struct {
 	pluginShelvesClosed bool
 	pluginShelfLastGood pluginShelfSnapshots
 
-	activityMu      sync.Mutex
-	activities      map[string]recordedActivity
-	hubCandidates   flight.Group[hubCandidateKey, []hubSpec]
-	emittedHubMu    sync.Mutex
-	emittedHubs     map[string]emittedHub
-	emittedHubBytes int
-	hubPresentation map[string]presentedHub
+	activityMu            sync.Mutex
+	activities            map[string]recordedActivity
+	hubCandidates         flight.Group[hubCandidateKey, []hubSpec]
+	emittedHubMu          sync.Mutex
+	emittedHubs           map[string]emittedHub
+	emittedHubBytes       int
+	hubPresentation       map[string]presentedHub
+	relatedRenderWarnings sync.Map
 
 	historyMu         sync.Mutex
 	historyBoundaries map[historyBoundaryKey]historyBoundary

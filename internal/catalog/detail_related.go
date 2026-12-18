@@ -216,7 +216,7 @@ func (c *Catalog) DetailPersonWorks(ctx context.Context, people []int64, maxRati
 	for rows.Next() {
 		var person int64
 		var key core.RatingKey
-		if err := rows.Scan(&person, &key); err != nil {
+		if err := rows.Scan(&person, &key, new(float64)); err != nil {
 			rows.Close()
 			return nil, err
 		}

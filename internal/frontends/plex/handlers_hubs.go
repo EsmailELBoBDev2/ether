@@ -839,7 +839,46 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		}
 		s.sectionsForTitles(ctx, titles)
 	}
-	return s.paintHubPages(ctx, pr, pages)
+	ctx, batch := s.prepareHubPages(ctx, pr, pages)
+	slots := batch.slots
+	var out []model.Hub
+	var needsIDs []bool
+	for _, page := range pages {
+		if ctx.Err() != nil {
+			break
+		}
+		refStart, finishStart := len(slots.refs), len(slots.finish)
+		row := page.paint(ctx)
+		if err := pr.versionErr; err != nil {
+			pr.versionErr = nil
+			s.warnRelatedRender(ctx, err)
+			slots.refs = slots.refs[:refStart]
+			slots.finish = slots.finish[:finishStart]
+			continue
+		}
+		if ctx.Err() != nil {
+			slots.refs = slots.refs[:refStart]
+			slots.finish = slots.finish[:finishStart]
+			break
+		}
+		out = append(out, row)
+		needsIDs = append(needsIDs, len(slots.refs) > refStart)
+	}
+	// Finish versions in one read for the surviving shelves. Shelves
+	// without version references can still be returned if this read fails.
+	s.finishSlotPage(ctx, pr, slots)
+	if err := pr.versionErr; err != nil {
+		s.warnRelatedRender(ctx, err)
+		pr.versionErr = nil
+		kept := out[:0]
+		for i, row := range out {
+			if !needsIDs[i] {
+				kept = append(kept, row)
+			}
+		}
+		out = kept
+	}
+	return out
 }
 
 func countParam(r *http.Request, def int) int {
@@ -2090,6 +2129,20 @@ func (s *Server) detailRelated(ctx context.Context, pr *Request) frontend.Detail
 	}})
 }
 
+func (s *Server) warnRelatedRender(ctx context.Context, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	// Key by error class, never the message, so the set stays bounded.
+	class := fmt.Sprintf("%T", err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		class = "deadline"
+	}
+	if _, logged := s.relatedRenderWarnings.LoadOrStore(class, struct{}{}); !logged {
+		s.log.WarnContext(ctx, "related shelf render failed", "err", err)
+	}
+}
+
 func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Request, key frontend.RatingKey, title *frontend.Title, count int) []model.Hub {
 	if lookupParent.Err() != nil || ctx.Err() != nil {
 		return nil
@@ -2111,19 +2164,19 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 		return nil
 	}
 	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
-	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+	renderCtx, pr, cancel := optionalDetailRequest(ctx, pr)
 	defer cancel()
 	var out []model.Hub
 	if len(hubs) > 0 {
-		out = s.renderHubs(ctx, pr, hubs, hubCtx{related: key})
+		out = s.renderHubs(renderCtx, pr, hubs, hubCtx{related: key})
 		out = slices.DeleteFunc(out, func(h model.Hub) bool { return h.Size == 0 })
 	}
-	if artist && ctx.Err() == nil {
-		if hub := s.artistMusicVideoHub(ctx, pr, title, count); hub.Size > 0 {
+	if artist && renderCtx.Err() == nil {
+		if hub := s.artistMusicVideoHub(renderCtx, pr, title, count); hub.Size > 0 && pr.versionErr == nil && renderCtx.Err() == nil {
 			out = append(out, hub)
 		}
 	}
-	if ctx.Err() != nil || pr.versionErr != nil {
+	if ctx.Err() != nil {
 		return nil
 	}
 	return out

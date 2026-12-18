@@ -203,8 +203,7 @@ func (c *Cache) Has(key Key) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, ok := c.items.Peek(key)
-	return ok
+	return c.items.Contains(key)
 }
 
 func (c *Cache) Remove(key Key) {

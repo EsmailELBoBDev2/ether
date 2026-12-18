@@ -38,13 +38,13 @@ func (c *Cache) UsenetDigests(id string, dst map[string]bool) {
 // PutUsenet admits an absent segment and reports whether the key was already
 // resident. A duplicate or rejected put leaves the current entries and their
 // recency intact. Callers serialize changes to aliases with publication.
-func (c *Cache) PutUsenet(key Key, value any, size int64, aliases map[string]struct{}) (resident bool) {
+func (c *Cache) PutUsenet(key Key, value any, size int64, aliases map[string]struct{}) (alreadyResident bool) {
 	if c == nil || c.requested.Load() == 0 {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.items.Peek(key); ok {
+	if c.items.Contains(key) {
 		return true
 	}
 	c.refreshBudget()

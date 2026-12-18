@@ -2460,13 +2460,20 @@ func (m *Manager) WaitWarmProbe(ctx context.Context, user *core.User, caps core.
 	if e == nil {
 		return core.MediaInfo{}, false
 	}
-	timer := time.NewTimer(budget)
-	defer timer.Stop()
+	var timeout <-chan time.Time
+	var stop func()
+	if m.warmProbeTimer != nil {
+		timeout, stop = m.warmProbeTimer(budget)
+	} else {
+		timer := time.NewTimer(budget)
+		timeout, stop = timer.C, func() { timer.Stop() }
+	}
+	defer stop()
 	select {
 	case <-e.done:
 	case <-ctx.Done():
 		return core.MediaInfo{}, false
-	case <-timer.C:
+	case <-timeout:
 		return core.MediaInfo{}, false
 	}
 	return m.WarmProbeInfo(user, caps, key)

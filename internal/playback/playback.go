@@ -332,6 +332,7 @@ type Manager struct {
 	opts                Options
 	log                 *slog.Logger
 	now                 func() time.Time
+	warmProbeTimer      func(time.Duration) (<-chan time.Time, func())
 	resume              *resumeStore
 	resumeSaveMu        sync.Mutex
 	resumeSaves         int

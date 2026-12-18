@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,36 +46,71 @@ func TestProbeMetadataWaitsUntilCallerDeadline(t *testing.T) {
 	}
 }
 
-// expiredCtx reports DeadlineExceeded from Err as soon as its deadline has
-// passed, so the outcome does not depend on whether the context's own timer
-// or the wait's timer fires first.
-type expiredCtx struct{ context.Context }
+// controlledProbeDeadline reports a caller deadline and lets the test expire
+// it independently of wall time.
+type controlledProbeDeadline struct {
+	context.Context
+	deadline time.Time
+}
 
-func (c expiredCtx) Err() error {
-	if err := c.Context.Err(); err != nil {
-		return err
-	}
-	if dl, ok := c.Deadline(); ok && !time.Now().Before(dl) {
+func (c controlledProbeDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func (c controlledProbeDeadline) Err() error {
+	if c.Context.Err() != nil {
 		return context.DeadlineExceeded
 	}
 	return nil
 }
 
+// gatedProbeHarness lets the caller return while the service-owned resolver
+// is still blocked. Cleanup also releases the gate on a failed assertion.
+func gatedProbeHarness(t *testing.T) (*harness, <-chan struct{}, func()) {
+	t.Helper()
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	h.m.deps.Resolver = &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	return h, entered, release
+}
+
+func waitProbeSignal(t *testing.T, signal <-chan struct{}, done <-chan error) {
+	t.Helper()
+	select {
+	case <-signal:
+	case err := <-done:
+		t.Fatalf("metadata wait ended before reaching its gate: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("metadata wait did not reach its gate")
+	}
+}
+
 func TestProbeMetadataDeadlineEndsWaitAsSlowAndKeepsWarmup(t *testing.T) {
 	t.Parallel()
-	h := slowProbeHarness(t, 1200*time.Millisecond)
+	h, _, release := gatedProbeHarness(t)
 	caps := defaultCaps("android")
-	tctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	ctx := expiredCtx{tctx}
-	err := h.m.ProbeMetadata(ctx, owner, movieKey, caps)
+	waiting := make(chan struct{})
+	h.m.warmProbeTimer = func(time.Duration) (<-chan time.Time, func()) {
+		close(waiting)
+		return nil, func() {}
+	}
+	base, expire := context.WithCancel(t.Context())
+	defer expire()
+	ctx := controlledProbeDeadline{Context: base, deadline: time.Now().Add(time.Hour)}
+	done := make(chan error, 1)
+	go func() { done <- h.m.ProbeMetadata(ctx, owner, movieKey, caps) }()
+	waitProbeSignal(t, waiting, done)
+	expire()
+	err := <-done
 	if !errors.Is(err, core.ErrPrepareSlow) {
-		t.Fatalf("deadline shorter than the probe returned %v, want ErrPrepareSlow", err)
+		t.Fatalf("deadline before probe completion returned %v, want ErrPrepareSlow", err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline end leaked as %v", err)
 	}
 	// The warm-up is not cancelled: it completes and later reads adopt it.
+	release()
 	waitWarm(t, h, owner.ID, caps.ClientID, movieKey)
 	if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
 		t.Fatalf("warm-up not adopted after the caller gave up: ok=%v info=%+v", ok, info)
@@ -86,7 +122,7 @@ func TestProbeMetadataDeadlineEndsWaitAsSlowAndKeepsWarmup(t *testing.T) {
 
 func TestProbeMetadataPastDeadlineStillSchedulesWarmup(t *testing.T) {
 	t.Parallel()
-	h := slowProbeHarness(t, time.Second)
+	h, _, release := gatedProbeHarness(t)
 	caps := defaultCaps("android")
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Millisecond))
 	defer cancel()
@@ -95,6 +131,7 @@ func TestProbeMetadataPastDeadlineStillSchedulesWarmup(t *testing.T) {
 		t.Fatalf("past deadline returned %v, want ErrPrepareSlow", err)
 	}
 	// The warm-up is scheduled even though no wait remained.
+	release()
 	waitWarm(t, h, owner.ID, caps.ClientID, movieKey)
 	if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
 		t.Fatalf("warm-up not scheduled for a past deadline: ok=%v info=%+v", ok, info)
@@ -106,12 +143,18 @@ func TestProbeMetadataPastDeadlineStillSchedulesWarmup(t *testing.T) {
 
 func TestProbeMetadataWithoutDeadlineKeepsDefaultWait(t *testing.T) {
 	t.Parallel()
-	h := slowProbeHarness(t, 2*time.Second)
+	h, entered, release := gatedProbeHarness(t)
 	caps := defaultCaps("desktop")
-	err := h.m.ProbeMetadata(context.Background(), owner, movieKey, caps)
-	if !errors.Is(err, core.ErrPrepareSlow) {
-		t.Fatalf("probe at 2s without deadline returned %v, want ErrPrepareSlow", err)
+	expire := make(chan time.Time)
+	h.m.warmProbeTimer = func(time.Duration) (<-chan time.Time, func()) { return expire, func() {} }
+	done := make(chan error, 1)
+	go func() { done <- h.m.ProbeMetadata(context.Background(), owner, movieKey, caps) }()
+	waitProbeSignal(t, entered, done)
+	close(expire)
+	if err := <-done; !errors.Is(err, core.ErrPrepareSlow) {
+		t.Fatalf("probe still pending at default wait returned %v, want ErrPrepareSlow", err)
 	}
+	release()
 	waitWarm(t, h, owner.ID, caps.ClientID, movieKey)
 	if _, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok {
 		t.Fatal("warm-up not adopted after the default wait ended")
@@ -120,16 +163,20 @@ func TestProbeMetadataWithoutDeadlineKeepsDefaultWait(t *testing.T) {
 
 func TestProbeMetadataCancellationReturnsContextError(t *testing.T) {
 	t.Parallel()
-	h := slowProbeHarness(t, time.Second)
+	h, entered, release := gatedProbeHarness(t)
 	caps := defaultCaps("android")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	cctx, stop := context.WithCancel(ctx)
-	time.AfterFunc(100*time.Millisecond, stop)
-	if err := h.m.ProbeMetadata(cctx, owner, movieKey, caps); !errors.Is(err, context.Canceled) {
+	h.m.warmProbeTimer = func(time.Duration) (<-chan time.Time, func()) { return nil, func() {} }
+	done := make(chan error, 1)
+	go func() { done <- h.m.ProbeMetadata(ctx, owner, movieKey, caps) }()
+	waitProbeSignal(t, entered, done)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled wait returned %v, want context.Canceled", err)
 	}
 	// Cancelling the caller does not cancel the warm-up.
+	release()
 	waitWarm(t, h, owner.ID, caps.ClientID, movieKey)
 	if _, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok {
 		t.Fatal("warm-up lost after the caller cancelled")
@@ -374,10 +421,7 @@ func (r *playProbeFuncResolver) Resolve(ctx context.Context, req core.ResolveReq
 
 func TestProbePlayMetadataCancellationKeepsFlight(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
-	gate := make(chan struct{})
-	entered := make(chan struct{}, 1)
-	h.m.deps.Resolver = &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
+	h, entered, release := gatedProbeHarness(t)
 	caps := defaultCaps("plezy-cancel")
 
 	cctx, cancel := context.WithCancel(context.Background())
@@ -390,7 +434,7 @@ func TestProbePlayMetadataCancellationKeepsFlight(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled ProbePlayMetadata returned %v, want context.Canceled", err)
 	}
-	close(gate)
+	release()
 	waitWarm(t, h, owner.ID, caps.ClientID, movieKey)
 	if _, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok {
 		t.Fatal("shared flight lost after caller cancelled")
@@ -399,10 +443,7 @@ func TestProbePlayMetadataCancellationKeepsFlight(t *testing.T) {
 
 func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
-	gate := make(chan struct{})
-	entered := make(chan struct{}, 1)
-	h.m.deps.Resolver = &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
+	h, entered, release := gatedProbeHarness(t)
 	plezyCaps := defaultCaps("plezy-tv")
 
 	// Metadata re-ask starts the shared playProbe flight and then gives up its wait.
@@ -431,7 +472,7 @@ func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 	go func() {
 		takeDone <- h.m.takeWarmResolution(context.Background(), nativeID, profile, nativeCaps, "", "", nil)
 	}()
-	close(gate)
+	release()
 
 	warm := <-takeDone
 	if warm == nil || warm.res == nil || warm.probe == nil {
@@ -462,10 +503,7 @@ func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 
 func TestProbePlayMetadataJoinsActivePrepareFlight(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
-	gate := make(chan struct{})
-	entered := make(chan struct{}, 1)
-	h.m.deps.Resolver = &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
+	h, entered, release := gatedProbeHarness(t)
 	caps := defaultCaps("plex-linux-758")
 
 	prepDone := make(chan error, 1)
@@ -494,7 +532,7 @@ func TestProbePlayMetadataJoinsActivePrepareFlight(t *testing.T) {
 	go func() {
 		probeDone <- h.m.ProbePlayMetadata(context.Background(), owner, movieKey, caps)
 	}()
-	close(gate)
+	release()
 
 	if err := <-prepDone; err != nil {
 		t.Fatalf("Prepare failed: %v", err)

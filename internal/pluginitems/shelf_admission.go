@@ -88,7 +88,8 @@ CREATE TABLE plugin_shelf_admission (
 	PRIMARY KEY(library_id,policy_hash,item_ref)
 );
 CREATE TABLE plugin_shelf_admission_facet (
-	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL,
+	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, collection_id BIGINT NOT NULL,
+	item_ref ` + ref + ` NOT NULL, source_ref ` + ref + ` NOT NULL,
 	level ` + ref + ` NOT NULL, field TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, rating DOUBLE PRECISION NOT NULL,
 	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL,
@@ -96,9 +97,9 @@ CREATE TABLE plugin_shelf_admission_facet (
 );
 CREATE INDEX plugin_shelf_admission_date ON plugin_shelf_admission(library_id,policy_hash,movie,released,item_ref);
 CREATE INDEX plugin_shelf_admission_item ON plugin_shelf_admission(library_id,item_ref);
-CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,item_ref);
-CREATE INDEX plugin_shelf_admission_facet_ref ON plugin_shelf_admission_facet(library_id,policy_hash,item_ref);
-CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,kind,` + value + `,movie,released,item_ref);
+CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,source_ref);
+CREATE INDEX plugin_shelf_admission_facet_boundary ON plugin_shelf_admission_facet(library_id,policy_hash,movie,released);
+CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(library_id,policy_hash,collection_id,level,field,kind,` + value + `,movie,released,item_ref);
 
 `
 	for _, field := range shelfRatingSorts {
@@ -109,8 +110,12 @@ CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(l
 			}
 			ddl += "CREATE INDEX " + shelfAdmissionIndex(field, dir) + " ON plugin_shelf_admission(library_id,policy_hash,level,visible,label_band," +
 				field + " " + dir + ",item_ref " + tie + ");\n"
-			ddl += "CREATE INDEX " + shelfAdmissionFacetIndex(field, dir) + " ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,kind," +
-				value + ",visible,label_band," + field + " " + dir + ",item_ref " + tie + ");\n"
+			prefix := " ON plugin_shelf_admission_facet(library_id,policy_hash,collection_id,level,field,kind," + value + ",visible,label_band,"
+			ddl += "CREATE INDEX " + shelfAdmissionFacetIndex(field, dir) + prefix + field + " " + dir + ",item_ref " + tie + ");\n"
+			if dir == "DESC" && field != "released" && tie != dir {
+				ddl += "CREATE INDEX " + shelfAdmissionFacetIndex(field, dir) + "_collection" + prefix + field +
+					" DESC,item_ref DESC) WHERE collection_id>0;\n"
+			}
 		}
 	}
 	old := "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) VALUES(OLD.library_id,OLD.item_ref) ON CONFLICT DO NOTHING;"
@@ -426,11 +431,11 @@ func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx, library core.Libra
 }
 
 const shelfAdmissionFacetInsert = `INSERT INTO plugin_shelf_admission_facet
-	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
-	SELECT DISTINCT a.library_id,a.policy_hash,a.item_ref,a.level,f.field,k.kind,
+	(library_id,policy_hash,collection_id,item_ref,source_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
+	SELECT DISTINCT a.library_id,a.policy_hash,a.collection_id,a.item_ref,a.source_ref,a.level,f.field,k.kind,
 	CASE k.kind WHEN 'text' THEN f.v_text WHEN 'real' THEN CAST(f.v_real AS TEXT) ELSE CAST(f.v_int AS TEXT) END,
 	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible,a.label_band
-	FROM plugin_shelf_admission a JOIN plugin_item_fields f ON f.item_ref=a.item_ref
+	FROM %s a JOIN plugin_item_fields f ON f.item_ref=a.source_ref
 	CROSS JOIN (SELECT 'text' AS kind UNION ALL SELECT 'int' UNION ALL SELECT 'real') k
 	WHERE ((k.kind='text' AND f.v_text<>'')
 		OR (k.kind='int' AND (f.v_int<>0 OR f.v_text='')) OR (k.kind='real' AND f.v_text=''))
@@ -438,7 +443,10 @@ const shelfAdmissionFacetInsert = `INSERT INTO plugin_shelf_admission_facet
 
 func writeShelfAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	if p.collectionID > 0 {
-		return writeShelfCollectionAdmission(ctx, tx, d, lib, p, dirty)
+		if err := writeShelfCollectionAdmission(ctx, tx, d, lib, p, dirty); err != nil {
+			return err
+		}
+		return writeShelfFacetProjections(ctx, tx, lib, p, dirty)
 	}
 	w := p.watermark
 	projection := shelfAdmissionProjection + ",0,1"
@@ -463,10 +471,21 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib c
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return err
 	}
-	facets := shelfAdmissionFacetInsert + "a.library_id=? AND a.policy_hash=?"
+	return writeShelfFacetProjections(ctx, tx, lib, p, dirty)
+}
+
+func shelfFacetSource(p shelfAdmissionProgram) string {
+	if p.collectionID > 0 {
+		return shelfCollectionAdmissionTable
+	}
+	return "(SELECT a.*, 0 AS collection_id,a.item_ref AS source_ref FROM plugin_shelf_admission a)"
+}
+
+func writeShelfFacetProjections(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
+	facets := fmt.Sprintf(shelfAdmissionFacetInsert, shelfFacetSource(p)) + "a.library_id=? AND a.policy_hash=?"
 	facetArgs := []any{lib, p.hash}
 	if dirty {
-		facets += " AND a.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=?)"
+		facets += " AND a.source_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=?)"
 		facetArgs = append(facetArgs, lib)
 	}
 	if _, err := tx.ExecContext(ctx, facets, facetArgs...); err != nil {
@@ -475,10 +494,7 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib c
 	if err := writeShelfNumberBuckets(ctx, tx, lib, p, dirty); err != nil {
 		return err
 	}
-	if err := writeDeclaredShelfScopes(ctx, tx, lib, p, dirty); err != nil {
-		return err
-	}
-	return writeShelfCollectionAdmission(ctx, tx, d, lib, p, dirty)
+	return writeDeclaredShelfScopes(ctx, tx, lib, p, dirty)
 }
 
 func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
@@ -577,7 +593,7 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, l
 	rows.Close()
 	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable} {
 		ref := "item_ref"
-		if table == shelfCollectionAdmissionTable {
+		if table == shelfCollectionAdmissionTable || table == "plugin_shelf_admission_facet" {
 			ref = "source_ref"
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+`
@@ -646,7 +662,7 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 		}
 	}
 	read.current = p.watermark
-	if q.CollectionID == 0 && len(p.scopes) != 0 {
+	if len(p.scopes) != 0 {
 		scope := declaredShelfScope(q, rank.Decl, store.DialectOf(s.db) == store.Postgres)
 		if scope.Key != "" && slices.ContainsFunc(p.scopes, func(s shelfDeclaredScope) bool { return s.Key == scope.Key }) {
 			read.scope = scope.Key
@@ -702,7 +718,7 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	if read.scope != "" {
 		seeks = []shelfFacetSeek{{kind: "declared", value: read.scope}}
 	}
-	if p.collectionID > 0 || len(seeks) == 0 {
+	if len(seeks) == 0 {
 		seeks = []shelfFacetSeek{{}}
 	}
 	for _, level := range read.levels {
@@ -716,17 +732,23 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 					table = shelfCollectionAdmissionTable
 					prefix = "a.collection_id=? AND "
 					prefixArgs = append(prefixArgs, p.collectionID)
-				} else if facet {
-					table += "_facet"
+				}
+				if facet {
+					table = "plugin_shelf_admission_facet"
+					if p.collectionID == 0 {
+						prefix += "a.collection_id=0 AND "
+					} else {
+						prefix += "a.collection_id>0 AND "
+					}
 					value := "?"
 					if seek.cast != "" {
 						value = "CAST(CAST(CAST(? AS TEXT) AS " + seek.cast + ") AS TEXT)"
 					}
-					prefix = "a.field=? AND a.kind=? AND a.value=" + value + " AND "
+					prefix += "a.field=? AND a.kind=? AND a.value=" + value + " AND "
 					prefixArgs = append(prefixArgs, seek.field, seek.kind, seek.value)
 					if pg {
-						prefix = "md5(a.value)=md5(CAST(" + value + " AS TEXT)) AND " + prefix
-						prefixArgs = append([]any{seek.value}, prefixArgs...)
+						prefix += "md5(a.value)=md5(CAST(" + value + " AS TEXT)) AND "
+						prefixArgs = append(prefixArgs, seek.value)
 					}
 				}
 				source := table + " a"
@@ -746,8 +768,12 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 			orderIndex, dateIndex := shelfAdmissionIndex(field, dir), "plugin_shelf_admission_date"
 			if p.collectionID > 0 {
 				orderIndex, dateIndex = shelfCollectionAdmissionIndex(field, dir), "plugin_shelf_admission_collection_scope_date"
-			} else if facet {
+			}
+			if facet {
 				orderIndex, dateIndex = shelfAdmissionFacetIndex(field, dir), "plugin_shelf_admission_facet_date"
+				if p.collectionID > 0 && dir == "DESC" && field != "released" && field != "track_order" {
+					orderIndex += "_collection"
+				}
 			}
 			for _, band := range read.bands {
 				appendArm(orderIndex, "a.visible=1 AND a.label_band=?", band)

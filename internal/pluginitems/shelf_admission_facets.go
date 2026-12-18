@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -115,14 +116,14 @@ func shelfNumberBucketSeeks(c browseFacetClause) []shelfFacetSeek {
 
 func writeShelfNumberBuckets(ctx context.Context, tx *sql.Tx, library core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	query := `INSERT INTO plugin_shelf_admission_facet
-	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
-	SELECT a.library_id,a.policy_hash,a.item_ref,a.level,m.field,m.kind,CAST(m.bucket AS TEXT),
+	(library_id,policy_hash,collection_id,item_ref,source_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
+	SELECT a.library_id,a.policy_hash,a.collection_id,a.item_ref,a.source_ref,a.level,m.field,m.kind,CAST(m.bucket AS TEXT),
 	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible,a.label_band
-	FROM plugin_shelf_admission a JOIN plugin_facet_number_member m ON m.item_ref=a.item_ref
+	FROM ` + shelfFacetSource(p) + ` a JOIN plugin_facet_number_member m ON m.item_ref=a.source_ref
 	WHERE a.library_id=? AND a.policy_hash=? AND m.kind IN ('date','duration','released','decade','date-decade')`
 	args := []any{library, p.hash}
 	if dirty {
-		query += " AND a.item_ref IN (SELECT item_ref FROM plugin_shelf_admission_dirty WHERE library_id=?)"
+		query += " AND a.source_ref IN (SELECT item_ref FROM plugin_shelf_admission_dirty WHERE library_id=?)"
 		args = append(args, library)
 	}
 	_, err := tx.ExecContext(ctx, query, args...)
@@ -199,16 +200,16 @@ func declaredShelfScope(q BrowseQuery, decl plugins.MediaKindMeta, pg bool) shel
 
 func writeDeclaredShelfScopes(ctx context.Context, tx *sql.Tx, library core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	const insert = `INSERT INTO plugin_shelf_admission_facet
-	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
-	SELECT a.library_id,a.policy_hash,a.item_ref,a.level,'','declared',CAST(? AS TEXT),
+	(library_id,policy_hash,collection_id,item_ref,source_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band)
+	SELECT a.library_id,a.policy_hash,a.collection_id,a.item_ref,a.source_ref,a.level,'','declared',CAST(? AS TEXT),
 	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible,a.label_band
-	FROM plugin_shelf_admission a JOIN plugin_items i ON i.item_ref=a.item_ref
+	FROM %s a JOIN plugin_items i ON i.item_ref=a.source_ref
 	WHERE a.library_id=? AND a.policy_hash=? AND (`
 	for _, scope := range p.scopes {
-		query := insert + scope.Predicate + ")"
+		query := fmt.Sprintf(insert, shelfFacetSource(p)) + scope.Predicate + ")"
 		args := append([]any{scope.Key, library, p.hash}, scope.Args...)
 		if dirty {
-			query += " AND a.item_ref IN (SELECT item_ref FROM plugin_shelf_admission_dirty WHERE library_id=?)"
+			query += " AND a.source_ref IN (SELECT item_ref FROM plugin_shelf_admission_dirty WHERE library_id=?)"
 			args = append(args, library)
 		}
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {

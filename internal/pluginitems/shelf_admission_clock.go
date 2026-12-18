@@ -145,7 +145,7 @@ func (s *Service) advanceShelfAdmissionClock(ctx context.Context) error {
 		if inclusiveLow {
 			bounds = "released>=? AND released<?"
 		}
-		for _, table := range []string{"plugin_shelf_admission", shelfCollectionAdmissionTable} {
+		for _, table := range []string{"plugin_shelf_admission", shelfCollectionAdmissionTable, "plugin_shelf_admission_facet"} {
 			if _, err := tx.ExecContext(ctx, "UPDATE "+table+` SET visible=CASE WHEN released<?
 				OR (CAST(? AS INTEGER)=1 AND released>?) THEN 1 ELSE 0 END
 				WHERE library_id=? AND policy_hash=? AND movie=1 AND `+bounds,
@@ -153,12 +153,7 @@ func (s *Service) advanceShelfAdmissionClock(ctx context.Context) error {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE plugin_shelf_admission_facet SET visible=CASE WHEN released<?
-			OR (CAST(? AS INTEGER)=1 AND released>?) THEN 1 ELSE 0 END
-			WHERE library_id=? AND policy_hash=? AND item_ref IN (
-				SELECT item_ref FROM plugin_shelf_admission WHERE library_id=? AND policy_hash=? AND movie=1 AND `+bounds+`)`,
-			cutoff, store.BoolInt(w.upcoming), at.Unix(), lib, hash, lib, hash, low, high)
-		return err
+		return nil
 	}
 	if err := shift(w.cutoff, cutoff, true); err != nil {
 		return err

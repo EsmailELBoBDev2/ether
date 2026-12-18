@@ -99,6 +99,7 @@ func (a *App) runCatalogueSync(ctx context.Context) {
 	}
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	a.retryArrCleanup(ctx)
 	a.reconcileArrWebhooks(ctx, true)
 	for ctx.Err() == nil {
 		a.refreshArrDownloadClients(ctx)
@@ -107,6 +108,7 @@ func (a *App) runCatalogueSync(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			a.retryArrCleanup(ctx)
 			a.reconcileArrWebhooks(ctx, false)
 		case <-a.catalogueWake:
 		}

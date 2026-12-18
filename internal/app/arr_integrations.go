@@ -160,46 +160,8 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	}
 	a.arrMu.Lock()
 	defer a.arrMu.Unlock()
-	var saved, unregistered config.ArrIntegration
+	var saved config.ArrIntegration
 	var urlChanged bool
-	cfg := a.cfg.Read()
-	for _, old := range cfg.ArrIntegrations {
-		if old.ID != id || slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
-			continue
-		}
-		remove := r.Method == http.MethodDelete && old.Mode == "full"
-		var next config.ArrIntegration
-		if r.Method != http.MethodDelete {
-			var err error
-			next, err = arrDraft(cfg, id, draft)
-			if err != nil {
-				libError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			remove = old.Mode == "full" && (next.Mode != "full" || old.URL != next.URL || (arrCallback(old) != "" && arrCallback(next) == ""))
-		}
-		if remove {
-			if err := a.removeArrWebhook(r.Context(), old); err != nil {
-				// A moved Arr may only respond at its new address or with its
-				// new key. Look for Ether's notification there by its name.
-				if next.URL == "" || old.URL == next.URL || a.removeArrWebhookAt(r.Context(), old, next) != nil {
-					libError(w, http.StatusBadGateway, err.Error())
-					return
-				}
-			}
-			unregistered = old
-		}
-		if r.Method == http.MethodDelete && a.arrDownloads != nil {
-			if err := a.syncArrDownloadClient(r.Context(), old, false, true); err != nil {
-				if unregistered.ID != "" {
-					a.registerArrWebhook(r.Context(), unregistered)
-				}
-				libError(w, http.StatusBadGateway, err.Error())
-				return
-			}
-		}
-		break
-	}
 	edit := func(cfg *config.Config) error {
 		if slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
 			return arrEditError{"This connection is managed by the server configuration"}
@@ -212,23 +174,17 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 			cfg.ArrIntegrations = slices.Delete(cfg.ArrIntegrations, i, i+1)
 			return nil
 		}
-		var err error
-		saved, err = arrDraft(*cfg, id, draft)
-		if err != nil {
-			return arrEditError{err.Error()}
-		}
 		if creating {
-			saved.Disabled = false
 			cfg.ArrIntegrations = append(cfg.ArrIntegrations, saved)
 		} else {
-			urlChanged = cfg.ArrIntegrations[i].URL != saved.URL
-			saved.Disabled = cfg.ArrIntegrations[i].Disabled
 			cfg.ArrIntegrations[i] = saved
 		}
 		return nil
 	}
 	ctx := r.Context()
-	_, err := a.cfg.UpdateInTransaction(ctx, a.db, edit, func(tx *sql.Tx) error {
+	dialect := store.DialectOf(a.db)
+	deleting := r.Method == http.MethodDelete
+	err := a.updateArrSettings(ctx, edit, func(tx *sql.Tx) error {
 		if err := lockArrLibrarySources(ctx, tx); err != nil {
 			return err
 		}
@@ -236,21 +192,47 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		if slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
 			return nil // The settings edit reports the locked connection.
 		}
-		if r.Method != http.MethodDelete {
-			row, err := arrDraft(cfg, id, draft)
+		current := cfg.ArrIntegrations
+		i := slices.IndexFunc(current, func(row config.ArrIntegration) bool { return row.ID == id })
+		if !creating && i < 0 {
+			return nil // The settings edit reports the missing connection.
+		}
+		if !deleting {
+			var err error
+			saved, err = arrDraft(cfg, id, draft)
 			if err != nil {
 				return arrEditError{err.Error()}
 			}
-			return recordArrServer(ctx, tx, row)
-		}
-		current := cfg.ArrIntegrations
-		i := slices.IndexFunc(current, func(row config.ArrIntegration) bool { return row.ID == id })
-		if i < 0 {
-			return nil // The settings edit reports the missing connection.
+			saved.Disabled = !creating && current[i].Disabled
+			if err := recordArrServer(ctx, tx, saved); err != nil {
+				return err
+			}
+			if creating {
+				return nil
+			}
 		}
 		old := current[i]
+		urlChanged = !deleting && old.URL != saved.URL
+		removeWebhook := old.Mode == "full" && (deleting || saved.Mode != "full" ||
+			urlChanged || (arrCallback(old) != "" && arrCallback(saved) == ""))
+		if removeWebhook || deleting {
+			cleanup := arrCleanup{Old: old, Webhook: removeWebhook, Downloads: deleting}
+			if !deleting {
+				cleanup.Next = saved
+			}
+			if err := a.enqueueArrCleanup(ctx, tx, cleanup); err != nil {
+				return err
+			}
+		}
+		if !deleting {
+			if urlChanged {
+				_, err := tx.ExecContext(ctx, `DELETE FROM arr_node_roots WHERE connection_id=? AND arr_url=''`, id)
+				return err
+			}
+			return nil
+		}
 		replacement := replacementArrSource(arrServerAt(old.Kind, old.URL), slices.Delete(slices.Clone(current), i, i+1))
-		if err := rewriteArrLibrarySources(ctx, tx, store.DialectOf(a.db), func(source string) (string, error) {
+		if err := rewriteArrLibrarySources(ctx, tx, dialect, func(source string) (string, error) {
 			if source == core.ArrCatalogueSourcePrefix+id {
 				return replacement, nil
 			}
@@ -258,14 +240,20 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		}); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM libraries_state WHERE k=?`, arrServerStatePrefix+id)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM arr_reported_roots WHERE connection_id=?`, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM arr_node_roots WHERE connection_id=?`, id)
 		return err
 	})
-	if err != nil && unregistered.ID != "" {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
-		a.registerArrWebhook(ctx, unregistered)
+	if err == nil {
+		// Best effort on this request. The catalogue worker retries pending
+		// cleanup even if the owner disconnects or Ether restarts.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		a.finishArrCleanup(cleanupCtx, id)
 		cancel()
 	}
+
 	var invalid arrEditError
 	switch {
 	case errors.As(err, &invalid):
@@ -280,23 +268,9 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 			a.catalog.CatalogueSourcesChanged()
 		}
 		a.publishLibrarySections()
-		if _, derr := a.db.ExecContext(r.Context(), `DELETE FROM arr_reported_roots WHERE connection_id=?`, id); derr != nil && a.log != nil {
-			a.log.Warn("could not clear reported Arr root folders", "connection", id, "err", derr)
-		}
-		if _, derr := a.db.ExecContext(r.Context(), `DELETE FROM arr_node_roots WHERE connection_id=?`, id); derr != nil && a.log != nil {
-			a.log.Warn("could not clear Arr folder mappings", "connection", id, "err", derr)
-		}
 		a.wakeCatalogueSync()
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		if urlChanged {
-			// Older discoveries have no source URL. Discard them on edit
-			// so they cannot follow the connection to a different server.
-			ctx := context.WithoutCancel(r.Context())
-			if _, err := a.db.ExecContext(ctx, `DELETE FROM arr_node_roots WHERE connection_id=? AND arr_url=''`, id); err != nil && a.log != nil {
-				a.log.Warn("could not clear previous Arr folder mappings", "connection", id, "err", err)
-			}
-		}
 		if a.arrDownloads != nil {
 			setupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 100*time.Second)
 			defer cancel()
@@ -316,6 +290,21 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		}
 		a.registerArrWebhook(r.Context(), saved)
 		libJSON(w, http.StatusOK, a.arrDTO(r.Context(), a.cfg.Read(), saved))
+	}
+}
+
+// Reapply the owner's edit against the winning version. The transaction
+// callback records state and cleanup jobs only; no external action is retried.
+func (a *App) updateArrSettings(ctx context.Context, edit func(*config.Config) error, mutate func(*sql.Tx) error) error {
+	const attempts = 8
+	for attempt := 1; ; attempt++ {
+		committed, err := a.cfg.UpdateInTransaction(ctx, a.db, edit, mutate)
+		if committed || !errors.Is(err, config.ErrSharedConflict) || attempt == attempts {
+			return err
+		}
+		if err := a.cfg.RefreshShared(ctx); err != nil {
+			return err
+		}
 	}
 }
 

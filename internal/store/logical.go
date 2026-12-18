@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Logical dumps are engine-neutral JSON lines, used to back up PostgreSQL
@@ -467,6 +469,14 @@ func verifyCopyTables(source, target []string) error {
 	return nil
 }
 
+type disposablePostgresCopyKey struct{}
+
+// WithDisposablePostgresCopy uses COPY and skips the commit WAL flush for a
+// disposable PostgreSQL fixture. Do not use it for durable server data.
+func WithDisposablePostgresCopy(ctx context.Context) context.Context {
+	return context.WithValue(ctx, disposablePostgresCopyKey{}, true)
+}
+
 func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, move *logicalCopy) error {
 	d := DialectOf(db)
 	dec := newLogicalDecoder(r)
@@ -483,11 +493,26 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			return fmt.Errorf("store: backup has %s schema version %d but this server has %d; restore with a newer Ether", c, v, have[c])
 		}
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	var bulkConn *sql.Conn
+	begin := db.BeginTx
+	if d == Postgres && move != nil && ctx.Value(disposablePostgresCopyKey{}) == true {
+		bulkConn, err = db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer bulkConn.Close()
+		begin = bulkConn.BeginTx
+	}
+	tx, err := begin(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if bulkConn != nil {
+		if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = off"); err != nil {
+			return err
+		}
+	}
 	if digest != "" {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+logicalImportReceipts+` (digest TEXT PRIMARY KEY)`); err != nil {
 			return err
@@ -551,6 +576,13 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	suspended, err := suspendTriggers(ctx, tx, d)
 	if err != nil {
 		return err
+	}
+	var rebuildIndexes func() error
+	if bulkConn != nil {
+		rebuildIndexes, err = deferFixtureIndexes(ctx, tx, targetTables)
+		if err != nil {
+			return err
+		}
 	}
 	restored := map[string]bool{}
 	var tables int
@@ -632,7 +664,12 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		if move != nil && move.report != nil {
 			onRows = func(rows int64) { move.emit(tables, rows, false) }
 		}
-		n, err := importRows(ctx, tx, dec, head, keptKinds, width, keep, d, onRows)
+		var n int64
+		if bulkConn != nil {
+			n, err = copyPostgresRows(ctx, bulkConn, dec, head, keptKinds, width, keep, onRows)
+		} else {
+			n, err = importRows(ctx, tx, dec, head, keptKinds, width, keep, d, onRows)
+		}
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", head.Table, err)
 		}
@@ -666,6 +703,11 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			if actual != expected {
 				return fmt.Errorf("verify %s: got %d rows, expected %d", table, actual, expected)
 			}
+		}
+	}
+	if rebuildIndexes != nil {
+		if err := rebuildIndexes(); err != nil {
+			return err
 		}
 	}
 	if move == nil {
@@ -858,6 +900,91 @@ func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logi
 			}
 		}
 	}
+}
+
+// deferFixtureIndexes leaves constraint, unique and replica identity indexes
+// in place. Rebuild the disposable fixture's secondary indexes before ANALYZE
+// and trigger replay, all inside the existing restore transaction.
+func deferFixtureIndexes(ctx context.Context, tx *sql.Tx, tables []string) (func() error, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT t.relname, x.relname, pg_get_indexdef(x.oid)
+		FROM pg_index i
+		JOIN pg_class x ON x.oid=i.indexrelid
+		JOIN pg_class t ON t.oid=i.indrelid
+		JOIN pg_namespace n ON n.oid=t.relnamespace
+		WHERE n.nspname=current_schema() AND t.relkind='r' AND x.relkind='i'
+		  AND i.indisvalid AND NOT (i.indisunique OR i.indisexclusion OR i.indisreplident OR i.indisclustered)
+		  AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid=x.oid)
+		  AND NOT EXISTS (SELECT 1 FROM pg_inherits p WHERE p.inhrelid=x.oid)
+		ORDER BY t.relname, x.relname`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type index struct{ name, definition string }
+	var indexes []index
+	for rows.Next() {
+		var table string
+		var ix index
+		if err := rows.Scan(&table, &ix.name, &ix.definition); err != nil {
+			return nil, err
+		}
+		if slices.Contains(tables, table) {
+			indexes = append(indexes, ix)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, ix := range indexes {
+		if _, err := tx.ExecContext(ctx, "DROP INDEX "+quoteIdent(ix.name)); err != nil {
+			return nil, fmt.Errorf("set aside fixture index %s: %w", ix.name, err)
+		}
+	}
+	return func() error {
+		for _, ix := range indexes {
+			if _, err := tx.ExecContext(ctx, ix.definition); err != nil {
+				return fmt.Errorf("rebuild fixture index %s: %w", ix.name, err)
+			}
+		}
+		return nil
+	}, nil
+}
+
+// COPY uses the same physical connection as the open database/sql transaction.
+func copyPostgresRows(ctx context.Context, conn *sql.Conn, dec *logicalDecoder, head *logicalTable, kinds []string, width int, keep []int, onRows func(int64)) (int64, error) {
+	values := make([]any, len(keep))
+	var n int64
+	source := pgx.CopyFromFunc(func() ([]any, error) {
+		row, ok, err := dec.row()
+		if err != nil || !ok {
+			return nil, err
+		}
+		if len(row) != width {
+			return nil, fmt.Errorf("row %d has %d values, want %d", n+1, len(row), width)
+		}
+		for i, src := range keep {
+			values[i], err = decodeValue(row[src], kinds[i])
+			if err != nil {
+				return nil, fmt.Errorf("row %d column %s: %w", n+1, head.Columns[i], err)
+			}
+		}
+		n++
+		if onRows != nil && n%restoreBatchRows == 0 {
+			onRows(n)
+		}
+		return values, nil
+	})
+	var copied int64
+	err := conn.Raw(func(driverConn any) error {
+		pg, ok := driverConn.(interface{ PgxConn() *pgx.Conn })
+		if !ok {
+			return errors.New("store: COPY requires the Ether PostgreSQL driver")
+		}
+		var err error
+		copied, err = pg.PgxConn().CopyFrom(ctx, pgx.Identifier{head.Table}, head.Columns, source)
+		return err
+	})
+	return copied, err
 }
 
 func decodeValue(raw json.RawMessage, kind string) (any, error) {

@@ -43,13 +43,29 @@ func (c *Catalog) StoredHistoryTitles(ctx context.Context, keys []core.RatingKey
 	if err := c.ProjectEpisodeTitles(ctx, titles); err != nil {
 		return nil, err
 	}
-	var needsOwned []core.RatingKey
+	visibility, err := c.unscopedListReleaseFacts(ctx, titles)
+	if err != nil {
+		return nil, err
+	}
+	var needsSource []*core.Title
 	admitted := make(map[core.RatingKey]bool, len(titles))
 	for i := range titles {
 		t := &titles[i]
-		if c.visibleTitle(t) || c.hasPinnedChild(ctx, t) {
+		if c.visibleTitleAt(visibility, t) {
 			admitted[t.Key] = true
 		} else if !t.Adult {
+			needsSource = append(needsSource, t)
+		}
+	}
+	pinned, err := c.historyPinnedChildren(ctx, needsSource)
+	if err != nil {
+		return nil, err
+	}
+	var needsOwned []core.RatingKey
+	for _, t := range needsSource {
+		if (t.Type == core.TypeShow && pinned[t.Key] != nil) || (t.Type == core.TypeSeason && pinned[t.ShowKey][t.Season]) {
+			admitted[t.Key] = true
+		} else {
 			needsOwned = append(needsOwned, t.Key)
 		}
 	}
@@ -64,4 +80,45 @@ func (c *Catalog) StoredHistoryTitles(ctx context.Context, keys []core.RatingKey
 		}
 	}
 	return out, nil
+}
+
+// historyPinnedChildren loads the shows and seasons with a pinned, non-adult
+// episode in one read, limited to the containers that need this exception.
+func (c *Catalog) historyPinnedChildren(ctx context.Context, titles []*core.Title) (map[core.RatingKey]map[int]bool, error) {
+	if c.playbackPins.Load() == nil {
+		return nil, nil
+	}
+	var shows []core.RatingKey
+	for _, t := range titles {
+		switch t.Type {
+		case core.TypeShow:
+			shows = append(shows, t.Key)
+		case core.TypeSeason:
+			shows = append(shows, t.ShowKey)
+		}
+	}
+	if len(shows) == 0 {
+		return nil, nil
+	}
+	filter, args := c.keyMembership("ep.show_key", false, shows)
+	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT ep.show_key, ep.season
+		FROM resolver_pins rp JOIN catalog_titles ep ON ep.key=rp.rating_key
+		WHERE ep.type='episode' AND ep.adult=0 AND `+filter, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	pinned := make(map[core.RatingKey]map[int]bool)
+	for rows.Next() {
+		var show core.RatingKey
+		var season int
+		if err := rows.Scan(&show, &season); err != nil {
+			return nil, err
+		}
+		if pinned[show] == nil {
+			pinned[show] = make(map[int]bool)
+		}
+		pinned[show][season] = true
+	}
+	return pinned, rows.Err()
 }

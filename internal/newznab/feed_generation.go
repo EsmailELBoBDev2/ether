@@ -10,7 +10,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/langtag"
-	"github.com/braedonsaunders/ether/internal/stremio"
 )
 
 // FeedGenerationUpgrade matches the previous and current result identities
@@ -97,7 +96,7 @@ func sortedFeedCategories(categories []int) []int {
 func feedEndpoint(cfg config.Indexer) string {
 	raw := strings.TrimSpace(cfg.URL)
 	if cfg.IsStremio() {
-		if base, err := stremio.BaseURL(raw); err == nil {
+		if base, err := config.StremioBaseURL(raw); err == nil {
 			base.ForceQuery = false
 			base.RawFragment = ""
 			raw = base.String()

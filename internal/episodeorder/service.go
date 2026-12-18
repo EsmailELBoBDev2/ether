@@ -790,7 +790,7 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 		}
 	}
 	s.mu.Lock()
-	if s.generation == generation && len(out.seasons) != 0 && ctx.Value(homeOrderReadKey{}) == nil {
+	if s.generation == generation && len(out.seasons) != 0 && ctx.Value(homeOrderReadKey{}) == nil && !core.EpisodeListPending(ctx, show) {
 		if len(s.cache) > 64 {
 			s.cache = map[string]cachedLayout{}
 		}

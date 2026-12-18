@@ -239,6 +239,12 @@ func ReportPendingEpisodeList(ctx context.Context, show RatingKey) bool {
 	return true
 }
 
+// EpisodeListPending reports whether the selected episode snapshot is partial.
+func EpisodeListPending(ctx context.Context, show RatingKey) bool {
+	list, _ := ctx.Value(pendingEpisodeListKey{}).(*pendingEpisodeList)
+	return list != nil && list.show == show && list.pending.Load()
+}
+
 type homeWorkPendingKey struct{}
 
 // WithHomeWorkPending observes deferred work that can change a home page.

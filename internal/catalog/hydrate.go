@@ -344,8 +344,8 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, joinDisc
 		}
 		job = &hydration{done: make(chan struct{})}
 		c.coldSeasonLoads[showID] = job
-		worker, cancel := c.publicationContext(ctx)
-		worker = core.WithColdPublicationWait(context.WithValue(worker, waitBudgetKey{}, struct{}{}), 2*time.Minute)
+		worker, cancel := c.publicationLifecycleContext(ctx)
+		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
 		go func() {
 			defer c.background.Done()
 			defer cancel()
@@ -357,7 +357,23 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, joinDisc
 		}()
 	}
 	c.hydrateMu.Unlock()
-	return joinedDiscovery, waitSeasonLoad(ctx, job)
+	if core.ColdPublicationWait(ctx) <= 0 {
+		select {
+		case <-job.done:
+			return joinedDiscovery, job.err
+		default:
+			return joinedDiscovery, core.ErrDetailPending
+		}
+	}
+	err = core.DuringPublicationWait(ctx, func() error {
+		select {
+		case <-job.done:
+			return job.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	return joinedDiscovery, err
 }
 
 func waitSeasonLoad(ctx context.Context, job *hydration) error {
@@ -462,13 +478,13 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	job := &hydration{done: make(chan struct{})}
 	c.seasonLoading[showID] = job
 	c.hydrateMu.Unlock()
-	bg, cancel := c.publicationContext(ctx)
+	bg, cancel := c.publicationLifecycleContext(ctx)
 	go func() {
 		defer c.background.Done()
 		defer cancel()
 		worker := core.WithColdDetail(core.WithCompleteEpisodeList(bg, core.ShowKey(showID)), core.ShowKey(showID))
 		worker = context.WithValue(worker, deferAiredCountsKey{}, true)
-		worker = core.WithColdPublicationWait(context.WithValue(worker, waitBudgetKey{}, struct{}{}), 2*time.Minute)
+		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
 		if len(seasons) == 0 {
 			_, job.err = c.ensureShow(worker, showID)
 			if job.err == nil {

@@ -754,20 +754,14 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	}
 	// A mirrored season can be served while it refreshes. A forced refresh
 	// or a read that needs the season's first publication joins the flight.
-	wait := c.readWait(lerr == nil && stored.detail && mirrored)
-	if strict {
-		wait = hydrateWait
-	}
-	if force {
-		wait = hydrateBudget
-	}
+	requirePublication := force || lerr != nil || !stored.detail || !mirrored
 	// A cold fill may publish while this read is waiting to enter its
 	// season flight. Recheck the mirror inside the flight before fetching.
 	opts := seasonRefreshOptions{missingOnly: !force && !strict && (lerr != nil || !stored.detail || !mirrored)}
 	if !force && !opts.missingOnly && lerr == nil && stored.detail && mirrored {
 		opts.observedDetailAt = stored.detailAt
 	}
-	if err := c.refreshSeason(ctx, showID, show, season, wait, opts); err != nil {
+	if err := c.refreshSeason(ctx, showID, show, season, requirePublication, opts); err != nil {
 		if lerr == nil && stored.detail && mirrored && !strict {
 			return &stored.t, nil
 		}
@@ -803,7 +797,7 @@ type seasonRefreshOptions struct {
 
 // refreshSeason shares the same provider fetch and mirror write across title
 // reads, show-wide loads, and callers already waiting on this season.
-func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, wait time.Duration, opts seasonRefreshOptions) error {
+func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, requirePublication bool, opts seasonRefreshOptions) error {
 	useFresh := !scheduleRefresh(ctx) && !opts.coldFill && activeSeason(show, season)
 	fetchSeason := func(ctx context.Context) error {
 		key := core.SeasonKey(showID, season)
@@ -862,10 +856,13 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 		return nil
 	}
 	refresh := seasonRefreshKey(showID, season)
-	if wait > 0 && !scheduleRefresh(ctx) && !noReadWait(ctx) {
+	if scheduleRefresh(ctx) {
+		return c.hydrate(ctx, refresh, hydrateWait, fetchSeason)
+	}
+	if requirePublication && !noReadWait(ctx) {
 		return c.waitForTVPublication(ctx, refresh, fetchSeason)
 	}
-	return c.hydrate(ctx, refresh, wait, fetchSeason)
+	return c.hydrate(ctx, refresh, 0, fetchSeason)
 }
 
 // storeSeasonDetails mirrors episode metadata from the season payload.
@@ -1502,6 +1499,24 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 		}
 		return c.storedShowEpisodes(ctx, key)
 	}
+	if noReadWait(ctx) && !core.CompleteEpisodeList(ctx, key) {
+		running, loadErr := c.loadSeasonsLater(ctx, key.TMDB(), nil)
+		if running {
+			return c.pendingCanonicalEpisodes(ctx, key)
+		}
+		// Discovery can finish between the state query and admission.
+		ready, _, _, err = c.showEpisodeListState(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if ready {
+			return c.storedShowEpisodes(ctx, key)
+		}
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		return nil, core.ErrNotAvailable
+	}
 	seasons, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+c.indexedSeasonSummaries()+
 		` AND released_ts<=? AND season>=0 AND season<1000 AND child_count>0 ORDER BY season`, int64(key), c.now().Unix())
 	if err != nil {
@@ -1524,16 +1539,21 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	if ready {
 		return c.storedShowEpisodes(ctx, key)
 	}
-	if !held && errors.Is(fillErr, core.ErrNotFound) {
+	if errors.Is(fillErr, core.ErrDetailPending) {
+		return c.pendingCanonicalEpisodes(ctx, key)
+	}
+	if held && core.ReportPendingEpisodeList(ctx, key) {
+		// A failed or unfinished fill cannot make the stored subset cacheable.
+		return c.storedShowEpisodes(ctx, key)
+	}
+	if fillErr != nil {
 		return nil, fillErr
 	}
+	return nil, core.ErrNotAvailable
+}
+
+func (c *Catalog) pendingCanonicalEpisodes(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
 	if core.ReportPendingEpisodeList(ctx, key) {
-		// A completed provider failure still has its original response.
-		// A wait that expires while publication runs can serve the mirror.
-		if !held && errors.Is(fillErr, core.ErrNotAvailable) && fillErr != core.ErrNotAvailable &&
-			!errors.Is(fillErr, core.ErrDetailPending) {
-			return nil, fillErr
-		}
 		return c.storedShowEpisodes(ctx, key)
 	}
 	return nil, showEpisodesPending(ctx, key)
@@ -1592,7 +1612,9 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 		// One bounded, deduplicated job owns cold season discovery. A detail
 		// response must not re-read show/count metadata once per season, or
 		// wait for the writes made by those refreshes.
-		c.loadSeasonsLater(ctx, showID, seasons)
+		if running, _ := c.loadSeasonsLater(ctx, showID, seasons); running {
+			core.ReportPendingEpisodeList(ctx, showKey)
+		}
 		return false, false, nil
 	}
 	// Apply the same active-season TTL as direct season reads. Using fresh
@@ -1718,7 +1740,7 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 	}
 	for _, season := range refresh {
 		if ctx.Err() == nil && c.TMDBConfigured() && !c.refreshMissed(seasonRefreshKey(showID, season)) {
-			_ = c.refreshSeason(ctx, showID, show, season, 0, seasonRefreshOptions{observedDetailAt: records[season].detailAt})
+			_ = c.refreshSeason(ctx, showID, show, season, false, seasonRefreshOptions{observedDetailAt: records[season].detailAt})
 		}
 	}
 	if len(load) == 0 {
@@ -1753,7 +1775,7 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 					errs[i] = coldPublicationError(miss)
 					return
 				}
-				err := c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{
+				err := c.refreshSeason(worker, showID, show, season, true, seasonRefreshOptions{
 					missingOnly: true, coldFill: true,
 				})
 				if err != nil {

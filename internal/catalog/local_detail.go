@@ -336,6 +336,10 @@ func (c *Catalog) showEpisodeListState(ctx context.Context, key core.RatingKey) 
 func (c *Catalog) waitForShowPublication(ctx context.Context, key core.RatingKey, fetch func(context.Context) error) error {
 	type result struct{ err error }
 	wait, _ := reqmemo.Do(ctx, fmt.Sprintf("catalog:show-publication:%p:%d", c, key), func() (result, error) {
+		discovery := ctx.Value(deferAiredCountsKey{}) == true
+		if core.CompleteEpisodeList(ctx, key) && (discovery || core.ColdPublicationWait(ctx) > 0) {
+			return result{err: c.waitForTVPublication(ctx, showRefreshKey(key.TMDB()), fetch)}, nil
+		}
 		return result{err: c.waitForPublication(ctx, showRefreshKey(key.TMDB()), fetch)}, nil
 	})
 	return wait.err
@@ -548,7 +552,7 @@ func (c *Catalog) refreshOpenSeason(ctx context.Context, key core.RatingKey) {
 			// time.Unix(0, 0) is not the zero time: only a real snapshot counts as observed.
 			opts.observedDetailAt = time.Unix(detailAt, 0)
 		}
-		_ = c.refreshSeason(ctx, key.TMDB(), show, key.Season(), 0, opts)
+		_ = c.refreshSeason(ctx, key.TMDB(), show, key.Season(), false, opts)
 	}
 }
 

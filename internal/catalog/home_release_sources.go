@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/config"
-
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )

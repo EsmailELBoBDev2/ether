@@ -691,51 +691,81 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 				return err
 			}
 		}
-		const chunk = 256 << 10
-		settle, err := core.ReserveBackground(ctx, "bytes", "usenet", chunk)
-		if err != nil {
-			return err
-		}
-		before := c.wireBytes()
-		c.bodyStarted = false
-		var spendErr error
-		c.wireConn.readLimit = func(want int) (int, error) {
-			left := chunk - (c.wireBytes() - before)
-			if left == 0 {
-				settle(chunk)
-				var next func(int64)
-				next, spendErr = core.ReserveBackground(ctx, "bytes", "usenet", chunk)
-				if spendErr != nil {
-					return 0, spendErr
-				}
-				settle, before, left = next, c.wireBytes(), chunk
-			}
-			return min(want, int(left)), nil
-		}
-		defer func() {
-			c.wireConn.readLimit = nil
-			if c.bodyStarted {
-				settle(c.wireBytes() - before)
-			} else {
-				settle(0)
-			}
-		}()
-		wire := newBodyWire(c)
-		span := beginBodySpan(ctx, p, prio, false)
-		defer func() { span.end(ctx, &wire, part, poolWait, err) }()
-		limit := articleDecodeLimit(ctx)
-		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
-		err = articleDecodeError(err, p.o.MaxArticleSize, limit)
-		if spendErr != nil {
-			_ = c.Close()
-			return spendErr
-		}
-		return err
+		return p.readMeteredBody(ctx, c, func() (err error) {
+			wire := newBodyWire(c)
+			span := beginBodySpan(ctx, p, prio, false)
+			defer func() { span.end(ctx, &wire, part, poolWait, err) }()
+			limit := articleDecodeLimit(ctx)
+			part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
+			return articleDecodeError(err, p.o.MaxArticleSize, limit)
+		})
 	})
 	if err == nil {
 		p.brk.success()
 	}
 	return part, err
+}
+
+// readMeteredBody meters a single BODY command on an exclusively held
+// connection. Only the last chunk can have unused capacity to return.
+func (p *pool) readMeteredBody(ctx context.Context, c *Conn, read func() error) error {
+	const chunk = 256 << 10
+	settle, err := core.ReserveBackground(ctx, "bytes", "usenet", chunk)
+	if err != nil {
+		return err
+	}
+	before := c.wireBytes()
+	c.bodyStarted = false
+	var spendErr error
+	defer func() {
+		c.wireConn.readLimit = nil
+		if c.bodyStarted {
+			settle(c.wireBytes() - before)
+		} else {
+			settle(0)
+		}
+	}()
+	c.wireConn.readLimit = func(want int) (int, error) {
+		left := chunk - (c.wireBytes() - before)
+		if left == 0 {
+			settle(chunk)
+			var next func(int64)
+			next, spendErr = core.ReserveBackground(ctx, "bytes", "usenet", chunk)
+			if spendErr != nil {
+				return 0, spendErr
+			}
+			settle, before, left = next, c.wireBytes(), chunk
+		}
+		return min(want, int(left)), nil
+	}
+	err = read()
+	if spendErr != nil {
+		_ = c.Close()
+		return spendErr
+	}
+	return err
+}
+
+// readCheckBody keeps the legacy reservation for callers that don't request
+// incremental accounting. Connection acquisition and GROUP precede the charge.
+func (p *pool) readCheckBody(ctx context.Context, c *Conn, read func() error) error {
+	if core.MeteredUsenetBody(ctx) {
+		return p.readMeteredBody(ctx, c, read)
+	}
+	settle, err := p.reserveBackgroundBody(ctx)
+	if err != nil {
+		return err
+	}
+	before := c.wireBytes()
+	c.bodyStarted = false
+	defer func() {
+		if c.bodyStarted {
+			settle(c.wireBytes() - before)
+		} else {
+			settle(0)
+		}
+	}()
+	return read()
 }
 
 // Stat reports whether any provider has the article. A foreground health

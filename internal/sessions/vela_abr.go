@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"net/netip"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -59,38 +60,51 @@ func (b *Broker) velaOpeningSourceLocal(ctx context.Context, ps *core.PlaySessio
 	return local || ps.Resolution != nil && ps.Resolution.CacheTier == 2
 }
 
-// VelaDirectOpeningFits checks the progressive file against the same delivery
-// budgets used by HLS. A viewport is only an encode selection hint.
-func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.SessionAccess, id string, hint *frontend.VelaABRHint) bool {
+// VelaDirectOpeningFits checks whether the original file can open directly.
+func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.SessionAccess, id string, hint *frontend.VelaABRHint) (bool, frontend.VelaOpeningDecision) {
 	s, _, err := b.access(ctx, access, id)
 	if err != nil {
-		return false
+		return false, frontend.VelaOpeningDecision{}
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
 	if !ok || ps == nil {
-		return false
+		return false, frontend.VelaOpeningDecision{}
 	}
 	video := ps.Info.Video()
 	if video == nil {
-		return false
+		return false, frontend.VelaOpeningDecision{}
 	}
 	if hint == nil {
 		hint = &frontend.VelaABRHint{NetworkClass: "unmetered"}
 	}
-	policy := b.velaOpeningPolicy(s, ps, hint, b.velaOpeningSourceLocal(ctx, ps))
+	localSource := b.velaOpeningSourceLocal(ctx, ps)
+	policy := b.velaOpeningPolicy(s, ps, hint, localSource)
+	opening := frontend.VelaOpeningDecision{RouteKbps: policy.RouteKbps, SourceRouteKbps: policy.SourceRouteKbps}
+	if ip, err := netip.ParseAddr(s.caps.ClientIP); err == nil && ip.Unmap().IsPrivate() && !s.caps.Remote &&
+		localSource && hint.NetworkClass == "unmetered" && hint.EstimateSource == "seed" && policy.Uncertain {
+		opening.Reason = core.VelaLANSeedOpening
+		return true, opening
+	}
 	if s.caps.Remote && policy.SeedHeight > 0 && core.ResolutionTier(video.Width, video.Height) == 2160 {
-		return false
+		return false, opening
 	}
 	// Match the LAN copy policy. With no client hint, use a measured route
 	// if available and otherwise keep the client's ordinary transport choice.
 	if hint.EstimateSource == "" || !s.caps.Remote && hint.NetworkClass != "metered" {
 		if policy.RouteKbps == 0 && policy.SourceRouteKbps == 0 && policy.SustainableKbps == 0 {
-			return true
+			opening.Reason = "no_estimate"
+			return true, opening
 		}
 		policy.Uncertain = false
 	}
-	peak := transcode.HLSCopyPeakKbps(ps.Info, 0)
-	return !policy.Uncertain && peak > 0 && policy.Fits(peak)
+	rate := transcode.HLSCopyPeakKbps(ps.Info, 0)
+	if localSource {
+		// A progressive reader can buffer across bitrate swings. The HLS
+		// segment peak includes mux overhead and is used for HLS admission.
+		rate = transcode.SourceBitrateKbps(ps.Info)
+	}
+	opening.Reason = "direct_fits"
+	return !policy.Uncertain && rate > 0 && policy.Fits(rate), opening
 }
 
 func (b *Broker) noteVelaDelivery(key velaDeliveryKey, kbps int) {
@@ -133,7 +147,6 @@ func (b *Broker) velaOpeningSet(ctx context.Context, ps *core.PlaySession, s *br
 			copyPeak := transcode.HLSCopyPeakKbps(ps.Info, request.SegmentDuration)
 			if peak <= 0 && (policy.RouteKbps == 0 && policy.SourceRouteKbps == 0 && policy.SustainableKbps == 0 || copyPeak > 0 && policy.Fits(copyPeak)) &&
 				(hardCap == 0 || copyPeak > 0 && copyPeak <= hardCap) {
-				request.VelaOpening = nil
 				return dec, nil, nil, "local_video_copy"
 			}
 			// A capable LAN client can start with a verified copy clock

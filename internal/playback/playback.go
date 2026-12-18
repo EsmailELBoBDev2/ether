@@ -2994,6 +2994,11 @@ func (m *Manager) urlFor(g *generation) string {
 // stream, so the reported decision follows the current delivery. A
 // remux/transcode decision satisfies a pending RequiresRemux.
 func (m *Manager) SetDecision(id string, d core.Decision) {
+	m.SetVelaOpeningDecision(id, d, core.VelaOpeningDecision{})
+}
+
+// SetVelaOpeningDecision also logs the budgets used to admit a Vela opening.
+func (m *Manager) SetVelaOpeningDecision(id string, d core.Decision, opening core.VelaOpeningDecision) {
 	if d.Kind == "" {
 		return
 	}
@@ -3044,11 +3049,15 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 				"chapters", chapters, "source", chapterSource)
 		}
 		if changed {
+			attrs := []any{"session", s.id, "decision", d.Kind}
 			if hasVideo {
-				m.log.Info("playback delivery decision", "session", s.id, "decision", d.Kind, "videoCopy", d.VideoCopy, "audioCopy", d.AudioCopy, "reason", d.Reason)
-			} else {
-				m.log.Info("playback delivery decision", "session", s.id, "decision", d.Kind, "audioCopy", d.AudioCopy, "reason", d.Reason)
+				attrs = append(attrs, "videoCopy", d.VideoCopy)
 			}
+			attrs = append(attrs, "audioCopy", d.AudioCopy, "reason", d.Reason)
+			if opening.Reason != "" {
+				attrs = append(attrs, "routeKbps", opening.RouteKbps, "sourceRouteKbps", opening.SourceRouteKbps, "openingReason", opening.Reason)
+			}
+			m.log.Info("playback delivery decision", attrs...)
 		}
 		m.noteDecisionTimeline(s, d)
 		m.emitEvent("update", s, nil)

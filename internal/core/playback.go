@@ -48,6 +48,14 @@ type VelaOpeningPolicy struct {
 	ObserveDelivery     func(int)
 }
 
+// VelaOpeningDecision describes the opening policy in playback decision logs.
+type VelaOpeningDecision struct {
+	RouteKbps, SourceRouteKbps int
+	Reason                     string
+}
+
+const VelaLANSeedOpening = "lan_seed"
+
 func (p VelaOpeningPolicy) Fits(peakKbps int) bool {
 	return (p.SustainableKbps <= 0 || peakKbps <= p.SustainableKbps) &&
 		(p.RouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.RouteKbps)*5) &&

@@ -473,6 +473,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 	format, transport, mime := playbackTransport(plan, audioOnly, b.Client, clientCaps.EffectiveAlwaysEncodeVideo())
+	var fileOpening frontend.VelaOpeningDecision
 	if plan.Decision.Kind == frontend.DecisionDirectPlay && plan.Decision.Reason != "original_runtime" &&
 		b.ChannelID == "" && !audioOnly && plan.HLS && (b.Client.HLS || b.Client.MSE) &&
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
@@ -481,19 +482,14 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 			strings.EqualFold(b.Client.Device.Platform, "web") && strings.EqualFold(plan.Media.Container, "mp4") &&
 			video.Codec == "h264" && !video.DolbyVision && video.ColorTransfer != "smpte2084" && video.ColorTransfer != "arib-std-b67" &&
 			frontend.ResolutionTier(video.Width, video.Height) == 2160
-		if format == frontend.StreamDirect || webSDR4K {
+		tryLANSeed := b.ABR != nil && b.ABR.NetworkClass == "unmetered" && b.ABR.EstimateSource == "seed" &&
+			b.SDRViewport == nil && !clientCaps.EffectiveAlwaysEncodeVideo() && !options.QualityPinned
+		if format == frontend.StreamDirect || webSDR4K || tryLANSeed {
 			fits := b.ABR == nil || b.ABR.NetworkClass != "metered" && b.ABR.SustainableBitrateKbps == 0
-			if admission, ok := i.host.Sessions.(interface {
-				VelaDirectOpeningFits(context.Context, frontend.SessionAccess, string, *frontend.VelaABRHint) bool
-			}); ok {
-				hint := b.ABR
-				if webSDR4K && hint.NetworkClass == "unmetered" && hint.SustainableBitrateKbps == 0 {
-					// A viewport alone says nothing about the link's capacity.
-					hint = nil
-				}
-				fits = admission.VelaDirectOpeningFits(r.Context(), i.access(r, v), s.ID, hint)
+			if admission, ok := i.host.Sessions.(frontend.VelaDirectOpeningAdmitter); ok {
+				fits, fileOpening = admission.VelaDirectOpeningFits(r.Context(), i.access(r, v), s.ID, b.ABR)
 			}
-			if fits && webSDR4K {
+			if fits && (webSDR4K || fileOpening.Reason == frontend.VelaLANSeedOpening) {
 				format, transport, mime = frontend.StreamDirect, "file", sourceMIME(plan.Media.Container)
 			} else if !fits {
 				format, transport, mime = frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
@@ -519,6 +515,9 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	stream := frontend.StreamRequest{
 		Format: format, Position: pos, LazyStart: true, PrimeOpening: format == frontend.StreamHLS && (b.discAuthored || b.TitleID != "" && !b.Queued && !audioOnly),
 		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS,
+	}
+	if format == frontend.StreamDirect {
+		stream.VelaFileOpening = fileOpening
 	}
 	if b.ABR != nil && format == frontend.StreamHLS && !audioOnly {
 		stream.VelaABR, stream.VelaOpening, stream.StartedDecision = b.ABR, &opening, &startedDecision

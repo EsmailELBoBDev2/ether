@@ -1524,6 +1524,14 @@ type VelaOpeningVariant struct {
 	Reason string
 }
 
+type VelaOpeningDecision = core.VelaOpeningDecision
+
+const VelaLANSeedOpening = core.VelaLANSeedOpening
+
+type VelaDirectOpeningAdmitter interface {
+	VelaDirectOpeningFits(context.Context, SessionAccess, string, *VelaABRHint) (bool, VelaOpeningDecision)
+}
+
 type StreamRequest struct {
 	// FinishHLSHandover receives a callback that releases the outgoing seek
 	// generation after the replacement plan has been published.
@@ -1532,6 +1540,7 @@ type StreamRequest struct {
 	VelaABR           *VelaABRHint        `json:",omitempty"`
 	VelaOpening       *VelaOpeningVariant `json:"-"`
 	VelaOpeningReason func(string) string `json:"-"`
+	VelaFileOpening   VelaOpeningDecision `json:"-"`
 
 	// StartedDecision receives the actual output on successful conversion.
 	// Playback DTOs use it when the stream differs from the advisory plan.

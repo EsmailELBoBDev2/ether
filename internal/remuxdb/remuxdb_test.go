@@ -168,6 +168,22 @@ func TestMatch(t *testing.T) {
 	}
 }
 
+func TestSelectedFileSizeDisambiguates(t *testing.T) {
+	file := core.SelectedReleaseFile{InfoHash: packHash, Path: "episode.mkv", Size: 100}
+	source := Source{Kind: "torrent", TorrentInfoHash: packHash, Filename: "season/episode.mkv"}
+	versions := []Version{
+		{ContentHash: "other", Size: 200, Sources: []Source{source}},
+		{ContentHash: "exact", Size: 100, Sources: []Source{source}},
+	}
+	if got, ok := matchSelectedFile(versions, file, true); !ok || got.ContentHash != "exact" {
+		t.Fatalf("exact-size file match = %+v, %v", got, ok)
+	}
+	versions[0].Size = 100
+	if _, ok := matchSelectedFile(versions, file, true); ok {
+		t.Fatal("ambiguous same-size basenames matched")
+	}
+}
+
 func TestServiceLooksUpInBackground(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

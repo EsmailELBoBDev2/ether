@@ -50,17 +50,16 @@ func (a *App) remuxDBTitle(ctx context.Context, title *core.Title) *core.Title {
 	if kind != core.TypeMovie && kind != core.TypeShow {
 		return title
 	}
-	if canonical := a.catalog.CachedMetadataMatch(ctx, kind, ids); canonical != 0 {
-		key = canonical
-	}
-	if key != 0 {
-		if stored, err := a.catalog.CachedTitle(ctx, key); err == nil && stored.Type == kind {
-			if title.Type == core.TypeEpisode {
-				copy.ShowIDs.IMDB = stored.IDs.IMDB
-			} else {
-				copy.IDs.IMDB = stored.IDs.IMDB
-			}
+	imdb := a.catalog.CachedIMDbID(ctx, key)
+	if imdb == "" {
+		if canonical := a.catalog.CachedMetadataMatch(ctx, kind, ids); canonical != 0 && canonical != key {
+			imdb = a.catalog.CachedIMDbID(ctx, canonical)
 		}
+	}
+	if title.Type == core.TypeEpisode {
+		copy.ShowIDs.IMDB = imdb
+	} else {
+		copy.IDs.IMDB = imdb
 	}
 	return &copy
 }

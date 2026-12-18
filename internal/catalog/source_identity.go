@@ -263,6 +263,28 @@ const (
 	externalTVDB core.MetadataSourceID = "@tvdb"
 )
 
+// CachedIMDbID reads the mirrored ID or a unique stored IMDb identity binding.
+func (c *Catalog) CachedIMDbID(ctx context.Context, key core.RatingKey) string {
+	key, err := c.ResolveTitleAlias(ctx, key)
+	if err != nil || (key.Kind() != core.KindMovie && key.Kind() != core.KindShow) {
+		return ""
+	}
+	if st, err := c.loadByKey(ctx, key); err == nil && st.t.IDs.IMDB != "" {
+		return st.t.IDs.IMDB
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT provider_id FROM catalog_identity
+ WHERE key=? AND kind=? AND provider=? LIMIT 2`, key, key.Kind(), externalIMDb)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var id string
+	if !rows.Next() || rows.Scan(&id) != nil || rows.Next() || rows.Err() != nil {
+		return ""
+	}
+	return id
+}
+
 func externalTitleRefs(typ core.MediaType, ids core.IDs) []core.ProviderRef {
 	var refs []core.ProviderRef
 	if strings.TrimSpace(ids.IMDB) != "" {

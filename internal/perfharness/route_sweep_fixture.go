@@ -173,16 +173,48 @@ func sweepPlexHubDiscovery() Step {
 				if strings.HasPrefix(hub.ID, "movie.toprated.genre.") {
 					setOnce(vars, "movieGenreHub", url.PathEscape(hub.ID))
 				}
-				if hub.ID == "movie.recentlyadded."+vars["movieSection"] && hub.More && strings.HasPrefix(hub.Key, "/") {
-					sep := "?"
-					if strings.Contains(hub.Key, "?") {
-						sep = "&"
-					}
-					setOnce(vars, "hubMore", hub.Key+sep+"X-Plex-Container-Start=0&X-Plex-Container-Size=24")
-					setOnce(vars, "hubMoreP2", hub.Key+sep+"X-Plex-Container-Start=24&X-Plex-Container-Size=24")
+				id, _, _ := strings.Cut(hub.ID, "@")
+				if id != "movie.recentlyadded."+vars["movieSection"] || !hub.More || !strings.HasPrefix(hub.Key, "/") {
+					continue
+				}
+				link, err := url.Parse(hub.Key)
+				if err != nil || link.Host != "" {
+					continue
+				}
+				for _, page := range []struct{ variable, start string }{{"hubMore", "0"}, {"hubMoreP2", "24"}} {
+					query := link.Query()
+					query.Set("X-Plex-Container-Start", page.start)
+					query.Set("X-Plex-Container-Size", "24")
+					link.RawQuery = query.Encode()
+					setOnce(vars, page.variable, link.String())
 				}
 			}
 		}}
+}
+
+// Fixture-backed reads must exercise the populated route, including the
+// second hub page. Leave ordinary sweep status and body checks in place.
+func sweepFixtureContract(step Step) Step {
+	switch {
+	case step.Path == "{hubMore}" || step.Path == "{hubMoreP2}" ||
+		strings.Contains(step.Path, "{studio}"):
+		step.ExpectedStatus = http.StatusOK
+		if sweepMethod(step) == http.MethodGet {
+			step.Accept = func(body []byte) bool {
+				var page struct {
+					MediaContainer struct {
+						Metadata []json.RawMessage
+					}
+				}
+				return json.Unmarshal(body, &page) == nil && len(page.MediaContainer.Metadata) > 0
+			}
+		}
+	case strings.Contains(step.Path, "{velaPageCollection}") ||
+		strings.Contains(step.Path, "{velaHomeRow}") ||
+		strings.Contains(step.Path, "{plexHistory}"):
+		step.ExpectedStatus = http.StatusOK
+	}
+	return step
 }
 
 // Use the same producers as the client matrix, but run them immediately

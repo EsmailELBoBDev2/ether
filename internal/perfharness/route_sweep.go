@@ -353,7 +353,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					} else if predecessorUnsettled {
 						sample.Issue = "cold request did not settle"
 					} else if request.skip == "" && pathOK {
-						step := request.step
+						step := sweepFixtureContract(request.step)
 						step.Name = request.key.Method + " " + request.key.Pattern
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status = res.Status

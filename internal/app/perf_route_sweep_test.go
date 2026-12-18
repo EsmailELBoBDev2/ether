@@ -212,11 +212,11 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 	at := perfGateNow().Unix()
 	firstMovie := core.MovieKey(perfharness.SweepAnchorMovie)
 	lastMovie := core.MovieKey(perfharness.SweepAnchorMovie + 95)
-	// Give both catalogues a full, eligible source for the movie genre
-	// shelf, independent of how many titles the recommendation engine ranks.
+	// Stock the genre shelf and both Recently Added continuation pages
+	// with the same released movies in each catalogue.
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles
-		SET rating=9.5, vote_count=25000, popularity=1000000, released_ts=?, primary_released_ts=?, added_at=?
-		WHERE key BETWEEN ? AND ?`, at-365*86400, at-365*86400, at, firstMovie, lastMovie); err != nil {
+		SET rating=9.5, vote_count=25000, popularity=1000000, released_ts=?, primary_released_ts=?
+		WHERE key BETWEEN ? AND ?`, at-86400, at-86400, firstMovie, lastMovie); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_genres (key,genre)

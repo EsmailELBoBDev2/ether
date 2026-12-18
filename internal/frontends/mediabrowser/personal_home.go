@@ -145,7 +145,7 @@ func (i *instance) policyGeneration(ctx context.Context) int64 {
 		return 0
 	}
 	gen, err := src.PolicyGeneration(ctx)
-	if err != nil || gen < 0 {
+	if err != nil {
 		return 0
 	}
 	return gen

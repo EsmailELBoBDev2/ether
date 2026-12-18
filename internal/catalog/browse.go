@@ -937,12 +937,11 @@ func membershipFilter(f core.Filter) core.Filter {
 
 func (c *Catalog) readTitleMembership(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
 	f = membershipFilter(f)
-	f.IncludeKeys = keys
-	where, args, err := c.browseWhereMode(f, true)
+	where, args, err := c.browseWhereForCandidates(f, true, browseAllTiers, c.config(), c.now().Unix(), false, true)
 	if err != nil {
 		return err
 	}
-	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT t.key FROM catalog_titles AS t WHERE `+where, args...)
+	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), keyedTitleRows(c.db, "t.key", "", where), append([]any{ratingKeyJSON(keys)}, args...)...)
 	if err != nil {
 		return err
 	}

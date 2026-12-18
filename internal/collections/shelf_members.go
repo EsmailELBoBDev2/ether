@@ -9,7 +9,7 @@ import (
 
 func readPluginShelfMembers(ctx context.Context, tx *sql.Tx, id int64) (map[core.RatingKey]bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT key, shared FROM collections_members WHERE spec_id=? AND key>? AND key<?`,
-		id, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq)
+		id, core.LocalKey(0), core.AllocatedEpisodeBase)
 	if err != nil {
 		return nil, err
 	}
@@ -21,7 +21,9 @@ func readPluginShelfMembers(ctx context.Context, tx *sql.Tx, id int64) (map[core
 		if err := rows.Scan(&key, &shared); err != nil {
 			return nil, err
 		}
-		prior[key] = shared != 0
+		if key.IsPluginKey() {
+			prior[key] = shared != 0
+		}
 	}
 	return prior, rows.Err()
 }
@@ -29,7 +31,7 @@ func readPluginShelfMembers(ctx context.Context, tx *sql.Tx, id int64) (map[core
 func changedPluginShelfMembers(prior map[core.RatingKey]bool, keys []core.RatingKey, unshared map[core.RatingKey]bool) []core.RatingKey {
 	var changed []core.RatingKey
 	for _, key := range keys {
-		if !key.IsPluginItemKey() {
+		if !key.IsPluginKey() {
 			continue
 		}
 		shared, known := prior[key]

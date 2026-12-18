@@ -735,7 +735,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	if expected != resolved {
 		// Spec edits can change the share label of unchanged picks.
 		for _, key := range keys {
-			if key.IsPluginItemKey() {
+			if key.IsPluginKey() {
 				changed = append(changed, key)
 			}
 		}

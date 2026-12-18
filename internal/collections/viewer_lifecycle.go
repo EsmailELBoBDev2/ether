@@ -22,7 +22,7 @@ func init() {
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT m.key FROM collections_members m
 			JOIN collections_specs s ON s.id=m.spec_id WHERE s.owner_user_id=? AND s.builtin=0 AND m.shared=1
-			AND m.key>? AND m.key<?`, viewerID, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq)
+			AND m.key>? AND m.key<?`, viewerID, core.LocalKey(0), core.AllocatedEpisodeBase)
 		if err != nil {
 			return err
 		}
@@ -33,7 +33,9 @@ func init() {
 				rows.Close()
 				return err
 			}
-			keys = append(keys, key)
+			if key.IsPluginKey() {
+				keys = append(keys, key)
+			}
 		}
 		err = rows.Err()
 		rows.Close()

@@ -301,10 +301,12 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 				home.Hub.Collections = append(home.Hub.Collections, *entry.Collection)
 			case entry.Playlist != nil:
 				card := core.Title{Key: entry.Playlist.Key, Title: entry.Playlist.Title, Type: "playlist"}
-				if art, ok := svc.artwork.(interface {
-					ArtPath(context.Context, frontend.ArtworkRequest, string) (string, int, error)
-				}); ok {
-					card.PosterPath, _, _ = art.ArtPath(ctx, frontend.ArtworkRequest{Viewer: viewer, Device: req.Device, Item: card.Key}, "poster")
+				if !personalize.AppPageKeysOnly(ctx) {
+					if art, ok := svc.artwork.(interface {
+						ArtPath(context.Context, frontend.ArtworkRequest, string) (string, int, error)
+					}); ok {
+						card.PosterPath, _, _ = art.ArtPath(ctx, frontend.ArtworkRequest{Viewer: viewer, Device: req.Device, Item: card.Key}, "poster")
+					}
 				}
 				home.Items = append(home.Items, card)
 			case entry.LiveChannel != nil:

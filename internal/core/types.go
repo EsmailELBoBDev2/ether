@@ -796,7 +796,7 @@ type ClientCaps struct {
 	RestartRangeStart int64 `json:"-"`
 	// NoDeviceFit selects a source for storage or availability without a playback device.
 	NoDeviceFit                  bool       `json:"-"`
-	Screen                       ScreenSize `json:"screen,omitzero"`
+	Screen                       ScreenSize `json:"-"`
 	ImageSubtitleWindowsExplicit bool       `json:"imageSubtitleWindowsExplicit,omitempty"`
 	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.
 	StaticRead         bool `json:"-"`

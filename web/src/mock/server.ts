@@ -177,7 +177,6 @@ export interface FakeOptions {
   /** Preview the global disc-menu switch. */
   discMenus?: "on" | "off" | "locked";
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
-  screenFitDemo?: boolean;
   remoteBudgetDemo?: boolean;
   encodeSpeedDemo?: boolean;
   pausedSessionDemo?: boolean;
@@ -1188,14 +1187,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const watchlistChanges = new Map<string, boolean>();
   const savedForViewer = (viewerId: number, key: string) =>
     watchlistChanges.get(`${viewerId}:${key}`) ?? Number(key.slice(-2)) % 4 === 0;
-  const releaseConsole = createReleaseConsoleMock(catalog, opts.screenFitDemo);
+  const releaseConsole = createReleaseConsoleMock(catalog);
   const trash = createTrashMock();
   const maintenance = createMaintenance(opts.hostedHealth);
   const experience = createExperienceMock(
     undefined,
     releaseConsole.samplePlay(),
     opts.sourceCooldown,
-    opts.screenFitDemo,
     opts.viewerConnectionDemo,
   );
   const sites = createSitesMock();
@@ -2654,9 +2652,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 TitleName: "Saturday Football",
                 Username: "Sam Rivera",
                 Client: {
-                  product: opts.screenFitDemo ? "Plex Web" : "Plex for Apple TV",
-                  deviceName: opts.screenFitDemo ? "MacBook Pro" : "Living Room",
-                  platform: opts.screenFitDemo ? "Chrome" : "tvOS",
+                  product: "Plex for Apple TV",
+                  deviceName: "Living Room",
+                  platform: "tvOS",
                 },
                 Decision: "copy",
                 decisionVideoCopy: true,
@@ -2689,7 +2687,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 Key: session.key,
                 ratingKey: Number(session.key) || 0,
                 TitleName: `${session.title} (${session.year})`,
-                ...(opts.screenFitDemo ? { screen: { width: 2560, height: 1440 } } : {}),
                 Username: "Sam Rivera",
                 Client: {
                   product: opts.household ? "Jellyfin" : "Plex for Apple TV",

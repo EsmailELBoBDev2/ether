@@ -1527,6 +1527,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	var choiceReason string
 	var rememberedVersion bool
+	allowScreenEncodeLimit := core.IsAutoVersionSelector(req.Prefer) && !req.Client.Download &&
+		req.Client.BroadcastBitrateKbps == 0 && req.PreferVideoCodec == "" && req.Client.PreferredSourceHeight == 0 &&
+		dec.effect.choice.source != ProfileFromRule && req.Client.QualityRuleMaxHeight == 0 && req.Client.QualityRuleMaxBitrateKbps == 0
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
 	if core.IsAutoVersionSelector(requestedPreference) &&
@@ -1610,13 +1613,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if resolved != nil {
 			copy := *resolved
 			copy.ProfileIdentity = profileIdentity
-			if choiceReason == "" && trace.Pinned != copy.Release.ID && core.IsAutoVersionSelector(req.Prefer) &&
-				!req.Client.Download && req.Client.BroadcastBitrateKbps == 0 && req.PreferVideoCodec == "" &&
-				req.Client.PreferredSourceHeight == 0 && req.Client.Screen.ReleaseCeiling() > 0 {
-				copy.Screen = req.Client.Screen
-			} else {
-				copy.Screen = core.ScreenSize{}
-			}
+			copy.AllowScreenEncodeLimit = allowScreenEncodeLimit && choiceReason == "" && trace.Pinned != copy.Release.ID
 			resolved = &copy
 			failedReleases = rejectedAttemptedReleaseIDs(&trace, resolved.Release.ID)
 			// A Plex playQueue probe and its decision request are separate
@@ -1676,6 +1673,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if pin != nil {
 		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
 	}
+	allowScreenEncodeLimit = allowScreenEncodeLimit && (pin == nil || pin.Fallback)
 	trace.PinStatus = pinNote
 	if pin != nil && pin.Fallback && (exclude[pin.Release.ID] || excludedByRelease(req.ExcludeReleases, pin.Release)) {
 		// This playback already tried the preference; do not record a

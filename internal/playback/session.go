@@ -417,18 +417,18 @@ type session struct {
 	originalRecoveryTried bool
 	originalRevision      string
 
-	cur                *generation
-	virtualGen         *generation // generation whose layout virtual mirrors
-	gens               int
-	tried              []string
-	preference         string // owner's preferred release when the session opened
-	preferenceFailed   bool   // the session tried the preference and fell back; survives unpause
-	alternates         []core.Release
-	altVersionSelector string // slot selector carried by alternates when a slot pick fails over
-	altScreen          core.ScreenSize
-	altQualityFallback string // fallback note carried by alternates when a stepped-down pick fails over
-	failovers          int
-	downFailovers      int
+	cur                  *generation
+	virtualGen           *generation // generation whose layout virtual mirrors
+	gens                 int
+	tried                []string
+	preference           string // owner's preferred release when the session opened
+	preferenceFailed     bool   // the session tried the preference and fell back; survives unpause
+	alternates           []core.Release
+	altVersionSelector   string // slot selector carried by alternates when a slot pick fails over
+	altScreenEncodeLimit bool
+	altQualityFallback   string // fallback note carried by alternates when a stepped-down pick fails over
+	failovers            int
+	downFailovers        int
 	// downMisses counts speed-driven down-failovers that found no
 	// lower-bitrate release. They count toward MaxDownFailovers so a
 	// source that stays too slow cannot retry forever.
@@ -838,7 +838,6 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		res := *g.res
 		ps.Resolution = &res
 		ps.QualityFallback = cmp.Or(s.clientLinkQuality, res.QualityFallback)
-		ps.Screen = res.Screen
 		ps.Source = g.src
 		ps.Info = g.infoSnapshot()
 		ps.AudioFallback = g.audioFallback
@@ -991,14 +990,14 @@ func (s *session) setAlternateMeta(res *core.Resolution) {
 	s.mu.Lock()
 	s.altVersionSelector = res.VersionSelector
 	s.altQualityFallback = res.QualityFallback
-	s.altScreen = res.Screen
+	s.altScreenEncodeLimit = res.AllowScreenEncodeLimit
 	s.mu.Unlock()
 }
 
-func (s *session) alternateMeta() (string, string, core.ScreenSize) {
+func (s *session) alternateMeta() (string, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.altVersionSelector, s.altQualityFallback, s.altScreen
+	return s.altVersionSelector, s.altQualityFallback, s.altScreenEncodeLimit
 }
 func (g *generation) sourceFailure() error {
 	g.mu.Lock()

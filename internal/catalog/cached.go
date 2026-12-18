@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -412,8 +413,32 @@ func (c *Catalog) snapshotTimeAndGeneration(ctx context.Context) (time.Time, uin
 	return c.now(), c.WriteGeneration()
 }
 
+type pageTitleSnapshotsKey struct{}
+
+// WithPageTitleSnapshots shares complete title reads across the stages of a
+// bounded Home or library page. A new catalogue generation gets a new memo.
+func WithPageTitleSnapshots(ctx context.Context) context.Context {
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
+	return context.WithValue(ctx, pageTitleSnapshotsKey{}, true)
+}
+
+func (c *Catalog) titleSnapshots(ctx context.Context, gen uint64, minute int64) *searchTitleSnapshots {
+	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+		return snapshot
+	}
+	if enabled, _ := ctx.Value(pageTitleSnapshotsKey{}).(bool); !enabled {
+		return nil
+	}
+	snapshot, _ := reqmemo.Snapshot(ctx, fmt.Sprintf("catalog:page-titles:%p:%p:%d:%d", c, c.metadataReader(ctx), gen, minute), func() (*searchTitleSnapshots, error) {
+		return &searchTitleSnapshots{titles: make(map[core.RatingKey]storedTitle)}, nil
+	})
+	return snapshot
+}
+
 func (c *Catalog) storedSnapshot(ctx context.Context, key core.RatingKey, gen uint64, minute int64) (storedTitle, bool) {
-	snapshot := c.searchSnapshots(ctx)
+	snapshot := c.titleSnapshots(ctx, gen, minute)
 	if snapshot != nil {
 		snapshot.mu.Lock()
 		st, ok := snapshot.titles[key]
@@ -445,7 +470,7 @@ func (c *Catalog) snapshotTitle(ctx context.Context, key core.RatingKey, gen uin
 }
 
 func (c *Catalog) rememberStoredSnapshot(ctx context.Context, gen uint64, minute int64, items []storedTitle) {
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		defer snapshot.mu.Unlock()
 		for _, st := range items {
@@ -461,7 +486,7 @@ func (c *Catalog) rememberStoredSnapshot(ctx context.Context, gen uint64, minute
 }
 
 func (c *Catalog) rememberTitleSnapshots(ctx context.Context, gen uint64, minute int64, items []core.Title) {
-	if core.SearchMemoFrom(ctx) == nil {
+	if c.titleSnapshots(ctx, gen, minute) == nil {
 		c.rememberTitles(gen, minute, items)
 		return
 	}

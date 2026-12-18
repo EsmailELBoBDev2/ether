@@ -142,13 +142,15 @@ func (c *Catalog) readStoredTitle(ctx context.Context, key core.RatingKey, requi
 	st.t = items[0]
 	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
 	if !deferred && !(minimum && !st.detail) && cacheStoredTitle(key.Kind()) {
+		if !refresh {
+			c.rememberStoredSnapshot(ctx, gen, minBucket, []storedTitle{*st})
+			return st, nil
+		}
 		c.cacheMu.Lock()
 		if c.writeGen.Load() == gen && c.minuteBucket() == minBucket {
-			if refresh {
-				// Replace the entry only after the fresh read succeeds, so
-				// concurrent readers can keep using the existing snapshot.
-				delete(c.titleCache, key)
-			}
+			// Replace the entry only after the fresh read succeeds, so
+			// concurrent readers can keep using the existing snapshot.
+			delete(c.titleCache, key)
 			cp := *st
 			cp.t = cloneTitle(st.t)
 			c.putSnapshotLocked(key, gen, minBucket, cp)

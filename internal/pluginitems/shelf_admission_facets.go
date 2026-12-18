@@ -1,6 +1,18 @@
 package pluginitems
 
-import "strconv"
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/plugins"
+)
 
 // A facet seek supplies an equality prefix to the admission order index.
 type shelfFacetSeek struct {
@@ -46,4 +58,75 @@ func shelfFacetSeeks(c browseFacetClause) []shelfFacetSeek {
 		}
 	}
 	return out
+}
+
+// Declared shelf filters are finite and known when a policy is published.
+// Index the whole predicate so an intersection of common facets can be
+// empty without scanning the postings of either facet.
+type shelfDeclaredScope struct {
+	Key, Predicate string
+	Args           []any
+}
+
+func declaredShelfScopes(decl plugins.MediaKindMeta, pg bool) []shelfDeclaredScope {
+	var shelves []plugins.KindLibraryShelf
+	shelves = append(shelves, decl.Library.Shelves...)
+	for _, tab := range decl.Library.Tabs {
+		shelves = append(shelves, tab.Shelves...)
+	}
+	var scopes []shelfDeclaredScope
+	seen := make(map[string]bool)
+	for _, shelf := range shelves {
+		scope := declaredShelfScope(BrowseQuery{Facets: shelf.EffectiveFilters()}, decl, pg)
+		if scope.Key != "" && !seen[scope.Key] {
+			scopes = append(scopes, scope)
+			seen[scope.Key] = true
+		}
+	}
+	slices.SortFunc(scopes, func(a, b shelfDeclaredScope) int { return strings.Compare(a.Key, b.Key) })
+	return scopes
+}
+
+func declaredShelfScope(q BrowseQuery, decl plugins.MediaKindMeta, pg bool) shelfDeclaredScope {
+	types := make(map[string]string, len(decl.Fields))
+	for _, field := range decl.Fields {
+		types[field.Key] = field.Type
+	}
+	clauses, impossible := collectBrowseFieldClauses(q, types, declaredPeopleFields(decl))
+	if impossible || len(clauses) == 0 || len(clauses) == 1 && len(shelfFacetSeeks(clauses[0])) > 0 {
+		return shelfDeclaredScope{}
+	}
+	var where strings.Builder
+	var args []any
+	for _, clause := range clauses {
+		appendBrowseClauseSQL(&where, &args, clause, types, pg)
+	}
+	if where.Len() == 0 {
+		return shelfDeclaredScope{}
+	}
+	predicate := strings.TrimPrefix(where.String(), " AND ")
+	encoded, _ := json.Marshal(args)
+	sum := sha256.Sum256(append([]byte(predicate+"\x00"), encoded...))
+	return shelfDeclaredScope{hex.EncodeToString(sum[:]), predicate, args}
+}
+
+func writeDeclaredShelfScopes(ctx context.Context, tx *sql.Tx, library core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
+	const insert = `INSERT INTO plugin_shelf_admission_facet
+	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible)
+	SELECT a.library_id,a.policy_hash,a.item_ref,a.level,'','declared',CAST(? AS TEXT),
+	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible
+	FROM plugin_shelf_admission a JOIN plugin_items i ON i.item_ref=a.item_ref
+	WHERE a.library_id=? AND a.policy_hash=? AND (`
+	for _, scope := range p.scopes {
+		query := insert + scope.Predicate + ")"
+		args := append([]any{scope.Key, library, p.hash}, scope.Args...)
+		if dirty {
+			query += " AND a.item_ref IN (SELECT item_ref FROM plugin_shelf_admission_dirty WHERE library_id=?)"
+			args = append(args, library)
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

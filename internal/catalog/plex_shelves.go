@@ -159,7 +159,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
  SELECT ` + entityOf + ` AS entity FROM state_watch w WHERE w.user_id=? AND w.last_viewed_at>0 AND w.last_viewed_at>=? AND ` + watchable + `
  UNION SELECT ` + entityOf + ` FROM state_watch w WHERE w.user_id=? AND w.last_viewed_at<=0 AND ` + watchable + `
  UNION SELECT old.entity FROM old_entities old WHERE EXISTS (
-  SELECT 1 FROM catalog_titles WHERE (` + deckPremiereEntity + `)=old.entity AND released_ts>=? AND ` + deckPremierePredicate + `
+  SELECT 1 FROM catalog_titles` + c.indexedBy("plex_deck_premieres_by_entity") + ` WHERE (` + deckPremiereEntity + `)=old.entity AND released_ts>=? AND ` + deckPremierePredicate + `
   LIMIT 1 OFFSET 0
  )
 ), mine AS MATERIALIZED (
@@ -256,7 +256,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 		}
 		anchors[key] = anchor
 		at[key] = len(keys)
-		keys = append(keys, key)
+		keys = append(keys, int64(key))
 	}
 	if err := clocks.Err(); err != nil {
 		clocks.Close()
@@ -272,7 +272,8 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 	}
 	var rows []core.Title
 	if len(keys) > 0 {
-		rows, err = c.queryTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t WHERE t.key IN (`+placeholders(len(keys))+`)`, keys...)
+		member, args := c.jsonHydrationKeys(keys)
+		rows, err = c.queryTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t WHERE t.key IN (`+member+`)`, args...)
 		slices.SortFunc(rows, func(a, b core.Title) int { return at[a.Key] - at[b.Key] })
 	}
 	return core.WatchPage{Page: core.Page{Items: rows, Total: total}, Anchors: anchors}, err

@@ -703,7 +703,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 		for i, key := range part {
 			args[i] = int64(key)
 		}
-		ph, bound := c.hydrationKeys(args)
+		ph, bound := c.jsonHydrationKeys(args)
 		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, bound...)
 		if err != nil {
 			return nil, err

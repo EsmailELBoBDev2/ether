@@ -212,6 +212,31 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	s.write(w, r, mc)
 }
 
+func (s *Server) historyTitles(ctx context.Context, keys []frontend.RatingKey) []frontend.Title {
+	reader, ok := s.catalog().(interface {
+		StoredHistoryTitles(context.Context, []frontend.RatingKey) ([]frontend.Title, error)
+	})
+	if !ok {
+		return s.getTitles(ctx, keys)
+	}
+	var catalogKeys, pluginKeys []frontend.RatingKey
+	for _, key := range keys {
+		if s.isExpKindKey(key) {
+			pluginKeys = append(pluginKeys, key)
+		} else {
+			catalogKeys = append(catalogKeys, key)
+		}
+	}
+	titles, err := reader.StoredHistoryTitles(ctx, catalogKeys)
+	if err != nil {
+		s.log.Debug("read stored history titles", "err", err)
+	}
+	for _, title := range s.kindItemsBatch(ctx, FromContext(ctx), pluginKeys) {
+		titles = append(titles, title)
+	}
+	return titles
+}
+
 type visibleHistoryRow struct {
 	raw      frontend.HistoryCursor
 	metadata model.HistoryMetadata
@@ -222,7 +247,7 @@ func (s *Server) visibleHistory(ctx context.Context, pr *Request, dir *plexAccou
 	for _, h := range hist {
 		keys = append(keys, h.Key)
 	}
-	titles := s.getTitles(ctx, dedupeKeys(keys))
+	titles := s.historyTitles(ctx, dedupeKeys(keys))
 	byKey := map[frontend.RatingKey]*frontend.Title{}
 	for i := range titles {
 		byKey[titles[i].Key] = &titles[i]
@@ -238,6 +263,13 @@ func (s *Server) visibleHistory(ctx context.Context, pr *Request, dir *plexAccou
 	secs := s.sectionsForTitles(ctx, attributed)
 	ctx = s.withRatingBatch(ctx, pr.User, attributed)
 	vis := s.visibilityCtx(ctx)
+	ctx = frontend.WithCatalogViewer(ctx, pr.User)
+	if policy, ok := vis.Policy.(frontend.VisibilityEvidencePreparer); ok && len(attributed) > 0 {
+		ctx = policy.PrepareVisibilityEvidence(ctx, pr.User, attributed)
+	}
+	if vis.PrepareTitleChecks != nil {
+		ctx = vis.PrepareTitleChecks(ctx, pr.User, attributed)
+	}
 	visible := map[frontend.RatingKey]bool{}
 	var rows []visibleHistoryRow
 	for _, h := range hist {

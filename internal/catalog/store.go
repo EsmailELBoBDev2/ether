@@ -188,7 +188,7 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 	if len(missing) == 0 {
 		return out, nil
 	}
-	ph, args := c.hydrationKeys(missing)
+	ph, args := c.jsonHydrationKeys(missing)
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -477,7 +477,13 @@ const episodeAirStampSQL = "COALESCE(p.air_ts,CASE WHEN e.earliest_ts=t.released
 
 func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet) error {
 	keys := args
-	ph, args := c.hydrationKeys(args)
+	pg := store.DialectOf(c.db) == store.Postgres
+	var ph string
+	if pg {
+		ph, args = c.hydrationKeys(keys)
+	} else {
+		ph, args = c.jsonHydrationKeys(keys)
+	}
 	// The first part names the columns the outer select reads.
 	var parts []string
 	part := func(key, tag, a, b, c, d, e, f, g, extra, from string, theatrical ...string) {
@@ -491,7 +497,6 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		}
 		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+`, `+cinema+` FROM `+from)
 	}
-	pg := store.DialectOf(c.db) == store.Postgres
 	var batchKeys []core.RatingKey
 	if pg && set&(factTrailers|factSet(core.FactHomeRelease)) != 0 {
 		batchKeys = make([]core.RatingKey, len(keys))
@@ -508,34 +513,25 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 
 	if set&factEpisodeAirLoaded == 0 {
-		var episodes []core.RatingKey
+		joins := ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
+		stamp := "CAST(" + episodeAirStampSQL + " AS TEXT)"
 		if pg {
+			var episodes []core.RatingKey
 			for _, arg := range keys {
 				key := core.RatingKey(arg.(int64))
 				if items[idx[key][0]].Type == core.TypeEpisode {
 					episodes = append(episodes, key)
 				}
 			}
-		} else {
-			for i := range items {
-				if items[i].Type == core.TypeEpisode {
-					episodes = append(episodes, items[i].Key)
-					break
-				}
-			}
-		}
-		if len(episodes) > 0 {
-			joins := ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
-			stamp := "CAST(" + episodeAirStampSQL + " AS TEXT)"
-			if pg {
+			if len(episodes) > 0 {
 				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
 					`catalog_titles t`+joins+` WHERE t.type='episode' AND `+keyedWhere("t.key", episodes))
-			} else {
-				// With JSON-bound keys SQLite can prefer a type index and
-				// walk every episode. key is the rowid (INTEGER PRIMARY KEY).
-				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
-					`catalog_titles t NOT INDEXED`+joins+` WHERE t.type='episode' AND t.key IN (`+ph+`)`)
 			}
+		} else {
+			// Force rowid probes for the page keys. SQLite can otherwise
+			// prefer a type index and walk every episode in the catalogue.
+			part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
+				`catalog_titles t NOT INDEXED`+joins+` WHERE t.type='episode' AND t.key IN (`+ph+`)`)
 		}
 	}
 	if set&factTrailers != 0 {

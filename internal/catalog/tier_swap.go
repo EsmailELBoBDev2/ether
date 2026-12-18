@@ -143,6 +143,7 @@ var tierPinnedIndexes = func() map[string]bool {
 		}
 	}
 	indexes["catalog_franchise_member_order"] = true
+	indexes["plex_deck_premieres_by_entity"] = true
 	indexes["catalog_episode_release_asc"] = true
 	indexes["catalog_episode_release_desc"] = true
 	indexes["catalog_episode_count_keys"] = true

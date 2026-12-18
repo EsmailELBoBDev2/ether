@@ -410,6 +410,7 @@
   "m_00e5fec32664bb": "Välj läget för omkodning om logotypen inte behövs i varje ström.",
   "m_00e671231e3913": "Installera ändå nu",
   "m_00e73646b3c819": "Döljer biblioteket i alla appar men behåller det i konsolen. Titlar, visningshistorik och inställningar sparas som de är.",
+  "m_00e75bf71fe4d3": "Kontrollera kostnadsfria källor (standard)",
   "m_00e7746cb47eab": "Tar bort…",
   "m_00e7d32aec1d49": {
     "one": "{count} VOD-post överhoppad",
@@ -14238,6 +14239,7 @@
   "m_1ddb655183b70e": "Inaktuellt",
   "m_1ddc6eb2aa3316": "Tom kanal",
   "m_1ddc7bc5f72e36": "Sagan om ringen och Hobbit-trilogierna.",
+  "m_1ddc9ca76586ba": "När en titelsida öppnas",
   "m_1ddd7135a1e9ee": "Betygsmärken",
   "m_1ddd942303a787": "Källstorlek ej registrerad",
   "m_1dde04f5586018": "Usenet-leverantörer efter nedladdad data",
@@ -14385,6 +14387,7 @@
   "m_1e29e15a54e224": "Clearlogo · frostat fält · övre flik · bokmärke",
   "m_1e2a20772a7563": "En nedladdning åt tittaren använder bara en kopia vars video inte behöver konverteras i vald kvalitet. Finns ingen sådan kopia, skapas ingen nedladdning. Det här valet gäller oberoende av inställningen för uppspelning.",
   "m_1e2a82d12819b8": "API-token återkallat",
+  "m_1e2ac50de39849": "Sök i alla källor",
   "m_1e2b0deba6515d": "Plex-appar visar uppgifter från Plex för matchade titlar. Andra appar fortsätter använda TMDB.",
   "m_1e2b7d2f39a29a": "Importera källa",
   "m_1e2d624374eb4b": "Ange ett tal som är noll eller högre.",

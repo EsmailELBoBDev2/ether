@@ -345,6 +345,8 @@ type searchCacheEntry struct {
 	incomplete      bool
 	incompleteScope string
 	sharedSearch    bool
+	titlePage       bool
+	pageGather      *core.SearchGather
 	refreshed       time.Time
 	results         []core.Release
 	// private holds the private copies the search saw
@@ -2143,6 +2145,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		searchCtx = withSeasonSplit(ctx, wantedAudio(profile, req.User, s.catalogLanguage()), t)
 	}
 	cachedIncomplete := false
+	reusedTitlePage := false
 	var handoff *usenetSearchHandoff
 	var newlyArrived []core.Release
 	if !cached && route != nil && route.fallback && route.search != nil {
@@ -2178,7 +2181,17 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			sreq.Fresh = false
 		}
 		finishSearch := core.SourceSelectionStage(ctx, "indexer_search")
-		results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
+		if entry, ok := s.titlePageSearchAnswer(sreq); ok && !forceFresh && playbackSearch(ctx) {
+			sreq = withSearchEnrichment(sreq, entry.req)
+			sreq.Daily = entry.req.Daily
+			results, cached, reusedTitlePage = slices.Clone(entry.results), true, true
+			core.NotePrivateHashes(searchCtx, entry.private)
+			if !entry.gapUntil.IsZero() {
+				core.NoteSearchGap(searchCtx, entry.gapUntil)
+			}
+		} else {
+			results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
+		}
 		finishSearch()
 		_, gapOnly := hitCoverage.GapOnly()
 		cachedIncomplete = cached && hitCoverage.Incomplete() && !gapOnly
@@ -2906,7 +2919,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// are still answering alternative queries. Start one rescue after the
 	// hedge delay. Rank its rows only if the primary slate cannot play.
 	var rescueReady <-chan rescueAnswer
-	if coldPlay(ctx) && rcfg.HealthRace != 1 && !rescueHandled && searchErr == nil &&
+	if coldPlay(ctx) && rcfg.HealthRace != 1 && !rescueHandled && !reusedTitlePage && searchErr == nil &&
 		!core.CachedIndexerSearch(ctx) && len(cands) > 0 && len(cands) <= 2 && !cands[0].verified &&
 		protocolOf(cands[0].rel) == core.ProtocolUsenet {
 		rescueCtx, cancel := context.WithCancel(ctx)
@@ -3599,6 +3612,9 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		if !entry.incomplete || core.CachedIndexerSearch(ctx) {
 			return true
 		}
+		if core.CompleteDetailSearch(ctx) {
+			return false
+		}
 		if entry.incompleteScope != "" && (early == nil || entry.incompleteScope != early.shareKey) {
 			return false
 		}
@@ -3864,6 +3880,9 @@ func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry
 	// Play callers can reuse the shared answer. A picker refill must confirm
 	// an empty answer against its own query before removing configured slots.
 	entry.sharedSearch = ls.sharePlay
+	if core.CompleteDetailSearch(ctx) {
+		entry.pageGather = core.SearchGatherFrom(ctx)
+	}
 	// A drawer's episode search can include rows derived from a season
 	// answer. Keep those results out of the per-episode cache.
 	if core.SeasonLookupFrom(ctx) == nil || entry.req.Type != core.TypeEpisode || entry.req.Episode <= 0 {
@@ -3891,6 +3910,11 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 	}
 	now := s.now()
 	old := s.searchCache[key]
+	if entry.pageGather != nil && !old.forgotten && now.Before(old.expires) &&
+		old.serves(entry.req) && old.pageGather != entry.pageGather {
+		s.mu.Unlock()
+		return
+	}
 	// A shared Play search can finish after the refill confirmed the empty answer.
 	if entry.emptyFromSharedSearch() && old.completeForVersionSlots() && len(old.results) == 0 && now.Before(old.expires) && old.serves(entry.req) {
 		s.mu.Unlock()

@@ -416,6 +416,7 @@
   "m_00e5fec32664bb": "Usa Durante la conversión salvo que necesites el logotipo en todas las reproducciones.",
   "m_00e671231e3913": "Instalar ahora de todos modos",
   "m_00e73646b3c819": "Oculta la biblioteca en todas las aplicaciones y la conserva en la consola. Mantiene los títulos, el historial y los ajustes.",
+  "m_00e75bf71fe4d3": "Consultar fuentes gratuitas (predeterminado)",
   "m_00e7746cb47eab": "Eliminando…",
   "m_00e7d32aec1d49": {
     "many": "{count} entradas VOD omitidas",
@@ -14514,6 +14515,7 @@
   "m_1ddb655183b70e": "Sin actualizar",
   "m_1ddc6eb2aa3316": "Canal en blanco",
   "m_1ddc7bc5f72e36": "Trilogías de El Señor de los Anillos y El Hobbit.",
+  "m_1ddc9ca76586ba": "Al abrir la página de un título",
   "m_1ddd7135a1e9ee": "Insignias de valoración",
   "m_1ddd942303a787": "Tamaño de origen no registrado",
   "m_1dde04f5586018": "Proveedores de Usenet por datos descargados",
@@ -14664,6 +14666,7 @@
   "m_1e29e15a54e224": "Clearlogo · barra esmerilada · muesca superior · marcador",
   "m_1e2a20772a7563": "Solo se prepara una descarga si hay una copia con vídeo que no necesite convertirse en la calidad elegida. Es independiente del ajuste de reproducción.",
   "m_1e2a82d12819b8": "Token de API revocado",
+  "m_1e2ac50de39849": "Buscar en todas las fuentes",
   "m_1e2b0deba6515d": "Plex muestra los datos de Plex para los títulos reconocidos. Las demás aplicaciones siguen usando TMDB.",
   "m_1e2b7d2f39a29a": "Importar fuente",
   "m_1e2d624374eb4b": "Introduce un número igual o mayor que cero.",

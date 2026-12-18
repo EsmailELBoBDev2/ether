@@ -130,6 +130,7 @@ type hostServices struct {
 // Server is the PMS API handler. It is an http.Handler; call Close on
 // shutdown to stop background work and notification streams.
 type Server struct {
+	titlePages          titlePageLookups
 	liveFavoriteJobs    *bgQueue
 	liveFavoriteRefresh sync.Map
 	watchFallbackMu     sync.Mutex
@@ -920,6 +921,9 @@ func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
 // Close stops background goroutines and disconnects notification clients.
 func (s *Server) Close() error {
 	s.once.Do(func() {
+		s.titlePages.mu.Lock()
+		s.titlePages.closed = true
+		s.titlePages.mu.Unlock()
 		s.unauthorized.Swap(nil).Close()
 		s.subtitleAdmissionMu.Lock()
 		s.subtitleAdmissionClosed = true

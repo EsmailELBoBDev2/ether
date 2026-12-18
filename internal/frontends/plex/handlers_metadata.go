@@ -261,9 +261,22 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	var mc *model.MediaContainer
 	var detailProbeTitle *frontend.Title
+	var titlePage *frontend.Title
+	var pageOrder uint64
+	var lookupPage bool
 	var relatedResult <-chan *model.Related
+	_, pageSource := s.svc().variants.(titlePageSource)
+	nativePageRead := pageSource && r.Method == http.MethodGet && !pr.HasPage && !pr.excludeMedia && titlePageClient(pr)
+	if nativePageRead && titlePageOpen(r, pr, q) {
+		pageOrder = s.titlePages.order.Add(1)
+	}
+	pageHandled := false
 	pending := false
 	for _, k := range keys {
+		pageOpen := pageOrder != 0 && (k.Kind() == frontend.KindMovie || k.Kind() == frontend.KindEpisode || k.Kind() == frontend.KindShow)
+		// The live invalidation can send a lean GET for the open page.
+		// Choose its path here, before refill, warm-up or file checks.
+		pageHandled = pageOpen || nativePageRead && s.hasOpenTitlePage(pr, k)
 		var md model.Metadata
 		switch k.Kind() {
 		case frontend.KindCollection, frontend.KindSmart:
@@ -344,7 +357,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 
 			if err != nil && q.Get("collection") == "" {
 				if waiting := s.gatedEpisode(ctx, pr, t); waiting != nil {
-					if variants := s.svc().variants; variants != nil && pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, k) {
+					if variants := s.svc().variants; variants != nil && !pageHandled && pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, k) {
 						variants.RefillSearchCache(waiting)
 					}
 					md = s.scheduledMetadata(ctx, pr, waiting)
@@ -383,6 +396,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pr.episodeBrowse = t.Type == frontend.TypeEpisode
+			if pageOpen {
+				titlePage = t
+			}
 			var warmDetail bool
 			if isPlayable(t.Type) {
 				s.recentClients.recordTitle(r, pr, t.Key, s.now())
@@ -421,7 +437,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				variants := s.svc().variants
 				policy, _ := variants.(frontend.VersionDiscoveryPolicy)
 				pr.versionDiscoveryOnPlay = policy != nil && policy.VersionDiscoveryOnPlay(ctx, pr.User, t)
-				if !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
+				if !pageHandled && !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
 					if pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key) && variants != nil {
 						// Repeated metadata fetches while the same page is being
 						// watched must not retry a failed search on every fetch.
@@ -462,6 +478,13 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
 			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
+			if pageHandled && !pr.playbackMetadata && !s.isExpKindKey(t.Key) &&
+				(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode) && s.playableTitle(ctx, pr.User, t) {
+				// A live invalidation can cause a lean re-fetch of the open item.
+				// It can read the page's facts without scheduling another search.
+				s.projectTitlePageFacts(pr, t, &md)
+				lookupPage = titlePage != nil && !pr.detailTracksKnown
+			}
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && !pr.detailTracksKnown {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
@@ -494,7 +517,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	// Handle explicit checkFiles flags after the Media and Part IDs are issued.
 	// The file-check projection decides when only cached verdicts apply.
-	s.projectFileAvailability(r.WithContext(reqCtx), mc)
+	fileCheckCtx := reqCtx
+	if pageHandled && !pr.playbackMetadata {
+		fileCheckCtx = frontend.WithLocalResponse(fileCheckCtx)
+	}
+	s.projectFileAvailability(r.WithContext(fileCheckCtx), mc)
 	if relatedResult != nil {
 		related := <-relatedResult
 		if md := &mc.Metadata[0]; md.RatingKey != "" {
@@ -508,6 +535,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
 	}
 	s.write(w, r, mc)
+	if titlePage != nil && reqCtx.Err() == nil {
+		s.scheduleTitlePage(pr, titlePage, lookupPage && pr.versionErr == nil, pageOrder)
+	}
 	if detailProbeTitle != nil && reqCtx.Err() == nil && pr.versionErr == nil {
 		s.watchDetailProbe(pr, detailProbeTitle)
 	}

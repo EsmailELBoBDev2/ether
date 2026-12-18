@@ -577,15 +577,19 @@ func (s *Server) watchDetailProbe(pr *Request, t *frontend.Title) {
 		if !wait(s.ctx) {
 			return
 		}
-		msg, ok := encodeNotification(s.timelineNotification(key, kind, title))
-		if !ok {
-			return
-		}
-		s.notifier.deliverScoped(msg, userID, true)
-		if s.cl != nil {
-			s.cl.publish(topicViewerNotify, notifyEvent{UserID: userID, Type: msg.typ, Data: json.RawMessage(msg.data)})
-		}
+		s.notifyDetailMedia(key, kind, title, userID)
 	}()
+}
+
+func (s *Server) notifyDetailMedia(key frontend.RatingKey, kind frontend.MediaType, title string, userID int64) {
+	msg, ok := encodeNotification(s.timelineNotification(key, kind, title))
+	if !ok {
+		return
+	}
+	s.notifier.deliverScoped(msg, userID, true)
+	if s.cl != nil {
+		s.cl.publish(topicViewerNotify, notifyEvent{UserID: userID, Type: msg.typ, Data: json.RawMessage(msg.data)})
+	}
 }
 
 // notifyTimeline publishes a completed metadata change (watch state or versions).

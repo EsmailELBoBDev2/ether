@@ -410,6 +410,7 @@
   "m_00e5fec32664bb": "Valitse Muunnettaessa, ellet tarvitse logoa jokaiseen suoratoistoon.",
   "m_00e671231e3913": "Asenna silti nyt",
   "m_00e73646b3c819": "Poistaa kirjaston näkyvistä kaikissa sovelluksissa ja säilyttää sen konsolissa. Nimikkeet, katseluhistoria ja asetukset säilyvät.",
+  "m_00e75bf71fe4d3": "Tarkista maksuttomat lähteet (oletus)",
   "m_00e7746cb47eab": "Poistetaan…",
   "m_00e7d32aec1d49": {
     "one": "{count} VOD-kohde ohitettu",
@@ -14238,6 +14239,7 @@
   "m_1ddb655183b70e": "Vanhentunut",
   "m_1ddc6eb2aa3316": "Tyhjä kanava",
   "m_1ddc7bc5f72e36": "Taru sormusten herrasta ja Hobitti -trilogiat.",
+  "m_1ddc9ca76586ba": "Kun nimikkeen sivu avataan",
   "m_1ddd7135a1e9ee": "Arvosanamerkit",
   "m_1ddd942303a787": "Lähteen kokoa ei tallennettu",
   "m_1dde04f5586018": "Usenet-palvelut ladattujen tietojen mukaan",
@@ -14385,6 +14387,7 @@
   "m_1e29e15a54e224": "Clearlogo · huurrettu palkki · ylälovi · kirjanmerkki",
   "m_1e2a20772a7563": "Tämän katselijan lataukseen käytetään vain kopiota, joka ei tarvitse muunnosta valitulla laadulla. Jos sellaista ei ole, latausta ei tehdä. Toistolla on erillinen kytkin, ja kumpaakin voi käyttää yksin.",
   "m_1e2a82d12819b8": "API-tunnus peruttu",
+  "m_1e2ac50de39849": "Hae kaikista lähteistä",
   "m_1e2b0deba6515d": "Plex-sovellukset näyttävät vastaaville nimikkeille Plexin omat tiedot. Muut sovellukset käyttävät edelleen TMDB:tä.",
   "m_1e2b7d2f39a29a": "Tuo lähde",
   "m_1e2d624374eb4b": "Anna luku, joka on vähintään nolla.",

@@ -761,6 +761,7 @@ func (c Catalog) Bars() (minPopularity float64, minVotes int) {
 }
 
 type Resolver struct {
+	SearchAllOnTitleOpen bool `json:"searchAllOnTitleOpen,omitempty"`
 	// HardSubtitles is empty (prefer clean), exclude, or allow.
 	HardSubtitles   string `json:"hardSubtitles,omitempty"`
 	HealthRace      int    `json:"healthRace"`      // 0 = ranked checks; >0 = first healthy of bounded concurrent candidates

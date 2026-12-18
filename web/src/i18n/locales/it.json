@@ -416,6 +416,7 @@
   "m_00e5fec32664bb": "Usa Durante la transcodifica, a meno che il logo non debba apparire in tutte le riproduzioni.",
   "m_00e671231e3913": "Installa comunque ora",
   "m_00e73646b3c819": "Nasconde la libreria da tutte le app e la mantiene nella console. I titoli, la cronologia e le impostazioni non cambiano.",
+  "m_00e75bf71fe4d3": "Controlla le fonti gratuite (impostazione predefinita)",
   "m_00e7746cb47eab": "Rimozione…",
   "m_00e7d32aec1d49": {
     "many": "{count} voci VOD ignorate",
@@ -14518,6 +14519,7 @@
   "m_1ddb655183b70e": "Non aggiornato",
   "m_1ddc6eb2aa3316": "Canale vuoto",
   "m_1ddc7bc5f72e36": "Trilogie de Il Signore degli Anelli e Lo Hobbit.",
+  "m_1ddc9ca76586ba": "All’apertura della pagina di un titolo",
   "m_1ddd7135a1e9ee": "Badge di valutazione",
   "m_1ddd942303a787": "Dimensione sorgente non registrata",
   "m_1dde04f5586018": "Provider Usenet per dati scaricati",
@@ -14668,6 +14670,7 @@
   "m_1e29e15a54e224": "Clearlogo · barra satinata · tacca superiore · segnalibro",
   "m_1e2a20772a7563": "Per scaricare, Ether usa soltanto copie che non richiedono la conversione del video alla qualità scelta. Se non ne trova, non prepara il download. L’impostazione di riproduzione è separata.",
   "m_1e2a82d12819b8": "Token API revocato",
+  "m_1e2ac50de39849": "Cerca in tutte le fonti",
   "m_1e2b0deba6515d": "Le app Plex mostrano i dettagli di Plex per i titoli associati. Le altre app continuano a usare TMDB.",
   "m_1e2b7d2f39a29a": "Importa la fonte",
   "m_1e2d624374eb4b": "Inserisci un numero pari o superiore a zero.",

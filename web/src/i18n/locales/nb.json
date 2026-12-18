@@ -410,6 +410,7 @@
   "m_00e5fec32664bb": "Bruk Ved omkoding med mindre du trenger logoen på alle strømmer.",
   "m_00e671231e3913": "Installer nå likevel",
   "m_00e73646b3c819": "Fjerner biblioteket fra alle apper, men beholder det i konsollen. Titler, seerhistorikk og innstillinger bevares.",
+  "m_00e75bf71fe4d3": "Sjekk gratis kilder (standard)",
   "m_00e7746cb47eab": "Fjerner …",
   "m_00e7d32aec1d49": {
     "one": "{count} VOD-oppføring hoppet over",
@@ -14238,6 +14239,7 @@
   "m_1ddb655183b70e": "Utdatert",
   "m_1ddc6eb2aa3316": "Tom kanal",
   "m_1ddc7bc5f72e36": "Ringenes Herre og Hobbiten-trilogiene.",
+  "m_1ddc9ca76586ba": "Når en tittelside åpnes",
   "m_1ddd7135a1e9ee": "Vurderingsmerker",
   "m_1ddd942303a787": "Kildestørrelse ikke registrert",
   "m_1dde04f5586018": "Usenet-leverandører etter nedlastede data",
@@ -14385,6 +14387,7 @@
   "m_1e29e15a54e224": "Clearlogo · frostet linje · topphakk · bokmerke",
   "m_1e2a20772a7563": "For denne seeren lastes bare en kopi som ikke trenger videokonvertering i valgt kvalitet. Hvis ingen passer, startes ingen nedlasting. Innstillingen er uavhengig av avspilling, og begge kan brukes hver for seg.",
   "m_1e2a82d12819b8": "API-token trukket tilbake",
+  "m_1e2ac50de39849": "Søk i alle kilder",
   "m_1e2b0deba6515d": "Plex-apper viser Plex sine egne opplysninger for titler som matcher. Andre apper fortsetter å bruke TMDB.",
   "m_1e2b7d2f39a29a": "Importer kilde",
   "m_1e2d624374eb4b": "Skriv inn et tall som er null eller større.",

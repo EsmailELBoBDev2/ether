@@ -22,6 +22,7 @@ type Request struct {
 	Token            string
 	ClientID         string // X-Plex-Client-Identifier
 	Product          string // X-Plex-Product
+	AppName          string // X-Plex-App-Name
 	Version          string // X-Plex-Version
 	Platform         string // X-Plex-Platform
 	PlatformVersion  string // X-Plex-Platform-Version
@@ -211,6 +212,7 @@ func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Reque
 		Token:            plexParam(r, "X-Plex-Token"),
 		ClientID:         plexParam(r, "X-Plex-Client-Identifier"),
 		Product:          plexParam(r, "X-Plex-Product"),
+		AppName:          plexParam(r, "X-Plex-App-Name"),
 		Version:          plexParam(r, "X-Plex-Version"),
 		Platform:         plexParam(r, "X-Plex-Platform"),
 		PlatformVersion:  plexParam(r, "X-Plex-Platform-Version"),

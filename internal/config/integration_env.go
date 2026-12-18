@@ -152,6 +152,16 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 		locks[path] = lock
 		return nil
 	}
+	const titleSearchEnv = "ETHER_SEARCH_ALL_ON_TITLE_OPEN"
+	if raw, set := os.LookupEnv(titleSearchEnv); set {
+		value, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("%s: expected true or false", titleSearchEnv)
+		}
+		if err := add("resolver.searchAllOnTitleOpen", titleSearchEnv, value); err != nil {
+			return nil, err
+		}
+	}
 	if raw, set := os.LookupEnv("ETHER_PLUGIN_MARKETPLACES"); set {
 		var list []Marketplace
 		if err := json.Unmarshal([]byte(raw), &list); err != nil || list == nil {

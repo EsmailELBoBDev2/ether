@@ -115,7 +115,7 @@ func TestSectionFilteredTotalsAcrossPages(t *testing.T) {
 	const total = 1200
 	_, err = db.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?)
 		INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable,year)
-		SELECT ?+n,'movie','Movie','movie',?,1,CASE WHEN n=1 THEN 2021 ELSE 2020 END FROM seq`,
+		SELECT CAST(? AS BIGINT)+n,'movie','Movie','movie',?,1,CASE WHEN n=1 THEN 2021 ELSE 2020 END FROM seq`,
 		total+1, int64(core.MovieKey(1))-1, fixedNow.Add(-24*time.Hour).Unix())
 	if err != nil {
 		t.Fatal(err)

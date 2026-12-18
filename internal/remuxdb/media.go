@@ -53,6 +53,7 @@ func stream(t Track) (core.StreamInfo, bool) {
 	if t.IsHearingImpaired {
 		s.HearingImpaired = new(true)
 	}
+	s.InferSubtitleHearingImpaired()
 	switch t.Kind {
 	case "video":
 		s.Width, s.Height, s.FrameRate = t.Width, t.Height, t.FPS

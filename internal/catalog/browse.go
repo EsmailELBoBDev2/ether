@@ -1940,6 +1940,12 @@ func (c *Catalog) matchTitleKeys(ctx context.Context, db *sql.DB, f core.Filter)
 		query = "SELECT s.key FROM catalog_titles s WHERE "
 		where, args, err = c.storedSeasonsWhere(f, true)
 	default:
+		if store.DialectOf(c.db) == store.SQLite {
+			// This path always has an explicit key set. In particular,
+			// SQLite can misestimate the size of a JSON-bound key list and
+			// read a type or library range before checking membership.
+			query = "SELECT t.key FROM catalog_titles t NOT INDEXED WHERE "
+		}
 		where, args, err = c.browseWhere(f)
 	}
 	if err != nil {

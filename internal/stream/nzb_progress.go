@@ -34,6 +34,22 @@ func openingArticleFor(ctx context.Context, id string) *openingArticle {
 	return nil
 }
 
+// completedOpeningSegment shares only a completed, validated article. A slow
+// or failed speculative read leaves the regular provider path available.
+func (e *Engine) completedOpeningSegment(pf *postedFile, slot int, head *openingArticle) *segData {
+	select {
+	case <-head.done:
+		if len(head.data) > 0 && pf.validateArticleIdentity(slot, head.data, head.part) == nil {
+			seg, err := e.normalize(pf, slot, head.data, head.part)
+			if err == nil {
+				return seg
+			}
+		}
+	default:
+	}
+	return nil
+}
+
 func openingSTATPresent(ctx context.Context, id string) bool {
 	early, _ := ctx.Value(earlyNZBStatsKey{}).(*earlyNZBStats)
 	if early == nil {

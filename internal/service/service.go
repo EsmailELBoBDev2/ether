@@ -71,7 +71,8 @@ type Options struct {
 	// Dependencies are service-manager dependency lines (systemd [Unit]).
 	Dependencies []string
 	// StopTimeout bounds how long Stop waits for RunFunc to return before
-	// giving up (the process is exiting anyway). Default 30s.
+	// giving up. Default 30s. A RunFunc using the shutdown watchdog owns
+	// its own shutdown deadline.
 	StopTimeout time.Duration
 	Logger      *slog.Logger
 }

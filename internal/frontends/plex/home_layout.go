@@ -416,7 +416,8 @@ func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 		h.Metadata = withoutRowEpisodeCounts(h.Metadata)
 		listing := h.Key
 		h.Key = shelfPresentationURL(h.Key, episodeCountShelfParam)
-		if h.HubKey == listing || strings.Contains(h.HubKey, "etherHub=") {
+		detail, err := url.Parse(h.HubKey)
+		if h.HubKey == listing || (err == nil && detail.Query().Has("etherHub")) {
 			h.HubKey = shelfPresentationURL(h.HubKey, episodeCountShelfParam)
 		}
 	}

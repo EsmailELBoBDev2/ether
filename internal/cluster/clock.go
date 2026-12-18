@@ -133,9 +133,11 @@ func (c *clockGuard) sampleLocked(before, after, monoBefore, monoAfter, database
 		c.status.LastStep = step
 	}
 	if ok && rtt >= 0 {
-		// Retain the latest estimate even when a step invalidates admission.
-		// Use the after wall sample so diagnostics reflect the new clock.
-		c.status.ClockSkew = after.Round(0).Add(-monoAfter.Sub(monoBefore)).Add(rtt / 2).Sub(database)
+		// Project the current wall back to the query midpoint using only
+		// monotonic elapsed time. This includes any wall correction while
+		// excluding the wait between receipt and acquiring the guard.
+		midpoint := after.Round(0).Add(-monoAfter.Sub(monoBefore) + rtt/2)
+		c.status.ClockSkew = midpoint.Sub(database)
 		c.status.RTT = rtt
 		skew := absClock(c.status.ClockSkew)
 		const maximum = time.Duration(1<<63 - 1)
@@ -144,7 +146,7 @@ func (c *clockGuard) sampleLocked(before, after, monoBefore, monoAfter, database
 		} else {
 			c.status.Uncertainty = skew + rtt/2 + time.Microsecond
 		}
-		c.status.SampledAt, c.receipt = after.Round(0).UTC(), received
+		c.status.SampledAt, c.receipt = after.Round(0).Add(-monoAfter.Sub(received)).UTC(), received
 	}
 	if !ok || rtt < 0 {
 		c.receipt = time.Time{}
@@ -181,10 +183,8 @@ func (c *clockGuard) snapshotLocked(mono time.Time) ClockStatus {
 	}
 	s := c.status
 	s.BoundKnown, s.SampleUnavailable = c.known, unavailable
-	if !s.Ready {
-		s.Reason = "clock_skew"
-	} else {
-		s.Reason = ""
+	if c.known {
+		s.Reason = s.AdmissionIssue()
 	}
 	return s
 }

@@ -2007,7 +2007,7 @@ function NodeDrawer({
   const d = node.caps?.diagnostics;
   const live = !cached && nodeStatusFresh(node, now);
   const diagFresh = live && !!d && runtimeFresh(d.sampledAt, now);
-  const rt = selfFresh ? selfRt : diagFresh ? d : undefined;
+  const rt = selfFresh ? selfRt : diagFresh || (live && clockDiagnosticFresh(d)) ? d : undefined;
   const remoteCount = remoteTranscodeCount(node, cached, console);
   const cpuMem = diagFresh ? formatCpuMem(d) : null;
   const behind = isNodeBehind(status, node);

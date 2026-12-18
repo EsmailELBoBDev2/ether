@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -30,6 +31,10 @@ import (
 // SQLite's busy_timeout.
 type writeGate struct {
 	slot chan struct{}
+	// The slot stays reserved during handoff. Waiters of the same
+	// priority run in arrival order.
+	foreground, background list.List
+	yield                  func()
 	// bg is the admission slots for background chunk writers (see
 	// BackgroundWrite). Nil on a gate built without them: no limit.
 	bg chan struct{}
@@ -197,11 +202,8 @@ func gateFor(dsn string) *writeGate {
 	return g
 }
 
-// backgroundWriters is how many background chunk writers may queue at the
-// write gate at once. The gate is first come, first served, so a foreground
-// write (playback progress, play queue) waits for every writer queued ahead
-// of it; with this limit at most this many background chunks, plus the one
-// running, are ever ahead of it.
+// backgroundWriters bounds how many chunk writers can reserve pooled
+// connections to wait at the gate.
 const backgroundWriters = 2
 
 // SQLiteWAL reports whether readers and a write transaction can run in parallel.
@@ -275,31 +277,96 @@ func WithoutSQLiteWriterWait(ctx context.Context) context.Context {
 
 type sqliteWriterTurnKey struct{}
 
-// WithSQLiteWriterTurn keeps an independent background write in the FIFO
+// WithSQLiteWriterTurn keeps an independent background write in the
 // queue until it gets a turn or its owner cancels. SQLite still enforces its
 // native busy timeout for contention from other processes.
 func WithSQLiteWriterTurn(ctx context.Context) context.Context {
 	return context.WithValue(ctx, sqliteWriterTurnKey{}, true)
 }
 
-func (g *writeGate) acquire(ctx context.Context) error {
-	start := time.Now()
+type sqliteBackgroundWriterKey struct{}
+
+type sqliteBackgroundWriter struct{ yield func() }
+
+// WithSQLiteBackgroundWriter gives a transaction lower writer priority.
+// The optional yield callback must only signal cancellation. It runs when
+// a foreground writer queues behind this transaction.
+func WithSQLiteBackgroundWriter(ctx context.Context, yield func()) context.Context {
+	return context.WithValue(ctx, sqliteBackgroundWriterKey{}, sqliteBackgroundWriter{yield: yield})
+}
+
+type writerWaiter struct {
+	ready chan struct{}
+	yield func()
+}
+
+// takeSlotLocked reserves a free gate. release hands the existing slot
+// directly to a waiter before unlocking, so a new arrival cannot barge.
+func (g *writeGate) takeSlotLocked(yield func()) bool {
 	select {
 	case g.slot <- struct{}{}:
+		g.yield = yield
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *writeGate) tryAcquire() bool {
+	g.mu.Lock()
+	taken := g.takeSlotLocked(nil)
+	g.mu.Unlock()
+	if taken {
+		g.held()
+	}
+	return taken
+}
+
+func (g *writeGate) acquire(ctx context.Context) (err error) {
+	if err := ctx.Err(); err != nil {
+		return writerWaitError(err)
+	}
+	start := time.Now()
+	background, lowPriority := ctx.Value(sqliteBackgroundWriterKey{}).(sqliteBackgroundWriter)
+	g.mu.Lock()
+	if g.takeSlotLocked(background.yield) {
+		g.mu.Unlock()
 		g.held()
 		return nil
-	default:
 	}
 	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
+		g.mu.Unlock()
 		return errWriterWait
 	}
+	queue := &g.foreground
+	if lowPriority {
+		queue = &g.background
+	}
+	waiter := writerWaiter{ready: make(chan struct{}), yield: background.yield}
+	entry := queue.PushBack(waiter)
+	prior, priorStart := g.holder, g.started
+	wait := g.queueWaitLocked()
+	if !lowPriority && g.yield != nil {
+		g.yield()
+	}
+	g.mu.Unlock()
+	defer func() {
+		if err == nil {
+			return
+		}
+		g.mu.Lock()
+		select {
+		case <-waiter.ready:
+			// Cancellation raced with handoff. Pass the reservation on.
+			g.handoffLocked()
+		default:
+			queue.Remove(entry)
+		}
+		g.mu.Unlock()
+	}()
 	if finish := trackQueryWait(ctx, writerGate); finish != nil {
 		defer finish()
 	}
-	g.mu.Lock()
-	prior, priorStart := g.holder, g.started
-	wait := g.queueWaitLocked()
-	g.mu.Unlock()
 	var deadline <-chan time.Time
 	var timer *time.Timer
 	if ctx.Value(sqliteWriterTurnKey{}) == nil {
@@ -309,7 +376,10 @@ func (g *writeGate) acquire(ctx context.Context) error {
 	}
 	for {
 		select {
-		case g.slot <- struct{}{}:
+		case <-waiter.ready:
+			if err := ctx.Err(); err != nil {
+				return writerWaitError(err)
+			}
 			g.held()
 			wait := time.Since(start)
 			args := []any{"wait", wait}
@@ -343,17 +413,28 @@ func (g *writeGate) acquire(ctx context.Context) error {
 	}
 }
 
+// handoffLocked runs after a release or a canceled reservation.
+func (g *writeGate) handoffLocked() {
+	for _, queue := range []*list.List{&g.foreground, &g.background} {
+		if first := queue.Front(); first != nil {
+			waiter := queue.Remove(first).(writerWaiter)
+			g.yield = waiter.yield
+			close(waiter.ready)
+			return
+		}
+	}
+	g.yield = nil
+	<-g.slot
+}
+
 // pause takes the gate for a whole-database rewrite (Compact) that SQLite
 // runs under its own write lock: this process's writers then queue on the
 // gate, in order, for up to until, instead of failing on busy_timeout
 // after 10 s. release ends the pause.
 func (g *writeGate) pause(ctx context.Context, until time.Time) (release func(), err error) {
-	select {
-	case g.slot <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := g.acquire(WithSQLiteWriterTurn(ctx)); err != nil {
+		return nil, err
 	}
-	g.held()
 	g.mu.Lock()
 	g.pausedUntil = until
 	g.mu.Unlock()
@@ -466,8 +547,8 @@ func (g *writeGate) release() {
 	}
 	g.holder, g.started = "", time.Time{}
 	g.pausedUntil = time.Time{}
+	g.handoffLocked()
 	g.mu.Unlock()
-	<-g.slot
 	if started.IsZero() {
 		return
 	}

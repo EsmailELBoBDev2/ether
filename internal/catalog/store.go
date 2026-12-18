@@ -1162,7 +1162,6 @@ type upsertOpts struct {
 	detailImport  bool
 	checkIdentity bool // provider records must agree with existing standard IDs
 	ownerWrite    bool
-	exportFill    bool // a lean TMDB export backlog summary
 	deferShortFTS bool
 	postgres      bool
 	// preserveDetailed keeps a delayed source snapshot from overwriting details
@@ -1343,9 +1342,8 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	// current keys and keeps the row, facet and search-index updates atomic.
 	now := at.Unix()
 	anyCredits, anyShows := false, false
-	exportFill := !postgres && len(after) == 0
+	exportFill := ctx.Value(exportFillWriteKey{}) != nil && len(after) == 0
 	for i := range titles {
-		exportFill = exportFill && items[i].o.exportFill
 		anyCredits = anyCredits || hasCredits(&titles[i])
 		anyShows = anyShows || titles[i].Type == core.TypeShow
 	}

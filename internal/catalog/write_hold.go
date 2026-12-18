@@ -90,6 +90,7 @@ func (s *holdSizer) observe(spec holdSpec, rows int, took time.Duration) {
 const catalogWriteChunkBudget = 200 * time.Millisecond
 
 var errCatalogWriteChunkBudget = fmt.Errorf("catalog write chunk: %w", context.DeadlineExceeded)
+var errCatalogWriteChunkYield = errors.New("catalog write chunk yielded to a foreground writer")
 
 // runWriteChunk starts the execution budget after writer admission. On error
 // it releases the writer before a caller can retry with a smaller batch.
@@ -161,20 +162,41 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, budget time.Duration, opts 
 		work, cancel = context.WithCancelCause(ctx)
 		defer cancel(nil)
 	}
-	// Queue at the writer gate only a few at a time, so a foreground write
-	// is never behind the whole background queue.
-	releaseBG, err := store.BackgroundWrite(ctx, c.db)
-	if err != nil {
-		return 0, err
+	// A fill can give back an interruptible transaction when a foreground
+	// writer arrives. Single-title retries still make progress, and a
+	// commit already in progress owns the gate until its I/O finishes.
+	var yieldMu sync.Mutex
+	canYield := cancel != nil
+	exportFill := ctx.Value(exportFillWriteKey{}) != nil
+	if exportFill {
+		var yield func()
+		if canYield {
+			yield = func() {
+				yieldMu.Lock()
+				defer yieldMu.Unlock()
+				if canYield {
+					cancel(errCatalogWriteChunkYield)
+				}
+			}
+		}
+		work = store.WithSQLiteBackgroundWriter(store.WithSQLiteWriterTurn(work), yield)
+		defer func() {
+			if err != nil && ctx.Err() == nil && errors.Is(context.Cause(work), errCatalogWriteChunkYield) {
+				err = errCatalogWriteChunkYield
+			}
+		}()
 	}
-	defer releaseBG()
-	db := store.WorkDB(ctx, c.db)
-	var tx *sql.Tx
-	if ctx.Value(publicationWriterKey{}) == true {
-		tx, err = store.BeginBackgroundWriteTx(work, db, opts)
-	} else {
-		tx, err = db.BeginTx(work, opts)
+	// The export fill is already serialized by fill.batch. It waits at
+	// the priority gate directly. Other chunk writers still bound how
+	// many pooled connections they can reserve while waiting.
+	if !exportFill {
+		releaseBG, err := store.BackgroundWrite(ctx, c.db)
+		if err != nil {
+			return 0, err
+		}
+		defer releaseBG()
 	}
+	tx, err := store.WorkDB(ctx, c.db).BeginTx(work, opts)
 	if err != nil {
 		return 0, err
 	}
@@ -188,7 +210,10 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, budget time.Duration, opts 
 		defer timer.Stop()
 	}
 	if err = write(work, tx); err == nil {
+		yieldMu.Lock()
+		canYield = false
 		err = work.Err()
+		yieldMu.Unlock()
 		if err == nil {
 			err = tx.Commit()
 		}
@@ -202,8 +227,9 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, budget time.Duration, opts 
 // A queued writer gets its turn at the gate between transactions, including
 // between a rollback and its retry. A deadline from the caller ends the batch.
 func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(start, end int) (time.Duration, error)) error {
+	ceiling := summaryHold.hi
 	for start := 0; start < count; {
-		size := min(c.holds.summary.size(summaryHold), count-start)
+		size := min(c.holds.summary.size(summaryHold), count-start, ceiling)
 		for {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -214,6 +240,13 @@ func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(
 				}
 			}
 			held, err := write(start, start+size)
+			if errors.Is(err, errCatalogWriteChunkYield) && size > 1 {
+				// An interrupted chunk is not a throughput sample. Keep
+				// the smaller size for this flush to limit repeat rollbacks.
+				size /= 2
+				ceiling = size
+				continue
+			}
 			c.holds.summary.observe(summaryHold, size, held)
 			if errors.Is(err, errCatalogWriteChunkBudget) && size > 1 {
 				size /= 2

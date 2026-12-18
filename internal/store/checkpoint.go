@@ -218,13 +218,10 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, er
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	select {
-	case gate.slot <- struct{}{}:
-		gate.held()
-		defer gate.release()
-	default:
+	if !gate.tryAcquire() {
 		return false, nil
 	}
+	defer gate.release()
 	var current int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&current); err != nil || version != current {
 		return false, err

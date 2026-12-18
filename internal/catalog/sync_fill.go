@@ -420,7 +420,13 @@ func (w *syncWriter) pending() int { return len(w.show) + len(w.hide) }
 
 func (w *syncWriter) setFlushHook(fn func(context.Context) error) { w.onFlush = fn }
 
+type exportFillWriteKey struct{}
+
 func (w *syncWriter) flush(ctx context.Context) error {
+	sqliteFill := w.exportFill && store.DialectOf(w.c.db) == store.SQLite
+	if sqliteFill {
+		ctx = context.WithValue(ctx, exportFillWriteKey{}, true)
+	}
 	n := len(w.show) + len(w.hide)
 	if n > 0 {
 		// Back-pressure, not failure: wait for a long read to finish and
@@ -452,14 +458,14 @@ func (w *syncWriter) flush(ctx context.Context) error {
 		}
 		items := make([]upsertItem, 0, n)
 		for _, t := range w.show {
-			items = append(items, upsertItem{t: t, o: upsertOpts{browsable: true, exportFill: w.exportFill}, committed: committed})
+			items = append(items, upsertItem{t: t, o: upsertOpts{browsable: true}, committed: committed})
 		}
 		for _, t := range w.hide {
-			items = append(items, upsertItem{t: t, o: upsertOpts{exportFill: w.exportFill}, committed: committed})
+			items = append(items, upsertItem{t: t, committed: committed})
 		}
 		err := w.c.upsertSummaryChunks(ctx, items, 0)
 		w.show, w.hide = w.show[:0], w.hide[:0]
-		if !w.exportFill || store.DialectOf(w.c.db) != store.SQLite {
+		if !sqliteFill {
 			w.c.syncBatch.Store(int64(nextSyncBatch(w.limit(), n, time.Since(started))))
 		}
 		if w.report {

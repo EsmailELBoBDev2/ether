@@ -154,3 +154,61 @@ func TestWriteGateWithoutWaitNeverQueues(t *testing.T) {
 	}
 	g.release()
 }
+
+// Foreground arrival signals the active fill and overtakes a fill that
+// queued first. The active writer still owns the gate until it releases.
+func TestWriteGateForegroundOvertakesBackground(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	g := &writeGate{slot: make(chan struct{}, 1)}
+	yielded := make(chan struct{}, 1)
+	if err := g.acquire(WithSQLiteBackgroundWriter(ctx, func() { yielded <- struct{}{} })); err != nil {
+		t.Fatal(err)
+	}
+	held := true
+	defer func() {
+		if held {
+			g.release()
+		}
+	}()
+
+	acquired := make(chan string, 2)
+	write := func(ctx context.Context, name string) {
+		if err := g.acquire(ctx); err != nil {
+			acquired <- err.Error()
+			return
+		}
+		acquired <- name
+		g.release()
+	}
+	go write(WithSQLiteBackgroundWriter(ctx, nil), "background")
+	waitFor(t, "background writer queued", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.background.Len() == 1
+	})
+	go write(ctx, "foreground")
+	select {
+	case <-yielded:
+	case <-ctx.Done():
+		t.Fatal("foreground arrival did not signal the active background writer")
+	}
+	select {
+	case name := <-acquired:
+		t.Fatalf("%q acquired before the active writer released", name)
+	default:
+	}
+
+	g.release()
+	held = false
+	for _, want := range []string{"foreground", "background"} {
+		select {
+		case got := <-acquired:
+			if got != want {
+				t.Fatalf("acquired %q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%q did not get a turn", want)
+		}
+	}
+}

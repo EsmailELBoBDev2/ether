@@ -110,6 +110,28 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 	return v, nil
 }
 
+// Snapshot shares an in-flight load and its result across concurrent painters
+// of a bounded response. The load can use other keys in the same memo.
+func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T, error) {
+	m := fromContext(ctx)
+	if m == nil || !PageSnapshot(ctx) {
+		return Do(ctx, key, load)
+	}
+	snapshotKey := key + ":snapshot"
+	m.mu.Lock()
+	var once func() (T, error)
+	if cached, ok := m.m[snapshotKey]; ok {
+		once = cached.v.(func() (T, error))
+	} else {
+		once = sync.OnceValues(load)
+		if len(m.m) < 16384 {
+			m.m[snapshotKey] = entry{v: once, at: time.Now()}
+		}
+	}
+	m.mu.Unlock()
+	return once()
+}
+
 // Forget drops key, for a request that writes what it read.
 func Forget(ctx context.Context, key string) {
 	if m := fromContext(ctx); m != nil {

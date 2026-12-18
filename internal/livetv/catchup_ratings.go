@@ -3,7 +3,6 @@ package livetv
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"slices"
 	"strings"
 
@@ -19,14 +18,22 @@ func init() {
 	const component = "livetv_catchup_ratings"
 	store.RegisterAfter(component, "livetv")
 	store.Register(component, 1, catchUpRatingSchema)
-	store.RegisterApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, catchUpRatingSchema); err != nil {
-			return err
+	store.RegisterLocalTable(component)
+	apply := func(d store.Dialect) func(context.Context, *sql.Tx) error {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, catchUpRatingSchema); err != nil {
+				return err
+			}
+			return backfillCatchUpRatings(ctx, tx, d)
 		}
-		return backfillCatchUpRatings(ctx, tx)
-	})
-	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		return backfillCatchUpRatings, nil
+	}
+	store.RegisterSQLiteApply(component, 1, apply(store.SQLite))
+	store.RegisterPostgresApply(component, 1, apply(store.Postgres))
+	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		d := store.RestoreDialect(ctx)
+		return func(ctx context.Context, tx *sql.Tx) error {
+			return backfillCatchUpRatings(ctx, tx, d)
+		}, nil
 	})
 }
 
@@ -37,31 +44,19 @@ func guideItemRating(d store.Dialect) string {
 	return "json_extract(p.data,'$.item.rating')"
 }
 
-func backfillCatchUpRatings(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, "SELECT data FROM livetv_programmes")
+func backfillCatchUpRatings(ctx context.Context, tx *sql.Tx, d store.Dialect) error {
+	rating := guideItemRating(d)
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT "+rating+" FROM livetv_programmes p WHERE "+rating+"<>''")
 	if err != nil {
 		return err
 	}
-	seen := make(map[string]bool)
 	var labels []string
 	for rows.Next() {
-		var raw []byte
-		if err = rows.Scan(&raw); err != nil {
+		var label string
+		if err = rows.Scan(&label); err != nil {
 			break
 		}
-		var programme struct {
-			Item struct {
-				Rating string `json:"rating"`
-			} `json:"item"`
-		}
-		if err = json.Unmarshal(raw, &programme); err != nil {
-			break
-		}
-		label := programme.Item.Rating
-		if label != "" && !seen[label] {
-			seen[label] = true
-			labels = append(labels, label)
-		}
+		labels = append(labels, label)
 	}
 	if err == nil {
 		err = rows.Err()

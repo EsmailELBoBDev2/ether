@@ -42,9 +42,6 @@ const (
 	homeCacheMaxBytes   = 48 << 20
 	// homeRefreshAfter: a screen this old is served and rebuilt behind it.
 	homeRefreshAfter = time.Minute
-	// homeProvisionalRefresh: after this long the next use of a provisional
-	// screen asks for a refresh.
-	homeProvisionalRefresh = 5 * time.Second
 	// homeMaxStale: rebuild on the request if a refresh is not already running.
 	homeMaxStale = 30 * time.Minute
 	// homeRefreshQueue bounds pending background rebuilds; one runs at a time.
@@ -53,11 +50,10 @@ const (
 
 type homeOutcome uint8
 
-// Outcomes are ordered so a section failure takes precedence over provisional rows.
+// Outcomes are ordered so a section failure takes precedence.
 const (
 	homeComplete homeOutcome = iota
 	homeEmpty
-	homeProvisional
 	homeFailed
 )
 
@@ -190,7 +186,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				e.tmpl, e.pr = detachedTemplate(r, pr)
 				e.smallHost = smallHost
 			}
-			stale := e.soft != soft || age >= homeRefreshAfter || e.outcome == homeProvisional && age >= homeProvisionalRefresh
+			stale := e.soft != soft || age >= homeRefreshAfter
 			body, gz, offset, total := e.body, e.gz, e.offset, e.total
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
@@ -537,7 +533,7 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 }
 
 func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
-	if e.outcome == homeFailed || (isSectionHome(e.route) && e.outcome == homeProvisional) || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
+	if e.outcome == homeFailed || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
 		return
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
@@ -562,19 +558,6 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 		// Compare build starts so a slow build cannot undo a newer publication.
 		if old.generation > e.generation || old.hard.recommendations > e.hard.recommendations {
 			return
-		}
-		if e.outcome == homeProvisional && old.outcome < homeProvisional && old.hard.matches(e.hard, old.pluginItems) &&
-			responseexpiry.Valid(old.until, s.now()) {
-			if len(old.checks) == 0 {
-				return
-			}
-			c.mu.Unlock()
-			valid := old.checks.Valid(ctx)
-			c.mu.Lock()
-			if c.entries[e.key] != old || (e.flight != nil && old.flight != e.flight) || ctx.Err() != nil ||
-				(valid && responseexpiry.Valid(old.until, s.now())) {
-				return
-			}
 		}
 		c.bytes -= old.size
 		if e.flight != nil || old.hard.matches(e.hard, old.pluginItems) {

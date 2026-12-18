@@ -417,7 +417,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		if err != nil {
 			s.log.Warn("section hubs", "section", sec.ID, "err", err)
 		}
-		outcome = homeRecommendationOutcome(hubs, err)
+		outcome = homeRecommendationOutcome(err)
 		for _, h := range hubs {
 			if view, ok := frontend.SectionView(h, sec.Type); ok {
 				if promotedOnly {
@@ -1042,7 +1042,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			if err != nil {
 				s.log.Warn("section home hubs", "section", sec.ID, "err", err)
 			}
-			outcome = max(outcome, homeRecommendationOutcome(sectionHubs, err))
+			outcome = max(outcome, homeRecommendationOutcome(err))
 			for _, h := range sectionHubs {
 				view, ok := frontend.SectionView(h, sec.Type)
 				if !ok {

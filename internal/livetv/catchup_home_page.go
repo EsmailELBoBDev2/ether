@@ -46,9 +46,15 @@ func (h liveTVHost) catchUpHomePage(ctx context.Context, viewer *core.User, q fr
 		key = "COALESCE(CAST(CAST(p.data AS json)->'item'->>'key' AS bigint),0)"
 		idCollation = ` COLLATE "C"`
 	}
-	policy, policyArgs, err := h.s.o.CatchUpTitleAdmission(ctx, viewer, view.policy.MaxRating, key)
-	if err != nil {
-		return page, err
+	policy := "1=1"
+	var policyArgs []any
+	if h.s.o.CatchUpTitleAdmission != nil {
+		policy, policyArgs, err = h.s.o.CatchUpTitleAdmission(ctx, viewer, view.policy.MaxRating, key)
+		if err != nil {
+			return page, err
+		}
+	} else if h.s.o.Catalog != nil {
+		return page, core.ErrNotAvailable
 	}
 	policy = "(" + key + "=0 OR (" + policy + "))"
 	window := `p.source_id=` + guideStorageFor("a.source") + ` AND p.channel_id=a.guide AND p.start_ms>=a.earliest`

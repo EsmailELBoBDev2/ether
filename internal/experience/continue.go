@@ -85,6 +85,10 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 		history, err = c.State.History(ctx, viewer.ID, time.Time{}, historyLimit)
 	}
 	if err != nil {
+		responseexpiry.Note(ctx, c.Now())
+		if c.OnError != nil {
+			c.OnError(err)
+		}
 		return titles
 	}
 	seen := map[core.RatingKey]bool{}
@@ -129,6 +133,10 @@ func (c Continue) appendNext(ctx context.Context, viewer *core.User, titles []co
 		}
 		statuses, err := c.State.GetMany(ctx, viewer.ID, keys)
 		if err != nil {
+			responseexpiry.Note(ctx, c.Now())
+			if c.OnError != nil {
+				c.OnError(err)
+			}
 			return titles
 		}
 		var recent []core.HistoryEntry
@@ -519,7 +527,10 @@ func (c Continue) appendNextHome(ctx context.Context, viewer *core.User, titles 
 				continue
 			}
 			status := statuses[candidate.Key]
-			if !status.CurrentResume() && unavailable(candidate) {
+			if unavailable(candidate) {
+				if status.CurrentResume() {
+					walks[i].key = 0
+				}
 				continue
 			}
 			if watchstate.ContinueFinished(status) && !status.CurrentResume() {

@@ -225,13 +225,10 @@ func (s *Service) catchUpAiring(ctx context.Context, u *core.User, id string) (c
 }
 
 func (h liveTVHost) CatchUpItems(ctx context.Context, u *frontend.Viewer, q frontend.CatchUpQuery) (frontend.CatchUpPage, error) {
-	if q.Home && h.s.o.CatchUpTitleAdmission != nil {
+	if q.Home {
 		return h.catchUpHomePage(ctx, u, q)
 	}
 	if q.InProgress {
-		if q.Home {
-			return h.homeCatchUpResume(ctx, u, q.Limit)
-		}
 		return h.catchUpInProgress(ctx, u, q.Offset, q.Limit)
 	}
 	page, view, err := h.catchUpItems(ctx, u, q, "")
@@ -320,7 +317,7 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 	}
 	// Sort the entire matching archive window before taking a page. Keep
 	// newest-first browsing on the early-return path below.
-	sortAll := !q.Home && q.Sort != frontend.CatchUpSortRecent
+	sortAll := q.Sort != frontend.CatchUpSortRecent
 	offset := max(q.Offset, 0)
 	now := h.s.clockNow()
 	seen := map[string]bool{}
@@ -329,7 +326,7 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 	// interval first so small pages do not read the entire archive.
 	for until := now.Add(time.Millisecond); maxDays > 0 && until.After(earliest); {
 		from := until.Add(-12 * time.Hour)
-		if q.Home || from.Before(earliest) {
+		if from.Before(earliest) {
 			from = earliest
 		}
 		stopped, err := h.s.visitCatchUpWindow(ctx, u, policy, channels, ratings, from, until, now, search, func(p Programme) bool {

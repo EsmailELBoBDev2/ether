@@ -1169,7 +1169,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		if err != nil {
 			s.log.Warn("home hubs", "err", err)
 		}
-		outcome = homeRecommendationOutcome(hubs, err)
+		outcome = homeRecommendationOutcome(err)
 	}
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
@@ -1315,18 +1315,13 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	return assemble(paintedRows)
 }
 
-// homeRecommendationOutcome distinguishes a failed read from a model that
-// returned only its Continue Watching placeholder or has no rows ready yet.
-func homeRecommendationOutcome(hubs []frontend.Hub, err error) homeOutcome {
+// Empty recommendation publications are valid. Their next revision
+// invalidates the screen when new data is committed.
+func homeRecommendationOutcome(err error) homeOutcome {
 	if err != nil {
 		return homeFailed
 	}
-	for _, h := range hubs {
-		if h.ID != "home.continue" {
-			return homeComplete
-		}
-	}
-	return homeProvisional
+	return homeComplete
 }
 
 // hubContext is the personalization context of a hubs request: the

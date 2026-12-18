@@ -20,7 +20,7 @@ CREATE TABLE episodeorder_positions (
  PRIMARY KEY(group_id,aired_season,aired_episode)
 );
 CREATE INDEX episodeorder_position_order ON episodeorder_positions(group_id,subgroup,ordinal);
-CREATE INDEX episodeorder_position_provider ON episodeorder_positions(group_id,provider_id) WHERE provider_id>0;
+CREATE UNIQUE INDEX episodeorder_position_provider ON episodeorder_positions(group_id,provider_id) WHERE provider_id>0;
 `
 
 func init() {

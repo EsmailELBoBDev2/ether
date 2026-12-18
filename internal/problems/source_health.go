@@ -49,9 +49,19 @@ func (s *Service) ObservePluginSource(id, name string, err error) {
 		if !exists && len(s.sourceHealth) >= sourceHealthLimit {
 			var oldest string
 			var at time.Time
+			var resolved bool
 			for key, observed := range s.sourceHealth {
-				if observed.Status != StatusMuted && (oldest == "" || observed.LastSeen.Before(at)) {
-					oldest, at = key, observed.LastSeen
+				if observed.Status == StatusMuted {
+					continue
+				}
+				isResolved := observed.Status == StatusResolved
+				seen := observed.LastSeen
+				if isResolved {
+					seen = observed.ResolvedAt
+				}
+				// Drop resolved history before displacing an open problem.
+				if oldest == "" || (isResolved && !resolved) || (isResolved == resolved && seen.Before(at)) {
+					oldest, at, resolved = key, seen, isResolved
 				}
 			}
 			if oldest == "" {

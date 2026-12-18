@@ -74,7 +74,6 @@ func TestOwnerRowsKeepLastGoodAcrossInvalidationAndPartialFailure(t *testing.T) 
 			Hub:          core.Hub{ID: "plugin:streaming/netflix", Title: "Latest Netflix Shows", Type: core.TypeShow, Items: initialNetflix},
 		}
 		o.Collections = cols
-		o.OwnerRowsWait = 40 * time.Millisecond
 		o.SourceTimeout = 200 * time.Millisecond
 	})
 	ctx := t.Context()

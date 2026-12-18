@@ -79,6 +79,7 @@ func TestPerformanceGate(t *testing.T) {
 		// Too slow for every push (docs/performance.md).
 		smallScale, largeScale = perfharness.XLargeScale.Divide(10), perfharness.XLargeScale
 	}
+	smallScale, largeScale = smallScale.WithSharedCatalogue(smallScale), largeScale.WithSharedCatalogue(smallScale)
 	small := runPerfScale(t, "small", smallScale, mode == "quick")
 	large := runPerfScale(t, "large", largeScale, mode == "quick")
 	var report bytes.Buffer
@@ -555,6 +556,8 @@ func seedPerfScale(t *testing.T, ctx context.Context, dir, name string, scale pe
 		fixtureName := fmt.Sprintf("gate-v2-%s-%d.db", perfGateNow().Format(time.DateOnly), scale.Rows())
 		if sweep {
 			fixtureName = fmt.Sprintf("route-sweep-v5-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
+		} else if scale.HasSharedCatalogue() {
+			fixtureName = fmt.Sprintf("gate-paired-v1-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		}
 		cached = filepath.Join(fixtures, fixtureName)
 		if _, err := os.Stat(cached); err == nil {
@@ -725,6 +728,17 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		clients = strings.Split(only, ",")
 	}
 	cs := gateSequence(perfharness.Only(perfharness.Clients(), clients), quick)
+	if scale.HasSharedCatalogue() {
+		for _, client := range cs {
+			if client.Name == "infuse-jellyfin" {
+				for n, step := range client.Steps {
+					if step.Name == "movies p1 PersonIds" {
+						client.Steps[n].Path = strings.ReplaceAll(step.Path, "{personId}", perfharness.SharedFilmographyFacetID())
+					}
+				}
+			}
+		}
+	}
 	if steps := os.Getenv("ETHER_PERF_GATE_STEPS"); steps != "" {
 		cs = perfharness.OnlySteps(cs, strings.Split(steps, ","))
 	}

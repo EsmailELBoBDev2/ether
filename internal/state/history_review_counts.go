@@ -61,7 +61,17 @@ func init() {
 	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			// The target's persisted calendar uses its own timezone.
-			for _, query := range strings.Split(reviewCountsBackfill(), ";") {
+			if store.RestoreDialect(ctx) == store.Postgres {
+				var statements []string
+				for _, query := range strings.Split(reviewCountsBackfill(), ";") {
+					if strings.TrimSpace(query) != "" {
+						statements = append(statements, query)
+					}
+				}
+				return store.RebuildPostgresRestoreTables(ctx, tx, tables, statements...)
+			}
+			backfill := reviewEventSelect("SELECT id,user_id,rating_key,viewed_at,completed FROM state_history WHERE completed=1")
+			for _, query := range strings.Split(backfill, ";") {
 				if strings.TrimSpace(query) != "" {
 					if _, err := tx.ExecContext(ctx, query); err != nil {
 						return err
@@ -115,7 +125,7 @@ CREATE TRIGGER state_review_ancestry_remove AFTER DELETE ON catalog_allocated_ch
 CREATE TRIGGER state_review_ancestry_update AFTER UPDATE OF show_key ON catalog_allocated_child
  WHEN old.show_key<>new.show_key BEGIN `+replaceAncestry("new")+` END;
 `)
-	store.RegisterDialect(component, 1, store.Postgres, schema+`
+	store.RegisterDialect(component, 1, store.Postgres, "LOCK TABLE state_history, catalog_allocated_child IN SHARE ROW EXCLUSIVE MODE;"+schema+`
 CREATE FUNCTION state_review_event_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='DELETE' THEN `+remove+` ELSE `+add+` END IF;

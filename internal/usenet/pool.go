@@ -3,6 +3,7 @@ package usenet
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +56,7 @@ type pool struct {
 	sem                  *prioSem
 	brk                  *breaker
 	statTrust            *statTrust
+	tlsSessions          tls.ClientSessionCache
 	// backboneName is the live backbone name (backbone.go). cfg.Backbone
 	// can be stale: a backbone-only edit reuses the pool.
 	backboneName atomic.Pointer[string]
@@ -200,6 +202,10 @@ func newPool(key string, cfg config.UsenetProvider, o *Options, log *slog.Logger
 		cancel:        cancel,
 		stop:          make(chan struct{}),
 	}
+	if cfg.TLS {
+		// Pool generations isolate tickets across provider and dial settings.
+		p.tlsSessions = tls.NewLRUClientSessionCache(32)
+	}
 	p.sem.reserveLive = true
 	p.sem.onRelease = sockets.signalBodyCapacity
 	p.prefetchFraction = o.PrefetchFraction
@@ -271,6 +277,7 @@ func (p *pool) dialOptions(attempt *dialAttempt) DialOptions {
 		Username:           p.cfg.Username,
 		Password:           p.cfg.Password,
 		TLSConfig:          p.o.TLSConfig,
+		tlsSessions:        p.tlsSessions,
 		Timeout:            p.o.DialTimeout,
 		CommandTimeout:     p.o.CommandTimeout,
 		IdleReadTimeout:    p.o.IdleReadTimeout,

@@ -45,7 +45,8 @@ type DialOptions struct {
 	Password string
 	// TLSConfig is the base TLS configuration (e.g. custom roots in tests).
 	// ServerName defaults to Host.
-	TLSConfig *tls.Config
+	TLSConfig   *tls.Config
+	tlsSessions tls.ClientSessionCache
 	// Timeout bounds dial, TLS handshake, greeting and authentication.
 	Timeout time.Duration
 	// CommandTimeout bounds each command including reading its response.
@@ -232,6 +233,9 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 		}
 		if cfg.ServerName == "" {
 			cfg.ServerName = o.Host
+		}
+		if o.tlsSessions != nil {
+			cfg.ClientSessionCache = o.tlsSessions
 		}
 		tc := tls.Client(nc, cfg)
 		phaseStart = time.Now()

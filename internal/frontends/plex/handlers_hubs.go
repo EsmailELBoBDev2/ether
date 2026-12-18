@@ -1825,6 +1825,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 
 func pluginShelfErrorStatus(err error) int {
 	switch {
+	case errors.Is(err, context.Canceled):
+		return http.StatusRequestTimeout
 	case errors.Is(err, frontend.ErrNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, frontend.ErrForbidden):

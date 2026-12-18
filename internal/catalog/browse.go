@@ -1637,7 +1637,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	case resolvedStudios != nil && len(resolvedStudios) == 0:
 		conds = append(conds, "1=0")
 	case len(resolvedStudios) > 0:
-		byStudio(placeholders(len(resolvedStudios)), resolvedStudios)
+		// Read the rare studio postings once. A semi-join lets PostgreSQL
+		// walk the title sort index and probe studios for each title instead.
+		keys := `SELECT s.key FROM catalog_studios s WHERE s.studio IN (` + placeholders(len(resolvedStudios)) + `)`
+		conds = append(conds, c.keySubqueryCondition("t.key", keys))
+		args = append(args, resolvedStudios...)
 	case len(f.Studios) > 0:
 		names, nameArgs, _ := c.positiveStudioNames(f)
 		byStudio(names, nameArgs)

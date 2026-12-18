@@ -376,6 +376,7 @@ type Manager struct {
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
 	cancelAvailabilityVerify context.CancelFunc // guarded by mu
+	pendingVersionSwitches   int                // guarded by mu
 
 	abandonedPrepares map[*flight]flightKey
 	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
@@ -849,6 +850,9 @@ func (m *Manager) SetDraining(draining bool) {
 	m.mu.Lock()
 	changed := m.draining != draining
 	m.draining = draining
+	if draining && m.cancelAvailabilityVerify != nil {
+		m.cancelAvailabilityVerify()
+	}
 	m.mu.Unlock()
 	if changed {
 		if draining {
@@ -1853,11 +1857,20 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		}
 	} else {
 		m.mu.Lock()
-		err := m.checkVersionSwitchLocked(reuseID, id)
-		m.mu.Unlock()
-		if err != nil {
+		if err := m.checkVersionSwitchLocked(reuseID, id); err != nil {
+			m.mu.Unlock()
 			return nil, err
 		}
+		m.pendingVersionSwitches++
+		if m.cancelAvailabilityVerify != nil {
+			m.cancelAvailabilityVerify()
+		}
+		m.mu.Unlock()
+		defer func() {
+			m.mu.Lock()
+			m.pendingVersionSwitches--
+			m.mu.Unlock()
+		}()
 		m.cancelVersionProbes()
 	}
 	registered := false
@@ -2735,7 +2748,7 @@ func (m *Manager) PlayingCopies(key core.RatingKey) []core.PlayingCopy {
 func (m *Manager) AvailabilityVerifyContext(ctx context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	m.mu.Lock()
-	if m.pendingN > 0 || m.closed || m.draining {
+	if m.pendingN > 0 || m.pendingVersionSwitches > 0 || m.closed || m.draining {
 		m.mu.Unlock()
 		cancel()
 		return ctx, cancel

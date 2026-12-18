@@ -23,6 +23,9 @@ func sweepDiscoverString(variable, field string) func(map[string]string, []byte)
 // SweepStudio is assigned to the sweep's released movie fixture.
 const SweepStudio = "Sweep Studio"
 
+// SweepVelaTitleRow is the stocked Home title row visited by the sweep.
+const SweepVelaTitleRow = "rmatmovie0"
+
 func sweepFixtureSteps(client Client) []Step {
 	switch client.Surface {
 	case "console":
@@ -83,7 +86,7 @@ func sweepFixtureSteps(client Client) []Step {
 			{Name: "sweep playlists", Path: "/playlists?limit=24", Discover: discoverMatrixVelaID("velaPlaylist")},
 			{Name: "sweep playlist entry", Path: "/playlists/{velaPlaylist}?limit=24", Discover: discoverMatrixVelaEntry},
 			{Name: "sweep collection handle", Path: "/libraries/{movieLibrary}/collections?limit=1", Discover: discoverMatrixVelaCollection},
-			{Name: "sweep rows", Path: "/rows?limit=24", Discover: discoverMatrixVelaRows},
+			{Name: "sweep rows", Path: "/rows?limit=24", Discover: discoverSweepVelaRows},
 		}
 	}
 	return nil
@@ -103,6 +106,34 @@ func discoverSweepPlexStudio(vars map[string]string, body []byte) {
 			// Percent-encoded spaces work in both the facet path and query.
 			vars["studio"] = url.PathEscape(studio.Key)
 			return
+		}
+	}
+}
+
+func discoverSweepVelaRows(vars map[string]string, body []byte) {
+	discoverMatrixVelaRows(vars, body)
+	delete(vars, "velaHomeRow")
+	var response struct {
+		Items []struct {
+			ID, Key string
+			Items   []struct {
+				Kind         string
+				ReceiptToken string
+			}
+		}
+	}
+	if json.Unmarshal(body, &response) != nil {
+		return
+	}
+	for _, row := range response.Items {
+		if row.Key != SweepVelaTitleRow || row.ID == "" {
+			continue
+		}
+		for _, item := range row.Items {
+			if item.Kind == "title" && item.ReceiptToken != "" {
+				vars["velaHomeRow"] = url.PathEscape(row.ID)
+				return
+			}
 		}
 	}
 }

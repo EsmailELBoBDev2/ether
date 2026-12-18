@@ -204,7 +204,7 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 	// Give both catalogues a full, eligible source for the movie genre
 	// shelf, independent of how many titles the recommendation engine ranks.
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles
-		SET rating=9.5, vote_count=25000, popularity=1000000, release_known=1, released_ts=?, primary_released_ts=?, added_at=?
+		SET rating=9.5, vote_count=25000, popularity=1000000, released_ts=?, primary_released_ts=?, added_at=?
 		WHERE key BETWEEN ? AND ?`, at-365*86400, at-365*86400, at, firstMovie, lastMovie); err != nil {
 		return err
 	}
@@ -792,7 +792,7 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 		}
 	}
 	for _, seed := range []func(context.Context, *App) error{
-		seedPerfMatrixBranding, seedPerfMatrixCollectionRow, installPerfMatrixSports,
+		seedPerfMatrixBranding, installPerfMatrixSports,
 		seedPerfMatrixConsoleAPIKey,
 	} {
 		if err := seed(ctx, a); err != nil {
@@ -826,10 +826,29 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 func pinRouteSweepShelves(ctx context.Context, a *App) error {
 	// Anchor the top of Home on the same stocked sources at both sizes.
 	// Keep the rest of the template available to the ordinary row planner.
+	var collectionID int64
+	if err := a.db.QueryRowContext(ctx, `SELECT id FROM collections_specs WHERE build_hash='matrix-build-1'`).Scan(&collectionID); err != nil {
+		return err
+	}
+	collection := core.SmartKey(collectionID).String()
 	home, _ := a.personalize.Page(ctx, core.PageHome)
+	home.Rows = append(home.Rows,
+		core.Row{
+			ID:        perfharness.VelaCollectionPageRow,
+			Source:    core.RowSource{Kind: personalize.SourceCollectionCards, Params: map[string]string{"collections": collection}},
+			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2},
+			CollectionPage: &core.CollectionPageLayout{Rows: []core.CollectionPageRow{
+				{Source: core.RowSource{Kind: "collection-popular"}},
+			}},
+		},
+		core.Row{
+			ID:        perfharness.SweepVelaTitleRow,
+			Source:    core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": collection}},
+			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 5},
+		},
+	)
 	if err := pinRouteSweepPage(ctx, a, home, map[string]int{
-		personalize.KindContinue: 1, personalize.SourceCollectionCards: 2,
-		personalize.KindRecentlyAdded: 3, personalize.KindPopular: 4,
+		personalize.KindContinue: 1, personalize.KindRecentlyAdded: 3, personalize.KindPopular: 4,
 	}); err != nil {
 		return err
 	}

@@ -548,6 +548,7 @@ func TestColdShowSummaryServesWhilePublicationIsInFlight(t *testing.T) {
 				}
 				switch suffix {
 				case "/children":
+					readPendingDetailResponse(t, w)
 					assertColdMetadata(t, w, []core.RatingKey{season}, []string{"Stored season"})
 				case "":
 					assertColdMetadata(t, w, []core.RatingKey{show}, []string{"Listed show"})

@@ -191,15 +191,6 @@ func (c *Catalog) repairShowSeasonsLater(ctx context.Context, key core.RatingKey
 		return
 	}
 	_ = c.hydrate(ctx, refresh, 0, func(bg context.Context) error {
-		if !derived {
-			// A fresh provider snapshot can legitimately have no listable
-			// seasons. Check inside the flight in case another read just
-			// published that snapshot.
-			stored, err := c.loadByKey(bg, key)
-			if err != nil || c.showFresh(stored) {
-				return err
-			}
-		}
 		c.hydrateMu.Lock()
 		now := c.now()
 		if now.Before(c.seasonRepairAfter[id]) || c.refreshMissed(refresh) {
@@ -209,7 +200,7 @@ func (c *Catalog) repairShowSeasonsLater(ctx context.Context, key core.RatingKey
 		c.hydrateMu.Unlock()
 		defer func() {
 			// Publish the cooldown before releasing the shared show flight,
-			// including when the provider fails or returns zero seasons.
+			// even if the snapshot was already fresh or the fetch failed.
 			c.hydrateMu.Lock()
 			defer c.hydrateMu.Unlock()
 			now := c.now()
@@ -223,6 +214,15 @@ func (c *Catalog) repairShowSeasonsLater(ctx context.Context, key core.RatingKey
 			}
 			c.seasonRepairAfter[id] = now.Add(refreshMissTTL)
 		}()
+		if !derived {
+			// A fresh provider snapshot can legitimately have no listable
+			// seasons. Check inside the flight in case another read just
+			// published that snapshot.
+			stored, err := c.loadByKey(bg, key)
+			if err != nil || c.showFresh(stored) {
+				return err
+			}
+		}
 		return c.fetchShowDetails(bg, id)
 	})
 }

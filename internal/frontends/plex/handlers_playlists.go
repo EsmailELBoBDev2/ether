@@ -161,6 +161,9 @@ func (s *Server) expandPlaylist(ctx context.Context, pr *Request, pl *frontend.P
 	var out []frontend.RatingKey
 	for _, title := range titles {
 		keys, err := s.expandKey(noExpandCtx, pr, title.Key)
+		if errors.Is(err, frontend.ErrDetailPending) && errors.Is(err, frontend.ErrNotAvailable) {
+			return nil, err
+		}
 		if err == nil {
 			out = append(out, keys...)
 		}
@@ -285,7 +288,19 @@ func titleKeys(ts []frontend.Title) []frontend.RatingKey {
 
 // resolveURI turns a content URI into playable rating keys, capped to maxExpand.
 func (s *Server) resolveURI(ctx context.Context, pr *Request, uri string) ([]frontend.RatingKey, error) {
-	keys, err := s.expandURI(ctx, pr, uri)
+	var pending error
+	keys, err := s.expandURIWith(ctx, pr, uri, func(ctx context.Context, k frontend.RatingKey) ([]frontend.RatingKey, error) {
+		keys, err := s.expandKey(ctx, pr, k)
+		if errors.Is(err, frontend.ErrDetailPending) && errors.Is(err, frontend.ErrNotAvailable) {
+			pending = err
+		}
+		return keys, err
+	})
+	// Shelf and section expansion may skip unavailable members. Playlist
+	// mutations must wait for the selected shows to finish publishing.
+	if pending != nil {
+		return nil, pending
+	}
 	return capKeys(keys), err
 }
 

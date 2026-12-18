@@ -63,6 +63,66 @@ func OpenMemory(ctx context.Context) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenMemoryFixture limits fresh PostgreSQL fixture DDL to the selected
+// components and their connected migration dependencies. Including both
+// directions keeps triggers and foreign keys installed by other components
+// on tables in the fixture. SQLite continues to copy its full migrated image.
+func OpenMemoryFixture(ctx context.Context, selectComponent func(string) bool) (*sql.DB, error) {
+	rawURL := os.Getenv(TestPostgresEnv)
+	if rawURL == "" {
+		return OpenMemory(ctx)
+	}
+	steps := registered()
+	registeredComponents := make(map[string]bool)
+	selected := make(map[string]bool)
+	var queue []string
+	for _, m := range steps {
+		if registeredComponents[m.component] {
+			continue
+		}
+		registeredComponents[m.component] = true
+		if selectComponent(m.component) {
+			selected[m.component] = true
+			queue = append(queue, m.component)
+		}
+	}
+	if len(queue) == 0 {
+		return nil, errors.New("store: no migrations selected for test fixture")
+	}
+
+	neighbors := make(map[string][]string)
+	regMu.Lock()
+	for component, requirements := range dependencies {
+		if !registeredComponents[component] {
+			continue
+		}
+		for requirement := range requirements {
+			if registeredComponents[requirement] {
+				neighbors[component] = append(neighbors[component], requirement)
+				neighbors[requirement] = append(neighbors[requirement], component)
+			}
+		}
+	}
+	regMu.Unlock()
+	for i := 0; i < len(queue); i++ {
+		for _, component := range neighbors[queue[i]] {
+			if !selected[component] {
+				selected[component] = true
+				queue = append(queue, component)
+			}
+		}
+	}
+
+	ceiling := make(map[string]int)
+	for component := range registeredComponents {
+		if !selected[component] {
+			// Component versions start at 1.
+			ceiling[component] = 0
+		}
+	}
+	return OpenTestPostgres(WithMigrationCeiling(ctx, ceiling), rawURL)
+}
+
 // TB is the part of testing.TB that OpenTest uses.
 type TB interface {
 	Helper()

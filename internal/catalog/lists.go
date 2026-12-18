@@ -1211,10 +1211,12 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 func searchLiteralSQLiteRanked(query, types, columns, gateWhere string, gateArgs []any, limit int) (string, []any) {
 	runes := []rune(query)
 	grams := make([]string, 0, len(runes)-2)
+	seen := make(map[string]bool, len(runes)-2)
 	for i := 0; i+3 <= len(runes); i++ {
-		gram := `"` + strings.ReplaceAll(string(runes[i:i+3]), `"`, `""`) + `"`
-		if !slices.Contains(grams, gram) {
-			grams = append(grams, gram)
+		gram := string(runes[i : i+3])
+		if !seen[gram] {
+			seen[gram] = true
+			grams = append(grams, `"`+strings.ReplaceAll(gram, `"`, `""`)+`"`)
 		}
 	}
 	match := strings.Join(grams, " AND ")
@@ -2038,35 +2040,32 @@ func (c *Catalog) releasedTitles(ctx context.Context, items []core.Title) []core
 // searchListRows reads keys' rows with their list facts (hydrateListSlice).
 func (c *Catalog) searchListRows(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	out := make(map[core.RatingKey]core.Title, len(keys))
-	for part := range store.Chunks(keys, 200) {
-		args := make([]any, len(part))
-		for i, k := range part {
-			args[i] = int64(k)
-		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	filter, args := c.keyMembership("key", false, keys)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+` FROM catalog_titles WHERE `+filter, args...)
+	if err != nil {
+		return nil, err
+	}
+	var items []core.Title
+	for rows.Next() {
+		st, err := scanTitle(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
-		var items []core.Title
-		for rows.Next() {
-			st, err := scanTitle(rows)
-			if err != nil {
-				rows.Close()
-				return nil, err
-			}
-			items = append(items, st.t)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		if err := c.hydrateListSlice(ctx, items); err != nil {
-			return nil, err
-		}
-		for _, t := range items {
-			out[t.Key] = t
-		}
+		items = append(items, st.t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.hydrateListSlice(ctx, items); err != nil {
+		return nil, err
+	}
+	for _, t := range items {
+		out[t.Key] = t
 	}
 	return out, nil
 }
@@ -2078,16 +2077,13 @@ func (c *Catalog) searchCandidateRows(ctx context.Context, keys []core.RatingKey
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	args := make([]any, len(keys))
-	for i, k := range keys {
-		args[i] = int64(k)
-	}
+	filter, args := c.keyMembership("key", false, keys)
 	columns := titleCols
 	memoRatings := !unfiltered && reqmemo.Active(ctx)
 	if memoRatings {
 		columns += ", " + storedEnforcementSQL("catalog_titles")
 	}
-	q := `SELECT ` + columns + ` FROM catalog_titles WHERE key IN (` + placeholders(len(keys)) + `) AND ` + searchWithoutAlias("catalog_titles.key")
+	q := `SELECT ` + columns + ` FROM catalog_titles WHERE ` + filter + ` AND ` + searchWithoutAlias("catalog_titles.key")
 	if !unfiltered {
 		if gc, ga := c.searchGateConds(ctx, "catalog_titles"); gc != "" {
 			q += " AND " + gc

@@ -668,6 +668,11 @@ func (g *generator) titles(s Scale) error {
 		id := int64(i)
 		key := core.ShowKey(id)
 		title := g.name(i)
+		if s.HasSharedCatalogue() && i%8 == 1 {
+			// The gate searches for Star. Stock successful series search
+			// pages at both sizes while the term's match set still grows.
+			title = fixtureWords[0] + " " + title
+		}
 		rel := g.released()
 		sh := g.shape(core.TypeShow)
 		sortTitle, added := window(title, rel.Unix(), i, commonShows)

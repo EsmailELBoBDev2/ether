@@ -557,7 +557,7 @@ func seedPerfScale(t *testing.T, ctx context.Context, dir, name string, scale pe
 		if sweep {
 			fixtureName = fmt.Sprintf("route-sweep-v7-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		} else if scale.HasSharedCatalogue() {
-			fixtureName = fmt.Sprintf("gate-paired-v1-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
+			fixtureName = fmt.Sprintf("gate-paired-v2-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		}
 		cached = filepath.Join(fixtures, fixtureName)
 		if _, err := os.Stat(cached); err == nil {
@@ -745,7 +745,13 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		cs = perfharness.OnlySteps(cs, strings.Split(steps, ","))
 	}
 	var viewing []perfharness.Client
+	coldHome := map[[2]string]bool{}
 	for _, c := range cs {
+		for _, step := range c.Steps {
+			if step.ColdHome {
+				coldHome[[2]string{c.Name, step.Name}] = true
+			}
+		}
 		if c.Surface != "console" && c.Surface != "mcp" {
 			viewing = append(viewing, c)
 		}
@@ -775,6 +781,12 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		a.perf.waitTraces()
 		if !a.quiesce(ctx, 30*time.Second) {
 			t.Fatalf("%s: cannot measure %s %s / %s: background work or catalogue generation did not settle", name, phase, client, step)
+		}
+		if phase == "cold" && coldHome[[2]string{client, step}] {
+			// Earlier requests can coincidentally hydrate the whole small
+			// result page. Start explicit cold Home samples with the same
+			// empty metadata cache at both sizes.
+			a.catalog.ClearTitleSnapshots()
 		}
 		if phase == "first" && client == "plex-appletv" && step == "hub more" {
 			// The single first-viewer sample can inherit very different title

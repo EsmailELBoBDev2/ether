@@ -162,6 +162,7 @@ var liveTVWorkErrors = map[string]error{
 	"dvr-elsewhere":         frontend.ErrLiveRecordingElsewhere,
 	"dvr-invalid":           frontend.ErrLiveRecordingInvalid,
 	"provider-busy":         livetv.ErrProviderBusy,
+	"programme-ended":       frontend.ErrLiveProgrammeEnded,
 }
 
 type liveTVWorkFailure struct {
@@ -422,8 +423,7 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		in.Caps.DeferLivePlaylist = in.DeferPlaylist
 		return h.TuneWithSession(ctx, u, in.ID, in.Caps, in.Session)
 	case "tune-preview":
-		info, err := a.tuneLibraryLivePreview(ctx, u, in.Direct, in.Caps, in.Session)
-		return frontend.LiveTVSessionInfo{ID: info.ID}, err
+		return a.tuneLibraryLivePreview(ctx, u, in.Direct, in.Caps, in.Session)
 	case "tune-direct":
 		id, info, err := l.TuneDirect(ctx, u, in.Direct, in.Caps, in.Session)
 		return frontend.LiveTVSessionInfo{ID: id, MediaInfo: info}, err
@@ -456,6 +456,8 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		return nil, liveRecordError(err)
 	case "dvr-delete":
 		return nil, liveRecordError(a.livetv.DVRDeleteRule(ctx, u, in.ID))
+	case "dvr-create-rule":
+		return a.createLiveRecordingRule(ctx, u, in.ID)
 	case "dvr-create":
 		if in.Series {
 			rule, created, err := a.livetv.DVRCreateSeries(ctx, u, in.ID, in.Recording)
@@ -756,6 +758,12 @@ func (a *App) liveTVSessionExpired(id string) {
 }
 
 func (a *App) placedViewingSessions() []*core.PlaySession {
+	if a.livetv == nil {
+		return nil
+	}
+	if !a.liveTVRemote() {
+		return a.livetv.ViewingSessions()
+	}
 	rows, _ := callLiveTVWorker[[]*core.PlaySession](context.Background(), a, "viewing", liveTVWorkRequest{})
 	return rows
 }

@@ -54,8 +54,8 @@ func (a *App) remoteStatus(ctx context.Context) plextv.Status {
 	err := a.db.QueryRowContext(ctx, `SELECT s.epoch, s.status FROM cluster_plex_status s
 JOIN cluster_leader l ON l.id=s.id AND l.epoch=s.epoch
 WHERE s.id=1 AND s.seen_at >= CURRENT_TIMESTAMP - (? * INTERVAL '1 second')`, int64(remoteSnapshotTTL/time.Second)).Scan(&epoch, &data)
-	leader := epoch == a.plexRegistrarEpoch.Load() && a.activePlexLeader()
-	st := a.registrar.NodeStatus(leader)
+	leader := a.activePlexLeader()
+	st := a.registrar.NodeStatus(leader && epoch == a.plexRegistrarEpoch.Load())
 	st.ClusterStatus = "waiting"
 	st.Presence = plextv.PresenceStatus{}
 	st.Listed, st.PlexPass, st.TokenRejected, st.ServerTokenRequired = false, false, false, false

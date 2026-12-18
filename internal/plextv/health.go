@@ -11,11 +11,11 @@ import (
 // recordHealthChecks runs under mu. A timeout or DNS error from inside the
 // network says nothing conclusive about access from outside.
 func (r *Registrar) recordHealthChecks(identity string, routes []string, started time.Time, results []remote.ProbeResult) {
+	if r.healthChecks != nil && (r.healthIdentity != identity || !slices.Equal(routes, r.reachTargets)) {
+		r.healthRoutesSince = started
+	}
 	if r.healthIdentity != identity {
 		r.healthChecks = nil
-	}
-	if r.healthChecks != nil && !slices.Equal(routes, r.reachTargets) {
-		r.healthRoutesSince = started
 	}
 	checks := make(map[string]WANCheck, len(routes))
 	for _, result := range results {
@@ -70,9 +70,10 @@ func (r *Registrar) HealthCheck(st Status, clustered, plexLeader bool) WANCheck 
 			check = preferHealthCheck(check, r.healthChecks[uri])
 		}
 	}
-	if len(custom) == 0 && plexLeader && direct != "" && direct == r.plexCheckedTarget && r.st.PlexReachable != nil {
-		// The Plex result comes from outside. It supersedes a loopback check
-		// of the direct route, even on routers that support NAT loopback.
+	if len(custom) == 0 && plexLeader && direct != "" && direct == r.plexCheckedTarget &&
+		r.st.PlexReachable != nil && (check.Reason != "wrong_identity" || !check.CheckedAt.After(r.st.PlexReachableCheckedAt)) {
+		// An outside Plex verdict outranks loopback evidence unless a newer
+		// probe finds that the direct address now belongs to another server.
 		state := "unreachable"
 		if *r.st.PlexReachable {
 			state = "reachable"

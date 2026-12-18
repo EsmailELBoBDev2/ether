@@ -710,8 +710,8 @@ export function remoteHealth(v: unknown): HealthItem {
   const healthCheck = isPlainObject(v.healthWan) ? v.healthWan : undefined;
   const health = describeRemoteCheck(healthCheck);
   if (clustered) {
-    const node = isPlainObject(v.nodeWan) ? v.nodeWan : {};
-    const checked = parseTime((healthCheck ?? node).checkedAt);
+    const node = healthCheck ?? (isPlainObject(v.nodeWan) ? v.nodeWan : {});
+    const checked = parseTime(node.checkedAt);
     if (checked) details.push(t("Last checked {when}", { when: formatDateTime(checked) }));
     if (health) return { ...base, ...health, details };
     if (node.state === "unreachable")
@@ -753,7 +753,12 @@ export function remoteHealth(v: unknown): HealthItem {
         : "";
   if (health) {
     if (lastCheck) details.push(lastCheck);
-    return { ...base, ...health, details };
+    return {
+      ...base,
+      ...health,
+      details,
+      note: health.level === "off" && customPublished.length > 0 ? publicationNote : undefined,
+    };
   }
   if (!healthCheck && v.remoteClientReachable === true) {
     if (lastCheck) details.push(lastCheck);
@@ -784,7 +789,7 @@ export function remoteHealth(v: unknown): HealthItem {
     const clientSeen = parseTime(v.remoteClientLastSeen);
     const plexChecked = parseTime(v.plexReachableCheckedAt);
     const superseded = clientSeen && (!plexChecked || clientSeen > plexChecked);
-    if (v.plexReachable === false && !superseded) {
+    if (!healthCheck && v.plexReachable === false && !superseded) {
       return {
         ...base,
         level: "warn",

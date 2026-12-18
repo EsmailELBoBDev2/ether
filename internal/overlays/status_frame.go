@@ -170,24 +170,49 @@ func numericAge(label, country string) string {
 	return fmt.Sprintf("%d+", age)
 }
 
+type statusFrameLayout struct {
+	thickness int
+	radius    int
+	inset     int
+	band      image.Rectangle
+}
+
+var statusFrameShadowAlphas = [...]uint8{65, 38, 15}
+
+func (f *StatusFrame) layout(bounds image.Rectangle, sc func(float64) int, scale float64) statusFrameLayout {
+	layout := statusFrameLayout{
+		thickness: sc(float64(f.Thickness)),
+		radius:    min(bounds.Dx()/2, bounds.Dy()/2, int(float64(f.Radius)*scale)),
+	}
+	layout.inset = layout.thickness
+	if f.Shadow {
+		layout.inset += len(statusFrameShadowAlphas) * sc(2)
+	}
+	// Keep the top-left clear for rank artwork, including small pill badges.
+	left := max(sc(75), layout.radius)
+	right := max(sc(36), layout.radius)
+	if left+right < bounds.Dx() {
+		layout.band = image.Rect(bounds.Min.X+left, bounds.Min.Y, bounds.Max.X-right, bounds.Min.Y+sc(39))
+		if f.Banner == "bottom" {
+			layout.band = layout.band.Add(image.Pt(0, bounds.Dy()-layout.band.Dy()))
+		}
+	}
+	return layout
+}
+
 func (s *Service) paintStatusFrame(dst *image.RGBA, f *StatusFrame, mark *frameMark, sc func(float64) int, scale float64) error {
 	bounds := dst.Bounds()
-	thickness, radius := sc(float64(f.Thickness)), min(bounds.Dx()/2, bounds.Dy()/2, int(float64(f.Radius)*scale))
+	layout := f.layout(bounds, sc, scale)
+	thickness, radius := layout.thickness, layout.radius
 	ink := parseHexAccent(mark.Color)
 	if f.Shadow {
-		for i, alpha := range []uint8{65, 38, 15} {
+		for i, alpha := range statusFrameShadowAlphas {
 			inset := thickness + i*sc(2)
 			drawRoundedFrame(dst, bounds.Inset(inset), max(0, radius-inset), sc(2), color.NRGBA{A: alpha})
 		}
 	}
 	drawRoundedFrame(dst, bounds, radius, thickness, ink)
-	// Keep the top-left clear for rank artwork, including small pill badges.
-	left := max(sc(75), radius)
-	right := max(sc(36), radius)
-	band := image.Rect(bounds.Min.X+left, bounds.Min.Y, bounds.Max.X-right, bounds.Min.Y+sc(39))
-	if f.Banner == "bottom" {
-		band = band.Add(image.Pt(0, bounds.Dy()-band.Dy()))
-	}
+	band := layout.band
 	if band.Empty() {
 		return nil
 	}

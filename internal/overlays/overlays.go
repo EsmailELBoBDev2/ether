@@ -769,7 +769,7 @@ func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *
 	if cfg.UsesStudioCompositor() {
 		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v6")
 		if cfg.StatusFrame.active() {
-			parts = append(parts, cfg.StatusFrame)
+			parts = append(parts, cfg.StatusFrame, "status-frame-v2")
 		}
 		if cfg.AgeRatingFormat == AgeRatingCheck || cfg.AgeRatingFormat == AgeRatingNumber {
 			parts = append(parts, cfg.AgeRatingFormat)
@@ -971,7 +971,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		parts = append(parts, elements.ratingIcons)
 	}
 	if settings.StatusFrame.active() {
-		parts = append(parts, settings.StatusFrame)
+		parts = append(parts, settings.StatusFrame, "status-frame-v2")
 	}
 	if settings.AgeRatingFormat == AgeRatingCheck || settings.AgeRatingFormat == AgeRatingNumber {
 		parts = append(parts, settings.AgeRatingFormat)

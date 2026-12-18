@@ -1470,36 +1470,24 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		if err != nil {
 			return nil, 0, offset, err
 		}
-		total := page.Total
 		items := page.Items
-		if size > 0 && !br.windowOnly && (frontend.ClientCatalogueCount(ctx) || frontend.BoundedItemTotals(ctx)) {
-			next := q
-			next.NoTotal, next.CheapTotal = true, false
-			if len(items) == 0 && page.TotalExact && offset >= total {
-				// The count may have short-circuited a page that has rows.
-				next.Limit = size + 1
-				retry, err := s.catalog().Browse(ctx, next)
-				if err != nil {
-					return nil, 0, offset, err
-				}
-				items = retry.Items
-			}
-			if len(items) > 0 {
-				total = max(total, offset+len(items))
-			}
-			end := offset + len(items)
-			if len(items) > 0 && len(items) <= size && end >= total && (br.limit <= 0 || end < br.limit) {
-				// A stale count or a clamped window must not end paging
-				// while the same browse predicate still admits another row.
-				next.Offset, next.Limit = end, 1
-				lookahead, err := s.catalog().Browse(ctx, next)
-				if err != nil {
-					return nil, 0, offset, err
-				}
-				total = max(total, end+len(lookahead.Items))
-			}
+		if size == 0 {
+			items = nil
+		} else {
+			items = items[:min(len(items), size)]
 		}
-		items = items[:min(len(items), size)]
+		total := page.Total
+		if !br.windowOnly && frontend.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
+			// The catalogue can clamp a large requested window, including
+			// its lookahead. Check the following row before ending the list.
+			next := q
+			next.Offset, next.Limit, next.CheapTotal = offset+len(items), 1, false
+			lookahead, err := s.catalog().Browse(ctx, next)
+			if err != nil {
+				return nil, 0, offset, err
+			}
+			total = max(total, next.Offset+len(lookahead.Items))
+		}
 		if br.limit > 0 && total > br.limit {
 			total = br.limit
 		}

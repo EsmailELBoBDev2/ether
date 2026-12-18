@@ -517,9 +517,6 @@ func WithBoundedItemTotals(ctx context.Context) context.Context {
 	return core.WithBoundedItemTotals(ctx)
 }
 
-// BoundedItemTotals reports whether ctx carries WithBoundedItemTotals.
-func BoundedItemTotals(ctx context.Context) bool { return core.BoundedItemTotals(ctx) }
-
 // WithFirstPageItemTotal keeps the total of a listing's first page stable.
 func WithFirstPageItemTotal(ctx context.Context) context.Context {
 	return core.WithFirstPageItemTotal(ctx)

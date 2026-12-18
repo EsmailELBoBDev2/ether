@@ -185,6 +185,35 @@ func (s surfaceEditions) VersionDiscoveryOnPlay(ctx context.Context, viewer *cor
 	}
 }
 
+// LookupTitlePage returns display facts without preparing a playback session.
+func (s surfaceEditions) LookupTitlePage(ctx context.Context, req core.ResolveRequest, searchAll bool) (core.MediaInfo, bool) {
+	if s.app == nil || s.app.resolver == nil || req.Title == nil || s.app.isKindPlaybackKey(req.Title.Key) {
+		return core.MediaInfo{}, false
+	}
+	req.User = s.app.withEffectiveLanguages(ctx, req.User)
+	copies := s.app.resolver.TitlePageCopies(ctx, req, searchAll)
+	if len(copies) == 0 || ctx.Err() != nil {
+		return core.MediaInfo{}, false
+	}
+	if searchAll {
+		return copies[0].Info, true
+	}
+	if s.app.playback != nil {
+		for _, copy := range s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, copies) {
+			if ctx.Err() != nil {
+				break
+			}
+			if !copy.Info.Estimated && copy.Info.HasPlayableMedia() {
+				return copy.Info, true
+			}
+			if info, ok := s.app.playback.ReadTitlePageTorrent(ctx, copy.Release); ok {
+				return info, true
+			}
+		}
+	}
+	return core.MediaInfo{}, false
+}
+
 func (s surfaceEditions) RefillSearchCache(t *core.Title) <-chan struct{} {
 	if s.app == nil || s.app.resolver == nil || t == nil || s.app.isKindPlaybackKey(t.Key) {
 		return nil

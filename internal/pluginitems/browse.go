@@ -842,7 +842,7 @@ func (s *Service) buildBrowsePlan(
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.TabPolicy, false, viewerID); err != nil {
 		return browseQueryPlan{}, err
 	}
-	if q.CollectionID > 0 && col != "rating_key" {
+	if q.CollectionID > 0 && admission.hash == "" && col != "rating_key" {
 		required := q.ScopePolicy.PluginRequiredTextFacets()
 		required = append(required, q.TabPolicy.PluginRequiredTextFacets()...)
 		if !q.Hidden {

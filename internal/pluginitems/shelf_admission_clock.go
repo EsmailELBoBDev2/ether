@@ -42,14 +42,18 @@ func nextShelfAdmissionTransition(ctx context.Context, tx *sql.Tx, lib core.Libr
 	if w.movieSQL == "" {
 		return nil
 	}
-	const first = `SELECT released FROM plugin_shelf_admission
-		WHERE library_id=? AND policy_hash=? AND movie=1 AND released`
-	aged := "(" + first + ">=? ORDER BY released LIMIT 1)+?"
-	query, args := "SELECT "+aged, []any{lib, hash, w.cutoff, w.window + 1}
-	if w.upcoming {
-		query = "SELECT MIN(at) FROM (SELECT " + aged + " AS at UNION ALL SELECT (" + first + ">? ORDER BY released LIMIT 1)) boundaries"
-		args = append(args, lib, hash, w.now)
+	var arms []string
+	var args []any
+	for _, table := range []string{"plugin_shelf_admission", shelfCollectionAdmissionTable} {
+		first := "(SELECT released FROM " + table + " WHERE library_id=? AND policy_hash=? AND movie=1 AND released"
+		arms = append(arms, "SELECT "+first+">=? ORDER BY released LIMIT 1)+? AS at")
+		args = append(args, lib, hash, w.cutoff, w.window+1)
+		if w.upcoming {
+			arms = append(arms, "SELECT "+first+">? ORDER BY released LIMIT 1)")
+			args = append(args, lib, hash, w.now)
+		}
 	}
+	query := "SELECT MIN(at) FROM (" + strings.Join(arms, " UNION ALL ") + ") boundaries"
 	var at sql.NullInt64
 	if err := tx.QueryRowContext(ctx, query, args...).Scan(&at); err != nil {
 		return err
@@ -141,14 +145,15 @@ func (s *Service) advanceShelfAdmissionClock(ctx context.Context) error {
 		if inclusiveLow {
 			bounds = "released>=? AND released<?"
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE plugin_shelf_admission SET visible=CASE WHEN released<?
-			OR (CAST(? AS INTEGER)=1 AND released>?) THEN 1 ELSE 0 END
-			WHERE library_id=? AND policy_hash=? AND movie=1 AND `+bounds,
-			cutoff, store.BoolInt(w.upcoming), at.Unix(), lib, hash, low, high)
-		if err != nil {
-			return err
+		for _, table := range []string{"plugin_shelf_admission", shelfCollectionAdmissionTable} {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+` SET visible=CASE WHEN released<?
+				OR (CAST(? AS INTEGER)=1 AND released>?) THEN 1 ELSE 0 END
+				WHERE library_id=? AND policy_hash=? AND movie=1 AND `+bounds,
+				cutoff, store.BoolInt(w.upcoming), at.Unix(), lib, hash, low, high); err != nil {
+				return err
+			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE plugin_shelf_admission_facet SET visible=CASE WHEN released<?
+		_, err := tx.ExecContext(ctx, `UPDATE plugin_shelf_admission_facet SET visible=CASE WHEN released<?
 			OR (CAST(? AS INTEGER)=1 AND released>?) THEN 1 ELSE 0 END
 			WHERE library_id=? AND policy_hash=? AND item_ref IN (
 				SELECT item_ref FROM plugin_shelf_admission WHERE library_id=? AND policy_hash=? AND movie=1 AND `+bounds+`)`,

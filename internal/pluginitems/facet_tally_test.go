@@ -569,6 +569,7 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`DROP INDEX IF EXISTS plugin_item_members_reverse`,
 		`DROP TABLE IF EXISTS plugin_shelf_item_count`,
 		`DROP TABLE IF EXISTS plugin_shelf_admission_facet`,
+		`DROP TABLE IF EXISTS plugin_shelf_admission_collection`,
 		`DROP TABLE IF EXISTS plugin_shelf_admission`,
 		`DROP TABLE IF EXISTS plugin_shelf_admission_policy`,
 		`DROP TABLE IF EXISTS plugin_shelf_admission_viewer`,

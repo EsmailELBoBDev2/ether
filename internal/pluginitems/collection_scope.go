@@ -148,6 +148,19 @@ func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id i
 // ReplaceCollectionPicksTx publishes one ordered scope for items and parts,
 // in the transaction that stores the collection's shared membership.
 func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int64, picks []core.CollectionItemPick) error {
+	if err := s.StageCollectionPicksTx(ctx, tx, id, picks); err != nil {
+		return err
+	}
+	return maintainShelfAdmissions(ctx, tx, store.DialectOf(s.db))
+}
+
+// StageCollectionPicksTx is used by the collection writer, which calls the
+// shelf maintenance hook once after all membership and label changes.
+func (s *Service) StageCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int64, picks []core.CollectionItemPick) error {
+	prior, err := collectionShelfMembers(ctx, tx, id)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds VALUES(?) ON CONFLICT DO NOTHING`, id); err != nil {
 		return err
 	}
@@ -210,7 +223,37 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 	if err := rebuildCollectionRankBuckets(ctx, tx, store.DialectOf(s.db), id, true); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)
+	current, err := collectionShelfMembers(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	changed := make(map[string]struct{})
+	for ref, member := range current {
+		if old, ok := prior[ref]; !ok || old != member {
+			changed[member.source] = struct{}{}
+			if ok {
+				changed[old.source] = struct{}{}
+			}
+		}
+		delete(prior, ref)
+	}
+	for _, old := range prior {
+		changed[old.source] = struct{}{}
+	}
+	if len(changed) != 0 {
+		keys := make([]core.ItemRef, 0, len(changed))
+		for ref := range changed {
+			keys = append(keys, core.ItemRef(ref))
+		}
+		dialect := store.DialectOf(s.db)
+		values, bind := memberRefSource(dialect == store.Postgres, keys)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
+			SELECT library_id,item_ref FROM plugin_items WHERE item_ref IN (`+values+`)
+			ORDER BY library_id,item_ref ON CONFLICT DO NOTHING`, bind); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)
 		ON CONFLICT(collection_id) DO UPDATE SET revision=plugin_collection_revisions.revision+1`, id)
 	return err
 }

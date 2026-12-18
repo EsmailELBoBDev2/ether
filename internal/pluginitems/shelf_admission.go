@@ -32,6 +32,7 @@ func init() {
 	store.RegisterViewerPurge("pluginitems", []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"}, purgeShelfAdmissionViewer)
 	store.RegisterLocalTable("plugin_shelf_admission")
 	store.RegisterLocalTable("plugin_shelf_admission_facet")
+	store.RegisterLocalTable(shelfCollectionAdmissionTable)
 	store.RegisterLocalTable("plugin_shelf_admission_policy")
 	store.RegisterLocalTable("plugin_shelf_admission_viewer")
 	store.RegisterLocalTable("plugin_shelf_admission_dirty")
@@ -46,7 +47,7 @@ func init() {
 			_, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_dirty")
 			return err
 		}, nil
-	}, "plugin_shelf_admission", "plugin_shelf_admission_facet", "plugin_shelf_admission_policy", "plugin_shelf_admission_recording_viewer", "plugin_shelf_admission_viewer", "plugin_shelf_admission_dirty")
+	}, "plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable, "plugin_shelf_admission_policy", "plugin_shelf_admission_recording_viewer", "plugin_shelf_admission_viewer", "plugin_shelf_admission_dirty")
 }
 
 func shelfAdmissionDDL(d store.Dialect) string {
@@ -108,7 +109,7 @@ CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(l
 	fieldMark := func(row string) string {
 		return "INSERT INTO plugin_shelf_admission_dirty SELECT library_id,item_ref FROM plugin_items WHERE item_ref=" + row + ".item_ref ON CONFLICT DO NOTHING;"
 	}
-	return ddl +
+	return ddl + shelfCollectionAdmissionDDL(ref) +
 		collectionDerivedTrigger(d, "plugin_items", "INSERT", "shelf_admission_add", "", new) +
 		collectionDerivedTrigger(d, "plugin_items", "DELETE", "shelf_admission_remove", "", old) +
 		collectionDerivedTrigger(d, "plugin_items", "UPDATE OF "+relevant, "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, relevant), old+new) +
@@ -290,7 +291,7 @@ func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx) error {
 	}
 	rows.Close()
 	for _, policy := range stale {
-		for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet"} {
+		for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE library_id=? AND policy_hash=?", policy.library, policy.hash); err != nil {
 				return err
 			}
@@ -337,8 +338,10 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p 
 		facets += " AND a.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=?)"
 		facetArgs = append(facetArgs, lib)
 	}
-	_, err := tx.ExecContext(ctx, facets, facetArgs...)
-	return err
+	if _, err := tx.ExecContext(ctx, facets, facetArgs...); err != nil {
+		return err
+	}
+	return writeShelfCollectionAdmission(ctx, tx, lib, p, dirty)
 }
 
 func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
@@ -420,9 +423,13 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, l
 		return err
 	}
 	rows.Close()
-	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet"} {
+	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable} {
+		ref := "item_ref"
+		if table == shelfCollectionAdmissionTable {
+			ref = "source_ref"
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+`
-			WHERE (library_id,item_ref) IN (SELECT library_id,item_ref FROM plugin_shelf_admission_dirty WHERE library_id IN (`+set+`))`, bind); err != nil {
+			WHERE (library_id,`+ref+`) IN (SELECT library_id,item_ref FROM plugin_shelf_admission_dirty WHERE library_id IN (`+set+`))`, bind); err != nil {
 			return err
 		}
 	}
@@ -449,7 +456,7 @@ type shelfAdmissionRead struct {
 }
 
 func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, rank TitleRankPolicy) (shelfAdmissionRead, error) {
-	if q.CollectionID > 0 || q.ParentRef != "" || q.MemberRefs != nil {
+	if q.ParentRef != "" || q.MemberRefs != nil {
 		return shelfAdmissionRead{}, nil
 	}
 	p := shelfAdmissionPredicate(store.DialectOf(s.db), rank)
@@ -503,17 +510,30 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	if pg {
 		lookup = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=a.item_ref LIMIT 1) i"
 	}
+	if p.collectionID > 0 {
+		lookup = " JOIN plugin_collection_items r ON r.collection_id=a.collection_id AND r.item_ref=a.item_ref AND r.live=1"
+		lookup = collectionEntryJoin(pg, lookup)
+		fields := strings.Split(cols, ",")
+		for i, field := range fields {
+			field = strings.TrimSpace(field)
+			fields[i] = collectionProjectedCols(field) + " AS " + strings.TrimPrefix(field, "i.")
+		}
+		cols = strings.Join(fields, ",") + ",a.item_ref AS shelf_token"
+	}
 	if p.driver != nil && p.driver.existsSQL != "" {
 		where += p.driver.existsSQL
 		args = append(append([]any(nil), args...), p.driver.existsArgs...)
 	}
-	where = strings.ReplaceAll(where, "i.released", "a.released")
+	where = strings.NewReplacer("i.released", "a.released", "r.released", "a.released").Replace(where)
+	if p.collectionID > 0 && field != "released" && dir == "DESC" {
+		order = strings.Replace(order, "i.item_ref ASC", "i.item_ref DESC", 1)
+	}
 	orderBy := strings.ReplaceAll(order, "i.", "a.")
 	var arms []string
 	var params []any
 	read := p.shelfAdmission
 	seeks := p.shelfFacet
-	if len(seeks) == 0 {
+	if p.collectionID > 0 || len(seeks) == 0 {
 		seeks = []shelfFacetSeek{{}}
 	}
 	for _, level := range read.levels {
@@ -523,7 +543,11 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 				table := "plugin_shelf_admission"
 				var prefix string
 				var prefixArgs []any
-				if facet {
+				if p.collectionID > 0 {
+					table = shelfCollectionAdmissionTable
+					prefix = "a.collection_id=? AND "
+					prefixArgs = append(prefixArgs, p.collectionID)
+				} else if facet {
 					table += "_facet"
 					value := "?"
 					if seek.cast != "" {
@@ -551,7 +575,9 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 				params = append(params, limit)
 			}
 			orderIndex, dateIndex := shelfAdmissionIndex(field, dir), "plugin_shelf_admission_date"
-			if facet {
+			if p.collectionID > 0 {
+				orderIndex, dateIndex = shelfCollectionAdmissionIndex(field, dir), "plugin_shelf_admission_collection_scope_date"
+			} else if facet {
 				orderIndex, dateIndex = shelfAdmissionFacetIndex(field, dir), "plugin_shelf_admission_facet_date"
 			}
 			appendArm(orderIndex, "a.visible=1")
@@ -566,6 +592,11 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 					read.current.now, read.now)
 			}
 		}
+	}
+	if p.collectionID > 0 {
+		outerOrder := strings.ReplaceAll(order, "i.item_ref", "i.shelf_token")
+		return "SELECT " + prefixedItemCols("i.") + " FROM (SELECT DISTINCT * FROM (" +
+			strings.Join(arms, " UNION ALL ") + ") collection_arms) i ORDER BY " + outerOrder + " LIMIT ?", append(params, limit)
 	}
 	if len(arms) == 1 {
 		return arms[0], params
@@ -592,9 +623,6 @@ func markShelfAdmissionKeys(ctx context.Context, tx *sql.Tx, d store.Dialect, ke
 
 func init() {
 	store.RegisterPluginShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []core.RatingKey) error {
-		if len(keys) == 0 {
-			return nil
-		}
 		if err := markShelfAdmissionKeys(ctx, tx, d, keys); err != nil {
 			return err
 		}

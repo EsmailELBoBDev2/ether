@@ -53,6 +53,7 @@ type flightKey struct {
 // flight is one in-progress segment fetch that same-priority requests join.
 type flight struct {
 	encoderWarm bool
+	warmDemand  atomic.Pointer[warmArticleDemand]
 	transfer    core.SourceTransfer
 	decoded     chan struct{}    // validated bytes ready; independent of cache persistence
 	stored      chan struct{}    // completed any cache persistence, for durable prefetch waiters
@@ -226,16 +227,6 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	prio = min(max(prio, core.PriorityLive), core.PriorityPrefetch)
 	fkey := flightKey{segKey: key, priority: prio}
 	fl, joined := e.flights[fkey]
-	if prio == core.PriorityLive && !joined {
-		// The planned fragment owns this article. Join under the same lock
-		// used to register new work so a simultaneous warm cannot race a live
-		// reader into creating a second fetch.
-		warmKey := flightKey{segKey: key, priority: core.PriorityReadahead}
-		if warm := e.flights[warmKey]; warm != nil && warm.encoderWarm && warm.waiters > 0 &&
-			(!fo.noHot || e.cache == nil || warm.cacheID == fo.cacheID) {
-			fkey, fl, joined = warmKey, warm, true
-		}
-	}
 	// Speculation can safely share more urgent work. Prefer Live, then
 	// Readahead; never launch a duplicate lower lane behind an active higher
 	// lane. A durable prefetch needs that flight to write its cache namespace.
@@ -271,7 +262,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			return nil, false, fmt.Errorf("stream: %s part %d: %w", pf.Name(), i+1, berr)
 		}
 		fl.waiters++
-		if prio == core.PriorityLive && fkey.priority == core.PriorityLive {
+		if prio == core.PriorityLive {
 			fl.liveWaiters++
 			if until, ok := backoffHoldDeadline(ctx); ok && until.After(fl.holdUntil) {
 				fl.holdUntil = until
@@ -351,7 +342,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	detach := func() bool {
 		e.mu.Lock()
 		fl.waiters--
-		if prio == core.PriorityLive && fkey.priority == core.PriorityLive {
+		if prio == core.PriorityLive {
 			fl.liveWaiters--
 			if fl.liveWaiters == 0 && fl.liveCancel != nil {
 				fl.liveCancel()
@@ -374,11 +365,8 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	}
 
 	ready := fl.done
-	joinedWarm := prio == core.PriorityLive && fl.encoderWarm
 	if fo.noHot {
 		ready = fl.stored
-	} else if joinedWarm {
-		ready = fl.decoded
 	}
 	callerHold, hasCallerHold := backoffHoldDeadline(ctx)
 	for {
@@ -404,15 +392,6 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		case <-ready:
 			if holdTimer != nil {
 				holdTimer.Stop()
-			}
-			if fl.err != nil && joinedWarm {
-				select {
-				case <-fl.done:
-					return nil, true, fl.err // use the live lane once the warm has retired
-				case <-ctx.Done():
-					detach()
-					return nil, false, ctx.Err()
-				}
 			}
 			if fl.err != nil && errors.Is(fl.err, context.Canceled) && ctx.Err() == nil && e.ctx.Err() == nil {
 				return nil, true, fl.err
@@ -506,7 +485,7 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 			break
 		}
 	}
-	if lower == nil || lower.encoderWarm || (fo.afterJump && lower.raised && !lower.decodedClosed) {
+	if lower == nil || (fo.afterJump && lower.raised && !lower.encoderWarm && !lower.decodedClosed) {
 		// Let the provider race a pipeline tail against the next live
 		// socket immediately. The stream's ordinary hedge delay would
 		// otherwise hide a free socket for up to 250 ms.
@@ -514,9 +493,11 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 		return nil, false, nil
 	}
 	lower.waiters++
+	releaseDemand := lower.promoteWarm(ctx)
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
+		releaseDemand()
 		lower.waiters--
 		if lower.waiters == 0 {
 			lower.cancel(nil)
@@ -577,7 +558,7 @@ func (e *Engine) settlePeersLocked(fl *flight, key flightKey, seg *segData) bool
 			live = peer
 		}
 		windowHead := live.windowHead != nil && live.windowHead()
-		if !(fl.raised || peer.raised || windowHead) {
+		if !(fl.raised || peer.raised || windowHead || fl.encoderWarm || peer.encoderWarm) {
 			// A read-ahead flight still waiting for a slot may yet be
 			// granted one past the share; it then takes this article.
 			if p == core.PriorityReadahead {
@@ -993,11 +974,45 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 	return nil, false, fmt.Errorf("stream: %s part %d: %w", pf.Name(), i+1, lastErr)
 }
 
+type warmArticleDemand struct {
+	admit func(context.Context) error
+	read  core.PlaybackRead
+}
+
+// promoteWarm runs with the engine lock held. A queued or already
+// transmitted BODY keeps its provider slot; the live hedge can take the
+// reserve after the ordinary share window. A BODY starting after the join
+// uses live admission immediately.
+func (f *flight) promoteWarm(ctx context.Context) func() {
+	if !f.encoderWarm {
+		return func() {}
+	}
+	f.liveWaiters++
+	f.warmDemand.Store(&warmArticleDemand{admit: core.UsenetRead(ctx), read: core.PlaybackReadFrom(ctx)})
+	return func() {
+		f.liveWaiters--
+		if f.liveWaiters == 0 {
+			f.warmDemand.Store(nil)
+		}
+	}
+}
+
 // bodyPart fetches and decodes one article, counting what it transferred.
 func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string, prio core.Priority, fo fetchOpts) ([]byte, core.ArticlePart, error) {
 	var data []byte
 	var part core.ArticlePart
 	var err error
+	if grant, _ := ctx.Value(raisedGrantKey{}).(*raisedGrant); grant != nil && grant.fl.encoderWarm {
+		if live := grant.fl.warmDemand.Load(); live != nil {
+			prio = core.PriorityLive
+			ctx = core.WithPlaybackRead(core.WithUsenetRead(ctx, live.admit), live.read)
+			if live.admit != nil {
+				if err := live.admit(ctx); err != nil {
+					return nil, core.ArticlePart{}, err
+				}
+			}
+		}
+	}
 	release, raised, waitErr := fo.meter.acquireRaised(ctx, prio)
 	if waitErr != nil {
 		return nil, core.ArticlePart{}, waitErr

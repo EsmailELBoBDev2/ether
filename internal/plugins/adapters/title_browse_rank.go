@@ -57,11 +57,12 @@ func (c *KindCatalog) PublishViewerShelfAdmission(ctx context.Context, lib core.
 	}
 	rank := pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy)
 	rank.LibraryPolicy = libraryPolicy
-	return c.items.PublishShelfAdmission(ctx, viewer, rec.LibraryID, rank)
-}
-
-// ShelfAdmissionLibraryID returns the indexed source of a plugin-backed view.
-func (c *KindCatalog) ShelfAdmissionLibraryID(ctx context.Context, lib core.Library) (core.LibraryID, error) {
-	rec, err := c.kindForLibrary(ctx, lib)
-	return rec.LibraryID, err
+	if lib.Source == core.LibraryCollection {
+		rank.CollectionID = lib.CollectionID
+		rank.ScopePolicy, err = c.items.CompilePolicy(ctx, rec.LibraryID, lib.Rules, lib.VisibilityDefault)
+		if err != nil {
+			return err
+		}
+	}
+	return c.items.PublishShelfAdmission(ctx, viewer, rec.LibraryID, lib.ID, rank)
 }

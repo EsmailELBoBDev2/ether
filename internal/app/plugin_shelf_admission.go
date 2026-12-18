@@ -38,17 +38,13 @@ func (a *App) refreshViewerPluginShelfAdmission(ctx context.Context, viewer *cor
 	var allowed []core.LibraryID
 	for _, lib := range libs {
 		if lib.IsPluginBacked() && viewer.AllowsLibrary(lib.ID) && adapter.IsPluginLibraryActive(ctx, lib) {
-			id, err := adapter.ShelfAdmissionLibraryID(ctx, lib)
-			if errors.Is(err, core.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			allowed = append(allowed, id)
 			if err := adapter.PublishViewerShelfAdmission(ctx, lib, viewer.ID, policy); err != nil {
+				if errors.Is(err, core.ErrNotFound) {
+					continue
+				}
 				return err
 			}
+			allowed = append(allowed, lib.ID)
 		}
 	}
 	return a.pluginsRT.pluginitems.PruneViewerShelfLibraries(ctx, viewer.ID, allowed)
@@ -84,7 +80,7 @@ func (a *App) publishPluginShelfAdmissionOnSync(ctx context.Context, id core.Lib
 		return
 	}
 	lib, err := a.libraries.Get(ctx, id)
-	if err != nil || lib.Source != core.LibraryPlugin {
+	if err != nil || !lib.IsPluginBacked() {
 		return
 	}
 	a.publishPluginShelfAdmissionForLibrary(ctx, a.pluginsRT.kindCatalog, lib)
@@ -95,9 +91,35 @@ func (a *App) publishPluginShelfAdmissionForLibrary(ctx context.Context, adapter
 	if a.catalog == nil || a.users == nil || a.safety == nil || !adapter.IsPluginLibraryActive(ctx, lib) {
 		return
 	}
+	views := []core.Library{lib}
+	if lib.Source == core.LibraryPlugin {
+		libraries, err := adapter.Libraries(ctx)
+		if err != nil {
+			a.log.Warn("read collection shelf views", "library", lib.ID, "err", err)
+			return
+		}
+		for _, view := range libraries {
+			if view.Source == core.LibraryCollection && view.PluginID == lib.PluginID && view.KindKey == lib.KindKey &&
+				adapter.IsPluginLibraryActive(ctx, view) {
+				views = append(views, view)
+			}
+		}
+	}
 	viewers, err := a.users.Users(ctx)
 	if err != nil {
 		return
+	}
+	publish := func(viewer *core.User) bool {
+		policy := a.pluginShelfViewerPolicy(viewer)
+		for _, view := range views {
+			if viewer.AllowsLibrary(view.ID) {
+				if err := adapter.PublishViewerShelfAdmission(ctx, view, viewer.ID, policy); err != nil {
+					a.log.Warn("publish plugin shelf policy", "library", view.ID, "viewer", viewer.ID, "err", err)
+					return false
+				}
+			}
+		}
+		return true
 	}
 	// The owner reference is published last so it can act as a durable
 	// receipt that an older push-only catalogue has been initialized.
@@ -108,22 +130,19 @@ func (a *App) publishPluginShelfAdmissionForLibrary(ctx context.Context, adapter
 			a.log.Warn("read plugin shelf viewer", "viewer", entry.ID, "err", err)
 			return
 		}
-		if viewer == nil || !viewer.AllowsLibrary(lib.ID) {
+		if viewer == nil {
 			continue
 		}
 		if viewer.IsOwner {
 			owner = viewer
 			continue
 		}
-		if err := adapter.PublishViewerShelfAdmission(ctx, lib, viewer.ID, a.pluginShelfViewerPolicy(viewer)); err != nil {
-			a.log.Warn("publish plugin shelf policy", "library", lib.ID, "viewer", viewer.ID, "err", err)
+		if !publish(viewer) {
 			return
 		}
 	}
 	if owner != nil {
-		if err := adapter.PublishViewerShelfAdmission(ctx, lib, owner.ID, a.pluginShelfViewerPolicy(owner)); err != nil {
-			a.log.Warn("publish plugin shelf policy", "library", lib.ID, "viewer", owner.ID, "err", err)
-		}
+		publish(owner)
 	}
 }
 
@@ -133,7 +152,7 @@ func (a *App) publishPluginShelfAdmissionOnFirstPush(ctx context.Context, id cor
 	}
 	var published bool
 	if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_shelf_admission_viewer v
-		JOIN auth_users u ON u.id=v.viewer_id WHERE v.library_id=? AND u.is_owner=1)`, id).Scan(&published); err != nil {
+		JOIN auth_users u ON u.id=v.viewer_id WHERE v.library_id=? AND v.view_id=v.library_id AND u.is_owner=1)`, id).Scan(&published); err != nil {
 		a.log.Warn("read plugin shelf publication", "library", id, "err", err)
 	} else if !published {
 		a.publishPluginShelfAdmissionOnSync(ctx, id)

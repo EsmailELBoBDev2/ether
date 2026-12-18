@@ -773,6 +773,7 @@ func (s *Service) buildBrowsePlan(
 		rank := *q.ShelfPolicy
 		rank.ViewerID = viewerID
 		rank.LibraryPolicy = q.Policy
+		rank.ScopePolicy, rank.CollectionID = q.ScopePolicy, q.CollectionID
 		rank.ProbeGenreByItem = true
 		viewerLed := false
 		if q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {

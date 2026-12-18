@@ -61,6 +61,10 @@ func writeShelfCollectionAdmission(ctx context.Context, tx *sql.Tx, d store.Dial
 		r.item_ref,i.level,r.released,r.added_at,r.rating,r.sort_title,r.year,r.idx,r.track_order` + dateProjection + "," + labelSQL +
 		" FROM plugin_items i JOIN plugin_collection_items r ON r.source_ref=i.item_ref AND r.live=1 WHERE i.library_id=? AND (" + predicate + ")"
 	args = append(append(args, lib), p.args...)
+	if p.collectionID > 0 {
+		query += " AND r.collection_id=?"
+		args = append(args, p.collectionID)
+	}
 	if dirty {
 		query += " AND i.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=?)"
 		args = append(args, lib)

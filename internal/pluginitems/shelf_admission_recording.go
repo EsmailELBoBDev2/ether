@@ -3,7 +3,6 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
-	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -11,8 +10,8 @@ import (
 
 const shelfRecordingAdmissionDDL = `
 CREATE TABLE plugin_shelf_admission_recording_viewer (
-	viewer_id BIGINT NOT NULL, library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL,
-	PRIMARY KEY(viewer_id,library_id)
+	viewer_id BIGINT NOT NULL, library_id BIGINT NOT NULL, view_id BIGINT NOT NULL, policy_hash TEXT NOT NULL,
+	PRIMARY KEY(viewer_id,view_id)
 );
 CREATE INDEX plugin_shelf_admission_recording_policy ON plugin_shelf_admission_recording_viewer(library_id,policy_hash);
 `
@@ -71,28 +70,42 @@ func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, d store.Dia
 		}
 		return pruneShelfAdmissionRows(ctx, tx, library)
 	}
-	var base shelfAdmissionProgram
-	err := tx.QueryRowContext(ctx, `SELECT p.policy_hash,p.predicate,p.arguments,p.movie_sql,p.cutoff_ts,p.now_ts,p.window_seconds,p.allow_upcoming FROM plugin_shelf_admission_policy p
+	rows, err := tx.QueryContext(ctx, `SELECT v.view_id,p.policy_hash,p.predicate,p.arguments,p.movie_sql,p.cutoff_ts,p.now_ts,p.window_seconds,p.allow_upcoming FROM plugin_shelf_admission_policy p
 		JOIN plugin_shelf_admission_viewer v ON v.library_id=p.library_id AND v.policy_hash=p.policy_hash
-		WHERE v.viewer_id=? AND v.library_id=?`, viewer, library).Scan(&base.hash, &base.where, &base.encoded, &base.watermark.movieSQL, &base.watermark.cutoff, &base.watermark.now, &base.watermark.window, &base.watermark.upcoming)
-	if errors.Is(err, sql.ErrNoRows) {
-		// An upgraded viewer's first policy write will register the base
-		// policy. Until then their original exact SQL browse remains valid.
-		return nil
-	}
+		WHERE v.viewer_id=? AND v.library_id=?`, viewer, library)
 	if err != nil {
 		return err
 	}
-	if err := decodeShelfAdmissionArgs(&base); err != nil {
+	type scopedProgram struct {
+		view core.LibraryID
+		shelfAdmissionProgram
+	}
+	var programs []scopedProgram
+	for rows.Next() {
+		var p scopedProgram
+		if err := rows.Scan(&p.view, &p.hash, &p.where, &p.encoded, &p.watermark.movieSQL, &p.watermark.cutoff, &p.watermark.now, &p.watermark.window, &p.watermark.upcoming); err != nil {
+			rows.Close()
+			return err
+		}
+		programs = append(programs, p)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
 		return err
 	}
-	p := withShelfRecordingAdmission(base, viewer)
-	if err := ensureShelfAdmissionProgram(ctx, tx, d, library, p); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_recording_viewer VALUES(?,?,?)
-		ON CONFLICT(viewer_id,library_id) DO UPDATE SET policy_hash=excluded.policy_hash`, viewer, library, p.hash); err != nil {
-		return err
+	for _, base := range programs {
+		if err := decodeShelfAdmissionArgs(&base.shelfAdmissionProgram); err != nil {
+			return err
+		}
+		p := withShelfRecordingAdmission(base.shelfAdmissionProgram, viewer)
+		if err := ensureShelfAdmissionProgram(ctx, tx, d, library, p); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_recording_viewer VALUES(?,?,?,?)
+			ON CONFLICT(viewer_id,view_id) DO UPDATE SET policy_hash=excluded.policy_hash,library_id=excluded.library_id`, viewer, library, base.view, p.hash); err != nil {
+			return err
+		}
 	}
 	return pruneShelfAdmissionRows(ctx, tx, library)
 }

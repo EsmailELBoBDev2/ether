@@ -73,8 +73,8 @@ CREATE TABLE plugin_shelf_admission_policy (
 );
 CREATE INDEX plugin_shelf_admission_boundary ON plugin_shelf_admission_policy(next_transition_at) WHERE next_transition_at>0;
 CREATE TABLE plugin_shelf_admission_viewer (
-	viewer_id BIGINT NOT NULL, library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL,
-	PRIMARY KEY(viewer_id,library_id)
+	viewer_id BIGINT NOT NULL, library_id BIGINT NOT NULL, view_id BIGINT NOT NULL, policy_hash TEXT NOT NULL,
+	PRIMARY KEY(viewer_id,view_id)
 );
 CREATE INDEX plugin_shelf_admission_viewers ON plugin_shelf_admission_viewer(library_id,policy_hash);
 CREATE TABLE plugin_shelf_admission_dirty (
@@ -147,6 +147,7 @@ type shelfAdmissionProgram struct {
 	args                 []any
 	scopes               []shelfDeclaredScope
 	labels               shelfLabelProgram
+	collectionID         int64
 	watermark            shelfWatermark
 }
 
@@ -172,21 +173,27 @@ func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissi
 		where = "(" + where + ") AND (" + library + ")"
 		args = append(args, bind...)
 	}
+	if rank.CollectionID > 0 {
+		scope, bind := compiledKindPolicySQL(rank.Decl, rank.ScopePolicy.PluginShelfStatic(), d, false, 0)
+		where = "(" + where + ") AND (" + scope + ")"
+		args = append(args, bind...)
+	}
 	w := shelfReleaseWatermark(originalRank)
 	if w.movieSQL != "" {
 		where = "(" + where + ") AND (i.released>0 OR NOT (" + w.movieSQL + "))"
 	}
-	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), labels: labels, watermark: w})
+	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), labels: labels, collectionID: rank.CollectionID, watermark: w})
 }
 
 type shelfAdmissionArguments struct {
-	Policy []any
-	Scopes []shelfDeclaredScope
-	Labels shelfLabelProgram
+	Policy       []any
+	Scopes       []shelfDeclaredScope
+	Labels       shelfLabelProgram
+	CollectionID int64
 }
 
 func digestShelfAdmission(p shelfAdmissionProgram) shelfAdmissionProgram {
-	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes, p.labels})
+	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes, p.labels, p.collectionID})
 	p.encoded = string(raw)
 	w := p.watermark
 	sum := sha256.Sum256(append([]byte(fmt.Sprintf("%s\x00%s/%d/%t\x00", p.where, w.movieSQL, w.window, w.upcoming)), raw...))
@@ -197,7 +204,7 @@ func digestShelfAdmission(p shelfAdmissionProgram) shelfAdmissionProgram {
 // PublishShelfAdmission builds an existing viewer's static policy generation
 // using the same SQL predicate as Browse. Its ref and membership become
 // visible together in one commit, on every node sharing the database.
-func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib core.LibraryID, rank TitleRankPolicy) error {
+func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib, view core.LibraryID, rank TitleRankPolicy) error {
 	if viewer <= 0 {
 		return nil
 	}
@@ -208,7 +215,11 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib c
 	}
 	defer tx.Rollback()
 	d := store.DialectOf(s.db)
-	if err := maintainShelfAdmissions(ctx, tx, d, lib); err != nil {
+	libraries, err := shelfLibraryIDs(ctx, tx, `SELECT library_id FROM plugin_shelf_admission_viewer WHERE viewer_id=? AND view_id=?`, viewer, view)
+	if err != nil {
+		return err
+	}
+	if err := maintainShelfAdmissions(ctx, tx, d, append(libraries, lib)...); err != nil {
 		return err
 	}
 	var installed bool
@@ -218,12 +229,22 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib c
 	if err := ensureShelfAdmissionProgram(ctx, tx, d, lib, program); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_viewer VALUES(?,?,?)
-		ON CONFLICT(viewer_id,library_id) DO UPDATE SET policy_hash=excluded.policy_hash`, viewer, lib, program.hash); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_viewer VALUES(?,?,?,?)
+		ON CONFLICT(viewer_id,view_id) DO UPDATE SET policy_hash=excluded.policy_hash,library_id=excluded.library_id`, viewer, lib, view, program.hash); err != nil {
 		return err
 	}
 	if err := publishShelfRecordingAdmission(ctx, tx, d, viewer, lib); err != nil {
 		return err
+	}
+	for _, old := range libraries {
+		if old != lib {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_recording_viewer WHERE viewer_id=? AND view_id=? AND library_id=?", viewer, view, old); err != nil {
+				return err
+			}
+			if err := pruneShelfAdmissionRows(ctx, tx, old); err != nil {
+				return err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -416,6 +437,9 @@ const shelfAdmissionFacetInsert = `INSERT INTO plugin_shelf_admission_facet
 	AND `
 
 func writeShelfAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
+	if p.collectionID > 0 {
+		return writeShelfCollectionAdmission(ctx, tx, d, lib, p, dirty)
+	}
 	w := p.watermark
 	projection := shelfAdmissionProjection + ",0,1"
 	args := []any{p.hash}
@@ -464,7 +488,7 @@ func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
 	if err := dec.Decode(&arguments); err != nil {
 		return err
 	}
-	p.args, p.scopes, p.labels = arguments.Policy, arguments.Scopes, arguments.Labels
+	p.args, p.scopes, p.labels, p.collectionID = arguments.Policy, arguments.Scopes, arguments.Labels, arguments.CollectionID
 	if err := shelfAdmissionSQLNumbers(p.args); err != nil {
 		return err
 	}
@@ -791,13 +815,28 @@ func (s *Service) PruneViewerShelfLibraries(ctx context.Context, viewer int64, a
 		return err
 	}
 	defer tx.Rollback()
+	d := store.DialectOf(s.db)
 	libraries, err := viewerShelfLibraryIDs(ctx, tx, viewer)
 	if err != nil {
 		return err
 	}
-	revoked := slices.DeleteFunc(libraries, func(id core.LibraryID) bool { return slices.Contains(allowed, id) })
-	if err := removeViewerShelfLibraries(ctx, tx, store.DialectOf(s.db), viewer, revoked); err != nil {
+	if err := lockShelfLibraries(ctx, tx, d, libraries); err != nil {
 		return err
+	}
+	ids := make([]int64, len(allowed))
+	for i, id := range allowed {
+		ids[i] = int64(id)
+	}
+	set, arg := numberSet(d == store.Postgres, ids)
+	for _, library := range libraries {
+		for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=? AND library_id=? AND view_id NOT IN ("+set+")", viewer, library, arg); err != nil {
+				return err
+			}
+		}
+		if err := pruneShelfAdmissionRows(ctx, tx, library); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

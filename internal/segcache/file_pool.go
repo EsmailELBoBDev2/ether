@@ -78,7 +78,7 @@ func (c *Cache) trimPoolWatermarked(watermarked bool) bool {
 	if c.shared != nil && c.shared.smb != nil && owner == c {
 		// Sweep the share independently. A short local volume cannot
 		// prevent remote budget or reserve eviction.
-		if err := c.shared.trimDiskSpace(watermarked); err != nil {
+		if err := c.shared.trimDiskSpace(watermarked, false); err != nil {
 			c.logger.Debug("NAS segment sweep", "err", err)
 		}
 	}
@@ -99,7 +99,7 @@ func (c *Cache) trimFiles(files FilePool, policy roomPolicy) error {
 func (c *Cache) TrimDiskSpace(remote bool) error {
 	if remote {
 		if c.shared != nil && c.shared.smb != nil {
-			return c.shared.trimDiskSpace(false)
+			return c.shared.trimDiskSpace(false, true)
 		}
 		return nil
 	}
@@ -121,12 +121,6 @@ func (c *Cache) TrimDiskSpace(remote bool) error {
 // plugin-file admissions use the same order when pressure requires eviction.
 func (c *Cache) MakeFileRoom(accounted, unwritten, additional int64, candidates FileCandidates) error {
 	return c.makeRoom(accounted, unwritten, additional, candidates, roomPolicy{admission: true})
-}
-
-// MakeStagingRoom charges a temporary file only against physical headroom.
-// The verified file's final pool charge is decided separately at publication.
-func (c *Cache) MakeStagingRoom(accounted, unwritten, additional int64, candidates FileCandidates) error {
-	return c.makeRoom(accounted, unwritten, additional, candidates, roomPolicy{staging: true, admission: true})
 }
 
 type roomPolicy struct {

@@ -751,7 +751,7 @@ func (p *Partial) admitVerifiedPut(prepared segcache.PreparedFileRoom, hash stri
 			return ErrQuotaFull
 		}
 	}
-	if prepared != nil {
+	if prepared != nil && (c.options.PrepareFileRoom != nil || c.options.MakeFileRoom != nil) {
 		accounted, unwritten := c.usage()
 		err := prepared(false, accounted-credit+net, unwritten-promised, 0, func() ([]segcache.FileCandidate, error) {
 			return c.fileCandidatesExcept(n, hash)

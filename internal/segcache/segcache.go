@@ -1532,7 +1532,7 @@ func (c *Cache) evict() {
 	}
 	if c.shared != nil {
 		if c.shared.smb != nil && c.shared.localFallback() == nil {
-			c.shared.log(c.shared.trimDiskSpace(false))
+			c.shared.log(c.shared.trimDiskSpace(false, false))
 		}
 		c.shared.sweep(false)
 		return

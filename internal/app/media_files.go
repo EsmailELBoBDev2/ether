@@ -39,8 +39,6 @@ func (a *App) openMediaFiles(disk segcache.DiskUsageFunc) error {
 		CheckVolume:     checkVolume,
 		PoolCapacity:    a.cache.MediaFileCapacity,
 		PrepareFileRoom: a.cache.PrepareFileRoom,
-		MakeFileRoom:    a.cache.MakeFileRoom,
-		MakeStagingRoom: a.cache.MakeStagingRoom,
 	})
 	if err != nil {
 		return err

@@ -214,8 +214,8 @@ func (c *Cache) trimRemoteBudget(files FilePool, incoming int64) error {
 	return nil
 }
 
-func (s *sharedCache) trimDiskSpace(watermarked bool) error {
-	limit, fresh, err := s.measureSMB(false)
+func (s *sharedCache) trimDiskSpace(watermarked, forceSample bool) error {
+	limit, fresh, err := s.measureSMB(forceSample)
 	if err != nil {
 		return err
 	}

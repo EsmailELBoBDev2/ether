@@ -2,11 +2,51 @@ package personalize
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+func TestPostPlayRelevanceBeforeTasteAndRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		kind, other   core.MediaType
+		key, otherKey func(int64) core.RatingKey
+	}{
+		{"after a film", core.TypeMovie, core.TypeShow, core.MovieKey, core.ShowKey},
+		{"after a show", core.TypeShow, core.TypeMovie, core.ShowKey, core.MovieKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := core.Title{Key: tc.key(9000), Type: tc.kind, Year: 2006, Genres: []string{"Action"}, Keywords: []string{"spy"}}
+			similar := core.Title{Key: tc.key(9001), Type: tc.kind, Runtime: 5 * time.Hour}
+			related := core.Title{Key: tc.otherKey(9002), Type: tc.other, Keywords: []string{"spy"}, Runtime: 20 * time.Minute}
+			fallback := core.Title{Key: tc.key(9003), Type: tc.kind, Year: src.Year, Genres: []string{"Comedy"}, Runtime: 20 * time.Minute}
+			unrelated := core.Title{Key: tc.otherKey(9004), Type: tc.other, Year: src.Year, Genres: []string{"Comedy"}, Runtime: 20 * time.Minute}
+			e := &Engine{catalog: &postplayCaptureCatalog{source: src, candidates: []core.Title{similar}}}
+			model := &userModel{rows: []*candRow{
+				{kind: KindBecause, items: []candItem{{t: unrelated}, {t: fallback}, {t: related}}},
+			}}
+			now := time.Date(2026, 10, 14, 23, 10, 0, 0, time.UTC)
+			picks, err := e.rankPostPlay(t.Context(), &core.User{}, src.Key, src.Key, hubContext(now, core.DeviceTV), 12, nil, model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []core.RatingKey{similar.Key, related.Key, fallback.Key}
+			var got []core.RatingKey
+			for _, p := range picks {
+				got = append(got, p.Title.Key)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("picks %v, want %v", got, want)
+			}
+			if picks[0].Score >= picks[2].Score || picks[2].Similarity != 0 {
+				t.Fatalf("expected the higher-scoring fallback to stay last with zero similarity, got %+v", picks)
+			}
+		})
+	}
+}
 
 func TestTitleSimilarity(t *testing.T) {
 	a := &core.Title{Genres: []string{"Science Fiction", "Drama"}, Keywords: []string{"space", "robot"},

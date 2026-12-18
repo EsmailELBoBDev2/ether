@@ -231,7 +231,7 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		if e.opts.Allowed != nil && !e.opts.Allowed(user, t) {
 			continue
 		}
-		next := t.Key == franchiseNext
+		next := franchiseNext != 0 && t.Key == franchiseNext
 		if watched, rewatch := postplaySeen(ts, statuses[t.Key], t, now); watched && !(rewatch || next) {
 			continue
 		}

@@ -167,7 +167,7 @@ func (s *Service) lookup(title *core.Title, file core.SelectedReleaseFile, viewe
 		return core.MediaInfo{}, false, pending
 	}
 	info, matched := lookupFile(e.versions, file)
-	return info, matched, pending
+	return info, matched, false
 }
 
 func lookupFile(versions []Version, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
@@ -274,7 +274,9 @@ func (s *Service) fetch(key lookupKey) {
 			}
 		}
 	}
-	s.opts.OnUpdate(s.ctx, updates)
+	if len(updates) > 0 {
+		s.opts.OnUpdate(s.ctx, updates)
+	}
 }
 
 // compactVersions keeps only torrent sources and embedded media streams, so

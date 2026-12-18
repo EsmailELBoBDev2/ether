@@ -153,6 +153,35 @@ func playbackVersionRows(versions []frontend.ReleaseVariant) []frontend.ReleaseV
 	return out
 }
 
+const (
+	detailTracksEstimated = iota
+	detailTracksExternal
+	detailTracksVerified
+)
+
+// detailTrackRank keeps Ether probes ahead of external facts and estimates.
+// Versions with no playable track facts rank alongside estimates.
+func detailTrackRank(info frontend.MediaInfo) int {
+	if info.Estimated || !info.HasPlayableMedia() {
+		return detailTracksEstimated
+	}
+	if info.ExternalProbe {
+		return detailTracksExternal
+	}
+	return detailTracksVerified
+}
+
+func (pr *Request) noteDetailTracks(info frontend.MediaInfo) {
+	switch detailTrackRank(info) {
+	case detailTracksVerified:
+		pr.detailTracksKnown, pr.detailTracksExternal = true, false
+	case detailTracksExternal:
+		if !pr.detailTracksKnown {
+			pr.detailTracksKnown, pr.detailTracksExternal = true, true
+		}
+	}
+}
+
 // refreshDetailVersionFacts overlays facts without changing the issued menu,
 // release order, or playback identities.
 func (s *Server) refreshDetailVersionFacts(ctx context.Context, pr *Request, t *frontend.Title, versions []frontend.ReleaseVariant, refreshAuto bool) []frontend.ReleaseVariant {
@@ -167,9 +196,9 @@ func (s *Server) refreshDetailVersionFacts(ctx context.Context, pr *Request, t *
 	out := slices.Clone(versions)
 	for i, v := range fresh {
 		prior := versions[i]
-		if v.Info.ExternalProbe || prior.Info.ExternalProbe ||
-			(prior.Auto && refreshAuto && prior.Info.Estimated && !v.Info.Estimated && v.Info.HasPlayableMedia()) ||
-			(!prior.Auto && prior.Info.Estimated && !v.Info.Estimated && v.Info.HasPlayableMedia()) {
+		before, after := detailTrackRank(prior.Info), detailTrackRank(v.Info)
+		if (prior.Info.ExternalProbe || v.Info.ExternalProbe) && before != detailTracksVerified ||
+			(!prior.Auto || refreshAuto) && after > before {
 			out[i].Info, out[i].SourceEstimate = v.Info, v.SourceEstimate
 		}
 	}
@@ -218,9 +247,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		if len(pin.variants) < 2 {
 			if len(pin.variants) == 1 && frontend.IsTitleTrackDetail(ctx, t.Key) {
 				fresh := s.refreshDetailVersionFacts(ctx, pr, t, pin.variants, true)[0]
-				if fresh.Auto && !fresh.Info.Estimated && fresh.Info.HasPlayableMedia() {
-					*cachedAuto, pr.detailTracksKnown = fresh.Info, true
-					pr.detailTracksExternal = fresh.Info.ExternalProbe
+				if fresh.Auto && detailTrackRank(fresh.Info) > detailTrackRank(probed) {
+					*cachedAuto = fresh.Info
+					pr.noteDetailTracks(fresh.Info)
 				}
 			}
 			if !live {
@@ -298,10 +327,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		if frontend.IsTitleTrackDetail(ctx, t.Key) && pin.resolved {
 			resolved = s.refreshDetailVersionFacts(ctx, pr, t, resolved, true)
 		}
-		if pr.versionItemKey == t.Key && len(resolved) > 0 && resolved[0].Auto && !resolved[0].Info.Estimated && resolved[0].Info.HasPlayableMedia() {
-			pr.detailTracksKnown = true
-			pr.detailTracksExternal = resolved[0].Info.ExternalProbe
-			if len(resolved) == 1 && (probed.Estimated || !probed.HasPlayableMedia()) {
+		if pr.versionItemKey == t.Key && len(resolved) > 0 && resolved[0].Auto && detailTrackRank(resolved[0].Info) > detailTracksEstimated {
+			pr.noteDetailTracks(resolved[0].Info)
+			if len(resolved) == 1 && detailTrackRank(resolved[0].Info) > detailTrackRank(probed) {
 				*cachedAuto = resolved[0].Info
 			}
 		}
@@ -316,9 +344,8 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 
 	if frontend.IsTitleTrackDetail(ctx, t.Key) && (pin.frozen || pr.versionFlowKey == t.Key) {
 		vs = s.refreshDetailVersionFacts(ctx, pr, t, vs, true)
-		if vs[0].Auto && !vs[0].Info.Estimated && vs[0].Info.HasPlayableMedia() {
-			pr.detailTracksKnown = true
-			pr.detailTracksExternal = vs[0].Info.ExternalProbe
+		if vs[0].Auto {
+			pr.noteDetailTracks(vs[0].Info)
 		}
 	}
 
@@ -326,7 +353,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	// resolver has probed a different Auto pick, render that pick's tracks.
 	if !live && !pin.frozen && frontend.IsAutoVersionSelector(playedSelector) &&
 		probedRelease != "" && vs[0].Release.ID != probedRelease &&
-		!vs[0].Info.Estimated && vs[0].Info.HasPlayableMedia() {
+		detailTrackRank(vs[0].Info) == detailTracksVerified {
 		probed, probedRelease = frontend.MediaInfo{Estimated: true}, ""
 	}
 	alignRelease := probedRelease
@@ -340,7 +367,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	if err != nil {
 		return nil, ""
 	}
-	probedReady := !probed.Estimated && probed.HasPlayableMedia()
+	probedReady := detailTrackRank(probed) == detailTracksVerified
 	// playedIdx is the Media the session plays: the one it was admitted on
 	// when known, otherwise the version whose release is playing (Auto
 	// when the playing release is not one of the explicit non-Auto picks,
@@ -382,7 +409,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// otherwise its estimate. A probe is drawn on the played version
 		// only, never on a different explicit pick.
 		played := probedReady && i == playedIdx
-		warmAuto := playedIdx < 0 && probedReady && v.Auto && (v.Info.Estimated || !v.Info.HasPlayableMedia())
+		warmAuto := playedIdx < 0 && probedReady && v.Auto && detailTrackRank(v.Info) < detailTracksVerified
 		variant := v
 		if played || warmAuto {
 			variant.Info = probed
@@ -403,9 +430,10 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// app's own choice stays on Auto while a viewer can still pick them.
 		variant.Info = plexVersionDisplayMedia(variant, t.Runtime)
 		externalFacts := variant.Info
+		manualOffer := !htmlTV && !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.PlaybackFacts())
 		if htmlTV {
 			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info, variant.Release.Info.Height, !v.Auto)
-		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.PlaybackFacts()) {
+		} else if manualOffer {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.Info.BitrateKbps}
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file, quality.VariantLabel(variant))
@@ -440,7 +468,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			sel := s.mediaTrackSelection(ctx, pr, t, active, info, partSelection)
 			sel = languageVersionSelection(sel, info, v.ID)
 			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, catalogueDetail, firstPlaceholderIndex, false)
-			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
+			if !externalFacts.ExternalProbe || !manualOffer {
+				projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
+			}
 		}
 		// The admitted version stays selected while its probe is pending,
 		// so the selection does not move from Auto to it once probed.

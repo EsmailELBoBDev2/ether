@@ -616,7 +616,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if a.cfg != nil {
 				caps = resolver.ApplyClientRulesForTitle(a.cfg.Read().Quality, caps, u, title, a.membershipFor(ctx, title))
 			}
-			if core.IsTitleTrackDetail(ctx, req.Key) {
+			if title.Key != req.Key && core.IsTitleTrackDetail(ctx, req.Key) {
+				core.RebindDetailPending(ctx, req.Key, title.Key)
 				ctx = core.WithTitleTrackDetail(ctx, title.Key)
 			}
 			versions, err := scorecardVariants(ctx, a, u, title, caps)

@@ -209,7 +209,8 @@ func TestServiceLooksUpInBackground(t *testing.T) {
 	}
 
 	enabled.Store(true)
-	ctx, pending := core.WithDetailPending(context.Background(), title.Key)
+	ctx, pending := core.WithDetailPending(context.Background(), title.Key+1)
+	core.RebindDetailPending(ctx, title.Key+1, title.Key)
 	if _, ok := svc.Lookup(ctx, title, file, 5); ok {
 		t.Fatal("a cold title answered before its lookup finished")
 	}
@@ -264,18 +265,24 @@ func TestServiceKeepsFilesWhenARefreshFails(t *testing.T) {
 	defer svc.Close()
 	file := core.SelectedReleaseFile{InfoHash: packHash, Path: "show/show 01 [1080p].mkv", Size: 832971127}
 
-	svc.Lookup(context.Background(), episodeTitle(), file, 0)
+	title := episodeTitle()
+	title.Key = 123
+	svc.Lookup(context.Background(), title, file, 5)
 	<-updated
 	fail.Store(true)
 	mu.Lock()
 	now = now.Add(hitTTL + time.Second)
 	mu.Unlock()
 
-	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); !ok {
+	ctx, pending := core.WithDetailPending(context.Background(), title.Key)
+	if _, ok := svc.Lookup(ctx, title, file, 5); !ok {
 		t.Fatal("a stale title stopped answering while it refreshes")
 	}
+	if fields := pending.Fields(); len(fields) != 0 {
+		t.Fatalf("stale detail reported pending: %v", fields)
+	}
 	waitIdle(t, svc)
-	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); !ok {
+	if _, ok := svc.Lookup(context.Background(), title, file, 5); !ok {
 		t.Fatal("a failed refresh dropped the files found earlier")
 	}
 }
@@ -300,6 +307,7 @@ func TestServiceCacheCompactionAndBaseURLSwitch(t *testing.T) {
 	})
 	defer svc.Close()
 
+	file := core.SelectedReleaseFile{InfoHash: packHash, Path: "show/show 01 [1080p].mkv", Size: 832971127}
 	title := episodeTitle()
 	title.Key = 123
 	svc.Lookup(context.Background(), title, file, 0)
@@ -314,11 +322,11 @@ func TestServiceCacheCompactionAndBaseURLSwitch(t *testing.T) {
 
 	// Switching baseUrl invalidates the cached miss from the first instance.
 	base.Store(second.URL)
-	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); ok {
+	if _, ok := svc.Lookup(context.Background(), title, file, 5); ok {
 		t.Fatal("switched baseUrl answered before fetching")
 	}
 	<-updated
-	if _, ok := svc.Lookup(context.Background(), episodeTitle(), file, 0); !ok {
+	if _, ok := svc.Lookup(context.Background(), title, file, 5); !ok {
 		t.Fatal("switched baseUrl did not load versions from new instance")
 	}
 

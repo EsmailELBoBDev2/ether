@@ -178,15 +178,32 @@ func WithDetailPending(ctx context.Context, key RatingKey) (context.Context, *De
 	return context.WithValue(ctx, detailPendingKey{}, p), p
 }
 
-// ReportDetailPending is called only by a producer with queued or running work.
-// Work for nested rows or unrelated titles does not affect the requested page.
-func ReportDetailPending(ctx context.Context, key RatingKey, fields ...string) {
+// RebindDetailPending carries the original response's pending fields through
+// a confirmed title alias. Work for unrelated titles stays out of the response.
+func RebindDetailPending(ctx context.Context, from, to RatingKey) {
 	p, _ := ctx.Value(detailPendingKey{}).(*DetailPending)
-	if p == nil || p.key != key {
+	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.key == from {
+		p.key = to
+	}
+}
+
+// ReportDetailPending is called only by a producer with queued or running work.
+// Work for nested rows or unrelated titles does not affect the requested page.
+func ReportDetailPending(ctx context.Context, key RatingKey, fields ...string) {
+	p, _ := ctx.Value(detailPendingKey{}).(*DetailPending)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.key != key {
+		return
+	}
 	for _, field := range fields {
 		if !slices.Contains(p.fields, field) {
 			p.fields = append(p.fields, field)

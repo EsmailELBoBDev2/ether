@@ -176,7 +176,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if ps == nil && hasResumed && !pin.frozen && frontend.IsAutoVersionSelector(resumedSelector) &&
 		(savedMedia == 0 || savedMedia == int64(t.Key)) &&
 		len(versions) > 0 && versions[0].Release.ID != resumedRel.ID &&
-		!versions[0].Info.Estimated && versions[0].Info.HasPlayableMedia() {
+		detailTrackRank(versions[0].Info) == detailTracksVerified {
 		hasResumed = false
 		info = frontend.MediaInfo{Estimated: true}
 		slotInfo = info
@@ -229,10 +229,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 					infoTarget = int64(t.Key)
 				}
 			}
-		} else if !info.Estimated && info.HasPlayableMedia() && len(versions) > 0 {
+		} else if detailTrackRank(info) == detailTracksVerified && len(versions) > 0 {
 			auto := versions[0]
 			placeholder := auto.Release.ID == "" || strings.HasPrefix(auto.Release.ID, frontend.VersionSelectorPrefix)
-			if (placeholder || auto.Release.ID == warmRelease) && (auto.Info.Estimated || !auto.Info.HasPlayableMedia()) {
+			if (placeholder || auto.Release.ID == warmRelease) && detailTrackRank(auto.Info) < detailTracksVerified {
 				infoTarget = int64(t.Key)
 			}
 		}
@@ -279,7 +279,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	} else if hasResumed {
 		probedRelease = resumedRel.ID
 	}
-	probed := !slotInfo.Estimated && slotInfo.HasPlayableMedia()
+	probed := detailTrackRank(slotInfo) == detailTracksVerified
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		// Home can expose an alternate only after its ID has been published.

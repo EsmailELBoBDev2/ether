@@ -30,6 +30,12 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 		`INSERT INTO catalog_titles(key,type,title,show_key,season,episode,released_ts,adult) VALUES(13,'episode','Hidden',10,1,3,1601200000,1)`,
 		`INSERT INTO catalog_titles(key,type,title,released_ts,browsable,collection_id,collection_name) VALUES(20,'movie','Film',1500000000,1,500,'Galactic Saga')`,
 		`INSERT INTO catalog_titles(key,type,title,released_ts,browsable,collection_id,collection_name) VALUES(21,'movie','Sequel',1550000000,1,500,'Galactic Saga')`,
+		`INSERT INTO state_history(user_id,rating_key,viewed_at,completed) VALUES
+			(7,1000000000000020,1600000000000000000,1),(7,1000000000000020,1600000000000000001,1),
+			(7,4000000100000001,1600000000000000002,1)`,
+		`INSERT INTO collections_specs(id,owner_user_id,spec_json,browse_mode,browse_type,last_built_at,build_hash)
+			VALUES(700,7,'{"name":"Galactic films","mediaType":"movie","refresh":"daily","browseInApps":true}',1,'movie',1,'built')`,
+		`INSERT INTO collections_members(spec_id,pos,key) VALUES(700,0,20),(700,1,21)`,
 		`INSERT INTO catalog_alt_titles(key,title) VALUES(20,'Zeta Alias')`,
 		`INSERT INTO catalog_alt_titles(key,title) VALUES(10,'Alpha Alias')`,
 		`INSERT INTO catalog_studios(key,studio) VALUES(20,'Nebula Pictures')`,
@@ -57,6 +63,17 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 		t.Fatal("logical backup exported a local catalogue stats revision")
 	}
 	want := tableContents(t, src)
+	for _, table := range []string{
+		"state_completed_year_event", "state_completed_year_title", "state_completed_year_count",
+		"collections_release_lock", "collections_release_projection", "collections_release_totals",
+	} {
+		if want[table] == "" {
+			t.Fatalf("fixture did not exercise %s", table)
+		}
+		if bytes.Contains(dump.Bytes(), []byte(`{"table":"`+table+`"`)) {
+			t.Fatalf("logical backup exported the local table %s", table)
+		}
+	}
 	if !strings.Contains(want["catalog_show_episodes"], "10|2") || !strings.Contains(want["catalog_person_names"], "7|Ada Actor|2") {
 		t.Fatalf("fixture did not exercise the derived tables: %q %q", want["catalog_show_episodes"], want["catalog_person_names"])
 	}

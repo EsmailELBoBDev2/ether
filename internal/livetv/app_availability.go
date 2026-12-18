@@ -276,7 +276,9 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 			entry.availability.visible = true
 		}
 	}
-	if err == nil || homeReady {
+	if homePartial {
+		entry.checked = time.Time{}
+	} else if err == nil || homeReady {
 		entry.checked = time.Now()
 	}
 }

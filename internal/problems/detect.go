@@ -641,18 +641,41 @@ func (s *Service) Reopen(ctx context.Context, id string) error {
 // Mute stops recording this kind of problem for this subject, and mutes
 // the problem.
 func (s *Service) Mute(ctx context.Context, id string) error {
+	if strings.HasPrefix(id, "home-source:") {
+		s.mu.Lock()
+		r, ok := s.sourceHealth[id]
+		s.mu.Unlock()
+		if !ok {
+			return ErrNotFound
+		}
+		if err := s.muteSubject(ctx, r.Type, r.Subject.ID); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		delete(s.sourceHealth, id)
+		s.mu.Unlock()
+		s.changed()
+		return nil
+	}
 	r, err := s.get(ctx, s.db, id)
 	if err != nil {
 		return err
 	}
+	if err := s.muteSubject(ctx, r.Type, r.Subject.ID); err != nil {
+		return err
+	}
+	return s.setStatus(ctx, id, StatusMuted, "owner", "Muted: Ether won't record this kind of problem for "+r.Subject.Name+" again")
+}
+
+func (s *Service) muteSubject(ctx context.Context, typ, subjectID string) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO problem_mutes(type,subject_id,created_at) VALUES(?,?,?) ON CONFLICT(type,subject_id) DO NOTHING`,
-		r.Type, r.Subject.ID, s.now().UnixMilli()); err != nil {
+		typ, subjectID, s.now().UnixMilli()); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.mutes[key(r.Type, r.Subject.ID)] = true
+	s.mutes[key(typ, subjectID)] = true
 	s.mu.Unlock()
-	return s.setStatus(ctx, id, StatusMuted, "owner", "Muted: Ether won't record this kind of problem for "+r.Subject.Name+" again")
+	return nil
 }
 
 // RunAction starts a fix and notes it on the timeline.

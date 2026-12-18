@@ -67,8 +67,13 @@ func (a *App) buildDocRegistry(mgr *plugins.Manager) *screens.DocRegistry {
 		}
 		if err := reg.Sync(r, files, text); err != nil {
 			reg.SetDocumentFailure(r.ID, r.Enabled)
-			frontend.ReportHomeSourceFailure(frontend.WithHomeSourceReporter(ctx, a.reportHomeSourceFailure),
-				frontend.HomeSourceIssue{PluginID: r.ID, Name: r.Manifest.Name, Err: err})
+			issue := frontend.HomeSourceIssue{PluginID: r.ID, Name: r.Manifest.Name}
+			if r.Enabled {
+				issue.Err = err
+				frontend.ReportHomeSourceFailure(frontend.WithHomeSourceReporter(ctx, a.reportHomeSourceFailure), issue)
+			} else {
+				a.reportHomeSourceFailure(issue)
+			}
 			return
 		}
 		reg.SetDocumentFailure(r.ID, false)

@@ -68,6 +68,7 @@ type earlyWarm struct {
 	payloadHash    [sha256.Size]byte
 	cancel         context.CancelFunc
 	done           chan struct{}
+	opened         chan struct{} // closed after a nonempty source opens successfully
 	indexDone      chan struct{}
 	admissionIndex bool
 
@@ -158,6 +159,7 @@ func (w *earlyWarms) planReady(releaseID string, nzb []byte, planAfter time.Dura
 		payloadHash:    sha256.Sum256(nzb),
 		cancel:         cancel,
 		done:           make(chan struct{}),
+		opened:         make(chan struct{}),
 		indexDone:      make(chan struct{}),
 		admissionIndex: w.admissionIndex && w.started == 0 && !debrid.IsPayload(nzb),
 	}
@@ -189,6 +191,9 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 	openStarted := time.Now()
 	src, err := w.opener.OpenForProbe(ctx, releaseID, nzb)
 	ew.openDur = time.Since(openStarted)
+	if err == nil && src != nil && src.Size() > 0 && ctx.Err() == nil {
+		close(ew.opened)
+	}
 	var info *core.MediaInfo
 	if src != nil {
 		defer src.Close()

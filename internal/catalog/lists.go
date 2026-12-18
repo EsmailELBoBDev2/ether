@@ -1197,8 +1197,13 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
 	}
+	generation := c.writeGen.Load()
 	if deferFacts {
-		return c.querySearchRows(ctx, unfiltered, partial, memoRatings, q, args...)
+		titles, err := c.querySearchRows(ctx, unfiltered, partial, memoRatings, q, args...)
+		if err == nil && !unfiltered && gateWhere != "" {
+			c.rememberSearchShowEvidence(ctx, generation, titles)
+		}
+		return titles, err
 	}
 	if unfiltered {
 		return c.queryTitlesUnfiltered(ctx, q, args...)
@@ -1210,7 +1215,11 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		// Inherited episode policy uses the child's keywords when present.
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factSet(facts|core.FactKeywords))
 	}
-	return c.queryTitlesRows(ctx, false, partial, q, args...)
+	titles, err := c.queryTitlesRows(ctx, false, partial, q, args...)
+	if err == nil && gateWhere != "" {
+		c.rememberSearchShowEvidence(ctx, generation, titles)
+	}
+	return titles, err
 }
 
 // Intersect individual trigrams because upgraded SQLite indexes may use
@@ -2105,9 +2114,13 @@ func (c *Catalog) searchCandidateRows(ctx context.Context, keys []core.RatingKey
 			args = append(args, ga...)
 		}
 	}
+	generation := c.writeGen.Load()
 	titles, err := c.querySearchRows(ctx, unfiltered, partial, memoRatings, q, args...)
 	if err != nil {
 		return nil, err
+	}
+	if !unfiltered {
+		c.rememberSearchShowEvidence(ctx, generation, titles)
 	}
 	byKey := make(map[core.RatingKey]core.Title, len(titles))
 	for _, t := range titles {
@@ -2187,6 +2200,7 @@ func (c *Catalog) searchCandidates(ctx context.Context, keys []core.RatingKey, u
 			args = append(args, ga...)
 		}
 	}
+	generation := c.writeGen.Load()
 	var titles []core.Title
 	var err error
 	if unfiltered {
@@ -2196,6 +2210,9 @@ func (c *Catalog) searchCandidates(ctx context.Context, keys []core.RatingKey, u
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !unfiltered {
+		c.rememberSearchShowEvidence(ctx, generation, titles)
 	}
 	sort.SliceStable(titles, func(i, j int) bool { return at[titles[i].Key] < at[titles[j].Key] })
 	return titles, nil

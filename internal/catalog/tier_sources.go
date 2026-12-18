@@ -60,6 +60,8 @@ var tierTouchSources = []touchSource{
 	{table: "state_history_events", column: "rating_key"},
 	{table: "state_lifetime_events", column: "rating_key"},
 	{table: "state_history_rank", column: "rating_key"},
+	// The rollup resolves allocated child keys to their actual show keys.
+	{table: "state_completed_year_title", column: "title_key"},
 	{table: "state_continue_hidden", column: "item_key", tierA: true},
 	{table: "state_recording_pref", column: "preferred_key", tierA: true},
 	{table: "state_recording_hidden", column: "item_key", tierA: true},
@@ -218,6 +220,9 @@ var tierUntouchedTables = []string{
 	// which already keep the underlying titles.
 	"state_continue_history_candidates", "state_continue_history_leaders",
 	"state_continue_watch_candidates", "state_continue_watch_leaders",
+	// Completed events and counts are covered by history and the resolved
+	// Year in Review title rollup.
+	"state_completed_year_event", "state_completed_year_count",
 	// Shelf members are cached ordinals of a generated Plex response.
 	"plex_shelf_members",
 	// Per-viewer counters track changes to watchlist_items, which holds the title keys.
@@ -332,6 +337,8 @@ var tierUntouchedTables = []string{
 	"playback_audio_fallback",
 	// Derived indexes of title references in collections_specs, already a touch source.
 	"collections_title_refs", "collections_watch_order",
+	// Release counts refer to collection IDs and timestamps.
+	"collections_release_lock", "collections_release_projection", "collections_release_totals",
 	// Derived FTS index of collection names from collections_specs.
 	"collections_search_ascii", "collections_search_ascii_",
 	"provider_speed_results",

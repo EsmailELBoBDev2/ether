@@ -22,11 +22,10 @@ type gatedSeasonProvider struct {
 }
 
 func (p *gatedSeasonProvider) SeasonDetails(ctx context.Context, _ int64, season int) (*tmdb.SeasonDetails, error) {
+	p.calls.Add(1)
 	if season != 1 {
-		p.calls.Add(1)
 		return nil, core.ErrNotFound
 	}
-	p.calls.Add(1)
 	select {
 	case p.started <- struct{}{}:
 	default:
@@ -94,8 +93,13 @@ func TestColdSeasonDiscoverySharesFailure(t *testing.T) {
 					results <- err
 				}()
 			}
-			<-joined
-			<-joined
+			for range 2 {
+				select {
+				case <-joined:
+				case err := <-results:
+					t.Fatalf("reader returned before joining discovery: %v", err)
+				}
+			}
 			release()
 			for range 2 {
 				if err := <-results; !errors.Is(err, tc.err) {

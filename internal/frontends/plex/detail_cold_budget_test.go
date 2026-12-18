@@ -517,3 +517,29 @@ func coldShowRequest(ctx context.Context, handler http.Handler, show core.Rating
 	handler.ServeHTTP(w, r)
 	return w
 }
+
+type saturatedOrderCatalog struct {
+	*fakeCatalog
+}
+
+func (*saturatedOrderCatalog) Grandchildren(context.Context, core.RatingKey) ([]core.Title, error) {
+	return nil, core.ErrNotAvailable
+}
+
+func TestColdOrderedChildrenReturnsRetryWhenSeasonQueueIsFull(t *testing.T) {
+	f := newFixture(func(d *testServerDeps) {
+		c := d.Catalog.(*fakeCatalog)
+		season := c.titles[bbS1.Key]
+		season.SeasonSummaryOnly = true
+		season.SeasonSummaryEpisodeCount = 7
+		c.titles[season.Key] = season
+		d.Catalog = &saturatedOrderCatalog{fakeCatalog: c}
+	})
+	t.Cleanup(func() { f.srv.Close() })
+	for _, suffix := range []string{"/children", "/children?unwatched=1"} {
+		w := coldShowRequest(t.Context(), f.srv, breakingBad.Key, suffix)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: status=%d, headers=%v, body=%s", suffix, w.Code, w.Header(), w.Body)
+		}
+	}
+}

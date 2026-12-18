@@ -30,6 +30,10 @@ func (s *Service) ObservePluginSource(id, name string, err error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	r, exists := s.sourceHealth[recordID]
+	if r.Status == StatusMuted {
+		return
+	}
 	if err == nil {
 		delete(s.sourceHealth, recordID)
 		return
@@ -41,15 +45,17 @@ func (s *Service) ObservePluginSource(id, name string, err error) {
 		s.sourceHealth = make(map[string]record)
 	}
 	now := s.now().Truncate(time.Millisecond)
-	r, exists := s.sourceHealth[recordID]
 	if !exists || now.Sub(r.LastSeen) >= sourceHealthTTL {
 		if !exists && len(s.sourceHealth) >= sourceHealthLimit {
 			var oldest string
 			var at time.Time
 			for key, observed := range s.sourceHealth {
-				if oldest == "" || observed.LastSeen.Before(at) {
+				if observed.Status != StatusMuted && (oldest == "" || observed.LastSeen.Before(at)) {
 					oldest, at = key, observed.LastSeen
 				}
+			}
+			if oldest == "" {
+				return
 			}
 			delete(s.sourceHealth, oldest)
 		}
@@ -68,7 +74,7 @@ func (s *Service) sourceProblems() []*record {
 	defer s.mu.Unlock()
 	var out []*record
 	for id, r := range s.sourceHealth {
-		if now.Sub(r.LastSeen) >= sourceHealthTTL {
+		if r.Status != StatusMuted && now.Sub(r.LastSeen) >= sourceHealthTTL {
 			delete(s.sourceHealth, id)
 		} else if !s.mutes[key(r.Type, r.Subject.ID)] {
 			out = append(out, &r)
@@ -79,7 +85,7 @@ func (s *Service) sourceProblems() []*record {
 
 func filterSourceProblems(records []*record, q Query, facets bool) []*record {
 	typ, area, severity := strings.TrimSpace(q.Type), strings.TrimSpace(q.Area), strings.TrimSpace(q.Severity)
-	if q.Status != "" && q.Status != StatusOpen || typ != "" && typ != TypePluginHealth {
+	if typ != "" && typ != TypePluginHealth {
 		return nil
 	}
 	if !facets && (area != "" && area != "plugins" || severity != "" && severity != Warning) {
@@ -90,7 +96,31 @@ func filterSourceProblems(records []*record, q Query, facets bool) []*record {
 	}
 	query := strings.ToLower(strings.TrimSpace(q.Q))
 	return slices.DeleteFunc(slices.Clone(records), func(r *record) bool {
-		return query != "" && !strings.Contains(strings.ToLower(problemHeadline(r).english), query) &&
+		status := q.Status
+		if status == "" {
+			status = StatusOpen
+		}
+		// The Problems history tab also includes muted items.
+		if status == StatusResolved {
+			status = StatusMuted
+		}
+		return r.Status != status || query != "" && !strings.Contains(strings.ToLower(problemHeadline(r).english), query) &&
 			!strings.Contains(strings.ToLower(r.Subject.Name), query) && !strings.Contains(r.Type, query)
 	})
+}
+
+func (s *Service) setSourceMute(id string, mute bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.sourceHealth[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if mute {
+		r.Status, r.ResolvedAt = StatusMuted, s.now()
+	} else {
+		r.Status, r.ResolvedAt = StatusOpen, time.Time{}
+	}
+	s.sourceHealth[id] = r
+	return nil
 }

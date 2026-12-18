@@ -272,12 +272,12 @@ func TestPluginShelfReadsDoNotRejectAColdLibraryAtCapacity(t *testing.T) {
 
 func TestPluginShelfSharesAcrossDevicesAndCancelsWithoutWaiters(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		starts := 0
+		var starts atomic.Int32
 		stopped := make(chan struct{}, 2)
 		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
 			kindVideoHubExperience: &kindVideoHubExperience{Experience: frontend.NoopExperience()},
 			read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
-				starts++
+				starts.Add(1)
 				<-ctx.Done()
 				stopped <- struct{}{}
 				return nil, ctx.Err()
@@ -300,8 +300,8 @@ func TestPluginShelfSharesAcrossDevicesAndCancelsWithoutWaiters(t *testing.T) {
 		defer cancelFirst()
 		cancelSecond, second := start("two", "en-CA")
 		defer cancelSecond()
-		if starts != 1 {
-			t.Fatalf("started %d reads for the same shelf", starts)
+		if calls := starts.Load(); calls != 1 {
+			t.Fatalf("started %d reads for the same shelf", calls)
 		}
 		cancelFirst()
 		if err := <-first; !errors.Is(err, context.Canceled) {
@@ -325,8 +325,8 @@ func TestPluginShelfSharesAcrossDevicesAndCancelsWithoutWaiters(t *testing.T) {
 		}
 		cancelNext, next := start("three", "en")
 		defer cancelNext()
-		if starts != 2 {
-			t.Fatalf("replacement joined the canceled read: %d starts", starts)
+		if calls := starts.Load(); calls != 2 {
+			t.Fatalf("replacement joined the canceled read: %d starts", calls)
 		}
 		cancelNext()
 		<-next

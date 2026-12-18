@@ -139,7 +139,7 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		availability := fresh.Availability
 		fresh.Availability = 0
 		key := browseCacheKey(fresh, r) + "|" + listing
-		if body, ok := c.get(key, host.BrowseClock()); ok && !partial.Load() &&
+		if body, ok := c.get(key, host.BrowseClock()); ok && !partial.Load() && !expiry.Partial() &&
 			(body.availability == availability || body.availabilityScoped) && body.checks.Valid(r.Context()) {
 			if body.warm.item != 0 && warm != nil {
 				warm(r, body.warm)

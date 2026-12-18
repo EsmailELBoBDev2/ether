@@ -67,11 +67,17 @@ func TestMutePluginSourceHealthSuppressesNewObservations(t *testing.T) {
 	if err != nil || len(page.Items) != 0 || page.Counts.Open != 0 {
 		t.Fatalf("muted source health list = %+v, err = %v", page, err)
 	}
-	reopened := New(svc.opts)
-	reopened.loadMutes(ctx)
-	reopened.ObservePluginSource(pluginID, "Guide", errors.New("invalid document after restart"))
-	if len(reopened.sourceProblems()) != 0 {
-		t.Fatal("mute did not survive restart")
+	page, err = svc.List(ctx, Query{Status: StatusMuted})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Occurrences != 1 {
+		t.Fatalf("muted source history = %+v, err = %v", page, err)
+	}
+	if err := svc.Reopen(ctx, page.Items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.ObservePluginSource(pluginID, "Guide", errors.New("invalid document after reopening"))
+	page, err = svc.List(ctx, Query{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Occurrences != 2 {
+		t.Fatalf("reopened source history = %+v, err = %v", page, err)
 	}
 }
 

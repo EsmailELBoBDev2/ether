@@ -605,7 +605,13 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		page.Items = append(page.Items, r.summary())
 	}
 	page.Counts, err = s.counts(ctx)
-	page.Counts.Open += len(source)
+	for _, r := range source {
+		if r.Status == StatusOpen {
+			page.Counts.Open++
+		} else {
+			page.Counts.Resolved++
+		}
+	}
 	return page, err
 }
 

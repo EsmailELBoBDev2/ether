@@ -623,6 +623,13 @@ func (s *Service) ResolveAll(ctx context.Context, q Query) (int, error) {
 
 // Reopen reopens a resolved or muted problem.
 func (s *Service) Reopen(ctx context.Context, id string) error {
+	if strings.HasPrefix(id, "home-source:") {
+		if err := s.setSourceMute(id, false); err != nil {
+			return err
+		}
+		s.changed()
+		return nil
+	}
 	r, err := s.get(ctx, s.db, id)
 	if err != nil {
 		return err
@@ -642,18 +649,9 @@ func (s *Service) Reopen(ctx context.Context, id string) error {
 // the problem.
 func (s *Service) Mute(ctx context.Context, id string) error {
 	if strings.HasPrefix(id, "home-source:") {
-		s.mu.Lock()
-		r, ok := s.sourceHealth[id]
-		s.mu.Unlock()
-		if !ok {
-			return ErrNotFound
-		}
-		if err := s.muteSubject(ctx, r.Type, r.Subject.ID); err != nil {
+		if err := s.setSourceMute(id, true); err != nil {
 			return err
 		}
-		s.mu.Lock()
-		delete(s.sourceHealth, id)
-		s.mu.Unlock()
 		s.changed()
 		return nil
 	}
@@ -661,21 +659,14 @@ func (s *Service) Mute(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.muteSubject(ctx, r.Type, r.Subject.ID); err != nil {
-		return err
-	}
-	return s.setStatus(ctx, id, StatusMuted, "owner", "Muted: Ether won't record this kind of problem for "+r.Subject.Name+" again")
-}
-
-func (s *Service) muteSubject(ctx context.Context, typ, subjectID string) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO problem_mutes(type,subject_id,created_at) VALUES(?,?,?) ON CONFLICT(type,subject_id) DO NOTHING`,
-		typ, subjectID, s.now().UnixMilli()); err != nil {
+		r.Type, r.Subject.ID, s.now().UnixMilli()); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.mutes[key(typ, subjectID)] = true
+	s.mutes[key(r.Type, r.Subject.ID)] = true
 	s.mu.Unlock()
-	return nil
+	return s.setStatus(ctx, id, StatusMuted, "owner", "Muted: Ether won't record this kind of problem for "+r.Subject.Name+" again")
 }
 
 // RunAction starts a fix and notes it on the timeline.
@@ -815,7 +806,11 @@ func (s *Service) Summary(ctx context.Context) Badge {
 		s.refreshBadge(ctx)
 	}
 	badge := *s.badge.Load()
-	badge.Open += len(s.sourceProblems())
+	for _, r := range s.sourceProblems() {
+		if r.Status == StatusOpen {
+			badge.Open++
+		}
+	}
 	return badge
 }
 

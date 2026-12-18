@@ -324,7 +324,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 			return kindRecordFromDecl(pluginID, decl.Key, oldLibID, oldDeclJSON, oldHash, schemaVer)
 		}
 		needReindex := false
-		needParentTallyRebuild := false
+		var lostLeafLevels []string
 		if oldHash != declHash {
 			var oldDecl plugins.MediaKindMeta
 			if err := json.Unmarshal([]byte(oldDeclJSON), &oldDecl); err != nil {
@@ -346,7 +346,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 				// per-item index. A change to tabs, shelves, card shape or
 				// labels must not rewrite every item under the writer lock.
 				needReindex = indexShapeChanged(oldDecl, decl)
-				needParentTallyRebuild = parentTallyShapeChanged(oldDecl, decl)
+				lostLeafLevels = removedParentLeaves(oldDecl, decl)
 			}
 			schemaVer++
 		}
@@ -364,14 +364,16 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 				ftsVer = 0
 			}
 		}
-		scheduleReindex = ftsVer < currentFTSVersion
+		// Identical registrations also happen at server startup. Only a
+		// real declaration or binding change can enqueue the rebuild.
+		scheduleReindex = ftsVer < currentFTSVersion && (oldHash != declHash || oldLibID != int64(libraryID))
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE plugin_kinds SET library_id = ?, decl = ?, decl_hash = ?, schema_version = ?, fts_version = ? WHERE plugin_id = ? AND kind_key = ?`,
 			int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer, pluginID, decl.Key); err != nil {
 			return KindRecord{}, err
 		}
-		if needParentTallyRebuild && !rebuilt && hasTableTx(ctx, tx, store.DialectOf(s.db), "plugin_item_parent_tally") {
-			if err := rebuildKindParentTallyForKindTx(ctx, tx, pluginID, decl.Key, libraryID, decl); err != nil {
+		if len(lostLeafLevels) > 0 && !rebuilt && hasTableTx(ctx, tx, store.DialectOf(s.db), "plugin_item_parent_tally") {
+			if err := applyKindParentLeafChangesTx(ctx, tx, pluginID, decl.Key, lostLeafLevels); err != nil {
 				return KindRecord{}, err
 			}
 		}
@@ -441,25 +443,18 @@ func indexShapeChanged(oldDecl, newDecl plugins.MediaKindMeta) bool {
 	return err1 != nil || err2 != nil || string(o) != string(n)
 }
 
-// parentTallyShapeChanged reports whether the declared level tree (level keys
-// and effective parent edges) changed in a way that affects
-// plugin_item_parent_tally (e.g. adding a branching level or upgrading from a
-// single-level kind to a multi-level hierarchy).
-func parentTallyShapeChanged(oldDecl, newDecl plugins.MediaKindMeta) bool {
-	if len(newDecl.Levels) < 2 && len(oldDecl.Levels) < 2 {
-		return false
-	}
-	if len(oldDecl.Levels) != len(newDecl.Levels) {
-		return true
-	}
-	for i := range oldDecl.Levels {
-		ok := oldDecl.Levels[i].Key
-		nk := newDecl.Levels[i].Key
-		if ok != nk || oldDecl.LevelParent(ok) != newDecl.LevelParent(nk) {
-			return true
+// A compatible declaration keeps every existing level and parent edge.
+// Only a former leaf gaining a child level changes the contribution of
+// existing items. The first rows at the new level contribute on insert.
+func removedParentLeaves(oldDecl, newDecl plugins.MediaKindMeta) []string {
+	var changed []string
+	for level := range oldDecl.LeafLevels() {
+		if !newDecl.IsLeafLevel(level) {
+			changed = append(changed, level)
 		}
 	}
-	return false
+	slices.Sort(changed)
+	return changed
 }
 
 func kindCacheKey(pluginID, kindKey string) string {
@@ -1693,35 +1688,15 @@ LIMIT ?`, append(append([]any{pluginID, kindKey, cursor}, candidateArgs...), siz
 		if err := presence.finish(ctx, tx, presenceRefs); err != nil {
 			return err
 		}
-		if hasFieldTally && (len(fieldTallyLibs) > 0 || len(personTallyLibs) > 0) {
-			libSet := make(map[core.LibraryID]struct{}, len(fieldTallyLibs)+len(personTallyLibs))
-			for libID := range fieldTallyLibs {
-				libSet[libID] = struct{}{}
-			}
-			for libID := range personTallyLibs {
-				libSet[libID] = struct{}{}
-			}
-			libs := make([]core.LibraryID, 0, len(libSet))
-			for libID := range libSet {
-				libs = append(libs, libID)
-			}
-			slices.Sort(libs)
-			dialect := store.SQLite
-			if isPG {
-				dialect = store.Postgres
-			}
-			hasPersonTally := len(personTallyLibs) > 0 && hasTableTx(ctx, tx, dialect, "plugin_item_person_tally")
-			for _, libID := range libs {
-				emptied, err := applyFieldTallyDeltaTx(ctx, tx, isPG, libID, fieldTallyLibs[libID])
-				if err != nil {
-					return err
-				}
-				if hasPersonTally && len(personTallyLibs[libID]) > 0 {
-					if err := applyPersonTallyDeltaTx(ctx, tx, isPG, libID, decl, personTallyLibs[libID], emptied); err != nil {
-						return err
-					}
-				}
-			}
+		if err := reindexFieldTallies(ctx, tx, isPG, fieldTallyLibs); err != nil {
+			return err
+		}
+		dialect := store.SQLite
+		if isPG {
+			dialect = store.Postgres
+		}
+		if len(personTallyLibs) > 0 && hasTableTx(ctx, tx, dialect, "plugin_item_person_tally") {
+			return reindexPersonTallies(ctx, tx, isPG, decl, personTallyLibs)
 		}
 		return nil
 	}, nil

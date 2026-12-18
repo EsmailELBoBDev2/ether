@@ -222,10 +222,7 @@ func TestBranchingParentTallySurvivesChunkedReindex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate missing parent tally before an additive level-tree upgrade (adding concert branch).
-	if _, err := db.ExecContext(ctx, `DELETE FROM plugin_item_parent_tally WHERE library_id = ?`, int64(libID)); err != nil {
-		t.Fatal(err)
-	}
+	// A new branch under an existing container leaves prior counts intact.
 	fullDecl := branchingMusicDecl()
 	if _, err := s.UpsertKind(ctx, pluginID, libID, fullDecl, false); err != nil {
 		t.Fatalf("UpsertKind adding concert branch: %v", err)

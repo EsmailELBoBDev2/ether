@@ -17,14 +17,23 @@ const inheritRank = "(SELECT p.content_rating_rank FROM catalog_titles p WHERE p
 // The providers copy the series certificate into their converted children.
 // Advance those copies when all five facts match the previous parent.
 // Keep independently rated and owner-edited children.
-const inheritedParentRatingUpdate = `
-UPDATE catalog_titles SET content_rating=NEW.content_rating,content_rating_rank=NEW.content_rating_rank,
- content_rating_source=NEW.content_rating_source,enforcement_rating=NEW.enforcement_rating,certifications=NEW.certifications
- WHERE show_key=NEW.key AND type IN ('season','episode') AND manual_type=''
+const copiedParentRating = `show_key=OLD.key AND type IN ('season','episode') AND manual_type=''
+ AND content_rating_source<>'manual'
  AND (OLD.content_rating<>'' OR OLD.enforcement_rating<>'')
  AND content_rating=OLD.content_rating AND content_rating_rank=OLD.content_rating_rank
  AND content_rating_source=OLD.content_rating_source AND enforcement_rating=OLD.enforcement_rating AND certifications=OLD.certifications
- AND NOT EXISTS (SELECT 1 FROM catalog_title_overrides o WHERE o.key=catalog_titles.key AND o.field='contentRating');`
+ AND ` + noChildRatingOverride
+
+const inheritedParentRatingUpdate = `
+UPDATE catalog_titles SET content_rating=NEW.content_rating,content_rating_rank=NEW.content_rating_rank,
+ content_rating_source=NEW.content_rating_source,enforcement_rating=NEW.enforcement_rating,certifications=NEW.certifications
+ WHERE ` + copiedParentRating + `;`
+
+const clearDeletedParentRating = `
+UPDATE catalog_titles SET content_rating_rank=0
+ WHERE show_key=OLD.key AND ` + unratedChild + ` AND ` + noChildRatingOverride + ` AND content_rating_rank<>0;
+UPDATE catalog_titles SET content_rating='',content_rating_rank=0,content_rating_source='',enforcement_rating='',certifications=''
+ WHERE ` + copiedParentRating + `;`
 
 const parentRatingCols = "content_rating,content_rating_rank,content_rating_source,enforcement_rating,certifications"
 const parentRatingChanged = `OLD.content_rating IS DISTINCT FROM NEW.content_rating
@@ -82,10 +91,7 @@ CREATE TRIGGER catalog_parent_rating_insert AFTER INSERT ON catalog_titles
  WHEN NEW.type='show' AND NEW.content_rating_rank<>0 BEGIN ` + parent + ` END;
 CREATE TRIGGER catalog_parent_rating_update AFTER UPDATE OF ` + parentRatingCols + ` ON catalog_titles
  WHEN NEW.type='show' AND (` + parentRatingChanged + `) BEGIN ` + inheritedParentRatingUpdate + parent + ` END;
-CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN
- UPDATE catalog_titles SET content_rating_rank=0 WHERE show_key=OLD.key AND ` + unratedChild + `
- AND ` + noChildRatingOverride + ` AND content_rating_rank<>0;
-END;`
+CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN ` + clearDeletedParentRating + ` END;`
 }
 
 func postgresChildRatingTriggers() string {
@@ -105,8 +111,7 @@ CREATE TRIGGER catalog_child_rating_write BEFORE INSERT OR UPDATE OF type,show_k
 CREATE OR REPLACE FUNCTION catalog_refresh_child_rating_rank() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='DELETE' THEN
-  UPDATE catalog_titles SET content_rating_rank=0 WHERE show_key=OLD.key AND ` + unratedChild + `
-  AND ` + noChildRatingOverride + ` AND content_rating_rank<>0;
+  ` + clearDeletedParentRating + `
   RETURN NULL;
  ELSIF TG_OP='UPDATE' THEN
   IF NOT (` + parentRatingChanged + `) THEN RETURN NULL; END IF;
@@ -123,8 +128,7 @@ CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles
  FOR EACH ROW WHEN (OLD.type='show') EXECUTE FUNCTION catalog_refresh_child_rating_rank();`
 }
 
-// Both dialects use bounded keysets. SQLite commits the registered migration
-// atomically. PostgreSQL records each committed cursor in schema_migration_progress.
+// Both engines commit each bounded keyset and its migration cursor together.
 func migrateChildRatingChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	var rankVersion string
 	if err := tx.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, ratingRankedKey).Scan(&rankVersion); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -181,11 +185,11 @@ func migrateChildRatingChunk(ctx context.Context, tx *sql.Tx, cursor string) (st
 		}
 	}
 	if len(values) > 0 {
-		const target = "CASE WHEN page.inherit=1 THEN COALESCE(" + inheritRank + ",0) ELSE page.rank END"
+		const target = "CASE WHEN page.inherit=0 THEN page.rank WHEN " + unratedChild + " AND " + noChildRatingOverride +
+			" THEN COALESCE(" + inheritRank + ",0) ELSE 0 END"
 		if _, err := tx.ExecContext(ctx, `WITH page(key,display,enforcement,rank,inherit) AS (VALUES `+strings.Join(values, ",")+`)
  UPDATE catalog_titles SET content_rating_rank=`+target+`
  FROM page WHERE catalog_titles.key=page.key AND content_rating=page.display AND enforcement_rating=page.enforcement
- AND (page.inherit=0 OR (`+unratedChild+` AND `+noChildRatingOverride+`))
  AND content_rating_rank IS DISTINCT FROM `+target, args...); err != nil {
 			return cursor, false, err
 		}

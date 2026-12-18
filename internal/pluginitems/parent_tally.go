@@ -653,3 +653,29 @@ func backfillParentTallyTx(ctx context.Context, tx *sql.Tx) error {
 	}
 	return nil
 }
+
+// Account for former leaves in place when a compatible declaration adds a
+// child level. No parent edge or direct child count has changed.
+func applyKindParentLeafChangesTx(ctx context.Context, tx *sql.Tx, pluginID, kindKey string, levels []string) error {
+	args := []any{pluginID, kindKey}
+	for _, level := range levels {
+		args = append(args, level)
+	}
+	_, err := tx.ExecContext(ctx, `
+WITH RECURSIVE ancestors(library_id,parent_ref,child_level,depth) AS (
+ SELECT library_id,parent_ref,level,1 FROM plugin_items
+ WHERE plugin_id=? AND kind_key=? AND level IN (`+store.Placeholders(len(levels))+`) AND parent_ref<>''
+ UNION ALL
+ SELECT a.library_id,i.parent_ref,i.level,a.depth+1
+ FROM ancestors a JOIN plugin_items i ON i.item_ref=a.parent_ref AND i.library_id=a.library_id
+ WHERE a.depth<8 AND i.parent_ref<>''
+), delta AS (
+ SELECT library_id,parent_ref,child_level,COUNT(*) AS n FROM ancestors
+ GROUP BY library_id,parent_ref,child_level
+)
+UPDATE plugin_item_parent_tally AS t
+SET leaf_count=CASE WHEN t.leaf_count>d.n THEN t.leaf_count-d.n ELSE 0 END
+FROM delta d WHERE t.library_id=d.library_id AND t.parent_ref=d.parent_ref
+ AND t.child_level=d.child_level AND t.leaf_count>0`, args...)
+	return err
+}

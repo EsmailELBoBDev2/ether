@@ -202,7 +202,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		e.mu.Unlock()
 		return nil, false, err
 	}
-	if rel.refs <= 0 {
+	if rel.trimmed || rel.refs <= 0 {
 		e.mu.Unlock()
 		return nil, false, ErrClosed
 	}
@@ -327,7 +327,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			}
 		}
 		e.flights[fkey] = fl
-		rel.refs++ // the flight can publish after its caller leaves
+		rel.refs++ // pin this untrimmed instance through hot and disk publication
 		e.wg.Add(1)
 		fctx = core.WithSourceProgress(fctx, &core.SourceProgress{Received: fl.transfer.Receive})
 		go e.run(fctx, fl, fkey, rel, pf, i, id, prio, fo)
@@ -694,9 +694,8 @@ func (e *Engine) closeFlightLocked(fl *flight, key flightKey) {
 
 // learnHot records a hot-buffer segment's exact range in pf. Usually the
 // fetch that filled the buffer taught this release state already, but hot
-// entries are keyed by NZB digest and can outlive the state that fetched
-// them (a fetch finishing after its release was trimmed), so a fresh state
-// for the same NZB would otherwise locate offsets from estimates forever.
+// entries in shared RAM are keyed by NZB digest and can survive release
+// trim, so a fresh state for the same NZB still needs to learn the ranges.
 func (e *Engine) learnHot(rel *release, pf *postedFile, i int, seg *segData) {
 	if !pf.slotKnown(i) {
 		e.learnSegment(rel, pf, i, seg)

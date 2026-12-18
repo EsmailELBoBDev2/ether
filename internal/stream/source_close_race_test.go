@@ -106,6 +106,55 @@ func TestTrimDropsHotSegmentsBeforeReacquire(t *testing.T) {
 	}
 }
 
+func TestTrimClosesCachePublicationForOldRelease(t *testing.T) {
+	f := newFakeFetcher()
+	cache := &memSegmentCache{}
+	e := newTestEngine(t, f, cache, Options{MaxReleases: 1})
+	docA := post(t, f, 1000, postFile{name: "a.mkv", data: mkvBytes(41, 5000)})
+	docB := post(t, f, 1000, postFile{name: "b.mkv", data: mkvBytes(42, 5000)})
+	acquire := func(doc []byte, id string) *release {
+		t.Helper()
+		rel, err := e.acquire(doc, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rel
+	}
+
+	old := acquire(docA, "a")
+	other := func() *release {
+		if !e.beginCacheWrite(old, "a") {
+			t.Fatal("disk write refused for the current release")
+		}
+		defer e.endCacheWrite(old, "a")
+		e.release(old)
+
+		rel := acquire(docB, "b")
+		e.mu.Lock()
+		retained := e.releases[old.digest] != nil
+		e.mu.Unlock()
+		if !retained {
+			t.Fatal("release trimmed with a disk write in progress")
+		}
+		return rel
+	}()
+	e.release(other)
+
+	fresh := acquire(docA, "a")
+	defer e.release(fresh)
+	if fresh == old {
+		t.Fatal("release was not rebuilt after the writer finished")
+	}
+	if e.beginCacheWrite(old, "a") {
+		e.endCacheWrite(old, "a")
+		t.Fatal("disk write admitted for a trimmed release")
+	}
+	if !e.beginCacheWrite(fresh, "a") {
+		t.Fatal("disk write refused for the rebuilt release")
+	}
+	e.endCacheWrite(fresh, "a")
+}
+
 // TestHotHitTeachesFreshReleaseIndex checks that a rebuilt release learns
 // exact segment ranges from shared RAM that outlived the parsed NZB.
 func TestHotHitTeachesFreshReleaseIndex(t *testing.T) {

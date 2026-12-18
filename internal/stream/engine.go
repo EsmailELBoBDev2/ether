@@ -693,6 +693,7 @@ func (e *Engine) trimReleasesLocked() {
 		prev := el.Prev()
 		rel := el.Value.(*release)
 		if rel.refs <= 0 && rel.repairMu.TryLock() {
+			rel.trimmed = true
 			e.relLRU.Remove(el)
 			delete(e.releases, rel.digest)
 			if rel.repair != nil {

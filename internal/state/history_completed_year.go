@@ -1,6 +1,8 @@
 package state
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 
@@ -12,24 +14,47 @@ func init() {
 	store.RegisterAfter(component, "state")
 	store.RegisterAfter(component, "catalog_identity_ancestry")
 	store.Register(component, 1, completedYearSchema(false))
-	store.RegisterDialect(component, 1, store.Postgres, completedYearSchema(true))
+	store.RegisterDialect(component, 1, store.Postgres,
+		"LOCK TABLE state_history,catalog_allocated_child IN SHARE ROW EXCLUSIVE MODE;"+completedYearSchema(true))
+	tables := []string{"state_completed_year_event", "state_completed_year_title", "state_completed_year_count"}
+	for _, table := range tables {
+		store.RegisterLocalTable(table)
+	}
+	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			for _, table := range tables {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+					return err
+				}
+			}
+			project := completedYearProject(store.RestoreDialect(ctx) == store.Postgres)
+			_, err := tx.ExecContext(ctx, "INSERT INTO state_completed_year_event "+project(""))
+			return err
+		}, nil
+	}, tables...)
+}
+
+func completedYearTitle(key, show string) string {
+	return "CASE WHEN " + key + "/1000000000000000=1 THEN " + key + " ELSE " + store.CatalogShowKeySQL(key, show) + " END"
+}
+
+func completedYearProject(pg bool) func(string) string {
+	year := "CAST(strftime('%Y',(viewed_at/1000000000 - CASE WHEN viewed_at<0 AND viewed_at%1000000000<>0 THEN 1 ELSE 0 END),'unixepoch') AS INTEGER)"
+	if pg {
+		year = "CAST(EXTRACT(YEAR FROM (TIMESTAMP 'epoch' + floor(viewed_at::numeric/1000000000) * INTERVAL '1 second')) AS INTEGER)"
+	}
+
+	return func(where string) string {
+		return `SELECT id,user_id,` + year + `,viewed_at,rating_key,COALESCE(` + completedYearTitle("rating_key", "a.show_key") + `,0)
+ FROM state_history LEFT JOIN catalog_allocated_child a ON a.key=rating_key
+ WHERE completed=1` + where
+	}
 }
 
 // Keep one reference count per title and calendar year so deleting one of
 // several plays cannot remove a title from the year's distinct counts.
 func completedYearSchema(pg bool) string {
-	year := "CAST(strftime('%Y',(viewed_at/1000000000 - CASE WHEN viewed_at<0 AND viewed_at%1000000000<>0 THEN 1 ELSE 0 END),'unixepoch') AS INTEGER)"
-	if pg {
-		year = "CAST(EXTRACT(YEAR FROM (TIMESTAMP 'epoch' + floor(viewed_at::numeric/1000000000) * INTERVAL '1 second')) AS INTEGER)"
-	}
-	title := func(key, show string) string {
-		return "CASE WHEN " + key + "/1000000000000000=1 THEN " + key + " ELSE " + store.CatalogShowKeySQL(key, show) + " END"
-	}
-	project := func(where string) string {
-		return `SELECT id,user_id,` + year + `,viewed_at,rating_key,COALESCE(` + title("rating_key", "a.show_key") + `,0)
- FROM state_history LEFT JOIN catalog_allocated_child a ON a.key=rating_key
- WHERE completed=1` + where
-	}
+	project := completedYearProject(pg)
 	var sql strings.Builder
 	sql.WriteString(`
 CREATE TABLE state_completed_year_event (
@@ -89,8 +114,8 @@ DELETE FROM state_completed_year_title WHERE ` + titleMatch("old") + ` AND plays
 	deleteEvent := "DELETE FROM state_completed_year_event WHERE event_id=old.id;"
 	reparent := func(row, show string) string {
 		key := "rating_key"
-		return "UPDATE state_completed_year_event SET title_key=COALESCE(" + title(key, show) + ",0) WHERE " +
-			key + "=" + row + ".key AND title_key<>COALESCE(" + title(key, show) + ",0);"
+		return "UPDATE state_completed_year_event SET title_key=COALESCE(" + completedYearTitle(key, show) + ",0) WHERE " +
+			key + "=" + row + ".key AND title_key<>COALESCE(" + completedYearTitle(key, show) + ",0);"
 	}
 	if pg {
 		sql.WriteString(`

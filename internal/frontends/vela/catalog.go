@@ -361,7 +361,7 @@ func grantedArtworkWire(g frontend.GrantedImage) object {
 func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title, states map[frontend.RatingKey]frontend.WatchStatus, detail bool) ([]object, error) {
 	showKeys := pageShowKeys(ts)
 	art, err := i.titleArtworkForShows(r, v, token, ts, showKeys)
-	if err != nil {
+	if err != nil && !omitHomeArtwork(r.Context(), err) {
 		return nil, err
 	}
 	pageScores := map[frontend.RatingKey][]frontend.RatingScore{}
@@ -441,6 +441,10 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+func omitHomeArtwork(ctx context.Context, err error) bool {
+	return frontend.HasHomeSourceReporter(ctx) && frontend.OmitUnavailableHomeSource(ctx, "", "Artwork", "Home artwork", err)
 }
 
 // videoShowKey resolves the parent show key for a video season or episode.

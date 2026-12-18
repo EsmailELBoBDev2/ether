@@ -17,6 +17,11 @@ func WithHomeSourceReporter(ctx context.Context, report HomeSourceReporter) cont
 	return context.WithValue(ctx, homeSourceReporterKey{}, report)
 }
 
+func HasHomeSourceReporter(ctx context.Context) bool {
+	_, ok := ctx.Value(homeSourceReporterKey{}).(HomeSourceReporter)
+	return ok
+}
+
 // OmitUnavailableHomeSource marks a page incomplete when an optional source
 // failed. Storage, authorization and request failures still reach the caller.
 func OmitUnavailableHomeSource(ctx context.Context, pluginID, name, stage string, err error) bool {

@@ -550,20 +550,20 @@ func TestVelaIdleBootstrap(t *testing.T) {
 	}
 }
 
-func TestVelaBootstrapMapsTransientNotAvailableTo503Retryable(t *testing.T) {
+func TestVelaBootstrapKeepsStoredRowsWhenSourceUnavailable(t *testing.T) {
 	ctx := context.Background()
 	db := store.OpenTest(t)
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "bare_not_available", err: frontend.ErrNotAvailable},
-		{name: "preparing", err: &frontend.PreparingError{RetryAfter: 3 * time.Second, Err: frontend.ErrNotAvailable}},
+	for _, sourceErr := range []error{
+		frontend.ErrNotAvailable,
+		&frontend.PreparingError{RetryAfter: 3 * time.Second, Err: frontend.ErrNotAvailable},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%T", sourceErr), func(t *testing.T) {
+			calls, reports := 0, 0
 			exp := frontendtest.Experience{
 				RowsFunc: func(context.Context, frontend.RowRequest) ([]frontend.Row, error) {
-					return nil, tc.err
+					calls++
+					title := frontend.Title{Key: frontend.MovieKey(101), Type: frontend.TypeMovie, Title: "Stored movie"}
+					return []frontend.Row{{ID: "stored", Title: "Stored shelf", Items: []frontend.Title{title}}}, sourceErr
 				},
 			}
 			mounted, err := (Frontend{DB: db, ReplayKey: make([]byte, 32)}).Mount(ctx, frontend.Host{
@@ -571,36 +571,28 @@ func TestVelaBootstrapMapsTransientNotAvailableTo503Retryable(t *testing.T) {
 				Experience:  exp,
 				Sessions:    frontendtest.Sessions{},
 				ImageGrants: idleBootstrapImages{},
+				ReportHomeSourceFailure: func(context.Context, string, string, string, error) {
+					reports++
+				},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = mounted.Close(ctx) })
-			req := httptest.NewRequest(http.MethodGet, "/vela/v0/bootstrap", nil)
-			req.Header.Set("Authorization", "Bearer token")
-			req.Header.Set("X-Vela-Device-Id", "device")
-			rec := httptest.NewRecorder()
-			mounted.Handler().ServeHTTP(rec, req)
-			if rec.Code != http.StatusServiceUnavailable {
-				t.Fatalf("status = %d, want 503; body=%s", rec.Code, rec.Body.String())
-			}
-			if rec.Header().Get("Retry-After") == "" {
-				t.Fatalf("missing Retry-After header; body=%s", rec.Body.String())
-			}
-			var payload struct {
-				Error struct {
-					Code  string `json:"code"`
-					Retry struct {
-						Allowed      bool `json:"allowed"`
-						AfterSeconds int  `json:"afterSeconds"`
-					} `json:"retry"`
-				} `json:"error"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-				t.Fatalf("decode error payload: %v (%s)", err, rec.Body.String())
-			}
-			if !payload.Error.Retry.Allowed || payload.Error.Retry.AfterSeconds <= 0 {
-				t.Fatalf("expected retryable error payload, got %+v (%s)", payload.Error, rec.Body.String())
+			for request := 1; request <= 2; request++ {
+				req := httptest.NewRequest(http.MethodGet, "/vela/v0/bootstrap", nil)
+				req.Header.Set("Authorization", "Bearer token")
+				req.Header.Set("X-Vela-Device-Id", "device")
+				req.Header.Set("If-None-Match", "*")
+				rec := httptest.NewRecorder()
+				mounted.Handler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
+					rec.Header().Get("ETag") != "" || !strings.Contains(rec.Body.String(), "Stored movie") {
+					t.Fatalf("status=%d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
+				}
+				if calls != request || reports != request {
+					t.Fatalf("request %d: read %d times, reported %d times", request, calls, reports)
+				}
 			}
 		})
 	}

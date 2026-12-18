@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -1184,15 +1185,20 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			fail(w, frontend.ErrLiveGuideStale)
 			return
 		}
-		ctx := r.Context()
+		ctx := frontend.WithHomeSourceReporter(r.Context(), i.host.ReportHomeSourceFailure)
+		var partial atomic.Bool
+		ctx = frontend.WithHomeWorkPending(ctx, func() { partial.Store(true) })
 		if c.Offset == 0 {
 			ctx = frontend.WithPluginLibraryOpen(ctx)
 		}
 		result, err := reader.PluginLibraryRows(ctx, v, requestDevice(r), id, tabID)
-		if err != nil {
+		if frontend.OmitUnavailableHomeSource(ctx, view.PluginID, view.Name, "library rows", err) {
+			result.Incomplete = true
+		} else if err != nil {
 			fail(w, err, r)
 			return
 		}
+		r = r.WithContext(ctx)
 		srcRows := slices.Clone(result.Rows)
 		locale := rowtext.Locale(requestDevice(r).Language)
 		for n := range srcRows {
@@ -1210,7 +1216,9 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := object{"items": rows, "continuation": "exhausted"}
-		if end < len(srcRows) {
+		if result.Incomplete || partial.Load() {
+			out["continuation"] = "unknown"
+		} else if end < len(srcRows) {
 			next, e := i.nextLiveCursor(c, end, snapshot)
 			if e != nil {
 				fail(w, e, r)
@@ -1221,7 +1229,7 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			out["continuation"] = "unknown"
 		}
 		varyLanguage(w)
-		if result.ScanTruncated {
+		if result.ScanTruncated || result.Incomplete || partial.Load() {
 			send(w, http.StatusOK, out)
 			return
 		}
@@ -1287,7 +1295,7 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 				Titles:     titles,
 				Kinds:      kinds,
 			})
-			if err != nil {
+			if err != nil && !omitHomeArtwork(r.Context(), err) {
 				return nil, err
 			}
 			for _, item := range images {

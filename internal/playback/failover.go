@@ -269,7 +269,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	finishPolicy := m.velaSelectionStage(ctx, s, "source_preferences")
 	original := m.titleOriginalLanguage(s.title)
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
-	var slotAudioFallback string
+	slotLanguage := core.VersionSlotLanguage(s.prefer)
+	untaggedSlotCandidate := func(rel core.Release) bool {
+		return slotLanguage != "" && len(rel.Info.Languages) == 0 && strings.TrimSpace(rel.SourceLanguage) == "" &&
+			releaseparse.LanguageMatch(original, slotLanguage) == releaseparse.LanguageNoMatch
+	}
 	auto := !s.exact && isAutoVersionSelector(s.prefer)
 	hdrAuto := s.caps.Protocol == "vela" && (s.caps.DolbyVision && profile.AllowDolbyVision || s.caps.HDR10 && profile.AllowHDR)
 	wanted, preferOriginal, catalogDefault := m.wantedAudioPolicy(s, profile)
@@ -768,8 +772,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			recheckLocalFallback = false
 		}
+		// Keep unknown-language slot opens on the sequential probe budget.
 		if !sequentialStartup && audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
-			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && (len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) {
+			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && (len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) &&
+			(slotLanguage == "" || !slices.ContainsFunc(alternates, untaggedSlotCandidate)) {
 			maxBudget := 0
 			if m.opts.MaxAttempts > 0 {
 				maxBudget = m.opts.MaxAttempts - attempt
@@ -865,9 +871,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if capFallbackAttempted {
 				mode = searchKnownAlternates
 			}
-			if slotAudioFallback != "" {
-				mode = searchAutoLanguageFallback
-			}
 			if s.caps.Protocol == "plex" && len(audioRejected) > 0 && len(alternates) > 0 && mode == searchAllAlternates {
 				// A usable source is already held. Try the ranked alternates
 				// before widening discovery or switching search strategy.
@@ -882,15 +885,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				}
 			} else {
 				res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, mode)
-			}
-			if mode == searchAllAlternates && s.offer.Release.ID == "" && !s.caps.Download &&
-				s.offlineOriginal == nil && ctx.Err() == nil && errors.Is(err, core.ErrVersionLanguageMissing) {
-				if lang := core.VersionSlotLanguage(s.prefer); lang != "" {
-					slotAudioFallback = lang
-					alternates = nil
-					attempt--
-					continue
-				}
 			}
 			if transientDatabaseOpen(err) {
 				return nil, preparingOpen(err)
@@ -960,6 +954,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 						return nil, cooled
 					}
 				}
+				if errors.Is(err, core.ErrVersionLanguageMissing) {
+					return nil, s.pickedVersionUnavailable(err, false)
+				}
 				if s.exact && !core.DiscNavigation(ctx) && errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadQueued) &&
 					!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrDownloadLimit) {
 					return nil, s.pickedVersionUnavailable(err, true)
@@ -1025,11 +1022,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if s.caps.BroadcastReadyRelease != "" && cached == nil {
 			cached = m.persistedProbe(ctx, s.ident.userID, s.ident.key, res.Release.ID, res.NZB)
 		}
-		if slotAudioFallback != "" {
-			copy := *res
-			copy.AudioFallbackVersion = s.prefer
-			res = &copy
-		}
 		if s.exact && !res.AcceptsVersion(s.prefer) {
 			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrSourceChanged)
 		}
@@ -1066,8 +1058,15 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			cached = m.persistedProbe(ctx, s.ident.userID, s.ident.key, res.Release.ID, res.NZB)
 			finishProbeLookup()
 		}
+		untaggedSlotProbe := untaggedSlotCandidate(res.Release) &&
+			(cached == nil || cached.info.Estimated || len(releasepolicy.ProbedAudioLanguages(cached.info.Streams)) == 0)
 		needsAudioProbe := false
-		if !s.exact && !pinned {
+		if untaggedSlotProbe {
+			if unknownAudioProbes >= maxUnknownAudioProbes {
+				return nil, s.pickedVersionUnavailable(core.ErrVersionLanguageMissing, false)
+			}
+			unknownAudioProbes++
+		} else if !s.exact && !pinned {
 			if langs, unverified := candidateNeedsAudioVerification(profile, s.title, res.Release); unverified {
 				if unknownAudioProbes >= maxUnknownAudioProbes {
 					if reqLang := normalizedProfileLanguage(profile); reqLang != "" && strings.EqualFold(langs[0], reqLang) {
@@ -1165,10 +1164,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			res, cached, fromResume = nil, nil, false
 			continue
 		}
-		if err == nil && (auto || slotAudioFallback != "") && !pinned {
+		if err == nil && auto && !pinned {
 			info := g.infoSnapshot()
 			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
-			audioOK := slotAudioFallback != "" || m.probedAudioAcceptable(s, profile, info)
+			audioOK := m.probedAudioAcceptable(s, profile, info)
 			if !audioOK && res.Release.ID == resumeRelease {
 				audioOK = true
 				if len(wanted) > 0 {
@@ -1252,11 +1251,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 		}
 		if err == nil {
-			if slotAudioFallback != "" && matchingFallbackTrack(g.infoSnapshot(), "audio", []string{slotAudioFallback}) < 0 {
-				m.selectAudioFallback(ctx, s, g, slotAudioFallback)
-			}
 			selected, admitErr := adoptInitial(g)
-			if !errors.Is(admitErr, core.ErrStreamLimit) || (s.exact && slotAudioFallback == "") || strictPin || ctx.Err() != nil {
+			if !errors.Is(admitErr, core.ErrStreamLimit) || s.exact || strictPin || ctx.Err() != nil {
 				return selected, admitErr
 			}
 			usenetLimitErr, searchIncomplete, allUncached = admitErr, true, false
@@ -1277,6 +1273,16 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				rt.commitPendingRejections(m.ctx, m, s)
 			}
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, core.ErrVersionLanguageMissing) {
+			if strictPin || untaggedSlotProbe && unknownAudioProbes >= maxUnknownAudioProbes {
+				return nil, s.pickedVersionUnavailable(err, false)
+			}
+			lastErr, allUncached = err, false
+			tried = append(tried, res.Release.ID)
+			alternates = res.Alternates
+			res, cached, fromResume = nil, nil, false
+			continue
 		}
 		if pinned && !errors.Is(err, core.ErrLocalRootOffline) {
 			if !leadInterrupted && !m.notePinnedFailure(ctx, s, res.Release, err) {
@@ -1310,7 +1316,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			wrongContentSkips++
 			attempt--
 		}
-		if s.exact && slotAudioFallback == "" && !s.offer.SameTier {
+		if s.exact && !s.offer.SameTier {
 			if cooled := cooldown.Failure(); cooled != nil && openFailuresSettled {
 				return nil, cooled
 			}
@@ -1367,6 +1373,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	}
 	if errors.Is(lastErr, core.ErrLocalRootOffline) {
 		return nil, core.ErrLocalRootOffline
+	}
+	if errors.Is(lastErr, core.ErrVersionLanguageMissing) {
+		return nil, s.pickedVersionUnavailable(lastErr, false)
 	}
 	if s.offer.Release.ID != "" {
 		return nil, s.offer.Unavailable()
@@ -1531,7 +1540,6 @@ const (
 	searchKnownAlternates
 	searchStallRecovery
 	searchSlowStartup
-	searchAutoLanguageFallback
 	searchReadAheadAlternate
 )
 
@@ -1575,12 +1583,6 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	prefer, offer, exact := s.prefer, s.offer, s.exact
 	if ownerReleaseSwitch(ctx) {
 		prefer, offer, exact = "", core.VersionOffer{}, false
-	}
-	if mode == searchAutoLanguageFallback {
-		// A language slot issued before discovery can fall back to Auto.
-		// Its own alternates were ranked for the selected language.
-		prefer, offer, exact = "", core.VersionOffer{}, false
-		alternates = nil
 	}
 	ctx = core.WithPlaybackDelivery(core.WithPlaybackVersionOffer(ctx, prefer, offer))
 	ctx = releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
@@ -2496,10 +2498,27 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		m.dropGeneration(g)
 		return nil, frontend.ErrVersionUnavailable
 	}
-	if s.offer.Release.ID != "" && (!s.versionFallback.Allows(res.Release, mi) ||
-		(s.offer.SameTier && res.Release.ID == s.offer.Release.ID)) {
-		m.dropGeneration(g)
-		return nil, s.offer.Unavailable()
+	slotLanguage := core.VersionSlotLanguage(s.prefer)
+	if lang := slotLanguage; lang != "" && !mi.Estimated {
+		if known := releasepolicy.ProbedAudioLanguages(mi.Streams); len(known) > 0 &&
+			!slices.ContainsFunc(known, func(track string) bool {
+				return releaseparse.LanguageMatch(track, lang) != releaseparse.LanguageNoMatch
+			}) {
+			m.saveReleaseProbe(ctx, res.Release, res.NZB, mi, true)
+			if m.deps.OnVersionProbed != nil {
+				m.deps.OnVersionProbed(s.ident.key, res.Release)
+			}
+			m.dropGeneration(g)
+			return nil, core.ErrVersionLanguageMissing
+		}
+	}
+	if s.offer.Release.ID != "" {
+		allowed := s.versionFallback.Allows(res.Release, mi) ||
+			(slotLanguage != "" && s.versionFallback.AllowsUntagged(res.Release, mi))
+		if !allowed || (s.offer.SameTier && res.Release.ID == s.offer.Release.ID) {
+			m.dropGeneration(g)
+			return nil, s.offer.Unavailable()
+		}
 	}
 	if version, recovering := ctx.Value(unreadableInputRecoveryKey{}).(releasepolicy.VersionFallback); recovering && !version.Allows(res.Release, mi) {
 		m.dropGeneration(g)

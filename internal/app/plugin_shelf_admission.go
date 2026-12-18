@@ -37,14 +37,35 @@ func (a *App) refreshViewerPluginShelfAdmission(ctx context.Context, viewer *cor
 	policy := a.pluginShelfViewerPolicy(viewer)
 	var allowed []core.LibraryID
 	for _, lib := range libs {
-		if lib.Source == core.LibraryPlugin && viewer.AllowsLibrary(lib.ID) && adapter.IsPluginLibraryActive(ctx, lib) {
-			allowed = append(allowed, lib.ID)
+		if lib.IsPluginBacked() && viewer.AllowsLibrary(lib.ID) && adapter.IsPluginLibraryActive(ctx, lib) {
+			id, err := adapter.ShelfAdmissionLibraryID(ctx, lib)
+			if errors.Is(err, core.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			allowed = append(allowed, id)
 			if err := adapter.PublishViewerShelfAdmission(ctx, lib, viewer.ID, policy); err != nil {
 				return err
 			}
 		}
 	}
 	return a.pluginsRT.pluginitems.PruneViewerShelfLibraries(ctx, viewer.ID, allowed)
+}
+
+func (a *App) republishPluginShelfPolicies(ctx context.Context) {
+	if a.pluginsRT == nil || a.users == nil {
+		return
+	}
+	viewers, err := a.users.Users(ctx)
+	if err != nil {
+		a.log.Warn("read viewers for plugin shelf publication", "err", err)
+		return
+	}
+	for _, viewer := range viewers {
+		a.publishViewerPluginShelfAdmission(ctx, viewer.ID)
+	}
 }
 
 func (a *App) pluginShelfViewerPolicy(viewer *core.User) libraryfilter.PluginTitlePolicy {

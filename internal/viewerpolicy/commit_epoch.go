@@ -77,6 +77,44 @@ DROP TRIGGER IF EXISTS viewer_policy_auth_membership_epoch_delete ON auth_member
 		effectiveUpdate("auth_users", authPolicyColumns+", stream_limit", store.Postgres)))
 }
 
+// Pending markers are visible with the policy change in the same snapshot.
+func init() {
+	store.Register("viewer_policy", 14, `CREATE VIEW viewer_policy_generation AS SELECT id,generation FROM viewer_policy_epoch;`)
+	store.RegisterDialect("viewer_policy", 14, store.Postgres, `
+CREATE VIEW viewer_policy_generation AS
+ SELECT id,generation+(SELECT COUNT(*) FROM viewer_policy_pending) AS generation FROM viewer_policy_epoch;
+
+CREATE OR REPLACE FUNCTION viewer_policy_publish_pending() RETURNS trigger LANGUAGE plpgsql
+SET client_min_messages TO notice AS $f$
+BEGIN
+ -- Policy writers can commit concurrently. A receipt publication takes
+ -- SHARE on this table and therefore fences both markers and direct bumps.
+ LOCK TABLE viewer_policy_epoch IN ROW EXCLUSIVE MODE;
+ RAISE NOTICE USING ERRCODE = 'ET042', MESSAGE = 'Ether viewer policy commit pending';
+ RETURN NULL;
+END $f$;
+`)
+}
+
+// FoldPendingCommits transfers committed policy markers into the base epoch.
+// Run it in a background autocommit statement, outside policy writers.
+func FoldPendingCommits(ctx context.Context, db *sql.DB, limit int) (int, error) {
+	var count int
+	err := db.QueryRowContext(ctx, `
+WITH claimed AS (
+ SELECT transaction_id FROM viewer_policy_pending ORDER BY transaction_id LIMIT ? FOR UPDATE SKIP LOCKED
+), drained AS (
+ DELETE FROM viewer_policy_pending p USING claimed c WHERE p.transaction_id=c.transaction_id RETURNING 1
+), batch AS (
+ SELECT COUNT(*) AS n FROM drained
+), bumped AS (
+ UPDATE viewer_policy_epoch SET generation=generation+batch.n
+ FROM batch WHERE id=1 AND batch.n>0 RETURNING batch.n
+)
+SELECT COALESCE((SELECT n FROM bumped),0)`, limit).Scan(&count)
+	return count, err
+}
+
 // Only replace the remaining unconditional SQLite UPDATE triggers. The
 // existing fact-specific guards and removed collection cache triggers keep
 // their own semantics. Column discovery runs once during migration.

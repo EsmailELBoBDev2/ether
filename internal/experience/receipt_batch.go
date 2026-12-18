@@ -256,7 +256,7 @@ func (s *Receipts) publishReceiptBatch(ctx context.Context, tx *sql.Tx, viewer i
 	// the snapshot that the first write must successfully upgrade.
 	checkEpoch := func() error {
 		var actual int64
-		if e := tx.QueryRowContext(ctx, `SELECT generation FROM viewer_policy_epoch WHERE id=1`).Scan(&actual); e != nil {
+		if e := tx.QueryRowContext(ctx, `SELECT generation FROM viewer_policy_generation WHERE id=1`).Scan(&actual); e != nil {
 			return e
 		}
 		if actual != epoch {

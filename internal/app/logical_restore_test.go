@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // A logical restore must leave exactly the state the source reached through
@@ -118,7 +119,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 				if table == "catalog_facet_ids" || table == "catalog_facet_id_queue" {
 					continue
 				}
-				if table == "catalog_stats_revision" || table == "catalog_commit_revision" || table == "catalog_commit_pending" {
+				if table == "catalog_stats_revision" || table == "catalog_commit_revision" || table == "catalog_commit_pending" || table == "viewer_policy_pending" {
 					continue
 				}
 				if table != "viewer_policy_epoch" && table != "livetv_channel_epoch" && table != "vault_search_gen" && got[table] != rows {
@@ -183,8 +184,8 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 
 func policyEpoch(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
-	var g int64
-	if err := db.QueryRow(`SELECT generation FROM viewer_policy_epoch WHERE id=1`).Scan(&g); err != nil {
+	g, err := viewerpolicy.Read(t.Context(), db)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return g

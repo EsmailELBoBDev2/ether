@@ -4,10 +4,12 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // catalogueWriteGeneration is the stamp shared by local and distributed
@@ -130,20 +132,34 @@ func (c *Catalog) foldCatalogueCommits(ctx context.Context, wake <-chan struct{}
 	defer close(done)
 	const batchLimit = 512
 	db := store.BackgroundDB(c.db)
+	// Policy-only writes from external connections may not wake the local
+	// observer. Periodically pick up their markers and retry failed folds.
+	retry := time.NewTicker(time.Minute)
+	defer retry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-wake:
-			for ctx.Err() == nil {
-				var count int
-				err := db.QueryRowContext(ctx, foldCatalogueCommitSQL, batchLimit).Scan(&count)
-				if err != nil && ctx.Err() == nil {
-					c.log.Warn("catalog: fold commit revisions", "err", err)
-				}
-				if err != nil || count < batchLimit {
-					break
-				}
+		case <-retry.C:
+		}
+		for ctx.Err() == nil {
+			var count int
+			err := db.QueryRowContext(ctx, foldCatalogueCommitSQL, batchLimit).Scan(&count)
+			if err != nil && ctx.Err() == nil {
+				c.log.Warn("catalog: fold commit revisions", "err", err)
+			}
+			if err != nil || count < batchLimit {
+				break
+			}
+		}
+		for ctx.Err() == nil {
+			count, err := viewerpolicy.FoldPendingCommits(ctx, db, batchLimit)
+			if err != nil && ctx.Err() == nil {
+				c.log.Warn("catalog: fold viewer policy commits", "err", err)
+			}
+			if err != nil || count < batchLimit {
+				break
 			}
 		}
 	}

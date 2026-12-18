@@ -17,7 +17,7 @@ type postgresCatalogueCommitObserver struct {
 }
 
 // FollowPostgresCatalogueCommits calls wake after this node commits a
-// transaction that queued a catalogue marker. Wake must not block or use
+// transaction that queued a catalogue or policy marker. Wake must not block or use
 // the writer's connection.
 func FollowPostgresCatalogueCommits(db *sql.DB, wake func()) func() {
 	observer, ok := postgresCatalogueCommitObservers.Load(db)
@@ -33,7 +33,7 @@ func (o *postgresCatalogueCommitObserver) configure(_ context.Context, cfg *pgx.
 	t := &postgresCatalogueCommitTrace{observer: o}
 	cfg.Tracer = t
 	cfg.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
-		if n.Code == "ET042" && n.Message == "Ether catalogue commit pending" {
+		if n.Code == "ET042" && (n.Message == "Ether catalogue commit pending" || n.Message == "Ether viewer policy commit pending") {
 			t.pending = true
 		}
 	}

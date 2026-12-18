@@ -51,7 +51,7 @@ func ReadCachedRowRevision(ctx context.Context, db *sql.DB, id int64, pending ui
 	err := db.QueryRowContext(ctx, `SELECT generation,`+watchMembershipSQL+`,`+watchlistRevisionSQL+`,
 COALESCE((SELECT revision FROM watchlist_revisions WHERE user_id=?),0),
 COALESCE((SELECT item_count FROM watchlist_revisions WHERE user_id=?),0)
-FROM viewer_policy_epoch WHERE id=1`, id, id, id, id).Scan(
+FROM viewer_policy_generation WHERE id=1`, id, id, id, id).Scan(
 		&policy, &watch.Persisted, &list.Generation, &list.Revision, &list.Count)
 	return policy, watch, list, err
 }
@@ -108,7 +108,7 @@ COALESCE((SELECT generation FROM state_playlists_revision WHERE user_id=?),0),
 COALESCE((SELECT updated_at FROM favorites_mirror WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM notinterested_revisions WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0),
-COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`
+COALESCE((SELECT generation FROM viewer_policy_generation WHERE id=1),0)`
 	dest := []any{&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy}
 	args := []any{id, id, id, id, id, id, id, id}
 	if section != nil {

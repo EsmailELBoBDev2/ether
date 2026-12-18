@@ -162,7 +162,7 @@ func addColdHomeSteps(client *Client) {
 					}
 					if step.Name == "plugin Home" || step.Name == "plugin Recommended" {
 						for _, hub := range response.MediaContainer.Hubs {
-							if strings.HasPrefix(hub.ID, "plugin:") {
+							if strings.HasPrefix(hub.ID, "plugin:") && strings.Contains(hub.ID, ":facet:") {
 								return true
 							}
 						}

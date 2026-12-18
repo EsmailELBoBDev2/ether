@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -57,6 +58,13 @@ func PublishPluginShelfFixture(ctx context.Context, catalog *adapters.KindCatalo
 		},
 	})
 	return err
+}
+
+func fixtureShelfRating(i int) int {
+	if i%8 < 6 {
+		return int(contentrating.Mature)
+	}
+	return int(contentrating.Parental)
 }
 
 // seedPluginLibrary writes one plugin library with n flat, playable items and
@@ -133,7 +141,7 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		}
 	}()
 	const columns = `item_ref, seq, plugin_id, kind_key, library_id, external_id,
-		level, title, sort_title, year, rating, playable, added_at, updated_at, seen_at, released, fields`
+		level, title, sort_title, year, rating, playable, added_at, updated_at, seen_at, released, fields, rating_level`
 
 	titles := []string{"Field Clip", "Harbour Clip", "Signal Clip", "Winter Clip", "Glass Clip", "Echo Clip", "Stone Clip", "Iron Clip", "Paper Clip", "Ocean Clip"}
 	genres := []string{"Adventure", "Comedy", "Documentary", "Drama", "History", "Mystery", "Science Fiction", "Thriller"}
@@ -146,7 +154,7 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		year := 1970 + (i % 55)
 		rating := float64((i % 100)) / 10
 		if err := g.insert("plugin_items", columns, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,
-			"clip", title, sortTitle, year, rating, 1, now, now, now, now-int64(i%365)*86400, fmt.Sprintf(`{"genre":%q}`, genres[i%len(genres)])); err != nil {
+			"clip", title, sortTitle, year, rating, 1, now, now, now, now-int64(i%365)*86400, fmt.Sprintf(`{"genre":%q}`, genres[i%len(genres)]), fixtureShelfRating(i)); err != nil {
 			return fmt.Errorf("seed plugin item %d: %w", i, err)
 		}
 	}
@@ -168,6 +176,16 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_fields(item_ref,field,v_text,v_fold)
 		SELECT item_ref,'genre',`+genre+`,lower(`+genre+`) FROM plugin_items WHERE library_id=?`, pluginFixtureLibraryID); err != nil {
 		return fmt.Errorf("seed plugin shelf facets: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO plugin_item_field_tally(library_id,level,field,v_text,v_lower,v_fold,cnt,rep_ref)
+SELECT i.library_id,levels.level,f.field,f.v_text,lower(f.v_text),lower(f.v_text),COUNT(*),MIN(i.item_ref)
+FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
+CROSS JOIN (SELECT 'clip' AS level UNION ALL SELECT '') levels
+WHERE i.library_id=?
+GROUP BY i.library_id,levels.level,f.field,f.v_text
+ON CONFLICT DO NOTHING`, pluginFixtureLibraryID); err != nil {
+		return fmt.Errorf("seed plugin shelf facet tallies: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_art(item_ref,role,url,width,height)
 		SELECT item_ref,'poster','https://fixture.invalid/field-clip.jpg',400,600 FROM plugin_items WHERE library_id=?`, pluginFixtureLibraryID); err != nil {

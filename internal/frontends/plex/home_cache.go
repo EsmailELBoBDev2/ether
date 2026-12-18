@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -159,11 +160,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		return
 	}
 	key := s.homeKey(route, r, pr)
-	hard, soft := s.homeStamps(ctx, pr, rev, route)
-	if s.liveSessionOnClient(pr) {
-		uncached()
-		return
-	}
+	hard, soft := s.homeResponseStamps(ctx, pr, rev, route)
 	c := s.homeCache()
 	now := time.Now()
 	c.mu.Lock()
@@ -352,19 +349,26 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 	s.warmBrowseLink(r.Context(), pr, b.mc.Hub)
 }
 
-// liveSessionOnClient reports a live playback session of this viewer on
-// this client: its rows render the session's probed media, so they are
-// built fresh and not stored.
-func (s *Server) liveSessionOnClient(pr *Request) bool {
+// homePlaybackMedia stamps only the session facts that can affect row media
+// rendering. Timeline position is independent of the advertised media.
+func (s *Server) homePlaybackMedia(pr *Request) string {
 	if s.playback() == nil || pr.ClientID == "" {
-		return false
+		return ""
 	}
+	var media []string
 	for _, ps := range s.playback().Sessions() {
 		if ps != nil && ps.UserID == pr.User.ID && ps.ClientID == pr.ClientID {
-			return true
+			var release, version string
+			if ps.Resolution != nil {
+				release, version = ps.Resolution.Release.ID, ps.Resolution.VersionSelector
+			}
+			wire, _ := json.Marshal([]any{ps.ID, ps.Key, release, version, ps.Info})
+			digest := sha256.Sum256(wire)
+			media = append(media, hex.EncodeToString(digest[:]))
 		}
 	}
-	return false
+	slices.Sort(media)
+	return strings.Join(media, ",")
 }
 
 // homeKey includes the request scope used by shelf generation links,
@@ -444,7 +448,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 		episodeOrder = f.EpisodeOrder
 	}
 	section := isSectionHome(route)
-	viewer := rev.Viewer
+	viewer := rev.MembershipStamp()
 	var gateHard string
 	soft := strconv.FormatUint(catalog, 36)
 	if rev.ScopedSectionHubs {
@@ -459,7 +463,10 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 				selected = selected[1:]
 			}
 			restricted = restricted || rev.SectionUsesRules
-			viewer, availability, soft = rev.SectionViewer, rev.SectionGateFallback, rev.Viewer
+			if rev.SectionViewer != "" {
+				viewer = rev.SectionViewer
+			}
+			availability = rev.SectionGateFallback
 			gateHard += fmt.Sprintf("|%d|%d|%q", pins, rev.SectionMembershipLoss, rev.SectionCollectionHash)
 			soft += fmt.Sprintf("|%d", rev.SectionMembership)
 		}
@@ -473,7 +480,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	if !section {
 		// Changes to the evidence behind Newly Available rows need a new
 		// response even when ordinary activity can refresh behind the screen.
-		hard += "|" + rev.AvailabilityRows
+		hard += "|" + rev.AvailabilityRows + "|" + rev.Ranking
 	}
 	if restricted {
 		hard += "|" + strconv.FormatInt(rev.Policy, 36)
@@ -494,6 +501,12 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 		stamp.sectionCatalogue = catalog
 	}
 	return stamp, soft
+}
+
+func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
+	hard, soft := s.homeStamps(ctx, pr, rev, route)
+	hard.authorization += "|" + s.homePlaybackMedia(pr)
+	return hard, soft
 }
 
 func withSectionHubGateRevision(ctx context.Context, rev frontend.HomeRevision) context.Context {
@@ -653,7 +666,7 @@ func (s *Server) refreshHome(key string) {
 	if !ok || err != nil {
 		return
 	}
-	hard, soft := s.homeStamps(ctx, pr, rev, route)
+	hard, soft := s.homeResponseStamps(ctx, pr, rev, route)
 	if isSectionHome(route) && !recorded.matches(hard, e.pluginItems) {
 		// This entry cannot be served under the new visibility rules.
 		return

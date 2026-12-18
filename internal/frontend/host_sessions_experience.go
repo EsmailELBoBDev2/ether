@@ -545,6 +545,14 @@ type HomeRevision struct {
 	Policy           int64
 }
 
+// MembershipStamp is the revision for reusable Home rows and pages.
+func (r HomeRevision) MembershipStamp() string {
+	if r.Listing != "" {
+		return r.Listing
+	}
+	return r.Viewer
+}
+
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display
 // fields to title.
 func ApplyMetadataDisplay(title *core.Title, overlay MetadataOverlay) {

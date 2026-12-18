@@ -903,7 +903,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		lead = e.homeLeadFor(ctx, &u, hc, libraryCardWindow, wait, allow)
 	}
 	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
-		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
+		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog, wait), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	// A section is one library: same-type libraries never share an assembly.
 	if inLibrary && hc.SectionID > 0 {
@@ -1239,19 +1239,21 @@ func (e *Engine) memoPut(k memoKey, ent memoEntry) {
 	e.memo[k] = &memoEntry{rows: rows, deduped: ent.deduped, at: now, bytes: size}
 }
 
-// progressSig summarises Continue Watching for the memo key.
-func progressSig(sts []core.WatchStatus) string {
+// Continue Watching is ordered by recency. Only the Designer preview uses
+// the exact position in its explanation for the row.
+func progressSig(sts []core.WatchStatus, preview bool) string {
 	var b strings.Builder
 	for _, ws := range sts {
 		b.WriteString(ws.Key.String())
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(ws.LastViewedAt.UnixNano(), 36))
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(int64(ws.ViewOffset), 36))
-		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(int64(ws.Duration), 36))
-		b.WriteByte(':')
-		b.WriteString(strconv.Itoa(ws.ViewCount))
+		if core.ReachedWatchedThreshold(ws.ViewOffset, ws.Duration) {
+			b.WriteByte('!')
+		}
+		if preview {
+			b.WriteByte(':')
+			b.WriteString(strconv.FormatInt(int64(ws.ViewOffset), 36))
+			b.WriteByte(':')
+			b.WriteString(strconv.FormatInt(int64(ws.Duration), 36))
+		}
 		b.WriteByte(',')
 	}
 	return b.String()

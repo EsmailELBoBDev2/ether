@@ -1676,6 +1676,10 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		jsonReply(w, []any{})
 		return
 	}
+	if !plugin && errors.Is(err, frontend.ErrRowViewStale) {
+		i.writePendingMediaHome(w, r, nil, true)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return

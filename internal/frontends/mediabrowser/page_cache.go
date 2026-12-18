@@ -98,9 +98,25 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 			return
 		}
 		fresh := host.PageFreshness()
+		var listing string
+		if path := r.URL.Path; strings.HasSuffix(path, "/Latest") || strings.HasSuffix(path, "/Resume") || strings.HasSuffix(path, "/NextUp") {
+			viewer, _, err := requestViewer(r)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			revision, supported, err := homeListing(r.Context(), host.Experience, viewer)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if supported {
+				listing, fresh.Watch = revision, 0
+			}
+		}
 		availability := fresh.Availability
 		fresh.Availability = 0
-		key := browseCacheKey(fresh, r)
+		key := browseCacheKey(fresh, r) + "|" + listing
 		if body, ok := c.get(key, host.BrowseClock()); ok &&
 			(body.availability == availability || body.availabilityScoped) && body.checks.Valid(r.Context()) {
 			if body.warm.item != 0 && warm != nil {

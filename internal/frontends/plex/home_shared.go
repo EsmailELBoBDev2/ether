@@ -58,7 +58,7 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 	}
 	hard, soft := s.homeStamps(ctx, pr, rev, "hubs")
 	key := hubCandidateKey{
-		scope: s.shelfScopeHash(pr, rev), viewerRevision: rev.Viewer, client: pr.ClientID, session: pr.SessionID,
+		scope: s.shelfScopeHash(pr, rev), viewerRevision: rev.MembershipStamp(), client: pr.ClientID, session: pr.SessionID,
 		// The hard stamp includes the shared RecommendationRevision.
 		hard: hard, soft: soft, section: section, count: count, kind: kind,
 	}

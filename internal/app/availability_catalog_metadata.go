@@ -5,7 +5,10 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
+
+var _ frontend.ArrReleaseDateCatalog = (*availabilityCatalog)(nil)
 
 // Identity lookups, presentation facts and metadata sources retain their
 // original catalogue contracts. Paged admission is handled by availabilityCatalog.
@@ -16,6 +19,10 @@ func (c *availabilityCatalog) AiredEpisodeTallies(ctx context.Context, userID in
 
 func (c *availabilityCatalog) ArrLibraryDownloadedMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 	return c.Catalog.ArrLibraryDownloadedMany(ctx, keys)
+}
+
+func (c *availabilityCatalog) ArrLibraryDownloaded(ctx context.Context, key core.RatingKey) bool {
+	return c.Catalog.ArrLibraryDownloaded(ctx, key)
 }
 
 func (c *availabilityCatalog) BrowsePlaylistInSQL() bool {

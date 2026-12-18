@@ -594,8 +594,8 @@ func (s *Service) deferObservation(ctx context.Context, q queued, policy string,
 	return err
 }
 
-func (s *Service) dropDueObservation(ctx context.Context, q queued, now int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM availability_releases
+func (s *Service) dropDueObservation(ctx context.Context, q queued, policy string, now int64) error {
+	_, err := s.execPolicyWrite(ctx, policy, `DELETE FROM availability_releases
  WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=? AND next_check<=?`, q.id, q.key, q.source, q.generation, q.revision, now)
 	return err
 }

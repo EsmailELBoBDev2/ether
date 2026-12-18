@@ -800,7 +800,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		}
 		f, ok := sources[q.source]
 		if !ok {
-			if err := s.dropDueObservation(parent, q, now); err != nil {
+			if err := s.dropDueObservation(parent, q, policy, now); err != nil {
 				return false, err
 			}
 			retryWithoutGate = true

@@ -82,6 +82,9 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 		return state, err
 	}
 	if done {
+		if err := a.restoreAvailabilityAddonSources(ctx); err != nil {
+			return state, err
+		}
 		return availability.FeedUpgradeComplete, nil
 	}
 	err = a.withStartupMigrationLock(ctx, func() error {
@@ -90,6 +93,9 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 			return err
 		}
 		if done {
+			if err := a.restoreAvailabilityAddonSources(ctx); err != nil {
+				return err
+			}
 			state = availability.FeedUpgradeComplete
 			return nil
 		}
@@ -138,10 +144,29 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 		if err := availability.MigrateFeedPolicy(ctx, a.db, saved, newznab.FeedPolicySources(runtime.EffectiveIndexers())); err != nil {
 			return err
 		}
+		if a.pluginsRT == nil {
+			a.applyAddonIndexerConfig(ctx, runtime)
+		}
 		state = availability.FeedUpgradeComplete
 		return nil
 	})
 	return state, err
+}
+
+// A peer may have migrated while this node could not load its plugin host.
+// Adopt the marker with the same configured source identities as the peer.
+func (a *App) restoreAvailabilityAddonSources(ctx context.Context) error {
+	if a.pluginsRT != nil {
+		return nil
+	}
+	records, _, err := plugins.LoadSourceUpgradeRecords(ctx, a.db, a.cfg)
+	if err != nil {
+		return err
+	}
+	runtime := admin.RuntimeSourceConfig(a.cfg.Read())
+	runtime.Indexers = adapters.OrderSourceRows(runtime.Indexers, adapters.PluginSourceRows(records, runtime.PluginIndexers, false))
+	a.applyAddonIndexerConfig(ctx, runtime)
+	return nil
 }
 
 func (a *App) discoveredReleases(ctx context.Context, t *core.Title) []core.Release {

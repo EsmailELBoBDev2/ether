@@ -1297,7 +1297,14 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 			seasonFailed := false
 			if complete || core.ColdDetail(ctx, key) {
 				if err := c.waitOrderedSeasons(ctx, show, order, seasons); err != nil {
-					if errors.Is(err, core.ErrDetailPending) || errors.Is(err, context.Canceled) || !canFallback || ctx.Err() != nil {
+					if errors.Is(err, core.ErrDetailPending) || err == core.ErrNotAvailable {
+						if core.ReportPendingEpisodeList(ctx, key) {
+							page, err := c.orderedEpisodePage(ctx, show, order, -1, 0, allOrderedEpisodes, false)
+							return page.Items, err
+						}
+						return nil, showEpisodesPending(ctx, key)
+					}
+					if errors.Is(err, context.Canceled) || !canFallback || ctx.Err() != nil {
 						return nil, err
 					}
 					seasonFailed = true
@@ -1355,7 +1362,6 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		return nil, err
 	}
 	if len(seasons) == 0 {
-
 		if !c.TMDBConfigured() {
 			var seasonRows int
 			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key=?`, int64(key)).Scan(&seasonRows); err == nil && seasonRows == 0 {

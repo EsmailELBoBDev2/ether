@@ -626,6 +626,10 @@ func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) 
 				s.writePendingDetail(w, r, err)
 				return
 			}
+			if key.Kind() == frontend.KindShow && errors.Is(err, frontend.ErrNotFound) {
+				writeHTTPError(w, http.StatusNotFound)
+				return
+			}
 			s.log.Warn("could not load episodes for watch state change", "key", key, "err", err)
 			writeHTTPError(w, http.StatusInternalServerError)
 			return

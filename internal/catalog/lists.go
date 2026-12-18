@@ -766,7 +766,14 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 		types := children
 		if ix == nil && !mixed {
-			types = append([]string{"'movie'", "'show'"}, children...)
+			var roots []string
+			if wantMovie {
+				roots = append(roots, "'movie'")
+			}
+			if wantTV {
+				roots = append(roots, "'show'")
+			}
+			types = append(roots, children...)
 		}
 		if len(types) > 0 {
 			// Deferred, or for a candidate search, the literal match reads
@@ -777,7 +784,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			if ix != nil && year == 0 {
 				keys, bounded = ix.childShort.candidates(query, wantSeason, wantEpisode)
 			}
-			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, skipRelease, ix == nil && !mixed && !deferEpisodes, deferredLocal || deferEpisodes, cand != nil && !unfiltered, keys, bounded)
+			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, skipRelease, ix == nil && !mixed && wantMovie && wantTV && len(children) == 0, deferredLocal || deferEpisodes, cand != nil && !unfiltered, keys, bounded)
 			if err == nil && !bounded && year == 0 && len(children) > 0 {
 				anchors := childSearchAnchors(sq.words)
 				named := func(t core.Title) bool { return matchName(t) != UnmatchedTitleName }
@@ -1117,7 +1124,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	// Client searches run the indexed literal query even if the in-memory
 	// index is still publishing. The density probe and popularity streams
 	// otherwise add several reads only when the term has many matches.
-	if walk && !core.ExplicitSearch(ctx) && year == 0 && !shortSQLite && !shortPostgres {
+	if walk && core.SearchMemoFrom(ctx) == nil && !core.ExplicitSearch(ctx) && year == 0 && !shortSQLite && !shortPostgres {
 		if keys, ok, err := c.searchByPopularity(ctx, query, n, unfiltered); err == nil && ok {
 			if deferFacts {
 				return c.searchCandidateRows(ctx, keys, unfiltered, partial)
@@ -1150,7 +1157,9 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	if memoRatings {
 		columns += ", " + storedEnforcementSQL("catalog_titles") + " AS _stored_enforcement"
 	}
-	if dialect == store.Postgres && !bounded && !shortPostgres {
+	if dialect == store.SQLite && !bounded && !shortSQLite && year == 0 && (!walk || core.SearchMemoFrom(ctx) != nil || core.ExplicitSearch(ctx)) {
+		q, args = searchLiteralSQLiteRanked(query, types, columns, adult, gateWhere, gateArgs, n)
+	} else if dialect == store.Postgres && !bounded && !shortPostgres {
 		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings, folded)
 	} else {
 		match, matchArgs := c.titleMatch("", query)
@@ -1192,6 +1201,42 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factsVisibility)
 	}
 	return c.queryTitlesRows(ctx, false, partial, q, args...)
+}
+
+// Intersect individual trigrams because upgraded SQLite indexes may use
+// detail=column, which cannot match a multi-trigram phrase. The LIKE
+// predicates still check the literal substring and its existing case rules.
+func searchLiteralSQLiteRanked(query, types, columns, adult, gateWhere string, gateArgs []any, limit int) (string, []any) {
+	runes := []rune(query)
+	grams := make([]string, 0, len(runes)-2)
+	for i := 0; i+3 <= len(runes); i++ {
+		gram := `"` + strings.ReplaceAll(string(runes[i:i+3]), `"`, `""`) + `"`
+		if !slices.Contains(grams, gram) {
+			grams = append(grams, gram)
+		}
+	}
+	match := strings.Join(grams, " AND ")
+	like := "%" + escapeLike(query) + "%"
+	eligible := adult + "type IN (" + types + ") AND " + searchWithoutAlias("catalog_titles.key") + gateWhere
+	primary := `SELECT catalog_titles.key AS key FROM catalog_titles_fts f
+		CROSS JOIN catalog_titles NOT INDEXED ON catalog_titles.key=f.rowid
+		WHERE catalog_titles_fts MATCH ? AND (catalog_titles.title LIKE ? OR catalog_titles.original_title LIKE ?)
+		AND ` + eligible + ` ORDER BY f.rank LIMIT ?`
+	alternate := `SELECT catalog_titles.key AS key FROM catalog_alt_titles_fts f
+		CROSS JOIN catalog_alt_titles a ON a.rowid=f.rowid
+		CROSS JOIN catalog_titles NOT INDEXED ON catalog_titles.key=a.key
+		WHERE catalog_alt_titles_fts MATCH ? AND a.title LIKE ?
+		AND NOT EXISTS (SELECT 1 FROM catalog_alt_titles prior
+			WHERE prior.key=a.key AND prior.rowid<a.rowid AND prior.title LIKE ?)
+		AND ` + eligible + ` ORDER BY f.rank LIMIT ?`
+	args := []any{match, like, like}
+	args = append(args, gateArgs...)
+	args = append(args, limit, match, like, like)
+	args = append(args, gateArgs...)
+	args = append(args, limit, limit)
+	return `SELECT ` + columns + ` FROM catalog_titles NOT INDEXED WHERE key IN (
+		SELECT key FROM (` + primary + `) UNION SELECT key FROM (` + alternate + `)
+	) ORDER BY popularity DESC,key LIMIT ?`, args
 }
 
 // searchLiteralPostgresQuery splits primary title matching from alternative-title

@@ -464,6 +464,9 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 	}
 	var fetched *core.Title
 	fetch := func(ctx context.Context) error {
+		if core.ColdDetail(ctx, key) {
+			ctx = store.WithoutCatalogueRead(reqmemo.With(ctx))
+		}
 		d, err := c.tmdb().TVDetails(ctx, id)
 		if err != nil {
 			c.emitMetadataError(key, core.TypeShow, err)
@@ -475,11 +478,20 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		if d.Recommendations != nil {
 			crowd = c.crowdExtra(ctx, key, tvCrowdTitles(c, ctx, d.Recommendations))
 		}
+		if core.ColdDetail(ctx, key) {
+			ctx = store.DetachQueryStats(ctx)
+		}
 		return c.storeShowDetails(ctx, t, d, crowd)
 	}
 	wait := c.listReadWait(err == nil && st.detail, fromList)
 	if strict {
 		wait = hydrateWait
+	}
+	// A cold open with no stored parent has no season page to fall back to.
+	// Wait for the shared publication using the caller's context. The
+	// worker retains its own limit and can publish after the caller leaves.
+	if !strict && core.ColdDetail(ctx, key) && errors.Is(err, core.ErrNotFound) {
+		wait = hydrateBudget
 	}
 	if ferr := c.hydrate(ctx, showRefreshKey(id), wait, fetch); ferr != nil {
 		if err == nil && !strict {
@@ -669,8 +681,14 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 		if err != nil {
 			return err
 		}
-		if err := c.storeSeasonDetails(ctx, show, details, false); err != nil {
-			return err
+		var writeErr error
+		if opts.missingOnly && (opts.coldFill || ctx.Value(deferAiredCountsKey{}) == true) {
+			writeErr = c.storeColdSeasonDetails(store.DetachQueryStats(ctx), show, details)
+		} else {
+			writeErr = c.storeSeasonDetails(ctx, show, details, false)
+		}
+		if writeErr != nil {
+			return writeErr
 		}
 		c.cacheReleaseCrosswalk(ctx, show, tmdbAired)
 		return nil

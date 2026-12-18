@@ -38,6 +38,7 @@ type coldDetailProvider struct {
 	showStarted      chan struct{}
 	showRelease      chan struct{}
 	seasonErr        error
+	missingSpecials  bool
 }
 
 func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVDetails, error) {
@@ -55,6 +56,9 @@ func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVD
 		return nil, p.showErr
 	}
 	d := &tmdb.TVDetails{TVShow: tmdb.TVShow{ID: id, Name: "Cold Show", FirstAirDate: "2000-01-01"}, NumberOfSeasons: p.seasonCount, NumberOfEpisodes: p.seasonCount * 40, Status: "Ended"}
+	if p.missingSpecials {
+		d.Seasons = append(d.Seasons, tmdb.SeasonSummary{SeasonNumber: 0, Name: "Specials", EpisodeCount: 1})
+	}
 	for n := 1; n <= p.seasonCount; n++ {
 		count := 40
 		if p.staleCounts && n <= 2 {
@@ -84,6 +88,9 @@ func (p *coldDetailProvider) SeasonDetails(ctx context.Context, id int64, n int)
 	p.mu.Lock()
 	p.seasons[n]++
 	p.mu.Unlock()
+	if n == 0 && p.missingSpecials {
+		return nil, core.ErrNotFound
+	}
 	if p.seasonErr != nil {
 		return nil, p.seasonErr
 	}
@@ -391,6 +398,53 @@ func TestColdShowChildrenKeepsStartedFills(t *testing.T) {
 	wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40, 0)
 	if got := p.started.Load(); got != seasonCount {
 		t.Fatalf("retry started %d more season fills", got-seasonCount)
+	}
+}
+
+func TestColdShowChildrenListsSeasonAfterUndatedSpecialsNotFound(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	p := &coldDetailProvider{
+		release: release, seasons: map[int]int{}, seasonCount: 1, missingSpecials: true,
+	}
+	db := store.OpenTest(t)
+	c, err := catalog.New(db, p, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return fixedNow }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	f := newFixture(func(d *testServerDeps) {
+		d.Catalog = c
+		d.State = state.New(db, state.Options{})
+		d.DB = db
+		d.DisableEnrichment = true
+		d.Recommender = nil
+	})
+	t.Cleanup(func() { f.srv.Close() })
+	show := core.ShowKey(7331)
+	first := coldShowRequest(t.Context(), f.srv, show, "/children")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first request status=%d, want 200: %s", first.Code, first.Body)
+	}
+	c.WaitRefreshes()
+
+	w := coldShowRequest(t.Context(), f.srv, show, "/children")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200: %s", w.Code, w.Body)
+	}
+	var result struct{ MediaContainer pageContainer }
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	seasons := result.MediaContainer.Metadata
+	if len(seasons) != 1 || seasons[0].RatingKey != core.SeasonKey(7331, 1).String() {
+		t.Fatalf("expected season 1 only: %s", w.Body)
+	}
+	wantLeaves(t, seasons[0].RatingKey, seasons[0], 40, 0)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seasons[0] != 1 || p.seasons[1] != 1 {
+		t.Fatalf("expected one provider call per season, got %v", p.seasons)
 	}
 }
 

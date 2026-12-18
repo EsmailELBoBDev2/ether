@@ -180,6 +180,9 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 				break
 			}
 			if loadErr != nil {
+				if errors.Is(loadErr, core.ErrNotFound) {
+					return items, nil
+				}
 				return nil, coldPublicationError(loadErr)
 			}
 			// The job completed between the first read and admission.

@@ -1528,10 +1528,21 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 			return err
 		}
 		// A completed failure takes precedence over another season's pending fill.
+		// An unavailable season takes precedence over a missing season.
+		var notFound error
 		for _, err := range errs {
-			if err != nil && !errors.Is(err, core.ErrDetailPending) {
+			switch {
+			case err == nil || errors.Is(err, core.ErrDetailPending):
+			case errors.Is(err, core.ErrNotFound):
+				if notFound == nil {
+					notFound = err
+				}
+			default:
 				return err
 			}
+		}
+		if notFound != nil {
+			return notFound
 		}
 		return errors.Join(errs...)
 	}

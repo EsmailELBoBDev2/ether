@@ -219,38 +219,43 @@ func (s *Service) viewerBuckets(ctx context.Context, since, until time.Time, use
 	return out, rows.Err()
 }
 
-// peakStreams measures interval overlap independently of the started-in-window
-// play count. The three disjoint ranges use the start, end, and open-play indexes.
+// peakStreams combines the opening balance with transitions inside the
+// requested window. Simultaneous ends and starts are summed before taking
+// the peak so adjacent streams never overlap.
 func (s *Service) peakStreams(ctx context.Context, out *Summary, user int64) error {
 	since, until := out.Since.Unix(), out.Until.Unix()
 	if since >= until {
 		return nil
 	}
 	openEnd := min(s.opts.Now().Unix(), until)
+	floor := floorReportBucket(since, 3600)
 	viewer := ""
-	args := []any{since, until, since, since, since, store.BoolInt(openEnd > since), since, until, openEnd}
+	var viewerArgs []any
 	if user != 0 {
-		viewer = ` AND user_id=?`
-		args = append(args, user)
+		viewer, viewerArgs = " AND user_id=?", []any{user}
 	}
-	// Group simultaneous edges before taking the running sum so adjacent
-	// streams do not overlap.
-	return s.db.QueryRowContext(ctx, `WITH candidates AS (
-		SELECT * FROM stats_plays WHERE started>=? AND started<?
+	args := []any{since, until, openEnd, floor, floor / 3600}
+	for range 3 {
+		args = append(args, viewerArgs...)
+	}
+	return s.db.QueryRowContext(ctx, `WITH bounds AS (
+		SELECT CAST(? AS BIGINT) AS first_at,CAST(? AS BIGINT) AS last_at,
+			CAST(? AS BIGINT) AS open_end,CAST(? AS BIGINT) AS floor_at,CAST(? AS BIGINT) AS floor_hour
+	), opening AS (
+		SELECT is_open,delta FROM stats_report_edge_hours CROSS JOIN bounds WHERE bucket<floor_hour`+viewer+`
 		UNION ALL
-		SELECT * FROM stats_plays WHERE ended<>0 AND ended>? AND started<?
-		UNION ALL
-		SELECT * FROM stats_plays WHERE ended=0 AND started<? AND ?=1
-	), bounds AS (
-		SELECT CAST(? AS BIGINT) AS window_start, CAST(? AS BIGINT) AS window_end, CAST(? AS BIGINT) AS open_end
-	), period AS (
-		SELECT CASE WHEN started<window_start THEN window_start ELSE started END AS begin_at,
-			CASE WHEN ended=0 THEN open_end WHEN ended>window_end THEN window_end ELSE ended END AS finish
-		FROM candidates CROSS JOIN bounds WHERE `+summaryPlayFilter+viewer+`
+		SELECT is_open,delta FROM stats_report_edges CROSS JOIN bounds WHERE bucket>=floor_at AND bucket<first_at`+viewer+`
+	), window_edges AS (
+		SELECT bucket,is_open,delta FROM stats_report_edges CROSS JOIN bounds
+		WHERE bucket>=first_at AND bucket<last_at AND (is_open=0 OR bucket<open_end)`+viewer+`
 	), edges AS (
-		SELECT begin_at AS at,1 AS delta FROM period WHERE finish>begin_at
+		SELECT first_at AS at,COALESCE(SUM(delta),0) AS delta FROM bounds LEFT JOIN opening
+			ON is_open=0 OR open_end>first_at GROUP BY first_at
+		UNION ALL SELECT bucket,delta FROM window_edges
 		UNION ALL
-		SELECT finish AS at,-1 AS delta FROM period WHERE finish>begin_at
+		SELECT open_end,-(COALESCE((SELECT SUM(delta) FROM opening WHERE is_open=1),0)+
+			COALESCE((SELECT SUM(delta) FROM window_edges WHERE is_open=1),0))
+		FROM bounds WHERE open_end>first_at AND open_end<last_at
 	), counts AS (
 		SELECT SUM(SUM(delta)) OVER (ORDER BY at) AS active FROM edges GROUP BY at
 	)

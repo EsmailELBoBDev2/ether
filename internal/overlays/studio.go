@@ -129,6 +129,7 @@ type StyleOverride struct {
 	Size            string        `json:"size,omitempty"`
 	Accent          string        `json:"accent,omitempty"`
 	RatingStyle     string        `json:"ratingStyle,omitempty"`
+	RatingSources   *[]string     `json:"ratingSources,omitempty"`
 	ArtworkMode     string        `json:"artworkMode,omitempty"`
 	LogoSize        string        `json:"logoSize,omitempty"`
 	Vignette        string        `json:"vignette,omitempty"`
@@ -402,6 +403,9 @@ func presetByID(id string) (Preset, bool) {
 func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	out := base
 	out.Canvas = cloneCanvas(base.Canvas)
+	if ov.RatingSources != nil {
+		out.RatingSources = append([]string{}, (*ov.RatingSources)...)
+	}
 	if ov.StatusFrame != nil {
 		frame := *ov.StatusFrame
 		out.StatusFrame = &frame

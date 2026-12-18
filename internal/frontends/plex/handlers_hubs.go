@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -46,6 +47,9 @@ type hubCtx struct {
 	renderSec *Section
 	// Search hubs are rendered on demand, with a short GUID verification budget.
 	searchIdentity bool
+	// Shelf presentation is stored with the common snapshot for item hubs.
+	publication *publishedHubPresentation
+	shelfPath   string
 }
 
 // hubSpec is a hub plus the PMS presentation details Ether generates for
@@ -64,16 +68,19 @@ type hubSpec struct {
 	uncacheablePluginShelf bool
 	renderSec              *Section
 	membershipChecked      bool
+	listingTotal           *int // query already applied the container window
+	publishedMembership    bool
+	publishedParent        frontend.RatingKey
 }
 
-// Retain the bounded candidate row that was actually advertised. Clients can
-// open a remembered identifier after the recommendation model changes, and
-// some omit metadataID from related-row continuations.
+// Cache the published generation while its shared shelf record is staged.
 type emittedHub struct {
 	spec    hubSpec
 	related frontend.RatingKey
+	section int
 	expires time.Time
 	bytes   int
+	serial  uint64
 }
 
 type presentedHub struct {
@@ -142,23 +149,16 @@ func (s *Server) emittedHubKey(ctx context.Context, pr *Request, id string, sect
 	return fmt.Sprintf("%s|%d|%s", scope, section, id)
 }
 
-func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx) {
-	if hc.section == 0 && hc.related == 0 {
-		return
-	}
-	key := s.emittedHubKey(ctx, pr, hs.ID, hc.section)
-	if key == "" {
-		return
-	}
-	hs.Items = append([]frontend.Title(nil), hs.Items[:min(len(hs.Items), 200)]...)
+func (s *Server) storeEmittedHub(ctx context.Context, key string, hs hubSpec, hc hubCtx) bool {
+	hs.Items = slices.Clone(hs.Items)
 	data, _ := json.Marshal(hs.Items)
 	if len(data) > 4<<20 {
-		return
+		return false
 	}
 	s.emittedHubMu.Lock()
 	defer s.emittedHubMu.Unlock()
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	if s.emittedHubs == nil {
 		s.emittedHubs = map[string]emittedHub{}
@@ -193,8 +193,10 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 			expires = until
 		}
 	}
-	s.emittedHubs[key] = emittedHub{hs, hc.related, expires, len(data)}
+	s.emittedHubSerial++
+	s.emittedHubs[key] = emittedHub{spec: hs, related: hc.related, section: hc.section, expires: expires, bytes: len(data), serial: s.emittedHubSerial}
 	s.emittedHubBytes += len(data)
+	return true
 }
 
 func hubItemsKey(h frontend.Hub, hc hubCtx) string {
@@ -209,31 +211,7 @@ func hubItemsKey(h frontend.Hub, hc hubCtx) string {
 	if hc.related != 0 {
 		q.Set("metadataID", hc.related.String())
 	}
-	if len(q) > 0 {
-		k += "?" + q.Encode()
-	}
-
-	return k
-}
-
-// Keep the PMS metadata subset for unpaged hubKey reads. Clients that use
-// container paging on the same URL can continue through the full-row route.
-func pageableHubKey(detail, listing string) string {
-	path, query, _ := strings.Cut(listing, "?")
-	id, ok := strings.CutPrefix(path, "/hubs/items/")
-	if !ok {
-		return detail
-	}
-	identifier, err := url.PathUnescape(id)
-	if err != nil {
-		return detail
-	}
-	q, err := url.ParseQuery(query)
-	if err != nil {
-		return detail
-	}
-	q.Set("etherHub", identifier)
-	return detail + "?" + q.Encode()
+	return composeHubKey(k, "", q)
 }
 
 func (s *Server) renderHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx) model.Hub {
@@ -275,10 +253,11 @@ type hubRender struct {
 }
 
 type hubAdmission struct {
-	ctx    context.Context
-	vis    frontend.Visibility
-	titles []frontend.Title
-	apply  func([]frontend.Title) []frontend.Title
+	available bool
+	ctx       context.Context
+	vis       frontend.Visibility
+	titles    []frontend.Title
+	apply     func([]frontend.Title) []frontend.Title
 }
 
 func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
@@ -286,9 +265,6 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	h.Title = h.TitleMessage.Render(pr.RowLocale, h.Title)
 	if len(h.Collections) > 0 {
 		return hubRender{paint: func(ctx context.Context) model.Hub { return s.renderCollectionCardHub(ctx, pr, h) }}
-	}
-	if !hs.uncacheablePluginShelf {
-		s.rememberHub(ctx, pr, hs, hc)
 	}
 	renderSec := hc.renderSec
 	if h.ID == "home.continue" || h.ID == "home.ondeck" || h.ID == "continueWatching" {
@@ -302,7 +278,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		ctx = s.withSectionVisibilityScope(ctx, *renderSec, pr.User)
 	}
 	localScope, local := localLibraryScope(ctx)
-	if strings.HasPrefix(h.ID, "movie.recentlyviewed.") || strings.HasPrefix(h.ID, "tv.recentlyviewed.") {
+	if hs.listingTotal == nil && (strings.HasPrefix(h.ID, "movie.recentlyviewed.") || strings.HasPrefix(h.ID, "tv.recentlyviewed.")) {
 		if sec, ok := s.sectionFromHubID(ctx, h.ID); ok {
 			count := max(len(h.Items), 1)
 			if hc.visible > 0 {
@@ -335,7 +311,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		return edited.Items
 	}
 	build := func() []frontend.Title {
-		if hs.membershipChecked {
+		if hs.membershipChecked || hs.listingTotal != nil {
 			return h.Items
 		}
 		if kindSec {
@@ -385,71 +361,81 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	// Hub management lists row definitions. Its response carries no media
 	// page, so it does not need to pin a shelf generation.
 	manage, _ := ctx.Value(manageSectionHubsKey{}).(bool)
-	pinned := !manage && (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
+	pinned := hs.listingTotal == nil && !hs.publishedMembership && !manage && !hc.pageItems && (hc.section != 0 || h.Key != 0) &&
+		hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
-	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
+	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis,
+		section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked, availabilityInSQL: hs.listingTotal != nil}
 	generation := ""
 	var canonicalTotal *int
-	if pinned {
-		var selected []frontend.Title
-		if h.Key != 0 && !h.Key.IsEphemeral() && s.collections() != nil {
-			if c, err := s.collectionRaw(ctx, pr.User, h.Key); err == nil && !c.Upcoming {
-				size := int(^uint(0) >> 1)
-				if hc.visible > 0 && !hc.pageItems {
-					size = hc.visible + 1
-				}
-				var total int
-				selected, total, generation, _ = s.collectionSnapshotPage(ctx, pr, c, h.Key, h.Type, 0, size)
-				if generation != "" {
-					canonicalTotal = model.Ptr(total)
-				}
+	snapshotSpec := hs
+	snapshotSpec.Hub, snapshotSpec.renderSec = h, renderSec
+	shelfHub, shelfHC, generated := hubShelfContext(snapshotSpec, hc)
+	generated = generated && !manage && !hc.pageItems && !hc.searchIdentity && !hs.publishedMembership && !hs.uncacheablePluginShelf
+	preview := hc.visible
+	if generated && preview <= 0 && h.PublishedItems != nil {
+		preview = len(h.Items)
+	}
+	if pinned && h.Key != 0 && !h.Key.IsEphemeral() && s.collections() != nil {
+		if c, err := s.collectionRaw(ctx, pr.User, h.Key); err == nil && !c.Upcoming {
+			size := int(^uint(0) >> 1)
+			if hc.visible > 0 && !hc.pageItems {
+				size = hc.visible + 1
+			}
+			var total int
+			page, total, generation, _ = s.collectionSnapshotPage(ctx, pr, c, h.Key, h.Type, 0, size)
+			if generation != "" {
+				canonicalTotal = model.Ptr(total)
 			}
 		}
-		// A count-limited source must be reopened at continuation time. Saving
-		// its first window as a generation would make it look like the whole row.
-		if generation == "" && !h.More {
-			selected, generation = s.shelfSnapshot(ctx, pr, h, hc, func(ctx context.Context) ([]frontend.Title, []model.Metadata) {
-				// Snapshot membership before decorating the visible page.
-				sourceItems := build()
-				memberCtx := withStoredPolicy(ctx)
-				if isWatchlist {
-					memberCtx = withShelfMembers(memberCtx, sourceItems)
-				}
-				members := s.openableTitlesWith(memberCtx, vis, pr.User, sourceItems, shelfContainsAll(memberCtx, sourceItems))
-				identities := make([]model.Metadata, 0, len(members))
-				for _, title := range members {
-					identities = append(identities, model.Metadata{RatingKey: title.Key.String()})
-				}
-				return sourceItems, identities
-			})
+	}
+	snapshotPending := generation == "" && (pinned || generated) && (!h.More || h.PublishedItems != nil)
+	// Shared rows publish only after the screen's availability batch has
+	// admitted their full membership, including cards beyond the preview.
+	batchSnapshot := snapshotPending && h.Key == 0 && !isWatchlist && !detailCollection && !local && !hc.pageItems
+	buildSnapshotItems := func() []frontend.Title {
+		previewItems := h.Items
+		if h.PublishedItems != nil {
+			h.Items = h.PublishedItems
 		}
-		if generation == "" {
-			selected = build()
-		} else {
-			selected = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), selected), vis, pr.User, selected, true)
-			h.More = canonicalTotal != nil && hc.visible > 0 && *canonicalTotal > hc.visible
-			if canonicalTotal == nil && len(selected) > hc.visible {
-				canonicalTotal = model.Ptr(len(selected))
+		items := build()
+		h.Items = previewItems
+		return items
+	}
+	if snapshotPending && !batchSnapshot {
+		page, generation = s.shelfSnapshot(ctx, pr, shelfHub, shelfHC, func(ctx context.Context) ([]frontend.Title, []model.Metadata) {
+			sourceItems := buildSnapshotItems()
+			memberCtx := withStoredPolicy(ctx)
+			if isWatchlist || detailCollection {
+				memberCtx = withShelfMembers(memberCtx, sourceItems)
 			}
-			opts = renderOpts{media: true, availabilityInSQL: true, vis: &vis, section: renderSec}
-		}
-		// Membership was already evaluated in the generation; refresh presentation
-		// (watch badges, artwork enrichment) without reapplying live availability.
-		if hc.visible > 0 && len(selected) > hc.visible {
-			selected = selected[:hc.visible]
-			h.More = true
-		}
-		page = selected
-	} else {
+			members := s.openableTitlesWith(memberCtx, vis, pr.User, sourceItems, shelfContainsAll(memberCtx, sourceItems))
+			return members, shelfIdentities(members)
+		})
+	}
+	if batchSnapshot {
+		page = buildSnapshotItems()
+	} else if generation == "" {
 		page = build()
-		if hc.visible > 0 && len(page) > hc.visible {
-			if !h.More && !related && !hc.searchIdentity {
-				canonicalTotal = model.Ptr(len(page))
-			}
-			page = page[:hc.visible]
-			h.More = true
+	} else {
+		page = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), page), vis, pr.User, page, true)
+		h.More = canonicalTotal != nil && preview > 0 && *canonicalTotal > preview
+		opts.availabilityInSQL = true
+	}
+	var membershipSize *int
+	if generation != "" {
+		membershipSize = canonicalTotal
+		if membershipSize == nil {
+			membershipSize = model.Ptr(len(page))
 		}
+	}
+	if !batchSnapshot && preview > 0 && len(page) > preview {
+		if canonicalTotal == nil && (generation != "" || (!h.More && !related && !hc.searchIdentity)) {
+			canonicalTotal = model.Ptr(len(page))
+		}
+		page = page[:preview]
+		h.More = true
 	}
 	total := 0
 	frozen := generation != ""
@@ -470,8 +456,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			opts.listRender = len(page) > 1
 		}
 		total = len(page)
-		start, end := pr.window(total)
-		page = page[start:end]
+		if hs.listingTotal != nil {
+			total = *hs.listingTotal
+		} else {
+			start, end := pr.window(total)
+			page = page[start:end]
+		}
 	}
 	if frozen && canonicalTotal != nil && h.Key.Kind() == frontend.KindSmart && !h.Key.IsEphemeral() {
 		if details, err := s.collectionSelectionDetails(ctx, h.Key, page); err == nil {
@@ -484,7 +474,33 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		opts.availabilityInSQL = true
 	}
 	var admit func(context.Context) hubAdmission
-	if !opts.membershipChecked && !opts.availabilityInSQL && !frozen && !isWatchlist && !local {
+	if batchSnapshot {
+		admit = func(work context.Context) hubAdmission {
+			memberCtx := withStoredPolicy(withPageReadValues(work, ctx))
+			admissionCtx, candidates, finish := s.prepareOpenableTitles(memberCtx, vis, pr.User, page)
+			alreadyAvailable := shelfContainsAll(memberCtx, page)
+			return hubAdmission{ctx: admissionCtx, vis: vis, titles: candidates, available: alreadyAvailable, apply: func(available []frontend.Title) []frontend.Title {
+				members := finish(available)
+				cut, token := s.shelfSnapshot(memberCtx, pr, shelfHub, shelfHC, func(context.Context) ([]frontend.Title, []model.Metadata) {
+					return members, shelfIdentities(members)
+				})
+				page, generation = members, token
+				if generation != "" {
+					page = s.openableTitlesWith(withShelfMembers(memberCtx, cut), vis, pr.User, cut, true)
+					frozen = true
+				}
+				membershipSize = model.Ptr(len(page))
+				h.More = preview > 0 && len(page) > preview
+				if h.More {
+					canonicalTotal = membershipSize
+					page = page[:preview]
+				}
+				opts.membershipChecked, opts.availabilityInSQL = true, true
+				batchSnapshot = false
+				return page
+			}}
+		}
+	} else if !opts.membershipChecked && !opts.availabilityInSQL && !frozen && !isWatchlist && !local {
 		admit = func(ctx context.Context) hubAdmission {
 			ctx = withStoredPolicy(ctx)
 			if shelfContainsAll(ctx, page) {
@@ -502,6 +518,14 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	}
 	opts.sharedOrder = !local
 	paint := func(ctx context.Context) model.Hub {
+		if batchSnapshot {
+			admission := admit(ctx)
+			available := admission.titles
+			if !admission.available && len(available) > 0 {
+				available = admission.vis.Available(admission.ctx, pr.User, available)
+			}
+			admission.apply(available)
+		}
 		if local {
 			ctx = frontend.WithLibraryVisibilityScope(ctx, localScope)
 		}
@@ -555,8 +579,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if key == "" {
 			key = hubItemsKey(h, hc)
 		}
+		linkGeneration := generation
+		if hc.section == 0 && h.Key == 0 && !h.More {
+			linkGeneration = ""
+		}
 		mh := model.Hub{
-			Key:            s.shelfURL(key, generation),
+			Key:            shelfURL(key, linkGeneration),
 			Title:          h.Title,
 			Type:           typ,
 			HubIdentifier:  h.ID,
@@ -565,8 +593,10 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			More:           h.More,
 			Style:          style,
 			PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10,
-			Metadata:  md,
-			TotalSize: canonicalTotal,
+			Metadata:        md,
+			TotalSize:       canonicalTotal,
+			MembershipSize:  membershipSize,
+			ShelfGeneration: generation,
 		}
 		if h.ID == "tv.upnext" {
 			mh.UpNext = model.Ptr(true)
@@ -575,8 +605,8 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			mh.Promoted = model.Ptr(h.Promoted)
 		}
 		if len(keys) > 0 {
-			mh.HubKey = s.shelfURL("/library/metadata/"+strings.Join(keys, ","), generation)
-			if mh.More && generation == "" {
+			mh.HubKey = shelfURL("/library/metadata/"+strings.Join(keys, ","), linkGeneration)
+			if mh.More {
 				mh.HubKey = pageableHubKey(mh.HubKey, mh.Key)
 			}
 		}
@@ -774,6 +804,10 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 		}
 		admission := page.admit(ctx)
 		if admission.apply == nil {
+			continue
+		}
+		if admission.available {
+			pages[i].titles = admission.apply(admission.titles)
 			continue
 		}
 		admissions = append(admissions, struct {
@@ -1055,7 +1089,7 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 		}
 	} else if (local || isPluginKindSection(sec)) && s.exp() != nil {
 		page, lerr := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), frontend.ItemQuery{
-			Filter:  frontend.Filter{KnownAddedDate: true, SaferPlexRating: local && s.plexMetaOn()},
+			Filter:  frontend.Filter{KnownAddedDate: !local, LocalFileAdded: local, SaferPlexRating: local && s.plexMetaOn()},
 			Sort:    frontend.SortAdded,
 			Desc:    true,
 			Limit:   count + 1,
@@ -1767,7 +1801,19 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			lookupCtx, cancelLookup = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
 			lookupCtx, lookupRequest = withOptionalDetailRequest(lookupCtx, pr)
 		}
-		hs, ok, err := s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
+		var hs hubSpec
+		var ok bool
+		var err error
+		native := rowHubID(id)
+		switch {
+		case strings.HasPrefix(native, "movie.recentlyviewed."), strings.HasPrefix(native, "tv.recentlyviewed."):
+			hs, ok, err = s.recentHubPage(lookupCtx, lookupRequest, id, sections, count, true)
+		case strings.HasPrefix(native, "movie.recentlyadded."), strings.HasPrefix(native, "tv.recentlyadded."):
+			hs, ok, err = s.recentHubPage(lookupCtx, lookupRequest, id, sections, count, false)
+		default:
+			revision := cmp.Or(q.Get(shelfGenerationParam), q.Get(publishedHubRevisionParam))
+			hs, ok, err = s.resolvePublishedHub(lookupCtx, lookupRequest, id, revision, q.Get("metadataID"), sections, true)
+		}
 		cancelLookup()
 		if err != nil {
 			writePluginShelfError(w, err)
@@ -1786,6 +1832,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			}
 			if k, err := frontend.ParseRatingKey(q.Get("metadataID")); err == nil {
 				hc.related = k
+			} else {
+				hc.related = hs.publishedParent
 			}
 			hc, vis := s.hubVisibility(ctx, hs, hc)
 			prepared := s.prepareHub(ctx, pr, hs, hc, vis)
@@ -1844,6 +1892,105 @@ func writePluginShelfError(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "1")
 	}
 	writeHTTPError(w, status)
+}
+
+// recentHubPage selects an indexed page and leaves its wire projection to
+// prepareHub, including the normal episode detail and row presentation flags.
+func (s *Server) recentHubPage(ctx context.Context, pr *Request, id string, sections []int, count int, watched bool) (hubSpec, bool, error) {
+	sec, ok := s.sectionFromHubID(ctx, rowHubID(id))
+	if !ok || (len(sections) > 0 && !containsInt(sections, sec.ID)) || !s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
+		return hubSpec{}, false, nil
+	}
+	ctx = s.withSectionVisibilityScope(frontend.WithPublishedAvailability(frontend.WithExactListingTotal(ctx)), sec, pr.User)
+	request := *pr
+	if !request.HasPage {
+		request.HasPage, request.Start, request.Size = true, 0, count
+	}
+	kind := sec.Type
+	var page frontend.Page
+	var err error
+	switch {
+	case watched:
+		if kind == frontend.TypeShow {
+			kind = frontend.TypeEpisode
+		}
+		br, _ := s.recentlyWatchedBrowse(ctx, &request, sec, kind)
+		page.Items, page.Total, _, err = s.browse(ctx, &request, br)
+	case sec.Mixed && sec.PluginID == "":
+		reader, ok := s.exp().(frontend.MixedRecentlyAddedPager)
+		if !ok {
+			return hubSpec{}, false, frontend.ErrNotAvailable
+		}
+		offset, size := request.pageOf(0)
+		page, err = reader.MixedRecentlyAddedPage(ctx, pr.User, plexDevice(pr), sec.IDString(), offset, size)
+	case isKindSection(sec):
+		br, _ := s.sectionBrowseRequest(ctx, sec, kind, pr.User, nil, "", "recentlyAdded")
+		if br.policyErr != nil {
+			return hubSpec{}, false, br.policyErr
+		}
+		query, _, size := s.browseItemQuery(&request, br)
+		_, local := localLibraryScope(ctx)
+		query.Filter.LocalFileAdded = local
+		query.Filter.SaferPlexRating = s.plexMetaOn()
+		if !br.none {
+			page, err = s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
+		}
+		if size == 0 {
+			page.Items = nil
+		}
+	default:
+		br, _ := s.sectionBrowseRequest(ctx, sec, kind, pr.User, nil, "", "recentlyAdded")
+		br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+		page.Items, page.Total, _, err = s.browse(ctx, &request, br)
+	}
+	if err != nil {
+		return hubSpec{}, false, err
+	}
+	return hubSpec{Hub: frontend.Hub{ID: id, Type: kind, Items: page.Items},
+		renderSec: &sec, listingTotal: &page.Total}, true, nil
+}
+
+const hubPublishedWindow = 200
+
+func (s *Server) currentHubPage(ctx context.Context, pr *Request, id string, sections []int, metadataID string, paging bool) (hubSpec, bool, error) {
+	hs, ok, err := s.findHub(ctx, pr, id, sections, metadataID, hubPublishedWindow)
+	if err != nil || !ok {
+		return hubSpec{}, false, err
+	}
+	hc := hubCtx{pageItems: true}
+	if len(sections) == 1 {
+		hc.section = sections[0]
+	}
+	hc.related, _ = frontend.ParseRatingKey(metadataID)
+	hc, vis := s.hubVisibility(ctx, hs, hc)
+	if hc.renderSec != nil {
+		ctx = s.withSectionVisibilityScope(ctx, *hc.renderSec, pr.User)
+	}
+	hs.ID, hs.renderSec = id, hc.renderSec
+	items := hs.Items
+	if hs.PublishedItems != nil {
+		items = hs.PublishedItems
+	}
+	if frontend.IsWatchlistHub(rowHubID(id)) {
+		ctx = withShelfMembers(ctx, items)
+	}
+	// Use the screen's row selection on an unpaged copy, then apply the
+	// request window to that same membership. Page mode never stages a cut.
+	unpaged := *pr
+	unpaged.HasPage = false
+	hs.Items = items
+	page := s.prepareHub(ctx, &unpaged, hs, hc, vis)
+	hs.Items, hs.membershipChecked = page.titles, true
+	hs.publishedParent = hc.related
+	if !hs.uncacheablePluginShelf && s.runtimeDB() == nil {
+		// Legacy bare identifiers can reuse a local cut on a server without
+		// a shelf store. Generation requests always use the shelf cache.
+		hs.publishedMembership = true
+		if scope, ok := s.shelfAuthorizationScope(ctx, pr); ok {
+			s.storeEmittedHub(ctx, scope+"|"+id, hs, hc)
+		}
+	}
+	return s.pageLocalPublishedHub(ctx, pr, emittedHub{spec: hs, section: hc.section, related: hc.related}, hc.related, sections, paging)
 }
 
 // sectionFromHubID parses the trailing section id of "movie.inprogress.1".
@@ -1917,19 +2064,6 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			pluginSec = &sec
 		}
 	}
-	cacheKey := s.emittedHubKey(ctx, pr, id, section)
-	s.emittedHubMu.Lock()
-	remembered, found := s.emittedHubs[cacheKey]
-	s.emittedHubMu.Unlock()
-	found = found && (remembered.related == 0 || metadataID == "") && s.now().Before(remembered.expires) && s.hubInSections(ctx, remembered.spec.Hub, sections) &&
-		(remembered.related == 0 || (metadataID == "" || metadataID == remembered.related.String()) && s.relatedSourceVisible(ctx, pr, remembered.related))
-	if found && (remembered.related != 0 || !remembered.spec.More || count <= len(remembered.spec.Items)) {
-		hs := remembered.spec
-		if pluginSec != nil {
-			hs.renderSec = pluginSec
-		}
-		return hs, true, nil
-	}
 	candidates := candidateHubIDs(id)
 	if pluginSec != nil {
 		return s.findPluginHub(ctx, pr, *pluginSec, id, candidates, count)
@@ -1973,9 +2107,6 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			return h, true, nil
 		}
 	}
-	if s.recommender() == nil {
-		return hubSpec{}, false, nil
-	}
 	if k, err := frontend.ParseRatingKey(metadataID); err == nil {
 		if !s.relatedSourceVisible(ctx, pr, k) {
 			return hubSpec{}, false, nil
@@ -1989,7 +2120,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		}
 		return hubSpec{}, false, nil
 	}
-	if len(sections) == 0 {
+	if len(sections) == 0 && s.recommender() != nil {
 		hubs, err := s.sharedRecommendationCandidates(ctx, pr, Section{}, count, false)
 		if err == nil {
 			for _, h := range hubs {
@@ -2010,7 +2141,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			}
 			continue
 		}
-		if !isVideoSection(sec) {
+		if !isVideoSection(sec) || s.recommender() == nil {
 			continue
 		}
 		if hubs, err := s.sharedRecommendationCandidates(ctx, pr, sec, count, false); err == nil {
@@ -2024,8 +2155,10 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			}
 		}
 	}
-	// A Home row scoped to a library is absent from the library's own page.
-	// Rebuild its scoped producer when the emitted snapshot has expired or needs a wider window.
+	if s.recommender() == nil {
+		return hubSpec{}, false, nil
+	}
+	// A direct identifier for a scoped Home row needs that row's Home producer.
 	homeScoped := false
 	if _, designID, _ := strings.Cut(native, "."); section != 0 && (native != id || frontend.ValidRowID(designID)) {
 		homeScoped = true
@@ -2072,13 +2205,6 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			}
 		}
 	}
-	if found && len(remembered.spec.Items) > 0 {
-		hs := remembered.spec
-		if pluginSec != nil {
-			hs.renderSec = pluginSec
-		}
-		return hs, true, nil
-	}
 	return hubSpec{}, false, nil
 }
 
@@ -2106,7 +2232,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 			visible := items[:min(count, len(items))]
 			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
 				h := frontend.Hub{ID: id, Title: row.Title, TitleMessage: row.TitleMessage, Type: sec.Type, Items: items, Promoted: true}
-				return hubSpec{Hub: h, uncacheablePluginShelf: stale || result.ScanTruncated, renderSec: &sec}, true, nil
+				return hubSpec{Hub: h, uncacheablePluginShelf: stale || row.ScanTruncated, renderSec: &sec}, true, nil
 			}
 		}
 	}

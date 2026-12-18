@@ -65,9 +65,10 @@ func capHubCards(row model.Hub, count int) model.Hub {
 	if total <= count {
 		return row
 	}
-	if row.TotalSize == nil && !row.More {
-		row.TotalSize = model.Ptr(total)
+	if row.TotalSize == nil {
+		row.TotalSize = row.MembershipSize
 	}
+	row.Key = shelfURL(row.Key, row.ShelfGeneration)
 	if len(row.Metadata) > count {
 		detailKey := row.HubKey
 		last := 0
@@ -77,8 +78,8 @@ func capHubCards(row model.Hub, count int) model.Hub {
 		})
 		if !strings.HasPrefix(detailKey, "/library/metadata/") {
 			row.HubKey = detailKey
-		} else if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
-			row.HubKey = pageableHubKey(row.HubKey, row.Key)
+		} else {
+			row.HubKey = pageableHubKey(shelfURL(row.HubKey, row.ShelfGeneration), row.Key)
 		}
 	}
 	directories := count - len(row.Metadata)
@@ -415,7 +416,8 @@ func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 		h.Metadata = withoutRowEpisodeCounts(h.Metadata)
 		listing := h.Key
 		h.Key = shelfPresentationURL(h.Key, episodeCountShelfParam)
-		if h.HubKey == listing || strings.Contains(h.HubKey, "etherHub=") {
+		detail, err := url.Parse(h.HubKey)
+		if h.HubKey == listing || (err == nil && detail.Query().Has("etherHub")) {
 			h.HubKey = shelfPresentationURL(h.HubKey, episodeCountShelfParam)
 		}
 	}
@@ -606,11 +608,7 @@ func keepHubMetadata(h model.Hub, keep func(model.Metadata) bool) (model.Hub, bo
 	}
 	if len(kept) != len(h.Metadata) {
 		if len(keys) > 0 {
-			_, query, hasQuery := strings.Cut(h.HubKey, "?")
-			h.HubKey = "/library/metadata/" + strings.Join(keys, ",")
-			if hasQuery {
-				h.HubKey += "?" + query
-			}
+			h.HubKey = composeHubKey(h.HubKey, "/library/metadata/"+strings.Join(keys, ","), nil)
 		} else {
 			h.HubKey = ""
 		}
@@ -832,12 +830,5 @@ func shelfPresentationURL(raw, param string) string {
 }
 
 func shelfPresentationValue(raw, param, value string) string {
-	u, err := url.Parse(raw)
-	if err != nil || raw == "" {
-		return raw
-	}
-	q := u.Query()
-	q.Set(param, value)
-	u.RawQuery = q.Encode()
-	return u.String()
+	return composeHubKey(raw, "", url.Values{param: {value}}, param)
 }

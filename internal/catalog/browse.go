@@ -146,6 +146,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	bkey := fmt.Sprintf("after:%d|", q.AfterKey) + fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, q.CheapTotal)
 	boundedTotal := core.BoundedItemTotals(ctx) && !q.NoTotal
+	indexedClientPage := core.ClientCatalogueCount(ctx) || core.ExactListingTotal(ctx)
+	if indexedClientPage {
+		bkey += "|client-page"
+	}
 	if boundedTotal {
 		bkey += "|bounded-total"
 	}
@@ -335,7 +339,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	checkpoint := ""
 	seekOffset, after := offset, q.AfterKey
-	sequential := core.ClientCatalogueCount(ctx) || core.BrowseScope(ctx) != ""
+	sequential := indexedClientPage || core.BrowseScope(ctx) != ""
 	if pageCacheable && rank == nil && q.AfterKey == 0 && q.Sort != core.SortPopularity && sequential && seekableBrowse(q) {
 		checkpoint = fmt.Sprintf("client-page|%s|%s|%v|", ckey, q.Sort, q.Desc)
 		if offset > 0 && after == 0 {
@@ -414,7 +418,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
-	if keysetHint == "" && q.Filter.IncludeKeys == nil && core.ClientCatalogueCount(ctx) {
+	if keysetHint == "" && q.Filter.IncludeKeys == nil && indexedClientPage {
 		if index := plexClientCoverIndex(q); index != "" {
 			keysetHint = c.indexedBy(index)
 		}
@@ -455,7 +459,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	order := browseOrder(q)
 	indexedRelease := false
-	if core.ClientCatalogueCount(ctx) && keysetHint == "" {
+	if indexedClientPage && keysetHint == "" {
 		if index, releaseOrder := plexReleasePageOrder(q); index != "" {
 			keysetHint, order = c.indexedBy(index), releaseOrder
 			indexedRelease = true
@@ -468,7 +472,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// order from the (type, browsable, released_ts) index instead of a
 	// computed expression sorted over the whole library.
 	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + browseKeyOrder("t", q) + ` LIMIT ? OFFSET ?`
-	if core.ClientCatalogueCount(ctx) && !computedAdded && !ratingKeyOrder {
+	if indexedClientPage && !computedAdded && !ratingKeyOrder {
 		// A random numeric jump has no saved boundary. Read the ordered
 		// identities first and fetch title payloads only for the window.
 		fullOrder := order + browseKeyOrder("t", q)

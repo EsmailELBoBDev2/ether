@@ -139,6 +139,15 @@ type LibraryPersonCredit struct {
 type IndexedSeasonFilter struct {
 	ShowSpecials bool
 	Libraries    []IndexedSeasonLibrary
+	OrderChoices []IndexedEpisodeOrderChoice
+}
+
+// IndexedEpisodeOrderChoice matches the ordered library defaults used
+// when a show has no explicit episode-order override.
+type IndexedEpisodeOrderChoice struct {
+	Membership Filter
+	Order      EpisodeOrder
+	LibraryID  LibraryID
 }
 
 type IndexedSeasonLibrary struct {
@@ -517,6 +526,8 @@ type Hub struct {
 
 	// Backfill contains eligible alternatives for cross-row dedupe.
 	Backfill []Title `json:"-"`
+	// PublishedItems is the selected row before a smaller preview is cut.
+	PublishedItems []Title `json:"-"`
 
 	// ItemBadges are localized labels specific to the title’s membership in this row.
 	ItemBadges map[RatingKey]string `json:"-"`

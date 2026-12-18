@@ -84,6 +84,24 @@ func (s *Service) browseReleased(ctx context.Context, plan browseQueryPlan, curs
 	return s.browseRanges(ctx, plan, releaseBrowseRanges(plan, cursor, desc), browseOrderBy("released", desc), limit)
 }
 
+// Numeric pages keep undated items last in both directions, matching the
+// release-range cursor order. Only the database reads past skipped ranks.
+func (s *Service) browseReleasedOffset(ctx context.Context, plan browseQueryPlan, desc bool, limit, offset int) ([]core.KindItem, error) {
+	isPG := store.DialectOf(s.db) == store.Postgres
+	from, alias, cols := "plugin_items i", "i", prefixedItemCols("i.")
+	where, args := plan.fullWhereAndArgs()
+	if plan.collectionID > 0 {
+		alias = "r"
+		cols = collectionProjectedCols(cols)
+		from = collectionIndexSource(isPG, browseOrderBy("released", desc))
+		scope, bind := collectionPredicate(plan.collectionID, plan.libraryID)
+		where, args = scope+" AND "+plan.baseWhere, append(bind, plan.baseArgs...)
+	}
+	query := "SELECT " + cols + " FROM " + from + " WHERE " + where +
+		" ORDER BY " + core.ReleaseDateOrderSQL(alias+".released", desc) + "," + alias + ".item_ref ASC LIMIT ? OFFSET ?"
+	return s.queryItems(ctx, query, append(args, limit, offset), false)
+}
+
 func (s *Service) skipReleased(ctx context.Context, plan browseQueryPlan, cursor browseCursor, desc bool, n int) (string, int, bool, error) {
 	isPG := store.DialectOf(s.db) == store.Postgres
 	order := browseOrderBy("released", desc)

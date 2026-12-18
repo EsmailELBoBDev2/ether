@@ -305,6 +305,7 @@ func (o *Options) defaults() {
 
 // Manager implements core.Playback.
 type Manager struct {
+	detailBursts      core.DetailBurstTracker
 	deliveryMu        sync.Mutex
 	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs

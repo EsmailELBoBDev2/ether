@@ -49,6 +49,9 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 		viewerID = core.CatalogViewerID(ctx)
 	}
 	appendWatchedFilter(&where, &args, q.Watched, viewerID, false)
+	if err := s.appendSearchProjection(ctx, q, &where, &args); err != nil {
+		return BrowsePage{}, err
+	}
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return BrowsePage{}, err
 	}

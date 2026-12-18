@@ -601,11 +601,41 @@ func (s *Server) testAuth() *fakeAuth {
 func setDepsPolicy[T any](d *T, p frontend.ViewerPolicy) {
 	if h := hostOf(d); h != nil {
 		h.ViewerPolicy = p
+		h.PlexListingPolicy = testListingPolicy{p}
 	}
 }
 
 func (s *Server) setTestPolicy(p frontend.ViewerPolicy) {
-	s.mutateHost(func(h *frontend.Host) { h.ViewerPolicy = p })
+	s.mutateHost(func(h *frontend.Host) {
+		h.ViewerPolicy = p
+		h.PlexListingPolicy = testListingPolicy{p}
+	})
+}
+
+type testListingPolicy struct{ policy frontend.ViewerPolicy }
+
+func (p testListingPolicy) BrowseBlocks(u *frontend.User) ([]string, []string) {
+	if policy, ok := p.policy.(frontend.BrowseBlocksPolicy); ok {
+		return policy.BrowseBlocks(u)
+	}
+	if policy, ok := p.policy.(keywordPolicy); ok && u != nil && !u.IsOwner {
+		return nil, []string{policy.blocked}
+	}
+	return nil, nil
+}
+
+func (p testListingPolicy) BrowseShareFilter(u *frontend.User, kind frontend.MediaType) frontend.Filter {
+	if policy, ok := p.policy.(frontend.BrowseShareFilterPolicy); ok {
+		return policy.BrowseShareFilter(u, kind)
+	}
+	return frontend.Filter{}
+}
+
+func (p testListingPolicy) BrowseExcludedKeys(context.Context, *frontend.User) ([]frontend.RatingKey, error) {
+	if policy, ok := p.policy.(collectionGridPolicy); ok {
+		return []frontend.RatingKey{policy.key}, nil
+	}
+	return nil, nil
 }
 
 func setDepsHTTPClient[T any](d *T, c *http.Client) {

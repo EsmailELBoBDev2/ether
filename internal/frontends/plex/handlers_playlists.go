@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -244,6 +245,9 @@ func (s *Server) smartPlaylistRequest(ctx context.Context, pr *Request, uri stri
 		t = sec.Type
 	}
 	br, _ := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, raw, m[2])
+	if br.policyErr != nil {
+		return browseRequest{}, br.policyErr
+	}
 	br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
 	if t == frontend.TypeShow {
 		// Select episodes by the complete show predicate in SQL. Do not
@@ -253,7 +257,16 @@ func (s *Server) smartPlaylistRequest(ctx context.Context, pr *Request, uri stri
 		show.Group = andBrowseGroup(show.Group, s.browseState(pr.User, br))
 		br.unwatched, br.inProgress = nil, nil
 		br.lastViewedAfter, br.lastViewedBefore = 0, 0
-		br.q.Filter = frontend.Filter{Type: frontend.TypeEpisode, Group: &frontend.FilterGroup{ParentOnly: true, Filter: &show}}
+		episode := frontend.Filter{
+			Type: frontend.TypeEpisode, CatalogueSources: show.CatalogueSources,
+			Group: &frontend.FilterGroup{ParentOnly: true, Filter: &show},
+		}
+		var empty bool
+		br.q.Filter, empty, err = s.plexListingFilter(ctx, pr.User, episode, frontend.TypeEpisode, true)
+		if err != nil {
+			return browseRequest{}, err
+		}
+		br.none = br.none || empty
 	}
 	return br, nil
 }
@@ -316,7 +329,14 @@ func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, exp
 				return nil, err
 			}
 		}
-		h, ok, err := s.findHub(ctx, pr, id, parseSectionList(q.Get("contentDirectoryID")), q.Get("metadataID"), maxExpand)
+		sections := parseSectionList(q.Get("contentDirectoryID"))
+		var h hubSpec
+		var ok bool
+		if revision := cmp.Or(q.Get(shelfGenerationParam), q.Get(publishedHubRevisionParam)); revision != "" {
+			h, ok, err = s.resolvePublishedHub(ctx, pr, id, revision, q.Get("metadataID"), sections, false)
+		} else if h, ok, err = s.readPublishedHub(ctx, pr, id, "", q.Get("metadataID"), sections, false); err == nil && !ok {
+			h, ok, err = s.findHub(ctx, pr, id, sections, q.Get("metadataID"), maxExpand)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -20,6 +20,7 @@ func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library,
 	if err != nil || !matched {
 		return core.TitleBrowseRank{}, err
 	}
+	q.Filter.SaferPlexRating = q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)
 	rank := pluginTitleRankPolicy(rec, lib, q, policy)
 	rank.ViewerID = core.CatalogViewerID(ctx)
 	return c.items.TitleBrowseRank(ctx, bq, q.Sort, rank.DurationFields(), q.Resumable, rank)
@@ -37,7 +38,7 @@ func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q front
 			levelTypes[t.Type] = append(levelTypes[t.Type], level.Key)
 		}
 	}
-	return pluginitems.TitleRankPolicy{Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes}
+	return pluginitems.TitleRankPolicy{Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes, SaferPlexRating: q.Filter.SaferPlexRating}
 }
 
 // PublishViewerShelfAdmission refreshes the stored projection for a policy

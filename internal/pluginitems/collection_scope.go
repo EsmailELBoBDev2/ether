@@ -365,7 +365,8 @@ func collectionPredicate(collectionID int64, libraryID core.LibraryID) (string, 
 }
 
 func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
-	if parentRef != "" || !q.Policy.Passive() || !q.ScopePolicy.Passive() || !q.TabPolicy.Passive() || q.Hidden ||
+	if parentRef != "" || q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero() ||
+		!q.Policy.Passive() || !q.ScopePolicy.Passive() || !q.TabPolicy.Passive() || q.Hidden ||
 		q.PersonID > 0 || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil ||
 		hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) ||
 		hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) {

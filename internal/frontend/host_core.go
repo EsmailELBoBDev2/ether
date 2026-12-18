@@ -547,3 +547,8 @@ const DescriptiveSearchBudget = core.DescriptiveSearchBudget
 func WithPlaybackRequestTime(ctx context.Context, at time.Time) context.Context {
 	return core.WithPlaybackRequestTime(ctx, at)
 }
+
+// WithExactListingTotal requires the listing's viewer-scoped count.
+func WithExactListingTotal(ctx context.Context) context.Context {
+	return core.WithExactListingTotal(ctx)
+}

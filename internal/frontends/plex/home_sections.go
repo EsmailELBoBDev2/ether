@@ -259,18 +259,41 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 		if len(rawItems) == 0 {
 			continue
 		}
-		items := rawItems
-		hasExtra := len(items) > visibleCount
-		if hasExtra {
-			items = items[:visibleCount]
+		items := s.openableTitlesWith(withStoredPolicy(ctx), vis, pr.User, rawItems, shelfContainsAll(ctx, rawItems))
+		if len(items) == 0 {
+			continue
 		}
+		hubType := sec.Type
+		if hubType == plexBaseArtist && !slices.ContainsFunc(rawItems, func(title frontend.Title) bool {
+			return kindTypeForBase(plexBaseArtist, string(title.Type), &title) != plexTypeClip
+		}) {
+			hubType = plexTypeClip
+		}
+		fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: items, Promoted: true}
+		hc := hubCtx{section: sec.ID}
+		key := hubItemsKey(fh, hc)
+		if !uncacheable {
+			spec := hubSpec{Hub: fh, renderSec: &secCopy, membershipChecked: true}
+			h, shelfHC, _ := hubShelfContext(spec, hc)
+			members, generation := s.shelfSnapshot(ctx, pr, h, shelfHC, func(context.Context) ([]frontend.Title, []model.Metadata) {
+				return items, shelfIdentities(items)
+			})
+			if generation != "" {
+				items = members
+				if len(items) > visibleCount {
+					key = shelfURL(key, generation)
+				}
+			}
+		}
+		total := len(items)
+		items, fh.Items = items[:min(total, visibleCount)], items
 		plan.layout = append(plan.layout, frontend.NeutralHomeRow{Present: row.Layout.Present})
 		plan.pages = append(plan.pages, hubRender{titles: items, paint: func(ctx context.Context) model.Hub {
 			byKey := make(map[string]*frontend.Title, len(items))
 			for i := range items {
 				byKey[items[i].Key.String()] = &items[i]
 			}
-			md := s.renderTitles(ctx, pr, items, renderOpts{media: true, storedOnly: true, vis: &vis, section: &secCopy})
+			md := s.renderTitles(ctx, pr, items, renderOpts{media: true, storedOnly: true, vis: &vis, section: &secCopy, membershipChecked: true})
 			if len(md) == 0 {
 				return model.Hub{}
 			}
@@ -279,36 +302,21 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 				md[i].Type = kindTypeForBase(string(sec.Type), md[i].Type, byKey[md[i].RatingKey])
 				keys = append(keys, md[i].RatingKey)
 			}
-			hubType := sec.Type
-			if hubType == plexBaseArtist && !slices.ContainsFunc(rawItems, func(title frontend.Title) bool {
-				return kindTypeForBase(plexBaseArtist, string(title.Type), &title) != plexTypeClip
-			}) {
-				hubType = plexTypeClip
-			}
-			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: rawItems, Promoted: true}
-			if !uncacheable {
-				s.rememberHub(ctx, pr, hubSpec{Hub: fh}, hubCtx{section: sec.ID})
-			}
-			total := len(rawItems)
-			if hasExtra && total <= len(md) {
-				total = len(md) + 1
-			}
 			mh := model.Hub{
 				HubKey:        "/library/metadata/" + strings.Join(keys, ","),
-				Key:           hubItemsKey(fh, hubCtx{section: sec.ID}),
+				Key:           key,
 				Title:         row.TitleMessage.Render(pr.RowLocale, row.Title),
 				Type:          string(hubType),
 				HubIdentifier: row.ID,
 				Context:       "hub." + string(sec.Type) + "." + pluginRowContext(row.ID),
 				Size:          len(md),
-				TotalSize:     model.Ptr(total),
-				More:          row.ScanTruncated || hasExtra || total > len(md),
+				More:          row.ScanTruncated || total > len(md),
 				Style:         "shelf",
 				Promoted:      model.Ptr(true),
 				Metadata:      md,
 			}
-			if row.ScanTruncated {
-				mh.TotalSize = nil
+			if !row.ScanTruncated {
+				mh.TotalSize = model.Ptr(total)
 			}
 			if mh.More {
 				mh.HubKey = pageableHubKey(mh.HubKey, mh.Key)
@@ -438,13 +446,20 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			}
 			hs.Hub = h
 			discoverySpecs = append(discoverySpecs, hs)
-			discoveryTitles = append(discoveryTitles, h.Items...)
+			if h.PublishedItems != nil {
+				discoveryTitles = append(discoveryTitles, h.PublishedItems...)
+			} else {
+				discoveryTitles = append(discoveryTitles, h.Items...)
+			}
 		}
 	}
 	keep := s.sectionMemberFilter(ctx, sec, discoveryTitles)
 	for _, spec := range discoverySpecs {
 		if keep != nil {
 			spec.Items = slices.DeleteFunc(slices.Clone(spec.Items), func(title frontend.Title) bool {
+				return !keep(title)
+			})
+			spec.PublishedItems = slices.DeleteFunc(slices.Clone(spec.PublishedItems), func(title frontend.Title) bool {
 				return !keep(title)
 			})
 		}
@@ -520,18 +535,10 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					served[newID] = h
 					rem := h
 					rem.ID = newID
-					s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hc)
 					s.recordPresentedHub(ctx, pr, sec.ID, mc.Hub[i])
-					if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
-						_, query, _ := strings.Cut(mc.Hub[i].Key, "?")
-						if shelfToken(query) == "" {
-							mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
-						}
-						values, _ := url.ParseQuery(query)
-						for _, param := range []string{rankedShelfParam, wideShelfParam, cleanBackdropShelfParam, episodeCountShelfParam} {
-							if value := values.Get(param); value != "" {
-								mc.Hub[i].Key = shelfPresentationValue(mc.Hub[i].Key, param, value)
-							}
+					if key, err := url.Parse(mc.Hub[i].Key); err == nil && strings.HasPrefix(key.Path, "/hubs/items/") {
+						if values, err := url.ParseQuery(key.RawQuery); err == nil && !values.Has(shelfGenerationParam) {
+							mc.Hub[i].Key = composeHubKey(hubItemsKey(rem, hubCtx{section: sec.ID}), "", values)
 						}
 					}
 				}
@@ -1061,7 +1068,6 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				scopedID := libraryHubID(view.ID, sec)
 				rem := view
 				rem.ID = scopedID
-				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hubCtx{section: sec.ID})
 				specs = append(specs, hubSpec{Hub: view, key: hubItemsKey(rem, hubCtx{section: sec.ID})})
 			}
 		}
@@ -1074,12 +1080,19 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 					continue
 				}
 				discoveryViews = append(discoveryViews, view)
-				discoveryTitles = append(discoveryTitles, view.Items...)
+				if view.PublishedItems != nil {
+					discoveryTitles = append(discoveryTitles, view.PublishedItems...)
+				} else {
+					discoveryTitles = append(discoveryTitles, view.Items...)
+				}
 			}
 			keep := s.sectionMemberFilter(ctx, sec, discoveryTitles)
 			for _, view := range discoveryViews {
 				if keep != nil {
 					view.Items = slices.DeleteFunc(slices.Clone(view.Items), func(title frontend.Title) bool {
+						return !keep(title)
+					})
+					view.PublishedItems = slices.DeleteFunc(slices.Clone(view.PublishedItems), func(title frontend.Title) bool {
 						return !keep(title)
 					})
 				}
@@ -1092,7 +1105,6 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				scopedID := libraryHubID(view.ID, sec)
 				rem := view
 				rem.ID = scopedID
-				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hubCtx{section: sec.ID})
 				specs = append(specs, hubSpec{Hub: view, key: hubItemsKey(rem, hubCtx{section: sec.ID})})
 			}
 		}

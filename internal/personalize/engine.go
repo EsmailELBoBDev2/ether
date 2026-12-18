@@ -918,7 +918,13 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		key.lead = lead.sig
 	}
 	stableCardWindow := inLibrary && !hc.HomeScoped || pl.page.ListOrder
+	publishPlexWindow := core.LiveApp(ctx) == "plex"
 	requestedLimit := limit
+	publishedLimit := requestedLimit
+	if publishPlexWindow {
+		publishedLimit = max(publishedLimit, 200)
+		key.limits += "|plex-published"
+	}
 	if stableCardWindow {
 		limit = max(limit, libraryCardWindow)
 		key.limit = limit
@@ -1028,8 +1034,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if ent, ok := e.memoGet(key); ok && ownerVer >= 0 && !draft && observe == nil && len(etherSpecs) == 0 {
 		e.touchPresentation(key, m.generic)
 		p.Rows, p.HomeDeduped = ent.rows, ent.deduped
-		if stableCardWindow {
-			p.Rows = limitPageCards(p.Rows, requestedLimit, limit)
+		if stableCardWindow || publishPlexWindow {
+			p.Rows = limitPageCards(p.Rows, requestedLimit, max(limit, publishedLimit), publishPlexWindow)
 		}
 		return p
 	}
@@ -1050,6 +1056,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if stableCardWindow {
 		a.outputLimit = limit
 		a.limit = libraryCardWindow
+	}
+	if publishPlexWindow {
+		a.outputLimit = max(a.outputLimit, publishedLimit)
 	}
 	a.explore = clamp(a.explore*tune.exploreScale(), 0, 1)
 	if !inLibrary {
@@ -1080,21 +1089,30 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if ownerVer >= 0 && !draft && observe == nil && len(etherSpecs) == 0 {
 		e.memoPut(key, memoEntry{rows: p.Rows, deduped: p.HomeDeduped})
 	}
-	if stableCardWindow {
-		p.Rows = limitPageCards(p.Rows, requestedLimit, limit)
+	if stableCardWindow || publishPlexWindow {
+		p.Rows = limitPageCards(p.Rows, requestedLimit, max(limit, publishedLimit), publishPlexWindow)
 	}
 	return p
 }
 
 // A short response uses the same draft and memo as the normal card window.
-func limitPageCards(rows []core.HomeRow, requested, assembled int) []core.HomeRow {
-	if requested >= assembled {
+func limitPageCards(rows []core.HomeRow, requested, assembled int, publish bool) []core.HomeRow {
+	if requested >= assembled && !publish {
 		return rows
 	}
 	out := slices.Clone(rows)
 	for i := range out {
 		r := &out[i]
-		if len(r.Items) > requested {
+		if publish {
+			// The drafted items already respect row limits and cross-row
+			// assignment. Unassigned candidates never belong to this row.
+			if r.Hub.More && len(r.Items) > 0 {
+				r.Hub.PublishedItems = r.Items
+				r.Hub.More = false
+			}
+		}
+		if len(r.Items) > requested && requested < assembled {
+			r.Hub.PublishedItems = r.Items
 			r.Items = r.Items[:requested]
 			r.Hub.Items = r.Items
 			r.Hub.More = true

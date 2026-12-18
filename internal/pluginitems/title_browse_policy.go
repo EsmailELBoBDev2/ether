@@ -1,29 +1,35 @@
 package pluginitems
 
 import (
+	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type TitleRankPolicy struct {
-	Viewer           libraryfilter.PluginTitlePolicy
-	ViewerID         int64
-	LibraryPolicy    *libraryfilter.Filter
-	ScopePolicy      *libraryfilter.Filter
-	CollectionID     int64
-	Decl             plugins.MediaKindMeta
-	LevelTypes       map[core.MediaType][]string
-	ProbeGenreByItem bool
-	CollectionCard   bool
+	Viewer            libraryfilter.PluginTitlePolicy
+	ViewerID          int64
+	LibraryPolicy     *libraryfilter.Filter
+	ScopePolicy       *libraryfilter.Filter
+	CollectionID      int64
+	Decl              plugins.MediaKindMeta
+	LevelTypes        map[core.MediaType][]string
+	ProbeGenreByItem  bool
+	CollectionCard    bool
+	IndexedGenreFacts bool
+	SaferPlexRating   bool
 }
 
 // DurationFields returns the plugin fields used by title runtime projection.
@@ -37,11 +43,51 @@ func (p TitleRankPolicy) DurationFields() []string {
 	return append(fields, "duration", "runtime", "length")
 }
 
+// ProjectedListingVisibility builds a shared predicate for the ordered
+// page and its count, using the identities exposed by each listing source.
+func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRankPolicy, collection bool) (string, []any) {
+	rank.IndexedGenreFacts = true
+	dialect := store.DialectOf(s.db)
+	isPG := dialect == store.Postgres
+	if isPG {
+		// The online upgrade can serve while the chunks are still running.
+		// Apply the equivalent projected policy until every fact is indexed.
+		rank.IndexedGenreFacts, _ = reqmemo.Do(ctx, "plugin-projected-text-backfill", func() (bool, error) {
+			var indexed bool
+			err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM schema_migrations WHERE component=? AND version=1
+)`, projectedTextSeek).Scan(&indexed)
+			return indexed, err
+		})
+	}
+	// Use the collection-card level mapping for listings of non-video kinds.
+	rank.CollectionCard = true
+	key := memberKeySQL(collection)
+	popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
+	duration := positiveRankField(isPG, rank.DurationFields(), true)
+	predicate, args := rank.predicate(dialect, key, popularity, duration)
+	passive := rank
+	passive.Viewer = libraryfilter.PluginTitlePolicy{}
+	levels, bind := passive.predicate(dialect, key, popularity, duration)
+	if predicate != "0=1" && predicate == levels && reflect.DeepEqual(args, bind) {
+		// The store already selects these levels. Keep the trigger tallies
+		// available when the viewer adds no further admission predicate.
+		return "", nil
+	}
+	return predicate, args
+}
+
 func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration string) (string, []any) {
 	viewer := p.Viewer
 	extraGenres := extraTitleGenreFields(p.Decl)
 	genreList := "SELECT g.genre AS value FROM plugin_title_genres g WHERE g.item_ref=i.item_ref"
-	if len(extraGenres) > 0 {
+	if p.IndexedGenreFacts {
+		var names []string
+		for _, name := range projectedGenreFields(p.Decl) {
+			names = append(names, sqlString(name))
+		}
+		genreList = "SELECT value FROM plugin_projected_text_facts g WHERE g.item_ref=i.item_ref AND g.field IN (" + strings.Join(names, ",") + ")"
+	} else if len(extraGenres) > 0 {
 		genreList += " UNION ALL " + projectedTextValues(d, extraGenres)
 	}
 	fields := libraryfilter.PluginTitleProjection{
@@ -59,8 +105,14 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 	var common, groups []string
 	var args []any
 	if viewer.RatingCap != "" {
+		maxRank := int(contentrating.EnforceLevelOf(viewer.RatingCap))
 		common = append(common, "i.rating_level>0 AND i.rating_level<=?")
-		args = append(args, int(contentrating.EnforceLevelOf(viewer.RatingCap)))
+		args = append(args, maxRank)
+		if p.SaferPlexRating {
+			overlay, bind := (plexmeta.RatingSQL{}).HideExceeding(key, maxRank)
+			common = append(common, overlay)
+			args = append(args, bind...)
+		}
 	}
 	if viewer.RecordingViewer > 0 {
 		common = append(common, shelfRecordingPredicate(key))
@@ -76,7 +128,14 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		args = append(args, string(keys))
 	}
 	if len(viewer.BlockedGenres) > 0 {
-		match, bind := titleGenrePredicate(d, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
+		var match string
+		var bind []any
+		if p.IndexedGenreFacts {
+			match, bind = store.FoldInSQL(d, "genres.value", foldProjectionValues(viewer.BlockedGenres))
+			match = "EXISTS (SELECT 1 FROM (" + genreList + ") genres WHERE " + match + ")"
+		} else {
+			match, bind = titleGenrePredicate(d, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
+		}
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}

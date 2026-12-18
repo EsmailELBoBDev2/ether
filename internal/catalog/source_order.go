@@ -79,6 +79,13 @@ CREATE TABLE catalog_episode_provider_air (
 
 var tmdbAired = core.EpisodeOrder{Source: core.MetadataTMDB, Kind: core.OrderAired}
 
+func init() {
+	const component = "catalog_order_coordinate_seek"
+	store.RegisterAfterVersion(component, 1, "catalog", 81)
+	store.Register(component, 1, `CREATE INDEX IF NOT EXISTS catalog_order_episode_coordinates ON catalog_order_episodes(show_key,provider,order_kind,episode_key,season);`)
+	store.RegisterDialect(component, 1, store.Postgres, `CREATE INDEX IF NOT EXISTS catalog_order_episode_coordinates ON catalog_order_episodes(show_key,provider,order_kind,episode_key) INCLUDE (season);`)
+}
+
 type EffectiveEpisodeOrder struct {
 	Order          core.EpisodeOrder
 	Override       core.EpisodeOrder

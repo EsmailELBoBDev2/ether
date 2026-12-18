@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1309,6 +1310,18 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	s.rememberTitle(parent) // seasons render the show's studio/year/logo
 	if s.isExpKindKey(k) {
+		if _, _, spokenAuthor := k.PluginArtist(); pr.HasPage && k.IsPluginKey() && !spokenAuthor {
+			offset, size := pr.pageOf(0)
+			query := s.kindChildrenQuery(ctx, parent)
+			query.Offset, query.Limit = offset, max(size, 1)
+			page, err := s.exp().Children(frontend.WithExactListingTotal(ctx), pr.User, plexDevice(pr), k, query)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			s.writeKindChildPage(w, r, pr, parent, page.Items[:min(len(page.Items), size)], &page.Total)
+			return
+		}
 		kids, err := s.kindChildrenForParent(ctx, pr, parent)
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 			s.writeErr(w, r, err)
@@ -1647,6 +1660,57 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	}
 	mc.ViewMode = viewModeList
 	mc.Mixed = model.Ptr(true)
+	if pr.HasPage && k.IsPluginKey() && (parent.Type == frontend.TypeShow || parent.Type == frontend.TypeSeason) {
+		q := r.URL.Query()
+		indexed := true
+		for key := range q {
+			if key != "type" && key != "unwatched" && !childQueryParamIgnored(key) {
+				indexed = false
+				break
+			}
+		}
+		if indexed {
+			offset, size := pr.pageOf(0)
+			query := frontend.ItemQuery{Recursive: parent.Type == frontend.TypeShow, Offset: offset, Limit: max(size, 1),
+				Filter: frontend.Filter{SaferPlexRating: s.plexMetaOn()}}
+			if q.Has("unwatched") {
+				raw := q.Get("unwatched")
+				n, err := strconv.ParseInt(raw, 10, 32)
+				if err != nil || n < 0 || n > 1 || strings.HasPrefix(raw, "-") {
+					writeHTTPError(w, http.StatusBadRequest)
+					return
+				}
+				if n == 1 {
+					query.Watched = model.Ptr(false)
+				}
+			}
+			page, err := s.exp().Children(frontend.WithExactListingTotal(ctx), pr.User, plexDevice(pr), k, query)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			items := page.Items[:min(len(page.Items), size)]
+			now := s.now()
+			recorded := 0
+			for _, item := range items {
+				if isPlayable(item.Type) {
+					s.recentClients.recordTitle(r, pr, item.Key, now)
+					recorded++
+					if recorded == 50 {
+						break
+					}
+				}
+			}
+			mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{media: true, inSection: true, storedOnly: true})
+			mc.Size = len(mc.Metadata)
+			mc.SetPage(min(offset, page.Total), page.Total)
+			if pending() {
+				markDetailPending(w, mc)
+			}
+			s.write(w, r, mc)
+			return
+		}
+	}
 	if page, handled, err := s.publishedLeafPage(ctx, r, pr, parent, watchlistParent); handled {
 		if err != nil {
 			s.writeErr(w, r, err)
@@ -1781,16 +1845,12 @@ func (s *Server) publishedLeafPage(ctx context.Context, r *http.Request, pr *Req
 			return frontend.Page{}, false, nil
 		}
 	}
-	filter := frontend.Filter{Type: frontend.TypeEpisode, MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
-	if blocks, ok := s.policy().(frontend.BrowseBlocksPolicy); ok {
-		filter.ExcludeGenres, filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
+	filter, none, err := s.plexListingFilter(ctx, pr.User, frontend.Filter{Type: frontend.TypeEpisode}, frontend.TypeEpisode, true)
+	if err != nil {
+		return frontend.Page{}, false, err
 	}
-	if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok {
-		var none bool
-		filter, none = s.exp().MergeShareFilter(filter, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
-		if none {
-			return frontend.Page{}, false, nil
-		}
+	if none {
+		return frontend.Page{TotalExact: true}, true, nil
 	}
 	child := filter
 	filter.ChildVisibility = &child
@@ -2480,24 +2540,29 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 			s.write(w, r, mc)
 			return
 		}
-		all, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, 5000)
+		// The descriptive search source owns its ranked result set. Apply
+		// Plex admission to the full set before counting or taking a page.
+		all, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, math.MaxInt)
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
 		members := s.openableTitles(withStoredPolicy(ctx), pr.User, all.Items, false)
 		seen := make(map[frontend.RatingKey]bool, len(members))
-		uniq := members[:0]
+		var selected []frontend.Title
+		total := 0
 		for _, item := range members {
-			if !seen[item.Key] {
-				seen[item.Key] = true
-				uniq = append(uniq, item)
+			if seen[item.Key] {
+				continue
 			}
+			seen[item.Key] = true
+			if total >= offset && len(selected) < size {
+				selected = append(selected, item)
+			}
+			total++
 		}
-		total := len(uniq)
 		offset = min(offset, total)
-		end := offset + min(size, total-offset)
-		mc.Metadata = s.renderTitles(ctx, pr, uniq[offset:end], renderOpts{media: true, availabilityInSQL: true})
+		mc.Metadata = s.renderTitles(ctx, pr, selected, renderOpts{media: true, membershipChecked: true})
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, total)
 		if shelfRanked(r.URL.Query(), c.RankedTop10) {
@@ -2805,9 +2870,12 @@ func (s *Server) detailSearchAllowed(pr *Request) bool {
 
 // detailBurst reports a client reading detail pages faster than a person
 // could (a library sync such as Tracearr). Such a client gets no detail
-// searches or warm-ups; see playback.Manager.DetailBurst.
+// searches or warm-ups. Share the admission history with playback.
 func (s *Server) detailBurst(pr *Request, key frontend.RatingKey) bool {
-	return pr.User != nil && frontend.DetailBurst(pr.User.ID, pr.ClientID, key)
+	if pr.User == nil {
+		return false
+	}
+	return frontend.PlaybackDetailBursts(s.playback(), &s.detailBursts).DetailBurst(pr.User.ID, pr.ClientID, key)
 }
 
 // An ordinary single-item read can schedule background preparation. Play

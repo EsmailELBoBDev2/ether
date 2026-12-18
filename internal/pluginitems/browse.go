@@ -80,6 +80,7 @@ type BrowseQuery struct {
 	// ReleaseFrom filters known release dates by an inclusive Unix timestamp.
 	ReleaseFrom *int64
 	Cursor      string // opaque keyset cursor
+	Offset      int
 	Limit       int
 	seek        bool // keep the ordered item scan for an offset boundary
 }
@@ -343,7 +344,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		args := make([]any, 0, len(pageArgs)+1)
 		args = append(args, pageArgs...)
 		args = append(args, limitPlusOne)
-		if p.matchSort != "" {
+		if p.matchSort != "" && len(offsets) == 0 {
 			return p.matchFirstPageSQL("WITH ", cols, pageWhere, orderBy), args
 		}
 		if isPG && p.keyIndex == libraryTitleAscendingIndex {
@@ -367,6 +368,11 @@ LIMIT ?`
 	args = append(args, p.driver.cteArgs...)
 	args = append(args, pageArgs...)
 	args = append(args, limitPlusOne)
+	offsetSQL := ""
+	if len(offsets) > 0 {
+		offsetSQL = " OFFSET ?"
+		args = append(args, offsets[0])
+	}
 	if isPG {
 		// Materializing the narrow driver CTE and joining through a LIMIT 1
 		// LATERAL probe fences PostgreSQL against planner cardinality skew
@@ -383,14 +389,14 @@ CROSS JOIN LATERAL (
 	LIMIT 1
 ) i
 ORDER BY ` + orderBy + `
-LIMIT ?`, args
+LIMIT ?` + offsetSQL, args
 	}
 	return `SELECT ` + cols + `
 FROM (` + p.driver.cteSQL + `) _d
 CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + pageWhere + `
 ORDER BY ` + orderBy + `
-LIMIT ?`, args
+LIMIT ?` + offsetSQL, args
 }
 
 func (p browseQueryPlan) itemOrderSource(isPG bool) string {
@@ -828,6 +834,9 @@ func (s *Service) buildBrowsePlan(
 				rank.Viewer.Rules = viewer.Rules
 				rank.Viewer.AllowOwnerIncludes = viewer.AllowOwnerIncludes
 			}
+			if rank.SaferPlexRating {
+				rank.Viewer.RatingCap = viewer.RatingCap
+			}
 
 		}
 		predicate, args := rank.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)
@@ -1018,15 +1027,37 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	if kind == "last_viewed" {
-		return s.browseLastViewed(ctx, q, plan, hasFacets, parentRef, level, tally, desc, limit)
+		return s.browseLastViewed(ctx, q, plan, hasFacets, parentRef, level, tally, desc, limit, q.Offset)
 	}
 
 	if kind == "field" {
+		if q.Offset > 0 {
+			skip := s.skipIndexedField
+			if q.CollectionID > 0 {
+				skip = s.skipCollectionField
+			}
+			next, skipped, _, err := skip(ctx, q, plan, fieldSort, parsedCursor, desc, q.Offset)
+			if err != nil {
+				return BrowsePage{}, err
+			}
+			if next == "" {
+				return BrowsePage{Total: skipped, TotalExact: true}, nil
+			}
+			parsedCursor, err = decodeBrowseCursor(next)
+			if err != nil {
+				return BrowsePage{}, err
+			}
+		}
 		return s.browseIndexedField(ctx, q, plan, tally, fieldSort, parsedCursor, hasFacets, parentRef, level, desc, limit)
 	}
 
 	var items []core.KindItem
-	if col == "released" {
+	if col == "released" && q.Offset > 0 {
+		items, err = s.browseReleasedOffset(ctx, plan, desc, limit+1, q.Offset)
+	} else if q.Offset > 0 {
+		querySQL, queryArgs := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, prefixedItemCols("i."), plan.baseWhere, plan.baseArgs, browseOrderBy(col, desc), limit+1, q.Offset)
+		items, err = s.queryItems(ctx, querySQL, queryArgs, false)
+	} else if col == "released" {
 		items, err = s.browseReleased(ctx, plan, parsedCursor, desc, limit+1)
 	} else if q.OrderedLibrary && q.CollectionID == 0 && (col == "added_at" || col == "sort_title") {
 		items, err = s.browseRanges(ctx, plan, libraryBrowseRanges(plan, col, kind, parsedCursor, desc), browseOrderBy(col, desc), limit+1)
@@ -1068,7 +1099,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 		}
 	}
 
-	total, totalExact, err := s.resolveBrowseTotal(ctx, q, plan, hasFacets, parentRef, tally, !hasCursor && nextCursor == "", len(items))
+	total, totalExact, err := s.resolveBrowseTotal(ctx, q, plan, hasFacets, parentRef, tally, !hasCursor && q.Offset == 0 && nextCursor == "", len(items))
 	if err != nil {
 		return BrowsePage{}, err
 	}
@@ -1801,7 +1832,7 @@ func (s *Service) resolveBrowseTotal(
 	if tally.totalExact {
 		return tally.total, true, nil
 	}
-	if q.CollectionID > 0 && q.TitleFilter == nil {
+	if q.CollectionID > 0 && q.TitleFilter == nil && !core.ExactListingTotal(ctx) {
 		col, _, _, _ := parseBrowseSort(q)
 		if col != "rating_key" {
 			return itemCount, false, nil
@@ -1812,7 +1843,7 @@ func (s *Service) resolveBrowseTotal(
 	}
 
 	isPG := store.DialectOf(s.db) == store.Postgres
-	if core.BoundedItemTotals(ctx) {
+	if core.BoundedItemTotals(ctx) && !core.ExactListingTotal(ctx) {
 		query, args := plan.countQuery(isPG, true)
 		var total int
 		err := store.ScanRead(ctx, s.catalogueReader(ctx), query, args, &total)
@@ -1826,7 +1857,10 @@ func (s *Service) resolveBrowseTotal(
 
 	// Filtered collection counts depend on the collection membership epoch
 	// in addition to the source catalogue revision.
-	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
+	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil && !core.ExactListingTotal(ctx)) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
+	if core.ExactListingTotal(ctx) && q.ProjectedVisibility != "" {
+		cacheable = false
+	}
 	var (
 		ckey   string
 		gen    uint64

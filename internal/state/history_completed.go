@@ -56,7 +56,7 @@ func (s *State) CompletedBetween(ctx context.Context, userID int64, from, to tim
 	WHERE h.user_id=? AND h.completed=1 AND h.viewed_at>=? AND h.viewed_at<?
 	AND NOT EXISTS (SELECT 1 FROM ` + later + `
 		WHERE later.user_id=h.user_id AND later.completed=1 AND later.rating_key=h.rating_key
-		AND later.viewed_at<? AND (later.viewed_at,later.id)>(h.viewed_at,h.id))`
+		AND later.viewed_at<? AND (later.viewed_at,later.id)>(h.viewed_at,h.id) LIMIT 1 OFFSET 0)`
 	args := []any{userID, from.UnixNano(), to.UnixNano(), to.UnixNano()}
 	if len(kinds) > 0 {
 		list := make([]string, len(kinds))

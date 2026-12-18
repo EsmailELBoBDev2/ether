@@ -936,26 +936,28 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	snapshot := func(values, source string) string {
 		return "COALESCE(CAST((SELECT " + array + "(" + values + ") FROM " + source + ") AS TEXT),'[]')"
 	}
-	showKeys, showBound := c.hydrationKeys(showArgs)
-	if len(showArgs) <= inlineKeyLimit {
-		showKeys = "VALUES " + strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(showArgs)), ",")
+	dialect := store.DialectOf(c.db)
+	showKeys := make([]int64, len(showArgs))
+	for i, arg := range showArgs {
+		showKeys[i] = arg.(int64)
 	}
+	showSource, showBound := store.IntegerKeyRows(dialect, showKeys)
 	// Only later episodes need sibling counts to get the absolute number.
-	var countArgs []any
-	for _, arg := range showArgs {
-		if needsSeasonCounts[core.RatingKey(arg.(int64))] {
-			countArgs = append(countArgs, arg)
+	var countKeys []int64
+	for _, key := range showKeys {
+		if needsSeasonCounts[core.RatingKey(key)] {
+			countKeys = append(countKeys, key)
 		}
 	}
 	seasonCounts := "'[]'"
 	seasonRows := "catalog_titles s" + c.indexedBy("catalog_titles_show_seasons")
 	var bound []any
-	if len(countArgs) != 0 {
-		countKeys, countBound := c.hydrationKeys(countArgs)
-		seasonCounts = "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
-			snapshot(tuple+"(s.season,s.child_count) ORDER BY s.key", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+	if len(countKeys) != 0 {
+		countSource, countBound := store.IntegerKeyRows(dialect, countKeys)
+		seasonCounts = "CASE WHEN wanted.key IN (" + countSource + ") THEN " +
+			snapshot(tuple+"(s.key,s.season,s.child_count)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
 			" ELSE '[]' END"
-		bound = countBound
+		bound = []any{countBound}
 	}
 	// Recover a show's total episodes from its canonical season rows when
 	// leaf_count is 0 (e.g. wiped by an earlier non-TMDB provider refresh),
@@ -965,13 +967,13 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	leafTotal := "CASE WHEN COALESCE(t.leaf_count,0)>0 THEN t.leaf_count " +
 		"WHEN NOT EXISTS (SELECT 1 FROM " + seasonRows + " WHERE " + canonicalSeason + " AND s.child_count<=0) " +
 		"THEN COALESCE((SELECT SUM(s.child_count) FROM " + seasonRows + " WHERE " + canonicalSeason + "),0) ELSE 0 END"
-	q := `WITH wanted(key) AS (` + showKeys + `)
+	q := `WITH wanted(key) AS (` + showSource + `)
 SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COALESCE(t.original_title,''),
 	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),` + leafTotal + `,
 	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
 		snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
 		" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, append(showBound, bound...)...)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, append([]any{showBound}, bound...)...)
 	if err != nil {
 		return err
 	}
@@ -994,14 +996,22 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 		}
 		row.counted = needsSeasonCounts[key]
 		if row.counted {
-			var pairs [][2]int
+			var pairs [][3]int64
 			if err = json.Unmarshal(seasons, &pairs); err != nil {
 				return err
 			}
 			if len(pairs) != 0 {
 				row.seasonCounts = make(map[int]int, len(pairs))
+				// The old ordered aggregate kept the highest key for a
+				// duplicate season number. Keep that tie break in this
+				// keyed batch without sorting catalog_titles in SQL.
+				bestKey := make(map[int]int64, len(pairs))
 				for _, pair := range pairs {
-					row.seasonCounts[pair[0]] = pair[1]
+					season := int(pair[1])
+					if previous, ok := bestKey[season]; !ok || pair[0] > previous {
+						bestKey[season] = pair[0]
+						row.seasonCounts[season] = int(pair[2])
+					}
 				}
 			}
 		}

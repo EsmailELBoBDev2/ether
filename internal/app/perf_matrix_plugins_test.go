@@ -244,6 +244,13 @@ func installPerfMatrixVelaCatalogue(ctx context.Context, a *App, viewer perfharn
 			item := items[1]
 			item.ID = fmt.Sprintf("sweep-track-%04d", i)
 			item.Title = fmt.Sprintf("Sweep track %04d", i)
+			if i >= 100 {
+				// Keep the same Drama shelf while growing the music library.
+				// Otherwise cloning one track makes a narrow facet broad.
+				item.Fields = map[string]json.RawMessage{
+					"genre": json.RawMessage(`"Classical"`), "contentRating": json.RawMessage(`"G"`),
+				}
+			}
 			items = append(items, item)
 		}
 	}
@@ -350,6 +357,13 @@ func installPerfMatrixMediaBrowserMusic(ctx context.Context, a *App, viewer perf
 			item := items[1]
 			item.ID = fmt.Sprintf("sweep-track-%04d", i)
 			item.Title = fmt.Sprintf("Sweep track %04d", i)
+			if i >= 100 {
+				// Keep the same Drama shelf while growing the music library.
+				// Otherwise cloning one track makes a narrow facet broad.
+				item.Fields = map[string]json.RawMessage{
+					"genre": json.RawMessage(`"Classical"`), "contentRating": json.RawMessage(`"G"`),
+				}
+			}
 			items = append(items, item)
 		}
 	}

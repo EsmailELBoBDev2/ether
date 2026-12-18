@@ -327,18 +327,16 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 	return c.gateWithPlaybackPins(alias, "("+strings.Join(parts, " AND ")+")", f, nowTS, args)
 }
 
-func (c *Catalog) publishedShowPredicate(keys []core.RatingKey, f core.Filter) (string, []any) {
-	member, args := c.keyMembership("t.key", false, keys)
+// publishedShowRows probes the requested keys before evaluating the shared
+// paging gate. This keeps either engine from driving the query by release
+// date or scanning other shows for a small response.
+func (c *Catalog) publishedShowRows(keys []core.RatingKey, f core.Filter, columns string) (string, []any) {
 	now := c.now().Unix()
 	gate, gateArgs := c.showGateSQL("t", f, now)
 	if f.GateShowAired {
 		gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, now, gateArgs)
 	}
-	if gate != "" {
-		member += " AND (" + gate + ")"
-		args = append(args, gateArgs...)
-	}
-	return member, args
+	return keyedTitleRows(c.db, columns, "", gate) + " /* published discovery shows */", append([]any{ratingKeyJSON(keys)}, gateArgs...)
 }
 
 // PublishedDiscoveryEvidence checks show and release evidence for one batch.
@@ -357,9 +355,9 @@ func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, release
 	var queries []string
 	var args []any
 	if len(shows) > 0 {
-		member, keys := c.publishedShowPredicate(shows, f)
-		queries = append(queries, "SELECT t.key,TRUE,FALSE,CAST(0 AS BIGINT),FALSE FROM catalog_titles t WHERE "+member)
-		args = append(args, keys...)
+		query, showArgs := c.publishedShowRows(shows, f, "t.key,TRUE,FALSE,CAST(0 AS BIGINT),FALSE")
+		queries = append(queries, query)
+		args = append(args, showArgs...)
 	}
 	if len(releases) > 0 && f.GatePolicy != "" {
 		source := "SELECT CAST(value AS BIGINT) AS key FROM json_each(?)"
@@ -415,8 +413,8 @@ func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.Ratin
 	if len(keys) == 0 {
 		return visible, nil
 	}
-	member, args := c.publishedShowPredicate(keys, f)
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT t.key FROM catalog_titles t WHERE "+member, args...)
+	query, args := c.publishedShowRows(keys, f, "t.key")
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, args...)
 	if err != nil {
 		return nil, err
 	}

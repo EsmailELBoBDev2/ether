@@ -1135,7 +1135,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.Intent.Estimate {
 		var info core.MediaInfo
 		if chosen != nil {
-			info = chosen.Info
+			info = chosen.PlaybackFacts()
 		} else {
 			info = b.deps.Playback.Estimate(ctx, title, req.Caps)
 		}
@@ -1296,7 +1296,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
 			audio := ""
-			if track, _ := selectedOfferedAudio(&req.Intent, offered.Info); track != nil {
+			if track, _ := selectedOfferedAudio(&req.Intent, offered.PlaybackFacts()); track != nil {
 				audio = track.Language
 			}
 			ps, err = core.RetryVersionCopy(ctx, offered, audio, err, func(copyCtx context.Context, slot string) (*core.PlaySession, error) {

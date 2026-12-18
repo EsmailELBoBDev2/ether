@@ -725,6 +725,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		s.write(w, r, mc)
 	case errors.Is(err, frontend.ErrNotFound):
 		writeHTTPError(w, http.StatusNotFound)
+	case errors.Is(err, frontend.ErrForbidden):
+		writeHTTPError(w, http.StatusForbidden)
 	case errors.Is(err, frontend.ErrUnauthorized):
 		writeHTTPError(w, http.StatusUnauthorized)
 	case errors.Is(err, frontend.ErrStreamLimit), errors.Is(err, frontend.ErrTooManyTranscodes):

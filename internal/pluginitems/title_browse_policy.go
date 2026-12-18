@@ -1,6 +1,7 @@
 package pluginitems
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -17,9 +19,14 @@ import (
 
 type TitleRankPolicy struct {
 	Viewer            libraryfilter.PluginTitlePolicy
+	ViewerID          int64
+	LibraryPolicy     *libraryfilter.Filter
+	ScopePolicy       *libraryfilter.Filter
+	CollectionID      int64
 	Decl              plugins.MediaKindMeta
 	LevelTypes        map[core.MediaType][]string
 	ProbeGenreByItem  bool
+	CollectionCard    bool
 	IndexedGenreFacts bool
 	SaferPlexRating   bool
 }
@@ -37,10 +44,23 @@ func (p TitleRankPolicy) DurationFields() []string {
 
 // ProjectedListingVisibility builds a shared predicate for the ordered
 // page and its count, using the identities exposed by each listing source.
-func (s *Service) ProjectedListingVisibility(rank TitleRankPolicy, collection bool) (string, []any) {
+func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRankPolicy, collection bool) (string, []any) {
 	rank.IndexedGenreFacts = true
 	dialect := store.DialectOf(s.db)
 	isPG := dialect == store.Postgres
+	if isPG {
+		// The online upgrade can serve while the chunks are still running.
+		// Apply the equivalent projected policy until every fact is indexed.
+		rank.IndexedGenreFacts, _ = reqmemo.Do(ctx, "plugin-projected-text-backfill", func() (bool, error) {
+			var indexed bool
+			err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM schema_migrations WHERE component=? AND version=1
+)`, projectedTextBackfill).Scan(&indexed)
+			return indexed, err
+		})
+	}
+	// Use the collection-card level mapping for listings of non-video kinds.
+	rank.CollectionCard = true
 	return rank.predicate(dialect, memberKeySQL(collection),
 		positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false),
 		positiveRankField(isPG, rank.DurationFields(), true))
@@ -60,7 +80,7 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		genreList += " UNION ALL " + projectedTextValues(d, extraGenres)
 	}
 	fields := libraryfilter.PluginTitleProjection{
-		Key: key,
+		Key: key, Viewer: p.ViewerID,
 		Numbers: map[string]string{
 			"year": "i.year", "rating": "i.rating", "contentRating": "i.browse_display_level",
 			"popularity": "COALESCE(" + popularity + ",0)", "runtime": "COALESCE(" + duration + ",0)",
@@ -108,13 +128,24 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}
-	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode} {
+	types := []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode}
+	if p.CollectionCard {
+		var additional []core.MediaType
+		for typ := range p.LevelTypes {
+			if !slices.Contains(types, typ) {
+				additional = append(additional, typ)
+			}
+		}
+		slices.Sort(additional)
+		types = append(types, additional...)
+	}
+	for _, typ := range types {
 		levels := p.LevelTypes[typ]
 		if len(levels) == 0 {
 			continue
 		}
 		share := viewer.Movie
-		if typ != core.TypeMovie {
+		if typ != core.TypeMovie && !p.CollectionCard || typ == core.TypeShow || typ == core.TypeSeason || typ == core.TypeEpisode {
 			share = viewer.Show
 		}
 		var group []string
@@ -281,4 +312,16 @@ func projectedTextValues(d store.Dialect, fields []string) string {
 		return "SELECT trim(v#>>'{}') AS value FROM jsonb_each(i.fields::jsonb) f CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(f.value) WHEN 'array' THEN f.value WHEN 'string' THEN jsonb_build_array(f.value) ELSE '[]'::jsonb END) vals(v) WHERE f.key IN (" + keys + ") AND jsonb_typeof(v)='string' AND trim(v#>>'{}')<>''"
 	}
 	return "SELECT trim(v.value) AS value FROM json_each(i.fields) f CROSS JOIN json_each(CASE f.type WHEN 'array' THEN f.value WHEN 'text' THEN json_array(f.value) ELSE '[]' END) v WHERE f.key IN (" + keys + ") AND v.type='text' AND trim(v.value)<>''"
+}
+
+// CollectionCardRank applies a live browse policy to an indexed plugin item
+// reference even when this viewer has no published shelf generation yet.
+func (s *Service) CollectionCardRank(rank TitleRankPolicy) (string, []any, error) {
+	d := store.DialectOf(s.db)
+	rank.ProbeGenreByItem = true
+	rank.CollectionCard = true
+	predicate, args := rank.predicate(d, pluginRatingKeySQL("i.seq"),
+		positiveRankField(d == store.Postgres, []string{"popularity", "fans", "listeners"}, false),
+		positiveRankField(d == store.Postgres, rank.DurationFields(), true))
+	return predicate, args, nil
 }

@@ -108,6 +108,27 @@ func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fet
 	})
 }
 
+// A required canonical TV read waits for the committed snapshot or caller
+// cancellation. The same finite set of slots also serves background reads.
+func (c *Catalog) waitForTVPublication(ctx context.Context, refreshKey string, fetch func(context.Context) error) error {
+	return core.DuringPublicationWait(ctx, func() error {
+		h := c.startHydration(ctx, refreshKey, true, nil, func(bg context.Context) (any, error) {
+			return nil, fetch(bg)
+		})
+		if h == nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return context.Canceled
+		}
+		err := waitForHydration(ctx, h)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	})
+}
+
 // A waiter deadline is pending only while the requested job still owns work.
 func waitForHydration(ctx context.Context, h *hydration) error {
 	select {
@@ -218,12 +239,14 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		bg = store.WithoutCatalogueRead(store.DetachQueryStats(bg))
 	}
 	var cancel context.CancelFunc
-	if strings.HasPrefix(refreshKey, "show:") ||
-		(strings.HasPrefix(refreshKey, "season:") && !strings.HasSuffix(refreshKey, ":credits")) ||
-		strings.HasPrefix(refreshKey, "order-manifest:") ||
-		strings.HasPrefix(refreshKey, "order-season:") {
+	canonicalTV := strings.HasPrefix(refreshKey, "show:") ||
+		(strings.HasPrefix(refreshKey, "season:") && !strings.HasSuffix(refreshKey, ":credits"))
+	if canonicalTV {
 		// A required reader can join any TV flight, even one admitted by
 		// a browse. Keep its publication alive until completion or shutdown.
+		bg, cancel = c.publicationLifecycleContext(ctx)
+		bg = context.WithValue(bg, hydrationPublicationKey{}, h)
+	} else if strings.HasPrefix(refreshKey, "order-manifest:") || strings.HasPrefix(refreshKey, "order-season:") {
 		bg, cancel = c.publicationContext(ctx)
 		bg = context.WithValue(bg, hydrationPublicationKey{}, h)
 	} else {
@@ -233,6 +256,9 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		defer c.background.Done()
 		defer cancel()
 		h.val, h.err = fetch(bg)
+		if canonicalTV && bg.Err() == nil && store.PostgresWriterTimedOut(h.err) {
+			h.err = errors.Join(core.ErrDetailPending, h.err)
+		}
 		if h.err != nil && bg.Err() == nil && !h.isPublished() && !errors.Is(h.err, core.ErrDetailPending) {
 			c.noteRefreshMiss(refreshKey, h.err)
 		}
@@ -322,8 +348,8 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, joinDisc
 		}
 		job = &hydration{done: make(chan struct{})}
 		c.coldSeasonLoads[showID] = job
-		worker, cancel := c.publicationContext(ctx)
-		worker = core.WithColdPublicationWait(context.WithValue(worker, waitBudgetKey{}, struct{}{}), 2*time.Minute)
+		worker, cancel := c.publicationLifecycleContext(ctx)
+		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
 		go func() {
 			defer c.background.Done()
 			defer cancel()
@@ -335,7 +361,23 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, joinDisc
 		}()
 	}
 	c.hydrateMu.Unlock()
-	return joinedDiscovery, waitSeasonLoad(ctx, job)
+	if core.ColdPublicationWait(ctx) <= 0 {
+		select {
+		case <-job.done:
+			return joinedDiscovery, job.err
+		default:
+			return joinedDiscovery, core.ErrDetailPending
+		}
+	}
+	err = core.DuringPublicationWait(ctx, func() error {
+		select {
+		case <-job.done:
+			return job.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	return joinedDiscovery, err
 }
 
 func waitSeasonLoad(ctx context.Context, job *hydration) error {
@@ -440,13 +482,13 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	job := &hydration{done: make(chan struct{})}
 	c.seasonLoading[showID] = job
 	c.hydrateMu.Unlock()
-	bg, cancel := c.publicationContext(ctx)
+	bg, cancel := c.publicationLifecycleContext(ctx)
 	go func() {
 		defer c.background.Done()
 		defer cancel()
 		worker := core.WithColdDetail(core.WithCompleteEpisodeList(bg, core.ShowKey(showID)), core.ShowKey(showID))
 		worker = context.WithValue(worker, deferAiredCountsKey{}, true)
-		worker = core.WithColdPublicationWait(context.WithValue(worker, waitBudgetKey{}, struct{}{}), 2*time.Minute)
+		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
 		if len(seasons) == 0 {
 			_, job.err = c.ensureShow(worker, showID)
 			if job.err == nil {
@@ -456,7 +498,9 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 				flight := c.hydrating[showRefreshKey(showID)]
 				c.hydrateMu.Unlock()
 				if flight != nil {
-					_ = waitForHydration(worker, flight)
+					if err := waitForHydration(worker, flight); errors.Is(err, core.ErrDetailPending) {
+						job.err = err
+					}
 				}
 			}
 			if job.err == nil {
@@ -491,7 +535,11 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		if err := worker.Err(); err != nil {
 			job.err = err
 		}
-		c.seasonLoaded[showID] = refreshFailure{at: c.now(), err: job.err}
+		if errors.Is(job.err, core.ErrDetailPending) {
+			delete(c.seasonLoaded, showID)
+		} else {
+			c.seasonLoaded[showID] = refreshFailure{at: c.now(), err: job.err}
+		}
 		delete(c.seasonLoading, showID)
 		close(job.done)
 		c.hydrateMu.Unlock()

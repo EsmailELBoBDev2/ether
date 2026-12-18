@@ -117,7 +117,7 @@ func (s surfaceLiveTV) ReadChannelSelection(ctx context.Context, v *core.Viewer,
 func (s surfaceLiveTV) ChannelSelectionRevision(ctx context.Context) (frontend.LiveChannelRevision, error) {
 	var rev frontend.LiveChannelRevision
 	err := s.app.db.QueryRowContext(ctx, `SELECT v.generation, c.generation
-		FROM viewer_policy_epoch v CROSS JOIN livetv_channel_epoch c WHERE v.id=1 AND c.id=1`).Scan(&rev.Policy, &rev.Lineup)
+		FROM viewer_policy_generation v CROSS JOIN livetv_channel_epoch c WHERE v.id=1 AND c.id=1`).Scan(&rev.Policy, &rev.Lineup)
 	rev.Hidden = !s.appsOffered()
 	return rev, err
 }
@@ -1134,6 +1134,23 @@ func (s surfaceLiveTV) SampleOnNow(ctx context.Context, u *frontend.User, now ti
 		return h.SampleOnNow(s.withApp(ctx), viewer, now, limit)
 	}
 	return nil, nil, frontend.ErrNotAvailable
+}
+
+func (s surfaceLiveTV) GuideShelf(ctx context.Context, u *frontend.User, from, until time.Time, category string, limit int) ([]frontend.LiveTVProgramme, []frontend.LiveTVChannel, error) {
+	if !s.appsOffered() {
+		return nil, nil, core.ErrNotAvailable
+	}
+	viewer, err := s.viewer(ctx, u)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = s.withApp(ctx)
+	_, programmes, err := s.app.livetv.GuideShelf(ctx, viewer, from, until, category, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, channels, err := s.FilterDiscovery(ctx, viewer, livetv.ToFrontendProgrammes(programmes))
+	return items[:min(len(items), limit)], channels, err
 }
 
 func (s surfaceLiveTV) FilterDiscovery(ctx context.Context, u *frontend.User, ps []frontend.LiveTVProgramme) ([]frontend.LiveTVProgramme, []frontend.LiveTVChannel, error) {

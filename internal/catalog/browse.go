@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -598,6 +599,14 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if items, err = c.queryListRows(ctx, q.ListRows, query, append(queryArgs, limit, offset)...); err != nil {
 			return core.Page{}, err
 		}
+	case len(resolvedStudios) > 0 && (q.Sort == core.SortTitle || q.Sort == core.SortContentRating):
+		query, args, err := c.rareStudioPageSQL(q, cfg, nowTS, resolvedStudios)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...); err != nil {
+			return core.Page{}, err
+		}
 	default:
 		if items, err = c.queryPagedTitles(ctx, query, append(queryArgs, limit, offset)...); err != nil {
 			return core.Page{}, err
@@ -720,6 +729,24 @@ func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpe
 		b.WriteString(dir)
 	}
 	return b.String()
+}
+
+// rareStudioPageSQL starts from exact studio postings. The lateral LIMIT keeps
+// the title lookup parameterized by each distinct key, so PostgreSQL sorts the
+// matches after the lookups instead of walking a catalogue-wide order index.
+func (c *Catalog) rareStudioPageSQL(q core.BrowseQuery, cfg config.Catalog, nowTS int64, names []any) (string, []any, error) {
+	f := q.Filter
+	f.Studio, f.Studios = "", nil // The source already applies the positive any-of filter.
+	conditions, args, err := c.browseConditions(f, false, browseAllTiers, cfg, nowTS, false, f.IncludeKeys != nil, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	query := "SELECT " + prefixedCols("t") +
+		" FROM (SELECT DISTINCT s.key FROM catalog_studios s WHERE s.studio IN (" + placeholders(len(names)) + ")) studio_matches" +
+		" CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=studio_matches.key LIMIT 1) t" +
+		" WHERE " + strings.Join(conditions, " AND ") +
+		" ORDER BY " + browseOrder(q) + browseKeyOrder("t", q) + " LIMIT ? OFFSET ?"
+	return query, append(slices.Clone(names), args...), nil
 }
 
 func browseOrder(q core.BrowseQuery) string {
@@ -898,8 +925,14 @@ func flagInt(b bool) int {
 // (viewer, date windows, rule preview, availability keys) left zero so
 // membership is a property of the saved filter alone, not of who is asking.
 func (c *Catalog) TitleInFilter(ctx context.Context, f core.Filter, key core.RatingKey) (bool, error) {
-	members, err := c.TitlesInFilter(ctx, f, []core.RatingKey{key})
-	return members[key], err
+	load := func() (bool, error) {
+		members, err := c.TitlesInFilter(ctx, f, []core.RatingKey{key})
+		return members[key], err
+	}
+	if !reqmemo.PageSnapshot(ctx) {
+		return load()
+	}
+	return reqmemo.Snapshot(ctx, fmt.Sprintf("catalog:membership:%p:%d:%s", c, key, core.BrowseFilterKey(membershipFilter(f))), load)
 }
 
 // TitlesInFilter checks a batch of candidate keys in one indexed query.
@@ -1634,7 +1667,10 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	case resolvedStudios != nil && len(resolvedStudios) == 0:
 		conds = append(conds, "1=0")
 	case len(resolvedStudios) > 0:
-		byStudio(placeholders(len(resolvedStudios)), resolvedStudios)
+		// Resolve the posting keys once for predicate-only callers such as counts and seeks.
+		keys := `SELECT s.key FROM catalog_studios s WHERE s.studio IN (` + placeholders(len(resolvedStudios)) + `)`
+		conds = append(conds, c.keySubqueryCondition("t.key", keys))
+		args = append(args, resolvedStudios...)
 	case len(f.Studios) > 0:
 		names, nameArgs, _ := c.positiveStudioNames(f)
 		byStudio(names, nameArgs)

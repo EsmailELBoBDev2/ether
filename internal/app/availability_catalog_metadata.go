@@ -65,10 +65,6 @@ func (c *availabilityCatalog) DiscoveryVisibleForViewer(u *core.User, t *core.Ti
 	return c.Catalog.DiscoveryVisibleForViewer(u, t)
 }
 
-func (c *availabilityCatalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	return c.Catalog.Get(ctx, key)
-}
-
 func (c *availabilityCatalog) HasPlaybackPin(key core.RatingKey) bool {
 	return c.Catalog.HasPlaybackPin(key)
 }

@@ -21,6 +21,13 @@ type availabilityCatalog struct {
 	protocol  core.Protocol
 }
 
+func (c *availabilityCatalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	if c.protocol == "plex" && c.app != nil {
+		return c.app.plexCatalogueTitle(ctx, key)
+	}
+	return c.Catalog.Get(ctx, key)
+}
+
 func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
 	var err error
 	q.Filter, err = c.listingFilter(ctx, q.Filter)

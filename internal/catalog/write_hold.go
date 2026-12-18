@@ -121,7 +121,12 @@ func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Cont
 	retry, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	retryErr := store.RetryWrite(retry, 10*time.Second, func(attempt context.Context) error {
-		err = write(attempt)
+		for {
+			err = write(attempt)
+			if !errors.Is(err, errAliasLockScopeChanged) || attempt.Err() != nil {
+				break
+			}
+		}
 		if catalogTransactionAborted(err) {
 			return err
 		}
@@ -134,6 +139,9 @@ func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Cont
 }
 
 func catalogTransactionAborted(err error) bool {
+	if errors.Is(err, errAliasLockScopeChanged) {
+		return true
+	}
 	var pgErr interface{ SQLState() string }
 	if !errors.As(err, &pgErr) {
 		return false
@@ -160,7 +168,13 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, budget time.Duration, opts 
 		return 0, err
 	}
 	defer releaseBG()
-	tx, err := store.WorkDB(ctx, c.db).BeginTx(work, opts)
+	db := store.WorkDB(ctx, c.db)
+	var tx *sql.Tx
+	if ctx.Value(publicationWriterKey{}) == true {
+		tx, err = store.BeginBackgroundWriteTx(work, db, opts)
+	} else {
+		tx, err = db.BeginTx(work, opts)
+	}
 	if err != nil {
 		return 0, err
 	}

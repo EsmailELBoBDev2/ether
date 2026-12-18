@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -55,6 +54,28 @@ func BackgroundDB(db *sql.DB) *sql.DB {
 		return pools.(postgresWorkPools).background
 	}
 	return db
+}
+
+// BeginBackgroundWriteTx applies server-side limits for this writer
+// transaction. Other work on the pooled connection keeps its own settings.
+func BeginBackgroundWriteTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions) (*sql.Tx, error) {
+	tx, err := db.BeginTx(ctx, opts)
+	if err != nil || DialectOf(db) != Postgres {
+		return tx, err
+	}
+	ms := writerBusyTimeout.Milliseconds()
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
+		"SET LOCAL lock_timeout = %d; SET LOCAL statement_timeout = %d", ms, ms)); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// PostgresWriterTimedOut identifies a server-aborted lock wait or statement.
+func PostgresWriterTimedOut(err error) bool {
+	var pgErr interface{ SQLState() string }
+	return errors.As(err, &pgErr) && (pgErr.SQLState() == "55P03" || pgErr.SQLState() == "57014")
 }
 
 func postgresAuxPool(cfg *pgx.ConnConfig, name string, capacity int, opts ...stdlib.OptionOpenDB) *sql.DB {
@@ -262,9 +283,10 @@ func byteOrderCollation(c string) bool {
 	return false
 }
 
-// migratePostgres holds the schema advisory lock across the migration.
-// Ordinary steps are atomic; chunked applies can commit durable checkpoints.
-// The gate is consulted under the lock before any changes are applied.
+// migratePostgres applies all pending migrations in one transaction holding
+// a transaction-scoped advisory lock, so concurrently starting nodes
+// migrate exactly once and a failed migration leaves nothing half-applied.
+// gate, when set, is consulted under the lock before anything is applied.
 func migratePostgres(ctx context.Context, db *sql.DB, gate MigrationGate, progress func(Progress)) error {
 	return migratePostgresWithLog(ctx, db, nil, gate, progress)
 }
@@ -273,21 +295,14 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 	if log == nil {
 		log = storeLog()
 	}
-	conn, err := db.Conn(ctx)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	// Discard the session even if cancellation made lock acquisition uncertain.
-	defer conn.Raw(func(any) error { return driver.ErrBadConn })
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(?, hashtext(current_schema()))`, migrationLockKey); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, migrationLockKey); err != nil {
 		return fmt.Errorf("store: migration lock: %w", err)
 	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, TranslateDDL(createMigrationsTable)); err != nil {
 		return err
 	}
@@ -322,10 +337,17 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			}
 		}
 	}
-	steps := pendingFor(ctx)
-	if deferIndexes, _ := ctx.Value(deferPostgresIndexesKey{}).(bool); deferIndexes && len(applied) != 0 {
+	steps, chunked := splitPostgresChunkMigrations(pendingFor(ctx))
+	if len(chunked) > 0 {
+		if _, err := tx.ExecContext(ctx, createMigrationProgress); err != nil {
+			return err
+		}
+	}
+	deferIndexes, _ := ctx.Value(deferPostgresIndexesKey{}).(bool)
+	if deferIndexes && len(applied) != 0 {
 		// Fresh schemas have no populated tables to index.
 		steps = slices.DeleteFunc(steps, func(m migration) bool { return len(deferredPostgresIndexes(m)) != 0 })
+		chunked = nil
 	}
 	seeded := map[string]bool{}
 	total, done := 0, 0
@@ -362,31 +384,8 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 		// instead of the SQL. sqlFor returns the RegisterDialect override when
 		// one exists (auth/4 drops NOT NULL).
 		if m.pgApply != nil {
-			for {
-				err := m.pgApply(ctx, tx)
-				if !errors.Is(err, ErrPostgresMigrationMore) {
-					if err != nil {
-						return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
-					}
-					break
-				}
-				if len(seeded) > 0 {
-					if err := advanceIdentities(ctx, tx, seeded); err != nil {
-						return err
-					}
-					clear(seeded)
-				}
-				if err := tx.Commit(); err != nil {
-					return err
-				}
-				next, err := conn.BeginTx(ctx, nil)
-				if err != nil {
-					return err
-				}
-				tx = next
-				if err := tunePostgresUpgrade(ctx, tx); err != nil {
-					return err
-				}
+			if err := m.pgApply(ctx, tx); err != nil {
+				return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
 			}
 		} else if _, err := tx.ExecContext(ctx, m.sqlFor(Postgres)); err != nil {
 			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
@@ -404,7 +403,10 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return finishPostgresChunkMigrations(ctx, db, gate, chunked)
 }
 
 // tunePostgresUpgrade asks the server to check the client connection during

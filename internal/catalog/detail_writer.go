@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -117,19 +118,20 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 	}
 	// Not cancelled with any one caller: a cancelled request must not fail
 	// the others' writes. The first writer's values (its query stats) see
-	// the batch's work. Bounded like a background refresh.
+	// the batch's work.
 	ctx := context.WithoutCancel(batch[0].ctx)
 	// A batch with a show publication must let the primary commit finish.
 	// Catalogue shutdown still releases its workers and their store access.
+	var cancel context.CancelFunc
 	for _, w := range batch {
 		if w.item.t.Type == core.TypeShow && w.ctx.Value(hydrationPublicationKey{}) != nil {
-			var cancel context.CancelFunc
-			ctx, cancel = c.publicationContext(ctx)
-			defer cancel()
+			ctx, cancel = c.publicationLifecycleContext(ctx)
 			break
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	if cancel == nil {
+		ctx, cancel = context.WithTimeout(ctx, time.Minute)
+	}
 	defer cancel()
 	var flush func([]detailWrite)
 	flush = func(ws []detailWrite) {
@@ -137,8 +139,8 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 		for i, w := range ws {
 			items[i] = w.item
 		}
-		// upsertTx gives every attempt a fresh execution budget, without
-		// extending this group's original one-minute lifetime.
+		// A slow chunk splits down to individual writes, which can finish
+		// without a chunk deadline.
 		b := budget
 		if len(ws) == 1 {
 			b = 0
@@ -182,9 +184,11 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 			}
 		}
 		if len(extra) > 0 || len(after) > 0 {
-			if err := c.upsertSummaryChunks(ctx, extra, budget, after...); err != nil && ctx.Err() == nil {
+			extrasCtx, stopExtras := context.WithTimeout(ctx, time.Minute)
+			if err := c.upsertSummaryChunks(extrasCtx, extra, budget, after...); err != nil && extrasCtx.Err() == nil {
 				c.log.Debug("catalog: detail recommendations not stored", "err", err)
 			}
+			stopExtras()
 		}
 		for _, w := range ws {
 			w.done <- nil
@@ -200,6 +204,105 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 // budgeted, so a heavy episode is stored rather than retried forever.
 func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o upsertOpts) error {
 	return c.upsertSeasonChunks(ctx, titles, o, nil, nil)
+}
+
+// Lock every batch title and its show parents before any statement can take
+// a credit, step-aside version or projection lock.
+func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, aliases sourceAliasLocks) error {
+	if len(aliases) == 0 && len(items) == 0 {
+		return nil
+	}
+	if len(aliases) > 0 {
+		if err := beginAliasLockSnapshot(ctx, tx); err != nil {
+			return err
+		}
+	}
+	var shows, children []int64
+	keys := aliases.appendKeys(make([]int64, 0, len(items)+len(aliases)))
+	for _, item := range items {
+		keys = append(keys, int64(item.t.Key))
+		switch item.t.Type {
+		case core.TypeSeason, core.TypeEpisode:
+			if item.t.ShowKey != 0 {
+				shows = append(shows, int64(item.t.ShowKey))
+			}
+			children = append(children, int64(item.t.Key))
+		}
+	}
+
+	// A row lock cannot cover a first insert. Reserve the keys in the
+	// title-match namespace, in numeric key order, before locking rows.
+	reserved := append(slices.Clone(keys), shows...)
+	slices.Sort(reserved)
+	reserved = slices.Compact(reserved)
+	for i, key := range reserved {
+		reserved[i] = store.LockHash("title-match:" + core.RatingKey(key).String())
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(locks.id)
+		FROM unnest(?::bigint[]) WITH ORDINALITY AS locks(id, position)
+		ORDER BY locks.position`, reserved); err != nil {
+		return err
+	}
+	_, err := store.LockCatalogueTitles(ctx, tx, keys, shows, children)
+	return err
+}
+
+func lockTitleBatchShows(ctx context.Context, tx *sql.Tx, keys []core.RatingKey) error {
+	if !containsChildTitle(keys) {
+		return nil
+	}
+	titleKeys := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		titleKeys = append(titleKeys, int64(key))
+	}
+	_, err := store.LockCatalogueShows(ctx, tx, nil, titleKeys)
+	return err
+}
+
+func containsChildTitle(keys []core.RatingKey) bool {
+	return slices.ContainsFunc(keys, func(key core.RatingKey) bool {
+		return key.Kind() == core.KindSeason || key.Kind() == core.KindEpisode
+	})
+}
+
+func containsMultipleShows(keys []core.RatingKey) bool {
+	var first core.RatingKey
+	for _, key := range keys {
+		if key.Kind() == core.KindShow {
+			if first != 0 && first != key {
+				return true
+			}
+			first = key
+		}
+	}
+	return false
+}
+
+// execTitleUpdate keeps standalone updates in autocommit unless the write
+// includes children or multiple shows and must acquire ordered show locks.
+// shows names the parents of children selected by show_key in the update.
+func (c *Catalog) execTitleUpdate(ctx context.Context, keys []core.RatingKey, shows []int64, query string, args ...any) (sql.Result, error) {
+	db := store.WorkDB(ctx, c.db)
+	if store.DialectOf(db) != store.Postgres || (len(shows) == 0 && !containsChildTitle(keys) && !containsMultipleShows(keys)) {
+		return db.ExecContext(ctx, query, args...)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	titleKeys := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		titleKeys = append(titleKeys, int64(key))
+	}
+	if _, err := store.LockCatalogueShows(ctx, tx, shows, titleKeys); err != nil {
+		return nil, err
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
 }
 
 // Keep the publication header with the final chunk, even when a retry splits
@@ -228,7 +331,8 @@ func (c *Catalog) upsertSeasonChunks(ctx context.Context, titles []core.Title, o
 			return nil
 		})
 		c.holds.seasonRows.observe(seasonRowHold, len(titles), held)
-		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || len(titles) <= 1 {
+		canSplit := errors.Is(err, context.DeadlineExceeded) || store.PostgresWriterTimedOut(err)
+		if !canSplit || ctx.Err() != nil || len(titles) <= 1 {
 			return err
 		}
 		n := len(titles) / 2

@@ -51,6 +51,9 @@ type diskCache struct {
 	queuedBytes int
 	idle        chan struct{}
 	stopping    chan struct{}
+	// legacyDone is closed when the background removal of the released
+	// cache format finishes. It is nil when startup removed all of it.
+	legacyDone chan struct{}
 }
 
 type diskWrite struct {
@@ -69,8 +72,17 @@ func newDiskCache(dir string, slots, maxEntry int) *diskCache {
 	if maxEntry <= 0 {
 		maxEntry = defaultDiskCacheMaxEntry
 	}
-	dropLegacyCache(dir)
-	return &diskCache{dir: dir, slots: slots, maxEntry: maxEntry, stopping: make(chan struct{})}
+	d := &diskCache{dir: dir, slots: slots, maxEntry: maxEntry, stopping: make(chan struct{})}
+	// Startup reads a bounded number of names. If the released format is
+	// still there, one background pass removes the rest in the same batches.
+	if !dropLegacyCache(dir, d.stopping, legacyStartupBatches) {
+		d.legacyDone = make(chan struct{})
+		go func() {
+			defer close(d.legacyDone)
+			dropLegacyCache(dir, d.stopping, 0)
+		}()
+	}
+	return d
 }
 
 func cacheDigest(sanitizedURL string) [sha256.Size]byte {
@@ -411,6 +423,9 @@ func (d *diskCache) close() {
 	if idle != nil {
 		<-idle
 	}
+	if d.legacyDone != nil {
+		<-d.legacyDone
+	}
 	d.dbMu.Lock()
 	defer d.dbMu.Unlock()
 	if d.db != nil {
@@ -419,34 +434,78 @@ func (d *diskCache) close() {
 	}
 }
 
+const (
+	// legacyBatchNames is how many names one directory read returns.
+	legacyBatchNames = 256
+	// legacyStartupBatches bounds the reads each shard gets during startup.
+	legacyStartupBatches = 8
+)
+
 // The released format had eight shards, each with 256 fixed slots. Remove
 // those files and any interrupted writes in bounded reads without recursing
 // or following symlinks. The top-level directory may itself be a mount point.
-func dropLegacyCache(dir string) {
+//
+// maxBatches limits the reads per shard; 0 reads each shard to the end. It
+// reports whether every shard directory is gone. A stop signal ends the work
+// between reads.
+func dropLegacyCache(dir string, stop <-chan struct{}, maxBatches int) bool {
+	done := true
 	for shard := range defaultDiskCacheSlots / 256 {
 		path := filepath.Join(dir, fmt.Sprintf("%02x", shard))
 		info, err := os.Lstat(path)
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			continue
+		if !dropLegacyShard(path, stop, maxBatches) {
+			done = false
 		}
-		for range 8 {
-			names, err := f.Readdirnames(256)
-			for _, name := range names {
-				if legacyCacheFile(name) {
-					_ = os.Remove(filepath.Join(path, name))
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-		_ = f.Close()
-		_ = os.Remove(path)
 	}
+	return done
+}
+
+// dropLegacyShard removes one shard's legacy files and then the directory.
+// It reports whether the directory is gone.
+func dropLegacyShard(path string, stop <-chan struct{}, maxBatches int) bool {
+	for {
+		removed, finished := dropLegacyNames(path, stop, maxBatches)
+		// Removal fails while the shard still holds files, including any
+		// that are not part of the released format.
+		if os.Remove(path) == nil {
+			return true
+		}
+		// Some systems skip names removed during a read, so read a shard
+		// again while the last full read still found legacy files.
+		if maxBatches != 0 || !finished || removed == 0 {
+			return false
+		}
+	}
+}
+
+// dropLegacyNames reads one shard once. It returns how many legacy files it
+// removed and whether it read the whole directory.
+func dropLegacyNames(path string, stop <-chan struct{}, maxBatches int) (removed int, finished bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	for batch := 0; maxBatches == 0 || batch < maxBatches; batch++ {
+		select {
+		case <-stop:
+			return removed, false
+		default:
+		}
+		names, err := f.Readdirnames(legacyBatchNames)
+		for _, name := range names {
+			if legacyCacheFile(name) && os.Remove(filepath.Join(path, name)) == nil {
+				removed++
+			}
+		}
+		if err != nil {
+			return removed, true
+		}
+	}
+	return removed, false
 }
 
 func legacyCacheFile(name string) bool {

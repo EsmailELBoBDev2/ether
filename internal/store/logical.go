@@ -258,7 +258,12 @@ func writeLogicalSnapshot(ctx context.Context, tx *sql.Tx, d Dialect, tables []s
 	}
 	var total int64
 	for _, t := range ordered {
-		n, err := exportTable(ctx, tx, enc, d, t)
+		source := t
+		if d == Postgres && t == "viewer_policy_epoch" && h.Migrations["viewer_policy"] >= 14 {
+			// Export the visible epoch with its committed markers folded in.
+			source = "viewer_policy_generation"
+		}
+		n, err := exportTable(ctx, tx, enc, d, t, source)
 		if err != nil {
 			return fmt.Errorf("export %s: %w", t, err)
 		}
@@ -294,12 +299,12 @@ func generatedColumns(ctx context.Context, q queryer, d Dialect, table string) (
 	return out, rows.Err()
 }
 
-func exportTable(ctx context.Context, tx *sql.Tx, enc *json.Encoder, d Dialect, table string) (int64, error) {
+func exportTable(ctx context.Context, tx *sql.Tx, enc *json.Encoder, d Dialect, table, source string) (int64, error) {
 	generated, err := generatedColumns(ctx, tx, d, table)
 	if err != nil {
 		return 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT * FROM `+quoteIdent(table))
+	rows, err := tx.QueryContext(ctx, `SELECT * FROM `+quoteIdent(source))
 	if err != nil {
 		return 0, err
 	}

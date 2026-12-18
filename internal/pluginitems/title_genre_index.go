@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -11,6 +12,8 @@ import (
 )
 
 var titleGenreAliases = []string{"genre", "genres", "tag", "tags"}
+
+const projectedTextBackfill = "plugin_projected_text_backfill"
 
 func extraTitleGenreFields(decl plugins.MediaKindMeta) []string {
 	return slices.DeleteFunc(projectedGenreFields(decl), func(field string) bool {
@@ -107,7 +110,7 @@ func titleGenrePredicate(d store.Dialect, extraFields, genres []string, byItem .
 // fields have no browse index. Index the raw text by item and field so a
 // manifest change can choose a different projection without rewriting items.
 func init() {
-	const version = 82
+	const version = 87
 	const table = "plugin_projected_text_facts"
 	const ddl = "CREATE TABLE " + table + " (item_ref TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL);\n" +
 		"CREATE INDEX plugin_projected_text_facts_item_field ON " + table + "(item_ref,field);\n"
@@ -123,7 +126,15 @@ DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
 CREATE TRIGGER plugin_projected_text_delete AFTER DELETE ON plugin_items BEGIN
 DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
 END;`)
-	store.RegisterPostgresApply("pluginitems", version, applyProjectedTextFactsPostgres)
+	store.RegisterDialect("pluginitems", version, store.Postgres, `
+CREATE TABLE IF NOT EXISTS plugin_projected_text_facts (
+ item_ref TEXT COLLATE "C" NOT NULL, field TEXT COLLATE "C" NOT NULL, value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plugin_projected_text_written (seq BIGINT PRIMARY KEY);
+`+projectedTextPostgresTrigger(true))
+	store.Register(projectedTextBackfill, 1, "")
+	store.RegisterAfterVersion(projectedTextBackfill, 1, "pluginitems", version)
+	store.RegisterPostgresChunks(projectedTextBackfill, 1, backfillProjectedTextChunk)
 	store.RegisterLocalTable(table)
 	store.RegisterRestore("pluginitems_projected_text", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
@@ -164,27 +175,23 @@ CREATE TRIGGER plugin_projected_text_sync AFTER INSERT OR UPDATE OF fields,item_
 FOR EACH ROW EXECUTE FUNCTION plugin_sync_projected_text();`
 }
 
-func applyProjectedTextFactsPostgres(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `
-CREATE TABLE IF NOT EXISTS plugin_projected_text_facts (
- item_ref TEXT COLLATE "C" NOT NULL, field TEXT COLLATE "C" NOT NULL, value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS plugin_projected_text_progress (id INT PRIMARY KEY, last_seq BIGINT NOT NULL);
-CREATE TABLE IF NOT EXISTS plugin_projected_text_written (seq BIGINT PRIMARY KEY);
-`); err != nil {
-		return err
+func backfillProjectedTextChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	const finish = "finish"
+	if cursor == finish {
+		// The finish cursor survives interruption between installing the
+		// final trigger and publishing the schema migration receipt.
+		_, err := tx.ExecContext(ctx, projectedTextPostgresTrigger(false)+`
+CREATE INDEX IF NOT EXISTS plugin_projected_text_facts_item_field ON plugin_projected_text_facts(item_ref,field);
+DROP TABLE IF EXISTS plugin_projected_text_written;`)
+		return cursor, err == nil, err
 	}
-	var cursor int64
-	err := tx.QueryRowContext(ctx, "SELECT last_seq FROM plugin_projected_text_progress WHERE id=1").Scan(&cursor)
-	if err == sql.ErrNoRows {
-		if _, err := tx.ExecContext(ctx, projectedTextPostgresTrigger(true)+`
-INSERT INTO plugin_projected_text_progress(id,last_seq) VALUES(1,0) ON CONFLICT DO NOTHING;`); err != nil {
-			return err
+	var after int64
+	if cursor != "" {
+		var err error
+		after, err = strconv.ParseInt(cursor, 10, 64)
+		if err != nil {
+			return cursor, false, err
 		}
-		return store.ErrPostgresMigrationMore
-	}
-	if err != nil {
-		return err
 	}
 	// The indexed seq walk locks this batch until its facts and checkpoint
 	// commit. Read the write markers in a fresh statement after locking.
@@ -192,25 +199,18 @@ INSERT INTO plugin_projected_text_progress(id,last_seq) VALUES(1,0) ON CONFLICT 
 	if err := tx.QueryRowContext(ctx, `
 SELECT MAX(seq) FROM (
  SELECT seq FROM plugin_items WHERE seq>? ORDER BY seq LIMIT 512 FOR SHARE
-) batch`, cursor).Scan(&last); err != nil {
-		return err
+) batch`, after).Scan(&last); err != nil {
+		return cursor, false, err
 	}
 	if !last.Valid {
-		_, err := tx.ExecContext(ctx, projectedTextPostgresTrigger(false)+`
-CREATE INDEX IF NOT EXISTS plugin_projected_text_facts_item_field ON plugin_projected_text_facts(item_ref,field);
-DROP TABLE IF EXISTS plugin_projected_text_written;
-DROP TABLE IF EXISTS plugin_projected_text_progress;`)
-		return err
+		return finish, false, nil
 	}
 	const source = `(SELECT p.item_ref,p.fields FROM plugin_items p WHERE p.seq>? AND p.seq<=?
  AND NOT EXISTS (SELECT 1 FROM plugin_projected_text_written w WHERE w.seq=p.seq)) i`
-	if _, err := tx.ExecContext(ctx, insertProjectedTextFacts(true, source), cursor, last.Int64); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, insertProjectedTextFacts(true, source), after, last.Int64); err != nil {
+		return cursor, false, err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE plugin_projected_text_progress SET last_seq=? WHERE id=1", last.Int64); err != nil {
-		return err
-	}
-	return store.ErrPostgresMigrationMore
+	return strconv.FormatInt(last.Int64, 10), false, nil
 }
 
 func insertProjectedTextFacts(pg bool, from string) string {

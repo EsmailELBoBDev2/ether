@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -530,7 +531,23 @@ func (a *App) cachedOrLocalPersonalGet(ctx context.Context, key core.RatingKey) 
 	if a == nil || a.catalog == nil {
 		return nil, core.ErrNotAvailable
 	}
-	return a.catalog.CachedGet(ctx, key)
+	if key.Kind() != core.KindMovie {
+		return a.catalog.CachedGet(ctx, key)
+	}
+	viewer, err := a.cachedTitleViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return a.cachedViewerTitle(ctx, viewer, key)
+}
+
+func (a *App) cachedTitleViewer(ctx context.Context) (*core.User, error) {
+	if id := core.CatalogViewerID(ctx); id > 0 && a.users != nil {
+		return reqmemo.Do(ctx, fmt.Sprintf("app:cached-title-viewer:%d", id), func() (*core.User, error) {
+			return a.experienceViewer(ctx, id)
+		})
+	}
+	return nil, nil
 }
 
 func (a *App) cachedOrLocalPersonalGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
@@ -544,8 +561,15 @@ func (a *App) cachedOrLocalPersonalGetMany(ctx context.Context, keys []core.Rati
 	}
 	var out map[core.RatingKey]core.Title
 	if len(catKeys) > 0 && a != nil && a.catalog != nil {
+		var viewer *core.User
 		var err error
-		out, err = a.catalog.CachedGetMany(ctx, catKeys)
+		if slices.ContainsFunc(catKeys, func(key core.RatingKey) bool { return key.Kind() == core.KindMovie }) {
+			viewer, err = a.cachedTitleViewer(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
+		out, err = a.cachedViewerTitles(ctx, viewer, catKeys)
 		if err != nil {
 			return nil, err
 		}

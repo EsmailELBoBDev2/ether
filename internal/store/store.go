@@ -46,12 +46,14 @@ type migration struct {
 	overrides   map[Dialect]string
 	sqliteApply func(context.Context, *sql.Tx) error
 	pgApply     func(context.Context, *sql.Tx) error
+	pgChunk     func(context.Context, *sql.Tx, string) (string, bool, error)
 }
 
 var (
-	regMu        sync.Mutex
-	migrations   []migration
-	dependencies = map[string]map[string]bool{}
+	regMu               sync.Mutex
+	migrations          []migration
+	dependencies        = map[string]map[string]bool{}
+	versionDependencies = map[migrationVersion][]migrationVersion{}
 )
 
 // RegisterAfter declares component-level migration dependencies. Every
@@ -71,6 +73,21 @@ func RegisterAfter(component string, dependsOn ...string) {
 	for _, dependency := range dependsOn {
 		dependencies[component][dependency] = true
 	}
+}
+
+type migrationVersion struct {
+	component string
+	version   int
+}
+
+// RegisterAfterVersion orders components like RegisterAfter and excludes a
+// migration from a capped schema if its prerequisite version is excluded.
+func RegisterAfterVersion(component string, version int, dependency string, requiredVersion int) {
+	RegisterAfter(component, dependency)
+	regMu.Lock()
+	defer regMu.Unlock()
+	key := migrationVersion{component, version}
+	versionDependencies[key] = append(versionDependencies[key], migrationVersion{dependency, requiredVersion})
 }
 
 // Register adds a migration written in SQLite's dialect. Versions are per
@@ -145,8 +162,7 @@ func RegisterSQLiteApply(component string, version int, apply func(context.Conte
 // normalisation) rather than SQL. PostgreSQL Migrate calls apply inside the
 // migration transaction instead of that version's PostgreSQL SQL; `?`
 // placeholders are rebound as for every other statement. SQLite never calls
-// it. Returning ErrPostgresMigrationMore commits a checkpoint and calls
-// apply again under the same migration lock, without marking the version.
+// it. Version bookkeeping is unchanged.
 func RegisterPostgresApply(component string, version int, apply func(context.Context, *sql.Tx) error) {
 	if apply == nil {
 		panic("store: RegisterPostgresApply requires a function")
@@ -155,7 +171,7 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 	defer regMu.Unlock()
 	for i := range migrations {
 		if migrations[i].component == component && migrations[i].version == version {
-			if migrations[i].pgApply != nil {
+			if migrations[i].pgApply != nil || migrations[i].pgChunk != nil {
 				panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " already bound")
 			}
 			migrations[i].pgApply = apply
@@ -165,8 +181,26 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 	panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " is not registered")
 }
 
-// ErrPostgresMigrationMore requests another transaction of a chunked apply.
-var ErrPostgresMigrationMore = errors.New("store: postgres migration has more chunks")
+// RegisterPostgresChunks binds a resumable backfill. Each call advances from
+// the persisted cursor in its own transaction. The receipt is published only
+// when the callback reports completion.
+func RegisterPostgresChunks(component string, version int, chunk func(context.Context, *sql.Tx, string) (string, bool, error)) {
+	if chunk == nil {
+		panic("store: RegisterPostgresChunks requires a function")
+	}
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		if migrations[i].component == component && migrations[i].version == version {
+			if migrations[i].pgChunk != nil || migrations[i].pgApply != nil {
+				panic("store: RegisterPostgresChunks already bound")
+			}
+			migrations[i].pgChunk = chunk
+			return
+		}
+	}
+	panic("store: RegisterPostgresChunks migration is not registered")
+}
 
 // RegisterApply binds one Go data migration to both dialects. The function
 // must use portable SQL with `?` placeholders.
@@ -398,7 +432,7 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 		}
 		dsn := sqliteFileURI(path) + "?mode=rw&cache=private&_txlock=immediate"
 		return openSQLitePool(dsn, sqliteIdleConns, false,
-			"busy_timeout(10000)",
+			fmt.Sprintf("busy_timeout(%d)", writerBusyTimeout.Milliseconds()),
 			fmt.Sprintf("cache_size(%d)", -cacheKiB),
 			"foreign_keys(1)",
 			fmt.Sprintf("journal_size_limit(%d)", journalSizeLimit),
@@ -607,9 +641,22 @@ func pendingFor(ctx context.Context) []migration {
 	if ceiling == nil {
 		return ms
 	}
+	regMu.Lock()
+	defer regMu.Unlock()
 	out := ms[:0]
+	excluded := make(map[migrationVersion]bool)
 	for _, m := range ms {
-		if top, ok := ceiling[m.component]; !ok || m.version <= top {
+		key := migrationVersion{m.component, m.version}
+		if top, capped := ceiling[m.component]; capped && m.version > top {
+			excluded[key] = true
+		}
+		for _, prerequisite := range versionDependencies[key] {
+			if excluded[prerequisite] {
+				excluded[key] = true
+				break
+			}
+		}
+		if !excluded[key] {
 			out = append(out, m)
 		}
 	}

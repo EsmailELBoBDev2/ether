@@ -230,8 +230,16 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	var localMovies map[frontend.RatingKey]frontend.Title
+	if reader, ok := s.exp().(frontend.LocalMovieReader); ok {
+		localMovies, err = reader.ReadLocalMovieTitles(ctx, pr.User, keys)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+	}
 	if len(keys) > 1 {
-		mc, ok := s.handleMetadataBatch(ctx, w, r, pr, q, keys)
+		mc, ok := s.handleMetadataBatch(ctx, w, r, pr, q, keys, localMovies)
 		if !ok {
 			s.writeErr(w, r, ctx.Err())
 			return
@@ -327,12 +335,24 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 		default:
 			ctx = frontend.WithColdDetail(ctx, k)
-			t, err := s.metadataTitle(ctx, pr, k)
+			local, admittedLocally := localMovies[k]
+			var t *frontend.Title
+			var err error
+			if admittedLocally {
+				t = &local
+				if !s.plexMetaRatingAllowed(ctx, pr.User, t) {
+					s.writeErr(w, r, frontend.ErrNotFound)
+					return
+				}
+				ctx = withShelfMembers(ctx, []frontend.Title{local})
+			} else {
+				t, err = s.metadataTitle(ctx, pr, k)
+			}
 			// A plugin item is authorized by the Experience lookup itself; the
 			// built-in visibility policy maps a projected type onto a built-in
 			// section and would wrongly hide a music/photo item.
 			var watchlistFuture *frontend.Title
-			if err == nil && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, t) {
+			if err == nil && !admittedLocally && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, t) {
 				err = frontend.ErrNotFound
 				if s.admittedTitle(t) && s.watchlistAllowedTitle(ctx, pr, t) {
 					ctx = withShelfMembers(ctx, []frontend.Title{*t})
@@ -478,7 +498,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				}()
 			}
 			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
-			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
+			detailCtx := ctx
+			if r.Method == http.MethodGet && !pr.playbackMetadata && pr.playIntentVersionKey != t.Key {
+				detailCtx = frontend.WithTitleTrackDetail(ctx, t.Key)
+			}
+			md = s.detail(detailCtx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
 			if pageHandled && !pr.playbackMetadata && !s.isExpKindKey(t.Key) &&
 				(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode) && s.playableTitle(ctx, pr.User, t) {
 				// A live invalidation can cause a lean re-fetch of the open item.
@@ -487,7 +511,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				lookupPage = titlePage != nil && !pr.detailTracksKnown
 			}
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
-			if warmDetail && !pr.detailTracksKnown {
+			if warmDetail && (!pr.detailTracksKnown || pr.detailTracksExternal) {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
 				detailProbeTitle = t
 			}
@@ -583,14 +607,14 @@ func applyRelatedCountCap(md *model.Metadata, q url.Values) {
 // (such as HubKey expansions) with batched catalogue hydration, watch-state,
 // series visibility, GUID, artwork, and episode leaf-count queries instead of
 // N single-item detail round-trips. It returns ok=false only if ctx cancelled.
-func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter, r *http.Request, pr *Request, q url.Values, keys []frontend.RatingKey) (*model.MediaContainer, bool) {
+func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter, r *http.Request, pr *Request, q url.Values, keys []frontend.RatingKey, localMovies map[frontend.RatingKey]frontend.Title) (*model.MediaContainer, bool) {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
 	var preload []frontend.RatingKey
 	seenPreload := make(map[frontend.RatingKey]bool, len(keys)*2)
 	addPreload := func(k frontend.RatingKey) {
-		if k != 0 && !s.isExpKindKey(k) && !seenPreload[k] {
+		if _, local := localMovies[k]; k != 0 && !local && !s.isExpKindKey(k) && !seenPreload[k] {
 			seenPreload[k] = true
 			preload = append(preload, k)
 		}
@@ -676,7 +700,9 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 		default:
 			var t *frontend.Title
 			var err error
-			if title, ok := shelfMember(ctx, k); ok {
+			if title, ok := localMovies[k]; ok {
+				t = &title
+			} else if title, ok := shelfMember(ctx, k); ok {
 				t = &title
 			} else if title, ok := stored[k]; ok && k.Kind() != frontend.KindSeason {
 				t = &title
@@ -707,18 +733,23 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 	hasShowOrSeason := false
 	var firstTitle *frontend.Title
 	kept := slots[:0]
-	var watchlistAllowed []frontend.Title
+	pinned := false
 	for _, slot := range slots {
 		if !slot.isTitle {
 			kept = append(kept, slot)
 			continue
 		}
-		if !slot.plugin && !s.visibleTitle(ctx, pr.User, slot.title) {
+		if _, local := localMovies[slot.title.Key]; local {
+			if !s.plexMetaRatingAllowed(ctx, pr.User, slot.title) {
+				continue
+			}
+			pinned = true
+		} else if !slot.plugin && !s.visibleTitle(ctx, pr.User, slot.title) {
 			if ctx.Err() != nil {
 				return nil, false
 			}
 			if s.admittedTitle(slot.title) && s.watchlistAllowedTitle(ctx, pr, slot.title) {
-				watchlistAllowed = append(watchlistAllowed, *slot.title)
+				pinned = true
 			} else {
 				continue
 			}
@@ -739,7 +770,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 		}
 		kept = append(kept, slot)
 	}
-	if len(watchlistAllowed) > 0 {
+	if pinned {
 		ctx = withShelfMembers(ctx, uniqueTitles)
 	}
 	slots = kept
@@ -1650,7 +1681,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		if k.Kind() == frontend.KindShow && pending() && errors.Is(err, frontend.ErrNotAvailable) {
+		if k.Kind() == frontend.KindShow && errors.Is(err, frontend.ErrNotAvailable) {
 			s.writePendingDetail(w, r, err)
 			return
 		}

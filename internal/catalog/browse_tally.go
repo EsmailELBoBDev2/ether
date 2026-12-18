@@ -777,5 +777,7 @@ func (c *Catalog) tallyUnsettled(s tallyShape, f core.Filter) (string, []any) {
 		}
 		unsettledArgs = append(unsettledArgs, f.ManualLibraryID)
 	}
-	return strings.Join(unsettled, ` UNION `), unsettledArgs
+	// All callers use the result as a membership predicate. IN already
+	// handles a key that appears in more than one exception source.
+	return strings.Join(unsettled, ` UNION ALL `), unsettledArgs
 }

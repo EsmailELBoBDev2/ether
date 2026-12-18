@@ -273,7 +273,7 @@ func (s *Server) stampedThumbURLCtx(ctx context.Context, t *frontend.Title, stam
 		return "/library/metadata/" + t.Key.String() + "/thumb/" + version
 	}
 	hasPluginCover := t.Key.IsPluginKey() && (t.ThumbPath != "" ||
-		(t.MediaClass == frontend.MediaClassMusic && t.BackdropPath != "") ||
+		(t.BackdropPath != "" && s.isMusicCover(ctx, t, "thumb")) ||
 		len(t.CoverArtArchiveURLs()) > 0 ||
 		s.isPluginMusicAlbum(ctx, t))
 	if t.PosterPath == "" && t.StillPath == "" && !hasPluginCover {
@@ -286,6 +286,9 @@ func (s *Server) stampedThumbURLCtx(ctx context.Context, t *frontend.Title, stam
 					st = s.posterStamp(st)
 				}
 				return "/library/metadata/" + t.Key.String() + "/thumb/" + st
+			}
+			if t.Key.IsPluginKey() && s.plexTypeFor(ctx, t) == plexBaseArtist {
+				return "/library/metadata/" + t.Key.String() + "/thumb/" + s.posterStamp(stamp)
 			}
 		}
 		return ""
@@ -711,8 +714,18 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	if spokenAudioClass(t.MediaClass) && (m.Type == plexBaseAlbum || m.Type == plexBaseTrack) {
 		s.stampSpokenAudio(ctx, t, m, o.spokenCounts)
 	}
-	if _, isTrack := t.MusicTrack(); (isTrack || spokenAudioClass(t.MediaClass) && m.Type == plexBaseTrack) && m.Thumb != "" {
-		m.Image = append([]model.Image{{Alt: t.Title, Type: "coverPoster", URL: m.Thumb}}, m.Image...)
+	if _, isTrack := t.MusicTrack(); isTrack || m.Type == plexBaseArtist || m.Type == plexBaseAlbum || m.Type == plexBaseTrack {
+		if m.Thumb == "" && m.Type == plexBaseTrack && t.Key.IsPluginKey() {
+			m.Thumb = "/library/metadata/" + t.Key.String() + "/thumb/" + thumbStamp
+		}
+		if m.Thumb != "" {
+			i := slices.IndexFunc(m.Image, func(img model.Image) bool { return img.Type == "coverPoster" })
+			if i >= 0 {
+				m.Image[i].URL = m.Thumb
+			} else {
+				m.Image = append([]model.Image{{Alt: t.Title, Type: "coverPoster", URL: m.Thumb}}, m.Image...)
+			}
+		}
 	}
 	if ultraBlurType(t.Type) {
 		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin())

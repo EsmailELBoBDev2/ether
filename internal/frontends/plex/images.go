@@ -245,7 +245,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		}
 		pluginTitle = title
 		musicCover = s.isMusicCover(r.Context(), title, element)
-		if musicCover {
+		if musicCover || (element == "art" || element == "background") && s.isMusicCover(r.Context(), title, "thumb") {
 			r = r.WithContext(context.WithValue(r.Context(), musicCoverPhotoKey{}, true))
 		}
 	}

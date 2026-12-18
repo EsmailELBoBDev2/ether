@@ -1422,6 +1422,10 @@ type publishedLayoutRows interface {
 	LayoutPublishedRow(context.Context, *core.User, core.HubContext, string) (*core.CollectionRow, error)
 }
 
+type publishedHomeRows interface {
+	HomeRowsFor(context.Context, *core.User, core.HubContext) ([]core.CollectionRow, error)
+}
+
 // Fill cold Designer rows from the collection's own stored membership.
 // Keep the asynchronously published layout snapshot for expensive sources.
 func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc core.HubContext, placed []string, rows []core.CollectionRow, scopes map[string]core.CollectionRowScopes) ([]core.CollectionRow, bool) {
@@ -1429,12 +1433,25 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 		return rows, false
 	}
 	reader, indexed := e.opts.Collections.(publishedLayoutRows)
-	if !indexed {
+	bulk, bulkRead := e.opts.Collections.(publishedHomeRows)
+	if !indexed && !bulkRead {
 		return rows, false
 	}
 	existing := make(map[string]core.CollectionRow, len(rows))
 	for _, row := range rows {
 		existing[row.CollectionID] = row
+	}
+	if !indexed {
+		// Bulk readers expose saved Home membership through published read mode.
+		published, err := bulk.HomeRowsFor(core.WithPublishedCollectionReads(ctx), user, hc)
+		if err != nil {
+			return rows, false
+		}
+		for _, row := range published {
+			if _, have := existing[row.CollectionID]; !have {
+				existing[row.CollectionID] = row
+			}
+		}
 	}
 	var result []core.CollectionRow
 	loaded := false
@@ -1443,7 +1460,7 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 			result = append(result, row)
 			continue
 		}
-		if strings.HasPrefix(id, seasonalTemplateRef) || strings.HasPrefix(id, "plugin:") {
+		if !indexed || strings.HasPrefix(id, seasonalTemplateRef) || strings.HasPrefix(id, "plugin:") {
 			continue
 		}
 		read := ctx
@@ -1456,7 +1473,7 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 			loaded = true
 		}
 	}
-	return result, loaded
+	return result, loaded || len(result) > len(rows)
 }
 
 // ownerRows serves the last published placed rows for this viewer and page.

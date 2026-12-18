@@ -1514,14 +1514,14 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 			return c.pendingCanonicalEpisodes(ctx, key)
 		}
 		// Discovery can finish between the state query and admission.
-		ready, _, hasStored, _, err := c.showEpisodeListState(ctx, key)
+		ready, hasEpisodes, _, _, err := c.showEpisodeListState(ctx, key)
 		if err != nil {
 			return nil, err
 		}
 		if ready {
 			return c.storedShowEpisodes(ctx, key)
 		}
-		if hasStored {
+		if hasEpisodes {
 			core.ReportPendingEpisodeList(ctx, key)
 			return c.storedShowEpisodes(ctx, key)
 		}
@@ -1545,7 +1545,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	if errors.Is(fillErr, context.Canceled) {
 		return nil, fillErr
 	}
-	ready, _, hasStored, _, err := c.showEpisodeListState(ctx, key)
+	ready, hasEpisodes, summaryOnly, _, err := c.showEpisodeListState(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1555,8 +1555,10 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	if errors.Is(fillErr, core.ErrDetailPending) {
 		return c.pendingCanonicalEpisodes(ctx, key)
 	}
-	if hasStored && core.ReportPendingEpisodeList(ctx, key) {
-		// A show summary alone can back an incomplete episode response.
+	// A listed show can still be waiting for its first season summaries.
+	// Legacy clients can display its page with an empty, pending episode list.
+	awaitingSeasonSummaries := summaryOnly && len(seasons) == 0
+	if (hasEpisodes || awaitingSeasonSummaries) && core.ReportPendingEpisodeList(ctx, key) {
 		return c.storedShowEpisodes(ctx, key)
 	}
 	if fillErr != nil {

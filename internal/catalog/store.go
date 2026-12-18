@@ -930,33 +930,33 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, need
 
 func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, needsSeasonCounts map[core.RatingKey]bool, shows map[core.RatingKey]*seriesIdentity) error {
 	array, tuple := "json_group_array", "json_array"
+	wantedRows := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)`
 	if store.DialectOf(c.db) == store.Postgres {
 		array, tuple = "json_agg", "json_build_array"
+		wantedRows = `SELECT CAST(value->>0 AS BIGINT),CAST(value->>1 AS BIGINT)
+			FROM json_array_elements(CAST(? AS JSON))`
 	}
 	snapshot := func(values, source string) string {
 		return "COALESCE(CAST((SELECT " + array + "(" + values + ") FROM " + source + ") AS TEXT),'[]')"
 	}
-	showKeys, showBound := c.hydrationKeys(showArgs)
-	if len(showArgs) <= inlineKeyLimit {
-		showKeys = "VALUES " + strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(showArgs)), ",")
-	}
 	// Only later episodes need sibling counts to get the absolute number.
-	var countArgs []any
+	wanted := make([][2]int64, 0, len(showArgs))
 	for _, arg := range showArgs {
-		if needsSeasonCounts[core.RatingKey(arg.(int64))] {
-			countArgs = append(countArgs, arg)
+		key := arg.(int64)
+		var count int64
+		if needsSeasonCounts[core.RatingKey(key)] {
+			count = 1
 		}
+		wanted = append(wanted, [2]int64{key, count})
 	}
-	seasonCounts := "'[]'"
+	encoded, err := json.Marshal(wanted)
+	if err != nil {
+		return err
+	}
 	seasonRows := "catalog_titles s" + c.indexedBy("catalog_titles_show_seasons")
-	var bound []any
-	if len(countArgs) != 0 {
-		countKeys, countBound := c.hydrationKeys(countArgs)
-		seasonCounts = "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
-			snapshot(tuple+"(s.season,s.child_count,s.key)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
-			" ELSE '[]' END"
-		bound = countBound
-	}
+	seasonCounts := "CASE WHEN wanted.needs_counts=1 THEN " +
+		snapshot(tuple+"(s.season,s.child_count,s.key)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+		" ELSE '[]' END"
 	// Recover a show's total episodes from its canonical season rows when
 	// leaf_count is 0 (e.g. wiped by an earlier non-TMDB provider refresh),
 	// ignoring allocated alternate-order seasons and zero-count TVDB manifest
@@ -965,13 +965,13 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	leafTotal := "CASE WHEN COALESCE(t.leaf_count,0)>0 THEN t.leaf_count " +
 		"WHEN NOT EXISTS (SELECT 1 FROM " + seasonRows + " WHERE " + canonicalSeason + " AND s.child_count<=0) " +
 		"THEN COALESCE((SELECT SUM(s.child_count) FROM " + seasonRows + " WHERE " + canonicalSeason + "),0) ELSE 0 END"
-	q := `WITH wanted(key) AS (` + showKeys + `)
+	q := `WITH wanted(key,needs_counts) AS (` + wantedRows + `)
 SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COALESCE(t.original_title,''),
 	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),` + leafTotal + `,
 	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
 		snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
 		" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, append(showBound, bound...)...)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, string(encoded))
 	if err != nil {
 		return err
 	}

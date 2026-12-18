@@ -498,8 +498,6 @@ type ViewerReports interface {
 
 type Host struct {
 	ViewerReports ViewerReports
-	// CatalogueNow is the clock used for release-date filters.
-	CatalogueNow func() time.Time
 	// AwaitingDigitalRelease reads local evidence for release-date messaging.
 	AwaitingDigitalRelease  func(context.Context, Title) bool
 	AwaitingDigitalReleases func(context.Context, []Title) (map[RatingKey]bool, error)

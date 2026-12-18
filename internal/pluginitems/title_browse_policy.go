@@ -15,10 +15,11 @@ import (
 )
 
 type TitleRankPolicy struct {
-	Viewer           libraryfilter.PluginTitlePolicy
-	Decl             plugins.MediaKindMeta
-	LevelTypes       map[core.MediaType][]string
-	ProbeGenreByItem bool
+	Viewer            libraryfilter.PluginTitlePolicy
+	Decl              plugins.MediaKindMeta
+	LevelTypes        map[core.MediaType][]string
+	ProbeGenreByItem  bool
+	IndexedGenreFacts bool
 }
 
 // DurationFields returns the plugin fields used by title runtime projection.
@@ -32,11 +33,28 @@ func (p TitleRankPolicy) DurationFields() []string {
 	return append(fields, "duration", "runtime", "length")
 }
 
+// ProjectedListingVisibility builds a shared predicate for the ordered
+// page and its count, using the identities exposed by each listing source.
+func (s *Service) ProjectedListingVisibility(rank TitleRankPolicy, collection bool) (string, []any) {
+	rank.IndexedGenreFacts = true
+	dialect := store.DialectOf(s.db)
+	isPG := dialect == store.Postgres
+	return rank.predicate(dialect, memberKeySQL(collection),
+		positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false),
+		positiveRankField(isPG, rank.DurationFields(), true))
+}
+
 func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration string) (string, []any) {
 	viewer := p.Viewer
 	extraGenres := extraTitleGenreFields(p.Decl)
 	genreList := "SELECT g.genre AS value FROM plugin_title_genres g WHERE g.item_ref=i.item_ref"
-	if len(extraGenres) > 0 {
+	if p.IndexedGenreFacts {
+		var names []string
+		for _, name := range projectedGenreFields(p.Decl) {
+			names = append(names, sqlString(name))
+		}
+		genreList = "SELECT value FROM plugin_projected_text_facts g WHERE g.item_ref=i.item_ref AND g.field IN (" + strings.Join(names, ",") + ")"
+	} else if len(extraGenres) > 0 {
 		genreList += " UNION ALL " + projectedTextValues(d, extraGenres)
 	}
 	fields := libraryfilter.PluginTitleProjection{
@@ -71,7 +89,14 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		args = append(args, string(keys))
 	}
 	if len(viewer.BlockedGenres) > 0 {
-		match, bind := titleGenrePredicate(d, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
+		var match string
+		var bind []any
+		if p.IndexedGenreFacts {
+			match, bind = store.FoldInSQL(d, "genres.value", foldProjectionValues(viewer.BlockedGenres))
+			match = "EXISTS (SELECT 1 FROM (" + genreList + ") genres WHERE " + match + ")"
+		} else {
+			match, bind = titleGenrePredicate(d, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
+		}
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}

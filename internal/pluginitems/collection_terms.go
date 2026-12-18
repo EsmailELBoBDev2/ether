@@ -275,7 +275,8 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 	view := BrowseQuery{LibraryID: q.LibraryID, CollectionID: q.CollectionID, AnyLevel: true, Level: q.Level, Levels: q.Levels, ViewerID: q.ViewerID,
 		Policy: q.Policy, ScopePolicy: q.ScopePolicy, TabPolicy: q.TabPolicy, Hidden: q.Hidden, PersonID: q.PersonID,
 		Facets: q.Facets, AllFacets: q.AllFacets, ExcludeFacets: q.ExcludeFacets, AnyGroups: q.AnyGroups, Empty: q.Empty, ExcludeQuery: q.ExcludeQuery,
-		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys, Sort: q.Sort, Desc: q.Desc, Cursor: q.Cursor, NoTotal: q.NoTotal}
+		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys, Sort: q.Sort, Desc: q.Desc, Cursor: q.Cursor, NoTotal: q.NoTotal,
+		ProjectedVisibility: q.ProjectedVisibility, ProjectedVisibilityArgs: q.ProjectedVisibilityArgs}
 	col, kind, desc, defaultDesc := parseBrowseSort(view)
 	plan, err := s.buildBrowsePlan(ctx, view, "", q.Level, col, kind, desc, defaultDesc, limit, browseTallyInfo{})
 	if err != nil || plan.empty {

@@ -1014,6 +1014,7 @@ func (c *KindCatalog) SearchCollectionPage(ctx context.Context, lib core.Library
 		TabPolicy: browse.TabPolicy.ForSearch(), ViewerID: browse.ViewerID, Query: query, Cursor: cursor, Offset: max(q.Offset, 0), NoTotal: q.NoTotal, Level: browse.Level, Levels: browse.Levels,
 		PersonID: browse.PersonID, Facets: browse.Facets, ExcludeFacets: browse.ExcludeFacets, MaxContentRating: browse.MaxContentRating,
 		Watched: browse.Watched, ExcludeKeys: browse.ExcludeKeys, Limit: limit, Sort: browse.Sort,
+		ProjectedVisibility: browse.ProjectedVisibility, ProjectedVisibilityArgs: browse.ProjectedVisibilityArgs,
 	})
 	if err != nil {
 		return experience.PluginBrowsePage{}, err

@@ -41,19 +41,21 @@ type SearchQuery struct {
 	// per entry (single field or cross-field {any: [...]}); Empty tests
 	// field presence/absence; ExcludeQuery drops items matching the text
 	// query (see BrowseQuery, #767, #807).
-	AllFacets        map[string][]string
-	ExcludeFacets    map[string][]string
-	AnyGroups        []core.KindBrowseFacetGroup
-	Empty            map[string]bool
-	ExcludeQuery     string
-	Limit            int
-	Cursor           string
-	Offset           int
-	Sort             string
-	Desc             bool
-	MaxContentRating string
-	Watched          *bool
-	ExcludeKeys      []core.RatingKey
+	AllFacets               map[string][]string
+	ExcludeFacets           map[string][]string
+	AnyGroups               []core.KindBrowseFacetGroup
+	Empty                   map[string]bool
+	ExcludeQuery            string
+	Limit                   int
+	Cursor                  string
+	Offset                  int
+	Sort                    string
+	Desc                    bool
+	MaxContentRating        string
+	Watched                 *bool
+	ExcludeKeys             []core.RatingKey
+	ProjectedVisibility     string
+	ProjectedVisibilityArgs []any
 }
 
 // Search executes a library-scoped full-text search over plugin items

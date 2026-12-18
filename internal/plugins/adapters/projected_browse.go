@@ -42,6 +42,18 @@ func (c *KindCatalog) ProjectedBrowsePredicate(ctx context.Context, lib core.Lib
 	return rule, ok
 }
 
+// CompilePluginListing applies the same per-level projected policy used by
+// ranked browse, including owner includes and typed share rules.
+func (c *KindCatalog) CompilePluginListing(ctx context.Context, lib core.Library, q frontend.ItemQuery, policy libraryfilter.PluginTitlePolicy) (experience.ProjectedPluginPredicate, bool) {
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return experience.ProjectedPluginPredicate{}, false
+	}
+	rank := pluginTitleRankPolicy(rec, lib, q, policy)
+	where, args := c.items.ProjectedListingVisibility(rank, lib.CollectionID > 0)
+	return experience.ProjectedPluginPredicate{Where: where, Args: args, Complete: true}, true
+}
+
 // PluginLibraryReleaseBoundary also scopes plugin-backed collections to the
 // store that supplies their items.
 func (c *KindCatalog) PluginLibraryReleaseBoundary(ctx context.Context, lib core.Library, oldest, upcoming time.Time) (int64, int64, error) {

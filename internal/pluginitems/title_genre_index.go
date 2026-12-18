@@ -102,3 +102,65 @@ func titleGenrePredicate(d store.Dialect, extraFields, genres []string, byItem .
 	}
 	return sql, bind
 }
+
+// Projected genre facts may come from manifest facets, even when those
+// fields have no browse index. Index the raw text by item and field so a
+// manifest change can choose a different projection without rewriting items.
+func init() {
+	const version = 82
+	const table = "plugin_projected_text_facts"
+	const ddl = "CREATE TABLE " + table + " (item_ref TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL);\n" +
+		"CREATE INDEX plugin_projected_text_facts_item_field ON " + table + "(item_ref,field);\n"
+	const changed = "(SELECT NEW.item_ref AS item_ref, NEW.fields AS fields) i"
+	sqliteInsert := insertProjectedTextFacts(false, changed)
+	store.Register("pluginitems", version, ddl+insertProjectedTextFacts(false, "plugin_items i")+`
+CREATE TRIGGER plugin_projected_text_insert AFTER INSERT ON plugin_items BEGIN
+`+sqliteInsert+` END;
+CREATE TRIGGER plugin_projected_text_update AFTER UPDATE OF fields,item_ref ON plugin_items
+WHEN OLD.fields IS NOT NEW.fields OR OLD.item_ref IS NOT NEW.item_ref BEGIN
+DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
+`+sqliteInsert+` END;
+CREATE TRIGGER plugin_projected_text_delete AFTER DELETE ON plugin_items BEGIN
+DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
+END;`)
+	store.RegisterDialect("pluginitems", version, store.Postgres, ddl+insertProjectedTextFacts(true, "plugin_items i")+`
+CREATE FUNCTION plugin_sync_projected_text() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+IF TG_OP='UPDATE' THEN
+	IF OLD.fields=NEW.fields AND OLD.item_ref=NEW.item_ref THEN
+		RETURN NULL;
+	END IF;
+END IF;
+IF TG_OP<>'INSERT' THEN
+	DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
+END IF;
+IF TG_OP<>'DELETE' THEN
+	`+insertProjectedTextFacts(true, changed)+`
+END IF;
+RETURN NULL;
+END;
+$$;
+CREATE TRIGGER plugin_projected_text_sync AFTER INSERT OR UPDATE OF fields,item_ref OR DELETE ON plugin_items
+FOR EACH ROW EXECUTE FUNCTION plugin_sync_projected_text();`)
+	store.RegisterLocalTable(table)
+	store.RegisterRestore("pluginitems_projected_text", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "DELETE FROM "+table+";"+insertProjectedTextFacts(store.RestoreDialect(ctx) == store.Postgres, "plugin_items i"))
+			return err
+		}, nil
+	}, table)
+}
+
+func insertProjectedTextFacts(pg bool, from string) string {
+	const whitespace = "'\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'"
+	value := "trim(v.value," + whitespace + ")"
+	source := " CROSS JOIN json_each(CASE WHEN json_valid(i.fields) THEN i.fields ELSE '{}' END) f CROSS JOIN json_each(CASE f.type WHEN 'array' THEN f.value WHEN 'text' THEN json_array(f.value) ELSE '[]' END) v"
+	predicate := "v.type='text'"
+	if pg {
+		value = "btrim(v#>>'{}'," + whitespace + ")"
+		source = " CROSS JOIN LATERAL jsonb_each(i.fields::jsonb) f CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(f.value) WHEN 'array' THEN f.value WHEN 'string' THEN jsonb_build_array(f.value) ELSE '[]'::jsonb END) vals(v)"
+		predicate = "jsonb_typeof(v)='string'"
+	}
+	return "INSERT INTO plugin_projected_text_facts(item_ref,field,value) SELECT DISTINCT i.item_ref,f.key," + value +
+		" FROM " + from + source + " WHERE " + predicate + " AND " + value + "<>'';\n"
+}

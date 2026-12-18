@@ -1492,6 +1492,9 @@ func (s *Service) pluginBrowseQuery(ctx context.Context, v *core.User, lib core.
 	}
 	out := q
 	out.Filter.MaxContentRating = tightenRating(q.Filter.MaxContentRating, v.MaxContentRating)
+	if PluginProjectedPredicate(ctx, lib.ID).Complete {
+		return out, true
+	}
 	if s.d.PageExclusions == nil {
 		if s.pluginPolicyPassiveFor(ctx, v, lib, q, true) {
 			return out, true

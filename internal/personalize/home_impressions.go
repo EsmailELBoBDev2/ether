@@ -23,6 +23,8 @@ const (
 	maxHomeRowsPerWindow = 256
 	maxHomeItemsPerRow   = 1000
 	maxHomePendingItems  = 256_000
+	homeRetryInitial     = 2 * time.Second
+	homeRetryMax         = time.Minute
 )
 
 type homeWindowKey struct {
@@ -183,6 +185,10 @@ func (r *recorder) recordHome(imp impression) {
 // flushHome seals each selected window once and writes one packed row per
 // viewer and window. The same prepared payload survives a transient failure.
 func (r *recorder) flushHome(ctx context.Context, viewer int64) {
+	shutdown := viewer == -1
+	if !shutdown && time.Now().Before(r.homeRetryAt) {
+		return
+	}
 	current := r.now().UnixNano() / int64(homeImpressionWindow)
 	r.mu.Lock()
 	batch := map[homeWindowKey]*homeWindow{}
@@ -201,9 +207,23 @@ func (r *recorder) flushHome(ctx context.Context, viewer int64) {
 	keys := slices.Collect(maps.Keys(batch))
 	for chunk := range slices.Chunk(keys, homeWriteBatch) {
 		if err := r.writeHomeWindows(ctx, chunk, batch, current); err != nil {
-			r.log.Warn("personalize: Home impressions still pending", "err", err)
+			switch {
+			case shutdown && r.homeRetryDelay <= homeRetryInitial:
+				r.log.Error("personalize: could not save pending Home impressions before shutdown", "err", err)
+			case !shutdown && ctx.Err() == nil:
+				// The first failure starts the backoff. Report only if the retry also fails.
+				if r.homeRetryDelay == homeRetryInitial {
+					r.log.Error("personalize: Home impressions could not be saved; retries will continue", "err", err)
+				}
+				r.homeRetryDelay = min(max(homeRetryInitial, 2*r.homeRetryDelay), homeRetryMax)
+				r.homeRetryAt = time.Now().Add(r.homeRetryDelay)
+			}
 			return
 		}
+	}
+	if len(keys) != 0 {
+		r.homeRetryAt = time.Time{}
+		r.homeRetryDelay = 0
 	}
 }
 

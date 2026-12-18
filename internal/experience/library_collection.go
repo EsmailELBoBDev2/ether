@@ -323,18 +323,18 @@ func (s *Service) ownedEpisodeSources(ctx context.Context, v *core.Viewer, shows
 	if s.d.PluginLibraries == nil || v == nil || len(shows) == 0 {
 		return nil, nil
 	}
-	membership, ok := s.d.PluginLibraries.(interface {
-		MembersOf(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
-	})
-	if !ok {
-		return nil, core.ErrUnsupported
-	}
 	var scoped []string
 	if scope, ok := core.LibraryVisibilityScope(ctx); ok {
 		scoped = scope.CatalogueSources
 	}
 	if len(scoped) == 0 && !s.ownedChildrenMayScope(ctx, v) {
 		return nil, nil
+	}
+	membership, ok := s.d.PluginLibraries.(interface {
+		MembersOf(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	})
+	if !ok {
+		return nil, core.ErrUnsupported
 	}
 	unowned := make(map[core.RatingKey]bool)
 	bySource := make(map[string][]core.RatingKey)

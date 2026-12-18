@@ -68,12 +68,12 @@ func (c *Catalog) stepAsideAiredEpisodes(ctx context.Context, shows []core.Ratin
  JOIN chosen_orders o ON o.show_key=e.show_key
  LEFT JOIN catalog_titles season ON season.key=e.season_key AND season.type='season' AND o.uses_layout=0
  WHERE t.key=e.key AND t.adult=0 AND e.season>=0 AND e.episode>0
- AND (season.key IS NULL OR season.detail=1 OR season.manual_type='season')
+ AND (season.key IS NULL OR season.detail=1 )
  UNION ALL
  SELECT s.show_key,0,s.season,0,s.released_ts,'',0,s.child_count
  FROM chosen_orders o CROSS JOIN catalog_titles s`+c.indexedBy("catalog_titles_show_seasons")+`
  WHERE o.uses_layout=0 AND s.show_key=o.show_key AND s.type='season' AND s.key<3900000000000000
- AND s.detail=0 AND s.manual_type<>'season' AND s.season>0 AND s.season<1000 AND s.child_count>0 AND s.release_known=1`, args...)
+ AND s.detail=0 AND s.season>0 AND s.season<1000 AND s.child_count>0 AND s.release_known=1`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -90,6 +90,11 @@ func (c *Catalog) stepAsideAiredEpisodes(ctx context.Context, shows []core.Ratin
 				// A premiere proves the first episode aired. The legacy tally also
 				// includes the announced count until the full mirror is published.
 				total := 1
+				if summaryCount > 1 && airTS != 0 && airTS <= now {
+					schedule := out[sk]
+					schedule.Provisional = true
+					out[sk] = schedule
+				}
 				if summaryTotal {
 					total = min(summaryCount, 2000)
 				}

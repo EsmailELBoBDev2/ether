@@ -358,9 +358,16 @@ func (c *Catalog) commitOrderWrite(tx *sql.Tx) error {
 }
 
 func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title, order core.EpisodeOrder, seasons []orderSeason) {
+	if pending := c.pendingOrderedSeasons(order, seasons); len(pending) > 0 {
+		core.ReportDetailPending(ctx, show.Key, "episodes")
+		c.startOrderedSeasonLoad(ctx, show, order, pending)
+	}
+}
+
+func (c *Catalog) pendingOrderedSeasons(order core.EpisodeOrder, seasons []orderSeason) []orderSeason {
 	source := c.metadataSources.Get(order.Source)
 	if source == nil || !source.Configured() {
-		return
+		return nil
 	}
 	var pending []orderSeason
 	for _, season := range seasons {
@@ -371,21 +378,25 @@ func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title,
 			pending = append(pending, season)
 		}
 	}
-	if len(pending) == 0 {
-		return
-	}
-	core.ReportDetailPending(ctx, show.Key, "episodes")
+	return pending
+}
+
+func (c *Catalog) startOrderedSeasonLoad(ctx context.Context, show *core.Title, order core.EpisodeOrder, pending []orderSeason) *hydration {
 	key := orderFetchKey{show.Key, order, -1}
 	c.hydrateMu.Lock()
-	if c.orderedSeasonLoads[key] != nil || len(c.orderedSeasonLoads) >= 2 || ctx.Err() != nil || !c.beginBackground() {
+	if job := c.orderedSeasonLoads[key]; job != nil {
 		c.hydrateMu.Unlock()
-		return
+		return job
+	}
+	if len(c.orderedSeasonLoads) >= 2 || ctx.Err() != nil || !c.beginBackground() {
+		c.hydrateMu.Unlock()
+		return nil
 	}
 	if c.orderedSeasonLoads == nil {
-		c.orderedSeasonLoads = make(map[orderFetchKey]chan struct{})
+		c.orderedSeasonLoads = make(map[orderFetchKey]*hydration)
 	}
-	done := make(chan struct{})
-	c.orderedSeasonLoads[key] = done
+	job := &hydration{done: make(chan struct{})}
+	c.orderedSeasonLoads[key] = job
 	c.hydrateMu.Unlock()
 	storedShow := cloneTitle(*show)
 	bg, cancel := c.publicationContext(ctx)
@@ -395,19 +406,33 @@ func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title,
 		defer func() {
 			c.hydrateMu.Lock()
 			delete(c.orderedSeasonLoads, key)
-			close(done)
+			close(job.done)
 			c.hydrateMu.Unlock()
 		}()
-		// The orchestrator already owns a bounded background slot and can
-		// join the per-season order flight directly.
+		// The orchestrator owns a bounded background slot and joins each
+		// order flight directly, without taking a global hydration slot.
 		worker := core.WithColdDetail(bg, 0)
 		for _, season := range pending {
 			if worker.Err() != nil {
+				job.err = worker.Err()
 				return
 			}
-			_ = c.ensureOrderSeason(worker, &storedShow, order, season)
+			job.err = errors.Join(job.err, c.ensureOrderSeason(worker, &storedShow, order, season))
 		}
 	}()
+	return job
+}
+
+func (c *Catalog) waitOrderedSeasons(ctx context.Context, show *core.Title, order core.EpisodeOrder, seasons []orderSeason) error {
+	pending := c.pendingOrderedSeasons(order, seasons)
+	if len(pending) == 0 {
+		return nil
+	}
+	job := c.startOrderedSeasonLoad(ctx, show, order, pending)
+	if job == nil {
+		return core.ErrDetailPending
+	}
+	return waitSeasonLoad(ctx, job)
 }
 
 func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order core.EpisodeOrder, season orderSeason) error {

@@ -25,6 +25,9 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 		// Metadata can still display a season summary while its episode list
 		// is unavailable. Explicit episode reads check the same fill's result.
 		fillErr := c.ensureSeasonPage(ctx, key)
+		if errors.Is(fillErr, core.ErrDetailPending) {
+			return nil, fillErr
+		}
 		if title, readErr := c.StoredTitle(ctx, key); readErr == nil || fillErr == nil {
 			return title, readErr
 		}
@@ -84,7 +87,11 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 			for _, season := range seasons {
 				items = append(items, upsertItem{t: season, o: upsertOpts{airDates: true}})
 			}
-			return c.writeLocalPage(bg, items, true)
+			if err := c.writeLocalPage(bg, items, true); err != nil {
+				return err
+			}
+			signalHydrationPublication(bg)
+			return nil
 		})
 	}
 	if ctx.Err() != nil {
@@ -262,7 +269,7 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	}
 	refresh := seasonRefreshKey(key.TMDB(), key.Season())
 	if c.refreshMissed(refresh) {
-		return core.ErrNotAvailable
+		return fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrDetailPending)
 	}
 	// An explicit season page needs the completed local episode mirror.
 	err = c.waitForPublication(ctx, refresh, func(bg context.Context) error {

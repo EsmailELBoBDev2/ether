@@ -21,7 +21,7 @@ func (c *Catalog) publicationContext(ctx context.Context) (context.Context, cont
 	c.backgroundMu.Unlock()
 
 	bg := store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(context.WithoutCancel(ctx))))
-	bg, cancel := context.WithTimeout(bg, 2*time.Minute)
+	bg, cancel := context.WithTimeout(context.WithValue(bg, hydrationPublicationKey{}, nil), 2*time.Minute)
 	stop := context.AfterFunc(lifecycle, cancel)
 	return bg, func() {
 		stop()

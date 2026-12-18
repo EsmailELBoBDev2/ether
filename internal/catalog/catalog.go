@@ -326,11 +326,11 @@ type Catalog struct {
 	// hydrating holds the TMDB refreshes running behind reads (hydrate.go).
 	hydrateMu          sync.Mutex
 	hydrating          map[string]*hydration
-	hydrationChanged   chan struct{}                   // hydrateMu; wakes viewers queued for admission
-	seasonLoaded       map[int64]time.Time             // hydrateMu; short discovery cooldown
-	seasonLoading      map[int64]chan struct{}         // hydrateMu; orchestration never holds a provider slot
-	orderedSeasonLoads map[orderFetchKey]chan struct{} // hydrateMu; alternate-order discovery
-	coldSeasonLoads    map[int64]*hydration            // hydrateMu; a shared explicit fill per show
+	hydrationChanged   chan struct{}                // hydrateMu; wakes viewers queued for admission
+	seasonLoaded       map[int64]time.Time          // hydrateMu; short discovery cooldown
+	seasonLoading      map[int64]chan struct{}      // hydrateMu; orchestration never holds a provider slot
+	orderedSeasonLoads map[orderFetchKey]*hydration // hydrateMu; alternate-order discovery
+	coldSeasonLoads    map[int64]*hydration         // hydrateMu; a shared explicit fill per show
 
 	trendFlights flight.Group[string, trendSnapshot]
 	listMu       sync.Mutex

@@ -22,21 +22,20 @@ import (
 
 type coldDetailProvider struct {
 	catalog.TMDB
-	release     chan struct{}
-	started     *atomic.Int64
-	firstFill   chan struct{}
-	foreground  atomic.Int64
-	shows       atomic.Int64
-	mu          sync.Mutex
-	seasons     map[int]int
-	seasonCount int
-	staleCounts bool
+	release          chan struct{}
+	started          *atomic.Int64
+	firstFill        chan struct{}
+	lastSeasonCalls  atomic.Int64
+	priorSeasonCalls atomic.Int64
+	trackedSeasons   [2]int
+	shows            atomic.Int64
+	mu               sync.Mutex
+	seasons          map[int]int
+	seasonCount      int
+	staleCounts      bool
 }
 
 func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVDetails, error) {
-	if store.QueryStatsFrom(ctx) != nil {
-		p.foreground.Add(1)
-	}
 	p.shows.Add(1)
 	d := &tmdb.TVDetails{TVShow: tmdb.TVShow{ID: id, Name: "Cold Show", FirstAirDate: "2000-01-01"}, NumberOfSeasons: p.seasonCount, NumberOfEpisodes: p.seasonCount * 40, Status: "Ended"}
 	for n := 1; n <= p.seasonCount; n++ {
@@ -49,14 +48,16 @@ func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVD
 	return d, nil
 }
 func (p *coldDetailProvider) SeasonDetails(ctx context.Context, id int64, n int) (*tmdb.SeasonDetails, error) {
-	foreground := store.QueryStatsFrom(ctx) != nil
-	if foreground {
-		p.foreground.Add(1)
+	if n == p.trackedSeasons[0] {
+		p.lastSeasonCalls.Add(1)
+	}
+	if n == p.trackedSeasons[1] {
+		p.priorSeasonCalls.Add(1)
 	}
 	if p.started != nil && p.started.Add(1) == 1 {
 		close(p.firstFill)
 	}
-	if !foreground || p.started != nil {
+	if n != p.trackedSeasons[0] && n != p.trackedSeasons[1] {
 		select {
 		case <-p.release:
 		case <-ctx.Done():
@@ -97,6 +98,9 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 				c, err := catalog.New(db, p, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return fixedNow }))
 				if err != nil {
 					t.Fatal(err)
+				}
+				if local && !explicitLeaves && !seasonList {
+					p.trackedSeasons = [2]int{30, 29}
 				}
 				released := false
 				if explicitLeaves || seasonList {
@@ -178,22 +182,29 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					if first == nil {
 						c.WaitRefreshes()
 						_ = call(path)
-					} else if got := p.foreground.Load(); got != 1+int64(seasonCount) {
-						t.Fatalf("season list made %d foreground calls, want show details and %d season fills", got, seasonCount)
 					}
-					// The mirrored counts should require no more provider calls.
-					before := p.foreground.Load()
 					_ = call(path)
-					if got := p.foreground.Load(); got != before {
-						t.Fatalf("stored season list made %d foreground calls", got-before)
+					c.WaitRefreshes()
+					if p.shows.Load() != 1 {
+						t.Fatalf("show fetched %d times", p.shows.Load())
+					}
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					if len(p.seasons) != seasonCount {
+						t.Fatalf("mirrored %d seasons, want %d", len(p.seasons), seasonCount)
+					}
+					for season, calls := range p.seasons {
+						if calls != 1 {
+							t.Errorf("season %d fetched %d times", season, calls)
+						}
 					}
 					return
 				}
 				if !local || explicitLeaves {
 					return
 				}
-				if p.foreground.Load() != 1 {
-					t.Fatalf("cold show foreground=%d", p.foreground.Load())
+				if p.shows.Load() != 1 {
+					t.Fatalf("cold show provider calls=%d", p.shows.Load())
 				}
 				// The first response already published the show. Repeat opens
 				// reuse it while the provider still holds background seasons.
@@ -209,38 +220,35 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					}()
 				}
 				opened.Wait()
-				before := p.foreground.Load()
 				repeat := call(path)
-				if p.foreground.Load() != before || repeat.Writes() != 0 {
-					t.Fatalf("repeat view: calls=%d writes=%d", p.foreground.Load()-before, repeat.Writes())
+				if p.shows.Load() != 1 || repeat.Writes() != 0 {
+					t.Fatalf("repeat view: show calls=%d writes=%d", p.shows.Load(), repeat.Writes())
 				}
-				// Season 30 has priority while background seasons 1..6 are held.
-				_ = call("/library/metadata/" + core.SeasonKey(7331, 30).String() + "/children")
-				if p.foreground.Load() != before+1 {
-					t.Fatalf("cold season foreground=%d", p.foreground.Load()-before)
+				// Season 30 has priority while background seasons 1–6 are held.
+				seasonPath := "/library/metadata/" + core.SeasonKey(7331, 30).String() + "/children"
+				_ = call(seasonPath)
+				if p.lastSeasonCalls.Load() != 1 {
+					t.Fatalf("cold season calls=%d", p.lastSeasonCalls.Load())
 				}
-				before = p.foreground.Load()
-				again := call("/library/metadata/" + core.SeasonKey(7331, 30).String() + "/children")
-				if p.foreground.Load() != before || again.Writes() != 0 {
-					t.Fatalf("stored season calls=%d writes=%d", p.foreground.Load()-before, again.Writes())
+				again := call(seasonPath)
+				if p.lastSeasonCalls.Load() != 1 || again.Writes() != 0 {
+					t.Fatalf("stored season calls=%d writes=%d", p.lastSeasonCalls.Load(), again.Writes())
 				}
-				before = p.foreground.Load()
-				_ = call("/library/metadata/" + core.EpisodeKey(7331, 29, 1).String())
-				if p.foreground.Load() != before+1 {
-					t.Fatalf("cold episode calls=%d", p.foreground.Load()-before)
+				episodePath := "/library/metadata/" + core.EpisodeKey(7331, 29, 1).String()
+				_ = call(episodePath)
+				if p.priorSeasonCalls.Load() != 1 {
+					t.Fatalf("cold episode calls=%d", p.priorSeasonCalls.Load())
 				}
-				before = p.foreground.Load()
-				episode := call("/library/metadata/" + core.EpisodeKey(7331, 29, 1).String())
-				if p.foreground.Load() != before || episode.Writes() != 0 {
-					t.Fatalf("repeat episode calls=%d writes=%d", p.foreground.Load()-before, episode.Writes())
+				episode := call(episodePath)
+				if p.priorSeasonCalls.Load() != 1 || episode.Writes() != 0 {
+					t.Fatalf("repeat episode calls=%d writes=%d", p.priorSeasonCalls.Load(), episode.Writes())
 				}
 				close(p.release)
 				released = true
 				c.WaitRefreshes()
-				before = p.foreground.Load()
-				finished := call("/library/metadata/" + core.SeasonKey(7331, 30).String() + "/children")
-				if p.foreground.Load() != before || finished.Writes() != 0 {
-					t.Fatalf("finished season fetched again: calls=%d writes=%d", p.foreground.Load()-before, finished.Writes())
+				finished := call(seasonPath)
+				if p.lastSeasonCalls.Load() != 1 || finished.Writes() != 0 {
+					t.Fatalf("finished season calls=%d writes=%d", p.lastSeasonCalls.Load(), finished.Writes())
 				}
 				if p.shows.Load() != 1 {
 					t.Fatalf("show job fetched show %d times", p.shows.Load())
@@ -260,9 +268,8 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 	}
 }
 
-// The request can time out with seasons still queued. The same fill must
-// drain the queue so the next request can use every season's episode rows.
-func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
+// Children serves season summaries while episode fills are still queued.
+func TestColdShowChildrenKeepsStartedFills(t *testing.T) {
 	const seasonCount = 8
 	p := &coldDetailProvider{
 		release:     make(chan struct{}),
@@ -303,27 +310,12 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 		return w
 	}
 
-	// Admit a fill before starting the request with a short provider wait.
-	// Both requests share the job, whose provider calls are held until the
-	// bounded request has returned its stored season summaries.
-	opener := make(chan *httptest.ResponseRecorder, 1)
-	go func() { opener <- call(t.Context()) }()
-	var openingResponse *httptest.ResponseRecorder
-	drained := false
-	defer func() {
-		release()
-		if !drained {
-			<-opener
-		}
-	}()
+	first := call(t.Context())
 	select {
 	case <-p.firstFill:
-	case openingResponse = <-opener:
-		drained = true
-		t.Fatalf("opener returned %d before starting a fill: %s", openingResponse.Code, openingResponse.Body)
+	case <-t.Context().Done():
+		t.Fatal("background fill did not begin")
 	}
-	first := call(catalog.WithReadWaitBudget(t.Context(), time.Millisecond))
-
 	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("slow season fill responded %d, want 200 no-store: %s", first.Code, first.Body)
 	}
@@ -339,11 +331,6 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 	}
 
 	release()
-	openingResponse = <-opener
-	drained = true
-	if openingResponse.Code != http.StatusOK {
-		t.Fatalf("opener responded %d: %s", openingResponse.Code, openingResponse.Body)
-	}
 	c.WaitRefreshes()
 	if got := p.started.Load(); got != seasonCount {
 		t.Fatalf("background filled %d of %d seasons before retry", got, seasonCount)

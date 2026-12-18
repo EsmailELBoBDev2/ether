@@ -491,20 +491,18 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return c.storeShowDetails(work, t, d, crowd)
 	}
-	var fillErr error
 	if cold {
 		_ = c.waitForPublication(ctx, showRefreshKey(id), fetch)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return c.showAfterColdWait(ctx, key)
-	} else {
-		wait := c.listReadWait(err == nil && st.detail, fromList)
-		if strict {
-			wait = hydrateWait
-		}
-		fillErr = c.hydrate(ctx, showRefreshKey(id), wait, fetch)
 	}
+	wait := c.listReadWait(err == nil && st.detail, fromList)
+	if strict {
+		wait = hydrateWait
+	}
+	fillErr := c.hydrate(ctx, showRefreshKey(id), wait, fetch)
 	if fillErr != nil {
 		if err == nil && !strict && ctx.Err() == nil {
 			return &st.t, nil
@@ -1212,16 +1210,22 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 				return page.Items, err
 			}
 			seasonFailed := false
-			for _, season := range seasons {
-				if d := metadataDate(season.AirDate); !d.IsZero() && d.After(c.now()) {
-					continue
+			if complete || core.ColdDetail(ctx, key) {
+				if err := c.waitOrderedSeasons(ctx, show, order, seasons); err != nil {
+					if errors.Is(err, core.ErrDetailPending) || !canFallback || ctx.Err() != nil {
+						return nil, err
+					}
+					seasonFailed = true
 				}
-				if err := c.ensureOrderSeason(ctx, show, order, season); err != nil {
-					if canFallback && ctx.Err() == nil {
+			} else {
+				for _, season := range c.pendingOrderedSeasons(order, seasons) {
+					if err := c.ensureOrderSeason(ctx, show, order, season); err != nil {
+						if !canFallback || ctx.Err() != nil {
+							return nil, err
+						}
 						seasonFailed = true
 						break
 					}
-					return nil, err
 				}
 			}
 			if !seasonFailed {
@@ -1291,7 +1295,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	if out == nil {
 		out = []core.Title{}
 	}
-	if cacheable && !complete && !cold && c.writeGen.Load() == gen {
+	if cacheable && c.writeGen.Load() == gen {
 		stored := make([]core.Title, len(out))
 		for i := range out {
 			stored[i] = cloneTitle(out[i])
@@ -1469,9 +1473,12 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 					}
 					return
 				}
-				errs[i] = c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{
+				err := c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{
 					missingOnly: true, coldFill: true,
 				})
+				if err != nil {
+					errs[i] = fmt.Errorf("%w: %v", core.ErrDetailPending, err)
+				}
 			}()
 		}
 		wg.Wait()
@@ -1481,7 +1488,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		return errors.Join(errs...)
 	}
 	if cold || complete {
-		return false, c.waitColdSeasonLoad(ctx, showID, run)
+		return cacheable, c.waitColdSeasonLoad(ctx, showID, run)
 	}
 	return cacheable, run(ctx)
 }

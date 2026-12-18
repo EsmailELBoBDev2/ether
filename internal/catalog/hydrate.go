@@ -281,6 +281,10 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		}()
 	}
 	c.hydrateMu.Unlock()
+	return waitSeasonLoad(ctx, job)
+}
+
+func waitSeasonLoad(ctx context.Context, job *hydration) error {
 	wait, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
 	defer cancel()
 	select {
@@ -315,8 +319,8 @@ func (c *Catalog) waitHydrations() {
 			break
 		}
 		if seasonDone == nil {
-			for _, done := range c.orderedSeasonLoads {
-				seasonDone = done
+			for _, job := range c.orderedSeasonLoads {
+				seasonDone = job.done
 				break
 			}
 		}
@@ -342,7 +346,7 @@ func (c *Catalog) waitHydrations() {
 func (c *Catalog) BackgroundBusy() int {
 	c.hydrateMu.Lock()
 	defer c.hydrateMu.Unlock()
-	return len(c.hydrating) + len(c.seasonLoading) + len(c.coldSeasonLoads)
+	return len(c.hydrating) + len(c.seasonLoading) + len(c.coldSeasonLoads) + len(c.orderedSeasonLoads)
 }
 
 // noReadWait reports an explicit local-response policy. Hydrations may still

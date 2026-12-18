@@ -245,13 +245,12 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	if c.writeGen.Load() == gen {
 		c.cacheMu.Lock()
 		for i, item := range items {
-			var detailAt time.Time
-			if item.o.detail {
-				detailAt = time.Unix(now, 0)
-			} else if titles[i].Type == core.TypeSeason && titles[i].ManualType != "season" {
-				titles[i].SeasonSummaryOnly = true
-				titles[i].SeasonSummaryEpisodeCount = item.t.ChildCount
+			if !item.o.detail {
+				// A summary upsert preserves any existing detailed season. Only
+				// cache rows whose detail state is known from this write.
+				continue
 			}
+			detailAt := time.Unix(now, 0)
 			delete(c.titleCache, item.t.Key)
 			c.putSnapshotLocked(item.t.Key, gen, c.minuteBucket(), storedTitle{t: cloneTitle(titles[i]), detail: item.o.detail, detailAt: detailAt, fetchedAt: time.Unix(now, 0), browsable: item.o.browsable || !released[item.t.Key].IsZero(), metaKnown: true})
 		}

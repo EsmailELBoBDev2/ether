@@ -71,7 +71,11 @@ func (s *Server) lookupGUID(parent context.Context, guidSrc frontend.LibraryGUID
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	key, err := guidSrc.Lookup(ctx, guid)
+	var key frontend.RatingKey
+	err := ctx.Err()
+	if err == nil {
+		key, err = guidSrc.Lookup(ctx, guid)
+	}
 	if err != nil {
 		s.log.Debug("plex identity unresolved", "guid", guid, "err", err)
 	}

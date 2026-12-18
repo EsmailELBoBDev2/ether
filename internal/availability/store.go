@@ -163,6 +163,7 @@ CREATE INDEX availability_console_checks ON availability_title_checks(gate_polic
 	store.Register("availability_retention", 6, `
 CREATE INDEX availability_releases_home_order ON availability_releases(policy,first_verified DESC,rating_key,id,source_id) WHERE state='verified';
 CREATE INDEX availability_releases_home_title ON availability_releases(policy,rating_key,first_verified,id,source_id) WHERE state='verified';`)
+	store.Register("availability_retention", 7, "SELECT 1;")
 	store.RegisterDialect("availability_retention", 7, store.Postgres, `
 CREATE INDEX availability_feed_match_order ON availability_feed_items(match_title,seen_at DESC,source_id,id);`)
 	store.Register("availability", 7, `ALTER TABLE availability_feeds ADD COLUMN last_new_at BIGINT NOT NULL DEFAULT 0;`)

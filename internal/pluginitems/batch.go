@@ -168,10 +168,20 @@ func (s *Service) FilterVisibleRefs(ctx context.Context, lib core.Library, refs 
 	if err != nil {
 		return nil, err
 	}
-	set, bound := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
+	isPG := store.DialectOf(s.db) == store.Postgres
+	set, bound := memberRefSource(isPG, refs)
+	query := `SELECT i.item_ref FROM plugin_items i WHERE i.library_id=? AND i.item_ref IN (` + set + `) AND NOT (` + q + `)`
 	args := append([]any{lib.ID, bound}, pArgs...)
-	rows, err := s.catalogueReader(ctx).QueryContext(ctx,
-		`SELECT i.item_ref FROM plugin_items i WHERE i.library_id=? AND i.item_ref IN (`+set+`) AND NOT (`+q+`)`, args...)
+	if isPG {
+		query = `SELECT visible.item_ref FROM (` + set + `) wanted
+CROSS JOIN LATERAL (
+	SELECT i.item_ref FROM plugin_items i
+	WHERE i.item_ref = wanted.item_ref AND i.library_id = ? AND NOT (` + q + `)
+	LIMIT 1
+) visible`
+		args = append([]any{bound, lib.ID}, pArgs...)
+	}
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,9 @@
 package segcache
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // Free-space floor. The budget is the most the owner lets the cache use, but
 // the volume it lives on is shared with everything else (the system drive, a
@@ -166,6 +169,9 @@ func (c *Cache) SegmentDiskSpace(remote bool) (space SegmentSpace, err error) {
 			return fallback.SegmentDiskSpace(false)
 		}
 		return space, nil
+	}
+	if c.shared == nil && !c.passThrough && !c.indexed.Load() {
+		return space, errors.New("segment disk accounting is still loading")
 	}
 	prot, _ := c.protected()
 	if c.shared != nil {

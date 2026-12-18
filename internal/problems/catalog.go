@@ -207,7 +207,6 @@ var recordedSummaries = map[string]template{
 	"other":     def("recorded.summary.other", "You recorded a problem. The timeline shows what the device and Ether did while you recorded."),
 }
 
-// fixed is a headline or summary that only uses the subject's name.
 func diskHeadline(r *record) text {
 	if r.Facts["cacheBlocked"] == "true" {
 		return diskCacheHeadline.with()
@@ -215,6 +214,7 @@ func diskHeadline(r *record) text {
 	return diskLowHeadline.with("name", r.Subject.Name)
 }
 
+// fixed is a headline or summary that only uses the subject's name.
 func fixed(tp template) func(*record) text {
 	return func(r *record) text { return tp.with("name", r.Subject.Name) }
 }
@@ -284,6 +284,8 @@ func problemSummary(r *record) text {
 
 func quietFor(typ string) time.Duration {
 	switch typ {
+	case TypeDiskLow:
+		return 0 // The detector resolves the row once capacity recovers.
 	case TypePlaybackNeverStarted, TypePlaybackFailed, TypePlaybackSlowStart, TypeProviderSaturated:
 		return 3 * time.Hour
 	case TypeBackupFailed, TypeRecorded:
@@ -570,7 +572,7 @@ var catalog = map[string]spec{
 		alreadyDone: []template{def("system.database_shared_folder.done.safer_settings", "Switched to safer database settings for this folder")},
 		fixes:       []fixSpec{link(def("system.database_shared_folder.fix.guide", "Open the storage setup guide"), "https://github.com/braedonsaunders/ether/blob/main/docs/install.md#docker")},
 	},
-	TypeDiskLow: {severity: Critical, quiet: 6 * time.Hour,
+	TypeDiskLow: {severity: Critical,
 		headline: diskHeadline,
 		summary: func(r *record) text {
 			if r.Facts["cacheBlocked"] == "true" {

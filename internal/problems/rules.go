@@ -413,8 +413,8 @@ var rules = map[string]rule{
 	events.EventSystemDiskLow: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		vol := cmp.Or(p.str("volume"), p.str("path"), "disk")
 		s := Subject{Kind: "disk", ID: vol, Name: cmp.Or(p.str("volume"), "The server's disk")}
-		o := Occurrence{Type: TypeDiskLow, Subject: s, Detail: p.detail("path", "freeBytes", "totalBytes", "percentUsed"), Facts: map[string]string{"percent": p.str("percentUsed"), "cacheBlocked": p.str("cacheBlocked")}}
-		o.Text = diskHeadline(&record{Subject: s, Facts: o.Facts}).english
+		o := Occurrence{Type: TypeDiskLow, Subject: s, Detail: p.detail("volume", "path", "freeBytes", "totalBytes", "percentUsed", "cacheBlocked"), Facts: map[string]string{"percent": p.str("percentUsed"), "cacheBlocked": p.str("cacheBlocked")}}
+		o.Text = problemHeadline(&record{Type: o.Type, Subject: s, Facts: o.Facts}).english
 		return o, true
 	}},
 	events.EventClusterNodeLost: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {

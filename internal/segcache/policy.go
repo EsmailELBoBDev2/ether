@@ -286,8 +286,8 @@ func (c *Cache) SweepContext(ctx context.Context) error {
 // Run expires idle bytes even when no new streams arrive.
 func (c *Cache) Run(ctx context.Context) { c.run(ctx, true) }
 
-// RunAccounting keeps the volume heartbeat and capacity enforcement live.
-// The host invokes age-based expiration from scheduled maintenance.
+// RunAccounting starts disk accounting and keeps the shared-cache heartbeat live.
+// Writes enforce capacity. The host schedules age-based expiration separately.
 func (c *Cache) RunAccounting(ctx context.Context) { c.run(ctx, false) }
 
 func (c *Cache) run(ctx context.Context, expire bool) {
@@ -296,6 +296,8 @@ func (c *Cache) run(ctx context.Context, expire bool) {
 	}
 	if c.shared == nil {
 		c.accountLocal(ctx)
+	} else if fallback := c.shared.localFallback(); fallback != nil && !fallback.passThrough {
+		fallback.accountLocal(ctx)
 	}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -306,13 +308,14 @@ func (c *Cache) run(ctx context.Context, expire bool) {
 		case <-t.C:
 			if c.shared != nil {
 				c.shared.heartbeat()
+				if fallback := c.shared.localFallback(); fallback != nil && !fallback.passThrough && !fallback.indexed.Load() {
+					fallback.accountLocal(ctx)
+				}
 			} else if !c.indexed.Load() {
 				c.accountLocal(ctx)
 			}
 			if expire {
 				_ = c.SweepContext(ctx)
-			} else {
-				c.trimPool()
 			}
 		}
 	}

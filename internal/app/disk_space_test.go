@@ -1,0 +1,65 @@
+package app
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/segcache"
+)
+
+func TestDiskProblemsSeparateReclaimableCacheAndDataPressure(t *testing.T) {
+	a, _ := newSystemEventsTestApp(t)
+	a.opts.DataDir = t.TempDir()
+	cache, err := segcache.Open(filepath.Join(a.opts.DataDir, "cache"), 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	if err := cache.Put("release", 0, make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	a.cache = cache
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cache.RunAccounting(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.After(2 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := cache.SegmentDiskSpace(false); err == nil {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatal("segment accounting did not finish")
+		}
+	}
+
+	h := a.ensureSystemEvents()
+	free := int64(150)
+	h.diskFunc = func(string) (int64, int64, error) { return 4000, free, nil }
+	check := func(data, cache bool) {
+		t.Helper()
+		a.checkDiskSpace()
+		if h.diskLow["data"] != data || h.diskLow["cache"] != cache {
+			t.Fatalf("disk problems = %v, want data=%t cache=%t", h.diskLow, data, cache)
+		}
+	}
+	check(false, false)
+	if err := cache.Pin("release", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
+	free = 50
+	check(true, false)
+	free = 300
+	check(false, false)
+}

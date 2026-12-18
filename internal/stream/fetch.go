@@ -1260,6 +1260,13 @@ func encodeSpanRef(target int, s *segData) []byte {
 	return b
 }
 
+// A span reference points back to its first slot in the same posted file.
+func (pf *postedFile) validSpanTarget(slot, target int) bool {
+	listed := pf.file.SegmentCount()
+	return target >= pf.segBase && target < slot &&
+		(target < pf.segBase+listed || target >= pf.cacheSlot(listed))
+}
+
 // cachedSegment reads and validates a disk record before it can teach the
 // slot's range. A rejected entry is a cache miss and a successful fetch
 // replaces it through the normal persistence path.
@@ -1272,10 +1279,7 @@ func (e *Engine) cachedSegment(ctx context.Context, cacheID string, global int, 
 		target := int(binary.LittleEndian.Uint64(b[4:]))
 		begin := int64(binary.LittleEndian.Uint64(b[12:]))
 		n := int(binary.LittleEndian.Uint64(b[20:]))
-		// A span reference always points back to its first slot in this file.
-		listed := pf.file.SegmentCount()
-		if target < pf.segBase || target >= global ||
-			(target >= pf.segBase+listed && target < pf.cacheSlot(listed)) {
+		if !pf.validSpanTarget(global, target) {
 			return nil, false
 		}
 		b, ok = core.GetCachedSegment(ctx, e.cache, cacheID, target)
@@ -1318,9 +1322,21 @@ func (pf *postedFile) acceptCachedSegment(i int, seg *segData) bool {
 	return pf.validateArticleIdentity(i, seg.data, part) == nil
 }
 
+const segmentFixedHeaderSize = 27
+
 func decodeSegment(b []byte) (*segData, bool) {
-	if len(b) < 27 {
-		return nil, false
+	seg, headerSize, ok := decodeSegmentHeader(b, int64(len(b)))
+	if ok {
+		seg.data = b[headerSize:]
+	}
+	return seg, ok
+}
+
+// decodeSegmentHeader also accepts a prefix when the cache supplies the
+// encoded segment's full size separately.
+func decodeSegmentHeader(b []byte, encodedSize int64) (*segData, int, bool) {
+	if len(b) < segmentFixedHeaderSize {
+		return nil, 0, false
 	}
 	hasUntrustedFlag := false
 	switch string(b[:4]) {
@@ -1328,16 +1344,18 @@ func decodeSegment(b []byte) (*segData, bool) {
 		hasUntrustedFlag = true
 	case oldSegMagic, oldRepairedSegMagic:
 	default:
-		return nil, false
+		return nil, 0, false
 	}
 	begin := int64(binary.LittleEndian.Uint64(b[4:]))
 	size := int64(binary.LittleEndian.Uint64(b[12:]))
 	total := int(binary.LittleEndian.Uint32(b[20:]))
 	nl := int(binary.LittleEndian.Uint16(b[24:]))
-	if begin < 0 || size < 0 || 27+nl > len(b) || begin >= math.MaxInt64-int64(len(b)-(27+nl)) {
-		return nil, false
+	headerSize := segmentFixedHeaderSize + nl
+	if begin < 0 || size < 0 || headerSize > len(b) || int64(headerSize) > encodedSize ||
+		begin >= math.MaxInt64-(encodedSize-int64(headerSize)) {
+		return nil, 0, false
 	}
-	return &segData{begin: begin, fileSize: size, total: total, name: string(b[27 : 27+nl]), data: b[27+nl:], rangeExact: b[26]&1 != 0, repairedSpan: b[26]&2 != 0, untrustedMeta: hasUntrustedFlag && b[26]&4 != 0}, true
+	return &segData{begin: begin, fileSize: size, total: total, name: string(b[segmentFixedHeaderSize:headerSize]), rangeExact: b[26]&1 != 0, repairedSpan: b[26]&2 != 0, untrustedMeta: hasUntrustedFlag && b[26]&4 != 0}, headerSize, true
 }
 
 // readFile fills p from posted file pf at off, fetching the covering

@@ -253,21 +253,8 @@ func (m *Manager) VelaOpeningSourceLocal(ctx context.Context, ps *core.PlaySessi
 	if local, ok := source.(core.LocalFileSource); ok && local.LocalFile() != nil {
 		return true
 	}
-	if ps.Resolution == nil {
-		return false
-	}
-	if cache, ok := m.deps.Cache.(interface {
-		ReleaseCacheStates(context.Context, []string) map[string]core.ReleaseCacheState
-	}); ok {
-		id := ps.SourceReleaseID()
-		state := cache.ReleaseCacheStates(ctx, []string{id})[id]
-		size := state.Size
-		if source != nil && source.Size() > 0 {
-			size = source.Size()
-		}
-		return core.CacheComplete(state.Bytes, size)
-	}
-	return ps.Resolution.CacheTier == 2
+	cached, ok := source.(core.FullyCachedSource)
+	return ok && cached.FullyCached(ctx)
 }
 
 // RecentSourceRouteKbps reports raw measured input capacity for ABR admission.

@@ -59,8 +59,8 @@ func (b *Broker) velaOpeningSourceLocal(ctx context.Context, ps *core.PlaySessio
 	}); ok {
 		return source.VelaOpeningSourceLocal(ctx, ps)
 	}
-	_, local := ps.Source.(core.LocalFileSource)
-	return local || ps.Resolution != nil && ps.Resolution.CacheTier == 2
+	local, ok := ps.Source.(core.LocalFileSource)
+	return ok && local.LocalFile() != nil
 }
 
 // VelaDirectOpeningFits checks whether the original file can open directly.

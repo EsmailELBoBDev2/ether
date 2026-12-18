@@ -691,7 +691,7 @@ export function PosterInspector({
     !selectedLayer?.hidden &&
     measuredSelected?.ageShieldFallback ? (
       <p className="rounded-md border border-border/70 bg-bg-subtle/70 px-2.5 py-1.5 text-[11px] text-fg">
-        {t("There’s no official mark for this rating, so the poster uses a shield.")}
+        {t("The official mark is unavailable, so the poster uses a shield.")}
       </p>
     ) : null;
 

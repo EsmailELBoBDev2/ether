@@ -71,6 +71,7 @@ type Settings struct {
 	RibbonText        string        `json:"ribbonText,omitempty"`
 	RibbonColor       string        `json:"ribbonColor,omitempty"`
 	QualityStyle      string        `json:"qualityStyle,omitempty"`
+	AgeRatingFormat   string        `json:"ageRatingFormat,omitempty"`
 	AgeStyle          string        `json:"ageStyle,omitempty"`
 	Landscape         bool          `json:"landscape,omitempty"`
 	AgeRating         *bool         `json:"ageRating,omitempty"`
@@ -143,6 +144,7 @@ type Options struct {
 	PosterSources      func(context.Context) PosterSources
 	OwnerPosterVersion func(*core.Title) string
 	CatalogueRatings   func() bool
+	CatalogRegion      func() string
 	Ratings            *ratings.Service
 	Taste              func(context.Context, *core.User) []string
 	Now                func() time.Time
@@ -203,6 +205,7 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	}
 	if row == nil {
 		v.RatingSourceFormat = RatingSourceIcon
+		v.AgeRatingFormat = AgeRatingBadge
 		return normalizeSettings(v), nil
 	}
 	raw := *row
@@ -753,6 +756,9 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 		if cfg.wantsNetworkArtwork(t, false) {
 			parts = append(parts, t.PosterBrand)
 		}
+		if plan.Elements.certificationBadge != "" {
+			parts = append(parts, plan.Elements.certificationBadge)
+		}
 		if len(plan.Elements.ratingIcons) > 0 {
 			parts = append(parts, plan.Elements.ratingIcons)
 		}
@@ -936,6 +942,9 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v6", width}
 	if elements.networkImage != nil {
 		parts = append(parts, elements.networkDigest)
+	}
+	if elements.certificationBadge != "" {
+		parts = append(parts, elements.certificationBadge)
 	}
 	if len(elements.ratingIcons) > 0 {
 		parts = append(parts, elements.ratingIcons)

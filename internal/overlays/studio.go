@@ -69,6 +69,9 @@ const (
 	QualityStyleAgeOnly    = "age_only"
 	QualityStyleOff        = "off"
 
+	AgeRatingBadge = "badge"
+	AgeRatingText  = "text"
+
 	AgeStyleShield  = "shield"
 	AgeStylePill    = "pill"
 	AgeStyleMinimal = "minimal"
@@ -134,6 +137,7 @@ type StyleOverride struct {
 	RibbonText      string        `json:"ribbonText,omitempty"`
 	RibbonColor     string        `json:"ribbonColor,omitempty"`
 	QualityStyle    string        `json:"qualityStyle,omitempty"`
+	AgeRatingFormat string        `json:"ageRatingFormat,omitempty"`
 	AgeStyle        string        `json:"ageStyle,omitempty"`
 	Canvas          *CanvasDesign `json:"canvas,omitempty"`
 	HideDenominator *bool         `json:"hideDenominator,omitempty"`
@@ -356,6 +360,7 @@ func Presets() []Preset {
 	}
 	for i := range presets {
 		presets[i].Override.RatingSourceFormat = RatingSourceIcon
+		presets[i].Override.AgeRatingFormat = AgeRatingBadge
 	}
 	return presets
 }
@@ -454,6 +459,9 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	if ov.QualityStyle != "" {
 		out.QualityStyle = ov.QualityStyle
 	}
+	if ov.AgeRatingFormat != "" {
+		out.AgeRatingFormat = ov.AgeRatingFormat
+	}
 	if ov.AgeStyle != "" {
 		out.AgeStyle = ov.AgeStyle
 	}
@@ -527,6 +535,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 		if applied, ok := ApplyPreset(resolved, best.Preset); ok {
 			// Rules inherit the saved design style unless they explicitly override it.
 			applied.RatingSourceFormat = resolved.RatingSourceFormat
+			applied.AgeRatingFormat = resolved.AgeRatingFormat
 			resolved = applied
 		} else {
 			for _, cp := range base.CustomPresets {
@@ -546,7 +555,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 func (v Settings) UsesStudioCompositor() bool {
 	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
 		v.networkRibbon() || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
-		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
+		v.QualityStyle != "" || v.AgeStyle != "" || (v.AgeRatingFormat == AgeRatingBadge && v.ShowAgeRating() && v.Details) || v.Canvas != nil {
 		return true
 	}
 	return false
@@ -630,6 +639,7 @@ func normalizeStudioSettings(v Settings) Settings {
 	v.RibbonText = sanitizeLabel(v.RibbonText)
 	v.RibbonColor = strings.ToLower(strings.TrimSpace(v.RibbonColor))
 	v.QualityStyle = strings.ToLower(strings.TrimSpace(v.QualityStyle))
+	v.AgeRatingFormat = strings.ToLower(strings.TrimSpace(v.AgeRatingFormat))
 	v.AgeStyle = strings.ToLower(strings.TrimSpace(v.AgeStyle))
 	v.Canvas = normalizeCanvas(v.Canvas)
 	if len(v.Rules) > 0 {
@@ -685,7 +695,8 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.RibbonText = sanitizeLabel(ov.RibbonText)
 	ov.RibbonColor = strings.ToLower(strings.TrimSpace(ov.RibbonColor))
 	ov.QualityStyle = strings.ToLower(strings.TrimSpace(ov.QualityStyle))
-	ov.AgeStyle = strings.ToLower(strings.TrimSpace(ov.AgeStyle))
+	ov.AgeRatingFormat = strings.ToLower(strings.TrimSpace(v.AgeRatingFormat))
+	v.AgeStyle = strings.ToLower(strings.TrimSpace(ov.AgeStyle))
 	ov.Canvas = normalizeCanvas(ov.Canvas)
 	return ov
 }
@@ -754,6 +765,11 @@ func validateStudioSettings(v Settings) error {
 	case "", QualityStylePills, QualityStyleBookmark, QualityStyleEdgePill, QualityStyleQualityAge, QualityStyleIconRow, QualityStyleAgeOnly, QualityStyleOff:
 	default:
 		return errors.New("qualityStyle must be pills, bookmark, edge_pill, quality_age, icon_row, age_only, or off")
+	}
+	switch v.AgeRatingFormat {
+	case "", AgeRatingBadge, AgeRatingText:
+	default:
+		return errors.New("invalid ageRatingFormat")
 	}
 	switch v.AgeStyle {
 	case "", AgeStyleShield, AgeStylePill, AgeStyleMinimal:

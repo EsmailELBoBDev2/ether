@@ -236,7 +236,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	// Publish before the response can reach another device and before browse
 	// prewarming or impression recording schedules follow-up work.
 	if !b.skipCache && cacheable && pr.versionErr == nil {
-		s.storeHome(ctx, e)
+		s.storeHome(buildCtx, e)
 	}
 	s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
 	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
@@ -314,11 +314,12 @@ func markHomePluginRead(ctx context.Context) {
 }
 
 func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild {
-	var read atomic.Bool
+	var read, pending atomic.Bool
 	ctx := frontend.WithPublishedCollectionReads(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())))
 	ctx = context.WithValue(ctx, homePluginReadKey{}, &read)
-	ctx = reqmemo.WithPageSnapshot(ctx)
+	ctx = frontend.WithFullHomeWorkPending(reqmemo.WithPageSnapshot(ctx), func() { pending.Store(true) })
 	b := build(ctx, r.WithContext(ctx))
+	b.skipCache = b.skipCache || pending.Load()
 	b.pluginItems = read.Load()
 	if b.err != nil {
 		return b

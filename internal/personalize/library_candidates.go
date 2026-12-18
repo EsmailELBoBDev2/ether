@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/homepublish"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -51,7 +52,8 @@ type libraryPool struct {
 type libraryPools struct {
 	mu       sync.Mutex
 	cache    *lru.Cache[libraryPoolKey, *libraryPool]
-	building map[libraryPoolKey]chan struct{}
+	building map[libraryPoolKey]bool
+	slots    chan struct{}
 	retry    *lru.Cache[libraryPoolKey, time.Time]
 }
 
@@ -116,7 +118,10 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 		return nil, false
 	}
 	_, revision, scoped, err := e.opts.LibraryMembers(ctx, id, nil)
-	if err != nil || (!scoped && !refreshBuiltin) {
+	if err != nil {
+		return nil, true
+	}
+	if !scoped && !refreshBuiltin {
 		return nil, false
 	}
 	scope := frontend.SectionHubScopeFrom(ctx)
@@ -132,7 +137,8 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	p.mu.Lock()
 	if p.cache == nil {
 		p.cache = lru.New(lru.Options[libraryPoolKey, *libraryPool]{MaxEntries: libraryPoolEntries})
-		p.building = make(map[libraryPoolKey]chan struct{})
+		p.building = make(map[libraryPoolKey]bool)
+		p.slots = make(chan struct{}, 2)
 		p.retry = lru.New(lru.Options[libraryPoolKey, time.Time]{MaxEntries: libraryPoolEntries})
 	}
 	known, _ := p.cache.Get(key)
@@ -154,7 +160,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 		return pool, true
 	}
 	retry, _ := p.retry.Get(key)
-	if p.building[key] != nil || len(p.building) >= 2 || time.Now().Before(retry) {
+	if p.building[key] || pool != nil && time.Now().Before(retry) {
 		return pool, true
 	}
 	e.mu.Lock()
@@ -162,52 +168,72 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	if e.closed {
 		return pool, true
 	}
-	done := make(chan struct{})
-	p.building[key] = done
+	p.building[key] = true
 	e.work.Add()
 	e.wg.Go(func() {
 		defer e.work.Done()
 		work := frontend.WithSectionHubScope(store.WithBackgroundDB(e.ctx), scope)
-		e.finishLibraryPool(work, key, rev, done, refreshBuiltin, pool)
+		e.runLibraryPool(work, key, rev, retry, refreshBuiltin, pool)
 	})
 	// The caller always has the last good publication while this runs.
 	return pool, true
 }
 
-func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev libraryPoolRevision, done chan struct{}, refreshBuiltin bool, previous *libraryPool) {
+// Keep one queued job per key. Only active builds occupy the two slots,
+// so backoff and capacity contention never require a second client visit.
+func (e *Engine) runLibraryPool(ctx context.Context, key libraryPoolKey, rev libraryPoolRevision, retry time.Time, refreshBuiltin bool, previous *libraryPool) {
 	p := &e.libraryPools
-	published := false
 	defer func() {
 		p.mu.Lock()
 		delete(p.building, key)
-		close(done)
-		if !published {
-			p.retry.Add(key, time.Now().Add(libraryPoolRetryDelay))
-		}
 		p.mu.Unlock()
 	}()
+	if delay := time.Until(retry); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case p.slots <- struct{}{}:
+	}
+	defer func() { <-p.slots }()
+	if !e.finishLibraryPool(ctx, key, rev, refreshBuiltin, previous) && ctx.Err() == nil {
+		p.mu.Lock()
+		p.retry.Add(key, time.Now().Add(libraryPoolRetryDelay))
+		p.mu.Unlock()
+	}
+}
+
+func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev libraryPoolRevision, refreshBuiltin bool, previous *libraryPool) bool {
+	p := &e.libraryPools
 	build, cancelBuild := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancelBuild()
 	unlock, acquired, err := store.TrySessionLock(build, e.opts.DB, "home-library:"+libraryPoolScope(key))
 	if err != nil || !acquired {
-		return
+		return false
 	}
 	if unlock != nil {
 		defer unlock()
 	}
 	latest, err := e.loadPublishedPool(build, key, previous, rev)
 	if err != nil {
-		return
+		return false
 	}
-	if latest != nil && latest != previous && latest.revision == rev && e.now().Sub(latest.at) < e.opts.ModelTTL {
-		return
+	if latest != nil && latest != previous && (previous == nil || latest.revision == rev && e.now().Sub(latest.at) < e.opts.ModelTTL) {
+		return true
 	}
 	pool := e.buildLibraryPool(build, key, refreshBuiltin)
 	// Publish the gate and library input captured before reading. Imports
 	// can advance them during a build. The next visit refreshes the stale
 	// publication while serving with current membership and policy.
 	if build.Err() != nil || !pool.retryAt.IsZero() {
-		return
+		return false
 	}
 	cancelBuild()
 	output := outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input, Gate: rev.gate,
@@ -224,12 +250,12 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 	})
 	if err != nil {
 		e.log.Debug("personalize: publish library pool", "err", err)
-		return
+		return false
 	}
 	p.mu.Lock()
 	p.cache.Add(key, pool)
 	p.mu.Unlock()
-	published = true
+	return true
 }
 
 type libraryWindows struct {
@@ -338,7 +364,10 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 		refreshBuiltin = model == nil || model.degraded || model.librarySource != source ||
 			(scope.SharedGate && scope.GateRevision != "")
 	}
-	pool, _ := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
+	pool, scoped := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
+	if scoped && pool == nil {
+		reportRecommendationPending(ctx)
+	}
 	if pool == nil || len(pool.rows) == 0 {
 		return model, 0, ""
 	}
@@ -456,4 +485,9 @@ func mergeLibraryRow(original, local *candRow, section core.MediaType) *candRow 
 		row.relaxed, row.relaxedTyped = merge(true), nil
 	}
 	return &row
+}
+
+func reportRecommendationPending(ctx context.Context) {
+	core.ReportHomeWorkPending(ctx)
+	responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool { return false }})
 }

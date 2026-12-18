@@ -811,6 +811,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		e.mu.Unlock()
 	}
 	m, chartVersion := withSharedChart(m, shared)
+	if m == nil {
+		reportRecommendationPending(ctx)
+	}
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	if m == nil {
 		m = &userModel{user: u, generic: true, taste: &Taste{}}

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/homefilter"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
 func (s *Server) homeDiscovery(ctx context.Context, pr *Request, count int) ([]frontend.Hub, *homefilter.Snapshot) {
@@ -35,6 +37,11 @@ type hubCandidateKey struct {
 	section, count                               int
 }
 
+type hubCandidateResult struct {
+	hubs    []hubSpec
+	pending bool
+}
+
 type hubCandidateSnapshot struct {
 	hubs  []hubSpec
 	until time.Time
@@ -42,7 +49,7 @@ type hubCandidateSnapshot struct {
 }
 
 func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, count int, kind string, load func(context.Context) ([]hubSpec, error)) ([]hubSpec, error) {
-	if pr.User == nil {
+	if pr.User == nil || pr.ClientID == "" {
 		return load(ctx)
 	}
 	rev, supported, err := s.homeRevision(ctx, pr.User)
@@ -52,13 +59,10 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 	hard, soft := s.homeStamps(ctx, pr, rev, "hubs")
 	key := hubCandidateKey{
 		scope: s.shelfScopeHash(pr, rev), viewerRevision: rev.Viewer, client: pr.ClientID, session: pr.SessionID,
+		// The hard stamp includes the shared RecommendationRevision.
 		hard: hard, soft: soft, section: section, count: count, kind: kind,
 	}
-	shared, err := s.hubCandidates.Do(ctx, key, func(ctx context.Context) ([]hubSpec, error) {
-		if pr.ClientID == "" {
-			return load(ctx)
-		}
-
+	shared, err := s.hubCandidates.Do(ctx, key, func(ctx context.Context) (hubCandidateResult, error) {
 		s.homeSharedMu.Lock()
 		if s.hubCandidateCache == nil {
 			s.hubCandidateCache = lru.New(lru.Options[hubCandidateKey, hubCandidateSnapshot]{
@@ -69,11 +73,13 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 		entry, hit := s.hubCandidateCache.Get(key)
 		s.homeSharedMu.Unlock()
 		if hit && time.Now().Before(entry.until) {
-			return entry.hubs, nil
+			return hubCandidateResult{hubs: entry.hubs}, nil
 		}
 
-		hubs, err := load(ctx)
-		if err == nil && ctx.Err() == nil && len(hubs) > 0 {
+		var pending atomic.Bool
+		hubs, err := load(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }))
+		result := hubCandidateResult{hubs: hubs, pending: pending.Load()}
+		if !result.pending && err == nil && ctx.Err() == nil && len(hubs) > 0 {
 			// The viewer limit can make a fan-out arrive in waves. Keep
 			// just enough of the completed candidate set for the next wave.
 			if wire, encodeErr := json.Marshal(hubs); encodeErr == nil && len(wire) <= 1<<20 {
@@ -84,10 +90,14 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 				s.homeSharedMu.Unlock()
 			}
 		}
-		return hubs, err
+		return result, err
 	})
+	if shared.pending {
+		frontend.ReportHomeWorkPending(ctx)
+		responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool { return false }})
+	}
 	// Each caller gets its own slices for policy projection and painting.
-	hubs := slices.Clone(shared)
+	hubs := slices.Clone(shared.hubs)
 	for i := range hubs {
 		hubs[i].Items = slices.Clone(hubs[i].Items)
 		hubs[i].Backfill = slices.Clone(hubs[i].Backfill)

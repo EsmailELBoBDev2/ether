@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -254,8 +255,9 @@ func (i *instance) fillPersonalShelves(key string, gen personalHomeStamp, cfg pe
 		}
 		loaded := func() []personalShelf {
 			defer finishBuild()
-			shelves := i.loadPersonalShelves(ctx, &viewer, dev)
-			if ctx.Err() != nil || i.policyGeneration(ctx) != gen.policy {
+			var pending atomic.Bool
+			shelves := i.loadPersonalShelves(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }), &viewer, dev)
+			if ctx.Err() != nil || pending.Load() || i.policyGeneration(ctx) != gen.policy {
 				return nil
 			}
 			return shelves

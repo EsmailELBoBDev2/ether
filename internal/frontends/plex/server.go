@@ -152,7 +152,7 @@ type Server struct {
 
 	activityMu            sync.Mutex
 	activities            map[string]recordedActivity
-	hubCandidates         flight.Group[hubCandidateKey, []hubSpec]
+	hubCandidates         flight.Group[hubCandidateKey, hubCandidateResult]
 	emittedHubMu          sync.Mutex
 	emittedHubs           map[string]emittedHub
 	emittedHubBytes       int

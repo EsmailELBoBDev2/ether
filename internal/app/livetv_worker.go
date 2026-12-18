@@ -32,30 +32,33 @@ const liveTVErrorHeader = "Ether-Live-TV-Error"
 // The serving node authenticates the client before making this call. The
 // worker reloads the viewer by ID and applies the current household policy.
 type liveTVWorkRequest struct {
-	ViewerID      int64
-	Delegated     bool
-	Surface       string
-	ID            string
-	Session       string
-	Caps          core.ClientCaps
-	PIN           core.LivePIN
-	PINDevice     string
-	Handover      bool
-	AudioShaping  *core.LiveAudioShapingReport
-	DeferPlaylist bool
-	Local         bool
-	CatchUp       frontend.CatchUpRequest
-	Access        frontend.SessionAccess
-	Offset        time.Duration
-	Recording     frontend.LiveRecordingOptions
-	Series        bool
-	Direct        *frontend.DirectLiveTarget
+	// The authenticated viewer stays local for failure history.
+	viewer          *core.User
+	recordAdmission bool
+	ViewerID        int64
+	Delegated       bool
+	Surface         string
+	ID              string
+	Session         string
+	Caps            core.ClientCaps
+	PIN             core.LivePIN
+	PINDevice       string
+	Handover        bool
+	AudioShaping    *core.LiveAudioShapingReport
+	DeferPlaylist   bool
+	Local           bool
+	CatchUp         frontend.CatchUpRequest
+	Access          frontend.SessionAccess
+	Offset          time.Duration
+	Recording       frontend.LiveRecordingOptions
+	Series          bool
+	Direct          *frontend.DirectLiveTarget
 }
 
 func liveTVWorkFor(ctx context.Context, viewer *core.User) liveTVWorkRequest {
 	pin := core.RequestedLivePIN(ctx)
 	req := liveTVWorkRequest{
-		Surface: core.LiveApp(ctx), PIN: pin, PINDevice: pin.Device,
+		viewer: viewer, Surface: core.LiveApp(ctx), PIN: pin, PINDevice: pin.Device,
 		Handover: core.LiveHandover(ctx), Local: frontend.LocalPlayback(ctx), AudioShaping: core.LiveAudioShaping(ctx),
 	}
 	if viewer != nil {
@@ -213,6 +216,8 @@ func (f *liveTVWorkFailure) err() error {
 		return f.Archive
 	}
 	switch f.Code {
+	case "live_tv_worker_unavailable":
+		return livetv.WorkerUnavailable()
 	case "virtual-dash":
 		return &livetv.VirtualDASHError{Err: core.ErrNotAvailable, Message: f.Message}
 	case "preparing":
@@ -232,11 +237,14 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if method == "tune" || method == "allowed-channel" {
-			return &livetv.TuneError{Code: "live_tv_worker_unavailable", Stage: "placement"}
-		}
-		return core.ErrNotAvailable
+		return livetv.WorkerUnavailable()
 	}
+	var observed bool
+	defer func() {
+		if err != nil && !observed {
+			a.recordPlacedLiveTVFailure(ctx, method, input, err)
+		}
+	}()
 	endpoint, tr, err := a.liveTVTransport(ctx, existing)
 	if err != nil {
 		return out, unavailable()
@@ -260,13 +268,38 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		return out, unavailable()
 	}
 	var result struct {
-		Value T
-		Error *liveTVWorkFailure
+		Value    T
+		Error    *liveTVWorkFailure
+		Observed bool
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return out, unavailable()
 	}
+	observed = result.Observed
 	return result.Value, result.Error.err()
+}
+
+func (a *App) recordPlacedLiveTVFailure(ctx context.Context, method string, input liveTVWorkRequest, err error) {
+	if a.livetv == nil || input.viewer == nil || errors.Is(err, context.Canceled) ||
+		errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrPrepareSlow) {
+		return
+	}
+	caps := input.Caps
+	if caps.Protocol == "" {
+		caps.Protocol = core.Protocol(input.Surface)
+	}
+	switch method {
+	case "tune", "allowed-channel":
+		if method == "tune" || input.recordAdmission {
+			a.livetv.RecordTunePlaybackFailure(ctx, input.viewer, caps, input.ID, "", err)
+		}
+	case "tune-direct", "tune-preview":
+		if input.Direct != nil {
+			a.livetv.RecordTunePlaybackFailure(ctx, input.viewer, caps, input.Direct.ItemID, input.Direct.Title, err)
+		}
+	case "catch-up":
+		a.livetv.RecordCatchUpPlaybackFailure(ctx, input.viewer, caps, "", err)
+	}
 }
 
 func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer nodewire.Identity) {
@@ -310,12 +343,14 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 			http.Error(w, "Invalid Live TV request", http.StatusBadRequest)
 			return
 		}
-		value, err := a.liveTVControl(r.Context(), strings.TrimPrefix(path, "control/"), input)
+		ctx, observed := livetv.WithPlaybackFailureObservation(r.Context())
+		value, err := a.liveTVControl(ctx, strings.TrimPrefix(path, "control/"), input)
 		w.Header().Set("Content-Type", "application/json")
 		writeErr := json.NewEncoder(w).Encode(struct {
-			Value any
-			Error *liveTVWorkFailure
-		}{value, liveTVFailure(err)})
+			Value    any
+			Error    *liveTVWorkFailure
+			Observed bool
+		}{value, liveTVFailure(err), observed()})
 		// The caller cannot stop a successful tune whose session ID never
 		// reached it. Release it here if the response was abandoned.
 		if err == nil && (writeErr != nil || r.Context().Err() != nil) {

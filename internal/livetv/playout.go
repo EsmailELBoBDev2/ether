@@ -564,15 +564,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			s.observePreviewCancellation(&snap)
 			return
 		}
-		detail := Diagnose("tune", resultErr)
-		msg := detail.Error()
-		if detail.UpstreamStatus >= 300 {
-			snap.AttemptOutcome = core.AttemptOutcome{State: core.AttemptFailed, Code: detail.Code,
-				Stage: detail.Stage, Detail: fmt.Sprintf("Provider HTTP %d (%s)", detail.UpstreamStatus, detail.Stage)}
-		}
-		snap.ViewerState = ""
-		snap.Experience = &core.PlayExperience{Requested: true, RequestedAt: snap.StartedAt, StartFailure: msg}
-		s.observeSession(&snap, true, msg)
+		s.recordTuneFailure(requestCtx, &snap, resultErr)
 	}()
 
 	if clientSessionID == "" {
@@ -901,14 +893,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 							LiveChannel:    &core.LiveChannel{ID: tunedCh.ID, Name: tunedCh.Name},
 						}
 					}
-					msg := detail.Error()
-					snap.ViewerState = ""
-					snap.Experience = &core.PlayExperience{
-						Requested:    true,
-						RequestedAt:  snap.StartedAt,
-						StartFailure: msg,
-					}
-					s.observeSession(&snap, true, msg)
+					s.recordTuneFailure(requestCtx, &snap, resultErr)
 				}
 			}
 		} else {

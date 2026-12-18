@@ -25,12 +25,23 @@ type sessionLive struct {
 }
 
 func (l sessionLive) Allowed(ctx context.Context, viewer *core.Viewer, id string) error {
+	return l.allowed(ctx, viewer, id, nil)
+}
+
+func (l sessionLive) AllowedForOpen(ctx context.Context, viewer *core.Viewer, id string, caps core.ClientCaps) error {
+	return l.allowed(ctx, viewer, id, &caps)
+}
+
+func (l sessionLive) allowed(ctx context.Context, viewer *core.Viewer, id string, caps *core.ClientCaps) error {
 	if l.app != nil && !l.app.cfg.Read().LiveTV.AppsOffered() {
 		return core.ErrNotAvailable
 	}
 	if l.app.liveTVRemote() {
 		in := liveTVWorkFor(ctx, viewer)
 		in.ID = id
+		if caps != nil {
+			in.Caps, in.recordAdmission = liveTVClientCaps(*caps), true
+		}
 		_, err := callLiveTVWorker[any](ctx, l.app, "allowed-channel", in)
 		return err
 	}

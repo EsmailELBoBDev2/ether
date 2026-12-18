@@ -139,7 +139,7 @@ func (s *Service) recordCatchUpPlaybackFailure(ctx context.Context, view core.Pl
 	}
 	view.TitleName = cmp.Or(view.TitleName, view.Origin)
 	view.Experience = &core.PlayExperience{Requested: true, RequestedAt: view.StartedAt, StartFailure: logredact.String(err.Error())}
-	s.observeSession(&view, true, "")
+	s.observePlaybackFailure(ctx, &view, "")
 }
 
 // StartCatchUp opens a provider archive through the IPTV input relay and

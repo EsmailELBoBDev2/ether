@@ -3581,6 +3581,8 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context)
 	started, _ := ctx.Value(pluginBodyStartedKey{}).(bool)
 	pluginDemand = p.PluginStream && caller != nil && !started
+	// A planned range can be promoted while queued for host admission.
+	urgent = urgent || core.IsEncoderWarm(ctx) && gateUrgent(ctx)
 	if !urgent || pluginDemand || !gateUrgent(ctx) || e.delay < 0 {
 		return send(ctx, e.hc, nil, host)
 	}

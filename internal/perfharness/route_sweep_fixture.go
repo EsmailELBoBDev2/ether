@@ -24,7 +24,7 @@ func sweepDiscoverString(variable, field string) func(map[string]string, []byte)
 const SweepStudio = "Sweep Studio"
 
 // SweepVelaTitleRow is the stocked Home title row visited by the sweep.
-const SweepVelaTitleRow = "rmatmovie0"
+const SweepVelaTitleRow = "rmatmovi0"
 
 func sweepFixtureSteps(client Client) []Step {
 	switch client.Surface {

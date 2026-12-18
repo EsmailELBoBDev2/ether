@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -98,7 +99,7 @@ CREATE TABLE plugin_shelf_admission_facet (
 CREATE INDEX plugin_shelf_admission_field_order ON plugin_shelf_admission_facet(library_id,policy_hash,collection_id,level,field,kind,` + value + `,visible,label_band,order_num,item_ref);
 CREATE INDEX plugin_shelf_admission_date ON plugin_shelf_admission(library_id,policy_hash,movie,released,item_ref);
 CREATE INDEX plugin_shelf_admission_item ON plugin_shelf_admission(library_id,item_ref);
-CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,source_ref);
+CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,source_ref,policy_hash);
 CREATE INDEX plugin_shelf_admission_facet_boundary ON plugin_shelf_admission_facet(library_id,policy_hash,movie,released);
 CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(library_id,policy_hash,collection_id,level,field,kind,` + value + `,movie,released,item_ref);
 
@@ -708,7 +709,17 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 		}
 		slices.Sort(read.levels)
 	}
-	if read.hash != "" && q.CollectionID == 0 && !rank.Viewer.AllowOwnerIncludes {
+	if read.hash == "" {
+		return read, nil
+	}
+	for _, policy := range []*libraryfilter.Filter{q.TabPolicy, q.Policy, q.ScopePolicy} {
+		read.viewerRefs, read.viewerArgs = policy.PluginShelfViewerRefs(rank.ViewerID)
+		if read.viewerRefs != "" {
+			read.viewerLevels = read.levels
+			return read, nil
+		}
+	}
+	if q.CollectionID == 0 && !rank.Viewer.AllowOwnerIncludes {
 		read.viewerRefs, read.viewerArgs = rank.Viewer.Rules.PluginShelfViewerRefs(rank.ViewerID)
 		if read.viewerRefs != "" {
 			read.viewerLevels = append(slices.Clone(rank.LevelTypes[core.TypeMovie]), rank.LevelTypes[core.TypeShow]...)
@@ -811,6 +822,8 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 					lookupIndex := "sqlite_autoindex_plugin_shelf_admission_1"
 					if facet {
 						ref, lookupIndex = "source_ref", "plugin_shelf_admission_facet_item"
+					} else if p.collectionID > 0 {
+						ref, lookupIndex = "source_ref", "plugin_shelf_admission_collection_source"
 					}
 					if pg {
 						source = viewerSource + " CROSS JOIN LATERAL (SELECT * FROM " + table +

@@ -775,8 +775,14 @@ func (s *Service) buildBrowsePlan(
 		rank.LibraryPolicy = q.Policy
 		rank.ScopePolicy, rank.CollectionID = q.ScopePolicy, q.CollectionID
 		rank.ProbeGenreByItem = true
-		viewerLed := false
-		if q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
+		if q.NoTotal && kind != "last_viewed" && (kind == "field" || slices.Contains(shelfRatingSorts, col)) {
+			var err error
+			admission, err = s.shelfAdmissionForBrowse(ctx, q, rank)
+			if err != nil {
+				return browseQueryPlan{}, err
+			}
+		}
+		if admission.hash == "" && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
 			for _, policy := range []*libraryfilter.Filter{q.TabPolicy, q.Policy} {
 				sql, args := policy.PluginShelfViewerRefs(viewerID)
 				if sql == "" {
@@ -788,15 +794,7 @@ func (s *Service) buildBrowsePlan(
 				}
 				driver = &browseDriver{cteSQL: "SELECT DISTINCT item_ref FROM (" + sql + ") viewer_candidates", cteArgs: args}
 				shelfRelease, shelfRatingBand = nil, false
-				viewerLed = true
 				break
-			}
-		}
-		if !viewerLed && q.NoTotal && kind != "last_viewed" && (kind == "field" || slices.Contains(shelfRatingSorts, col)) {
-			var err error
-			admission, err = s.shelfAdmissionForBrowse(ctx, q, rank)
-			if err != nil {
-				return browseQueryPlan{}, err
 			}
 		}
 		if admission.hash != "" && len(admission.levels) != 0 {

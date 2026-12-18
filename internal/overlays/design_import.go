@@ -46,7 +46,8 @@ func readEtherDesign(r io.Reader) (designImport, error) {
 	}
 	if dec.Decode(new(json.RawMessage)) != io.EOF || file.SchemaVersion != designSchemaVersion ||
 		strings.TrimSpace(file.Name) == "" || utf8.RuneCountInString(file.Name) > 80 || file.Design == nil ||
-		file.Elements == nil || len(file.Elements) > maxCanvasElements || len(file.RatingSources) > 32 {
+		file.Elements == nil || len(file.Elements) > maxCanvasElements || len(file.RatingSources) > 32 ||
+		(file.Design.RatingSources != nil && len(*file.Design.RatingSources) > 32) {
 		return designImport{}, designImportError(extend.T("This file is not a supported Ether preset."))
 	}
 	ov := *file.Design
@@ -84,7 +85,7 @@ func readEtherDesign(r io.Reader) (designImport, error) {
 	if err := validateSettings(cfg); err != nil {
 		return designImport{}, designImportError(extend.T("The preset contains settings Ether cannot use."))
 	}
-	return designImport{Design: normalizeStyleOverride(ov), RatingSources: file.RatingSources}, nil
+	return designImport{Design: normalizeStyleOverride(ov), RatingSources: cfg.RatingSources}, nil
 }
 
 func clampValue(value, lower, upper float64) float64 { return max(lower, min(upper, value)) }
@@ -115,6 +116,9 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 		return designImport{}, designImportError(extend.T("Use one YAML document at a time."))
 	}
 	root := yamlFields(doc.Content[0])
+	if doc.Content[0].Kind == yaml.SequenceNode {
+		root["overlay_files"] = doc.Content[0]
+	}
 	if len(root) == 0 {
 		return designImport{}, designImportError(extend.T("The Kometa file must contain named settings."))
 	}
@@ -134,7 +138,7 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 		case "resolution", "audio_codec", "quality", "video_format", "hdr":
 			layer = "marks"
 			out.Design.Quality, out.Design.QualityStyle = boolPtr(true), QualityStyleIconRow
-		case "ratings", "rating", "imdb", "tmdb", "rt_critic", "rt_audience", "tomatoes", "popcorn", "metacritic":
+		case "ratings", "rating", "imdb", "tmdb", "rt_critic", "rt_audience", "tomatoes", "popcorn", "metacritic", "trakt", "letterboxd":
 			layer = "ratings"
 			out.Design.Ratings, out.Design.RatingStyle = boolPtr(true), "sources"
 			out.Design.RatingLayout, out.Design.RatingSourceFormat = RatingLayoutInfoStrip, RatingSourceIcon
@@ -148,7 +152,7 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 			if kind == "streaming" {
 				out.Adjusted = append(out.Adjusted, name)
 			}
-		case "age", "content_rating", "content_ratings", "certification", "age_rating":
+		case "age", "content_rating", "content_ratings", "certification", "age_rating", "commonsense":
 			layer = "age"
 			out.Design.AgeRating, out.Design.AgeRatingFormat = boolPtr(true), AgeRatingBadge
 		case "release", "coming_soon", "release_status":
@@ -204,6 +208,9 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 			fields := yamlFields(entry)
 			name := yamlText(fields["default"])
 			if name == "" {
+				name = yamlText(fields["pmm"])
+			}
+			if name == "" {
 				for _, key := range []string{"file", "url", "repo", "git"} {
 					if name = yamlText(fields[key]); name != "" {
 						break
@@ -218,7 +225,13 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 			if strings.HasPrefix(kind, "content_rating_") {
 				kind = "content_rating"
 			}
-			add(name, kind, yamlFields(fields["template_variables"]))
+			variables := fields["template_variables"]
+			vars := yamlFields(variables)
+			if (variables != nil && variables.Kind != yaml.MappingNode && variables.Tag != "!!null") || kometaConditional(vars) {
+				out.Skipped = append(out.Skipped, name)
+				continue
+			}
+			add(name, kind, vars)
 		}
 	}
 	overlays := root["overlays"]
@@ -244,6 +257,10 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 			}
 			copyYAMLFields(vars, params)
 			copyYAMLFields(vars, yamlFields(fields["template_variables"]))
+			if kometaConditional(vars) {
+				out.Skipped = append(out.Skipped, name)
+				continue
+			}
 			copyYAMLFields(vars, yamlFields(fields["overlay"]))
 			copyYAMLFields(vars, fields)
 			add(name, kind, vars)
@@ -282,6 +299,18 @@ func yamlText(node *yaml.Node) string {
 	return string(runes[:min(160, len(runes))])
 }
 
+func kometaConditional(vars map[string]*yaml.Node) bool {
+	for key := range vars {
+		key = strings.ToLower(key)
+		for _, prefix := range []string{"builder_level", "limit", "exclude", "include", "use_", "suppress", "condition", "filter", "schedule"} {
+			if strings.HasPrefix(key, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func kometaRatingSources(kind string, vars map[string]*yaml.Node) []string {
 	var sources []string
 	for _, value := range []string{kind, yamlText(vars["rating"]), yamlText(vars["rating1_image"]), yamlText(vars["rating2_image"]), yamlText(vars["rating3_image"])} {
@@ -294,7 +323,7 @@ func kometaRatingSources(kind string, vars map[string]*yaml.Node) []string {
 
 func kometaRatingSource(kind string) string {
 	switch kind {
-	case "imdb", "tmdb", "metacritic":
+	case "imdb", "tmdb", "metacritic", "trakt", "letterboxd":
 		return kind
 	case "rt_critic", "tomatoes", "rt_tomato", "rotten_tomatoes":
 		return "tomatoes"

@@ -29,8 +29,17 @@ type SweepSample struct {
 
 // SweepWork describes work the plan can do before returning SQL rows.
 type SweepWork struct {
+	ScanRows   int64
+	SortRows   int64
+	Statements map[string]SweepStatementWork `json:",omitempty"`
+}
+
+// SweepStatementWork combines executions of the same normalized SQL.
+type SweepStatementWork struct {
+	Count    int64
 	ScanRows int64
 	SortRows int64
+	Write    bool
 }
 
 type SweepKey struct {

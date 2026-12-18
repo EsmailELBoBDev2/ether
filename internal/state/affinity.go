@@ -3,6 +3,8 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -24,6 +26,45 @@ func init() {
 // stops at its first row, so the cost is the number of keys, never the
 // size of anyone's history.
 func (s *State) Familiar(ctx context.Context, userID int64, keys []core.RatingKey) (map[core.RatingKey]int, error) {
+	cache := core.SearchMemoFrom(ctx)
+	if len(keys) == 0 || cache == nil {
+		return s.readFamiliar(ctx, userID, keys)
+	}
+	type affinityMemo struct {
+		mu    sync.Mutex
+		byKey map[core.RatingKey]int
+	}
+	id := fmt.Sprintf("state:search-affinity:%p:%d", s, userID)
+	memo := cache.LoadOrStore(id, &affinityMemo{byKey: make(map[core.RatingKey]int)}).(*affinityMemo)
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	var missing []core.RatingKey
+	seen := make(map[core.RatingKey]bool, len(keys))
+	for _, key := range keys {
+		if _, known := memo.byKey[key]; !known && !seen[key] {
+			missing = append(missing, key)
+		}
+		seen[key] = true
+	}
+	if len(missing) > 0 {
+		found, err := s.readFamiliar(ctx, userID, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range missing {
+			memo.byKey[key] = found[key]
+		}
+	}
+	out := make(map[core.RatingKey]int)
+	for key := range seen {
+		if level := memo.byKey[key]; level != 0 {
+			out[key] = level
+		}
+	}
+	return out, nil
+}
+
+func (s *State) readFamiliar(ctx context.Context, userID int64, keys []core.RatingKey) (map[core.RatingKey]int, error) {
 	out := map[core.RatingKey]int{}
 	if len(keys) == 0 {
 		return out, nil

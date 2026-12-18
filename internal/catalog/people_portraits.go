@@ -75,7 +75,7 @@ func (c *Catalog) cachedPortraitTitles(ctx context.Context, subjects map[core.Ra
 		}
 		// A viewer's safety policy can need facts even when the catalogue
 		// filter is passive.
-		items, err := c.readVisibilityRows(ctx, args, facts)
+		items, err := c.readVisibilityRowFacts(ctx, args, facts, facts != 0, false)
 		if err != nil {
 			return nil, err
 		}

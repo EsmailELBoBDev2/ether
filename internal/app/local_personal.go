@@ -380,7 +380,7 @@ func (l localPersonalAdapter) PersonalRecentlyAddedRank(ctx context.Context, vie
 	}
 	active, _, err := l.app.authorizePersonalLibrary(l.withApp(ctx), viewer, lib.ID, false, false)
 	if err != nil {
-		if errors.Is(err, core.ErrForbidden) || errors.Is(err, core.ErrNotFound) {
+		if errors.Is(err, core.ErrNotFound) {
 			return core.TitleBrowseRank{}, nil
 		}
 		return core.TitleBrowseRank{}, err

@@ -160,14 +160,14 @@ const publishedHubRevisionParam = "etherRowRevision"
 
 // publishHubMembership pins the admitted row to the revision that built
 // Home. Paging requests use these keys even if the candidate pool changes.
-func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, items []frontend.Title) string {
+func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, items []frontend.Title) ([]frontend.Title, string) {
 	scope, ok := s.shelfAuthorizationScope(ctx, pr)
 	if !ok {
-		return ""
+		return items, ""
 	}
 	rev, supported, err := s.homeRevision(ctx, pr.User)
 	if err != nil || !supported {
-		return ""
+		return items, ""
 	}
 	keys := make([]frontend.RatingKey, 0, len(items))
 	seen := make(map[frontend.RatingKey]bool, len(items))
@@ -181,15 +181,15 @@ func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSp
 	}
 	wire, err := json.Marshal(keys)
 	if err != nil {
-		return ""
+		return items, ""
 	}
 	revision := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(wire, "|%s|%s|%d|%+v", scope, hs.ID, hc.section, rev)))
 	hs.Items, hs.Backfill, hs.More = members, nil, false
 	hs.membershipChecked, hs.publishedMembership = true, true
 	if !s.storeEmittedHub(ctx, scope+"|"+hs.ID+"|"+revision, hs, hc) {
-		return ""
+		return items, ""
 	}
-	return revision
+	return members, revision
 }
 
 func (s *Server) publishedHubMembership(ctx context.Context, pr *Request, id, revision string, sections []int) (hubSpec, bool) {
@@ -450,6 +450,24 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
 	generation, publishedRevision := "", ""
 	var canonicalTotal *int
+	publishGenerated := func(items []frontend.Title) []frontend.Title {
+		if manage || hc.pageItems || related || hc.searchIdentity || hs.uncacheablePluginShelf ||
+			hs.key != "" || h.Key != 0 || len(items) == 0 || hc.visible <= 0 || (!h.More && len(items) <= hc.visible) {
+			return items
+		}
+		publishOpts := opts
+		members := s.hubPageTitles(ctx, pr, items, &publishOpts)
+		spec := hs
+		spec.renderSec = renderSec
+		members, publishedRevision = s.publishHubMembership(ctx, pr, spec, hc, members)
+		if publishedRevision == "" {
+			return items
+		}
+		h.More = len(members) > hc.visible
+		canonicalTotal = model.Ptr(len(members))
+		opts.membershipChecked = true
+		return members
+	}
 	if pinned {
 		var selected []frontend.Title
 		if h.Key != 0 && !h.Key.IsEphemeral() && s.collections() != nil {
@@ -484,19 +502,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			})
 		}
 		if generation == "" {
-			selected = build()
-			if !hc.pageItems && h.More && h.Key == 0 {
-				publishOpts := opts
-				members := s.hubPageTitles(ctx, pr, selected, &publishOpts)
-				hs.renderSec = renderSec
-				publishedRevision = s.publishHubMembership(ctx, pr, hs, hc, members)
-				if publishedRevision != "" {
-					selected = members
-					h.More = len(members) > hc.visible
-					canonicalTotal = model.Ptr(len(members))
-					opts.membershipChecked = true
-				}
-			}
+			selected = publishGenerated(build())
 		} else {
 			selected = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), selected), vis, pr.User, selected, true)
 			h.More = canonicalTotal != nil && hc.visible > 0 && *canonicalTotal > hc.visible
@@ -513,7 +519,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 		page = selected
 	} else {
-		page = build()
+		page = publishGenerated(build())
 		if hc.visible > 0 && len(page) > hc.visible {
 			if !h.More && !related && !hc.searchIdentity {
 				canonicalTotal = model.Ptr(len(page))

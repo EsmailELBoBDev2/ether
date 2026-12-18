@@ -145,7 +145,8 @@ func RegisterSQLiteApply(component string, version int, apply func(context.Conte
 // normalisation) rather than SQL. PostgreSQL Migrate calls apply inside the
 // migration transaction instead of that version's PostgreSQL SQL; `?`
 // placeholders are rebound as for every other statement. SQLite never calls
-// it. Version bookkeeping is unchanged.
+// it. Returning ErrPostgresMigrationMore commits a checkpoint and calls
+// apply again under the same migration lock, without marking the version.
 func RegisterPostgresApply(component string, version int, apply func(context.Context, *sql.Tx) error) {
 	if apply == nil {
 		panic("store: RegisterPostgresApply requires a function")
@@ -163,6 +164,9 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 	}
 	panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " is not registered")
 }
+
+// ErrPostgresMigrationMore requests another transaction of a chunked apply.
+var ErrPostgresMigrationMore = errors.New("store: postgres migration has more chunks")
 
 // RegisterApply binds one Go data migration to both dialects. The function
 // must use portable SQL with `?` placeholders.

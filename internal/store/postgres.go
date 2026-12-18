@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -261,10 +262,9 @@ func byteOrderCollation(c string) bool {
 	return false
 }
 
-// migratePostgres applies all pending migrations in one transaction holding
-// a transaction-scoped advisory lock, so concurrently starting nodes
-// migrate exactly once and a failed migration leaves nothing half-applied.
-// gate, when set, is consulted under the lock before anything is applied.
+// migratePostgres holds the schema advisory lock across the migration.
+// Ordinary steps are atomic; chunked applies can commit durable checkpoints.
+// The gate is consulted under the lock before any changes are applied.
 func migratePostgres(ctx context.Context, db *sql.DB, gate MigrationGate, progress func(Progress)) error {
 	return migratePostgresWithLog(ctx, db, nil, gate, progress)
 }
@@ -273,14 +273,21 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 	if log == nil {
 		log = storeLog()
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, migrationLockKey); err != nil {
+	defer conn.Close()
+	// Discard the session even if cancellation made lock acquisition uncertain.
+	defer conn.Raw(func(any) error { return driver.ErrBadConn })
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(?, hashtext(current_schema()))`, migrationLockKey); err != nil {
 		return fmt.Errorf("store: migration lock: %w", err)
 	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, TranslateDDL(createMigrationsTable)); err != nil {
 		return err
 	}
@@ -355,8 +362,31 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 		// instead of the SQL. sqlFor returns the RegisterDialect override when
 		// one exists (auth/4 drops NOT NULL).
 		if m.pgApply != nil {
-			if err := m.pgApply(ctx, tx); err != nil {
-				return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+			for {
+				err := m.pgApply(ctx, tx)
+				if !errors.Is(err, ErrPostgresMigrationMore) {
+					if err != nil {
+						return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+					}
+					break
+				}
+				if len(seeded) > 0 {
+					if err := advanceIdentities(ctx, tx, seeded); err != nil {
+						return err
+					}
+					clear(seeded)
+				}
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+				next, err := conn.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				tx = next
+				if err := tunePostgresUpgrade(ctx, tx); err != nil {
+					return err
+				}
 			}
 		} else if _, err := tx.ExecContext(ctx, m.sqlFor(Postgres)); err != nil {
 			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)

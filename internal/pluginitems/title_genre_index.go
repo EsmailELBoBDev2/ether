@@ -123,8 +123,26 @@ DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
 CREATE TRIGGER plugin_projected_text_delete AFTER DELETE ON plugin_items BEGIN
 DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
 END;`)
-	store.RegisterDialect("pluginitems", version, store.Postgres, ddl+insertProjectedTextFacts(true, "plugin_items i")+`
-CREATE FUNCTION plugin_sync_projected_text() RETURNS trigger LANGUAGE plpgsql AS $$
+	store.RegisterPostgresApply("pluginitems", version, applyProjectedTextFactsPostgres)
+	store.RegisterLocalTable(table)
+	store.RegisterRestore("pluginitems_projected_text", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "DELETE FROM "+table+";"+insertProjectedTextFacts(store.RestoreDialect(ctx) == store.Postgres, "plugin_items i"))
+			return err
+		}, nil
+	}, table)
+}
+
+func projectedTextPostgresTrigger(backfill bool) string {
+	const changed = "(SELECT NEW.item_ref AS item_ref, NEW.fields AS fields) i"
+	track := ""
+	if backfill {
+		// A write after the migration starts supplies its own complete
+		// projection, so the backfill can skip it without duplicating facts.
+		track = "INSERT INTO plugin_projected_text_written(seq) VALUES(NEW.seq) ON CONFLICT DO NOTHING;"
+	}
+	return `
+CREATE OR REPLACE FUNCTION plugin_sync_projected_text() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 IF TG_OP='UPDATE' THEN
 	IF OLD.fields=NEW.fields AND OLD.item_ref=NEW.item_ref THEN
@@ -135,20 +153,64 @@ IF TG_OP<>'INSERT' THEN
 	DELETE FROM plugin_projected_text_facts WHERE item_ref=OLD.item_ref;
 END IF;
 IF TG_OP<>'DELETE' THEN
-	`+insertProjectedTextFacts(true, changed)+`
+	` + insertProjectedTextFacts(true, changed) + `
+` + track + `
 END IF;
 RETURN NULL;
 END;
 $$;
+DROP TRIGGER IF EXISTS plugin_projected_text_sync ON plugin_items;
 CREATE TRIGGER plugin_projected_text_sync AFTER INSERT OR UPDATE OF fields,item_ref OR DELETE ON plugin_items
-FOR EACH ROW EXECUTE FUNCTION plugin_sync_projected_text();`)
-	store.RegisterLocalTable(table)
-	store.RegisterRestore("pluginitems_projected_text", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		return func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, "DELETE FROM "+table+";"+insertProjectedTextFacts(store.RestoreDialect(ctx) == store.Postgres, "plugin_items i"))
+FOR EACH ROW EXECUTE FUNCTION plugin_sync_projected_text();`
+}
+
+func applyProjectedTextFactsPostgres(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS plugin_projected_text_facts (
+ item_ref TEXT COLLATE "C" NOT NULL, field TEXT COLLATE "C" NOT NULL, value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plugin_projected_text_progress (id INT PRIMARY KEY, last_seq BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS plugin_projected_text_written (seq BIGINT PRIMARY KEY);
+`); err != nil {
+		return err
+	}
+	var cursor int64
+	err := tx.QueryRowContext(ctx, "SELECT last_seq FROM plugin_projected_text_progress WHERE id=1").Scan(&cursor)
+	if err == sql.ErrNoRows {
+		if _, err := tx.ExecContext(ctx, projectedTextPostgresTrigger(true)+`
+INSERT INTO plugin_projected_text_progress(id,last_seq) VALUES(1,0) ON CONFLICT DO NOTHING;`); err != nil {
 			return err
-		}, nil
-	}, table)
+		}
+		return store.ErrPostgresMigrationMore
+	}
+	if err != nil {
+		return err
+	}
+	// The indexed seq walk locks this batch until its facts and checkpoint
+	// commit. Read the write markers in a fresh statement after locking.
+	var last sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `
+SELECT MAX(seq) FROM (
+ SELECT seq FROM plugin_items WHERE seq>? ORDER BY seq LIMIT 512 FOR SHARE
+) batch`, cursor).Scan(&last); err != nil {
+		return err
+	}
+	if !last.Valid {
+		_, err := tx.ExecContext(ctx, projectedTextPostgresTrigger(false)+`
+CREATE INDEX IF NOT EXISTS plugin_projected_text_facts_item_field ON plugin_projected_text_facts(item_ref,field);
+DROP TABLE IF EXISTS plugin_projected_text_written;
+DROP TABLE IF EXISTS plugin_projected_text_progress;`)
+		return err
+	}
+	const source = `(SELECT p.item_ref,p.fields FROM plugin_items p WHERE p.seq>? AND p.seq<=?
+ AND NOT EXISTS (SELECT 1 FROM plugin_projected_text_written w WHERE w.seq=p.seq)) i`
+	if _, err := tx.ExecContext(ctx, insertProjectedTextFacts(true, source), cursor, last.Int64); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE plugin_projected_text_progress SET last_seq=? WHERE id=1", last.Int64); err != nil {
+		return err
+	}
+	return store.ErrPostgresMigrationMore
 }
 
 func insertProjectedTextFacts(pg bool, from string) string {

@@ -3070,7 +3070,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	decideStarted := time.Now()
 	dec := frontend.OutputDecision(entry.decision, func() frontend.Decision {
 		opts := entry.opts
-		opts.ScreenMaxHeight = ps.Screen.ReleaseCeiling()
+		opts.ScreenMaxHeight = ps.Resolution.ScreenEncodeHeight(entry.caps.Screen)
 		opts.Protocol = frontend.ProtocolHLS
 		opts.DirectPlay = false
 		opts.DirectStream = opts.DirectStream || p.opts.DirectPlay

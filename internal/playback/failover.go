@@ -1637,7 +1637,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if fetch != nil {
 		cfg := m.config().Resolver
 		usenetFirst := strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), "usenet")
-		altSel, altFallback, screen := s.alternateMeta()
+		altSel, altFallback, allowScreenEncodeLimit := s.alternateMeta()
 		// Fetches run sequentially. A timed-out on-demand fetch has returned
 		// and cancelled its request, so the next eligible source may open.
 		var fetchErr error
@@ -1730,15 +1730,15 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				})
 			}
 			return &core.Resolution{
-				VersionSelector: altSel,
-				QualityFallback: altFallback,
-				Screen:          screen,
-				Title:           s.ident.key,
-				Release:         alt,
-				HealthVerified:  len(verifiedAlternate(ctx, alt)) > 0,
-				NZB:             nzb,
-				Alternates:      slices.Clone(alternates[i+1:]),
-				ResolvedAt:      m.now(),
+				VersionSelector:        altSel,
+				QualityFallback:        altFallback,
+				AllowScreenEncodeLimit: allowScreenEncodeLimit,
+				Title:                  s.ident.key,
+				Release:                alt,
+				HealthVerified:         len(verifiedAlternate(ctx, alt)) > 0,
+				NZB:                    nzb,
+				Alternates:             slices.Clone(alternates[i+1:]),
+				ResolvedAt:             m.now(),
 			}, nil
 		}
 		if fetchErr != nil && (!budget.available() || (budget == nil && !m.attemptAllowed(fetched))) {

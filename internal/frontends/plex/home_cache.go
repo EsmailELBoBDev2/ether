@@ -18,7 +18,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/activity"
-	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -443,7 +442,6 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 	}
 	caps := s.clientCaps(pr)
 	caps.ClientID, caps.DeviceName = "", ""
-	caps.Screen = clientcaps.ScreenSize{}
 	capsJSON, _ := json.Marshal(caps)
 	h := sha256.New()
 	for _, part := range []string{route, strconv.FormatInt(pr.User.ID, 10), q.Encode(), strconv.Itoa(int(pr.Format)),

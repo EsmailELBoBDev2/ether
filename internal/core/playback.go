@@ -420,7 +420,6 @@ type PlaySession struct {
 	// Archive identifies a finite Live TV airing or an explicit archive range.
 	Archive        *PlaybackArchive `json:"-"`
 	AttemptOutcome AttemptOutcome   `json:"attemptOutcome,omitzero"`
-	Screen         ScreenSize       `json:"screen,omitzero"`
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
 

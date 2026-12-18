@@ -105,7 +105,6 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	preferReadyCopy := !mobile && s.preferReadyVelaVideoCopy(ctx, req, ranked, &local)
 	s.preferCachedUsenetPeers(attempt, req, ranked, &local)
 	rankAutoVideoCopy(ranked)
-	preferScreenFit(ranked, req)
 	keepAudioFallbacksLast(ranked)
 	var baseline candidate
 	if prepared != nil {
@@ -116,14 +115,8 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	preferStereo := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client) == core.ThreeDPrefer
-	ceiling := screenCeiling(req)
 	var ready []int
 	for i, c := range ranked {
-		// Keep an oversized cached release for normal admission when a
-		// fitting higher-ranked release still has to be checked.
-		if fitsScreen(ranked[0], ceiling) && !fitsScreen(c, ceiling) {
-			continue
-		}
 		isPrepared := hasPrepared && preparedMatchesRelease(prepared, c.rel)
 		// With a cold search cache under Prefer 3D, a 2D source must wait for
 		// live discovery to check whether a 3D release exists.
@@ -146,7 +139,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		}
 		// Without a complete search, give discovery a chance to find a
 		// copy before fast-starting a prepared encode or an unknown source.
-		if !hasSearch && (c.autoVideo > autoVideoCopy || (ceiling > 0 && !fitsScreen(c, ceiling))) {
+		if !hasSearch && c.autoVideo > autoVideoCopy {
 			continue
 		}
 		if c.fallback || c.belowScore || c.identityWeak || c.identityConflict || c.audioUnverified ||

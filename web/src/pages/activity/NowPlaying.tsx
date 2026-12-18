@@ -1,4 +1,3 @@
-import { screenLabel } from "../../lib/screen";
 import { configuredUploadBudgetLabel } from "./UploadBudget";
 import { formatBitrate } from "../../lib/format";
 import { Badge, Button, EmptyState, Select, cn, toast } from "@braedonsaunders/appkit-ui";
@@ -283,9 +282,6 @@ function StreamCard({
           <Fact label={t("Subtitles")}>{s.subtitle || null}</Fact>
           <Fact label={t("Source")}>{playbackOriginLabel(s.origin) || null}</Fact>
           <Fact label={t("App")}>{s.protocol}</Fact>
-          <Fact label={t("Screen")}>
-            {s.screen ? `${s.screen.width}×${s.screen.height}` : null}
-          </Fact>
         </dl>
         <ClusterDetails s={s} />
         {s.release ? (
@@ -389,9 +385,6 @@ function StreamRow({
                 .map((v) => ` · ${v}`)}
             </span>
           </p>
-          {s.screen ? (
-            <p className="text-xs text-fg-muted lg:hidden">{screenLabel(s.screen)}</p>
-          ) : null}
           {s.qualityFallback && !connection ? (
             <p className="truncate text-xs text-fg-muted">{qualityFallback(s.qualityFallback)}</p>
           ) : null}
@@ -420,14 +413,6 @@ function StreamRow({
             <div className="flex min-w-0 gap-2">
               <dt className="w-14 shrink-0 text-fg-subtle">{t("Subtitles")}</dt>
               <dd className="min-w-0 flex-1 truncate text-fg">{s.subtitle}</dd>
-            </div>
-          ) : null}
-          {s.screen ? (
-            <div className="flex min-w-0 gap-2">
-              <dt className="w-14 shrink-0 text-fg-subtle">{t("Screen")}</dt>
-              <dd className="min-w-0 flex-1 truncate text-fg">
-                {s.screen.width}×{s.screen.height}
-              </dd>
             </div>
           ) : null}
         </dl>

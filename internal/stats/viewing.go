@@ -790,7 +790,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		ViewerState:     row.ViewerState,
 		AttemptOutcome:  row.AttemptOutcome,
 		DeliveredOutput: row.DeliveredOutput,
-		Screen:          row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
+		Decision:        row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
 		AudioEffects:     row.AudioEffects | row.ObservedAudioEffects | v.latest.p.AudioEffects,
 		TranscodeNodeID:  cmp.Or(row.TranscodeNodeID, v.latest.p.TranscodeNodeID),
 		SourceRedirected: row.SourceRedirected,

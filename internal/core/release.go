@@ -627,10 +627,11 @@ func (r Release) ProbeContentKeys() []string {
 // Resolution is the resolver's answer for a title and client: the winning
 // release, already health-checked, plus fallbacks for mid-stream failover.
 type Resolution struct {
-	Screen              ScreenSize          `json:"screen,omitzero"`
-	AutoSelectionReason AutoSelectionReason `json:"autoSelectionReason,omitempty"`
-	SelectionDetail     string              `json:"-"`
-	ProfileIdentity     string              `json:"-"`
+	// AllowScreenEncodeLimit applies only to a video encode already required.
+	AllowScreenEncodeLimit bool                `json:"-"`
+	AutoSelectionReason    AutoSelectionReason `json:"autoSelectionReason,omitempty"`
+	SelectionDetail        string              `json:"-"`
+	ProfileIdentity        string              `json:"-"`
 	// VersionSelector is the configured slot that this concrete release fulfilled.
 	VersionSelector string `json:"versionSelector,omitempty"`
 	// AudioFallbackVersion is the cold language slot admitted with an Auto release.

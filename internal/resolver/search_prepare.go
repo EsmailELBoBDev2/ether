@@ -318,7 +318,6 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 	p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
 	p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked, nil)
 	rankAutoVideoCopy(p.ranked)
-	preferScreenFit(p.ranked, p.req)
 	keepAudioFallbacksLast(p.ranked)
 	// Allow concurrent indexers to contribute before spending probe budget.
 	// A completed search proceeds directly to normal ranked validation.
@@ -576,14 +575,12 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 		p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
 		p.svc.preferCachedUsenetPeers(p.ctx, p.req, p.ranked, nil)
 		rankAutoVideoCopy(p.ranked)
-		preferScreenFit(p.ranked, p.req)
 		keepAudioFallbacksLast(p.ranked)
 	}
-	screenHeight := screenCeiling(p.req)
 	if hooks := core.PlexTapCandidateFrom(p.ctx); hooks.Choose != nil && p.preferredID == "" &&
 		core.IsAutoVersionSelector(p.req.Prefer) && !p.req.PreferredOnly {
 		for _, c := range p.ranked {
-			if p.foregroundLeadReady(c, core.PlaybackAudioSearch(p.ctx)) && (screenHeight == 0 || fitsScreen(c, screenHeight)) &&
+			if p.foregroundLeadReady(c, core.PlaybackAudioSearch(p.ctx)) &&
 				!c.rel.OpensOnDemand() && !p.svc.isBadRelease(c.rel) && !p.svc.recentlyFailedRelease(c.rel) {
 				// Discovery can still be waiting on health or a preferred
 				// source. Its ranked lead already has a header job if the
@@ -601,7 +598,7 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 		lead := p.ranked[0]
 		audio := core.PlaybackAudioSearch(p.ctx)
 		if p.deferValidation || audio != nil || lead.rel.OpensOnDemand() {
-			if (screenHeight == 0 || fitsScreen(lead, screenHeight)) && p.foregroundLeadReady(lead, audio) &&
+			if p.foregroundLeadReady(lead, audio) &&
 				p.discoveryHandoffReady(round, lead, elapsed, window) {
 				return append([]core.Release(nil), p.all...)
 			}
@@ -632,7 +629,7 @@ func (p *searchPreparation) readyResultsWithin(round *sourceRound, window time.D
 			if f.result.err != nil || !f.result.healthy {
 				continue
 			}
-			if c.autoVideo > autoVideoCopy || (screenHeight > 0 && !fitsScreen(c, screenHeight)) {
+			if c.autoVideo > autoVideoCopy {
 				// Keep discovery within its existing budget when the slate
 				// has yet to produce a known video-copy candidate.
 				continue
@@ -857,7 +854,6 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 	if p.slateDecline != "" {
 		return nil
 	}
-	screenHeight := screenCeiling(p.req)
 	audio := core.PlaybackAudioSearch(ctx)
 	elapsed := time.Since(p.first)
 	coldSlate := p.ctx.Value(autoPlayChecksKey{}) != nil && audio == nil &&
@@ -883,13 +879,8 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			default:
 			}
 		}
-		switch {
-		case c.rel.OpensOnDemand() || c.keys.addonOrder != 0:
+		if c.rel.OpensOnDemand() || c.keys.addonOrder != 0 {
 			p.slateDecline = "source requires ordered opening"
-		case screenHeight > 0 && !fitsScreen(c, screenHeight):
-			p.slateDecline = "release exceeds screen limit"
-		}
-		if p.slateDecline != "" {
 			return nil
 		}
 		coldLead := coldSlate && !c.identityWeak && !c.audioUnverified && !c.localFirst &&

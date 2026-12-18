@@ -18,6 +18,10 @@ import (
 
 func init() {
 	store.RegisterViewerRevision("state", 20, "state_playlists", "state_playlists_revision", "")
+	store.RegisterAfter("state_playlists_viewer_order", "state")
+	store.Register("state_playlists_viewer_order", 1, `
+CREATE INDEX IF NOT EXISTS state_playlists_viewer_order ON state_playlists(user_id,updated_at DESC,id DESC);
+`)
 	// Some older databases recorded state/1 without the optional member
 	// table. Ensure that legacy shape exists before copying its entries.
 	store.Register("state", 7, `
@@ -157,7 +161,7 @@ func decodeSQLitePlaylistEntries(p *core.Playlist, encoded []byte) error {
 		p.Items = append(p.Items, core.RatingKey(entry[0]))
 		p.ItemIDs = append(p.ItemIDs, entry[1])
 		var at time.Time
-		if entry[2] != 0 {
+		if entry[2] > 0 {
 			at = time.Unix(0, entry[2]).UTC()
 		}
 		p.ItemAddedAt = append(p.ItemAddedAt, at)

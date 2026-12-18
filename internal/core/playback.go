@@ -93,8 +93,8 @@ type HLSRequest struct {
 	JoinAudioFragments bool `json:",omitempty"`
 	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
 	QualityPinned bool `json:",omitempty"`
-	// FixedVelaQuality serializes same-rendition demand in a manual Vela presentation.
-	FixedVelaQuality bool `json:"-"`
+	// FixedVelaRung is the selected track in a manual Vela presentation.
+	FixedVelaRung string `json:"-"`
 	// TryUnmeasuredSoftware allows an encode at the requested quality before
 	// there is a speed sample for its software route.
 	TryUnmeasuredSoftware bool `json:",omitempty"`

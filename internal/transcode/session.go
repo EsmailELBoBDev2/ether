@@ -239,8 +239,8 @@ type sessionInput struct {
 	liveDurations        map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
 
 	qualityPinned              bool
-	fixedVelaQuality           bool
-	fixedVelaMediaStartAt      time.Time // last encoder start requested by an init or segment GET
+	fixedVelaTrack             atomic.Int32 // track plus one, zero means unpinned
+	fixedVelaMediaStartAt      time.Time    // last encoder start requested by an init or segment GET
 	autoEncodeQuality          bool
 	allowUnmeasuredH264Opening bool
 	tryUnmeasuredSoftware      bool

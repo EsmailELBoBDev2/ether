@@ -552,7 +552,7 @@ func (s *Session) warmAdaptiveOpeningLocked(track, delivered int) {
 	go func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
+		if s.closed || s.fixedVelaQuality() || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
 			s.lastReq >= start || s.pausedAt.Load() != 0 {
 			return
 		}

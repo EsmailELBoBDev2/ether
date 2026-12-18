@@ -1009,7 +1009,7 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 	}
 	s.mu.Lock()
 	t := s.rungTrack(rungID)
-	if t >= 0 && s.closed && s.fixedVelaQuality {
+	if t >= 0 && (s.closed && s.fixedVelaQuality() || !s.allowsFixedVelaTrack(t)) {
 		s.mu.Unlock()
 		s.writeMediaStartError(w, "playlist", t, InitSegment, errStartInterrupted)
 		return
@@ -1037,7 +1037,7 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 		}
 	}
 
-	if s.closed && s.fixedVelaQuality {
+	if s.closed && s.fixedVelaQuality() || !s.allowsFixedVelaTrack(t) {
 		s.mu.Unlock()
 		s.writeMediaStartError(w, "playlist", t, InitSegment, errStartInterrupted)
 		return
@@ -1109,7 +1109,33 @@ func dashRepsLadder(info core.MediaInfo, primary core.Decision, rungs []rung) []
 var _ core.HLSLadderSession = (*Session)(nil)
 var _ core.GoodputSession = (*Session)(nil)
 
-// PrepareRung requests the existing ladder's segment; it creates no parallel encoder.
+func (s *Session) fixedVelaQuality() bool {
+	return s.fixedVelaTrack.Load() != 0
+}
+
+func (s *Session) allowsFixedVelaTrack(track int) bool {
+	fixed := s.fixedVelaTrack.Load()
+	return fixed == 0 || fixed == int32(track+1)
+}
+
+// SetFixedVelaRung commits the selection on the existing segment clock.
+func (s *Session) SetFixedVelaRung(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.rungTrack(id)
+	if s.closed || t < 0 || s.failedRungs[t] || !s.rungWithinAdaptiveCapLocked(t) {
+		return false
+	}
+	if s.fixedVelaTrack.Load() != int32(t+1) {
+		s.fixedVelaTrack.Store(int32(t + 1))
+		s.wantTrack = t
+		s.fixedVelaMediaStartAt = time.Time{}
+		s.broadcastLocked()
+	}
+	return true
+}
+
+// PrepareRung requests the existing ladder's segment.
 func (s *Session) PrepareRung(ctx context.Context, id string, position time.Duration) error {
 	s.mu.Lock()
 	t := s.rungTrack(id)
@@ -1118,6 +1144,10 @@ func (s *Session) PrepareRung(ctx context.Context, id string, position time.Dura
 		n = s.plan.IndexAt(position - s.base)
 	}
 	videoOff := s.videoTranscodingOff() && t >= 0 && t < len(s.rungs) && s.rungs[t].decision.EncodesVideo(s.info)
+	if t >= 0 && !videoOff && !s.allowsFixedVelaTrack(t) {
+		defer s.mu.Unlock()
+		return s.prepareFixedFallbackLocked(ctx, t, n)
+	}
 	s.mu.Unlock()
 	if t < 0 {
 		return core.ErrNotAvailable

@@ -1690,7 +1690,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 			if prepared, valid := seconds(at); valid && prepared <= pos {
 				origin = prepared
 				// The local copy session already owns the prepared fixed rung.
-				useAdaptive = useAdaptive || fixedRung == "" && s.playsLocalVideoCopy()
+				useAdaptive = useAdaptive || s.playsLocalVideoCopy()
 			}
 		}
 	}

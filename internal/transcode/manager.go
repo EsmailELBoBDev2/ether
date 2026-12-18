@@ -2230,9 +2230,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if softSubtitleStream != nil {
 		s.softSubtitleInputIndex = *softSubtitleStream
 	}
+	if req.FixedVelaRung != "" && !s.SetFixedVelaRung(req.FixedVelaRung) {
+		return nil, core.ErrNotAvailable
+	}
 	s.mu.Lock()
 	s.qualityPinned = req.QualityPinned
-	s.fixedVelaQuality = req.FixedVelaQuality
 	s.copyRecovery, s.recoveryLadder = req.CopyRecovery, req.CopyRecovery != nil
 	s.autoEncodeQuality = autoQuality
 	s.allowUnmeasuredH264Opening = allowUnmeasuredH264Opening

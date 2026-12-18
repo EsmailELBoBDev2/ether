@@ -25,8 +25,9 @@ CREATE INDEX catalog_person_title_rank_top ON catalog_person_title_rank(person_t
 
 CREATE TRIGGER catalog_person_title_rank_credit_insert AFTER INSERT ON catalog_credits
 WHEN new.person_tmdb>0 BEGIN
-	INSERT OR IGNORE INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
-		SELECT new.person_tmdb,key,type,popularity FROM catalog_titles WHERE key=new.key AND adult=0;
+	INSERT INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
+		SELECT new.person_tmdb,key,type,popularity FROM catalog_titles WHERE key=new.key AND adult=0
+		ON CONFLICT(key,person_tmdb) DO NOTHING;
 END;
 CREATE TRIGGER catalog_person_title_rank_credit_delete AFTER DELETE ON catalog_credits
 WHEN old.person_tmdb>0 BEGIN
@@ -37,13 +38,15 @@ CREATE TRIGGER catalog_person_title_rank_credit_update AFTER UPDATE OF key,perso
 WHEN old.key<>new.key OR old.person_tmdb<>new.person_tmdb BEGIN
 	DELETE FROM catalog_person_title_rank WHERE key=old.key AND person_tmdb=old.person_tmdb
 		AND NOT EXISTS (SELECT 1 FROM catalog_credits WHERE key=old.key AND person_tmdb=old.person_tmdb);
-	INSERT OR IGNORE INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
-		SELECT new.person_tmdb,key,type,popularity FROM catalog_titles WHERE key=new.key AND adult=0 AND new.person_tmdb>0;
+	INSERT INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
+		SELECT new.person_tmdb,key,type,popularity FROM catalog_titles WHERE key=new.key AND adult=0 AND new.person_tmdb>0
+		ON CONFLICT(key,person_tmdb) DO NOTHING;
 END;
 CREATE TRIGGER catalog_person_title_rank_title_insert AFTER INSERT ON catalog_titles
 WHEN new.adult=0 BEGIN
-	INSERT OR IGNORE INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
-		SELECT person_tmdb,new.key,new.type,new.popularity FROM catalog_credits WHERE key=new.key AND person_tmdb>0;
+	INSERT INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
+		SELECT person_tmdb,new.key,new.type,new.popularity FROM catalog_credits WHERE key=new.key AND person_tmdb>0
+		ON CONFLICT(key,person_tmdb) DO NOTHING;
 END;
 CREATE TRIGGER catalog_person_title_rank_title_delete AFTER DELETE ON catalog_titles BEGIN
 	DELETE FROM catalog_person_title_rank WHERE key=old.key;
@@ -51,10 +54,12 @@ END;
 CREATE TRIGGER catalog_person_title_rank_title_update AFTER UPDATE OF key,type,popularity,adult ON catalog_titles
 WHEN old.key<>new.key OR old.type<>new.type OR old.popularity<>new.popularity OR old.adult<>new.adult BEGIN
 	DELETE FROM catalog_person_title_rank WHERE key=old.key;
-	INSERT OR IGNORE INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
-		SELECT person_tmdb,new.key,new.type,new.popularity FROM catalog_credits WHERE key=new.key AND person_tmdb>0 AND new.adult=0;
+	INSERT INTO catalog_person_title_rank (person_tmdb,key,type,popularity)
+		SELECT person_tmdb,new.key,new.type,new.popularity FROM catalog_credits WHERE key=new.key AND person_tmdb>0 AND new.adult=0
+		ON CONFLICT(key,person_tmdb) DO NOTHING;
 END;`)
 	store.RegisterDialect("catalog", 105, store.Postgres, "")
+	store.RegisterLocalTable("catalog_person_title_rank")
 }
 
 func (c *Catalog) personCreditKeysSQL(person int64, types []core.MediaType, limit int) (string, []any) {

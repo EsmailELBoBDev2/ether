@@ -198,6 +198,7 @@ CREATE INDEX catalog_credits_person_kind ON catalog_credits(person_tmdb, kind, k
 ALTER TABLE catalog_titles ADD COLUMN summary_language TEXT NOT NULL DEFAULT '';
 ALTER TABLE catalog_titles ADD COLUMN tagline_language TEXT NOT NULL DEFAULT '';
 `)
+	store.Register("catalog", 106, `ALTER TABLE catalog_titles ADD COLUMN runtime_before_consensus_sec INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("catalog", 100, `ALTER TABLE catalog_titles ADD COLUMN poster_brand TEXT NOT NULL DEFAULT '';`)
 	store.Register("catalog", 95, `CREATE INDEX catalog_people_imdb ON catalog_people(imdb) WHERE imdb<>'';`)
 }

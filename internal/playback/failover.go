@@ -228,6 +228,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
+	ctx = withEpisodeRuntimeReprobe(ctx, m.titleWithEffectiveRuntime(s.title))
 	var reportedMissing sync.Map
 	ctx = core.WithMissingUsenetCheck(ctx, func(id string, elapsed time.Duration) {
 		if _, reported := reportedMissing.LoadOrStore(id, struct{}{}); !reported {
@@ -683,7 +684,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if !ok {
 			return nil, nil
 		}
-		m.recordConsensusRuntime(m.ctx, s.title, med)
+		m.recordConsensusRuntime(m.ctx, s.title, med, true)
 		for _, r := range disagree {
 			if err := m.rejectRuntimeRelease(m.ctx, s, r); err != nil {
 				m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)
@@ -2507,7 +2508,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				mi.Duration >= 5*time.Minute && m.siblingEpisodeRuntime(effTitle, mi.Duration) {
 				mismatch = false
 				if !tentative && !implicitPair && effTitle.Runtime != mi.Duration.Round(time.Second) {
-					m.recordConsensusRuntime(ctx, s.title, mi.Duration)
+					m.recordConsensusRuntime(ctx, s.title, mi.Duration, false)
 				}
 			}
 			if !mismatch && !tentative {
@@ -2565,10 +2566,14 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				rt.observeMatch()
 			}
 		} else if rt != nil {
-			decision, consensusDur, disagree := rt.observeMismatch(runtimeRelease, mi.Duration, runtimeConsensusEligible(effTitle, res.Release, src.Name(), mi.Duration), shortEpisodeRuntime(effTitle, mi.Duration))
+			eligible := runtimeConsensusEligible(effTitle, res.Release, src.Name(), mi.Duration)
+			if eligible {
+				runtimeRelease.RuntimeRejectionDuration = mi.Duration
+			}
+			decision, consensusDur, disagree := rt.observeMismatch(runtimeRelease, mi.Duration, eligible, shortEpisodeRuntime(effTitle, mi.Duration))
 			switch decision {
 			case runtimeAcceptLive:
-				m.recordConsensusRuntime(ctx, s.title, consensusDur)
+				m.recordConsensusRuntime(ctx, s.title, consensusDur, true)
 				for _, r := range disagree {
 					if err := m.rejectRuntimeRelease(ctx, s, r); err != nil {
 						m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)

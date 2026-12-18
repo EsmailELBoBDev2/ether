@@ -116,7 +116,8 @@ type Release struct {
 	// RememberedVersion marks a playback pick made by a saved viewer choice.
 	RememberedVersion bool `json:"-"`
 	// RuntimeRejection is set on the resolver’s title-scoped rejection record.
-	RuntimeRejection string `json:"runtimeRejection,omitempty"`
+	RuntimeRejection         string        `json:"runtimeRejection,omitempty"`
+	RuntimeRejectionDuration time.Duration `json:"runtimeRejectionDuration,omitempty"`
 	// LocalEpisode is the requested coordinate on a native local release,
 	// which can cover several episodes under one file ID.
 	LocalEpisode EpisodeNumber `json:"-"`

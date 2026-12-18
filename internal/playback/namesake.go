@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -67,8 +68,8 @@ func (m *Manager) titleWithEffectiveRuntime(t *core.Title) *core.Title {
 	return &cp
 }
 
-func (m *Manager) recordConsensusRuntime(ctx context.Context, t *core.Title, d time.Duration) {
-	if t == nil || t.KindLevel != "" || t.Key == 0 || d <= 0 {
+func (m *Manager) recordConsensusRuntime(ctx context.Context, t *core.Title, d time.Duration, releaseConsensus bool) {
+	if t == nil || t.KindLevel != "" || t.Key == 0 || d <= 0 || runtimeVerdictsReadOnly(ctx) {
 		return
 	}
 	rounded := d.Round(time.Second)
@@ -87,20 +88,48 @@ func (m *Manager) recordConsensusRuntime(ctx context.Context, t *core.Title, d t
 	if t.Type == core.TypeEpisode {
 		m.observeEpisodeRuntime(t, rounded)
 	}
-	if updater, ok := m.deps.Catalog.(RuntimeUpdater); ok {
-		key := t.Key
-		write := func(ctx context.Context) error { return updater.UpdateRuntime(ctx, key, rounded) }
-		if m.playbackWrites != nil {
-			m.playbackWrites.Enqueue("runtime/"+key.String(), write)
-		} else if err := write(ctx); err != nil {
-			m.log.Debug("update consensus runtime failed", "key", key, "runtime", rounded, "err", err)
+	key := t.Key
+	write := func(ctx context.Context) error {
+		if releaseConsensus {
+			if updater, ok := m.deps.Catalog.(interface {
+				UpdateReleaseConsensusRuntime(context.Context, core.RatingKey, time.Duration) error
+			}); ok {
+				if err := updater.UpdateReleaseConsensusRuntime(ctx, key, rounded); err != nil {
+					return err
+				}
+			} else if updater, ok := m.deps.Catalog.(RuntimeUpdater); ok {
+				if err := updater.UpdateRuntime(ctx, key, rounded); err != nil {
+					return err
+				}
+			}
+			if resolver, ok := m.deps.Resolver.(interface {
+				ClearConsensusRuntimeRejections(context.Context, core.RatingKey, func(time.Duration) bool) error
+			}); ok {
+				return resolver.ClearConsensusRuntimeRejections(ctx, key, func(actual time.Duration) bool {
+					return durationsAgree(actual, rounded)
+				})
+			}
+		} else if updater, ok := m.deps.Catalog.(RuntimeUpdater); ok {
+			return updater.UpdateRuntime(ctx, key, rounded)
 		}
+		return nil
+	}
+	if m.playbackWrites != nil {
+		m.playbackWrites.Enqueue("runtime/"+key.String(), write)
+	} else if err := write(ctx); err != nil {
+		m.log.Debug("update consensus runtime failed", "key", key, "runtime", rounded, "err", err)
 	}
 }
 
 func (m *Manager) rejectRuntimeRelease(ctx context.Context, s *session, release core.Release) error {
+	if runtimeVerdictsReadOnly(ctx) {
+		return nil
+	}
 	title := s.title
 	write := func(ctx context.Context) error {
+		if corrected, ok := m.probedRuntimeLookup(title.Key); ok && durationsAgree(release.RuntimeRejectionDuration, corrected) {
+			return nil
+		}
 		if reject, ok := m.deps.Resolver.(interface {
 			RejectRuntimeRelease(context.Context, *core.Title, core.Release) error
 		}); ok {
@@ -428,6 +457,12 @@ type runtimeTracker struct {
 }
 
 type runtimeTrackerKey struct{}
+type runtimeVerdictsReadOnlyKey struct{}
+
+func runtimeVerdictsReadOnly(ctx context.Context) bool {
+	readOnly, _ := ctx.Value(runtimeVerdictsReadOnlyKey{}).(bool)
+	return readOnly || core.LocalResponse(ctx)
+}
 
 func newRuntimeTracker(usable func(*generation, *core.Resolution) bool) *runtimeTracker {
 	return &runtimeTracker{usable: usable}
@@ -468,8 +503,9 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 	}
 	if t.Type == core.TypeEpisode {
 		file, release := releaseparse.Parse(filename), releaseparse.Parse(r.Name)
+		fileKind, releaseKind := nzb.Classify(filename), nzb.Classify(r.Name)
 		if r.GrantedLocalFile() || file.FullSeason || release.FullSeason || r.Info.FullSeason ||
-			file.Sample || release.Sample || file.Extra || release.Extra ||
+			fileKind.Sample || releaseKind.Sample || fileKind.Extra || releaseKind.Extra ||
 			len(file.Episodes) > 1 || len(release.Episodes) > 1 || len(r.Info.Episodes) > 1 ||
 			len(file.AbsoluteEpisodes) > 1 || len(release.AbsoluteEpisodes) > 1 || len(r.Info.AbsoluteEpisodes) > 1 {
 			return false
@@ -495,6 +531,23 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 // Treat small encode differences around the half-length boundary alike.
 func shortEpisodeRuntime(t *core.Title, probed time.Duration) bool {
 	return t.Type == core.TypeEpisode && (probed <= t.Runtime/2 || durationsAgree(probed, t.Runtime/2))
+}
+
+// Recheck old short-cut verdicts on the probe path. The original file still
+// has to pass all identity, pack and sample checks before it can vote.
+func withEpisodeRuntimeReprobe(ctx context.Context, t *core.Title) context.Context {
+	if t == nil || t.Type != core.TypeEpisode || t.Runtime <= 0 || runtimeVerdictsReadOnly(ctx) {
+		return ctx
+	}
+	return core.WithRuntimeReprobe(ctx, t.Key, func(r core.Release) bool {
+		actual, expected := r.RejectedRuntime()
+		if actual <= 0 || actual >= expected || !runtimeConsensusEligible(t, r, "", actual) {
+			return false
+		}
+		// Retry legacy half-length verdicts, including records whose length
+		// already agrees with a subsequently corrected catalogue runtime.
+		return actual <= expected/2 || durationsAgree(actual, expected/2) || durationsAgree(actual, t.Runtime)
+	})
 }
 
 // sameRuntimeRelease reports whether two releases are reposts/mirrors of the
@@ -554,7 +607,7 @@ func (rt *runtimeTracker) observeMismatch(r core.Release, probed time.Duration, 
 	if !eligible {
 		return runtimeRejectImmediate, 0, nil
 	}
-	if rt.consensus && durationsAgree(rt.consensusDur, probed) {
+	if rt.consensus && rt.matchedCount == 0 && durationsAgree(rt.consensusDur, probed) {
 		return runtimeAcceptLive, rt.consensusDur, nil
 	}
 	seenPending := false

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -222,4 +223,84 @@ func (s *Service) RejectRuntimeRelease(ctx context.Context, t *core.Title, rel c
 	recordCandidateOutcomes(&trace)
 	s.queueHistory(trace, nil)
 	return nil
+}
+
+// ClearConsensusRuntimeRejections removes only this title's runtime verdicts
+// whose measured cut agrees with the accepted runtime. Owner choices remain
+// in their separate tables, and explicit rejections are never deleted here.
+func (s *Service) ClearConsensusRuntimeRejections(ctx context.Context, key core.RatingKey, agrees func(time.Duration) bool) error {
+	s.rejectionWriteMu.Lock()
+	defer s.rejectionWriteMu.Unlock()
+
+	pin, pinned := s.PinFor(key)
+	clearVerdict := func(r core.Release) bool {
+		actual, expected := r.RejectedRuntime()
+		// Legacy records only identify unambiguous short cuts. A longer
+		// legacy verdict could be an episode with the wrong broadcast slot.
+		return actual > 0 && (r.RuntimeRejectionDuration > 0 || actual < expected) &&
+			agrees(actual) && (!pinned || !nearRelease(pin.Release, r))
+	}
+	if s.db != nil {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+
+		rows, err := tx.QueryContext(ctx, `SELECT release_id,release_json FROM resolver_rejected WHERE rating_key=?`, key)
+		if err != nil {
+			return err
+		}
+		type verdict struct{ id, raw string }
+		var rejected []verdict
+		for rows.Next() {
+			var v verdict
+			if err := rows.Scan(&v.id, &v.raw); err != nil {
+				rows.Close()
+				return err
+			}
+			var rel core.Release
+			if json.Unmarshal([]byte(v.raw), &rel) == nil && clearVerdict(rel) {
+				rejected = append(rejected, v)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(rejected) == 0 {
+			return nil
+		}
+		for _, v := range rejected {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM resolver_rejected WHERE rating_key=? AND release_id=? AND release_json=?`, key, v.id, v.raw); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		s.loadRejectionsFor(ctx, key)
+	} else {
+		s.mu.Lock()
+		changed := false
+		kept := s.rejections[key][:0]
+		for _, rel := range s.rejections[key] {
+			if clearVerdict(rel) {
+				changed = true
+			} else {
+				kept = append(kept, rel)
+			}
+		}
+		if changed {
+			s.rejections[key] = kept
+		}
+		s.mu.Unlock()
+		if !changed {
+			return nil
+		}
+	}
+	s.invalidateVersionPrechecks(key)
+	s.notify("rejections:" + key.String())
+	return s.forgetAvailability(ctx, key)
 }

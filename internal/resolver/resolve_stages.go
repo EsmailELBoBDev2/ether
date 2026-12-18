@@ -198,7 +198,7 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 	var rejectErr error
 	var reason string
 	if key != 0 {
-		reason = s.rankRejection(rankEnv{}, key, attempt.rel)
+		reason = s.rankRejection(ctx, rankEnv{}, key, attempt.rel)
 	}
 	switch {
 	case s.ExecutableRelease(attempt.rel):

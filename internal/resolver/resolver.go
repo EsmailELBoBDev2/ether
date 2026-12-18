@@ -4053,7 +4053,7 @@ func onlyUncachedOrDead(cands []candidate, tr *Trace) bool {
 	return sawUncached
 }
 
-func (s *Service) rankRejection(env rankEnv, key core.RatingKey, rel core.Release) string {
+func (s *Service) rankRejection(ctx context.Context, env rankEnv, key core.RatingKey, rel core.Release) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, blocked := s.titleBlocks[key][rel.ID]; blocked {
@@ -4065,6 +4065,9 @@ func (s *Service) rankRejection(env rankEnv, key core.RatingKey, rel core.Releas
 	}
 	old := releaseRejection(rejections, rel)
 	if old.RuntimeRejection != "" {
+		if core.CanReprobeRuntime(ctx, key, old) {
+			return ""
+		}
 		return old.RuntimeRejection
 	}
 	if old.ID != "" {
@@ -4409,7 +4412,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			*env.animeIDOnly = false
 		}
 		var reason string
-		titleRejection := s.rankRejection(env, t.Key, rel)
+		titleRejection := s.rankRejection(ctx, env, t.Key, rel)
 		if effectiveThreeD == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
 			reason = "profile requires 3D"
 		} else if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
@@ -4423,7 +4426,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
-			reason = s.rejectReasonFor(rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env, &in.metadata)
+			reason = s.rejectReasonFor(ctx, rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env, &in.metadata)
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = "audio language absent: " + reason
@@ -5055,10 +5058,10 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 // Hard client gates and the identity/absolute-size checks always apply.
 func (s *Service) rejectReason(rel core.Release, t *core.Title, sreq core.SearchRequest,
 	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool) string {
-	return s.rejectReasonFor(rel, t, sreq, profile, rcfg, caps, exclude, preferred, nil, s.probedAudioLanguagesFor(rel), rankEnv{}, nil)
+	return s.rejectReasonFor(context.Background(), rel, t, sreq, profile, rcfg, caps, exclude, preferred, nil, s.probedAudioLanguagesFor(rel), rankEnv{}, nil)
 }
 
-func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.SearchRequest,
+func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core.Title, sreq core.SearchRequest,
 	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool, user *core.User, probedLangs []string, env rankEnv, identity *releaseIdentityCheck) string {
 	if s.ExecutableRelease(rel) {
 		return core.ReasonNotMediaFile
@@ -5070,7 +5073,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if exclude[rel.ID] {
 		return "excluded (already tried)"
 	}
-	if reason := s.rankRejection(env, t.Key, rel); reason != "" {
+	if reason := s.rankRejection(ctx, env, t.Key, rel); reason != "" {
 		return reason
 	}
 	if reason, blocked := s.badReasonRelease(rel); blocked {

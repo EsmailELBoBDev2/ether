@@ -221,6 +221,13 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		return core.Page{}, err
 	}
 	where := strings.Join(conditions, " AND ")
+	studioSource, studioArgs := c.studioReleaseCandidates(ctx, q)
+	countFrom := " FROM catalog_titles t" + c.browseIndexHint(q.Filter) + " WHERE " + where
+	countArgs := args
+	if studioSource != "" {
+		countFrom = studioSource + " CROSS JOIN catalog_titles t WHERE studio_matches.key=t.key AND " + where
+		countArgs = append(append([]any{}, studioArgs...), args...)
+	}
 	var total int
 	totalExact := true
 	switch {
@@ -246,7 +253,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		total, totalExact, err = c.tallyTotal(ctx, q.Filter, where, args)
 		if err == nil && !totalExact {
 			total, err = countItemMatches(ctx, c.metadataReader(ctx),
-				" FROM catalog_titles t"+c.browseIndexHint(q.Filter)+" WHERE "+where, args)
+				countFrom, countArgs)
 			totalExact = total <= itemTotalCap
 		}
 		if err != nil {
@@ -513,6 +520,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		titleHint = c.indexedBy(titleBrowseIndex)
 	}
 	switch {
+	case studioSource != "":
+		query := "SELECT " + prefixedCols("t") + countFrom + " ORDER BY " + order + browseKeyOrder("t", q) + " LIMIT ? OFFSET ?"
+		if items, err = c.queryPagedTitles(ctx, query, append(countArgs, limit, offset)...); err != nil {
+			return core.Page{}, err
+		}
 	case q.Sort == core.SortReleased && !indexedRelease:
 		items, err = c.releasePage(ctx, q, "t", pageWhere, pageArgs, nil, offset, limit)
 		if err != nil {

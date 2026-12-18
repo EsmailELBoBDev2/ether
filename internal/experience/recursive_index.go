@@ -38,6 +38,15 @@ func (s *Service) indexedRecursivePage(ctx context.Context, v *core.User, librar
 	return s.indexedChildPage(ctx, v, library, 0, q)
 }
 
+// The stored child predicates cover catalogue filters on studio, score,
+// certification and runtime without opening each matching series.
+func indexedStudioReleaseQuery(q frontend.ItemQuery) bool {
+	f := q.Filter
+	return q.MediaBrowserTypes && q.Recursive && q.Sort == core.SortReleased && f.Query == "" && len(f.StudioFilters) == 0 &&
+		(f.Studio != "" || len(f.Studios) > 0) &&
+		f.MinRating > 0 && f.MinRuntime > 0 && len(f.ContentRatings) > 0
+}
+
 func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *Library, parentKey core.RatingKey, q frontend.ItemQuery) (core.Page, bool, error) {
 	episodeListing := indexedEpisodeQuery(q) && s.d.StoredEpisodes.HiddenSpecials != nil
 	plainFilter := q.Filter
@@ -57,6 +66,12 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			plainFilter.YearFrom = 0
 			plainFilter.MinRating = 0
 		}
+	}
+	if indexedStudioReleaseQuery(q) {
+		// Keep the actual predicates for SQL. Test only the remaining
+		// shape for features that need an expanded hierarchy.
+		plainFilter.MinRating, plainFilter.MinRuntime = 0, 0
+		plainFilter.ContentRatings, plainFilter.Studios, plainFilter.Studio = nil, nil, ""
 	}
 	if library == nil || (library.Type != core.TypeShow && library.Type != "") || (!q.Recursive && !(episodeListing && (library.Type == "" || parentKey.Kind() == core.KindSeason))) || q.Limit <= 0 || q.Season != nil || q.StartAt != 0 || q.AdjacentTo != 0 ||
 		!plainRecursiveFilter(plainFilter, library.Type) || s.d.Browse == nil || s.d.PageExclusions == nil || s.d.ParentTitles == nil || !s.d.StoredEpisodes.complete() || (q.Favorite != nil && *q.Favorite) {

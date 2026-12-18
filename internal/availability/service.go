@@ -350,7 +350,7 @@ func settingsPolicy(c config.Config) string {
 		if p.Enabled && p.Host != "" {
 			p.Name, p.Username, p.Password = "", "", ""
 			p.MinIdle, p.Connections, p.Priority, p.Port = 0, 0, 0, 0
-			p.TLS, p.Metered = false, false
+			p.TLS = false
 			usenet = append(usenet, p)
 		}
 	}
@@ -364,9 +364,15 @@ func settingsPolicy(c config.Config) string {
 			}
 		}
 	}
-	return hashSettings("source-suitability-v3", q.Profiles, q.Rules, q.Default, q.DefaultAway, q.DefaultLimits, q.DefaultAwayLimits,
+	inputs := []any{"source-suitability-v3", q.Profiles, q.Rules, q.Default, q.DefaultAway, q.DefaultLimits, q.DefaultAwayLimits,
 		c.Catalog.Language, r.HardSubtitles, r.BlockedGroups, r.BlockedTerms, formats, r.HealthSamples,
-		health, u.Repair, usenet, debrid, d.CachedOnly, d.RealDebridSkipAddNames)
+		health, u.Repair, usenet, debrid, d.CachedOnly, d.RealDebridSkipAddNames}
+	// Empty and in-order select the same routing. Preserve their existing
+	// stamp while distinguishing the shared balanced routing policy.
+	if u.Balanced() {
+		inputs = append(inputs, config.UsenetLoadBalanced)
+	}
+	return hashSettings(inputs...)
 }
 
 func hashSettings(inputs ...any) string {

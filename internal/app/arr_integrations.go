@@ -235,6 +235,9 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	case err != nil:
 		libError(w, http.StatusInternalServerError, "Could not save the connection")
 	case r.Method == http.MethodDelete:
+		if _, derr := a.db.ExecContext(r.Context(), `DELETE FROM arr_reported_roots WHERE connection_id=?`, id); derr != nil && a.log != nil {
+			a.log.Warn("could not clear reported Arr root folders", "connection", id, "err", derr)
+		}
 		if _, derr := a.db.ExecContext(r.Context(), `DELETE FROM arr_node_roots WHERE connection_id=?`, id); derr != nil && a.log != nil {
 			a.log.Warn("could not clear Arr folder mappings", "connection", id, "err", derr)
 		}

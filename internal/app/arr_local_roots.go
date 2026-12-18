@@ -351,14 +351,14 @@ func (a *App) computeArrDiscovery(ctx context.Context, row config.ArrIntegration
 	if a.db == nil || row.Disabled {
 		return ArrRootDiscovery{ConnectionID: row.ID}, nil
 	}
-	folders, err := collections.ReadArrRootFolders(ctx, row)
+	arrRoots, err := readArrRootPaths(ctx, row)
 	if err != nil {
 		return ArrRootDiscovery{}, err
 	}
-	arrRoots := make([]string, 0, len(folders))
-	for _, f := range folders {
-		arrRoots = append(arrRoots, f.Path)
-	}
+	return a.computeArrMappings(ctx, row, arrRoots)
+}
+
+func (a *App) computeArrMappings(ctx context.Context, row config.ArrIntegration, arrRoots []string) (ArrRootDiscovery, error) {
 	known, err := a.storedArrKnownFiles(ctx, row, arrRoots)
 	if err != nil {
 		return ArrRootDiscovery{}, err
@@ -393,7 +393,18 @@ func (a *App) computeArrDiscovery(ctx context.Context, row config.ArrIntegration
 // the result, and makes every readable Ether folder a Local folders
 // root. Best effort by design: callers log and move on.
 func (a *App) discoverArrLocalRoots(ctx context.Context, row config.ArrIntegration) (ArrRootDiscovery, error) {
-	disc, err := a.computeArrDiscovery(ctx, row)
+	if a.db == nil || row.Disabled {
+		return ArrRootDiscovery{ConnectionID: row.ID}, nil
+	}
+	started := time.Now()
+	paths, err := readArrRootPaths(ctx, row)
+	if err != nil {
+		return ArrRootDiscovery{}, err
+	}
+	if err := a.storeArrReportedRoots(ctx, row, paths, started); err != nil && a.log != nil {
+		a.log.Warn("could not save Arr root folders", "connection", row.ID, "err", err)
+	}
+	disc, err := a.computeArrMappings(ctx, row, paths)
 	if err != nil {
 		return disc, err
 	}

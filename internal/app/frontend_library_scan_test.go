@@ -98,9 +98,10 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.arrReportedRoots.Store(&arrReportedRoots{snapshots: map[string]arrReportedRootSnapshot{
-		source: {url: row.URL, kind: row.Kind, paths: []string{`D:\TV`, `D:\New TV`, "relative"}},
-	}})
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO arr_reported_roots(connection_id,arr_url,kind,paths,observed_at)
+		VALUES(?,?,?,?,1)`, row.ID, row.URL, row.Kind, `["D:\\TV","D:\\New TV","relative"]`); err != nil {
+		t.Fatal(err)
+	}
 	locations, err = a.Locations(ctx)
 	wantArr = []string{dir, `D:\TV`, `D:\New TV`}
 	slices.Sort(wantArr)

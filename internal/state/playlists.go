@@ -18,6 +18,10 @@ import (
 
 func init() {
 	store.RegisterViewerRevision("state", 20, "state_playlists", "state_playlists_revision", "")
+	store.RegisterAfter("state_playlists_viewer_order", "state")
+	store.Register("state_playlists_viewer_order", 1, `
+CREATE INDEX IF NOT EXISTS state_playlists_viewer_order ON state_playlists(user_id,updated_at DESC,id DESC);
+`)
 	// Some older databases recorded state/1 without the optional member
 	// table. Ensure that legacy shape exists before copying its entries.
 	store.Register("state", 7, `

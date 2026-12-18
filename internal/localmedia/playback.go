@@ -378,6 +378,26 @@ func (s *Service) SidecarStreams(ctx context.Context, fileID int64) ([]core.Stre
 	return out[fileID], err
 }
 
+// SidecarStreamsMany reads the stored tracks for a set of selected files.
+func (s *Service) SidecarStreamsMany(ctx context.Context, fileIDs []int64) (map[int64][]core.StreamInfo, error) {
+	out := make(map[int64][]core.StreamInfo, len(fileIDs))
+	var missing []int64
+	page, havePage := ctx.Value(releasePageKey{}).(releasePage)
+	for _, id := range fileIDs {
+		if _, known := out[id]; known {
+			continue
+		}
+		out[id] = nil
+		if tracks, found := page.sidecars[id]; havePage && page.service == s && found && page.sidecarErr == nil {
+			out[id] = tracks
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	err := s.readSidecarStreams(ctx, missing, out)
+	return out, err
+}
+
 func (s *Service) readSidecarStreams(ctx context.Context, ids []int64, out map[int64][]core.StreamInfo) error {
 	if len(ids) == 0 {
 		return nil

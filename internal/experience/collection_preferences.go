@@ -100,7 +100,7 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 	}
 	ctx = core.WithCollectionOrder(ctx, order)
 	if q.MatchTitle != nil || q.CountOnly || q.ExistsOnly {
-		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly || q.ExistsOnly})
+		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly || q.ExistsOnly, ExistsOnly: q.ExistsOnly})
 	}
 	pageRevision := collectionPageRevision(order, revision)
 	if q.Revision != "" && q.Revision != pageRevision {
@@ -440,7 +440,9 @@ func (s *Service) collectionsPageFirst(ctx context.Context, v *core.User, allowe
 	}
 	mode := core.RequestedCollectionOrder(ctx).Mode
 	mergeTypes := len(allowedTypes) > 1 && mode.Valid() && mode != core.CollectionOrderExisting
-	if !mergeTypes && !q.Order.Mode.Valid() && !q.NoTotal && strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
+	// Existence can stop at the first visible collection. The exact offset
+	// pager resolves every exception and counts all ordinary collections.
+	if !q.ExistsOnly && !mergeTypes && !q.Order.Mode.Valid() && !q.NoTotal && strings.TrimSpace(q.Query) == "" && q.MatchTitle == nil {
 		page, handled, err := s.indexedOwnedCollections(ctx, v, nil, allowedTypes, q)
 		if handled || err != nil {
 			return page, handled, err

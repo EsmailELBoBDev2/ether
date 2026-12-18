@@ -598,6 +598,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 					runner.ScheduleDetailProbe(u, versions[0].Release, a.resolver.RefreshDetailVariants)
 				}
 			}
+			sidecarsByRelease := a.localVariantSidecars(ctx, versions)
 			for _, version := range versions {
 				if hasResumed {
 					matched := resumedRel.ID != "" && version.Release.ID == resumedRel.ID
@@ -614,7 +615,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 						}
 					}
 				}
-				if sidecars := filterCoveredLocalSidecars(a.localReleaseSidecars(ctx, version.Release.GUID), version.Info.Streams); len(sidecars) > 0 {
+				if sidecars := filterCoveredLocalSidecars(sidecarsByRelease[version.Release.GUID], version.Info.Streams); len(sidecars) > 0 {
 					merged := core.CloneMediaInfo(version.Info)
 					merged.Streams = append(merged.Streams, sidecars...)
 					version.Info = merged

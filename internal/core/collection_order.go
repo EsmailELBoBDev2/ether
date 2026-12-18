@@ -81,6 +81,7 @@ func (o CollectionOrderRequest) SQL(sortTitle string) string {
 type CollectionListOptions struct {
 	MatchTitle func(string) bool
 	CountOnly  bool
+	ExistsOnly bool
 }
 
 type collectionListOptionsKey struct{}

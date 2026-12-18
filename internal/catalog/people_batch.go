@@ -72,12 +72,19 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	if withTitles {
 		cols = qualifiedTitleCols("t") + ", "
 	}
+	dialect := store.DialectOf(c.db)
 	batch := peopleBatch
-	if core.SearchMemoFrom(ctx) != nil {
+	if dialect == store.SQLite || core.SearchMemoFrom(ctx) != nil {
 		// One UNION arm per person. SQLite permits 500 compound terms;
 		// this is a statement boundary, so it never drops candidates.
 		batch = 500
 	}
+	type rankedCredit struct {
+		credit     core.PersonCredit
+		popularity float64
+		order      int64
+	}
+	ranked := make(map[int64][]rankedCredit)
 	for part := range store.Chunks(persons, batch) {
 		// One statement: each person's most popular credited titles with
 		// that person's credit rows on them, a row per credit.
@@ -87,7 +94,7 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 			if p <= 0 {
 				continue
 			}
-			q, a := personCreditKeysSQL(p, types, limit)
+			q, a := c.personCreditKeysSQL(p, types, limit)
 			join, where := "", ""
 			if withTitles {
 				join = ` CROSS JOIN catalog_titles t`
@@ -101,7 +108,11 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 		if len(parts) == 0 {
 			continue
 		}
-		rows, err := c.db.QueryContext(ctx, strings.Join(parts, "\nUNION ALL\n")+"\nORDER BY person, credit_popularity DESC, credit_key, kind, ord", args...)
+		query := strings.Join(parts, "\nUNION ALL\n")
+		if dialect != store.SQLite {
+			query += "\nORDER BY person, credit_popularity DESC, credit_key, kind, ord"
+		}
+		rows, err := c.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -123,13 +134,39 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 				return nil, nil, err
 			}
 			cr.Key, cr.Person.TMDB = core.RatingKey(key), person
-			out[person] = append(out[person], cr)
+			if dialect == store.SQLite {
+				ranked[person] = append(ranked[person], rankedCredit{cr, pop, ord})
+			} else {
+				out[person] = append(out[person], cr)
+			}
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return nil, nil, err
 		}
+	}
+	// Order only the bounded proof rows. A compound SQL ORDER BY can make
+	// SQLite budget a temporary sort over the underlying credit index.
+	for person, credits := range ranked {
+		sort.SliceStable(credits, func(i, j int) bool {
+			a, b := credits[i], credits[j]
+			switch {
+			case a.popularity != b.popularity:
+				return a.popularity > b.popularity
+			case a.credit.Key != b.credit.Key:
+				return a.credit.Key < b.credit.Key
+			case a.credit.Kind != b.credit.Kind:
+				return a.credit.Kind < b.credit.Kind
+			default:
+				return a.order < b.order
+			}
+		})
+		ordered := make([]core.PersonCredit, len(credits))
+		for i, row := range credits {
+			ordered[i] = row.credit
+		}
+		out[person] = ordered
 	}
 	return out, titles, nil
 }

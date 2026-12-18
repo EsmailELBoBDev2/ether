@@ -21,13 +21,19 @@ func (c *Catalog) CachedTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 		return nil, err
 	}
 	st, err := c.loadByKey(ctx, key)
+	var title *core.Title
+	if err == nil {
+		title = &st.t
+	} else if errors.Is(err, core.ErrNotFound) {
+		title, err = c.recoverStoredShow(ctx, key)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := c.projectSingle(ctx, &st.t); err != nil {
+	if err := c.projectSingle(ctx, title); err != nil {
 		return nil, err
 	}
-	return &st.t, nil
+	return title, nil
 }
 
 // RecentEpisodes returns only local, released episode identities for artwork

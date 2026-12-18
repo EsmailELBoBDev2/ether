@@ -149,21 +149,8 @@ func (c *Catalog) visibleLocalTitle(t *core.Title) bool {
 // CachedGet serves the stored title with the same visibility gates as Get.
 // An eligible legacy movie year can be corrected in the background.
 func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	key, err := c.ResolveTitleAlias(ctx, key)
+	t, err := c.CachedTitle(ctx, key)
 	if err != nil {
-		return nil, err
-	}
-	stored, err := c.loadByKey(ctx, key)
-	var t *core.Title
-	if err == nil {
-		t = &stored.t
-	} else if errors.Is(err, core.ErrNotFound) {
-		t, err = c.recoverStoredShow(ctx, key)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := c.projectSingle(ctx, t); err != nil {
 		return nil, err
 	}
 	if !c.visibleTitleAt(ctx, t) && !c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key) {
@@ -492,7 +479,7 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 	strict := scheduleRefresh(ctx)
 	cold := !strict && core.ColdDetail(ctx, key) && (err != nil || !st.detail)
 	var fallback *core.Title
-	if !strict && (cold || errors.Is(err, core.ErrNotFound)) {
+	if !strict && (errors.Is(err, core.ErrNotFound) || (err == nil && !st.detail)) {
 		var readErr error
 		fallback, readErr = c.showFromStoredChildren(ctx, key, st)
 		if readErr != nil {

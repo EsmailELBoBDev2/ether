@@ -35,10 +35,22 @@ type coldDetailProvider struct {
 	seasonCount      int
 	staleCounts      bool
 	showErr          error
+	showStarted      chan struct{}
+	showRelease      chan struct{}
+	seasonErr        error
 }
 
 func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVDetails, error) {
-	p.shows.Add(1)
+	if p.shows.Add(1) == 1 && p.showStarted != nil {
+		close(p.showStarted)
+	}
+	if p.showRelease != nil {
+		select {
+		case <-p.showRelease:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if p.showErr != nil {
 		return nil, p.showErr
 	}
@@ -72,6 +84,9 @@ func (p *coldDetailProvider) SeasonDetails(ctx context.Context, id int64, n int)
 	p.mu.Lock()
 	p.seasons[n]++
 	p.mu.Unlock()
+	if p.seasonErr != nil {
+		return nil, p.seasonErr
+	}
 	d := &tmdb.SeasonDetails{SeasonNumber: n, Name: fmt.Sprint("Season ", n), AirDate: "2000-01-01"}
 	for e := 1; e <= 40; e++ {
 		date := "2000-01-01"
@@ -108,7 +123,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					p.trackedSeasons = [2]int{30, 29}
 				}
 				released := false
-				if explicitLeaves || seasonList {
+				if explicitLeaves {
 					close(p.release)
 					released = true
 				}
@@ -133,7 +148,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					}}
 				})
 				defer f.srv.Close()
-				allowProvisionalCounts := seasonList
+				expectProvisional := seasonList
 				call := func(route string) *store.QueryStats {
 					ctx, stats := store.WithQueryStats(reqmemo.With(context.Background()))
 					r := httptest.NewRequest("GET", route, nil).WithContext(ctx)
@@ -148,27 +163,44 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 						if stats.Writes() != 0 {
 							t.Fatalf("season list made %d writes", stats.Writes())
 						}
-						var result struct{ MediaContainer pageContainer }
+						var result struct {
+							MediaContainer struct {
+								pageContainer
+								Nocache bool `json:"nocache"`
+							}
+						}
 						if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 							t.Fatal(err)
 						}
 						if got := len(result.MediaContainer.Metadata); got != seasonCount {
 							t.Fatalf("season list has %d seasons, want %d", got, seasonCount)
 						}
-						if allowProvisionalCounts && w.Header().Get("Cache-Control") == "no-store" {
-							return nil
+						if noStore := w.Header().Get("Cache-Control") == "no-store"; noStore != expectProvisional || !result.MediaContainer.Nocache {
+							t.Fatalf("provisional=%t: cache-control=%q nocache=%t", expectProvisional, w.Header().Get("Cache-Control"), result.MediaContainer.Nocache)
 						}
 						for _, season := range result.MediaContainer.Metadata {
 							want := 40
-							if season.RatingKey == core.SeasonKey(7331, 1).String() {
+							switch season.RatingKey {
+							case core.SeasonKey(7331, 1).String():
 								want = 38
+								if expectProvisional {
+									want = 41
+								}
+							case core.SeasonKey(7331, 2).String():
+								if expectProvisional {
+									want = 39
+								}
 							}
 							wantLeaves(t, season.RatingKey, season, want, 0)
 						}
 						if len(result.MediaContainer.Directory) != 1 {
 							t.Fatalf("expected an All episodes entry, got %+v", result.MediaContainer.Directory)
 						}
-						wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40-2, 0)
+						want := seasonCount*40 - 2
+						if expectProvisional {
+							want = seasonCount * 40
+						}
+						wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], want, 0)
 					}
 					if explicitLeaves {
 						var result struct {
@@ -181,14 +213,13 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					return stats
 				}
 				path := "/library/metadata/" + show.Key.String() + suffix
-				first := call(path)
+				call(path)
 				if seasonList {
-					allowProvisionalCounts = false
-					if first == nil {
-						c.WaitRefreshes()
-						_ = call(path)
-					}
-					_ = call(path)
+					close(p.release)
+					released = true
+					c.WaitRefreshes()
+					expectProvisional = false
+					call(path)
 					c.WaitRefreshes()
 					if p.shows.Load() != 1 {
 						t.Fatalf("show fetched %d times", p.shows.Load())
@@ -208,8 +239,8 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 				if !local || explicitLeaves {
 					return
 				}
-				if p.shows.Load() != 1 {
-					t.Fatalf("cold show provider calls=%d", p.shows.Load())
+				if p.shows.Load() != 1 || p.lastSeasonCalls.Load() != 0 || p.priorSeasonCalls.Load() != 0 {
+					t.Fatalf("cold show provider calls=%d, last season calls=%d, prior season calls=%d", p.shows.Load(), p.lastSeasonCalls.Load(), p.priorSeasonCalls.Load())
 				}
 				// The first response already published the show. Repeat opens
 				// reuse it while the provider still holds background seasons.
@@ -363,14 +394,103 @@ func TestColdShowChildrenKeepsStartedFills(t *testing.T) {
 	}
 }
 
-func TestColdShowSummaryWithoutPublicationIsPending(t *testing.T) {
+func TestColdShowSummaryWithoutPublicationReturnsCompletedError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"provider unavailable", errors.New("provider unavailable"), http.StatusServiceUnavailable},
+		{"provider not found", core.ErrNotFound, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &coldDetailProvider{showErr: tc.err}
+			f, show := coldShowSummaryFixture(t, p)
+			for _, suffix := range []string{"/children", "", "/allLeaves"} {
+				w := coldShowRequest(t.Context(), f.srv, show, suffix)
+				if w.Code != tc.code {
+					t.Fatalf("%s: status=%d, want %d: %s", suffix, w.Code, tc.code, w.Body)
+				}
+				if tc.code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+					t.Fatalf("%s: missing Retry-After", suffix)
+				}
+			}
+			if p.shows.Load() != 1 {
+				t.Fatalf("provider called %d times during the miss cooldown", p.shows.Load())
+			}
+		})
+	}
+}
+
+func TestColdShowSummaryWithPublicationInFlightIsPending(t *testing.T) {
+	p := &coldDetailProvider{showStarted: make(chan struct{}), showRelease: make(chan struct{})}
+	f, show := coldShowSummaryFixture(t, p)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		coldShowRequest(t.Context(), f.srv, show, "/children")
+	}()
+	defer func() {
+		close(p.showRelease)
+		<-finished
+	}()
+	select {
+	case <-p.showStarted:
+	case <-t.Context().Done():
+		t.Fatal("show publication did not start")
+	}
+	// Route directly to the handler so this request controls its publication
+	// budget. The zero allowance expires while the provider is held at the gate.
+	ctx := core.WithColdPublicationWait(t.Context(), 0)
+	for _, suffix := range []string{"/children", "", "/allLeaves"} {
+		w := coldShowRequest(ctx, f.srv.router, show, suffix)
+		mc := readPendingDetailResponse(t, w).MediaContainer
+		if mc.Size != 0 || len(mc.Metadata) != 0 || len(mc.Directory) != 0 {
+			t.Fatalf("%s: expected an empty pending container, got %s", suffix, w.Body)
+		}
+	}
+}
+
+func TestColdAllLeavesReturnsCompletedSeasonError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"provider unavailable", errors.New("provider unavailable"), http.StatusServiceUnavailable},
+		{"provider not found", core.ErrNotFound, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			close(release)
+			p := &coldDetailProvider{release: release, seasonCount: 1, seasonErr: tc.err, seasons: map[int]int{}}
+			f, show := coldShowSummaryFixture(t, p)
+			for range 2 {
+				w := coldShowRequest(t.Context(), f.srv, show, "/allLeaves")
+				if w.Code != tc.code {
+					t.Fatalf("status=%d, want %d: %s", w.Code, tc.code, w.Body)
+				}
+				if tc.code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+					t.Fatal("missing Retry-After")
+				}
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.seasons[1] != 1 {
+				t.Fatalf("season fetched %d times during the miss cooldown", p.seasons[1])
+			}
+		})
+	}
+}
+
+func coldShowSummaryFixture(t *testing.T, p *coldDetailProvider) (*fixture, core.RatingKey) {
+	t.Helper()
 	db := store.OpenTest(t)
-	p := &coldDetailProvider{showErr: errors.New("provider unavailable")}
 	c, err := catalog.New(db, p, config.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	t.Cleanup(c.Close)
 	show := core.ShowKey(7331)
 	if err := c.UpsertTitle(t.Context(), core.Title{
 		Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: 7331}, Title: "Listed show",
@@ -385,25 +505,15 @@ func TestColdShowSummaryWithoutPublicationIsPending(t *testing.T) {
 		d.DisableEnrichment = true
 		d.Recommender = nil
 	})
-	defer f.srv.Close()
-	for _, suffix := range []string{"/children", "", "/allLeaves"} {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/library/metadata/"+show.String()+suffix, nil)
-		r.Header.Set("X-Plex-Token", ownerToken)
-		r.Header.Set("Accept", "application/json")
-		w := httptest.NewRecorder()
-		f.srv.ServeHTTP(w, r)
-		var result struct {
-			MediaContainer struct {
-				Nocache   bool
-				Directory []json.RawMessage
-			}
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-			t.Fatalf("%s: status=%d body=%s: %v", suffix, w.Code, w.Body, err)
-		}
-		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" ||
-			!result.MediaContainer.Nocache || len(result.MediaContainer.Directory) != 0 {
-			t.Fatalf("%s: expected pending container, got %d %v %s", suffix, w.Code, w.Header(), w.Body)
-		}
-	}
+	t.Cleanup(func() { f.srv.Close() })
+	return f, show
+}
+
+func coldShowRequest(ctx context.Context, handler http.Handler, show core.RatingKey, suffix string) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/library/metadata/"+show.String()+suffix, nil)
+	r.Header.Set("X-Plex-Token", ownerToken)
+	r.Header.Set("Accept", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
 }

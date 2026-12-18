@@ -52,16 +52,17 @@ type flightKey struct {
 
 // flight is one in-progress segment fetch that same-priority requests join.
 type flight struct {
-	transfer  core.SourceTransfer
-	decoded   chan struct{}    // validated bytes ready; independent of cache persistence
-	stored    chan struct{}    // completed any cache persistence, for durable prefetch waiters
-	cacheID   string           // cache namespace owned by this flight
-	allowance *repairAllowance // download budget owned by this flight
-	done      chan struct{}
-	seg       *segData
-	err       error
-	waiters   int
-	cancel    context.CancelCauseFunc
+	encoderWarm bool
+	transfer    core.SourceTransfer
+	decoded     chan struct{}    // validated bytes ready; independent of cache persistence
+	stored      chan struct{}    // completed any cache persistence, for durable prefetch waiters
+	cacheID     string           // cache namespace owned by this flight
+	allowance   *repairAllowance // download budget owned by this flight
+	done        chan struct{}
+	seg         *segData
+	err         error
+	waiters     int
+	cancel      context.CancelCauseFunc
 
 	// noHot is fetchOpts.noHot; raised: its read-ahead was granted a slot
 	// past the source's connection share (grantRaised); decodedClosed and
@@ -225,6 +226,16 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	prio = min(max(prio, core.PriorityLive), core.PriorityPrefetch)
 	fkey := flightKey{segKey: key, priority: prio}
 	fl, joined := e.flights[fkey]
+	if prio == core.PriorityLive && !joined {
+		// The planned fragment owns this article. Join under the same lock
+		// used to register new work so a simultaneous warm cannot race a live
+		// reader into creating a second fetch.
+		warmKey := flightKey{segKey: key, priority: core.PriorityReadahead}
+		if warm := e.flights[warmKey]; warm != nil && warm.encoderWarm && warm.waiters > 0 &&
+			(!fo.noHot || e.cache == nil || warm.cacheID == fo.cacheID) {
+			fkey, fl, joined = warmKey, warm, true
+		}
+	}
 	// Speculation can safely share more urgent work. Prefer Live, then
 	// Readahead; never launch a duplicate lower lane behind an active higher
 	// lane. A durable prefetch needs that flight to write its cache namespace.
@@ -260,7 +271,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			return nil, false, fmt.Errorf("stream: %s part %d: %w", pf.Name(), i+1, berr)
 		}
 		fl.waiters++
-		if prio == core.PriorityLive {
+		if prio == core.PriorityLive && fkey.priority == core.PriorityLive {
 			fl.liveWaiters++
 			if until, ok := backoffHoldDeadline(ctx); ok && until.After(fl.holdUntil) {
 				fl.holdUntil = until
@@ -306,19 +317,20 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			fo.windowRead = windowRead{}
 		}
 		fl = &flight{
-			decoded:    make(chan struct{}),
-			stored:     make(chan struct{}),
-			done:       make(chan struct{}),
-			cacheID:    fo.cacheID,
-			allowance:  fo.allowance,
-			noHot:      fo.noHot,
-			prefix:     fo.prefix,
-			windowHead: fo.windowHead,
-			waiters:    1,
-			cancel:     cancel,
-			liveCtx:    liveCtx,
-			liveCancel: liveCancel,
-			stateCh:    make(chan struct{}),
+			encoderWarm: prio == core.PriorityReadahead && core.IsEncoderWarm(ctx),
+			decoded:     make(chan struct{}),
+			stored:      make(chan struct{}),
+			done:        make(chan struct{}),
+			cacheID:     fo.cacheID,
+			allowance:   fo.allowance,
+			noHot:       fo.noHot,
+			prefix:      fo.prefix,
+			windowHead:  fo.windowHead,
+			waiters:     1,
+			cancel:      cancel,
+			liveCtx:     liveCtx,
+			liveCancel:  liveCancel,
+			stateCh:     make(chan struct{}),
 		}
 		if prio == core.PriorityLive {
 			fl.liveWaiters = 1
@@ -339,7 +351,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	detach := func() bool {
 		e.mu.Lock()
 		fl.waiters--
-		if prio == core.PriorityLive {
+		if prio == core.PriorityLive && fkey.priority == core.PriorityLive {
 			fl.liveWaiters--
 			if fl.liveWaiters == 0 && fl.liveCancel != nil {
 				fl.liveCancel()
@@ -389,6 +401,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		case <-ready:
 			if holdTimer != nil {
 				holdTimer.Stop()
+			}
+			if fl.err != nil && prio == core.PriorityLive && fl.encoderWarm {
+				return nil, true, fl.err // the failed warm has retired; use the live lane
 			}
 			if fl.err != nil && errors.Is(fl.err, context.Canceled) && ctx.Err() == nil && e.ctx.Err() == nil {
 				return nil, true, fl.err
@@ -482,7 +497,7 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 			break
 		}
 	}
-	if lower == nil || (fo.afterJump && lower.raised && !lower.decodedClosed) {
+	if lower == nil || lower.encoderWarm || (fo.afterJump && lower.raised && !lower.decodedClosed) {
 		// Let the provider race a pipeline tail against the next live
 		// socket immediately. The stream's ordinary hedge delay would
 		// otherwise hide a free socket for up to 250 ms.

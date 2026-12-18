@@ -149,7 +149,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		for i := from; i < len(cands) && i < maxHealthAttempts-2; i++ {
 			c := &cands[i]
 			canRaceDebrid := boundDebrid && debridHasHealthyUsenetBackup(lead, *c)
-			if c.rel.Protocol != core.ProtocolUsenet || !eligible(*c) && !canRaceDebrid {
+			if protocolOf(c.rel) != core.ProtocolUsenet || !eligible(*c) && !canRaceDebrid {
 				continue
 			}
 			if c.prepared == nil {
@@ -166,7 +166,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	if shortGrace && core.PlaybackAudioSearch(ctx) == nil && !s.usenetBackingOff() {
 		for i := 1; i < len(cands) && i < maxHealthAttempts-2; i++ {
 			c := cands[i]
-			if c.rel.Protocol != core.ProtocolUsenet || c.prepared == nil || !(eligible(c) || boundDebrid && debridHasHealthyUsenetBackup(lead, c)) {
+			if protocolOf(c.rel) != core.ProtocolUsenet || c.prepared == nil || !(eligible(c) || boundDebrid && debridHasHealthyUsenetBackup(lead, c)) {
 				continue
 			}
 			select {

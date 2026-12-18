@@ -58,6 +58,8 @@ type searchPreparation struct {
 	offerCount      int
 
 	waitedForPreferredDebrid bool // guarded by mu, set only when the normal window was extended
+	slateDecline             string
+	loggedSlateDecline       bool
 
 	// A prepared source from another profile needs a fresh ranking slate.
 	// Give discovery the full Play startup budget before using partial rows.
@@ -811,12 +813,12 @@ func (p *searchPreparation) waitForPreferredSource(c candidate) bool {
 }
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
-	return p.foregroundQualityEligible(c, audio) &&
+	return c.autoVideo <= autoVideoCopy && p.foregroundQualityEligible(c, audio) &&
 		(protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel))
 }
 
 func (p *searchPreparation) foregroundQualityEligible(c candidate, audio *core.AudioSearch) bool {
-	if c.autoVideo > autoVideoCopy || c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
+	if c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
 		audio.Exhausted() || c.audioEvidence < core.AudioUnknown || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
 		return false
 	}
@@ -834,9 +836,21 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.disabled || p.refreshingProfile || p.offerReady != nil || p.preferredID != "" ||
-		!core.IsAutoVersionSelector(p.req.Prefer) || p.req.PreferredOnly || p.first.IsZero() ||
-		time.Since(p.first) < discoveryWindow {
+	switch {
+	case p.disabled:
+		p.slateDecline = "progressive discovery disabled"
+	case p.refreshingProfile:
+		p.slateDecline = "waiting for updated profile results"
+	case p.offerReady != nil || p.preferredID != "" || !core.IsAutoVersionSelector(p.req.Prefer) || p.req.PreferredOnly:
+		p.slateDecline = "waiting for selected version"
+	case p.first.IsZero():
+		p.slateDecline = "no results yet"
+	case time.Since(p.first) < discoveryWindow:
+		p.slateDecline = "initial discovery window open"
+	default:
+		p.slateDecline = ""
+	}
+	if p.slateDecline != "" {
 		return nil
 	}
 	screenHeight := screenCeiling(p.req)
@@ -846,6 +860,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 		!p.svc.resolverCfg().SourceAlwaysFirst && elapsed >= coldSlateGrace
 	var lead candidate
 	var first string
+	skippedUncached := false
 	for _, c := range p.ranked {
 		if p.svc.isBadRelease(c.rel) || p.svc.recentlyFailedRelease(c.rel) {
 			continue
@@ -864,27 +879,44 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			default:
 			}
 		}
-		if c.rel.OpensOnDemand() || c.keys.addonOrder != 0 ||
-			(screenHeight > 0 && !fitsScreen(c, screenHeight)) {
+		switch {
+		case c.rel.OpensOnDemand() || c.keys.addonOrder != 0:
+			p.slateDecline = "source requires ordered opening"
+		case screenHeight > 0 && !fitsScreen(c, screenHeight):
+			p.slateDecline = "release exceeds screen limit"
+		}
+		if p.slateDecline != "" {
 			return nil
 		}
 		if coldSlate && !c.identityWeak && !c.audioUnverified && !c.localFirst && c.bandwidth >= 0 &&
-			c.keys.sourceBand == 0 && p.foregroundQualityEligible(c, audio) {
-			if p.foregroundLeadEligible(c, audio) {
+			c.autoVideo <= autoVideoUnknown && p.foregroundQualityEligible(c, audio) {
+			if protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel) {
 				return append([]core.Release(nil), p.all...)
 			}
 			// A torrent without a cache verdict can stay on the slate.
 			// The next usable row lets foreground validation start, even
 			// if it occupies a different rank band. The full slate is ranked
 			// again before any candidate can win.
+			skippedUncached = true
 			continue
 		}
-		if !p.foregroundLeadReady(c, audio) {
+		switch {
+		case c.autoVideo > autoVideoCopy:
+			p.slateDecline = "video copy unconfirmed or unavailable"
+		case !p.foregroundQualityEligible(c, audio):
+			p.slateDecline = "release outside primary profile or audio requirements"
+		case protocolOf(c.rel) == core.ProtocolTorrent && !p.svc.knownCached(c.rel):
+			p.slateDecline = "torrent cache unconfirmed"
+		case p.waitForPreferredSource(c):
+			p.slateDecline = "preferred source window open"
+		}
+		if p.slateDecline != "" {
 			return nil
 		}
 		if first == "" {
 			if c.verified || p.svc.knownCached(c.rel) && p.atDiscoveryQualityCeiling(c) {
-				if !p.discoveryHandoffReady(round, c, time.Since(p.first), p.discoveryHandoffWindow()) {
+				if !p.discoveryHandoffReady(round, c, elapsed, p.discoveryHandoffWindow()) {
+					p.slateDecline = "waiting for competing sources"
 					return nil
 				}
 				return append([]core.Release(nil), p.all...)
@@ -893,16 +925,65 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			continue
 		}
 		if !sameStartupRankBand(lead, c) {
+			p.slateDecline = "next candidate in a different rank band"
 			return nil
 		}
 		if first != id {
-			if !p.discoveryHandoffReady(round, lead, time.Since(p.first), p.discoveryHandoffWindow()) {
+			if !p.discoveryHandoffReady(round, lead, elapsed, p.discoveryHandoffWindow()) {
+				p.slateDecline = "waiting for competing sources"
 				return nil
 			}
 			return append([]core.Release(nil), p.all...)
 		}
 	}
+	switch {
+	case first != "":
+		p.slateDecline = "no second distinct candidate in leading rank band"
+	case len(p.ranked) == 0:
+		p.slateDecline = "no ranked candidates"
+	case skippedUncached:
+		p.slateDecline = "torrent cache unconfirmed"
+	default:
+		p.slateDecline = "no usable ranked candidates"
+	}
 	return nil
+}
+
+func (p *searchPreparation) logSlateDecline(exit string) {
+	if !core.ExplicitPlay(p.ctx) || !playbackSearch(p.ctx) || core.IsSpeculative(p.ctx) ||
+		core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.loggedSlateDecline {
+		return
+	}
+	p.loggedSlateDecline = true
+	reason := p.slateDecline
+	if reason == "" {
+		reason = "search finished before early handoff"
+	}
+	attrs := []any{"reason", reason, "exit", exit, "results", len(p.all)}
+	if len(p.ranked) > 0 {
+		lead := p.ranked[0]
+		protocol := protocolOf(lead.rel)
+		cache := "not applicable"
+		if protocol == core.ProtocolTorrent {
+			switch {
+			case p.svc.knownCached(lead.rel):
+				cache = "cached"
+			case p.svc.recentlyUncachedTorrent(lead.rel):
+				cache = "uncached"
+			default:
+				cache = "unknown"
+			}
+		}
+		attrs = append(attrs, "lead_protocol", protocol, "lead_quality", qualityTier(lead.rel.Info),
+			"lead_quality_rank", lead.keys.position, "lead_source_band", lead.keys.sourceBand,
+			"lead_size_fit", lead.sizeFit, "lead_cache", cache)
+	}
+	p.svc.logger().InfoContext(p.ctx, "resolver: early discovery handoff declined", attrs...)
 }
 
 func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, bool, error) {
@@ -1047,6 +1128,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	for {
 		select {
 		case a := <-done:
+			p.logSlateDecline("search completed")
 			return a.releases, false, a.err
 		case <-ticker.C:
 			ready := p.readyResults(round)
@@ -1064,6 +1146,9 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			if len(ready) == 0 {
 				ready = p.overdueResults(ctx)
 				why = "source discovery stopped waiting on slow indexers"
+				if len(ready) > 0 {
+					p.logSlateDecline("play deadline")
+				}
 			}
 			if len(ready) == 0 {
 				ready = p.unwaitedResults(ctx, round)
@@ -1188,6 +1273,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		}
 		ls.mu.Unlock()
 		if done {
+			p.logSlateDecline("shared search completed")
 			if answer != nil {
 				out := *answer
 				out.results = slices.Clone(out.results)
@@ -1207,6 +1293,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		}
 		if overdue && (len(results) > 0 || !p.search.AnimeEpisode() || p.search.AnimeNames() == nil) {
 			if snap, _, _, _ := ls.snapshot(); len(snap) > 0 && p.canUsePartial(ctx, snap) {
+				p.logSlateDecline("play deadline")
 				return p.followPlaySearch(ls, snap), nil
 			}
 		}
@@ -1218,6 +1305,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		case <-deadline.C:
 			overdue = true
 			if snap, _, _, _ := ls.snapshot(); len(snap) > 0 && p.canUsePartial(ctx, snap) {
+				p.logSlateDecline("play deadline")
 				return p.followPlaySearch(ls, snap), nil
 			}
 		}

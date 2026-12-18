@@ -69,6 +69,7 @@ func snapshotRowCandidates(ctx context.Context, rows *experience.RowsService, re
 }
 
 func rowSnapshotContext(ctx context.Context, situation core.HomeSituation) context.Context {
+	ctx = frontend.WithPublishedAvailability(ctx)
 	return availability.WithDiscoveryMemo(livetv.WithChannelMemo(context.WithValue(ctx, experienceSituationKey{}, situation)))
 }
 

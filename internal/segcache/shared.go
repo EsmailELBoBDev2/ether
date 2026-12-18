@@ -1632,3 +1632,44 @@ func (c *Cache) MediaPoolID() string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
+
+func (s *sharedCache) segmentDiskSpace(protected map[string]bool) (space SegmentSpace, err error) {
+	if err = s.checkMount(); err != nil {
+		return space, err
+	}
+	s.c.mu.Lock()
+	space.Budget = s.c.budget
+	s.c.mu.Unlock()
+	// The write outbox can still hold pins that are active in this process.
+	local := make(map[string]bool, len(protected))
+	for id := range protected {
+		local[id] = true
+	}
+	s.pinMu.Lock()
+	for id := range s.active {
+		local[id] = true
+	}
+	s.pinMu.Unlock()
+	ctx, cancel := s.context()
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, `SELECT r.release_id,r.bytes,CASE WHEN EXISTS(
+		SELECT 1 FROM segcache_pins p WHERE p.release_id=r.release_id AND (p.expires=0 OR p.expires>`+s.nowSQL()+`)
+	) THEN 1 ELSE 0 END FROM segcache_releases r WHERE r.segments>0`)
+	if err != nil {
+		return space, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var bytes int64
+		var pinned int
+		if err := rows.Scan(&id, &bytes, &pinned); err != nil {
+			return SegmentSpace{}, err
+		}
+		space.Retained += bytes
+		if pinned != 0 || local[id] {
+			space.Protected += bytes
+		}
+	}
+	return space, rows.Err()
+}

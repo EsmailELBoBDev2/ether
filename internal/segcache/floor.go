@@ -151,3 +151,33 @@ func (s *sharedCache) sharedUsed() (int64, error) {
 	err := s.db.QueryRowContext(ctx, `SELECT used + COALESCE((SELECT SUM(bytes) FROM segcache_reclaim WHERE at > `+s.nowSQL()+`-?),0) FROM segcache_pool WHERE id=1`, reclaimStale).Scan(&used)
 	return used, err
 }
+
+// SegmentSpace describes the resident segments on a single volume.
+type SegmentSpace struct {
+	Retained, Protected int64
+	Budget              int64 // zero means unlimited
+}
+
+// SegmentDiskSpace reports segments and their protection on the requested
+// backing volume. SMB fallback segments reside on the local filesystem.
+func (c *Cache) SegmentDiskSpace(remote bool) (space SegmentSpace, err error) {
+	if c.shared != nil && c.shared.smb != nil && !remote {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.SegmentDiskSpace(false)
+		}
+		return space, nil
+	}
+	prot, _ := c.protected()
+	if c.shared != nil {
+		return c.shared.segmentDiskSpace(prot)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	space.Retained, space.Budget = c.used, c.budget
+	for id, r := range c.rels {
+		if c.pinnedLocked(id) || prot[id] {
+			space.Protected += r.bytes
+		}
+	}
+	return space, nil
+}

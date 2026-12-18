@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -40,9 +39,6 @@ const (
 	maxTrackedIPsPerViewer    = 32
 	maxTrackedPreviousIPs     = 5
 	maxTrackedSeenDevices     = 4096
-	diskLowPercentThreshold   = 95.0
-	diskLowRecoverPercent     = 90.0
-	diskLowMinFreeBytes       = 512 * 1024 * 1024 // 512 MiB
 )
 
 // systemEventHooks owns stateful instrumentation trackers for the library,
@@ -1654,81 +1650,6 @@ func (a *App) onBackupEvent(ev backup.BackupEvent) {
 		Destination: ev.Destination,
 		Encrypted:   ev.Encrypted,
 	}, events.WithSource("backup"))
-}
-
-func (a *App) checkDiskSpace() {
-	if a == nil || a.eventBus == nil {
-		return
-	}
-	h := a.ensureSystemEvents()
-	if h == nil || h.diskFunc == nil {
-		return
-	}
-	type volumeCheck struct {
-		name string
-		path string
-	}
-	var checks []volumeCheck
-	if a.opts.DataDir != "" {
-		checks = append(checks, volumeCheck{name: "data", path: a.opts.DataDir})
-	}
-	if a.cfg != nil {
-		cacheDir := a.cfg.Read().EffectiveCache().Dir
-		if cacheDir == "" && a.opts.DataDir != "" {
-			cacheDir = filepath.Join(a.opts.DataDir, "cache")
-		}
-		if cacheDir != "" && cacheDir != a.opts.DataDir {
-			checks = append(checks, volumeCheck{name: "cache", path: cacheDir})
-		}
-	}
-	for _, vc := range checks {
-		total, free, err := h.diskFunc(vc.path)
-		if err != nil || total <= 0 {
-			continue
-		}
-		a.evaluateDiskVolume(vc.name, vc.path, total, free)
-	}
-}
-
-func (a *App) evaluateDiskVolume(volume, path string, totalBytes, freeBytes int64) {
-	if a == nil || a.eventBus == nil || totalBytes <= 0 {
-		return
-	}
-	h := a.ensureSystemEvents()
-	if h == nil {
-		return
-	}
-	if freeBytes < 0 {
-		freeBytes = 0
-	}
-	if freeBytes > totalBytes {
-		freeBytes = totalBytes
-	}
-	percentUsed := float64(totalBytes-freeBytes) / float64(totalBytes) * 100.0
-	isLow := percentUsed >= diskLowPercentThreshold || freeBytes < diskLowMinFreeBytes
-	recovered := percentUsed < diskLowRecoverPercent && freeBytes >= diskLowMinFreeBytes*2
-
-	h.diskMu.Lock()
-	wasLow := h.diskLow[volume]
-	if isLow {
-		h.diskLow[volume] = true
-	} else if recovered {
-		h.diskLow[volume] = false
-	}
-	h.diskMu.Unlock()
-
-	if isLow && !wasLow {
-		a.publishEvent(events.EventSystemDiskLow, events.SystemDiskLowPayload{
-			Volume:      volume,
-			Path:        path,
-			FreeBytes:   freeBytes,
-			TotalBytes:  totalBytes,
-			PercentUsed: percentUsed,
-		}, events.WithSource("disk"))
-		a.observeSystemHealth("disk:"+volume, "degraded", "available disk space below threshold")
-	} else if recovered && wasLow {
-		a.observeSystemHealth("disk:"+volume, "ok", "disk space recovered")
-	}
 }
 
 func (a *App) emitDigestScheduled(period string, windowStart, windowEnd time.Time, totalPlays, uniqueViewers int) {

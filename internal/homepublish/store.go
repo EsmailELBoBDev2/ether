@@ -31,15 +31,47 @@ CREATE TABLE home_published (
 );
 CREATE INDEX home_published_viewer ON home_published(viewer_id) WHERE viewer_id > 0;
 `)
-	store.RegisterViewerTable("home_publish", "home_published", "viewer_id", store.ViewerMergeDrop)
+	store.Register("home_publish", 2, `
+CREATE INDEX home_published_pending ON home_published(revision) WHERE revision = 0;
+`)
+	tables := []string{"home_published"}
+	store.RegisterViewerPurge("home_publish", tables, deleteViewerArtifacts)
+	store.RegisterViewerMerge("home_publish", tables, func(ctx context.Context, tx *sql.Tx, from, into int64) error {
+		if err := deleteViewerArtifacts(ctx, tx, from); err != nil {
+			return err
+		}
+		return deleteViewerArtifacts(ctx, tx, into)
+	})
+}
+
+func deleteViewerArtifacts(ctx context.Context, tx *sql.Tx, id int64) error {
+	result, err := tx.ExecContext(ctx, "DELETE FROM home_published WHERE viewer_id = ?", id)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count == 0 {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE home_publish_revision SET revision = revision + 1 WHERE id = 1")
+	return err
 }
 
 const storedLimit = 32 << 20
 const decodedLimit = 96 << 20
 
+// documentVersion identifies the on-disk codec and DTO schema. Keep artifact
+// kinds and keys stable so refreshed output replaces incompatible documents.
+const documentVersion = 1
+
+type envelope struct {
+	Version int             `json:"version"`
+	Payload json.RawMessage `json:"payload"`
+}
+
 type Stamp struct {
 	Revision uint64
 	At       time.Time
+	Invalid  bool // a row exists but its document cannot be served
 }
 
 func Revision(ctx context.Context, db *sql.DB) (uint64, error) {
@@ -63,7 +95,7 @@ SET revision = revision + 1, library_revision = library_revision + 1 WHERE id = 
 	return err
 }
 
-func Read(ctx context.Context, db *sql.DB, kind, scope string, known uint64, dst any) (Stamp, error) {
+func Read[T any](ctx context.Context, db *sql.DB, kind, scope string, known uint64, dst *T) (Stamp, error) {
 	var stamp Stamp
 	var at int64
 	var document string
@@ -80,14 +112,14 @@ FROM home_published WHERE kind = ? AND scope = ?`, known, kind, scope).Scan(&sta
 	if stamp.Revision == known {
 		return stamp, nil
 	}
-	if err := decode(document, dst); err != nil {
-		return Stamp{}, err
+	if !decode(document, dst) {
+		return Stamp{Invalid: true}, nil
 	}
 	return stamp, nil
 }
 
 // ReadWithScope reads an aggregate and a viewer partition from one revision.
-func ReadWithScope(ctx context.Context, db *sql.DB, kind, scope string, aggregate, viewer any) (Stamp, error) {
+func ReadWithScope[A, V any](ctx context.Context, db *sql.DB, kind, scope string, aggregate *A, viewer *V) (Stamp, error) {
 	var stamp Stamp
 	var at int64
 	var base, scoped string
@@ -102,24 +134,30 @@ WHERE base.kind = ? AND base.scope = ''`, scope, kind).Scan(&stamp.Revision, &at
 	if err != nil {
 		return Stamp{}, err
 	}
-	if err := decode(base, aggregate); err != nil {
-		return Stamp{}, err
-	}
-	if scoped != "" {
-		if err := decode(scoped, viewer); err != nil {
-			return Stamp{}, err
-		}
+	if !decode(base, aggregate) || scoped != "" && !decode(scoped, viewer) {
+		return Stamp{Invalid: true}, nil
 	}
 	stamp.At = time.Unix(0, at)
 	return stamp, nil
 }
 
-func decode(document string, dst any) error {
+func decode[T any](document string, dst *T) bool {
 	raw, err := store.UnpackJSONText(document, decodedLimit)
 	if err != nil {
-		return err
+		return false
 	}
-	return json.Unmarshal(raw, dst)
+	var doc envelope
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != documentVersion || len(doc.Payload) == 0 {
+		return false
+	}
+	// Decode into a temporary value so a corrupt payload cannot leave the
+	// caller with fields that survived partial JSON decoding.
+	var value T
+	if err := json.Unmarshal(doc.Payload, &value); err != nil {
+		return false
+	}
+	*dst = value
+	return true
 }
 
 type Artifact struct {
@@ -145,7 +183,11 @@ func ReplaceKind(ctx context.Context, db *sql.DB, kind string, at time.Time, art
 func publish(ctx context.Context, db *sql.DB, replaceKind string, at time.Time, artifacts []Artifact) (uint64, error) {
 	documents := make([]string, len(artifacts))
 	for i, artifact := range artifacts {
-		raw, err := json.Marshal(artifact.Value)
+		payload, err := json.Marshal(artifact.Value)
+		if err != nil {
+			return 0, err
+		}
+		raw, err := json.Marshal(envelope{Version: documentVersion, Payload: payload})
 		if err != nil {
 			return 0, err
 		}
@@ -159,11 +201,6 @@ func publish(ctx context.Context, db *sql.DB, replaceKind string, at time.Time, 
 		return 0, err
 	}
 	defer tx.Rollback()
-	var revision uint64
-	if err := tx.QueryRowContext(ctx, `
-UPDATE home_publish_revision SET revision = revision + 1 WHERE id = 1 RETURNING revision`).Scan(&revision); err != nil {
-		return 0, err
-	}
 	if replaceKind != "" {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM home_published WHERE kind = ?", replaceKind); err != nil {
 			return 0, err
@@ -175,9 +212,20 @@ INSERT INTO home_published (kind, scope, revision, fetched_at, document, viewer_
 ON CONFLICT (kind, scope) DO UPDATE SET
 revision = excluded.revision, fetched_at = excluded.fetched_at, document = excluded.document,
 viewer_id = excluded.viewer_id`,
-			artifact.Kind, artifact.Scope, revision, at.UnixNano(), documents[i], artifact.ViewerID); err != nil {
+			artifact.Kind, artifact.Scope, 0, at.UnixNano(), documents[i], artifact.ViewerID); err != nil {
 			return 0, err
 		}
+	}
+	// Staged rows are private to this transaction. Take the shared
+	// revision lock after the document writes and stamp the indexed rows
+	// before commit, so a reader cannot see a mixed publication.
+	var revision uint64
+	if err := tx.QueryRowContext(ctx, `
+UPDATE home_publish_revision SET revision = revision + 1 WHERE id = 1 RETURNING revision`).Scan(&revision); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE home_published SET revision = ? WHERE revision = 0", revision); err != nil {
+		return 0, err
 	}
 	return revision, tx.Commit()
 }

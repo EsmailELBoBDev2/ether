@@ -98,6 +98,19 @@ type PlaySession = core.PlaySession
 // SessionLivenessStopped identifies a playback session that is no longer reusable.
 const SessionLivenessStopped = core.SessionLivenessStopped
 
+// EffectivePauseRetention returns the paused-stream limit under the shared core
+// liveness rule (configured duration, defaulting to 30m, floored at the
+// abandoned-session window).
+func EffectivePauseRetention(configured time.Duration) time.Duration {
+	return core.EffectivePauseRetention(configured, core.AbandonedSessionTimeout)
+}
+
+// PausedPastRetention reports whether an unbroken pause starting at pausedAt
+// has passed retention at now under the shared core liveness rule.
+func PausedPastRetention(pausedAt, now time.Time, retention time.Duration) bool {
+	return core.PausedPastRetention(pausedAt, now, retention)
+}
+
 // PlaybackSourceRevision identifies the active source file for reuse of
 // derived media after the host admits another play.
 func PlaybackSourceRevision(s *PlaySession) string {

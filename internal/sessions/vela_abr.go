@@ -21,7 +21,7 @@ type velaDeliveryLimit struct {
 
 const velaDeliveryLifetime = 90 * time.Second
 
-func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint *frontend.VelaABRHint, localSource bool) *core.VelaOpeningPolicy {
+func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint *frontend.VelaABRHint) *core.VelaOpeningPolicy {
 	key := velaDeliveryKey{s.public.ViewerID, s.clientID, s.caps.ClientIP, hint.NetworkClass}
 	policy := &core.VelaOpeningPolicy{EpisodeOffset: ps.SegmentStart}
 	now := b.deps.Now()
@@ -47,10 +47,14 @@ func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint 
 			policy.SeedHeight = 720
 		}
 	}
-	if meter, ok := b.deps.Playback.(interface{ RecentSourceRouteKbps(*core.PlaySession) int }); ok && !localSource {
-		policy.SourceRouteKbps = meter.RecentSourceRouteKbps(ps)
-	}
 	return policy
+}
+
+func (b *Broker) velaSourceRouteKbps(ps *core.PlaySession) int {
+	if meter, ok := b.deps.Playback.(interface{ RecentSourceRouteKbps(*core.PlaySession) int }); ok {
+		return meter.RecentSourceRouteKbps(ps)
+	}
+	return 0
 }
 
 func (b *Broker) velaOpeningSourceLocal(ctx context.Context, ps *core.PlaySession) bool {
@@ -80,20 +84,25 @@ func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.Sess
 	if hint == nil {
 		hint = &frontend.VelaABRHint{NetworkClass: "unmetered"}
 	}
-	localSource := b.velaOpeningSourceLocal(ctx, ps)
-	policy := b.velaOpeningPolicy(s, ps, hint, localSource)
-	opening := frontend.VelaOpeningDecision{RouteKbps: policy.RouteKbps, SourceRouteKbps: policy.SourceRouteKbps}
-	if policy.Uncertain {
-		// Preserve the legacy transport choice for clients without an ABR hint.
-		// Remote UHD still starts with HLS, and a known upstream limit still applies.
-		if hint.EstimateSource != "" || s.caps.Remote && core.ResolutionTier(video.Width, video.Height) == 2160 {
-			opening.Reason = "unmeasured"
-			return false, opening
-		}
-		if policy.SourceRouteKbps == 0 {
-			opening.Reason = "no_estimate"
-			return true, opening
-		}
+	policy := b.velaOpeningPolicy(s, ps, hint)
+	opening := frontend.VelaOpeningDecision{RouteKbps: policy.RouteKbps}
+	// Remote UHD keeps its legacy HLS start when the client sends no hint.
+	if policy.Uncertain && (hint.EstimateSource != "" ||
+		s.caps.Remote && core.ResolutionTier(video.Width, video.Height) == 2160) {
+		opening.Reason = "unmeasured"
+		return false, opening
+	}
+	policy.SourceRouteKbps = b.velaSourceRouteKbps(ps)
+	localSource := (!policy.Uncertain || policy.SourceRouteKbps > 0) && b.velaOpeningSourceLocal(ctx, ps)
+	if localSource {
+		policy.SourceRouteKbps = 0
+	}
+	opening.SourceRouteKbps = policy.SourceRouteKbps
+	// Clients without a hint keep their ordinary transport when there is no
+	// known limit on either the client or the upstream route.
+	if policy.Uncertain && policy.SourceRouteKbps == 0 {
+		opening.Reason = "no_estimate"
+		return true, opening
 	}
 	rate := transcode.HLSCopyPeakKbps(ps.Info, 0)
 	if localSource {
@@ -140,7 +149,10 @@ func (b *Broker) noteVelaDelivery(key velaDeliveryKey, kbps int) {
 }
 
 func (b *Broker) velaOpeningSet(ctx context.Context, ps *core.PlaySession, s *brokerSession, request *core.HLSRequest, dec core.Decision, hint *frontend.VelaABRHint, hardCap int) (core.Decision, []core.QualityVariant, []core.QualityLimitation, string) {
-	policy := b.velaOpeningPolicy(s, ps, hint, b.velaOpeningSourceLocal(ctx, ps))
+	policy := b.velaOpeningPolicy(s, ps, hint)
+	if rate := b.velaSourceRouteKbps(ps); rate > 0 && !b.velaOpeningSourceLocal(ctx, ps) {
+		policy.SourceRouteKbps = rate
+	}
 	request.VelaOpening = policy
 
 	// A viewport influences the opening encode selection. The ladder still

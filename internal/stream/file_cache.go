@@ -66,7 +66,7 @@ func (pf *postedFile) retainedSlotRange(ctx context.Context, cache core.Retained
 		}
 	}
 	seg, headerSize, valid := decodeSegmentHeader(prefix, encodedSize)
-	if !valid || !seg.rangeExact || seg.untrustedMeta || seg.total > 0 && seg.total <= i {
+	if !valid || seg.untrustedMeta || seg.total > 0 && seg.total <= i {
 		return 0, 0, false
 	}
 	payloadSize := encodedSize - int64(headerSize)
@@ -86,7 +86,7 @@ func (pf *postedFile) retainedSlotRange(ctx context.Context, cache core.Retained
 		}
 		return want.Begin - 1, want.End, true
 	}
-	if want.Begin > 0 && (seg.begin != want.Begin-1 || partEnd != want.End) ||
+	if !seg.rangeExact || want.Begin > 0 && (seg.begin != want.Begin-1 || partEnd != want.End) ||
 		seg.total > 0 && seg.total < pf.file.SegmentCount() ||
 		i == 0 && seg.begin != 0 {
 		return 0, 0, false

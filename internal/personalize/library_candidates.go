@@ -167,9 +167,8 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	e.work.Add()
 	e.wg.Go(func() {
 		defer e.work.Done()
-		work, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), e.opts.BuildTimeout)
-		defer cancel()
-		e.finishLibraryPool(frontend.WithSectionHubScope(work, scope), key, rev, done, refreshBuiltin, pool)
+		work := frontend.WithSectionHubScope(store.WithBackgroundDB(e.ctx), scope)
+		e.finishLibraryPool(work, key, rev, done, refreshBuiltin, pool)
 	})
 	// The caller always has the last good publication while this runs.
 	return pool, true
@@ -187,33 +186,42 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 		}
 		p.mu.Unlock()
 	}()
-	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-library:"+libraryPoolScope(key))
+	build, cancelBuild := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	defer cancelBuild()
+	unlock, acquired, err := store.TrySessionLock(build, e.opts.DB, "home-library:"+libraryPoolScope(key))
 	if err != nil || !acquired {
 		return
 	}
 	if unlock != nil {
 		defer unlock()
 	}
-	latest, err := e.loadPublishedPool(ctx, key, previous, rev)
+	latest, err := e.loadPublishedPool(build, key, previous, rev)
 	if err != nil {
 		return
 	}
 	if latest != nil && latest != previous && latest.revision == rev && e.now().Sub(latest.at) < e.opts.ModelTTL {
 		return
 	}
-	pool := e.buildLibraryPool(ctx, key, refreshBuiltin)
-	current := e.libraryPoolRevision(rev.library, rev.gate)
-	current.input, err = homepublish.LibraryRevision(ctx, e.opts.DB)
-	if err != nil || rev != current {
+	pool := e.buildLibraryPool(build, key, refreshBuiltin)
+	// Publish the gate and library input captured before reading. Imports
+	// can advance them during a build. The next visit refreshes the stale
+	// publication while serving with current membership and policy.
+	if build.Err() != nil || !pool.retryAt.IsZero() {
 		return
 	}
-	if !pool.retryAt.IsZero() {
-		return
-	}
+	cancelBuild()
 	output := outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input, Gate: rev.gate,
 		Rows: mapOutput(pool.rows, encodeOutputRow), Recent: mapOutput(pool.recent, encodeOutputTitle)}
 	pool.at, pool.revision = e.now(), rev
-	pool.version, err = homepublish.Publish(ctx, e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), pool.at, output)
+	// Publish opens its own short transaction after encoding the artifact.
+	// Keep its place between import chunks within the publication budget.
+	publish, cancelPublish := context.WithTimeout(store.WithSQLiteWriterTurn(ctx), e.opts.BuildTimeout)
+	defer cancelPublish()
+	err = store.RetryWrite(publish, e.opts.BuildTimeout, func(attempt context.Context) error {
+		var err error
+		pool.version, err = homepublish.Publish(attempt, e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), pool.at, output)
+		return err
+	})
 	if err != nil {
 		e.log.Debug("personalize: publish library pool", "err", err)
 		return

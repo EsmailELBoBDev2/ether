@@ -1,6 +1,7 @@
 package personalize
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -73,5 +74,38 @@ func TestDegradedEmptyModelKeepsGoodPublication(t *testing.T) {
 	got, err := h.e.loadPublishedModel(ctx, viewerID)
 	if err != nil || got == nil || got.rows[0].items[0].t.Title != "Last good" {
 		t.Fatalf("last good publication missing: %+v, %v", got, err)
+	}
+}
+
+func TestCanceledRebuildStillPublishes(t *testing.T) {
+	ready := make(chan struct{})
+	h := newHarness(t, func(o *Options) { o.Ready = ready })
+	viewer := &core.User{ID: 7}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := h.e.Rebuild(ctx, viewer); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled request returned %v", err)
+	}
+	h.e.mu.Lock()
+	flight := h.e.flights[viewer.ID]
+	h.e.mu.Unlock()
+	if flight == nil || flight == completedModelFlight {
+		t.Fatal("rebuild did not leave a queued model")
+	}
+
+	close(ready)
+	wait, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelWait()
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			t.Fatal(flight.err)
+		}
+	case <-wait.Done():
+		t.Fatal(wait.Err())
+	}
+	if model, err := h.e.loadPublishedModel(wait, viewer.ID); err != nil || model == nil {
+		t.Fatalf("detached build did not publish: %v", err)
 	}
 }

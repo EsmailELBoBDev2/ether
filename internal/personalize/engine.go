@@ -181,10 +181,9 @@ type Options struct {
 	// it once every dependency the build callbacks read has been constructed.
 	Ready         <-chan struct{}
 	ColdWait      time.Duration // how long a request may wait for the first-ever model (default 1.5s)
-	OwnerRowsWait time.Duration // how long a request may wait for owner rows it has never fetched (default 1.5s)
 	SourceTimeout time.Duration // Trakt and owner collection calls (default 16s)
 	LLMTimeout    time.Duration // LLM themed rows during a build (default 60s)
-	BuildTimeout  time.Duration // one model build (default 3m)
+	BuildTimeout  time.Duration // per model build stage (default 3m)
 	// MinRowItems is the fewest titles an engine row may show (default 12;
 	// negative disables the floor). Continue Watching, Up Next and owner
 	// collections are exempt; Top 10 and smaller requested pages use their cap.
@@ -232,7 +231,6 @@ func (o *Options) defaults() {
 	def(&o.RebuildDebounce, 20*time.Second)
 	def(&o.Retention, 60*24*time.Hour)
 	def(&o.ColdWait, 1500*time.Millisecond)
-	def(&o.OwnerRowsWait, 1500*time.Millisecond)
 	def(&o.SourceTimeout, 10*time.Second)
 	def(&o.LLMTimeout, 60*time.Second)
 	def(&o.BuildTimeout, 3*time.Minute)
@@ -347,6 +345,7 @@ type Engine struct {
 
 type flight struct {
 	done chan struct{}
+	err  error // read after done closes
 	// started: a worker is building; again: a request arrived after the
 	// build read its inputs, so it must run once more (guarded by e.mu).
 	started, again bool

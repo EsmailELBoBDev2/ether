@@ -32,9 +32,17 @@ func (e *Engine) publishRecommendationModel(ctx context.Context, id int64, m, pr
 		EvidenceByKey: mapOutputValues(ts.evidenceByKey, encodeEvidence),
 	}
 	scope := modelOutputScope(id)
-	return homepublish.PublishAll(ctx, e.opts.DB, m.publishedInputAt,
-		homepublish.Artifact{Kind: modelOutputKind, Scope: scope, Value: encodeOutputModel(m), ViewerID: max(0, id)},
-		homepublish.Artifact{Kind: tasteDetailOutputKind, Scope: scope, Value: detail, ViewerID: max(0, id)})
+	artifacts := []homepublish.Artifact{
+		{Kind: modelOutputKind, Scope: scope, Value: encodeOutputModel(m), ViewerID: max(0, id)},
+		{Kind: tasteDetailOutputKind, Scope: scope, Value: detail, ViewerID: max(0, id)},
+	}
+	var version uint64
+	err := store.RetryWrite(ctx, e.opts.BuildTimeout, func(attempt context.Context) error {
+		var err error
+		version, err = homepublish.PublishAll(attempt, e.opts.DB, m.publishedInputAt, artifacts...)
+		return err
+	})
+	return version, err
 }
 
 const modelOutputKind = "recommendations-v1"
@@ -363,9 +371,9 @@ func (e *Engine) LibraryChanged() {
 	e.mu.Unlock()
 	for _, id := range ids {
 		// The worker checks the committed library revision before building.
-		e.queueModel(id, false, true, time.Time{})
+		e.queueModel(id, false, true, false, time.Time{})
 	}
 	if sharedUsed {
-		e.queueModel(genericID, false, true, time.Time{})
+		e.queueModel(genericID, false, true, false, time.Time{})
 	}
 }

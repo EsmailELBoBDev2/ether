@@ -18,6 +18,7 @@ import (
 )
 
 func init() {
+	store.Register("collections", 35, `ALTER TABLE collections_specs ADD COLUMN partial_build INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("collections", 34, `CREATE INDEX collections_specs_owner ON collections_specs(owner_user_id);`)
 	store.Register("collections_studio_order", 1, `CREATE INDEX collections_specs_studio_order ON collections_specs(builtin,id);`)
 	store.Register("collections_studio_order", 2, `CREATE INDEX collections_specs_snapshot_order ON collections_specs(builtin DESC,id);`)
@@ -102,19 +103,20 @@ const builtinBase int64 = 900_000
 
 // specRow is one persisted collection.
 type specRow struct {
-	id        int64
-	slug      string
-	builtin   bool
-	owner     int64
-	spec      core.CollectionSpec
-	rawSpec   string
-	createdAt time.Time
-	updatedAt time.Time
-	lastBuilt time.Time
-	itemCount int
-	warnings  []string
-	buildHash string
-	changedAt time.Time // last build whose members differed from the one before
+	id           int64
+	slug         string
+	builtin      bool
+	owner        int64
+	spec         core.CollectionSpec
+	rawSpec      string
+	createdAt    time.Time
+	updatedAt    time.Time
+	lastBuilt    time.Time
+	itemCount    int
+	warnings     []string
+	partialBuild bool
+	buildHash    string
+	changedAt    time.Time // last build whose members differed from the one before
 }
 
 func (r *specRow) key() core.RatingKey { return core.SmartKey(r.id) }
@@ -159,15 +161,16 @@ func (r *specRow) view() core.CollectionSpec {
 	return s
 }
 
-const specCols = `id,slug,builtin,owner_user_id,spec_json,created_at,updated_at,last_built_at,item_count,warnings_json,build_hash,changed_at`
+const specColsBeforePartialBuild = `id,slug,builtin,owner_user_id,spec_json,created_at,updated_at,last_built_at,item_count,warnings_json,build_hash,changed_at`
+const specCols = specColsBeforePartialBuild + `,partial_build`
 
 func scanSpecRow(sc interface{ Scan(...any) error }, extra ...any) (*specRow, error) {
 	var r specRow
-	var builtin int
+	var builtin, partial int
 	var specJSON, warnJSON string
 	var created, updated, built, changed int64
 	dest := []any{&r.id, &r.slug, &builtin, &r.owner, &specJSON, &created, &updated, &built,
-		&r.itemCount, &warnJSON, &r.buildHash, &changed}
+		&r.itemCount, &warnJSON, &r.buildHash, &changed, &partial}
 	if err := sc.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
@@ -176,6 +179,7 @@ func scanSpecRow(sc interface{ Scan(...any) error }, extra ...any) (*specRow, er
 	}
 	r.rawSpec = specJSON
 	r.builtin = builtin != 0
+	r.partialBuild = partial != 0
 	r.createdAt = unixStamp(created)
 	r.updatedAt = unixStamp(updated)
 	r.lastBuilt = unixStamp(built)
@@ -640,11 +644,11 @@ var errIncompleteBuild = upstreamError{core.ErrSourceUnavailable}
 
 // saveBuild persists a build's members and report.
 func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) (time.Time, error) {
-	changedAt, _, err := s.saveBuildWithRefs(ctx, id, expected, resolved, keys, unshared, itemCount, warnings, hash, at, false)
+	changedAt, _, err := s.saveBuildWithRefs(ctx, id, expected, resolved, keys, unshared, itemCount, warnings, hash, at, false, false)
 	return changedAt, err
 }
 
-func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time, incomplete bool) (time.Time, []string, error) {
+func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time, incomplete, partial bool) (time.Time, []string, error) {
 	wj, _ := json.Marshal(warnings)
 	if warnings == nil {
 		wj = []byte("[]")
@@ -671,7 +675,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		args = specDocumentArgs(resolved)
 	}
 	q += ` WHERE id=? AND spec_json=?`
-	if incomplete {
+	if incomplete || partial {
 		// The row can acquire a build after it was read, including on another
 		// node. Check before changing the spec, member rows or report.
 		q += ` AND last_built_at=0`
@@ -683,7 +687,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	if n, err := result.RowsAffected(); err != nil {
 		return time.Time{}, nil, err
 	} else if n != 1 {
-		if incomplete {
+		if incomplete || partial {
 			return time.Time{}, nil, errIncompleteBuild
 		}
 		return time.Time{}, nil, errBuildSuperseded
@@ -757,8 +761,8 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	}
 	var changedAt int64
 	if err := tx.QueryRowContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
-		last_built_at=?, item_count=?, warnings_json=?, build_hash=? WHERE id=? RETURNING changed_at`,
-		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, id).Scan(&changedAt); err != nil {
+		last_built_at=?, item_count=?, warnings_json=?, build_hash=?, partial_build=? WHERE id=? RETURNING changed_at`,
+		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, store.BoolInt(partial), id).Scan(&changedAt); err != nil {
 		return time.Time{}, nil, err
 	}
 	if err := tx.Commit(); err != nil {

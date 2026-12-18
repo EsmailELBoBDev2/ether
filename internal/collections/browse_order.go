@@ -149,7 +149,7 @@ DROP INDEX collections_specs_grouped;`); err != nil {
 }
 
 func backfillBrowseOrder(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT `+specCols+` FROM collections_specs`)
+	rows, err := tx.QueryContext(ctx, `SELECT `+specColsBeforePartialBuild+`,0 FROM collections_specs`)
 	if err != nil {
 		return err
 	}

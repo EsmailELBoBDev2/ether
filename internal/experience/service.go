@@ -4093,6 +4093,11 @@ func (s *Service) Similar(ctx context.Context, viewer *core.Viewer, device core.
 	if key.IsPluginKey() || s.IsLocalPersonalKey(key) {
 		return frontend.SearchPage{Page: core.Page{Items: []core.Title{}}, TotalExact: true, Continuation: frontend.ContinuationExhausted}, nil
 	}
+	if s.d.Protocol == "jellyfin" || s.d.Protocol == "emby" {
+		// Similar is the requested page. It uses the route deadline and reads
+		// the local snapshots without the shorter inline shelf budget.
+		return s.similarPage(core.WithColdDetail(core.WithLocalResponse(ctx), 0), v, key, q)
+	}
 	ctx, cancel := core.WithDetailEnrichment(ctx)
 	defer cancel()
 	page, err := s.similarPage(ctx, v, key, q)
@@ -4204,7 +4209,12 @@ func (s *Service) similarWindow(ctx context.Context, v *core.User, q frontend.It
 func (s *Service) similarCandidates(ctx context.Context, viewer *core.User, key core.RatingKey) ([]core.Title, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if s.d.Related != nil {
-		hubs, err := (DetailRelated{Source: s.d.Related, Visibility: s.d.Visibility, Get: s.d.CachedGet}).Rows(ctx, viewer, key, 1000)
+		related := DetailRelated{Source: s.d.Related, Visibility: s.d.Visibility, Get: s.d.CachedGet}
+		rows := related.Rows
+		if s.d.Protocol == "jellyfin" || s.d.Protocol == "emby" {
+			rows = related.rows
+		}
+		hubs, err := rows(ctx, viewer, key, 1000)
 		if err != nil {
 			return nil, err
 		}

@@ -341,6 +341,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}, Impression: a.personalize.RecordNeutralImpression, EntryImpression: a.personalize.RecordNeutralEntryImpression, DetailOpen: a.personalize.RecordDetailOpen}
 	if protocol == "vela" {
 		interactions.GetMany = a.catalog.CachedGetMany
+		interactions.PluginTitlesAllowed = a.pluginReceiptTitlesAllowed
 	}
 	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, VelaTokenKey: a.cfg.DerivedKey("vela-row-receipt-v1"), VelaRowKey: a.cfg.DerivedKey("vela-row-visit-v1"), PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {
 		_, _ = a.cachedOrLocalPersonalGetMany(ctx, keys)

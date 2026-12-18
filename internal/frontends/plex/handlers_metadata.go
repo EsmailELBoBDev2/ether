@@ -1688,9 +1688,24 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, err)
 				return
 			}
-			mc.Metadata = s.renderTitles(ctx, pr, page.Items[:min(len(page.Items), size)], renderOpts{media: true, inSection: true, storedOnly: true})
+			items := page.Items[:min(len(page.Items), size)]
+			now := s.now()
+			recorded := 0
+			for _, item := range items {
+				if isPlayable(item.Type) {
+					s.recentClients.recordTitle(r, pr, item.Key, now)
+					recorded++
+					if recorded == 50 {
+						break
+					}
+				}
+			}
+			mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{media: true, inSection: true, storedOnly: true})
 			mc.Size = len(mc.Metadata)
 			mc.SetPage(min(offset, page.Total), page.Total)
+			if pending() {
+				markDetailPending(w, mc)
+			}
 			s.write(w, r, mc)
 			return
 		}

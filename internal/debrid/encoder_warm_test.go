@@ -10,6 +10,7 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -306,6 +307,54 @@ func TestEncoderWarmYieldsFullFileSlotToUrgentHedge(t *testing.T) {
 			if !errors.Is(fl.err, errRunCancelled) {
 				t.Fatalf("warm yielded with %v", fl.err)
 			}
+		}
+	})
+}
+
+func TestUrgentFileAdmissionRetriesWarmPreemption(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("x")), Request: req}, nil
+		})}
+		e := newFixtureEngine(nil, EngineOptions{HTTPClient: client})
+		defer e.Close()
+
+		prior, cancelPrior := context.WithCancel(t.Context())
+		cancelPrior()
+		next, cancelNext := context.WithCancel(t.Context())
+		defer cancelNext()
+		first, second := new(warmTransfer), new(warmTransfer)
+		released := make(chan struct{})
+		f := &remoteFile{conns: make(chan struct{}, 1), warmRuns: map[*warmTransfer]warmAdmission{
+			first:  {ctx: prior, preempt: cancelPrior, demand: new(atomic.Bool), released: released},
+			second: {ctx: next, preempt: cancelNext, demand: new(atomic.Bool), released: make(chan struct{})},
+		}}
+		f.conns <- struct{}{}
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), fileWarmYieldKey{}, f))
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			resp, _, err := e.get(ctx, "https://example.invalid/media", 0, 0, 1, false, f.conns, nil)
+			if err == nil {
+				err = resp.Body.Close()
+			}
+			done <- err
+		}()
+		synctest.Wait()
+
+		// A competing reader has already taken the previous warm's slot,
+		// so the release notification is observable while the file is full.
+		f.bmu.Lock()
+		delete(f.warmRuns, first)
+		close(released)
+		f.bmu.Unlock()
+		synctest.Wait()
+		if next.Err() == nil {
+			t.Fatal("urgent admission did not yield the next warm request")
+		}
+		<-f.conns
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
 	})
 }

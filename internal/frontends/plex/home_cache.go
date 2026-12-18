@@ -313,6 +313,7 @@ func markHomePluginRead(ctx context.Context) {
 func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild {
 	var read, pending atomic.Bool
 	ctx := frontend.WithPublishedCollectionReads(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())))
+	ctx = frontend.WithHomeSourceReporter(ctx, s.getHost().ReportHomeSourceFailure)
 	ctx = context.WithValue(ctx, homePluginReadKey{}, &read)
 	ctx = frontend.WithFullHomeWorkPending(reqmemo.WithPageSnapshot(ctx), func() { pending.Store(true) })
 	b := build(ctx, r.WithContext(ctx))

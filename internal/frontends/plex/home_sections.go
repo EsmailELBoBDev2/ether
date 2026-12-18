@@ -246,13 +246,16 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 		return pluginSectionPaint{}
 	}
 	result, stale, err := s.readPluginShelfRows(ctx, pr, sec, reader, nil)
+	if frontend.OmitUnavailableHomeSource(ctx, sec.PluginID, sec.Title, "plugin shelves", err) {
+		stale, err = true, nil
+	}
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return pluginSectionPaint{err: err}
 	}
 	secCopy := sec
 	vis := s.sectionVisibility(ctx, sec)
-	uncacheable := stale || result.ScanTruncated
+	uncacheable := stale || result.ScanTruncated || result.Incomplete
 	plan := pluginSectionPaint{uncacheable: uncacheable, served: map[string]frontend.Hub{}}
 	for _, row := range result.Rows {
 		rawItems := pluginShelfTitles(row)

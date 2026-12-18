@@ -1,0 +1,38 @@
+package frontend
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+)
+
+// HomeSourceReporter reports optional source failures to the owner.
+type HomeSourceReporter func(ctx context.Context, pluginID, name, stage string, err error)
+
+type homeSourceReporterKey struct{}
+
+func WithHomeSourceReporter(ctx context.Context, report HomeSourceReporter) context.Context {
+	return context.WithValue(ctx, homeSourceReporterKey{}, report)
+}
+
+// OmitUnavailableHomeSource marks a page incomplete when an optional source
+// failed. Storage, authorization and request failures still reach the caller.
+func OmitUnavailableHomeSource(ctx context.Context, pluginID, name, stage string, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var upstream *url.Error
+	if !errors.Is(err, ErrNotAvailable) && !errors.Is(err, ErrPreparing) &&
+		!errors.Is(err, ErrSourceUnavailable) && !errors.Is(err, ErrSourceGone) &&
+		!errors.Is(err, ErrNoSources) && !errors.As(err, &upstream) {
+		return false
+	}
+	ReportHomeWorkPending(ctx)
+	slog.WarnContext(ctx, "Home source unavailable", "plugin", pluginID, "source", name, "stage", stage, "error_class", fmt.Sprintf("%T", err))
+	if report, _ := ctx.Value(homeSourceReporterKey{}).(HomeSourceReporter); report != nil {
+		report(ctx, pluginID, name, stage, err)
+	}
+	return true
+}

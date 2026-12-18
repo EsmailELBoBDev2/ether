@@ -149,6 +149,28 @@ func (a *App) wireProblems() {
 	}
 }
 
+func (a *App) reportHomeSourceFailure(_ context.Context, pluginID, name, stage string, err error) {
+	svc := a.problemsService()
+	if svc == nil {
+		return
+	}
+	kind := problems.TypeServerError
+	subject := problems.Subject{Kind: "integration", ID: "home:" + stage, Name: name}
+	if pluginID != "" {
+		kind = problems.TypePluginHealth
+		subject = problems.Subject{Kind: "plugin", ID: pluginID, Name: name}
+	}
+	message := logredact.String(err.Error())
+	if a.cfg != nil {
+		message = diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))(message)
+	}
+	a.background.Start(func(ctx context.Context) {
+		svc.Report(ctx, problems.Occurrence{
+			Type: kind, Subject: subject, Facts: map[string]string{"message": message},
+		})
+	})
+}
+
 // optionalStartup records a node-local feature failure without changing its settings.
 func (a *App) optionalStartup(ctx context.Context, id, name string, err error) {
 	if err != nil {

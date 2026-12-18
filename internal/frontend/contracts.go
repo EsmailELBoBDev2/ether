@@ -315,11 +315,11 @@ type PluginLibraryRowsReader interface {
 	PluginLibraryRows(ctx context.Context, viewer *core.Viewer, device core.Device, viewID, tab string) (PluginShelfRows, error)
 }
 
-// PluginShelfRows carries scan completeness even if layout omitted an
-// incomplete or empty row.
+// PluginShelfRows carries completeness even if layout omitted an empty row.
 type PluginShelfRows struct {
 	Rows          []Row
 	ScanTruncated bool
+	Incomplete    bool
 }
 
 // RowEntryKind identifies a neutral entry independently of wire formats.

@@ -87,7 +87,7 @@ func (c CandidateComposer) Rows(ctx context.Context, req frontend.RowRequest, si
 			return nil, core.ErrNotFound
 		}
 		resume, err := c.Resume.Continue(ctx, req.Viewer, req.Limit)
-		if err != nil {
+		if err != nil && !frontend.OmitUnavailableHomeSource(ctx, "", "Continue Watching", "resume", err) {
 			return nil, err
 		}
 		inserted := false

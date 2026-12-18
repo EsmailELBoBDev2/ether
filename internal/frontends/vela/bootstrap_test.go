@@ -553,14 +553,17 @@ func TestVelaIdleBootstrap(t *testing.T) {
 func TestVelaBootstrapReportsStoredReadAndSigningFailures(t *testing.T) {
 	ctx := context.Background()
 	db := store.OpenTest(t)
-	for name, serverErr := range map[string]error{
-		"database": errors.New("database read failed"),
-		"signing":  frontend.ErrImageGrantSigning,
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"database": {errors.New("database read failed"), http.StatusServiceUnavailable},
+		"signing":  {frontend.ErrImageGrantSigning, http.StatusInternalServerError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			exp := frontendtest.Experience{
 				RowsFunc: func(context.Context, frontend.RowRequest) ([]frontend.Row, error) {
-					return nil, serverErr
+					return nil, tc.err
 				},
 			}
 			mounted, err := (Frontend{DB: db, ReplayKey: make([]byte, 32)}).Mount(ctx, frontend.Host{
@@ -575,7 +578,7 @@ func TestVelaBootstrapReportsStoredReadAndSigningFailures(t *testing.T) {
 			req.Header.Set("X-Vela-Device-Id", "device")
 			rec := httptest.NewRecorder()
 			mounted.Handler().ServeHTTP(rec, req)
-			if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "service_unavailable") {
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), "service_unavailable") {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 			}
 		})
